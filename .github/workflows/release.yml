@@ -479,6 +479,7 @@ jobs:
           set -euo pipefail
           TGZ_PATH="$(ls verified-preview-npm/*.tgz | head -n 1)"
           test -f "$TGZ_PATH"
+          TGZ_PATH="$(realpath "$TGZ_PATH")"
 
           case "$PREVIEW_VERSION" in
             *-preview.*) ;;
