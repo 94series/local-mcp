@@ -14,8 +14,10 @@ import {
 } from "../core/auth-page.js";
 import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
+import { renderJoinPageHtml } from "../core/join-page.js";
 import { renderPortalPageHtml } from "../core/portal-page.js";
 import { corsHeaders } from "../core/protocol.js";
+import { extractRequestOrigin } from "../core/remote-links.js";
 import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
 import {
@@ -908,6 +910,50 @@ export function createUiRouter({
       const mappedRelFile = STATIC_ROUTE_FILES.get(pathname) || staticAssets.resolveRoute?.(pathname);
       if (mappedRelFile) {
         staticAssets.serveAsset(req, res, url, mappedRelFile, { securityHeaders: SECURITY_HEADERS });
+        return true;
+      }
+      if (pathname === "/join" || pathname.startsWith("/join/")) {
+        const explicitLang = url?.searchParams?.get("lang") || "";
+        const { lang, hasExplicit } = detectAuthPageLanguage(
+          req,
+          explicitLang,
+          config.state.uiLanguage || "auto"
+        );
+        let joinOrigin = extractRequestOrigin(req, config.state.port);
+        if (config.state.publicMcpUrl) {
+          try {
+            const reqHost = new URL(joinOrigin).hostname.toLowerCase();
+            const isLoopbackReqHost = reqHost === "127.0.0.1" || reqHost === "localhost" || reqHost === "::1" || reqHost === "[::1]";
+            if (isLoopbackReqHost && (!auth.isDirectLoopback(req) || req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"])) {
+              joinOrigin = new URL(config.state.publicMcpUrl).origin;
+            }
+          } catch {}
+        }
+        const rendered = renderJoinPageHtml({
+          lang,
+          langPref: hasExplicit ? lang : config.state.uiLanguage || "auto",
+          hasExplicitLang: hasExplicit,
+          serverName: config.state.serverName || "LocalMCP",
+          assetVersion: staticAssets.getVersion(),
+          requestOrigin: joinOrigin,
+          pathname,
+          searchParams: url.searchParams,
+        });
+        const buf = Buffer.from(rendered.html, "utf8");
+        res.writeHead(rendered.statusCode || 200, {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "Cache-Control": "no-store",
+          Pragma: "no-cache",
+          "CDN-Cache-Control": "no-store",
+          "Cloudflare-CDN-Cache-Control": "no-store",
+        });
+        if (req.method === "HEAD") {
+          res.end();
+          return true;
+        }
+        res.end(buf);
         return true;
       }
       const isRemoteChatHtmlRoute =

@@ -38,6 +38,20 @@ if (Test-Path -LiteralPath $runRegPath) {
   }
 }
 
+$protoRegPath = 'HKCU:\Software\Classes\localmcp'
+if (Test-Path -LiteralPath $protoRegPath) {
+  $cmdKey = Join-Path $protoRegPath 'shell\open\command'
+  $cmdVal = ''
+  if (Test-Path -LiteralPath $cmdKey) {
+    try {
+      $cmdVal = [string](Get-ItemProperty -LiteralPath $cmdKey -ErrorAction SilentlyContinue).'(default)'
+    } catch {}
+  }
+  if ($cmdVal -and ((-not $installDir) -or ($cmdVal.ToLowerInvariant().Contains($installDir.ToLowerInvariant())))) {
+    Remove-Item -LiteralPath $protoRegPath -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
 $homeDir = [Environment]::GetFolderPath('UserProfile')
 $skillRels = @(
   '.agents\skills',
