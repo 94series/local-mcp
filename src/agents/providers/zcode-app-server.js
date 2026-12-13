@@ -1223,6 +1223,7 @@ export function runZCodeAppServerTurn({
     windowsHide: true,
     env: resolved.env,
   });
+  child.stdin?.on("error", () => {});
 
   const diskLogger =
     taskId && store
@@ -1289,9 +1290,9 @@ export function runZCodeAppServerTurn({
   };
 
   const sendWire = (obj) => {
-    if (!child.stdin || child.stdin.destroyed || !child.stdin.writable) return false;
+    if (!child.stdin || child.stdin.destroyed || !child.stdin.writable || child.exitCode !== null) return false;
     try {
-      child.stdin.write(`${JSON.stringify(obj)}\n`);
+      child.stdin.write(`${JSON.stringify(obj)}\n`, () => {});
       return true;
     } catch {
       return false;
