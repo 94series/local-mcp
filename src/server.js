@@ -134,6 +134,7 @@ uiRouter = createUiRouter({
   },
 });
 peerGateway.attach({ registry, uiRouter, transportAdapter: peerTransport, lanDiscovery });
+agentHub.setRoomService?.(uiRouter.roomService);
 
 const SERVER_SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",

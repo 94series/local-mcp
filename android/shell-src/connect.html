@@ -461,6 +461,77 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .connect-hero {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 6px;
+      padding: 6px 0 10px;
+    }
+    .connect-hero-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 3px;
+      background: var(--gold);
+      color: var(--gold-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .connect-hero-icon svg {
+      width: 22px;
+      height: 22px;
+    }
+    .connect-hero-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--fg);
+      line-height: 1.3;
+    }
+    .btn-scan-hero {
+      width: 100%;
+      height: 46px;
+      font-size: 15px;
+      font-weight: 700;
+      border-radius: 3px;
+    }
+    .dev-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 3px;
+      border: 1px solid var(--border-strong);
+      background: var(--elevated);
+      color: var(--fg);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .dev-item.is-active .dev-avatar {
+      border-color: var(--gold);
+      background: var(--gold);
+      color: var(--gold-ink);
+    }
+    .connect-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 13px;
+      margin: 4px 0;
+    }
+    .connect-divider::before,
+    .connect-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
   </style>
 </head>
 <body>
@@ -499,7 +570,7 @@
 
       <section class="panel" id="panel-saved" style="display:none">
         <div class="panel-head hg-hatch">
-          <span class="kicker">[ 01 // DEVICES ]</span>
+          <span class="kicker" id="txt-saved-head">我的电脑</span>
           <span class="badge" id="saved-count">0</span>
         </div>
         <div class="panel-body">
@@ -508,23 +579,28 @@
       </section>
 
       <section class="panel is-primary">
-        <div class="panel-head hg-hatch">
-          <span class="kicker">[ 02 // CONNECT ]</span>
-          <span class="badge is-gold">30D TOKEN</span>
-        </div>
         <div class="panel-body">
-          <button type="button" class="btn btn-gold" id="btn-scan">
+          <div class="connect-hero">
+            <span class="connect-hero-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+            </span>
+            <h1 class="connect-hero-title" id="txt-connect-hero">连接你的电脑</h1>
+          </div>
+
+          <button type="button" class="btn btn-gold btn-scan-hero" id="btn-scan">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect width="6" height="6" x="9" y="9" rx="1"/></svg>
-            <span id="txt-scan">扫码绑定电脑</span>
+            <span id="txt-scan">扫码连接电脑</span>
           </button>
 
-          <form id="connect-form" class="field" autocomplete="off">
-            <label class="field-label" for="input-endpoint" id="txt-endpoint-label">连接地址 / localmcp:// 链接</label>
-            <input class="input" id="input-endpoint" type="text" placeholder="https://... 或 http://192.168.x.x:20549" spellcheck="false" />
+          <div class="connect-divider"><span id="txt-or-paste">或手动输入</span></div>
 
-            <label class="field-label" for="input-key" id="txt-key-label">访问密钥（地址含密钥时可留空）</label>
+          <form id="connect-form" class="field" autocomplete="off">
+            <label class="field-label" for="input-endpoint" id="txt-endpoint-label">粘贴配对码 / 访问链接</label>
+            <input class="input" id="input-endpoint" type="text" placeholder="粘贴配对链接、配对码或局域网地址" spellcheck="false" />
+
+            <label class="field-label" for="input-key" id="txt-key-label">访问密钥（链接已含时可留空）</label>
             <div class="row-actions">
-              <input class="input" id="input-key" type="password" placeholder="secret-key" spellcheck="false" />
+              <input class="input" id="input-key" type="password" placeholder="粘贴访问密钥" spellcheck="false" />
               <button type="submit" class="btn btn-gold" id="btn-connect">
                 <span id="txt-connect">连接</span>
               </button>
@@ -535,7 +611,7 @@
 
       <section class="panel">
         <div class="panel-head hg-hatch">
-          <span class="kicker">[ 03 // NEARBY LAN ]</span>
+          <span class="kicker" id="txt-lan-head">附近电脑</span>
           <span class="badge is-ok" id="lan-status-badge"><span class="pulse-dot"></span><span id="txt-lan-scan">探测中</span></span>
         </div>
         <div class="panel-body">
@@ -547,7 +623,7 @@
 
       <section class="panel" id="panel-app-update">
         <div class="panel-head hg-hatch">
-          <span class="kicker">[ 04 // APP UPDATE ]</span>
+          <span class="kicker" id="txt-upd-head">应用更新</span>
           <span class="badge" id="app-ver-badge">v0.3.0-preview</span>
         </div>
         <div class="panel-body">
@@ -574,20 +650,25 @@
       var T = isZh
         ? {
             brand: "本地智控",
-            backChat: "工作台",
-            scan: "扫码绑定电脑",
-            endpointLabel: "连接地址 / localmcp:// 链接",
-            keyLabel: "访问密钥（地址含密钥时可留空）",
+            backChat: "返回消息",
+            savedHead: "我的电脑",
+            connectHero: "连接你的电脑",
+            orPaste: "或粘贴配对码 / 访问密钥",
+            lanHead: "附近电脑",
+            updHead: "应用更新",
+            scan: "扫码连接电脑",
+            endpointLabel: "粘贴配对码 / 访问链接",
+            keyLabel: "访问密钥（链接已含时可留空）",
             connect: "连接",
             connecting: "连接中...",
             open: "进入",
-            lanDirect: "内网直连",
-            lanScan: "探测中",
-            lanEmpty: "同 Wi-Fi 下打开电脑端「添加设备」即可自动发现",
-            invalidInput: "请输入有效的 HTTPS 公网地址、局域网 HTTP 地址或 localmcp:// 链接",
+            lanDirect: "一键直连",
+            lanScan: "发现中",
+            lanEmpty: "同 Wi-Fi 下打开电脑端即可自动发现",
+            invalidInput: "请输入有效的配对链接、配对码或电脑地址",
             publicHttpBlocked: "公网地址必须使用 HTTPS",
             authNeedKey: "请输入访问密钥后重试",
-            needKeyForSession: "已识别目标会话，请输入访问密钥以配对并直达",
+            needKeyForSession: "已识别目标会话，请输入访问密钥以进入",
             loginFailed: "连接或认证失败：",
             expiredHint: "登录凭证已失效，请重新验证访问密钥",
             scannedReady: "已识别二维码，正在连接...",
@@ -610,10 +691,15 @@
         : isJa
         ? {
             brand: "LocalMCP",
-            backChat: "作業台",
-            scan: "QRコードで接続",
-            endpointLabel: "接続URL / localmcp:// リンク",
-            keyLabel: "アクセスキー（URLに含まれる場合は空欄可）",
+            backChat: "トークへ",
+            savedHead: "接続済みの PC",
+            connectHero: "PC に接続",
+            orPaste: "またはペアリングコード / キーを貼り付け",
+            lanHead: "近くの PC",
+            updHead: "アプリ更新",
+            scan: "QRコードで PC に接続",
+            endpointLabel: "ペアリングコード / 接続リンク",
+            keyLabel: "アクセスキー（リンクに含まれる場合は空欄可）",
             connect: "接続",
             connecting: "接続中...",
             open: "開く",
@@ -645,16 +731,21 @@
           }
         : {
             brand: "LocalMCP",
-            backChat: "Workbench",
-            scan: "Scan QR to Connect",
-            endpointLabel: "Server URL / localmcp:// Link",
-            keyLabel: "Secret Key (optional if included in link)",
+            backChat: "Back to Chats",
+            savedHead: "My Computers",
+            connectHero: "Connect Your Computer",
+            orPaste: "Or paste pairing code / access key",
+            lanHead: "Nearby Computers",
+            updHead: "App Updates",
+            scan: "Scan QR to Connect PC",
+            endpointLabel: "Pairing Code / Link",
+            keyLabel: "Access Key (optional if included)",
             connect: "Connect",
             connecting: "Connecting...",
-            open: "Open",
-            lanDirect: "LAN Direct",
+            open: "Enter",
+            lanDirect: "Direct Connect",
             lanScan: "Scanning",
-            lanEmpty: "Open Add Device on a PC on the same Wi-Fi to discover",
+            lanEmpty: "Open LocalMCP on a computer on the same Wi-Fi to discover",
             invalidInput: "Enter a valid HTTPS URL, private LAN HTTP URL, or localmcp:// link",
             publicHttpBlocked: "Public hosts require HTTPS",
             authNeedKey: "Secret key required",
@@ -681,6 +772,11 @@
 
       document.getElementById("txt-brand").textContent = T.brand;
       document.getElementById("txt-back-chat").textContent = T.backChat;
+      document.getElementById("txt-saved-head").textContent = T.savedHead;
+      document.getElementById("txt-connect-hero").textContent = T.connectHero;
+      document.getElementById("txt-or-paste").textContent = T.orPaste;
+      document.getElementById("txt-lan-head").textContent = T.lanHead;
+      document.getElementById("txt-upd-head").textContent = T.updHead;
       document.getElementById("txt-scan").textContent = T.scan;
       document.getElementById("txt-endpoint-label").textContent = T.endpointLabel;
       document.getElementById("txt-key-label").textContent = T.keyLabel;
@@ -1143,6 +1239,10 @@
         devices.forEach(function (dev) {
           var row = document.createElement("div");
           row.className = "dev-item" + (dev.deviceId === activeId ? " is-active" : "");
+          var avatar = document.createElement("span");
+          avatar.className = "dev-avatar";
+          avatar.setAttribute("aria-hidden", "true");
+          avatar.textContent = String(dev.alias || dev.deviceId || "PC").slice(0, 2).toUpperCase();
           var meta = document.createElement("div");
           meta.className = "dev-meta";
           var title = document.createElement("div");
@@ -1182,6 +1282,7 @@
           };
           ops.appendChild(openBtn);
           ops.appendChild(delBtn);
+          row.appendChild(avatar);
           row.appendChild(meta);
           row.appendChild(ops);
           savedList.appendChild(row);

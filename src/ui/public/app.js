@@ -88,6 +88,28 @@ import {
   renderTimelineRunningBarMarkup,
   resolveRunningPhaseInfo,
 } from "/assets/turn-timeline.js";
+import {
+  renderRoomScopeBarMarkup,
+  renderRoomsListSectionMarkup,
+} from "/assets/room-list-module.js";
+import {
+  renderRoomComposerMarkup,
+  renderRoomHeaderMarkup,
+  renderRoomTimelineMarkup,
+} from "/assets/room-timeline-module.js";
+import {
+  renderRoomModalsMarkup,
+  renderRoomRightPaneMarkup,
+} from "/assets/room-side-module.js";
+import {
+  renderAskUserQuestionCardMarkup,
+  renderDesktopLeftRailMarkup,
+  renderMobileAutomationTabMarkup,
+  renderMobileBottomNavMarkup,
+  renderMobileContactsTabMarkup,
+  renderMobileMeTabMarkup,
+  renderMobileQuickAddPopoverMarkup,
+} from "/assets/mobile-tabs-module.js";
 
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
@@ -216,6 +238,10 @@ const ICONS = {
   moreHorizontal: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg>`,
   activity: `<svg width="13" height="13" ${ICON_ATTR}><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>`,
   smartphone: `<svg width="14" height="14" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
+  messageSquare: `<svg width="15" height="15" ${ICON_ATTR}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`,
+  users: `<svg width="15" height="15" ${ICON_ATTR}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>`,
+  zap: `<svg width="15" height="15" ${ICON_ATTR}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>`,
+  user: `<svg width="15" height="15" ${ICON_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -726,6 +752,8 @@ const state = {
   hasUnreadBelow: false,
   openedSessions: new Set(),
   optimisticMessagesBySession: new Map(),
+  pendingHandoffTargetBySession: new Map(),
+  rawSegmentViewBySession: new Map(),
   drawerTimelineLock: null,
   rightTabScrollByKey: new Map(),
   shellScrollById: new Map(),
@@ -775,6 +803,41 @@ const state = {
   shellCompletions: null,
   shellLoading: false,
   quoteText: "",
+  listScope: localStorage.getItem("lmcp_ui_list_scope") || "all",
+  rooms: [],
+  botTemplates: [],
+  activeRoomId: "",
+  activeRoomDetail: null,
+  roomRightTab: "nodes",
+  roomMasterMenuOpen: false,
+  roomMentionOpen: false,
+  roomMentionQuery: "",
+  mobileTab: (() => {
+    try {
+      const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
+      if (["messages", "contacts", "automation", "me"].includes(qTab)) return qTab;
+    } catch {}
+    return "messages";
+  })(),
+  highlightedQuestionId: (() => {
+    try {
+      return String(new URLSearchParams(window.location.search).get("questionId") || "").trim();
+    } catch {
+      return "";
+    }
+  })(),
+  mobileQuickAddOpen: false,
+  pendingQuestions: [],
+  pendingQuestionCount: 0,
+  questionDrafts: new Map(),
+  globalPolicy: null,
+  policyDraft: null,
+  allRoomsTriggers: new Map(),
+  roomDraftById: new Map(),
+  roomSending: false,
+  roomKilling: false,
+  roomModal: "",
+  returnToRoomId: "",
   showCreateModal: false,
   creating: false,
   createEngine: "",
@@ -1315,6 +1378,60 @@ function modelDisplayLabel(engine, modelId) {
     }
   }
   return prettifyModelId(clean);
+}
+
+function isQuotaOrRateLimitError(text) {
+  const s = String(text || "");
+  if (!s) return false;
+  return /\b429\b|rate.?limit|quota|exhausted|too many requests|insufficient_quota|overloaded|billing|credit|额度|配额|限流|超限/i.test(s);
+}
+
+function stripLeadingHandoffShortcutUi(text) {
+  const raw = String(text || "");
+  const m = raw.match(/^\s*(?:↪\s*)?@handoff\/([a-zA-Z0-9_-]{6,32})\s*(?:\r?\n|$)/i);
+  if (!m) return { shortId: "", text: raw };
+  return { shortId: m[1], text: raw.slice(m[0].length) };
+}
+
+function getCrossEngineHandoffCandidates(currentEngine) {
+  const cur = String(currentEngine || "").trim().toLowerCase();
+  const list = Array.isArray(state?.engines) ? state.engines : [];
+  const seen = new Set();
+  const out = [];
+  for (const e of list) {
+    const eng = String(e?.engine || "").trim().toLowerCase();
+    if (!eng || eng === cur || seen.has(eng)) continue;
+    if (!e.available) continue;
+    seen.add(eng);
+    const cat = typeof resolveEngineCatalog === "function" ? resolveEngineCatalog(eng) : null;
+    const defaultModel = String(cat?.defaultModel || "").trim();
+    const defaultModelLabel =
+      defaultModel && typeof modelDisplayLabel === "function" ? modelDisplayLabel(eng, defaultModel) : defaultModel;
+    let quotaPct = "";
+    try {
+      const q = typeof resolveEngineQuotaSummary === "function" ? resolveEngineQuotaSummary(eng, null) : null;
+      if (q && q.primaryPct !== null && q.primaryPct !== undefined) {
+        quotaPct = `${q.primaryPct}%`;
+      }
+    } catch {}
+    out.push({
+      engine: eng,
+      label: typeof engineLabel === "function" ? engineLabel(eng) : eng,
+      defaultModel,
+      defaultModelLabel,
+      quotaPct,
+    });
+  }
+  return out;
+}
+
+function getPendingHandoffTarget(detail) {
+  const sid = String(detail?.id || "");
+  if (!sid) return null;
+  const target = state?.pendingHandoffTargetBySession?.get?.(sid);
+  if (!target || !target.engine) return null;
+  if (String(target.engine).toLowerCase() === String(detail?.engine || "").toLowerCase()) return null;
+  return target;
 }
 
 function resolveComposerModelState(detail) {
@@ -3013,13 +3130,22 @@ function hasAnyOpenModal() {
       state.showEnvSecretModal ||
       state.showPeersModal ||
       state.showAppInstallModal ||
+      state.roomModal ||
       state.filesDeleteModal ||
       state.lightboxImage
   );
 }
 
 function hasAnyOpenMenu() {
-  return Boolean(state.mobileTopMenuOpen || state.rttPopoverOpen || state.ringPopoverOpen || state.openCombo || state.deviceSelectorOpen);
+  return Boolean(
+    state.mobileTopMenuOpen ||
+      state.rttPopoverOpen ||
+      state.ringPopoverOpen ||
+      state.openCombo ||
+      state.deviceSelectorOpen ||
+      state.roomMasterMenuOpen ||
+      state.roomMentionOpen
+  );
 }
 
 function closeAllTransientMenus({ patch = true } = {}) {
@@ -3066,6 +3192,12 @@ function closeAllTransientMenus({ patch = true } = {}) {
     state.deviceSelectorOpen = false;
     if (patch) patchDeviceSwitcherOnly();
   }
+  if (state.roomMasterMenuOpen || state.roomMentionOpen) {
+    changed = true;
+    state.roomMasterMenuOpen = false;
+    state.roomMentionOpen = false;
+    if (patch) patchDetailPaneOnly({ skipHistorySync: true });
+  }
   return changed;
 }
 
@@ -3079,6 +3211,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.showQuotaModal = false;
   state.showPeersModal = false;
   state.showAppInstallModal = false;
+  state.roomModal = "";
   state.filesDeleteModal = null;
   state.lightboxImage = null;
   closeEnvSecretModalState();
@@ -3116,6 +3249,16 @@ function closeActiveDrawer({ patch = true } = {}) {
 }
 
 function getActiveReturnSession() {
+  if (state.activeRoomId && state.activeRoomDetail?.room) {
+    const r = state.activeRoomDetail.room;
+    return {
+      id: r.id,
+      title: r.title || r.id,
+      engine: "room",
+      status: r.runningCount > 0 ? "running" : r.status || "ready",
+      isRoom: true,
+    };
+  }
   const sid = String(state.selectedId || "").trim();
   if (!sid || state.hiddenSessionIds.has(sid)) return null;
   if (state.activeDetail && state.activeDetail.id === sid) return state.activeDetail;
@@ -4237,6 +4380,7 @@ function bindMobileViewportEngine() {
     }
     const nativeInsets = document.documentElement.classList.contains("is-native-insets");
     const isInputFocused = Boolean(document.activeElement?.matches(inputSelector));
+    document.documentElement.classList.toggle("is-mobile-keyboard-open", Boolean(isInputFocused && isPhoneViewport()));
     if (!isInputFocused) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
@@ -4545,6 +4689,10 @@ function bindMobileSwipeGestureEngine() {
         }
         const shell = document.getElementById("cockpit-shell");
         if (isSwipeBlockedTarget(activeGesture.target, { rootEl: shell, direction: axis })) {
+          activeGesture.lock = "vertical";
+          return;
+        }
+        if (isPhoneViewport() && !state.mobileDetailOpen && state.mobileTab !== "messages") {
           activeGesture.lock = "vertical";
           return;
         }
@@ -5228,6 +5376,16 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     void refreshModelsCatalog({ refresh: false });
   }
   state.projects = boot.data.projects || [];
+  if (Array.isArray(boot.data.rooms)) state.rooms = boot.data.rooms;
+  if (Array.isArray(boot.data.botTemplates)) state.botTemplates = boot.data.botTemplates;
+  if (Array.isArray(boot.data.pendingQuestions)) state.pendingQuestions = boot.data.pendingQuestions;
+  if (boot.data.pendingQuestionCount !== undefined) {
+    state.pendingQuestionCount = Number(boot.data.pendingQuestionCount || 0);
+  }
+  if (boot.data.globalPolicy) state.globalPolicy = boot.data.globalPolicy;
+  if (initial && state.mobileTab === "automation") {
+    void loadAllRoomTriggersForAutomation();
+  }
   state.stats = boot.data.stats || null;
   state.hasMore = Boolean(boot.data.hasMore);
   state.nextOffset = Number(boot.data.nextOffset ?? (boot.data.sessions || []).length);
@@ -5658,6 +5816,10 @@ async function fetchSessionDetail(sessionId, opts = {}) {
   try {
     const qs = new URLSearchParams({ detail: sessionId, limit: String(limit) });
     if (knownVersion) qs.set("version", knownVersion);
+    const wantRawSegment = Boolean(
+      (typeof opts === "object" && opts.rawSegment) || state.rawSegmentViewBySession.has(sessionId)
+    );
+    if (wantRawSegment) qs.set("rawSegment", "1");
     const detail = await apiFetch(`/api/ui/sessions?${qs.toString()}`, {
       signal: ctl.signal,
     });
@@ -5951,6 +6113,14 @@ async function selectSessionById(id) {
   state.showDetailSkeleton = "";
 
   state.selectedId = id;
+  if (!state._keepingReturnToRoom) {
+    state.returnToRoomId = "";
+  }
+  state._keepingReturnToRoom = false;
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
+  state.roomMasterMenuOpen = false;
+  state.roomMentionOpen = false;
   state.openedSessions.add(id);
   state.hasUnreadBelow = false;
   state.tabletDrawerOpen = false;
@@ -8394,8 +8564,243 @@ async function handleLiveServerMessage(msg) {
     }
     return;
   }
+  if (
+    typeof msg.type === "string" &&
+    (msg.type.startsWith("room_") || msg.type === "bot_templates_updated")
+  ) {
+    void refreshRoomsList({ silent: true });
+    if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
+      void loadRoomDetailById(state.activeRoomId, { silent: true });
+    }
+    return;
+  }
+  if (msg.type === "question_created" || msg.type === "question_answered") {
+    if (msg.type === "question_created" && msg.question) {
+      const bridge = getMobileBridge();
+      if (bridge && typeof bridge.notify === "function") {
+        try {
+          bridge.notify(
+            String(msg.question.title || "Action Required"),
+            String(msg.question.contextSummary || msg.question.callerAgent || "Tap to answer"),
+            String(msg.question.sessionKey || msg.question.roomId || ""),
+            "ask_user"
+          );
+        } catch {}
+      }
+    }
+    void refreshPendingQuestions({ silent: true });
+    if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
+      void loadRoomDetailById(state.activeRoomId, { silent: true });
+    }
+    return;
+  }
+  if (msg.type === "global_policy_updated" && msg.policy) {
+    state.globalPolicy = msg.policy;
+    if (state.mobileTab === "me") {
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+  if (msg.type === "session_chain_updated") {
+    void refreshSessionsSlice({ background: true });
+    if (
+      state.selectedId &&
+      (state.selectedId === msg.prevSessionKey || state.selectedId === msg.nextSessionKey)
+    ) {
+      const targetId = msg.nextSessionKey || state.selectedId;
+      state.selectedId = targetId;
+      void fetchSessionDetail(targetId, { silent: true, forceFresh: true }).then((dRes) => {
+        if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === targetId) {
+          patchLiveRegions({ timelineChanged: true });
+        }
+      });
+    }
+    return;
+  }
   const reason = msg.type === "pulse" ? "pulse" : "event";
   await syncVisibleCockpitState({ reason });
+}
+
+async function refreshPendingQuestions({ silent = false } = {}) {
+  const res = await apiFetch("/api/ui/questions?limit=50");
+  if (!res.ok) return;
+  state.pendingQuestions = Array.isArray(res.data?.questions) ? res.data.questions : [];
+  state.pendingQuestionCount = Number(
+    res.data?.pendingCount ?? state.pendingQuestions.filter((q) => q.status === "pending").length
+  );
+  patchMobileBottomNavOnly();
+  if (state.mobileTab === "automation") {
+    patchSessionListOnly({ force: true });
+  }
+  if (state.activeRoomId && state.activeRoomDetail) {
+    patchDetailPaneOnly();
+  } else if (state.activeDetail) {
+    const permEl = document.getElementById("permission-region");
+    if (permEl) permEl.innerHTML = renderPermissionAndAskBannerMarkup(state.activeDetail);
+  }
+}
+
+async function loadAllRoomTriggersForAutomation() {
+  const rooms = Array.isArray(state.rooms) ? state.rooms : [];
+  for (const r of rooms.slice(0, 12)) {
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(r.id)}/triggers`);
+    if (res.ok && Array.isArray(res.data?.triggers)) {
+      state.allRoomsTriggers.set(r.id, res.data.triggers);
+    }
+  }
+  if (state.mobileTab === "automation") {
+    patchSessionListOnly({ force: true });
+  }
+}
+
+function patchMobileBottomNavOnly() {
+  const nav = document.getElementById("mobile-bottom-nav");
+  if (nav) {
+    const html = renderMobileBottomNavMarkup({
+      activeTab: state.mobileTab,
+      pendingQuestionCount: state.pendingQuestionCount,
+      copy: roomCopy(),
+      icons: ICONS,
+    });
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html.trim();
+    if (tmp.firstElementChild) {
+      nav.replaceWith(tmp.firstElementChild);
+    }
+  }
+  const rail = document.getElementById("desktop-left-rail");
+  if (rail) {
+    const html = renderDesktopLeftRailMarkup({
+      activeTab: state.mobileTab,
+      pendingQuestionCount: state.pendingQuestionCount,
+      copy: roomCopy(),
+      icons: ICONS,
+    });
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html.trim();
+    if (tmp.firstElementChild) {
+      rail.replaceWith(tmp.firstElementChild);
+    }
+  }
+}
+
+function handleBrandHomeTap() {
+  state.mobileTopMenuOpen = false;
+  state.mobileQuickAddOpen = false;
+  state.openCombo = "";
+  if (state.mobileDetailOpen) {
+    enterBackToListState({ useRender: false });
+    state.mobileTab = "messages";
+    render();
+    return;
+  }
+  if (isPhoneViewport() && state.mobileTab !== "messages") {
+    state.mobileTab = "messages";
+    render();
+    return;
+  }
+  state.deviceSelectorOpen = !state.deviceSelectorOpen;
+  patchDeviceSwitcherOnly();
+}
+
+window.__lmcpOnBrandHomeTap = handleBrandHomeTap;
+
+function roomCopy() {
+  return wbCopy().rooms || {};
+}
+
+async function refreshRoomsList({ silent = false } = {}) {
+  const res = await apiFetch("/api/ui/rooms");
+  if (!res.ok) return;
+  if (Array.isArray(res.data?.rooms)) state.rooms = res.data.rooms;
+  if (Array.isArray(res.data?.templates)) state.botTemplates = res.data.templates;
+  const scopeSlot = document.getElementById("room-scope-slot");
+  if (scopeSlot) {
+    scopeSlot.innerHTML = renderRoomScopeBarMarkup({
+      scope: state.listScope,
+      roomCount: state.rooms.length,
+      copy: roomCopy(),
+      icons: ICONS,
+    });
+  }
+  patchSessionListOnly({ force: true });
+  if (!silent && state.roomModal === "templates") {
+    render();
+  }
+}
+
+async function loadRoomDetailById(roomId, { silent = false } = {}) {
+  const cleanId = String(roomId || "").trim();
+  if (!cleanId) return null;
+  const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(cleanId)}`);
+  if (!res.ok) {
+    if (!silent) pushToast(res.data?.error || "Room load failed", true);
+    return null;
+  }
+  if (state.activeRoomId === cleanId) {
+    state.activeRoomDetail = {
+      room: res.data.room,
+      members: res.data.members || [],
+      messages: res.data.messages || [],
+      triggers: res.data.triggers || [],
+      activeChains: res.data.activeChains || [],
+    };
+    const idx = state.rooms.findIndex((r) => r.id === cleanId);
+    if (idx >= 0 && res.data.room) state.rooms[idx] = res.data.room;
+    else if (res.data.room) state.rooms.unshift(res.data.room);
+    patchDetailPaneOnly();
+    if (state.rightPanelOpen) patchRightPane();
+    patchSessionListOnly({ force: true });
+  }
+  return res.data;
+}
+
+async function selectRoomById(roomId) {
+  const cleanId = String(roomId || "").trim();
+  if (!cleanId) return;
+  state.activeRoomId = cleanId;
+  state.selectedId = "";
+  state.activeDetail = null;
+  state.returnToRoomId = "";
+  state.roomMasterMenuOpen = false;
+  state.roomMentionOpen = false;
+  state.tabletDrawerOpen = false;
+  state.mobileDetailOpen = true;
+  if (!state.activeRoomDetail || state.activeRoomDetail.room?.id !== cleanId) {
+    const summary = state.rooms.find((r) => r.id === cleanId);
+    state.activeRoomDetail = {
+      room: summary || { id: cleanId, title: cleanId },
+      members: [],
+      messages: [],
+      triggers: [],
+      activeChains: [],
+    };
+  }
+  render();
+  await loadRoomDetailById(cleanId);
+}
+
+function insertRoomMentionToken(token) {
+  const roomId = state.activeRoomId;
+  if (!roomId || !token) return;
+  const inp = document.getElementById("room-composer-input");
+  const cur = String(inp ? inp.value : state.roomDraftById.get(roomId) || "");
+  let next = "";
+  if (/(?:^|\s)@[^\s]*$/.test(cur)) {
+    next = cur.replace(/@[^\s]*$/, `${token} `);
+  } else {
+    next = `${cur}${cur && !/\s$/.test(cur) ? " " : ""}${token} `;
+  }
+  state.roomDraftById.set(roomId, next);
+  state.roomMentionOpen = false;
+  state.roomMentionQuery = "";
+  patchDetailPaneOnly();
+  const nextInp = document.getElementById("room-composer-input");
+  if (nextInp) {
+    nextInp.value = next;
+    nextInp.focus();
+    nextInp.setSelectionRange(next.length, next.length);
+  }
 }
 
 function closeActiveSocketsOnly() {
@@ -8990,7 +9395,48 @@ function renderComboListMarkup(kind) {
       state.modelsLoading && models.length === 0
         ? `<div class="combo-empty">${esc(UI_COPY.session.modelLoading || "Loading models...")}</div>`
         : "";
-    if (allItems.length === 0) {
+    const pendingHandoff = !isCreate ? getPendingHandoffTarget(state.activeDetail) : null;
+    const crossCandidates = !isCreate
+      ? getCrossEngineHandoffCandidates(engine).filter(
+          (c) =>
+            !q ||
+            c.label.toLowerCase().includes(q) ||
+            c.engine.toLowerCase().includes(q) ||
+            c.defaultModel.toLowerCase().includes(q) ||
+            c.defaultModelLabel.toLowerCase().includes(q)
+        )
+      : [];
+    const rc = typeof roomCopy === "function" ? roomCopy() : {};
+    const crossSectionHtml =
+      crossCandidates.length > 0
+        ? `
+          <div class="composer-cross-engine-section">
+            <div class="composer-cross-engine-head">
+              <span>${esc(rc.handoffSectionTag || "Switch Engine & Continue")}</span>
+              ${
+                pendingHandoff
+                  ? `<button type="button" class="btn btn-compact btn-ghost" data-action="clear-handoff-target">${esc(rc.handoffClearBtn || "Cancel")}</button>`
+                  : ""
+              }
+            </div>
+            ${crossCandidates
+              .map((c) => {
+                const isPicked = Boolean(pendingHandoff && pendingHandoff.engine === c.engine);
+                return `
+                  <button type="button" class="combo-item composer-cross-engine-item${isPicked ? " is-active" : ""}" data-action="pick-handoff-engine" data-engine="${esc(c.engine)}" data-model="${esc(c.defaultModel)}">
+                    <div class="combo-item-top">
+                      <span class="combo-item-name">↪ ${esc(c.label)}</span>
+                      <span class="combo-item-meta">${c.quotaPct ? `<span class="combo-item-badge">${esc(c.quotaPct)}</span>` : ""}${isPicked ? ICONS.check : ""}</span>
+                    </div>
+                    ${c.defaultModelLabel ? `<div class="combo-item-sub">${esc(c.defaultModelLabel)}</div>` : ""}
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        `
+        : "";
+    if (allItems.length === 0 && !crossSectionHtml) {
       return loadingRow || `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
     }
     const actionName = isCreate ? "pick-create-model" : "pick-composer-model";
@@ -8998,12 +9444,12 @@ function renderComboListMarkup(kind) {
       allItems
         .map(
           (it) => `
-          <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}${!curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
+          <button type="button" class="combo-item${!pendingHandoff && curVal === it.id ? " is-active" : ""}${!pendingHandoff && !curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
               ${
-                it.badge || curVal === it.id
-                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${curVal === it.id ? ICONS.check : ""}</span>`
+                it.badge || (!pendingHandoff && curVal === it.id)
+                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${!pendingHandoff && curVal === it.id ? ICONS.check : ""}</span>`
                   : ""
               }
             </div>
@@ -9011,7 +9457,9 @@ function renderComboListMarkup(kind) {
           </button>
         `
         )
-        .join("") + loadingRow
+        .join("") +
+      loadingRow +
+      crossSectionHtml
     );
   }
 
@@ -9379,45 +9827,56 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   });
   const fullTitle = s.title || UI_COPY.session.untitled;
   const isEditing = state.editingSessionId === s.id && state.editingSessionScope === "sidebar";
+  const engineShort = String(engineLabel(s.engine) || s.engine || "AI").slice(0, 2).toUpperCase();
+  const collabTarget = Array.isArray(s.collabNodes) && s.collabNodes.length > 0 ? s.collabNodes[0]?.target || s.collabNodes[0]?.label || "" : "";
+  const effectivePreview =
+    collabTarget && s.status === "running"
+      ? `${roomCopy().dispatchedPrefix || "▽ Dispatched to"} ${collabTarget}`
+      : previewText;
   return `
     <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
-      <div class="session-item-top">
-        <span class="session-engine-wrap">
-          ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
-          <span class="session-engine">${esc(engineLabel(s.engine))}</span>
-          ${hostBadge}
-          ${wtBadge}
-        </span>
-        <span class="session-item-top-right">
+      <div class="list-card-shell">
+        <span class="session-avatar" aria-hidden="true">${esc(engineShort)}</span>
+        <div class="list-card-main">
+          <div class="session-item-top">
+            <span class="session-engine-wrap">
+              ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
+              <span class="session-engine">${esc(engineLabel(s.engine))}</span>
+              ${hostBadge}
+              ${wtBadge}
+            </span>
+            <span class="session-item-top-right">
+              ${
+                !state.batchMode && !isEditing
+                  ? `<button type="button" class="session-inline-action-btn" data-action="start-rename-session" data-scope="sidebar" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>`
+                  : ""
+              }
+              <span class="status-pill ${stClass}">
+                <span class="status-dot"></span>
+                <span>${esc(statusLabel(s.status))}${esc(queueBadge)}</span>
+              </span>
+            </span>
+          </div>
           ${
-            !state.batchMode && !isEditing
-              ? `<button type="button" class="session-inline-action-btn" data-action="start-rename-session" data-scope="sidebar" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>`
-              : ""
+            isEditing
+              ? `
+                <div class="session-rename-box" data-action="noop-rename-box">
+                  <input type="text" class="session-rename-input" id="session-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
+                  <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
+                  <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
+                </div>
+              `
+              : `<div class="session-title" data-full-title="${esc(fullTitle)}" data-original-title="${esc(s.originalTitle || "")}">${esc(fullTitle)}</div>`
           }
-          <span class="status-pill ${stClass}">
-            <span class="status-dot"></span>
-            <span>${esc(statusLabel(s.status))}${esc(queueBadge)}</span>
-          </span>
-        </span>
-      </div>
-      ${
-        isEditing
-          ? `
-            <div class="session-rename-box" data-action="noop-rename-box">
-              <input type="text" class="session-rename-input" id="session-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
-              <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
-              <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
-            </div>
-          `
-          : `<div class="session-title" data-full-title="${esc(fullTitle)}" data-original-title="${esc(s.originalTitle || "")}">${esc(fullTitle)}</div>`
-      }
-      ${previewText ? `<div class="session-preview">${esc(previewText)}</div>` : ""}
-      <div class="session-meta-row">
-        <span class="session-meta-left">
-          ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
-          ${renderSessionCollabBadge(s, { UI_COPY })}
-        </span>
-        <span class="session-time">${esc(formatRelativeTime(s.updatedAt))}</span>
+          ${effectivePreview ? `<div class="session-preview">${esc(effectivePreview)}</div>` : ""}
+          <div class="session-meta-row">
+            <span class="session-meta-left">
+              ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
+              ${renderSessionCollabBadge(s, { UI_COPY })}
+            </span>
+            <span class="session-time">${esc(formatRelativeTime(s.updatedAt))}</span>
+          </div>
+        </div>
       </div>
     </div>
   `;
@@ -9445,11 +9904,66 @@ function renderSessionListSkeletonMarkup(count = 6) {
 }
 
 function renderSessionListMarkup() {
+  if (state.mobileTab !== "messages") {
+    if (state.mobileTab === "contacts") {
+      return renderMobileContactsTabMarkup({
+        devices: state.peersDevices || [],
+        engines: state.engines || [],
+        templates: state.botTemplates || [],
+        rooms: state.rooms || [],
+        activeDeviceId: state.activeDeviceId || state.deviceId || "",
+        serverName: state.serverName || "LocalMCP",
+        engineLabel,
+        copy: roomCopy(),
+        icons: ICONS,
+      });
+    }
+    if (state.mobileTab === "automation") {
+      return renderMobileAutomationTabMarkup({
+        questions: state.pendingQuestions || [],
+        questionDrafts: state.questionDrafts,
+        rooms: state.rooms || [],
+        triggersByRoom: state.allRoomsTriggers,
+        highlightedQuestionId: state.highlightedQuestionId || "",
+        copy: roomCopy(),
+        icons: ICONS,
+        formatRelativeTime,
+      });
+    }
+    if (state.mobileTab === "me") {
+      return renderMobileMeTabMarkup({
+        serverName: state.serverName || "LocalMCP",
+        deviceId: state.deviceId || "",
+        policy: state.globalPolicy,
+        policyDraft: state.policyDraft,
+        isAndroid: isEmbeddedAndroidShell(),
+        appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup() : "",
+        themeMode: state.themeMode || "auto",
+        langPref: localStorage.getItem("lmcp_ui_lang") || "auto",
+        copy: roomCopy(),
+        wbCopy: wbCopy(),
+        icons: ICONS,
+      });
+    }
+  }
+  const roomsHtml = renderRoomsListSectionMarkup({
+    rooms: state.rooms,
+    activeRoomId: state.activeRoomId,
+    scope: state.listScope,
+    searchQuery: state.searchQuery,
+    formatRelativeTime,
+    copy: roomCopy(),
+    icons: ICONS,
+  });
+  if (state.listScope === "groups") {
+    return roomsHtml;
+  }
   if (state.listLoading && state.sessions.length === 0) {
-    return renderSessionListSkeletonMarkup(6);
+    return roomsHtml + renderSessionListSkeletonMarkup(6);
   }
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0) {
+    if (roomsHtml) return roomsHtml;
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.emptyTitle)}</div>
@@ -9556,13 +10070,15 @@ function renderSessionListMarkup() {
         `;
       })
       .join("");
-    return sentinelNeeded
+    const finalProjHtml = sentinelNeeded
       ? `${groupHtml}<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
       : groupHtml;
+    return roomsHtml + finalProjHtml;
   }
 
   const filtered = getFilteredSessions();
   if (filtered.length === 0) {
+    if (roomsHtml) return roomsHtml;
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
@@ -9591,7 +10107,7 @@ function renderSessionListMarkup() {
       ? `<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
       : "";
 
-  return visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn;
+  return roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn;
 }
 
 function renderProcessGroupMarkup(detailId, group, idx) {
@@ -9612,16 +10128,56 @@ function renderProcessGroupMarkup(detailId, group, idx) {
 
 function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   if (!item) return "";
+  if (item.kind === "handoff_divider") {
+    const nextEng = String(item.toEngine || item.nextEngine || "").trim();
+    const nextEngLabel = engineLabel(nextEng);
+    const nextModel = String(item.toModel || item.nextModel || "").trim();
+    const nextModelLabel = nextModel ? modelDisplayLabel(nextEng, nextModel) : "";
+    const targetStr = nextModelLabel ? `${nextEngLabel} · ${nextModelLabel}` : nextEngLabel;
+    const label = String(roomCopy().handoffDividerTpl || "Switched to {target}").replace(
+      "{target}",
+      targetStr || "Next Agent"
+    );
+    const segKey = String(item.toSessionKey || item.nextSessionKey || "").trim();
+    return `
+      <div class="handoff-divider-row" data-turn-seq="${esc(item.seq ?? "")}" data-handoff-id="${esc(item.handoffId || "")}">
+        <span class="handoff-divider-line" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="handoff-divider-btn"
+          data-action="inspect-handoff-segment"
+          data-segment-key="${esc(segKey)}"
+          data-handoff-id="${esc(item.handoffId || "")}"
+          title="${esc(roomCopy().handoffInspectSegment || "Inspect Segment")}"
+        >
+          <span class="handoff-divider-tag">↪</span>
+          <span>${esc(label)}</span>
+        </button>
+        <span class="handoff-divider-line" aria-hidden="true"></span>
+      </div>
+    `;
+  }
   if (item.kind === "process_group" || item.kind === "tool_group") {
     return renderProcessGroupMarkup(detailId, item, idx);
   }
   if (item.kind === "user") {
     const rel = formatRelativeTime(item.time);
     const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel });
+    const stripped = stripLeadingHandoffShortcutUi(item.text);
+    const displayText = stripped.text || String(item.text || "");
+    const handoffShort = String(item.handoffShortId || stripped.shortId || "").trim();
+    const handoffTagHtml = handoffShort
+      ? `<div class="turn-handoff-tag"><span>↪ @handoff/${esc(handoffShort)}</span><span>·</span><span>${esc(roomCopy().handoffContextBadge || "Prior context")}</span></div>`
+      : "";
     const isOpt = Boolean(item._optimistic);
     const isOptFailed = Boolean(isOpt && item._optimisticStatus === "failed");
     const optId = String(item._optimisticId || "");
     const optErr = String(item._optimisticError || "").trim();
+    const canQuotaRescue = Boolean(
+      isOptFailed &&
+        isQuotaOrRateLimitError(optErr) &&
+        getCrossEngineHandoffCandidates(state.activeDetail?.engine || "").length > 0
+    );
     const sendStatusHtml = isOptFailed
       ? `<span class="turn-optimistic-badge is-failed">${esc(wbCopy().sendFailedStatus || UI_COPY.session.sendFailed || "Failed")}</span>`
       : isOpt
@@ -9632,7 +10188,12 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         <div class="turn-failed-card" role="alert" data-opt-id="${esc(optId)}">
           <div class="turn-failed-reason">${esc(optErr || wbCopy().taskInterruptedFallback || "Task interrupted before delivery")}</div>
           <div class="turn-failed-actions">
-            <button type="button" class="btn btn-compact btn-gold" data-action="retry-optimistic-msg" data-opt-id="${esc(optId)}">${ICONS.refresh}<span>${esc(wbCopy().retrySendBtn || "Retry")}</span></button>
+            ${
+              canQuotaRescue
+                ? `<button type="button" class="btn btn-compact btn-gold turn-quota-rescue-btn" data-action="open-quota-handoff-picker" data-restore-prompt="${esc(displayText)}">${ICONS.cpu}<span>${esc(roomCopy().handoffQuotaRescueBtn || "Continue on another agent")}</span></button>`
+                : ""
+            }
+            <button type="button" class="btn btn-compact ${canQuotaRescue ? "btn-ghost" : "btn-gold"}" data-action="retry-optimistic-msg" data-opt-id="${esc(optId)}">${ICONS.refresh}<span>${esc(wbCopy().retrySendBtn || "Retry")}</span></button>
             <button type="button" class="btn btn-compact btn-ghost" data-action="restore-optimistic-draft" data-opt-id="${esc(optId)}">${ICONS.fileEdit}<span>${esc(wbCopy().restoreToInputBtn || "Back to input")}</span></button>
             <button type="button" class="btn btn-compact btn-icon btn-ghost" data-action="dismiss-optimistic-msg" data-opt-id="${esc(optId)}" title="${esc(wbCopy().dismissFailedBtn || "Dismiss")}" aria-label="${esc(wbCopy().dismissFailedBtn || "Dismiss")}">${ICONS.close}</button>
           </div>
@@ -9642,12 +10203,13 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     return `
       <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
-        <div class="turn-user-bubble">${esc(item.text)}</div>
+        ${handoffTagHtml}
+        <div class="turn-user-bubble">${esc(displayText)}</div>
         ${failedCardHtml}
         <div class="turn-foot">
           ${sendStatusHtml}
           ${rel ? `<span>${esc(rel)}</span>` : ""}
-          <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
+          <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(displayText)}">
             ${ICONS.copy}
             <span>${esc(UI_COPY.session.copyText)}</span>
           </button>
@@ -9666,9 +10228,23 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       itemsLen > 0 &&
       idx === itemsLen - 1
   );
+  const showAssistantQuotaRescue = Boolean(
+    !item.isStageReply &&
+      isQuotaOrRateLimitError(item.text) &&
+      getCrossEngineHandoffCandidates(state.activeDetail?.engine || "").length > 0
+  );
   return `
     <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}${isStreamingTail ? " is-streaming" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-md-sig="${esc(mdSig)}">
       ${mdHtml}
+      ${
+        showAssistantQuotaRescue
+          ? `<div class="turn-quota-rescue-bar">
+              <button type="button" class="btn btn-compact btn-gold turn-quota-rescue-btn" data-action="open-quota-handoff-picker">
+                ${ICONS.cpu}<span>${esc(roomCopy().handoffQuotaRescueBtn || "Continue on another agent")}</span>
+              </button>
+            </div>`
+          : ""
+      }
       ${
         !item.isStageReply
           ? `<div class="turn-foot">
@@ -9813,7 +10389,14 @@ function renderTimelineErrorBarMarkup(detail) {
   if (items.some((it) => it?._optimistic && it?._optimisticStatus === "failed")) {
     return "";
   }
-  return `<div class="timeline-error-bar" role="alert" data-err-sig="${esc(hashTextFnv1a(errMsg))}"><span class="timeline-error-dot" aria-hidden="true"></span><span class="timeline-error-text">${esc(errMsg)}</span></div>`;
+  const canQuotaRescue = Boolean(
+    isQuotaOrRateLimitError(errMsg) &&
+      getCrossEngineHandoffCandidates(detail.engine || "").length > 0
+  );
+  const rescueBtnHtml = canQuotaRescue
+    ? `<button type="button" class="btn btn-compact btn-gold turn-quota-rescue-btn" data-action="open-quota-handoff-picker">${ICONS.cpu}<span>${esc(roomCopy().handoffQuotaRescueBtn || "Continue on another agent")}</span></button>`
+    : "";
+  return `<div class="timeline-error-bar${canQuotaRescue ? " has-rescue" : ""}" role="alert" data-err-sig="${esc(hashTextFnv1a(errMsg))}"><span class="timeline-error-dot" aria-hidden="true"></span><span class="timeline-error-text">${esc(errMsg)}</span>${rescueBtnHtml}</div>`;
 }
 
 function buildAskCardMarkupForDetail(detail) {
@@ -9834,6 +10417,9 @@ function renderTimelineMarkup(detail) {
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   const askCardHtml = buildAskCardMarkupForDetail(detail);
   const errorBarHtml = renderTimelineErrorBarMarkup(detail);
+  const rawSegBannerHtml = state.rawSegmentViewBySession.has(detail.id)
+    ? `<div class="handoff-raw-banner"><span>${esc(roomCopy().handoffRawBanner || "Viewing individual session segment")}</span><button type="button" class="btn btn-compact btn-gold" data-action="return-handoff-chain">${esc(roomCopy().handoffReturnChain || "Back to Merged Thread")}</button></div>`
+    : "";
   if (state.showDetailSkeleton === detail.id && items.length === 0) {
     return renderTimelineSkeletonMarkup();
   }
@@ -9841,9 +10427,9 @@ function renderTimelineMarkup(detail) {
     if (state.loadingDetailFor === detail.id) {
       return "";
     }
-    if (askCardHtml || errorBarHtml || detail.status === "running") {
+    if (askCardHtml || errorBarHtml || rawSegBannerHtml || detail.status === "running") {
       const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
-      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
+      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${rawSegBannerHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
     }
     const emptyHint = resolveTimelineEmptyHint(detail, {
       copy: UI_COPY,
@@ -9862,7 +10448,7 @@ function renderTimelineMarkup(detail) {
   const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
   const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
 
-  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
+  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${rawSegBannerHtml}${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
 }
 
 function renderPermissionBannerMarkup(detail) {
@@ -10641,7 +11227,8 @@ function renderComposerEffortSegmentedMarkup(detail) {
 function renderComposerModelPopoverMarkup(detail) {
   if (state.openCombo !== "composer-model" || !detail?.engine) return "";
   const ms = resolveComposerModelState(detail);
-  if (!ms.hasModels && !ms.showEffort) return "";
+  const hasCross = getCrossEngineHandoffCandidates(detail.engine).length > 0;
+  if (!ms.hasModels && !ms.showEffort && !hasCross) return "";
   return `
     <div class="combo-popover composer-popover" data-combo-popover="composer-model">
       <div class="composer-popover-head">
@@ -10659,23 +11246,35 @@ function renderComposerModelPopoverMarkup(detail) {
 function renderComposerModelSelectorsMarkup(detail) {
   if (!detail?.engine) return "";
   const ms = resolveComposerModelState(detail);
-  if (!ms.hasModels && !ms.showEffort) return "";
-  const isCustom = Boolean(ms.savedModel || ms.curEffort);
-  const titleParts = [
-    `${UI_COPY.session.modelLabel || "Model"}: ${ms.activeModelLabel}`,
-    ms.showEffort && ms.effectiveEffort ? `${UI_COPY.session.effortLabel || "Reasoning"}: ${effortDisplayLabel(ms.effectiveEffort)}` : "",
-  ].filter(Boolean);
+  const hasCross = getCrossEngineHandoffCandidates(detail.engine).length > 0;
+  if (!ms.hasModels && !ms.showEffort && !hasCross) return "";
+  const pendingHandoff = getPendingHandoffTarget(detail);
+  const isCustom = Boolean(pendingHandoff || ms.savedModel || ms.curEffort);
+  const handoffModelLabel = pendingHandoff?.model
+    ? modelDisplayLabel(pendingHandoff.engine, pendingHandoff.model)
+    : "";
+  const displayTrigger = pendingHandoff
+    ? `↪ ${engineLabel(pendingHandoff.engine)}${handoffModelLabel ? ` · ${handoffModelLabel}` : ""}`
+    : ms.triggerText;
+  const titleParts = pendingHandoff
+    ? [`${roomCopy().handoffArmedPrefix || "Handoff"}: ${displayTrigger}`]
+    : [
+        `${UI_COPY.session.modelLabel || "Model"}: ${ms.activeModelLabel}`,
+        ms.showEffort && ms.effectiveEffort
+          ? `${UI_COPY.session.effortLabel || "Reasoning"}: ${effortDisplayLabel(ms.effectiveEffort)}`
+          : "",
+      ].filter(Boolean);
 
   return `
     <button
       type="button"
-      class="composer-tool-btn composer-model-btn${state.openCombo === "composer-model" || isCustom ? " is-active" : ""}"
+      class="composer-tool-btn composer-model-btn${state.openCombo === "composer-model" || isCustom ? " is-active" : ""}${pendingHandoff ? " is-handoff-armed" : ""}"
       data-action="toggle-combo"
       data-combo="composer-model"
       title="${esc(titleParts.join(" · "))}"
     >
       ${ICONS.cpu}
-      <span class="composer-model-btn-text">${esc(ms.triggerText)}</span>
+      <span class="composer-model-btn-text">${esc(displayTrigger)}</span>
       <span class="composer-btn-caret">${ICONS.chevronDown}</span>
     </button>
   `;
@@ -10747,6 +11346,11 @@ function renderDetailHeaderInnerMarkup(detail) {
           ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
           : ""
       }
+      ${
+        state.returnToRoomId
+          ? `<button type="button" class="btn btn-compact room-return-btn" data-action="room-return-from-drilldown">${ICONS.back}<span>${esc(roomCopy().returnToRoomBtn || "Back to Room")}</span></button>`
+          : ""
+      }
       <div class="detail-heading-wrap">
         ${
           state.editingSessionId === detail.id && state.editingSessionScope === "header"
@@ -10792,8 +11396,53 @@ function renderDetailHeaderInnerMarkup(detail) {
 }
 
 function renderDetailPaneMarkup() {
-  const detail = state.activeDetail;
   const topProgressHtml = '<div class="lmcp-top-progress" aria-hidden="true"></div>';
+  if (state.activeRoomId && state.activeRoomDetail) {
+    const rCopy = roomCopy();
+    const headerHtml = renderRoomHeaderMarkup({
+      detail: state.activeRoomDetail,
+      rightPanelOpen: state.rightPanelOpen,
+      pcSidebarCollapsed: state.pcSidebarCollapsed,
+      masterMenuOpen: state.roomMasterMenuOpen,
+      killing: state.roomKilling,
+      copy: rCopy,
+      navCopy: UI_COPY.nav || {},
+      wbCopy: wbCopy(),
+      icons: ICONS,
+    });
+    const timelineHtml = renderRoomTimelineMarkup({
+      detail: state.activeRoomDetail,
+      pendingQuestions: state.pendingQuestions,
+      questionDrafts: state.questionDrafts,
+      copy: rCopy,
+      icons: ICONS,
+      formatRelativeTime,
+    });
+    const composerHtml = renderRoomComposerMarkup({
+      detail: state.activeRoomDetail,
+      draft: state.roomDraftById.get(state.activeRoomId) || "",
+      sending: state.roomSending,
+      mentionOpen: state.roomMentionOpen,
+      mentionQuery: state.roomMentionQuery,
+      copy: rCopy,
+      icons: ICONS,
+    });
+    return `
+      ${topProgressHtml}
+      <div class="detail-header room-detail-header" id="detail-header-region" data-header-sig="${esc(hashTextFnv1a(headerHtml))}">
+        ${headerHtml}
+      </div>
+      <div class="timeline-stage">
+        <div class="timeline-scroll" id="timeline-region">
+          ${timelineHtml}
+        </div>
+      </div>
+      <div class="composer-wrap room-composer-wrap" id="composer-region">
+        ${composerHtml}
+      </div>
+    `;
+  }
+  const detail = state.activeDetail;
   if (!detail) {
     const emptyHeaderHtml = renderDetailHeaderInnerMarkup(null);
     return `
@@ -10893,7 +11542,7 @@ function renderDetailPaneMarkup() {
     `;
   }
 
-  const permissionHtml = renderPermissionBannerMarkup(detail);
+  const permissionHtml = renderPermissionAndAskBannerMarkup(detail);
   const headerHtml = renderDetailHeaderInnerMarkup(detail);
 
   return `
@@ -10916,6 +11565,26 @@ function renderDetailPaneMarkup() {
       ${composerHtml}
     </div>
   `;
+}
+
+function renderPermissionAndAskBannerMarkup(detail) {
+  const baseHtml = renderPermissionBannerMarkup(detail);
+  if (!detail?.id) return baseHtml;
+  const matching = (state.pendingQuestions || []).filter(
+    (q) => q && q.status === "pending" && q.sessionKey && q.sessionKey === detail.id
+  );
+  if (matching.length === 0) return baseHtml;
+  const askHtml = matching
+    .map((q) =>
+      renderAskUserQuestionCardMarkup(q, {
+        draft: state.questionDrafts.get(q.id) || null,
+        copy: roomCopy(),
+        icons: ICONS,
+        formatRelativeTime,
+      })
+    )
+    .join("");
+  return baseHtml + askHtml;
 }
 
 function renderDelimitedTableMarkup(text, fileName, wb) {
@@ -11551,6 +12220,15 @@ function renderRightShellMarkup() {
 }
 
 function renderRightPaneMarkup() {
+  if (state.activeRoomId && state.activeRoomDetail) {
+    return renderRoomRightPaneMarkup({
+      detail: state.activeRoomDetail,
+      roomTab: state.roomRightTab,
+      copy: roomCopy(),
+      wbCopy: wbCopy(),
+      icons: ICONS,
+    });
+  }
   const wb = wbCopy();
   const bodyHtml =
     state.rightTab === "diff"
@@ -12696,6 +13374,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
 
   const matchesItemKind = (el, kind) => {
     if (!el) return false;
+    if (kind === "handoff_divider") return el.classList.contains("handoff-divider-row");
     if (kind === "user") return el.classList.contains("turn-user");
     if (kind === "assistant") return el.classList.contains("turn-assistant");
     if (kind === "process_group" || kind === "tool_group") return el.classList.contains("process-group");
@@ -12785,10 +13464,11 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
         }
       } else {
         const bubble = existingEl.querySelector(".turn-user-bubble");
-        if (bubble && bubble.textContent !== String(item.text || "") && !hasActiveSelectionInside(existingEl)) {
-          bubble.textContent = String(item.text || "");
+        const cleanUserText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
+        if (bubble && bubble.textContent !== cleanUserText && !hasActiveSelectionInside(existingEl)) {
+          bubble.textContent = cleanUserText;
           const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
-          if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
+          if (copyBtn) copyBtn.dataset.copy = cleanUserText;
         }
       }
     }
@@ -13820,9 +14500,14 @@ function getPeerLinkLabel(dev, pCopy) {
 }
 
 function renderDeviceSwitcherMarkup() {
-  if (!hasMultiDeviceSwitcher()) return "";
+  const multi = hasMultiDeviceSwitcher();
+  if (!multi && !state.deviceSelectorOpen) return "";
   const pCopy = wbCopy().peers || {};
-  const devices = state.peersDevices || [];
+  const rawDevices = state.peersDevices || [];
+  const devices =
+    rawDevices.length > 0
+      ? rawDevices
+      : [{ deviceId: state.deviceId || "local", alias: state.serverName || "LocalMCP", isSelf: true, online: true }];
   const activeDev = getActiveDeviceRecord() || devices[0];
   const activeName = activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "";
   const activeOnline = Boolean(activeDev?.isSelf || activeDev?.online || activeDev?.status === "online");
@@ -14075,6 +14760,9 @@ if (typeof window !== "undefined") {
 }
 
 function renderModalsMarkup() {
+  if (state.roomModal) {
+    return renderRoomModalsMarkup({ state, copy: roomCopy(), icons: ICONS });
+  }
   if (state.showAppInstallModal) {
     const wb = wbCopy();
     const inAppBrowser = isAndroidInAppBrowser();
@@ -14644,13 +15332,30 @@ function render({ skipHistorySync = false } = {}) {
           ${renderOpenInAppButtonMarkup("topbar-open-app-btn")}
           ${
             state.capabilities?.agents
-              ? `<button type="button" class="btn btn-gold" data-action="open-create">
+              ? `<button type="button" class="btn btn-gold desktop-only-create-btn" data-action="open-create">
                   ${ICONS.plus}
                   <span class="btn-label-desktop">${esc(UI_COPY.nav.newSession)}</span>
                   <span class="mobile-only-btn">${esc(UI_COPY.nav.newSessionShort)}</span>
                 </button>`
               : ""
           }
+          <div class="mobile-quick-add-wrap" data-combo-root="mobile-quick-add">
+            <button
+              type="button"
+              class="btn btn-icon btn-gold mobile-quick-add-btn${state.mobileQuickAddOpen ? " is-open" : ""}"
+              data-action="toggle-mobile-quick-add"
+              title="${esc(roomCopy().quickAddTitle || "Quick Actions")}"
+              aria-label="${esc(roomCopy().quickAddTitle || "Quick Actions")}"
+              aria-expanded="${state.mobileQuickAddOpen ? "true" : "false"}"
+            >${ICONS.plus}</button>
+            ${renderMobileQuickAddPopoverMarkup({
+              open: state.mobileQuickAddOpen,
+              isAndroid: isEmbeddedAndroidShell(),
+              batchMode: state.batchMode,
+              copy: roomCopy(),
+              icons: ICONS,
+            })}
+          </div>
           <button type="button" class="btn btn-icon-mobile desktop-topbar-action" data-action="open-quota" title="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
             ${ICONS.gauge}
             <span class="btn-label-desktop">${esc(UI_COPY.session.quotaBtn || "Quota")}</span>
@@ -14727,114 +15432,133 @@ function render({ skipHistorySync = false } = {}) {
 
       <div id="cockpit-body" class="${bodyClasses}" style="--left-w:${getEffectivePaneWidths().left}px;--right-w:${getEffectivePaneWidths().right}px;">
         <div class="drawer-backdrop" data-action="close-drawers"></div>
-        <aside class="session-pane${state.listLoading || state.listFetching || state.loadingMore || state.loadingProjectKey ? " is-top-loading" : ""}">
+        <aside class="session-pane${state.listLoading || state.listFetching || state.loadingMore || state.loadingProjectKey ? " is-top-loading" : ""}${state.mobileTab !== "messages" ? " is-mobile-non-messages-tab" : ""}${state.batchMode ? " is-batch-mode" : ""}">
           <div class="lmcp-top-progress" aria-hidden="true"></div>
-          <div class="pane-kicker hg-hatch">
-            <span class="pane-kicker-tag">[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
-            <div class="pane-kicker-right">
-              <span id="session-count-region" class="pane-kicker-count">${esc(getSessionCountLabel())}</span>
-              <button
-                type="button"
-                id="list-pause-btn"
-                class="pane-kicker-btn pane-kicker-icon-btn${state.listRefreshPaused ? " is-active" : ""}"
-                data-action="toggle-list-pause"
-                title="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
-                aria-label="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
-              >${state.listRefreshPaused ? ICONS.play : ICONS.pause}</button>
-              <button
-                type="button"
-                class="pane-kicker-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
-                data-action="toggle-batch-mode"
-              >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
+          <div class="session-pane-layout">
+            ${renderDesktopLeftRailMarkup({
+              activeTab: state.mobileTab,
+              pendingQuestionCount: state.pendingQuestionCount,
+              copy: roomCopy(),
+              icons: ICONS,
+            })}
+            <div class="session-pane-body">
+              <div class="pane-kicker hg-hatch">
+                <span class="pane-kicker-tag">[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
+                <div class="pane-kicker-right">
+                  <span id="session-count-region" class="pane-kicker-count">${esc(getSessionCountLabel())}</span>
+                  <button
+                    type="button"
+                    id="list-pause-btn"
+                    class="pane-kicker-btn pane-kicker-icon-btn${state.listRefreshPaused ? " is-active" : ""}"
+                    data-action="toggle-list-pause"
+                    title="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
+                    aria-label="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
+                  >${state.listRefreshPaused ? ICONS.play : ICONS.pause}</button>
+                  <button
+                    type="button"
+                    class="pane-kicker-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
+                    data-action="toggle-batch-mode"
+                  >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
+                </div>
+              </div>
+              <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
+              ${renderActivePeerBannerMarkup()}
+              <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
+              <div class="filter-bar">
+                <div id="room-scope-slot">${renderRoomScopeBarMarkup({ scope: state.listScope, roomCount: state.rooms.length, copy: roomCopy(), icons: ICONS })}</div>
+                <div class="search-filter-row">
+                  <div class="search-box">
+                    <span class="search-icon">${ICONS.search}</span>
+                    <input
+                      type="search"
+                      id="session-search-input"
+                      class="search-input"
+                      value="${esc(state.searchQuery)}"
+                      placeholder="${esc(UI_COPY.nav.searchPlaceholder)}"
+                      autocomplete="off"
+                    />
+                    <button
+                      type="button"
+                      id="session-search-clear"
+                      class="search-clear"
+                      data-action="clear-search"
+                      aria-label="${esc(UI_COPY.nav.clearSearch)}"
+                      ${state.searchQuery ? "" : "hidden"}
+                    >${ICONS.close}</button>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn mobile-filter-toggle-btn${state.mobileFilterExpanded || activeFilterCount > 0 ? " is-active" : ""}"
+                    data-action="toggle-mobile-filters"
+                    title="${esc(wb.filterToggleLabel || "Filters")}"
+                    aria-expanded="${state.mobileFilterExpanded ? "true" : "false"}"
+                  >
+                    ${ICONS.sliders}
+                    ${activeFilterCount > 0 ? `<span class="mobile-filter-badge">${activeFilterCount}</span>` : ""}
+                  </button>
+                </div>
+                <div class="mobile-filter-drawer${state.mobileFilterExpanded ? " is-open" : ""}" id="mobile-filter-drawer">
+                  <div id="filter-combos-region">
+                    ${renderFilterCombosMarkup()}
+                  </div>
+                  <div class="mobile-filter-drawer-actions">
+                    <label class="toggle-filter">
+                      <input type="checkbox" data-action="toggle-running-only-mobile" ${state.runningOnly ? "checked" : ""} />
+                      <span>${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
+                    </label>
+                    <div class="view-switch" role="group">
+                      <button type="button" class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}" data-action="set-session-view" data-view="projects">${esc(wbCopy().viewByProject || "Projects")}</button>
+                      <button type="button" class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}" data-action="set-session-view" data-view="recent">${esc(wbCopy().viewByRecent || "Recent")}</button>
+                    </div>
+                    <button
+                      type="button"
+                      class="pane-kicker-btn${state.batchMode ? " is-active" : ""}"
+                      data-action="toggle-batch-mode"
+                    >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
+                    ${
+                      state.hiddenSessionIds.size > 0
+                        ? `<button type="button" class="btn btn-ghost restore-hidden-btn" data-action="batch-unhide-all">${esc(
+                            (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
+                          )}</button>`
+                        : ""
+                    }
+                  </div>
+                </div>
+                <div class="filter-subrow">
+                  <label class="toggle-filter">
+                    <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
+                    <span class="toggle-filter-label-desktop">${esc(UI_COPY.nav.runningOnly)}</span>
+                    <span class="toggle-filter-label-mobile">${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
+                  </label>
+                  ${
+                    state.hiddenSessionIds.size > 0
+                      ? `<button type="button" class="btn btn-ghost restore-hidden-btn desktop-only-restore-btn" data-action="batch-unhide-all">${esc(
+                          (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
+                        )}</button>`
+                      : ""
+                  }
+                  <div class="view-switch" role="group">
+                    <button
+                      type="button"
+                      class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}"
+                      data-action="set-session-view"
+                      data-view="projects"
+                    >${esc(wbCopy().viewByProject || "Projects")}</button>
+                    <button
+                      type="button"
+                      class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}"
+                      data-action="set-session-view"
+                      data-view="recent"
+                    >${esc(wbCopy().viewByRecent || "Recent")}</button>
+                  </div>
+                </div>
+              </div>
+              <div class="session-list" id="session-list-region">
+                ${renderSessionListMarkup()}
+              </div>
+              ${renderBatchBarMarkup()}
             </div>
           </div>
-          <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
-          ${renderActivePeerBannerMarkup()}
-          <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
-          <div class="filter-bar">
-            <div class="search-filter-row">
-              <div class="search-box">
-                <span class="search-icon">${ICONS.search}</span>
-                <input
-                  type="search"
-                  id="session-search-input"
-                  class="search-input"
-                  value="${esc(state.searchQuery)}"
-                  placeholder="${esc(UI_COPY.nav.searchPlaceholder)}"
-                  autocomplete="off"
-                />
-                <button
-                  type="button"
-                  id="session-search-clear"
-                  class="search-clear"
-                  data-action="clear-search"
-                  aria-label="${esc(UI_COPY.nav.clearSearch)}"
-                  ${state.searchQuery ? "" : "hidden"}
-                >${ICONS.close}</button>
-              </div>
-              <button
-                type="button"
-                class="btn mobile-filter-toggle-btn${state.mobileFilterExpanded || activeFilterCount > 0 ? " is-active" : ""}"
-                data-action="toggle-mobile-filters"
-                title="${esc(wb.filterToggleLabel || "Filters")}"
-                aria-expanded="${state.mobileFilterExpanded ? "true" : "false"}"
-              >
-                ${ICONS.sliders}
-                ${activeFilterCount > 0 ? `<span class="mobile-filter-badge">${activeFilterCount}</span>` : ""}
-              </button>
-            </div>
-            <div class="mobile-filter-drawer${state.mobileFilterExpanded ? " is-open" : ""}" id="mobile-filter-drawer">
-              <div id="filter-combos-region">
-                ${renderFilterCombosMarkup()}
-              </div>
-              <div class="mobile-filter-drawer-actions">
-                <button
-                  type="button"
-                  class="pane-kicker-btn${state.batchMode ? " is-active" : ""}"
-                  data-action="toggle-batch-mode"
-                >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
-                ${
-                  state.hiddenSessionIds.size > 0
-                    ? `<button type="button" class="btn btn-ghost restore-hidden-btn" data-action="batch-unhide-all">${esc(
-                        (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
-                      )}</button>`
-                    : ""
-                }
-              </div>
-            </div>
-            <div class="filter-subrow">
-              <label class="toggle-filter">
-                <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
-                <span class="toggle-filter-label-desktop">${esc(UI_COPY.nav.runningOnly)}</span>
-                <span class="toggle-filter-label-mobile">${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
-              </label>
-              ${
-                state.hiddenSessionIds.size > 0
-                  ? `<button type="button" class="btn btn-ghost restore-hidden-btn desktop-only-restore-btn" data-action="batch-unhide-all">${esc(
-                      (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
-                    )}</button>`
-                  : ""
-              }
-              <div class="view-switch" role="group">
-                <button
-                  type="button"
-                  class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}"
-                  data-action="set-session-view"
-                  data-view="projects"
-                >${esc(wbCopy().viewByProject || "Projects")}</button>
-                <button
-                  type="button"
-                  class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}"
-                  data-action="set-session-view"
-                  data-view="recent"
-                >${esc(wbCopy().viewByRecent || "Recent")}</button>
-              </div>
-            </div>
-          </div>
-          <div class="session-list" id="session-list-region">
-            ${renderSessionListMarkup()}
-          </div>
-          ${renderBatchBarMarkup()}
         </aside>
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
@@ -14849,6 +15573,12 @@ function render({ skipHistorySync = false } = {}) {
           ${state.rightPanelOpen ? renderRightPaneMarkup() : ""}
         </aside>
       </div>
+      ${renderMobileBottomNavMarkup({
+        activeTab: state.mobileTab,
+        pendingQuestionCount: state.pendingQuestionCount,
+        copy: roomCopy(),
+        icons: ICONS,
+      })}
       ${renderMobileAppHandoffBarMarkup()}
     </div>
     <button type="button" id="quote-float-btn" class="quote-float-btn" data-action="quote-selection" hidden>
@@ -15133,6 +15863,12 @@ document.addEventListener("focusin", (e) => {
 // Event delegation
 document.addEventListener("click", async (e) => {
   const clickTarget = e.target instanceof Element ? e.target : null;
+  const brandHomeEl = clickTarget?.closest?.("a.brand-home-link");
+  if (brandHomeEl && (isEmbeddedAndroidShell() || isPhoneViewport())) {
+    e.preventDefault();
+    handleBrandHomeTap();
+    return;
+  }
   const rawAnchor = clickTarget?.closest?.("a.md-link");
   if (rawAnchor) {
     const hrefAttr = rawAnchor.getAttribute("href") || "";
@@ -15162,6 +15898,15 @@ document.addEventListener("click", async (e) => {
   if (state.deviceSelectorOpen && !clickTarget?.closest('[data-combo-root="device-switcher"]')) {
     state.deviceSelectorOpen = false;
     patchDeviceSwitcherOnly();
+  }
+  if (state.mobileQuickAddOpen && !clickTarget?.closest('[data-combo-root="mobile-quick-add"]')) {
+    state.mobileQuickAddOpen = false;
+    document.querySelector(".mobile-quick-add-popover")?.remove();
+    const qaBtn = document.querySelector('[data-action="toggle-mobile-quick-add"]');
+    if (qaBtn) {
+      qaBtn.classList.remove("is-open");
+      qaBtn.setAttribute("aria-expanded", "false");
+    }
   }
   if (state.mobileTopMenuOpen && !clickTarget?.closest('[data-combo-root="topbar-more"]')) {
     state.mobileTopMenuOpen = false;
@@ -15210,6 +15955,381 @@ document.addEventListener("click", async (e) => {
   }
   if (state.deviceSelectorOpen && action !== "toggle-device-switcher") {
     state.deviceSelectorOpen = false;
+  }
+  if (state.mobileQuickAddOpen && action !== "toggle-mobile-quick-add") {
+    state.mobileQuickAddOpen = false;
+  }
+  if (state.roomMasterMenuOpen && !action.startsWith("room-")) {
+    state.roomMasterMenuOpen = false;
+  }
+
+  if (action === "toggle-mobile-quick-add") {
+    state.mobileQuickAddOpen = !state.mobileQuickAddOpen;
+    state.mobileTopMenuOpen = false;
+    render();
+    return;
+  }
+
+  if (action === "toggle-running-only-mobile") {
+    state.runningOnly = Boolean(actionEl.checked);
+    localStorage.setItem("lmcp_ui_running_only", state.runningOnly ? "1" : "0");
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "mobile-switch-tab") {
+    const nextTab = String(actionEl.dataset.mobileTab || "messages");
+    if (!["messages", "contacts", "automation", "me"].includes(nextTab)) return;
+    state.mobileTab = nextTab;
+    state.mobileQuickAddOpen = false;
+    if (isPhoneViewport() && state.mobileDetailOpen) {
+      enterBackToListState({ useRender: false });
+    }
+    render();
+    if (nextTab === "automation") {
+      void refreshPendingQuestions({ silent: true });
+      void loadAllRoomTriggersForAutomation();
+    } else if (nextTab === "me" && !state.globalPolicy) {
+      const pRes = await apiFetch("/api/ui/policy");
+      if (pRes.ok && pRes.data?.policy) {
+        state.globalPolicy = pRes.data.policy;
+        patchSessionListOnly({ force: true });
+      }
+    }
+    return;
+  }
+
+  if (action === "contacts-start-engine") {
+    const eng = String(actionEl.dataset.engine || "").trim();
+    state.createEngine = eng || state.createEngine || "auto";
+    state.showCreateModal = true;
+    render();
+    return;
+  }
+
+  if (action === "me-open-connect") {
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.openConnectScreen === "function") {
+      bridge.openConnectScreen("");
+    } else {
+      state.showPeersModal = true;
+      render();
+    }
+    return;
+  }
+
+  if (action === "me-set-lang") {
+    const nextLang = String(actionEl.dataset.lang || "auto");
+    try {
+      localStorage.setItem("lmcp_ui_lang", nextLang);
+    } catch {}
+    UI_COPY = getUiCopy(nextLang);
+    render();
+    return;
+  }
+
+  if (action === "me-save-policy" || action === "me-rotate-policy-token") {
+    const mdEl = document.getElementById("me-policy-md-input");
+    const chkEl = document.getElementById("me-restricted-sandbox-chk");
+    const payload = {
+      policyMd: mdEl ? mdEl.value : state.globalPolicy?.policyMd || "",
+      defaultRestrictedSandbox: chkEl ? Boolean(chkEl.checked) : Boolean(state.globalPolicy?.defaultRestrictedSandbox),
+      ...(action === "me-rotate-policy-token" ? { rotateToken: true } : {}),
+    };
+    const res = await apiFetch("/api/ui/policy", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && res.data?.policy) {
+      state.globalPolicy = res.data.policy;
+      state.policyDraft = null;
+      pushToast(roomCopy().mePolicySavedToast || "Global policy saved");
+      patchSessionListOnly({ force: true });
+    } else {
+      pushToast(res.data?.error || "Failed to save policy", true);
+    }
+    return;
+  }
+
+  if (action === "ask-toggle-option") {
+    const qid = String(actionEl.dataset.questionId || "");
+    const opt = String(actionEl.dataset.option || "");
+    const multi = actionEl.dataset.multi === "1";
+    if (!qid || !opt) return;
+    const cur = state.questionDrafts.get(qid) || { selected: new Set(), freeText: "", submitting: false };
+    if (multi) {
+      if (cur.selected.has(opt)) cur.selected.delete(opt);
+      else cur.selected.add(opt);
+    } else {
+      const had = cur.selected.has(opt);
+      cur.selected.clear();
+      if (!had) cur.selected.add(opt);
+    }
+    state.questionDrafts.set(qid, cur);
+    if (state.mobileTab === "automation") {
+      patchSessionListOnly({ force: true });
+    }
+    if (state.activeRoomId) {
+      patchDetailPaneOnly();
+    } else if (state.activeDetail) {
+      const permEl = document.getElementById("permission-region");
+      if (permEl) permEl.innerHTML = renderPermissionAndAskBannerMarkup(state.activeDetail);
+    }
+    return;
+  }
+
+  if (action === "ask-submit") {
+    const qid = String(actionEl.dataset.questionId || "");
+    if (!qid) return;
+    const cur = state.questionDrafts.get(qid) || { selected: new Set(), freeText: "", submitting: false };
+    const inputEl = document.querySelector(`.ask-freetext-input[data-question-id="${CSS.escape(qid)}"]`);
+    if (inputEl instanceof HTMLInputElement) {
+      cur.freeText = inputEl.value;
+    }
+    const selectedOptions = Array.from(cur.selected);
+    const freeText = String(cur.freeText || "").trim();
+    if (selectedOptions.length === 0 && !freeText) {
+      pushToast(roomCopy().askFreeTextPlaceholder || "Select an option or type an answer", true);
+      return;
+    }
+    cur.submitting = true;
+    state.questionDrafts.set(qid, cur);
+    const res = await apiFetch(`/api/ui/questions/${encodeURIComponent(qid)}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ selectedOptions, freeText }),
+    });
+    state.questionDrafts.delete(qid);
+    if (res.ok) {
+      pushToast(roomCopy().askWokeToast || "Answer submitted and agent woken");
+      await refreshPendingQuestions({ silent: true });
+      if (state.activeRoomId) await loadRoomDetailById(state.activeRoomId, { silent: true });
+    } else {
+      pushToast(res.data?.error || "Failed to submit answer", true);
+      await refreshPendingQuestions({ silent: true });
+    }
+    return;
+  }
+
+  if (action === "ask-dismiss") {
+    const qid = String(actionEl.dataset.questionId || "");
+    if (!qid) return;
+    await apiFetch(`/api/ui/questions/${encodeURIComponent(qid)}/dismiss`, { method: "POST" });
+    state.questionDrafts.delete(qid);
+    await refreshPendingQuestions({ silent: true });
+    return;
+  }
+
+  if (action === "room-set-scope") {
+    const nextScope = String(actionEl.dataset.scope || "all");
+    if (nextScope === "managed") return;
+    state.listScope = nextScope;
+    localStorage.setItem("lmcp_ui_list_scope", nextScope);
+    const scopeSlot = document.getElementById("room-scope-slot");
+    if (scopeSlot) {
+      scopeSlot.innerHTML = renderRoomScopeBarMarkup({
+        scope: state.listScope,
+        roomCount: state.rooms.length,
+        copy: roomCopy(),
+        icons: ICONS,
+      });
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "room-select") {
+    const rid = actionEl.dataset.roomId || "";
+    if (rid) await selectRoomById(rid);
+    return;
+  }
+
+  if (action === "room-return-from-drilldown") {
+    const rid = state.returnToRoomId;
+    state.returnToRoomId = "";
+    if (rid) await selectRoomById(rid);
+    return;
+  }
+
+  if (action === "room-drilldown-session") {
+    const sk = actionEl.dataset.sessionKey || "";
+    if (!sk) return;
+    state.returnToRoomId = state.activeRoomId || state.returnToRoomId;
+    state._keepingReturnToRoom = true;
+    await selectSessionById(sk);
+    return;
+  }
+
+  if (action === "room-toggle-master-menu") {
+    state.roomMasterMenuOpen = !state.roomMasterMenuOpen;
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-set-master") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const mid = actionEl.dataset.memberId || "";
+    state.roomMasterMenuOpen = false;
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ masterMemberId: mid }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to switch master", true);
+    }
+    return;
+  }
+
+  if (action === "room-toggle-orchestrator-only") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const curVal = Boolean(state.activeRoomDetail?.room?.orchestratorOnly);
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ orchestratorOnly: !curVal }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+    }
+    return;
+  }
+
+  if (action === "room-kill") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid || state.roomKilling) return;
+    state.roomKilling = true;
+    patchDetailPaneOnly();
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/kill`, {
+      method: "POST",
+      body: JSON.stringify({ reason: "Room Kill-Switch triggered from UI" }),
+    });
+    state.roomKilling = false;
+    if (res.ok) {
+      pushToast(roomCopy().killConfirmToast || "Room emergency stop executed");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Kill-Switch failed", true);
+      patchDetailPaneOnly();
+    }
+    return;
+  }
+
+  if (action === "room-set-right-tab") {
+    state.roomRightTab = actionEl.dataset.tab === "triggers" ? "triggers" : "nodes";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-toggle-mention") {
+    state.roomMentionOpen = !state.roomMentionOpen;
+    state.roomMentionQuery = "";
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-close-mention") {
+    state.roomMentionOpen = false;
+    state.roomMentionQuery = "";
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-insert-mention") {
+    insertRoomMentionToken(actionEl.dataset.mention || "");
+    return;
+  }
+
+  if (action === "room-open-create-modal") {
+    state.roomModal = "create-room";
+    render();
+    return;
+  }
+
+  if (action === "room-open-templates-modal") {
+    state.roomModal = "templates";
+    render();
+    void refreshRoomsList({ silent: false });
+    return;
+  }
+
+  if (action === "room-open-bind-modal") {
+    state.roomModal = "bind-member";
+    render();
+    return;
+  }
+
+  if (action === "room-open-template-member-modal") {
+    state.roomModal = "template-member";
+    render();
+    return;
+  }
+
+  if (action === "room-open-trigger-modal") {
+    state.roomModal = "create-trigger";
+    render();
+    return;
+  }
+
+  if (action === "room-remove-member") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const mid = actionEl.dataset.memberId || "";
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members/${encodeURIComponent(mid)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) await loadRoomDetailById(rid);
+    return;
+  }
+
+  if (action === "room-toggle-trigger") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const tid = actionEl.dataset.triggerId || "";
+    const curTrg = (state.activeRoomDetail?.triggers || []).find((t) => t.id === tid);
+    if (!rid || !tid || !curTrg) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/triggers/${encodeURIComponent(tid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: !curTrg.enabled }),
+    });
+    if (res.ok) await loadRoomDetailById(rid);
+    return;
+  }
+
+  if (action === "room-fire-trigger") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const tid = actionEl.dataset.triggerId || "";
+    if (!rid || !tid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/triggers/${encodeURIComponent(tid)}/fire`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      pushToast(res.data?.skipped ? roomCopy().probeSkippedToast || "Probe unmatched (0 tokens)" : roomCopy().probeFiredToast || "Probe fired");
+      await loadRoomDetailById(rid);
+    }
+    return;
+  }
+
+  if (action === "room-delete-trigger") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const tid = actionEl.dataset.triggerId || "";
+    if (!rid || !tid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/triggers/${encodeURIComponent(tid)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) await loadRoomDetailById(rid);
+    return;
+  }
+
+  if (action === "room-delete-template") {
+    const tid = actionEl.dataset.templateId || "";
+    if (!tid) return;
+    const res = await apiFetch(`/api/ui/bot-templates/${encodeURIComponent(tid)}`, { method: "DELETE" });
+    if (res.ok) {
+      await refreshRoomsList({ silent: false });
+      render();
+    }
+    return;
   }
 
   if (action === "toggle-device-switcher") {
@@ -16042,6 +17162,7 @@ document.addEventListener("click", async (e) => {
   if (action === "pick-composer-model" && state.activeDetail) {
     const eng = state.activeDetail.engine;
     const nextModel = actionEl.dataset.model || "";
+    state.pendingHandoffTargetBySession.delete(state.activeDetail.id);
     setSavedModelPref(eng, nextModel);
     if (eng === "antigravity") setSavedEffortPref(eng, "");
     const efforts = resolveEffortOptionsForEngine(eng, nextModel);
@@ -16052,6 +17173,80 @@ document.addEventListener("click", async (e) => {
     state.openCombo = "";
     state.comboQuery = "";
     render();
+    return;
+  }
+
+  if (action === "pick-handoff-engine" && state.activeDetail) {
+    const sid = state.activeDetail.id;
+    const nextEng = String(actionEl.dataset.engine || "").trim().toLowerCase();
+    const nextModel = String(actionEl.dataset.model || "").trim();
+    if (nextEng && nextEng !== String(state.activeDetail.engine || "").toLowerCase()) {
+      state.pendingHandoffTargetBySession.set(sid, {
+        engine: nextEng,
+        model: nextModel,
+        effort: "",
+      });
+    } else {
+      state.pendingHandoffTargetBySession.delete(sid);
+    }
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "clear-handoff-target" && state.activeDetail) {
+    state.pendingHandoffTargetBySession.delete(state.activeDetail.id);
+    render();
+    return;
+  }
+
+  if (action === "open-quota-handoff-picker" && state.activeDetail) {
+    const sid = state.activeDetail.id;
+    const restorePrompt = String(actionEl.dataset.restorePrompt || "").trim();
+    if (restorePrompt && !String(state.draftBySession.get(sid) || "").trim()) {
+      state.draftBySession.set(sid, restorePrompt);
+    }
+    state.openCombo = "composer-model";
+    state.comboQuery = "";
+    render();
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("composer-input");
+      if (inp && restorePrompt && !inp.value.trim()) {
+        inp.value = restorePrompt;
+        autoResizeComposer(inp);
+      }
+      const sec = document.querySelector('[data-combo-popover="composer-model"] .composer-cross-engine-section');
+      if (sec) sec.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    return;
+  }
+
+  if (action === "inspect-handoff-segment") {
+    const segKey = String(actionEl.dataset.segmentKey || "").trim();
+    if (!segKey) return;
+    const returnKey = state.selectedId || segKey;
+    state.rawSegmentViewBySession.set(segKey, { segmentKey: segKey, returnKey });
+    state.selectedId = segKey;
+    void fetchSessionDetail(segKey, { forceFresh: true, rawSegment: true }).then(() => {
+      render();
+    });
+    return;
+  }
+
+  if (action === "return-handoff-chain") {
+    const curId = state.selectedId || state.activeDetail?.id || "";
+    const meta = state.rawSegmentViewBySession.get(curId);
+    state.rawSegmentViewBySession.delete(curId);
+    const targetKey = meta?.returnKey || curId;
+    if (targetKey) {
+      state.selectedId = targetKey;
+      void fetchSessionDetail(targetKey, { forceFresh: true, rawSegment: false }).then(() => {
+        render();
+      });
+    } else {
+      render();
+    }
     return;
   }
 
@@ -16994,6 +18189,40 @@ document.addEventListener("change", async (e) => {
 });
 
 document.addEventListener("input", async (e) => {
+  if (e.target instanceof HTMLInputElement && e.target.classList.contains("ask-freetext-input")) {
+    const qid = String(e.target.dataset.questionId || "");
+    if (qid) {
+      const cur = state.questionDrafts.get(qid) || { selected: new Set(), freeText: "", submitting: false };
+      cur.freeText = e.target.value;
+      state.questionDrafts.set(qid, cur);
+    }
+    return;
+  }
+  if (e.target.id === "room-composer-input" && state.activeRoomId) {
+    const val = e.target.value;
+    state.roomDraftById.set(state.activeRoomId, val);
+    autoResizeComposer(e.target);
+    const sendBtn = document.querySelector('#room-composer-form button[type="submit"]');
+    if (sendBtn) sendBtn.disabled = state.roomSending || !val.trim();
+    const caret = e.target.selectionStart ?? val.length;
+    const before = val.slice(0, caret);
+    const mentionMatch = before.match(/(?:^|\s)@([^\s]*)$/);
+    if (mentionMatch) {
+      state.roomMentionOpen = true;
+      state.roomMentionQuery = mentionMatch[1] || "";
+      patchDetailPaneOnly();
+      const reopened = document.getElementById("room-composer-input");
+      if (reopened) {
+        reopened.focus();
+        reopened.setSelectionRange(caret, caret);
+      }
+    } else if (state.roomMentionOpen) {
+      state.roomMentionOpen = false;
+      state.roomMentionQuery = "";
+      patchDetailPaneOnly();
+    }
+    return;
+  }
   if (e.target.id === "composer-input" && state.activeDetail) {
     state.draftBySession.set(state.activeDetail.id, e.target.value);
     autoResizeComposer(e.target);
@@ -17206,14 +18435,14 @@ document.addEventListener("keydown", (e) => {
     }
   }
   if (
-    e.target.id === "composer-input" &&
+    (e.target.id === "composer-input" || e.target.id === "room-composer-input") &&
     e.key === "Enter" &&
     !e.shiftKey &&
     !isPhoneViewport() &&
     window.matchMedia("(hover: hover) and (pointer: fine)").matches
   ) {
     e.preventDefault();
-    const form = document.getElementById("composer-form");
+    const form = document.getElementById(e.target.id === "room-composer-input" ? "room-composer-form" : "composer-form");
     form?.requestSubmit();
   } else if (e.key === "Escape") {
     if (state.ringPopoverOpen) {
@@ -17326,6 +18555,78 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
     snippets: snips.map((s) => ({ title: s.title, content: s.content })),
   };
+
+  const pendingHandoff = getPendingHandoffTarget(detail);
+  if (pendingHandoff && pendingHandoff.engine && pendingHandoff.engine !== eng) {
+    state.sending = true;
+    state.stickyBottom = true;
+    state.hasUnreadBelow = false;
+    if (state.openCombo) dismissOpenComboInPlace();
+    state.openCombo = "";
+    state.openComboFromPlus = false;
+    if (includeComposerExtras) {
+      state.draftBySession.set(sid, "");
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        inp.value = "";
+        autoResizeComposer(inp);
+      }
+    }
+    patchComposerSendButton();
+    const hRes = await apiFetch("/api/ui/sessions/handoff", {
+      method: "POST",
+      body: JSON.stringify({
+        fromSessionId: sid,
+        targetEngine: pendingHandoff.engine,
+        targetModel: pendingHandoff.model || "",
+        targetEffort: pendingHandoff.effort || "",
+        prompt,
+        skills,
+        capabilities,
+        presets,
+        attachments: rawSendPayload.attachments,
+        snippets: rawSendPayload.snippets,
+      }),
+    });
+    state.sending = false;
+    if (hRes.ok) {
+      state.pendingHandoffTargetBySession.delete(sid);
+      state.rawSegmentViewBySession.delete(sid);
+      const ack = hRes.data || {};
+      const nextSid = String(ack.nextSessionKey || sid);
+      const nextLabel = ack.nextModel
+        ? `${engineLabel(ack.nextEngine || pendingHandoff.engine)} · ${modelDisplayLabel(ack.nextEngine || pendingHandoff.engine, ack.nextModel)}`
+        : engineLabel(ack.nextEngine || pendingHandoff.engine);
+      state.selectedId = nextSid;
+      if (includeComposerExtras) {
+        state.selectedSkillsBySession.set(sid, []);
+        state.selectedCapabilitiesBySession.set(sid, []);
+        state.selectedPresetsBySession.set(sid, []);
+        state.attachmentsBySession.set(sid, []);
+        state.pastedSnippetsBySession.set(sid, []);
+      }
+      await fetchSessionDetail(nextSid, { forceFresh: true });
+      void refreshSessionsSlice({ background: true });
+      render();
+      scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+      pushToast(
+        String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", nextLabel),
+        true
+      );
+      return true;
+    }
+    if (includeComposerExtras) {
+      state.draftBySession.set(sid, prevDraft);
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        inp.value = prevDraft;
+        autoResizeComposer(inp);
+      }
+    }
+    patchComposerSendButton();
+    pushToast(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed", false);
+    return false;
+  }
 
   state.sending = true;
   state.stickyBottom = true;
@@ -17482,6 +18783,175 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "wb-create-form") {
     e.preventDefault();
     await submitWorkspaceCreate();
+    return;
+  }
+
+  if (e.target.id === "room-composer-form" && state.activeRoomId) {
+    e.preventDefault();
+    const rid = state.activeRoomId;
+    const text = String(state.roomDraftById.get(rid) || "").trim();
+    if (!text || state.roomSending) return;
+    state.roomSending = true;
+    state.roomMentionOpen = false;
+    patchDetailPaneOnly();
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content: text }),
+    });
+    state.roomSending = false;
+    if (res.ok) {
+      state.roomDraftById.set(rid, "");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to send room message", true);
+      patchDetailPaneOnly();
+    }
+    return;
+  }
+
+  if (e.target.id === "room-create-form") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const title = String(fd.get("title") || "").trim();
+    const chainSoftLimit = Number(fd.get("chainSoftLimit") || 10) || 10;
+    const orchestratorOnly = fd.get("orchestratorOnly") === "on";
+    if (!title) return;
+    const res = await apiFetch("/api/ui/rooms", {
+      method: "POST",
+      body: JSON.stringify({ title, chainSoftLimit, orchestratorOnly }),
+    });
+    if (res.ok && res.data?.room) {
+      state.roomModal = "";
+      pushToast((roomCopy().roomCreatedToast || 'Room "{name}" created').replace("{name}", res.data.room.title));
+      await refreshRoomsList({ silent: true });
+      await selectRoomById(res.data.room.id);
+    } else {
+      pushToast(res.data?.error || "Failed to create room", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-template-form") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const mountsRaw = String(fd.get("mountBoundaries") || "").trim();
+    const payload = {
+      name: String(fd.get("name") || "").trim(),
+      engine: String(fd.get("engine") || "auto").trim(),
+      defaultModel: String(fd.get("defaultModel") || "").trim(),
+      sandboxRoot: String(fd.get("sandboxRoot") || "").trim(),
+      mountBoundaries: mountsRaw ? mountsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
+      policyMd: String(fd.get("policyMd") || "").trim(),
+      policyAckToken: String(fd.get("policyAckToken") || "").trim(),
+      rolePrompt: String(fd.get("rolePrompt") || "").trim(),
+    };
+    const res = await apiFetch("/api/ui/bot-templates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && res.data?.template) {
+      pushToast((roomCopy().templateSavedToast || 'Template "{name}" saved').replace("{name}", res.data.template.name));
+      await refreshRoomsList({ silent: false });
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to save template", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-bind-member-form" && state.activeRoomId) {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const sessionKey = String(fd.get("sessionKey") || "").trim();
+    const sess = state.sessions.find((s) => s.id === sessionKey) || null;
+    const payload = {
+      mode: "bind",
+      deviceId: String(fd.get("deviceId") || "").trim(),
+      sessionKey,
+      engine: sess?.engine || "",
+      sessionId: sess?.sessionId || "",
+      cwd: sess?.cwd || "",
+      alias: String(fd.get("alias") || "").trim(),
+      role: String(fd.get("role") || "worker").trim(),
+    };
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      state.roomModal = "";
+      pushToast((roomCopy().memberAddedToast || "Added node @{alias}").replace("{alias}", res.data?.member?.alias || payload.alias));
+      await loadRoomDetailById(state.activeRoomId);
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to bind member", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-tpl-member-form" && state.activeRoomId) {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const payload = {
+      mode: "template",
+      templateId: String(fd.get("templateId") || "").trim(),
+      alias: String(fd.get("alias") || "").trim(),
+      role: String(fd.get("role") || "worker").trim(),
+      instantiateNow: fd.get("instantiateNow") === "on",
+    };
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      state.roomModal = "";
+      pushToast((roomCopy().memberAddedToast || "Added node @{alias}").replace("{alias}", res.data?.member?.alias || payload.alias || "bot"));
+      await loadRoomDetailById(state.activeRoomId);
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to add template node", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-trigger-form" && state.activeRoomId) {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get("name") || "").trim();
+    const triggerType = String(fd.get("triggerType") || "keyword_regex_slash").trim();
+    const cond = String(fd.get("condition") || "").trim();
+    const targetAlias = String(fd.get("targetAlias") || "").trim();
+    const config = {};
+    const action = { targetAlias };
+    if (triggerType === "keyword_regex_slash") {
+      if (cond.startsWith("/")) config.slash = cond;
+      else config.keywords = cond ? cond.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    } else if (triggerType === "mention_or_master") {
+      config.targetAlias = cond.replace(/^@+/, "") || targetAlias;
+    } else if (triggerType === "task_lifecycle") {
+      config.events = [cond || "on_task_completed"];
+      action.kind = "wake_master_review";
+    } else if (triggerType === "schedule_probe") {
+      config.intervalSeconds = 60;
+      config.probeCommand = cond;
+      config.nonEmptyOutput = true;
+    } else if (triggerType === "webhook") {
+      config.direction = /^https?:\/\//i.test(cond) ? "outbound" : "inbound";
+      if (/^https?:\/\//i.test(cond)) config.url = cond;
+      else if (cond) config.secret = cond;
+    }
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/triggers`, {
+      method: "POST",
+      body: JSON.stringify({ name, triggerType, config, action }),
+    });
+    if (res.ok) {
+      state.roomModal = "";
+      pushToast((roomCopy().triggerSavedToast || 'Trigger "{name}" added').replace("{name}", name));
+      await loadRoomDetailById(state.activeRoomId);
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to add trigger", true);
+    }
     return;
   }
 

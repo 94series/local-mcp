@@ -349,6 +349,12 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         return true
                     }
                     if (uri.host.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)) {
+                        val reqPath = uri.path.orEmpty()
+                        val curUrl = view.url.orEmpty()
+                        if ((reqPath.isEmpty() || reqPath == "/" || reqPath == "/index.html") && curUrl.contains("/remote/chat")) {
+                            dispatchJsCall("window.__lmcpOnBrandHomeTap", "")
+                            return true
+                        }
                         return false
                     }
                     if (scheme == "https" || scheme == "http") {

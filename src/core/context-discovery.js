@@ -741,7 +741,7 @@ export function resolveGlobalInstructionSource({ mode = "auto", filePath = "", h
   }
 }
 
-export function buildServerInstructions({ config, guideRawOverride, peerGateway = null } = {}) {
+export function buildServerInstructions({ config, guideRawOverride, peerGateway = null, roomService = null } = {}) {
   const osName = platformLabel(config.state.platform);
   const roots = config.state.allowedRoots.join(", ");
   const guide =
@@ -814,6 +814,38 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
         ? `マルチデバイスゲートウェイ（${peers.length}台連携: ${peerPreview}）：任意の 'device' 引数（ID/別名/ホスト名、または localmcp_info で 'list'）や agent_dispatch の '@device/target' 指定で他端末を操作できます。`
         : `多设备网关（已配对 ${peers.length} 台: ${peerPreview}）：传入可选参数 'device'（支持设备 ID/别名/主机名，或 localmcp_info 传 'list'）或在 agent_dispatch 的 target 使用 '@设备/目标' 即可跨机路由执行。`;
     lines.push(`- ${multiDeviceHint}`);
+  }
+
+  const roomsRoster = roomService?.getRosterSummaryForMesh?.() || [];
+  if (roomsRoster.length > 0) {
+    const rosterPreview = roomsRoster
+      .slice(0, 6)
+      .map((r) => `${r.title}(${r.id},master=@${r.masterAlias || "none"},nodes=${r.members.map((m) => `@${m.alias}`).join("/")})`)
+      .join("; ");
+    const roomHint =
+      instrLocale === "en"
+        ? `Collab Rooms (${roomsRoster.length}: ${rosterPreview}): recall ledger via agent_notify(action="room_read", anchor="room://<roomId>/msg/<seq>"), post via action="room_post", or queue non-blocking user decisions via action="ask_user" (full enabled local capabilities unlock after POLICY_ACK).`
+        : instrLocale === "ja"
+        ? `コラボルーム（${roomsRoster.length}件: ${rosterPreview}）：agent_notify(action="room_read", anchor="room://<roomId>/msg/<seq>") で履歴参照、action="room_post" で投稿、ユーザー確認は非同期の action="ask_user" でキュー投入できます（POLICY_ACK 確認後はフル権限）。`
+        : `协同群（${roomsRoster.length} 个: ${rosterPreview}）：按需通过 agent_notify(action="room_read", anchor="room://<roomId>/msg/<seq>") 回查账本、action="room_post" 写入群消息；需用户决策或触达策略边界时优先调用非阻塞 action="ask_user"（确认 POLICY_ACK 后默认放行完整本地能力）。`;
+    lines.push(`- ${roomHint}`);
+  } else if (config.state.allowAgents) {
+    const askHint =
+      instrLocale === "en"
+        ? `Async ask_user: when user confirmation is needed and the user may be offline, call agent_notify(action="ask_user", title="...", options=[...], reply_to="<engine>:<sessionId>") to queue a durable card and auto-resume upon reply.`
+        : instrLocale === "ja"
+        ? `非同期 ask_user：オフラインの可能性があるユーザー確認には agent_notify(action="ask_user", title="...", options=[...], reply_to="<engine>:<sessionId>") を使い、回答後に自動で再開してください。`
+        : `离线异步提问：需要用户拍板或确认策略边界且用户可能离线时，调用 agent_notify(action="ask_user", title="...", options=[...], reply_to="<engine>:<sessionId>") 持久入队，用户稍后回答将自动唤醒原会话续跑。`;
+    lines.push(`- ${askHint}`);
+  }
+  if (config.state.allowAgents) {
+    const handoffHint =
+      instrLocale === "en"
+        ? `Cross-engine handoff shortcut: if a user message starts with '↪ @handoff/<shortId>', recall the paired context snapshot via agent_notify(action="room_read", anchor="@handoff/<shortId>") before answering.`
+        : instrLocale === "ja"
+        ? `クロスエンジン引継ぎ：メッセージ先頭が '↪ @handoff/<shortId>' の場合、回答前に agent_notify(action="room_read", anchor="@handoff/<shortId>") で履歴スナップショットを取得してください。`
+        : `跨软件无感交接：若用户首行带有 '↪ @handoff/<shortId>'，请先调用 agent_notify(action="room_read", anchor="@handoff/<shortId>") 毫秒级读取前序配对上下文快照再继续回答。`;
+    lines.push(`- ${handoffHint}`);
   }
 
   if (skills.skills.length > 0) {

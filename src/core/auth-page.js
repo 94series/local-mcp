@@ -700,17 +700,40 @@ export function renderAuthPageHtml({
     }
     .host-meta {
       display: flex;
-      flex-direction: column;
-      gap: 6px;
-      padding: 8px 0 14px;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
       margin-bottom: 16px;
-      border-bottom: 1px solid var(--border);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--muted-bg);
+    }
+    .host-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 3px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .host-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
     }
     .host-row {
       display: flex;
       align-items: baseline;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       font-size: 13px;
     }
     .host-label {
@@ -939,7 +962,7 @@ export function renderAuthPageHtml({
             <span id="js-step2-text">${htmlEscape(t.step2Text)}</span>
           </div>
         </div>` : ""}
-        ${effectiveHostDisplay || deviceId ? `<div class="host-meta">${effectiveHostDisplay ? `<div class="host-row"><span class="host-label" id="js-host-label">${htmlEscape(t.targetLabel)}</span><span class="host-val">${htmlEscape(effectiveHostDisplay)}</span></div>` : ""}${deviceId ? `<div class="host-row"><span class="host-label" id="js-device-id-label">${htmlEscape(t.deviceIdLabel)}</span><span class="host-val" id="js-device-id-val">${htmlEscape(deviceId)}</span></div>` : ""}</div>` : ""}
+        ${effectiveHostDisplay || deviceId ? `<div class="host-meta"><span class="host-avatar" aria-hidden="true">${htmlEscape(String(effectiveHostDisplay || serverName || "PC").slice(0, 2).toUpperCase())}</span><div class="host-info">${effectiveHostDisplay ? `<div class="host-row"><span class="host-label" id="js-host-label">${htmlEscape(t.targetLabel)}</span><span class="host-val">${htmlEscape(effectiveHostDisplay)}</span></div>` : ""}${deviceId ? `<div class="host-row"><span class="host-label" id="js-device-id-label">${htmlEscape(t.deviceIdLabel)}</span><span class="host-val" id="js-device-id-val">${htmlEscape(deviceId)}</span></div>` : ""}</div></div>` : ""}
         <form ${formAttrs}>
       ${hiddenInputs}
           <input type="hidden" name="lang" id="js-lang-input" value="${htmlEscape(resolvedLang)}" />

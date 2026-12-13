@@ -384,6 +384,7 @@ export class AgentHub {
     });
     this._probeCache = { at: 0, value: null };
     this._sessionIndex = new Map();
+    this.roomService = null;
     this.quotaWaitMs = quotaWaitMs;
     this.quotaService =
       quotaService ||
@@ -425,6 +426,10 @@ export class AgentHub {
       if (res?.ok) return res;
     }
     return acpRes;
+  }
+
+  setRoomService(roomService) {
+    this.roomService = roomService || null;
   }
 
   _getEffectiveEnv() {
@@ -1948,6 +1953,8 @@ export class AgentHub {
       from_session = "",
       reply_to = "",
       ttl_seconds,
+      contextBlocks = null,
+      handoffMeta = null,
       _committeeSubtask = false,
     },
     { caller = null } = {}
@@ -2397,6 +2404,7 @@ export class AgentHub {
               model,
               effort,
               policyMode: profile && profile !== "acp" ? profile : "default",
+              ...(Array.isArray(contextBlocks) && contextBlocks.length > 0 ? { contextBlocks } : {}),
               ...(sessCtx?.bin ? { executableOverride: sessCtx.bin } : {}),
               ...(sessCtx?.env ? { env: sessCtx.env } : {}),
             })) || task;
@@ -2541,6 +2549,7 @@ export class AgentHub {
               model: effectiveDispatchModel,
               effort: effectiveDispatchEffort,
               policyMode: profile && profile !== "acp" ? profile : "default",
+              ...(Array.isArray(contextBlocks) && contextBlocks.length > 0 ? { contextBlocks } : {}),
             })) || task;
           transport = "acp";
           foregroundVisible = false;

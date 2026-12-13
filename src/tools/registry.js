@@ -173,11 +173,12 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy, o
       if (config.state.guideFilePath) guideMtime = statSync(config.state.guideFilePath).mtimeMs || 0;
     } catch {}
     const peerVersion = peerGateway ? peerGateway.getSchemaVersion() : "0";
-    const key = `${config.state.configGeneration || 0}|${guideMtime}|${config.state.platform}|${config.state.defaultShell || "auto"}|${config.state.serverName}|${config.state.uiLanguage}|${config.state.primarySkillDir}|${(config.state.disabledSkills || []).join(",")}|${(config.state.pinnedSkills || []).join(",")}|${config.state.allowedRoots.join(";")}|${peerVersion}`;
+    const roomCount = agentHub?.roomService?.listRooms?.().length || 0;
+    const key = `${config.state.configGeneration || 0}|${guideMtime}|${config.state.platform}|${config.state.defaultShell || "auto"}|${config.state.serverName}|${config.state.uiLanguage}|${config.state.primarySkillDir}|${(config.state.disabledSkills || []).join(",")}|${(config.state.pinnedSkills || []).join(",")}|${config.state.allowedRoots.join(";")}|${peerVersion}|r${roomCount}`;
     if (instructionsCache.key === key && now - instructionsCache.at < 5000) {
       return instructionsCache.text;
     }
-    const text = buildServerInstructions({ config, peerGateway });
+    const text = buildServerInstructions({ config, peerGateway, roomService: agentHub?.roomService || null });
     instructionsCache = { key, at: now, text };
     return text;
   }

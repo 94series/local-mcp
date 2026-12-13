@@ -48,6 +48,7 @@ import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
 import { PeerManagerModal } from "./PeerManagerModal.jsx";
+import { GroupMeshModal } from "./GroupMeshModal.jsx";
 import {
   dispatchProtocolJoinRequest,
   installProtocolPasteInterceptor,
@@ -1914,6 +1915,8 @@ export default function App() {
   const [copySecurityOpen, setCopySecurityOpen] = useState(false);
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
   const [peerModalOpen, setPeerModalOpen] = useState(false);
+  const [groupMeshModalOpen, setGroupMeshModalOpen] = useState(false);
+  const [groupMeshTab, setGroupMeshTab] = useState("ask");
   const [peersState, setPeersState] = useState({
     ok: true,
     self: null,
@@ -2551,6 +2554,13 @@ export default function App() {
       void refreshPeersState();
     });
 
+    const offQuestionEvent = api.onQuestionEvent?.((ev) => {
+      if (ev?.type === "question_created" && ev.question) {
+        const qTitle = String(ev.question.title || "").slice(0, 60);
+        pushToastRef.current?.(`@${ev.question.callerAgent || "agent"}: ${qTitle}`, false, 4500);
+      }
+    });
+
     void refreshPeersState();
 
     const openProtocolConfirm = ({ parsed, trigger, targetElement, clearOnConfirm }) => {
@@ -2600,6 +2610,7 @@ export default function App() {
       offState?.();
       offToast?.();
       offPeerEvent?.();
+      offQuestionEvent?.();
       offProtocolUri?.();
       protocolInterceptor?.dispose?.();
     };
@@ -3660,29 +3671,52 @@ export default function App() {
                                   "{n}",
                                   String(linkedPeers.length)
                                 );
+                          const pendingQ = Number(state?.pendingQuestionCount || 0);
                           return (
-                            <button
-                              type="button"
-                              data-peer-manager-trigger="true"
-                              onClick={() => setPeerModalOpen(true)}
-                              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-border bg-background/85 px-2.5 text-[13px] font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-accent"
-                            >
-                              {linkedPeers.length === 0 ? (
-                                <MonitorSmartphone
-                                  size={ICON_SIZE.sm}
-                                  strokeWidth={ICON_STROKE}
-                                  className={`${ICON_CLS.sm} text-muted-foreground`}
-                                />
-                              ) : (
-                                <span
-                                  aria-hidden="true"
-                                  className={`size-2 shrink-0 rounded-full ${
-                                    onlinePeers.length > 0 ? "bg-emerald-500" : "bg-amber-500"
-                                  }`}
-                                />
-                              )}
-                              <span>{label}</span>
-                            </button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-group-mesh-trigger="true"
+                                onClick={() => {
+                                  setGroupMeshTab(pendingQ > 0 ? "ask" : "templates");
+                                  setGroupMeshModalOpen(true);
+                                }}
+                                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2.5 text-[13px] font-medium transition-colors ${
+                                  pendingQ > 0
+                                    ? "border-[#dfb053] bg-[#dfb053]/15 text-foreground hover:bg-[#dfb053]/25"
+                                    : "border-border bg-background/85 text-foreground hover:border-foreground/35 hover:bg-accent"
+                                }`}
+                              >
+                                <span>{UI_COPY.workbench?.rooms?.scopeGroups || "Groups"}</span>
+                                {pendingQ > 0 && (
+                                  <span className="rounded-[2px] bg-[#dfb053] px-1 text-[13px] font-bold leading-[18px] text-[#16130d]">
+                                    {pendingQ}
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                data-peer-manager-trigger="true"
+                                onClick={() => setPeerModalOpen(true)}
+                                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-border bg-background/85 px-2.5 text-[13px] font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-accent"
+                              >
+                                {linkedPeers.length === 0 ? (
+                                  <MonitorSmartphone
+                                    size={ICON_SIZE.sm}
+                                    strokeWidth={ICON_STROKE}
+                                    className={`${ICON_CLS.sm} text-muted-foreground`}
+                                  />
+                                ) : (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`size-2 shrink-0 rounded-full ${
+                                      onlinePeers.length > 0 ? "bg-emerald-500" : "bg-amber-500"
+                                    }`}
+                                  />
+                                )}
+                                <span>{label}</span>
+                              </button>
+                            </div>
                           );
                         })()}
                       </div>
@@ -7318,6 +7352,16 @@ export default function App() {
           await refreshPeersState();
           return res;
         }}
+      />
+
+      <GroupMeshModal
+        open={groupMeshModalOpen}
+        initialTab={groupMeshTab}
+        onClose={() => setGroupMeshModalOpen(false)}
+        api={api}
+        rCopy={UI_COPY.workbench?.rooms || {}}
+        hasConnectorUrl={Boolean(state?.hasConnectorUrl)}
+        pushToast={pushToast}
       />
 
       {protocolJoinState?.parsed && (

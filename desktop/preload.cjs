@@ -52,4 +52,9 @@ contextBridge.exposeInMainWorld("mcpDesktop", {
     ipcRenderer.on("mcp-desktop:protocol-uri", handler);
     return () => ipcRenderer.removeListener("mcp-desktop:protocol-uri", handler);
   },
+  onQuestionEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:question-event", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:question-event", handler);
+  },
 });

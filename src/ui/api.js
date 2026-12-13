@@ -58,6 +58,8 @@ import { renderQrSvg } from "./qr.js";
 import { createLanDiscovery } from "../peers/lan-discovery.js";
 import { createPeersRouter } from "../peers/router.js";
 import { createPeerStore } from "../peers/store.js";
+import { createRoomsHttpHandler } from "../rooms/router.js";
+import { createRoomService } from "../rooms/service.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
 import { DEFAULT_DETAIL_PAGE_LIMIT } from "./sessions/io-cache.js";
@@ -413,6 +415,8 @@ export function createUiRouter({
   now = () => Date.now(),
   resolvePeerCredential = null,
   androidUpdateProxy: providedAndroidUpdateProxy = null,
+  roomService: providedRoomService = null,
+  enableRoomScheduleTimer = true,
 }) {
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
@@ -1396,6 +1400,28 @@ export function createUiRouter({
       getPeerPresence,
     });
 
+  const roomService =
+    providedRoomService ||
+    createRoomService({
+      uiDb: sessionCtl.uiDb || null,
+      config,
+      agentHub,
+      peerGateway,
+      peerStore,
+      sessionCtl,
+      audit,
+      onEvent: (ev) => broadcastLiveEvent(ev),
+      enableScheduleTimer: enableRoomScheduleTimer,
+    });
+  if (agentHub && typeof agentHub.setRoomService === "function" && !agentHub.roomService) {
+    agentHub.setRoomService(roomService);
+  }
+  const handleRoomsRoute = createRoomsHttpHandler({
+    roomService,
+    sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
+    readJsonBody,
+  });
+
   function resolveEffectivePeerCredential(peerDeviceId = "", rawPeerToken = "") {
     if (typeof resolvePeerCredential === "function") {
       return resolvePeerCredential(peerDeviceId, rawPeerToken);
@@ -1797,6 +1823,11 @@ export function createUiRouter({
 
     const isLoginRoute = req.method === "POST" && pathname === "/api/ui/login";
     const isLogoutRoute = req.method === "POST" && pathname === "/api/ui/logout";
+    const isInboundRoomWebhook =
+      req.method === "POST" && /^\/api\/ui\/rooms\/[^/]+\/webhooks\/[^/]+$/.test(pathname);
+    if (isInboundRoomWebhook) {
+      return handleRoomsRoute(req, res, url, { isAuthenticated: false });
+    }
     const authState = resolveUiAuth(req, url, { allowWsTicket: pathname === "/api/ui/stream" });
     const uiCorsHeaders = buildUiCorsHeaders(req, { allowOrigin: shouldAllowUiCorsOrigin(req, authState) });
     res._lmcpUiHeaders = { ...uiCorsHeaders };
@@ -2096,6 +2127,15 @@ export function createUiRouter({
       return true;
     }
 
+    if (
+      pathname.startsWith("/api/ui/rooms") ||
+      pathname.startsWith("/api/ui/bot-templates") ||
+      pathname.startsWith("/api/ui/questions") ||
+      pathname.startsWith("/api/ui/policy")
+    ) {
+      if (await handleRoomsRoute(req, res, url, { isAuthenticated: true })) return true;
+    }
+
     if (pathname === "/api/mobile/update-manifest" || pathname === "/api/mobile/update-apk") {
       if (req.method !== "GET" && req.method !== "HEAD") {
         sendJson(
@@ -2208,6 +2248,11 @@ export function createUiRouter({
           quota: sessionCtl.getQuotaCached?.() || null,
           projects: listing.projects || [],
           sessions: listing.sessions,
+          rooms: roomService.listRooms(),
+          botTemplates: roomService.listTemplates(),
+          pendingQuestions: roomService.listPendingQuestions({ limit: 40 }),
+          pendingQuestionCount: roomService.countPendingQuestions(),
+          globalPolicy: roomService.getGlobalPolicy(),
           ...(initialDetail ? { initialDetail } : {}),
           stats: listing.stats || null,
           totalMatching: listing.totalMatching ?? listing.sessions.length,
@@ -2291,7 +2336,8 @@ export function createUiRouter({
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : DEFAULT_DETAIL_PAGE_LIMIT;
         const version = String(url.searchParams.get("version") || "");
         const includeStepDetails = url.searchParams.get("includeStepDetails") === "1";
-        const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails });
+        const rawSegment = url.searchParams.get("rawSegment") === "1";
+        const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails, rawSegment });
         sendJson(res, 200, { ok: true, ...detail }, SECURITY_HEADERS);
         return true;
       }
@@ -2471,6 +2517,60 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname.startsWith("/api/ui/handoffs/")) {
+      const ref = decodeURIComponent(pathname.slice("/api/ui/handoffs/".length));
+      const snap = sessionCtl.readHandoffSnapshot?.(ref) || null;
+      if (!snap) {
+        sendJson(res, 404, { ok: false, error: "Handoff snapshot not found." }, SECURITY_HEADERS);
+        return true;
+      }
+      sendJson(res, 200, { ok: true, handoff: snap }, SECURITY_HEADERS);
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/handoff") {
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const verifiedAttachments = await attachmentStore.resolveAttachments(body.attachments);
+        const prompt = buildEnhancedPrompt({
+          prompt: body.prompt,
+          skills: body.skills,
+          capabilities: body.capabilities,
+          presets: body.presets,
+          goalMode: Boolean(body.goalMode),
+          attachments: verifiedAttachments,
+          snippets: body.snippets,
+        });
+        const result = await sessionCtl.handoffSession({
+          fromSessionId: String(body.fromSessionId || body.id || ""),
+          targetEngine: String(body.targetEngine || body.engine || ""),
+          targetModel: body.targetModel || body.model ? String(body.targetModel || body.model).trim() : "",
+          targetEffort: body.targetEffort || body.effort ? String(body.targetEffort || body.effort).trim() : "",
+          mode: body.mode ? String(body.mode).trim() : "",
+          prompt,
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+        broadcastLiveEvent({
+          type: "session_chain_updated",
+          chainId: result.chain?.chainId || "",
+          nextSessionKey: result.nextSessionKey || "",
+          handoffId: result.handoff?.handoffId || "",
+        });
+        void Promise.resolve(
+          audit.record({
+            tool: "ui_session_handoff",
+            ok: true,
+            targetEngine: result.nextEngine,
+            handoffId: result.handoff?.handoffId || "",
+            authKind: "ui-session",
+          })
+        ).catch(() => {});
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "跨引擎交接失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/send") {
       try {
         const body = await readJsonBody(req, 512 * 1024);
@@ -2484,6 +2584,23 @@ export function createUiRouter({
           attachments: verifiedAttachments,
           snippets: body.snippets,
         });
+        const requestedTargetEngine = String(body.targetEngine || "").trim().toLowerCase();
+        if (requestedTargetEngine) {
+          const curTarget = sessionCtl.resolveSessionTarget(String(body.id || ""));
+          const curEngine = String(curTarget?.session?.engine || "").trim().toLowerCase();
+          if (curEngine && requestedTargetEngine !== curEngine) {
+            const hRes = await sessionCtl.handoffSession({
+              fromSessionId: String(body.id || ""),
+              targetEngine: requestedTargetEngine,
+              targetModel: body.model ? String(body.model).trim() : "",
+              targetEffort: body.effort ? String(body.effort).trim() : "",
+              mode: body.mode ? String(body.mode).trim() : "",
+              prompt,
+            });
+            sendJson(res, 200, hRes, SECURITY_HEADERS);
+            return true;
+          }
+        }
         const result = await sessionCtl.sendToSession({
           id: String(body.id || ""),
           prompt,
@@ -2491,6 +2608,7 @@ export function createUiRouter({
           effort: body.effort ? String(body.effort).trim() : "",
           mode: body.mode ? String(body.mode).trim() : "",
           forceQueue: Boolean(body.queue),
+          rawSegment: Boolean(body.rawSegment),
         });
         sendJson(res, 200, result, SECURITY_HEADERS);
         void Promise.resolve(
@@ -3815,6 +3933,7 @@ export function createUiRouter({
   function close() {
     clearInterval(pulseTimer);
     lanDiscovery?.close?.();
+    if (!providedRoomService) roomService?.close?.();
     sessionStream.close();
     shellMgr.closeAll();
     sessionCtl.close();
@@ -3845,6 +3964,7 @@ export function createUiRouter({
     peerStore,
     lanDiscovery,
     peersRouter,
+    roomService,
     sessionCtl,
     shellMgr,
     webrtcMgr,

@@ -573,8 +573,29 @@ export function renderJoinPageHtml({
       gap: 8px;
       padding: 12px 14px;
       border: 1px solid var(--border);
-      border-radius: 2px;
+      border-radius: 3px;
       background: var(--elevated);
+    }
+    .join-device-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .join-device-avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 3px;
+      background: var(--gold);
+      color: var(--gold-ink);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
     }
     .meta-row {
       display: flex;
@@ -726,7 +747,7 @@ export function renderJoinPageHtml({
           ${
             isValid
               ? `<div class="meta-table">
-                  ${targetHostText ? `<div class="meta-row"><span class="meta-label" id="js-lbl-host">${htmlEscape(t.targetHostLabel)}</span><span class="meta-val">${htmlEscape(targetHostText)}</span></div>` : ""}
+                  ${targetHostText ? `<div class="join-device-pill"><span class="join-device-avatar" aria-hidden="true">${htmlEscape(String(targetHostText).slice(0, 2).toUpperCase())}</span><div class="meta-row" style="flex:1;min-width:0;"><span class="meta-label" id="js-lbl-host">${htmlEscape(t.targetHostLabel)}</span><span class="meta-val">${htmlEscape(targetHostText)}</span></div></div>` : ""}
                   ${deviceIdText ? `<div class="meta-row"><span class="meta-label" id="js-lbl-device">${htmlEscape(t.deviceIdLabel)}</span><span class="meta-val">${htmlEscape(deviceIdText)}</span></div>` : ""}
                   ${codeText ? `<div class="meta-row"><span class="meta-label" id="js-lbl-code">${htmlEscape(t.codeLabel)}</span><span class="meta-val">${htmlEscape(codeText)}</span></div>` : ""}
                   <div class="meta-row"><span class="meta-label" id="js-lbl-uri">${htmlEscape(t.uriLabel)}</span><span class="meta-val" id="js-protocol-uri">${htmlEscape(protocolUri)}</span></div>

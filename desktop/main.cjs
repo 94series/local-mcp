@@ -1745,6 +1745,22 @@ async function doOpenDir(){
     return true;
   }
 
+  buildWorkbenchTabUrl(tab = "messages", questionId = "") {
+    const raw = this.runtime.getWebUiUrl({ masked: false });
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      if (!u.pathname.startsWith("/remote/chat")) {
+        u.pathname = "/remote/chat";
+      }
+      if (tab) u.searchParams.set("tab", String(tab));
+      if (questionId) u.searchParams.set("questionId", String(questionId));
+      return u.toString();
+    } catch {
+      return raw;
+    }
+  }
+
   rebuildTrayMenu(snapshot, copy = this.getTrayCopy(snapshot)) {
     if (!this.tray) return;
     const isConnected = snapshot.phase === "connected";
@@ -1781,6 +1797,18 @@ async function doOpenDir(){
           if (uiUrl) shell.openExternal(uiUrl);
         },
       },
+      ...(Number(snapshot.pendingQuestionCount || 0) > 0
+        ? [
+            {
+              label: `${copy?.workbench?.rooms?.askInboxTag || "Pending Questions"} (${snapshot.pendingQuestionCount})`,
+              enabled: snapshot.hasConnectorUrl,
+              click: () => {
+                const target = this.buildWorkbenchTabUrl("automation");
+                if (target) shell.openExternal(target);
+              },
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         label: isConnected ? t.disconnect : t.connectLast,
@@ -1836,6 +1864,28 @@ async function doOpenDir(){
     this.runtime.on("peer-event", (entry) => {
       if (this.win && !this.win.isDestroyed()) {
         this.win.webContents.send("mcp-desktop:peer-event", entry);
+      }
+    });
+    this.runtime.on("question-event", (entry) => {
+      if (this.win && !this.win.isDestroyed()) {
+        this.win.webContents.send("mcp-desktop:question-event", entry);
+      }
+      this.rebuildTrayMenu(this.runtime.getSnapshot());
+      if (entry?.type === "question_created" && entry.question && !IS_SMOKE_TEST && !this.quitting) {
+        const q = entry.question;
+        const copy = this.getTrayCopy(this.runtime.getSnapshot());
+        const prefix = copy?.workbench?.rooms?.askInboxTag || "Pending Question";
+        const title = `${prefix} · @${q.callerAgent || q.engine || "agent"}`;
+        const body = String(q.title || q.contextSummary || "").slice(0, 140);
+        this.showSystemNotice({
+          title,
+          body,
+          silent: false,
+          onClick: () => {
+            const target = this.buildWorkbenchTabUrl("automation", q.id);
+            if (target) shell.openExternal(target);
+          },
+        });
       }
     });
     this.runtime.on("log-line", (entry) => {
@@ -2738,6 +2788,30 @@ async function doOpenDir(){
           if (error) throw Error(error);
           return;
         }
+        case "openWorkbenchTab": {
+          const url = this.buildWorkbenchTabUrl(payload?.tab || "messages", payload?.questionId || "");
+          if (url) {
+            await shell.openExternal(url);
+            return { ok: true, url };
+          }
+          return { ok: false, error: "Remote workbench URL is unavailable." };
+        }
+        case "listPendingQuestions":
+          return await this.runtime.listPendingQuestions();
+        case "answerPendingQuestion":
+          return await this.runtime.answerPendingQuestion(payload?.questionId, payload || {});
+        case "dismissPendingQuestion":
+          return await this.runtime.dismissPendingQuestion(payload?.questionId);
+        case "listBotTemplates":
+          return await this.runtime.listBotTemplates();
+        case "upsertBotTemplate":
+          return await this.runtime.upsertBotTemplate(payload || {});
+        case "deleteBotTemplate":
+          return await this.runtime.deleteBotTemplate(payload?.id);
+        case "getGlobalPolicy":
+          return await this.runtime.getGlobalPolicy();
+        case "saveGlobalPolicy":
+          return await this.runtime.saveGlobalPolicy(payload || {});
         case "discoverLocalTools":
           return this.runtime.discoverLocalTools();
         case "getAgentQuotas":

@@ -4332,6 +4332,8 @@ class RuntimeManager extends EventEmitter {
       webUiUrl: this.getWebUiUrl({ masked: false }),
       webUiUrlMasked: this.getWebUiUrl({ masked: true }),
       hasConnectorUrl: Boolean(this.phase === "connected" && this.publicOrigin && this.sessionSecret),
+      pendingQuestionCount: Number(this.pendingQuestionCount || 0),
+      roomCount: Number(this.roomCount || 0),
       permissions: { ...this.settings.permissions },
       allowedRoots: [...this.settings.allowedRoots],
       detectedDrives: this.detectSystemDrives(),
@@ -8512,6 +8514,7 @@ class RuntimeManager extends EventEmitter {
           return;
         }
         this.peerSseResponse = res;
+        void this.refreshRoomMeshSummary().catch(() => {});
         const rl = readline.createInterface({ input: res });
         this.peerSseReadline = rl;
         rl.on("error", () => {});
@@ -8523,6 +8526,19 @@ class RuntimeManager extends EventEmitter {
             const event = JSON.parse(raw);
             if (typeof event?.type === "string" && event.type.startsWith("peer_")) {
               this.emit("peer-event", event);
+            } else if (
+              typeof event?.type === "string" &&
+              (event.type === "question_created" ||
+                event.type === "question_answered" ||
+                event.type.startsWith("room_") ||
+                event.type === "bot_templates_updated" ||
+                event.type === "global_policy_updated")
+            ) {
+              if (event.pendingCount !== undefined) {
+                this.pendingQuestionCount = Number(event.pendingCount || 0);
+              }
+              this.emit("question-event", event);
+              this.emitState();
             }
           } catch {}
         });
@@ -8599,6 +8615,81 @@ class RuntimeManager extends EventEmitter {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async refreshRoomMeshSummary() {
+    if (!this._hasLivePeerBackend()) return;
+    try {
+      const [qRes, rRes] = await Promise.all([
+        this._requestPeerBackend("GET", "/api/ui/questions?status=pending&limit=20").catch(() => null),
+        this._requestPeerBackend("GET", "/api/ui/rooms").catch(() => null),
+      ]);
+      const nextQ = Number(qRes?.pendingCount ?? (Array.isArray(qRes?.questions) ? qRes.questions.length : 0));
+      const nextR = Array.isArray(rRes?.rooms) ? rRes.rooms.length : 0;
+      if (nextQ !== Number(this.pendingQuestionCount || 0) || nextR !== Number(this.roomCount || 0)) {
+        this.pendingQuestionCount = nextQ;
+        this.roomCount = nextR;
+        this.emitState();
+      }
+    } catch {}
+  }
+
+  async listPendingQuestions() {
+    if (!this._hasLivePeerBackend()) return { ok: true, questions: [], pendingCount: 0, offline: true };
+    const res = await this._requestPeerBackend("GET", "/api/ui/questions?limit=50");
+    if (res?.pendingCount !== undefined) {
+      this.pendingQuestionCount = Number(res.pendingCount || 0);
+      this.emitState();
+    }
+    return res;
+  }
+
+  async answerPendingQuestion(questionId, body = {}) {
+    const res = await this._requestPeerBackend(
+      "POST",
+      `/api/ui/questions/${encodeURIComponent(String(questionId || ""))}/answer`,
+      body
+    );
+    if (res?.pendingCount !== undefined) {
+      this.pendingQuestionCount = Number(res.pendingCount || 0);
+      this.emitState();
+    }
+    return res;
+  }
+
+  async dismissPendingQuestion(questionId) {
+    const res = await this._requestPeerBackend(
+      "POST",
+      `/api/ui/questions/${encodeURIComponent(String(questionId || ""))}/dismiss`,
+      {}
+    );
+    if (res?.pendingCount !== undefined) {
+      this.pendingQuestionCount = Number(res.pendingCount || 0);
+      this.emitState();
+    }
+    return res;
+  }
+
+  async listBotTemplates() {
+    if (!this._hasLivePeerBackend()) return { ok: true, templates: [], offline: true };
+    return await this._requestPeerBackend("GET", "/api/ui/bot-templates");
+  }
+
+  async upsertBotTemplate(body = {}) {
+    return await this._requestPeerBackend("POST", "/api/ui/bot-templates", body);
+  }
+
+  async deleteBotTemplate(id) {
+    return await this._requestPeerBackend("DELETE", `/api/ui/bot-templates/${encodeURIComponent(String(id || ""))}`);
+  }
+
+  async getGlobalPolicy() {
+    if (!this._hasLivePeerBackend()) return { ok: true, policy: null, offline: true };
+    return await this._requestPeerBackend("GET", "/api/ui/policy");
+  }
+
+  async saveGlobalPolicy(body = {}) {
+    return await this._requestPeerBackend("PUT", "/api/ui/policy", body);
   }
 
   _isCurrentTunnelTemporary() {

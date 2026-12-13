@@ -1,10 +1,12 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { normalizeCanonicalKey } from "../agents/project-grouping.js";
+import { createGroupMeshRepository, initGroupMeshTables } from "../rooms/db.js";
+import { createSessionChainsRepository, initSessionChainsTable } from "./handoff.js";
 import { isPlaceholderModelName } from "./copy.js";
 
 const DAY_MS = 86_400_000;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 3;
 
 let cachedSqliteModule;
 function getSqliteSync() {
@@ -174,6 +176,11 @@ export function openUiDb(dbPath) {
       PRIMARY KEY (session_id, seq)
     ) WITHOUT ROWID;
   `);
+
+  initGroupMeshTables(db);
+  const groupMeshRepo = createGroupMeshRepository(db);
+  initSessionChainsTable(db);
+  const sessionChainsRepo = createSessionChainsRepository(db);
 
   let ftsMode = "none";
   try {
@@ -880,6 +887,8 @@ export function openUiDb(dbPath) {
   return {
     dbPath,
     ftsMode,
+    rooms: groupMeshRepo,
+    chains: sessionChainsRepo,
     countSessions,
     upsertSessions,
     deleteSessions,
