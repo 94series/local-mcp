@@ -1234,7 +1234,8 @@ test("session-context-helpers persists reading anchors (LRU 30), restores viewpo
   assert.match(appSrc, /const MAX_DETAIL_CACHE = 120;/);
   assert.match(appSrc, /const shouldFollow = Boolean\(state\.stickyBottom\);/);
   assert.doesNotMatch(appSrc, /state\.stickyBottom \|\| distBefore <= 100/);
-  assert.match(appSrc, /pill\.hidden = state\.stickyBottom \|\| dist < STICKY_BOTTOM_THRESHOLD;/);
+  assert.match(appSrc, /const shouldShow = !state\.stickyBottom && dist > STICKY_BOTTOM_LEAVE_THRESHOLD;/);
+  assert.match(appSrc, /pill\.hidden = !shouldShow;/);
 });
 
 test("turn-folding, opencode, and zcode preserve truncation metadata and partial recovery", async t => {

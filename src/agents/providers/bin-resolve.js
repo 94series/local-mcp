@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -154,6 +154,79 @@ export function findBundledClaudeCandidates({
   return list.filter(Boolean);
 }
 
+function resolveZCodeCandidateTarget(candidatePath) {
+  let target = String(candidatePath || "").trim();
+  if (!target || !existsSync(target)) return { target: "", valid: false };
+  try {
+    target = realpathSync(target);
+  } catch {}
+  if (/entry\.cjs$/i.test(target) && existsSync(target)) {
+    try {
+      const raw = readFileSync(target, "utf8");
+      const m = raw.match(/require\(\s*['"]([^'"]+zcode\.cjs)['"]\s*\)/i);
+      if (m?.[1]) {
+        const shimTarget = m[1].trim();
+        if (!existsSync(shimTarget)) {
+          return { target: shimTarget, valid: false };
+        }
+        try {
+          return { target: realpathSync(shimTarget), valid: true };
+        } catch {
+          return { target: shimTarget, valid: true };
+        }
+      }
+    } catch {}
+  }
+  return { target, valid: existsSync(target) };
+}
+
+function readZCodeBuiltinRevisionForTarget(targetPath) {
+  if (!targetPath) return -1;
+  const dir = path.dirname(targetPath);
+  const candidates = [
+    path.join(dir, "provider", "zcode-builtin.json"),
+    path.resolve(dir, "..", "config", "provider", "zcode-builtin.json"),
+    path.resolve(dir, "../../../../../config/provider/zcode-builtin.json"),
+    path.join(dir, "resources", "config", "provider", "zcode-builtin.json"),
+  ];
+  for (const cfgPath of candidates) {
+    if (!existsSync(cfgPath)) continue;
+    try {
+      const doc = JSON.parse(readFileSync(cfgPath, "utf8"));
+      const rev = Number(doc?.revision);
+      if (Number.isFinite(rev)) return rev;
+    } catch {}
+  }
+  return -1;
+}
+
+function rankExistingZCodeCandidates(candidates) {
+  const existing = [];
+  const missing = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
+    if (!cand || !existsSync(cand)) {
+      missing.push(cand);
+      continue;
+    }
+    const { target, valid } = resolveZCodeCandidateTarget(cand);
+    let mtimeMs = 0;
+    try {
+      if (valid && target) mtimeMs = Number(statSync(target).mtimeMs) || 0;
+    } catch {}
+    const revision = valid ? readZCodeBuiltinRevisionForTarget(target) : -1;
+    existing.push({ cand, valid: valid ? 1 : 0, revision, mtimeMs, idx: i });
+  }
+  existing.sort(
+    (a, b) =>
+      b.valid - a.valid ||
+      b.revision - a.revision ||
+      b.mtimeMs - a.mtimeMs ||
+      a.idx - b.idx
+  );
+  return [...existing.map((e) => e.cand), ...missing];
+}
+
 export function findBundledZCodeCandidates({
   platform = PLATFORM,
   home = os.homedir(),
@@ -162,17 +235,17 @@ export function findBundledZCodeCandidates({
   const localAppData = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   const progFiles = env.ProgramFiles || "C:\\Program Files";
   if (platform === "win32") {
-    return [
+    return rankExistingZCodeCandidates([
       path.join(home, ".zcode", "cli-shim", "entry.cjs"),
       path.join(progFiles, "ZCode", "resources", "glm", "zcode.cjs"),
       path.join(localAppData, "Programs", "ZCode", "resources", "glm", "zcode.cjs"),
-    ];
+    ]);
   }
   if (platform === "darwin") {
-    return [
+    return rankExistingZCodeCandidates([
       path.join(home, ".zcode", "cli-shim", "entry.cjs"),
       "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
-    ];
+    ]);
   }
   return [path.join(home, ".zcode", "cli-shim", "entry.cjs")];
 }
@@ -222,7 +295,10 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
       ? ["/Applications/WorkBuddy.app"]
       : [],
     zcode: platform === "win32"
-      ? [path.join(progFiles, "ZCode", "ZCode.exe"), path.join(localAppData, "Programs", "ZCode", "ZCode.exe")]
+      ? rankExistingZCodeCandidates([
+          path.join(progFiles, "ZCode", "ZCode.exe"),
+          path.join(localAppData, "Programs", "ZCode", "ZCode.exe"),
+        ])
       : platform === "darwin"
       ? ["/Applications/ZCode.app"]
       : [],

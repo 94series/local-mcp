@@ -113,13 +113,16 @@ export function createSnapshotStore({
         nowMs
       );
       if (!auth) continue;
-      const { authTask, effStatus, canStop, stopMode, remoteStopSupported, pendingPermission, taskUpdatedMs } = auth;
+      const { authTask, effStatus, canStop, stopMode, remoteStopSupported, pendingPermission, taskUpdatedMs, lastError, lastErrorTaskId, lastErrorAt } = auth;
 
       if (existing) {
         existing.activeTaskId = authTask.taskId;
         if (authTask.transport) existing.transport = authTask.transport;
         existing.status = effStatus;
         existing.pendingPermission = pendingPermission;
+        existing.lastError = effStatus === "error" ? lastError : "";
+        existing.lastErrorTaskId = effStatus === "error" ? lastErrorTaskId : "";
+        existing.lastErrorAt = effStatus === "error" ? lastErrorAt : "";
         if (effStatus !== "waiting") {
           existing.pendingQuestion = null;
         }
@@ -164,6 +167,9 @@ export function createSnapshotStore({
           mtimeMs: ts,
           preview: outPreview,
           pendingPermission,
+          lastError: effStatus === "error" ? lastError : "",
+          lastErrorTaskId: effStatus === "error" ? lastErrorTaskId : "",
+          lastErrorAt: effStatus === "error" ? lastErrorAt : "",
           canReply: Boolean(
             sid &&
               (probeForEngine?.available || probeForEngine?.acpSupported || authTask.transport === "acp")
@@ -188,6 +194,9 @@ export function createSnapshotStore({
             session.status = "ready";
             session.pendingPermission = null;
             session.pendingQuestion = null;
+            session.lastError = "";
+            session.lastErrorTaskId = "";
+            session.lastErrorAt = "";
             touched.push(session);
           }
         }

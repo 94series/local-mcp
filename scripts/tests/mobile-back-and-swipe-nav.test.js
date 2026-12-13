@@ -638,9 +638,16 @@ with sync_playwright() as p:
     page.wait_for_timeout(220)
     assert page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')"), "Swipe inside textarea must not trigger navigation"
 
-    # 5. Spatial 3-column swipes on Phone Detail:
+    # 5. Spatial 3-column swipes on Phone Detail (pick a clear non-code/non-table vertical zone after auto-scroll-to-bottom):
+    safe_swipe_y = page.evaluate("""() => {
+        const tbl = document.querySelector('#timeline-region .md-table-wrap')?.getBoundingClientRect();
+        const tl = document.getElementById('timeline-region')?.getBoundingClientRect();
+        const cand = tbl ? Math.round(tbl.bottom + 36) : 340;
+        if (tl && cand + 20 < tl.bottom) return cand;
+        return 76;
+    }""")
     # 5a. Swipe left -> opens right workspace panel
-    touch_swipe(cdp, 310, 160, 120, 164)
+    touch_swipe(cdp, 310, safe_swipe_y, 120, safe_swipe_y + 4)
     page.wait_for_timeout(240)
     assert page.evaluate("() => document.getElementById('cockpit-body').classList.contains('right-panel-open')"), "Left swipe in detail should open right panel"
 
@@ -659,7 +666,7 @@ with sync_playwright() as p:
     assert page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')"), "Closing lightbox must stay on chat detail"
 
     # 5c. Swipe right on detail -> exits to session list
-    touch_swipe(cdp, 60, 160, 260, 164)
+    touch_swipe(cdp, 60, safe_swipe_y, 260, safe_swipe_y + 4)
     page.wait_for_timeout(260)
     assert not page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')"), "Right swipe in detail should return to list"
 

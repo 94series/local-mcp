@@ -152,32 +152,88 @@ export function findLatestCachedZCodeBuiltinConfig(home) {
 }
 
 /**
- * Locate ZCode's `zcode-builtin.json` across runtime cache, bundled app resources, and platform defaults.
+ * Locate the bundled `zcode-builtin.json` shipped alongside the target ZCode executable or platform install.
  */
-export function resolveZCodeBuiltinConfigPath(bin, home, env = process.env) {
-  const cached = findLatestCachedZCodeBuiltinConfig(home);
-  if (cached) return cached;
-  const candidates = [];
+export function resolveZCodeBundledBuiltinConfigPath(bin, home, env = process.env) {
   const entry = resolveZCodeEntryTarget(bin);
+  const entryCandidates = [];
   if (entry) {
     const binDir = path.dirname(entry);
-    candidates.push(
+    entryCandidates.push(
       path.join(binDir, "provider", "zcode-builtin.json"),
       path.resolve(binDir, "..", "config", "provider", "zcode-builtin.json"),
       path.resolve(binDir, "../../../../../config/provider/zcode-builtin.json")
     );
   }
+  const directHit = entryCandidates.find((p) => p && existsSync(p));
+  if (directHit) return directHit;
+
+  const fallbackCandidates = [];
   if (PLATFORM === "darwin") {
-    candidates.push("/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json");
+    fallbackCandidates.push("/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json");
   } else if (PLATFORM === "win32") {
-    const progFiles = env?.ProgramFiles || "C:\\Program Files";
     const localAppData = env?.LOCALAPPDATA || (home ? path.join(home, "AppData", "Local") : "");
-    candidates.push(path.join(progFiles, "ZCode", "resources", "config", "provider", "zcode-builtin.json"));
+    const progFiles = env?.ProgramFiles || "C:\\Program Files";
     if (localAppData) {
-      candidates.push(path.join(localAppData, "Programs", "ZCode", "resources", "config", "provider", "zcode-builtin.json"));
+      fallbackCandidates.push(path.join(localAppData, "Programs", "ZCode", "resources", "config", "provider", "zcode-builtin.json"));
+    }
+    fallbackCandidates.push(path.join(progFiles, "ZCode", "resources", "config", "provider", "zcode-builtin.json"));
+  }
+  let bestPath = "";
+  let bestRev = -1;
+  for (const p of fallbackCandidates) {
+    if (!p || !existsSync(p)) continue;
+    const doc = readJsonFileSafe(p);
+    const rev = Number(doc?.revision);
+    const effRev = Number.isFinite(rev) ? rev : 0;
+    if (!bestPath || effRev > bestRev) {
+      bestPath = p;
+      bestRev = effRev;
     }
   }
-  return candidates.find((p) => p && existsSync(p)) || "";
+  return bestPath;
+}
+
+/**
+ * Locate ZCode's `zcode-builtin.json` across bundled app resources and runtime cache.
+ * Prefers the target install's bundled config whenever its revision is >= cached revision,
+ * guaranteeing schema compatibility with the selected ZCode executable.
+ */
+export function resolveZCodeBuiltinConfigPath(bin, home, env = process.env) {
+  const bundled = resolveZCodeBundledBuiltinConfigPath(bin, home, env);
+  const cached = findLatestCachedZCodeBuiltinConfig(home);
+  if (bundled && cached) {
+    const bundledRev = Number(readJsonFileSafe(bundled)?.revision);
+    const cachedRev = Number(readJsonFileSafe(cached)?.revision);
+    if (Number.isFinite(bundledRev) && (!Number.isFinite(cachedRev) || bundledRev >= cachedRev)) {
+      return bundled;
+    }
+    return cached;
+  }
+  return cached || bundled || "";
+}
+
+/**
+ * Return true when an error message indicates ZCode rejected or failed to locate Built-in Release config.
+ */
+export function isZCodeBuiltinConfigFailure(errMsg = "") {
+  const text = String(errMsg || "");
+  if (!text) return false;
+  return /Bundled\s*与\s*Active\s*ZCode\s*Built-in\s*Release\s*均不可用|ZCode\s*Built-in\s*Release|basedOnZCodeBuiltinRevision|无法定位\s*CLI\s*ZCode\s*Built-in\s*Provider\s*Config/i.test(
+    text
+  );
+}
+
+/**
+ * Turn opaque ZCode built-in release startup failures into actionable Chinese diagnostics.
+ */
+export function formatZCodeUserFacingError(rawMsg = "") {
+  const clean = sanitizeSensitiveText(String(rawMsg || "")).trim();
+  if (!clean) return "ZCode 任务执行失败";
+  if (isZCodeBuiltinConfigFailure(clean)) {
+    return `ZCode 本地内置配置不可用或与当前安装版本不兼容，请先在本机打开或更新 ZCode 客户端修复运行环境后重试（${clean.slice(0, 180)}）`;
+  }
+  return clean;
 }
 
 function getBuiltinTemplateModelIds(builtinDoc, templateId) {
@@ -637,6 +693,9 @@ export function prepareZCodeCliRuntime({
   }
   const effectiveHome = home || os.homedir();
   const srcEnv = baseEnv || process.env;
+  const bundledBuiltinPath =
+    String(srcEnv?.ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE || "").trim() ||
+    resolveZCodeBundledBuiltinConfigPath(bin, effectiveHome, srcEnv);
   const builtinPath =
     String(srcEnv?.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE || "").trim() ||
     resolveZCodeBuiltinConfigPath(bin, effectiveHome, srcEnv);
@@ -656,6 +715,7 @@ export function prepareZCodeCliRuntime({
       modelSelection: null,
       desktopModel: "",
       accountAuth: null,
+      bundledBuiltinPath,
       cleanup: () => {},
     };
   }
@@ -713,6 +773,9 @@ export function prepareZCodeCliRuntime({
       env: {
         ...srcEnv,
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinPath,
+        ...(bundledBuiltinPath && existsSync(bundledBuiltinPath)
+          ? { ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: bundledBuiltinPath }
+          : {}),
         ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: targetPersonalPath,
       },
       hasCustomEnv: true,
@@ -720,6 +783,7 @@ export function prepareZCodeCliRuntime({
       modelSelection,
       desktopModel,
       accountAuth,
+      bundledBuiltinPath,
       cleanup,
     };
   }
@@ -731,6 +795,7 @@ export function prepareZCodeCliRuntime({
     modelSelection,
     desktopModel,
     accountAuth: null,
+    bundledBuiltinPath,
     cleanup: () => {},
   };
 }
@@ -1139,6 +1204,8 @@ export function runZCodeAppServerTurn({
   store = null,
   homeDir = os.homedir(),
   timeoutMs = DEFAULT_TURN_TIMEOUT_MS,
+  bundledBuiltinPath = "",
+  _bundledFallbackAttempted = false,
   onOverlayCleanup = null,
 } = {}) {
   const effectiveWsPath = String(workspacePath || cwd || process.cwd()).trim();
@@ -1465,7 +1532,7 @@ export function runZCodeAppServerTurn({
         },
       });
     } else {
-      const msg = cleanError || "ZCode app-server turn failed";
+      const msg = formatZCodeUserFacingError(cleanError || "ZCode app-server turn failed");
       diskLogger?.logEvent("failed", msg);
       store.updateTask(taskId, {
         status: "failed",
@@ -1589,6 +1656,66 @@ export function runZCodeAppServerTurn({
       finalizeTask({ ok: true, response: finalText });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const activeBuiltin = String(env?.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE || "").trim();
+      const fallbackBuiltin = String(bundledBuiltinPath || "").trim();
+      const canRetryWithBundled = Boolean(
+        !_bundledFallbackAttempted &&
+          !settled &&
+          isZCodeBuiltinConfigFailure(msg) &&
+          fallbackBuiltin &&
+          existsSync(fallbackBuiltin) &&
+          (!activeBuiltin || path.resolve(activeBuiltin).toLowerCase() !== path.resolve(fallbackBuiltin).toLowerCase())
+      );
+      if (canRetryWithBundled) {
+        let nextAccountAuth = accountAuth;
+        if (accountAuth?.updateParams) {
+          const bundledDoc = readJsonFileSafe(fallbackBuiltin);
+          const nextRev = computeZCodeBuiltinRevision(fallbackBuiltin, bundledDoc);
+          if (nextRev) {
+            nextAccountAuth = {
+              ...accountAuth,
+              updateParams: {
+                ...accountAuth.updateParams,
+                basedOnZCodeBuiltinRevision: nextRev,
+              },
+            };
+          }
+        }
+        const nextEnv = {
+          ...(env || process.env),
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: fallbackBuiltin,
+          ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: fallbackBuiltin,
+        };
+        settled = true;
+        diskLogger?.logEvent("fallback", `Retrying ZCode app-server with bundled builtin config: ${fallbackBuiltin}`);
+        const prevCleanup = onOverlayCleanup;
+        onOverlayCleanup = null;
+        await cleanupProcess();
+        runZCodeAppServerTurn({
+          bin,
+          env: nextEnv,
+          cwd,
+          workspaceKey,
+          workspacePath,
+          sessionId,
+          createSessionId,
+          prompt,
+          modelSelection,
+          desktopModel,
+          accountAuth: nextAccountAuth,
+          title,
+          mode,
+          surface,
+          taskId,
+          store,
+          homeDir,
+          timeoutMs,
+          bundledBuiltinPath: fallbackBuiltin,
+          _bundledFallbackAttempted: true,
+          onOverlayCleanup: prevCleanup,
+        });
+        return;
+      }
       finalizeTask({ ok: false, error: msg });
     } finally {
       await cleanupProcess();

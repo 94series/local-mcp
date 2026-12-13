@@ -99,6 +99,9 @@ async function ensureWorkspaceKit() {
           }
           if (invalidated && typeof patchLiveRegions === "function" && state.activeDetail) {
             patchLiveRegions({ forceTimeline: true });
+            if (state.stickyBottom && !isOverlayDrawerActive() && !state.drawerTimelineLock) {
+              scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 100 });
+            }
           }
         }
         return mod;
@@ -219,7 +222,8 @@ function isDrawerRightViewport() {
   return mqPhone.matches || mqTablet.matches || mqNarrow.matches;
 }
 
-const STICKY_BOTTOM_THRESHOLD = 52;
+const STICKY_BOTTOM_THRESHOLD = 96;
+const STICKY_BOTTOM_LEAVE_THRESHOLD = 120;
 const LEFT_W_STORAGE_KEY = "lmcp_ui_left_w";
 const RIGHT_W_STORAGE_KEY = "lmcp_ui_right_w";
 const SEAM_MIGRATION_KEY = "lmcp_ui_seam_w_v2";
@@ -620,6 +624,8 @@ const state = {
   listRefreshPaused: false,
   listHovering: false,
   listPointerDown: false,
+  listTouchActive: false,
+  listTouchFrozenUntil: 0,
   listScrollFrozenUntil: 0,
   pendingListPatch: false,
   pendingListSnapshot: null,
@@ -670,6 +676,9 @@ const state = {
   modelsAutoRefreshed: false,
   activeDetail: null,
   stickyBottom: true,
+  hasUnreadBelow: false,
+  openedSessions: new Set(),
+  optimisticMessagesBySession: new Map(),
   drawerTimelineLock: null,
   rightTabScrollByKey: new Map(),
   shellScrollById: new Map(),
@@ -875,7 +884,16 @@ function persistSessionReadingAnchor(sessionId, anchorPatch = {}) {
 }
 
 let isHorizontalSwipeActive = false;
+let abortActiveSwipeGesture = null;
+let activeForegroundDetailFetch = null;
 let drawerRestoreRafId = 0;
+let timelineResizeObserver = null;
+let timelineObservedEl = null;
+let timelineObservedInner = null;
+let stickyBottomRaf1 = 0;
+let stickyBottomRaf2 = 0;
+let stickyBottomSettleTimer = null;
+let nextOptimisticMsgSeq = 1;
 
 function isElementLaidOut(el) {
   if (!el) return false;
@@ -959,10 +977,17 @@ function captureTimelineLockSnapshot({ force = false, persistLock = true } = {})
   return null;
 }
 
+function markProgrammaticTimelineScroll(tl, { targetTop = null, durationMs = 150, mode = "instant" } = {}) {
+  if (!tl) return;
+  tl.__programmaticScrollMode = mode;
+  tl.__programmaticTargetTop = targetTop === null ? Number(tl.scrollTop || 0) : Number(targetTop);
+  tl.__programmaticScrollUntil = nowPerfMs() + durationMs;
+}
+
 function restoreTimelineToSnapshot(tl, snap, { forceAnchor = true } = {}) {
   if (!tl || !snap || !isElementLaidOut(tl)) return false;
-  tl.__programmaticScrollUntil = nowPerfMs() + 200;
   restoreTimelineReadingPosition(tl, snap, { forceAnchor });
+  markProgrammaticTimelineScroll(tl, { targetTop: tl.scrollTop, durationMs: 200, mode: "instant" });
   const distBottom = Math.max(0, Number(tl.scrollHeight || 0) - Number(tl.scrollTop || 0) - Number(tl.clientHeight || 0));
   if (forceAnchor) {
     state.stickyBottom = snap.stickyBottom !== false && distBottom <= STICKY_BOTTOM_THRESHOLD;
@@ -3541,23 +3566,48 @@ function bindMobileViewportEngine() {
   const vv = window.visualViewport;
   const inputSelector = 'textarea, input:not([type="checkbox"])';
   let rafId = 0;
+  let focusSettleTimer1 = null;
+  let focusSettleTimer2 = null;
+
+  const resetOuterScroll = () => {
+    if (
+      window.scrollY !== 0 ||
+      window.scrollX !== 0 ||
+      document.documentElement.scrollTop !== 0 ||
+      document.body.scrollTop !== 0
+    ) {
+      try {
+        window.scrollTo(0, 0);
+      } catch {}
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    }
+  };
 
   const updateViewportVars = () => {
     const usesVisualVp = isPhoneViewport() || mqShortLandscape.matches;
+    if (usesVisualVp) {
+      resetOuterScroll();
+    }
     if (!usesVisualVp || (vv && vv.scale !== 1)) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
       return;
     }
-    if (!document.activeElement?.matches(inputSelector)) {
+    const nativeInsets = document.documentElement.classList.contains("is-native-insets");
+    const isInputFocused = Boolean(document.activeElement?.matches(inputSelector));
+    if (!isInputFocused) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
       return;
     }
-    document.documentElement.style.setProperty("--app-vh", `${vv?.height ?? window.innerHeight}px`);
-    document.documentElement.style.setProperty("--app-vtop", `${vv?.offsetTop ?? 0}px`);
-    if (state.stickyBottom) {
-      scrollTimelineToBottom();
+    const effVh = Math.round(vv?.height ?? window.innerHeight);
+    const effVtop = nativeInsets ? 0 : Math.max(0, Math.round(vv?.offsetTop ?? 0));
+    document.documentElement.style.setProperty("--app-vh", `${effVh}px`);
+    document.documentElement.style.setProperty("--app-vtop", `${effVtop}px`);
+    resetOuterScroll();
+    if (state.stickyBottom && !isOverlayDrawerActive() && !state.drawerTimelineLock) {
+      scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 120 });
     } else {
       updateScrollBottomPill();
     }
@@ -3577,14 +3627,40 @@ function bindMobileViewportEngine() {
   vv?.addEventListener("resize", scheduleUpdate);
   vv?.addEventListener("scroll", scheduleUpdate);
   window.addEventListener("resize", scheduleUpdate);
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (isPhoneViewport() || mqShortLandscape.matches) {
+        resetOuterScroll();
+      }
+    },
+    { passive: true }
+  );
   document.addEventListener("focusin", (e) => {
     if (e.target instanceof Element && e.target.matches(inputSelector)) {
+      abortActiveSwipeGesture?.();
+      resetOuterScroll();
       scheduleUpdate();
+      clearTimeout(focusSettleTimer1);
+      clearTimeout(focusSettleTimer2);
+      focusSettleTimer1 = setTimeout(() => {
+        resetOuterScroll();
+        updateViewportVars();
+      }, 90);
+      focusSettleTimer2 = setTimeout(() => {
+        resetOuterScroll();
+        updateViewportVars();
+      }, 240);
     }
   });
   document.addEventListener("focusout", () => {
+    clearTimeout(focusSettleTimer1);
+    clearTimeout(focusSettleTimer2);
     cancelAnimationFrame(rafId);
-    rafId = requestAnimationFrame(updateViewportVars);
+    rafId = requestAnimationFrame(() => {
+      resetOuterScroll();
+      updateViewportVars();
+    });
   });
 
   // Prevent mobile/tablet page bounce & backdrop scroll bleed outside scrollable containers
@@ -3701,8 +3777,8 @@ function bindMobileSwipeGestureEngine() {
     for (const snap of snapshots) {
       if (!snap?.el || !snap.el.isConnected) continue;
       if (Math.abs(Number(snap.el.scrollTop || 0) - snap.scrollTop) > 0.5) {
-        snap.el.__programmaticScrollUntil = nowPerfMs() + 120;
         snap.el.scrollTop = snap.scrollTop;
+        markProgrammaticTimelineScroll(snap.el, { targetTop: snap.el.scrollTop, durationMs: 120, mode: "instant" });
         if (typeof snap.el.__setLastTop === "function") snap.el.__setLastTop(snap.scrollTop);
       }
     }
@@ -3753,6 +3829,7 @@ function bindMobileSwipeGestureEngine() {
     }
   };
 
+  abortActiveSwipeGesture = abortActiveGesture;
   window.addEventListener("blur", abortActiveGesture);
 
   document.addEventListener(
@@ -4325,26 +4402,28 @@ function resolveCreateModalDefaults(explicitProjectPath = "") {
 
 function mergeDetailPreservingPrefix(prev, incoming) {
   if (!incoming) return prev || null;
-  if (!prev || prev.id !== incoming.id) return incoming;
-  const prevTurns = Array.isArray(prev.timeline) ? prev.timeline : [];
-  const nextTurns = Array.isArray(incoming.timeline) ? incoming.timeline : [];
-  const nextOldest = Number(incoming.oldestSeq || nextTurns[0]?.seq || 0);
-  const prevOldest = Number(prevTurns[0]?.seq || prev.oldestSeq || 0);
-  if (prevTurns.length > 0 && nextOldest > 1 && prevOldest > 0 && prevOldest < nextOldest) {
-    const prefix = prevTurns.filter((t) => Number.isFinite(Number(t.seq)) && Number(t.seq) < nextOldest);
-    if (prefix.length > 0) {
-      const mergedTimeline = [...prefix, ...nextTurns];
-      const effOldest = Number(prefix[0].seq);
-      return {
-        ...incoming,
-        timeline: mergedTimeline,
-        oldestSeq: effOldest,
-        hasOlder: effOldest > 1,
-        olderCount: Math.max(0, effOldest - 1),
-      };
+  let merged = incoming;
+  if (prev && prev.id === incoming.id) {
+    const prevTurns = (Array.isArray(prev.timeline) ? prev.timeline : []).filter((t) => !t?._optimistic);
+    const nextTurns = Array.isArray(incoming.timeline) ? incoming.timeline : [];
+    const nextOldest = Number(incoming.oldestSeq || nextTurns[0]?.seq || 0);
+    const prevOldest = Number(prevTurns[0]?.seq || prev.oldestSeq || 0);
+    if (prevTurns.length > 0 && nextOldest > 1 && prevOldest > 0 && prevOldest < nextOldest) {
+      const prefix = prevTurns.filter((t) => Number.isFinite(Number(t.seq)) && Number(t.seq) < nextOldest);
+      if (prefix.length > 0) {
+        const mergedTimeline = [...prefix, ...nextTurns];
+        const effOldest = Number(prefix[0].seq);
+        merged = {
+          ...incoming,
+          timeline: mergedTimeline,
+          oldestSeq: effOldest,
+          hasOlder: effOldest > 1,
+          olderCount: Math.max(0, effOldest - 1),
+        };
+      }
     }
   }
-  return incoming;
+  return reconcileOptimisticWithServer(merged.id, merged);
 }
 
 async function loadCockpitData({ initial = false, targetId = state.selectedId, keepExtra = false } = {}) {
@@ -4542,8 +4621,9 @@ let listFreezeFlushTimer = null;
 function isLeftListAutoFrozen() {
   if (state.editingSessionId || state.renamingSession) return true;
   if (state.openCombo === "engine" || state.openCombo === "project") return true;
-  if (state.listPointerDown || state.listHovering) return true;
-  if (Date.now() < state.listScrollFrozenUntil) return true;
+  if (state.listPointerDown || state.listTouchActive || state.listHovering) return true;
+  const now = Date.now();
+  if (now < state.listScrollFrozenUntil || now < state.listTouchFrozenUntil) return true;
   try {
     const pane = typeof document !== "undefined" ? document.querySelector(".session-pane") : null;
     if (pane && pane.matches(":hover")) return true;
@@ -4599,8 +4679,9 @@ function patchListPauseButtonOnly() {
 
 function flushPendingListUpdates({ force = false } = {}) {
   if (!force && isLeftListRefreshFrozen()) {
-    if (Date.now() < state.listScrollFrozenUntil) {
-      scheduleDeferredListFlush(Math.max(80, state.listScrollFrozenUntil - Date.now() + 20));
+    const remain = Math.max(state.listScrollFrozenUntil - Date.now(), state.listTouchFrozenUntil - Date.now());
+    if (remain > 0) {
+      scheduleDeferredListFlush(Math.max(80, remain + 20));
     }
     return false;
   }
@@ -4752,11 +4833,25 @@ function abortOlderLoad() {
 }
 
 async function fetchSessionDetail(sessionId, opts = {}) {
-  const seq = ++detailLoadSeq;
   const silent = typeof opts === "object" ? Boolean(opts.silent) : false;
   const forceFresh = typeof opts === "object" ? Boolean(opts.forceFresh) : false;
   const limit = typeof opts === "object" && opts.limit > 0 ? opts.limit : DEFAULT_DETAIL_LIMIT;
   if (!sessionId) return { unchanged: false };
+
+  // Never let a silent background poll abort an active user-initiated foreground session load.
+  if (silent && !forceFresh && activeForegroundDetailFetch && activeForegroundDetailFetch.sessionId === sessionId) {
+    return { aborted: true, coalesced: true };
+  }
+
+  const seq = ++detailLoadSeq;
+  if (!silent) {
+    activeForegroundDetailFetch = { sessionId, seq };
+  }
+  const clearForegroundMarker = () => {
+    if (activeForegroundDetailFetch && activeForegroundDetailFetch.seq === seq) {
+      activeForegroundDetailFetch = null;
+    }
+  };
 
   const inflightPrefetchPromise = !forceFresh ? inflightPrefetchPromises.get(sessionId) : null;
   if (inflightPrefetchPromise) {
@@ -4775,6 +4870,7 @@ async function fetchSessionDetail(sessionId, opts = {}) {
         const merged = mergeDetailPreservingPrefix(prev, prefetchedSession);
         putDetailCache(sessionId, { session: merged });
         state.activeDetail = merged;
+        clearForegroundMarker();
         return { unchanged: false, session: merged };
       }
     } catch {}
@@ -4829,6 +4925,10 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     patchLoadingBarsOnly();
 
     if (detail.ok && detail.data?.unchanged) {
+      const tl = document.getElementById("timeline-region");
+      if (tl && state.selectedId === sessionId && tl.querySelector(".skel-timeline") && state.activeDetail) {
+        patchTimelineIncremental(tl, state.activeDetail, { forceTimeline: true });
+      }
       return { unchanged: true };
     }
     if (detail.ok && detail.data.session) {
@@ -4857,6 +4957,8 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     patchLoadingBarsOnly();
     if (err?.name === "AbortError") return { aborted: true };
     return { unchanged: false };
+  } finally {
+    clearForegroundMarker();
   }
 }
 
@@ -5064,6 +5166,8 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
   }
   detailPane.innerHTML = renderDetailPaneMarkup();
   patchLoadingBarsOnly();
+  const composerEl = document.getElementById("composer-input");
+  if (composerEl) autoResizeComposer(composerEl);
   bindTimelineScrollTracker();
   const timeline = document.getElementById("timeline-region");
   if (timeline && state.activeDetail) {
@@ -5073,12 +5177,10 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     } else if (!state.stickyBottom && savedAnchor) {
       restoreTimelineToSnapshot(timeline, savedAnchor, { forceAnchor: false });
     } else {
-      scrollTimelineToBottom({ persist: false });
+      scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180 });
     }
     updateScrollBottomPill();
   }
-  const composerEl = document.getElementById("composer-input");
-  if (composerEl) autoResizeComposer(composerEl);
   if (!skipHistorySync) {
     mobileHistory.scheduleSync();
   }
@@ -5087,11 +5189,14 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
 async function selectSessionById(id) {
   if (!id) return;
   clearColdDeepLinkRetry();
+  cancelStickyBottomSettle();
+  const prevSelectedId = state.selectedId;
+  const isFirstOrDifferentSession = Boolean(!prevSelectedId || prevSelectedId !== id || !state.openedSessions.has(id));
   const listEl = document.getElementById("session-list-region");
   if (listEl && !state.mobileDetailOpen && isElementLaidOut(listEl)) {
     state.sessionListScrollTop = listEl.scrollTop || 0;
   }
-  if (state.selectedId && state.selectedId !== id) {
+  if (prevSelectedId && prevSelectedId !== id) {
     captureAndPersistActiveTimelineAnchor();
     persistActiveRightTabScroll();
     state.drawerTimelineLock = null;
@@ -5103,6 +5208,8 @@ async function selectSessionById(id) {
   state.showDetailSkeleton = "";
 
   state.selectedId = id;
+  state.openedSessions.add(id);
+  state.hasUnreadBelow = false;
   state.tabletDrawerOpen = false;
   state.openCombo = "";
   state.mobileTopMenuOpen = false;
@@ -5113,12 +5220,20 @@ async function selectSessionById(id) {
     syncLiveSubscription();
   }
 
-  const savedAnchor = getSessionReadingAnchor(id);
+  const savedAnchor = isFirstOrDifferentSession ? null : getSessionReadingAnchor(id);
+  if (isFirstOrDifferentSession) {
+    state.stickyBottom = true;
+    persistSessionReadingAnchor(id, { stickyBottom: true, scrollTop: 0, anchorKey: "", anchorOffset: 0 });
+  }
   const cached = getDetailCache(id);
   if (cached?.session) {
-    state.activeDetail = cached.session;
-    state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : cached.stickyBottom !== false;
-    syncSessionUrl(cached.session);
+    state.activeDetail = reconcileOptimisticWithServer(id, cached.session);
+    state.stickyBottom = isFirstOrDifferentSession
+      ? true
+      : savedAnchor
+      ? savedAnchor.stickyBottom !== false
+      : cached.stickyBottom !== false;
+    syncSessionUrl(state.activeDetail);
     patchDetailPaneOnly();
     if (state.rightPanelOpen) void syncRightPanelForSession();
     const res = await fetchSessionDetail(id, { silent: true });
@@ -5129,7 +5244,7 @@ async function selectSessionById(id) {
     return;
   }
 
-  state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
+  state.stickyBottom = isFirstOrDifferentSession ? true : savedAnchor ? savedAnchor.stickyBottom !== false : true;
   const summaryMatch = state.sessions.find((s) => s.id === id);
   const optimisticSeed = summaryMatch || {
     id,
@@ -5142,7 +5257,10 @@ async function selectSessionById(id) {
   state.loadingDetailFor = id;
   state.showDetailSkeleton = id;
   if (!state.activeDetail || state.activeDetail.id !== id || (state.activeDetail.timeline || []).length === 0) {
-    state.activeDetail = { ...optimisticSeed, timeline: state.activeDetail?.id === id ? state.activeDetail.timeline || [] : [] };
+    state.activeDetail = reconcileOptimisticWithServer(id, {
+      ...optimisticSeed,
+      timeline: state.activeDetail?.id === id ? state.activeDetail.timeline || [] : [],
+    });
   }
   patchDetailPaneOnly();
 
@@ -5150,7 +5268,17 @@ async function selectSessionById(id) {
     void syncRightPanelForSession();
   }
   const res = await fetchSessionDetail(id);
-  if (res?.aborted || state.selectedId !== id) return;
+  if (state.selectedId !== id) return;
+  if (res?.aborted) {
+    const tl = document.getElementById("timeline-region");
+    if (tl && tl.querySelector(".skel-timeline") && state.loadingDetailFor !== id) {
+      state.showDetailSkeleton = "";
+      patchDetailPaneOnly();
+    }
+    return;
+  }
+  if (state.loadingDetailFor === id) state.loadingDetailFor = "";
+  if (state.showDetailSkeleton === id) state.showDetailSkeleton = "";
   if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
   patchDetailPaneOnly();
   if (state.rightPanelOpen) {
@@ -6851,9 +6979,138 @@ if (typeof window !== "undefined") {
   };
 }
 
-function applyOptimisticSendState(sid, promptText = "", sendData = null) {
+function normalizeOptimisticCompareText(text) {
+  return String(text || "").replace(/\s+/g, " ").trim();
+}
+
+function getSessionOptimisticMessages(sid) {
+  if (!sid) return [];
+  const list = state.optimisticMessagesBySession.get(sid);
+  return Array.isArray(list) ? list : [];
+}
+
+function setSessionOptimisticMessages(sid, list) {
+  if (!sid) return;
+  const clean = Array.isArray(list) ? list.filter(Boolean) : [];
+  if (clean.length === 0) {
+    state.optimisticMessagesBySession.delete(sid);
+  } else {
+    state.optimisticMessagesBySession.set(sid, clean);
+  }
+}
+
+function removeOptimisticMessage(sid, optId) {
+  if (!sid || !optId) return null;
+  const list = getSessionOptimisticMessages(sid);
+  const idx = list.findIndex((it) => it.id === optId);
+  if (idx < 0) return null;
+  const [removed] = list.splice(idx, 1);
+  setSessionOptimisticMessages(sid, list);
+  return removed;
+}
+
+function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
+  if (!opt || !Array.isArray(serverTimeline) || serverTimeline.length === 0) return false;
+  const baseSeq = Number(opt.baseLastSeq || 0);
+  const normOpt = opt.normText || normalizeOptimisticCompareText(opt.text);
+  const recentWindow = serverTimeline.slice(-10);
+  for (const turn of recentWindow) {
+    if (!turn || turn._optimistic) continue;
+    const seqNum = Number(turn.seq || 0);
+    const isAfterBase = baseSeq > 0 ? seqNum > baseSeq : true;
+    if (!isAfterBase) continue;
+    if (turn.kind === "user") {
+      const normTurn = normalizeOptimisticCompareText(turn.text);
+      if (
+        normOpt &&
+        normTurn &&
+        (normTurn === normOpt ||
+          normTurn.includes(normOpt) ||
+          (normOpt.length >= 16 && normOpt.includes(normTurn)))
+      ) {
+        return true;
+      }
+      const turnTs = Date.parse(turn.time || "") || 0;
+      if (turnTs > 0 && opt.createdAtMs > 0 && turnTs >= opt.createdAtMs - 15_000) {
+        return true;
+      }
+    } else if (turn.kind === "assistant" && serverStatus !== "error" && baseSeq > 0 && seqNum > baseSeq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function reconcileOptimisticWithServer(sid, detail) {
+  if (!detail || !sid) return detail;
+  const rawServerTimeline = (Array.isArray(detail.timeline) ? detail.timeline : []).filter((t) => !t?._optimistic);
+  const list = getSessionOptimisticMessages(sid);
+  if (list.length === 0) {
+    return rawServerTimeline.length === (detail.timeline || []).length
+      ? detail
+      : { ...detail, timeline: rawServerTimeline };
+  }
+  const serverStatus = String(detail.status || "ready");
+  const serverErr = String(detail.lastError || "").trim();
+  const serverErrTaskId = String(detail.lastErrorTaskId || detail.activeTaskId || "").trim();
+  const now = Date.now();
+  const remaining = [];
+  for (const opt of list) {
+    if (isOptimisticConfirmedByServer(opt, rawServerTimeline, serverStatus)) {
+      continue;
+    }
+    if (opt.status === "sending" && serverStatus === "error") {
+      const taskMatches = !opt.taskId || !serverErrTaskId || opt.taskId === serverErrTaskId;
+      if (taskMatches) {
+        remaining.push({
+          ...opt,
+          status: "failed",
+          errorMessage: serverErr || wbCopy().taskInterruptedFallback || "Task interrupted before delivery",
+        });
+        continue;
+      }
+    }
+    if (opt.status === "failed") {
+      remaining.push(
+        serverErr && !opt.errorMessage
+          ? { ...opt, errorMessage: serverErr }
+          : opt
+      );
+      continue;
+    }
+    if (serverStatus === "running" || serverStatus === "waiting") {
+      remaining.push(opt);
+      continue;
+    }
+    // Keep optimistic bubble during a 20s grace window on ready polls so lagging polls never erase it
+    if (now - Number(opt.createdAtMs || 0) < 20_000) {
+      remaining.push(opt);
+    }
+  }
+  setSessionOptimisticMessages(sid, remaining);
+  if (remaining.length === 0) {
+    return { ...detail, timeline: rawServerTimeline };
+  }
+  const optTurns = remaining.map((opt) => ({
+    kind: "user",
+    text: opt.text,
+    seq: `opt:${opt.id}`,
+    time: opt.createdAtIso,
+    _optimistic: true,
+    _optimisticId: opt.id,
+    _optimisticStatus: opt.status,
+    _optimisticError: opt.errorMessage || "",
+  }));
+  return {
+    ...detail,
+    timeline: [...rawServerTimeline, ...optTurns],
+    totalTurns: Math.max(Number(detail.totalTurns || 0), rawServerTimeline.length + optTurns.length),
+  };
+}
+
+function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayload = null) {
   const cur = state.activeDetail;
-  if (!cur || cur.id !== sid) return;
+  if (!cur || cur.id !== sid) return "";
   const eng = String(cur.engine || "").toLowerCase();
   const engMeta = (state.engines || []).find((e) => e.engine === eng);
   const stopMode =
@@ -6871,40 +7128,50 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null) {
     typeof sendData?.canStop === "boolean"
       ? sendData.canStop
       : stopMode === "hard" || Number(cur.queuedCount || 0) > 0;
-  const prevTimeline = Array.isArray(cur.timeline) ? cur.timeline : [];
-  const lastRealSeq = prevTimeline.reduce((acc, it) => (!it?._optimistic && Number(it?.seq) > acc ? Number(it.seq) : acc), 0);
+  const prevRealTimeline = (Array.isArray(cur.timeline) ? cur.timeline : []).filter((t) => !t?._optimistic);
+  const lastRealSeq = prevRealTimeline.reduce((acc, it) => (Number(it?.seq) > acc ? Number(it.seq) : acc), 0);
   const cleanPrompt = String(promptText || "").trim();
-  const alreadyHasOptimistic =
-    cleanPrompt &&
-    prevTimeline.length > 0 &&
-    prevTimeline[prevTimeline.length - 1]?._optimistic &&
-    prevTimeline[prevTimeline.length - 1]?.text === cleanPrompt;
-  const nextTimeline =
-    cleanPrompt && !alreadyHasOptimistic
-      ? [
-          ...prevTimeline,
-          {
-            kind: "user",
-            text: cleanPrompt,
-            seq: lastRealSeq + 1,
-            time: new Date().toISOString(),
-            _optimistic: true,
-          },
-        ]
-      : prevTimeline;
+  const normPrompt = normalizeOptimisticCompareText(cleanPrompt);
+  const existingOpts = [...getSessionOptimisticMessages(sid)];
+  let optId = "";
+  if (cleanPrompt) {
+    const tailOpt = existingOpts[existingOpts.length - 1];
+    if (tailOpt && tailOpt.status === "sending" && tailOpt.normText === normPrompt) {
+      optId = tailOpt.id;
+      if (sendData?.taskId) tailOpt.taskId = sendData.taskId;
+      if (rawPayload && !tailOpt.rawPayload) tailOpt.rawPayload = rawPayload;
+    } else {
+      optId = `opt_${Date.now().toString(36)}_${nextOptimisticMsgSeq++}`;
+      existingOpts.push({
+        id: optId,
+        text: cleanPrompt,
+        normText: normPrompt,
+        baseLastSeq: lastRealSeq,
+        createdAtMs: Date.now(),
+        createdAtIso: new Date().toISOString(),
+        taskId: sendData?.taskId || "",
+        status: "sending",
+        errorMessage: "",
+        rawPayload: rawPayload || { prompt: cleanPrompt },
+      });
+    }
+    setSessionOptimisticMessages(sid, existingOpts);
+  }
 
-  const updated = {
+  const baseUpdated = {
     ...cur,
     status: "running",
+    lastError: "",
+    lastErrorTaskId: "",
     canStop,
     stopMode,
     remoteStopSupported,
     pendingQuestion: null,
     ...(sendData?.taskId ? { activeTaskId: sendData.taskId } : {}),
     ...(sendData?.transport ? { transport: sendData.transport } : {}),
-    timeline: nextTimeline,
-    totalTurns: Math.max(Number(cur.totalTurns || 0), nextTimeline.length),
+    timeline: prevRealTimeline,
   };
+  const updated = reconcileOptimisticWithServer(sid, baseUpdated);
   state.selectedAskOptionsBySession.delete(sid);
   state.activeDetail = updated;
   state.stopping = false;
@@ -6915,6 +7182,7 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null) {
     state.sessions[listIdx] = {
       ...state.sessions[listIdx],
       status: "running",
+      lastError: "",
       canStop,
       stopMode,
       remoteStopSupported,
@@ -6922,6 +7190,7 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null) {
     };
   }
   scheduleAdaptiveBackupPoll();
+  return optId;
 }
 
 function applySessionDelta(delta) {
@@ -6986,11 +7255,22 @@ function applySessionDelta(delta) {
   }
   const wasColdDeepLinkPending = Boolean(cur._coldDeepLinkPending);
   const effectiveOldest = Number(nextTimeline[0]?.seq || cur.oldestSeq || delta.oldestSeq || 0);
-  const updated = {
+  const nextLastError =
+    nextStatus === "error"
+      ? String(delta.lastError !== undefined ? delta.lastError : cur.lastError || "")
+      : "";
+  const nextLastErrorTaskId =
+    nextStatus === "error"
+      ? String(delta.lastErrorTaskId !== undefined ? delta.lastErrorTaskId : cur.lastErrorTaskId || "")
+      : "";
+  const rawUpdated = {
     ...cur,
     _coldDeepLinkPending: false,
     status: nextStatus,
     version: delta.version || cur.version,
+    lastError: nextLastError,
+    lastErrorTaskId: nextLastErrorTaskId,
+    ...(delta.activeTaskId ? { activeTaskId: delta.activeTaskId } : {}),
     canReply: delta.canReply !== undefined ? Boolean(delta.canReply) : cur.canReply,
     canStop: nextCanStop,
     ...(nextStopMode ? { stopMode: nextStopMode } : {}),
@@ -7006,6 +7286,7 @@ function applySessionDelta(delta) {
     olderCount: effectiveOldest > 1 ? Math.max(0, effectiveOldest - 1) : 0,
     timeline: nextTimeline,
   };
+  const updated = reconcileOptimisticWithServer(delta.sessionId, rawUpdated);
   state.activeDetail = updated;
   putDetailCache(delta.sessionId, { session: updated });
   if (wasColdDeepLinkPending) {
@@ -8284,7 +8565,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   const fullTitle = s.title || UI_COPY.session.untitled;
   const isEditing = state.editingSessionId === s.id && state.editingSessionScope === "sidebar";
   return `
-    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}" data-action="select-session" data-id="${esc(s.id)}">
+    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
       <div class="session-item-top">
         <span class="session-engine-wrap">
           ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
@@ -8411,7 +8692,7 @@ function renderSessionListMarkup() {
         const remTpl = (wbCopy().remainingCount || "{n} more").replace("{n}", String(remaining));
 
         return `
-          <section class="project-section${isOpen ? " is-open" : ""}">
+          <section class="project-section${isOpen ? " is-open" : ""}" data-project-section-key="${esc(g.key)}">
             <div class="project-section-head">
               <button
                 type="button"
@@ -8522,13 +8803,32 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   if (item.kind === "user") {
     const rel = formatRelativeTime(item.time);
     const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel });
-    const sendStatusHtml = item._optimistic
+    const isOpt = Boolean(item._optimistic);
+    const isOptFailed = Boolean(isOpt && item._optimisticStatus === "failed");
+    const optId = String(item._optimisticId || "");
+    const optErr = String(item._optimisticError || "").trim();
+    const sendStatusHtml = isOptFailed
+      ? `<span class="turn-optimistic-badge is-failed">${esc(wbCopy().sendFailedStatus || UI_COPY.session.sendFailed || "Failed")}</span>`
+      : isOpt
       ? `<span class="turn-optimistic-badge">${esc(wbCopy().sendingStatus || "Sending…")}</span>`
       : "";
+    const failedCardHtml = isOptFailed
+      ? `
+        <div class="turn-failed-card" role="alert" data-opt-id="${esc(optId)}">
+          <div class="turn-failed-reason">${esc(optErr || wbCopy().taskInterruptedFallback || "Task interrupted before delivery")}</div>
+          <div class="turn-failed-actions">
+            <button type="button" class="btn btn-compact btn-gold" data-action="retry-optimistic-msg" data-opt-id="${esc(optId)}">${ICONS.refresh}<span>${esc(wbCopy().retrySendBtn || "Retry")}</span></button>
+            <button type="button" class="btn btn-compact btn-ghost" data-action="restore-optimistic-draft" data-opt-id="${esc(optId)}">${ICONS.fileEdit}<span>${esc(wbCopy().restoreToInputBtn || "Back to input")}</span></button>
+            <button type="button" class="btn btn-compact btn-icon btn-ghost" data-action="dismiss-optimistic-msg" data-opt-id="${esc(optId)}" title="${esc(wbCopy().dismissFailedBtn || "Dismiss")}" aria-label="${esc(wbCopy().dismissFailedBtn || "Dismiss")}">${ICONS.close}</button>
+          </div>
+        </div>
+      `
+      : "";
     return `
-      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${item._optimistic ? " is-optimistic" : ""}" data-turn-seq="${esc(item.seq ?? "")}">
+      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
         <div class="turn-user-bubble">${esc(item.text)}</div>
+        ${failedCardHtml}
         <div class="turn-foot">
           ${sendStatusHtml}
           ${rel ? `<span>${esc(rel)}</span>` : ""}
@@ -8671,7 +8971,7 @@ function computeTurnsSignature(detail) {
           )
           .join(",")
       : "";
-    return `${it.seq ?? ""}:${it.kind || ""}:${it._optimistic ? 1 : 0}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
+    return `${it.seq ?? ""}:${it.kind || ""}:${it._optimistic ? 1 : 0}:${it._optimisticStatus || ""}:${hashTextFnv1a(it._optimisticError || "")}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
   });
   return `${detail.id}|${detail.oldestSeq || 0}-${detail.newestSeq || 0}|${items.length}|${detail.hasOlder ? 1 : 0}|${hashTextFnv1a(tailParts.join("|"))}`;
 }
@@ -8683,7 +8983,22 @@ function computeTimelineSignature(detail) {
     detail.status === "waiting" && pq
       ? `${pq.stepId || ""}:${(pq.questions || []).length}:${(pq.questions?.[0]?.question || "").slice(0, 32)}`
       : "";
-  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}`;
+  const errSig =
+    detail.status === "error"
+      ? `${detail.lastErrorTaskId || ""}:${hashTextFnv1a(detail.lastError || "")}`
+      : "";
+  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}|${errSig}`;
+}
+
+function renderTimelineErrorBarMarkup(detail) {
+  if (!detail || detail.status !== "error") return "";
+  const errMsg = String(detail.lastError || "").trim();
+  if (!errMsg) return "";
+  const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  if (items.some((it) => it?._optimistic && it?._optimisticStatus === "failed")) {
+    return "";
+  }
+  return `<div class="timeline-error-bar" role="alert" data-err-sig="${esc(hashTextFnv1a(errMsg))}"><span class="timeline-error-dot" aria-hidden="true"></span><span class="timeline-error-text">${esc(errMsg)}</span></div>`;
 }
 
 function buildAskCardMarkupForDetail(detail) {
@@ -8703,6 +9018,7 @@ function buildAskCardMarkupForDetail(detail) {
 function renderTimelineMarkup(detail) {
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   const askCardHtml = buildAskCardMarkupForDetail(detail);
+  const errorBarHtml = renderTimelineErrorBarMarkup(detail);
   if (state.showDetailSkeleton === detail.id && items.length === 0) {
     return renderTimelineSkeletonMarkup();
   }
@@ -8710,9 +9026,9 @@ function renderTimelineMarkup(detail) {
     if (state.loadingDetailFor === detail.id) {
       return "";
     }
-    if (askCardHtml || detail.status === "running") {
+    if (askCardHtml || errorBarHtml || detail.status === "running") {
       const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
-      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${askCardHtml}${runningBarHtml}</div>`;
+      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
     }
     const emptyHint = resolveTimelineEmptyHint(detail, {
       copy: UI_COPY,
@@ -8731,7 +9047,7 @@ function renderTimelineMarkup(detail) {
   const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
   const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
 
-  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${runningBarHtml}</div>`;
+  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
 }
 
 function renderPermissionBannerMarkup(detail) {
@@ -9773,7 +10089,8 @@ function renderDetailPaneMarkup() {
       <div class="timeline-scroll" id="timeline-region" data-rendered-sig="${esc(computeTimelineSignature(detail))}" data-turns-sig="${esc(computeTurnsSignature(detail))}">
         ${renderTimelineMarkup(detail)}
       </div>
-      <button type="button" id="scroll-bottom-pill" class="scroll-bottom-btn" data-action="scroll-bottom" ${state.stickyBottom ? "hidden" : ""}>
+      <button type="button" id="scroll-bottom-pill" class="scroll-bottom-btn${state.hasUnreadBelow ? " has-unread" : ""}" data-action="scroll-bottom" ${state.stickyBottom ? "hidden" : ""}>
+        <span class="scroll-bottom-dot" aria-hidden="true"></span>
         ${ICONS.arrowDown}
         <span>${esc(UI_COPY.nav.scrollToBottom)}</span>
       </button>
@@ -10651,12 +10968,29 @@ function autoResizeComposer(el) {
   }
 }
 
+function cancelStickyBottomSettle() {
+  if (stickyBottomRaf1) {
+    cancelAnimationFrame(stickyBottomRaf1);
+    stickyBottomRaf1 = 0;
+  }
+  if (stickyBottomRaf2) {
+    cancelAnimationFrame(stickyBottomRaf2);
+    stickyBottomRaf2 = 0;
+  }
+  if (stickyBottomSettleTimer) {
+    clearTimeout(stickyBottomSettleTimer);
+    stickyBottomSettleTimer = null;
+  }
+}
+
 function updateScrollBottomPill() {
   const tl = document.getElementById("timeline-region");
   const pill = document.getElementById("scroll-bottom-pill");
   if (!tl || !pill) return;
-  const dist = tl.scrollHeight - tl.scrollTop - tl.clientHeight;
-  pill.hidden = state.stickyBottom || dist < STICKY_BOTTOM_THRESHOLD;
+  const dist = Math.max(0, Number(tl.scrollHeight || 0) - Number(tl.scrollTop || 0) - Number(tl.clientHeight || 0));
+  const shouldShow = !state.stickyBottom && dist > STICKY_BOTTOM_LEAVE_THRESHOLD;
+  pill.hidden = !shouldShow;
+  pill.classList.toggle("has-unread", Boolean(shouldShow && state.hasUnreadBelow));
 }
 
 function scrollTimelineToBottom({ persist = true, smooth = false } = {}) {
@@ -10668,16 +11002,22 @@ function scrollTimelineToBottom({ persist = true, smooth = false } = {}) {
     typeof tl.scrollTo === "function" &&
     !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   state.stickyBottom = true;
+  state.hasUnreadBelow = false;
   clearTimeout(anchorPersistTimer);
   const pill = document.getElementById("scroll-bottom-pill");
-  if (pill) pill.hidden = true;
+  if (pill) {
+    pill.hidden = true;
+    pill.classList.remove("has-unread");
+  }
   if (useSmooth) {
-    tl.__programmaticScrollUntil = nowPerfMs() + 450;
+    tl.__lastStickyAppliedTop = null;
+    markProgrammaticTimelineScroll(tl, { targetTop: maxTop, durationMs: 450, mode: "smooth" });
     tl.scrollTo({ top: maxTop, behavior: "smooth" });
     if (typeof tl.__setLastTop === "function") tl.__setLastTop(maxTop);
   } else {
-    tl.__programmaticScrollUntil = nowPerfMs() + 120;
     tl.scrollTop = maxTop;
+    tl.__lastStickyAppliedTop = Number(tl.scrollTop || 0);
+    markProgrammaticTimelineScroll(tl, { targetTop: tl.scrollTop, durationMs: 160, mode: "instant" });
     if (typeof tl.__setLastTop === "function") tl.__setLastTop(tl.scrollTop);
   }
   if (persist && state.selectedId) {
@@ -10690,9 +11030,112 @@ function scrollTimelineToBottom({ persist = true, smooth = false } = {}) {
   }
 }
 
+function didUserScrollAwayFromSticky(tl, refTop) {
+  if (!tl || !Number.isFinite(refTop)) return false;
+  const curTop = Number(tl.scrollTop || 0);
+  const distNow = Math.max(0, Number(tl.scrollHeight || 0) - curTop - Number(tl.clientHeight || 0));
+  return curTop < refTop - 24 && distNow > STICKY_BOTTOM_LEAVE_THRESHOLD;
+}
+
+function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDelayMs = 150 } = {}) {
+  cancelStickyBottomSettle();
+  const sid = state.selectedId;
+  let lastAppliedTop = null;
+  const applyBottom = (allowSmooth = false, checkUserScrollAway = false) => {
+    if (!state.stickyBottom || state.selectedId !== sid) return;
+    if (isOverlayDrawerActive() || isHorizontalSwipeActive || state.drawerTimelineLock) return;
+    const tl = document.getElementById("timeline-region");
+    if (!tl || !isElementLaidOut(tl)) return;
+    if (checkUserScrollAway && didUserScrollAwayFromSticky(tl, lastAppliedTop)) {
+      state.stickyBottom = false;
+      cancelStickyBottomSettle();
+      updateScrollBottomPill();
+      return;
+    }
+    scrollTimelineToBottom({ persist, smooth: allowSmooth });
+    if (!allowSmooth) {
+      lastAppliedTop = Number(tl.scrollTop || 0);
+    }
+  };
+  applyBottom(smooth, false);
+  stickyBottomRaf1 = requestAnimationFrame(() => {
+    stickyBottomRaf1 = 0;
+    applyBottom(false, true);
+    stickyBottomRaf2 = requestAnimationFrame(() => {
+      stickyBottomRaf2 = 0;
+      applyBottom(false, true);
+    });
+  });
+  if (settleDelayMs > 0) {
+    stickyBottomSettleTimer = setTimeout(() => {
+      stickyBottomSettleTimer = null;
+      applyBottom(false, true);
+    }, settleDelayMs);
+  }
+}
+
+function observeTimelineResize(tl) {
+  if (typeof ResizeObserver !== "function") return;
+  if (!tl || !tl.isConnected) {
+    if (timelineResizeObserver) {
+      try { timelineResizeObserver.disconnect(); } catch {}
+      timelineResizeObserver = null;
+      timelineObservedEl = null;
+      timelineObservedInner = null;
+    }
+    return;
+  }
+  const inner = tl.querySelector(".timeline-inner");
+  if (timelineResizeObserver && timelineObservedEl === tl && timelineObservedInner === inner) {
+    return;
+  }
+  if (timelineResizeObserver) {
+    try { timelineResizeObserver.disconnect(); } catch {}
+  }
+  timelineObservedEl = tl;
+  timelineObservedInner = inner;
+  let lastObservedClientHeight = Number(tl.clientHeight || 0);
+  let resizeRaf = 0;
+  timelineResizeObserver = new ResizeObserver(() => {
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      const liveTl = document.getElementById("timeline-region");
+      if (!liveTl || liveTl !== tl || !isElementLaidOut(liveTl)) return;
+      const curCh = Number(liveTl.clientHeight || 0);
+      const viewportHeightChanged = Math.abs(curCh - lastObservedClientHeight) > 2;
+      lastObservedClientHeight = curCh;
+      if (state.stickyBottom && !isOverlayDrawerActive() && !isHorizontalSwipeActive && !state.drawerTimelineLock) {
+        if (!viewportHeightChanged && didUserScrollAwayFromSticky(liveTl, Number(liveTl.__lastStickyAppliedTop))) {
+          state.stickyBottom = false;
+          cancelStickyBottomSettle();
+          updateScrollBottomPill();
+          return;
+        }
+        const maxTop = Math.max(0, Number(liveTl.scrollHeight || 0) - curCh);
+        if (Math.abs(maxTop - liveTl.scrollTop) > 1) {
+          liveTl.scrollTop = maxTop;
+          liveTl.__lastStickyAppliedTop = Number(liveTl.scrollTop || 0);
+          markProgrammaticTimelineScroll(liveTl, { targetTop: liveTl.scrollTop, durationMs: 160, mode: "instant" });
+          if (typeof liveTl.__setLastTop === "function") liveTl.__setLastTop(liveTl.scrollTop);
+        } else {
+          liveTl.__lastStickyAppliedTop = Number(liveTl.scrollTop || 0);
+        }
+      }
+      updateScrollBottomPill();
+    });
+  });
+  try {
+    timelineResizeObserver.observe(tl);
+    if (inner) timelineResizeObserver.observe(inner);
+  } catch {}
+}
+
 function bindTimelineScrollTracker() {
   const tl = document.getElementById("timeline-region");
-  if (!tl || tl.dataset.scrollBound === "1") return;
+  if (!tl) return;
+  observeTimelineResize(tl);
+  if (tl.dataset.scrollBound === "1") return;
   tl.dataset.scrollBound = "1";
   let lastTop = tl.scrollTop;
   tl.__setLastTop = (v) => {
@@ -10713,6 +11156,13 @@ function bindTimelineScrollTracker() {
       void loadOlderTurns(detail.id);
     }
   };
+  const clearProgrammaticScroll = () => {
+    cancelStickyBottomSettle();
+    tl.__programmaticScrollUntil = 0;
+    tl.__programmaticScrollMode = "";
+  };
+  tl.addEventListener("touchstart", clearProgrammaticScroll, { passive: true });
+  tl.addEventListener("pointerdown", clearProgrammaticScroll, { passive: true });
   tl.addEventListener(
     "scroll",
     () => {
@@ -10723,23 +11173,37 @@ function bindTimelineScrollTracker() {
       }
       const curTop = tl.scrollTop;
       const now = nowPerfMs();
-      const inProgrammatic = now <= Number(tl.__programmaticScrollUntil || 0);
-      if (inProgrammatic) {
+      const inProgrammaticWindow = now <= Number(tl.__programmaticScrollUntil || 0);
+      const progMode = tl.__programmaticScrollMode || "";
+      const progTarget = Number(tl.__programmaticTargetTop);
+      const dist = Math.max(0, tl.scrollHeight - curTop - tl.clientHeight);
+      const scrolledUp = curTop < lastTop - 1;
+      const isProgrammaticScroll =
+        inProgrammaticWindow &&
+        (progMode === "smooth"
+          ? !scrolledUp
+          : Number.isFinite(progTarget) && Math.abs(curTop - progTarget) <= 4);
+      if (isProgrammaticScroll) {
         lastTop = curTop;
         updateScrollBottomPill();
         return;
+      }
+      if (inProgrammaticWindow) {
+        tl.__programmaticScrollUntil = 0;
+        tl.__programmaticScrollMode = "";
       }
       if (!isOverlayDrawerActive() && state.drawerTimelineLock) {
         state.drawerTimelineLock = null;
       }
       cancelPendingDrawerRestoreVerify();
-      const dist = tl.scrollHeight - curTop - tl.clientHeight;
-      if (dist < STICKY_BOTTOM_THRESHOLD) {
+      if (dist <= STICKY_BOTTOM_THRESHOLD) {
         state.stickyBottom = true;
-      } else if (curTop < lastTop - 1) {
+        state.hasUnreadBelow = false;
+        tl.__lastStickyAppliedTop = curTop;
+      } else if (scrolledUp && dist > STICKY_BOTTOM_LEAVE_THRESHOLD) {
         state.stickyBottom = false;
+        cancelStickyBottomSettle();
       }
-      const scrolledUp = curTop < lastTop - 1;
       lastTop = curTop;
       updateScrollBottomPill();
       if (state.selectedId && hasRenderedTimelineItems(tl, state.selectedId)) {
@@ -10764,9 +11228,12 @@ function bindTimelineScrollTracker() {
     "wheel",
     (e) => {
       cancelPendingDrawerRestoreVerify();
-      if (e.deltaY < 0 && tl.scrollTop <= 2) {
-        state.stickyBottom = false;
-        maybeLoadOlder(true);
+      if (e.deltaY < 0) {
+        clearProgrammaticScroll();
+        if (tl.scrollTop <= 2) {
+          state.stickyBottom = false;
+          maybeLoadOlder(true);
+        }
       }
     },
     { passive: true }
@@ -10964,6 +11431,112 @@ function renderBatchBarMarkup() {
   `;
 }
 
+function tryPatchSessionListInPlace(listEl, nextHtml) {
+  if (!listEl || state.editingSessionId) return false;
+  if (listEl.dataset.sessionView && listEl.dataset.sessionView !== state.sessionView) return false;
+  const curItems = Array.from(listEl.querySelectorAll(".session-item[data-session-key]"));
+  if (curItems.length === 0) return false;
+
+  const tpl = document.createElement("template");
+  tpl.innerHTML = nextHtml;
+  const nextRoot = tpl.content;
+  const nextItems = Array.from(nextRoot.querySelectorAll(".session-item[data-session-key]"));
+  if (curItems.length !== nextItems.length) return false;
+
+  for (let i = 0; i < curItems.length; i += 1) {
+    if (curItems[i].dataset.sessionKey !== nextItems[i].dataset.sessionKey) {
+      return false;
+    }
+    if (curItems[i].classList.contains("is-editing") !== nextItems[i].classList.contains("is-editing")) {
+      return false;
+    }
+  }
+
+  const curSections = Array.from(listEl.querySelectorAll(".project-section[data-project-section-key]"));
+  const nextSections = Array.from(nextRoot.querySelectorAll(".project-section[data-project-section-key]"));
+  if (curSections.length !== nextSections.length) return false;
+  for (let i = 0; i < curSections.length; i += 1) {
+    if (
+      curSections[i].dataset.projectSectionKey !== nextSections[i].dataset.projectSectionKey ||
+      curSections[i].classList.contains("is-open") !== nextSections[i].classList.contains("is-open")
+    ) {
+      return false;
+    }
+  }
+
+  const curHasSentinel = Boolean(listEl.querySelector("#session-list-sentinel"));
+  const nextHasSentinel = Boolean(nextRoot.querySelector("#session-list-sentinel"));
+  if (curHasSentinel !== nextHasSentinel) return false;
+
+  for (let i = 0; i < curSections.length; i += 1) {
+    const cs = curSections[i];
+    const ns = nextSections[i];
+    const cCnt = cs.querySelector(".project-section-count");
+    const nCnt = ns.querySelector(".project-section-count");
+    if (cCnt && nCnt && cCnt.textContent !== nCnt.textContent) {
+      cCnt.textContent = nCnt.textContent;
+    }
+    const cDot = cs.querySelector(".project-running-dot");
+    const nDot = ns.querySelector(".project-running-dot");
+    const toggleBtn = cs.querySelector(".project-section-toggle");
+    if (nDot && !cDot && toggleBtn && cCnt) {
+      toggleBtn.insertBefore(nDot.cloneNode(true), cCnt);
+    } else if (!nDot && cDot) {
+      cDot.remove();
+    }
+    const cMore = cs.querySelector(".session-more-btn");
+    const nMore = ns.querySelector(".session-more-btn");
+    if (cMore && nMore) {
+      if (cMore.textContent !== nMore.textContent) cMore.textContent = nMore.textContent;
+      cMore.disabled = nMore.disabled;
+    } else if (Boolean(cMore) !== Boolean(nMore)) {
+      return false;
+    }
+  }
+
+  for (let i = 0; i < curItems.length; i += 1) {
+    const cur = curItems[i];
+    const nxt = nextItems[i];
+    if (cur.className !== nxt.className) {
+      cur.className = nxt.className;
+    }
+    const curPill = cur.querySelector(".status-pill");
+    const nxtPill = nxt.querySelector(".status-pill");
+    if (curPill && nxtPill) {
+      if (curPill.className !== nxtPill.className) curPill.className = nxtPill.className;
+      if (curPill.innerHTML !== nxtPill.innerHTML) curPill.innerHTML = nxtPill.innerHTML;
+    }
+    const curTitle = cur.querySelector(".session-title");
+    const nxtTitle = nxt.querySelector(".session-title");
+    if (curTitle && nxtTitle) {
+      if (curTitle.textContent !== nxtTitle.textContent) curTitle.textContent = nxtTitle.textContent;
+      const ft = nxtTitle.dataset.fullTitle || "";
+      if (curTitle.dataset.fullTitle !== ft) curTitle.dataset.fullTitle = ft;
+    }
+    const curPrev = cur.querySelector(".session-preview");
+    const nxtPrev = nxt.querySelector(".session-preview");
+    if (curPrev && nxtPrev) {
+      if (curPrev.textContent !== nxtPrev.textContent) curPrev.textContent = nxtPrev.textContent;
+    } else if (!curPrev && nxtPrev) {
+      const metaRow = cur.querySelector(".session-meta-row");
+      cur.insertBefore(nxtPrev.cloneNode(true), metaRow || null);
+    } else if (curPrev && !nxtPrev) {
+      curPrev.remove();
+    }
+    const curTime = cur.querySelector(".session-time");
+    const nxtTime = nxt.querySelector(".session-time");
+    if (curTime && nxtTime && curTime.textContent !== nxtTime.textContent) {
+      curTime.textContent = nxtTime.textContent;
+    }
+    const curMetaLeft = cur.querySelector(".session-meta-left");
+    const nxtMetaLeft = nxt.querySelector(".session-meta-left");
+    if (curMetaLeft && nxtMetaLeft && curMetaLeft.innerHTML !== nxtMetaLeft.innerHTML) {
+      curMetaLeft.innerHTML = nxtMetaLeft.innerHTML;
+    }
+  }
+  return true;
+}
+
 function patchSessionListOnly({ force = false } = {}) {
   if (!force && isLeftListRefreshFrozen()) {
     state.pendingListPatch = true;
@@ -10975,12 +11548,16 @@ function patchSessionListOnly({ force = false } = {}) {
   if (listEl) {
     const nextHtml = renderSessionListMarkup();
     const nextSig = hashTextFnv1a(nextHtml);
-    if (force || listEl.dataset.listSig !== nextSig) {
-      const prevTop = isElementLaidOut(listEl) ? listEl.scrollTop : state.sessionListScrollTop;
-      listEl.innerHTML = nextHtml;
+    if (listEl.dataset.listSig !== nextSig) {
+      const patchedInPlace = !force && tryPatchSessionListInPlace(listEl, nextHtml);
+      if (!patchedInPlace) {
+        const prevTop = isElementLaidOut(listEl) ? listEl.scrollTop : state.sessionListScrollTop;
+        listEl.innerHTML = nextHtml;
+        listEl.scrollTop = prevTop;
+        bindSessionListSentinelObserver(listEl);
+      }
       listEl.dataset.listSig = nextSig;
-      listEl.scrollTop = prevTop;
-      bindSessionListSentinelObserver(listEl);
+      listEl.dataset.sessionView = state.sessionView;
     }
   }
   if (countEl) {
@@ -11117,17 +11694,45 @@ function syncTimelineAskCard(inner, detail) {
   inner.insertBefore(nextCard, runningBar || null);
 }
 
+function syncTimelineErrorBar(inner, detail) {
+  if (!inner) return false;
+  const curBar = inner.querySelector(":scope > .timeline-error-bar");
+  const html = renderTimelineErrorBarMarkup(detail);
+  if (!html) {
+    if (curBar) {
+      curBar.remove();
+      return true;
+    }
+    return false;
+  }
+  const nextEl = htmlToElement(html);
+  if (!nextEl) return false;
+  if (curBar) {
+    if (curBar.dataset.errSig !== nextEl.dataset.errSig) {
+      curBar.replaceWith(nextEl);
+      return true;
+    }
+    return false;
+  }
+  const runningBar = inner.querySelector(":scope > .timeline-running-bar");
+  inner.insertBefore(nextEl, runningBar || null);
+  return true;
+}
+
 function syncTimelineRunningBar(inner, detail) {
-  if (!inner) return;
+  if (!inner) return false;
   const curBar = inner.querySelector(":scope > .timeline-running-bar");
   const info = resolveRunningPhaseInfo(detail, { UI_COPY });
   if (!info) {
-    if (curBar) curBar.remove();
-    return;
+    if (curBar) {
+      curBar.remove();
+      return true;
+    }
+    return false;
   }
   if (!curBar) {
     inner.insertAdjacentHTML("beforeend", renderTimelineRunningBarMarkup(detail, { UI_COPY }));
-    return;
+    return true;
   }
   if (
     curBar.dataset.phase !== info.phase ||
@@ -11153,7 +11758,9 @@ function syncTimelineRunningBar(inner, detail) {
     } else if (toolEl) {
       toolEl.remove();
     }
+    return true;
   }
+  return false;
 }
 
 function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } = {}) {
@@ -11179,16 +11786,14 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     timelineEl.innerHTML = renderTimelineMarkup(detail);
     timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
     timelineEl.dataset.turnsSig = computeTurnsSignature(detail);
+    observeTimelineResize(timelineEl);
     if (lockedByDrawer) {
       restoreTimelineToSnapshot(timelineEl, state.drawerTimelineLock, { forceAnchor: true });
     } else if (wasSticky) {
-      const maxTop = Math.max(0, Number(timelineEl.scrollHeight || 0) - Number(timelineEl.clientHeight || 0));
-      timelineEl.__programmaticScrollUntil = nowPerfMs() + 120;
-      timelineEl.scrollTop = maxTop;
-      if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
+      scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 140 });
     } else if (preAnchor) {
-      timelineEl.__programmaticScrollUntil = nowPerfMs() + 120;
       restoreTimelineReadingPosition(timelineEl, preAnchor);
+      markProgrammaticTimelineScroll(timelineEl, { targetTop: timelineEl.scrollTop, durationMs: 120, mode: "instant" });
       if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
     }
     updateScrollBottomPill();
@@ -11196,6 +11801,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
   }
 
   const shouldFollow = Boolean(state.stickyBottom);
+  const prevTurnsSigBefore = timelineEl.dataset.turnsSig || "";
   const prePatchAnchor = lockedByDrawer
     ? state.drawerTimelineLock
     : !shouldFollow && isElementLaidOut(timelineEl)
@@ -11214,6 +11820,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
       !child.dataset ||
       child.id === "timeline-history-bar" ||
       child.classList.contains("timeline-running-bar") ||
+      child.classList.contains("timeline-error-bar") ||
       child.classList.contains("ask-question-card")
     ) {
       continue;
@@ -11239,7 +11846,10 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     if (!item) continue;
     const seqStr = String(item.seq ?? "");
     let existingEl = seqStr ? existingBySeq.get(seqStr) : null;
-    const anchorEl = inner.querySelector(":scope > .ask-question-card") || inner.querySelector(":scope > .timeline-running-bar");
+    const anchorEl =
+      inner.querySelector(":scope > .ask-question-card") ||
+      inner.querySelector(":scope > .timeline-error-bar") ||
+      inner.querySelector(":scope > .timeline-running-bar");
 
     if (existingEl && !matchesItemKind(existingEl, item.kind)) {
       const created = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
@@ -11302,44 +11912,48 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     } else if (item.kind === "process_group" || item.kind === "tool_group") {
       patchProcessGroupInPlace(existingEl, detail.id, item, idx);
     } else if (item.kind === "user") {
-      const bubble = existingEl.querySelector(".turn-user-bubble");
-      if (bubble && bubble.textContent !== String(item.text || "") && !hasActiveSelectionInside(existingEl)) {
-        bubble.textContent = String(item.text || "");
-        const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
-        if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
+      const desiredOptStatus = String(item._optimisticStatus || "");
+      const optStateChanged =
+        existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
+        (existingEl.dataset.optStatus || "") !== desiredOptStatus;
+      if (optStateChanged) {
+        const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
+        if (nextArt) {
+          existingEl.replaceWith(nextArt);
+          if (seqStr) existingBySeq.set(seqStr, nextArt);
+        }
+      } else {
+        const bubble = existingEl.querySelector(".turn-user-bubble");
+        if (bubble && bubble.textContent !== String(item.text || "") && !hasActiveSelectionInside(existingEl)) {
+          bubble.textContent = String(item.text || "");
+          const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
+          if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
+        }
       }
     }
   }
 
   syncTimelineAskCard(inner, detail);
+  syncTimelineErrorBar(inner, detail);
   syncTimelineRunningBar(inner, detail);
+  observeTimelineResize(timelineEl);
 
+  const nextTurnsSigAfter = computeTurnsSignature(detail);
   timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
-  timelineEl.dataset.turnsSig = computeTurnsSignature(detail);
+  timelineEl.dataset.turnsSig = nextTurnsSigAfter;
 
   if (lockedByDrawer) {
     restoreTimelineToSnapshot(timelineEl, state.drawerTimelineLock, { forceAnchor: true });
   } else if (shouldFollow) {
     state.stickyBottom = true;
-    const maxTop = Math.max(0, Number(timelineEl.scrollHeight || 0) - Number(timelineEl.clientHeight || 0));
-    const useSmooth =
-      Math.abs(maxTop - timelineEl.scrollTop) > 24 &&
-      typeof timelineEl.scrollTo === "function" &&
-      !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    if (useSmooth) {
-      timelineEl.__programmaticScrollUntil = nowPerfMs() + 300;
-      timelineEl.scrollTo({ top: maxTop, behavior: "smooth" });
-      if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(maxTop);
-    } else {
-      timelineEl.__programmaticScrollUntil = nowPerfMs() + 120;
-      timelineEl.scrollTop = maxTop;
-      if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
-    }
-    updateScrollBottomPill();
+    scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 120 });
   } else {
+    if (prevTurnsSigBefore && prevTurnsSigBefore !== nextTurnsSigAfter) {
+      state.hasUnreadBelow = true;
+    }
     if (prePatchAnchor) {
-      timelineEl.__programmaticScrollUntil = nowPerfMs() + 120;
       restoreTimelineReadingPosition(timelineEl, prePatchAnchor);
+      markProgrammaticTimelineScroll(timelineEl, { targetTop: timelineEl.scrollTop, durationMs: 120, mode: "instant" });
       if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
     }
     updateScrollBottomPill();
@@ -11383,13 +11997,27 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
     const nextTurnsSig = computeTurnsSignature(state.activeDetail);
     const prevRenderedSig = timelineEl.dataset.renderedSig || "";
     const prevTurnsSig = timelineEl.dataset.turnsSig || "";
-    if (!forceTimeline && !timelineChanged && prevTurnsSig === nextTurnsSig && prevRenderedSig !== nextSig) {
+    const hasStaleSkeleton = Boolean(
+      timelineEl.querySelector(".skel-timeline") && state.showDetailSkeleton !== state.activeDetail.id
+    );
+    if (hasStaleSkeleton) {
+      patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline: true });
+    } else if (!forceTimeline && !timelineChanged && prevTurnsSig === nextTurnsSig && prevRenderedSig !== nextSig) {
       timelineEl.dataset.renderedSig = nextSig;
       const inner = timelineEl.querySelector(".timeline-inner");
       if (inner) {
         syncTimelineAskCard(inner, state.activeDetail);
-        syncTimelineRunningBar(inner, state.activeDetail);
-      } else if (state.activeDetail.status === "running" || state.activeDetail.status === "waiting" || prevRenderedSig !== nextSig) {
+        const errMut = syncTimelineErrorBar(inner, state.activeDetail);
+        const runMut = syncTimelineRunningBar(inner, state.activeDetail);
+        if (errMut || runMut) {
+          if (state.stickyBottom && !isOverlayDrawerActive() && !state.drawerTimelineLock) {
+            scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 80 });
+          } else if (!state.stickyBottom && !isOverlayDrawerActive()) {
+            state.hasUnreadBelow = true;
+            updateScrollBottomPill();
+          }
+        }
+      } else if (state.activeDetail.status === "running" || state.activeDetail.status === "waiting" || state.activeDetail.status === "error" || prevRenderedSig !== nextSig) {
         patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline: true });
       }
     } else if (forceTimeline || timelineChanged || prevRenderedSig !== nextSig) {
@@ -12565,22 +13193,44 @@ function render({ skipHistorySync = false } = {}) {
     });
     sessPaneEl.addEventListener("pointerleave", () => {
       state.listHovering = false;
-      if (!state.listPointerDown && !state.listRefreshPaused) {
+      if (!state.listPointerDown && !state.listTouchActive && !state.listRefreshPaused) {
         scheduleDeferredListFlush(120);
       }
     });
     sessPaneEl.addEventListener("pointerdown", () => {
       state.listPointerDown = true;
+      state.listTouchFrozenUntil = Math.max(state.listTouchFrozenUntil, Date.now() + 350);
     });
+    sessPaneEl.addEventListener(
+      "touchstart",
+      () => {
+        state.listTouchActive = true;
+        state.listTouchFrozenUntil = Date.now() + 400;
+      },
+      { passive: true }
+    );
+    sessPaneEl.addEventListener(
+      "touchmove",
+      () => {
+        state.listTouchFrozenUntil = Date.now() + 400;
+      },
+      { passive: true }
+    );
+    const onTouchRelease = () => {
+      state.listTouchActive = false;
+      state.listTouchFrozenUntil = Math.max(state.listTouchFrozenUntil, Date.now() + 280);
+      scheduleDeferredListFlush(300);
+    };
+    sessPaneEl.addEventListener("touchend", onTouchRelease, { passive: true });
+    sessPaneEl.addEventListener("touchcancel", onTouchRelease, { passive: true });
   }
   if (!document.documentElement.dataset.listPointerUpBound) {
     document.documentElement.dataset.listPointerUpBound = "1";
     const clearPointerDown = () => {
       if (!state.listPointerDown) return;
       state.listPointerDown = false;
-      if (!isLeftListRefreshFrozen()) {
-        scheduleDeferredListFlush(120);
-      }
+      state.listTouchFrozenUntil = Math.max(state.listTouchFrozenUntil, Date.now() + 280);
+      scheduleDeferredListFlush(300);
     };
     window.addEventListener("pointerup", clearPointerDown);
     window.addEventListener("pointercancel", clearPointerDown);
@@ -12657,15 +13307,20 @@ function render({ skipHistorySync = false } = {}) {
       { passive: true }
     );
   }
-  if (sessListEl && state.sessionListScrollTop > 0 && sessListEl.scrollTop === 0) {
-    sessListEl.scrollTop = state.sessionListScrollTop;
+  if (sessListEl) {
+    sessListEl.dataset.listSig = hashTextFnv1a(sessListEl.innerHTML);
+    if (state.sessionListScrollTop > 0 && sessListEl.scrollTop === 0) {
+      sessListEl.scrollTop = state.sessionListScrollTop;
+    }
   }
   bindSessionListSentinelObserver(sessListEl);
+  const composerEl = document.getElementById("composer-input");
+  if (composerEl) autoResizeComposer(composerEl);
   const tl = document.getElementById("timeline-region");
   if (tl && isOverlayDrawerActive() && state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.selectedId) {
     restoreTimelineToSnapshot(tl, state.drawerTimelineLock, { forceAnchor: true });
   } else if (state.stickyBottom) {
-    scrollTimelineToBottom({ persist: false });
+    scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 160 });
   } else if (tl) {
     const anchor = getSessionReadingAnchor(state.selectedId);
     if (anchor) {
@@ -12673,8 +13328,6 @@ function render({ skipHistorySync = false } = {}) {
     }
     updateScrollBottomPill();
   }
-  const composerEl = document.getElementById("composer-input");
-  if (composerEl) autoResizeComposer(composerEl);
   bindRightPanePostRender();
   if (state.openCombo || state.ringPopoverOpen) {
     if (state.openCombo && !isPhoneViewport()) {
@@ -14003,6 +14656,55 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "retry-optimistic-msg" && state.activeDetail) {
+    const optId = actionEl.dataset.optId || "";
+    const sid = state.activeDetail.id;
+    const removed = removeOptimisticMessage(sid, optId);
+    if (removed) {
+      const payload = removed.rawPayload || { prompt: removed.text };
+      state.activeDetail = reconcileOptimisticWithServer(sid, state.activeDetail);
+      await sendSessionPrompt(sid, payload.prompt || removed.text, {
+        includeComposerExtras: false,
+        overrideExtras: payload,
+      });
+    }
+    return;
+  }
+
+  if (action === "restore-optimistic-draft" && state.activeDetail) {
+    const optId = actionEl.dataset.optId || "";
+    const sid = state.activeDetail.id;
+    const removed = removeOptimisticMessage(sid, optId);
+    if (removed) {
+      const restoreText = String(removed.rawPayload?.prompt || removed.text || "").trim();
+      const existingDraft = String(state.draftBySession.get(sid) || "").trim();
+      const mergedDraft = existingDraft ? `${restoreText}\n${existingDraft}` : restoreText;
+      state.draftBySession.set(sid, mergedDraft);
+      state.activeDetail = reconcileOptimisticWithServer(sid, state.activeDetail);
+      putDetailCache(sid, { session: state.activeDetail });
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        inp.value = mergedDraft;
+        autoResizeComposer(inp);
+        inp.focus();
+      }
+      patchLiveRegions({ timelineChanged: true });
+      patchComposerSendButton();
+    }
+    return;
+  }
+
+  if (action === "dismiss-optimistic-msg" && state.activeDetail) {
+    const optId = actionEl.dataset.optId || "";
+    const sid = state.activeDetail.id;
+    if (removeOptimisticMessage(sid, optId)) {
+      state.activeDetail = reconcileOptimisticWithServer(sid, state.activeDetail);
+      putDetailCache(sid, { session: state.activeDetail });
+      patchLiveRegions({ timelineChanged: true });
+    }
+    return;
+  }
+
   if (action === "dismiss-toast") {
     const tid = actionEl.dataset.toastId || "";
     if (tid) dismissToast(tid);
@@ -14028,6 +14730,9 @@ document.addEventListener("click", async (e) => {
     abortOlderLoad();
     detailCache.clear();
     markdownHtmlCache.clear();
+    state.optimisticMessagesBySession.clear();
+    state.openedSessions.clear();
+    state.hasUnreadBelow = false;
     state.batchMode = false;
     state.selectedBatchIds.clear();
     state.authenticated = false;
@@ -14688,24 +15393,44 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true } = {}) {
+async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true, overrideExtras = null } = {}) {
   const detail = state.activeDetail;
   if (!detail || detail.id !== sid || state.sending) return false;
   const prompt = String(promptText || "").trim();
-  const atts = includeComposerExtras ? getSessionAttachments(sid) : [];
-  const snips = includeComposerExtras ? getSessionSnippets(sid) : [];
-  const skills = includeComposerExtras ? [...(state.selectedSkillsBySession.get(sid) || [])] : [];
-  const capabilities = includeComposerExtras ? [...(state.selectedCapabilitiesBySession.get(sid) || [])] : [];
-  const presets = includeComposerExtras ? [...(state.selectedPresetsBySession.get(sid) || [])] : [];
+  const atts = overrideExtras?.attachments
+    ? [...overrideExtras.attachments]
+    : includeComposerExtras
+    ? getSessionAttachments(sid)
+    : [];
+  const snips = overrideExtras?.snippets
+    ? [...overrideExtras.snippets]
+    : includeComposerExtras
+    ? getSessionSnippets(sid)
+    : [];
+  const skills = overrideExtras?.skills
+    ? [...overrideExtras.skills]
+    : includeComposerExtras
+    ? [...(state.selectedSkillsBySession.get(sid) || [])]
+    : [];
+  const capabilities = overrideExtras?.capabilities
+    ? [...overrideExtras.capabilities]
+    : includeComposerExtras
+    ? [...(state.selectedCapabilitiesBySession.get(sid) || [])]
+    : [];
+  const presets = overrideExtras?.presets
+    ? [...overrideExtras.presets]
+    : includeComposerExtras
+    ? [...(state.selectedPresetsBySession.get(sid) || [])]
+    : [];
   if (includeComposerExtras && atts.some((a) => a.uploading)) {
     pushToast(wbCopy().uploadingFile || "Uploading...", false);
     return false;
   }
   if (!prompt && presets.length === 0 && atts.length === 0 && snips.length === 0) return false;
   const eng = detail.engine || "";
-  const model = getSavedModelPref(eng);
+  const model = overrideExtras?.model !== undefined ? overrideExtras.model : getSavedModelPref(eng);
   const effOpts = resolveEffortOptionsForEngine(eng, model || detail?.usage?.model || resolveEngineCatalog(eng)?.defaultModel || "");
-  const rawEffort = getSavedEffortPref(eng);
+  const rawEffort = overrideExtras?.effort !== undefined ? overrideExtras.effort : getSavedEffortPref(eng);
   const effort = rawEffort && effOpts.includes(rawEffort) ? rawEffort : "";
 
   const prevDraft = state.draftBySession.get(sid) || "";
@@ -14729,9 +15454,20 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   );
   const optimisticText =
     prompt || (presets.length > 0 ? presets.map((p) => `/${p}`).join(" ") : atts.length > 0 || snips.length > 0 ? "[附件]" : "");
+  const rawSendPayload = {
+    prompt,
+    skills: [...skills],
+    capabilities: [...capabilities],
+    presets: [...presets],
+    model,
+    effort,
+    attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
+    snippets: snips.map((s) => ({ title: s.title, content: s.content })),
+  };
 
   state.sending = true;
   state.stickyBottom = true;
+  state.hasUnreadBelow = false;
   persistSessionReadingAnchor(sid, { stickyBottom: true, anchorKey: "", anchorOffset: 0 });
   if (state.openCombo) dismissOpenComboInPlace();
   state.openCombo = "";
@@ -14754,6 +15490,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     patchComposerAttachmentTray();
   }
 
+  let createdOptId = "";
   if (likelyQueue) {
     state.activeDetail = {
       ...state.activeDetail,
@@ -14761,8 +15498,9 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     };
     patchLiveRegions({ timelineChanged: false });
   } else {
-    applyOptimisticSendState(sid, optimisticText, null);
+    createdOptId = applyOptimisticSendState(sid, optimisticText, null, rawSendPayload);
     patchLiveRegions({ timelineChanged: true });
+    scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
   }
   patchComposerSendButton();
 
@@ -14776,8 +15514,8 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       presets,
       model,
       effort,
-      attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
-      snippets: snips.map((s) => ({ title: s.title, content: s.content })),
+      attachments: rawSendPayload.attachments,
+      snippets: rawSendPayload.snippets,
     }),
   });
   state.sending = false;
@@ -14792,20 +15530,24 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     const ack = res.data || {};
     if (state.activeDetail?.id === sid) {
       if (ack.queued) {
+        if (createdOptId) removeOptimisticMessage(sid, createdOptId);
         const cleanTl = (state.activeDetail.timeline || []).filter((t) => !t?._optimistic);
-        state.activeDetail = {
+        state.activeDetail = reconcileOptimisticWithServer(sid, {
           ...state.activeDetail,
           timeline: cleanTl,
           queuedCount: Number(ack.queuedCount || Math.max(1, Number(prevDetail.queuedCount || 0) + 1)),
           ...(ack.stopMode ? { stopMode: ack.stopMode } : {}),
           ...(typeof ack.remoteStopSupported === "boolean" ? { remoteStopSupported: ack.remoteStopSupported } : {}),
           ...(typeof ack.canStop === "boolean" ? { canStop: ack.canStop } : {}),
-        };
+        });
         putDetailCache(sid, { session: state.activeDetail });
         patchLiveRegions({ timelineChanged: !likelyQueue });
       } else {
-        applyOptimisticSendState(sid, optimisticText, ack);
+        applyOptimisticSendState(sid, optimisticText, ack, rawSendPayload);
         patchLiveRegions({ timelineChanged: false });
+        if (state.stickyBottom) {
+          scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 120 });
+        }
       }
     }
     patchComposerSendButton();
@@ -14824,7 +15566,10 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     return true;
   }
 
-  // Clean rollback on failure: restore composer input, attachments, and previous timeline state
+  // Clean rollback on HTTP send rejection: remove optimistic pending item & restore composer draft
+  if (createdOptId) {
+    removeOptimisticMessage(sid, createdOptId);
+  }
   if (includeComposerExtras) {
     state.draftBySession.set(sid, prevDraft);
     if (prevSkills) state.selectedSkillsBySession.set(sid, prevSkills);
@@ -14838,10 +15583,17 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       autoResizeComposer(inp);
     }
     patchComposerAttachmentTray();
+  } else if (prompt) {
+    state.draftBySession.set(sid, prompt);
+    const inp = document.getElementById("composer-input");
+    if (inp) {
+      inp.value = prompt;
+      autoResizeComposer(inp);
+    }
   }
   if (state.activeDetail?.id === sid) {
-    state.activeDetail = prevDetail;
-    putDetailCache(sid, { session: prevDetail });
+    state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
+    putDetailCache(sid, { session: state.activeDetail });
   }
   if (prevListRow && listIdx >= 0 && state.sessions[listIdx]?.id === sid) {
     state.sessions[listIdx] = prevListRow;

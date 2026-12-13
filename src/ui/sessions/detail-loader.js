@@ -136,6 +136,9 @@ export function createDetailLoader({
                 activeTaskId: task.taskId,
                 pendingPermission: cal.pendingPermission,
                 pendingQuestion: effStatus === "waiting" ? existing.pendingQuestion ?? null : null,
+                lastError: effStatus === "error" ? cal.lastError || "" : "",
+                lastErrorTaskId: effStatus === "error" ? cal.lastErrorTaskId || "" : "",
+                lastErrorAt: effStatus === "error" ? cal.lastErrorAt || "" : "",
               }
             : {}),
           canStop: stopCap.canStop,
@@ -229,6 +232,19 @@ export function createDetailLoader({
         isLiveAcp: Boolean(activeTaskObj && agentHub.acpManager?.hasTask?.(activeTaskObj.taskId)),
         queuedCount: q.length,
       });
+      const cachedLastError =
+        mergedStatus === "error"
+          ? String(
+              existing.lastError ||
+                activeTaskObj?.error?.message ||
+                activeTaskObj?.statusMessage ||
+                ""
+            ).slice(0, 500)
+          : "";
+      const cachedLastErrorTaskId =
+        mergedStatus === "error"
+          ? String(existing.lastErrorTaskId || activeTaskObj?.taskId || "")
+          : "";
       const merged = {
         ...existing,
         ...dbRow,
@@ -236,6 +252,9 @@ export function createDetailLoader({
         activeTaskId: existing.activeTaskId || dbRow.activeTaskId,
         pendingPermission: existing.pendingPermission ?? dbRow.pendingPermission ?? null,
         pendingQuestion: mergedStatus === "waiting" ? existing.pendingQuestion ?? dbRow.pendingQuestion ?? null : null,
+        lastError: cachedLastError,
+        lastErrorTaskId: cachedLastErrorTaskId,
+        lastErrorAt: mergedStatus === "error" ? String(existing.lastErrorAt || activeTaskObj?.lastUpdatedAt || "") : "",
         canStop: cachedStopCap.canStop,
         stopMode: cachedStopCap.stopMode,
         remoteStopSupported: cachedStopCap.remoteStopSupported,
@@ -313,6 +332,9 @@ export function createDetailLoader({
         merged.status = resolvedCal.effStatus;
         merged.activeTaskId = resolvedCal.authTask.taskId;
         merged.pendingPermission = resolvedCal.pendingPermission;
+        merged.lastError = resolvedCal.effStatus === "error" ? resolvedCal.lastError || "" : "";
+        merged.lastErrorTaskId = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorTaskId || "" : "";
+        merged.lastErrorAt = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorAt || "" : "";
         if (resolvedCal.effStatus !== "waiting") {
           merged.pendingQuestion = null;
         }

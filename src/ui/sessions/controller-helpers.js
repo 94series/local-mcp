@@ -627,6 +627,13 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
     queuedCount: Number(existing?.queuedCount || 0),
   });
 
+  const lastError =
+    effStatus === "error"
+      ? sanitizeSensitiveText(String(authTask.error?.message || authTask.statusMessage || "").trim()).slice(0, 500)
+      : "";
+  const lastErrorTaskId = effStatus === "error" ? String(authTask.taskId || "") : "";
+  const lastErrorAt = effStatus === "error" ? String(authTask.lastUpdatedAt || authTask.createdAt || "") : "";
+
   return {
     authTask,
     effStatus,
@@ -637,6 +644,9 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
     stopMode: stopCap.stopMode,
     remoteStopSupported: stopCap.remoteStopSupported,
     taskUpdatedMs,
+    lastError,
+    lastErrorTaskId,
+    lastErrorAt,
   };
 }
 
@@ -708,9 +718,13 @@ export function buildDetailVersion(merged, totalTurns, sourceMtimeMs = 0, source
   const status = String(merged?.status || "ready");
   const canStopBit = merged?.canStop ? 1 : 0;
   const stopMode = String(merged?.stopMode || "");
+  const errKey =
+    status === "error"
+      ? `${String(merged?.lastErrorTaskId || "")}:${String(merged?.lastError || "").length}`
+      : "";
   const mt = Math.round(Number(sourceMtimeMs || merged?.sourceMtimeMs || merged?.mtimeMs || 0));
   const sz = Number(sourceSize || merged?.sourceSize || 0);
-  return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${stopMode}:${permKey}`;
+  return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${stopMode}:${permKey}:${errKey}`;
 }
 
 export function loadFullParsedDetailByEngine(
