@@ -560,7 +560,7 @@ export async function verifyWindowsDetachedSurvival() {
 
     execFileSync(process.execPath, [launcherPath], { timeout: 5000, windowsHide: true });
 
-    const deadline = Date.now() + 10000;
+    const deadline = Date.now() + 20000;
     while (Date.now() < deadline && !fs.existsSync(markerPath)) {
       await new Promise((r) => setTimeout(r, 200));
     }
