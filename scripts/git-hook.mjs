@@ -1,9 +1,25 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DOC_ACK_ENV_VAR = "LOCALMCP_DOC_ACK";
+export const PRE_PUSH_STAMP_PREFIX = ".prepush-verified-";
+export const PRE_PUSH_STAMP_TTL_MS = 24 * 60 * 60 * 1000;
+const ZERO_SHA = "0".repeat(40);
+const HOOK_NAMES = Object.freeze(["pre-commit", "commit-msg", "pre-push"]);
+const GIT_HOOK_REPO_ENV_RE =
+  /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|SUPER_PREFIX|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|QUARANTINE_PATH|IMPLICIT_WORK_TREE)$/i;
+
+function buildSanitizedChildEnv(env = process.env) {
+  const cleanEnv = {};
+  for (const [k, v] of Object.entries(env || {})) {
+    if (GIT_HOOK_REPO_ENV_RE.test(k)) continue;
+    if (k === "LOCAL_MCP_BUNDLED_APP_DIR" || k === "LOCAL_MCP_HOT_OVERRIDE_ACTIVE") continue;
+    cleanEnv[k] = v;
+  }
+  return cleanEnv;
+}
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HEADER_RE = /^(feat|fix|refactor|docs|style|test|chore)\(([a-z0-9][a-z0-9._-]*)\): (.+)$/;
@@ -68,6 +84,24 @@ export const GOVERNANCE_DOMAINS = Object.freeze([
   },
 ]);
 
+function ensureHookFilesExecutable(rootDir) {
+  let chmodCount = 0;
+  if (process.platform === "win32") return chmodCount;
+  const hooksDir = path.join(rootDir, ".githooks");
+  for (const name of HOOK_NAMES) {
+    const filePath = path.join(hooksDir, name);
+    if (!existsSync(filePath)) continue;
+    try {
+      const mode = statSync(filePath).mode & 0o777;
+      if ((mode & 0o111) !== 0o111) {
+        chmodSync(filePath, mode | 0o755);
+        chmodCount += 1;
+      }
+    } catch {}
+  }
+  return chmodCount;
+}
+
 /**
  * Configure git core.hooksPath to .githooks idempotently when running inside a git checkout.
  */
@@ -75,6 +109,7 @@ export function ensureGitHooksConfigured(rootDir = REPO_ROOT) {
   if (!existsSync(path.join(rootDir, ".git")) || !existsSync(path.join(rootDir, ".githooks"))) {
     return { configured: false, reason: "missing_git_or_hooks" };
   }
+  const chmodCount = ensureHookFilesExecutable(rootDir);
   try {
     const current = execFileSync("git", ["config", "--get", "core.hooksPath"], {
       cwd: rootDir,
@@ -83,7 +118,7 @@ export function ensureGitHooksConfigured(rootDir = REPO_ROOT) {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
     if (current === ".githooks") {
-      return { configured: true, already: true };
+      return { configured: true, already: true, chmodCount };
     }
   } catch {}
   try {
@@ -93,9 +128,9 @@ export function ensureGitHooksConfigured(rootDir = REPO_ROOT) {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    return { configured: true, already: false };
+    return { configured: true, already: false, chmodCount };
   } catch (err) {
-    return { configured: false, error: err?.message || String(err) };
+    return { configured: false, error: err?.message || String(err), chmodCount };
   }
 }
 
@@ -420,6 +455,462 @@ export function validateCommitMessageText(rawText) {
   return { ok: true };
 }
 
+function gitOutput(rootDir, args) {
+  try {
+    return execFileSync("git", args, {
+      cwd: rootDir,
+      env: buildSanitizedChildEnv(process.env),
+      encoding: "utf8",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+export function resolveGitCommonDir(rootDir = REPO_ROOT) {
+  const raw = gitOutput(rootDir, ["rev-parse", "--git-common-dir"]);
+  if (!raw) return "";
+  return path.isAbsolute(raw) ? raw : path.resolve(rootDir, raw);
+}
+
+export function resolveGitTreeSha(rootDir = REPO_ROOT, rev = "HEAD") {
+  const sha = gitOutput(rootDir, ["rev-parse", `${rev}^{tree}`]);
+  return /^[0-9a-f]{40}$/i.test(sha) ? sha.toLowerCase() : "";
+}
+
+export function parsePrePushStdin(rawStdin = "") {
+  const lines = String(rawStdin || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const refs = [];
+  for (const line of lines) {
+    const parts = line.split(/\s+/);
+    if (parts.length < 4) continue;
+    const [localRef, localSha, remoteRef, remoteSha] = parts;
+    refs.push({
+      localRef,
+      localSha,
+      remoteRef,
+      remoteSha,
+      isDelete: /^0{40}$/.test(localSha) || localRef === "(delete)",
+    });
+  }
+  return refs;
+}
+
+export function getTrackedDirtyFiles(rootDir = REPO_ROOT) {
+  const out = gitOutput(rootDir, ["-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=no"]);
+  if (!out) return [];
+  return out
+    .split(/\r?\n/)
+    .map((line) => {
+      if (!line || line.length < 4) return "";
+      const raw = line.slice(3).trim();
+      const arrow = raw.indexOf(" -> ");
+      return (arrow >= 0 ? raw.slice(arrow + 4).trim() : raw).replace(/\\/g, "/");
+    })
+    .filter(Boolean);
+}
+
+export function isWorkingTreeClean(rootDir = REPO_ROOT) {
+  const out = gitOutput(rootDir, ["-c", "core.quotepath=false", "status", "--porcelain"]);
+  return out.length === 0;
+}
+
+function compareDepMap(label, pkgDeps, lockDeps, issues) {
+  const a = pkgDeps && typeof pkgDeps === "object" ? pkgDeps : {};
+  const b = lockDeps && typeof lockDeps === "object" ? lockDeps : {};
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of Array.from(keys).sort()) {
+    if (!(key in b)) {
+      issues.push(`${label}.${key} (${a[key]}) 存在于 package.json，但 package-lock.json 缺失`);
+    } else if (!(key in a)) {
+      issues.push(`${label}.${key} (${b[key]}) 残留于 package-lock.json，但 package.json 已移除`);
+    } else if (String(a[key]) !== String(b[key])) {
+      issues.push(`${label}.${key} 版本不一致: package.json=${a[key]} vs package-lock.json=${b[key]}`);
+    }
+  }
+}
+
+export function checkPackageLockConsistency(rootDir = REPO_ROOT) {
+  const pkgPath = path.join(rootDir, "package.json");
+  const lockPath = path.join(rootDir, "package-lock.json");
+  if (!existsSync(pkgPath) || !existsSync(lockPath)) {
+    return { ok: true, skipped: true, issues: [] };
+  }
+  let pkg;
+  let lock;
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+  } catch (err) {
+    return { ok: false, issues: [`package.json 解析失败: ${err?.message || err}`] };
+  }
+  try {
+    lock = JSON.parse(readFileSync(lockPath, "utf8"));
+  } catch (err) {
+    return { ok: false, issues: [`package-lock.json 解析失败: ${err?.message || err}`] };
+  }
+  const issues = [];
+  const rootLock = lock.packages?.[""];
+  if (rootLock && typeof rootLock === "object") {
+    compareDepMap("dependencies", pkg.dependencies, rootLock.dependencies, issues);
+    compareDepMap("devDependencies", pkg.devDependencies, rootLock.devDependencies, issues);
+    compareDepMap("optionalDependencies", pkg.optionalDependencies, rootLock.optionalDependencies, issues);
+    compareDepMap("peerDependencies", pkg.peerDependencies, rootLock.peerDependencies, issues);
+  }
+  return { ok: issues.length === 0, issues };
+}
+
+export function getPrePushStampPath(gitCommonDir, treeSha) {
+  if (!gitCommonDir || !/^[0-9a-f]{40}$/i.test(String(treeSha || ""))) return "";
+  return path.join(gitCommonDir, `${PRE_PUSH_STAMP_PREFIX}${String(treeSha).toLowerCase()}`);
+}
+
+export function readValidPrePushStamp({
+  gitCommonDir,
+  treeSha,
+  ttlMs = PRE_PUSH_STAMP_TTL_MS,
+  nowMs = Date.now(),
+} = {}) {
+  const stampPath = getPrePushStampPath(gitCommonDir, treeSha);
+  if (!stampPath || !existsSync(stampPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(stampPath, "utf8"));
+    if (parsed?.version !== 1 || parsed?.treeSha !== String(treeSha).toLowerCase()) return null;
+    if (ttlMs > 0) {
+      const ts = Date.parse(parsed.verifiedAt || "");
+      if (!Number.isFinite(ts) || nowMs - ts > ttlMs) return null;
+    }
+    return { ...parsed, stampPath };
+  } catch {
+    return null;
+  }
+}
+
+export function writePrePushStamp({
+  gitCommonDir,
+  treeSha,
+  commitSha = "",
+  nowMs = Date.now(),
+  maxRetained = 8,
+} = {}) {
+  const stampPath = getPrePushStampPath(gitCommonDir, treeSha);
+  if (!stampPath) return "";
+  const payload = {
+    version: 1,
+    treeSha: String(treeSha).toLowerCase(),
+    commitSha: String(commitSha || "").toLowerCase(),
+    verifiedAt: new Date(nowMs).toISOString(),
+    nodeVersion: process.version,
+    platform: process.platform,
+  };
+  writeFileSync(stampPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  try {
+    const existing = readdirSync(gitCommonDir)
+      .filter((name) => name.startsWith(PRE_PUSH_STAMP_PREFIX))
+      .map((name) => {
+        const full = path.join(gitCommonDir, name);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = statSync(full).mtimeMs;
+        } catch {}
+        return { full, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const stale of existing.slice(maxRetained)) {
+      try {
+        unlinkSync(stale.full);
+      } catch {}
+    }
+  } catch {}
+  return stampPath;
+}
+
+function getChangedFilesInPushRange(rootDir, refs) {
+  const files = new Set();
+  const nonDeletes = refs.filter((r) => !r.isDelete && r.localSha);
+  const targets = nonDeletes.length > 0 ? nonDeletes : [{ localSha: "HEAD", remoteSha: ZERO_SHA }];
+  for (const ref of targets) {
+    let diffOut = "";
+    const hasRemote =
+      ref.remoteSha &&
+      !/^0{40}$/.test(ref.remoteSha) &&
+      Boolean(gitOutput(rootDir, ["cat-file", "-e", `${ref.remoteSha}^{commit}`]) || gitOutput(rootDir, ["rev-parse", "--verify", `${ref.remoteSha}^{commit}`]));
+    if (hasRemote) {
+      diffOut = gitOutput(rootDir, ["-c", "core.quotepath=false", "diff", "--name-only", `${ref.remoteSha}..${ref.localSha}`]);
+    } else if (gitOutput(rootDir, ["rev-parse", "--verify", "origin/main^{commit}"])) {
+      diffOut = gitOutput(rootDir, ["-c", "core.quotepath=false", "diff", "--name-only", `origin/main..${ref.localSha}`]);
+    } else {
+      diffOut = gitOutput(rootDir, ["-c", "core.quotepath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", ref.localSha]);
+    }
+    for (const line of diffOut.split(/\r?\n/)) {
+      const clean = line.trim().replace(/\\/g, "/");
+      if (clean) files.add(clean);
+    }
+  }
+  return Array.from(files);
+}
+
+function runNpmScriptSync(rootDir, scriptName, { env = process.env, stdio = "inherit" } = {}) {
+  if (!/^[a-zA-Z0-9:_-]+$/.test(scriptName)) {
+    throw new Error(`Invalid npm script name: ${scriptName}`);
+  }
+  const cleanEnv = buildSanitizedChildEnv(env);
+  if (process.platform === "win32") {
+    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `npm run ${scriptName}`], {
+      cwd: rootDir,
+      env: cleanEnv,
+      stdio,
+      windowsHide: true,
+    });
+  }
+  return spawnSync("npm", ["run", scriptName], {
+    cwd: rootDir,
+    env: cleanEnv,
+    stdio,
+  });
+}
+
+function defaultLog(line) {
+  process.stderr.write(`${line}\n`);
+}
+
+/**
+ * Enforce local full pre-push quality gate across main repo & all git worktrees:
+ * 1) Clean tracked workspace, build-artifact consistency & package-lock.json parity
+ * 2) npm run check
+ * 3) npm test (100% pass)
+ * Caches a tree-SHA verification stamp in git common-dir so identical verified trees push instantaneously.
+ */
+export function checkPrePushGate({
+  rootDir = REPO_ROOT,
+  stdinText = "",
+  env = process.env,
+  stdio = "inherit",
+  forceRun = false,
+  stampTtlMs = PRE_PUSH_STAMP_TTL_MS,
+  log = defaultLog,
+} = {}) {
+  const refs = parsePrePushStdin(stdinText);
+  if (refs.length > 0 && refs.every((r) => r.isDelete)) {
+    log("[pre-push] 仅删除远端引用，跳过本地全量测试门禁。");
+    return { ok: true, skipped: true, reason: "delete_only" };
+  }
+
+  const pkgPath = path.join(rootDir, "package.json");
+  if (!existsSync(pkgPath)) {
+    log("[pre-push] 当前分支无 package.json（如资源孤儿分支），跳过 Node 测试门禁。");
+    return { ok: true, skipped: true, reason: "no_package_json" };
+  }
+
+  let pkg;
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+  } catch (err) {
+    return {
+      ok: false,
+      step: "consistency",
+      message: `[pre-push] 拦截推送：package.json 解析失败 (${err?.message || err})。`,
+    };
+  }
+
+  const gitCommonDir = resolveGitCommonDir(rootDir);
+  const headSha = gitOutput(rootDir, ["rev-parse", "HEAD"]);
+  const headTreeSha = resolveGitTreeSha(rootDir, "HEAD");
+  const cleanWorkingTree = isWorkingTreeClean(rootDir);
+  const trackedDirty = getTrackedDirtyFiles(rootDir);
+  const forceVerify = forceRun || String(env?.LOCALMCP_PREPUSH_FORCE || "").trim() === "1";
+
+  const nonDeleteRefs = refs.filter((r) => !r.isDelete && r.localSha);
+  const targetRefs = nonDeleteRefs.length > 0 ? nonDeleteRefs : [{ localRef: "HEAD", localSha: headSha, remoteRef: "", remoteSha: ZERO_SHA }];
+
+  let touchesHeadTree = false;
+  let allTargetsStamped = Boolean(gitCommonDir && headTreeSha && !forceVerify);
+  for (const ref of targetRefs) {
+    const targetTree = resolveGitTreeSha(rootDir, ref.localSha);
+    if (!targetTree) {
+      return {
+        ok: false,
+        step: "ref-check",
+        message: `[pre-push] 拦截推送：无法解析待推送提交 ${ref.localRef} (${ref.localSha}) 的 tree SHA。`,
+      };
+    }
+    const stamp = gitCommonDir ? readValidPrePushStamp({ gitCommonDir, treeSha: targetTree, ttlMs: stampTtlMs }) : null;
+    if (targetTree === headTreeSha) {
+      touchesHeadTree = true;
+      if (!stamp || !cleanWorkingTree) {
+        allTargetsStamped = false;
+      }
+    } else if (!stamp) {
+      return {
+        ok: false,
+        step: "ref-mismatch",
+        message: [
+          `[pre-push] 拦截推送：待推送引用 ${ref.localRef} (${ref.localSha.slice(0, 10)}) 与当前检出 HEAD 代码树不一致，且缺少本地校验印章。`,
+          "请先检出该分支或合并后再推送，确保本地门禁验证的是本次实际推送的代码树。",
+        ].join("\n"),
+      };
+    }
+  }
+
+  if (allTargetsStamped && (!touchesHeadTree || cleanWorkingTree)) {
+    const shortTree = headTreeSha.slice(0, 12);
+    log(`[pre-push] 命中代码树校验印章 (tree=${shortTree}，工作区干净)，直接放行推送。`);
+    return {
+      ok: true,
+      cached: true,
+      treeSha: headTreeSha,
+      stampPath: getPrePushStampPath(gitCommonDir, headTreeSha),
+    };
+  }
+
+  log(`[pre-push] 启动本地推送前硬门禁 (tree=${headTreeSha ? headTreeSha.slice(0, 12) : "unknown"})...`);
+
+  // Step 1: Workspace cleanliness, frontend/desktop build consistency, and lockfile parity
+  log("[pre-push] [1/3] 校验工作区状态、构建产物与 package-lock.json 依赖一致性...");
+  if (trackedDirty.length > 0) {
+    const buildDirty = trackedDirty.filter((f) =>
+      /^(desktop\/renderer-src\/|desktop\/renderer-dist\/|desktop\/build\/|src\/ui\/public\/|src\/ui\/public-dist\/|src\/ui\/markdown-src\/|src\/ui\/copy\.js$|scripts\/build-(?:web-ui|ui-markdown)\.mjs$|package(?:-lock)?\.json$)/.test(
+        f
+      )
+    );
+    const listPreview = (buildDirty.length > 0 ? buildDirty : trackedDirty).slice(0, 10).map((f) => `  - ${f}`);
+    return {
+      ok: false,
+      step: "consistency",
+      message: [
+        buildDirty.length > 0
+          ? "[pre-push] 拦截推送：检测到前端/桌面构建源码、构建产物或依赖清单存在未提交脏差异："
+          : "[pre-push] 拦截推送：检测到已跟踪文件存在未提交改动，无法保证测试结果与待推送提交一致：",
+        ...listPreview,
+        "请先完成构建并提交（或清理工作区）后再执行 git push。",
+      ].join("\n"),
+    };
+  }
+
+  const lockCheck = checkPackageLockConsistency(rootDir);
+  if (!lockCheck.ok) {
+    return {
+      ok: false,
+      step: "lockfile",
+      message: [
+        "[pre-push] 拦截推送：package.json 与 package-lock.json 依赖不一致（CI 执行 npm ci 将直接失败）：",
+        ...lockCheck.issues.slice(0, 12).map((line) => `  - ${line}`),
+        "请先运行 `npm install` 同步 package-lock.json 并提交后再推送。",
+      ].join("\n"),
+    };
+  }
+
+  const changedFiles = getChangedFilesInPushRange(rootDir, targetRefs);
+  const desktopDistMissing =
+    existsSync(path.join(rootDir, "desktop", "renderer-src")) &&
+    !existsSync(path.join(rootDir, "desktop", "renderer-dist", "index.html"));
+  const webDistMissing =
+    existsSync(path.join(rootDir, "src", "ui", "public")) &&
+    !existsSync(path.join(rootDir, "src", "ui", "public-dist", ".build-meta.json"));
+  const needDesktopUiBuild =
+    Boolean(pkg.scripts?.["desktop:ui"]) &&
+    (desktopDistMissing ||
+      changedFiles.some((f) => /^(desktop\/renderer-src\/|desktop\/build\/vite\.config\.mjs$|src\/ui\/copy\.js$)/.test(f)));
+  const needWebUiBuild =
+    Boolean(pkg.scripts?.["ui:web"]) &&
+    (webDistMissing ||
+      changedFiles.some((f) => /^(src\/ui\/public\/|src\/ui\/copy\.js$|scripts\/build-web-ui\.mjs$)/.test(f)));
+  const needMarkdownBuild =
+    Boolean(pkg.scripts?.["ui:markdown"]) &&
+    changedFiles.some((f) => /^(src\/ui\/markdown-src\/|scripts\/build-ui-markdown\.mjs$)/.test(f));
+
+  for (const [shouldRun, scriptName] of [
+    [needMarkdownBuild, "ui:markdown"],
+    [needDesktopUiBuild, "desktop:ui"],
+    [needWebUiBuild, "ui:web"],
+  ]) {
+    if (!shouldRun) continue;
+    log(`[pre-push] [1/3] 检测到前端/桌面源码变更，执行构建核验: npm run ${scriptName}`);
+    const buildRes = runNpmScriptSync(rootDir, scriptName, { env, stdio });
+    if (buildRes.status !== 0) {
+      return {
+        ok: false,
+        step: "build",
+        exitCode: buildRes.status ?? 1,
+        message: `[pre-push] 拦截推送：构建校验 \`npm run ${scriptName}\` 失败（退出码 ${buildRes.status ?? 1}），请修复构建错误后再推送。`,
+      };
+    }
+  }
+
+  const dirtyAfterBuild = getTrackedDirtyFiles(rootDir);
+  if (dirtyAfterBuild.length > 0) {
+    return {
+      ok: false,
+      step: "build-dirty",
+      message: [
+        "[pre-push] 拦截推送：构建完成后检测到以下已跟踪构建产物产生未提交差异：",
+        ...dirtyAfterBuild.slice(0, 10).map((f) => `  - ${f}`),
+        "请将最新构建产物提交后再执行 git push。",
+      ].join("\n"),
+    };
+  }
+
+  // Step 2: npm run check
+  if (pkg.scripts?.check) {
+    log("[pre-push] [2/3] 执行全仓静态与规范门禁: npm run check");
+    const checkRes = runNpmScriptSync(rootDir, "check", { env, stdio });
+    if (checkRes.status !== 0) {
+      return {
+        ok: false,
+        step: "check",
+        exitCode: checkRes.status ?? 1,
+        message: `[pre-push] 拦截推送：\`npm run check\` 未通过（退出码 ${checkRes.status ?? 1}），请先修复语法/规范/单测注册问题后再推送。`,
+      };
+    }
+  }
+
+  // Step 3: npm test
+  if (pkg.scripts?.test) {
+    log("[pre-push] [3/3] 执行本地全量自动化测试: npm test");
+    const testRes = runNpmScriptSync(rootDir, "test", { env, stdio });
+    if (testRes.status !== 0) {
+      return {
+        ok: false,
+        step: "test",
+        exitCode: testRes.status ?? 1,
+        message: `[pre-push] 拦截推送：\`npm test\` 存在失败用例（退出码 ${testRes.status ?? 1}），严禁推送未通过全量测试的代码到远端！`,
+      };
+    }
+  }
+
+  let stampPath = "";
+  if (gitCommonDir && headTreeSha && isWorkingTreeClean(rootDir)) {
+    stampPath = writePrePushStamp({
+      gitCommonDir,
+      treeSha: headTreeSha,
+      commitSha: headSha,
+    });
+    log(`[pre-push] 全量门禁 100% 通过，已写入本地树校验印章 (tree=${headTreeSha.slice(0, 12)})，放行推送。`);
+  } else {
+    log("[pre-push] 全量门禁 100% 通过（工作区含未跟踪文件，不写入缓存印章），放行推送。");
+  }
+
+  return {
+    ok: true,
+    cached: false,
+    treeSha: headTreeSha,
+    stampPath,
+  };
+}
+
+function readHookStdinText() {
+  if (process.stdin.isTTY) return "";
+  try {
+    return readFileSync(0, "utf8");
+  } catch {
+    return "";
+  }
+}
+
 function runCli() {
   const mode = process.argv[2] || "";
   if (mode === "setup") {
@@ -455,7 +946,21 @@ function runCli() {
     }
     return;
   }
-  console.error("Usage: node scripts/git-hook.mjs <setup|pre-commit|commit-msg>");
+  if (mode === "pre-push") {
+    const stdinText = readHookStdinText();
+    const res = checkPrePushGate({
+      rootDir: REPO_ROOT,
+      stdinText,
+      env: process.env,
+      stdio: "inherit",
+    });
+    if (!res.ok) {
+      console.error(`\n${res.message}\n`);
+      process.exit(res.exitCode || 1);
+    }
+    return;
+  }
+  console.error("Usage: node scripts/git-hook.mjs <setup|pre-commit|commit-msg|pre-push>");
   process.exit(1);
 }
 
