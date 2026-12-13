@@ -39,7 +39,8 @@ async function readRequestBody(req, maxBytes = 65536) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export function createAuthService({ config }) {
+export function createAuthService({ config, peerStore = null }) {
+  let activePeerStore = peerStore;
   const oauthClients = new Map();
   const oauthCodes = new Map();
   const consumedCodes = new Map();
@@ -454,6 +455,35 @@ export function createAuthService({ config }) {
     return match ? match[1].trim() : "";
   }
 
+  function extractPeerToken(req, url) {
+    const headerToken = req?.headers?.["x-peer-token"];
+    if (typeof headerToken === "string" && headerToken.trim()) {
+      return headerToken.trim();
+    }
+    const queryToken = String(url?.searchParams?.get("peer-token") || "").trim();
+    if (queryToken) return queryToken;
+    const bearer = extractBearerToken(req);
+    if (bearer && bearer.startsWith("lmcp_pt_")) {
+      return bearer;
+    }
+    return "";
+  }
+
+  function authenticatePeer(req, url) {
+    if (!activePeerStore || typeof activePeerStore.verifyPeerToken !== "function") return null;
+    const token = extractPeerToken(req, url);
+    if (!token) return null;
+    return activePeerStore.verifyPeerToken(token);
+  }
+
+  function hasValidPeerToken(req, url) {
+    return Boolean(authenticatePeer(req, url));
+  }
+
+  function setPeerStore(nextStore) {
+    activePeerStore = nextStore || null;
+  }
+
   function hasValidSecretKey(req, url) {
     if (!config.state.secretKey) return false;
     const provided = extractSecretKey(req, url);
@@ -536,7 +566,14 @@ export function createAuthService({ config }) {
     const oauthClientName = oauthClientId ? String(oauthClients.get(oauthClientId)?.clientName || oauthClientId) : "";
     const userAgent = String(headers["user-agent"] || "").trim();
     const compactUa = userAgent ? userAgent.split(/\s+/)[0].slice(0, 60) : "";
-    const channel = baseAuth?.kind === "oauth" ? "oauth" : isDirectLoopback(req || { headers: {} }) ? "loopback" : "tunnel";
+    const channel =
+      baseAuth?.kind === "peer"
+        ? "peer"
+        : baseAuth?.kind === "oauth"
+          ? "oauth"
+          : isDirectLoopback(req || { headers: {} })
+            ? "loopback"
+            : "tunnel";
 
     let headerClient = headerCaller;
     let headerSession = "";
@@ -546,11 +583,15 @@ export function createAuthService({ config }) {
       headerSession = headerCaller.slice(colonIdx + 1).trim();
     }
 
+    const peerClientName =
+      baseAuth?.kind === "peer" ? String(baseAuth.peerAlias || baseAuth.peerDeviceId || "peer").trim() : "";
+
     const clientName =
       headerClient ||
       queryClient ||
       sessionEntry?.clientName ||
       oauthClientName ||
+      peerClientName ||
       compactUa ||
       (channel === "loopback" ? "local-client" : "remote-client");
 
@@ -567,13 +608,17 @@ export function createAuthService({ config }) {
         : `${sessionEntry.clientName}:${mcpSessionId.slice(0, 18)}`;
     } else if (oauthClientName) {
       id = oauthClientId && oauthClientName !== oauthClientId ? `${oauthClientName}:${oauthClientId}` : oauthClientName;
+    } else if (baseAuth?.kind === "peer" && baseAuth.peerDeviceId) {
+      id = `peer:${baseAuth.peerDeviceId}`;
     } else if (compactUa) {
       id = `${compactUa}@${channel}`;
     } else {
       id = `${baseAuth?.kind || "anonymous"}@${channel}`;
     }
 
-    const explicit = Boolean(headerCaller || queryClient || querySession || sessionEntry?.clientName || oauthClientId);
+    const explicit = Boolean(
+      headerCaller || queryClient || querySession || sessionEntry?.clientName || oauthClientId || baseAuth?.kind === "peer"
+    );
     return {
       id,
       clientName,
@@ -587,10 +632,21 @@ export function createAuthService({ config }) {
 
   function authenticateRequest(req, url) {
     let baseAuth = { kind: "anonymous", scope: "" };
+    const presentedPeerToken = extractPeerToken(req, url);
     if (hasValidSecretKey(req, url)) {
       baseAuth = { kind: "secret-key", scope: "local.control" };
     } else {
-      const token = extractBearerToken(req);
+      const peerMatch = authenticatePeer(req, url);
+      if (peerMatch) {
+        baseAuth = {
+          kind: "peer",
+          scope: peerMatch.permission === "full" ? "local.read local.control" : "local.read",
+          permission: peerMatch.permission,
+          peerDeviceId: peerMatch.deviceId,
+          peerAlias: peerMatch.alias,
+        };
+      }
+      const token = baseAuth.kind === "anonymous" && !presentedPeerToken ? extractBearerToken(req) : "";
       if (token) {
         const stateless = verifyStatelessOAuthToken(token, "access");
         if (stateless) {
@@ -606,7 +662,7 @@ export function createAuthService({ config }) {
           }
         }
       }
-      if (baseAuth.kind === "anonymous" && isTrustedDirectLoopback(req)) {
+      if (baseAuth.kind === "anonymous" && !presentedPeerToken && isTrustedDirectLoopback(req)) {
         baseAuth = { kind: "local", scope: "local.control" };
       }
     }
@@ -620,7 +676,10 @@ export function createAuthService({ config }) {
   function requireReadAuth(authContext) {
     if (
       authContext.kind === "anonymous" ||
-      (config.state.quickTunnel && authContext.kind !== "secret-key" && authContext.kind !== "local")
+      (config.state.quickTunnel &&
+        authContext.kind !== "secret-key" &&
+        authContext.kind !== "local" &&
+        authContext.kind !== "peer")
     ) {
       throw new Error("Read authorization required.");
     }
@@ -628,6 +687,10 @@ export function createAuthService({ config }) {
 
   function requireControlAuth(controlPin, authContext) {
     if (authContext.kind === "secret-key" || authContext.kind === "local") return;
+    if (authContext.kind === "peer") {
+      if (authContext.permission === "full") return;
+      throw new Error("Control authorization required (peer permission is readonly).");
+    }
     if (authContext.kind === "oauth" && String(authContext.scope || "").split(/\s+/).includes("local.control")) {
       return;
     }
@@ -954,6 +1017,10 @@ export function createAuthService({ config }) {
     isTrustedDirectLoopback,
     extractSecretKey,
     hasValidSecretKey,
+    extractPeerToken,
+    authenticatePeer,
+    hasValidPeerToken,
+    setPeerStore,
     registerMcpSession,
     lookupMcpSession,
     resolveCaller,
