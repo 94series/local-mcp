@@ -851,3 +851,378 @@ export function createMobileHistoryController({
     getSuppressedPopCount: () => suppressedPopCount,
   };
 }
+
+export const NATIVE_APP_PREF_STORAGE_KEY = "lmcp_prefer_native_app";
+export const NATIVE_APP_FALLBACK_PARAM = "lmcp_app_fallback";
+export const ANDROID_APP_PACKAGE_ID = "net.localmcp.mobile";
+export const ANDROID_PREVIEW_APK_URL =
+  "https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk";
+export const NATIVE_APP_PROBE_TIMEOUT_MS = 1500;
+
+export function isAndroidInAppBrowser(
+  userAgent = typeof navigator !== "undefined" ? navigator.userAgent : ""
+) {
+  return /MicroMessenger|QQ\/|DingTalk|Weibo|AlipayClient/i.test(String(userAgent || ""));
+}
+
+export function startNativeAppLaunchProbe({
+  timeoutMs = NATIVE_APP_PROBE_TIMEOUT_MS,
+  doc = typeof document !== "undefined" ? document : null,
+  win = typeof window !== "undefined" ? window : null,
+  storage = null,
+  onNotInstalled = null,
+  onLaunched = null,
+  schedule = (fn, ms) => setTimeout(fn, ms),
+  clearSchedule = (id) => clearTimeout(id),
+} = {}) {
+  let settled = false;
+  let timerId = null;
+
+  function cleanup() {
+    if (timerId !== null) {
+      clearSchedule(timerId);
+      timerId = null;
+    }
+    try {
+      doc?.removeEventListener?.("visibilitychange", handleVisibilityChange);
+    } catch {}
+    try {
+      win?.removeEventListener?.("pagehide", handleSwitched);
+      win?.removeEventListener?.("blur", handleSwitched);
+    } catch {}
+  }
+
+  function handleSwitched() {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    if (typeof onLaunched === "function") onLaunched();
+  }
+
+  function handleVisibilityChange() {
+    if (doc?.hidden || doc?.visibilityState === "hidden") {
+      handleSwitched();
+    }
+  }
+
+  try {
+    doc?.addEventListener?.("visibilitychange", handleVisibilityChange);
+  } catch {}
+  try {
+    win?.addEventListener?.("pagehide", handleSwitched);
+    win?.addEventListener?.("blur", handleSwitched);
+  } catch {}
+
+  timerId = schedule(() => {
+    if (settled) return;
+    if (doc?.hidden || doc?.visibilityState === "hidden") {
+      handleSwitched();
+      return;
+    }
+    settled = true;
+    cleanup();
+    try {
+      storage?.removeItem?.(NATIVE_APP_PREF_STORAGE_KEY);
+    } catch {}
+    if (typeof onNotInstalled === "function") onNotInstalled();
+  }, Math.max(50, Number(timeoutMs) || NATIVE_APP_PROBE_TIMEOUT_MS));
+
+  return {
+    cancel() {
+      if (settled) return;
+      settled = true;
+      cleanup();
+    },
+  };
+}
+
+export function isAndroidExternalBrowser({
+  userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "",
+  hasNativeBridge = typeof window !== "undefined" && Boolean(window.mcpMobile && typeof window.mcpMobile === "object"),
+  hostname = typeof window !== "undefined" ? window.location?.hostname || "" : "",
+} = {}) {
+  if (hasNativeBridge) return false;
+  const host = String(hostname || "").trim().toLowerCase();
+  if (host === "appassets.androidplatform.net") return false;
+  const ua = String(userAgent || "");
+  if (!/Android/i.test(ua)) return false;
+  if (/LocalMCPAndroid/i.test(ua)) return false;
+  return true;
+}
+
+export function stripSensitiveAuthFromUrl(rawUrl = "") {
+  const input = String(rawUrl || "").trim();
+  if (!input) return "";
+  try {
+    const parsed = new URL(input);
+    for (const param of ["secret-key", "secret_key", "key", "token", NATIVE_APP_FALLBACK_PARAM]) {
+      parsed.searchParams.delete(param);
+    }
+    if (parsed.hash && parsed.hash.startsWith("#")) {
+      const hashParams = new URLSearchParams(parsed.hash.slice(1));
+      let hashChanged = false;
+      for (const param of ["k", "secret-key", "secret_key", "key", "token"]) {
+        if (hashParams.has(param)) {
+          hashParams.delete(param);
+          hashChanged = true;
+        }
+      }
+      if (hashChanged) {
+        const nextHash = hashParams.toString();
+        parsed.hash = nextHash ? `#${nextHash}` : "";
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return input;
+  }
+}
+
+export function buildOpenInAppDeepLink(rawUrl = "") {
+  const cleanUrl = stripSensitiveAuthFromUrl(rawUrl);
+  if (!cleanUrl) return "localmcp://open";
+  return `localmcp://open?url=${encodeURIComponent(cleanUrl)}`;
+}
+
+export function buildOpenInAppIntentUrl(rawUrl = "", { packageName = ANDROID_APP_PACKAGE_ID } = {}) {
+  const cleanUrl = stripSensitiveAuthFromUrl(rawUrl);
+  const pkg = String(packageName || ANDROID_APP_PACKAGE_ID).trim() || ANDROID_APP_PACKAGE_ID;
+  if (!cleanUrl) {
+    return `intent://open#Intent;scheme=localmcp;package=${pkg};end`;
+  }
+  let fallbackUrl = cleanUrl;
+  try {
+    const fb = new URL(cleanUrl);
+    fb.searchParams.set(NATIVE_APP_FALLBACK_PARAM, "1");
+    fallbackUrl = fb.toString();
+  } catch {}
+  return `intent://open?url=${encodeURIComponent(cleanUrl)}#Intent;scheme=localmcp;package=${pkg};S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`;
+}
+
+export function buildOpenInAppLaunchUrl(
+  rawUrl = "",
+  {
+    userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "",
+    packageName = ANDROID_APP_PACKAGE_ID,
+  } = {}
+) {
+  if (isAndroidInAppBrowser(userAgent)) {
+    return buildOpenInAppDeepLink(rawUrl);
+  }
+  return buildOpenInAppIntentUrl(rawUrl, { packageName });
+}
+
+export function consumeAppFallbackFlag(rawUrl = "") {
+  const input = String(rawUrl || "").trim();
+  if (!input) return { wasFallback: false, cleanedUrl: "" };
+  try {
+    const parsed = new URL(input);
+    const wasFallback = parsed.searchParams.get(NATIVE_APP_FALLBACK_PARAM) === "1";
+    if (!wasFallback) {
+      return { wasFallback: false, cleanedUrl: input };
+    }
+    parsed.searchParams.delete(NATIVE_APP_FALLBACK_PARAM);
+    return { wasFallback: true, cleanedUrl: parsed.toString() };
+  } catch {
+    return { wasFallback: false, cleanedUrl: input };
+  }
+}
+
+export function buildRemoteChatRoutePath({ deviceId = "", engine = "", sessionId = "" } = {}) {
+  const cleanDev = String(deviceId || "").trim();
+  const cleanEng = String(engine || "").trim().toLowerCase();
+  let cleanSid = String(sessionId || "").trim();
+  if (cleanEng && cleanSid.startsWith(`${cleanEng}:`)) {
+    cleanSid = cleanSid.slice(cleanEng.length + 1);
+  }
+  const base = cleanDev ? `/remote/chat/${encodeURIComponent(cleanDev)}` : "/remote/chat";
+  if (cleanEng && cleanSid) {
+    return `${base}/${encodeURIComponent(cleanEng)}/session/${encodeURIComponent(cleanSid)}`;
+  }
+  return base;
+}
+
+function safeDecodeSegment(raw) {
+  try {
+    return decodeURIComponent(String(raw || ""));
+  } catch {
+    return String(raw || "");
+  }
+}
+
+function parseRemoteChatPathSegments(pathname = "") {
+  const clean = String(pathname || "").replace(/\/+$/, "");
+  let m = clean.match(/^\/remote\/chat\/([^/]+)\/([^/]+)\/session\/([^/]+)$/i);
+  if (m) {
+    return {
+      isRemoteChat: true,
+      deviceId: safeDecodeSegment(m[1]).trim(),
+      engine: safeDecodeSegment(m[2]).trim().toLowerCase(),
+      sessionId: safeDecodeSegment(m[3]).trim(),
+    };
+  }
+  m = clean.match(/^\/remote\/chat\/([^/]+)\/session\/([^/]+)$/i);
+  if (!m) {
+    m = clean.match(/^\/remote\/chat\/([^/]+)\/session([^/]+)$/i);
+  }
+  if (m) {
+    return {
+      isRemoteChat: true,
+      deviceId: "",
+      engine: safeDecodeSegment(m[1]).trim().toLowerCase(),
+      sessionId: safeDecodeSegment(m[2]).trim(),
+    };
+  }
+  m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
+  if (m) {
+    return {
+      isRemoteChat: true,
+      deviceId: safeDecodeSegment(m[1]).trim(),
+      engine: "",
+      sessionId: "",
+    };
+  }
+  if (clean === "/remote/chat") {
+    return {
+      isRemoteChat: true,
+      deviceId: "",
+      engine: "",
+      sessionId: "",
+    };
+  }
+  return {
+    isRemoteChat: false,
+    deviceId: "",
+    engine: "",
+    sessionId: "",
+  };
+}
+
+export function parseRemoteChatDeepLink(rawInput) {
+  if (!rawInput) return null;
+  if (typeof rawInput === "object") {
+    const nested = rawInput.url ? parseRemoteChatDeepLink(rawInput.url) : null;
+    const deviceId = String(rawInput.deviceId || rawInput.device_id || nested?.deviceId || "").trim();
+    const engine = String(rawInput.engine || nested?.engine || "").trim().toLowerCase();
+    let sessionId = String(rawInput.sessionId || rawInput.session_id || nested?.sessionId || "").trim();
+    if (engine && sessionId.startsWith(`${engine}:`)) {
+      sessionId = sessionId.slice(engine.length + 1);
+    }
+    const origin = String(rawInput.origin || nested?.origin || "").trim().replace(/\/+$/, "");
+    const token = String(rawInput.token || nested?.token || "").trim();
+    const secretKey = String(rawInput.secretKey || rawInput.key || nested?.secretKey || "").trim();
+    if (!deviceId && !engine && !sessionId && !origin && !nested) return null;
+    return {
+      origin,
+      deviceId,
+      engine,
+      sessionId,
+      token,
+      secretKey,
+      path: buildRemoteChatRoutePath({ deviceId, engine, sessionId }),
+      rawUrl: String(rawInput.url || nested?.rawUrl || ""),
+    };
+  }
+
+  const text = String(rawInput || "").trim();
+  if (!text) return null;
+
+  if (text.startsWith("{") && text.endsWith("}")) {
+    try {
+      const obj = JSON.parse(text);
+      if (obj && typeof obj === "object") return parseRemoteChatDeepLink(obj);
+    } catch {}
+  }
+
+  if (text.startsWith("/")) {
+    try {
+      const u = new URL(text, "https://localmcp.invalid");
+      const segs = parseRemoteChatPathSegments(u.pathname);
+      if (!segs.isRemoteChat) return null;
+      return {
+        origin: "",
+        deviceId: segs.deviceId,
+        engine: segs.engine,
+        sessionId: segs.sessionId,
+        token: String(u.searchParams.get("token") || "").trim(),
+        secretKey: String(
+          u.searchParams.get("secret-key") || u.searchParams.get("secret_key") || u.searchParams.get("key") || ""
+        ).trim(),
+        path: buildRemoteChatRoutePath(segs),
+        rawUrl: text,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (/^localmcp:\/\//i.test(text)) {
+    try {
+      const u = new URL(text);
+      const hostAction = String(u.hostname || "").toLowerCase();
+      const wrappedUrl = String(u.searchParams.get("url") || "").trim();
+      const nested = wrappedUrl ? parseRemoteChatDeepLink(wrappedUrl) : null;
+      if (hostAction === "open" && nested) {
+        const extraToken = String(u.searchParams.get("token") || "").trim();
+        return {
+          ...nested,
+          token: nested.token || extraToken,
+        };
+      }
+      if (hostAction === "session" || hostAction === "chat" || hostAction === "open") {
+        const deviceId = String(u.searchParams.get("deviceId") || u.searchParams.get("device_id") || nested?.deviceId || "").trim();
+        const engine = String(u.searchParams.get("engine") || nested?.engine || "").trim().toLowerCase();
+        let sessionId = String(u.searchParams.get("sessionId") || u.searchParams.get("session_id") || nested?.sessionId || "").trim();
+        if (engine && sessionId.startsWith(`${engine}:`)) {
+          sessionId = sessionId.slice(engine.length + 1);
+        }
+        const origin = String(u.searchParams.get("origin") || nested?.origin || "").trim().replace(/\/+$/, "");
+        const token = String(u.searchParams.get("token") || nested?.token || "").trim();
+        const secretKey = String(
+          u.searchParams.get("secret-key") || u.searchParams.get("key") || nested?.secretKey || ""
+        ).trim();
+        if (!deviceId && !engine && !sessionId && !origin) return null;
+        return {
+          origin,
+          deviceId,
+          engine,
+          sessionId,
+          token,
+          secretKey,
+          path: buildRemoteChatRoutePath({ deviceId, engine, sessionId }),
+          rawUrl: wrappedUrl || text,
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const u = new URL(text);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    const segs = parseRemoteChatPathSegments(u.pathname);
+    if (!segs.isRemoteChat) return null;
+    let secretKey = String(
+      u.searchParams.get("secret-key") || u.searchParams.get("secret_key") || u.searchParams.get("key") || ""
+    ).trim();
+    if (!secretKey && u.hash && u.hash.startsWith("#")) {
+      const hp = new URLSearchParams(u.hash.slice(1));
+      secretKey = String(hp.get("k") || hp.get("secret-key") || hp.get("key") || "").trim();
+    }
+    return {
+      origin: u.origin,
+      deviceId: segs.deviceId,
+      engine: segs.engine,
+      sessionId: segs.sessionId,
+      token: String(u.searchParams.get("token") || "").trim(),
+      secretKey,
+      path: buildRemoteChatRoutePath(segs),
+      rawUrl: text,
+    };
+  } catch {
+    return null;
+  }
+}
+

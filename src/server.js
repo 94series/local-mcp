@@ -9,6 +9,7 @@ import { detectAuthPageLanguage } from "./core/auth-page.js";
 import { createRuntimeConfig } from "./core/config.js";
 import { invalidateDiscoveryCache } from "./core/context-discovery.js";
 import { warmFastSearchIndex } from "./core/fast-search.js";
+import { ASSET_LINKS_PATH, handleAssetLinksRequest } from "./core/assetlinks.js";
 import { FAVICON_ROUTE_PATHS, handleFaviconRequest } from "./core/favicon.js";
 import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
@@ -274,7 +275,10 @@ async function route(req, res) {
     if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
       return res.writeHead(403).end();
     }
-    if (url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/")) {
+    if (
+      url.pathname.startsWith("/oauth/") ||
+      (url.pathname.startsWith("/.well-known/") && url.pathname !== ASSET_LINKS_PATH)
+    ) {
       return sendNotFoundJson(res);
     }
   } else {
@@ -293,6 +297,7 @@ async function route(req, res) {
     if (req.headers.origin !== undefined) {
       const isUiRoute =
         url.pathname === "/" ||
+        url.pathname === ASSET_LINKS_PATH ||
         FAVICON_ROUTE_PATHS.has(url.pathname) ||
         url.pathname === "/remote/chat" ||
         url.pathname.startsWith("/remote/chat/") ||
@@ -321,6 +326,8 @@ async function route(req, res) {
   }
 
   if (handleFaviconRequest(req, res, url, config.state)) return;
+
+  if (handleAssetLinksRequest(req, res, url)) return;
 
   const isRootPortalBrowserRequest =
     (req.method === "GET" || req.method === "HEAD") &&
