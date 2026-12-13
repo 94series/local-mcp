@@ -97,12 +97,20 @@ export function setReadingAnchor(storage, memMap, sessionId, patch = {}) {
   return next;
 }
 
-export function captureTimelineReadingAnchor(tl, { stickyBottom = true } = {}) {
+export function captureTimelineReadingAnchor(
+  tl,
+  { stickyBottom = true, includeAnchor = !stickyBottom, rejectHidden = false } = {}
+) {
   if (!tl) {
-    return normalizeReadingAnchor({ scrollTop: 0, stickyBottom: Boolean(stickyBottom) });
+    return rejectHidden ? null : normalizeReadingAnchor({ scrollTop: 0, stickyBottom: Boolean(stickyBottom) });
+  }
+  const clientH = Number(tl.clientHeight || 0);
+  const scrollH = Number(tl.scrollHeight || 0);
+  if (rejectHidden && (clientH <= 0 || scrollH <= 0)) {
+    return null;
   }
   const scrollTop = Number(tl.scrollTop || 0);
-  if (stickyBottom) {
+  if (stickyBottom && !includeAnchor) {
     return normalizeReadingAnchor({
       scrollTop,
       stickyBottom: true,
@@ -139,7 +147,7 @@ export function captureTimelineReadingAnchor(tl, { stickyBottom = true } = {}) {
 
   return normalizeReadingAnchor({
     scrollTop,
-    stickyBottom: false,
+    stickyBottom: Boolean(stickyBottom),
     anchorKey,
     anchorOffset,
   });
@@ -161,22 +169,30 @@ export function findTurnElementByAnchorKey(tl, anchorKey) {
   return null;
 }
 
-export function restoreTimelineReadingPosition(tl, anchor) {
+export function restoreTimelineReadingPosition(tl, anchor, { forceAnchor = false } = {}) {
   if (!tl) return false;
-  if (!anchor || anchor.stickyBottom !== false) {
+  if (!forceAnchor && (!anchor || anchor.stickyBottom !== false)) {
     tl.scrollTop = tl.scrollHeight;
     return true;
   }
+  if (!anchor) return false;
   const maxTop = Math.max(0, Number(tl.scrollHeight || 0) - Number(tl.clientHeight || 0));
   const anchorEl = findTurnElementByAnchorKey(tl, anchor.anchorKey);
   if (anchorEl && typeof tl.getBoundingClientRect === "function" && typeof anchorEl.getBoundingClientRect === "function") {
-    const tlTop = Number(tl.getBoundingClientRect().top || 0);
-    const elTop = Number(anchorEl.getBoundingClientRect().top || 0);
-    const curDelta = elTop - tlTop;
-    const shift = curDelta - Number(anchor.anchorOffset || 0);
-    const nextTop = Math.max(0, Math.min(maxTop, Number(tl.scrollTop || 0) + shift));
-    tl.scrollTop = nextTop;
-    return true;
+    const tlRect = tl.getBoundingClientRect();
+    const elRect = anchorEl.getBoundingClientRect();
+    const hasGeometry =
+      (tlRect.height === undefined || Number(tlRect.height) > 0) &&
+      (elRect.height === undefined || Number(elRect.height) > 0);
+    if (hasGeometry) {
+      const tlTop = Number(tlRect.top || 0);
+      const elTop = Number(elRect.top || 0);
+      const curDelta = elTop - tlTop;
+      const shift = curDelta - Number(anchor.anchorOffset || 0);
+      const nextTop = Math.max(0, Math.min(maxTop, Number(tl.scrollTop || 0) + shift));
+      tl.scrollTop = nextTop;
+      return true;
+    }
   }
   const clamped = Math.max(0, Math.min(maxTop, Number(anchor.scrollTop || 0)));
   tl.scrollTop = clamped;
