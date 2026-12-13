@@ -19,17 +19,29 @@ import {
 } from "/assets/mobile-bridge.js";
 import {
   ANDROID_EDGE_GUARD_PX,
+  ANDROID_PREVIEW_APK_URL,
+  buildOpenInAppDeepLink,
+  buildOpenInAppLaunchUrl,
+  buildRemoteChatRoutePath,
+  consumeAppFallbackFlag,
   createMobileHistoryController,
   evaluateGestureAxisLock,
   evaluateSwipeDirectionLock,
   IOS_EDGE_GUARD_PX,
+  isAndroidExternalBrowser,
+  isAndroidInAppBrowser,
   isPointInIosEdgeHotZone,
   isSwipeBlockedTarget,
+  NATIVE_APP_PREF_STORAGE_KEY,
+  NATIVE_APP_PROBE_TIMEOUT_MS,
+  parseRemoteChatDeepLink,
   resolveColdDeepLinkTarget,
   resolveNetworkLinkRoute,
   resolveSwipeTransitionMode,
   shouldCommitSwipe,
   shouldContainOverlayWheel,
+  startNativeAppLaunchProbe,
+  stripSensitiveAuthFromUrl,
 } from "/assets/mobile-nav-helpers.js";
 import {
   formatQuotaResetLocalized,
@@ -203,6 +215,7 @@ const ICONS = {
   checkSquare: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>`,
   moreHorizontal: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg>`,
   activity: `<svg width="13" height="13" ${ICON_ATTR}><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>`,
+  smartphone: `<svg width="14" height="14" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -2999,6 +3012,7 @@ function hasAnyOpenModal() {
       state.showQuotaModal ||
       state.showEnvSecretModal ||
       state.showPeersModal ||
+      state.showAppInstallModal ||
       state.filesDeleteModal ||
       state.lightboxImage
   );
@@ -3063,6 +3077,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.showPermsModal = false;
   state.showQuotaModal = false;
   state.showPeersModal = false;
+  state.showAppInstallModal = false;
   state.filesDeleteModal = null;
   state.lightboxImage = null;
   closeEnvSecretModalState();
@@ -3386,6 +3401,249 @@ const mobileHistory = createMobileHistoryController({
   },
 });
 
+let bootedMobileOrigin = "";
+
+async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
+  const cleanId = String(nextDeviceId || "").trim();
+  stopLiveTransport();
+  abortOlderLoad();
+  listLoadSeq += 1;
+  detailLoadSeq += 1;
+  detailCache.clear();
+  markdownHtmlCache.clear();
+  wkDisposeMedia(state.openFile);
+  mobileRenewedTokenState = { baseUrl: "", bridgeRawToken: "", token: "", expiresAt: 0 };
+
+  state.hostDeviceId = "";
+  state.activeDeviceId = cleanId;
+  state.deviceId = cleanId;
+  state.peersDevices = [];
+  state.selectedId = "";
+  state.activeDetail = null;
+  state.mobileDetailOpen = false;
+  state.enteredDetailFromList = false;
+  state.sessions = [];
+  state.projects = [];
+  state.engines = [];
+  state.skills = [];
+  state.skillsLoaded = false;
+  state.quotaData = null;
+  state.pagedSessions.clear();
+  state.anchoredProjectOrder = [];
+  state.listLoading = true;
+  render({ skipHistorySync: true });
+
+  await refreshWebPeers({ silent: true, renderAfter: false });
+  await loadCockpitData({ initial: true });
+  state.listLoading = false;
+  render({ skipHistorySync: true });
+  startLiveTransport();
+  if (state.rightPanelOpen) {
+    void syncRightPanelForSession({ force: true, reloadFiles: true });
+  }
+}
+
+async function openRemoteChatByUrlOrTarget(rawTarget) {
+  const parsed = parseRemoteChatDeepLink(rawTarget);
+  if (!parsed) return false;
+  if (state.booting) {
+    if (typeof window !== "undefined") {
+      window.__lmcpPendingRemoteChatUrl = rawTarget;
+    }
+    state.pendingRoute =
+      parsed.engine && parsed.sessionId
+        ? {
+            ...(parsed.deviceId ? { deviceId: parsed.deviceId } : {}),
+            engine: parsed.engine,
+            sessionId: parsed.sessionId,
+          }
+        : state.pendingRoute;
+    return true;
+  }
+
+  if (isEmbeddedAndroidShell()) {
+    const curNativeBase = getMobileApiBaseUrl();
+    if (curNativeBase && curNativeBase !== bootedMobileOrigin) {
+      bootedMobileOrigin = curNativeBase;
+      await resetWorkbenchForNativeOriginSwitch(parsed.deviceId || "");
+    }
+  }
+
+  const curDevId = String(state.activeDeviceId || state.hostDeviceId || state.deviceId || "").trim();
+  if (
+    parsed.deviceId &&
+    parsed.deviceId !== curDevId &&
+    (state.peersDevices || []).some((d) => d.deviceId === parsed.deviceId)
+  ) {
+    await switchActiveDevice(parsed.deviceId);
+  }
+
+  if (parsed.engine && parsed.sessionId) {
+    const route = {
+      ...(parsed.deviceId ? { deviceId: parsed.deviceId } : state.deviceId ? { deviceId: state.deviceId } : {}),
+      engine: parsed.engine,
+      sessionId: parsed.sessionId,
+    };
+    const coldTarget = resolveColdDeepLinkTarget({
+      route,
+      sessions: state.sessions,
+      canReply: Boolean(state.capabilities?.agents),
+      untitledLabel: UI_COPY.session.untitled,
+    });
+    if (!coldTarget) return false;
+    const targetId = coldTarget.targetId;
+    captureAndPersistActiveTimelineAnchor();
+    persistActiveRightTabScroll();
+    state.drawerTimelineLock = null;
+    state.selectedId = targetId;
+    state.stickyBottom = true;
+    state.mobileDetailOpen = true;
+    state.enteredDetailFromList = true;
+    state.activeDetail = getDetailCache(targetId)?.session || coldTarget.seedSession;
+    syncSessionUrl(coldTarget.urlSession, { replace: false });
+    syncLiveSubscription();
+    render({ skipHistorySync: true });
+    await fetchSessionDetail(targetId, {
+      silent: false,
+      preserveDeepLinkSeed: Boolean(coldTarget.seedSession?._coldDeepLinkPending),
+    });
+    if (state.selectedId === targetId && state.activeDetail?._coldDeepLinkPending) {
+      scheduleColdDeepLinkRetry(targetId);
+    }
+    state.stickyBottom = true;
+    render({ skipHistorySync: true });
+    requestAnimationFrame(() => {
+      if (state.selectedId === targetId) {
+        scrollTimelineToBottom({ persist: true, smooth: false });
+      }
+    });
+    if (state.rightPanelOpen) void syncRightPanelForSession();
+    return true;
+  }
+
+  state.mobileDetailOpen = false;
+  state.enteredDetailFromList = false;
+  const targetPath = buildRemoteChatRoutePath({ deviceId: parsed.deviceId || state.deviceId });
+  try {
+    window.history?.replaceState?.({ lmcpList: true }, "", targetPath);
+  } catch {}
+  render({ skipHistorySync: true });
+  return true;
+}
+
+function readPreferNativeAppPref() {
+  try {
+    return getSafeLocalStorage()?.getItem(NATIVE_APP_PREF_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writePreferNativeAppPref(enabled) {
+  try {
+    const store = getSafeLocalStorage();
+    if (!store) return;
+    if (enabled) store.setItem(NATIVE_APP_PREF_STORAGE_KEY, "1");
+    else store.removeItem(NATIVE_APP_PREF_STORAGE_KEY);
+  } catch {}
+}
+
+let preferNativeAppState = readPreferNativeAppPref();
+let nativeAppBarDismissed = false;
+let nativeAppAutoLaunchAttempted = false;
+let nativeAppFallbackNotified = false;
+let activeAppLaunchProbe = null;
+
+function openAppInstallGuidanceModal() {
+  preferNativeAppState = false;
+  nativeAppBarDismissed = true;
+  writePreferNativeAppPref(false);
+  state.mobileTopMenuOpen = false;
+  state.showAppInstallModal = true;
+  render({ skipHistorySync: true });
+}
+
+function triggerHiddenSchemeLaunch(schemeUrl) {
+  try {
+    const iframe = document.createElement("iframe");
+    iframe.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0;";
+    iframe.setAttribute("aria-hidden", "true");
+    iframe.src = schemeUrl;
+    document.body.appendChild(iframe);
+    setTimeout(() => {
+      try {
+        iframe.remove();
+      } catch {}
+    }, 1200);
+  } catch {
+    window.location.href = schemeUrl;
+  }
+}
+
+function triggerOpenInAppLaunch({ fromAuto = false, persistPref = true } = {}) {
+  const launchUrl = buildOpenInAppLaunchUrl(window.location.href);
+  if (activeAppLaunchProbe) {
+    activeAppLaunchProbe.cancel();
+    activeAppLaunchProbe = null;
+  }
+  if (!fromAuto && persistPref) {
+    preferNativeAppState = true;
+    nativeAppBarDismissed = false;
+    writePreferNativeAppPref(true);
+  }
+  state.mobileTopMenuOpen = false;
+  if (!fromAuto) {
+    activeAppLaunchProbe = startNativeAppLaunchProbe({
+      timeoutMs: NATIVE_APP_PROBE_TIMEOUT_MS,
+      storage: getSafeLocalStorage(),
+      onLaunched: () => {
+        activeAppLaunchProbe = null;
+      },
+      onNotInstalled: () => {
+        activeAppLaunchProbe = null;
+        openAppInstallGuidanceModal();
+      },
+    });
+  }
+  if (isAndroidInAppBrowser()) {
+    triggerHiddenSchemeLaunch(buildOpenInAppDeepLink(window.location.href));
+    return;
+  }
+  window.location.href = launchUrl;
+}
+
+function renderOpenInAppButtonMarkup(extraClass = "") {
+  if (!isAndroidExternalBrowser()) return "";
+  const wb = wbCopy();
+  const fullLabel = wb.openInApp || "Open App";
+  const shortLabel = wb.openInAppShort || "APP";
+  const href = buildOpenInAppLaunchUrl(window.location.href);
+  const cls = extraClass ? `btn btn-open-app ${extraClass}` : "btn btn-open-app";
+  const isDetailMobile = extraClass.includes("detail-open-app-btn");
+  return `<a class="${cls}" href="${esc(href)}" data-action="open-in-app" title="${esc(fullLabel)}" aria-label="${esc(fullLabel)}">${ICONS.smartphone}${
+    isDetailMobile
+      ? `<span>${esc(shortLabel)}</span>`
+      : `<span class="btn-label-desktop">${esc(fullLabel)}</span><span class="mobile-only-btn">${esc(fullLabel)}</span>`
+  }</a>`;
+}
+
+function renderMobileAppHandoffBarMarkup() {
+  if (!isAndroidExternalBrowser() || !preferNativeAppState || nativeAppBarDismissed) return "";
+  const wb = wbCopy();
+  const href = buildOpenInAppLaunchUrl(window.location.href);
+  return `
+    <div class="mobile-app-handoff-bar" role="region" aria-label="${esc(wb.openInAppContinue || "Continue in App")}">
+      <a class="btn btn-gold mobile-app-handoff-cta" href="${esc(href)}" data-action="open-in-app">
+        ${ICONS.smartphone}
+        <span>${esc(wb.openInAppContinue || "Continue in App")}</span>
+      </a>
+      <button type="button" class="btn btn-icon mobile-app-handoff-close" data-action="dismiss-native-app-bar" title="${esc(wb.openInAppAutoLabel || "Auto-open App")}" aria-label="${esc(UI_COPY.actions?.close || "Close")}">
+        ${ICONS.close}
+      </button>
+    </div>
+  `;
+}
+
 if (typeof window !== "undefined") {
   window.__lmcpHandleNativeBack = () => {
     if (hasAnyOpenMenu() && closeAllTransientMenus({ patch: true })) {
@@ -3434,6 +3692,7 @@ if (typeof window !== "undefined") {
     render({ skipHistorySync: true });
     return true;
   };
+  window.__lmcpOpenRemoteChatUrl = (rawTarget) => openRemoteChatByUrlOrTarget(rawTarget);
 }
 
 function matchSessionForRoute(route, sessions) {
@@ -4358,22 +4617,47 @@ async function bootstrap() {
     joinEndpoint: "/api/peers/join",
   });
 
-  state.pendingRoute = parseRouteFromPathname(window.location.pathname);
-  const routeDeviceId = state.pendingRoute?.deviceId || parseDeviceRootFromPathname(window.location.pathname);
-  if (routeDeviceId) {
-    state.activeDeviceId = routeDeviceId;
-  }
-  if (state.pendingRoute?.engine && state.pendingRoute?.sessionId) {
-    state.selectedId = `${state.pendingRoute.engine}:${state.pendingRoute.sessionId}`;
-    state.mobileDetailOpen = true;
-  }
-
   if (isEmbeddedAndroidShell()) {
     const activeMobile = readActiveMobileDevice();
     if (!activeMobile || !activeMobile.origin) {
       openMobileConnectScreen("no_device");
       return;
     }
+    bootedMobileOrigin = activeMobile.origin;
+  }
+
+  let initialNativeRoute = null;
+  try {
+    const bridge = getMobileBridge();
+    const rawNativeRoute =
+      bridge && typeof bridge.consumePendingRouteJson === "function"
+        ? String(bridge.consumePendingRouteJson() || "").trim()
+        : "";
+    if (rawNativeRoute) {
+      initialNativeRoute = parseRemoteChatDeepLink(rawNativeRoute);
+    }
+  } catch {}
+
+  const parsedPathnameRoute = parseRouteFromPathname(window.location.pathname);
+  state.pendingRoute =
+    initialNativeRoute && initialNativeRoute.engine && initialNativeRoute.sessionId
+      ? {
+          ...(initialNativeRoute.deviceId ? { deviceId: initialNativeRoute.deviceId } : {}),
+          engine: initialNativeRoute.engine,
+          sessionId: initialNativeRoute.sessionId,
+        }
+      : parsedPathnameRoute;
+  const routeDeviceId =
+    state.pendingRoute?.deviceId ||
+    initialNativeRoute?.deviceId ||
+    parseDeviceRootFromPathname(window.location.pathname);
+  if (routeDeviceId) {
+    state.activeDeviceId = routeDeviceId;
+  }
+  if (state.pendingRoute?.engine && state.pendingRoute?.sessionId) {
+    state.selectedId = `${state.pendingRoute.engine}:${state.pendingRoute.sessionId}`;
+    state.mobileDetailOpen = true;
+    state.stickyBottom = true;
   }
 
   const urlSecret = extractUrlSecret();
@@ -4422,7 +4706,38 @@ async function bootstrap() {
       persistActiveRightWorkspaceState();
     });
   }
+  const fallbackState = consumeAppFallbackFlag(window.location.href);
+  if (fallbackState.wasFallback) {
+    preferNativeAppState = false;
+    nativeAppBarDismissed = true;
+    writePreferNativeAppPref(false);
+    try {
+      const cleanObj = new URL(fallbackState.cleanedUrl);
+      window.history?.replaceState?.(
+        window.history.state,
+        "",
+        `${cleanObj.pathname}${cleanObj.search}${cleanObj.hash}`
+      );
+    } catch {}
+    if (!nativeAppFallbackNotified) {
+      nativeAppFallbackNotified = true;
+      state.showAppInstallModal = true;
+      render({ skipHistorySync: true });
+    }
+  } else if (isAndroidExternalBrowser() && preferNativeAppState && !nativeAppAutoLaunchAttempted) {
+    nativeAppAutoLaunchAttempted = true;
+    setTimeout(() => {
+      if (!document.hidden && isAndroidExternalBrowser() && preferNativeAppState) {
+        triggerOpenInAppLaunch({ fromAuto: true, persistPref: false });
+      }
+    }, 120);
+  }
   startLiveTransport();
+  if (typeof window !== "undefined" && window.__lmcpPendingRemoteChatUrl) {
+    const queuedTarget = window.__lmcpPendingRemoteChatUrl;
+    window.__lmcpPendingRemoteChatUrl = null;
+    void openRemoteChatByUrlOrTarget(queuedTarget);
+  }
   try {
     const joinSearch = new URLSearchParams(window.location.search);
     const joinRaw = (joinSearch.get("join") || "").trim();
@@ -10245,6 +10560,7 @@ function renderDetailHeaderInnerMarkup(detail) {
     </div>
     <div class="detail-header-actions">
       ${renderNetAlertPillMarkup("detail-net-alert", "mobile-detail-net-alert")}
+      ${renderOpenInAppButtonMarkup("mobile-only-btn detail-open-app-btn")}
       ${stopBtnHtml}
       ${rightBtnHtml}
       ${
@@ -13540,6 +13856,44 @@ if (typeof window !== "undefined") {
 }
 
 function renderModalsMarkup() {
+  if (state.showAppInstallModal) {
+    const wb = wbCopy();
+    const inAppBrowser = isAndroidInAppBrowser();
+    return `
+      <div class="modal-backdrop" data-action="close-modals">
+        <div class="modal-card app-install-modal" data-stop-prop="1" role="dialog" aria-modal="true" aria-label="${esc(wb.openInAppInstallTitle || "Install LocalMCP Android")}">
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(wb.openInAppInstallTag || "APP // ANDROID")} ]</span>
+              <h3 class="modal-title">${esc(wb.openInAppInstallTitle || "Install LocalMCP Android")}</h3>
+            </div>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(wb.openInAppInstallContinueWeb || "Continue on Web")}">${ICONS.close}</button>
+          </div>
+          <div class="modal-body app-install-body">
+            ${
+              inAppBrowser
+                ? `<div class="app-install-inapp-hint">${esc(wb.openInAppWechatGuide || "In-app browser detected — tap the top-right menu to open in system browser")}</div>`
+                : ""
+            }
+            <a class="btn btn-gold app-install-download-btn" href="${esc(ANDROID_PREVIEW_APK_URL)}" target="_blank" rel="noopener noreferrer" data-action="download-android-apk">
+              ${ICONS.download}
+              <span>${esc(wb.openInAppInstallDownloadBtn || "Download Android App (~480 KB)")}</span>
+            </a>
+            <div class="app-install-secondary-row">
+              <button type="button" class="btn" data-action="copy-app-session-url">
+                ${ICONS.copy}
+                <span>${esc(wb.openInAppInstallCopyBtn || "Copy Session URL")}</span>
+              </button>
+              <button type="button" class="btn btn-ghost" data-action="close-modals">
+                <span>${esc(wb.openInAppInstallContinueWeb || "Continue on Web")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (state.showCreateModal) {
     const launchable = state.engines.filter((e) => e.available);
     const allEngineHints = state.engines.filter((e) => e.issue && e.nextStep);
@@ -14068,6 +14422,7 @@ function render({ skipHistorySync = false } = {}) {
         </div>
         <div class="topbar-actions">
           ${renderNetAlertPillMarkup("topbar-net-alert", "topbar-net-alert")}
+          ${renderOpenInAppButtonMarkup("topbar-open-app-btn")}
           ${
             state.capabilities?.agents
               ? `<button type="button" class="btn btn-gold" data-action="open-create">
@@ -14106,6 +14461,18 @@ function render({ skipHistorySync = false } = {}) {
             ${
               state.mobileTopMenuOpen
                 ? `<div class="combo-popover topbar-more-popover" role="menu">
+                    ${
+                      isAndroidExternalBrowser()
+                        ? `<a class="topbar-more-item" href="${esc(buildOpenInAppLaunchUrl(window.location.href))}" data-action="open-in-app">
+                            <span class="topbar-more-item-main">${ICONS.smartphone}<span>${esc(wb.openInAppContinue || wb.openInApp || "Continue in App")}</span></span>
+                          </a>
+                          <button type="button" class="topbar-more-item" data-action="toggle-prefer-native-app">
+                            <span class="topbar-more-item-main">${ICONS.target}<span>${esc(wb.openInAppAutoLabel || "Auto-open App")}</span></span>
+                            <span class="topbar-more-item-meta">${esc(preferNativeAppState ? wb.openInAppAutoOn || "On" : wb.openInAppAutoOff || "Off")}</span>
+                          </button>
+                          <div class="topbar-more-divider"></div>`
+                        : ""
+                    }
                     <button type="button" class="topbar-more-item" data-action="open-quota">
                       <span class="topbar-more-item-main">${ICONS.gauge}<span>${esc(UI_COPY.session.quotaBtn || "Quota")}</span></span>
                     </button>
@@ -14261,6 +14628,7 @@ function render({ skipHistorySync = false } = {}) {
           ${state.rightPanelOpen ? renderRightPaneMarkup() : ""}
         </aside>
       </div>
+      ${renderMobileAppHandoffBarMarkup()}
     </div>
     <button type="button" id="quote-float-btn" class="quote-float-btn" data-action="quote-selection" hidden>
       ${ICONS.quote}
@@ -14714,6 +15082,58 @@ document.addEventListener("click", async (e) => {
   if (state.rttPopoverOpen && action !== "toggle-rtt-popover" && action !== "probe-link-rtt") {
     state.rttPopoverOpen = false;
     state.rttPopoverOrigin = "";
+  }
+
+  if (action === "download-android-apk") {
+    const cleanUrl = stripSensitiveAuthFromUrl(window.location.href);
+    void copyPlainText(cleanUrl).then((ok) => {
+      if (ok) {
+        pushToast(wbCopy().openInAppCopiedDownloadToast || "Session URL copied — open after install to jump right in");
+      }
+    });
+    return;
+  }
+
+  if (action === "copy-app-session-url") {
+    const cleanUrl = stripSensitiveAuthFromUrl(window.location.href);
+    const copied = await copyPlainText(cleanUrl);
+    if (copied) {
+      pushToast(wbCopy().openInAppCopiedDownloadToast || "Session URL copied — open after install to jump right in");
+    }
+    return;
+  }
+
+  if (action === "open-in-app") {
+    e.preventDefault();
+    const launchUrl = buildOpenInAppLaunchUrl(window.location.href);
+    if (actionEl.tagName === "A") {
+      actionEl.setAttribute("href", launchUrl);
+    }
+    triggerOpenInAppLaunch({ fromAuto: false, persistPref: true });
+    return;
+  }
+
+  if (action === "toggle-prefer-native-app") {
+    preferNativeAppState = !preferNativeAppState;
+    nativeAppBarDismissed = !preferNativeAppState;
+    writePreferNativeAppPref(preferNativeAppState);
+    state.mobileTopMenuOpen = false;
+    pushToast(
+      preferNativeAppState
+        ? wbCopy().openInAppAutoEnabledToast || "Remembered: auto-open App next time"
+        : wbCopy().openInAppAutoDisabledToast || "Auto-open App disabled"
+    );
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "dismiss-native-app-bar") {
+    preferNativeAppState = false;
+    nativeAppBarDismissed = true;
+    writePreferNativeAppPref(false);
+    pushToast(wbCopy().openInAppAutoDisabledToast || "Auto-open App disabled");
+    render({ skipHistorySync: true });
+    return;
   }
 
   if (action === "toggle-topbar-menu") {

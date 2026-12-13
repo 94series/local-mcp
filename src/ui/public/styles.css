@@ -401,6 +401,69 @@ button {
   }
 }
 
+.btn-open-app {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  gap: 5px;
+}
+
+@media (hover: hover) {
+  .btn-open-app:hover:not(:disabled) {
+    background: var(--gold);
+    color: var(--gold-ink);
+    border-color: var(--gold);
+  }
+}
+
+.mobile-app-handoff-bar {
+  display: none;
+}
+
+.app-install-modal {
+  max-width: 420px;
+}
+
+.app-install-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.app-install-inapp-hint {
+  padding: 9px 11px;
+  border: 1px solid var(--gold);
+  border-left: 3px solid var(--gold);
+  border-radius: 2px;
+  background: var(--gold-soft);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.app-install-download-btn {
+  width: 100%;
+  height: 38px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.app-install-secondary-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.app-install-secondary-row .btn {
+  width: 100%;
+  height: 34px;
+  font-size: 13px;
+}
+
 .btn-danger {
   background: var(--err-soft);
   color: var(--err);
@@ -5479,6 +5542,45 @@ html:not(.dark) .wb-image-checker {
 
   .detail-header-actions .btn {
     height: 36px;
+  }
+
+  .detail-header-actions .detail-open-app-btn {
+    padding: 0 9px;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .mobile-app-handoff-bar {
+    position: fixed;
+    left: var(--edge-x);
+    right: var(--edge-x);
+    bottom: calc(10px + var(--safe-area-bottom));
+    z-index: 42;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px;
+    background: var(--card);
+    border: 1px solid var(--gold);
+    border-radius: 3px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  }
+
+  .cockpit-shell.is-mobile-detail .mobile-app-handoff-bar {
+    display: none;
+  }
+
+  .mobile-app-handoff-cta {
+    flex: 1;
+    height: 36px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .mobile-app-handoff-close {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
   }
 
   .detail-header-actions .btn-icon,
