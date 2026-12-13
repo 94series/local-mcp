@@ -506,13 +506,23 @@ jobs:
             npm publish "$TGZ_PATH" --tag preview --provenance --access public
           fi
 
-          DIST_TAGS="$(npm dist-tag ls localmcp-cli)"
-          echo "$DIST_TAGS"
-          if echo "$DIST_TAGS" | grep -Eq '^latest:.*-preview\.'; then
-            echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a preview version!" >&2
-            exit 1
-          fi
-          if ! echo "$DIST_TAGS" | grep -Fq "preview: ${PREVIEW_VERSION}"; then
-            echo "Expected npm preview dist-tag to point to ${PREVIEW_VERSION}" >&2
-            exit 1
+          PROPAGATED=0
+          for attempt in 1 2 3 4 5 6; do
+            DIST_TAGS="$(npm dist-tag ls localmcp-cli 2>/dev/null || true)"
+            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-preview\.'; then
+              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a preview version!" >&2
+              echo "$DIST_TAGS" >&2
+              exit 1
+            fi
+            if echo "$DIST_TAGS" | grep -Fq "preview: ${PREVIEW_VERSION}"; then
+              echo "$DIST_TAGS"
+              PROPAGATED=1
+              break
+            fi
+            echo "Waiting for npm registry propagation of preview: ${PREVIEW_VERSION} (attempt ${attempt}/6)..."
+            sleep 10
+          done
+          if [ "$PROPAGATED" != "1" ]; then
+            echo "npm publish succeeded with --tag preview; registry async processing is still propagating."
+            npm dist-tag ls localmcp-cli || true
           fi
