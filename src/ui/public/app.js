@@ -8,6 +8,17 @@ import {
   UPLOAD_CONCURRENCY,
 } from "/assets/composer-attachments.js";
 import {
+  exportBlobUrlToNative,
+  isAndroidMobileShell,
+  isEmbeddedAndroidShell,
+  notifyMobileSystem,
+  openMobileConnectScreen,
+  readActiveMobileDevice,
+  syncMobileTheme,
+  triggerMobileHapticTick,
+} from "/assets/mobile-bridge.js";
+import {
+  ANDROID_EDGE_GUARD_PX,
   createMobileHistoryController,
   evaluateSwipeDirectionLock,
   IOS_EDGE_GUARD_PX,
@@ -1438,8 +1449,9 @@ function applyTheme(theme, { persist = true } = {}) {
   root.style.colorScheme = dark ? "dark" : "light";
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute("content", dark ? "#151412" : "#ffffff");
+    metaTheme.setAttribute("content", dark ? "#111110" : "#f5f4f1");
   }
+  syncMobileTheme(mode, dark);
   return dark;
 }
 
@@ -1747,7 +1759,7 @@ const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 3500, 5000];
 
 function resolveP2pLinkRouteOverride(p2pRouteKind) {
   const baseRoute = resolveNetworkLinkRoute({
-    hostname: typeof window !== "undefined" ? window.location?.hostname || "" : "",
+    hostname: resolveApiHostname(),
     connectionMode: state.connectionMode,
     isLoopback: state.isLoopback,
     linkRouteOverride: "",
@@ -1868,7 +1880,7 @@ function syncNetMetricsSnapshot() {
   try {
     const ns = state.netStats;
     const linkRoute = resolveNetworkLinkRoute({
-      hostname: typeof window !== "undefined" ? window.location?.hostname || "" : "",
+      hostname: resolveApiHostname(),
       connectionMode: state.connectionMode,
       isLoopback: state.isLoopback,
       linkRouteOverride: ns.linkRoute,
@@ -1967,7 +1979,7 @@ function resolveNetworkTelemetryView() {
   const wb = wbCopy();
   const ns = state.netStats;
   const linkRoute = resolveNetworkLinkRoute({
-    hostname: typeof window !== "undefined" ? window.location?.hostname || "" : "",
+    hostname: resolveApiHostname(),
     connectionMode: state.connectionMode,
     isLoopback: state.isLoopback,
     linkRouteOverride: ns.linkRoute,
@@ -2345,16 +2357,251 @@ function renderPlatformSvgIcon(platform) {
   return ICONS.monitor;
 }
 
+let mobileRenewedTokenState = { baseUrl: "", bridgeRawToken: "", token: "", expiresAt: 0 };
+
+function getMobileBridge() {
+  if (typeof window === "undefined") return null;
+  const bridge = window.mcpMobile;
+  return bridge && typeof bridge === "object" ? bridge : null;
+}
+
+function getMobileApiBaseUrl() {
+  const bridge = getMobileBridge();
+  if (!bridge) return "";
+  let raw = "";
+  try {
+    raw = typeof bridge.getApiBaseUrl === "function" ? bridge.getApiBaseUrl() : bridge.apiBaseUrl;
+  } catch {
+    raw = "";
+  }
+  const clean = String(raw || "").trim().replace(/\/+$/, "");
+  if (!clean || !/^https?:\/\/[^/\s]+/i.test(clean)) return "";
+  try {
+    return new URL(clean).origin;
+  } catch {
+    return "";
+  }
+}
+
+function isMobileContainerEnv() {
+  return Boolean(getMobileBridge() && getMobileApiBaseUrl());
+}
+
+function parseUiTokenExpiresAt(rawToken) {
+  const str = String(rawToken || "").trim();
+  if (!str) return 0;
+  if (str.startsWith("lmcp_ui_v3.")) {
+    const rest = str.slice("lmcp_ui_v3.".length);
+    const dot = rest.indexOf(".");
+    if (dot > 0) {
+      try {
+        const b64 = rest.slice(0, dot).replace(/-/g, "+").replace(/_/g, "/");
+        const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+        const parsed = JSON.parse(atob(padded));
+        const exp = Number(parsed?.exp);
+        if (Number.isFinite(exp) && exp > 0) return exp;
+      } catch {}
+    }
+    return 0;
+  }
+  const dot = str.indexOf(".");
+  if (dot > 0) {
+    const exp = Number(str.slice(0, dot));
+    if (Number.isFinite(exp) && exp > 0) return exp;
+  }
+  return 0;
+}
+
+function getMobileAuthToken() {
+  const bridge = getMobileBridge();
+  if (!bridge) return "";
+  const baseUrl = getMobileApiBaseUrl();
+  let bridgeRaw = "";
+  try {
+    bridgeRaw = String(
+      typeof bridge.getAuthToken === "function" ? bridge.getAuthToken() : bridge.authToken || ""
+    ).trim();
+  } catch {
+    bridgeRaw = "";
+  }
+  if (
+    mobileRenewedTokenState.token &&
+    mobileRenewedTokenState.baseUrl === baseUrl &&
+    mobileRenewedTokenState.bridgeRawToken === bridgeRaw
+  ) {
+    return mobileRenewedTokenState.token;
+  }
+  return bridgeRaw;
+}
+
+function notifyMobileTokenRenewed(newToken, rawExpiresAt = 0) {
+  const cleanToken = String(newToken || "").trim();
+  if (!cleanToken) return;
+  const bridge = getMobileBridge();
+  const baseUrl = getMobileApiBaseUrl();
+  let prevBridgeRaw = "";
+  try {
+    prevBridgeRaw = String(
+      bridge
+        ? typeof bridge.getAuthToken === "function"
+          ? bridge.getAuthToken()
+          : bridge.authToken || ""
+        : ""
+    ).trim();
+  } catch {}
+  const parsedExp = Number(rawExpiresAt);
+  const expiresAt =
+    Number.isFinite(parsedExp) && parsedExp > 0 ? parsedExp : parseUiTokenExpiresAt(cleanToken);
+  if (mobileRenewedTokenState.token === cleanToken && mobileRenewedTokenState.baseUrl === baseUrl) {
+    return;
+  }
+  let nextBridgeRaw = prevBridgeRaw;
+  if (bridge) {
+    try {
+      bridge.authToken = cleanToken;
+      nextBridgeRaw = String(
+        typeof bridge.getAuthToken === "function" ? bridge.getAuthToken() : bridge.authToken || ""
+      ).trim();
+    } catch {}
+  }
+  mobileRenewedTokenState = {
+    baseUrl,
+    bridgeRawToken: nextBridgeRaw || prevBridgeRaw,
+    token: cleanToken,
+    expiresAt,
+  };
+  try {
+    bridge?.onTokenRenewed?.(cleanToken, expiresAt);
+  } catch {}
+}
+
+function resolveApiUrl(pathOrUrl) {
+  const raw = String(pathOrUrl || "").trim();
+  if (!raw) return raw;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const baseUrl = getMobileApiBaseUrl();
+  if (!baseUrl) return raw;
+  if (raw.startsWith("/api/") || raw === "/api") {
+    return `${baseUrl}${raw}`;
+  }
+  return raw;
+}
+
+function resolveApiOrigin() {
+  const baseUrl = getMobileApiBaseUrl();
+  if (baseUrl) return baseUrl;
+  return typeof window !== "undefined" ? window.location?.origin || "" : "";
+}
+
+function resolveApiHostname() {
+  const baseUrl = getMobileApiBaseUrl();
+  if (baseUrl) {
+    try {
+      return new URL(baseUrl).hostname || "";
+    } catch {}
+  }
+  return typeof window !== "undefined" ? window.location?.hostname || "" : "";
+}
+
+function buildUnifiedRequestHeaders(extraHeaders = {}, { includeJsonContentType = false } = {}) {
+  const out = {};
+  const seen = new Set();
+  if (extraHeaders && typeof extraHeaders === "object") {
+    const entries =
+      typeof Headers !== "undefined" && extraHeaders instanceof Headers
+        ? Array.from(extraHeaders.entries())
+        : Object.entries(extraHeaders);
+    for (const [k, v] of entries) {
+      if (v === undefined || v === null) continue;
+      out[k] = v;
+      seen.add(String(k).toLowerCase());
+    }
+  }
+  if (includeJsonContentType && !seen.has("content-type")) {
+    out["Content-Type"] = "application/json";
+    seen.add("content-type");
+  }
+  if (getMobileBridge()) {
+    if (!seen.has("x-localmcp-client")) {
+      out["X-LocalMCP-Client"] = "mobile-app";
+      seen.add("x-localmcp-client");
+    }
+    const token = getMobileAuthToken();
+    if (token && !seen.has("authorization")) {
+      out.Authorization = `Bearer ${token}`;
+      seen.add("authorization");
+    }
+  }
+  return out;
+}
+
+function handleMobileTokenHeadersFromResponse(res, parsedJson = null) {
+  if (!res?.headers?.get) return;
+  const renewedToken = String(res.headers.get("x-localmcp-renewed-token") || "").trim();
+  if (!renewedToken) return;
+  const headerExp = Number(res.headers.get("x-localmcp-token-expires-at") || 0);
+  const expiresAt =
+    Number.isFinite(headerExp) && headerExp > 0
+      ? headerExp
+      : Number(parsedJson?.expiresAt || 0) || parseUiTokenExpiresAt(renewedToken);
+  notifyMobileTokenRenewed(renewedToken, expiresAt);
+}
+
+async function unifiedFetch(pathOrUrl, options = {}) {
+  const { skipDefaultJsonContentType = false, ...restOptions } = options || {};
+  const targetUrl = resolveApiUrl(pathOrUrl);
+  const apiOrigin = resolveApiOrigin();
+  const pageOrigin = typeof window !== "undefined" ? window.location?.origin || "" : "";
+  const isCrossOriginMobile = Boolean(getMobileApiBaseUrl() && apiOrigin && pageOrigin && apiOrigin !== pageOrigin);
+  const credentials = restOptions.credentials ?? (isCrossOriginMobile ? "omit" : "same-origin");
+  const includeJsonContentType = Boolean(
+    restOptions.body && typeof restOptions.body === "string" && !skipDefaultJsonContentType
+  );
+  const headers = buildUnifiedRequestHeaders(restOptions.headers, { includeJsonContentType });
+  const res = await fetch(targetUrl, {
+    ...restOptions,
+    credentials,
+    headers,
+  });
+  handleMobileTokenHeadersFromResponse(res);
+  return res;
+}
+
+function handleAuthExpired(reason = "unauthorized") {
+  state.authenticated = false;
+  stopLiveTransport();
+  const bridge = getMobileBridge();
+  if (bridge && typeof bridge.onAuthExpired === "function") {
+    try {
+      bridge.onAuthExpired(reason);
+      return;
+    } catch {}
+  }
+  window.location.reload();
+}
+
+async function sendWebRtcSignalHttp(payload) {
+  return apiFetch("/api/ui/webrtc/signal", {
+    method: "POST",
+    body: JSON.stringify(payload || {}),
+    bypassP2p: true,
+  });
+}
+
+globalThis.__lmcpMobileFetch = unifiedFetch;
+globalThis.__lmcpResolveApiUrl = resolveApiUrl;
+
 function resolveP2pRpcRequest(url, options = {}) {
   if (!liveP2p.isActive() || options.bypassP2p === true || options.signal?.aborted) return null;
   const method = String(options.method || "GET").toUpperCase();
+  const apiOrigin = resolveApiOrigin();
   let parsed;
   try {
-    parsed = new URL(url, window.location.origin);
+    parsed = new URL(resolveApiUrl(url), apiOrigin || window.location.origin);
   } catch {
     return null;
   }
-  if (parsed.origin !== window.location.origin) return null;
+  if (apiOrigin && parsed.origin !== apiOrigin) return null;
   const p = parsed.pathname;
 
   if (method === "GET" && p === "/api/ui/ping") {
@@ -2441,14 +2688,7 @@ async function apiFetch(url, options = {}) {
   }
   let res;
   try {
-    res = await fetch(targetUrl, {
-      credentials: "same-origin",
-      headers: {
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
-        ...(options.headers || {}),
-      },
-      ...options,
-    });
+    res = await unifiedFetch(targetUrl, options);
   } catch (err) {
     if (err?.name !== "AbortError") {
       recordNetworkFailure();
@@ -2467,10 +2707,15 @@ async function apiFetch(url, options = {}) {
     }
   }
   const data = await res.json().catch(() => ({}));
+  handleMobileTokenHeadersFromResponse(res, data);
+  if (res.ok && getMobileBridge() && typeof data?.token === "string" && data.token.trim()) {
+    const cleanPath = String(url || "").split("?")[0];
+    if (cleanPath.endsWith("/api/ui/login") || (cleanPath.endsWith("/api/ui/session") && data.renewed)) {
+      notifyMobileTokenRenewed(data.token, data.expiresAt);
+    }
+  }
   if (res.status === 401 && state.authenticated) {
-    state.authenticated = false;
-    stopLiveTransport();
-    window.location.reload();
+    handleAuthExpired("http_401");
   }
   return { status: res.status, ok: res.ok, data };
 }
@@ -2959,6 +3204,56 @@ const mobileHistory = createMobileHistoryController({
   },
 });
 
+if (typeof window !== "undefined") {
+  window.__lmcpHandleNativeBack = () => {
+    if (hasAnyOpenMenu() && closeAllTransientMenus({ patch: true })) {
+      triggerMobileHapticTick();
+      mobileHistory.scheduleSync();
+      return true;
+    }
+    if (hasAnyOpenModal()) {
+      if (state.filesDeleteModal?.deleting) {
+        triggerMobileHapticTick();
+        return true;
+      }
+      if (closeActiveModal({ patch: true })) {
+        triggerMobileHapticTick();
+        mobileHistory.scheduleSync();
+        return true;
+      }
+    }
+    if (closeActiveDrawer({ patch: true })) {
+      triggerMobileHapticTick();
+      mobileHistory.scheduleSync();
+      return true;
+    }
+    if (isPhoneViewport() && state.mobileDetailOpen) {
+      enterBackToListState({ useRender: false });
+      triggerMobileHapticTick();
+      return true;
+    }
+    return false;
+  };
+  window.__lmcpOpenConnectScreen = (reason = "") => openMobileConnectScreen(reason);
+  window.__lmcpExportBlobToNative = (blobUrl, fileName, mimeType) =>
+    exportBlobUrlToNative(blobUrl, fileName, mimeType);
+  window.__lmcpOpenSessionById = async (sid) => {
+    const cleanSid = String(sid || "").trim();
+    if (!cleanSid) return false;
+    const found = (state.sessions || []).find((s) => s.id === cleanSid);
+    if (!found) return false;
+    state.selectedId = found.id;
+    state.mobileDetailOpen = true;
+    state.enteredDetailFromList = true;
+    syncSessionUrl(found, { replace: false });
+    render({ skipHistorySync: true });
+    syncLiveSubscription();
+    await fetchSessionDetail(found.id, { silent: false });
+    render({ skipHistorySync: true });
+    return true;
+  };
+}
+
 function matchSessionForRoute(route, sessions) {
   if (!route || !Array.isArray(sessions) || sessions.length === 0) return null;
   const eng = route.engine;
@@ -3394,7 +3689,8 @@ function bindMobileSwipeGestureEngine() {
       const startX = Number(touch.clientX);
       const startY = Number(touch.clientY);
       const vw = window.innerWidth || document.documentElement.clientWidth || 390;
-      if (isPointInIosEdgeHotZone(startX, vw, IOS_EDGE_GUARD_PX)) return;
+      const edgeGuardPx = isAndroidMobileShell() ? ANDROID_EDGE_GUARD_PX : IOS_EDGE_GUARD_PX;
+      if (isPointInIosEdgeHotZone(startX, vw, edgeGuardPx)) return;
 
       const shell = document.getElementById("cockpit-shell");
       if (isSwipeBlockedTarget(e.target, { rootEl: shell })) return;
@@ -3703,6 +3999,14 @@ async function bootstrap() {
     state.mobileDetailOpen = true;
   }
 
+  if (isEmbeddedAndroidShell()) {
+    const activeMobile = readActiveMobileDevice();
+    if (!activeMobile || !activeMobile.origin) {
+      openMobileConnectScreen("no_device");
+      return;
+    }
+  }
+
   const urlSecret = extractUrlSecret();
   if (urlSecret) {
     const loginRes = await apiFetch("/api/ui/login", {
@@ -3710,8 +4014,7 @@ async function bootstrap() {
       body: JSON.stringify({ key: urlSecret }),
     });
     if (!loginRes.ok) {
-      state.authenticated = false;
-      window.location.reload();
+      handleAuthExpired("login_failed");
       return;
     }
   }
@@ -3970,8 +4273,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
 
   const boot = await apiFetch(`/api/ui/bootstrap?${params.toString()}`);
   if (boot.status === 401) {
-    state.authenticated = false;
-    window.location.reload();
+    handleAuthExpired("bootstrap_401");
     return false;
   }
   if (!boot.ok || seq !== listLoadSeq) return false;
@@ -4930,7 +5232,7 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
     const nextSub = res.data.relPath || "";
     const nextEntries = (Array.isArray(res.data.entries) ? res.data.entries : []).map((ent) => ({
       ...ent,
-      ...(ent?.downloadUrl ? { downloadUrl: toActiveDeviceUiUrl(ent.downloadUrl) } : {}),
+      ...(ent?.downloadUrl ? { downloadUrl: resolveApiUrl(toActiveDeviceUiUrl(ent.downloadUrl)) } : {}),
       ...(ent?.previewUrl ? { previewUrl: toActiveDeviceUiUrl(ent.previewUrl) } : {}),
     }));
     state.filesCwd = nextCwd;
@@ -5331,11 +5633,11 @@ async function handleComposerFiles(fileList, sid) {
         "X-Attachment-Name": encodeURIComponent(nextName),
       };
       if (sessionCwd) headers["X-Workspace-Cwd"] = encodeURIComponent(sessionCwd);
-      const resp = await fetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
+      const resp = await unifiedFetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
         method: "POST",
-        credentials: "same-origin",
         headers,
         body: uploadFile,
+        skipDefaultJsonContentType: true,
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.ok || !data?.attachment?.id) {
@@ -5548,7 +5850,7 @@ async function openWorkspaceFile(
     state.openFileHighlight = line > 0 ? { line, endLine: endLine >= line ? endLine : line } : null;
     state.openFile = {
       ...res.data,
-      ...(res.data.downloadUrl ? { downloadUrl: toActiveDeviceUiUrl(res.data.downloadUrl) } : {}),
+      ...(res.data.downloadUrl ? { downloadUrl: resolveApiUrl(toActiveDeviceUiUrl(res.data.downloadUrl)) } : {}),
       ...(res.data.previewUrl ? { previewUrl: toActiveDeviceUiUrl(res.data.previewUrl) } : {}),
       ...(res.data.rawUrl ? { rawUrl: toActiveDeviceUiUrl(res.data.rawUrl) } : {}),
       routeKind,
@@ -6191,6 +6493,7 @@ function isUiBusyForReload() {
 }
 
 async function fetchLatestUiVersion() {
+  if (isMobileContainerEnv()) return null;
   const res = await fetch("/assets/version.json", {
     cache: "no-cache",
     credentials: "same-origin",
@@ -6347,6 +6650,32 @@ function bindVisibilitySyncEngine() {
     }
     patchNetworkStatusPill();
   });
+  window.addEventListener("localmcp:app-resume", () => {
+    if (!state.authenticated || state.booting) return;
+    state.netStats.online = true;
+    state.netStats.consecutiveFailures = 0;
+    liveReconnectAttempts = 0;
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
+    liveP2p.resetRetries();
+    scheduleLiveHeartbeat();
+    if (!isLiveTransportOpen()) {
+      state.netStats.showOfflineAlert = false;
+      patchNetworkStatusPill();
+      startLiveTransport();
+    } else {
+      void measurePreferredLinkPing(2000, { record: false }).then((rtt) => {
+        if (rtt === null && state.authenticated) {
+          startLiveTransport();
+        } else if (!liveP2p.isActive() && liveMode === "ws") {
+          scheduleWebRtcUpgrade(250);
+        }
+      });
+    }
+    if (!document.hidden) {
+      void syncVisibleCockpitState({ reason: "app_resume" });
+    }
+  });
   try {
     const netConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     netConn?.addEventListener?.("change", () => {
@@ -6379,7 +6708,19 @@ function buildCurrentSubscriptionPayload({ forceCatchup = false } = {}) {
 }
 
 function buildWsStreamUrl() {
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  let wsOrigin = "";
+  const apiBase = getMobileApiBaseUrl();
+  if (apiBase) {
+    try {
+      const parsed = new URL(apiBase);
+      const proto = parsed.protocol === "https:" ? "wss:" : "ws:";
+      wsOrigin = `${proto}//${parsed.host}`;
+    } catch {}
+  }
+  if (!wsOrigin) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    wsOrigin = `${proto}//${window.location.host}`;
+  }
   const qs = new URLSearchParams();
   const sub = buildCurrentSubscriptionPayload();
   if (sub.sessionId) qs.set("sessionId", sub.sessionId);
@@ -6387,19 +6728,43 @@ function buildWsStreamUrl() {
   if (sub.terminalId) qs.set("terminalId", sub.terminalId);
   if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
   const suffix = qs.toString();
-  return toActiveDeviceUiUrl(`${proto}//${window.location.host}/api/ui/ws${suffix ? `?${suffix}` : ""}`);
+  return toActiveDeviceUiUrl(`${wsOrigin}/api/ui/ws${suffix ? `?${suffix}` : ""}`);
 }
 
-function buildSseStreamUrl(clientId = "") {
+function buildWsProtocols() {
+  if (!getMobileBridge()) return undefined;
+  const token = getMobileAuthToken();
+  if (!token) return undefined;
+  return ["lmcp-ui-v1", `lmcp-bearer.${token}`];
+}
+
+function buildSseStreamUrl(clientId = "", wsTicket = "") {
   const qs = new URLSearchParams();
   if (clientId) qs.set("clientId", clientId);
+  if (wsTicket) qs.set("ticket", wsTicket);
   const sub = buildCurrentSubscriptionPayload();
   if (sub.sessionId) qs.set("sessionId", sub.sessionId);
   if (sub.sinceVersion) qs.set("version", sub.sinceVersion);
   if (sub.terminalId) qs.set("terminalId", sub.terminalId);
   if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
   const suffix = qs.toString();
-  return toActiveDeviceUiUrl(suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream");
+  return resolveApiUrl(toActiveDeviceUiUrl(suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream"));
+}
+
+if (typeof window !== "undefined") {
+  window.__lmcpMobileClient = {
+    resolveApiUrl,
+    resolveApiOrigin,
+    buildUnifiedRequestHeaders,
+    buildWsStreamUrl,
+    buildWsProtocols,
+    buildSseStreamUrl,
+    unifiedFetch,
+    apiFetch,
+    sendWebRtcSignalHttp,
+    getMobileAuthToken,
+    notifyMobileTokenRenewed,
+  };
 }
 
 function applyOptimisticSendState(sid, promptText = "", sendData = null) {
@@ -6598,6 +6963,31 @@ function applySessionDelta(delta) {
   patchLiveRegions({ timelineChanged: true, incremental: true });
   if (prevStatus !== updated.status) {
     scheduleAdaptiveBackupPoll();
+    if (isAndroidMobileShell()) {
+      const sessTitle = updated.title || state.serverName || "LocalMCP";
+      const hadApproval = Boolean(cur.pendingPermission || cur.pendingQuestion);
+      const hasApproval = Boolean(updated.pendingPermission || updated.pendingQuestion);
+      if (hasApproval && !hadApproval) {
+        const approvalText =
+          updated.pendingPermission?.title ||
+          updated.pendingPermission?.command ||
+          updated.pendingQuestion?.question ||
+          "Agent task waiting for approval";
+        notifyMobileSystem({
+          title: sessTitle,
+          body: String(approvalText).slice(0, 140),
+          sessionId: updated.id,
+          kind: "approval",
+        });
+      } else if (prevStatus === "running" && updated.status !== "running" && updated.status !== "waiting") {
+        notifyMobileSystem({
+          title: sessTitle,
+          body: updated.status === "error" ? "Task ended with error" : "Task completed",
+          sessionId: updated.id,
+          kind: updated.status === "error" ? "error" : "done",
+        });
+      }
+    }
   }
 }
 
@@ -6711,10 +7101,8 @@ function syncLiveSubscription({ forceCatchup = false } = {}) {
     };
     state.netStats.subscribeCount += 1;
     syncNetMetricsSnapshot();
-    void fetch(toActiveDeviceUiUrl("/api/ui/stream/subscribe"), {
+    void unifiedFetch(toActiveDeviceUiUrl("/api/ui/stream/subscribe"), {
       method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clientId: state.transportClientId, ...payload }),
     })
       .then((res) => {
@@ -6775,6 +7163,9 @@ async function handleLiveServerMessage(msg) {
     void checkUiVersionUpdate(msg.uiVersion);
   }
   if (msg.type === "connected") {
+    if (msg.renewedToken) {
+      notifyMobileTokenRenewed(msg.renewedToken, msg.expiresAt);
+    }
     if (msg.clientId) state.transportClientId = String(msg.clientId);
     if (msg.transport === "ws" || msg.transport === "sse") {
       liveMode = msg.transport;
@@ -6809,9 +7200,7 @@ async function handleLiveServerMessage(msg) {
     return;
   }
   if (msg.type === "auth_revoked") {
-    state.authenticated = false;
-    stopLiveTransport();
-    window.location.reload();
+    handleAuthExpired("auth_revoked");
     return;
   }
   if (msg.type === "session_delta") {
@@ -6912,7 +7301,10 @@ function connectWebSocket() {
       terminalId: sub.terminalId,
       workspaceCwd: sub.workspaceCwd,
     };
-    const ws = new WebSocket(buildWsStreamUrl());
+    const wsProtocols = buildWsProtocols();
+    const ws = wsProtocols
+      ? new WebSocket(buildWsStreamUrl(), wsProtocols)
+      : new WebSocket(buildWsStreamUrl());
     liveWs = ws;
 
     ws.onopen = () => {
@@ -7016,63 +7408,90 @@ function startSseFallback() {
     liveLastMessageAt = Date.now();
     state.transportState = liveHadConnectedOnce ? "reconnecting" : "connecting";
     let sseOpenedThisAttempt = false;
-    const src = new EventSource(buildSseStreamUrl(sseClientId), { withCredentials: true });
-    liveSse = src;
+    const openSseSource = (streamUrl, withCredentials) => {
+      const src = withCredentials
+        ? new EventSource(streamUrl, { withCredentials: true })
+        : new EventSource(streamUrl);
+      liveSse = src;
 
-    src.onopen = () => {
-      if (liveSse !== src) return;
-      sseOpenedThisAttempt = true;
-      liveLastMessageAt = Date.now();
-      state.transportState = "open";
-      state.transportMode = "sse";
-      state.netStats.transportMode = "sse";
-      state.netStats.sseOpenCount += 1;
-      const wasReconnect = liveHadConnectedOnce;
-      liveHadConnectedOnce = true;
-      if (wasReconnect) state.netStats.reconnectCount += 1;
-      liveReconnectAttempts = 0;
-      wsConsecutiveOpenFailures = 0;
-      clearTimeout(liveReconnectTimer);
-      liveReconnectTimer = null;
-      clearNetworkGraceAlert({ patch: false });
-      patchNetworkStatusPill();
-      scheduleAdaptiveBackupPoll();
-      scheduleInitialBaselinePing(450);
-      scheduleLiveHeartbeat();
-      if (wasReconnect && !document.hidden) {
-        void syncVisibleCockpitState({ reason: "sse_reconnect" });
-      }
+      src.onopen = () => {
+        if (liveSse !== src) return;
+        sseOpenedThisAttempt = true;
+        liveLastMessageAt = Date.now();
+        state.transportState = "open";
+        state.transportMode = "sse";
+        state.netStats.transportMode = "sse";
+        state.netStats.sseOpenCount += 1;
+        const wasReconnect = liveHadConnectedOnce;
+        liveHadConnectedOnce = true;
+        if (wasReconnect) state.netStats.reconnectCount += 1;
+        liveReconnectAttempts = 0;
+        wsConsecutiveOpenFailures = 0;
+        clearTimeout(liveReconnectTimer);
+        liveReconnectTimer = null;
+        clearNetworkGraceAlert({ patch: false });
+        patchNetworkStatusPill();
+        scheduleAdaptiveBackupPoll();
+        scheduleInitialBaselinePing(450);
+        scheduleLiveHeartbeat();
+        if (wasReconnect && !document.hidden) {
+          void syncVisibleCockpitState({ reason: "sse_reconnect" });
+        }
+      };
+
+      src.onerror = () => {
+        if (liveSse !== src) return;
+        try {
+          src.close();
+        } catch {}
+        liveSse = null;
+        clearTimeout(livePingTimer);
+        livePingTimer = null;
+        if (!sseOpenedThisAttempt && wsEverOpened && wsSupported) {
+          liveMode = "ws";
+          state.transportMode = "ws";
+          state.netStats.transportMode = "ws";
+        }
+        state.transportState = "reconnecting";
+        armNetworkGraceAlertTimer();
+        patchNetworkStatusPill();
+        scheduleAdaptiveBackupPoll();
+        scheduleLiveReconnect();
+      };
+
+      src.onmessage = (ev) => {
+        if (liveSse !== src) return;
+        try {
+          const msg = JSON.parse(ev.data || "{}");
+          void handleLiveServerMessage(msg);
+        } catch {}
+      };
+
+      startLiveWatchdog();
     };
 
-    src.onerror = () => {
-      if (liveSse !== src) return;
-      try {
-        src.close();
-      } catch {}
-      liveSse = null;
-      clearTimeout(livePingTimer);
-      livePingTimer = null;
-      if (!sseOpenedThisAttempt && wsEverOpened && wsSupported) {
-        liveMode = "ws";
-        state.transportMode = "ws";
-        state.netStats.transportMode = "ws";
-      }
-      state.transportState = "reconnecting";
-      armNetworkGraceAlertTimer();
-      patchNetworkStatusPill();
-      scheduleAdaptiveBackupPoll();
-      scheduleLiveReconnect();
-    };
-
-    src.onmessage = (ev) => {
-      if (liveSse !== src) return;
-      try {
-        const msg = JSON.parse(ev.data || "{}");
-        void handleLiveServerMessage(msg);
-      } catch {}
-    };
-
-    startLiveWatchdog();
+    const crossOriginMobile = isMobileContainerEnv() && Boolean(getMobileAuthToken());
+    if (crossOriginMobile) {
+      void apiFetch("/api/ui/ws-ticket", { method: "POST", bypassP2p: true })
+        .then((ticketRes) => {
+          if (liveMode !== "sse" || !state.authenticated) return;
+          const ticket = String(ticketRes?.data?.ticket || "").trim();
+          if (!ticket) {
+            armNetworkGraceAlertTimer();
+            scheduleLiveReconnect();
+            return;
+          }
+          openSseSource(buildSseStreamUrl(sseClientId, ticket), false);
+        })
+        .catch(() => {
+          if (liveMode === "sse" && state.authenticated) {
+            armNetworkGraceAlertTimer();
+            scheduleLiveReconnect();
+          }
+        });
+    } else {
+      openSseSource(buildSseStreamUrl(sseClientId), true);
+    }
   } catch {
     armNetworkGraceAlertTimer();
     scheduleLiveReconnect();
@@ -9403,8 +9822,10 @@ function renderRightFilesMarkup() {
             `
             : `<div class="empty-state"><div class="empty-hint">${esc(wb.svgError || "Invalid SVG markup")}</div></div>`;
         } else if (routeKind === "html") {
-          const previewSrc = toActiveDeviceUiUrl(
-            `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`
+          const previewSrc = resolveApiUrl(
+            toActiveDeviceUiUrl(
+              `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`
+            )
           );
           bodyHtml = `
             <iframe class="wb-html-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" src="${esc(previewSrc)}" title="${esc(f.name)}"></iframe>
@@ -12583,6 +13004,13 @@ function render({ skipHistorySync = false } = {}) {
                     <button type="button" class="topbar-more-item" data-action="open-perms">
                       <span class="topbar-more-item-main">${ICONS.shield}<span>${esc(UI_COPY.nav.permissions)}</span></span>
                     </button>
+                    ${
+                      isEmbeddedAndroidShell()
+                        ? `<button type="button" class="topbar-more-item" data-action="open-mobile-connect">
+                            <span class="topbar-more-item-main">${ICONS.laptop}<span>${esc(wb.peers?.manageBtn || "Devices")}</span></span>
+                          </button>`
+                        : ""
+                    }
                     ${renderThemeToggleButton({ variant: "menu" })}
                     <div class="topbar-more-divider"></div>
                     ${renderMobileMoreNetCardMarkup()}
@@ -13075,6 +13503,12 @@ document.addEventListener("click", async (e) => {
     if (devId) {
       await switchActiveDevice(devId);
     }
+    return;
+  }
+
+  if (action === "open-mobile-connect") {
+    closeAllTransientMenus({ patch: true });
+    openMobileConnectScreen("switch");
     return;
   }
 
@@ -14268,6 +14702,13 @@ document.addEventListener("click", async (e) => {
     state.selectedBatchIds.clear();
     state.authenticated = false;
     state.activeDetail = null;
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.onLogout === "function") {
+      try {
+        bridge.onLogout();
+        return;
+      } catch {}
+    }
     window.location.reload();
     return;
   }

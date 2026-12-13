@@ -254,6 +254,7 @@ export async function buildWebUi({ silent = false } = {}) {
       path.join(publicDir, "session-context-helpers.js"),
       path.join(publicDir, "composer-attachments.js"),
       path.join(publicDir, "mobile-nav-helpers.js"),
+      path.join(publicDir, "mobile-bridge.js"),
       path.join(publicDir, "secret-env-helpers.js"),
       path.join(publicDir, "toast-queue.js"),
       path.join(publicDir, "peer-uri.js"),

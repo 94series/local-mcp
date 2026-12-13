@@ -1,4 +1,5 @@
 export const IOS_EDGE_GUARD_PX = 18;
+export const ANDROID_EDGE_GUARD_PX = 20;
 export const SWIPE_DIR_LOCK_RATIO = 1.8;
 export const SWIPE_START_SLOP_PX = 10;
 export const SWIPE_COMMIT_DISTANCE_PX = 76;

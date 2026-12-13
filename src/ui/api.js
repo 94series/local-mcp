@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -7,6 +7,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
+import {
+  isTrustedMobileOrigin,
+  signUiSessionToken,
+  UI_SESSION_RENEW_INTERVAL_MS,
+  UI_SESSION_TTL_MS,
+  UI_SESSION_TTL_SECONDS,
+  verifyUiSessionToken,
+} from "../core/auth.js";
 import {
   analyzeAuthInput,
   detectAuthPageLanguage,
@@ -58,7 +66,18 @@ const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(UI_DIR, "public");
 const PUBLIC_DIST_DIR = path.join(UI_DIR, "public-dist");
 const COOKIE_NAME = "lmcp_ui_sess";
-const COOKIE_TTL_SECONDS = 30 * 24 * 3600;
+const COOKIE_TTL_SECONDS = UI_SESSION_TTL_SECONDS;
+const RENEWED_TOKEN_HEADER = "X-LocalMCP-Renewed-Token";
+const TOKEN_EXPIRES_HEADER = "X-LocalMCP-Token-Expires-At";
+const WS_SUBPROTOCOL_UI = "lmcp-ui-v1";
+const WS_SUBPROTOCOL_BEARER_PREFIX = "lmcp-bearer.";
+const WS_TICKET_TTL_MS = 60 * 1000;
+const MAX_WS_TICKETS = 256;
+const UI_CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+const UI_CORS_ALLOW_HEADERS =
+  "Content-Type, Authorization, Accept, X-LocalMCP-Client, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token";
+const UI_CORS_EXPOSE_HEADERS =
+  "X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
@@ -78,11 +97,15 @@ function mergeVaryHeader(existingVary, token) {
 export function sendJson(res, statusCode, payload, extraHeaders = {}, req = res?.req) {
   const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
   const acceptEnc = String(req?.headers?.["accept-encoding"] || "");
+  const managedUiHeaders = res?._lmcpUiCorsManaged ? res._lmcpUiHeaders || {} : null;
   const headers = {
-    ...corsHeaders(),
+    ...(managedUiHeaders ? managedUiHeaders : corsHeaders()),
     "content-type": "application/json; charset=utf-8",
     ...extraHeaders,
   };
+  if (managedUiHeaders?.Vary && extraHeaders?.Vary && managedUiHeaders.Vary !== extraHeaders.Vary) {
+    headers.Vary = mergeVaryHeader(managedUiHeaders.Vary, extraHeaders.Vary);
+  }
   if (req?.method !== "HEAD" && jsonBuf.length > GZIP_MIN_BYTES && /\bgzip\b/i.test(acceptEnc)) {
     const gz = zlib.gzipSync(jsonBuf, { level: 6 });
     const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
@@ -383,8 +406,11 @@ export function createUiRouter({
   peersRouter: providedPeersRouter = null,
   getPeerPresence = null,
   webrtc = {},
+  now = () => Date.now(),
+  resolvePeerCredential = null,
 }) {
   const loginFailures = new Map();
+  const wsTickets = new Map();
   const sseClients = new Map();
   const wsClients = new Map();
   const wsClientsById = new Map();
@@ -619,6 +645,7 @@ export function createUiRouter({
     if (activeSecret !== lastSeenSecretKey) {
       lastSeenSecretKey = activeSecret;
       loginFailures.clear();
+      wsTickets.clear();
       revokeStaleLiveClients();
     }
   }
@@ -670,6 +697,7 @@ export function createUiRouter({
   config?.onSecretRotated?.(() => {
     lastSeenSecretKey = String(config.state.secretKey || "");
     loginFailures.clear();
+    wsTickets.clear();
     revokeStaleLiveClients();
   });
 
@@ -678,25 +706,113 @@ export function createUiRouter({
     return getUiCopy(config.state.uiLanguage || "auto", acceptLang);
   }
 
-  function signSessionToken(expiresAtMs) {
-    const payload = String(expiresAtMs);
-    const sig = createHmac("sha256", `lmcp-ui-session-v2:${config.state.secretKey}`)
-      .update(payload)
-      .digest("base64url");
-    return `${payload}.${sig}`;
+  function currentNowMs() {
+    const val = Number(typeof now === "function" ? now() : Date.now());
+    return Number.isFinite(val) ? val : Date.now();
   }
 
-  function verifySessionCookie(req) {
-    const cookies = parseCookies(req.headers.cookie);
-    const raw = cookies[COOKIE_NAME];
-    if (!raw || !raw.includes(".")) return false;
-    const [expStr, sig] = raw.split(".", 2);
-    const exp = Number(expStr);
-    if (!Number.isFinite(exp) || exp <= Date.now()) return false;
-    const expected = createHmac("sha256", `lmcp-ui-session-v2:${config.state.secretKey}`)
-      .update(expStr)
-      .digest("base64url");
-    return safeEqualStr(sig, expected);
+  function extractBearerHeaderToken(req) {
+    if (typeof auth?.extractBearerToken === "function") {
+      return auth.extractBearerToken(req);
+    }
+    const header = req?.headers?.authorization;
+    if (typeof header !== "string") return "";
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    return match ? match[1].trim() : "";
+  }
+
+  function isMobileClientHeader(req) {
+    const client = String(req?.headers?.["x-localmcp-client"] || "").trim().toLowerCase();
+    return client === "mobile-app" || client.startsWith("mobile");
+  }
+
+  function isTrustedMobileOriginHeader(req) {
+    return isTrustedMobileOrigin(req?.headers?.origin);
+  }
+
+  function signUiSession({ nowMs = currentNowMs(), peerToken = "", peerDeviceId = "", permission = "" } = {}) {
+    return signUiSessionToken({
+      secretKey: config.state.secretKey,
+      peerToken,
+      peerDeviceId,
+      permission,
+      nowMs,
+      ttlMs: UI_SESSION_TTL_MS,
+    });
+  }
+
+  function verifyUiToken(rawToken, nowMs = currentNowMs()) {
+    return verifyUiSessionToken(rawToken, {
+      secretKey: config.state.secretKey,
+      resolvePeerCredential,
+      nowMs,
+      ttlMs: UI_SESSION_TTL_MS,
+      renewIntervalMs: UI_SESSION_RENEW_INTERVAL_MS,
+    });
+  }
+
+  function extractWsSubprotocolAuth(req) {
+    const raw = String(req?.headers?.["sec-websocket-protocol"] || "").trim();
+    if (!raw) return { token: "", selectedSubprotocol: "" };
+    const tokens = raw.split(",").map((part) => part.trim()).filter(Boolean);
+    let bearerToken = "";
+    let hasUiProto = false;
+    for (const item of tokens) {
+      if (item === WS_SUBPROTOCOL_UI) {
+        hasUiProto = true;
+      } else if (!bearerToken && item.startsWith(WS_SUBPROTOCOL_BEARER_PREFIX)) {
+        bearerToken = item.slice(WS_SUBPROTOCOL_BEARER_PREFIX.length).trim();
+      } else if (!bearerToken && item.startsWith("lmcp-auth.")) {
+        bearerToken = item.slice("lmcp-auth.".length).trim();
+      }
+    }
+    return {
+      token: bearerToken,
+      selectedSubprotocol: hasUiProto ? WS_SUBPROTOCOL_UI : "",
+    };
+  }
+
+  function pruneWsTickets(nowMs = currentNowMs()) {
+    for (const [k, entry] of wsTickets.entries()) {
+      if (!entry || entry.expiresAt <= nowMs) {
+        wsTickets.delete(k);
+      }
+    }
+    while (wsTickets.size >= MAX_WS_TICKETS) {
+      const oldest = wsTickets.keys().next().value;
+      if (!oldest) break;
+      wsTickets.delete(oldest);
+    }
+  }
+
+  function issueWsTicket(authState, nowMs = currentNowMs()) {
+    pruneWsTickets(nowMs);
+    const ticket = `lmcp_wst_${randomBytes(24).toString("base64url")}`;
+    const expiresAt = nowMs + WS_TICKET_TTL_MS;
+    wsTickets.set(ticket, {
+      secretKey: String(config.state.secretKey || ""),
+      session: authState?.session || null,
+      token: authState?.token || "",
+      expiresAt,
+    });
+    return { ticket, expiresAt };
+  }
+
+  function consumeWsTicket(rawTicket, nowMs = currentNowMs()) {
+    const clean = String(rawTicket || "").trim();
+    if (!clean) return null;
+    pruneWsTickets(nowMs);
+    const entry = wsTickets.get(clean);
+    if (!entry) return null;
+    wsTickets.delete(clean);
+    if (entry.expiresAt <= nowMs) return null;
+    if (entry.secretKey && entry.secretKey !== String(config.state.secretKey || "")) return null;
+    if (entry.token) {
+      const rechecked = verifyUiToken(entry.token, nowMs);
+      if (!rechecked) return null;
+      return { session: rechecked, token: entry.token };
+    }
+    return { session: entry.session || null, token: "" };
   }
 
   function buildSessionCookie(req, token) {
@@ -709,20 +825,155 @@ export function createUiRouter({
     return `${COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secureAttr}`;
   }
 
-  function buildTopLevelCookieUpgradeHeaders(req, url) {
-    if (req.method !== "GET" || !config.state.secretKey) return null;
-    const shouldRefresh =
-      verifySessionCookie(req) ||
-      (config.state.connectionMode !== "local" && auth.hasValidSecretKey(req, url));
-    if (!shouldRefresh) return null;
-    const token = signSessionToken(Date.now() + COOKIE_TTL_SECONDS * 1000);
-    return { "Set-Cookie": buildSessionCookie(req, token) };
+  function resolveUiAuth(req, url, { allowWsSubprotocol = false, allowWsTicket = false } = {}) {
+    const nowMs = currentNowMs();
+    const wsSub = allowWsSubprotocol ? extractWsSubprotocolAuth(req) : { token: "", selectedSubprotocol: "" };
+    const bearer = extractBearerHeaderToken(req);
+    if (bearer) {
+      const verifiedBearer = verifyUiToken(bearer, nowMs);
+      if (verifiedBearer) {
+        return {
+          authenticated: true,
+          via: "bearer",
+          session: verifiedBearer,
+          token: bearer,
+          isBearerLike: true,
+          selectedSubprotocol: wsSub.selectedSubprotocol,
+        };
+      }
+    }
+
+    if (allowWsSubprotocol && wsSub.token) {
+      const verifiedWsSub = verifyUiToken(wsSub.token, nowMs);
+      if (verifiedWsSub) {
+        return {
+          authenticated: true,
+          via: "ws-subprotocol",
+          session: verifiedWsSub,
+          token: wsSub.token,
+          isBearerLike: true,
+          selectedSubprotocol: wsSub.selectedSubprotocol,
+        };
+      }
+    }
+
+    if (allowWsTicket) {
+      const rawTicket = String(url?.searchParams?.get("ticket") || "").trim();
+      if (rawTicket) {
+        const consumed = consumeWsTicket(rawTicket, nowMs);
+        if (consumed) {
+          return {
+            authenticated: true,
+            via: "ws-ticket",
+            session: consumed.session,
+            token: consumed.token,
+            isBearerLike: true,
+            selectedSubprotocol: wsSub.selectedSubprotocol,
+          };
+        }
+      }
+    }
+
+    const cookies = parseCookies(req?.headers?.cookie);
+    const cookieToken = cookies[COOKIE_NAME];
+    if (cookieToken) {
+      const verifiedCookie = verifyUiToken(cookieToken, nowMs);
+      if (verifiedCookie) {
+        return {
+          authenticated: true,
+          via: "cookie",
+          session: verifiedCookie,
+          token: cookieToken,
+          isBearerLike: false,
+          selectedSubprotocol: "",
+        };
+      }
+    }
+
+    if (auth.hasValidSecretKey(req, url)) {
+      return {
+        authenticated: true,
+        via: "secret-key",
+        session: null,
+        token: "",
+        isBearerLike: Boolean(bearer),
+        selectedSubprotocol: "",
+      };
+    }
+
+    if (config.state.connectionMode === "local" && auth.isDirectLoopback(req)) {
+      return {
+        authenticated: true,
+        via: "local",
+        session: null,
+        token: "",
+        isBearerLike: false,
+        selectedSubprotocol: "",
+      };
+    }
+
+    return {
+      authenticated: false,
+      via: "none",
+      session: null,
+      token: "",
+      isBearerLike: false,
+      selectedSubprotocol: "",
+    };
+  }
+
+  function buildSlidingRenewal(req, authState, { forceSecretKeyCookie = false, includeBearerHeader = false } = {}) {
+    if (!authState?.authenticated) {
+      return { headers: {}, renewed: null };
+    }
+    const nowMs = currentNowMs();
+    const session = authState.session;
+
+    if (session) {
+      if (!session.needsRenewal) {
+        return { headers: {}, renewed: null };
+      }
+      const next = signUiSession({
+        nowMs,
+        peerToken: session.kind === "peer" ? session.peerToken : "",
+        peerDeviceId: session.kind === "peer" ? session.peerDeviceId : "",
+        permission: session.kind === "peer" ? session.permission : "",
+      });
+      if (!next) {
+        return { headers: {}, renewed: null };
+      }
+      const headers = {};
+      if (authState.via === "cookie") {
+        headers["Set-Cookie"] = buildSessionCookie(req, next.token);
+      }
+      if (
+        authState.isBearerLike ||
+        includeBearerHeader ||
+        isMobileClientHeader(req) ||
+        isTrustedMobileOriginHeader(req)
+      ) {
+        headers[RENEWED_TOKEN_HEADER] = next.token;
+        headers[TOKEN_EXPIRES_HEADER] = String(next.expiresAt);
+      }
+      return { headers, renewed: next };
+    }
+
+    if (forceSecretKeyCookie && authState.via === "secret-key" && config.state.secretKey) {
+      const next = signUiSession({ nowMs });
+      if (!next) return { headers: {}, renewed: null };
+      const headers = { "Set-Cookie": buildSessionCookie(req, next.token) };
+      if (includeBearerHeader || isMobileClientHeader(req) || isTrustedMobileOriginHeader(req)) {
+        headers[RENEWED_TOKEN_HEADER] = next.token;
+        headers[TOKEN_EXPIRES_HEADER] = String(next.expiresAt);
+      }
+      return { headers, renewed: next };
+    }
+
+    return { headers: {}, renewed: null };
   }
 
   function isOwnerUiAuthenticated(req, url) {
-    if (config.state.connectionMode === "local" && auth.isDirectLoopback(req)) return true;
-    if (auth.hasValidSecretKey(req, url)) return true;
-    return verifySessionCookie(req);
+    return resolveUiAuth(req, url).authenticated;
   }
 
   function resolveUiPeerAuth(req, url) {
@@ -777,9 +1028,72 @@ export function createUiRouter({
     return true;
   }
 
-  function checkSameOriginMutation(req) {
+  function isAllowedCrossOriginUiRequest(req, authState = null, { isLogin = false, isLogout = false } = {}) {
+    if (authState?.authenticated && authState.isBearerLike) {
+      return true;
+    }
+    if (isTrustedMobileOriginHeader(req)) {
+      if (isLogin || isLogout) return true;
+      // Allow trusted Android WebViewAssetLoader origin unless attempting cookie-only state mutation.
+      if (!authState || authState.via !== "cookie") return true;
+    }
+    return false;
+  }
+
+  function checkUiOriginForRequest(req, authState = null, { isLogin = false, isLogout = false } = {}) {
+    if (isAllowedCrossOriginUiRequest(req, authState, { isLogin, isLogout })) {
+      return true;
+    }
+    return checkSameOriginRequest(req);
+  }
+
+  function checkSameOriginMutation(req, authState = null, { isLogin = false, isLogout = false } = {}) {
     const method = String(req.method || "GET").toUpperCase();
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+    return checkUiOriginForRequest(req, authState, { isLogin, isLogout });
+  }
+
+  function buildUiCorsHeaders(req, { allowOrigin = false, isPreflight = false } = {}) {
+    const rawOrigin = String(req?.headers?.origin || "").trim();
+    if (!allowOrigin || !rawOrigin || rawOrigin.toLowerCase() === "null") {
+      return {};
+    }
+    try {
+      const parsed = new URL(rawOrigin);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return {};
+    } catch {
+      return {};
+    }
+    const headers = {
+      "Access-Control-Allow-Origin": rawOrigin,
+      "Access-Control-Allow-Methods": UI_CORS_ALLOW_METHODS,
+      "Access-Control-Allow-Headers": UI_CORS_ALLOW_HEADERS,
+      "Access-Control-Expose-Headers": UI_CORS_EXPOSE_HEADERS,
+      Vary: isPreflight
+        ? "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+        : "Origin",
+    };
+    if (isPreflight) {
+      headers["Access-Control-Max-Age"] = "86400";
+      if (String(req?.headers?.["access-control-request-private-network"] || "").trim().toLowerCase() === "true") {
+        headers["Access-Control-Allow-Private-Network"] = "true";
+      }
+    }
+    return headers;
+  }
+
+  function shouldAllowUiCorsOrigin(req, authState = null) {
+    const rawOrigin = String(req?.headers?.origin || "").trim();
+    if (!rawOrigin || rawOrigin.toLowerCase() === "null") return false;
+    if (isTrustedMobileOrigin(rawOrigin)) return true;
+    if (isAllowedOriginUrl(rawOrigin, req)) return true;
+    if (authState?.authenticated && authState.isBearerLike) return true;
+    return false;
+  }
+
+  function shouldIncludeSessionTokenInJson(req, authState = null) {
+    if (authState?.isBearerLike) return true;
+    if (isMobileClientHeader(req) || isTrustedMobileOriginHeader(req)) return true;
     return checkSameOriginRequest(req);
   }
 
@@ -1274,7 +1588,7 @@ export function createUiRouter({
 
     if (!peerContext && peerGateway && pathname !== "/api/peers") {
       const proxied = await peerGateway.handleUiProxyRequest(req, res, url, {
-        checkSameOriginPost,
+        checkSameOriginPost: (r) => checkSameOriginMutation(r, resolveUiAuth(r, url)),
         isUiAuthenticated,
         handleLocalUi: (localReq, localRes, localUrl) => handle(localReq, localRes, localUrl, { peerContext: null }),
       });
@@ -1288,7 +1602,8 @@ export function createUiRouter({
         if (!/(?:text\/html|application\/xhtml\+xml)/i.test(accept)) {
           return false;
         }
-        if (!isUiAuthenticated(req, url)) {
+        const topAuth = resolveUiAuth(req, url);
+        if (!topAuth.authenticated) {
           return sendSsrHtml(req, res, renderUnauthPage(req, url));
         }
         const explicitLang = url?.searchParams?.get("lang") || "";
@@ -1298,7 +1613,11 @@ export function createUiRouter({
           config.state.uiLanguage || "auto"
         );
         recordUiActivityForMcp({ config, consumeJustUpdated: true });
-        const upgradeCookieHeaders = buildTopLevelCookieUpgradeHeaders(req, url);
+        const renewal =
+          req.method === "GET"
+            ? buildSlidingRenewal(req, topAuth, { forceSecretKeyCookie: true })
+            : { headers: {} };
+        const extraHeaders = Object.keys(renewal.headers).length > 0 ? renewal.headers : null;
         return sendSsrHtml(
           req,
           res,
@@ -1313,7 +1632,7 @@ export function createUiRouter({
             connectionMode: config.state.connectionMode || "tunnel",
             assetVersion: staticAssets.getVersion(),
           }),
-          upgradeCookieHeaders
+          extraHeaders
         );
       }
       if (pathname === "/assets/version.json") {
@@ -1374,14 +1693,19 @@ export function createUiRouter({
         pathname === "/remote/chat/" ||
         (pathname.startsWith("/remote/chat/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname));
       if (isRemoteChatHtmlRoute) {
-        if (!isUiAuthenticated(req, url)) {
+        const topAuth = resolveUiAuth(req, url);
+        if (!topAuth.authenticated) {
           return sendSsrHtml(req, res, renderUnauthPage(req, url));
         }
         recordUiActivityForMcp({ config, consumeJustUpdated: true });
-        const upgradeCookieHeaders = buildTopLevelCookieUpgradeHeaders(req, url);
+        const renewal =
+          req.method === "GET"
+            ? buildSlidingRenewal(req, topAuth, { forceSecretKeyCookie: true })
+            : { headers: {} };
+        const extraHeaders = Object.keys(renewal.headers).length > 0 ? renewal.headers : null;
         staticAssets.serveAsset(req, res, url, "index.html", {
           securityHeaders: SECURITY_HEADERS,
-          extraHeaders: upgradeCookieHeaders,
+          extraHeaders,
         });
         return true;
       }
@@ -1393,7 +1717,42 @@ export function createUiRouter({
 
     if (!pathname.startsWith("/api/ui/")) return false;
 
-    if (!peerContext && !checkSameOriginMutation(req)) {
+    res._lmcpUiCorsManaged = true;
+    res._lmcpUiHeaders = {};
+
+    // CORS preflight handling for trusted mobile containers (`appassets.androidplatform.net`), same-origin, or Bearer-auth preflights
+    if (req.method === "OPTIONS") {
+      const origin = String(req.headers.origin || "").trim();
+      const requestedHeaders = String(req.headers["access-control-request-headers"] || "")
+        .toLowerCase()
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const allowsPreflight =
+        !origin ||
+        isTrustedMobileOrigin(origin) ||
+        isAllowedOriginUrl(origin, req) ||
+        requestedHeaders.includes("authorization");
+      if (!allowsPreflight) {
+        sendJson(res, 403, { ok: false, error: "Invalid origin" }, SECURITY_HEADERS);
+        return true;
+      }
+      const preflightCors = buildUiCorsHeaders(req, { allowOrigin: Boolean(origin), isPreflight: true });
+      res.writeHead(204, {
+        ...SECURITY_HEADERS,
+        ...preflightCors,
+      });
+      res.end();
+      return true;
+    }
+
+    const isLoginRoute = req.method === "POST" && pathname === "/api/ui/login";
+    const isLogoutRoute = req.method === "POST" && pathname === "/api/ui/logout";
+    const authState = resolveUiAuth(req, url, { allowWsTicket: pathname === "/api/ui/stream" });
+    const uiCorsHeaders = buildUiCorsHeaders(req, { allowOrigin: shouldAllowUiCorsOrigin(req, authState) });
+    res._lmcpUiHeaders = { ...uiCorsHeaders };
+
+    if (!peerContext && !checkSameOriginMutation(req, authState, { isLogin: isLoginRoute, isLogout: isLogoutRoute })) {
       sendJson(res, 403, { ok: false, error: "Invalid origin" }, SECURITY_HEADERS);
       return true;
     }
@@ -1412,16 +1771,16 @@ export function createUiRouter({
     }
 
     // 2. Auth endpoints
-    if (req.method === "POST" && pathname === "/api/ui/login") {
+    if (isLoginRoute) {
       const copy = requestCopy(req);
       const ip = clientIp(req);
-      const now = Date.now();
+      const nowMs = currentNowMs();
       const bucket = loginFailures.get(ip);
-      if (bucket && bucket.resetAt > now && bucket.count >= LOGIN_MAX_FAILURES) {
+      if (bucket && bucket.resetAt > nowMs && bucket.count >= LOGIN_MAX_FAILURES) {
         sendJson(
           res,
           429,
-          { ok: false, error: copy.auth.rateLimited, retryAfterSec: Math.ceil((bucket.resetAt - now) / 1000) },
+          { ok: false, error: copy.auth.rateLimited, retryAfterSec: Math.ceil((bucket.resetAt - nowMs) / 1000) },
           SECURITY_HEADERS
         );
         return true;
@@ -1437,7 +1796,21 @@ export function createUiRouter({
 
       const analyzedInput = analyzeAuthInput(body.key || body.url || "");
       const providedKey = analyzedInput.key;
+      let peerLoginMatch = null;
+      const rawPeerToken = String(body.peerToken || "").trim();
+      if (rawPeerToken && typeof resolvePeerCredential === "function") {
+        const candidate = resolvePeerCredential(String(body.peerDeviceId || "").trim(), rawPeerToken);
+        const activePeerToken = String(candidate?.peerToken || candidate?.token || "").trim();
+        if (activePeerToken && safeEqualStr(activePeerToken, rawPeerToken)) {
+          peerLoginMatch = {
+            peerToken: activePeerToken,
+            peerDeviceId: String(candidate.deviceId || body.peerDeviceId || "").trim(),
+            permission: String(candidate.permission || "readonly").trim() || "readonly",
+          };
+        }
+      }
       const valid =
+        Boolean(peerLoginMatch) ||
         (config.state.connectionMode === "local" && auth.isDirectLoopback(req)) ||
         (Boolean(providedKey) && Boolean(config.state.secretKey) && safeEqualStr(providedKey, config.state.secretKey));
 
@@ -1457,32 +1830,88 @@ export function createUiRouter({
           );
           return true;
         }
-        const nextCount = bucket && bucket.resetAt > now ? bucket.count + 1 : 1;
-        loginFailures.set(ip, { count: nextCount, resetAt: now + LOGIN_WINDOW_MS });
+        const nextCount = bucket && bucket.resetAt > nowMs ? bucket.count + 1 : 1;
+        loginFailures.set(ip, { count: nextCount, resetAt: nowMs + LOGIN_WINDOW_MS });
         sendJson(res, 401, { ok: false, error: copy.auth.invalidKey }, SECURITY_HEADERS);
         return true;
       }
 
       loginFailures.delete(ip);
-      const token = signSessionToken(now + COOKIE_TTL_SECONDS * 1000);
-      const cookie = buildSessionCookie(req, token);
-      sendJson(res, 200, { ok: true }, { ...SECURITY_HEADERS, "Set-Cookie": cookie });
-      return true;
-    }
-
-    if (req.method === "POST" && pathname === "/api/ui/logout") {
-      const cookie = buildClearSessionCookie(req);
-      sendJson(res, 200, { ok: true }, { ...SECURITY_HEADERS, "Set-Cookie": cookie });
-      return true;
-    }
-
-    if (req.method === "GET" && pathname === "/api/ui/session-check") {
+      const issued = signUiSession({
+        nowMs,
+        peerToken: peerLoginMatch?.peerToken || "",
+        peerDeviceId: peerLoginMatch?.peerDeviceId || "",
+        permission: peerLoginMatch?.permission || "",
+      });
+      const responseHeaders = { ...SECURITY_HEADERS };
+      if (issued?.token) {
+        responseHeaders["Set-Cookie"] = buildSessionCookie(req, issued.token);
+      }
+      const includeTokenPayload = Boolean(issued?.token) && shouldIncludeSessionTokenInJson(req, authState);
       sendJson(
         res,
         200,
         {
           ok: true,
-          authenticated: isUiAuthenticated(req, url),
+          ...(includeTokenPayload
+            ? {
+                token: issued.token,
+                expiresAt: issued.expiresAt,
+                issuedAt: issued.issuedAt,
+                ttlSeconds: issued.ttlSeconds,
+              }
+            : {}),
+        },
+        responseHeaders
+      );
+      return true;
+    }
+
+    if (isLogoutRoute) {
+      const cookie = buildClearSessionCookie(req);
+      sendJson(res, 200, { ok: true }, { ...SECURITY_HEADERS, "Set-Cookie": cookie });
+      return true;
+    }
+
+    const renewal = authState.authenticated
+      ? buildSlidingRenewal(req, authState, {
+          includeBearerHeader:
+            authState.isBearerLike || isMobileClientHeader(req) || isTrustedMobileOriginHeader(req),
+        })
+      : { headers: {}, renewed: null };
+    if (Object.keys(renewal.headers).length > 0) {
+      res._lmcpUiHeaders = { ...res._lmcpUiHeaders, ...renewal.headers };
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/session-check") {
+      let tokenInfo = null;
+      if (authState.authenticated && shouldIncludeSessionTokenInJson(req, authState)) {
+        if (renewal.renewed) {
+          tokenInfo = {
+            token: renewal.renewed.token,
+            expiresAt: renewal.renewed.expiresAt,
+            issuedAt: renewal.renewed.issuedAt,
+            renewed: true,
+            ttlSeconds: renewal.renewed.ttlSeconds,
+          };
+        } else if (authState.session) {
+          tokenInfo = {
+            token: authState.token,
+            expiresAt: authState.session.expiresAt,
+            issuedAt: authState.session.issuedAt,
+            renewed: false,
+            ttlSeconds: COOKIE_TTL_SECONDS,
+          };
+        }
+      }
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: authState.authenticated,
+          ...(authState.authenticated ? { authMode: authState.via } : {}),
+          ...(tokenInfo || {}),
           connectionMode: config.state.connectionMode,
           serverName: config.state.serverName,
           deviceId: config.state.deviceId || "",
@@ -1494,10 +1923,76 @@ export function createUiRouter({
     }
 
     // All endpoints below require authenticated UI session
-    const isOwner = peerContext ? false : isOwnerUiAuthenticated(req, url);
+    const isOwner = peerContext ? false : authState.authenticated;
     const peerAuth = peerContext || (isOwner ? null : resolveUiPeerAuth(req, url));
     if (!isOwner && !peerAuth) {
-      sendJson(res, 401, { ok: false, error: requestCopy(req).auth.sessionExpired }, SECURITY_HEADERS);
+      sendJson(
+        res,
+        401,
+        { ok: false, authenticated: false, error: requestCopy(req).auth.sessionExpired },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/session") {
+      let tokenInfo = null;
+      if (shouldIncludeSessionTokenInJson(req, authState)) {
+        if (renewal.renewed) {
+          tokenInfo = {
+            token: renewal.renewed.token,
+            expiresAt: renewal.renewed.expiresAt,
+            issuedAt: renewal.renewed.issuedAt,
+            renewed: true,
+            ttlSeconds: renewal.renewed.ttlSeconds,
+          };
+        } else if (authState.session) {
+          tokenInfo = {
+            token: authState.token,
+            expiresAt: authState.session.expiresAt,
+            issuedAt: authState.session.issuedAt,
+            renewed: false,
+            ttlSeconds: COOKIE_TTL_SECONDS,
+          };
+        } else if (config.state.secretKey) {
+          const fresh = signUiSession({ nowMs: currentNowMs() });
+          if (fresh) {
+            tokenInfo = {
+              token: fresh.token,
+              expiresAt: fresh.expiresAt,
+              issuedAt: fresh.issuedAt,
+              renewed: false,
+              ttlSeconds: fresh.ttlSeconds,
+            };
+          }
+        }
+      }
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          authMode: authState.via,
+          ...(tokenInfo || {}),
+          connectionMode: config.state.connectionMode,
+          serverName: config.state.serverName,
+          deviceId: config.state.deviceId || "",
+          language: config.state.uiLanguage || "auto",
+        },
+        { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+      );
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/ws-ticket") {
+      const issuedTicket = issueWsTicket(authState, currentNowMs());
+      sendJson(
+        res,
+        200,
+        { ok: true, ticket: issuedTicket.ticket, expiresAt: issuedTicket.expiresAt },
+        { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+      );
       return true;
     }
     if (
@@ -1787,6 +2282,7 @@ export function createUiRouter({
         const inlineSafe = isSafeInlinePreviewMime(rec.mimeType);
         const headers = {
           ...SECURITY_HEADERS,
+          ...(res._lmcpUiHeaders || {}),
           "Cache-Control": "private, max-age=3600",
           "Content-Length": String(st.size),
           "Content-Type": inlineSafe ? rec.mimeType : "application/octet-stream",
@@ -2175,6 +2671,7 @@ export function createUiRouter({
         }
         const htmlContent = readFileSync(realPath, "utf8");
         res.writeHead(200, {
+          ...(res._lmcpUiHeaders || {}),
           "Referrer-Policy": "no-referrer",
           "X-Content-Type-Options": "nosniff",
           "X-Frame-Options": "SAMEORIGIN",
@@ -2551,7 +3048,7 @@ export function createUiRouter({
       return handleWorkspaceMediaRequest(req, res, url, {
         config,
         cache: imgCache,
-        securityHeaders: SECURITY_HEADERS,
+        securityHeaders: { ...SECURITY_HEADERS, ...(res._lmcpUiHeaders || {}) },
         sendJson,
       });
     }
@@ -2728,6 +3225,7 @@ export function createUiRouter({
 
       res.writeHead(200, {
         ...SECURITY_HEADERS,
+        ...(res._lmcpUiHeaders || {}),
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
         Pragma: "no-cache",
@@ -2740,6 +3238,9 @@ export function createUiRouter({
           type: "connected",
           transport: "sse",
           clientId,
+          ...(renewal.renewed
+            ? { renewedToken: renewal.renewed.token, expiresAt: renewal.renewed.expiresAt }
+            : {}),
           sessionId: subscribedSessionId || undefined,
           ...(subscribedTerminalId ? { terminalId: subscribedTerminalId } : {}),
           ...(subscribedWorkspaceCwd ? { workspaceCwd: subscribedWorkspaceCwd } : {}),
@@ -2767,7 +3268,7 @@ export function createUiRouter({
     }
 
     if (req.method === "POST" && pathname === "/api/ui/webrtc/signal") {
-      if (!checkSameOriginRequest(req)) {
+      if (!checkUiOriginForRequest(req, authState)) {
         sendJson(res, 403, { ok: false, error: "Invalid origin" }, SECURITY_HEADERS);
         return true;
       }
@@ -2997,14 +3498,15 @@ export function createUiRouter({
     if (url.pathname !== "/api/ui/ws") return false;
 
     syncSecretRotationState();
-    if (!peerContext && !checkSameOriginRequest(req)) {
+    const wsAuth = resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
+    if (!peerContext && !checkUiOriginForRequest(req, wsAuth)) {
       try {
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         socket.destroy();
       } catch {}
       return true;
     }
-    if (!peerContext && !isUiAuthenticated(req, url)) {
+    if (!peerContext && !wsAuth.authenticated && !resolveUiPeerAuth(req, url)) {
       try {
         socket.write(
           'HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n{"ok":false,"error":"Unauthorized"}'
@@ -3013,6 +3515,16 @@ export function createUiRouter({
       } catch {}
       return true;
     }
+
+    const wsRenewal = buildSlidingRenewal(req, wsAuth, {
+      includeBearerHeader:
+        wsAuth.isBearerLike || isMobileClientHeader(req) || isTrustedMobileOriginHeader(req),
+    });
+    const wsExtraHeaders = {
+      ...SECURITY_HEADERS,
+      ...wsRenewal.headers,
+      ...(wsAuth.selectedSubprotocol ? { "Sec-WebSocket-Protocol": wsAuth.selectedSubprotocol } : {}),
+    };
 
     const subscribedSessionId = String(url.searchParams.get("sessionId") || "").trim();
     const subscribedTerminalId = String(url.searchParams.get("terminalId") || "").trim();
@@ -3032,7 +3544,7 @@ export function createUiRouter({
     const ws = acceptWebSocketUpgrade(req, socket, head, {
       maxMessageBytes: 1024 * 1024,
       keepaliveMs: 25_000,
-      extraHeaders: { ...SECURITY_HEADERS },
+      extraHeaders: wsExtraHeaders,
       onText(text) {
         handleWsClientText(meta, ws, text);
       },
@@ -3049,6 +3561,9 @@ export function createUiRouter({
       type: "connected",
       transport: "ws",
       clientId,
+      ...(wsRenewal.renewed
+        ? { renewedToken: wsRenewal.renewed.token, expiresAt: wsRenewal.renewed.expiresAt }
+        : {}),
       webrtc: {
         enabled: true,
         iceServers: browserIceServers,
@@ -3179,6 +3694,7 @@ export function createUiRouter({
     }
     sseClients.clear();
     sseClientsById.clear();
+    wsTickets.clear();
   }
 
   return {

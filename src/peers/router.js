@@ -19,6 +19,8 @@ function peerCorsHeaders() {
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
       "Content-Type, Authorization, Accept, x-secret-key, x-peer-token, X-LocalMCP-Caller",
+    "Access-Control-Expose-Headers": "X-LocalMCP-Renewed-Token",
+    "Access-Control-Allow-Private-Network": "true",
   };
 }
 

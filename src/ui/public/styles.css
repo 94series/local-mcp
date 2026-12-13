@@ -55,7 +55,7 @@
   --font-display: "Chakra Petch", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", monospace;
-  --topbar-h: calc(50px + env(safe-area-inset-top, 0px));
+  --topbar-h: calc(50px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
   --pane-head-h: 50px;
   --edge-x: 16px;
   --grid-unit: 64px;
@@ -235,7 +235,7 @@ button {
 /* Top bar */
 .topbar {
   min-height: var(--topbar-h);
-  padding: env(safe-area-inset-top, 0px) var(--edge-x) 0;
+  padding: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)) var(--edge-x) 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2287,7 +2287,7 @@ html.dark .sh-bool {
 .composer-wrap {
   position: relative;
   z-index: 20;
-  padding: 10px 20px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 20px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   background: var(--bg);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
@@ -3724,7 +3724,7 @@ html.dark .sh-bool {
 }
 
 .wb-batch-bar {
-  padding: 8px var(--edge-x) calc(8px + env(safe-area-inset-bottom, 0px));
+  padding: 8px var(--edge-x) calc(8px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   border-top: 1px solid var(--gold);
   background: var(--card);
   display: flex;
@@ -4451,7 +4451,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 .shell-quick-keys {
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 8px calc(6px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   border-top: 1px solid var(--border);
   background: var(--rail);
   display: flex;
@@ -4660,7 +4660,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 .modal-foot {
-  padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 12px 16px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: flex-end;
@@ -4871,7 +4871,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 12px 36px calc(16px + env(safe-area-inset-bottom, 0px));
+    padding: 12px 36px calc(16px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   }
 
   .turn-user {
@@ -4972,7 +4972,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 16px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   }
 
   .composer-telemetry {
@@ -5078,7 +5078,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 16px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   }
 
   .composer-telemetry {
@@ -5268,8 +5268,8 @@ html:not(.dark) .wb-image-checker {
   }
 
   .topbar {
-    min-height: calc(46px + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) var(--edge-x) 0;
+    min-height: calc(46px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
+    padding: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)) var(--edge-x) 0;
     gap: 6px;
   }
 
@@ -5329,9 +5329,9 @@ html:not(.dark) .wb-image-checker {
   }
 
   .right-pane-head {
-    min-height: calc(var(--pane-head-h) + env(safe-area-inset-top, 0px));
+    min-height: calc(var(--pane-head-h) + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
     height: auto;
-    padding: calc(4px + env(safe-area-inset-top, 0px)) var(--edge-x) 4px;
+    padding: calc(4px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px))) var(--edge-x) 4px;
   }
 
   .right-tab-btn {
@@ -5351,12 +5351,12 @@ html:not(.dark) .wb-image-checker {
   .wb-file-editor,
   .wb-image-wrap,
   .wb-media-stage {
-    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   }
 
   .wb-code-gutter,
   .wb-code-highlight {
-    padding-bottom: calc(34px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(34px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   }
 
   .wb-media-bar {
@@ -5381,9 +5381,9 @@ html:not(.dark) .wb-image-checker {
   }
 
   .detail-header {
-    min-height: calc(var(--pane-head-h) + env(safe-area-inset-top, 0px));
+    min-height: calc(var(--pane-head-h) + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
     height: auto;
-    padding: calc(4px + env(safe-area-inset-top, 0px)) var(--edge-x) 4px;
+    padding: calc(4px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px))) var(--edge-x) 4px;
     gap: 6px;
   }
 
@@ -5508,7 +5508,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 10px calc(8px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   }
 
   .composer-card {
@@ -5619,7 +5619,7 @@ html:not(.dark) .wb-image-checker {
    ========================================================================= */
 @media (max-height: 540px) {
   :root {
-    --topbar-h: calc(42px + env(safe-area-inset-top, 0px));
+    --topbar-h: calc(42px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
     --pane-head-h: 44px;
   }
 
@@ -5635,7 +5635,7 @@ html:not(.dark) .wb-image-checker {
 
   .composer-wrap {
     padding-top: 6px;
-    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(6px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   }
 
   .composer-textarea {
@@ -6424,7 +6424,7 @@ html:not(.dark) .wb-image-checker {
 
 .skel-boot-top {
   height: var(--topbar-h);
-  padding: env(safe-area-inset-top, 0px) var(--edge-x) 0;
+  padding: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)) var(--edge-x) 0;
   background: var(--rail);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -6719,7 +6719,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 .batch-action-bar {
-  padding: 9px var(--edge-x) calc(9px + env(safe-area-inset-bottom, 0px));
+  padding: 9px var(--edge-x) calc(9px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
   border-top: 1px solid var(--gold);
   background: var(--card);
   display: flex;
