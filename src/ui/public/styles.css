@@ -229,6 +229,7 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
 }
 
@@ -443,6 +444,7 @@ button {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  overscroll-behavior: none;
   display: grid;
   grid-template-columns: var(--left-w, 308px) var(--pane-resizer-w) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -560,6 +562,8 @@ button {
 
 .drawer-backdrop {
   display: none;
+  overscroll-behavior: contain;
+  touch-action: none;
 }
 
 /* Left Session Sidebar */
@@ -570,6 +574,7 @@ button {
   min-width: 0;
   background: var(--rail);
   border-right: 1px solid var(--border);
+  overscroll-behavior: contain;
 }
 
 .pane-kicker {
@@ -751,6 +756,7 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .combo-popover-right {
@@ -950,7 +956,7 @@ button {
 .session-list {
   flex: 1;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -1117,6 +1123,7 @@ button {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .detail-header {
@@ -1380,7 +1387,7 @@ button {
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: none;
-  overscroll-behavior-y: contain;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: 20px 20px 56px;
 }
@@ -3290,6 +3297,7 @@ html.dark .sh-bool {
   background: var(--rail);
   border-left: 1px solid var(--border);
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .right-pane-head {
@@ -3345,6 +3353,7 @@ html.dark .sh-bool {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .wb-toolbar {
@@ -4048,6 +4057,8 @@ html.dark .sh-bool {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -4306,6 +4317,7 @@ html:not(.dark) .wb-image-checker {
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: 10px 12px;
   background: #11100e;
@@ -4583,6 +4595,8 @@ html:not(.dark) .wb-image-checker {
   align-items: center;
   justify-content: center;
   padding: 16px;
+  overscroll-behavior: contain;
+  touch-action: none;
 }
 
 .modal-card {
@@ -4595,6 +4609,7 @@ html:not(.dark) .wb-image-checker {
   display: flex;
   flex-direction: column;
   max-height: 88dvh;
+  overscroll-behavior: contain;
 }
 
 .modal-head {
@@ -5367,12 +5382,34 @@ html:not(.dark) .wb-image-checker {
     min-height: 32px;
   }
 
+  .cockpit-body .session-pane,
+  .cockpit-body .detail-pane {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
   .cockpit-body.mobile-detail-open .session-pane {
-    display: none;
+    visibility: hidden;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .cockpit-body:not(.mobile-detail-open) .session-pane {
+    visibility: visible;
+    pointer-events: auto;
+    z-index: 2;
   }
 
   .cockpit-body:not(.mobile-detail-open) .detail-pane {
-    display: none;
+    visibility: hidden;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .cockpit-body.mobile-detail-open .detail-pane {
+    visibility: visible;
+    pointer-events: auto;
+    z-index: 2;
   }
 
   .mobile-back-btn,
@@ -7742,6 +7779,7 @@ html:not(.dark) .wb-image-checker {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overscroll-behavior: contain;
 }
 
 .desktop-only-rtt .rtt-popover {
@@ -7823,6 +7861,7 @@ html:not(.dark) .wb-image-checker {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  overscroll-behavior: contain;
 }
 
 .topbar-more-net-card {
@@ -8036,6 +8075,20 @@ html:not(.dark) .wb-image-checker {
   transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
+.cockpit-body.is-axis-locked-x .timeline-scroll,
+.cockpit-body.is-axis-locked-x .session-list,
+.cockpit-body.is-axis-locked-x .wb-scroll,
+.cockpit-body.is-axis-locked-x .wb-file-preview,
+.cockpit-body.is-axis-locked-x .wb-md-preview,
+.cockpit-body.is-axis-locked-x .wb-csv-wrap,
+.cockpit-body.is-axis-locked-x .wb-svg-wrap,
+.cockpit-body.is-axis-locked-x .wb-image-wrap,
+.cockpit-body.is-axis-locked-x .wb-media-stage,
+.cockpit-body.is-axis-locked-x .shell-viewport {
+  overflow-y: hidden !important;
+  touch-action: none !important;
+}
+
 .cockpit-body .right-pane.is-gesture-dragging,
 .cockpit-body .session-pane.is-gesture-dragging {
   pointer-events: auto;
@@ -8125,6 +8178,8 @@ html:not(.dark) .wb-image-checker {
 
   .cockpit-shell.is-swiping-master-detail .cockpit-body .session-pane {
     display: flex;
+    visibility: visible;
+    pointer-events: auto;
     grid-column: 1 / -1;
     grid-row: 1;
     z-index: 42;
@@ -8132,6 +8187,8 @@ html:not(.dark) .wb-image-checker {
 
   .cockpit-shell.is-swiping-master-detail .cockpit-body .detail-pane {
     display: flex;
+    visibility: visible;
+    pointer-events: auto;
     position: fixed;
     top: var(--app-vtop, 0px);
     left: 0;

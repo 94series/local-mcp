@@ -129,9 +129,9 @@ function createFakeHistoryEnvironment(initialUrl = "/remote/chat/dev1", initialS
   };
 }
 
-test("Swipe gesture guards enforce 18px iOS edge zone, 1.8x directional lock, blocked code/table targets & 3-column resolver", () => {
+test("Swipe gesture guards enforce 18px iOS edge zone, 1.35x directional lock, blocked code/table targets & 3-column resolver", () => {
   assert.equal(IOS_EDGE_GUARD_PX, 18);
-  assert.equal(SWIPE_DIR_LOCK_RATIO, 1.8);
+  assert.equal(SWIPE_DIR_LOCK_RATIO, 1.35);
 
   // iOS Safari 18px left & right edge hot-zone guard
   assert.equal(isPointInIosEdgeHotZone(0, 390), true);
@@ -141,11 +141,11 @@ test("Swipe gesture guards enforce 18px iOS edge zone, 1.8x directional lock, bl
   assert.equal(isPointInIosEdgeHotZone(372, 390), true);
   assert.equal(isPointInIosEdgeHotZone(389, 390), true);
 
-  // Direction lock |dx| > 1.8 * |dy|
+  // Direction lock |dx| > 1.35 * |dy|
   assert.equal(evaluateSwipeDirectionLock(6, 2), "pending");
-  assert.equal(evaluateSwipeDirectionLock(18, 10), "rejected");
-  assert.equal(evaluateSwipeDirectionLock(19, 10), "right");
-  assert.equal(evaluateSwipeDirectionLock(-19, 10), "left");
+  assert.equal(evaluateSwipeDirectionLock(13, 10), "rejected");
+  assert.equal(evaluateSwipeDirectionLock(14, 10), "right");
+  assert.equal(evaluateSwipeDirectionLock(-14, 10), "left");
   assert.equal(evaluateSwipeDirectionLock(15, 25), "rejected");
 
   // 3-column spatial transition resolver across Phone & Tablet

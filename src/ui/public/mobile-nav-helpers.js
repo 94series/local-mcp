@@ -1,6 +1,6 @@
 export const IOS_EDGE_GUARD_PX = 18;
 export const ANDROID_EDGE_GUARD_PX = 20;
-export const SWIPE_DIR_LOCK_RATIO = 1.8;
+export const SWIPE_DIR_LOCK_RATIO = 1.35;
 export const SWIPE_START_SLOP_PX = 10;
 export const SWIPE_COMMIT_DISTANCE_PX = 76;
 export const SWIPE_COMMIT_VELOCITY_PX_MS = 0.35;
@@ -13,9 +13,6 @@ export const LAYER_TYPES = Object.freeze({
   MENU: "menu",
 });
 
-/**
- * Determine whether a touch X coordinate falls inside the iOS/Android edge system-back hot zone.
- */
 export function isPointInIosEdgeHotZone(clientX, viewportWidth, edgePx = IOS_EDGE_GUARD_PX) {
   const x = Number(clientX);
   const vw = Number(viewportWidth);
@@ -24,10 +21,7 @@ export function isPointInIosEdgeHotZone(clientX, viewportWidth, edgePx = IOS_EDG
   return x <= guard || x >= vw - guard;
 }
 
-/**
- * Lock swipe direction strictly when |dx| > 1.8 * |dy| after overcoming touch slop.
- */
-export function evaluateSwipeDirectionLock(
+export function evaluateGestureAxisLock(
   dx,
   dy,
   { slopPx = SWIPE_START_SLOP_PX, ratio = SWIPE_DIR_LOCK_RATIO } = {}
@@ -37,10 +31,23 @@ export function evaluateSwipeDirectionLock(
   if (Math.hypot(x, y) < slopPx) return "pending";
   const absDx = Math.abs(x);
   const absDy = Math.abs(y);
+  if (absDy >= absDx) {
+    return "vertical";
+  }
   if (absDx > ratio * absDy) {
     return x > 0 ? "right" : "left";
   }
-  return "rejected";
+  return "vertical";
+}
+
+export function evaluateSwipeDirectionLock(
+  dx,
+  dy,
+  { slopPx = SWIPE_START_SLOP_PX, ratio = SWIPE_DIR_LOCK_RATIO } = {}
+) {
+  const axis = evaluateGestureAxisLock(dx, dy, { slopPx, ratio });
+  if (axis === "vertical") return "rejected";
+  return axis;
 }
 
 /**
@@ -96,33 +103,38 @@ export function shouldCommitSwipe({
   return dist >= SWIPE_MIN_VELOCITY_DISTANCE_PX && vel >= SWIPE_COMMIT_VELOCITY_PX_MS;
 }
 
-const SWIPE_BLOCKED_SELECTOR = [
+const SWIPE_HARD_BLOCKED_SELECTOR = [
   "input",
   "textarea",
   "select",
   "option",
   '[contenteditable="true"]',
   '[data-no-swipe="1"]',
-  "pre",
+  '[data-gesture-pan="1"]',
   ".md-pre",
   ".md-pre-wrap",
   ".tool-detail-pre",
-  ".wb-file-preview-pre",
-  "table",
   ".md-table-wrap",
-  ".wb-csv-wrap",
   ".wb-code-editor",
   ".wb-code-wrap",
   ".wb-file-editor",
-  ".wb-diff-wrap",
-  "#shell-output-view",
-  ".shell-terminal-wrap",
   ".pane-resizer",
   ".modal-backdrop",
   ".combo-popover",
   ".rtt-popover",
   ".composer-popover",
   ".skill-popover",
+].join(", ");
+
+const SWIPE_BLOCKED_SELECTOR = [
+  SWIPE_HARD_BLOCKED_SELECTOR,
+  "pre",
+  "table",
+  ".wb-file-preview-pre",
+  ".wb-csv-wrap",
+  ".wb-diff-wrap",
+  "#shell-output-view",
+  ".shell-terminal-wrap",
 ].join(", ");
 
 const SHELL_SCROLL_CONTAINERS = new Set([
@@ -144,42 +156,123 @@ function hasShellContainerClass(el) {
   return false;
 }
 
-/**
- * Check whether a touch target sits inside a code block, table, editor, input, or horizontally scrollable container.
- */
+function isInsideRightDrawerPreview(el) {
+  if (!el || typeof el.closest !== "function") return false;
+  return Boolean(el.closest("#right-pane-region, .right-pane"));
+}
+
+function canScrollHorizontallyInSwipeDirection(el, direction, { getStyle = null } = {}) {
+  if (!el || typeof el !== "object") return false;
+  const sw = Number(el.scrollWidth || 0);
+  const cw = Number(el.clientWidth || 0);
+  if (!(sw > cw + 2 && cw > 0)) return false;
+  const overflowX = getStyle ? String(getStyle(el)?.overflowX || "") : String(el.style?.overflowX || "");
+  if (!/(auto|scroll|overlay)/i.test(overflowX)) return false;
+  if (direction !== "left" && direction !== "right") return true;
+  const sl = Math.max(0, Number(el.scrollLeft || 0));
+  if (direction === "right") {
+    return sl > 1;
+  }
+  return sl + cw < sw - 1;
+}
+
 export function isSwipeBlockedTarget(
   target,
   {
     rootEl = null,
+    direction = "",
+    mode = "",
     getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null,
     getSelectionText = typeof window !== "undefined" ? () => window.getSelection?.()?.toString() || "" : () => "",
   } = {}
 ) {
   if (String(getSelectionText() || "").trim().length > 0) return true;
   if (!target || typeof target !== "object") return false;
-  if (typeof target.closest === "function" && target.closest(SWIPE_BLOCKED_SELECTOR)) {
-    return true;
+  const hardOnly = mode === "hard";
+  const hasDirection = direction === "left" || direction === "right";
+
+  if (typeof target.closest === "function") {
+    if (hardOnly || hasDirection) {
+      if (target.closest(SWIPE_HARD_BLOCKED_SELECTOR)) {
+        return true;
+      }
+    } else if (target.closest(SWIPE_BLOCKED_SELECTOR)) {
+      return true;
+    }
   }
 
   let cur = target;
   while (cur && cur !== rootEl && cur.tagName !== "BODY" && cur.tagName !== "HTML") {
     const tag = String(cur.tagName || "").toUpperCase();
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "PRE" || tag === "TABLE") {
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
       return true;
     }
-    if (!hasShellContainerClass(cur)) {
-      const sw = Number(cur.scrollWidth || 0);
-      const cw = Number(cur.clientWidth || 0);
-      if (sw > cw + 2 && cw > 0) {
-        const overflowX = getStyle ? String(getStyle(cur)?.overflowX || "") : String(cur.style?.overflowX || "");
-        if (/(auto|scroll)/i.test(overflowX)) {
-          return true;
-        }
+    if ((tag === "PRE" || tag === "TABLE") && !isInsideRightDrawerPreview(cur)) {
+      return true;
+    }
+    if (!hardOnly && !hasShellContainerClass(cur)) {
+      if (canScrollHorizontallyInSwipeDirection(cur, hasDirection ? direction : "", { getStyle })) {
+        return true;
       }
     }
     cur = cur.parentElement || null;
   }
   return false;
+}
+
+export function canElementScrollInWheelDelta(
+  el,
+  deltaX,
+  deltaY,
+  { getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null } = {}
+) {
+  if (!el || typeof el !== "object") return false;
+  const dx = Number(deltaX) || 0;
+  const dy = Number(deltaY) || 0;
+  const st = getStyle ? getStyle(el) : el.style || {};
+  const oy = String(st?.overflowY || "");
+  const ox = String(st?.overflowX || "");
+
+  if (Math.abs(dy) >= Math.abs(dx) && Math.abs(dy) > 0) {
+    const sh = Number(el.scrollHeight || 0);
+    const ch = Number(el.clientHeight || 0);
+    if (sh > ch + 1 && ch > 0 && /(auto|scroll|overlay)/i.test(oy)) {
+      const stTop = Math.max(0, Number(el.scrollTop || 0));
+      if (dy < 0 && stTop > 1) return true;
+      if (dy > 0 && stTop + ch < sh - 1) return true;
+    }
+  }
+  if (Math.abs(dx) > 0) {
+    const sw = Number(el.scrollWidth || 0);
+    const cw = Number(el.clientWidth || 0);
+    if (sw > cw + 1 && cw > 0 && /(auto|scroll|overlay)/i.test(ox)) {
+      const stLeft = Math.max(0, Number(el.scrollLeft || 0));
+      if (dx < 0 && stLeft > 1) return true;
+      if (dx > 0 && stLeft + cw < sw - 1) return true;
+    }
+  }
+  return false;
+}
+
+export function shouldContainOverlayWheel(
+  target,
+  deltaX,
+  deltaY,
+  {
+    boundaryEl = null,
+    getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null,
+  } = {}
+) {
+  if (!target || typeof target !== "object") return false;
+  let cur = target;
+  while (cur && cur.tagName !== "BODY" && cur.tagName !== "HTML") {
+    if (canElementScrollInWheelDelta(cur, deltaX, deltaY, { getStyle })) {
+      return false;
+    }
+    if (cur === boundaryEl) break;
+    cur = cur.parentElement || null;
+  }
+  return true;
 }
 
 /**
