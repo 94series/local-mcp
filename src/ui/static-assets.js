@@ -373,11 +373,12 @@ export function createUiStaticAssets({ publicDir, publicDistDir = "", uiDir }) {
     };
   }
 
-  function sendEntry(req, res, entry, { tier, securityHeaders, includeCsp }) {
+  function sendEntry(req, res, entry, { tier, securityHeaders, extraHeaders = null, includeCsp }) {
     const cacheHeaders = buildCacheHeaders({ tier, etag: entry.etag });
     const baseHeaders = {
       ...securityHeaders,
       ...cacheHeaders,
+      ...(extraHeaders || {}),
       ...(entry.compressible ? { Vary: "Accept-Encoding" } : {}),
       ...(includeCsp ? { "Content-Security-Policy": DEFAULT_CSP } : {}),
     };
@@ -404,7 +405,7 @@ export function createUiStaticAssets({ publicDir, publicDistDir = "", uiDir }) {
     res.end(body);
   }
 
-  function serveAsset(req, res, url, relFile, { securityHeaders }) {
+  function serveAsset(req, res, url, relFile, { securityHeaders, extraHeaders = null }) {
     const snapshot = computeSnapshot();
     const entry = snapshot.entries.get(relFile);
     if (!entry) {
@@ -415,7 +416,7 @@ export function createUiStaticAssets({ publicDir, publicDistDir = "", uiDir }) {
     const reqVersion = url?.searchParams?.get("v") || "";
     const isHtmlEntry = def?.kind === "html";
     const tier = !isHtmlEntry && reqVersion && reqVersion === snapshot.version ? "immutable" : "revalidate";
-    sendEntry(req, res, entry, { tier, securityHeaders, includeCsp: true });
+    sendEntry(req, res, entry, { tier, securityHeaders, extraHeaders, includeCsp: true });
   }
 
   function resolveRoute(pathname) {
