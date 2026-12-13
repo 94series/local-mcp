@@ -100,6 +100,11 @@ const {
   reclaimMemoryAfterWindowClosed,
   recordGpuCrash,
 } = require("./perf-profile.cjs");
+const {
+  createProtocolRouter,
+  forwardProtocolJoinToBackend,
+  registerProtocolClient,
+} = require("./protocol-handler.cjs");
 const { RuntimeManager } = require("./runtime-manager.cjs");
 const {
   countActiveAgentTasks,
@@ -321,7 +326,8 @@ if (!gotSingleInstanceLock) {
 }
 
 class McpDesktopApplication {
-  constructor() {
+  constructor({ protocolRouter = null } = {}) {
+    this.protocolRouter = protocolRouter;
     this.win = null;
     this.tray = null;
     this.quitting = false;
@@ -634,8 +640,10 @@ class McpDesktopApplication {
       }
     }
     const postUpdate = consumePostUpdateMarker(this.runtimePaths.dataDir);
+    const hasPendingProtocol = Boolean(this.protocolRouter?.hasPending?.());
     const forceVisible =
       IS_SHOW_WINDOW ||
+      hasPendingProtocol ||
       (IS_HOT_RELAUNCH && !IS_SILENT_LAUNCH) ||
       Boolean(postUpdate?.showWindow);
     const silent = !forceVisible && (IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup));
@@ -647,6 +655,13 @@ class McpDesktopApplication {
     }
     this.createTray();
     bootCompleted = true;
+    registerProtocolClient({
+      app,
+      processObj: process,
+      env: process.env,
+      isSmokeTest: IS_SMOKE_TEST,
+      isMultiInstance: Boolean(MULTI_INSTANCE_ARGS.explicitMulti),
+    });
     if (IS_DEV_REPO) {
       this.watchRendererFiles();
     }
@@ -1313,6 +1328,7 @@ class McpDesktopApplication {
         this.win = null;
       }
       this.winActivity = { focused: false, visible: false, maximized: false, dragging: false };
+      this.protocolRouter?.markRendererNotReady?.();
       this.scheduleTrayMemoryReclaim();
     });
 
@@ -2824,6 +2840,16 @@ async function doOpenDir(){
           }
           return { ok: true };
         }
+        case "consumePendingProtocolUris":
+          return this.protocolRouter ? this.protocolRouter.consumePending() : [];
+        case "joinPeerUri": {
+          const rawUri = String(payload?.uri || "").trim();
+          return await forwardProtocolJoinToBackend({
+            port: this.runtime?.sessionPort || null,
+            secret: this.runtime?.sessionSecret || "",
+            parsedOrUri: rawUri,
+          });
+        }
         default:
           throw new Error(`Unknown action: ${action}`);
       }
@@ -2833,6 +2859,24 @@ async function doOpenDir(){
 
 if (gotSingleInstanceLock) {
   let desktopApp = null;
+  const protocolRouter = createProtocolRouter({
+    onShowWindow: () => {
+      desktopApp?.showMainWindow();
+    },
+    onDeliverToRenderer: (item) => {
+      if (desktopApp?.win && !desktopApp.win.isDestroyed()) {
+        desktopApp.win.webContents.send("mcp-desktop:protocol-uri", item);
+        return true;
+      }
+      return false;
+    },
+  });
+  protocolRouter.handleArgv(process.argv, { source: "cold-start" });
+
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    protocolRouter.handleProtocolUrl(url, { source: "open-url" });
+  });
 
   app.on("window-all-closed", (event) => {
     event.preventDefault();
@@ -2844,6 +2888,7 @@ if (gotSingleInstanceLock) {
       return;
     }
     desktopApp?.showMainWindow();
+    protocolRouter.handleArgv(argv, { source: "second-instance" });
   });
 
   app.on("activate", () => {
@@ -2851,7 +2896,7 @@ if (gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    desktopApp = new McpDesktopApplication();
+    desktopApp = new McpDesktopApplication({ protocolRouter });
     await desktopApp.bootstrap();
   });
 
