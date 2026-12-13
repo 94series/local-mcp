@@ -23,7 +23,29 @@ const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
 const EXE_NAME = `${ASCII_NAME}.exe`;
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.2";
+const BUILD_VERSION_OVERRIDE = String(process.env.LOCALMCP_BUILD_VERSION || "").trim();
+const PKG_VERSION =
+  BUILD_VERSION_OVERRIDE ||
+  JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version ||
+  "0.0.2";
+
+function parseWindowsVersionParts(semverStr) {
+  const clean = String(semverStr || "0.0.2").replace(/^v/i, "").trim();
+  const match = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z0-9.-]*?(\d+))?/);
+  if (!match) {
+    return { numeric: "0.0.2.0", buildNumber: "" };
+  }
+  const major = Math.min(255, Number(match[1]) || 0);
+  const minor = Math.min(255, Number(match[2]) || 0);
+  const patch = Math.min(65535, Number(match[3]) || 0);
+  const build = match[4] !== undefined ? Math.min(65535, Number(match[4]) || 0) : 0;
+  return {
+    numeric: `${major}.${minor}.${patch}.${build}`,
+    buildNumber: match[4] !== undefined ? String(build) : "",
+  };
+}
+
+const WIN_VER = parseWindowsVersionParts(PKG_VERSION);
 
 function copyFileChecked(src, dest) {
   if (!fs.existsSync(src)) {
@@ -390,8 +412,8 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
 
   await rcedit(rawElectronExe, {
     icon: icoPath,
-    "file-version": `${PKG_VERSION}.0`,
-    "product-version": `${PKG_VERSION}.0`,
+    "file-version": WIN_VER.numeric,
+    "product-version": WIN_VER.numeric,
     "version-string": {
       CompanyName: "Tong Li (ssesweb)",
       FileDescription: `${DISPLAY_NAME} (${ASCII_NAME})`,
@@ -581,6 +603,8 @@ async function main() {
       productName: ASCII_NAME,
       publish: null,
       copyright: "Copyright (c) 2026 Tong Li (ssesweb)",
+      ...(BUILD_VERSION_OVERRIDE ? { extraMetadata: { version: PKG_VERSION } } : {}),
+      ...(WIN_VER.buildNumber ? { buildNumber: WIN_VER.buildNumber } : {}),
       directories: {
         output: RELEASE_DIR,
       },
@@ -661,6 +685,7 @@ async function main() {
 
 module.exports = {
   injectWixUninstallCleanup,
+  parseWindowsVersionParts,
   pruneNodeModules,
 };
 

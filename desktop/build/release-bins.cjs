@@ -583,14 +583,15 @@ function resolvePackagedElectronVersion(rootDir) {
 /**
  * Build normalized production package.json metadata shared by full installers and App-Layer delta zips.
  */
-function buildBundledPackageManifest({ rootDir, productName = "LocalMCP", electronVersion = "" } = {}) {
+function buildBundledPackageManifest({ rootDir, productName = "LocalMCP", electronVersion = "", versionOverride = "" } = {}) {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
   const resolvedElectron = String(electronVersion || resolvePackagedElectronVersion(rootDir) || "0").replace(/^[^\d]*/, "");
   const electronMajor = resolvedElectron.split(".")[0] || "0";
+  const resolvedVersion = String(versionOverride || process.env.LOCALMCP_BUILD_VERSION || rootPkg.version || "0.0.2").trim() || "0.0.2";
   const prodPkg = {
     name: "local-mcp",
     productName,
-    version: rootPkg.version || "0.0.2",
+    version: resolvedVersion,
     license: rootPkg.license || "Apache-2.0",
     type: "module",
     main: "desktop/main.cjs",

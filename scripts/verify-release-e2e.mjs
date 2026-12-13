@@ -847,9 +847,10 @@ export function verifyMsiDatabaseTables(msiPath, expectedVersion) {
       { encoding: "utf8", windowsHide: true, env: { ...process.env, __VERIFY_MSI: tmpCopy } }
     ).trim();
     const info = JSON.parse(raw);
+    const expectedMsiPrefix = String(expectedVersion || "").replace(/-.*$/, "");
     assert.ok(
-      String(info.ProductVersion).startsWith(expectedVersion),
-      `MSI ProductVersion (${info.ProductVersion}) does not match ${expectedVersion}`
+      String(info.ProductVersion).startsWith(expectedMsiPrefix),
+      `MSI ProductVersion (${info.ProductVersion}) does not match ${expectedMsiPrefix} (from ${expectedVersion})`
     );
     assert.ok(
       info.RemoveExistingProductsSeq > 0 && info.RemoveExistingProductsSeq < info.InstallFilesSeq,
@@ -963,7 +964,7 @@ export function verifyMsiInPlaceUpgradeOnCi(msiPath, expectedVersion) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
-  const expectedVersion = String(pkg.version || "").trim();
+  const expectedVersion = String(process.env.LOCALMCP_BUILD_VERSION || pkg.version || "").trim();
 
   if (opts.appDir) {
     verifyRendererDistIntegrity(opts.appDir, `${opts.platform}-packaged`);

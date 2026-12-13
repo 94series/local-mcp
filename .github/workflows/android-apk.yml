@@ -1,16 +1,6 @@
 name: Android APK Build (Preview)
 
 on:
-  push:
-    branches: [preview]
-    paths:
-      - "android/**"
-      - "src/ui/public/**"
-      - "src/ui/copy.js"
-      - "src/ui/static-assets.js"
-      - "scripts/build-web-ui.mjs"
-      - "scripts/sync-android-assets.mjs"
-      - ".github/workflows/android-apk.yml"
   pull_request:
     branches: [preview]
     paths:

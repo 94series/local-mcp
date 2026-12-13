@@ -38,7 +38,8 @@ for (const name of ["src", "bin", "README.md", "LICENSE", "NOTICE"]) {
   });
 }
 fs.chmodSync(path.join(output, "bin/cli.js"), 0o755);
-const { version, license, author, homepage, bugs, repository, engines, dependencies } = pkg;
+const { license, author, homepage, bugs, repository, engines, dependencies } = pkg;
+const version = String(process.env.LOCALMCP_BUILD_VERSION || pkg.version || "").trim() || pkg.version;
 const bin = { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" };
 fs.writeFileSync(path.join(output, "package.json"), JSON.stringify({
   name: "localmcp-cli", version, license, author, homepage, bugs, repository, engines, dependencies, type: "module", bin,

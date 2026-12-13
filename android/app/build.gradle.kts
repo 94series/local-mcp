@@ -11,8 +11,8 @@ android {
         applicationId = "net.localmcp.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30000
-        versionName = "0.3.0-preview"
+        versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 30000
+        versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.3.0-preview"
         resourceConfigurations += listOf("en", "zh", "ja")
     }
 
