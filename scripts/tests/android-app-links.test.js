@@ -109,6 +109,14 @@ test("Server serves GET and HEAD /.well-known/assetlinks.json publicly without a
     tunnelMode: "cloudflare_quick",
     publicMcpUrl: "https://quick-node.trycloudflare.com/mcp",
   });
+  const reloadRes = await fetch(
+    `${origin}/__local_admin/reload?secret-key=${encodeURIComponent(manager.sessionSecret)}`,
+    { method: "POST" }
+  );
+  assert.equal(reloadRes.status, 200);
+  const reloadJson = await reloadRes.json();
+  assert.equal(reloadJson.quickTunnel, true);
+
   const quickRes = await fetch(`${origin}/.well-known/assetlinks.json`, {
     headers: { "x-forwarded-for": "203.0.113.11" },
   });
