@@ -3599,6 +3599,9 @@ function bindMobileViewportEngine() {
     if (!isInputFocused) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
+      if (state.stickyBottom && !isOverlayDrawerActive() && !state.drawerTimelineLock) {
+        scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 80 });
+      }
       return;
     }
     const effVh = Math.round(vv?.height ?? window.innerHeight);
@@ -11011,12 +11014,16 @@ function scrollTimelineToBottom({ persist = true, smooth = false } = {}) {
   }
   if (useSmooth) {
     tl.__lastStickyAppliedTop = null;
+    tl.__lastStickyAppliedClientH = null;
+    tl.__lastStickyAppliedScrollH = null;
     markProgrammaticTimelineScroll(tl, { targetTop: maxTop, durationMs: 450, mode: "smooth" });
     tl.scrollTo({ top: maxTop, behavior: "smooth" });
     if (typeof tl.__setLastTop === "function") tl.__setLastTop(maxTop);
   } else {
     tl.scrollTop = maxTop;
     tl.__lastStickyAppliedTop = Number(tl.scrollTop || 0);
+    tl.__lastStickyAppliedClientH = Number(tl.clientHeight || 0);
+    tl.__lastStickyAppliedScrollH = Number(tl.scrollHeight || 0);
     markProgrammaticTimelineScroll(tl, { targetTop: tl.scrollTop, durationMs: 160, mode: "instant" });
     if (typeof tl.__setLastTop === "function") tl.__setLastTop(tl.scrollTop);
   }
@@ -11030,10 +11037,14 @@ function scrollTimelineToBottom({ persist = true, smooth = false } = {}) {
   }
 }
 
-function didUserScrollAwayFromSticky(tl, refTop) {
+function didUserScrollAwayFromSticky(tl, refTop, refClientH = null, refScrollH = null) {
   if (!tl || !Number.isFinite(refTop)) return false;
   const curTop = Number(tl.scrollTop || 0);
-  const distNow = Math.max(0, Number(tl.scrollHeight || 0) - curTop - Number(tl.clientHeight || 0));
+  const curCh = Number(tl.clientHeight || 0);
+  const curSh = Number(tl.scrollHeight || 0);
+  if (Number.isFinite(refClientH) && Math.abs(curCh - refClientH) > 2) return false;
+  if (Number.isFinite(refScrollH) && curSh < refScrollH - 2) return false;
+  const distNow = Math.max(0, curSh - curTop - curCh);
   return curTop < refTop - 24 && distNow > STICKY_BOTTOM_LEAVE_THRESHOLD;
 }
 
@@ -11041,12 +11052,14 @@ function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDel
   cancelStickyBottomSettle();
   const sid = state.selectedId;
   let lastAppliedTop = null;
+  let lastAppliedCh = null;
+  let lastAppliedSh = null;
   const applyBottom = (allowSmooth = false, checkUserScrollAway = false) => {
     if (!state.stickyBottom || state.selectedId !== sid) return;
     if (isOverlayDrawerActive() || isHorizontalSwipeActive || state.drawerTimelineLock) return;
     const tl = document.getElementById("timeline-region");
     if (!tl || !isElementLaidOut(tl)) return;
-    if (checkUserScrollAway && didUserScrollAwayFromSticky(tl, lastAppliedTop)) {
+    if (checkUserScrollAway && didUserScrollAwayFromSticky(tl, lastAppliedTop, lastAppliedCh, lastAppliedSh)) {
       state.stickyBottom = false;
       cancelStickyBottomSettle();
       updateScrollBottomPill();
@@ -11055,6 +11068,8 @@ function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDel
     scrollTimelineToBottom({ persist, smooth: allowSmooth });
     if (!allowSmooth) {
       lastAppliedTop = Number(tl.scrollTop || 0);
+      lastAppliedCh = Number(tl.clientHeight || 0);
+      lastAppliedSh = Number(tl.scrollHeight || 0);
     }
   };
   applyBottom(smooth, false);
@@ -11095,6 +11110,7 @@ function observeTimelineResize(tl) {
   timelineObservedEl = tl;
   timelineObservedInner = inner;
   let lastObservedClientHeight = Number(tl.clientHeight || 0);
+  let lastObservedScrollHeight = Number(tl.scrollHeight || 0);
   let resizeRaf = 0;
   timelineResizeObserver = new ResizeObserver(() => {
     if (resizeRaf) cancelAnimationFrame(resizeRaf);
@@ -11103,23 +11119,39 @@ function observeTimelineResize(tl) {
       const liveTl = document.getElementById("timeline-region");
       if (!liveTl || liveTl !== tl || !isElementLaidOut(liveTl)) return;
       const curCh = Number(liveTl.clientHeight || 0);
+      const curSh = Number(liveTl.scrollHeight || 0);
       const viewportHeightChanged = Math.abs(curCh - lastObservedClientHeight) > 2;
+      const contentShrank = curSh < lastObservedScrollHeight - 2;
       lastObservedClientHeight = curCh;
+      lastObservedScrollHeight = curSh;
       if (state.stickyBottom && !isOverlayDrawerActive() && !isHorizontalSwipeActive && !state.drawerTimelineLock) {
-        if (!viewportHeightChanged && didUserScrollAwayFromSticky(liveTl, Number(liveTl.__lastStickyAppliedTop))) {
+        if (
+          !viewportHeightChanged &&
+          !contentShrank &&
+          didUserScrollAwayFromSticky(
+            liveTl,
+            Number(liveTl.__lastStickyAppliedTop),
+            Number(liveTl.__lastStickyAppliedClientH),
+            Number(liveTl.__lastStickyAppliedScrollH)
+          )
+        ) {
           state.stickyBottom = false;
           cancelStickyBottomSettle();
           updateScrollBottomPill();
           return;
         }
-        const maxTop = Math.max(0, Number(liveTl.scrollHeight || 0) - curCh);
+        const maxTop = Math.max(0, curSh - curCh);
         if (Math.abs(maxTop - liveTl.scrollTop) > 1) {
           liveTl.scrollTop = maxTop;
           liveTl.__lastStickyAppliedTop = Number(liveTl.scrollTop || 0);
+          liveTl.__lastStickyAppliedClientH = curCh;
+          liveTl.__lastStickyAppliedScrollH = curSh;
           markProgrammaticTimelineScroll(liveTl, { targetTop: liveTl.scrollTop, durationMs: 160, mode: "instant" });
           if (typeof liveTl.__setLastTop === "function") liveTl.__setLastTop(liveTl.scrollTop);
         } else {
           liveTl.__lastStickyAppliedTop = Number(liveTl.scrollTop || 0);
+          liveTl.__lastStickyAppliedClientH = curCh;
+          liveTl.__lastStickyAppliedScrollH = curSh;
         }
       }
       updateScrollBottomPill();
@@ -11138,8 +11170,12 @@ function bindTimelineScrollTracker() {
   if (tl.dataset.scrollBound === "1") return;
   tl.dataset.scrollBound = "1";
   let lastTop = tl.scrollTop;
+  let lastClientH = Number(tl.clientHeight || 0);
+  let lastScrollH = Number(tl.scrollHeight || 0);
   tl.__setLastTop = (v) => {
     lastTop = Number(v) || 0;
+    lastClientH = Number(tl.clientHeight || 0);
+    lastScrollH = Number(tl.scrollHeight || 0);
   };
   const maybeLoadOlder = (scrolledUp) => {
     const detail = state.activeDetail;
@@ -11172,11 +11208,17 @@ function bindTimelineScrollTracker() {
         return;
       }
       const curTop = tl.scrollTop;
+      const curCh = Number(tl.clientHeight || 0);
+      const curSh = Number(tl.scrollHeight || 0);
+      const layoutViewportShrank = Math.abs(curCh - lastClientH) > 2;
+      const layoutContentShrank = curSh < lastScrollH - 2;
+      lastClientH = curCh;
+      lastScrollH = curSh;
       const now = nowPerfMs();
       const inProgrammaticWindow = now <= Number(tl.__programmaticScrollUntil || 0);
       const progMode = tl.__programmaticScrollMode || "";
       const progTarget = Number(tl.__programmaticTargetTop);
-      const dist = Math.max(0, tl.scrollHeight - curTop - tl.clientHeight);
+      const dist = Math.max(0, curSh - curTop - curCh);
       const scrolledUp = curTop < lastTop - 1;
       const isProgrammaticScroll =
         inProgrammaticWindow &&
@@ -11200,7 +11242,9 @@ function bindTimelineScrollTracker() {
         state.stickyBottom = true;
         state.hasUnreadBelow = false;
         tl.__lastStickyAppliedTop = curTop;
-      } else if (scrolledUp && dist > STICKY_BOTTOM_LEAVE_THRESHOLD) {
+        tl.__lastStickyAppliedClientH = curCh;
+        tl.__lastStickyAppliedScrollH = curSh;
+      } else if (scrolledUp && !layoutViewportShrank && !layoutContentShrank && dist > STICKY_BOTTOM_LEAVE_THRESHOLD) {
         state.stickyBottom = false;
         cancelStickyBottomSettle();
       }

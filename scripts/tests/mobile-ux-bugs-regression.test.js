@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -70,8 +70,12 @@ function runPythonAsync(bin, args, timeoutMs = 110000) {
 }
 
 test("ZCode candidate ranking bypasses stale cli-shim for newer install and auto-falls back to bundled builtin config", async (t) => {
-  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-zcode-rank-"));
-  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const tmpRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "lmcp-zcode-rank-")));
+  t.after(() => {
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
+    } catch {}
+  });
 
   const home = path.join(tmpRoot, "home");
   const progFiles = path.join(tmpRoot, "ProgramFiles");
@@ -222,7 +226,7 @@ test("Mobile UX 4-bug Playwright E2E: auto-bottom & unread dot, failed optimisti
     return;
   }
 
-  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-mobile-ux-bugs-"));
+  const tmpRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "lmcp-mobile-ux-bugs-")));
   const home = path.join(tmpRoot, "home");
   const repo = path.join(tmpRoot, "demo-repo");
   mkdirSync(repo, { recursive: true });
@@ -357,7 +361,9 @@ test("Mobile UX 4-bug Playwright E2E: auto-bottom & unread dot, failed optimisti
     await hub.close();
     srv.closeAllConnections?.();
     await new Promise((r) => srv.close(r));
-    rmSync(tmpRoot, { recursive: true, force: true });
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
+    } catch {}
   });
 
   const origin = `http://127.0.0.1:${srv.address().port}`;
