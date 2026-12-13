@@ -39,7 +39,184 @@ async function readRequestBody(req, maxBytes = 65536) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export function createAuthService({ config }) {
+export const UI_SESSION_TTL_SECONDS = 30 * 24 * 3600;
+export const UI_SESSION_TTL_MS = UI_SESSION_TTL_SECONDS * 1000;
+export const UI_SESSION_RENEW_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const UI_SESSION_TOKEN_PREFIX = "lmcp_ui_v3.";
+export const TRUSTED_MOBILE_ORIGINS = Object.freeze([
+  "https://appassets.androidplatform.net",
+  "http://appassets.androidplatform.net",
+]);
+
+export function isTrustedMobileOrigin(rawOrigin) {
+  const normalized = String(rawOrigin || "").trim().replace(/\/+$/, "").toLowerCase();
+  if (!normalized) return false;
+  return TRUSTED_MOBILE_ORIGINS.includes(normalized);
+}
+
+export function signUiSessionToken({
+  secretKey = "",
+  peerToken = "",
+  peerDeviceId = "",
+  permission = "",
+  nowMs = Date.now(),
+  ttlMs = UI_SESSION_TTL_MS,
+} = {}) {
+  const iat = Math.floor(Number(nowMs));
+  const ttl = Math.max(1000, Math.floor(Number(ttlMs) || UI_SESSION_TTL_MS));
+  if (!Number.isFinite(iat)) return null;
+  const exp = iat + ttl;
+  const cleanPeerToken = String(peerToken || "").trim();
+  let payload;
+  let hmacKey;
+  if (cleanPeerToken) {
+    const pid = String(peerDeviceId || "").trim();
+    const perm = String(permission || "readonly").trim() || "readonly";
+    payload = { v: 3, iat, exp, k: "peer", pid, perm };
+    hmacKey = `lmcp-ui-session-v3:peer:${pid}:${cleanPeerToken}`;
+  } else {
+    const sk = String(secretKey || "");
+    if (!sk) return null;
+    payload = { v: 3, iat, exp, k: "sk" };
+    hmacKey = `lmcp-ui-session-v3:sk:${sk}`;
+  }
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const body = `${UI_SESSION_TOKEN_PREFIX}${payloadB64}`;
+  const sig = createHmac("sha256", hmacKey).update(body).digest("base64url");
+  return {
+    token: `${body}.${sig}`,
+    issuedAt: iat,
+    expiresAt: exp,
+    ttlSeconds: Math.floor(ttl / 1000),
+    kind: cleanPeerToken ? "peer" : "owner",
+  };
+}
+
+export function verifyUiSessionToken(
+  rawToken,
+  {
+    secretKey = "",
+    peerToken = "",
+    resolvePeerCredential = null,
+    nowMs = Date.now(),
+    ttlMs = UI_SESSION_TTL_MS,
+    renewIntervalMs = UI_SESSION_RENEW_INTERVAL_MS,
+  } = {}
+) {
+  const raw = String(rawToken || "").trim();
+  const now = Number(nowMs);
+  if (!raw || !Number.isFinite(now)) return null;
+  const ttl = Math.max(1000, Number(ttlMs) || UI_SESSION_TTL_MS);
+  const renewInterval = Math.max(0, Number(renewIntervalMs) || UI_SESSION_RENEW_INTERVAL_MS);
+
+  if (raw.startsWith(UI_SESSION_TOKEN_PREFIX)) {
+    const rest = raw.slice(UI_SESSION_TOKEN_PREFIX.length);
+    const dotIdx = rest.indexOf(".");
+    if (dotIdx <= 0 || rest.indexOf(".", dotIdx + 1) !== -1) return null;
+    const payloadB64 = rest.slice(0, dotIdx);
+    const sig = rest.slice(dotIdx + 1);
+    if (!payloadB64 || !sig) return null;
+    let payload;
+    try {
+      payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (!payload || payload.v !== 3) return null;
+    const iat = Number(payload.iat);
+    const exp = Number(payload.exp);
+    if (!Number.isFinite(iat) || !Number.isFinite(exp) || iat <= 0 || exp <= iat || exp <= now) {
+      return null;
+    }
+    const body = `${UI_SESSION_TOKEN_PREFIX}${payloadB64}`;
+    const elapsedMs = Math.max(0, now - iat);
+    const remainingMs = exp - now;
+    const needsRenewal = elapsedMs >= renewInterval || remainingMs <= ttl - renewInterval;
+
+    if (payload.k === "peer") {
+      const pid = String(payload.pid || "").trim();
+      let cred = null;
+      if (typeof resolvePeerCredential === "function") {
+        cred = resolvePeerCredential(pid);
+      } else if (peerToken) {
+        cred = { peerToken, deviceId: pid, permission: payload.perm || "readonly" };
+      }
+      const activePeerToken = String(cred?.peerToken || cred?.token || "").trim();
+      if (!activePeerToken) return null;
+      const expected = createHmac("sha256", `lmcp-ui-session-v3:peer:${pid}:${activePeerToken}`)
+        .update(body)
+        .digest("base64url");
+      if (!safeEqual(sig, expected)) return null;
+      return {
+        valid: true,
+        version: 3,
+        isLegacy: false,
+        kind: "peer",
+        peerDeviceId: pid || String(cred?.deviceId || ""),
+        peerAlias: String(cred?.alias || ""),
+        permission: String(cred?.permission || payload.perm || "readonly"),
+        peerToken: activePeerToken,
+        issuedAt: iat,
+        expiresAt: exp,
+        elapsedMs,
+        remainingMs,
+        needsRenewal,
+      };
+    }
+
+    if (payload.k === "sk" || !payload.k) {
+      const sk = String(secretKey || "");
+      if (!sk) return null;
+      const expected = createHmac("sha256", `lmcp-ui-session-v3:sk:${sk}`)
+        .update(body)
+        .digest("base64url");
+      if (!safeEqual(sig, expected)) return null;
+      return {
+        valid: true,
+        version: 3,
+        isLegacy: false,
+        kind: "owner",
+        issuedAt: iat,
+        expiresAt: exp,
+        elapsedMs,
+        remainingMs,
+        needsRenewal,
+      };
+    }
+
+    return null;
+  }
+
+  // Backward compatibility for legacy v2 tokens (`<expMs>.<sig>`): always trigger upgrade to v3 + SameSite=Lax.
+  const sk = String(secretKey || "");
+  if (!sk) return null;
+  const dotIdx = raw.indexOf(".");
+  if (dotIdx <= 0 || raw.indexOf(".", dotIdx + 1) !== -1) return null;
+  const expStr = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  if (!expStr || !sig) return null;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp <= now) return null;
+  const expected = createHmac("sha256", `lmcp-ui-session-v2:${sk}`)
+    .update(expStr)
+    .digest("base64url");
+  if (!safeEqual(sig, expected)) return null;
+  const remainingMs = exp - now;
+  const issuedAt = exp - ttl;
+  return {
+    valid: true,
+    version: 2,
+    isLegacy: true,
+    kind: "owner",
+    issuedAt,
+    expiresAt: exp,
+    elapsedMs: Math.max(0, now - issuedAt),
+    remainingMs,
+    needsRenewal: true,
+  };
+}
+
+export function createAuthService({ config, now = () => Date.now() }) {
   const oauthClients = new Map();
   const oauthCodes = new Map();
   const consumedCodes = new Map();
@@ -953,7 +1130,21 @@ export function createAuthService({ config }) {
     hasCrossSiteWebOrigin,
     isTrustedDirectLoopback,
     extractSecretKey,
+    extractBearerToken,
     hasValidSecretKey,
+    isTrustedMobileOrigin,
+    signUiSessionToken: (opts = {}) =>
+      signUiSessionToken({
+        secretKey: config.state.secretKey,
+        nowMs: now(),
+        ...opts,
+      }),
+    verifyUiSessionToken: (rawToken, opts = {}) =>
+      verifyUiSessionToken(rawToken, {
+        secretKey: config.state.secretKey,
+        nowMs: now(),
+        ...opts,
+      }),
     registerMcpSession,
     lookupMcpSession,
     resolveCaller,
