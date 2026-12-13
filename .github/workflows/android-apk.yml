@@ -95,6 +95,9 @@ jobs:
 
       - name: Assemble Release APK
         working-directory: android
+        env:
+          ANDROID_VERSION_NAME: 0.3.0-preview.${{ github.run_number }}
+          ANDROID_UPDATE_CHANNEL: preview
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Verify APK size (< 8MB), signature & SHA-256
@@ -142,10 +145,24 @@ jobs:
             echo "Verified official release APK signing fingerprint matches assetlinks.json (${EXPECTED_FP})."
           fi
 
+          node scripts/generate-android-version.mjs \
+            --channel preview \
+            --version-code "${{ steps.signing.outputs.version_code }}" \
+            --version-name "0.3.0-preview.${GITHUB_RUN_NUMBER}" \
+            --apk "${OUT_APK}" \
+            --apk-name "LocalMCP-android-preview.apk" \
+            --download-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/preview/LocalMCP-android-preview.apk" \
+            --out "dist-android/android-version.json"
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel preview \
+            --manifest "dist-android/android-version.json" \
+            --apk "${OUT_APK}"
+
           {
             echo "### LocalMCP Android Preview APK"
             echo ""
-            echo "- **Artifact**: \`LocalMCP-android-preview.apk\`"
+            echo "- **Artifact**: \`LocalMCP-android-preview.apk\` + \`android-version.json\`"
             echo "- **VersionCode**: \`${{ steps.signing.outputs.version_code }}\`"
             echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 8 MB\`)"
             echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
@@ -160,6 +177,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LocalMCP-android-preview.apk
-          path: dist-android/LocalMCP-android-preview.apk
+          path: |
+            dist-android/LocalMCP-android-preview.apk
+            dist-android/android-version.json
           retention-days: 30
           if-no-files-found: error

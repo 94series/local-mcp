@@ -13,6 +13,11 @@ android {
         targetSdk = 35
         versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 30000
         versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.3.0-preview"
+        val updateChannel = (System.getenv("ANDROID_UPDATE_CHANNEL") ?: "preview")
+            .trim()
+            .lowercase()
+            .let { if (it == "stable") "stable" else "preview" }
+        resValue("string", "app_update_channel", updateChannel)
         resourceConfigurations += listOf("en", "zh", "ja")
     }
 

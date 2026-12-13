@@ -378,6 +378,89 @@
       background: var(--ok);
       display: inline-block;
     }
+    .update-bar {
+      position: relative;
+      padding: 8px 10px;
+      border-radius: 2px;
+      border: 1px solid var(--gold);
+      border-left: 3px solid var(--gold);
+      background: var(--card);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      overflow: hidden;
+    }
+    .update-bar.is-visible { display: flex; }
+    .update-bar.is-error { border-color: var(--err); border-left-color: var(--err); }
+    .update-bar-main {
+      min-width: 0;
+      flex: 1;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--fg);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .update-bar-ops {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .update-progress {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--gold);
+      width: 0;
+      transition: width 120ms linear;
+    }
+    .seg-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+    }
+    .seg-group {
+      display: inline-grid;
+      grid-template-columns: repeat(2, minmax(72px, 1fr));
+      gap: 2px;
+      padding: 2px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: var(--bg);
+    }
+    .seg-btn {
+      appearance: none;
+      height: 30px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 2px;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg-btn.is-active {
+      background: var(--gold);
+      color: var(--gold-ink);
+    }
+    .update-meta-text {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
@@ -402,6 +485,17 @@
 
     <main class="main">
       <div class="status-bar" id="status-bar" role="status"></div>
+
+      <div class="update-bar" id="app-update-bar" role="status" aria-live="polite">
+        <div class="update-bar-main" id="app-update-bar-text"></div>
+        <div class="update-bar-ops">
+          <button type="button" class="btn btn-sm btn-gold" id="btn-update-bar-action" style="display:none"></button>
+          <button type="button" class="btn btn-icon" id="btn-update-bar-close" aria-label="Close" style="display:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+        <div class="update-progress" id="app-update-bar-progress" style="display:none"></div>
+      </div>
 
       <section class="panel" id="panel-saved" style="display:none">
         <div class="panel-head hg-hatch">
@@ -450,6 +544,26 @@
           </div>
         </div>
       </section>
+
+      <section class="panel" id="panel-app-update">
+        <div class="panel-head hg-hatch">
+          <span class="kicker">[ 04 // APP UPDATE ]</span>
+          <span class="badge" id="app-ver-badge">v0.3.0-preview</span>
+        </div>
+        <div class="panel-body">
+          <div class="seg-row">
+            <span class="field-label" id="txt-update-channel">更新通道</span>
+            <div class="seg-group" role="group">
+              <button type="button" class="seg-btn is-active" id="btn-ch-preview" data-channel="preview">预览版</button>
+              <button type="button" class="seg-btn" id="btn-ch-stable" data-channel="stable">稳定版</button>
+            </div>
+          </div>
+          <div class="seg-row">
+            <span class="update-meta-text" id="app-update-meta"></span>
+            <button type="button" class="btn btn-sm" id="btn-check-update">检查更新</button>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -477,6 +591,21 @@
             loginFailed: "连接或认证失败：",
             expiredHint: "登录凭证已失效，请重新验证访问密钥",
             scannedReady: "已识别二维码，正在连接...",
+            updChannel: "更新通道",
+            updPreview: "预览版",
+            updStable: "稳定版",
+            updCheck: "检查更新",
+            updChecking: "检查中...",
+            updNow: "立即更新",
+            updAvailable: "新版本可用",
+            updDownloading: "下载中",
+            updVerifying: "校验 SHA-256...",
+            updInstalling: "拉起安装...",
+            updPermRequired: "请允许安装未知应用，返回后自动继续",
+            updUpToDate: "已是最新",
+            updChannelEmpty: "该通道暂无发布版",
+            updShaMismatch: "SHA-256 校验失败，已删除残包",
+            updFailed: "检查或更新失败",
           }
         : isJa
         ? {
@@ -498,6 +627,21 @@
             loginFailed: "接続エラー: ",
             expiredHint: "セッションが期限切れです。再認証してください",
             scannedReady: "QRコードを読み取りました",
+            updChannel: "更新チャンネル",
+            updPreview: "プレビュー",
+            updStable: "安定版",
+            updCheck: "更新を確認",
+            updChecking: "確認中...",
+            updNow: "今すぐ更新",
+            updAvailable: "新バージョンあり",
+            updDownloading: "ダウンロード中",
+            updVerifying: "SHA-256 検証中...",
+            updInstalling: "インストーラー起動中...",
+            updPermRequired: "不明アプリの許可後、戻ると自動で続行します",
+            updUpToDate: "最新バージョンです",
+            updChannelEmpty: "このチャンネルに公開版がありません",
+            updShaMismatch: "SHA-256 検証失敗のため削除しました",
+            updFailed: "更新に失敗しました",
           }
         : {
             brand: "LocalMCP",
@@ -518,6 +662,21 @@
             loginFailed: "Connection failed: ",
             expiredHint: "Session expired, please authenticate again",
             scannedReady: "QR scanned, connecting...",
+            updChannel: "Update Channel",
+            updPreview: "Preview",
+            updStable: "Stable",
+            updCheck: "Check Updates",
+            updChecking: "Checking...",
+            updNow: "Update Now",
+            updAvailable: "Update available",
+            updDownloading: "Downloading",
+            updVerifying: "Verifying SHA-256...",
+            updInstalling: "Opening installer...",
+            updPermRequired: "Allow unknown app installs, then return to continue",
+            updUpToDate: "Up to date",
+            updChannelEmpty: "No release in this channel yet",
+            updShaMismatch: "SHA-256 mismatch; file removed",
+            updFailed: "Update failed",
           };
 
       document.getElementById("txt-brand").textContent = T.brand;
@@ -528,6 +687,10 @@
       document.getElementById("txt-connect").textContent = T.connect;
       document.getElementById("txt-lan-scan").textContent = T.lanScan;
       document.getElementById("txt-lan-empty").textContent = T.lanEmpty;
+      document.getElementById("txt-update-channel").textContent = T.updChannel;
+      document.getElementById("btn-ch-preview").textContent = T.updPreview;
+      document.getElementById("btn-ch-stable").textContent = T.updStable;
+      document.getElementById("btn-check-update").textContent = T.updCheck;
 
       var statusBar = document.getElementById("status-bar");
       var endpointInput = document.getElementById("input-endpoint");
@@ -1160,6 +1323,176 @@
           renderLanPeers(peers);
         } catch (_) {}
       };
+
+      var appUpdateBar = document.getElementById("app-update-bar");
+      var appUpdateBarText = document.getElementById("app-update-bar-text");
+      var appUpdateBarBtn = document.getElementById("btn-update-bar-action");
+      var appUpdateBarClose = document.getElementById("btn-update-bar-close");
+      var appUpdateBarProgress = document.getElementById("app-update-bar-progress");
+      var appVerBadge = document.getElementById("app-ver-badge");
+      var appUpdateMeta = document.getElementById("app-update-meta");
+      var btnCheckUpdate = document.getElementById("btn-check-update");
+      var btnChPreview = document.getElementById("btn-ch-preview");
+      var btnChStable = document.getElementById("btn-ch-stable");
+      var appUpdateState = null;
+
+      function fmtUpdateBytes(n) {
+        var b = Number(n || 0);
+        if (!isFinite(b) || b <= 0) return "";
+        if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + " MB";
+        return Math.max(1, Math.round(b / 1024)) + " KB";
+      }
+
+      function renderAppUpdateState(upd) {
+        appUpdateState = upd && typeof upd === "object" ? upd : {};
+        var st = String(appUpdateState.status || "idle");
+        var ch = String(appUpdateState.channel || "preview") === "stable" ? "stable" : "preview";
+        var curVer = String(appUpdateState.currentVersionName || "");
+        if (!curVer && window.mcpMobile && typeof window.mcpMobile.getAppVersion === "function") {
+          curVer = String(window.mcpMobile.getAppVersion() || "");
+        }
+        if (curVer) appVerBadge.textContent = "v" + curVer;
+
+        btnChPreview.classList.toggle("is-active", ch === "preview");
+        btnChStable.classList.toggle("is-active", ch === "stable");
+
+        var sizeText = fmtUpdateBytes(appUpdateState.sizeBytes);
+        var dlText = fmtUpdateBytes(appUpdateState.downloadedBytes);
+        var pct = Math.max(0, Math.min(100, Number(appUpdateState.progress || 0)));
+        var hasNewer = Number(appUpdateState.latestVersionCode || 0) > Number(appUpdateState.currentVersionCode || 0);
+        var isBusy = st === "checking" || st === "downloading" || st === "verifying";
+
+        btnChPreview.disabled = isBusy;
+        btnChStable.disabled = isBusy;
+        btnCheckUpdate.disabled = isBusy;
+
+        if (hasNewer && (st === "available" || st === "installing" || st === "permission_required" || st === "error")) {
+          btnCheckUpdate.textContent = T.updNow + (sizeText ? " (" + sizeText + ")" : "");
+          btnCheckUpdate.className = "btn btn-sm btn-gold";
+        } else if (st === "checking") {
+          btnCheckUpdate.textContent = T.updChecking;
+          btnCheckUpdate.className = "btn btn-sm";
+        } else {
+          btnCheckUpdate.textContent = T.updCheck;
+          btnCheckUpdate.className = "btn btn-sm";
+        }
+
+        if (st === "available") {
+          appUpdateMeta.textContent = "v" + (appUpdateState.latestVersionName || "") + (sizeText ? " · " + sizeText : "");
+        } else if (st === "downloading") {
+          appUpdateMeta.textContent = T.updDownloading + " " + pct + "%";
+        } else if (st === "verifying") {
+          appUpdateMeta.textContent = T.updVerifying;
+        } else if (st === "permission_required") {
+          appUpdateMeta.textContent = T.updPermRequired;
+        } else if (st === "up_to_date") {
+          appUpdateMeta.textContent = T.updUpToDate;
+        } else if (st === "error") {
+          appUpdateMeta.textContent =
+            appUpdateState.errorCode === "sha256_mismatch"
+              ? T.updShaMismatch
+              : appUpdateState.errorCode === "not_found"
+                ? T.updChannelEmpty
+                : T.updFailed;
+        } else {
+          appUpdateMeta.textContent = ch === "stable" ? T.updStable : T.updPreview;
+        }
+
+        var showBar =
+          (st === "available" && !appUpdateState.dismissed) ||
+          st === "downloading" ||
+          st === "verifying" ||
+          st === "permission_required" ||
+          st === "installing" ||
+          (st === "error" && (appUpdateState.errorCode === "sha256_mismatch" || appUpdateState.errorCode === "download_failed"));
+
+        appUpdateBar.className =
+          "update-bar" + (showBar ? " is-visible" : "") + (st === "error" ? " is-error" : "");
+        if (!showBar) return;
+
+        var showAct = false;
+        var showCls = false;
+        var showProg = false;
+        if (st === "available") {
+          appUpdateBarText.textContent = T.updAvailable + (sizeText ? " (" + sizeText + ")" : "");
+          showAct = true;
+          showCls = true;
+        } else if (st === "downloading") {
+          appUpdateBarText.textContent = T.updDownloading + " " + pct + "%" + (sizeText && dlText ? " (" + dlText + "/" + sizeText + ")" : "");
+          showProg = true;
+        } else if (st === "verifying") {
+          appUpdateBarText.textContent = T.updVerifying;
+          showProg = true;
+        } else if (st === "permission_required") {
+          appUpdateBarText.textContent = T.updPermRequired;
+          showCls = true;
+        } else if (st === "installing") {
+          appUpdateBarText.textContent = T.updInstalling;
+          showAct = true;
+          showCls = true;
+        } else if (st === "error") {
+          appUpdateBarText.textContent = appUpdateState.errorCode === "sha256_mismatch" ? T.updShaMismatch : T.updFailed;
+          showAct = hasNewer;
+          showCls = true;
+        }
+        appUpdateBarBtn.textContent = T.updNow;
+        appUpdateBarBtn.style.display = showAct ? "inline-flex" : "none";
+        appUpdateBarClose.style.display = showCls ? "inline-flex" : "none";
+        appUpdateBarProgress.style.display = showProg ? "block" : "none";
+        appUpdateBarProgress.style.width = (st === "verifying" ? 100 : pct) + "%";
+      }
+
+      window.__lmcpOnAppUpdateState = function (jsonText) {
+        try {
+          renderAppUpdateState(JSON.parse(String(jsonText || "{}")));
+        } catch (_) {}
+      };
+
+      btnChPreview.onclick = function () {
+        if (window.mcpMobile && typeof window.mcpMobile.setUpdateChannel === "function") {
+          window.mcpMobile.setUpdateChannel("preview");
+        }
+      };
+      btnChStable.onclick = function () {
+        if (window.mcpMobile && typeof window.mcpMobile.setUpdateChannel === "function") {
+          window.mcpMobile.setUpdateChannel("stable");
+        }
+      };
+      btnCheckUpdate.onclick = function () {
+        var st = String((appUpdateState && appUpdateState.status) || "idle");
+        var hasNewer =
+          appUpdateState &&
+          Number(appUpdateState.latestVersionCode || 0) > Number(appUpdateState.currentVersionCode || 0);
+        if (hasNewer && (st === "available" || st === "installing" || st === "permission_required" || st === "error")) {
+          if (window.mcpMobile && typeof window.mcpMobile.startAppUpdate === "function") {
+            window.mcpMobile.startAppUpdate();
+          }
+        } else if (window.mcpMobile && typeof window.mcpMobile.checkForAppUpdate === "function") {
+          window.mcpMobile.checkForAppUpdate(true);
+        }
+      };
+      appUpdateBarBtn.onclick = function () {
+        if (window.mcpMobile && typeof window.mcpMobile.startAppUpdate === "function") {
+          window.mcpMobile.startAppUpdate();
+        }
+      };
+      appUpdateBarClose.onclick = function () {
+        if (window.mcpMobile && typeof window.mcpMobile.dismissAppUpdate === "function") {
+          window.mcpMobile.dismissAppUpdate();
+        } else {
+          appUpdateBar.classList.remove("is-visible");
+        }
+      };
+
+      try {
+        if (window.mcpMobile && typeof window.mcpMobile.getAppUpdateStateJson === "function") {
+          renderAppUpdateState(JSON.parse(String(window.mcpMobile.getAppUpdateStateJson() || "{}")));
+        } else {
+          renderAppUpdateState({});
+        }
+      } catch (_) {
+        renderAppUpdateState({});
+      }
 
       window.__lmcpHandleNativeBack = function () {
         if (backChatBtn.style.display !== "none") {

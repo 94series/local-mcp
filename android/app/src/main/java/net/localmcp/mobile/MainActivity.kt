@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private lateinit var deviceStore: SecureDeviceStore
     private lateinit var lanDiscovery: LanDiscoveryManager
     private lateinit var notificationHelper: NotificationHelper
+    private lateinit var appUpdater: AppUpdater
     private lateinit var assetLoader: WebViewAssetLoader
 
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -129,6 +130,44 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 dispatchJsCall("window.__lmcpOnLanPeersUpdated", peersJson)
             }
         }
+        appUpdater = AppUpdater(
+            context = this,
+            deviceStore = deviceStore,
+            onStateChanged = { stateJson ->
+                runOnUiThread {
+                    if (::webView.isInitialized) {
+                        dispatchJsCall("window.__lmcpOnAppUpdateState", stateJson)
+                    }
+                }
+            },
+            onInstallIntentReady = { installIntent ->
+                runOnUiThread {
+                    try {
+                        startActivity(installIntent)
+                    } catch (_: Exception) {
+                        Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onPermissionSettingsNeeded = { settingsIntent ->
+                runOnUiThread {
+                    try {
+                        startActivity(settingsIntent)
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        } catch (_: Exception) {
+                            Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        )
         assetLoader = buildWebAssetLoader()
 
         rootContainer = FrameLayout(this).apply {
@@ -182,6 +221,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             else -> CONNECT_URL
         }
         webView.loadUrl(initialUrl)
+        webView.postDelayed({ appUpdater.checkIfDue(manual = false) }, 3000L)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -192,9 +232,11 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
     override fun onResume() {
         super.onResume()
+        appUpdater.onActivityResumed(this)
         if (wasPaused && hasLoadedInitialPage) {
             wasPaused = false
             dispatchAppResumeEvent("activity_resume")
+            appUpdater.checkIfDue(manual = false)
         }
     }
 
@@ -207,6 +249,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     override fun onDestroy() {
         unregisterNetworkResumeCallback()
         lanDiscovery.stop()
+        appUpdater.shutdown()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
         webView.removeJavascriptInterface(JS_BRIDGE_NAME)
@@ -264,7 +307,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 textZoom = 100
-                userAgentString = "$userAgentString LocalMCPAndroid/0.3.0-preview"
+                userAgentString = "$userAgentString LocalMCPAndroid/${appUpdater.currentVersionName}"
             }
 
             addJavascriptInterface(
@@ -333,6 +376,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         pendingSessionId = ""
                         dispatchJsCall("window.__lmcpOpenSessionById", sid)
                     }
+                    dispatchJsCall("window.__lmcpOnAppUpdateState", appUpdater.getStateJson())
                 }
             }
 
@@ -817,6 +861,28 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     override fun onDownloadUrl(url: String, fileName: String, mimeType: String): Boolean {
         val safeName = sanitizeFileName(fileName)
         return enqueueSystemDownload(url, safeName, mimeType.ifBlank { "application/octet-stream" })
+    }
+
+    override fun getAppVersionName(): String = appUpdater.currentVersionName
+
+    override fun getAppVersionCode(): Int = appUpdater.currentVersionCode.toInt()
+
+    override fun getUpdateChannel(): String = appUpdater.getChannel()
+
+    override fun setUpdateChannel(channel: String): String = appUpdater.setChannel(channel)
+
+    override fun getAppUpdateStateJson(): String = appUpdater.getStateJson()
+
+    override fun checkForAppUpdate(manual: Boolean) {
+        appUpdater.checkForUpdates(manual)
+    }
+
+    override fun startAppUpdate() {
+        appUpdater.startUpdate(this)
+    }
+
+    override fun dismissAppUpdate() {
+        appUpdater.dismissCurrentUpdate()
     }
 
     private fun guessMimeType(path: String): String {

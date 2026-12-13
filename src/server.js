@@ -339,7 +339,7 @@ async function route(req, res) {
     }
   } else {
     const isMobileUiCrossOriginRequest =
-      url.pathname.startsWith("/api/ui/") &&
+      (url.pathname.startsWith("/api/ui/") || url.pathname.startsWith("/api/mobile/")) &&
       (req.method === "OPTIONS" ||
         isTrustedMobileOrigin(req.headers.origin) ||
         Boolean(auth.extractBearerToken?.(req)));
@@ -362,6 +362,7 @@ async function route(req, res) {
         url.pathname === "/assets" ||
         url.pathname.startsWith("/assets/") ||
         url.pathname.startsWith("/api/ui/") ||
+        url.pathname.startsWith("/api/mobile/") ||
         url.pathname === "/api/peers" ||
         url.pathname.startsWith("/api/peers/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
@@ -405,6 +406,7 @@ async function route(req, res) {
     url.pathname.startsWith("/remote/chat/") ||
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/") ||
+    url.pathname.startsWith("/api/mobile/") ||
     url.pathname === "/api/peers" ||
     url.pathname.startsWith("/api/peers/")
   ) {

@@ -3039,11 +3039,12 @@ function closeAllTransientMenus({ patch = true } = {}) {
     state.ringPopoverPinned = false;
     if (patch) patchRingWrapOnly({ skipHistorySync: true });
   }
-  if (state.mobileTopMenuOpen) {
+  const staleTopMenuEl = patch ? document.querySelector(".topbar-more-popover") : null;
+  if (state.mobileTopMenuOpen || staleTopMenuEl) {
     changed = true;
     state.mobileTopMenuOpen = false;
     if (patch) {
-      const menuEl = document.querySelector(".topbar-more-popover");
+      const menuEl = staleTopMenuEl || document.querySelector(".topbar-more-popover");
       if (menuEl) menuEl.remove();
       const menuBtn = document.querySelector('[data-action="toggle-topbar-menu"]');
       if (menuBtn) {
@@ -3644,6 +3645,223 @@ function renderMobileAppHandoffBarMarkup() {
   `;
 }
 
+function readInitialNativeAppUpdateState() {
+  try {
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.getAppUpdateStateJson === "function") {
+      const raw = String(bridge.getAppUpdateStateJson() || "").trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+let nativeAppUpdateState = readInitialNativeAppUpdateState();
+let lastNativeUpdateToastKey = "";
+
+function formatAppUpdateBytes(rawBytes) {
+  const bytes = Number(rawBytes || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function hasNativeAppUpdateAvailable(upd = nativeAppUpdateState) {
+  if (!upd || typeof upd !== "object") return false;
+  const st = String(upd.status || "");
+  if (st === "available" || st === "downloading" || st === "verifying" || st === "permission_required" || st === "installing") {
+    return true;
+  }
+  return Number(upd.latestVersionCode || 0) > Number(upd.currentVersionCode || 0) && st !== "idle";
+}
+
+function shouldShowMobileAppUpdateBanner(upd = nativeAppUpdateState) {
+  if (!isEmbeddedAndroidShell() || !upd || typeof upd !== "object") return false;
+  const st = String(upd.status || "idle");
+  if (st === "available") return !upd.dismissed;
+  if (st === "downloading" || st === "verifying" || st === "permission_required" || st === "installing") {
+    return true;
+  }
+  if (st === "error") {
+    const code = String(upd.errorCode || "");
+    return code === "sha256_mismatch" || code === "download_failed";
+  }
+  return false;
+}
+
+function renderMobileAppUpdateBannerMarkup() {
+  if (!shouldShowMobileAppUpdateBanner()) return "";
+  const upd = nativeAppUpdateState;
+  const wb = wbCopy();
+  const st = String(upd.status || "idle");
+  const sizeText = formatAppUpdateBytes(upd.sizeBytes);
+  const dlText = formatAppUpdateBytes(upd.downloadedBytes);
+  const pct = Math.max(0, Math.min(100, Number(upd.progress || 0)));
+  let label = "";
+  let isError = false;
+  let showAction = false;
+  let showClose = false;
+  let showProgress = false;
+
+  if (st === "available") {
+    const verSuffix = sizeText ? ` (${sizeText})` : upd.latestVersionName ? ` (v${upd.latestVersionName})` : "";
+    label = `${wb.appUpdateAvailable || "Update available"}${verSuffix}`;
+    showAction = true;
+    showClose = true;
+  } else if (st === "downloading") {
+    const detail = sizeText && dlText ? ` (${dlText}/${sizeText})` : "";
+    label = `${wb.appUpdateDownloading || "Downloading"} ${pct}%${detail}`;
+    showProgress = true;
+  } else if (st === "verifying") {
+    label = wb.appUpdateVerifying || "Verifying SHA-256...";
+    showProgress = true;
+  } else if (st === "permission_required") {
+    label = wb.appUpdatePermRequired || "Allow unknown app installs, then return to continue";
+    showClose = true;
+  } else if (st === "installing") {
+    label = wb.appUpdateInstalling || "Opening installer...";
+    showAction = true;
+    showClose = true;
+  } else if (st === "error") {
+    isError = true;
+    label =
+      upd.errorCode === "sha256_mismatch"
+        ? wb.appUpdateShaMismatch || "APK SHA-256 mismatch; file deleted"
+        : wb.appUpdateFailed || "Update failed; tap to retry";
+    showAction = Number(upd.latestVersionCode || 0) > Number(upd.currentVersionCode || 0);
+    showClose = true;
+  }
+
+  return `
+    <div class="mobile-app-update-bar${isError ? " is-error" : ""}" role="status" aria-live="polite">
+      <div class="mobile-app-update-main">
+        ${ICONS.download}
+        <span class="mobile-app-update-text">${esc(label)}</span>
+      </div>
+      <div class="mobile-app-update-ops">
+        ${
+          showAction
+            ? `<button type="button" class="btn btn-gold mobile-app-update-cta" data-action="start-app-update">${esc(wb.appUpdateNow || "Update")}</button>`
+            : ""
+        }
+        ${
+          showClose
+            ? `<button type="button" class="btn btn-icon mobile-app-update-close" data-action="dismiss-app-update" aria-label="${esc(UI_COPY.actions?.close || "Close")}">${ICONS.close}</button>`
+            : ""
+        }
+      </div>
+      ${showProgress ? `<div class="mobile-app-update-progress" style="width:${st === "verifying" ? 100 : pct}%"></div>` : ""}
+    </div>
+  `;
+}
+
+function renderMobileMoreUpdateItemsMarkup() {
+  if (!isEmbeddedAndroidShell()) return "";
+  const wb = wbCopy();
+  const upd = nativeAppUpdateState || readInitialNativeAppUpdateState() || {};
+  const bridge = getMobileBridge();
+  const st = String(upd.status || "idle");
+  const curVer =
+    String(upd.currentVersionName || "").trim() ||
+    (bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "") : "");
+  const channel =
+    String(upd.channel || "").trim() ||
+    (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "preview") : "preview");
+  const isAvailable =
+    Number(upd.latestVersionCode || 0) > Number(upd.currentVersionCode || 0) &&
+    (st === "available" || st === "installing" || st === "permission_required" || st === "error");
+  const isBusy = st === "checking" || st === "downloading" || st === "verifying";
+  const sizeText = formatAppUpdateBytes(upd.sizeBytes);
+  const actionName = isAvailable ? "start-app-update" : "check-app-update";
+  const mainLabel = isAvailable
+    ? `${wb.appUpdateNow || "Update"}${sizeText ? ` (${sizeText})` : ""}`
+    : st === "downloading"
+      ? `${wb.appUpdateDownloading || "Downloading"} ${Math.max(0, Math.min(100, Number(upd.progress || 0)))}%`
+      : st === "verifying"
+        ? wb.appUpdateVerifying || "Verifying SHA-256..."
+        : st === "checking"
+          ? wb.appUpdateChecking || "Checking..."
+          : wb.appUpdateCheck || "Check for Updates";
+  const metaLabel = isAvailable
+    ? `v${upd.latestVersionName || ""}`
+    : curVer
+      ? `v${curVer}`
+      : "";
+  const channelLabel =
+    channel === "stable" ? wb.appUpdateChannelStable || "Stable" : wb.appUpdateChannelPreview || "Preview";
+
+  return `
+    <button type="button" class="topbar-more-item${isAvailable ? " is-update-ready" : ""}" data-action="${actionName}"${isBusy ? " disabled" : ""}>
+      <span class="topbar-more-item-main">${ICONS.download}<span>${esc(mainLabel)}</span></span>
+      ${metaLabel ? `<span class="topbar-more-item-meta">${esc(metaLabel)}</span>` : ""}
+    </button>
+    <button type="button" class="topbar-more-item" data-action="toggle-app-update-channel"${isBusy ? " disabled" : ""}>
+      <span class="topbar-more-item-main">${ICONS.gitBranch}<span>${esc(wb.appUpdateChannelLabel || "Update Channel")}</span></span>
+      <span class="topbar-more-item-meta">${esc(channelLabel)}</span>
+    </button>
+  `;
+}
+
+function patchMobileAppUpdateSlot() {
+  if (typeof document === "undefined") return;
+  const slot = document.getElementById("mobile-app-update-slot");
+  if (slot) {
+    slot.innerHTML = renderMobileAppUpdateBannerMarkup();
+  }
+  const moreSlot = document.getElementById("topbar-more-update-slot");
+  if (moreSlot) {
+    moreSlot.innerHTML = renderMobileMoreUpdateItemsMarkup();
+  }
+  const moreBtn = document.querySelector(".topbar-more-btn");
+  if (moreBtn) {
+    moreBtn.classList.toggle("has-update-dot", Boolean(isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable()));
+  }
+}
+
+function applyNativeAppUpdateState(rawInput) {
+  let parsed = null;
+  if (rawInput && typeof rawInput === "object") {
+    parsed = rawInput;
+  } else {
+    try {
+      parsed = JSON.parse(String(rawInput || ""));
+    } catch {
+      return;
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return;
+  nativeAppUpdateState = parsed;
+  patchMobileAppUpdateSlot();
+
+  const wb = wbCopy();
+  const st = String(parsed.status || "");
+  const toastKey = `${st}:${parsed.channel || ""}:${parsed.latestVersionCode || 0}:${parsed.errorCode || ""}:${parsed.manual ? 1 : 0}`;
+  if (toastKey === lastNativeUpdateToastKey) return;
+
+  if (st === "up_to_date" && parsed.manual) {
+    lastNativeUpdateToastKey = toastKey;
+    pushToast(wb.appUpdateUpToDate || "Already up to date");
+  } else if (st === "permission_required") {
+    lastNativeUpdateToastKey = toastKey;
+    pushToast(wb.appUpdatePermRequired || "Allow unknown app installs, then return to continue");
+  } else if (st === "error") {
+    const code = String(parsed.errorCode || "");
+    if (code === "sha256_mismatch") {
+      lastNativeUpdateToastKey = toastKey;
+      pushToast(wb.appUpdateShaMismatch || "APK SHA-256 mismatch; file deleted", "error");
+    } else if (code === "not_found" && parsed.manual) {
+      lastNativeUpdateToastKey = toastKey;
+      pushToast(wb.appUpdateChannelEmpty || "No release available in this channel yet", "error");
+    } else if (parsed.manual || code === "download_failed") {
+      lastNativeUpdateToastKey = toastKey;
+      pushToast(wb.appUpdateFailed || "Update failed; tap to retry", "error");
+    }
+  }
+}
+
 if (typeof window !== "undefined") {
   window.__lmcpHandleNativeBack = () => {
     if (hasAnyOpenMenu() && closeAllTransientMenus({ patch: true })) {
@@ -3693,6 +3911,7 @@ if (typeof window !== "undefined") {
     return true;
   };
   window.__lmcpOpenRemoteChatUrl = (rawTarget) => openRemoteChatByUrlOrTarget(rawTarget);
+  window.__lmcpOnAppUpdateState = (rawState) => applyNativeAppUpdateState(rawState);
 }
 
 function matchSessionForRoute(route, sessions) {
@@ -14452,7 +14671,7 @@ function render({ skipHistorySync = false } = {}) {
           <div class="topbar-menu-wrap" data-combo-root="topbar-more">
             <button
               type="button"
-              class="btn btn-icon topbar-more-btn${state.mobileTopMenuOpen ? " is-open" : ""}"
+              class="btn btn-icon topbar-more-btn${state.mobileTopMenuOpen ? " is-open" : ""}${isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable() ? " has-update-dot" : ""}"
               data-action="toggle-topbar-menu"
               title="${esc(wb.moreMenuLabel || "More")}"
               aria-label="${esc(wb.moreMenuLabel || "More")}"
@@ -14483,7 +14702,8 @@ function render({ skipHistorySync = false } = {}) {
                       isEmbeddedAndroidShell()
                         ? `<button type="button" class="topbar-more-item" data-action="open-mobile-connect">
                             <span class="topbar-more-item-main">${ICONS.laptop}<span>${esc(wb.peers?.manageBtn || "Devices")}</span></span>
-                          </button>`
+                          </button>
+                          <div id="topbar-more-update-slot">${renderMobileMoreUpdateItemsMarkup()}</div>`
                         : ""
                     }
                     ${renderThemeToggleButton({ variant: "menu" })}
@@ -14503,6 +14723,7 @@ function render({ skipHistorySync = false } = {}) {
           </div>
         </div>
       </header>
+      <div id="mobile-app-update-slot">${renderMobileAppUpdateBannerMarkup()}</div>
 
       <div id="cockpit-body" class="${bodyClasses}" style="--left-w:${getEffectivePaneWidths().left}px;--right-w:${getEffectivePaneWidths().right}px;">
         <div class="drawer-backdrop" data-action="close-drawers"></div>
@@ -15011,6 +15232,55 @@ document.addEventListener("click", async (e) => {
   if (action === "open-mobile-connect") {
     closeAllTransientMenus({ patch: true });
     openMobileConnectScreen("switch");
+    return;
+  }
+
+  if (action === "check-app-update") {
+    closeAllTransientMenus({ patch: true });
+    const bridge = getMobileBridge();
+    lastNativeUpdateToastKey = "";
+    if (bridge && typeof bridge.checkForAppUpdate === "function") {
+      bridge.checkForAppUpdate(true);
+    }
+    return;
+  }
+
+  if (action === "start-app-update") {
+    closeAllTransientMenus({ patch: true });
+    const bridge = getMobileBridge();
+    lastNativeUpdateToastKey = "";
+    if (bridge && typeof bridge.startAppUpdate === "function") {
+      bridge.startAppUpdate();
+    }
+    return;
+  }
+
+  if (action === "dismiss-app-update") {
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.dismissAppUpdate === "function") {
+      bridge.dismissAppUpdate();
+    } else if (nativeAppUpdateState) {
+      nativeAppUpdateState = { ...nativeAppUpdateState, dismissed: true };
+      patchMobileAppUpdateSlot();
+    }
+    return;
+  }
+
+  if (action === "toggle-app-update-channel") {
+    closeAllTransientMenus({ patch: true });
+    const bridge = getMobileBridge();
+    const cur =
+      String(nativeAppUpdateState?.channel || "").trim() ||
+      (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "preview") : "preview");
+    const next = cur === "stable" ? "preview" : "stable";
+    lastNativeUpdateToastKey = "";
+    if (bridge && typeof bridge.setUpdateChannel === "function") {
+      bridge.setUpdateChannel(next);
+    }
+    const wb = wbCopy();
+    const label = next === "stable" ? wb.appUpdateChannelStable || "Stable" : wb.appUpdateChannelPreview || "Preview";
+    pushToast(`${wb.appUpdateChannelSwitched || "Update channel: "}${label}`);
+    patchMobileAppUpdateSlot();
     return;
   }
 

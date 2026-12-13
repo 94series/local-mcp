@@ -21,13 +21,48 @@ class MobileBridge(
         fun getSafeInsetsJson(): String
         fun onSaveBase64Download(base64Data: String, fileName: String, mimeType: String): Boolean
         fun onDownloadUrl(url: String, fileName: String, mimeType: String): Boolean
+        fun getAppVersionName(): String
+        fun getAppVersionCode(): Int
+        fun getUpdateChannel(): String
+        fun setUpdateChannel(channel: String): String
+        fun getAppUpdateStateJson(): String
+        fun checkForAppUpdate(manual: Boolean)
+        fun startAppUpdate()
+        fun dismissAppUpdate()
     }
 
     @JavascriptInterface
     fun getPlatform(): String = "android"
 
     @JavascriptInterface
-    fun getAppVersion(): String = "0.3.0-preview"
+    fun getAppVersion(): String = host.getAppVersionName()
+
+    @JavascriptInterface
+    fun getAppVersionCode(): Int = host.getAppVersionCode()
+
+    @JavascriptInterface
+    fun getUpdateChannel(): String = host.getUpdateChannel()
+
+    @JavascriptInterface
+    fun setUpdateChannel(channel: String): String = host.setUpdateChannel(channel)
+
+    @JavascriptInterface
+    fun getAppUpdateStateJson(): String = host.getAppUpdateStateJson()
+
+    @JavascriptInterface
+    fun checkForAppUpdate(manual: Boolean) {
+        host.checkForAppUpdate(manual)
+    }
+
+    @JavascriptInterface
+    fun startAppUpdate() {
+        host.startAppUpdate()
+    }
+
+    @JavascriptInterface
+    fun dismissAppUpdate() {
+        host.dismissAppUpdate()
+    }
 
     @JavascriptInterface
     fun getApiBaseUrl(): String = deviceStore.getActiveDevice()?.origin ?: ""

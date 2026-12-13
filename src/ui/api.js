@@ -27,6 +27,10 @@ import { renderJoinPageHtml } from "../core/join-page.js";
 import { renderPortalPageHtml } from "../core/portal-page.js";
 import { corsHeaders } from "../core/protocol.js";
 import { extractRequestOrigin } from "../core/remote-links.js";
+import {
+  createAndroidUpdateProxy,
+  normalizeAndroidUpdateChannel,
+} from "../core/android-update-proxy.js";
 import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
 import {
@@ -77,7 +81,7 @@ const UI_CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const UI_CORS_ALLOW_HEADERS =
   "Content-Type, Authorization, Accept, X-LocalMCP-Client, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token";
 const UI_CORS_EXPOSE_HEADERS =
-  "X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
+  "X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-LocalMCP-Apk-Sha256, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
@@ -408,7 +412,9 @@ export function createUiRouter({
   webrtc = {},
   now = () => Date.now(),
   resolvePeerCredential = null,
+  androidUpdateProxy: providedAndroidUpdateProxy = null,
 }) {
+  const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
   const wsTickets = new Map();
   const sseClients = new Map();
@@ -1758,7 +1764,7 @@ export function createUiRouter({
       return peersRouter.handle(req, res, url);
     }
 
-    if (!pathname.startsWith("/api/ui/")) return false;
+    if (!pathname.startsWith("/api/ui/") && !pathname.startsWith("/api/mobile/")) return false;
 
     res._lmcpUiCorsManaged = true;
     res._lmcpUiHeaders = {};
@@ -2087,6 +2093,83 @@ export function createUiRouter({
         { ...SECURITY_HEADERS, "Cache-Control": "no-store" },
         req
       );
+      return true;
+    }
+
+    if (pathname === "/api/mobile/update-manifest" || pathname === "/api/mobile/update-apk") {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        sendJson(
+          res,
+          405,
+          { ok: false, error: "Method Not Allowed" },
+          { ...SECURITY_HEADERS, Allow: "GET, HEAD, OPTIONS" }
+        );
+        return true;
+      }
+      const channel = normalizeAndroidUpdateChannel(url.searchParams.get("channel"));
+      if (!channel) {
+        sendJson(
+          res,
+          400,
+          { ok: false, code: "INVALID_CHANNEL", error: "Invalid update channel; expected preview or stable." },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+        return true;
+      }
+      if (pathname === "/api/mobile/update-manifest") {
+        try {
+          const bypassCache = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+          const manifest = await androidUpdateProxy.fetchManifest(channel, { bypassCache });
+          if (req.method === "HEAD") {
+            const payload = Buffer.from(JSON.stringify(manifest), "utf8");
+            res.writeHead(200, {
+              ...(res._lmcpUiHeaders || {}),
+              ...SECURITY_HEADERS,
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(payload.length),
+              "Cache-Control": "no-store",
+            });
+            res.end();
+            return true;
+          }
+          sendJson(res, 200, manifest, { ...SECURITY_HEADERS, "Cache-Control": "no-store" });
+        } catch (err) {
+          const status = Number(err?.statusCode) || 502;
+          sendJson(
+            res,
+            status,
+            { ok: false, code: err?.code || "UPSTREAM_ERROR", error: err?.message || "Failed to fetch update manifest" },
+            { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+          );
+        }
+        return true;
+      }
+      try {
+        const apk = await androidUpdateProxy.fetchApk(channel);
+        const headers = {
+          ...(res._lmcpUiHeaders || {}),
+          ...SECURITY_HEADERS,
+          "Content-Type": "application/vnd.android.package-archive",
+          "Content-Disposition": `attachment; filename="${apk.apkName}"`,
+          "Content-Length": String(apk.buffer.length),
+          "Cache-Control": "no-store",
+          "X-LocalMCP-Apk-Sha256": apk.sha256,
+        };
+        res.writeHead(200, headers);
+        if (req.method === "HEAD") {
+          res.end();
+        } else {
+          res.end(apk.buffer);
+        }
+      } catch (err) {
+        const status = Number(err?.statusCode) || 502;
+        sendJson(
+          res,
+          status,
+          { ok: false, code: err?.code || "UPSTREAM_ERROR", error: err?.message || "Failed to fetch update APK" },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+      }
       return true;
     }
 

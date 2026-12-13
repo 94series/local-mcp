@@ -424,6 +424,112 @@ button {
   display: none;
 }
 
+.mobile-app-update-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 5px var(--edge-x, 12px);
+  background: var(--card);
+  border-bottom: 1px solid var(--gold);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.35;
+  flex-shrink: 0;
+  z-index: 15;
+}
+
+.mobile-app-update-bar.is-error {
+  border-bottom-color: var(--err);
+}
+
+.mobile-app-update-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mobile-app-update-main svg {
+  width: 14px;
+  height: 14px;
+  color: var(--gold);
+  flex-shrink: 0;
+}
+
+.mobile-app-update-bar.is-error .mobile-app-update-main svg {
+  color: var(--err);
+}
+
+.mobile-app-update-text {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-app-update-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mobile-app-update-cta {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 2px;
+}
+
+.mobile-app-update-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 2px;
+}
+
+.mobile-app-update-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--gold);
+  transition: width 120ms linear;
+}
+
+.topbar-more-btn.has-update-dot {
+  position: relative;
+}
+
+.topbar-more-btn.has-update-dot::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gold);
+}
+
+.topbar-more-item.is-update-ready {
+  color: var(--gold);
+}
+
+.topbar-more-item-meta {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
 .app-install-modal {
   max-width: 420px;
 }
