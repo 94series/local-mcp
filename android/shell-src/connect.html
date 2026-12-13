@@ -473,6 +473,7 @@
             invalidInput: "请输入有效的 HTTPS 公网地址、局域网 HTTP 地址或 localmcp:// 链接",
             publicHttpBlocked: "公网地址必须使用 HTTPS",
             authNeedKey: "请输入访问密钥后重试",
+            needKeyForSession: "已识别目标会话，请输入访问密钥以配对并直达",
             loginFailed: "连接或认证失败：",
             expiredHint: "登录凭证已失效，请重新验证访问密钥",
             scannedReady: "已识别二维码，正在连接...",
@@ -493,6 +494,7 @@
             invalidInput: "有効なHTTPS URL、LAN HTTP URL、または localmcp:// を入力してください",
             publicHttpBlocked: "外部アドレスは HTTPS が必須です",
             authNeedKey: "アクセスキーを入力してください",
+            needKeyForSession: "対象セッションを検出しました。アクセスキーを入力して接続してください",
             loginFailed: "接続エラー: ",
             expiredHint: "セッションが期限切れです。再認証してください",
             scannedReady: "QRコードを読み取りました",
@@ -512,6 +514,7 @@
             invalidInput: "Enter a valid HTTPS URL, private LAN HTTP URL, or localmcp:// link",
             publicHttpBlocked: "Public hosts require HTTPS",
             authNeedKey: "Secret key required",
+            needKeyForSession: "Session target detected; enter secret key to pair and open",
             loginFailed: "Connection failed: ",
             expiredHint: "Session expired, please authenticate again",
             scannedReady: "QR scanned, connecting...",
@@ -570,6 +573,104 @@
         }
       }
 
+      var PENDING_ROUTE_STORAGE_KEY = "lmcp_connect_pending_route";
+      var pendingTargetRoute = null;
+
+      function safeDecodeSeg(raw) {
+        try {
+          return decodeURIComponent(String(raw || ""));
+        } catch (_) {
+          return String(raw || "");
+        }
+      }
+
+      function stripEnginePrefix(engine, sid) {
+        var eng = String(engine || "").trim().toLowerCase();
+        var clean = String(sid || "").trim();
+        if (eng && clean.indexOf(eng + ":") === 0) {
+          return clean.slice(eng.length + 1);
+        }
+        return clean;
+      }
+
+      function parseRemoteChatPathname(pathname) {
+        var clean = String(pathname || "").replace(/\/+$/, "");
+        var m = clean.match(/^\/remote\/chat\/([^/]+)\/([^/]+)\/session\/([^/]+)$/i);
+        if (m) {
+          var eng = safeDecodeSeg(m[2]).trim().toLowerCase();
+          return {
+            matched: true,
+            deviceId: safeDecodeSeg(m[1]).trim(),
+            engine: eng,
+            sessionId: stripEnginePrefix(eng, safeDecodeSeg(m[3]).trim()),
+          };
+        }
+        m = clean.match(/^\/remote\/chat\/([^/]+)\/session\/?([^/]+)$/i);
+        if (m) {
+          var eng2 = safeDecodeSeg(m[1]).trim().toLowerCase();
+          return {
+            matched: true,
+            deviceId: "",
+            engine: eng2,
+            sessionId: stripEnginePrefix(eng2, safeDecodeSeg(m[2]).trim()),
+          };
+        }
+        m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
+        if (m) {
+          return {
+            matched: true,
+            deviceId: safeDecodeSeg(m[1]).trim(),
+            engine: "",
+            sessionId: "",
+          };
+        }
+        return { matched: clean === "/remote/chat", deviceId: "", engine: "", sessionId: "" };
+      }
+
+      function buildTargetChatPath(deviceId, engine, sessionId) {
+        var dev = String(deviceId || "").trim();
+        var eng = String(engine || "").trim().toLowerCase();
+        var sid = stripEnginePrefix(eng, sessionId);
+        var base = dev ? "/remote/chat/" + encodeURIComponent(dev) : "/remote/chat";
+        if (eng && sid) {
+          return base + "/" + encodeURIComponent(eng) + "/session/" + encodeURIComponent(sid);
+        }
+        return base;
+      }
+
+      function readStoredPendingRoute() {
+        try {
+          if (window.mcpMobile && typeof window.mcpMobile.peekPendingRouteJson === "function") {
+            var nativeRaw = String(window.mcpMobile.peekPendingRouteJson() || "").trim();
+            if (nativeRaw) {
+              var nativeObj = JSON.parse(nativeRaw);
+              if (nativeObj && typeof nativeObj === "object") return nativeObj;
+            }
+          }
+        } catch (_) {}
+        try {
+          var raw = sessionStorage.getItem(PENDING_ROUTE_STORAGE_KEY);
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") return parsed;
+          }
+        } catch (_) {}
+        return null;
+      }
+
+      function savePendingTargetRoute(route) {
+        pendingTargetRoute = route && typeof route === "object" ? route : null;
+        try {
+          if (pendingTargetRoute) {
+            sessionStorage.setItem(PENDING_ROUTE_STORAGE_KEY, JSON.stringify(pendingTargetRoute));
+          } else {
+            sessionStorage.removeItem(PENDING_ROUTE_STORAGE_KEY);
+          }
+        } catch (_) {}
+      }
+
+      pendingTargetRoute = readStoredPendingRoute();
+
       function parseConnectInput(rawEndpoint, rawKey) {
         var raw = String(rawEndpoint || "").trim();
         var manualKey = String(rawKey || "").trim();
@@ -578,6 +679,40 @@
         if (/^localmcp:\/\//i.test(raw)) {
           try {
             var pu = new URL(raw);
+            var hostAction = String(pu.hostname || "").toLowerCase();
+            if (hostAction === "open" || hostAction === "session" || hostAction === "chat") {
+              var wrappedUrl = String(pu.searchParams.get("url") || "").trim();
+              var nested = wrappedUrl ? parseConnectInput(wrappedUrl, manualKey) : null;
+              if (nested && !nested.error) {
+                var extraTok = String(pu.searchParams.get("token") || "").trim();
+                var extraDev = String(pu.searchParams.get("deviceId") || pu.searchParams.get("device_id") || "").trim();
+                var extraEng = String(pu.searchParams.get("engine") || "").trim().toLowerCase();
+                var extraSid = stripEnginePrefix(
+                  extraEng || nested.engine,
+                  String(pu.searchParams.get("sessionId") || pu.searchParams.get("session_id") || "").trim()
+                );
+                nested.token = nested.token || extraTok;
+                if (extraDev) nested.deviceId = extraDev;
+                if (extraEng) nested.engine = extraEng;
+                if (extraSid) nested.sessionId = extraSid;
+                return nested;
+              }
+              var directOriginRaw = String(pu.searchParams.get("origin") || "").trim();
+              if (directOriginRaw) {
+                var directBase = parseConnectInput(directOriginRaw, manualKey);
+                if (directBase && !directBase.error) {
+                  var dEng = String(pu.searchParams.get("engine") || "").trim().toLowerCase();
+                  directBase.deviceId = String(pu.searchParams.get("deviceId") || pu.searchParams.get("device_id") || "").trim();
+                  directBase.engine = dEng;
+                  directBase.sessionId = stripEnginePrefix(
+                    dEng,
+                    String(pu.searchParams.get("sessionId") || pu.searchParams.get("session_id") || "").trim()
+                  );
+                  directBase.token = String(pu.searchParams.get("token") || "").trim();
+                  return directBase;
+                }
+              }
+            }
             var payload = {};
             var seg = pu.pathname.replace(/^\/+/, "");
             if (seg) {
@@ -612,13 +747,20 @@
             if (!candidate) return { error: T.invalidInput };
             var u = new URL(candidate);
             if (u.protocol === "http:" && !isPrivateHost(u.hostname)) return { error: T.publicHttpBlocked };
+            var chatSegs = parseRemoteChatPathname(u.pathname);
             return {
               origin: u.origin,
               publicUrl: u.protocol === "https:" ? u.origin : "",
               lanCandidates: lanCandidates,
               secretKey: manualKey || String(payload.key || payload.secret || ""),
-              inviteToken: String(payload.token || payload.inviteToken || payload.code || ""),
-              deviceId: String(payload.deviceId || payload.hubId || ""),
+              token: String(payload.token || ""),
+              inviteToken: String(payload.inviteToken || payload.code || ""),
+              deviceId: String(payload.deviceId || payload.hubId || chatSegs.deviceId || ""),
+              engine: String(payload.engine || chatSegs.engine || "").toLowerCase(),
+              sessionId: stripEnginePrefix(
+                String(payload.engine || chatSegs.engine || ""),
+                String(payload.sessionId || chatSegs.sessionId || "")
+              ),
               alias: String(payload.name || payload.displayName || payload.serverName || u.host),
             };
           } catch (_) {
@@ -638,19 +780,25 @@
           var extractedKey =
             manualKey ||
             parsed.searchParams.get("secret-key") ||
+            parsed.searchParams.get("secret_key") ||
             parsed.searchParams.get("key") ||
             "";
           if (!extractedKey && parsed.hash) {
             var hm = parsed.hash.match(/(?:^|[#&])k=([^&]+)/);
             if (hm) extractedKey = decodeURIComponent(hm[1]);
           }
+          var extractedToken = String(parsed.searchParams.get("token") || "").trim();
+          var pathSegs = parseRemoteChatPathname(parsed.pathname);
           return {
             origin: parsed.origin,
             publicUrl: parsed.protocol === "https:" ? parsed.origin : "",
             lanCandidates: parsed.protocol === "http:" ? [parsed.origin] : [],
             secretKey: extractedKey,
+            token: extractedToken,
             inviteToken: "",
-            deviceId: "",
+            deviceId: pathSegs.deviceId || "",
+            engine: pathSegs.engine || "",
+            sessionId: pathSegs.sessionId || "",
             alias: parsed.host,
           };
         } catch (_) {
@@ -682,6 +830,14 @@
           showStatus(parsed.error, "error");
           return;
         }
+        if (parsed.engine && parsed.sessionId) {
+          savePendingTargetRoute({
+            origin: parsed.origin,
+            deviceId: parsed.deviceId || "",
+            engine: parsed.engine,
+            sessionId: parsed.sessionId,
+          });
+        }
         connectBtn.disabled = true;
         document.getElementById("txt-connect").textContent = T.connecting;
         try {
@@ -706,6 +862,22 @@
             token = String(loginData.token || loginRes.headers.get("x-localmcp-renewed-token") || "");
             if (loginData.deviceId) deviceId = String(loginData.deviceId);
             if (loginData.serverName) alias = String(loginData.serverName);
+          } else if (parsed.token) {
+            var tokCheckRes = await fetch(chosenOrigin + "/api/ui/session-check", {
+              method: "GET",
+              credentials: "omit",
+              headers: { Authorization: "Bearer " + parsed.token },
+            });
+            var tokCheckData = await tokCheckRes.json().catch(function () { return {}; });
+            if (!tokCheckRes.ok || !tokCheckData.authenticated) {
+              endpointInput.value = chosenOrigin;
+              showStatus(pendingTargetRoute && pendingTargetRoute.engine ? T.needKeyForSession : T.authNeedKey, "error");
+              keyInput.focus();
+              return;
+            }
+            token = String(tokCheckRes.headers.get("x-localmcp-renewed-token") || parsed.token);
+            if (tokCheckData.deviceId) deviceId = String(tokCheckData.deviceId);
+            if (tokCheckData.serverName) alias = String(tokCheckData.serverName);
           } else {
             var checkRes = await fetch(chosenOrigin + "/api/ui/session-check", {
               method: "GET",
@@ -718,14 +890,16 @@
             if (checkData.deviceId) deviceId = String(checkData.deviceId);
             if (checkData.serverName) alias = String(checkData.serverName);
             if (!checkData.authenticated) {
-              showStatus(T.authNeedKey, "error");
+              endpointInput.value = chosenOrigin;
+              showStatus(pendingTargetRoute && pendingTargetRoute.engine ? T.needKeyForSession : T.authNeedKey, "error");
               keyInput.focus();
               return;
             }
           }
 
+          var resolvedDeviceId = deviceId || ("dev_" + chosenOrigin.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 32));
           var record = {
-            deviceId: deviceId || ("dev_" + chosenOrigin.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 32)),
+            deviceId: resolvedDeviceId,
             alias: alias || new URL(chosenOrigin).host,
             origin: chosenOrigin,
             publicUrl: parsed.publicUrl || (chosenOrigin.startsWith("https://") ? chosenOrigin : ""),
@@ -738,8 +912,42 @@
           if (window.mcpMobile && typeof window.mcpMobile.saveAndConnectDevice === "function") {
             window.mcpMobile.saveAndConnectDevice(JSON.stringify(record));
           }
+
+          var targetRoute = null;
+          if (parsed.engine && parsed.sessionId) {
+            targetRoute = {
+              origin: chosenOrigin,
+              deviceId: resolvedDeviceId,
+              engine: parsed.engine,
+              sessionId: parsed.sessionId,
+            };
+          } else if (pendingTargetRoute && pendingTargetRoute.engine && pendingTargetRoute.sessionId) {
+            targetRoute = {
+              origin: chosenOrigin,
+              deviceId: resolvedDeviceId,
+              engine: pendingTargetRoute.engine,
+              sessionId: pendingTargetRoute.sessionId,
+            };
+          }
+          savePendingTargetRoute(null);
+          var nextPath = targetRoute
+            ? buildTargetChatPath(targetRoute.deviceId, targetRoute.engine, targetRoute.sessionId)
+            : buildTargetChatPath(resolvedDeviceId, "", "");
+          if (targetRoute && window.mcpMobile && typeof window.mcpMobile.setPendingRouteJson === "function") {
+            window.mcpMobile.setPendingRouteJson(
+              JSON.stringify({
+                origin: chosenOrigin,
+                deviceId: targetRoute.deviceId,
+                engine: targetRoute.engine,
+                sessionId: targetRoute.sessionId,
+                path: nextPath,
+                url: chosenOrigin + nextPath,
+              })
+            );
+          }
+
           stopDiscovery();
-          window.location.replace("/remote/chat");
+          window.location.replace(nextPath);
         } catch (err) {
           showStatus(T.loginFailed + String(err && err.message ? err.message : err), "error");
         } finally {
@@ -922,11 +1130,28 @@
         void performConnect(clean, keyInput.value);
       };
 
-      window.__lmcpOnDeepLink = function (uri) {
-        var clean = String(uri || "").trim();
+      function handleIncomingDeepLinkInput(rawUri) {
+        var clean = String(rawUri || "").trim();
         if (!clean) return;
-        endpointInput.value = clean;
+        var parsed = parseConnectInput(clean, "");
+        if (parsed && !parsed.error && parsed.origin) {
+          if (parsed.engine && parsed.sessionId) {
+            savePendingTargetRoute({
+              origin: parsed.origin,
+              deviceId: parsed.deviceId || "",
+              engine: parsed.engine,
+              sessionId: parsed.sessionId,
+            });
+          }
+          endpointInput.value = parsed.secretKey || parsed.token ? clean : parsed.origin;
+        } else {
+          endpointInput.value = clean;
+        }
         void performConnect(clean, keyInput.value);
+      }
+
+      window.__lmcpOnDeepLink = function (uri) {
+        handleIncomingDeepLinkInput(uri);
       };
 
       window.__lmcpOnLanPeersUpdated = function (jsonText) {
@@ -963,8 +1188,7 @@
         if (window.mcpMobile && typeof window.mcpMobile.consumePendingDeepLink === "function") {
           var pending = String(window.mcpMobile.consumePendingDeepLink() || "").trim();
           if (pending) {
-            endpointInput.value = pending;
-            void performConnect(pending, "");
+            handleIncomingDeepLinkInput(pending);
           }
         }
       } catch (_) {}

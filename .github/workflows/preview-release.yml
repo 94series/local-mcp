@@ -139,7 +139,7 @@ jobs:
           set -euo pipefail
           KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-release.jks"
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
             echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
             echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
             echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
@@ -172,6 +172,8 @@ jobs:
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Verify APK size (< 8MB), signature & SHA-256
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
         run: |
           set -euo pipefail
           mkdir -p release-out
@@ -198,8 +200,19 @@ jobs:
           fi
 
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "${APKSIGNER}" ]; then
-            "${APKSIGNER}" verify --print-certs "${OUT_APK}"
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found under Android SDK build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT=$("${APKSIGNER}" verify --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ "${SIGNING_MODE}" = "ci-secret" ]; then
+            EXPECTED_FP=$(node -e "import('./src/core/assetlinks.js').then(m => console.log(m.ANDROID_APP_SHA256_CERT_FINGERPRINTS[0].replace(/:/g, '').toLowerCase()))")
+            if ! printf '%s\n' "${CERT_OUT}" | grep -iFq "${EXPECTED_FP}"; then
+              echo "APK signing certificate SHA-256 mismatch! Expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+            echo "Verified official release APK signing fingerprint matches assetlinks.json (${EXPECTED_FP})."
           fi
 
           (cd release-out && sha256sum LocalMCP-android-preview.apk > SHA256SUMS-android.txt)
@@ -214,6 +227,10 @@ jobs:
             echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
             echo "- **SHA-256**: \`${SHA256}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/localmcp-release.jks"
 
       - name: Upload Android preview artifact
         uses: actions/upload-artifact@v4

@@ -15,6 +15,9 @@ class MobileBridge(
         fun onStartQrScan()
         fun onNotify(title: String, body: String, sessionId: String, kind: String)
         fun consumePendingDeepLink(): String
+        fun consumePendingRouteJson(): String
+        fun peekPendingRouteJson(): String
+        fun setPendingRouteJson(routeJson: String)
         fun getSafeInsetsJson(): String
         fun onSaveBase64Download(base64Data: String, fileName: String, mimeType: String): Boolean
         fun onDownloadUrl(url: String, fileName: String, mimeType: String): Boolean
@@ -104,6 +107,17 @@ class MobileBridge(
 
     @JavascriptInterface
     fun consumePendingDeepLink(): String = host.consumePendingDeepLink()
+
+    @JavascriptInterface
+    fun consumePendingRouteJson(): String = host.consumePendingRouteJson()
+
+    @JavascriptInterface
+    fun peekPendingRouteJson(): String = host.peekPendingRouteJson()
+
+    @JavascriptInterface
+    fun setPendingRouteJson(routeJson: String) {
+        host.setPendingRouteJson(routeJson)
+    }
 
     @JavascriptInterface
     fun getSafeInsetsJson(): String = host.getSafeInsetsJson()

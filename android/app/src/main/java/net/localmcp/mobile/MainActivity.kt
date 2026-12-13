@@ -60,6 +60,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDeepLink: String = ""
     private var pendingSessionId: String = ""
+    private var pendingRouteJson: String = ""
+    private var pendingWorkbenchUrl: String = ""
     private var lastBackExitPromptMs = 0L
     private var hasLoadedInitialPage = false
     private var wasPaused = false
@@ -171,6 +173,11 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
         val initialUrl = when {
             pendingDeepLink.isNotEmpty() -> CONNECT_URL
+            pendingWorkbenchUrl.isNotEmpty() -> {
+                val target = pendingWorkbenchUrl
+                pendingWorkbenchUrl = ""
+                target
+            }
             deviceStore.getActiveDevice() != null -> WORKBENCH_URL
             else -> CONNECT_URL
         }
@@ -295,7 +302,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     val uri = request.url ?: return false
                     val scheme = uri.scheme?.lowercase() ?: ""
                     if (scheme == "localmcp") {
-                        handleDeepLinkUri(uri.toString())
+                        handleIncomingDeepLinkUri(uri.toString(), fromNewIntent = true)
                         return true
                     }
                     if (uri.host.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)) {
@@ -315,7 +322,13 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     super.onPageFinished(view, url)
                     hasLoadedInitialPage = true
                     injectSafeAreaCssVars()
-                    if (pendingSessionId.isNotEmpty() && (url ?: "").contains("/remote/chat")) {
+                    val currentUrl = url ?: ""
+                    if (pendingRouteJson.isNotEmpty() && currentUrl.contains("/remote/chat")) {
+                        val routePayload = pendingRouteJson
+                        pendingRouteJson = ""
+                        dispatchJsCall("window.__lmcpOpenRemoteChatUrl", routePayload)
+                    }
+                    if (pendingSessionId.isNotEmpty() && currentUrl.contains("/remote/chat")) {
                         val sid = pendingSessionId
                         pendingSessionId = ""
                         dispatchJsCall("window.__lmcpOpenSessionById", sid)
@@ -570,12 +583,104 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             }
         }
         val dataUri = incoming.dataString?.trim() ?: ""
-        if (dataUri.startsWith("localmcp://", ignoreCase = true)) {
-            handleDeepLinkUri(dataUri, navigateNow = fromNewIntent)
+        if (
+            dataUri.startsWith("localmcp://", ignoreCase = true) ||
+            dataUri.startsWith("https://", ignoreCase = true) ||
+            dataUri.startsWith("http://", ignoreCase = true)
+        ) {
+            handleIncomingDeepLinkUri(dataUri, fromNewIntent = fromNewIntent)
         }
     }
 
-    private fun handleDeepLinkUri(rawUri: String, navigateNow: Boolean = true) {
+    private fun handleIncomingDeepLinkUri(rawUri: String, fromNewIntent: Boolean) {
+        val parsed = DeepLinkRouter.parse(rawUri)
+        if (parsed.kind == ParsedChatDeepLink.Kind.REMOTE_CHAT) {
+            val matched = deviceStore.findDevice(parsed.deviceId, parsed.origin)
+            if (matched != null) {
+                val targetOrigin = parsed.origin.ifBlank { matched.origin }
+                val updated = if (parsed.token.isNotBlank()) {
+                    deviceStore.upsertDevice(
+                        matched.copy(
+                            origin = targetOrigin,
+                            publicUrl = if (targetOrigin.startsWith("https://")) targetOrigin else matched.publicUrl,
+                            token = parsed.token,
+                            lastActiveAt = System.currentTimeMillis()
+                        ),
+                        setActive = true
+                    )
+                } else {
+                    deviceStore.selectDevice(matched.deviceId, targetOrigin) ?: matched
+                }
+                val routeJson = parsed.toRouteJson(
+                    resolvedDeviceId = updated.deviceId,
+                    resolvedOrigin = updated.origin
+                )
+                val targetUrl = "${EndpointPolicy.EMBEDDED_ORIGIN}${
+                    DeepLinkRouter.buildChatPath(updated.deviceId, parsed.engine, parsed.sessionId)
+                }"
+                routeToWorkbench(routeJson, targetUrl, fromNewIntent)
+                return
+            }
+
+            if (parsed.token.isNotBlank() && parsed.origin.isNotBlank()) {
+                val resolvedId = parsed.deviceId.ifBlank { DeepLinkRouter.deriveFallbackDeviceId(parsed.origin) }
+                val hostAlias = try {
+                    Uri.parse(parsed.origin).host ?: resolvedId
+                } catch (_: Exception) {
+                    resolvedId
+                }
+                val created = deviceStore.upsertDevice(
+                    DeviceRecord(
+                        deviceId = resolvedId,
+                        alias = hostAlias,
+                        origin = parsed.origin,
+                        publicUrl = if (parsed.origin.startsWith("https://")) parsed.origin else "",
+                        lanCandidates = if (parsed.origin.startsWith("http://")) listOf(parsed.origin) else emptyList(),
+                        token = parsed.token,
+                        lastActiveAt = System.currentTimeMillis()
+                    ),
+                    setActive = true
+                )
+                val routeJson = parsed.toRouteJson(
+                    resolvedDeviceId = created.deviceId,
+                    resolvedOrigin = created.origin
+                )
+                val targetUrl = "${EndpointPolicy.EMBEDDED_ORIGIN}${
+                    DeepLinkRouter.buildChatPath(created.deviceId, parsed.engine, parsed.sessionId)
+                }"
+                routeToWorkbench(routeJson, targetUrl, fromNewIntent)
+                return
+            }
+
+            pendingRouteJson = parsed.toRouteJson()
+            handleConnectDeepLinkUri(parsed.rawUri.ifBlank { rawUri }, navigateNow = fromNewIntent)
+            return
+        }
+
+        if (parsed.kind == ParsedChatDeepLink.Kind.CONNECT_PAIR || rawUri.startsWith("localmcp://", ignoreCase = true)) {
+            handleConnectDeepLinkUri(rawUri, navigateNow = fromNewIntent)
+        }
+    }
+
+    private fun routeToWorkbench(routeJson: String, embeddedTargetUrl: String, fromNewIntent: Boolean) {
+        pendingDeepLink = ""
+        if (!fromNewIntent) {
+            pendingRouteJson = routeJson
+            pendingWorkbenchUrl = embeddedTargetUrl
+            return
+        }
+        runOnUiThread {
+            if ((webView.url ?: "").contains("/remote/chat")) {
+                pendingRouteJson = ""
+                dispatchJsCall("window.__lmcpOpenRemoteChatUrl", routeJson)
+            } else {
+                pendingRouteJson = routeJson
+                webView.loadUrl(embeddedTargetUrl)
+            }
+        }
+    }
+
+    private fun handleConnectDeepLinkUri(rawUri: String, navigateNow: Boolean = true) {
         pendingDeepLink = rawUri
         if (!navigateNow) return
         runOnUiThread {
@@ -650,6 +755,18 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         val current = pendingDeepLink
         pendingDeepLink = ""
         return current
+    }
+
+    override fun consumePendingRouteJson(): String {
+        val current = pendingRouteJson
+        pendingRouteJson = ""
+        return current
+    }
+
+    override fun peekPendingRouteJson(): String = pendingRouteJson
+
+    override fun setPendingRouteJson(routeJson: String) {
+        pendingRouteJson = routeJson.trim()
     }
 
     override fun getSafeInsetsJson(): String {

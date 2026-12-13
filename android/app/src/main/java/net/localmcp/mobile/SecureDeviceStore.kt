@@ -108,6 +108,21 @@ class SecureDeviceStore(context: Context) {
         return active.toJson().toString()
     }
 
+    fun findDevice(deviceId: String = "", origin: String = ""): DeviceRecord? = synchronized(lock) {
+        val cleanId = deviceId.trim()
+        if (cleanId.isNotEmpty()) {
+            devices[cleanId]?.let { return it }
+        }
+        val normOrigin = EndpointPolicy.normalizeOrigin(origin) ?: return null
+        devices.values
+            .sortedByDescending { it.lastActiveAt }
+            .firstOrNull { dev ->
+                dev.origin.equals(normOrigin, ignoreCase = true) ||
+                    dev.publicUrl.equals(normOrigin, ignoreCase = true) ||
+                    dev.lanCandidates.any { it.equals(normOrigin, ignoreCase = true) }
+            }
+    }
+
     fun upsertDevice(record: DeviceRecord, setActive: Boolean = true): DeviceRecord = synchronized(lock) {
         val existing = devices[record.deviceId]
         val mergedLan = LinkedHashSet<String>().apply {

@@ -40,6 +40,38 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="localmcp" />
             </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="localmcp.net" />
+                <data android:host="*.localmcp.net" />
+                <data android:pathPrefix="/remote/chat" />
+                <data android:pathPrefix="/connect" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="*.trycloudflare.com" />
+                <data android:host="*.tunnl.gg" />
+                <data android:host="*.lhr.life" />
+                <data android:host="*.localhost.run" />
+                <data android:host="*.ts.net" />
+                <data android:host="*.ngrok-free.app" />
+                <data android:host="*.ngrok.app" />
+                <data android:host="*.ngrok.io" />
+                <data android:host="*.loca.lt" />
+                <data android:host="*.pinggy.link" />
+                <data android:host="*.a.free.pinggy.link" />
+                <data android:host="*.bore.pub" />
+                <data android:pathPrefix="/remote/chat" />
+                <data android:pathPrefix="/connect" />
+            </intent-filter>
         </activity>
 
         <activity

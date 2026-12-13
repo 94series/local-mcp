@@ -141,6 +141,46 @@ test("Android manifest, network security config, and Gradle build satisfy ultra-
   assert.match(manifest, /android\.permission\.POST_NOTIFICATIONS/);
   assert.match(manifest, /QrScannerActivity/);
 
+  // Android 12+ App Links isolation: autoVerify="true" filter must ONLY carry official domains hosting assetlinks.json
+  const autoVerifyFilters = manifest.match(/<intent-filter\s+android:autoVerify="true">[\s\S]*?<\/intent-filter>/g) || [];
+  assert.equal(autoVerifyFilters.length, 1, "Expected exactly one autoVerify=true intent-filter");
+  const officialFilter = autoVerifyFilters[0];
+  assert.match(officialFilter, /android:scheme="https"/);
+  assert.match(officialFilter, /android:host="localmcp\.net"/);
+  assert.match(officialFilter, /android:host="\*\.localmcp\.net"/);
+  assert.match(officialFilter, /android:pathPrefix="\/remote\/chat"/);
+  assert.match(officialFilter, /android:pathPrefix="\/connect"/);
+  for (const thirdPartyHost of ["trycloudflare.com", "ts.net", "tunnl.gg", "lhr.life", "ngrok", "loca.lt", "pinggy", "bore.pub"]) {
+    assert.equal(
+      officialFilter.includes(thirdPartyHost),
+      false,
+      `autoVerify=true intent-filter must not include third-party domain ${thirdPartyHost}`
+    );
+  }
+
+  // Separate non-autoVerify HTTPS filter presets built-in & common random tunnel domains for one-tap system link opt-in
+  const manifestWithoutAutoVerify = manifest.replace(officialFilter, "");
+  for (const tunnelHost of [
+    "*.trycloudflare.com",
+    "*.tunnl.gg",
+    "*.lhr.life",
+    "*.localhost.run",
+    "*.ts.net",
+    "*.ngrok-free.app",
+    "*.ngrok.app",
+    "*.ngrok.io",
+    "*.loca.lt",
+    "*.pinggy.link",
+    "*.a.free.pinggy.link",
+    "*.bore.pub",
+  ]) {
+    assert.equal(
+      manifestWithoutAutoVerify.includes(`android:host="${tunnelHost}"`),
+      true,
+      `Missing preset tunnel host ${tunnelHost} in non-autoVerify intent-filter`
+    );
+  }
+
   const netSec = readRepoFile("android/app/src/main/res/xml/network_security_config.xml");
   assert.match(netSec, /appassets\.androidplatform\.net/);
   assert.match(netSec, /cleartextTrafficPermitted="false"/);
@@ -157,10 +197,19 @@ test("Android manifest, network security config, and Gradle build satisfy ultra-
   assert.match(workflow, /npm run ui:web/);
   assert.match(workflow, /node scripts\/sync-android-assets\.mjs/);
   assert.match(workflow, /LocalMCP-android-preview\.apk/);
+  assert.match(workflow, /ANDROID_VERSION_CODE/);
+  assert.match(workflow, /apksigner/);
+  assert.match(workflow, /ANDROID_APP_SHA256_CERT_FINGERPRINTS/);
+  assert.match(workflow, /rm -f "\$\{RUNNER_TEMP\}\/localmcp-release\.jks"/);
   assert.match(workflow, /8 \* 1024 \* 1024/);
+
+  const previewReleaseWf = readRepoFile(".github/workflows/preview-release.yml");
+  assert.match(previewReleaseWf, /ANDROID_VERSION_CODE/);
+  assert.match(previewReleaseWf, /ANDROID_APP_SHA256_CERT_FINGERPRINTS/);
+  assert.match(previewReleaseWf, /rm -f "\$\{RUNNER_TEMP\}\/localmcp-release\.jks"/);
 });
 
-test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, LAN AirDrop, back-stack and notification contracts", () => {
+test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep routing, LAN AirDrop, back-stack and notification contracts", () => {
   const mainKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MainActivity.kt");
   assert.match(mainKt, /WebViewAssetLoader/);
   assert.match(mainKt, /enableEdgeToEdge\(\)/);
@@ -175,6 +224,9 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, LAN AirDrop, b
   assert.match(mainKt, /EXTRA_ALLOW_MULTIPLE/);
   assert.match(mainKt, /setDownloadListener/);
   assert.match(mainKt, /__lmcpExportBlobToNative/);
+  assert.match(mainKt, /__lmcpOpenRemoteChatUrl/);
+  assert.match(mainKt, /DeepLinkRouter\.parse/);
+  assert.match(mainKt, /deviceStore\.findDevice/);
   assert.match(mainKt, /MediaStore\.Downloads/);
   assert.match(mainKt, /DownloadManager/);
   assert.match(mainKt, /ConnectivityManager\.NetworkCallback/);
@@ -185,6 +237,12 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, LAN AirDrop, b
   assert.match(mainKt, /requestDisallowInterceptTouchEvent/);
   assert.match(mainKt, /const val JS_BRIDGE_NAME = "mcpMobile"/);
   assert.match(mainKt, /EndpointPolicy\.isAllowedNetworkUrl/);
+
+  const deepLinkKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/DeepLinkRouter.kt");
+  assert.match(deepLinkKt, /object DeepLinkRouter/);
+  assert.match(deepLinkKt, /hostAction == "open"/);
+  assert.match(deepLinkKt, /hostAction == "session"/);
+  assert.match(deepLinkKt, /EndpointPolicy\.normalizeOrigin/);
 
   const bridgeKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MobileBridge.kt");
   for (const fn of [
@@ -199,6 +257,10 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, LAN AirDrop, b
     "startQrScan",
     "startLanDiscovery",
     "stopLanDiscovery",
+    "consumePendingDeepLink",
+    "consumePendingRouteJson",
+    "peekPendingRouteJson",
+    "setPendingRouteJson",
     "getSafeInsetsJson",
     "saveBase64Download",
     "downloadUrl",
@@ -213,6 +275,7 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, LAN AirDrop, b
   assert.match(storeKt, /AndroidKeyStore/);
   assert.match(storeKt, /AES\/GCM\/NoPadding/);
   assert.match(storeKt, /updateRenewedToken/);
+  assert.match(storeKt, /fun findDevice\(/);
 
   const lanKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/LanDiscoveryManager.kt");
   assert.match(lanKt, /DEFAULT_DISCOVERY_PORT\s*=\s*41237/);
@@ -234,6 +297,9 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, LAN AirDrop, b
   assert.match(connectHtml, /window\.mcpMobile/);
   assert.match(connectHtml, /startLanDiscovery/);
   assert.match(connectHtml, /stopLanDiscovery/);
+  assert.match(connectHtml, /parseRemoteChatPathname/);
+  assert.match(connectHtml, /setPendingRouteJson/);
+  assert.match(connectHtml, /hostAction === "open"/);
 });
 
 test("sync-android-assets.mjs produces complete offline web shell payload inside android assets", async () => {

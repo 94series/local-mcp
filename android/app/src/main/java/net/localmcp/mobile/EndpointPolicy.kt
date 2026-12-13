@@ -55,9 +55,11 @@ object EndpointPolicy {
             return null
         }
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
-        val host = uri.host ?: return null
-        if (scheme == "http" && !isPrivateOrLoopbackHost(host)) return null
+        val rawHost = uri.host?.trim()?.lowercase(Locale.US) ?: return null
+        if (rawHost.isEmpty()) return null
+        if (scheme == "http" && !isPrivateOrLoopbackHost(rawHost)) return null
         if (scheme != "http" && scheme != "https") return null
+        val host = if (rawHost.contains(':') && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
         val port = uri.port
         val defaultPort = if (scheme == "https") 443 else 80
         val portSuffix = if (port > 0 && port != defaultPort) ":$port" else ""
