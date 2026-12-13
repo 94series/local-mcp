@@ -744,7 +744,7 @@ export function createUiRouter({
   function verifyUiToken(rawToken, nowMs = currentNowMs()) {
     return verifyUiSessionToken(rawToken, {
       secretKey: config.state.secretKey,
-      resolvePeerCredential,
+      resolvePeerCredential: (pid) => resolveEffectivePeerCredential(pid),
       nowMs,
       ttlMs: UI_SESSION_TTL_MS,
       renewIntervalMs: UI_SESSION_RENEW_INTERVAL_MS,
@@ -973,11 +973,22 @@ export function createUiRouter({
   }
 
   function isOwnerUiAuthenticated(req, url) {
-    return resolveUiAuth(req, url).authenticated;
+    const authState = resolveUiAuth(req, url);
+    return Boolean(authState.authenticated && authState.session?.kind !== "peer");
   }
 
   function resolveUiPeerAuth(req, url) {
-    return auth.authenticatePeer?.(req, url) || null;
+    const direct = auth.authenticatePeer?.(req, url) || null;
+    if (direct) return direct;
+    const authState = resolveUiAuth(req, url);
+    if (authState.authenticated && authState.session?.kind === "peer") {
+      return {
+        deviceId: authState.session.peerDeviceId,
+        alias: authState.session.peerAlias,
+        permission: authState.session.permission,
+      };
+    }
+    return null;
   }
 
   function isUiAuthenticated(req, url) {
@@ -1378,6 +1389,38 @@ export function createUiRouter({
       broadcastUiEvent: (ev) => broadcastLiveEvent(ev),
       getPeerPresence,
     });
+
+  function resolveEffectivePeerCredential(peerDeviceId = "", rawPeerToken = "") {
+    if (typeof resolvePeerCredential === "function") {
+      return resolvePeerCredential(peerDeviceId, rawPeerToken);
+    }
+    if (rawPeerToken && typeof peerStore?.verifyPeerToken === "function") {
+      const verified = peerStore.verifyPeerToken(rawPeerToken);
+      if (!verified?.deviceId) return null;
+      const rawPeer = peerStore.getPeer?.(verified.deviceId, { sanitize: false });
+      const bindingSecret = String(rawPeer?.peerTokenHash || "").trim();
+      if (!bindingSecret) return null;
+      return {
+        deviceId: verified.deviceId,
+        alias: verified.alias || "",
+        permission: verified.permission || "readonly",
+        peerToken: bindingSecret,
+        verifiedInputToken: true,
+      };
+    }
+    if (peerDeviceId && typeof peerStore?.getPeer === "function") {
+      const rawPeer = peerStore.getPeer(peerDeviceId, { sanitize: false });
+      const bindingSecret = String(rawPeer?.peerTokenHash || "").trim();
+      if (!bindingSecret) return null;
+      return {
+        deviceId: rawPeer.deviceId,
+        alias: rawPeer.alias || "",
+        permission: rawPeer.permission || "readonly",
+        peerToken: bindingSecret,
+      };
+    }
+    return null;
+  }
 
   function listEnabledSkills() {
     const res = discoverLocalSkills({
@@ -1798,10 +1841,10 @@ export function createUiRouter({
       const providedKey = analyzedInput.key;
       let peerLoginMatch = null;
       const rawPeerToken = String(body.peerToken || "").trim();
-      if (rawPeerToken && typeof resolvePeerCredential === "function") {
-        const candidate = resolvePeerCredential(String(body.peerDeviceId || "").trim(), rawPeerToken);
+      if (rawPeerToken) {
+        const candidate = resolveEffectivePeerCredential(String(body.peerDeviceId || "").trim(), rawPeerToken);
         const activePeerToken = String(candidate?.peerToken || candidate?.token || "").trim();
-        if (activePeerToken && safeEqualStr(activePeerToken, rawPeerToken)) {
+        if (activePeerToken && (candidate?.verifiedInputToken || safeEqualStr(activePeerToken, rawPeerToken))) {
           peerLoginMatch = {
             peerToken: activePeerToken,
             peerDeviceId: String(candidate.deviceId || body.peerDeviceId || "").trim(),
@@ -1923,8 +1966,18 @@ export function createUiRouter({
     }
 
     // All endpoints below require authenticated UI session
-    const isOwner = peerContext ? false : authState.authenticated;
-    const peerAuth = peerContext || (isOwner ? null : resolveUiPeerAuth(req, url));
+    const isOwner = peerContext ? false : Boolean(authState.authenticated && authState.session?.kind !== "peer");
+    const peerAuth =
+      peerContext ||
+      (isOwner
+        ? null
+        : authState.authenticated && authState.session?.kind === "peer"
+        ? {
+            deviceId: authState.session.peerDeviceId,
+            alias: authState.session.peerAlias,
+            permission: authState.session.permission,
+          }
+        : resolveUiPeerAuth(req, url));
     if (!isOwner && !peerAuth) {
       sendJson(
         res,
@@ -1954,7 +2007,7 @@ export function createUiRouter({
             renewed: false,
             ttlSeconds: COOKIE_TTL_SECONDS,
           };
-        } else if (config.state.secretKey) {
+        } else if (config.state.secretKey && isOwner) {
           const fresh = signUiSession({ nowMs: currentNowMs() });
           if (fresh) {
             tokenInfo = {
@@ -1973,7 +2026,7 @@ export function createUiRouter({
         {
           ok: true,
           authenticated: true,
-          authMode: authState.via,
+          authMode: authState.authenticated ? authState.via : "peer",
           ...(tokenInfo || {}),
           connectionMode: config.state.connectionMode,
           serverName: config.state.serverName,
@@ -3498,7 +3551,10 @@ export function createUiRouter({
     if (url.pathname !== "/api/ui/ws") return false;
 
     syncSecretRotationState();
-    const wsAuth = resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
+    const wsAuth = peerContext
+      ? { authenticated: true, via: "peer-proxy", session: null, token: "", isBearerLike: false, selectedSubprotocol: "" }
+      : resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
+    const wsPeerAuth = peerContext || (wsAuth.authenticated ? null : resolveUiPeerAuth(req, url));
     if (!peerContext && !checkUiOriginForRequest(req, wsAuth)) {
       try {
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
@@ -3506,7 +3562,7 @@ export function createUiRouter({
       } catch {}
       return true;
     }
-    if (!peerContext && !wsAuth.authenticated && !resolveUiPeerAuth(req, url)) {
+    if (!peerContext && !wsAuth.authenticated && !wsPeerAuth) {
       try {
         socket.write(
           'HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n{"ok":false,"error":"Unauthorized"}'

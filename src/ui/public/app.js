@@ -2308,7 +2308,9 @@ async function runActiveLinkProbe() {
 const PEER_UI_BYPASS_PREFIXES = [
   "/api/ui/login",
   "/api/ui/logout",
+  "/api/ui/session",
   "/api/ui/session-check",
+  "/api/ui/ws-ticket",
   "/api/ui/peers",
   "/api/ui/ping",
 ];
