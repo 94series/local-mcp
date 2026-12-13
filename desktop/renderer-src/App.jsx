@@ -16,6 +16,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Link2,
   Radar,
   Layers,
   Minus,
@@ -47,6 +48,10 @@ import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
 import { PeerManagerModal } from "./PeerManagerModal.jsx";
+import {
+  dispatchProtocolJoinRequest,
+  installProtocolPasteInterceptor,
+} from "../../src/ui/public/protocol-paste.js";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
@@ -1935,6 +1940,7 @@ export default function App() {
       return null;
     }
   }, []);
+  const [protocolJoinState, setProtocolJoinState] = useState(null);
   const [communityQrTab, setCommunityQrTab] = useState("wechat");
   const [wechatQrSourceIdx, setWechatQrSourceIdx] = useState(0);
   const [wechatGroupVersion, setWechatGroupVersion] = useState(() => new Date().toISOString().slice(0, 10));
@@ -2547,11 +2553,55 @@ export default function App() {
 
     void refreshPeersState();
 
+    const openProtocolConfirm = ({ parsed, trigger, targetElement, clearOnConfirm }) => {
+      if (!parsed || !parsed.ok) return;
+      setProtocolJoinState({
+        parsed,
+        trigger: trigger || "paste",
+        sourceElement: targetElement || null,
+        clearOnConfirm: Boolean(clearOnConfirm),
+        busy: false,
+        error: "",
+      });
+    };
+
+    const offProtocolUri = api.onProtocolUri?.((item) => {
+      if (!mounted || !item?.parsed?.ok) return;
+      openProtocolConfirm({
+        parsed: item.parsed,
+        trigger: item.source || "protocol",
+        clearOnConfirm: false,
+      });
+    });
+
+    api
+      .invoke("consumePendingProtocolUris")
+      .then((items) => {
+        if (!mounted || !Array.isArray(items) || items.length === 0) return;
+        const latest = items[items.length - 1];
+        if (latest?.parsed?.ok) {
+          openProtocolConfirm({
+            parsed: latest.parsed,
+            trigger: latest.source || "cold-start",
+            clearOnConfirm: false,
+          });
+        }
+      })
+      .catch(() => {});
+
+    const protocolInterceptor = installProtocolPasteInterceptor({
+      root: document,
+      win: window,
+      showConfirmPrompt: openProtocolConfirm,
+    });
+
     return () => {
       mounted = false;
       offState?.();
       offToast?.();
       offPeerEvent?.();
+      offProtocolUri?.();
+      protocolInterceptor?.dispose?.();
     };
   }, [refreshPeersState]);
 
@@ -7269,6 +7319,162 @@ export default function App() {
           return res;
         }}
       />
+
+      {protocolJoinState?.parsed && (
+        <div
+          className="hg-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !protocolJoinState.busy) {
+              setProtocolJoinState(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={UI_COPY.protocolPair?.title || "设备互联配对"}
+            className="hg-modal-card w-full max-w-[440px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+          >
+            <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+            <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 font-mono text-[13px] font-semibold text-muted-foreground">
+                  [ {UI_COPY.protocolPair?.tag || "PEER // JOIN"} ]
+                </span>
+                <span className="truncate text-[15px] font-semibold text-foreground">
+                  {UI_COPY.protocolPair?.title || "设备互联配对"}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={protocolJoinState.busy}
+                aria-label={UI_COPY.protocolPair?.closeLabel || "关闭"}
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                onClick={() => setProtocolJoinState(null)}
+              >
+                <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+              </button>
+            </div>
+            <div className="flex flex-col gap-3.5 p-5">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-[2px] bg-[#e0ac42]/15 text-[#c78b1b] dark:bg-[#dfb053]/15 dark:text-[#dfb053]">
+                  <Link2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+                </span>
+                <p className="text-[14px] font-medium leading-relaxed text-foreground">
+                  {UI_COPY.protocolPair?.prompt || "检测到设备配对口令，是否立即关联该设备？"}
+                </p>
+              </div>
+              <div className="flex flex-col gap-1.5 rounded-[2px] border border-border bg-muted/35 px-3 py-2.5 text-[13px]">
+                {(protocolJoinState.parsed.name ||
+                  protocolJoinState.parsed.host ||
+                  protocolJoinState.parsed.origin) && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-muted-foreground">
+                      {UI_COPY.protocolPair?.targetLabel || "目标节点"}
+                    </span>
+                    <span className="truncate font-mono font-medium text-foreground">
+                      {protocolJoinState.parsed.name ||
+                        protocolJoinState.parsed.host ||
+                        protocolJoinState.parsed.origin}
+                    </span>
+                  </div>
+                )}
+                {protocolJoinState.parsed.deviceId && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-muted-foreground">
+                      {UI_COPY.protocolPair?.deviceLabel || "设备 ID"}
+                    </span>
+                    <span className="truncate font-mono font-medium text-foreground">
+                      {protocolJoinState.parsed.deviceId}
+                    </span>
+                  </div>
+                )}
+                {protocolJoinState.parsed.code && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-muted-foreground">
+                      {UI_COPY.protocolPair?.codeLabel || "配对口令"}
+                    </span>
+                    <span className="truncate font-mono font-medium text-foreground">
+                      {protocolJoinState.parsed.code}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="shrink-0 text-muted-foreground">
+                    {UI_COPY.protocolPair?.uriLabel || "协议地址"}
+                  </span>
+                  <span className="truncate font-mono text-foreground">
+                    {protocolJoinState.parsed.protocolUri}
+                  </span>
+                </div>
+              </div>
+              {protocolJoinState.error && (
+                <p className="rounded-[2px] border-l-2 border-destructive bg-destructive/10 px-2.5 py-2 text-[13px] text-destructive">
+                  {protocolJoinState.error}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-0.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={protocolJoinState.busy}
+                  onClick={() => setProtocolJoinState(null)}
+                >
+                  {UI_COPY.protocolPair?.cancelBtn || "取消"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="hg-accent-btn border border-foreground/15 font-semibold"
+                  disabled={protocolJoinState.busy}
+                  onClick={async () => {
+                    const current = protocolJoinState;
+                    setProtocolJoinState((prev) =>
+                      prev ? { ...prev, busy: true, error: "" } : null
+                    );
+                    const result = await dispatchProtocolJoinRequest(current.parsed, {
+                      trigger: current.trigger,
+                      win: window,
+                      onConfirmJoin: (parsedItem) =>
+                        api.invoke("joinPeerUri", { uri: parsedItem.protocolUri }),
+                    });
+                    if (result?.ok) {
+                      if (current.clearOnConfirm && current.sourceElement) {
+                        try {
+                          current.sourceElement.value = "";
+                          current.sourceElement.dispatchEvent?.(
+                            new Event("input", { bubbles: true })
+                          );
+                        } catch {}
+                      }
+                      setProtocolJoinState(null);
+                      void refreshPeersState();
+                      const okMsg =
+                        result.pendingBackend && !result.handledByEvent
+                          ? UI_COPY.protocolPair?.pendingToast || "已检测到配对口令并派发关联事件"
+                          : UI_COPY.protocolPair?.successToast || "已发起设备关联请求";
+                      pushToast(okMsg);
+                    } else {
+                      const errMsg = String(
+                        result?.error || UI_COPY.protocolPair?.errorToast || "设备关联失败"
+                      );
+                      setProtocolJoinState((prev) =>
+                        prev ? { ...prev, busy: false, error: errMsg } : null
+                      );
+                      pushToast(errMsg, true);
+                    }
+                  }}
+                >
+                  {protocolJoinState.busy
+                    ? UI_COPY.protocolPair?.connectingBtn || "关联中..."
+                    : UI_COPY.protocolPair?.confirmBtn || "立即关联"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {tsModalDownloading && (
         <div

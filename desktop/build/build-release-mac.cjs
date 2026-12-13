@@ -93,6 +93,7 @@ async function main() {
       "desktop/migration.cjs",
       "desktop/perf-profile.cjs",
       "desktop/preload.cjs",
+      "desktop/protocol-handler.cjs",
       "desktop/runtime-manager.cjs",
       "desktop/tunnel-subdomain.cjs",
       "desktop/frp-helper.cjs",
@@ -179,6 +180,13 @@ async function main() {
         identity: null,
         extendInfo: {
           LSHasLocalizedDisplayName: true,
+          CFBundleURLTypes: [
+            {
+              CFBundleURLName: "dev.localmcp.desktop",
+              CFBundleURLSchemes: ["localmcp"],
+              CFBundleTypeRole: "Editor",
+            },
+          ],
         },
         target: [{ target: "dmg", arch: ["arm64"] }],
         artifactName: `${ASCII_NAME}-${PKG_VERSION}-mac-\${arch}.\${ext}`,

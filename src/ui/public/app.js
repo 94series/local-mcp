@@ -30,6 +30,7 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
+import { installProtocolPasteInterceptor } from "/assets/protocol-paste.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
 import {
   enqueueToastItem,
@@ -3357,6 +3358,13 @@ async function bootstrap() {
   bindSelectionQuoteEngine();
   bindVisibilitySyncEngine();
   installUiVersionWatcher();
+  const protocolInterceptor = installProtocolPasteInterceptor({
+    root: document,
+    win: window,
+    getCopy: () => UI_COPY.protocolPair,
+    onToast: pushToast,
+    joinEndpoint: "/api/peers/join",
+  });
 
   state.pendingRoute = parseRouteFromPathname(window.location.pathname);
   if (state.pendingRoute?.deviceId) {
@@ -3411,6 +3419,17 @@ async function bootstrap() {
     });
   }
   startLiveTransport();
+  try {
+    const joinSearch = new URLSearchParams(window.location.search);
+    const joinRaw = (joinSearch.get("join") || "").trim();
+    if (joinRaw) {
+      joinSearch.delete("join");
+      const nextSearch = joinSearch.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash || ""}`;
+      window.history?.replaceState?.(null, "", nextUrl);
+      protocolInterceptor?.promptJoin?.(joinRaw, { trigger: "web-join" });
+    }
+  } catch {}
 }
 
 function scheduleInitialTopPrefetch() {

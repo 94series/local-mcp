@@ -123,6 +123,8 @@ function isExcludedProtocolOrApiPath(pathname, mcpPath) {
   if (
     pathname === "/" ||
     pathname === "/health" ||
+    pathname === "/join" ||
+    pathname.startsWith("/join/") ||
     FAVICON_ROUTE_PATHS.has(pathname) ||
     pathname === "/api" ||
     pathname.startsWith("/api/") ||
@@ -310,6 +312,8 @@ async function route(req, res) {
     if (req.headers.origin !== undefined) {
       const isUiRoute =
         url.pathname === "/" ||
+        url.pathname === "/join" ||
+        url.pathname.startsWith("/join/") ||
         FAVICON_ROUTE_PATHS.has(url.pathname) ||
         url.pathname === "/remote/chat" ||
         url.pathname.startsWith("/remote/chat/") ||
@@ -347,6 +351,8 @@ async function route(req, res) {
     /(?:text\/html|application\/xhtml\+xml)/i.test(String(req.headers.accept || ""));
   if (
     isRootPortalBrowserRequest ||
+    url.pathname === "/join" ||
+    url.pathname.startsWith("/join/") ||
     url.pathname === "/remote/chat" ||
     url.pathname.startsWith("/remote/chat/") ||
     url.pathname.startsWith("/assets/") ||
