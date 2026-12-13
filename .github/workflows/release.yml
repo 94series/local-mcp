@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - preview
     tags:
       - "v*"
   workflow_dispatch:
@@ -21,7 +23,7 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/preview' }}
 
 permissions:
   contents: read
@@ -32,7 +34,7 @@ env:
 
 jobs:
   preflight:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Verify Tag & Version Consistency
     runs-on: ubuntu-latest
     steps:
@@ -69,7 +71,7 @@ jobs:
 
   pack-npm:
     needs: [preflight]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Pack & Verify npm CLI
     runs-on: ubuntu-latest
     steps:
@@ -110,7 +112,7 @@ jobs:
 
   build-windows:
     needs: [preflight]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify Windows x64 (MSI & Portable)
     runs-on: windows-latest
     timeout-minutes: 35
@@ -223,7 +225,7 @@ jobs:
 
   build-macos:
     needs: [preflight]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify macOS arm64 (DMG & ZIP)
     runs-on: macos-latest
     timeout-minutes: 35
@@ -317,7 +319,7 @@ jobs:
 
   publish-release:
     needs: [pack-npm, build-windows, build-macos]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
     name: Atomic Publish (GitHub Release + Merged Checksums + npm)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -434,3 +436,82 @@ jobs:
             "alias-tmp/LocalMCP-win-x64-portable.zip" \
             "alias-tmp/LocalMCP-mac-arm64.dmg" \
             --clobber
+
+  preview-pipeline:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/preview' }}
+    name: Preview Rolling Release (4 Platforms + GitHub Pre-release)
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/preview-release.yml
+    with:
+      version_base: "0.3.0"
+      dry_run: false
+    secrets: inherit
+
+  publish-preview-npm:
+    needs: [preview-pipeline]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/preview' }}
+    name: Publish Verified CLI to npm (@preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download verified CLI preview tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-npm
+          path: verified-preview-npm
+
+      - name: Publish verified CLI preview tarball to npm (@preview only)
+        env:
+          PREVIEW_VERSION: ${{ needs.preview-pipeline.outputs.preview_version }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$(ls verified-preview-npm/*.tgz | head -n 1)"
+          test -f "$TGZ_PATH"
+
+          case "$PREVIEW_VERSION" in
+            *-preview.*) ;;
+            *)
+              echo "Refusing to publish non-preview version to npm @preview: ${PREVIEW_VERSION}" >&2
+              exit 1
+              ;;
+          esac
+
+          TAR_META="$(tar -xOf "$TGZ_PATH" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.name + '@' + d.version);")"
+          if [ "$TAR_META" != "localmcp-cli@${PREVIEW_VERSION}" ]; then
+            echo "Tarball metadata mismatch: got '${TAR_META}', expected 'localmcp-cli@${PREVIEW_VERSION}'" >&2
+            exit 1
+          fi
+
+          if npm view "localmcp-cli@${PREVIEW_VERSION}" version >/dev/null 2>&1; then
+            echo "localmcp-cli@${PREVIEW_VERSION} is already published on npm; skipping publish."
+          elif [ -n "${NPM_TOKEN:-}" ]; then
+            TMP_NPMRC="$(mktemp)"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "$TMP_NPMRC"
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public --userconfig "$TMP_NPMRC"
+          else
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public
+          fi
+
+          DIST_TAGS="$(npm dist-tag ls localmcp-cli)"
+          echo "$DIST_TAGS"
+          if echo "$DIST_TAGS" | grep -Eq '^latest:.*-preview\.'; then
+            echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a preview version!" >&2
+            exit 1
+          fi
+          if ! echo "$DIST_TAGS" | grep -Fq "preview: ${PREVIEW_VERSION}"; then
+            echo "Expected npm preview dist-tag to point to ${PREVIEW_VERSION}" >&2
+            exit 1
+          fi

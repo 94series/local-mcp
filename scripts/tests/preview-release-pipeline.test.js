@@ -62,12 +62,13 @@ test("scripts/pack-npm.js applies LOCALMCP_BUILD_VERSION only in temporary CLI p
   }
 });
 
-test("preview-release.yml covers all 4 platforms, locks npm --tag preview, keeps prerelease isolated, and avoids duplicate Android pushes", () => {
+test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag preview via OIDC, keep prerelease isolated, and avoid duplicate Android pushes", () => {
   const previewWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "preview-release.yml"), "utf8");
-  assert.match(previewWf, /branches:\s*\n\s*-\s*preview/);
-  assert.doesNotMatch(previewWf, /branches:\s*\[\s*main|branches:\s*\n\s*-\s*main/);
+  const releaseWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8");
+  assert.match(previewWf, /^  workflow_call:/m);
+  assert.match(previewWf, /^  workflow_dispatch:/m);
+  assert.doesNotMatch(previewWf, /^  push:/m, "preview-release.yml should be invoked via release.yml on preview push to avoid duplicate runs");
   assert.match(previewWf, /cancel-in-progress:\s*true/);
-  assert.match(previewWf, /id-token:\s*write/);
   assert.match(previewWf, /contents:\s*write/);
   assert.match(previewWf, /LocalMCP-android-preview\.apk/);
   assert.match(previewWf, /LocalMCP-preview-win-x64\.msi/);
@@ -78,8 +79,13 @@ test("preview-release.yml covers all 4 platforms, locks npm --tag preview, keeps
   assert.match(previewWf, /refs\/tags\/preview:refs\/tags\/preview/);
   assert.match(previewWf, /--prerelease/);
   assert.doesNotMatch(previewWf, /gh release (?:create|edit)[^\n]*--latest/);
-  assert.match(previewWf, /npm publish "\$TGZ_PATH" --tag preview --provenance --access public/);
   assert.match(previewWf, /npx localmcp-cli@preview/);
+
+  assert.match(releaseWf, /branches:\s*\n\s*-\s*preview/);
+  assert.match(releaseWf, /uses:\s*\.\/\.github\/workflows\/preview-release\.yml/);
+  assert.match(releaseWf, /id-token:\s*write/);
+  assert.match(releaseWf, /npm publish "\$TGZ_PATH" --tag preview --provenance --access public/);
+  assert.match(releaseWf, /github\.ref != 'refs\/heads\/preview'/);
 
   const androidWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "android-apk.yml"), "utf8");
   assert.doesNotMatch(androidWf, /^  push:/m, "android-apk.yml should not duplicate push builds on preview");

@@ -1,9 +1,26 @@
 name: Preview Rolling Release
 
 on:
-  push:
-    branches:
-      - preview
+  workflow_call:
+    inputs:
+      version_base:
+        description: "Preview SemVer base (e.g. 0.3.0 -> 0.3.0-preview.<run_number>)"
+        type: string
+        default: "0.3.0"
+      dry_run:
+        description: "Dry run only: build and verify all 4 platforms without publishing GitHub Pre-release"
+        type: boolean
+        default: false
+    outputs:
+      preview_version:
+        description: "Synthesized dynamic preview SemVer"
+        value: ${{ jobs.prepare.outputs.preview_version }}
+      short_sha:
+        description: "Short commit SHA for this preview build"
+        value: ${{ jobs.prepare.outputs.short_sha }}
+      build_time:
+        description: "UTC build timestamp"
+        value: ${{ jobs.prepare.outputs.build_time }}
   workflow_dispatch:
     inputs:
       version_base:
@@ -482,8 +499,8 @@ jobs:
 
   publish-preview:
     needs: [prepare, build-android, pack-npm, build-windows, build-macos]
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
-    name: Publish Rolling Preview (GitHub Pre-release + npm @preview)
+    if: ${{ inputs.dry_run != true }}
+    name: Publish Rolling Preview (GitHub Pre-release)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -611,7 +628,8 @@ jobs:
             exit 1
           fi
 
-      - name: Publish verified CLI preview tarball to npm (@preview only)
+      - name: Publish verified CLI preview tarball to npm (manual workflow_dispatch only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true }}
         env:
           PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
