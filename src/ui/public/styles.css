@@ -55,7 +55,13 @@
   --font-display: "Chakra Petch", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", monospace;
-  --topbar-h: calc(50px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
+  --safe-top: 0px;
+  --safe-bottom: 0px;
+  --safe-left: 0px;
+  --safe-right: 0px;
+  --safe-area-top: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px));
+  --safe-area-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px));
+  --topbar-h: calc(50px + var(--safe-area-top));
   --pane-head-h: 50px;
   --edge-x: 16px;
   --grid-unit: 64px;
@@ -132,6 +138,11 @@ html.dark {
   --sh-heading: #e06c75;
   --wb-gutter-fg: rgba(242, 239, 233, 0.38);
   --wb-editor-selection: rgba(110, 168, 254, 0.26);
+}
+
+html.is-native-insets {
+  --safe-area-top: 0px;
+  --safe-area-bottom: 0px;
 }
 
 *,
@@ -236,7 +247,7 @@ button {
 /* Top bar */
 .topbar {
   min-height: var(--topbar-h);
-  padding: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)) var(--edge-x) 0;
+  padding: var(--safe-area-top) var(--edge-x) 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2282,8 +2293,26 @@ html.dark .sh-bool {
   box-shadow: var(--panel-shadow);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
+}
+
+.scroll-bottom-btn.has-unread {
+  border-color: var(--gold);
+}
+
+.scroll-bottom-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--gold);
+  box-shadow: 0 0 0 2px var(--gold-soft);
+  flex-shrink: 0;
+  display: none;
+}
+
+.scroll-bottom-btn.has-unread .scroll-bottom-dot {
+  display: inline-block;
 }
 
 .scroll-bottom-btn[hidden] {
@@ -2294,7 +2323,7 @@ html.dark .sh-bool {
 .composer-wrap {
   position: relative;
   z-index: 20;
-  padding: 10px 20px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+  padding: 10px 20px calc(12px + var(--safe-area-bottom));
   background: var(--bg);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
@@ -3733,7 +3762,7 @@ html.dark .sh-bool {
 }
 
 .wb-batch-bar {
-  padding: 8px var(--edge-x) calc(8px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+  padding: 8px var(--edge-x) calc(8px + var(--safe-area-bottom));
   border-top: 1px solid var(--gold);
   background: var(--card);
   display: flex;
@@ -4463,7 +4492,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 .shell-quick-keys {
-  padding: 6px 8px calc(6px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+  padding: 6px 8px calc(6px + var(--safe-area-bottom));
   border-top: 1px solid var(--border);
   background: var(--rail);
   display: flex;
@@ -4675,7 +4704,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 .modal-foot {
-  padding: 12px 16px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+  padding: 12px 16px calc(12px + var(--safe-area-bottom));
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: flex-end;
@@ -4886,7 +4915,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 12px 36px calc(16px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+    padding: 12px 36px calc(16px + var(--safe-area-bottom));
   }
 
   .turn-user {
@@ -4987,7 +5016,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 10px 16px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+    padding: 10px 16px calc(12px + var(--safe-area-bottom));
   }
 
   .composer-telemetry {
@@ -5093,7 +5122,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 10px 16px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+    padding: 10px 16px calc(12px + var(--safe-area-bottom));
   }
 
   .composer-telemetry {
@@ -5270,6 +5299,13 @@ html:not(.dark) .wb-image-checker {
     --edge-x: 10px;
   }
 
+  html,
+  body {
+    overflow: hidden;
+    height: 100%;
+    overscroll-behavior: none;
+  }
+
   .cockpit-shell {
     position: fixed;
     top: var(--app-vtop, 0px);
@@ -5283,14 +5319,14 @@ html:not(.dark) .wb-image-checker {
   }
 
   .topbar {
-    min-height: calc(46px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
-    padding: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)) var(--edge-x) 0;
+    min-height: calc(46px + var(--safe-area-top));
+    padding: var(--safe-area-top) var(--edge-x) 0;
     gap: 6px;
   }
 
   /* When inside a conversation on Phone, hide global topbar so chat header docks flush to top */
-  .cockpit-shell.is-mobile-detail .topbar {
-    display: none;
+  .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail) > .topbar {
+    display: none !important;
   }
 
   .brand-code,
@@ -5331,8 +5367,13 @@ html:not(.dark) .wb-image-checker {
   .cockpit-body:not(.right-panel-open) .right-pane {
     display: flex;
     position: fixed;
-    inset: 0;
+    top: var(--app-vtop, 0px);
+    left: 0;
+    right: 0;
+    bottom: auto;
+    height: var(--app-vh, 100dvh);
     z-index: 50;
+    background: var(--rail);
     transform: translateX(104%);
     transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
     pointer-events: none;
@@ -5344,9 +5385,9 @@ html:not(.dark) .wb-image-checker {
   }
 
   .right-pane-head {
-    min-height: calc(var(--pane-head-h) + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
+    min-height: calc(var(--pane-head-h) + var(--safe-area-top));
     height: auto;
-    padding: calc(4px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px))) var(--edge-x) 4px;
+    padding: calc(4px + var(--safe-area-top)) var(--edge-x) 4px;
   }
 
   .right-tab-btn {
@@ -5366,12 +5407,12 @@ html:not(.dark) .wb-image-checker {
   .wb-file-editor,
   .wb-image-wrap,
   .wb-media-stage {
-    padding-bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+    padding-bottom: calc(10px + var(--safe-area-bottom));
   }
 
   .wb-code-gutter,
   .wb-code-highlight {
-    padding-bottom: calc(34px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+    padding-bottom: calc(34px + var(--safe-area-bottom));
   }
 
   .wb-media-bar {
@@ -5409,7 +5450,8 @@ html:not(.dark) .wb-image-checker {
   .cockpit-body.mobile-detail-open .detail-pane {
     visibility: visible;
     pointer-events: auto;
-    z-index: 2;
+    z-index: 5;
+    background: var(--bg);
   }
 
   .mobile-back-btn,
@@ -5418,10 +5460,13 @@ html:not(.dark) .wb-image-checker {
   }
 
   .detail-header {
-    min-height: calc(var(--pane-head-h) + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
+    position: relative;
+    z-index: 15;
+    min-height: calc(var(--pane-head-h) + var(--safe-area-top));
     height: auto;
-    padding: calc(4px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px))) var(--edge-x) 4px;
+    padding: calc(4px + var(--safe-area-top)) var(--edge-x) 4px;
     gap: 6px;
+    overflow: hidden;
   }
 
   .detail-header-left {
@@ -5545,7 +5590,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .composer-wrap {
-    padding: 8px 10px calc(8px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+    padding: 8px 10px calc(8px + var(--safe-area-bottom));
   }
 
   .composer-card {
@@ -5656,23 +5701,26 @@ html:not(.dark) .wb-image-checker {
    ========================================================================= */
 @media (max-height: 540px) {
   :root {
-    --topbar-h: calc(42px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)));
+    --topbar-h: calc(42px + var(--safe-area-top));
     --pane-head-h: 44px;
   }
 
   .topbar {
     min-height: var(--topbar-h);
+    flex-shrink: 0;
   }
 
   .detail-header {
     min-height: var(--pane-head-h);
     padding-top: 0;
     padding-bottom: 0;
+    flex-shrink: 0;
+    overflow: hidden;
   }
 
   .composer-wrap {
     padding-top: 6px;
-    padding-bottom: calc(6px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+    padding-bottom: calc(6px + var(--safe-area-bottom));
   }
 
   .composer-textarea {
@@ -5707,6 +5755,35 @@ html:not(.dark) .wb-image-checker {
   .modal-body {
     padding: 12px 14px;
     gap: 10px;
+  }
+}
+
+@media (max-width: 639px) and (max-height: 540px) {
+  .detail-header {
+    min-height: calc(var(--pane-head-h) + var(--safe-area-top));
+    padding-top: calc(2px + var(--safe-area-top));
+    padding-bottom: 2px;
+  }
+
+  .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail) > .topbar {
+    display: none !important;
+  }
+}
+
+@media (max-height: 540px) and (pointer: coarse) {
+  html,
+  body {
+    overflow: hidden;
+    height: 100%;
+    overscroll-behavior: none;
+  }
+
+  .cockpit-shell {
+    position: fixed;
+    top: var(--app-vtop, 0px);
+    left: 0;
+    right: 0;
+    height: var(--app-vh, 100dvh);
   }
 }
 
@@ -6461,7 +6538,7 @@ html:not(.dark) .wb-image-checker {
 
 .skel-boot-top {
   height: var(--topbar-h);
-  padding: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)) var(--edge-x) 0;
+  padding: var(--safe-area-top) var(--edge-x) 0;
   background: var(--rail);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -6756,7 +6833,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 .batch-action-bar {
-  padding: 9px var(--edge-x) calc(9px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
+  padding: 9px var(--edge-x) calc(9px + var(--safe-area-bottom));
   border-top: 1px solid var(--gold);
   background: var(--card);
   display: flex;
@@ -8001,6 +8078,84 @@ html:not(.dark) .wb-image-checker {
   font-size: 13px;
   color: var(--gold);
   font-weight: 500;
+}
+
+.turn-optimistic-badge.is-failed {
+  color: var(--err);
+}
+
+.turn-user.is-optimistic-failed .turn-user-bubble {
+  border-color: var(--err);
+  background: var(--err-soft);
+}
+
+.turn-failed-card {
+  width: min(100%, 520px);
+  padding: 8px 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(209, 56, 56, 0.42);
+  border-left: 3px solid var(--err);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.turn-failed-reason {
+  color: var(--err);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.turn-failed-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.turn-failed-actions .btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 13px;
+}
+
+.turn-failed-actions .btn-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.timeline-error-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(209, 56, 56, 0.42);
+  border-left: 3px solid var(--err);
+  background: var(--err-soft);
+  color: var(--err);
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.timeline-error-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: var(--err);
+  flex-shrink: 0;
+}
+
+.timeline-error-text {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .session-list-sentinel {

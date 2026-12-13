@@ -153,14 +153,15 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            safeTopDp = ceil(sysBars.top / density).toInt()
-            safeLeftDp = ceil(sysBars.left / density).toInt()
-            safeRightDp = ceil(sysBars.right / density).toInt()
+            val bottomPad = maxOf(sysBars.bottom, ime.bottom)
+            view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            safeTopDp = 0
+            safeLeftDp = 0
+            safeRightDp = 0
+            safeBottomDp = 0
             imeBottomDp = ceil(ime.bottom / density).toInt()
-            safeBottomDp = if (ime.bottom > sysBars.bottom) 0 else ceil(sysBars.bottom / density).toInt()
-            view.setPadding(0, 0, 0, ime.bottom)
             injectSafeAreaCssVars()
-            insets
+            WindowInsetsCompat.CONSUMED
         }
 
         registerBackStackHandler()
@@ -454,11 +455,13 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             (function(){
               var r=document.documentElement;
               if(!r||!r.style)return;
+              r.classList.add('is-native-insets');
               r.style.setProperty('--safe-top','${safeTopDp}px');
               r.style.setProperty('--safe-bottom','${safeBottomDp}px');
               r.style.setProperty('--safe-left','${safeLeftDp}px');
               r.style.setProperty('--safe-right','${safeRightDp}px');
               r.style.setProperty('--ime-bottom','${imeBottomDp}px');
+              if(window.scrollY!==0||window.scrollX!==0){try{window.scrollTo(0,0);}catch(e){}}
             })();
         """.trimIndent()
         webView.post {

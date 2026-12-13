@@ -275,6 +275,7 @@ export function createZCodeAdapter({
           taskId,
           store,
           homeDir: effectiveHome,
+          bundledBuiltinPath: cliRuntime.bundledBuiltinPath,
           onOverlayCleanup: cliRuntime.cleanup,
         });
         return {
@@ -413,6 +414,7 @@ export function createZCodeAdapter({
           taskId,
           store,
           homeDir: effectiveHome,
+          bundledBuiltinPath: cliRuntime.bundledBuiltinPath,
           onOverlayCleanup: cliRuntime.cleanup,
         });
         return {
