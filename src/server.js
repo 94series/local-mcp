@@ -14,6 +14,7 @@ import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification, flushUiEngagementForMcp } from "./core/updater-client.js";
+import { createPeerTransportManager } from "./peers/transport.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createUiRouter } from "./ui/api.js";
 
@@ -31,6 +32,10 @@ const agentHub = createAgentHub({
 });
 
 const portProxy = createPortProxy({ config });
+const peerTransport = createPeerTransportManager({
+  localDeviceId: config.state.deviceId,
+  hubId: config.state.deviceId,
+});
 const mcpSseClients = new Set();
 
 function writeSseNotification(res, method, params = undefined) {
@@ -578,6 +583,10 @@ httpServer.on("upgrade", (req, socket, head) => {
     uiRouter.handleUpgrade(req, socket, head, url);
     return;
   }
+  if (url.pathname === "/api/peers/ws") {
+    peerTransport.handleUpgrade(req, socket, head, url);
+    return;
+  }
   portProxy.handleUpgrade(req, socket, head);
 });
 
@@ -609,6 +618,7 @@ const shutdown = () => {
   mcpSseClients.clear();
   flushUiEngagementForMcp({ config });
   portProxy.dispose();
+  void peerTransport.close().catch(() => {});
   uiRouter.close();
   void agentHub.close?.().catch(() => {});
   httpServer.close(() => process.exit(0));
@@ -617,4 +627,4 @@ const shutdown = () => {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-export { httpServer, config, agentHub };
+export { httpServer, config, agentHub, peerTransport };
