@@ -404,7 +404,7 @@ export class UdpPeerChannel {
     peerToken,
     cipher = "chacha20-poly1305",
     maxChunkBytes = MAX_UDP_CHUNK_BYTES,
-    maxInflight = 48,
+    maxInflight = 32,
     keepaliveMs = 15_000,
     deadTimeoutMs = 45_000,
     retransmitIntervalMs = 40,
@@ -423,10 +423,10 @@ export class UdpPeerChannel {
     this.remoteSenderTag = computeSenderTag(this.key, this.remoteDeviceId);
     this.sessionSalt = randomBytes(4).readUInt32BE(0);
     this.txCounter = 0n;
-    this.antiReplay = createAntiReplayTracker();
+    this.antiReplay = createAntiReplayTracker(8, 256n);
 
     this.maxChunkBytes = clamp(256, 1200, Number(maxChunkBytes) || MAX_UDP_CHUNK_BYTES);
-    this.maxInflight = clamp(4, 256, Number(maxInflight) || 48);
+    this.maxInflight = clamp(4, 256, Number(maxInflight) || 32);
     this.keepaliveMs = Math.max(0, Number(keepaliveMs) ?? 15_000);
     this.deadTimeoutMs = Math.max(3_000, Number(deadTimeoutMs) || 45_000);
     this.retransmitIntervalMs = Math.max(15, Number(retransmitIntervalMs) || 40);
@@ -529,6 +529,11 @@ export class UdpPeerChannel {
         }
         entry.retries += 1;
         entry.lastSentAt = now;
+        entry.sackMisses = 0;
+        // Karn's algorithm: clear ts32 on retransmitted segments so echoed ACK never inflates RTT/RTO.
+        if (entry.framePayload.length >= 17) {
+          entry.framePayload.writeUInt32BE(0, 13);
+        }
         this._sendPacket(UdpPacketType.DATA_FRAME, entry.framePayload);
       }
     }
@@ -786,6 +791,8 @@ export class UdpPeerChannel {
     const frame = decodeDataFramePayload(buf);
     if (!frame || frame.totalChunks < 1 || frame.chunkIndex >= frame.totalChunks) return;
 
+    const prevRecvNextSeq = this.recvNextSeq;
+    const isDuplicate = frame.seq < this.recvNextSeq || this.recvOutOfOrder.has(frame.seq);
     if (frame.seq >= this.recvNextSeq) {
       this.recvOutOfOrder.add(frame.seq);
       while (this.recvOutOfOrder.has(this.recvNextSeq)) {
@@ -794,7 +801,12 @@ export class UdpPeerChannel {
       }
     }
 
-    const immediateAck = frame.seq > this.recvNextSeq || frame.chunkIndex === frame.totalChunks - 1;
+    const filledGap = this.recvNextSeq > prevRecvNextSeq + 1;
+    const immediateAck =
+      frame.seq > this.recvNextSeq ||
+      isDuplicate ||
+      filledGap ||
+      frame.chunkIndex === frame.totalChunks - 1;
     if (immediateAck) {
       this.pendingEchoTs = frame.ts32;
       if (this.pendingAckTimer) {
@@ -874,6 +886,24 @@ export class UdpPeerChannel {
         const bit = seq - (ack.ackUpToSeq + 2);
         if (((ack.sackMask >>> bit) & 1) !== 0) {
           this.inflight.delete(seq);
+        }
+      }
+    }
+    if (ack.sackMask !== 0) {
+      const gapSeq = ack.ackUpToSeq + 1;
+      const gapEntry = this.inflight.get(gapSeq);
+      if (gapEntry) {
+        gapEntry.sackMisses = (gapEntry.sackMisses || 0) + 1;
+        const now = Date.now();
+        const fastRetxMinGap = Math.max(20, this.retransmitIntervalMs);
+        if (gapEntry.sackMisses >= 2 && now - gapEntry.lastSentAt >= fastRetxMinGap) {
+          gapEntry.retries += 1;
+          gapEntry.lastSentAt = now;
+          gapEntry.sackMisses = 0;
+          if (gapEntry.framePayload.length >= 17) {
+            gapEntry.framePayload.writeUInt32BE(0, 13);
+          }
+          this._sendPacket(UdpPacketType.DATA_FRAME, gapEntry.framePayload);
         }
       }
     }

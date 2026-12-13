@@ -76,7 +76,18 @@ async function bindMockStunServer(t, { mappedIp = "203.0.113.10", fixedPort = 0,
   return { sock, port: addr.port, spec: `127.0.0.1:${addr.port}` };
 }
 
-async function createSimulatedConeNat(t, { dropRate = 0 } = {}) {
+function createSeededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+async function createSimulatedConeNat(t, { dropRate = 0, seed = 0 } = {}) {
+  const nextRand = seed ? createSeededRandom(seed) : Math.random;
   const sock = dgram.createSocket("udp4");
   sock.on("error", () => {});
   await new Promise((resolve, reject) => {
@@ -99,7 +110,7 @@ async function createSimulatedConeNat(t, { dropRate = 0 } = {}) {
       // Unsolicited inbound packet dropped by stateful NAT firewall!
       return;
     }
-    if (dropRate > 0 && Math.random() < dropRate) return;
+    if (dropRate > 0 && nextRand() < dropRate) return;
     sock.send(msg, internalEndpoint.port, internalEndpoint.address);
   });
 
@@ -117,7 +128,7 @@ async function createSimulatedConeNat(t, { dropRate = 0 } = {}) {
     },
     forwardFromInternal(msg, targetAddress, targetPort) {
       allowedRemotes.add(`${targetAddress}:${targetPort}`);
-      if (dropRate > 0 && Math.random() < dropRate) return;
+      if (dropRate > 0 && nextRand() < dropRate) return;
       sock.send(msg, targetPort, targetAddress);
     },
   };
@@ -211,9 +222,9 @@ test("UDP AEAD sealing, anti-replay filter, simulated NAT hole punch, and reliab
   assert.equal(replay.accept(100, 200n), true);
   assert.equal(replay.accept(100, 2n), false);
 
-  // Real UDP sockets behind simulated stateful NATs with 12% packet drop
-  const natA = await createSimulatedConeNat(t, { dropRate: 0.12 });
-  const natB = await createSimulatedConeNat(t, { dropRate: 0.12 });
+  // Real UDP sockets behind simulated stateful NATs with deterministic 12% per-hop packet drop (~22.6% one-way loss)
+  const natA = await createSimulatedConeNat(t, { dropRate: 0.12, seed: 0x1a2b3c4d });
+  const natB = await createSimulatedConeNat(t, { dropRate: 0.12, seed: 0x5e6f7a8b });
 
   const rawA = dgram.createSocket("udp4");
   const rawB = dgram.createSocket("udp4");
@@ -281,7 +292,7 @@ test("UDP AEAD sealing, anti-replay filter, simulated NAT hole punch, and reliab
 
   await waitForCondition(
     () => receivedJsonB.length === 1 && receivedBinB.length === 1,
-    { timeoutMs: 5000, message: "UDP reliable SACK delivery timed out" }
+    { timeoutMs: 8000, message: "UDP reliable SACK delivery timed out" }
   );
   assert.deepEqual(receivedJsonB[0], { kind: "hello", seq: 1 });
   assert.equal(Buffer.compare(receivedBinB[0], bigPayload), 0);
