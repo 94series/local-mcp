@@ -1,4 +1,4 @@
-import { extractLocalMcpUriFromText, parseLocalMcpUri } from "./peer-uri.js";
+import { buildPeerJoinRequestBody, extractLocalMcpUriFromText, parseLocalMcpUri } from "./peer-uri.js";
 
 export const DEFAULT_PROTOCOL_PAIR_COPY = Object.freeze({
   tag: "PEER // JOIN",
@@ -142,20 +142,22 @@ export async function dispatchProtocolJoinRequest(parsed, options = {}) {
   }
 
   try {
+    const requestBody = buildPeerJoinRequestBody(parsed) || {
+      uri: parsed.protocolUri,
+      code: parsed.code,
+      token: parsed.token,
+      targetOrigin: parsed.origin || "",
+      origin: parsed.origin,
+      host: parsed.host,
+      deviceId: parsed.deviceId,
+      name: parsed.name,
+      payload: parsed.payload,
+    };
     const res = await fetchImpl(joinEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
-      body: JSON.stringify({
-        uri: parsed.protocolUri,
-        code: parsed.code,
-        token: parsed.token,
-        origin: parsed.origin,
-        host: parsed.host,
-        deviceId: parsed.deviceId,
-        name: parsed.name,
-        payload: parsed.payload,
-      }),
+      body: JSON.stringify(requestBody),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {

@@ -144,23 +144,26 @@ async function forwardProtocolJoinToBackend({
   }
 
   try {
+    const { buildPeerJoinRequestBody } = loadUriCodec();
     const headers = { "Content-Type": "application/json" };
     if (secret) {
       headers["x-secret-key"] = String(secret);
     }
+    const requestBody = buildPeerJoinRequestBody(parsed) || {
+      uri: parsed.protocolUri,
+      code: parsed.code,
+      token: parsed.token,
+      targetOrigin: parsed.origin || "",
+      origin: parsed.origin,
+      host: parsed.host,
+      deviceId: parsed.deviceId,
+      name: parsed.name,
+      payload: parsed.payload,
+    };
     const res = await fetchImpl(`http://127.0.0.1:${numericPort}/api/peers/join`, {
       method: "POST",
       headers,
-      body: JSON.stringify({
-        uri: parsed.protocolUri,
-        code: parsed.code,
-        token: parsed.token,
-        origin: parsed.origin,
-        host: parsed.host,
-        deviceId: parsed.deviceId,
-        name: parsed.name,
-        payload: parsed.payload,
-      }),
+      body: JSON.stringify(requestBody),
       signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
     });
     const data = await res.json().catch(() => ({}));

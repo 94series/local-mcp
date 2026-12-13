@@ -11,6 +11,8 @@ const SAFE_CODE_RE = /^[A-Za-z0-9._~-]{1,256}$/;
 const SAFE_DEVICE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const SAFE_MODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const SAFE_KEY_RE = /^[A-Za-z0-9_-]{1,48}$/;
+const SAFE_PLATFORM_RE = /^[A-Za-z0-9._-]{1,32}$/;
+const SAFE_ENDPOINT_ADDR_RE = /^[A-Za-z0-9.\[\]:_-]{1,128}$/;
 const SAFE_HOST_RE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
 const BARE_B64U_TOKEN_RE = /^[A-Za-z0-9_-]{8,2048}={0,2}$/;
 const FORBIDDEN_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -18,15 +20,30 @@ const KNOWN_PAYLOAD_KEYS = new Set([
   "v",
   "code",
   "token",
+  "inviteToken",
+  "ticket",
   "origin",
   "url",
   "endpoint",
   "peerUrl",
   "host",
   "deviceId",
+  "hubId",
   "name",
+  "displayName",
   "serverName",
   "deviceName",
+  "platform",
+  "port",
+  "publicWsUrl",
+  "publicUrl",
+  "publicHttpUrl",
+  "lan",
+  "lanAddresses",
+  "ipv6",
+  "ipv6Addresses",
+  "temp",
+  "isTemporaryTunnel",
   "mode",
   "exp",
   "expiresAt",
@@ -68,6 +85,58 @@ function normalizeSafeOriginOrUrl(raw) {
   } catch {
     return "";
   }
+}
+
+function normalizeSafeWsUrl(raw) {
+  const clean = String(raw ?? "").trim();
+  if (!clean || clean.length > 512 || hasUnsafeStringContent(clean)) return "";
+  try {
+    const parsed = new URL(clean);
+    if (parsed.username || parsed.password) return "";
+    if (!parsed.host || !parsed.hostname) return "";
+    if (parsed.protocol === "wss:") return `wss://${parsed.host}`;
+    if (parsed.protocol === "ws:" && isLoopbackHostname(parsed.hostname)) return `ws://${parsed.host}`;
+    if (parsed.protocol === "https:") return `wss://${parsed.host}`;
+    if (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) return `ws://${parsed.host}`;
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+function wsOriginToHttpOrigin(rawWsUrl) {
+  const clean = normalizeSafeWsUrl(rawWsUrl);
+  if (!clean) return "";
+  if (clean.startsWith("wss://")) return `https://${clean.slice("wss://".length)}`;
+  if (clean.startsWith("ws://")) return `http://${clean.slice("ws://".length)}`;
+  return "";
+}
+
+function normalizeSafeEndpointList(rawVal) {
+  const parts = Array.isArray(rawVal)
+    ? rawVal.map((item) => String(item ?? "").trim()).filter(Boolean)
+    : String(rawVal ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+  if (parts.length > 16) return null;
+  const out = [];
+  const seen = new Set();
+  for (const entry of parts) {
+    if (hasUnsafeStringContent(entry) || !SAFE_ENDPOINT_ADDR_RE.test(entry)) return null;
+    if (entry.includes(":")) {
+      const portMatch = entry.match(/:(\d+)$/);
+      if (portMatch && !entry.endsWith("]")) {
+        const port = Number(portMatch[1]);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+      }
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      out.push(entry);
+    }
+  }
+  return out;
 }
 
 function normalizeSafeHost(raw) {
@@ -141,6 +210,15 @@ function sanitizePayloadEntries(rawObj) {
     }
     const rawVal = rawObj[key];
     if (rawVal === undefined || rawVal === null || rawVal === "") continue;
+    if (key === "lanAddresses" || key === "ipv6Addresses") {
+      if (!Array.isArray(rawVal)) return { ok: false, error: `invalid_${key}` };
+      const list = normalizeSafeEndpointList(rawVal);
+      if (!list) return { ok: false, error: `invalid_${key}` };
+      if (list.length > 0) {
+        clean[key === "lanAddresses" ? "lan" : "ipv6"] = list.join(",");
+      }
+      continue;
+    }
     if (typeof rawVal === "object") {
       return { ok: false, error: `nested_object_disallowed:${key}` };
     }
@@ -153,13 +231,25 @@ function sanitizePayloadEntries(rawObj) {
     if (key === "code") {
       if (!SAFE_CODE_RE.test(strVal)) return { ok: false, error: "invalid_code" };
       clean.code = strVal;
-    } else if (key === "token") {
-      if (!SAFE_TOKEN_RE.test(strVal)) return { ok: false, error: "invalid_token" };
-      clean.token = strVal;
+    } else if (key === "token" || key === "inviteToken" || key === "ticket") {
+      if (!SAFE_TOKEN_RE.test(strVal)) return { ok: false, error: `invalid_${key}` };
+      clean[key === "token" ? "token" : key] = strVal;
     } else if (key === "origin" || key === "url" || key === "endpoint" || key === "peerUrl") {
       const normalized = normalizeSafeOriginOrUrl(strVal);
       if (!normalized) return { ok: false, error: `invalid_${key}` };
       clean[key] = normalized;
+    } else if (key === "publicWsUrl" || key === "publicUrl") {
+      const normalizedWs = normalizeSafeWsUrl(strVal);
+      if (!normalizedWs) return { ok: false, error: `invalid_${key}` };
+      clean[key] = normalizedWs;
+    } else if (key === "publicHttpUrl") {
+      const normalizedHttp = normalizeSafeOriginOrUrl(strVal);
+      if (!normalizedHttp) return { ok: false, error: "invalid_publicHttpUrl" };
+      clean.publicHttpUrl = normalizedHttp;
+    } else if (key === "lan" || key === "ipv6") {
+      const list = normalizeSafeEndpointList(strVal);
+      if (!list) return { ok: false, error: `invalid_${key}` };
+      if (list.length > 0) clean[key] = list.join(",");
     } else if (key === "host") {
       const normalizedHost = normalizeSafeHost(strVal);
       if (!normalizedHost) return { ok: false, error: "invalid_host" };
@@ -167,7 +257,22 @@ function sanitizePayloadEntries(rawObj) {
     } else if (key === "deviceId") {
       if (!SAFE_DEVICE_ID_RE.test(strVal)) return { ok: false, error: "invalid_device_id" };
       clean.deviceId = strVal;
-    } else if (key === "name" || key === "serverName" || key === "deviceName") {
+    } else if (key === "hubId") {
+      if (!SAFE_DEVICE_ID_RE.test(strVal)) return { ok: false, error: "invalid_hub_id" };
+      clean.hubId = strVal;
+    } else if (key === "platform") {
+      if (!SAFE_PLATFORM_RE.test(strVal)) return { ok: false, error: "invalid_platform" };
+      clean.platform = strVal;
+    } else if (key === "port") {
+      const portNum = Number(strVal);
+      if (!Number.isInteger(portNum) || portNum < 0 || portNum > 65535) {
+        return { ok: false, error: "invalid_port" };
+      }
+      if (portNum > 0) clean.port = portNum;
+    } else if (key === "temp" || key === "isTemporaryTunnel") {
+      if (!/^(?:0|1|true|false)$/i.test(strVal)) return { ok: false, error: `invalid_${key}` };
+      clean.temp = strVal === "1" || strVal.toLowerCase() === "true" ? "1" : "0";
+    } else if (key === "name" || key === "displayName" || key === "serverName" || key === "deviceName") {
       if (strVal.length > 80) return { ok: false, error: `invalid_${key}` };
       clean[key] = strVal;
     } else if (key === "mode") {
@@ -199,8 +304,15 @@ function sanitizePayloadEntries(rawObj) {
 }
 
 function buildCanonicalProtocolUriFromValidated(payload, { compactToken = "", compact = false } = {}) {
-  const hasOrigin = Boolean(payload.origin || payload.url || payload.endpoint || payload.peerUrl);
-  const resolvedOrigin = payload.origin || payload.url || payload.endpoint || payload.peerUrl || "";
+  const resolvedOrigin =
+    payload.origin ||
+    payload.url ||
+    payload.endpoint ||
+    payload.peerUrl ||
+    payload.publicHttpUrl ||
+    wsOriginToHttpOrigin(payload.publicWsUrl || payload.publicUrl || "") ||
+    "";
+  const hasOrigin = Boolean(resolvedOrigin);
   const extraKeys = Object.keys(payload).filter((k) => k !== "code" && k !== "token" && k !== "origin" && k !== "host");
 
   if (compact) {
@@ -236,7 +348,14 @@ function buildCanonicalProtocolUriFromValidated(payload, { compactToken = "", co
 
 function buildWebJoinUrlFromValidated(payload, { originOverride = "", compact = false, compactToken = "" } = {}) {
   let baseOrigin = normalizeSafeOriginOrUrl(
-    originOverride || payload.origin || payload.url || payload.endpoint || payload.peerUrl || ""
+    originOverride ||
+      payload.origin ||
+      payload.url ||
+      payload.endpoint ||
+      payload.peerUrl ||
+      payload.publicHttpUrl ||
+      wsOriginToHttpOrigin(payload.publicWsUrl || payload.publicUrl || "") ||
+      ""
   );
   if (!baseOrigin && payload.host) {
     const candidateProto = isLoopbackHostname(payload.host.split(":")[0]) ? "http" : "https";
@@ -410,10 +529,19 @@ export function parseLocalMcpUri(raw, options = {}) {
   }
 
   if (sourceFormat === "web") {
-    if (!rawMerged.origin && !rawMerged.url && !rawMerged.endpoint && !rawMerged.peerUrl && urlOrigin) {
+    const hasEmbeddedRoute = Boolean(
+      rawMerged.origin ||
+        rawMerged.url ||
+        rawMerged.endpoint ||
+        rawMerged.peerUrl ||
+        rawMerged.publicHttpUrl ||
+        rawMerged.publicWsUrl ||
+        rawMerged.publicUrl
+    );
+    if (!hasEmbeddedRoute && urlOrigin) {
       rawMerged.origin = urlOrigin;
     }
-    if (!rawMerged.host && urlHost) {
+    if (!rawMerged.host && urlHost && !hasEmbeddedRoute) {
       rawMerged.host = urlHost;
     }
   } else if (options?.fallbackOrigin) {
@@ -435,18 +563,33 @@ export function parseLocalMcpUri(raw, options = {}) {
   const hasTarget = Boolean(
     payload.code ||
       payload.token ||
+      payload.inviteToken ||
+      payload.ticket ||
       payload.origin ||
       payload.url ||
       payload.endpoint ||
       payload.peerUrl ||
+      payload.publicHttpUrl ||
+      payload.publicWsUrl ||
+      payload.publicUrl ||
+      payload.lan ||
+      payload.ipv6 ||
       payload.host ||
-      payload.deviceId
+      payload.deviceId ||
+      payload.hubId
   );
   if (!hasTarget) {
     return failParse("missing_join_payload");
   }
 
-  const resolvedOrigin = payload.origin || payload.url || payload.endpoint || payload.peerUrl || "";
+  const resolvedOrigin =
+    payload.origin ||
+    payload.url ||
+    payload.endpoint ||
+    payload.peerUrl ||
+    payload.publicHttpUrl ||
+    wsOriginToHttpOrigin(payload.publicWsUrl || payload.publicUrl || "") ||
+    "";
   let resolvedHost = payload.host || "";
   if (!resolvedHost && resolvedOrigin) {
     try {
@@ -466,6 +609,7 @@ export function parseLocalMcpUri(raw, options = {}) {
     compactToken: compactTokenUsed,
   });
 
+  const resolvedToken = payload.token || payload.inviteToken || payload.ticket || pathToken || "";
   return {
     ok: true,
     error: "",
@@ -475,12 +619,12 @@ export function parseLocalMcpUri(raw, options = {}) {
     uri: protocolUri,
     protocolUri,
     webUrl,
-    code: payload.code || payload.token || "",
-    token: pathToken || payload.token || "",
+    code: payload.code || payload.token || payload.inviteToken || payload.ticket || "",
+    token: resolvedToken,
     origin: resolvedOrigin,
     host: resolvedHost,
-    deviceId: payload.deviceId || "",
-    name: payload.name || payload.deviceName || payload.serverName || "",
+    deviceId: payload.deviceId || payload.hubId || "",
+    name: payload.name || payload.displayName || payload.deviceName || payload.serverName || "",
     payload,
     params: { ...payload },
   };
@@ -527,12 +671,20 @@ export function buildLocalMcpJoinUri(payload, options = {}) {
   const hasTarget = Boolean(
     cleanPayload.code ||
       cleanPayload.token ||
+      cleanPayload.inviteToken ||
+      cleanPayload.ticket ||
       cleanPayload.origin ||
       cleanPayload.url ||
       cleanPayload.endpoint ||
       cleanPayload.peerUrl ||
+      cleanPayload.publicHttpUrl ||
+      cleanPayload.publicWsUrl ||
+      cleanPayload.publicUrl ||
+      cleanPayload.lan ||
+      cleanPayload.ipv6 ||
       cleanPayload.host ||
-      cleanPayload.deviceId
+      cleanPayload.deviceId ||
+      cleanPayload.hubId
   );
   if (!hasTarget) {
     throw new Error("Join payload is empty");
@@ -642,4 +794,106 @@ export function toLocalMcpWebUrl(raw, originOverride = "", options = {}) {
     }
   }
   return parsed.webUrl;
+}
+
+export function buildPairingUri(payload = {}) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Pairing payload must be an object");
+  }
+  const normalized = {
+    v: Number(payload.v || 1) || 1,
+    hubId: String(payload.hubId || payload.deviceId || "").trim(),
+  };
+  if (payload.name || payload.displayName) {
+    normalized.name = String(payload.name || payload.displayName).trim();
+  }
+  if (payload.platform) normalized.platform = String(payload.platform).trim();
+  if (Number(payload.port || 0) > 0) normalized.port = Number(payload.port);
+  if (payload.publicWsUrl) normalized.publicWsUrl = String(payload.publicWsUrl).trim();
+  if (payload.publicHttpUrl) normalized.publicHttpUrl = String(payload.publicHttpUrl).trim();
+  if (Array.isArray(payload.lanAddresses) && payload.lanAddresses.length > 0) {
+    normalized.lan = payload.lanAddresses.join(",");
+  } else if (payload.lan) {
+    normalized.lan = String(payload.lan).trim();
+  }
+  if (Array.isArray(payload.ipv6Addresses) && payload.ipv6Addresses.length > 0) {
+    normalized.ipv6 = payload.ipv6Addresses.join(",");
+  } else if (payload.ipv6) {
+    normalized.ipv6 = String(payload.ipv6).trim();
+  }
+  normalized.token = String(payload.token || payload.inviteToken || payload.ticket || "").trim();
+  if (payload.expiresAt || payload.exp) normalized.exp = payload.expiresAt || payload.exp;
+  normalized.temp = payload.isTemporaryTunnel ? "1" : "0";
+  return buildLocalMcpJoinUri(normalized);
+}
+
+export function parsePairingUri(rawInput, options = {}) {
+  const parsed = parseLocalMcpUri(rawInput, options);
+  if (!parsed.ok) {
+    throw new Error(`Invalid pairing URI: ${parsed.error}`);
+  }
+  const p = parsed.payload || {};
+  const hubId = String(p.hubId || p.deviceId || "").trim();
+  const token = String(p.token || p.inviteToken || p.ticket || p.code || "").trim();
+  if (!hubId || !token) {
+    throw new Error("Pairing payload missing hubId or pairing token.");
+  }
+  const lanAddresses = String(p.lan || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const ipv6Addresses = String(p.ipv6 || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const tempRaw = String(p.temp ?? "0").trim().toLowerCase();
+  return {
+    v: Number(p.v || 1) || 1,
+    hubId,
+    name: String(p.name || p.displayName || p.deviceName || p.serverName || "").trim(),
+    platform: String(p.platform || "").trim(),
+    port: Number(p.port || 0) || 0,
+    publicWsUrl: String(p.publicWsUrl || p.publicUrl || "").trim(),
+    publicHttpUrl: String(p.publicHttpUrl || p.origin || "").trim(),
+    lanAddresses,
+    ipv6Addresses,
+    token,
+    expiresAt: Number(p.exp || p.expiresAt || 0) || 0,
+    isTemporaryTunnel: tempRaw === "1" || tempRaw === "true",
+  };
+}
+
+export function buildPeerJoinRequestBody(parsed) {
+  if (!parsed || !parsed.ok) return null;
+  const p = parsed.payload || {};
+  const tokenVal = String(p.token || p.inviteToken || p.ticket || parsed.token || "").trim();
+  const isFullPeerInvite = Boolean(
+    (p.hubId || p.deviceId) && (tokenVal || p.token || p.inviteToken || p.ticket)
+  );
+  const hasEndpointHints = Boolean(
+    p.lan ||
+      p.lanAddresses ||
+      p.ipv6 ||
+      p.ipv6Addresses ||
+      p.publicWsUrl ||
+      p.publicUrl ||
+      p.publicHttpUrl
+  );
+  const shortCodeMatch =
+    typeof parsed.code === "string" && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(parsed.code.trim())
+      ? parsed.code.trim().toUpperCase()
+      : "";
+  const uriForJoin = !isFullPeerInvite && shortCodeMatch ? shortCodeMatch : parsed.protocolUri;
+  const targetOrigin = !isFullPeerInvite || !hasEndpointHints ? parsed.origin || "" : "";
+  return {
+    uri: uriForJoin,
+    code: parsed.code,
+    token: parsed.token,
+    targetOrigin,
+    origin: parsed.origin,
+    host: parsed.host,
+    deviceId: parsed.deviceId,
+    name: parsed.name,
+    payload: parsed.payload,
+  };
 }

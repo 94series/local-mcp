@@ -17,10 +17,13 @@ import { createRuntimeConfig } from "../../src/core/config.js";
 import { renderJoinPageHtml, resolveJoinPagePayload } from "../../src/core/join-page.js";
 import {
   buildLocalMcpJoinUri,
+  buildPairingUri,
+  buildPeerJoinRequestBody,
   extractLocalMcpMatchesFromText,
   extractLocalMcpUriFromText,
   isSafeLocalMcpOrigin,
   parseLocalMcpUri,
+  parsePairingUri,
   toLocalMcpProtocolUri,
   toLocalMcpWebUrl,
 } from "../../src/peers/uri.js";
@@ -842,4 +845,70 @@ test("desktop/protocol-handler.cjs handles cold-start, second-instance, open-url
   const winBuildSrc = readFileSync(path.join(REPO_ROOT, "desktop", "build", "build-release.cjs"), "utf8");
   assert.ok(winBuildSrc.includes('"desktop/protocol-handler.cjs"'));
   assert.ok(winBuildSrc.includes("registerProtocol"));
+});
+
+test("src/peers/uri.js interoperates with P2P store fields (IPv6, publicWsUrl, hubId) and buildPeerJoinRequestBody", async () => {
+  const { createPeerStore } = await import("../../src/peers/store.js");
+  const fullPayload = {
+    hubId: "hub_mac_99887766",
+    name: "MacBook Pro",
+    platform: "darwin",
+    port: 18787,
+    publicWsUrl: "wss://swift-fox.trycloudflare.com",
+    lanAddresses: ["192.168.50.12:18787"],
+    ipv6Addresses: ["[2001:db8::2]:18787"],
+    token: "lmcp_inv_interop_abc123",
+    expiresAt: Date.now() + 120_000,
+    isTemporaryTunnel: true,
+  };
+
+  const builtUri = buildPairingUri(fullPayload);
+  assert.ok(builtUri.startsWith("localmcp://join?"));
+  const parsedFull = parseLocalMcpUri(builtUri);
+  assert.equal(parsedFull.ok, true);
+  assert.equal(parsedFull.deviceId, "hub_mac_99887766");
+  assert.equal(parsedFull.name, "MacBook Pro");
+  assert.equal(parsedFull.origin, "https://swift-fox.trycloudflare.com");
+  assert.equal(parsedFull.host, "swift-fox.trycloudflare.com");
+  assert.equal(parsedFull.payload.ipv6, "[2001:db8::2]:18787");
+  assert.equal(parsedFull.payload.lan, "192.168.50.12:18787");
+  assert.equal(parsedFull.payload.temp, "1");
+
+  // Mixed prose extraction preserves IPv6 brackets and full P2P URI
+  const extractedFull = extractLocalMcpUriFromText(`配对口令：(${builtUri})，请关联`);
+  assert.equal(extractedFull, builtUri);
+
+  // Convert full P2P invite <-> https://<host>/join/<compact>
+  const webUrl = toLocalMcpWebUrl(builtUri);
+  assert.match(webUrl, /^https:\/\/swift-fox\.trycloudflare\.com\/join\/[A-Za-z0-9_-]+$/);
+  const decodedStoreShape = parsePairingUri(webUrl);
+  assert.equal(decodedStoreShape.hubId, "hub_mac_99887766");
+  assert.deepEqual(decodedStoreShape.lanAddresses, ["192.168.50.12:18787"]);
+  assert.deepEqual(decodedStoreShape.ipv6Addresses, ["[2001:db8::2]:18787"]);
+  assert.equal(decodedStoreShape.isTemporaryTunnel, true);
+
+  // Store fallback/dynamic module interoperability check
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "lmcp-uri-store-"));
+  try {
+    const store = createPeerStore({ stateDir: tmpDir, port: 18787 });
+    const parsedByStore = store.parsePairingInput(builtUri);
+    assert.equal(parsedByStore.hubId, "hub_mac_99887766");
+    assert.deepEqual(parsedByStore.endpoints.ipv6Addresses, ["[2001:db8::2]:18787"]);
+    const parsedWebByStore = store.parsePairingInput(toLocalMcpProtocolUri(webUrl));
+    assert.equal(parsedWebByStore.hubId, "hub_mac_99887766");
+    assert.equal(parsedWebByStore.endpoints.publicWsUrl, "wss://swift-fox.trycloudflare.com");
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+
+  // Request body adaptation for /api/peers/join
+  const fullReqBody = buildPeerJoinRequestBody(parsedFull);
+  assert.equal(fullReqBody.uri, parsedFull.protocolUri);
+  assert.equal(fullReqBody.targetOrigin, "");
+
+  const shortWebParsed = parseLocalMcpUri("https://peer-a.example/join/ABCD-2345");
+  const shortReqBody = buildPeerJoinRequestBody(shortWebParsed);
+  assert.equal(shortReqBody.uri, "ABCD-2345");
+  assert.equal(shortReqBody.code, "ABCD-2345");
+  assert.equal(shortReqBody.targetOrigin, "https://peer-a.example");
 });
