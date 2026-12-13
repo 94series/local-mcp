@@ -825,7 +825,7 @@ function buildAuditStats(entries, nowMs = Date.now()) {
   };
 }
 
-export function createSystemTools({ config, auth, audit = null, agentHub = null, getToolMeta = null, onToolsChanged = null }) {
+export function createSystemTools({ config, auth, audit = null, agentHub = null, getToolMeta = null, onToolsChanged = null, peerGateway = null }) {
   const buildRuntime = (authContext) => {
     const meta = typeof getToolMeta === "function" ? getToolMeta(authContext) : { toolCount: 0, toolsHash: "" };
     return buildMcpRuntimeInfo({
@@ -1114,6 +1114,7 @@ export function createSystemTools({ config, auth, audit = null, agentHub = null,
                 ...payload,
                 action: "info",
                 name: "LocalMCP",
+                deviceId: config.state.deviceId || "",
                 packageName: "localmcp-cli",
                 version: config.state.version,
                 author: "Tong Li (QuietPhoenix)",
@@ -1122,6 +1123,7 @@ export function createSystemTools({ config, auth, audit = null, agentHub = null,
                 issuesUrl: "https://github.com/ssesweb/local-mcp/issues",
                 npmPackage: "https://www.npmjs.com/package/localmcp-cli",
                 ...buildRemoteWorkbenchLinks({ config, authContext }),
+                devices: peerGateway ? peerGateway.listPeers() : [],
                 skills: {
                   skillhub: "https://skillhub.tencent.com/skills/localmcp",
                   clawhub: "https://clawhub.ai/skills/localmcp",

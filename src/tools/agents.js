@@ -23,6 +23,13 @@ function withTaskRemoteLinks(result, { config, authContext, fallbackEngine = "" 
   };
 }
 
+function requireAgentReadCapability(auth, config, authContext) {
+  if (!config.state.allowAgents) {
+    throw new Error("ALLOW_AGENTS is disabled in LocalMCP settings.");
+  }
+  auth.requireReadAuth(authContext);
+}
+
 export function createAgentTools({ config, auth, agentHub }) {
   return [
     {
@@ -44,7 +51,7 @@ export function createAgentTools({ config, auth, agentHub }) {
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
       _meta: toolMeta("Listing local agents", "Agent directory ready", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        requireAgentReadCapability(auth, config, authContext);
         const raw = await agentHub.listAgents(args, { caller: authContext?.caller });
         const links = buildRemoteWorkbenchLinks({ config, authContext });
         const result = {
@@ -80,7 +87,12 @@ export function createAgentTools({ config, auth, agentHub }) {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
       _meta: toolMeta("Managing agent project", "Agent project updated", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "list";
+        if (!action || action === "list") {
+          requireAgentReadCapability(auth, config, authContext);
+        } else {
+          auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        }
         const result = await agentHub.manageProject(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
@@ -179,7 +191,12 @@ export function createAgentTools({ config, auth, agentHub }) {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
       _meta: toolMeta("Checking agent task result", "Agent task status ready", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "get";
+        if (!action || action === "get") {
+          requireAgentReadCapability(auth, config, authContext);
+        } else {
+          auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        }
         const raw = await agentHub.getOrUpdateResult(args, { caller: authContext?.caller });
         const result = withTaskRemoteLinks(raw, { config, authContext });
         return okResult(JSON.stringify(result), result);
@@ -213,7 +230,12 @@ export function createAgentTools({ config, auth, agentHub }) {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
       _meta: toolMeta("Delivering agent notification", "Agent notification complete", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "";
+        if (action === "inbox" && !args?.mark_read) {
+          requireAgentReadCapability(auth, config, authContext);
+        } else {
+          auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        }
         const result = await agentHub.notifyOrInbox(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },

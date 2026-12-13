@@ -15,6 +15,7 @@ import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification, flushUiEngagementForMcp } from "./core/updater-client.js";
 import { createPeerTransportManager } from "./peers/transport.js";
+import { createPeerMcpGateway } from "./peers/mcp-gateway.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createLanDiscovery } from "./peers/lan-discovery.js";
 import { createPeerStore } from "./peers/store.js";
@@ -50,6 +51,13 @@ const peerTransport = createPeerTransportManager({
       ipv6Candidates: cred.endpoints?.ipv6Addresses || [],
     };
   },
+});
+const peerGateway = createPeerMcpGateway({
+  config,
+  auth,
+  audit,
+  peerStore,
+  transportAdapter: peerTransport,
 });
 const mcpSseClients = new Set();
 
@@ -96,6 +104,7 @@ const registry = createToolRegistry({
   audit,
   agentHub,
   portProxy,
+  peerGateway,
   onToolsChanged: () => broadcastToolsListChanged(),
 });
 let uiRouter = null;
@@ -104,7 +113,26 @@ const lanDiscovery = createLanDiscovery({
   peerStore,
   onEvent: (ev) => uiRouter?.broadcastEvent?.(ev),
 });
-uiRouter = createUiRouter({ config, auth, audit, agentHub, peerStore, lanDiscovery });
+uiRouter = createUiRouter({
+  config,
+  auth,
+  audit,
+  agentHub,
+  peerStore,
+  lanDiscovery,
+  peerGateway,
+  getPeerPresence: () => {
+    const map = new Map();
+    const states = peerTransport?.listPeerLinkStates?.() || {};
+    for (const [id, st] of Object.entries(states)) {
+      if (st?.connected) {
+        map.set(id, { online: true, directLan: st.tier === "lan" });
+      }
+    }
+    return map;
+  },
+});
+peerGateway.attach({ registry, uiRouter, transportAdapter: peerTransport, lanDiscovery });
 
 const SERVER_SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",
@@ -345,6 +373,10 @@ async function route(req, res) {
     (req.method === "GET" || req.method === "HEAD") &&
     url.pathname === "/" &&
     /(?:text\/html|application\/xhtml\+xml)/i.test(String(req.headers.accept || ""));
+  if (url.pathname === "/api/peers/inbound/mcp" || url.pathname.startsWith("/api/peers/inbound/ui")) {
+    if (await peerGateway.handleInboundHttpRequest(req, res, url)) return;
+  }
+
   if (
     isRootPortalBrowserRequest ||
     url.pathname === "/remote/chat" ||
@@ -586,7 +618,21 @@ httpServer.on("upgrade", (req, socket, head) => {
     } catch {}
     return;
   }
-  if (url.pathname === "/api/ui/ws") {
+  if (url.pathname === "/api/peers/inbound/ui/ws") {
+    config.reload();
+    if (config.state.connectionMode === "local") {
+      if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
+        try {
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+        } catch {}
+        return;
+      }
+    }
+    peerGateway.handleInboundUpgrade(req, socket, head, url);
+    return;
+  }
+  if (url.pathname === "/api/ui/ws" || /^\/api\/peers\/[^/]+\/ui\/ws$/.test(url.pathname)) {
     config.reload();
     if (config.state.connectionMode === "local") {
       if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
@@ -647,6 +693,7 @@ const shutdown = () => {
   mcpSseClients.clear();
   flushUiEngagementForMcp({ config });
   portProxy.dispose();
+  peerGateway.close();
   void peerTransport.close().catch(() => {});
   lanDiscovery.close();
   uiRouter.close();
@@ -657,4 +704,4 @@ const shutdown = () => {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-export { httpServer, config, agentHub, peerStore, lanDiscovery, peerTransport };
+export { httpServer, config, agentHub, peerStore, lanDiscovery, peerTransport, peerGateway };
