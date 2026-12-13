@@ -741,7 +741,7 @@ export function resolveGlobalInstructionSource({ mode = "auto", filePath = "", h
   }
 }
 
-export function buildServerInstructions({ config, guideRawOverride } = {}) {
+export function buildServerInstructions({ config, guideRawOverride, peerGateway = null } = {}) {
   const osName = platformLabel(config.state.platform);
   const roots = config.state.allowedRoots.join(", ");
   const guide =
@@ -800,6 +800,21 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
       ? "agent_dispatch / agent_result が返すキー不要の sessionUrl（または localmcp_info / agent_list の sessionUrlTemplate と { engine, sessionId } による連結URL）を共有すると、ユーザーはリモートワークベンチで即座にライブ確認できます。"
       : "拿到 agent_dispatch / agent_result 返回的无密钥 sessionUrl（或用 localmcp_info / agent_list 的 sessionUrlTemplate 拼接 { engine, sessionId }）时，可直接发给用户打开远程工作台实时预览或接管。";
   lines.push("", "Default working practices:", ...defaults.map((d) => `- ${d}`), `- ${sessionPreviewHint}`);
+
+  const peers = peerGateway?.listPeers?.() || [];
+  if (peers.length > 0) {
+    const peerPreview = peers
+      .slice(0, 8)
+      .map((p) => `${p.alias || p.hostname || p.deviceId}(${p.deviceId}:${p.status})`)
+      .join(", ");
+    const multiDeviceHint =
+      instrLocale === "en"
+        ? `Multi-device gateway (${peers.length} paired: ${peerPreview}): pass optional 'device' (ID/alias/host, or 'list' on localmcp_info) or '@device/target' in agent_dispatch to route remotely.`
+        : instrLocale === "ja"
+        ? `マルチデバイスゲートウェイ（${peers.length}台連携: ${peerPreview}）：任意の 'device' 引数（ID/別名/ホスト名、または localmcp_info で 'list'）や agent_dispatch の '@device/target' 指定で他端末を操作できます。`
+        : `多设备网关（已配对 ${peers.length} 台: ${peerPreview}）：传入可选参数 'device'（支持设备 ID/别名/主机名，或 localmcp_info 传 'list'）或在 agent_dispatch 的 target 使用 '@设备/目标' 即可跨机路由执行。`;
+    lines.push(`- ${multiDeviceHint}`);
+  }
 
   if (skills.skills.length > 0) {
     const preview =

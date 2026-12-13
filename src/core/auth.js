@@ -674,6 +674,12 @@ export function createAuthService({ config, peerStore = null }) {
   }
 
   function requireReadAuth(authContext) {
+    if (authContext?.kind === "peer") {
+      if (!String(authContext.scope || "").trim()) {
+        throw new Error("Peer read authorization required.");
+      }
+      return;
+    }
     if (
       authContext.kind === "anonymous" ||
       (config.state.quickTunnel &&
@@ -686,10 +692,13 @@ export function createAuthService({ config, peerStore = null }) {
   }
 
   function requireControlAuth(controlPin, authContext) {
-    if (authContext.kind === "secret-key" || authContext.kind === "local") return;
-    if (authContext.kind === "peer") {
-      if (authContext.permission === "full") return;
-      throw new Error("Control authorization required (peer permission is readonly).");
+    if (authContext?.kind === "secret-key" || authContext?.kind === "local") return;
+    if (authContext?.kind === "peer") {
+      const scopes = String(authContext.scope || "").split(/\s+/).filter(Boolean);
+      if (authContext.permission === "full" || (authContext.permission !== "readonly" && scopes.includes("local.control"))) {
+        return;
+      }
+      throw new Error("Peer connection is restricted to readonly permissions on this device.");
     }
     if (authContext.kind === "oauth" && String(authContext.scope || "").split(/\s+/).includes("local.control")) {
       return;
