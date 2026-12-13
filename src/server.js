@@ -15,11 +15,14 @@ import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification, flushUiEngagementForMcp } from "./core/updater-client.js";
 import { createToolRegistry } from "./tools/registry.js";
+import { createLanDiscovery } from "./peers/lan-discovery.js";
+import { createPeerStore } from "./peers/store.js";
 import { createUiRouter } from "./ui/api.js";
 
 const config = createRuntimeConfig();
 const audit = createAuditLogger({ auditDir: config.state.auditDir });
-const auth = createAuthService({ config });
+const peerStore = createPeerStore({ config });
+const auth = createAuthService({ config, peerStore });
 
 const agentHub = createAgentHub({
   baseDir: config.state.artifactDir,
@@ -78,7 +81,13 @@ const registry = createToolRegistry({
   portProxy,
   onToolsChanged: () => broadcastToolsListChanged(),
 });
-const uiRouter = createUiRouter({ config, auth, audit, agentHub });
+let uiRouter = null;
+const lanDiscovery = createLanDiscovery({
+  config,
+  peerStore,
+  onEvent: (ev) => uiRouter?.broadcastEvent?.(ev),
+});
+uiRouter = createUiRouter({ config, auth, audit, agentHub, peerStore, lanDiscovery });
 
 const SERVER_SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",
@@ -289,7 +298,9 @@ async function route(req, res) {
         url.pathname.startsWith("/remote/chat/") ||
         url.pathname === "/assets" ||
         url.pathname.startsWith("/assets/") ||
-        url.pathname.startsWith("/api/ui/");
+        url.pathname.startsWith("/api/ui/") ||
+        url.pathname === "/api/peers" ||
+        url.pathname.startsWith("/api/peers/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
       const originVal = String(req.headers.origin).trim().toLowerCase();
       const allowed = ["127.0.0.1", "localhost", "[::1]"].map(
@@ -322,7 +333,9 @@ async function route(req, res) {
     url.pathname === "/remote/chat" ||
     url.pathname.startsWith("/remote/chat/") ||
     url.pathname.startsWith("/assets/") ||
-    url.pathname.startsWith("/api/ui/")
+    url.pathname.startsWith("/api/ui/") ||
+    url.pathname === "/api/peers" ||
+    url.pathname.startsWith("/api/peers/")
   ) {
     if (await uiRouter.handle(req, res, url)) return;
   }
@@ -349,7 +362,8 @@ async function route(req, res) {
     quickTunnel &&
     url.pathname !== "/health" &&
     !auth.hasValidSecretKey(req, url) &&
-    !auth.isTrustedDirectLoopback(req)
+    !auth.hasValidPeerToken(req, url) &&
+    (!auth.isTrustedDirectLoopback(req) || Boolean(auth.extractPeerToken(req, url)))
   ) {
     sendJson(res, 401, { error: "A valid secret key is required in quick tunnel mode." });
     return;
@@ -609,6 +623,7 @@ const shutdown = () => {
   mcpSseClients.clear();
   flushUiEngagementForMcp({ config });
   portProxy.dispose();
+  lanDiscovery.close();
   uiRouter.close();
   void agentHub.close?.().catch(() => {});
   httpServer.close(() => process.exit(0));
@@ -617,4 +632,4 @@ const shutdown = () => {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-export { httpServer, config, agentHub };
+export { httpServer, config, agentHub, peerStore, lanDiscovery };
