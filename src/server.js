@@ -4,7 +4,7 @@ import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAgentHub } from "./agents/hub.js";
 import { createAuditLogger } from "./core/audit.js";
-import { createAuthService } from "./core/auth.js";
+import { createAuthService, isTrustedMobileOrigin } from "./core/auth.js";
 import { detectAuthPageLanguage } from "./core/auth-page.js";
 import { createRuntimeConfig } from "./core/config.js";
 import { invalidateDiscoveryCache } from "./core/context-discovery.js";
@@ -334,7 +334,16 @@ async function route(req, res) {
       return sendNotFoundJson(res);
     }
   } else {
-    if (auth.isDirectLoopback(req) && String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site") {
+    const isMobileUiCrossOriginRequest =
+      url.pathname.startsWith("/api/ui/") &&
+      (req.method === "OPTIONS" ||
+        isTrustedMobileOrigin(req.headers.origin) ||
+        Boolean(auth.extractBearerToken?.(req)));
+    if (
+      auth.isDirectLoopback(req) &&
+      String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site" &&
+      !isMobileUiCrossOriginRequest
+    ) {
       return sendJson(res, 403, { error: "Invalid origin" });
     }
     if (req.headers.origin !== undefined) {
@@ -648,15 +657,24 @@ httpServer.on("upgrade", (req, socket, head) => {
         } catch {}
         return;
       }
-    } else if (
-      auth.isDirectLoopback(req) &&
-      String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site"
-    ) {
-      try {
-        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-        socket.destroy();
-      } catch {}
-      return;
+    } else {
+      const wsProtoHdr = String(req.headers["sec-websocket-protocol"] || "").toLowerCase();
+      const isMobileWsCrossOrigin =
+        isTrustedMobileOrigin(req.headers.origin) ||
+        Boolean(auth.extractBearerToken?.(req)) ||
+        wsProtoHdr.includes("lmcp-bearer.") ||
+        Boolean(url.searchParams.get("ticket"));
+      if (
+        auth.isDirectLoopback(req) &&
+        String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site" &&
+        !isMobileWsCrossOrigin
+      ) {
+        try {
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+        } catch {}
+        return;
+      }
     }
     uiRouter.handleUpgrade(req, socket, head, url);
     return;

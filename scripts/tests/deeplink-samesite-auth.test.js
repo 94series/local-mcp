@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -240,11 +240,15 @@ test("UI session cookie uses SameSite=Lax, auto-upgrades on authenticated HTML G
   assert.match(httpsCookie, /;\s*SameSite=Lax\b/i);
   assert.match(httpsCookie, /;\s*Secure\b/i);
 
-  // 2. Top-level HTML GET (both / and /remote/chat deep-link, including 304) smoothly refreshes SameSite=Lax cookie
+  // 2. Top-level HTML GET (both / and /remote/chat deep-link, including 304) smoothly upgrades legacy v2 cookie to SameSite=Lax v3, while throttling fresh v3 cookie within 24h
   const deepPath = "/remote/chat/dev-mobile-1/codex/session/s-fresh-001";
+  const legacyExp = String(Date.now() + 7 * 24 * 3600 * 1000);
+  const legacySig = createHmac("sha256", `lmcp-ui-session-v2:${secret}`).update(legacyExp).digest("base64url");
+  const legacyCookiePair = `lmcp_ui_sess=${encodeURIComponent(`${legacyExp}.${legacySig}`)}`;
+
   const topNavRes = await fetch(`${origin}${deepPath}`, {
     headers: {
-      cookie: cookiePair,
+      cookie: legacyCookiePair,
       "sec-fetch-site": "cross-site",
       "sec-fetch-mode": "navigate",
       "sec-fetch-dest": "document",
@@ -262,7 +266,7 @@ test("UI session cookie uses SameSite=Lax, auto-upgrades on authenticated HTML G
   assert.ok(etag);
   const nav304 = await fetch(`${origin}${deepPath}`, {
     headers: {
-      cookie: cookiePair,
+      cookie: legacyCookiePair,
       "if-none-match": etag,
     },
   });
@@ -271,12 +275,25 @@ test("UI session cookie uses SameSite=Lax, auto-upgrades on authenticated HTML G
 
   const portalRes = await fetch(`${origin}/`, {
     headers: {
-      cookie: cookiePair,
+      cookie: legacyCookiePair,
       accept: "text/html",
     },
   });
   assert.equal(portalRes.status, 200);
   assert.match(portalRes.headers.get("set-cookie") || "", /;\s*SameSite=Lax\b/i);
+
+  // Fresh v3 cookie (already SameSite=Lax) renders authenticated HTML without redundant Set-Cookie spam within 24h
+  const freshNavRes = await fetch(`${origin}${deepPath}`, {
+    headers: {
+      cookie: cookiePair,
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    },
+  });
+  assert.equal(freshNavRes.status, 200);
+  assert.equal(freshNavRes.headers.get("set-cookie"), null);
+  assert.ok((await freshNavRes.text()).includes("/assets/app.js"));
 
   // 3. Logout clears cookie with SameSite=Lax
   const logoutRes = await fetch(`${origin}/api/ui/logout`, {
