@@ -4951,6 +4951,7 @@ class RuntimeManager extends EventEmitter {
       .then((ok) => {
         if (!this.disposed && this.phase === "connected" && this.sessionPort === port && this.sessionSecret === secret) {
           this.ensureBackendSse(port, secret);
+          this.ensurePeerUiSse(port, secret);
         }
         return ok;
       })
@@ -4970,6 +4971,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   async spawnBackend(gen, port) {
+    await this._disposeIdlePeerServices();
     if (this.disposed || this.generation !== gen) {
       throw new Error("本地 MCP 服务启动已取消");
     }
@@ -8354,6 +8356,7 @@ class RuntimeManager extends EventEmitter {
   ensureBackendSse(port, secret) {
     this.stopBackendSse();
     if (!port || !secret || this.disposed) return;
+    this.ensurePeerUiSse(port, secret);
 
     const scheduleReconnect = () => {
       if (this.disposed || this.backendHotSwapping) return;
@@ -8444,6 +8447,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   stopBackendSse() {
+    this.stopPeerUiSse();
     clearTimeout(this.sseReconnectTimer);
     this.sseReconnectTimer = null;
     const rl = this.sseReadline;
@@ -8461,6 +8465,434 @@ class RuntimeManager extends EventEmitter {
     try {
       req?.destroy();
     } catch {}
+  }
+
+  ensurePeerUiSse(port, secret) {
+    this.stopPeerUiSse();
+    if (!port || !secret || this.disposed) return;
+
+    const scheduleReconnect = () => {
+      if (this.disposed || this.backendHotSwapping) return;
+      if (this.sessionPort !== port || this.sessionSecret !== secret || !this.backendChild) return;
+      clearTimeout(this.peerSseReconnectTimer);
+      this.peerSseReconnectTimer = setTimeout(() => {
+        this.peerSseReconnectTimer = null;
+        if (!this.disposed && !this.backendHotSwapping && this.sessionPort === port && this.backendChild) {
+          this.ensurePeerUiSse(port, secret);
+        }
+      }, 1500);
+      this.peerSseReconnectTimer.unref?.();
+    };
+
+    const clientId = `desktop-peers-${process.pid}`;
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: `/api/ui/stream?clientId=${encodeURIComponent(clientId)}`,
+        method: "GET",
+        headers: {
+          "x-secret-key": secret,
+          accept: "text/event-stream",
+        },
+      },
+      (res) => {
+        res.on("error", () => {
+          if (this.peerSseRequest === req) {
+            this.stopPeerUiSse();
+            scheduleReconnect();
+          }
+        });
+        if (res.statusCode !== 200) {
+          res.resume();
+          if (this.peerSseRequest === req) {
+            this.stopPeerUiSse();
+            scheduleReconnect();
+          }
+          return;
+        }
+        this.peerSseResponse = res;
+        const rl = readline.createInterface({ input: res });
+        this.peerSseReadline = rl;
+        rl.on("error", () => {});
+        rl.on("line", (line) => {
+          if (!line.startsWith("data:")) return;
+          const raw = line.slice(5).trim();
+          if (!raw) return;
+          try {
+            const event = JSON.parse(raw);
+            if (typeof event?.type === "string" && event.type.startsWith("peer_")) {
+              this.emit("peer-event", event);
+            }
+          } catch {}
+        });
+        res.on("close", () => {
+          if (this.peerSseRequest === req) {
+            this.stopPeerUiSse();
+            scheduleReconnect();
+          }
+        });
+      }
+    );
+
+    this.peerSseRequest = req;
+    req.on("error", () => {
+      if (this.peerSseRequest === req) {
+        this.stopPeerUiSse();
+        scheduleReconnect();
+      }
+    });
+    req.end();
+  }
+
+  stopPeerUiSse() {
+    clearTimeout(this.peerSseReconnectTimer);
+    this.peerSseReconnectTimer = null;
+    const rl = this.peerSseReadline;
+    const res = this.peerSseResponse;
+    const req = this.peerSseRequest;
+    this.peerSseReadline = null;
+    this.peerSseResponse = null;
+    this.peerSseRequest = null;
+    try {
+      rl?.close();
+    } catch {}
+    try {
+      res?.destroy();
+    } catch {}
+    try {
+      req?.destroy();
+    } catch {}
+  }
+
+  _hasLivePeerBackend() {
+    return Boolean(this.sessionPort > 0 && this.sessionSecret && this.backendChild && !this.disposed);
+  }
+
+  async _requestPeerBackend(method, apiPath, body = null, timeoutMs = 8000) {
+    if (!this._hasLivePeerBackend()) {
+      throw new Error("Local backend session is not active.");
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    try {
+      const headers = {
+        "x-secret-key": this.sessionSecret,
+        accept: "application/json",
+      };
+      const init = {
+        method,
+        headers,
+        signal: controller.signal,
+      };
+      if (body !== null && body !== undefined && method !== "GET" && method !== "HEAD") {
+        headers["content-type"] = "application/json";
+        init.body = JSON.stringify(body);
+      }
+      const res = await fetch(`http://127.0.0.1:${this.sessionPort}${apiPath}`, init);
+      const data = await res.json().catch(() => ({ ok: res.ok }));
+      if (!data || typeof data !== "object") {
+        return { ok: res.ok };
+      }
+      return data.ok === undefined ? { ok: res.ok, ...data } : data;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  _isCurrentTunnelTemporary() {
+    const connMode = String(this.settings?.connectionMode || "tunnel").trim().toLowerCase();
+    if (connMode === "local" || this.sessionForcedLocal) return false;
+    const prov = String(this.activeProvider || this.settings?.tunnelProvider || "auto").trim().toLowerCase();
+    return prov === "auto" || prov === "cloudflare_quick" || prov === "tunnl" || prov === "localhost_run" || !prov;
+  }
+
+  _buildIdlePeerConfigShim() {
+    const prov = String(this.activeProvider || this.settings?.tunnelProvider || "cloudflare_quick").trim().toLowerCase();
+    const connMode = String(this.settings?.connectionMode || "tunnel").trim().toLowerCase();
+    const isQuick = this._isCurrentTunnelTemporary();
+    return {
+      state: {
+        artifactDir: this.artifactDir,
+        port: 0,
+        connectionMode: connMode,
+        publicMcpUrl: "",
+        tunnelMode: prov === "auto" ? "cloudflare_quick" : prov,
+        quickTunnel: isQuick,
+        deviceName: String(this.settings?.deviceName || "").trim(),
+      },
+    };
+  }
+
+  async _ensureIdlePeerServices() {
+    if (this.disposed) return null;
+    if (this._idlePeerServicesPromise) {
+      return this._idlePeerServicesPromise;
+    }
+    this._idlePeerServicesPromise = (async () => {
+      const storeFile = path.join(this.rootDir, "src", "peers", "store.js");
+      const discoveryFile = path.join(this.rootDir, "src", "peers", "lan-discovery.js");
+      if (!fs.existsSync(storeFile)) {
+        return null;
+      }
+      const storeMod = await import(pathToFileURL(storeFile).href);
+      const discoveryMod = fs.existsSync(discoveryFile) ? await import(pathToFileURL(discoveryFile).href) : null;
+      const idleConfig = this._buildIdlePeerConfigShim();
+      const peerStore = storeMod.createPeerStore({ config: idleConfig, artifactDir: this.artifactDir });
+      const lanDiscovery = discoveryMod?.createLanDiscovery
+        ? discoveryMod.createLanDiscovery({
+            config: idleConfig,
+            peerStore,
+            onEvent: (ev) => {
+              if (ev && typeof ev.type === "string") {
+                this.emit("peer-event", ev);
+              }
+            },
+          })
+        : null;
+      this._idlePeerServices = { peerStore, lanDiscovery, idleConfig };
+      return this._idlePeerServices;
+    })();
+    try {
+      return await this._idlePeerServicesPromise;
+    } catch {
+      this._idlePeerServicesPromise = null;
+      return null;
+    }
+  }
+
+  async _disposeIdlePeerServices() {
+    const pending = this._idlePeerServicesPromise;
+    this._idlePeerServicesPromise = null;
+    const svc = this._idlePeerServices || (pending ? await pending.catch(() => null) : null);
+    this._idlePeerServices = null;
+    try {
+      svc?.lanDiscovery?.close?.();
+    } catch {}
+  }
+
+  _buildEmptyPeersPayload() {
+    const isTemporaryTunnel = this._isCurrentTunnelTemporary();
+    const connMode = String(this.settings?.connectionMode || "tunnel").trim().toLowerCase();
+    const tunnelKind = connMode === "local" || this.sessionForcedLocal ? "local" : isTemporaryTunnel ? "temporary" : "fixed";
+    return {
+      ok: true,
+      self: {
+        deviceId: "",
+        displayName: String(this.settings?.deviceName || os.hostname() || "LocalMCP").trim(),
+        platform: process.platform,
+        isTemporaryTunnel,
+        tunnelKind,
+      },
+      isTemporaryTunnel,
+      tunnelKind,
+      peers: [],
+      discovery: { active: false, nearby: [], pendingRequests: [] },
+    };
+  }
+
+  async getPeersState() {
+    if (this._hasLivePeerBackend()) {
+      try {
+        return await this._requestPeerBackend("GET", "/api/peers");
+      } catch {}
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc) {
+      return this._buildEmptyPeersPayload();
+    }
+    const prov = String(this.activeProvider || this.settings?.tunnelProvider || "cloudflare_quick").trim().toLowerCase();
+    const isTemporaryTunnel = this._isCurrentTunnelTemporary();
+    svc.idleConfig.state.tunnelMode = prov === "auto" ? "cloudflare_quick" : prov;
+    svc.idleConfig.state.quickTunnel = isTemporaryTunnel;
+    svc.idleConfig.state.connectionMode = String(this.settings?.connectionMode || "tunnel").trim().toLowerCase();
+    svc.idleConfig.state.deviceName = String(this.settings?.deviceName || "").trim();
+    const self = svc.peerStore.getSelfInfo();
+    const nearby = svc.lanDiscovery?.getNearbyPeers?.() || [];
+    const presenceMap = new Map(nearby.map((item) => [item.deviceId, { online: true, directLan: true }]));
+    const peers = svc.peerStore.listPeers({ sanitize: true, presenceMap });
+    const discovery = svc.lanDiscovery?.getStatus?.() || { active: false, nearby: [], pendingRequests: [] };
+    return {
+      ok: true,
+      self,
+      isTemporaryTunnel: Boolean(self.isTemporaryTunnel),
+      tunnelKind: self.tunnelKind || "local",
+      peers,
+      discovery,
+    };
+  }
+
+  async createPeerInvite(payload = {}) {
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("POST", "/api/peers/invite", payload);
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc) return { ok: false, error: "Peer pairing service unavailable." };
+    const invite = svc.peerStore.createPairingInvite({
+      ttlMs: payload.ttlMs,
+      permission: payload.permission,
+    });
+    return { ok: true, ...invite };
+  }
+
+  async joinPeerUri(payload = {}) {
+    const rawUri = String(payload?.uri || payload?.code || payload?.input || "").trim();
+    if (!rawUri) return { ok: false, error: "Missing pairing link or code." };
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("POST", "/api/peers/join", { ...payload, uri: rawUri });
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc) return { ok: false, error: "Peer service requires an active connection." };
+    const parsed = svc.peerStore.parsePairingInput(rawUri);
+    const self = svc.peerStore.getSelfInfo();
+    if (parsed.hubId && parsed.hubId === self.hubId) {
+      return { ok: false, error: "Cannot pair a device with itself." };
+    }
+    const candidateOrigins = [];
+    for (const addr of parsed?.endpoints?.lanAddresses || []) {
+      const origin = /^https?:\/\//i.test(addr) ? addr : `http://${addr}`;
+      candidateOrigins.push(origin.replace(/\/+$/, ""));
+    }
+    const pub = parsed?.endpoints?.publicHttpUrl || "";
+    if (pub) candidateOrigins.push(pub.replace(/\/+$/, ""));
+    if (candidateOrigins.length === 0) {
+      return { ok: false, error: "Start LocalMCP connection or use full pairing URI." };
+    }
+    const inboundTokenForRemote = `lmcp_pt_${crypto.randomBytes(24).toString("base64url")}`;
+    let remoteResp = null;
+    let lastError = "Failed to reach peer device.";
+    for (const origin of candidateOrigins) {
+      try {
+        const resRemote = await fetch(`${origin}/api/peers/accept-invite`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            token: parsed.token || parsed.shortCode,
+            deviceId: self.hubId,
+            alias: self.displayName,
+            name: self.displayName,
+            hostname: self.hostname,
+            platform: self.platform,
+            role: "peer",
+            endpoints: self.endpoints,
+            outboundTokenForHub: inboundTokenForRemote,
+          }),
+          redirect: "error",
+          signal: AbortSignal.timeout(4000),
+        });
+        const data = await resRemote.json().catch(() => null);
+        if (resRemote.ok && data?.ok && data?.peerToken && data?.hub?.hubId) {
+          remoteResp = data;
+          break;
+        }
+        lastError = data?.error || `HTTP ${resRemote.status}`;
+      } catch (err) {
+        lastError = err?.message || "Connection failed";
+      }
+    }
+    if (!remoteResp) {
+      return { ok: false, error: lastError };
+    }
+    const savedPeer = svc.peerStore.upsertPeer({
+      deviceId: remoteResp.hub.hubId,
+      alias: payload.alias || remoteResp.hub.displayName || parsed.name || remoteResp.hub.hubId,
+      hostname: remoteResp.hub.hostname || "",
+      platform: remoteResp.hub.platform || parsed.platform || "linux",
+      role: "peer",
+      permission: payload.permission === "readonly" ? "readonly" : "full",
+      peerToken: inboundTokenForRemote,
+      outboundToken: remoteResp.peerToken,
+      endpoints: remoteResp.hub.endpoints || parsed.endpoints || {},
+    });
+    this.emit("peer-event", { type: "peer_paired", peer: savedPeer, time: new Date().toISOString() });
+    return {
+      ok: true,
+      peer: savedPeer,
+      remotePermission: remoteResp.permission || "full",
+      isTemporaryTunnel: Boolean(parsed.isTemporaryTunnel),
+    };
+  }
+
+  async leasePeerDiscovery(payload = {}) {
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("POST", "/api/peers/discovery/lease", payload);
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc?.lanDiscovery) {
+      return { ok: true, active: false, nearby: [], pendingRequests: [] };
+    }
+    const status = await svc.lanDiscovery.lease(payload);
+    return { ok: true, ...status };
+  }
+
+  async stopPeerDiscovery() {
+    if (this._hasLivePeerBackend()) {
+      try {
+        return await this._requestPeerBackend("POST", "/api/peers/discovery/stop", {});
+      } catch {}
+    }
+    const svc = this._idlePeerServices;
+    if (!svc?.lanDiscovery) {
+      return { ok: true, active: false, nearby: [], pendingRequests: [] };
+    }
+    const status = svc.lanDiscovery.stop({ sendBye: true, clearNearby: true });
+    return { ok: true, ...status };
+  }
+
+  async requestLanPair(payload = {}) {
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("POST", "/api/peers/lan-request", payload);
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc?.lanDiscovery) return { ok: false, error: "LAN discovery unavailable." };
+    const result = await svc.lanDiscovery.requestPairing(payload);
+    return { ok: true, ...result };
+  }
+
+  async approveLanPair(payload = {}) {
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("POST", "/api/peers/lan-approve", payload);
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc?.lanDiscovery) return { ok: false, error: "LAN discovery unavailable." };
+    const result = await svc.lanDiscovery.approvePairing(payload);
+    if (result?.approved && result?.peer) {
+      this.emit("peer-event", { type: "peer_paired", peer: result.peer, time: new Date().toISOString() });
+    }
+    return { ok: true, ...result };
+  }
+
+  async updatePeer(payload = {}) {
+    const deviceId = String(payload?.deviceId || "").trim();
+    if (!deviceId) return { ok: false, error: "Missing deviceId." };
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("PATCH", `/api/peers/${encodeURIComponent(deviceId)}`, payload);
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc?.peerStore) return { ok: false, error: "Peer store unavailable." };
+    const updated = svc.peerStore.updatePeer(deviceId, {
+      ...(payload.alias !== undefined ? { alias: payload.alias } : {}),
+      ...(payload.name !== undefined ? { name: payload.name } : {}),
+      ...(payload.permission !== undefined ? { permission: payload.permission } : {}),
+    });
+    if (!updated) return { ok: false, error: "Peer device not found." };
+    this.emit("peer-event", { type: "peer_updated", peer: updated, time: new Date().toISOString() });
+    return { ok: true, peer: updated };
+  }
+
+  async removePeer(payload = {}) {
+    const deviceId = String(payload?.deviceId || "").trim();
+    if (!deviceId) return { ok: false, error: "Missing deviceId." };
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("DELETE", `/api/peers/${encodeURIComponent(deviceId)}`);
+    }
+    const svc = await this._ensureIdlePeerServices();
+    if (!svc?.peerStore) return { ok: false, error: "Peer store unavailable." };
+    const removed = svc.peerStore.removePeer(deviceId);
+    if (!removed) return { ok: false, error: "Peer device not found." };
+    this.emit("peer-event", { type: "peer_revoked", deviceId, time: new Date().toISOString() });
+    return { ok: true, deleted: true, deviceId };
   }
 
   async notifyActiveBackendReload() {
@@ -9200,6 +9632,7 @@ class RuntimeManager extends EventEmitter {
 
   async dispose() {
     this.disposed = true;
+    await this._disposeIdlePeerServices().catch(() => {});
     try {
       flushUiEngagement({ artifactDir: this.artifactDir, dataDir: this.dataDir });
     } catch {}

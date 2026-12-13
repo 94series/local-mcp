@@ -1061,6 +1061,31 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/peers") {
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          self: {
+            deviceId: config.state.deviceId || "",
+            alias: config.state.serverName || "",
+            name: config.state.serverName || "",
+            hostname: os.hostname(),
+            platform: config.state.platform || process.platform,
+            online: true,
+            status: "online",
+            transportMode: "local",
+            isSelf: true,
+          },
+          count: 0,
+          devices: [],
+        },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/update-status") {
       const updateStatus = getUnifiedUpdateStatus({ config, agentHub });
       sendJson(res, 200, { ok: true, ...updateStatus }, SECURITY_HEADERS);

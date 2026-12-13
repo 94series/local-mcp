@@ -336,8 +336,9 @@ for (const platform of ["win32", "darwin", "linux"]) {
 // Universal Desktop & Web UI Design System Floor: font-size >= 13px and geometric border-radius <= 3px.
 {
   const appJsx = readFileSync(path.resolve("desktop/renderer-src/App.jsx"), "utf8");
+  const peerModalJsx = readFileSync(path.resolve("desktop/renderer-src/PeerManagerModal.jsx"), "utf8");
   const pickerJsx = readFileSync(path.resolve("desktop/renderer-src/components/DeviceIconPicker.jsx"), "utf8");
-  if (/text-\[(?:1[0-2](?:\.\d+)?|[0-9])px\]/.test(appJsx) || /text-\[(?:1[0-2](?:\.\d+)?|[0-9])px\]/.test(pickerJsx)) {
+  if (/text-\[(?:1[0-2](?:\.\d+)?|[0-9])px\]/.test(appJsx) || /text-\[(?:1[0-2](?:\.\d+)?|[0-9])px\]/.test(peerModalJsx) || /text-\[(?:1[0-2](?:\.\d+)?|[0-9])px\]/.test(pickerJsx)) {
     throw new Error("UI Floor Gate failed: found font size < 13px in desktop renderer; DESIGN.md requires >= 13px");
   }
 

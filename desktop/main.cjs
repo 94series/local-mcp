@@ -1817,6 +1817,11 @@ async function doOpenDir(){
         this.win.webContents.send("mcp-desktop:audit-event", entry);
       }
     });
+    this.runtime.on("peer-event", (entry) => {
+      if (this.win && !this.win.isDestroyed()) {
+        this.win.webContents.send("mcp-desktop:peer-event", entry);
+      }
+    });
     this.runtime.on("log-line", (entry) => {
       if (this.win && !this.win.isDestroyed() && this.win.isVisible() && !this.win.isMinimized()) {
         this.win.webContents.send("mcp-desktop:log-line", entry);
@@ -2824,6 +2829,24 @@ async function doOpenDir(){
           }
           return { ok: true };
         }
+        case "getPeersState":
+          return await this.runtime.getPeersState();
+        case "createPeerInvite":
+          return await this.runtime.createPeerInvite(payload || {});
+        case "joinPeerUri":
+          return await this.runtime.joinPeerUri(payload || {});
+        case "leasePeerDiscovery":
+          return await this.runtime.leasePeerDiscovery(payload || {});
+        case "stopPeerDiscovery":
+          return await this.runtime.stopPeerDiscovery();
+        case "requestLanPair":
+          return await this.runtime.requestLanPair(payload || {});
+        case "approveLanPair":
+          return await this.runtime.approveLanPair(payload || {});
+        case "updatePeer":
+          return await this.runtime.updatePeer(payload || {});
+        case "removePeer":
+          return await this.runtime.removePeer(payload || {});
         default:
           throw new Error(`Unknown action: ${action}`);
       }

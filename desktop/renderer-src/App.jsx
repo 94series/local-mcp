@@ -20,6 +20,7 @@ import {
   Layers,
   Minus,
   Monitor,
+  MonitorSmartphone,
   Moon,
   Package,
   Pin,
@@ -45,6 +46,7 @@ import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
+import { PeerManagerModal } from "./PeerManagerModal.jsx";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
@@ -1906,6 +1908,33 @@ export default function App() {
   const [sessionOnboardingAcked, setSessionOnboardingAcked] = useState(false);
   const [copySecurityOpen, setCopySecurityOpen] = useState(false);
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
+  const [peerModalOpen, setPeerModalOpen] = useState(false);
+  const [peersState, setPeersState] = useState({
+    ok: true,
+    self: null,
+    isTemporaryTunnel: false,
+    tunnelKind: "temporary",
+    peers: [],
+    discovery: { active: false, nearby: [], pendingRequests: [] },
+  });
+  const handleClosePeerModal = useCallback(() => setPeerModalOpen(false), []);
+  const refreshPeersState = useCallback(async () => {
+    if (!api) return null;
+    try {
+      const res = await api.invoke("getPeersState");
+      if (res && typeof res === "object") {
+        setPeersState((prev) => ({
+          ...prev,
+          ...res,
+          peers: Array.isArray(res.peers) ? res.peers : Array.isArray(res.devices) ? res.devices : prev.peers,
+          discovery: res.discovery || prev.discovery,
+        }));
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }, []);
   const [communityQrTab, setCommunityQrTab] = useState("wechat");
   const [wechatQrSourceIdx, setWechatQrSourceIdx] = useState(0);
   const [wechatGroupVersion, setWechatGroupVersion] = useState(() => new Date().toISOString().slice(0, 10));
@@ -2500,6 +2529,9 @@ export default function App() {
             .then(() => pushToast(nextCopy.desktop.connect.autoCopiedToast))
             .catch(() => {});
         }
+        void refreshPeersState();
+      } else if (prevPhase !== "idle" && next?.phase === "idle") {
+        void refreshPeersState();
       }
     });
 
@@ -2509,12 +2541,19 @@ export default function App() {
       }
     });
 
+    const offPeerEvent = api.onPeerEvent?.(() => {
+      void refreshPeersState();
+    });
+
+    void refreshPeersState();
+
     return () => {
       mounted = false;
       offState?.();
       offToast?.();
+      offPeerEvent?.();
     };
-  }, []);
+  }, [refreshPeersState]);
 
   useEffect(() => {
     if (!api) return undefined;
@@ -3539,24 +3578,64 @@ export default function App() {
                   </div>
 
                   <div className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
-                    <div className="hg-hatch relative z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
+                    <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
                       <div className="flex shrink-0 items-baseline gap-2 whitespace-nowrap">
                         <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
                         <span className="text-[14px] font-semibold text-foreground">
                           {state.phase === "connected" ? dCopy.connect.panelReady : dCopy.connect.panelMethod}
                         </span>
                       </div>
-                      <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                        [
-                        {state.phase === "connected" && resolvedProviderMeta
-                          ? curProvider === "auto"
-                            ? ` ${dCopy.connect.smartPrefix}${resolvedProviderMeta.name} `
-                            : ` ${resolvedProviderMeta.name} `
-                          : local
-                          ? ` ${UI_COPY.connection.localMode} `
-                          : ` ${UI_COPY.connection.tunnelMode} `}
-                        ]
-                      </span>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                          [
+                          {state.phase === "connected" && resolvedProviderMeta
+                            ? curProvider === "auto"
+                              ? ` ${dCopy.connect.smartPrefix}${resolvedProviderMeta.name} `
+                              : ` ${resolvedProviderMeta.name} `
+                            : local
+                            ? ` ${UI_COPY.connection.localMode} `
+                            : ` ${UI_COPY.connection.tunnelMode} `}
+                          ]
+                        </span>
+                        {(() => {
+                          const linkedPeers = Array.isArray(peersState?.peers) ? peersState.peers : [];
+                          const onlinePeers = linkedPeers.filter((p) => p?.online || p?.status === "online");
+                          const peerCopy = dCopy.peers || {};
+                          const label =
+                            linkedPeers.length === 0
+                              ? `+ ${peerCopy.triggerAdd || "Add Device"}`
+                              : onlinePeers.length > 0
+                              ? (peerCopy.triggerOnline || "{n} Online").replace("{n}", String(onlinePeers.length))
+                              : (peerCopy.triggerReconnecting || "{n} Waiting").replace(
+                                  "{n}",
+                                  String(linkedPeers.length)
+                                );
+                          return (
+                            <button
+                              type="button"
+                              data-peer-manager-trigger="true"
+                              onClick={() => setPeerModalOpen(true)}
+                              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-border bg-background/85 px-2.5 text-[13px] font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-accent"
+                            >
+                              {linkedPeers.length === 0 ? (
+                                <MonitorSmartphone
+                                  size={ICON_SIZE.sm}
+                                  strokeWidth={ICON_STROKE}
+                                  className={`${ICON_CLS.sm} text-muted-foreground`}
+                                />
+                              ) : (
+                                <span
+                                  aria-hidden="true"
+                                  className={`size-2 shrink-0 rounded-full ${
+                                    onlinePeers.length > 0 ? "bg-emerald-500" : "bg-amber-500"
+                                  }`}
+                                />
+                              )}
+                              <span>{label}</span>
+                            </button>
+                          );
+                        })()}
+                      </div>
                     </div>
 
                     <div className="hg-connect-body relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -7053,6 +7132,141 @@ export default function App() {
           setCopiedFlag(true);
           pushToast(dCopy.connect.copiedTunnelToast);
           setTimeout(() => setCopiedFlag(false), 1600);
+        }}
+      />
+
+      {(() => {
+        const pendingList = Array.isArray(peersState?.discovery?.pendingRequests)
+          ? peersState.discovery.pendingRequests
+          : [];
+        const topReq = !peerModalOpen ? pendingList[0] : null;
+        if (!topReq) return null;
+        const reqName = topReq.displayName || topReq.hostname || topReq.deviceId || "Device";
+        const peerCopy = dCopy.peers || {};
+        return (
+          <div
+            data-peer-lan-confirm-bar="true"
+            className="fixed top-[48px] left-1/2 z-[70] flex -translate-x-1/2 items-center gap-3 rounded-[3px] border border-[#e0ac42]/60 bg-popover px-4 py-2 text-popover-foreground shadow-[0_14px_34px_-12px_rgba(0,0,0,0.62)] dark:border-[#dfb053]/55"
+          >
+            <MonitorSmartphone size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-[#e0ac42] dark:text-[#dfb053]" />
+            <span className="whitespace-nowrap text-[13px] font-medium text-foreground">
+              {(peerCopy.incomingRequestText || "{name}").replace("{name}", reqName)}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-peer-lan-decline={topReq.requestId}
+                className="h-8 rounded-[2px] px-2.5 text-[13px]"
+                onClick={async () => {
+                  const res = await api?.invoke("approveLanPair", {
+                    requestId: topReq.requestId,
+                    approve: false,
+                    reject: true,
+                  });
+                  if (res?.ok) {
+                    pushToast((peerCopy.declinedToast || "Declined {name}").replace("{name}", reqName));
+                  }
+                  void refreshPeersState();
+                }}
+              >
+                {peerCopy.declineBtn || "Decline"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-peer-lan-allow={topReq.requestId}
+                className="hg-accent-btn h-8 rounded-[2px] border border-foreground/15 px-3 text-[13px] font-semibold"
+                onClick={async () => {
+                  const res = await api?.invoke("approveLanPair", {
+                    requestId: topReq.requestId,
+                    approve: true,
+                  });
+                  if (res?.ok) {
+                    pushToast((peerCopy.pairedToast || "Paired {name}").replace("{name}", reqName));
+                  } else if (res?.error) {
+                    pushToast(res.error, true);
+                  }
+                  void refreshPeersState();
+                }}
+              >
+                {peerCopy.allowBtn || "Allow"}
+              </Button>
+            </div>
+          </div>
+        );
+      })()}
+
+      <PeerManagerModal
+        open={peerModalOpen}
+        onClose={handleClosePeerModal}
+        peersState={peersState}
+        dCopy={dCopy}
+        pushToast={pushToast}
+        onRefresh={refreshPeersState}
+        onLeaseDiscovery={async () => {
+          if (!api) return null;
+          const res = await api.invoke("leasePeerDiscovery", {});
+          if (res?.ok) {
+            setPeersState((prev) => ({
+              ...prev,
+              discovery: {
+                ...(prev?.discovery || {}),
+                ...res,
+              },
+            }));
+          }
+          return res;
+        }}
+        onStopDiscovery={async () => {
+          if (!api) return null;
+          const res = await api.invoke("stopPeerDiscovery", {});
+          setPeersState((prev) => ({
+            ...prev,
+            discovery: {
+              ...(prev?.discovery || {}),
+              active: false,
+              nearby: [],
+            },
+          }));
+          return res;
+        }}
+        onRequestLanPair={async (deviceId) => await api?.invoke("requestLanPair", { deviceId })}
+        onApproveLanPair={async (requestId, approve, reqName = "") => {
+          const peerCopy = dCopy.peers || {};
+          const res = await api?.invoke("approveLanPair", {
+            requestId,
+            approve: Boolean(approve),
+            ...(approve ? {} : { reject: true }),
+          });
+          if (res?.ok) {
+            pushToast(
+              approve
+                ? (peerCopy.pairedToast || "Paired {name}").replace("{name}", reqName || res?.peer?.alias || "")
+                : (peerCopy.declinedToast || "Declined {name}").replace("{name}", reqName || "")
+            );
+          } else if (res?.error) {
+            pushToast(res.error, true);
+          }
+          await refreshPeersState();
+          return res;
+        }}
+        onCreateInvite={async (permission) => await api?.invoke("createPeerInvite", { permission })}
+        onJoinUri={async (uri) => {
+          const res = await api?.invoke("joinPeerUri", { uri });
+          await refreshPeersState();
+          return res;
+        }}
+        onUpdatePeer={async (deviceId, patch) => {
+          const res = await api?.invoke("updatePeer", { deviceId, ...(patch || {}) });
+          await refreshPeersState();
+          return res;
+        }}
+        onRemovePeer={async (deviceId) => {
+          const res = await api?.invoke("removePeer", { deviceId });
+          await refreshPeersState();
+          return res;
         }}
       />
 

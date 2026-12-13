@@ -126,6 +126,10 @@ const ICONS = {
   terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>`,
   plus: `<svg width="15" height="15" ${ICON_ATTR}><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`,
   monitor: `<svg width="15" height="15" ${ICON_ATTR}><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>`,
+  laptop: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"></path></svg>`,
+  smartphone: `<svg width="15" height="15" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
+  radio: `<svg width="14" height="14" ${ICON_ATTR}><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"></path><circle cx="12" cy="12" r="2"></circle><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"></path><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path></svg>`,
+  pencil: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path></svg>`,
   sun: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`,
   moon: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path></svg>`,
   back: `<svg width="15" height="15" ${ICON_ATTR}><polyline points="15 18 9 12 15 6"></polyline></svg>`,
@@ -550,6 +554,24 @@ const state = {
   serverLanguage: "auto",
   serverName: "",
   deviceId: "",
+  hostDeviceId: "",
+  activeDeviceId: "",
+  peersDevices: [],
+  peersSelf: null,
+  peersLoaded: false,
+  peersIsTempTunnel: false,
+  deviceSelectorOpen: false,
+  showPeersModal: false,
+  peersModalLoading: false,
+  peersDiscovery: { active: false, nearby: [], pendingRequests: [] },
+  peersInvitePerm: "full",
+  peersCopiedInvite: false,
+  peersCreatingInvite: false,
+  peersJoinInput: "",
+  peersJoining: false,
+  peersEditingId: "",
+  peersEditingAlias: "",
+  peersRequestedIds: new Set(),
   connectionMode: "tunnel",
   allowedRoots: [],
   capabilities: {},
@@ -2061,11 +2083,64 @@ async function runActiveLinkProbe() {
   }
 }
 
+const PEER_UI_BYPASS_PREFIXES = [
+  "/api/ui/login",
+  "/api/ui/logout",
+  "/api/ui/session-check",
+  "/api/ui/peers",
+  "/api/ui/ping",
+];
+
+function isRemoteDeviceSelected() {
+  const active = String(state.activeDeviceId || "").trim();
+  const host = String(state.hostDeviceId || "").trim();
+  return Boolean(active && host && active !== host);
+}
+
+function getActiveDeviceRecord() {
+  const list = Array.isArray(state.peersDevices) ? state.peersDevices : [];
+  if (list.length === 0) return null;
+  const activeId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
+  return list.find((d) => d.deviceId === activeId) || list.find((d) => d.isSelf) || list[0] || null;
+}
+
+function hasMultiDeviceSwitcher() {
+  return Array.isArray(state.peersDevices) && state.peersDevices.length >= 2;
+}
+
+function toActiveDeviceUiUrl(rawUrl) {
+  const input = String(rawUrl || "");
+  if (!input || !isRemoteDeviceSelected()) return input;
+  const peerId = encodeURIComponent(String(state.activeDeviceId).trim());
+  if (/^wss?:\/\//i.test(input)) {
+    try {
+      const u = new URL(input);
+      if (u.pathname === "/api/ui/ws") {
+        u.pathname = `/api/peers/${peerId}/ui/ws`;
+        return u.toString();
+      }
+    } catch {}
+    return input;
+  }
+  if (!input.startsWith("/api/ui/")) return input;
+  const pathOnly = input.split("?")[0];
+  if (PEER_UI_BYPASS_PREFIXES.includes(pathOnly)) return input;
+  return `/api/peers/${peerId}/ui${input.slice("/api/ui".length)}`;
+}
+
+function renderPlatformSvgIcon(platform) {
+  const clean = String(platform || "").trim().toLowerCase();
+  if (clean === "darwin" || clean === "mac" || clean === "macos") return ICONS.laptop;
+  if (clean === "android" || clean === "ios" || clean === "mobile") return ICONS.smartphone;
+  return ICONS.monitor;
+}
+
 async function apiFetch(url, options = {}) {
+  const targetUrl = toActiveDeviceUiUrl(url);
   const t0 = nowPerfMs();
   let res;
   try {
-    res = await fetch(url, {
+    res = await fetch(targetUrl, {
       credentials: "same-origin",
       headers: {
         ...(options.body ? { "Content-Type": "application/json" } : {}),
@@ -2120,20 +2195,22 @@ function formatTokensCompact(n) {
 }
 
 function buildChatBasePath() {
-  const devId = String(state.deviceId || "").trim();
+  const devId = String(state.activeDeviceId || state.deviceId || state.hostDeviceId || "").trim();
   return devId ? `/remote/chat/${encodeURIComponent(devId)}` : "/remote/chat";
 }
 
 function canonicalizeChatBaseUrl() {
   const targetBase = buildChatBasePath();
-  if (parseRouteFromPathname(window.location.pathname)) return;
+  const parsed = parseRouteFromPathname(window.location.pathname);
+  if (parsed && parsed.engine && parsed.sessionId) return;
   const curState = window.history.state;
   const needsStateInit = !curState || typeof curState !== "object" || (!curState.lmcpList && !curState.lmcpDetail);
-  const needsPathFix = Boolean(state.deviceId && window.location.pathname !== targetBase);
+  const activeDev = String(state.activeDeviceId || state.deviceId || "").trim();
+  const needsPathFix = Boolean(activeDev && window.location.pathname !== targetBase);
   if (!needsStateInit && !needsPathFix) return;
   try {
     const nextState = curState && typeof curState === "object" && (curState.lmcpList || curState.lmcpDetail) ? curState : { lmcpList: true };
-    const nextPath = state.deviceId ? targetBase : window.location.pathname;
+    const nextPath = activeDev ? targetBase : window.location.pathname;
     window.history.replaceState(nextState, "", nextPath + window.location.search);
   } catch {}
 }
@@ -2156,15 +2233,29 @@ function parseRouteFromPathname(pathname) {
   if (!m) {
     m = clean.match(/^\/remote\/chat\/([^/]+)\/session([^/]+)$/i);
   }
-  if (!m) return null;
-  try {
-    return {
-      engine: decodeURIComponent(m[1]).toLowerCase(),
-      sessionId: decodeURIComponent(m[2]),
-    };
-  } catch {
-    return { engine: m[1].toLowerCase(), sessionId: m[2] };
+  if (m) {
+    try {
+      return {
+        engine: decodeURIComponent(m[1]).toLowerCase(),
+        sessionId: decodeURIComponent(m[2]),
+      };
+    } catch {
+      return { engine: m[1].toLowerCase(), sessionId: m[2] };
+    }
   }
+  m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
+  if (m) {
+    try {
+      return {
+        deviceId: decodeURIComponent(m[1]),
+        engine: "",
+        sessionId: "",
+      };
+    } catch {
+      return { deviceId: m[1], engine: "", sessionId: "" };
+    }
+  }
+  return null;
 }
 
 function buildSessionUrl(session) {
@@ -2208,13 +2299,14 @@ function hasAnyOpenModal() {
       state.showPermsModal ||
       state.showQuotaModal ||
       state.showEnvSecretModal ||
+      state.showPeersModal ||
       state.filesDeleteModal ||
       state.lightboxImage
   );
 }
 
 function hasAnyOpenMenu() {
-  return Boolean(state.mobileTopMenuOpen || state.rttPopoverOpen || state.ringPopoverOpen || state.openCombo);
+  return Boolean(state.mobileTopMenuOpen || state.rttPopoverOpen || state.ringPopoverOpen || state.openCombo || state.deviceSelectorOpen);
 }
 
 function closeAllTransientMenus({ patch = true } = {}) {
@@ -2255,19 +2347,29 @@ function closeAllTransientMenus({ patch = true } = {}) {
       for (const pop of document.querySelectorAll("#rtt-popover")) pop.remove();
     }
   }
+  if (state.deviceSelectorOpen) {
+    changed = true;
+    state.deviceSelectorOpen = false;
+    if (patch) patchDeviceSwitcherOnly();
+  }
   return changed;
 }
 
 function closeActiveModal({ patch = true } = {}) {
   if (state.filesDeleteModal?.deleting) return false;
   if (!hasAnyOpenModal()) return false;
+  const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
   state.showProjectModal = false;
   state.showPermsModal = false;
   state.showQuotaModal = false;
+  state.showPeersModal = false;
   state.filesDeleteModal = null;
   state.lightboxImage = null;
   closeEnvSecretModalState();
+  if (wasPeersOpen) {
+    stopWebPeersDiscoveryLoop();
+  }
   if (patch) render({ skipHistorySync: true });
   return true;
 }
@@ -3257,6 +3359,9 @@ async function bootstrap() {
   installUiVersionWatcher();
 
   state.pendingRoute = parseRouteFromPathname(window.location.pathname);
+  if (state.pendingRoute?.deviceId) {
+    state.activeDeviceId = state.pendingRoute.deviceId;
+  }
 
   const urlSecret = extractUrlSecret();
   if (urlSecret) {
@@ -3271,10 +3376,12 @@ async function bootstrap() {
     }
   }
 
+  await refreshWebPeers({ silent: true, renderAfter: false });
   const loaded = await loadCockpitData({ initial: true });
-  if (!loaded) {
+  if (!loaded && !isRemoteDeviceSelected()) {
     return;
   }
+  state.authenticated = true;
   state.booting = false;
   render();
   if (state.rightPanelOpen) {
@@ -3518,8 +3625,18 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   if (!boot.ok || seq !== listLoadSeq) return false;
 
   state.authenticated = true;
-  state.serverName = boot.data.serverName || "";
-  if (boot.data.deviceId !== undefined) state.deviceId = boot.data.deviceId || "";
+  if (!isRemoteDeviceSelected()) {
+    state.hostDeviceId = boot.data.deviceId || state.hostDeviceId;
+    if (!state.activeDeviceId && state.hostDeviceId) {
+      state.activeDeviceId = state.hostDeviceId;
+    }
+  }
+  const activePeerMeta = getActiveDeviceRecord();
+  state.serverName =
+    (isRemoteDeviceSelected() && (activePeerMeta?.alias || activePeerMeta?.name)) ||
+    boot.data.serverName ||
+    "";
+  if (boot.data.deviceId !== undefined) state.deviceId = boot.data.deviceId || state.activeDeviceId || "";
   state.connectionMode = boot.data.connectionMode || "tunnel";
   if (boot.data.language) {
     state.serverLanguage = boot.data.language;
@@ -4388,7 +4505,11 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
   if (res.ok) {
     const nextCwd = res.data.cwd || cwd;
     const nextSub = res.data.relPath || "";
-    const nextEntries = Array.isArray(res.data.entries) ? res.data.entries : [];
+    const nextEntries = (Array.isArray(res.data.entries) ? res.data.entries : []).map((ent) => ({
+      ...ent,
+      ...(ent?.downloadUrl ? { downloadUrl: toActiveDeviceUiUrl(ent.downloadUrl) } : {}),
+      ...(ent?.previewUrl ? { previewUrl: toActiveDeviceUiUrl(ent.previewUrl) } : {}),
+    }));
     state.filesCwd = nextCwd;
     state.filesSub = nextSub;
     state.filesEntries = nextEntries;
@@ -4787,7 +4908,7 @@ async function handleComposerFiles(fileList, sid) {
         "X-Attachment-Name": encodeURIComponent(nextName),
       };
       if (sessionCwd) headers["X-Workspace-Cwd"] = encodeURIComponent(sessionCwd);
-      const resp = await fetch(`/api/ui/attachments/upload?${qs.toString()}`, {
+      const resp = await fetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
         method: "POST",
         credentials: "same-origin",
         headers,
@@ -4797,11 +4918,14 @@ async function handleComposerFiles(fileList, sid) {
       if (!resp.ok || !data?.ok || !data?.attachment?.id) {
         throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
       }
+      const nextAtt = { ...data.attachment };
+      if (nextAtt.previewUrl) nextAtt.previewUrl = toActiveDeviceUiUrl(nextAtt.previewUrl);
+      if (nextAtt.url) nextAtt.url = toActiveDeviceUiUrl(nextAtt.url);
       updateJobItem(localId, (item) => ({
         ...item,
-        ...data.attachment,
+        ...nextAtt,
         localPreviewUrl,
-        previewUrl: localPreviewUrl || data.attachment.previewUrl,
+        previewUrl: localPreviewUrl || nextAtt.previewUrl,
         uploading: false,
       }));
     } catch (err) {
@@ -4999,7 +5123,14 @@ async function openWorkspaceFile(
         ? preferredMode
         : defaultMode;
     state.openFileHighlight = line > 0 ? { line, endLine: endLine >= line ? endLine : line } : null;
-    state.openFile = { ...res.data, routeKind, relPath: derivedRel };
+    state.openFile = {
+      ...res.data,
+      ...(res.data.downloadUrl ? { downloadUrl: toActiveDeviceUiUrl(res.data.downloadUrl) } : {}),
+      ...(res.data.previewUrl ? { previewUrl: toActiveDeviceUiUrl(res.data.previewUrl) } : {}),
+      ...(res.data.rawUrl ? { rawUrl: toActiveDeviceUiUrl(res.data.rawUrl) } : {}),
+      routeKind,
+      relPath: derivedRel,
+    };
     state.fileDraft = res.data.kind === "text" ? String(res.data.content || "") : "";
     if (startEditing && res.data.kind === "text" && res.data.editable) {
       state.fileEditing = true;
@@ -5809,7 +5940,7 @@ function buildWsStreamUrl() {
   if (sub.terminalId) qs.set("terminalId", sub.terminalId);
   if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
   const suffix = qs.toString();
-  return `${proto}//${window.location.host}/api/ui/ws${suffix ? `?${suffix}` : ""}`;
+  return toActiveDeviceUiUrl(`${proto}//${window.location.host}/api/ui/ws${suffix ? `?${suffix}` : ""}`);
 }
 
 function buildSseStreamUrl(clientId = "") {
@@ -5821,7 +5952,7 @@ function buildSseStreamUrl(clientId = "") {
   if (sub.terminalId) qs.set("terminalId", sub.terminalId);
   if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
   const suffix = qs.toString();
-  return suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream";
+  return toActiveDeviceUiUrl(suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream");
 }
 
 function applyOptimisticSendState(sid, promptText = "", sendData = null) {
@@ -6103,7 +6234,7 @@ function syncLiveSubscription({ forceCatchup = false } = {}) {
     };
     state.netStats.subscribeCount += 1;
     syncNetMetricsSnapshot();
-    void fetch("/api/ui/stream/subscribe", {
+    void fetch(toActiveDeviceUiUrl("/api/ui/stream/subscribe"), {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
@@ -6215,6 +6346,13 @@ async function handleLiveServerMessage(msg) {
       } else if (msg.shellId && msg.shellId === state.activeShellId) {
         await fetchShellOutput(msg.shellId);
       }
+    }
+    return;
+  }
+  if (typeof msg.type === "string" && msg.type.startsWith("peer_")) {
+    void refreshWebPeers({ silent: true, renderAfter: true });
+    if (state.showPeersModal) {
+      void loadWebPeersMgmtState({ renderAfter: true });
     }
     return;
   }
@@ -8734,7 +8872,9 @@ function renderRightFilesMarkup() {
             `
             : `<div class="empty-state"><div class="empty-hint">${esc(wb.svgError || "Invalid SVG markup")}</div></div>`;
         } else if (routeKind === "html") {
-          const previewSrc = `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`;
+          const previewSrc = toActiveDeviceUiUrl(
+            `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`
+          );
           bodyHtml = `
             <iframe class="wb-html-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" src="${esc(previewSrc)}" title="${esc(f.name)}"></iframe>
           `;
@@ -10601,6 +10741,753 @@ function renderQuotaModalMarkup() {
   `;
 }
 
+let webPeersLeaseTimer = null;
+let webPeersPollTimer = null;
+
+function normalizePeerDevicesPayload(data) {
+  const rawSelf = data?.self || null;
+  const selfId = String(rawSelf?.deviceId || state.hostDeviceId || state.deviceId || "").trim();
+  const rawList = Array.isArray(data?.devices)
+    ? data.devices
+    : Array.isArray(data?.peers)
+    ? data.peers
+    : [];
+  const list = [];
+  if (selfId || rawSelf) {
+    list.push({
+      deviceId: selfId || "self",
+      alias: rawSelf?.alias || rawSelf?.name || rawSelf?.displayName || rawSelf?.hostname || state.serverName || "LocalMCP",
+      name: rawSelf?.name || rawSelf?.displayName || "",
+      hostname: rawSelf?.hostname || "",
+      platform: rawSelf?.platform || "linux",
+      online: true,
+      status: "online",
+      transportMode: "local",
+      permission: "full",
+      isSelf: true,
+    });
+  }
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.deviceId || item.hubId || "").trim();
+    if (!id || (selfId && id === selfId) || list.some((d) => d.deviceId === id)) continue;
+    const isOnline = Boolean(item.online || item.status === "online");
+    const transportMode =
+      item.transportMode === "direct" || (item.transportMode !== "relay" && Boolean(item.directLan))
+        ? "direct"
+        : "relay";
+    list.push({
+      ...item,
+      deviceId: id,
+      alias: item.alias || item.name || item.displayName || item.hostname || id,
+      platform: item.platform || "linux",
+      online: isOnline,
+      status: isOnline ? "online" : "reconnecting",
+      transportMode,
+      permission: item.permission === "readonly" ? "readonly" : "full",
+      isSelf: false,
+    });
+  }
+  return {
+    selfId,
+    rawSelf,
+    devices: list,
+    isTemporaryTunnel: Boolean(data?.isTemporaryTunnel ?? rawSelf?.isTemporaryTunnel),
+  };
+}
+
+async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
+  try {
+    const res = await fetch("/api/ui/peers", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok) return false;
+    const norm = normalizePeerDevicesPayload(data);
+    if (norm.selfId) {
+      state.hostDeviceId = norm.selfId;
+      if (!state.activeDeviceId) {
+        state.activeDeviceId = norm.selfId;
+      }
+    }
+    state.peersSelf = norm.rawSelf;
+    state.peersDevices = norm.devices;
+    state.peersLoaded = true;
+    state.peersIsTempTunnel = norm.isTemporaryTunnel;
+
+    if (
+      state.activeDeviceId &&
+      state.hostDeviceId &&
+      state.activeDeviceId !== state.hostDeviceId &&
+      !norm.devices.some((d) => d.deviceId === state.activeDeviceId)
+    ) {
+      await switchActiveDevice(state.hostDeviceId);
+      return true;
+    }
+
+    if (renderAfter && !state.booting) {
+      if (state.showPeersModal) {
+        render({ skipHistorySync: true });
+      } else {
+        patchDeviceSwitcherOnly();
+      }
+    }
+    return true;
+  } catch {
+    if (!silent) pushToast(wbCopy().peers?.pairError || "Failed to load devices", true);
+    return false;
+  }
+}
+
+async function loadWebPeersMgmtState({ renderAfter = true } = {}) {
+  try {
+    const res = await fetch("/api/peers", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok) return null;
+    if (data.isTemporaryTunnel !== undefined) {
+      state.peersIsTempTunnel = Boolean(data.isTemporaryTunnel);
+    }
+    if (data.discovery && typeof data.discovery === "object") {
+      state.peersDiscovery = data.discovery;
+    }
+    if (Array.isArray(data.peers)) {
+      const existingById = new Map((state.peersDevices || []).map((d) => [d.deviceId, d]));
+      const mergedRemote = data.peers.map((p) => {
+        const prev = existingById.get(p.deviceId) || {};
+        return {
+          ...prev,
+          ...p,
+          online: Boolean(p.online || prev.online || p.status === "online"),
+          status: p.online || prev.online || p.status === "online" ? "online" : "reconnecting",
+          transportMode:
+            p.transportMode ||
+            prev.transportMode ||
+            (p.directLan ? "direct" : "relay"),
+        };
+      });
+      const norm = normalizePeerDevicesPayload({
+        self: data.self || state.peersSelf,
+        devices: mergedRemote,
+        isTemporaryTunnel: state.peersIsTempTunnel,
+      });
+      if (norm.selfId) state.hostDeviceId = norm.selfId;
+      state.peersDevices = norm.devices;
+      state.peersLoaded = true;
+    }
+    if (renderAfter && state.showPeersModal) {
+      render({ skipHistorySync: true });
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function renewWebPeersDiscoveryLease() {
+  if (!state.showPeersModal) return null;
+  try {
+    const res = await fetch("/api/peers/discovery/lease", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok && state.showPeersModal) {
+      state.peersDiscovery = {
+        ...(state.peersDiscovery || {}),
+        ...data,
+      };
+      render({ skipHistorySync: true });
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function stopWebPeersDiscoveryLoop({ sendStop = true } = {}) {
+  if (webPeersLeaseTimer) {
+    clearInterval(webPeersLeaseTimer);
+    webPeersLeaseTimer = null;
+  }
+  if (webPeersPollTimer) {
+    clearInterval(webPeersPollTimer);
+    webPeersPollTimer = null;
+  }
+  if (sendStop) {
+    state.peersDiscovery = {
+      ...(state.peersDiscovery || {}),
+      active: false,
+      nearby: [],
+    };
+    try {
+      void fetch("/api/peers/discovery/stop", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        keepalive: true,
+      });
+    } catch {}
+  }
+}
+
+function openWebPeersModal() {
+  state.deviceSelectorOpen = false;
+  state.showPeersModal = true;
+  state.peersCopiedInvite = false;
+  render({ skipHistorySync: true });
+  void renewWebPeersDiscoveryLease();
+  void loadWebPeersMgmtState({ renderAfter: true });
+  if (webPeersLeaseTimer) clearInterval(webPeersLeaseTimer);
+  if (webPeersPollTimer) clearInterval(webPeersPollTimer);
+  webPeersLeaseTimer = setInterval(() => {
+    if (!state.showPeersModal) return;
+    void renewWebPeersDiscoveryLease();
+  }, 8000);
+  webPeersPollTimer = setInterval(() => {
+    if (!state.showPeersModal) return;
+    void loadWebPeersMgmtState({ renderAfter: true });
+  }, 2500);
+}
+
+async function copyWebPeerInvite() {
+  const pCopy = wbCopy().peers || {};
+  if (state.peersCreatingInvite) return;
+  state.peersCreatingInvite = true;
+  render({ skipHistorySync: true });
+  try {
+    const res = await fetch("/api/peers/invite", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ permission: state.peersInvitePerm === "readonly" ? "readonly" : "full" }),
+    });
+    const data = await res.json().catch(() => null);
+    const uri = String(data?.uri || data?.pairingCode || data?.shortCode || "").trim();
+    if (!res.ok || !data?.ok || !uri) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    await copyPlainText(uri);
+    state.peersCopiedInvite = true;
+    pushToast(pCopy.copiedInviteBtn || "Copied");
+    setTimeout(() => {
+      if (state.peersCopiedInvite) {
+        state.peersCopiedInvite = false;
+        if (state.showPeersModal) render({ skipHistorySync: true });
+      }
+    }, 1800);
+  } finally {
+    state.peersCreatingInvite = false;
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  }
+}
+
+async function submitWebPeerJoin() {
+  const pCopy = wbCopy().peers || {};
+  const inputEl = document.getElementById("web-peer-join-input");
+  const raw = String(inputEl instanceof HTMLInputElement ? inputEl.value : state.peersJoinInput || "").trim();
+  if (!raw || state.peersJoining) return;
+  state.peersJoining = true;
+  state.peersJoinInput = raw;
+  render({ skipHistorySync: true });
+  try {
+    const res = await fetch("/api/peers/join", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uri: raw }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    state.peersJoinInput = "";
+    const name = data?.peer?.alias || data?.peer?.hostname || data?.peer?.deviceId || "";
+    pushToast((pCopy.pairedToast || "Paired {name}").replace("{name}", name));
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+  } finally {
+    state.peersJoining = false;
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  }
+}
+
+async function requestWebLanPair(deviceId) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch("/api/peers/lan-request", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    state.peersRequestedIds.add(deviceId);
+    pushToast((pCopy.requestSentToast || "Sent {name}").replace("{name}", deviceId));
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function approveWebLanPair(requestId, approve) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch("/api/peers/lan-approve", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId, approve: Boolean(approve), ...(approve ? {} : { reject: true }) }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    const name = data?.peer?.alias || data?.deviceId || "";
+    pushToast(
+      approve
+        ? (pCopy.pairedToast || "Paired {name}").replace("{name}", name)
+        : (pCopy.declinedToast || "Declined {name}").replace("{name}", name)
+    );
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function updateWebPeer(deviceId, patch) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch || {}),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    const name = data?.peer?.alias || deviceId;
+    pushToast((pCopy.updatedToast || "Updated {name}").replace("{name}", name));
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+    if (state.showPeersModal) render({ skipHistorySync: true });
+    else patchDeviceSwitcherOnly();
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function commitWebPeerRename() {
+  const devId = state.peersEditingId;
+  if (!devId) return;
+  const inputEl = document.getElementById("web-peer-alias-input");
+  const clean = String(inputEl instanceof HTMLInputElement ? inputEl.value : state.peersEditingAlias || "").trim();
+  state.peersEditingId = "";
+  state.peersEditingAlias = "";
+  if (clean) {
+    await updateWebPeer(devId, { alias: clean });
+  } else if (state.showPeersModal) {
+    render({ skipHistorySync: true });
+  }
+}
+
+async function removeWebPeer(deviceId) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    pushToast((pCopy.removedToast || "Removed {name}").replace("{name}", deviceId));
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+    if (state.activeDeviceId === deviceId && state.hostDeviceId) {
+      await switchActiveDevice(state.hostDeviceId);
+      return;
+    }
+    if (state.showPeersModal) render({ skipHistorySync: true });
+    else render({ skipHistorySync: true });
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function switchActiveDevice(nextDeviceId) {
+  const cleanId = String(nextDeviceId || "").trim();
+  if (!cleanId) return;
+  const curId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
+  state.deviceSelectorOpen = false;
+  if (cleanId === curId && state.sessions.length > 0) {
+    patchDeviceSwitcherOnly();
+    return;
+  }
+
+  stopLiveTransport();
+  abortOlderLoad();
+  listLoadSeq += 1;
+  detailLoadSeq += 1;
+  detailCache.clear();
+  markdownHtmlCache.clear();
+  wkDisposeMedia(state.openFile);
+
+  state.activeDeviceId = cleanId;
+  state.deviceId = cleanId;
+  state.selectedId = "";
+  state.activeDetail = null;
+  state.pendingRoute = null;
+  state.mobileDetailOpen = false;
+  state.enteredDetailFromList = false;
+  state.sessions = [];
+  state.projects = [];
+  state.engines = [];
+  state.skills = [];
+  state.skillsLoaded = false;
+  state.quotaData = null;
+  state.engineFilters = [];
+  state.projectFilters = [];
+  syncLegacyFilterMirrors();
+  state.pagedSessions.clear();
+  state.anchoredProjectOrder = [];
+  state.filesProjectKey = "";
+  state.filesCwd = "";
+  state.filesSub = "";
+  state.filesEntries = [];
+  state.openFile = null;
+  state.openFileHighlight = null;
+  state.fileEditing = false;
+  state.fileDraft = "";
+  state.diffCwd = "";
+  state.diffData = null;
+  state.diffError = "";
+  state.shells = [];
+  state.activeShellId = "";
+  state.shellChunksById.clear();
+  state.shellSeqById.clear();
+  state.shellCompletions = null;
+  state.createCwd = "";
+  state.createEngine = "";
+  state.listLoading = true;
+
+  const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
+  if (targetMeta) {
+    state.serverName = targetMeta.alias || targetMeta.name || targetMeta.hostname || cleanId;
+  }
+  const nextPath = `/remote/chat/${encodeURIComponent(cleanId)}`;
+  try {
+    window.history?.replaceState?.({ lmcpList: true }, "", `${nextPath}${window.location.search || ""}`);
+  } catch {}
+  render({ skipHistorySync: true });
+
+  const pCopy = wbCopy().peers || {};
+  if (targetMeta) {
+    pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", state.serverName));
+  }
+
+  await loadCockpitData({ initial: true });
+  state.listLoading = false;
+  render({ skipHistorySync: true });
+  startLiveTransport();
+  if (state.rightPanelOpen) {
+    void syncRightPanelForSession({ force: true, reloadFiles: true });
+  }
+}
+
+function getPeerLinkLabel(dev, pCopy) {
+  if (!dev || dev.isSelf || dev.transportMode === "local") return pCopy.linkLocal || "Local";
+  if (dev.transportMode === "direct" || dev.directLan) return pCopy.linkDirect || "Direct";
+  return pCopy.linkRelay || "Relay";
+}
+
+function renderDeviceSwitcherMarkup() {
+  if (!hasMultiDeviceSwitcher()) return "";
+  const pCopy = wbCopy().peers || {};
+  const devices = state.peersDevices || [];
+  const activeDev = getActiveDeviceRecord() || devices[0];
+  const activeName = activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "";
+  const activeOnline = Boolean(activeDev?.isSelf || activeDev?.online || activeDev?.status === "online");
+  const activeLinkLabel = getPeerLinkLabel(activeDev, pCopy);
+
+  return `
+    <div class="device-switcher-wrap" data-combo-root="device-switcher">
+      <button
+        type="button"
+        id="device-switcher-trigger"
+        class="device-switcher-trigger${state.deviceSelectorOpen ? " is-open" : ""}"
+        data-action="toggle-device-switcher"
+        aria-label="${esc(pCopy.switcherAriaLabel || "Switch active device")}"
+        aria-expanded="${state.deviceSelectorOpen ? "true" : "false"}"
+        aria-haspopup="listbox"
+      >
+        <span class="device-switcher-left">
+          <span class="device-switcher-icon">${renderPlatformSvgIcon(activeDev?.platform)}</span>
+          <span class="status-dot ${activeOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+          <span class="device-switcher-name">${esc(activeName)}</span>
+        </span>
+        <span class="device-switcher-right">
+          <span class="device-link-tag">${esc(activeLinkLabel)}</span>
+          <span class="device-switcher-caret">${ICONS.chevronDown}</span>
+        </span>
+      </button>
+      ${
+        state.deviceSelectorOpen
+          ? `<div class="device-switcher-popover" id="device-switcher-popover" role="listbox" aria-label="${esc(pCopy.switcherAriaLabel || "Switch active device")}">
+              <div class="device-switcher-list">
+                ${devices
+                  .map((dev) => {
+                    const isActive = activeDev?.deviceId === dev.deviceId;
+                    const devName = dev.alias || dev.name || dev.hostname || dev.deviceId;
+                    const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
+                    const linkLbl = getPeerLinkLabel(dev, pCopy);
+                    const statusLbl = isOnline ? pCopy.statusOnline || "Online" : pCopy.statusReconnecting || "Waiting";
+                    return `
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected="${isActive ? "true" : "false"}"
+                        class="device-switcher-option${isActive ? " is-active" : ""}"
+                        data-action="select-peer-device"
+                        data-device-id="${esc(dev.deviceId)}"
+                      >
+                        <span class="device-switcher-opt-main">
+                          <span class="device-switcher-icon">${renderPlatformSvgIcon(dev.platform)}</span>
+                          <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                          <span class="device-switcher-name">${esc(devName)}</span>
+                        </span>
+                        <span class="device-switcher-opt-meta">
+                          <span class="device-switcher-status-txt">${esc(statusLbl)}</span>
+                          <span class="device-link-tag">${esc(linkLbl)}</span>
+                          ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
+                        </span>
+                      </button>
+                    `;
+                  })
+                  .join("")}
+              </div>
+              <div class="device-switcher-footer">
+                <button type="button" id="device-switcher-add-btn" class="device-switcher-add-btn" data-action="open-peers-modal">
+                  ${ICONS.plus}
+                  <span>${esc(pCopy.addDeviceBtn || "Add Device")}</span>
+                </button>
+              </div>
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function patchDeviceSwitcherOnly() {
+  const slot = document.getElementById("device-switcher-slot");
+  if (!slot) return;
+  slot.innerHTML = renderDeviceSwitcherMarkup();
+}
+
+function renderActivePeerBannerMarkup() {
+  if (!isRemoteDeviceSelected()) return "";
+  const dev = getActiveDeviceRecord();
+  const pCopy = wbCopy().peers || {};
+  const devName = dev?.alias || dev?.name || dev?.hostname || state.activeDeviceId || "";
+  if (dev && !dev.isSelf && !dev.online) {
+    return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
+      (pCopy.reconnectingBanner || "{name} is waiting to reconnect.").replace("{name}", devName)
+    )}</div>`;
+  }
+  const caps = state.capabilities || {};
+  if (state.peersLoaded && caps.agents === false && caps.writes === false && caps.shell === false) {
+    return `<div class="peer-status-banner is-readonly" role="status">${esc(
+      pCopy.readonlyBanner || "Read-only access."
+    )}</div>`;
+  }
+  return "";
+}
+
+function renderPeersModalMarkup() {
+  const pCopy = wbCopy().peers || {};
+  const disc = state.peersDiscovery || {};
+  const nearbyList = Array.isArray(disc.nearby)
+    ? disc.nearby
+    : Array.isArray(disc.nearbyPeers)
+    ? disc.nearbyPeers
+    : [];
+  const pendingRequests = Array.isArray(disc.pendingRequests) ? disc.pendingRequests : [];
+  const linkedPeers = (state.peersDevices || []).filter((d) => !d.isSelf);
+  const pairedIdSet = new Set(linkedPeers.map((d) => d.deviceId));
+
+  return `
+    <div class="modal-backdrop" data-action="close-modals">
+      <div class="modal-card peer-modal-card" id="web-peer-modal" data-stop-prop="1">
+        <div class="modal-head hg-hatch">
+          <div class="modal-head-left">
+            <span class="modal-tag">[ ${esc(pCopy.modalTag || "01 // PEERS")} ]</span>
+            <h3 class="modal-title">${esc(pCopy.modalTitle || "Device Collaboration")}</h3>
+          </div>
+          <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(pCopy.closeBtn || "Close")}">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          ${pendingRequests
+            .map((req) => {
+              const name = req.displayName || req.hostname || req.deviceId || "Device";
+              return `
+                <div class="peer-incoming-bar" data-web-peer-request="${esc(req.requestId)}">
+                  <span>${esc((pCopy.incomingRequestText || "{name}").replace("{name}", name))}</span>
+                  <div class="peer-device-actions">
+                    <button type="button" class="btn btn-compact" data-action="peer-lan-approve" data-request-id="${esc(req.requestId)}" data-approve="0">${esc(pCopy.declineBtn || "Decline")}</button>
+                    <button type="button" class="btn btn-gold btn-compact" data-action="peer-lan-approve" data-request-id="${esc(req.requestId)}" data-approve="1">${esc(pCopy.allowBtn || "Allow")}</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+
+          <div class="peer-section">
+            <div class="peer-section-head">
+              <span class="peer-section-title">${ICONS.radio}<span>${esc(pCopy.nearbyTitle || "Nearby LAN Devices")}</span></span>
+              <span class="device-switcher-status-txt"><span class="status-dot ${disc.active ? "is-online" : "is-reconnecting"}" style="display:inline-block;margin-right:5px;"></span>${esc(pCopy.nearbyScanning || "Discovering…")}</span>
+            </div>
+            ${
+              nearbyList.length === 0
+                ? `<div class="peer-empty-box">${esc(pCopy.nearbyEmpty || "Open Add Device on another LAN device")}</div>`
+                : nearbyList
+                    .map((dev) => {
+                      const devId = dev.deviceId || dev.hubId;
+                      const devName = dev.displayName || dev.hostname || devId;
+                      const paired = Boolean(dev.paired || pairedIdSet.has(devId));
+                      const sent = state.peersRequestedIds.has(devId);
+                      return `
+                        <div class="peer-device-row">
+                          <div class="peer-device-main">
+                            <span class="device-switcher-icon">${renderPlatformSvgIcon(dev.platform)}</span>
+                            <span class="peer-device-alias">${esc(devName)}</span>
+                          </div>
+                          <button type="button" class="btn btn-compact" data-action="peer-lan-request" data-device-id="${esc(devId)}" ${paired || sent ? "disabled" : ""}>${esc(
+                            paired ? pCopy.pairedBadge || "Paired" : sent ? pCopy.requestedBtn || "Requested" : pCopy.requestPairBtn || "Pair"
+                          )}</button>
+                        </div>
+                      `;
+                    })
+                    .join("")
+            }
+          </div>
+
+          <div class="peer-section">
+            <div class="peer-section-head">
+              <span class="peer-section-title">${ICONS.monitor}<span>${esc(pCopy.inviteTitle || "Cross-Network Pairing")}</span></span>
+              <div class="peer-perm-seg">
+                <button type="button" class="peer-perm-btn${state.peersInvitePerm !== "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="full">${esc(pCopy.permFull || "Full Control")}</button>
+                <button type="button" class="peer-perm-btn${state.peersInvitePerm === "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+              </div>
+            </div>
+            <div>
+              <button type="button" class="btn" id="web-peer-copy-invite-btn" data-action="peer-copy-invite" ${state.peersCreatingInvite ? "disabled" : ""}>
+                ${state.peersCopiedInvite ? ICONS.check : ICONS.copy}
+                <span>${esc(state.peersCopiedInvite ? pCopy.copiedInviteBtn || "Copied" : pCopy.copyInviteBtn || "Copy Pairing Link")}</span>
+              </button>
+            </div>
+            ${state.peersIsTempTunnel ? `<p class="peer-temp-hint" id="web-peer-temp-hint">${esc(pCopy.tempDomainHint || "")}</p>` : ""}
+            <form id="web-peer-join-form" class="peer-join-row">
+              <input id="web-peer-join-input" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.peersJoinInput)}" placeholder="${esc(pCopy.joinPlaceholder || "Paste pairing link...")}" />
+              <button type="submit" class="btn btn-gold" ${state.peersJoining ? "disabled" : ""}>${esc(state.peersJoining ? pCopy.joiningBtn || "Joining…" : pCopy.joinBtn || "Join")}</button>
+            </form>
+          </div>
+
+          <div class="peer-section">
+            <div class="peer-section-head">
+              <span class="peer-section-title">${esc(pCopy.pairedTitle || "Linked Devices")}</span>
+              <span class="device-switcher-status-txt">${linkedPeers.length}</span>
+            </div>
+            ${
+              linkedPeers.length === 0
+                ? `<div class="peer-empty-box">${esc(pCopy.pairedEmpty || "No linked devices yet")}</div>`
+                : linkedPeers
+                    .map((peer) => {
+                      const devId = peer.deviceId;
+                      const alias = peer.alias || peer.name || peer.hostname || devId;
+                      const isOnline = Boolean(peer.online || peer.status === "online");
+                      const linkLbl = getPeerLinkLabel(peer, pCopy);
+                      const isEditing = state.peersEditingId === devId;
+                      if (isEditing) {
+                        return `
+                          <form id="web-peer-alias-form" class="peer-device-row">
+                            <input id="web-peer-alias-input" type="text" class="field-input" style="flex:1 1 160px;" value="${esc(state.peersEditingAlias)}" />
+                            <div class="peer-device-actions">
+                              <button type="button" class="btn btn-compact" data-action="peer-cancel-rename">${esc(pCopy.cancelBtn || "Cancel")}</button>
+                              <button type="submit" class="btn btn-gold btn-compact">${esc(pCopy.saveBtn || "Save")}</button>
+                            </div>
+                          </form>
+                        `;
+                      }
+                      return `
+                        <div class="peer-device-row" data-web-peer-row="${esc(devId)}">
+                          <div class="peer-device-main">
+                            <span class="device-switcher-icon">${renderPlatformSvgIcon(peer.platform)}</span>
+                            <span class="peer-device-alias">${esc(alias)}</span>
+                            <button type="button" class="btn btn-icon btn-compact" data-action="peer-start-rename" data-device-id="${esc(devId)}" data-alias="${esc(alias)}" aria-label="${esc(pCopy.editAliasTitle || "Rename")}">${ICONS.pencil}</button>
+                            <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                            <span class="device-switcher-status-txt">${esc(isOnline ? pCopy.statusOnline || "Online" : pCopy.statusReconnecting || "Waiting")}</span>
+                            <span class="device-link-tag">${esc(linkLbl)}</span>
+                          </div>
+                          <div class="peer-device-actions">
+                            <div class="peer-perm-seg">
+                              <button type="button" class="peer-perm-btn${peer.permission !== "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="full">${esc(pCopy.permFull || "Full")}</button>
+                              <button type="button" class="peer-perm-btn${peer.permission === "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+                            </div>
+                            <button type="button" class="btn btn-compact" data-action="peer-remove" data-device-id="${esc(devId)}">${esc(pCopy.removeBtn || "Remove")}</button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    if (state.showPeersModal) {
+      stopWebPeersDiscoveryLoop({ sendStop: true });
+    }
+  });
+}
+
 function renderModalsMarkup() {
   if (state.showCreateModal) {
     const launchable = state.engines.filter((e) => e.available);
@@ -10997,6 +11884,10 @@ function renderModalsMarkup() {
     `;
   }
 
+  if (state.showPeersModal) {
+    return renderPeersModalMarkup();
+  }
+
   return "";
 }
 
@@ -11200,6 +12091,8 @@ function render({ skipHistorySync = false } = {}) {
               >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
             </div>
           </div>
+          <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
+          ${renderActivePeerBannerMarkup()}
           <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
           <div class="filter-bar">
             <div class="search-filter-row">
@@ -11582,6 +12475,10 @@ document.addEventListener("click", async (e) => {
     state.ringPopoverPinned = false;
     patchRingWrapOnly();
   }
+  if (state.deviceSelectorOpen && !clickTarget?.closest('[data-combo-root="device-switcher"]')) {
+    state.deviceSelectorOpen = false;
+    patchDeviceSwitcherOnly();
+  }
   if (state.mobileTopMenuOpen && !clickTarget?.closest('[data-combo-root="topbar-more"]')) {
     state.mobileTopMenuOpen = false;
     const menuEl = document.querySelector(".topbar-more-popover");
@@ -11626,6 +12523,92 @@ document.addEventListener("click", async (e) => {
 
   if (state.mobileTopMenuOpen && action !== "toggle-topbar-menu" && action !== "probe-link-rtt") {
     state.mobileTopMenuOpen = false;
+  }
+  if (state.deviceSelectorOpen && action !== "toggle-device-switcher") {
+    state.deviceSelectorOpen = false;
+  }
+
+  if (action === "toggle-device-switcher") {
+    state.deviceSelectorOpen = !state.deviceSelectorOpen;
+    patchDeviceSwitcherOnly();
+    if (state.deviceSelectorOpen) {
+      void refreshWebPeers({ silent: true, renderAfter: true });
+    }
+    return;
+  }
+
+  if (action === "select-peer-device") {
+    const devId = actionEl.dataset.deviceId || "";
+    if (devId) {
+      await switchActiveDevice(devId);
+    }
+    return;
+  }
+
+  if (action === "open-peers-modal") {
+    openWebPeersModal();
+    return;
+  }
+
+  if (action === "peer-copy-invite") {
+    await copyWebPeerInvite();
+    return;
+  }
+
+  if (action === "peer-set-invite-perm") {
+    state.peersInvitePerm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
+    render();
+    return;
+  }
+
+  if (action === "peer-lan-request") {
+    const devId = actionEl.dataset.deviceId || "";
+    if (devId) await requestWebLanPair(devId);
+    return;
+  }
+
+  if (action === "peer-lan-approve") {
+    const reqId = actionEl.dataset.requestId || "";
+    const approve = actionEl.dataset.approve === "1";
+    if (reqId) await approveWebLanPair(reqId, approve);
+    return;
+  }
+
+  if (action === "peer-start-rename") {
+    const devId = actionEl.dataset.deviceId || "";
+    const curAlias = actionEl.dataset.alias || "";
+    if (devId) {
+      state.peersEditingId = devId;
+      state.peersEditingAlias = curAlias;
+      render();
+      requestAnimationFrame(() => document.getElementById("web-peer-alias-input")?.focus());
+    }
+    return;
+  }
+
+  if (action === "peer-cancel-rename") {
+    state.peersEditingId = "";
+    state.peersEditingAlias = "";
+    render();
+    return;
+  }
+
+  if (action === "peer-save-rename") {
+    await commitWebPeerRename();
+    return;
+  }
+
+  if (action === "peer-set-perm") {
+    const devId = actionEl.dataset.deviceId || "";
+    const perm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
+    if (devId) await updateWebPeer(devId, { permission: perm });
+    return;
+  }
+
+  if (action === "peer-remove") {
+    const devId = actionEl.dataset.deviceId || "";
+    if (devId) await removeWebPeer(devId);
+    return;
   }
   if (state.rttPopoverOpen && action !== "toggle-rtt-popover" && action !== "probe-link-rtt") {
     state.rttPopoverOpen = false;
@@ -13073,13 +14056,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "close-modals") {
     if (state.filesDeleteModal?.deleting) return;
-    state.showCreateModal = false;
-    state.showProjectModal = false;
-    state.showPermsModal = false;
-    state.showQuotaModal = false;
-    state.filesDeleteModal = null;
-    state.lightboxImage = null;
-    closeEnvSecretModalState();
+    closeActiveModal({ patch: false });
     render();
   }
 });
@@ -13341,16 +14318,12 @@ document.addEventListener("keydown", (e) => {
       patchRingWrapOnly();
     } else if (state.openCombo) {
       dismissOpenComboInPlace();
+    } else if (state.deviceSelectorOpen) {
+      state.deviceSelectorOpen = false;
+      patchDeviceSwitcherOnly();
     } else if (hasAnyOpenModal()) {
       if (state.filesDeleteModal?.deleting) return;
-      state.showCreateModal = false;
-      state.showProjectModal = false;
-      state.showPermsModal = false;
-      state.showQuotaModal = false;
-      state.filesDeleteModal = null;
-      state.lightboxImage = null;
-      closeEnvSecretModalState();
-      render();
+      closeActiveModal();
     } else if (state.filesCreatingKind) {
       state.filesCreatingKind = "";
       state.filesCreateDraft = "";
@@ -13543,6 +14516,18 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 }
 
 document.addEventListener("submit", async (e) => {
+  if (e.target.id === "web-peer-join-form") {
+    e.preventDefault();
+    await submitWebPeerJoin();
+    return;
+  }
+
+  if (e.target.id === "web-peer-alias-form") {
+    e.preventDefault();
+    await commitWebPeerRename();
+    return;
+  }
+
   if (e.target.id === "wb-create-form") {
     e.preventDefault();
     await submitWorkspaceCreate();
@@ -14155,6 +15140,10 @@ document.addEventListener("input", (e) => {
   const el = e.target;
   if (el instanceof HTMLInputElement && (el.id === "session-rename-input" || el.id === "detail-rename-input")) {
     state.editingSessionDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "web-peer-join-input") {
+    state.peersJoinInput = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "web-peer-alias-input") {
+    state.peersEditingAlias = el.value;
   }
 });
 
