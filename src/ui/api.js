@@ -42,6 +42,9 @@ import {
   resolveWorkspaceMediaDescriptor,
 } from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
+import { createLanDiscovery } from "../peers/lan-discovery.js";
+import { createPeersRouter } from "../peers/router.js";
+import { createPeerStore } from "../peers/store.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
 import { DEFAULT_DETAIL_PAGE_LIMIT } from "./sessions/io-cache.js";
@@ -372,6 +375,10 @@ export function createUiRouter({
   publicDir = PUBLIC_DIR,
   publicDistDir,
   uiDir = UI_DIR,
+  peerStore: providedPeerStore = null,
+  lanDiscovery: providedLanDiscovery = null,
+  peersRouter: providedPeersRouter = null,
+  getPeerPresence = null,
 }) {
   const loginFailures = new Map();
   const sseClients = new Map();
@@ -615,10 +622,19 @@ export function createUiRouter({
     return safeEqualStr(sig, expected);
   }
 
-  function isUiAuthenticated(req, url) {
+  function isOwnerUiAuthenticated(req, url) {
     if (config.state.connectionMode === "local" && auth.isDirectLoopback(req)) return true;
     if (auth.hasValidSecretKey(req, url)) return true;
     return verifySessionCookie(req);
+  }
+
+  function resolveUiPeerAuth(req, url) {
+    return auth.authenticatePeer?.(req, url) || null;
+  }
+
+  function isUiAuthenticated(req, url) {
+    if (isOwnerUiAuthenticated(req, url)) return true;
+    return Boolean(resolveUiPeerAuth(req, url));
   }
 
   function checkSameOriginRequest(req) {
@@ -664,6 +680,42 @@ export function createUiRouter({
     sessionStream.notifyEvent(ev);
   });
   shellMgr.events.on("change", (ev) => broadcastLiveEvent(ev));
+
+  const fallbackPeerDir =
+    config?.state?.artifactDir ||
+    (homeDir ? path.join(homeDir, ".local-mcp", ".mcp-artifacts") : "") ||
+    (attachmentsDir ? path.dirname(attachmentsDir) : "");
+  const peerStore =
+    providedPeerStore ||
+    createPeerStore({
+      config,
+      artifactDir: fallbackPeerDir,
+      allowMemoryFallback: true,
+    });
+  if (!auth.hasValidPeerToken && typeof auth.setPeerStore !== "function") {
+    // No-op fallback if custom auth mock is passed in isolated unit tests
+  } else if (!providedPeerStore) {
+    auth.setPeerStore?.(peerStore);
+  }
+  const lanDiscovery =
+    providedLanDiscovery ||
+    createLanDiscovery({
+      config,
+      peerStore,
+      onEvent: (ev) => broadcastLiveEvent(ev),
+    });
+  const peersRouter =
+    providedPeersRouter ||
+    createPeersRouter({
+      config,
+      auth,
+      audit,
+      peerStore,
+      lanDiscovery,
+      isOwnerAuthenticated: isOwnerUiAuthenticated,
+      broadcastUiEvent: (ev) => broadcastLiveEvent(ev),
+      getPeerPresence,
+    });
 
   function listEnabledSkills() {
     const res = discoverLocalSkills({
@@ -970,6 +1022,10 @@ export function createUiRouter({
       }
     }
 
+    if (pathname === "/api/peers" || pathname.startsWith("/api/peers/")) {
+      return peersRouter.handle(req, res, url);
+    }
+
     if (!pathname.startsWith("/api/ui/")) return false;
 
     if (!checkSameOriginPost(req)) {
@@ -1045,8 +1101,14 @@ export function createUiRouter({
     }
 
     // All endpoints below require authenticated UI session
-    if (!isUiAuthenticated(req, url)) {
+    const isOwner = isOwnerUiAuthenticated(req, url);
+    const peerAuth = isOwner ? null : resolveUiPeerAuth(req, url);
+    if (!isOwner && !peerAuth) {
       sendJson(res, 401, { ok: false, error: requestCopy(req).auth.sessionExpired }, SECURITY_HEADERS);
+      return true;
+    }
+    if (peerAuth && req.method !== "GET" && req.method !== "HEAD" && peerAuth.permission !== "full") {
+      sendJson(res, 403, { ok: false, error: "Peer permission is readonly." }, SECURITY_HEADERS);
       return true;
     }
 
@@ -2188,6 +2250,10 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/qr") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
       const origin = auth.publicOrigin(req);
       const isLocal = config.state.connectionMode === "local";
       const devId = String(config.state.deviceId || "").trim();
@@ -2393,6 +2459,7 @@ export function createUiRouter({
 
   function close() {
     clearInterval(pulseTimer);
+    lanDiscovery?.close?.();
     sessionStream.close();
     shellMgr.closeAll();
     sessionCtl.close();
@@ -2415,6 +2482,10 @@ export function createUiRouter({
     handle,
     handleUpgrade,
     close,
+    broadcastEvent: broadcastLiveEvent,
+    peerStore,
+    lanDiscovery,
+    peersRouter,
     sessionCtl,
     shellMgr,
     getAssetVersion: () => staticAssets.getVersion(),
