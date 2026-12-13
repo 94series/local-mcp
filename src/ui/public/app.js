@@ -2195,6 +2195,17 @@ function formatTokensCompact(n) {
   return String(num);
 }
 
+function parseDeviceRootFromPathname(pathname) {
+  const clean = String(pathname || "").replace(/\/+$/, "");
+  const m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
+  if (!m) return "";
+  try {
+    return decodeURIComponent(m[1]).trim();
+  } catch {
+    return String(m[1] || "").trim();
+  }
+}
+
 function buildChatBasePath() {
   const devId = String(state.activeDeviceId || state.deviceId || state.hostDeviceId || "").trim();
   return devId ? `/remote/chat/${encodeURIComponent(devId)}` : "/remote/chat";
@@ -2202,8 +2213,7 @@ function buildChatBasePath() {
 
 function canonicalizeChatBaseUrl() {
   const targetBase = buildChatBasePath();
-  const parsed = parseRouteFromPathname(window.location.pathname);
-  if (parsed && parsed.engine && parsed.sessionId) return;
+  if (parseRouteFromPathname(window.location.pathname)) return;
   const curState = window.history.state;
   const needsStateInit = !curState || typeof curState !== "object" || (!curState.lmcpList && !curState.lmcpDetail);
   const activeDev = String(state.activeDeviceId || state.deviceId || "").trim();
@@ -2234,29 +2244,15 @@ function parseRouteFromPathname(pathname) {
   if (!m) {
     m = clean.match(/^\/remote\/chat\/([^/]+)\/session([^/]+)$/i);
   }
-  if (m) {
-    try {
-      return {
-        engine: decodeURIComponent(m[1]).toLowerCase(),
-        sessionId: decodeURIComponent(m[2]),
-      };
-    } catch {
-      return { engine: m[1].toLowerCase(), sessionId: m[2] };
-    }
+  if (!m) return null;
+  try {
+    return {
+      engine: decodeURIComponent(m[1]).toLowerCase(),
+      sessionId: decodeURIComponent(m[2]),
+    };
+  } catch {
+    return { engine: m[1].toLowerCase(), sessionId: m[2] };
   }
-  m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
-  if (m) {
-    try {
-      return {
-        deviceId: decodeURIComponent(m[1]),
-        engine: "",
-        sessionId: "",
-      };
-    } catch {
-      return { deviceId: m[1], engine: "", sessionId: "" };
-    }
-  }
-  return null;
 }
 
 function buildSessionUrl(session) {
@@ -3367,8 +3363,9 @@ async function bootstrap() {
   });
 
   state.pendingRoute = parseRouteFromPathname(window.location.pathname);
-  if (state.pendingRoute?.deviceId) {
-    state.activeDeviceId = state.pendingRoute.deviceId;
+  const routeDeviceId = state.pendingRoute?.deviceId || parseDeviceRootFromPathname(window.location.pathname);
+  if (routeDeviceId) {
+    state.activeDeviceId = routeDeviceId;
   }
 
   const urlSecret = extractUrlSecret();
