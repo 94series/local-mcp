@@ -747,11 +747,19 @@ export async function handleWorkspaceMediaRequest(
 
   try {
     const rawPath = String(url.searchParams.get("path") || "").trim();
+    const rawCwd = String(url.searchParams.get("cwd") || "").trim();
     if (!rawPath) {
       sendJson(res, 400, { ok: false, error: "Missing path" }, securityHeaders);
       return true;
     }
-    const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+    const normalizedRawPath =
+      process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(rawPath) ? rawPath.slice(1) : rawPath;
+    let targetInput = normalizedRawPath;
+    if (rawCwd && !path.isAbsolute(normalizedRawPath)) {
+      const baseDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+      targetInput = path.resolve(baseDir, normalizedRawPath);
+    }
+    const realPath = await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
     const st = await stat(realPath);
     if (!st.isFile()) {
       sendJson(res, 400, { ok: false, error: "Target is not a file" }, securityHeaders);

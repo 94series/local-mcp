@@ -1051,17 +1051,132 @@ function restoreLockedTimelinePosition({ releaseLock = false } = {}) {
   }
 }
 
-function renderTurnMarkdownCached(detailId, item) {
+const LOCAL_MD_IMG_BLOB_CACHE_MAX = 48;
+const localMdImgBlobCache = new Map();
+const localMdImgInFlight = new Map();
+
+function parentDirOfPath(filePath) {
+  const clean = String(filePath || "").replace(/[\\/]+$/, "");
+  if (!clean) return "";
+  const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  if (idx < 0) return "";
+  if (idx === 0) return "/";
+  if (idx === 2 && /^[a-zA-Z]:/.test(clean)) return `${clean.slice(0, 2)}${clean[2]}`;
+  return clean.slice(0, idx);
+}
+
+function isAbsoluteFsPath(filePath) {
+  const s = String(filePath || "");
+  return /^(?:[a-zA-Z]:[\\/]|\/|\\\\)/.test(s);
+}
+
+function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
+  const cleanPath = String(filePath || "").trim();
+  if (!cleanPath) return null;
+  const params = new URLSearchParams({ path: cleanPath, mode: "preview", w: "1600" });
+  const rawParams = new URLSearchParams({ path: cleanPath, mode: "raw" });
+  if (!isAbsoluteFsPath(cleanPath) && baseDir) {
+    params.set("cwd", baseDir);
+    rawParams.set("cwd", baseDir);
+  }
+  const previewPath = `/api/ui/workspace/file-raw?${params.toString()}`;
+  const rawPath = `/api/ui/workspace/file-raw?${rawParams.toString()}`;
+  const deferSrc = isMobileContainerEnv();
+  return {
+    src: deferSrc ? previewPath : resolveApiUrl(previewPath),
+    rawSrc: deferSrc ? rawPath : resolveApiUrl(rawPath),
+    deferSrc,
+  };
+}
+
+function markLocalMdImageFailed(img) {
+  if (!(img instanceof HTMLImageElement) || img.dataset.localFailed === "1") return;
+  img.dataset.localFailed = "1";
+  const localPath = img.dataset.localPath || "";
+  const altText = img.getAttribute("alt") || "";
+  const fileName = shortPath(localPath) || localPath || altText || "image";
+  const fallback = document.createElement("div");
+  fallback.className = "md-img-fallback";
+  const labelHtml = altText ? `<span class="md-img-fallback-alt">${esc(altText)}</span>` : "";
+  const pathBtnHtml = localPath
+    ? `<button type="button" class="md-file-link" data-action="open-file-link" data-file-path="${esc(localPath)}" title="${esc(localPath)}"><span class="md-file-link-text">${esc(fileName)}</span></button>`
+    : "";
+  fallback.innerHTML = `<span class="md-img-fallback-icon" aria-hidden="true">${ICONS.fileRead || ""}</span>${labelHtml}${pathBtnHtml}`;
+  const fig = img.closest("figure.md-figure");
+  if (fig && fig.querySelectorAll("img").length === 1) {
+    fig.replaceWith(fallback);
+  } else {
+    img.replaceWith(fallback);
+  }
+}
+
+function hydrateLocalMarkdownImages(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  const imgs = container.querySelectorAll('img.md-img[data-local-image="1"]');
+  for (const img of imgs) {
+    if (!(img instanceof HTMLImageElement)) continue;
+    const deferredSrc = img.dataset.localSrc || "";
+    if (!deferredSrc || img.getAttribute("src")) continue;
+    const cachedBlob = localMdImgBlobCache.get(deferredSrc);
+    if (cachedBlob) {
+      localMdImgBlobCache.delete(deferredSrc);
+      localMdImgBlobCache.set(deferredSrc, cachedBlob);
+      img.src = cachedBlob;
+      continue;
+    }
+    let promise = localMdImgInFlight.get(deferredSrc);
+    if (!promise) {
+      promise = unifiedFetch(deferredSrc)
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          localMdImgBlobCache.set(deferredSrc, blobUrl);
+          while (localMdImgBlobCache.size > LOCAL_MD_IMG_BLOB_CACHE_MAX) {
+            const oldestKey = localMdImgBlobCache.keys().next().value;
+            if (!oldestKey) break;
+            const oldestUrl = localMdImgBlobCache.get(oldestKey);
+            localMdImgBlobCache.delete(oldestKey);
+            try {
+              URL.revokeObjectURL(oldestUrl);
+            } catch {}
+          }
+          return blobUrl;
+        })
+        .finally(() => {
+          localMdImgInFlight.delete(deferredSrc);
+        });
+      localMdImgInFlight.set(deferredSrc, promise);
+    }
+    void promise
+      .then((blobUrl) => {
+        if (img.isConnected && img.dataset.localFailed !== "1") {
+          img.src = blobUrl;
+        }
+      })
+      .catch(() => {
+        if (img.isConnected) markLocalMdImageFailed(img);
+      });
+  }
+}
+
+function renderTurnMarkdownCached(detailId, item, baseDir = "") {
   const copyLbl = UI_COPY.session.copyCode || "";
   const seqKey = item?.seq !== undefined && item?.seq !== null ? String(item.seq) : "";
-  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${hashTextFnv1a(item?.text || "")}`;
+  const effectiveBase =
+    baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
+  const mobileFlag = isMobileContainerEnv() ? "m" : "w";
+  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${hashTextFnv1a(item?.text || "")}`;
   if (markdownHtmlCache.has(key)) {
     const html = markdownHtmlCache.get(key);
     markdownHtmlCache.delete(key);
     markdownHtmlCache.set(key, html);
     return html;
   }
-  const html = renderMarkdown(item?.text || "", { copyCodeLabel: copyLbl });
+  const html = renderMarkdown(item?.text || "", {
+    copyCodeLabel: copyLbl,
+    resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
+  });
   markdownHtmlCache.set(key, html);
   while (markdownHtmlCache.size > MAX_MD_CACHE) {
     const oldestKey = markdownHtmlCache.keys().next().value;
@@ -6136,27 +6251,6 @@ function deriveRelativeWorkspacePath(absPath, baseCwd) {
   if (fullNorm.toLowerCase().startsWith(`${baseNorm.toLowerCase()}/`)) {
     return fullNorm.slice(baseNorm.length + 1);
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -6278,7 +6372,7 @@ function scrollHighlightedFileLineIntoView() {
 async function openWorkspaceFile(
   filePath,
   relPath = "",
-  { line = 0, endLine = 0, openRightPanel = false, preferredMode = "", preserveScroll = false, silentOnError = false, startEditing = false } = {}
+  { line = 0, endLine = 0, openRightPanel = false, preferredMode = "", preserveScroll = false, silentOnError = false, startEditing = false, cwdOverride = "" } = {}
 ) {
   wkDisposeMedia(state.openFile);
   if (openRightPanel) {
@@ -6312,7 +6406,7 @@ async function openWorkspaceFile(
   patchLoadingBarsOnly();
 
   const params = new URLSearchParams({ path: String(filePath || "") });
-  const activeCwd = getActiveWorkspaceCwd();
+  const activeCwd = cwdOverride || getActiveWorkspaceCwd();
   if (activeCwd) params.set("cwd", activeCwd);
   const [res, wk] = await Promise.all([
     apiFetch(`/api/ui/workspace/file?${params.toString()}`),
@@ -6912,27 +7006,6 @@ function resolveClientUiVersion() {
     const v = new URL(import.meta.url).searchParams.get("v");
     if (v && /^[0-9a-f]{8,16}$/i.test(v.trim())) return v.trim();
   } catch {}
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -8634,27 +8707,6 @@ function renderComboListMarkup(kind) {
         : "";
     return `${upHtml}${rowsHtml}${mentionOverflowHtml}`;
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -9162,27 +9214,6 @@ function renderTimelineHistoryBarContent(detail) {
     );
     return `<span class="timeline-history-end">${esc(label)}</span>`;
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -9898,27 +9929,6 @@ function renderComposerStopButtonMarkup(detail) {
     const title = UI_COPY.session.stopUnsupported || "Remote stop is not supported on this engine";
     return `<button type="button" class="btn btn-stop-unsupported composer-stop-btn" data-stop-mode="unsupported" disabled title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -10415,7 +10425,11 @@ function renderRightFilesMarkup() {
       } else if (activeMode === "preview") {
         const text = String(f.content || "");
         if (routeKind === "markdown") {
-          bodyHtml = `<div class="wb-md-preview">${renderMarkdown(text, { copyCodeLabel: UI_COPY.session.copyCode })}</div>`;
+          const fileBaseDir = parentDirOfPath(f.path || "");
+          bodyHtml = `<div class="wb-md-preview">${renderMarkdown(text, {
+            copyCodeLabel: UI_COPY.session.copyCode,
+            resolveLocalImageUrl: (imgPath) => buildMarkdownLocalImageUrl(imgPath, fileBaseDir),
+          })}</div>`;
         } else if (routeKind === "csv") {
           bodyHtml = renderDelimitedTableMarkup(text, f.relPath || f.name || f.path, wb);
         } else if (routeKind === "svg") {
@@ -11089,6 +11103,7 @@ function bindRightPanePostRender() {
       }
     });
   }
+  hydrateLocalMarkdownImages(document.getElementById("right-pane-region"));
   const editorInput = document.getElementById("file-editor-input");
   if (editorInput) {
     const editorEl = editorInput.closest(".wb-code-editor");
@@ -12215,6 +12230,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
   syncTimelineAskCard(inner, detail);
   syncTimelineErrorBar(inner, detail);
   syncTimelineRunningBar(inner, detail);
+  hydrateLocalMarkdownImages(timelineEl);
   observeTimelineResize(timelineEl);
 
   const nextTurnsSigAfter = computeTurnsSignature(detail);
@@ -13659,6 +13675,7 @@ function render({ skipHistorySync = false } = {}) {
     }
     updateScrollBottomPill();
   }
+  hydrateLocalMarkdownImages(tl);
   bindRightPanePostRender();
   if (state.openCombo || state.ringPopoverOpen) {
     if (state.openCombo && !isPhoneViewport()) {
@@ -13835,9 +13852,17 @@ document.addEventListener("click", async (e) => {
   const previewImgEl =
     !clickTarget?.closest("[data-action], a") &&
     clickTarget?.closest?.("img.md-img, img.composer-att-thumb, .wb-image-checker img");
-  if (previewImgEl instanceof HTMLImageElement && (previewImgEl.currentSrc || previewImgEl.src)) {
+  if (
+    previewImgEl instanceof HTMLImageElement &&
+    previewImgEl.dataset.localFailed !== "1" &&
+    (previewImgEl.currentSrc || previewImgEl.src)
+  ) {
+    const lightboxSrc =
+      !isMobileContainerEnv() && previewImgEl.dataset.rawSrc
+        ? previewImgEl.dataset.rawSrc
+        : previewImgEl.currentSrc || previewImgEl.src;
     state.lightboxImage = {
-      src: previewImgEl.currentSrc || previewImgEl.src,
+      src: lightboxSrc,
       alt: previewImgEl.alt || "",
     };
     render();
@@ -14841,7 +14866,9 @@ document.addEventListener("click", async (e) => {
     const line = Number(actionEl.dataset.fileLine || 0) || 0;
     const endLine = Number(actionEl.dataset.fileEndLine || 0) || 0;
     if (filePath) {
-      await openWorkspaceFile(filePath, "", { line, endLine, openRightPanel: true });
+      const insideMdPreview = Boolean(actionEl.closest(".wb-md-preview"));
+      const cwdOverride = insideMdPreview && state.openFile?.path ? parentDirOfPath(state.openFile.path) : "";
+      await openWorkspaceFile(filePath, "", { line, endLine, openRightPanel: true, cwdOverride });
     }
     return;
   }
@@ -15775,6 +15802,17 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
+
+document.addEventListener(
+  "error",
+  (ev) => {
+    const target = ev.target;
+    if (target instanceof HTMLImageElement && target.dataset.localImage === "1") {
+      markLocalMdImageFailed(target);
+    }
+  },
+  true
+);
 
 async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true, overrideExtras = null } = {}) {
   const detail = state.activeDetail;

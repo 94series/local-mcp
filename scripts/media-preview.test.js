@@ -439,6 +439,19 @@ test("workspace media preview transcodes PNG/JPG > 120KB to WebP with alpha, cac
     { headers: { Cookie: cookie } }
   );
   assert.equal(outsideRes.status, 403);
+
+  const relCwdRes = await fetch(
+    `${origin}/api/ui/workspace/file-raw?path=${encodeURIComponent(`./${path.basename(paths.smallPng)}`)}&cwd=${encodeURIComponent(allowedRoot)}&mode=preview&w=1600`,
+    { headers: { Cookie: cookie } }
+  );
+  assert.equal(relCwdRes.status, 200);
+  assert.equal(relCwdRes.headers.get("content-type"), "image/png");
+
+  const traversalRes = await fetch(
+    `${origin}/api/ui/workspace/file-raw?path=${encodeURIComponent("../outside.mp4")}&cwd=${encodeURIComponent(allowedRoot)}&mode=raw`,
+    { headers: { Cookie: cookie } }
+  );
+  assert.equal(traversalRes.status, 403);
 });
 
 function makeSyntheticMpegTs188(packetCount = 3) {

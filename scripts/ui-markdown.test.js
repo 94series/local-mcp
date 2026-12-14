@@ -48,6 +48,9 @@ test("parseFileLink handles Windows, macOS, localhost, encoded spaces, and line 
   assert.deepEqual(parseFileLink("C:\\workspace\\SKILL.md"), {
     path: "C:\\workspace\\SKILL.md",
   });
+  assert.deepEqual(parseFileLink("/C:/Users/quietphoenix/font-specimen.png"), {
+    path: "C:/Users/quietphoenix/font-specimen.png",
+  });
   assert.deepEqual(parseFileLink("./output/summary.csv"), {
     path: "./output/summary.csv",
   });
@@ -261,4 +264,117 @@ test("highlightCode handles CRLF Windows newlines cleanly in markdown, yaml, and
   const yamlHtml = highlightCode(crlfYaml, { filePath: "config.yml" });
   assert.ok(yamlHtml.includes('<span class="sh-prop">name</span>'));
   assert.ok(!yamlHtml.includes("\r"));
+});
+
+test("renderMarkdown resolves local image paths safely when resolveLocalImageUrl is provided", () => {
+  const seen = [];
+  const resolver = (filePath) => {
+    seen.push(filePath);
+    return {
+      src: `/api/ui/workspace/file-raw?path=${encodeURIComponent(filePath)}&mode=preview&w=1600`,
+      rawSrc: `/api/ui/workspace/file-raw?path=${encodeURIComponent(filePath)}&mode=raw`,
+      deferSrc: false,
+    };
+  };
+
+  const md = [
+    "![LocalMCP 字体实机对比样张](C:/Users/quietphoenix/.gemini/antigravity/brain/4fa31529/font-specimen.png)",
+    "",
+    "![WinBackslash](C:\\Users\\quietphoenix\\shot.webp)",
+    "",
+    "![LeadingSlashWin](/C:/Users/quietphoenix/leading.jpg)",
+    "",
+    "![FileScheme](file:///C:/Users/quietphoenix/scheme%20shot.png)",
+    "",
+    "![RelativeImg](./images/demo.svg)",
+    "",
+    "![RefImg][fig1]",
+    "",
+    "行内图标 [![InlineBadge](badge.png)](https://localmcp.net) 测试。",
+    "",
+    "![NotAnImage](C:/Users/quietphoenix/.env)",
+    "",
+    "![TextFile](C:/Users/quietphoenix/notes.txt)",
+    "",
+    "[fig1]: /Users/alice/docs/arch.png",
+  ].join("\n");
+
+  const html = renderMarkdown(md, { resolveLocalImageUrl: resolver });
+  assert.ok(!html.includes("file:///"), "must never emit raw file:/// URLs");
+  assert.ok(html.includes('<figure class="md-figure">'));
+  assert.ok(html.includes('<figcaption class="md-figcaption">LocalMCP 字体实机对比样张</figcaption>'));
+  assert.ok(html.includes('data-local-image="1"'));
+  assert.ok(html.includes('data-local-path="C:/Users/quietphoenix/.gemini/antigravity/brain/4fa31529/font-specimen.png"'));
+  assert.ok(html.includes('data-local-path="C:\\Users\\quietphoenix\\shot.webp"'));
+  assert.ok(html.includes('data-local-path="C:/Users/quietphoenix/leading.jpg"'));
+  assert.ok(html.includes('data-local-path="C:/Users/quietphoenix/scheme shot.png"'));
+  assert.ok(html.includes('data-local-path="./images/demo.svg"'));
+  assert.ok(html.includes('data-local-path="/Users/alice/docs/arch.png"'));
+  assert.ok(html.includes('class="md-img md-img-inline"'));
+  assert.ok(!html.includes(".env&amp;mode="), "non-image local files must never resolve to <img>");
+  assert.ok(!html.includes("notes.txt&amp;mode="), "non-image local files must never resolve to <img>");
+  assert.ok(html.includes('<span class="md-img-alt">NotAnImage</span>'));
+  assert.equal(seen.length, 7);
+
+  const mobileHtml = renderMarkdown("![MobileShot](C:/tmp/a.png)", {
+    resolveLocalImageUrl: (p) => ({
+      src: `/api/ui/workspace/file-raw?path=${encodeURIComponent(p)}&mode=preview`,
+      deferSrc: true,
+    }),
+  });
+  assert.ok(mobileHtml.includes('data-local-src="/api/ui/workspace/file-raw?'));
+  assert.ok(!/\ssrc="/.test(mobileHtml), "deferred mobile image must not emit eager src attribute");
+
+  const hostileHtml = renderMarkdown("![Bad](C:/tmp/a.png)\n\n![Bad2](C:/tmp/b.png)", {
+    resolveLocalImageUrl: (p) => (p.endsWith("a.png") ? "javascript:alert(1)" : "//evil.test/x.png"),
+  });
+  assert.ok(!/<img\b/i.test(hostileHtml), "unsafe resolver URLs must be rejected");
+});
+
+test("renderMarkdown renders GitHub-style Alerts and Antigravity carousel blocks", () => {
+  const md = [
+    "> [!NOTE]",
+    "> 上图仅为字形样张。若选 **方案 1** 或 `public/fonts/`。",
+    "",
+    "> [!TIP]  ",
+    "> 使用双空格硬换行也能正确识别。",
+    "",
+    "> [!IMPORTANT]",
+    ">",
+    "> 独立分段提示内容。",
+    "",
+    "> [!WARNING] 单行警告说明",
+    "",
+    "> [!CAUTION]",
+    "> 高风险操作提示。",
+    "",
+    "> [!UNKNOWN]",
+    "> 未知标识保留普通引用。",
+    "",
+    "````carousel",
+    "![Slide1](C:/tmp/slide1.png)",
+    "<!-- slide -->",
+    "```js",
+    "const x = 1;",
+    "```",
+    "````",
+  ].join("\n");
+
+  const html = renderMarkdown(md, {
+    resolveLocalImageUrl: (p) => `/api/ui/workspace/file-raw?path=${encodeURIComponent(p)}&mode=preview`,
+  });
+  assert.ok(html.includes('class="md-alert md-alert-note" data-alert-type="note"'));
+  assert.ok(html.includes('class="md-alert md-alert-tip" data-alert-type="tip"'));
+  assert.ok(html.includes('class="md-alert md-alert-important" data-alert-type="important"'));
+  assert.ok(html.includes('class="md-alert md-alert-warning" data-alert-type="warning"'));
+  assert.ok(html.includes('class="md-alert md-alert-caution" data-alert-type="caution"'));
+  assert.ok(!html.includes("[!NOTE]"), "raw [!NOTE] marker must be stripped");
+  assert.ok(!html.includes("[!TIP]"), "raw [!TIP] marker must be stripped");
+  assert.ok(html.includes("<strong>方案 1</strong>"));
+  assert.ok(html.includes('<blockquote class="md-quote">'));
+  assert.ok(html.includes("[!UNKNOWN]"));
+  assert.ok(html.includes('class="md-carousel" data-slide-count="2"'));
+  assert.ok(html.includes("SLIDE 01 / 02"));
+  assert.ok(html.includes("SLIDE 02 / 02"));
+  assert.ok(html.includes('data-local-path="C:/tmp/slide1.png"'));
 });
