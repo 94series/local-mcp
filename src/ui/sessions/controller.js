@@ -110,6 +110,12 @@ export function createSessionController({
 
   // Map<sessionFullId, Array<{ id, prompt, model, effort, mode, createdAt }>>
   const followUpQueues = new Map();
+  // Map<engine, string> persisted in-memory permission mode preference for CLI/RPC engines
+  const enginePermissionModes = new Map([
+    ["claude", "default"],
+    ["codex", "on-request"],
+    ["gemini", "default"],
+  ]);
   // Map<sessionId, { fetchedAt, waiting, running, trajectoryId, stepIndex, pendingPermission, pendingQuestion, sig }>
   const antigravityLiveCache = new Map();
   const antigravityLiveInflight = new Map();
@@ -725,11 +731,12 @@ export function createSessionController({
       cleanProj || shouldCreateProject
         ? undefined
         : await config.resolveAllowedPath(cwd || config.state.allowedRoots[0] || ".", { mustExist: true });
+    const cleanEngine = String(engine || "auto").trim();
     const cleanModel = String(model || "").trim();
     const cleanEffort = normalizeEffortToken(effort);
-    const cleanMode = String(mode || "").trim();
+    const cleanMode = String(mode || "").trim() || (enginePermissionModes.get(cleanEngine) || "");
     const res = await agentHub.dispatchTask({
-      engine: String(engine || "auto").trim(),
+      engine: cleanEngine,
       prompt: cleanPrompt,
       ...(cleanProj ? { project: cleanProj } : {}),
       ...(resolvedCwd ? { cwd: resolvedCwd } : cwd ? { cwd } : {}),
@@ -753,6 +760,7 @@ export function createSessionController({
     const { session, engines } = resolveSessionTarget(id);
     if (!session) throw new Error("未找到对应会话");
     const effectiveSession = applyAntigravityLiveOverlay(session);
+    const resolvedMode = String(mode || "").trim() || (enginePermissionModes.get(effectiveSession.engine) || "");
     if (
       !forceQueue &&
       effectiveSession.engine === "antigravity" &&
@@ -795,7 +803,7 @@ export function createSessionController({
         prompt: cleanPrompt,
         model: String(model || "").trim(),
         effort: normalizeEffortToken(effort),
-        mode: String(mode || "").trim(),
+        mode: resolvedMode,
         createdAt: new Date().toISOString(),
       };
       list.push(entry);
@@ -822,7 +830,7 @@ export function createSessionController({
       };
     }
 
-    return dispatchFollowUpNow(session, cleanPrompt, { model, effort, mode });
+    return dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
   }
 
   function clearQueue(id) {
@@ -995,6 +1003,28 @@ export function createSessionController({
       return res;
     }
 
+    if (resolvedEngine === "claude" && String(interactionType || "").trim() === "plan_approval") {
+      const approved = !cancelled && (typeof allow === "boolean" ? allow : optionId !== "deny");
+      const denyText = String(userDenyInstruction || "").trim();
+      const followText = approved
+        ? "Approve the plan and proceed with implementation."
+        : denyText || "Please revise the plan before implementing.";
+      const sent = await dispatchFollowUpNow(foundSession || { id, engine: "claude", sessionId: resolvedSessionId }, followText, {
+        mode: approved ? "acceptEdits" : "plan",
+      });
+      emitChange({ type: "session_permission_resolved", sessionId: id || resolvedSessionId, taskId: sent?.taskId || resolvedTaskId });
+      return { ok: true, engine: "claude", approved, ...sent };
+    }
+
+    if (resolvedEngine === "dsh" && !isAcpTarget) {
+      const approved = !cancelled && (typeof allow === "boolean" ? allow : optionId !== "deny");
+      const denyText = String(userDenyInstruction || "").trim();
+      const followText = approved ? "Yes, proceed." : denyText || "No, do not proceed.";
+      const sent = await dispatchFollowUpNow(foundSession || { id, engine: "dsh", sessionId: resolvedSessionId }, followText, {});
+      emitChange({ type: "session_permission_resolved", sessionId: id || resolvedSessionId, taskId: sent?.taskId || resolvedTaskId });
+      return { ok: true, engine: "dsh", approved, ...sent };
+    }
+
     const res = await agentHub.respondToAcpPermission({
       taskId: resolvedTaskId,
       sessionId: resolvedSessionId,
@@ -1002,12 +1032,168 @@ export function createSessionController({
       optionId,
       allow,
       cancelled: Boolean(cancelled),
+      responses,
     });
     if (!res.ok) {
       throw new Error(res.error || "未找到待审批的 ACP 权限请求");
     }
     emitChange({ type: "session_permission_resolved", sessionId: id || resolvedSessionId, taskId: res.taskId });
     return res;
+  }
+
+  async function getPermissionMode({ id = "", engine = "" } = {}) {
+    let resolvedEngine = String(engine || "").trim().toLowerCase();
+    let resolvedSessionId = "";
+    let isAcp = false;
+    if (id) {
+      const { session: found } = resolveSessionTarget(id);
+      if (found) {
+        resolvedEngine = resolvedEngine || String(found.engine || "").trim().toLowerCase();
+        resolvedSessionId = String(found.sessionId || "").trim();
+        isAcp = Boolean(found.transport === "acp" || (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)));
+      } else if (id.includes(":")) {
+        const idx = id.indexOf(":");
+        resolvedEngine = resolvedEngine || id.slice(0, idx).trim().toLowerCase();
+        resolvedSessionId = id.slice(idx + 1).trim();
+        isAcp = Boolean(resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId));
+      }
+    }
+
+    if (isAcp && resolvedSessionId && typeof agentHub.acpManager?.getSessionModes === "function") {
+      const acpModes = agentHub.acpManager.getSessionModes(resolvedSessionId);
+      if (acpModes && Array.isArray(acpModes.availableModes) && acpModes.availableModes.length > 0) {
+        return {
+          available: true,
+          engine: resolvedEngine || "acp",
+          transport: "acp",
+          live: true,
+          mode: acpModes.currentModeId || "",
+          options: acpModes.availableModes.map((m) => ({
+            id: String(m.id || m.modeId || ""),
+            label: String(m.name || m.label || m.id || ""),
+          })).filter((o) => o.id),
+        };
+      }
+    }
+
+    if (resolvedEngine === "antigravity" && !isAcp) {
+      const ag = await getAntigravityPermissionSettings();
+      return {
+        available: Boolean(ag.available),
+        engine: "antigravity",
+        live: true,
+        mode: ag.preset || "",
+        options: [
+          { id: "request_review", labelKey: "agPermRequestReview", label: "Request Review" },
+          { id: "default", labelKey: "agPermDefault", label: "Default" },
+          { id: "auto", labelKey: "agPermAuto", label: "Auto" },
+          { id: "turbo", labelKey: "agPermTurbo", label: "Turbo" },
+        ],
+      };
+    }
+
+    if (resolvedEngine === "claude") {
+      return {
+        available: true,
+        engine: "claude",
+        live: false,
+        mode: enginePermissionModes.get("claude") || "default",
+        options: [
+          { id: "default", labelKey: "permModeDefault", label: "Default" },
+          { id: "acceptEdits", labelKey: "permModeAcceptEdits", label: "Accept Edits" },
+          { id: "plan", labelKey: "permModePlan", label: "Plan" },
+          { id: "bypassPermissions", labelKey: "permModeBypass", label: "Bypass (YOLO)" },
+        ],
+      };
+    }
+
+    if (resolvedEngine === "codex") {
+      return {
+        available: true,
+        engine: "codex",
+        live: false,
+        mode: enginePermissionModes.get("codex") || "on-request",
+        options: [
+          { id: "untrusted", labelKey: "permModeUntrusted", label: "Suggest" },
+          { id: "on-request", labelKey: "permModeOnRequest", label: "On Request" },
+          { id: "on-failure", labelKey: "permModeOnFailure", label: "Auto Edit" },
+          { id: "never", labelKey: "permModeNever", label: "Full Auto" },
+        ],
+      };
+    }
+
+    if (resolvedEngine === "gemini") {
+      return {
+        available: true,
+        engine: "gemini",
+        live: false,
+        mode: enginePermissionModes.get("gemini") || "default",
+        options: [
+          { id: "default", labelKey: "permModeDefault", label: "Default" },
+          { id: "auto_edit", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+          { id: "yolo", labelKey: "permModeBypass", label: "YOLO" },
+        ],
+      };
+    }
+
+    return {
+      available: false,
+      engine: resolvedEngine,
+      live: false,
+      mode: "",
+      options: [],
+    };
+  }
+
+  async function setPermissionMode({ id = "", engine = "", mode = "" } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const cleanMode = String(mode || "").trim();
+    if (!cleanMode) throw new Error("Missing permission mode.");
+
+    let resolvedEngine = String(engine || "").trim().toLowerCase();
+    let resolvedSessionId = "";
+    let isAcp = false;
+    if (id) {
+      const { session: found } = resolveSessionTarget(id);
+      if (found) {
+        resolvedEngine = resolvedEngine || String(found.engine || "").trim().toLowerCase();
+        resolvedSessionId = String(found.sessionId || "").trim();
+        isAcp = Boolean(found.transport === "acp" || (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)));
+      } else if (id.includes(":")) {
+        const idx = id.indexOf(":");
+        resolvedEngine = resolvedEngine || id.slice(0, idx).trim().toLowerCase();
+        resolvedSessionId = id.slice(idx + 1).trim();
+        isAcp = Boolean(resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId));
+      }
+    }
+
+    if (isAcp && resolvedSessionId && typeof agentHub.acpManager?.setSessionMode === "function") {
+      const acpSet = await agentHub.acpManager.setSessionMode(resolvedSessionId, cleanMode);
+      if (acpSet?.ok) {
+        emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
+        return { ok: true, engine: resolvedEngine || "acp", live: true, mode: cleanMode };
+      }
+    }
+
+    if (resolvedEngine === "antigravity" && !isAcp) {
+      const res = await updateAntigravityPermissionSettings({ preset: cleanMode });
+      return { ok: true, engine: "antigravity", live: true, mode: res.preset };
+    }
+
+    const allowedByEngine = {
+      claude: ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"],
+      codex: ["untrusted", "on-request", "on-failure", "never"],
+      gemini: ["default", "auto_edit", "yolo"],
+    };
+    const allowed = allowedByEngine[resolvedEngine];
+    if (!allowed || !allowed.includes(cleanMode)) {
+      throw new Error(`Unsupported permission mode '${cleanMode}' for engine '${resolvedEngine || "unknown"}'.`);
+    }
+    enginePermissionModes.set(resolvedEngine, cleanMode);
+    emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
+    return { ok: true, engine: resolvedEngine, live: false, mode: cleanMode };
   }
 
   async function getAntigravityPermissionSettings() {
@@ -1260,6 +1446,8 @@ export function createSessionController({
     refreshAntigravityInteraction,
     getAntigravityPermissionSettings,
     updateAntigravityPermissionSettings,
+    getPermissionMode,
+    setPermissionMode,
     getSessionStepDetail: detailLoader.getSessionStepDetail,
     resolveSessionTarget,
     getKnownWorkspaces,

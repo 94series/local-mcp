@@ -612,8 +612,33 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
   }
 
   const acpTimeline = authTask.transport === "acp" ? agentHub.acpManager?.readTaskTimeline?.(authTask.taskId) : null;
+  const rawDshApproval = authTask.inputRequests?.dsh_approval || null;
+  const normalizedDshPerm = rawDshApproval
+    ? {
+        engine: "dsh",
+        requestId: String(rawDshApproval.requestId || authTask.taskId || "dsh_approval"),
+        kind: String(rawDshApproval.kind || "approval"),
+        title: String(rawDshApproval.summary || "DSH waiting for approval"),
+        command: String(rawDshApproval.command || ""),
+        locations: [],
+        allowDenyInstruction: true,
+        options: [
+          { optionId: "allow_once", kind: "allow_once", allow: true, labelKey: "permissionAllowOnce", name: "Allow Once" },
+          { optionId: "deny", kind: "reject_once", allow: false, labelKey: "permissionRejectOnce", name: "Reject" },
+        ],
+      }
+    : null;
+  const pendingQuestion = showPendingPermission
+    ? authTask.inputRequests?.codex_question || authTask.inputRequests?.antigravity_question || null
+    : null;
   const pendingPermission = showPendingPermission
-    ? authTask.inputRequests?.acp_permission || acpTimeline?.pendingPermission || null
+    ? (pendingQuestion
+        ? null
+        : authTask.inputRequests?.acp_permission ||
+          authTask.inputRequests?.antigravity_permission ||
+          normalizedDshPerm ||
+          acpTimeline?.pendingPermission ||
+          null)
     : null;
 
   const stopCap = resolveSessionStopCapability({
@@ -640,6 +665,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
     hasAlivePid,
     isLiveAcp,
     pendingPermission,
+    pendingQuestion,
     canStop: stopCap.canStop,
     stopMode: stopCap.stopMode,
     remoteStopSupported: stopCap.remoteStopSupported,

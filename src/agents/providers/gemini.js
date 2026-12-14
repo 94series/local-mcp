@@ -120,7 +120,7 @@ export function createGeminiCliAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, foreground = false, title = "", taskId, store }) {
+    async dispatch({ prompt, cwd, model, mode = "", foreground = false, title = "", taskId, store }) {
       const bin = findBin();
       const normalizedCwd = resolveCwdPath(cwd);
       if (foreground || !bin) {
@@ -140,6 +140,11 @@ export function createGeminiCliAdapter({
       });
       const args = ["-p", prompt, "--output-format", "json"];
       if (effectiveModel) args.push("-m", effectiveModel);
+      const cleanApproval = ["default", "auto_edit", "yolo"].includes(String(mode || "").trim())
+        ? String(mode).trim()
+        : "";
+      if (cleanApproval === "yolo") args.push("--yolo");
+      else if (cleanApproval) args.push("--approval-mode", cleanApproval);
       const child = runSpawnCli({
         bin,
         args,
@@ -159,7 +164,7 @@ export function createGeminiCliAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId, message, cwd, model, taskId, store }) {
+    async pushMessage({ targetId, message, cwd, model, mode = "", taskId, store }) {
       const bin = findBin();
       if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
       const guard = await guardMacAppQuarantine({
@@ -174,6 +179,11 @@ export function createGeminiCliAdapter({
       if (guard.cuaResult) return guard.cuaResult;
       const args = ["--resume", targetId, "-p", message, "--output-format", "json"];
       if (model) args.push("-m", model);
+      const cleanApproval = ["default", "auto_edit", "yolo"].includes(String(mode || "").trim())
+        ? String(mode).trim()
+        : "";
+      if (cleanApproval === "yolo") args.push("--yolo");
+      else if (cleanApproval) args.push("--approval-mode", cleanApproval);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
       return {
         delivered: true,

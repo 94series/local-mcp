@@ -906,6 +906,10 @@ export function renderPendingAskCardMarkup(
         </div>`
       : "";
 
+  const customInputHtml = canReply
+    ? `<input type="text" id="ask-custom-input" class="permission-deny-input" data-ask-custom-session="${esc(detail.id || "")}" placeholder="${esc(sessCopy.askCustomPlaceholder || "Optional: type a custom answer or note")}" autocomplete="off" />`
+    : "";
+
   return `
     <section class="ask-question-card" data-ask-session="${esc(detail.id || "")}" role="region" aria-label="${esc(title)}">
       <div class="ask-card-head">
@@ -914,6 +918,7 @@ export function renderPendingAskCardMarkup(
         ${questions.length > 1 ? `<span class="ask-card-count">${questions.length}</span>` : ""}
       </div>
       <div class="ask-card-questions">${questionsHtml}</div>
+      ${customInputHtml}
       <div class="ask-card-foot">
         <span class="ask-card-hint">${esc(hintText)}</span>
         ${actionsHtml}

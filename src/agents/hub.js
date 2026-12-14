@@ -395,7 +395,7 @@ export class AgentHub {
     this.reconcileStaleTasks({ atStartup: true });
   }
 
-  async respondToAcpPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow, cancelled = false } = {}) {
+  async respondToAcpPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow, cancelled = false, responses = null } = {}) {
     const acpRes = this.acpManager.respondToPermission({
       taskId,
       sessionId,
@@ -422,6 +422,7 @@ export class AgentHub {
         optionId,
         allow,
         cancelled,
+        responses,
       });
       if (res?.ok) return res;
     }

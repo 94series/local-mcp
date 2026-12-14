@@ -135,7 +135,7 @@ export function createDetailLoader({
                 status: effStatus,
                 activeTaskId: task.taskId,
                 pendingPermission: cal.pendingPermission,
-                pendingQuestion: effStatus === "waiting" ? existing.pendingQuestion ?? null : null,
+                pendingQuestion: effStatus === "waiting" ? cal.pendingQuestion ?? existing.pendingQuestion ?? null : null,
                 lastError: effStatus === "error" ? cal.lastError || "" : "",
                 lastErrorTaskId: effStatus === "error" ? cal.lastErrorTaskId || "" : "",
                 lastErrorAt: effStatus === "error" ? cal.lastErrorAt || "" : "",
@@ -331,11 +331,13 @@ export function createDetailLoader({
       if (resolvedCal) {
         merged.status = resolvedCal.effStatus;
         merged.activeTaskId = resolvedCal.authTask.taskId;
-        merged.pendingPermission = resolvedCal.pendingPermission;
+        merged.pendingPermission = resolvedCal.pendingPermission ?? merged.pendingPermission ?? null;
         merged.lastError = resolvedCal.effStatus === "error" ? resolvedCal.lastError || "" : "";
         merged.lastErrorTaskId = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorTaskId || "" : "";
         merged.lastErrorAt = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorAt || "" : "";
-        if (resolvedCal.effStatus !== "waiting") {
+        if (resolvedCal.effStatus === "waiting") {
+          merged.pendingQuestion = resolvedCal.pendingQuestion ?? merged.pendingQuestion ?? null;
+        } else {
           merged.pendingQuestion = null;
         }
       }

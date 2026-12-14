@@ -692,6 +692,7 @@ const state = {
   agPermLoading: false,
   agPermSaving: false,
   agPermLoadedAt: 0,
+  permModeByKey: new Map(),
   permissionBusy: false,
   activeDetail: null,
   stickyBottom: true,
@@ -9430,33 +9431,114 @@ function renderTimelineMarkup(detail) {
   return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
 }
 
-function agPermPresetLabel(preset) {
-  const s = UI_COPY.session || {};
-  switch (String(preset || "").trim()) {
-    case "request_review":
-      return s.agPermRequestReview || "Request Review";
-    case "default":
-      return s.agPermDefault || "Default";
-    case "auto":
-      return s.agPermAuto || "Auto";
-    case "turbo":
-      return s.agPermTurbo || "Turbo";
-    default:
-      return s.agPermTitle || "Permissions";
-  }
+const ENGINE_DEFAULT_PERM_OPTIONS = {
+  antigravity: [
+    { id: "request_review", labelKey: "agPermRequestReview", label: "Request Review" },
+    { id: "default", labelKey: "agPermDefault", label: "Default" },
+    { id: "auto", labelKey: "agPermAuto", label: "Auto" },
+    { id: "turbo", labelKey: "agPermTurbo", label: "Turbo" },
+  ],
+  claude: [
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "acceptEdits", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+    { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "bypassPermissions", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  codex: [
+    { id: "untrusted", labelKey: "permModeUntrusted", label: "Suggest" },
+    { id: "on-request", labelKey: "permModeOnRequest", label: "On Request" },
+    { id: "on-failure", labelKey: "permModeOnFailure", label: "Auto Edit" },
+    { id: "never", labelKey: "permModeNever", label: "Full Auto" },
+  ],
+  gemini: [
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "auto_edit", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+    { id: "yolo", labelKey: "permModeBypass", label: "YOLO" },
+  ],
+};
+
+function supportsUniversalPermMode(detail) {
+  if (!detail?.engine) return false;
+  const eng = String(detail.engine).trim().toLowerCase();
+  if (ENGINE_DEFAULT_PERM_OPTIONS[eng]) return true;
+  if (detail.transport === "acp") return true;
+  const cached = state.permModeByKey.get(detail.id || eng);
+  return Boolean(cached && cached.available && Array.isArray(cached.options) && cached.options.length > 0);
 }
 
-async function ensureAntigravityPermissionsLoaded({ force = false } = {}) {
+function resolvePermOptionLabel(opt, fallbackMode = "") {
+  const s = UI_COPY.session || {};
+  if (opt && typeof opt === "object") {
+    if (opt.labelKey && s[opt.labelKey]) return s[opt.labelKey];
+    if (opt.label) return opt.label;
+    if (opt.id) return opt.id;
+  }
+  const clean = String(fallbackMode || "").trim();
+  const keyMap = {
+    request_review: "agPermRequestReview",
+    default: "permModeDefault",
+    auto: "agPermAuto",
+    turbo: "agPermTurbo",
+    acceptEdits: "permModeAcceptEdits",
+    plan: "permModePlan",
+    bypassPermissions: "permModeBypass",
+    untrusted: "permModeUntrusted",
+    "on-request": "permModeOnRequest",
+    "on-failure": "permModeOnFailure",
+    never: "permModeNever",
+    auto_edit: "permModeAcceptEdits",
+    yolo: "permModeBypass",
+  };
+  return (keyMap[clean] && s[keyMap[clean]]) || clean || s.agPermTitle || "Permissions";
+}
+
+function getEffectivePermModeState(detail) {
+  if (!detail?.engine) return { available: false, mode: "", options: [] };
+  const eng = String(detail.engine).trim().toLowerCase();
+  const key = detail.transport === "acp" ? detail.id || eng : eng;
+  const cached = state.permModeByKey.get(key);
+  if (cached) return cached;
+  const fallbackOpts = ENGINE_DEFAULT_PERM_OPTIONS[eng] || [];
+  const defaultMode = eng === "codex" ? "on-request" : eng === "antigravity" ? state.agPermPreset || "" : fallbackOpts[0]?.id || "";
+  return {
+    available: fallbackOpts.length > 0,
+    mode: defaultMode,
+    options: fallbackOpts,
+    loadedAt: 0,
+  };
+}
+
+async function ensureAntigravityPermissionsLoaded({ force = false, detail = state.activeDetail } = {}) {
+  const target = detail || state.activeDetail;
+  if (!target?.engine) return;
+  const eng = String(target.engine).trim().toLowerCase();
+  const key = target.transport === "acp" ? target.id || eng : eng;
+  const cached = state.permModeByKey.get(key);
   if (state.agPermLoading) return;
-  if (!force && state.agPermLoadedAt && Date.now() - state.agPermLoadedAt < 15_000) return;
+  if (!force && cached?.loadedAt && Date.now() - cached.loadedAt < 15_000) return;
   state.agPermLoading = true;
   try {
-    const res = await apiFetch("/api/ui/antigravity/permissions");
+    const qs = new URLSearchParams();
+    if (target.id) qs.set("id", target.id);
+    if (eng) qs.set("engine", eng);
+    const res = await apiFetch(`/api/ui/sessions/permission-mode?${qs.toString()}`);
     if (res.ok && res.data) {
-      state.agPermAvailable = Boolean(res.data.available);
-      state.agPermPreset = String(res.data.preset || "");
-      state.agPermLoadedAt = Date.now();
-      if (state.activeDetail?.engine === "antigravity") {
+      const next = {
+        available: Boolean(res.data.available),
+        mode: String(res.data.mode || ""),
+        options: Array.isArray(res.data.options) && res.data.options.length > 0
+          ? res.data.options
+          : ENGINE_DEFAULT_PERM_OPTIONS[eng] || [],
+        live: Boolean(res.data.live),
+        loadedAt: Date.now(),
+      };
+      state.permModeByKey.set(key, next);
+      if (eng === "antigravity") {
+        state.agPermAvailable = next.available;
+        state.agPermPreset = next.mode;
+        state.agPermLoadedAt = next.loadedAt;
+      }
+      if (state.activeDetail && (state.activeDetail.id === target.id || state.activeDetail.engine === target.engine)) {
         if (state.openCombo === "composer-ag-perm") {
           render();
         } else {
@@ -10282,11 +10364,14 @@ function renderComposerModelSelectorsMarkup(detail) {
 }
 
 function renderComposerAgPermPopoverMarkup(detail) {
-  if (state.openCombo !== "composer-ag-perm" || detail?.engine !== "antigravity") return "";
-  const presets = ["request_review", "default", "auto", "turbo"];
-  const itemsHtml = presets
-    .map((id) => {
-      const active = state.agPermPreset === id;
+  if (state.openCombo !== "composer-ag-perm" || !supportsUniversalPermMode(detail)) return "";
+  const pm = getEffectivePermModeState(detail);
+  const options = Array.isArray(pm.options) ? pm.options : [];
+  if (options.length === 0) return "";
+  const itemsHtml = options
+    .map((opt) => {
+      const id = String(opt.id || "");
+      const active = pm.mode === id;
       return `
         <button
           type="button"
@@ -10295,7 +10380,7 @@ function renderComposerAgPermPopoverMarkup(detail) {
           data-preset="${esc(id)}"
           ${state.agPermSaving ? "disabled" : ""}
         >
-          <span class="ag-perm-item-label">${esc(agPermPresetLabel(id))}</span>
+          <span class="ag-perm-item-label">${esc(resolvePermOptionLabel(opt, id))}</span>
           ${active ? `<span class="ag-perm-item-check" aria-hidden="true">✓</span>` : ""}
         </button>
       `;
@@ -10313,21 +10398,24 @@ function renderComposerAgPermPopoverMarkup(detail) {
 }
 
 function renderComposerAgPermSelectorMarkup(detail) {
-  if (detail?.engine !== "antigravity" || !state.capabilities?.agents) return "";
-  if (!state.agPermLoadedAt && !state.agPermLoading) {
+  if (!supportsUniversalPermMode(detail) || !state.capabilities?.agents) return "";
+  const pm = getEffectivePermModeState(detail);
+  if (!pm.loadedAt && !state.agPermLoading) {
+    const snapDetail = detail;
     setTimeout(() => {
-      if (state.activeDetail?.engine === "antigravity" && !state.agPermLoadedAt && !state.agPermLoading) {
-        void ensureAntigravityPermissionsLoaded();
+      if (state.activeDetail?.id === snapDetail.id && !state.agPermLoading) {
+        void ensureAntigravityPermissionsLoaded({ detail: snapDetail });
       }
     }, 600);
   }
-  const preset = state.agPermPreset || "";
-  const label = agPermPresetLabel(preset);
+  const activeOpt = (pm.options || []).find((o) => o.id === pm.mode) || null;
+  const label = resolvePermOptionLabel(activeOpt, pm.mode);
   const title = `${UI_COPY.session.agPermTitle || "Local Permissions"}: ${label}`;
+  const isFullAuto = ["turbo", "bypassPermissions", "never", "yolo"].includes(pm.mode);
   return `
     <button
       type="button"
-      class="composer-tool-btn composer-ag-perm-btn${state.openCombo === "composer-ag-perm" || preset === "turbo" ? " is-active" : ""}"
+      class="composer-tool-btn composer-ag-perm-btn${state.openCombo === "composer-ag-perm" || isFullAuto ? " is-active" : ""}"
       data-action="toggle-combo"
       data-combo="composer-ag-perm"
       title="${esc(title)}"
@@ -14414,23 +14502,36 @@ document.addEventListener("click", async (e) => {
 
   if (action === "pick-ag-perm-preset") {
     const preset = String(actionEl.dataset.preset || "").trim();
-    if (!preset || state.agPermSaving) return;
+    const detail = state.activeDetail;
+    if (!preset || !detail?.engine || state.agPermSaving) return;
     state.agPermSaving = true;
     state.openCombo = "";
     render();
-    const res = await apiFetch("/api/ui/antigravity/permissions", {
+    const res = await apiFetch("/api/ui/sessions/permission-mode", {
       method: "POST",
-      body: JSON.stringify({ preset }),
+      body: JSON.stringify({
+        id: detail.id || "",
+        engine: detail.engine || "",
+        mode: preset,
+      }),
     });
     state.agPermSaving = false;
     if (res.ok && res.data?.ok) {
-      state.agPermPreset = String(res.data.preset || preset);
-      state.agPermAvailable = true;
-      state.agPermLoadedAt = Date.now();
-      const tpl = UI_COPY.session.agPermUpdated || "Antigravity permission preset set to {preset}";
-      pushToast(tpl.replace("{preset}", agPermPresetLabel(state.agPermPreset)));
+      const eng = String(detail.engine || "").trim().toLowerCase();
+      const key = detail.transport === "acp" ? detail.id || eng : eng;
+      const prev = getEffectivePermModeState(detail);
+      const nextMode = String(res.data.mode || preset);
+      state.permModeByKey.set(key, { ...prev, available: true, mode: nextMode, loadedAt: Date.now() });
+      if (eng === "antigravity") {
+        state.agPermPreset = nextMode;
+        state.agPermAvailable = true;
+        state.agPermLoadedAt = Date.now();
+      }
+      const matchedOpt = (prev.options || []).find((o) => o.id === nextMode) || null;
+      const tpl = UI_COPY.session.permModeUpdated || UI_COPY.session.agPermUpdated || "Permission mode set to {preset}";
+      pushToast(tpl.replace("{preset}", resolvePermOptionLabel(matchedOpt, nextMode)));
     } else {
-      pushToast(res.data?.error || UI_COPY.session.agPermFailed || "Failed to update permission preset", true);
+      pushToast(res.data?.error || UI_COPY.session.permModeFailed || UI_COPY.session.agPermFailed || "Failed to update permission mode", true);
     }
     render();
     return;
@@ -15643,7 +15744,13 @@ document.addEventListener("click", async (e) => {
     const pq = state.activeDetail.pendingQuestion;
     const questions = pq?.questions || [];
     const selMap = state.selectedAskOptionsBySession.get(sid);
-    if (state.activeDetail.engine === "antigravity" && pq?.trajectoryId) {
+    const customInputEl = document.getElementById("ask-custom-input");
+    const customText = customInputEl ? String(customInputEl.value || "").trim() : "";
+    const isLiveStructuredAsk = Boolean(
+      (state.activeDetail.engine === "antigravity" && pq?.trajectoryId) ||
+        (state.activeDetail.engine === "codex" && pq?.requestId)
+    );
+    if (isLiveStructuredAsk) {
       const responses = questions.map((q, qIdx) => {
         const picked = selMap?.get(qIdx);
         const opts = Array.isArray(q.options) ? q.options : [];
@@ -15655,7 +15762,9 @@ document.addEventListener("click", async (e) => {
             selectedOptionIds.push(optId);
           }
         }
+        const writeIn = qIdx === 0 ? customText : "";
         return {
+          id: q.id || `q_${qIdx}`,
           question: q.question || "",
           options: opts.map((opt, oIdx) => ({
             id: typeof opt === "object" && opt?.id !== undefined ? String(opt.id) : String(oIdx),
@@ -15663,8 +15772,8 @@ document.addEventListener("click", async (e) => {
           })),
           isMultiSelect: Boolean(q.multiSelect),
           selectedOptionIds,
-          writeInResponse: "",
-          skipped: selectedOptionIds.length === 0,
+          writeInResponse: writeIn,
+          skipped: selectedOptionIds.length === 0 && !writeIn,
         };
       });
       state.sending = true;
@@ -15673,9 +15782,12 @@ document.addEventListener("click", async (e) => {
         method: "POST",
         body: JSON.stringify({
           id: sid,
+          taskId: pq.taskId || state.activeDetail.activeTaskId || "",
+          requestId: pq.requestId || "",
+          allow: true,
           interactionType: "ask_question",
-          trajectoryId: pq.trajectoryId,
-          stepIndex: pq.stepIndex,
+          ...(pq.trajectoryId ? { trajectoryId: pq.trajectoryId } : {}),
+          ...(pq.stepIndex !== undefined ? { stepIndex: pq.stepIndex } : {}),
           responses,
         }),
       });
@@ -15689,7 +15801,8 @@ document.addEventListener("click", async (e) => {
       render();
       return;
     }
-    const replyText = formatAskReplyText(questions, selMap);
+    const baseReply = formatAskReplyText(questions, selMap);
+    const replyText = [baseReply, customText].filter(Boolean).join("\n");
     if (replyText) {
       await sendSessionPrompt(sid, replyText, { includeComposerExtras: false });
     }

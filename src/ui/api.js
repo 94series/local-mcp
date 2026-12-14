@@ -2303,6 +2303,40 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/sessions/permission-mode") {
+      try {
+        const id = String(url.searchParams.get("id") || "").trim();
+        const engine = String(url.searchParams.get("engine") || "").trim();
+        const result = await sessionCtl.getPermissionMode({ id, engine });
+        sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "读取权限模式失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/permission-mode") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.setPermissionMode({
+          id: String(body.id || ""),
+          engine: String(body.engine || ""),
+          mode: String(body.mode || ""),
+        });
+        await audit.record({
+          tool: "ui_session_permission_mode",
+          engine: result.engine || "",
+          mode: result.mode || "",
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "更新权限模式失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/clear-queue") {
       try {
         const body = await readJsonBody(req);

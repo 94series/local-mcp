@@ -314,6 +314,12 @@ export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "")
     ["executeBrowserJavascript", "execute_browser_javascript", "Allow browser script execution?"],
     ["captureBrowserScreenshot", "capture_browser_screenshot", "Allow browser screenshot?"],
     ["clickBrowserPixel", "click_browser_pixel", "Allow browser click?"],
+    ["runExtensionCode", "run_extension_code", "Allow running extension code?"],
+    ["openBrowserSetup", "open_browser_setup", "Allow opening browser setup?"],
+    ["confirmBrowserSetup", "confirm_browser_setup", "Confirm browser setup?"],
+    ["sendCommandInput", "send_command_input", "Allow sending terminal input?"],
+    ["deploy", "deploy", "Allow deployment?"],
+    ["elicitation", "elicitation", "Input Confirmation"],
   ];
 
   for (const [reqKey, interactionType, fallbackTitle] of confirmTypeMap) {
@@ -483,6 +489,12 @@ export function buildAntigravityInteractionPayload({
     execute_browser_javascript: "executeBrowserJavascript",
     capture_browser_screenshot: "captureBrowserScreenshot",
     click_browser_pixel: "clickBrowserPixel",
+    run_extension_code: "runExtensionCode",
+    open_browser_setup: "openBrowserSetup",
+    confirm_browser_setup: "confirmBrowserSetup",
+    send_command_input: "sendCommandInput",
+    deploy: "deploy",
+    elicitation: "elicitation",
   };
   const fieldName = camelFieldMap[type] || "approvalInteraction";
   return {
