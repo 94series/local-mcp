@@ -163,6 +163,7 @@ function restartInstalledDesktopApp(targetAppDir) {
     );
     try {
       execFileSync("schtasks.exe", ["/Run", "/TN", taskName], { stdio: "ignore", windowsHide: true });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
     } finally {
       try {
         execFileSync("schtasks.exe", ["/Delete", "/TN", taskName, "/F"], { stdio: "ignore", windowsHide: true });

@@ -2519,8 +2519,9 @@ export default function App() {
       .catch(() => {});
 
     const offState = api.onState((next) => {
+      const prevPhase = lastPhaseRef.current;
       const becameConnected =
-        lastPhaseRef.current !== "connected" && next.phase === "connected";
+        prevPhase !== "connected" && next.phase === "connected";
       lastPhaseRef.current = next.phase;
       setState(next);
       syncFrpDraftFromSettings(next?.settings);
