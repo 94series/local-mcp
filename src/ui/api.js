@@ -25,6 +25,7 @@ import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
 import { renderPortalPageHtml } from "../core/portal-page.js";
 import { corsHeaders } from "../core/protocol.js";
+import { createShareStore, inspectArtifactDescriptorForShare } from "../core/share-store.js";
 import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
 import {
@@ -52,8 +53,10 @@ import {
   createImagePreviewCache,
   handleWorkspaceMediaRequest,
   resolveWorkspaceMediaDescriptor,
+  serveResolvedMediaFile,
 } from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
+import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
 import { DEFAULT_DETAIL_PAGE_LIMIT } from "./sessions/io-cache.js";
@@ -420,6 +423,8 @@ export function createUiRouter({
   webrtc = {},
   now = () => Date.now(),
   resolvePeerCredential = null,
+  shareStore: providedShareStore = null,
+  sharesDir = "",
 }) {
   const loginFailures = new Map();
   const wsTickets = new Map();
@@ -472,6 +477,18 @@ export function createUiRouter({
     attachmentsDir,
     getWorkspaceDirs: () => sessionCtl.getKnownWorkspaces?.() || config.state?.allowedRoots || [],
   });
+  const shareStore = providedShareStore || createShareStore({ config, rootDir: sharesDir, now });
+
+  function loadSessionForShare(sessionId) {
+    const cleanId = String(sessionId || "").trim();
+    if (!cleanId) return null;
+    try {
+      const res = sessionCtl.getSessionDetail(cleanId, { limit: 2000, forceFullParse: true });
+      return res?.session || null;
+    } catch {
+      return null;
+    }
+  }
 
   async function resolveUploadWorkspaceDir({ sessionId = "", clientCwd = "" } = {}) {
     const cleanSessionId = String(sessionId || "").trim();
@@ -1525,9 +1542,9 @@ export function createUiRouter({
     UI_STATIC_ASSET_DEFS.filter((def) => def.kind !== "html").map((def) => [def.routePath, def.relFile])
   );
 
-  function sendSsrHtml(req, res, html, extraHeaders = null) {
+  function sendSsrHtml(req, res, html, extraHeaders = null, statusCode = 200) {
     const buf = Buffer.from(html, "utf8");
-    res.writeHead(200, {
+    res.writeHead(statusCode, {
       ...SECURITY_HEADERS,
       ...(extraHeaders || {}),
       "Content-Type": "text/html; charset=utf-8",
@@ -1649,6 +1666,154 @@ export function createUiRouter({
         });
         return true;
       }
+
+      if (pathname.startsWith("/s/")) {
+        const shareToken = decodeURIComponent(pathname.slice(3).replace(/\/+$/, "")).trim();
+        if (!shareToken || shareToken.includes("/")) return false;
+        const explicitLang = url?.searchParams?.get("lang") || "";
+        const { lang } = detectAuthPageLanguage(req, explicitLang, config.state.uiLanguage || "auto");
+        const shareHeaders = {
+          "Content-Security-Policy": SHARE_PAGE_CSP,
+          "X-Robots-Tag": "noindex, nofollow",
+        };
+        if (config.state.allowPublicShare === false) {
+          return sendSsrHtml(
+            req,
+            res,
+            renderShareUnavailableHtml({ reason: "disabled", lang, assetVersion: staticAssets.getVersion() }),
+            shareHeaders,
+            403
+          );
+        }
+        const publicShare = await shareStore.getPublicShare(shareToken, {
+          liveDetailLoader: loadSessionForShare,
+          attachmentStore,
+        });
+        if (!publicShare) {
+          return sendSsrHtml(
+            req,
+            res,
+            renderShareUnavailableHtml({ reason: "not_found", lang, assetVersion: staticAssets.getVersion() }),
+            shareHeaders,
+            404
+          );
+        }
+        return sendSsrHtml(
+          req,
+          res,
+          renderShareShellHtml({
+            token: shareToken,
+            lang,
+            serverName: config.state.serverName || "LocalMCP",
+            assetVersion: staticAssets.getVersion(),
+          }),
+          shareHeaders,
+          200
+        );
+      }
+    }
+
+    if (pathname.startsWith("/api/share/")) {
+      const shareApiHeaders = {
+        ...SECURITY_HEADERS,
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+      };
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        sendJson(res, 405, { ok: false, error: "Method not allowed" }, shareApiHeaders);
+        return true;
+      }
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled." },
+          shareApiHeaders
+        );
+        return true;
+      }
+      const rest = pathname.slice("/api/share/".length);
+      const parts = rest.split("/").filter(Boolean);
+      if (parts.length === 1) {
+        const shareToken = decodeURIComponent(parts[0]);
+        const payload = await shareStore.getPublicShare(shareToken, {
+          liveDetailLoader: loadSessionForShare,
+          attachmentStore,
+        });
+        if (!payload) {
+          sendJson(res, 404, { ok: false, code: "SHARE_NOT_FOUND", error: "Share link not found or expired." }, shareApiHeaders);
+          return true;
+        }
+        sendJson(res, 200, { ok: true, share: payload }, shareApiHeaders);
+        return true;
+      }
+      if (parts.length === 3 && parts[1] === "artifact") {
+        const shareToken = decodeURIComponent(parts[0]);
+        const artifactId = decodeURIComponent(parts[2]);
+        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId);
+        if (!resolved.found) {
+          sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
+          return true;
+        }
+        if (!resolved.available) {
+          sendJson(
+            res,
+            410,
+            {
+              ok: false,
+              code: "ARTIFACT_UNAVAILABLE",
+              name: resolved.artifact?.name || "",
+              error: "Original artifact is no longer available.",
+            },
+            shareApiHeaders
+          );
+          return true;
+        }
+        const descriptor = await inspectArtifactDescriptorForShare({
+          filePath: resolved.filePath,
+          artifact: resolved.artifact,
+          allowDownload: resolved.allowDownload,
+          rawBaseUrl: `/api/share/${encodeURIComponent(shareToken)}/artifact/${encodeURIComponent(artifactId)}/raw`,
+          maxTextPreviewBytes: MAX_TEXT_PREVIEW_BYTES,
+        });
+        sendJson(res, 200, descriptor, shareApiHeaders);
+        return true;
+      }
+      if (parts.length === 4 && parts[1] === "artifact" && parts[3] === "raw") {
+        const shareToken = decodeURIComponent(parts[0]);
+        const artifactId = decodeURIComponent(parts[2]);
+        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId);
+        if (!resolved.found) {
+          sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
+          return true;
+        }
+        if (!resolved.available) {
+          sendJson(
+            res,
+            410,
+            {
+              ok: false,
+              code: "ARTIFACT_UNAVAILABLE",
+              name: resolved.artifact?.name || "",
+              error: "Original artifact is no longer available.",
+            },
+            shareApiHeaders
+          );
+          return true;
+        }
+        return serveResolvedMediaFile(req, res, url, {
+          realPath: resolved.filePath,
+          displayName: resolved.artifact.name,
+          cache: imgCache,
+          securityHeaders: shareApiHeaders,
+          sendJson,
+          allowDownload: resolved.allowDownload,
+          allowInlinePdf: true,
+          sandboxHtml: true,
+        });
+      }
+      sendJson(res, 404, { ok: false, error: "Not found" }, shareApiHeaders);
+      return true;
     }
 
     if (!pathname.startsWith("/api/ui/")) return false;
@@ -2362,6 +2527,171 @@ export function createUiRouter({
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "重命名失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/shares") {
+      const filterSessionId = String(url.searchParams.get("sessionId") || "").trim();
+      const publicOrigin = auth.publicOrigin(req);
+      const shares = shareStore.listShares({ sessionId: filterSessionId }).map((item) => ({
+        ...item,
+        url: `${publicOrigin}${item.path}`,
+      }));
+      const stats = shareStore.getStats();
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          enabled: config.state.allowPublicShare !== false,
+          activeCount: stats.activeCount,
+          totalBlobBytes: stats.totalBlobBytes,
+          maxSnapshotBytes: stats.maxSnapshotBytes,
+          shares,
+        },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shares") {
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled in desktop settings." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const sid = String(body.sessionId || "").trim();
+        const detail = loadSessionForShare(sid);
+        if (!detail) {
+          sendJson(res, 404, { ok: false, error: "Session not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const meta = await shareStore.createShare({
+          sessionId: sid,
+          mode: body.mode,
+          ttlKey: body.ttlKey,
+          allowDownload: body.allowDownload !== false,
+          detail,
+          attachmentStore,
+        });
+        const publicOrigin = auth.publicOrigin(req);
+        await audit.record({
+          tool: "ui_share_create",
+          shareId: meta.shareId,
+          mode: meta.mode,
+          ttlKey: meta.ttlKey,
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(
+          res,
+          200,
+          { ok: true, share: { ...meta, url: `${publicOrigin}${meta.path}` } },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to create share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shares/refresh") {
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled in desktop settings." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const shareId = String(body.shareId || "").trim();
+        const existing = shareStore.listShares().find((s) => s.shareId === shareId);
+        if (!existing) {
+          sendJson(res, 404, { ok: false, error: "Share not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const detail = body.refreshSnapshot === false ? null : loadSessionForShare(existing.sessionId);
+        const meta = await shareStore.refreshShare(shareId, {
+          detail,
+          mode: body.mode,
+          ttlKey: body.ttlKey,
+          allowDownload: body.allowDownload,
+          attachmentStore,
+        });
+        const publicOrigin = auth.publicOrigin(req);
+        await audit.record({ tool: "ui_share_refresh", shareId: meta.shareId, ok: true, authKind: "ui-session" });
+        sendJson(
+          res,
+          200,
+          { ok: true, share: { ...meta, url: `${publicOrigin}${meta.path}` } },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to refresh share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shares/revoke") {
+      try {
+        const body = await readJsonBody(req);
+        if (body.all === true) {
+          const result = shareStore.revokeAllShares();
+          await audit.record({ tool: "ui_share_revoke_all", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+        } else {
+          const result = shareStore.revokeShare(String(body.shareId || ""));
+          await audit.record({ tool: "ui_share_revoke", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+        }
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to revoke share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/shares/export") {
+      try {
+        const shareId = String(url.searchParams.get("shareId") || "").trim();
+        const sid = String(url.searchParams.get("sessionId") || "").trim();
+        const explicitLang = url.searchParams.get("lang") || "";
+        const { lang } = detectAuthPageLanguage(req, explicitLang, config.state.uiLanguage || "auto");
+        let exported = null;
+        if (shareId) {
+          exported = await shareStore.exportOfflineHtmlByShareId(shareId, { lang });
+        } else if (sid) {
+          const detail = loadSessionForShare(sid);
+          if (detail) {
+            exported = await shareStore.exportOfflineHtmlDirect({ detail, attachmentStore, lang });
+          }
+        }
+        if (!exported) {
+          sendJson(res, 404, { ok: false, error: "Share or session not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const buf = Buffer.from(exported.html, "utf8");
+        const safeAscii = exported.filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          ...(res._lmcpUiHeaders || {}),
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "Content-Disposition": `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(exported.filename)}`,
+          "Cache-Control": "no-store",
+        });
+        res.end(buf);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to export HTML" }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -3614,6 +3944,7 @@ export function createUiRouter({
     }
     sessionStream.close();
     shellMgr.closeAll();
+    shareStore.dispose();
     agentHub?.setSessionSearcher?.(null);
     sessionCtl.close();
     webrtcMgr.closeAll("server_shutdown");
@@ -3640,6 +3971,7 @@ export function createUiRouter({
     close,
     sessionCtl,
     shellMgr,
+    shareStore,
     webrtcMgr,
     getAssetVersion: () => staticAssets.getVersion(),
     getLiveClientCounts: () => ({

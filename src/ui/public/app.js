@@ -204,6 +204,8 @@ const ICONS = {
   moreHorizontal: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg>`,
   activity: `<svg width="13" height="13" ${ICON_ATTR}><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>`,
   smartphone: `<svg width="14" height="14" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
+  share: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>`,
+  externalLink: `<svg width="14" height="14" ${ICON_ATTR}><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -580,6 +582,7 @@ const state = {
   isLoopback: null,
   allowedRoots: [],
   capabilities: {},
+  shareModal: null,
   engines: [],
   modelsByEngine: {},
   projects: [],
@@ -3043,7 +3046,8 @@ function hasAnyOpenModal() {
       state.showEnvSecretModal ||
       state.showAppInstallModal ||
       state.filesDeleteModal ||
-      state.lightboxImage
+      state.lightboxImage ||
+      state.shareModal
   );
 }
 
@@ -3093,7 +3097,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
 }
 
 function closeActiveModal({ patch = true } = {}) {
-  if (state.filesDeleteModal?.deleting) return false;
+  if (state.filesDeleteModal?.deleting || state.shareModal?.busy) return false;
   if (!hasAnyOpenModal()) return false;
   state.showCreateModal = false;
   state.showProjectModal = false;
@@ -3102,6 +3106,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.showAppInstallModal = false;
   state.filesDeleteModal = null;
   state.lightboxImage = null;
+  state.shareModal = null;
   closeEnvSecretModalState();
   if (patch) render({ skipHistorySync: true });
   return true;
@@ -10847,6 +10852,11 @@ function renderDetailHeaderInnerMarkup(detail) {
     <div class="detail-header-actions">
       ${renderNetAlertPillMarkup("detail-net-alert", "mobile-detail-net-alert")}
       ${renderOpenInAppButtonMarkup("mobile-only-btn detail-open-app-btn")}
+      ${
+        state.capabilities?.publicShare !== false
+          ? `<button type="button" class="btn btn-icon detail-share-btn" data-action="open-share-modal" data-id="${esc(detail.id)}" title="${esc(UI_COPY.share?.btn || "Share")}" aria-label="${esc(UI_COPY.share?.btn || "Share")}">${ICONS.share}</button>`
+          : ""
+      }
       ${stopBtnHtml}
       ${rightBtnHtml}
       ${
@@ -13940,6 +13950,121 @@ function renderModalsMarkup() {
     `;
   }
 
+  if (state.shareModal) {
+    const sh = UI_COPY.share || {};
+    const sm = state.shareModal;
+    const active = sm.activeShare || null;
+    const fmtSize = (b) => {
+      const n = Number(b || 0);
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    };
+    const fmtExp = (iso) => {
+      if (!iso) return sh.metaNeverExpires || "No expiration";
+      try {
+        return String(sh.metaExpires || "Expires {time}").replace(
+          "{time}",
+          new Date(iso).toLocaleString(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+        );
+      } catch {
+        return iso;
+      }
+    };
+    const ttlChoices = [
+      { key: "3d", label: sh.ttl3d || "3 Days" },
+      { key: "7d", label: sh.ttl7d || "7 Days" },
+      { key: "30d", label: sh.ttl30d || "30 Days" },
+      { key: "never", label: sh.ttlNever || "Never" },
+    ];
+    const exportHref = active
+      ? resolveApiUrl(`/api/ui/shares/export?shareId=${encodeURIComponent(active.shareId)}`)
+      : resolveApiUrl(`/api/ui/shares/export?sessionId=${encodeURIComponent(sm.sessionId)}`);
+
+    return `
+      <div class="modal-backdrop" data-action="close-modals">
+        <div class="modal-card share-modal-card" data-stop-prop="1">
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(sh.modalKicker || "SYS // SHARE")} ]</span>
+              <h3 class="modal-title">${esc(sh.modalTitle || "Public Read-Only Share")}</h3>
+            </div>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(sh.closeBtn || "Close")}" ${sm.busy ? "disabled" : ""}>${ICONS.close}</button>
+          </div>
+          <div class="modal-body share-modal-body">
+            ${
+              sm.loading
+                ? `<div class="share-modal-loading"><span class="status-dot" style="background:var(--gold)"></span><span>${esc(UI_COPY.session?.loadingDetail || "Loading...")}</span></div>`
+                : !sm.enabled
+                  ? `<div class="share-disabled-banner">${esc(sh.disabledHint || "Public sharing is disabled in desktop settings")}</div>`
+                  : `
+                    ${
+                      active
+                        ? `
+                          <div class="share-active-box">
+                            <div class="share-active-head">
+                              <span class="share-active-label">${esc(sh.linkLabel || "Public Read-Only Link")}</span>
+                              <span class="share-active-pill">${esc(sh.activeBadge || "ACTIVE")}</span>
+                            </div>
+                            <div class="share-link-row">
+                              <input type="text" class="share-link-input" readonly value="${esc(active.url || "")}" />
+                              <button type="button" class="btn btn-gold btn-compact" data-action="share-copy-link">${ICONS.copy}<span>${esc(sh.copyLinkBtn || "Copy")}</span></button>
+                              <a class="btn btn-icon btn-compact" href="${esc(active.url || "#")}" target="_blank" rel="noopener noreferrer" title="${esc(sh.openLinkBtn || "Preview")}" aria-label="${esc(sh.openLinkBtn || "Preview")}">${ICONS.externalLink}</a>
+                            </div>
+                            <div class="share-meta-chips">
+                              <span>${esc(String(sh.metaArtifacts || "{n} artifacts").replace("{n}", String(active.artifactCount || 0)))}</span>
+                              <span>${esc(String(sh.metaSnapshotSize || "Snapshot {size} / 10 MB").replace("{size}", fmtSize(active.snapshotArtifactBytes || 0)))}</span>
+                              <span>${esc(fmtExp(active.expiresAt))}</span>
+                            </div>
+                          </div>
+                        `
+                        : ""
+                    }
+                    <div class="share-form-row">
+                      <span class="share-form-label">${esc(sh.modeLabel || "Sync Mode")}</span>
+                      <div class="share-seg-group">
+                        <button type="button" class="share-seg-btn${sm.mode === "snapshot" ? " is-active" : ""}" data-action="share-set-mode" data-mode="snapshot" ${sm.busy ? "disabled" : ""}>${esc(sh.modeSnapshot || "Snapshot")}</button>
+                        <button type="button" class="share-seg-btn${sm.mode === "live" ? " is-active" : ""}" data-action="share-set-mode" data-mode="live" ${sm.busy ? "disabled" : ""}>${esc(sh.modeLive || "Live Sync")}</button>
+                      </div>
+                    </div>
+                    <div class="share-form-row">
+                      <span class="share-form-label">${esc(sh.ttlLabel || "Expiration")}</span>
+                      <div class="share-seg-group share-seg-4">
+                        ${ttlChoices
+                          .map(
+                            (opt) =>
+                              `<button type="button" class="share-seg-btn${sm.ttlKey === opt.key ? " is-active" : ""}" data-action="share-set-ttl" data-ttl="${esc(opt.key)}" ${sm.busy ? "disabled" : ""}>${esc(opt.label)}</button>`
+                          )
+                          .join("")}
+                      </div>
+                    </div>
+                    <label class="share-check-row">
+                      <input type="checkbox" id="share-allow-download" ${sm.allowDownload ? "checked" : ""} ${sm.busy ? "disabled" : ""} />
+                      <span>${esc(sh.allowDownloadLabel || "Allow Artifact Downloads")}</span>
+                    </label>
+                  `
+            }
+          </div>
+          <div class="modal-foot share-modal-foot">
+            <a class="btn btn-compact" href="${esc(exportHref)}" download>${ICONS.download}<span>${esc(sh.exportHtmlBtn || "Export Offline HTML")}</span></a>
+            <div class="share-modal-foot-right">
+              ${
+                sm.enabled && active
+                  ? `
+                    <button type="button" class="btn btn-danger btn-compact" data-action="share-revoke" ${sm.busy ? "disabled" : ""}>${ICONS.trash}<span>${esc(sh.revokeBtn || "Revoke")}</span></button>
+                    <button type="button" class="btn btn-gold btn-compact" data-action="share-refresh" ${sm.busy ? "disabled" : ""}>${ICONS.refresh}<span>${esc(sm.busy ? sh.updatingBtn || "Updating..." : sh.updateSnapshotBtn || "Update Snapshot")}</span></button>
+                  `
+                  : sm.enabled
+                    ? `<button type="button" class="btn btn-gold btn-compact" data-action="share-create" ${sm.busy || sm.loading ? "disabled" : ""}>${ICONS.share}<span>${esc(sm.busy ? sh.creatingBtn || "Creating..." : sh.createBtn || "Create Share Link")}</span></button>`
+                    : `<button type="button" class="btn btn-compact" data-action="close-modals">${esc(sh.closeBtn || "Close")}</button>`
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   return "";
 }
 
@@ -16388,14 +16513,186 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "open-share-modal") {
+    const sid = actionEl.dataset.id || state.activeDetail?.id || "";
+    if (!sid) return;
+    state.shareModal = {
+      sessionId: sid,
+      loading: true,
+      busy: false,
+      enabled: state.capabilities?.publicShare !== false,
+      activeShare: null,
+      mode: "snapshot",
+      ttlKey: "7d",
+      allowDownload: true,
+    };
+    render();
+    try {
+      const res = await apiFetch(`/api/ui/shares?sessionId=${encodeURIComponent(sid)}`);
+      if (!state.shareModal || state.shareModal.sessionId !== sid) return;
+      const bodyData = res?.data || {};
+      const existing = res?.ok && Array.isArray(bodyData.shares) && bodyData.shares.length > 0 ? bodyData.shares[0] : null;
+      state.shareModal.loading = false;
+      state.shareModal.enabled = bodyData.enabled !== false;
+      state.shareModal.activeShare = existing;
+      if (existing) {
+        state.shareModal.mode = existing.mode || "snapshot";
+        state.shareModal.ttlKey = existing.ttlKey || "7d";
+        state.shareModal.allowDownload = existing.allowDownload !== false;
+      }
+      render();
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.loading = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to load share info", true);
+    }
+    return;
+  }
+
+  if (action === "share-set-mode" && state.shareModal) {
+    state.shareModal.mode = actionEl.dataset.mode === "live" ? "live" : "snapshot";
+    render();
+    return;
+  }
+
+  if (action === "share-set-ttl" && state.shareModal) {
+    const nextTtl = actionEl.dataset.ttl || "7d";
+    state.shareModal.ttlKey = ["3d", "7d", "30d", "never"].includes(nextTtl) ? nextTtl : "7d";
+    render();
+    return;
+  }
+
+  if (action === "share-create" && state.shareModal && !state.shareModal.busy) {
+    const sm = state.shareModal;
+    sm.busy = true;
+    render();
+    try {
+      const res = await apiFetch("/api/ui/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: sm.sessionId,
+          mode: sm.mode,
+          ttlKey: sm.ttlKey,
+          allowDownload: sm.allowDownload,
+        }),
+      });
+      const bodyData = res?.data || {};
+      if (!res?.ok || !bodyData.share) {
+        throw new Error(bodyData.error || "Failed to create share");
+      }
+      if (state.shareModal) {
+        state.shareModal.activeShare = bodyData.share;
+        state.shareModal.busy = false;
+        render();
+        if (bodyData.share.url && navigator.clipboard) {
+          navigator.clipboard.writeText(bodyData.share.url).catch(() => {});
+        }
+        pushToast(UI_COPY.share?.createdToast || "Share link created");
+      }
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.busy = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to create share", true);
+    }
+    return;
+  }
+
+  if (action === "share-refresh" && state.shareModal?.activeShare && !state.shareModal.busy) {
+    const sm = state.shareModal;
+    sm.busy = true;
+    render();
+    try {
+      const res = await apiFetch("/api/ui/shares/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          shareId: sm.activeShare.shareId,
+          mode: sm.mode,
+          ttlKey: sm.ttlKey,
+          allowDownload: sm.allowDownload,
+        }),
+      });
+      const bodyData = res?.data || {};
+      if (!res?.ok || !bodyData.share) {
+        throw new Error(bodyData.error || "Failed to update share");
+      }
+      if (state.shareModal) {
+        state.shareModal.activeShare = bodyData.share;
+        state.shareModal.busy = false;
+        render();
+        pushToast(UI_COPY.share?.updatedToast || "Share snapshot updated");
+      }
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.busy = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to update share", true);
+    }
+    return;
+  }
+
+  if (action === "share-revoke" && state.shareModal?.activeShare && !state.shareModal.busy) {
+    const sm = state.shareModal;
+    sm.busy = true;
+    render();
+    try {
+      const res = await apiFetch("/api/ui/shares/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shareId: sm.activeShare.shareId }),
+      });
+      if (!res?.ok) {
+        throw new Error(res?.data?.error || "Failed to revoke share");
+      }
+      if (state.shareModal) {
+        state.shareModal.activeShare = null;
+        state.shareModal.busy = false;
+        render();
+        pushToast(UI_COPY.share?.revokedToast || "Share link revoked");
+      }
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.busy = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to revoke share", true);
+    }
+    return;
+  }
+
+  if (action === "share-copy-link" && state.shareModal?.activeShare?.url) {
+    const urlStr = state.shareModal.activeShare.url;
+    try {
+      await navigator.clipboard.writeText(urlStr);
+      pushToast(UI_COPY.share?.copiedToast || "Share link copied");
+    } catch {
+      const inp = document.querySelector(".share-link-input");
+      if (inp) {
+        inp.focus();
+        inp.select();
+        document.execCommand?.("copy");
+      }
+      pushToast(UI_COPY.share?.copiedToast || "Share link copied");
+    }
+    return;
+  }
+
   if (action === "close-modals") {
     if (state.filesDeleteModal?.deleting) return;
+    if (state.shareModal?.busy) return;
     state.showCreateModal = false;
     state.showProjectModal = false;
     state.showPermsModal = false;
     state.showQuotaModal = false;
     state.filesDeleteModal = null;
     state.lightboxImage = null;
+    state.shareModal = null;
     closeEnvSecretModalState();
     render();
   }
@@ -16426,6 +16723,8 @@ document.addEventListener("change", async (e) => {
     state.projectParentDir = e.target.value;
   } else if (e.target.id === "project-git-init") {
     state.projectGitInit = Boolean(e.target.checked);
+  } else if (e.target.id === "share-allow-download" && state.shareModal) {
+    state.shareModal.allowDownload = Boolean(e.target.checked);
   }
 });
 

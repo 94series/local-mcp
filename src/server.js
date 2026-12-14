@@ -129,6 +129,8 @@ function isExcludedProtocolOrApiPath(pathname, mcpPath) {
     pathname.startsWith("/p/") ||
     pathname === "/r" ||
     pathname.startsWith("/r/") ||
+    pathname === "/s" ||
+    pathname.startsWith("/s/") ||
     pathname === "/mcp" ||
     pathname.startsWith("/mcp/") ||
     (mcpPath && (pathname === mcpPath || pathname.startsWith(`${mcpPath}/`)))
@@ -263,6 +265,25 @@ function handleLocalAdmin(req, res, url) {
     return true;
   }
 
+  if (req.method === "GET" && url.pathname === "/__local_admin/shares") {
+    const stats = uiRouter.shareStore.getStats();
+    sendJson(res, 200, {
+      ok: true,
+      enabled: config.state.allowPublicShare !== false,
+      activeCount: stats.activeCount,
+      totalBlobBytes: stats.totalBlobBytes,
+      maxSnapshotBytes: stats.maxSnapshotBytes,
+    });
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/__local_admin/shares/revoke-all") {
+    const result = uiRouter.shareStore.revokeAllShares();
+    audit.record({ tool: "local_admin_share_revoke_all", ...result, ok: true, authKind: "local-admin" });
+    sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
   if (req.method === "GET" && url.pathname === "/__local_admin/events") {
     res.writeHead(200, {
       "content-type": "text/event-stream",
@@ -318,9 +339,11 @@ async function route(req, res) {
         FAVICON_ROUTE_PATHS.has(url.pathname) ||
         url.pathname === "/remote/chat" ||
         url.pathname.startsWith("/remote/chat/") ||
+        url.pathname.startsWith("/s/") ||
         url.pathname === "/assets" ||
         url.pathname.startsWith("/assets/") ||
-        url.pathname.startsWith("/api/ui/");
+        url.pathname.startsWith("/api/ui/") ||
+        url.pathname.startsWith("/api/share/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
       const originVal = String(req.headers.origin).trim().toLowerCase();
       const allowed = ["127.0.0.1", "localhost", "[::1]"].map(
@@ -354,8 +377,10 @@ async function route(req, res) {
     isRootPortalBrowserRequest ||
     url.pathname === "/remote/chat" ||
     url.pathname.startsWith("/remote/chat/") ||
+    url.pathname.startsWith("/s/") ||
     url.pathname.startsWith("/assets/") ||
-    url.pathname.startsWith("/api/ui/")
+    url.pathname.startsWith("/api/ui/") ||
+    url.pathname.startsWith("/api/share/")
   ) {
     if (await uiRouter.handle(req, res, url)) return;
   }

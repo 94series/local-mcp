@@ -295,6 +295,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     allowAppleScript: (env.ALLOW_APPLESCRIPT ?? (platform === "darwin" ? "1" : "0")) === "1",
     allowGui: env.ALLOW_GUI === "1",
     allowAgents: (env.ALLOW_AGENTS ?? "1") === "1",
+    allowPublicShare: (env.ALLOW_PUBLIC_SHARE ?? "1") === "1",
     controlPin: String(env.LOCAL_CONTROL_PIN ?? ""),
     requireOAuthApprovalPin: env.OAUTH_REQUIRE_APPROVAL_PIN === "1",
     oauthTokenTtlSeconds: Number(env.OAUTH_TOKEN_TTL_SECONDS ?? 2592000),
@@ -341,6 +342,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.allowAppleScript = (pick("ALLOW_APPLESCRIPT") ?? (platform === "darwin" ? "1" : "0")) === "1";
       state.allowGui = pick("ALLOW_GUI") === "1";
       state.allowAgents = (pick("ALLOW_AGENTS") ?? "1") === "1";
+      state.allowPublicShare = (pick("ALLOW_PUBLIC_SHARE") ?? "1") === "1";
       state.controlPin = String(pick("LOCAL_CONTROL_PIN") ?? "");
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
@@ -412,6 +414,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       appleScript: state.allowAppleScript,
       gui: state.allowGui,
       agents: state.allowAgents,
+      publicShare: state.allowPublicShare,
       powerShell: platform === "win32",
       readToolsRequireAuth: state.connectionMode !== "local",
       oauth: state.connectionMode !== "local" && !state.quickTunnel,

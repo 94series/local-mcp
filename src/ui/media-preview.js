@@ -863,9 +863,6 @@ export async function handleWorkspaceMediaRequest(
   url,
   { config, cache, securityHeaders, sendJson }
 ) {
-  const inFlight = (cache && cache.__inFlight) || new Map();
-  if (cache && !cache.__inFlight) cache.__inFlight = inFlight;
-
   try {
     const rawPath = String(url.searchParams.get("path") || "").trim();
     const rawCwd = String(url.searchParams.get("cwd") || "").trim();
@@ -881,18 +878,58 @@ export async function handleWorkspaceMediaRequest(
       targetInput = path.resolve(baseDir, normalizedRawPath);
     }
     const realPath = await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
+    return serveResolvedMediaFile(req, res, url, {
+      realPath,
+      displayName: path.basename(realPath),
+      cache,
+      securityHeaders,
+      sendJson,
+      isLegacyDownload: url.pathname === "/api/ui/workspace/download",
+      allowDownload: true,
+      allowInlinePdf: false,
+      sandboxHtml: false,
+    });
+  } catch (err) {
+    sendJson(res, 403, { ok: false, error: err.message || "Failed to read media file" }, securityHeaders);
+    return true;
+  }
+}
+
+export async function serveResolvedMediaFile(
+  req,
+  res,
+  url,
+  {
+    realPath,
+    displayName = "",
+    cache = null,
+    securityHeaders = {},
+    sendJson,
+    isLegacyDownload = false,
+    allowDownload = true,
+    allowInlinePdf = false,
+    sandboxHtml = false,
+  }
+) {
+  const inFlight = (cache && cache.__inFlight) || new Map();
+  if (cache && !cache.__inFlight) cache.__inFlight = inFlight;
+  try {
     const st = await stat(realPath);
     if (!st.isFile()) {
       sendJson(res, 400, { ok: false, error: "Target is not a file" }, securityHeaders);
       return true;
     }
 
-    const name = path.basename(realPath);
+    const name = displayName || path.basename(realPath);
+    const ext = path.extname(name).toLowerCase();
     const media = await sniffWorkspaceFile(realPath, { size: st.size });
-    const isLegacyDownload = url.pathname === "/api/ui/workspace/download";
     const wantDownload =
       url.searchParams.get("download") === "1" ||
       (isLegacyDownload && url.searchParams.get("inline") !== "1" && url.searchParams.get("mode") !== "preview");
+    if (wantDownload && !allowDownload) {
+      sendJson(res, 403, { ok: false, error: "Downloads are disabled for this share" }, securityHeaders);
+      return true;
+    }
     const rawMode = String(url.searchParams.get("mode") || "").trim().toLowerCase();
     const isPreviewMode = !wantDownload && rawMode === "preview";
     const hasVersionParam = url.searchParams.has("v");
@@ -1043,17 +1080,27 @@ export async function handleWorkspaceMediaRequest(
       }
     }
 
+    const isPdfInline = !wantDownload && allowInlinePdf && (ext === ".pdf" || media.mime === "application/pdf");
+    const isHtmlTarget = ext === ".html" || ext === ".htm";
+    const effectiveHeaders = { ...securityHeaders };
+    if (isPdfInline) {
+      effectiveHeaders["X-Frame-Options"] = "SAMEORIGIN";
+    }
+    if (isHtmlTarget && sandboxHtml) {
+      effectiveHeaders["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+    }
+
     return streamRawFile(req, res, {
       realPath,
       name,
       st,
-      media,
-      wantDownload,
+      media: isPdfInline ? { ...media, category: "pdf", mime: "application/pdf" } : media,
+      wantDownload: wantDownload || (isHtmlTarget && sandboxHtml),
       isPreviewPassthrough: isPreviewMode,
       previewFallback: false,
-      overrideMime: "",
+      overrideMime: isPdfInline ? "application/pdf" : "",
       cacheControl,
-      securityHeaders,
+      securityHeaders: effectiveHeaders,
     });
   } catch (err) {
     sendJson(res, 403, { ok: false, error: err.message || "Failed to read media file" }, securityHeaders);
@@ -1082,6 +1129,7 @@ function streamRawFile(
     media.category === "image" ||
     media.category === "video" ||
     media.category === "audio" ||
+    media.category === "pdf" ||
     media.category === "unsupported_media" ||
     media.category === "text";
   const effectiveMime = overrideMime || (media.category !== "other" ? media.mime : "application/octet-stream");

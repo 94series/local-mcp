@@ -16,6 +16,9 @@
   try {
     if (typeof window === "undefined" || typeof fetch !== "function" || window.__lmcpEarlyBoot) return;
     var loc = window.location;
+    if (String(loc.pathname || "").indexOf("/s/") === 0) {
+      return;
+    }
     if (
       window.mcpMobile ||
       window.__lmcpMobileBridge ||

@@ -4075,6 +4075,10 @@ async function doOpenDir(){
           this.runtime.emitState();
           return this.runtime.getSnapshot();
         }
+        case "getPublicShareStats":
+          return await this.runtime.getPublicShareStats();
+        case "revokeAllPublicShares":
+          return await this.runtime.revokeAllPublicShares();
         case "getGuide":
           return {
             content: this.runtime.readGuideContent(),

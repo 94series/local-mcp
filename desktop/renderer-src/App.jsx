@@ -2463,6 +2463,27 @@ export default function App() {
   const resolvedLang = useMemo(() => resolveUiLocale(langPref), [langPref]);
   const UI_COPY = useMemo(() => getUiCopy(langPref), [langPref]);
   const dCopy = UI_COPY.desktop;
+  const [publicShareStats, setPublicShareStats] = useState({ activeCount: 0, totalBlobBytes: 0 });
+  const [revokingAllShares, setRevokingAllShares] = useState(false);
+
+  const loadPublicShareStats = useCallback(async () => {
+    if (!api) return;
+    try {
+      const res = await api.invoke("getPublicShareStats");
+      if (res?.ok) {
+        setPublicShareStats({
+          activeCount: Number(res.activeCount || 0),
+          totalBlobBytes: Number(res.totalBlobBytes || 0),
+        });
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (view === "settings") {
+      void loadPublicShareStats();
+    }
+  }, [view, state?.phase, loadPublicShareStats]);
 
   useEffect(() => {
     document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : resolvedLang;
@@ -5431,6 +5452,57 @@ export default function App() {
                           checked={Boolean(state.settings.rotateKeyEachSession)}
                           onCheckedChange={(checked) => updateSetting({ rotateKeyEachSession: checked })}
                         />
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.publicShareLabel}</span>
+                        <Switch
+                          checked={state.settings.allowPublicShare !== false}
+                          onCheckedChange={async (checked) => {
+                            const ok = await updateSetting({ allowPublicShare: checked });
+                            if (ok) {
+                              pushToast(
+                                checked ? dCopy.settings.publicShareOnToast : dCopy.settings.publicShareOffToast
+                              );
+                              void loadPublicShareStats();
+                            }
+                          }}
+                        />
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-[14px] text-foreground">{dCopy.settings.publicShareActive}</span>
+                          <span className="font-mono text-[13px] tabular-nums text-muted-foreground">
+                            {publicShareStats.activeCount}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="w-[128px] justify-center"
+                          disabled={revokingAllShares || publicShareStats.activeCount === 0}
+                          onClick={async () => {
+                            setRevokingAllShares(true);
+                            try {
+                              const res = await api.invoke("revokeAllPublicShares");
+                              if (res?.ok) {
+                                pushToast(
+                                  String(dCopy.settings.publicShareRevokedToast || "Revoked {n}").replace(
+                                    "{n}",
+                                    String(res.revokedCount ?? 0)
+                                  )
+                                );
+                                await loadPublicShareStats();
+                              }
+                            } catch (err) {
+                              pushToast(err?.message || String(err), true);
+                            } finally {
+                              setRevokingAllShares(false);
+                            }
+                          }}
+                        >
+                          {dCopy.settings.publicShareRevokeAll}
+                        </Button>
                       </div>
                     </div>
                   </div>
