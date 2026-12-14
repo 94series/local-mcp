@@ -732,6 +732,7 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
             if (HOP_BY_HOP_HEADERS.has(lk) || lk === "set-cookie") continue;
             if (v !== undefined) resHeaders[k] = v;
           }
+          Object.assign(resHeaders, res._lmcpUiHeaders || {});
           resHeaders["X-LocalMCP-Peer-Device"] = String(peer.deviceId || "");
           const isSse = String(upRes.headers["content-type"] || "").toLowerCase().includes("text/event-stream");
           if (isSse) {
@@ -804,7 +805,7 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
     });
   }
 
-  async function proxyWs(peer, { req, socket, head, queryString = "" }) {
+  async function proxyWs(peer, { req, socket, head, queryString = "", extraHeaders = null }) {
     const base = buildPeerEndpointBase(peer);
     if (!base) {
       try {
@@ -854,7 +855,10 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
 
     clientWs = acceptWebSocketUpgrade(req, socket, head, {
       keepaliveMs: 25_000,
-      extraHeaders: { "X-LocalMCP-Peer-Device": String(peer.deviceId || "") },
+      extraHeaders: {
+        ...(extraHeaders || {}),
+        "X-LocalMCP-Peer-Device": String(peer.deviceId || ""),
+      },
       onText(text) {
         try {
           if (!upSocket.destroyed && upSocket.writable) {
@@ -1891,6 +1895,7 @@ export function createPeerMcpGateway({
                       if (HOP_BY_HOP_HEADERS.has(lk) || lk === "set-cookie") continue;
                       if (v !== undefined) outHeaders[k] = v;
                     }
+                    Object.assign(outHeaders, ctx.res._lmcpUiHeaders || {});
                     outHeaders["X-LocalMCP-Peer-Device"] = String(peer.deviceId || "");
                     ctx.res.writeHead(Number(metaHead?.statusCode || 200), outHeaders);
                     ctx.res.flushHeaders?.();
@@ -1899,6 +1904,7 @@ export function createPeerMcpGateway({
                   } catch {}
                 }
                 ctx.res.writeHead(200, {
+                  ...(ctx.res._lmcpUiHeaders || {}),
                   "content-type": "text/event-stream; charset=utf-8",
                   "cache-control": "no-cache",
                   connection: "keep-alive",
@@ -1944,6 +1950,7 @@ export function createPeerMcpGateway({
           if (HOP_BY_HOP_HEADERS.has(lk) || lk === "set-cookie" || lk === "content-encoding" || lk === "content-length") continue;
           if (v !== undefined) outHeaders[k] = v;
         }
+        Object.assign(outHeaders, ctx.res._lmcpUiHeaders || {});
         outHeaders["X-LocalMCP-Peer-Device"] = String(peer.deviceId || "");
         const bodyBuf = result?.bodyBase64 ? Buffer.from(String(result.bodyBase64), "base64") : Buffer.alloc(0);
         outHeaders["Content-Length"] = String(bodyBuf.length);
@@ -1997,7 +2004,10 @@ export function createPeerMcpGateway({
         let clientWs = null;
         clientWs = acceptWebSocketUpgrade(ctx.req, ctx.socket, ctx.head, {
           keepaliveMs: 25_000,
-          extraHeaders: { "X-LocalMCP-Peer-Device": String(peer.deviceId || "") },
+          extraHeaders: {
+            ...(ctx.extraHeaders || {}),
+            "X-LocalMCP-Peer-Device": String(peer.deviceId || ""),
+          },
           onText(text) {
             if (!peerStream.closed && !peerStream.ended) {
               peerStream.write(`${JSON.stringify({ kind: "text", data: text })}\n`);
@@ -2138,7 +2148,13 @@ export function createPeerMcpGateway({
     return true;
   }
 
-  async function handleUiProxyUpgrade(req, socket, head, url, { checkSameOriginRequest, isUiAuthenticated, handleLocalUpgrade }) {
+  async function handleUiProxyUpgrade(
+    req,
+    socket,
+    head,
+    url,
+    { checkSameOriginRequest, isUiAuthenticated, handleLocalUpgrade, extraHeaders = null }
+  ) {
     const target = extractUiProxyTarget(req, url);
     if (!target || target.kind !== "proxy" || target.subPath !== "/ws") {
       return false;
@@ -2199,6 +2215,7 @@ export function createPeerMcpGateway({
       socket,
       head,
       queryString: target.queryString,
+      extraHeaders,
     });
     return true;
   }

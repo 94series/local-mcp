@@ -1737,9 +1737,34 @@ export function createUiRouter({
     const isEarlyPeerReadonly = Boolean(peerContext && peerContext.permission === "readonly");
 
     if (!peerContext && peerGateway && pathname !== "/api/peers") {
+      const isPeerUiPath =
+        /^\/api\/peers\/[^/]+\/ui(?:\/.*)?$/.test(pathname) ||
+        pathname === "/api/ui/peers" ||
+        (pathname.startsWith("/api/ui/") &&
+          (Boolean(String(req.headers["x-localmcp-device"] || "").trim()) ||
+            Boolean(String(url.searchParams.get("device") || "").trim())));
+      if (isPeerUiPath && req.method === "OPTIONS") {
+        const origin = String(req.headers.origin || "").trim();
+        const preflightCors = buildUiCorsHeaders(req, { allowOrigin: Boolean(origin), isPreflight: true });
+        res.writeHead(204, {
+          ...SECURITY_HEADERS,
+          ...preflightCors,
+        });
+        res.end();
+        return true;
+      }
+      const allowProxyTicket = pathname === "/api/ui/stream" || /\/ui\/stream$/.test(pathname);
+      const proxyAuth = isPeerUiPath ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket }) : null;
+      if (isPeerUiPath) {
+        res._lmcpUiHeaders = {
+          ...(res._lmcpUiHeaders || {}),
+          ...buildUiCorsHeaders(req, { allowOrigin: shouldAllowUiCorsOrigin(req, proxyAuth) }),
+        };
+      }
       const proxied = await peerGateway.handleUiProxyRequest(req, res, url, {
-        checkSameOriginPost: (r) => checkSameOriginMutation(r, resolveUiAuth(r, url)),
-        isUiAuthenticated,
+        checkSameOriginPost: (r) => checkSameOriginMutation(r, proxyAuth || resolveUiAuth(r, url)),
+        isUiAuthenticated: (r, u) =>
+          Boolean(proxyAuth?.authenticated) || isUiAuthenticated(r, u),
         handleLocalUi: (localReq, localRes, localUrl) => handle(localReq, localRes, localUrl, { peerContext: null }),
       });
       if (proxied) return true;
@@ -4312,10 +4337,23 @@ export function createUiRouter({
       (Boolean(String(req.headers["x-localmcp-device"] || "").trim()) ||
         Boolean(String(url.searchParams.get("device") || "").trim()));
     if (!peerContext && peerGateway && (hasPeerPath || hasPeerSelector)) {
+      syncSecretRotationState();
+      const proxyWsAuth = resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
+      const proxyWsPeerAuth = proxyWsAuth.authenticated ? null : resolveUiPeerAuth(req, url);
+      const proxyWsRenewal = buildSlidingRenewal(req, proxyWsAuth, {
+        includeBearerHeader:
+          proxyWsAuth.isBearerLike || isMobileClientHeader(req) || isTrustedMobileOriginHeader(req),
+      });
+      const proxyWsExtraHeaders = {
+        ...SECURITY_HEADERS,
+        ...proxyWsRenewal.headers,
+        ...(proxyWsAuth.selectedSubprotocol ? { "Sec-WebSocket-Protocol": proxyWsAuth.selectedSubprotocol } : {}),
+      };
       void peerGateway
         .handleUiProxyUpgrade(req, socket, head, url, {
-          checkSameOriginRequest,
-          isUiAuthenticated,
+          checkSameOriginRequest: (r) => checkUiOriginForRequest(r, proxyWsAuth),
+          isUiAuthenticated: () => Boolean(proxyWsAuth.authenticated || proxyWsPeerAuth),
+          extraHeaders: proxyWsExtraHeaders,
           handleLocalUpgrade: (localReq, localSocket, localHead, localUrl) =>
             handleUpgrade(localReq, localSocket, localHead, localUrl, { peerContext: null }),
         })

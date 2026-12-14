@@ -171,6 +171,7 @@ function createTestWsClient(wsUrl, headers = {}) {
         clearTimeout(timer);
         parseFrames();
         resolve({
+          responseHeaders: rawHdr,
           sendJson(obj) {
             const payload = Buffer.from(JSON.stringify(obj), "utf8");
             const mask = randomBytes(4);
@@ -1384,4 +1385,76 @@ test("dual isolated real server.js instances auto-connect via directional direct
   assert.equal(pingJson.peer.packetLossPct, 0);
   assert.ok(pingJson.peer.version);
   assert.ok(pingJson.peer.osLabel);
+
+  // Android cross-origin WebView container over peer proxy: OPTIONS preflight, WS subprotocol auth+echo, SSE ticket+CORS
+  const androidOrigin = "https://appassets.androidplatform.net";
+  const mobileLoginRes = await fetch(`${originA}/api/ui/login`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: androidOrigin,
+      "x-localmcp-client": "android",
+    },
+    body: JSON.stringify({ key: secretA }),
+  });
+  assert.equal(mobileLoginRes.status, 200);
+  const mobileLoginJson = await mobileLoginRes.json();
+  const mobileToken = String(mobileLoginJson.token || mobileLoginRes.headers.get("x-localmcp-token") || "").trim();
+  assert.ok(mobileToken, "Android login should return bearer UI token");
+
+  const preflightRes = await fetch(`${originA}/api/peers/${encodeURIComponent(healthB.deviceId)}/ui/sessions`, {
+    method: "OPTIONS",
+    headers: {
+      origin: androidOrigin,
+      "access-control-request-method": "GET",
+      "access-control-request-headers": "authorization, x-localmcp-client",
+    },
+  });
+  assert.equal(preflightRes.status, 204);
+  assert.equal(preflightRes.headers.get("access-control-allow-origin"), androidOrigin);
+
+  const mobileWs = await createTestWsClient(`ws://127.0.0.1:${portA}/api/peers/${healthB.deviceId}/ui/ws`, {
+    Origin: androidOrigin,
+    "Sec-WebSocket-Protocol": `lmcp-ui-v1, lmcp-bearer.${mobileToken}`,
+  });
+  assert.match(mobileWs.responseHeaders, /Sec-WebSocket-Protocol:\s*lmcp-ui-v1\r\n/i);
+  const mobileWsHello = await mobileWs.nextJson();
+  assert.equal(mobileWsHello.type, "connected");
+  mobileWs.close();
+
+  const ticketRes = await fetch(`${originA}/api/ui/ws-ticket`, {
+    method: "POST",
+    headers: {
+      origin: androidOrigin,
+      authorization: `Bearer ${mobileToken}`,
+      "x-localmcp-client": "android",
+    },
+  });
+  assert.equal(ticketRes.status, 200);
+  const ticketJson = await ticketRes.json();
+  assert.ok(ticketJson.ticket, "host should issue ws-ticket for Android SSE fallback");
+
+  const sseCtrl = new AbortController();
+  const sseRes = await fetch(
+    `${originA}/api/peers/${encodeURIComponent(healthB.deviceId)}/ui/stream?clientId=android_peer_sse&ticket=${encodeURIComponent(ticketJson.ticket)}`,
+    {
+      headers: { origin: androidOrigin },
+      signal: sseCtrl.signal,
+    }
+  );
+  assert.equal(sseRes.status, 200);
+  assert.equal(sseRes.headers.get("access-control-allow-origin"), androidOrigin);
+  assert.match(String(sseRes.headers.get("content-type") || ""), /text\/event-stream/i);
+  const sseReader = sseRes.body.getReader();
+  const firstChunk = await sseReader.read();
+  const firstText = new TextDecoder().decode(firstChunk.value || new Uint8Array());
+  assert.match(firstText, /"type":"connected"/);
+  sseCtrl.abort();
+
+  await assert.rejects(
+    createTestWsClient(`ws://127.0.0.1:${portA}/api/peers/${healthB.deviceId}/ui/ws`, {
+      Origin: "https://evil.example",
+    }),
+    /WS upgrade failed: HTTP\/1\.1 (401|403)/
+  );
 });
