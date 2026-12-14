@@ -43,6 +43,11 @@ import {
   sniffWorkspaceFile,
 } from "./file-sniff.js";
 import {
+  DEFAULT_WINDOW_LINES,
+  MAX_WINDOW_BYTES,
+  readWorkspaceTextWindow,
+} from "./file-window.js";
+import {
   classifyWorkspaceMedia,
   createImagePreviewCache,
   handleWorkspaceMediaRequest,
@@ -76,6 +81,7 @@ const UI_CORS_EXPOSE_HEADERS =
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
+const VISUAL_PREVIEW_TEXT_EXTS = new Set([".md", ".markdown", ".mdx", ".csv", ".tsv", ".svg", ".html", ".htm"]);
 const MAX_DIFF_CHARS = 160 * 1024;
 const MAX_ENV_SECRET_VALUE_BYTES = 32 * 1024;
 const ENV_SECRET_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -2496,8 +2502,113 @@ export function createUiRouter({
           return true;
         }
         const downloadUrl = `/api/ui/workspace/file-raw?path=${encodeURIComponent(realPath)}&mode=raw&download=1`;
+        const routeKind = sniff.isSvgText
+          ? "svg"
+          : ext === ".svg" || sniff.downgradedFrom || AMBIGUOUS_MPEG_TS_EXTS.has(ext)
+            ? "text"
+            : undefined;
+        const canWrite = Boolean(config.getCapabilities().writes);
+        const fullPreviewAllowed = st.size <= MAX_TEXT_PREVIEW_BYTES;
 
-        if (st.size > MAX_TEXT_PREVIEW_BYTES) {
+        const wantFull = /^(?:1|true)$/i.test(String(url.searchParams.get("full") || ""));
+        const windowedFlag = /^(?:1|true)$/i.test(String(url.searchParams.get("windowed") || ""));
+        const preferFullVisual = /^(?:1|true)$/i.test(String(url.searchParams.get("preferFullVisual") || ""));
+        const alignParam = String(url.searchParams.get("align") || "").trim().toLowerCase();
+        const alignFunction = alignParam ? alignParam !== "0" && alignParam !== "false" && alignParam !== "none" : true;
+        const rawLine = Number(url.searchParams.get("line") || 0);
+        const rawStartLine = Number(url.searchParams.get("startLine") || 0);
+        const rawEndLine = Number(url.searchParams.get("endLine") || 0);
+        const rawMaxLines = Number(url.searchParams.get("maxLines") || 0);
+        const lineNum = Number.isFinite(rawLine) && rawLine > 0 ? Math.floor(rawLine) : 0;
+        const startLineNum = Number.isFinite(rawStartLine) && rawStartLine > 0 ? Math.floor(rawStartLine) : 0;
+        const endLineNum = Number.isFinite(rawEndLine) && rawEndLine > 0 ? Math.floor(rawEndLine) : 0;
+        const maxLinesNum = Number.isFinite(rawMaxLines) && rawMaxLines > 0 ? Math.floor(rawMaxLines) : DEFAULT_WINDOW_LINES;
+
+        const hasExplicitRange = startLineNum > 0 || lineNum > 0;
+        const isVisualTextExt = sniff.isSvgText || VISUAL_PREVIEW_TEXT_EXTS.has(ext);
+        const skipWindowForVisual = preferFullVisual && !hasExplicitRange && isVisualTextExt && fullPreviewAllowed;
+        const useWindow = !wantFull && !skipWindowForVisual && (windowedFlag || hasExplicitRange);
+
+        let knownTotalLines = null;
+        if (useWindow) {
+          const win = await readWorkspaceTextWindow(realPath, {
+            fileSize: st.size,
+            encoding: sniff.encoding,
+            fileExt: ext,
+            startLine: startLineNum,
+            endLine: startLineNum > 0 ? endLineNum : 0,
+            line: lineNum,
+            highlightEndLine: lineNum > 0 ? endLineNum : 0,
+            maxLines: maxLinesNum,
+            alignFunction,
+          });
+          if (win.hasBinaryBytes) {
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                kind: "download",
+                reason: "binary",
+                name,
+                path: realPath,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                downloadUrl,
+              },
+              SECURITY_HEADERS
+            );
+            return true;
+          }
+
+          const fitsFullInWindow =
+            startLineNum === 0 &&
+            fullPreviewAllowed &&
+            st.size <= MAX_WINDOW_BYTES &&
+            !win.lineTruncated &&
+            !win.truncatedByBytes &&
+            win.totalLines !== null &&
+            win.totalLines <= maxLinesNum;
+
+          if (!fitsFullInWindow) {
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                kind: "text",
+                ...(routeKind ? { routeKind } : {}),
+                name,
+                path: realPath,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                content: win.content,
+                partial: win.partial,
+                startLine: win.startLine,
+                endLine: win.endLine,
+                lineCount: win.lineCount,
+                totalLines: win.totalLines,
+                totalLinesExact: win.totalLinesExact,
+                hasMoreAbove: win.hasMoreAbove,
+                hasMoreBelow: win.hasMoreBelow,
+                truncatedByBytes: win.truncatedByBytes,
+                lineTruncated: win.lineTruncated,
+                alignedToLine: win.alignedToLine,
+                alignedSymbol: win.alignedSymbol,
+                clamped: win.clamped,
+                fullPreviewAllowed,
+                editable: canWrite && !win.partial && fullPreviewAllowed,
+                canEditFull: canWrite && fullPreviewAllowed,
+                downloadUrl,
+              },
+              SECURITY_HEADERS
+            );
+            return true;
+          }
+          knownTotalLines = win.totalLines;
+        }
+
+        if (!fullPreviewAllowed) {
           sendJson(
             res,
             200,
@@ -2546,11 +2657,6 @@ export function createUiRouter({
         } else {
           content = rawBuf.toString("utf8");
         }
-        const routeKind = sniff.isSvgText
-          ? "svg"
-          : ext === ".svg" || sniff.downgradedFrom || AMBIGUOUS_MPEG_TS_EXTS.has(ext)
-            ? "text"
-            : undefined;
         sendJson(
           res,
           200,
@@ -2563,7 +2669,20 @@ export function createUiRouter({
             size: st.size,
             mtimeMs: st.mtimeMs,
             content,
-            editable: Boolean(config.getCapabilities().writes),
+            partial: false,
+            ...(knownTotalLines !== null
+              ? {
+                  startLine: 1,
+                  endLine: knownTotalLines,
+                  totalLines: knownTotalLines,
+                  totalLinesExact: true,
+                  hasMoreAbove: false,
+                  hasMoreBelow: false,
+                }
+              : {}),
+            fullPreviewAllowed: true,
+            editable: canWrite,
+            canEditFull: canWrite,
             downloadUrl,
           },
           SECURITY_HEADERS

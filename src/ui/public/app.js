@@ -169,6 +169,7 @@ const ICONS = {
   question: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`,
   tool: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`,
   chevronDown: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="6 9 12 15 18 9"></polyline></svg>`,
+  chevronUp: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="18 15 12 9 6 15"></polyline></svg>`,
   panelRight: `<svg width="15" height="15" ${ICON_ATTR}><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="15" y1="4" x2="15" y2="20"></line></svg>`,
   folder: `<svg width="14" height="14" ${ICON_ATTR}><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`,
   gitBranch: `<svg width="14" height="14" ${ICON_ATTR}><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>`,
@@ -730,6 +731,7 @@ const state = {
   fileViewMode: "preview",
   openFileHighlight: null,
   pendingRightScroll: null,
+  fileSliceLoadingDir: "",
   fileEditing: false,
   fileDraft: "",
   fileSaving: false,
@@ -6415,9 +6417,11 @@ function syncCodeEditorPresentation(textarea, { immediate = false } = {}) {
   applyCodeEditorHighlightNow(textarea);
 }
 
+const FILE_WINDOW_STEP_LINES = 500;
+
 function scrollHighlightedFileLineIntoView() {
   const target = document.querySelector(".wb-file-preview-pre .wb-code-line.is-target");
-  if (!target) return;
+  if (!target) return false;
   const container = target.closest(".wb-file-preview");
   if (container && isElementLaidOut(container)) {
     const cRect = container.getBoundingClientRect();
@@ -6425,9 +6429,10 @@ function scrollHighlightedFileLineIntoView() {
     const relTop = tRect.top - cRect.top + container.scrollTop;
     const desiredTop = Math.max(0, relTop - Math.max(0, (container.clientHeight - tRect.height) / 2));
     container.scrollTop = Math.min(Math.max(0, container.scrollHeight - container.clientHeight), desiredTop);
-    return;
+    return true;
   }
   target.scrollIntoView({ block: "center", inline: "nearest" });
+  return true;
 }
 
 let openFileReqSeq = 0;
@@ -6442,6 +6447,7 @@ function cancelPendingWorkspaceFileLoad() {
     openFileAbort = null;
   }
   state.fileLoadingTarget = null;
+  state.fileSliceLoadingDir = "";
 }
 
 function guessImageFilePath(filePath) {
@@ -6451,7 +6457,19 @@ function guessImageFilePath(filePath) {
 async function openWorkspaceFile(
   filePath,
   relPath = "",
-  { line = 0, endLine = 0, openRightPanel = false, preferredMode = "", preserveScroll = false, silentOnError = false, startEditing = false, cwdOverride = "" } = {}
+  {
+    line = 0,
+    endLine = 0,
+    openRightPanel = false,
+    preferredMode = "",
+    preserveScroll = false,
+    silentOnError = false,
+    startEditing = false,
+    cwdOverride = "",
+    full = false,
+    alignFunction = true,
+    maxLines = FILE_WINDOW_STEP_LINES,
+  } = {}
 ) {
   wkDisposeMedia(state.openFile);
   if (openFileAbort) {
@@ -6473,6 +6491,7 @@ async function openWorkspaceFile(
   }
   state.openFile = null;
   state.openFileHighlight = null;
+  state.fileSliceLoadingDir = "";
   state.fileLoadingTarget = {
     path: normalizedPath,
     relPath: displayRel,
@@ -6509,6 +6528,19 @@ async function openWorkspaceFile(
 
   const params = new URLSearchParams({ path: normalizedPath });
   if (activeCwd) params.set("cwd", activeCwd);
+  if (full || startEditing) {
+    params.set("full", "1");
+  } else {
+    params.set("windowed", "1");
+    params.set("maxLines", String(Math.max(20, Math.floor(Number(maxLines) || FILE_WINDOW_STEP_LINES))));
+    if (line > 0) {
+      params.set("line", String(Math.floor(line)));
+      if (endLine >= line) params.set("endLine", String(Math.floor(endLine)));
+      params.set("align", alignFunction ? "function" : "none");
+    } else {
+      params.set("preferFullVisual", "1");
+    }
+  }
   let res;
   let wk;
   try {
@@ -6527,17 +6559,25 @@ async function openWorkspaceFile(
 
   const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
   if (res.ok) {
+    const isPartial = Boolean(res.data.partial);
     const routeKind = wk.resolvePreviewRouteKind(res.data.name || filePath, res.data);
     const derivedRel = relPath || deriveRelativeWorkspacePath(res.data.path, activeCwd) || res.data.name;
-    const defaultMode = wk.isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
+    const defaultMode = !isPartial && line <= 0 && wk.isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
     state.fileViewMode =
-      preferredMode === "source" || (preferredMode === "preview" && wk.isVisualPreviewRouteKind(routeKind))
+      preferredMode === "source" || (preferredMode === "preview" && !isPartial && wk.isVisualPreviewRouteKind(routeKind))
         ? preferredMode
         : defaultMode;
-    state.openFileHighlight = line > 0 ? { line, endLine: endLine >= line ? endLine : line } : null;
+    let resolvedLine = line > 0 ? Math.floor(line) : 0;
+    let resolvedEndLine = endLine >= resolvedLine ? Math.floor(endLine) : resolvedLine;
+    if (resolvedLine > 0 && res.data.clamped && Number(res.data.endLine) > 0) {
+      resolvedLine = Math.min(resolvedLine, Number(res.data.endLine));
+      resolvedEndLine = Math.min(resolvedEndLine, Number(res.data.endLine));
+    }
+    state.openFileHighlight =
+      resolvedLine > 0 ? { line: resolvedLine, endLine: resolvedEndLine, scrollOnce: true } : null;
     state.openFile = { ...res.data, routeKind, relPath: derivedRel };
-    state.fileDraft = res.data.kind === "text" ? String(res.data.content || "") : "";
-    if (startEditing && res.data.kind === "text" && res.data.editable) {
+    state.fileDraft = res.data.kind === "text" && !isPartial ? String(res.data.content || "") : "";
+    if (startEditing && res.data.kind === "text" && res.data.editable && !isPartial) {
       state.fileEditing = true;
     }
     if (projKey) {
@@ -6581,6 +6621,130 @@ async function openWorkspaceFile(
       requestAnimationFrame(() => document.getElementById("file-editor-input")?.focus());
     }
   }
+}
+
+async function loadWorkspaceFileMore(dir) {
+  const f = state.openFile;
+  if (!f || f.kind !== "text" || state.fileSliceLoadingDir) return;
+  const isUp = dir === "up";
+  const curStart = Math.max(1, Number(f.startLine || 1));
+  const curEnd = Math.max(curStart, Number(f.endLine || curStart));
+  if (isUp && (!f.hasMoreAbove || curStart <= 1)) return;
+  if (!isUp && !f.hasMoreBelow) return;
+
+  const reqStart = isUp ? Math.max(1, curStart - FILE_WINDOW_STEP_LINES) : curEnd + 1;
+  const reqEnd = isUp ? curStart - 1 : curEnd + FILE_WINDOW_STEP_LINES;
+  const targetPath = f.path;
+  const previewEl = document.querySelector("#right-pane-region .wb-file-preview");
+  const prevScrollHeight = previewEl ? previewEl.scrollHeight : 0;
+  const prevScrollTop = previewEl ? previewEl.scrollTop : 0;
+  const prevScrollLeft = previewEl ? previewEl.scrollLeft : 0;
+  const computedLineH = previewEl
+    ? parseFloat(getComputedStyle(previewEl).getPropertyValue("--wb-code-line-height")) || 21
+    : 21;
+
+  state.fileSliceLoadingDir = isUp ? "up" : "down";
+  state.pendingRightScroll = { top: prevScrollTop, left: prevScrollLeft };
+  patchRightPane();
+
+  const params = new URLSearchParams({
+    path: targetPath,
+    startLine: String(reqStart),
+    endLine: String(reqEnd),
+    maxLines: String(FILE_WINDOW_STEP_LINES),
+  });
+  let res;
+  let wk;
+  try {
+    [res, wk] = await Promise.all([
+      apiFetch(`/api/ui/workspace/file?${params.toString()}`),
+      ensureWorkspaceKit(),
+    ]);
+  } catch (err) {
+    res = { ok: false, data: { error: err?.message || "Failed to load slice" } };
+  }
+
+  if (state.openFile?.path !== targetPath) return;
+  state.fileSliceLoadingDir = "";
+
+  if (!res.ok || res.data?.kind !== "text") {
+    state.pendingRightScroll = { top: prevScrollTop, left: prevScrollLeft };
+    pushToast(resolveFriendlyFileError(res.data), true);
+    patchRightPane();
+    return;
+  }
+
+  const prevStartLine = curStart;
+  const prevEndLine = curEnd;
+  const merged = wk.mergeFileWindowSlice(state.openFile, res.data, isUp ? "up" : "down");
+  const stillPartial = Boolean(merged.partial);
+  state.openFile = {
+    ...state.openFile,
+    ...merged,
+    editable: Boolean(state.openFile.canEditFull) && !stillPartial,
+  };
+  if (!stillPartial) {
+    state.fileDraft = String(merged.content || "");
+  }
+
+  if (isUp) {
+    const droppedBottom = merged.trimmedOpposite ? Math.max(0, prevEndLine - merged.endLine) : 0;
+    state.pendingRightScroll = {
+      left: prevScrollLeft,
+      anchorPrevScrollHeight: prevScrollHeight,
+      anchorPrevScrollTop: prevScrollTop,
+      anchorDroppedBottomPx: droppedBottom * computedLineH,
+    };
+  } else {
+    const droppedTop = merged.trimmedOpposite ? Math.max(0, merged.startLine - prevStartLine) : 0;
+    state.pendingRightScroll = {
+      top: Math.max(0, prevScrollTop - droppedTop * computedLineH),
+      left: prevScrollLeft,
+    };
+  }
+  patchRightPane();
+}
+
+async function expandOpenWorkspaceFileFull({ startEditing = false, preferredMode = "" } = {}) {
+  const f = state.openFile;
+  if (!f || f.kind !== "text" || !f.fullPreviewAllowed) return;
+  const hl = state.openFileHighlight;
+  const keepLine = startEditing ? 0 : hl?.line || 0;
+  const keepEndLine = startEditing ? 0 : hl?.endLine || keepLine;
+  await openWorkspaceFile(f.path, f.relPath || "", {
+    line: keepLine,
+    endLine: keepEndLine,
+    full: true,
+    startEditing,
+    preferredMode: preferredMode || (startEditing ? "source" : state.fileViewMode),
+    preserveScroll: !keepLine && !startEditing,
+  });
+}
+
+async function jumpOpenWorkspaceFileToLine(rawValue) {
+  const f = state.openFile;
+  if (!f || f.kind !== "text") return;
+  const parsed = Math.floor(Number(String(rawValue || "").trim()));
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    document.getElementById("wb-file-jump-input")?.focus();
+    return;
+  }
+  const clampedTarget = f.totalLinesExact && Number(f.totalLines) > 0 ? Math.min(parsed, Number(f.totalLines)) : parsed;
+  const curStart = Math.max(1, Number(f.startLine || 1));
+  const curEnd = Math.max(curStart, Number(f.endLine || curStart));
+  if (!f.partial || (clampedTarget >= curStart && clampedTarget <= curEnd)) {
+    state.fileViewMode = "source";
+    state.openFileHighlight = { line: clampedTarget, endLine: clampedTarget, scrollOnce: true };
+    state.pendingRightScroll = null;
+    patchRightPane();
+    return;
+  }
+  await openWorkspaceFile(f.path, f.relPath || "", {
+    line: clampedTarget,
+    endLine: clampedTarget,
+    alignFunction: true,
+    preferredMode: "source",
+  });
 }
 
 async function saveOpenWorkspaceFile() {
@@ -10845,13 +11009,16 @@ function renderRightFilesMarkup() {
       return renderRightListSkeletonMarkup(6);
     }
     const f = state.openFile;
-    const canEdit = f.kind === "text" && f.editable;
+    const isPartial = Boolean(f.partial);
+    const canEdit = f.kind === "text" && f.editable && !isPartial;
+    const canTriggerEdit = canEdit || (f.kind === "text" && isPartial && Boolean(f.canEditFull));
     const isDirty = state.fileEditing && state.fileDraft !== String(f.content || "");
     const isMediaView = f.kind === "image" || f.kind === "video" || f.kind === "audio";
     const routeKind = wk.resolvePreviewRouteKind(f.relPath || f.name || f.path, f);
-    const visualCapable = f.kind === "text" && wk.isVisualPreviewRouteKind(routeKind);
-    const activeMode = !state.fileEditing && visualCapable && state.fileViewMode === "preview" ? "preview" : "source";
+    const visualCapable = f.kind === "text" && wk.isVisualPreviewRouteKind(routeKind) && (!isPartial || Boolean(f.fullPreviewAllowed));
+    const activeMode = !state.fileEditing && !isPartial && visualCapable && state.fileViewMode === "preview" ? "preview" : "source";
     let bodyHtml = "";
+    let sliceBarHtml = "";
     if (f.kind === "text") {
       if (state.fileEditing) {
         const filePath = f.relPath || f.name || f.path;
@@ -10891,11 +11058,85 @@ function renderRightFilesMarkup() {
         const text = String(f.content || "");
         const filePath = f.relPath || f.name || f.path;
         const lang = wk.resolveLanguageFromPath(filePath, text);
+        const startLine = Math.max(1, Number(f.startLine || 1));
+        const endLine = Math.max(startLine, Number(f.endLine || startLine + wk.countCodeLines(text) - 1));
+        const fmtNum = (n) => Number(n || 0).toLocaleString();
+        let topEdgeHtml = "";
+        let bottomEdgeHtml = "";
+        if (isPartial) {
+          const loadingUp = state.fileSliceLoadingDir === "up";
+          const loadingDown = state.fileSliceLoadingDir === "down";
+          const anySliceBusy = Boolean(state.fileSliceLoadingDir);
+          if (f.hasMoreAbove && startLine > 1) {
+            const remainAbove = startLine - 1;
+            const stepAbove = Math.min(FILE_WINDOW_STEP_LINES, remainAbove);
+            const labelAbove = loadingUp
+              ? wb.filesLoadingSlice || "Loading slice..."
+              : (wb.filesLoadAbove || "Load {step} lines above ({remain} left)")
+                  .replace("{step}", fmtNum(stepAbove))
+                  .replace("{remain}", fmtNum(remainAbove));
+            topEdgeHtml =
+              `<div class="wb-window-edge is-top">` +
+              `<button type="button" class="wb-window-edge-btn" data-action="file-load-more" data-dir="up"${anySliceBusy ? " disabled" : ""}>` +
+              `${ICONS.chevronUp}<span>${esc(labelAbove)}</span>` +
+              `</button></div>`;
+          }
+          if (f.hasMoreBelow) {
+            const hasTotal = f.totalLinesExact && Number(f.totalLines) > endLine;
+            const remainBelow = hasTotal ? Number(f.totalLines) - endLine : 0;
+            const stepBelow = hasTotal ? Math.min(FILE_WINDOW_STEP_LINES, remainBelow) : FILE_WINDOW_STEP_LINES;
+            const labelBelow = loadingDown
+              ? wb.filesLoadingSlice || "Loading slice..."
+              : hasTotal
+                ? (wb.filesLoadBelow || "Load {step} lines below ({remain} left)")
+                    .replace("{step}", fmtNum(stepBelow))
+                    .replace("{remain}", fmtNum(remainBelow))
+                : (wb.filesLoadBelowMore || "Load {step} more lines").replace("{step}", fmtNum(stepBelow));
+            bottomEdgeHtml =
+              `<div class="wb-window-edge is-bottom">` +
+              `<button type="button" class="wb-window-edge-btn" data-action="file-load-more" data-dir="down"${anySliceBusy ? " disabled" : ""}>` +
+              `${ICONS.chevronDown}<span>${esc(labelBelow)}</span>` +
+              `</button></div>`;
+          }
+          const rangeText =
+            f.totalLinesExact && Number(f.totalLines) > 0
+              ? (wb.filesSliceRange || "L{start}–L{end} / {total} lines")
+                  .replace("{start}", fmtNum(startLine))
+                  .replace("{end}", fmtNum(endLine))
+                  .replace("{total}", fmtNum(f.totalLines))
+              : (wb.filesSliceRangeApprox || "L{start}–L{end} · {size}")
+                  .replace("{start}", fmtNum(startLine))
+                  .replace("{end}", fmtNum(endLine))
+                  .replace("{size}", formatBytes(f.size));
+          const maxJumpAttr = f.totalLinesExact && Number(f.totalLines) > 0 ? ` max="${Number(f.totalLines)}"` : "";
+          const actionBtnHtml = f.fullPreviewAllowed
+            ? `<button type="button" class="btn btn-compact" data-action="file-expand-full">${esc(wb.filesExpandFull || "Full File")}</button>`
+            : `<a class="btn btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}">${ICONS.download}<span>${esc(wb.filesDownloadFull || "Download Full")}</span></a>`;
+          sliceBarHtml = `
+            <div class="wb-subbar wb-slice-bar">
+              <div class="wb-slice-meta">
+                <span class="wb-file-meta">${esc(rangeText)}</span>
+                ${!f.fullPreviewAllowed && f.totalLinesExact ? `<span class="wb-file-meta">· ${esc(formatBytes(f.size))}</span>` : ""}
+                ${f.lineTruncated ? `<span class="wb-slice-tag">${esc(wb.filesLineTruncatedHint || "Long lines truncated")}</span>` : ""}
+              </div>
+              <div class="wb-slice-actions">
+                <span class="wb-jump-group">
+                  <input id="wb-file-jump-input" class="wb-jump-input" type="number" min="1"${maxJumpAttr} inputmode="numeric" placeholder="${esc(wb.filesJumpPlaceholder || "Line")}" title="${esc(wb.filesJumpTitle || "Jump to line")}" aria-label="${esc(wb.filesJumpTitle || "Jump to line")}" />
+                  <button type="button" class="btn btn-compact" data-action="file-jump-line">${esc(wb.filesJumpGo || "Go")}</button>
+                </span>
+                ${actionBtnHtml}
+              </div>
+            </div>
+          `;
+        }
         bodyHtml = wk.renderCodePreviewMarkup(text, {
           lang,
           filePath,
+          startLine,
           highlightLine: state.openFileHighlight?.line || 0,
           highlightEndLine: state.openFileHighlight?.endLine || 0,
+          topEdgeHtml,
+          bottomEdgeHtml,
         }).markup;
       }
     } else if (isMediaView) {
@@ -10935,6 +11176,8 @@ function renderRightFilesMarkup() {
         `
         : "";
 
+    const showReadOnlySubbar = f.kind === "text" && !state.capabilities?.writes && !sliceBarHtml;
+
     return `
       <div class="wb-toolbar">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
@@ -10949,7 +11192,7 @@ function renderRightFilesMarkup() {
               : ""
           }
           ${
-            f.kind === "text" && !state.fileEditing && canEdit
+            f.kind === "text" && !state.fileEditing && canTriggerEdit
               ? `<button type="button" class="btn btn-compact" data-action="file-start-edit">${esc(wb.modeEdit || wb.filesEdit || "Edit")}</button>`
               : ""
           }
@@ -10973,7 +11216,8 @@ function renderRightFilesMarkup() {
           }
         </div>
       </div>
-      ${f.kind === "text" && !canEdit ? `<div class="wb-subbar"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
+      ${sliceBarHtml}
+      ${showReadOnlySubbar ? `<div class="wb-subbar"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
       ${bodyHtml}
     `;
   }
@@ -11570,15 +11814,22 @@ function bindRightPanePostRender() {
     }
     syncCodeEditorScroll(editorInput);
   }
-  if (state.rightTab === "files" && state.openFileHighlight?.line > 0) {
-    scrollHighlightedFileLineIntoView();
-  } else if (state.pendingRightScroll && state.rightTab === "files") {
+  if (state.pendingRightScroll && state.rightTab === "files") {
     const scrollEl = getRightPaneScrollEl("files");
     if (scrollEl) {
       const pending = state.pendingRightScroll;
       state.pendingRightScroll = null;
-      scrollEl.scrollTop = Math.max(0, Number(pending.top || 0));
+      if (Number.isFinite(pending.anchorPrevScrollHeight)) {
+        const deltaH = scrollEl.scrollHeight - pending.anchorPrevScrollHeight + Number(pending.anchorDroppedBottomPx || 0);
+        scrollEl.scrollTop = Math.max(0, Number(pending.anchorPrevScrollTop || 0) + deltaH);
+      } else {
+        scrollEl.scrollTop = Math.max(0, Number(pending.top || 0));
+      }
       scrollEl.scrollLeft = Math.max(0, Number(pending.left || 0));
+    }
+  } else if (state.rightTab === "files" && state.openFileHighlight?.line > 0 && state.openFileHighlight.scrollOnce !== false) {
+    if (scrollHighlightedFileLineIntoView()) {
+      state.openFileHighlight.scrollOnce = false;
     }
   } else if (state.rightTab !== "shell") {
     const scrollEl = getRightPaneScrollEl(state.rightTab);
@@ -15363,11 +15614,32 @@ document.addEventListener("click", async (e) => {
   if (action === "file-set-mode") {
     const mode = actionEl.dataset.mode === "source" ? "source" : "preview";
     if (state.openFile) {
+      if (mode === "preview" && state.openFile.partial && state.openFile.fullPreviewAllowed) {
+        await expandOpenWorkspaceFileFull({ preferredMode: "preview" });
+        return;
+      }
       state.fileEditing = false;
       state.fileViewMode = mode;
       persistActiveRightWorkspaceState();
       patchRightPane();
     }
+    return;
+  }
+
+  if (action === "file-load-more") {
+    const dir = actionEl.dataset.dir === "up" ? "up" : "down";
+    await loadWorkspaceFileMore(dir);
+    return;
+  }
+
+  if (action === "file-expand-full") {
+    await expandOpenWorkspaceFileFull();
+    return;
+  }
+
+  if (action === "file-jump-line") {
+    const inputEl = document.getElementById("wb-file-jump-input");
+    await jumpOpenWorkspaceFileToLine(inputEl?.value || "");
     return;
   }
 
@@ -15415,11 +15687,17 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "file-start-edit") {
-    if (state.openFile?.kind === "text" && state.openFile.editable) {
-      state.fileEditing = true;
-      state.fileDraft = String(state.openFile.content || "");
-      patchRightPane();
-      document.getElementById("file-editor-input")?.focus();
+    if (state.openFile?.kind === "text") {
+      if (state.openFile.partial && state.openFile.canEditFull) {
+        await expandOpenWorkspaceFileFull({ startEditing: true });
+        return;
+      }
+      if (state.openFile.editable && !state.openFile.partial) {
+        state.fileEditing = true;
+        state.fileDraft = String(state.openFile.content || "");
+        patchRightPane();
+        document.getElementById("file-editor-input")?.focus();
+      }
     }
     return;
   }
@@ -16179,6 +16457,11 @@ document.addEventListener("input", async (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229 || e.target?.dataset?.composing === "1") return;
+  if (e.target.id === "wb-file-jump-input" && e.key === "Enter") {
+    e.preventDefault();
+    void jumpOpenWorkspaceFileToLine(e.target.value);
+    return;
+  }
   if (e.target.id === "file-editor-input") {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
