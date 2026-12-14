@@ -1612,6 +1612,9 @@ let detectHardwareProfile;
 let normalizeWindowBounds;
 let reclaimMemoryAfterWindowClosed;
 let recordGpuCrash;
+let createProtocolRouter;
+let forwardProtocolJoinToBackend;
+let registerProtocolClient;
 let RuntimeManager;
 let countActiveAgentTasks;
 let normalizeUpdatePolicy;
@@ -1674,6 +1677,11 @@ if (IS_ELECTRON_MAIN) {
       reclaimMemoryAfterWindowClosed,
       recordGpuCrash,
     } = require("./perf-profile.cjs"));
+    ({
+      createProtocolRouter,
+      forwardProtocolJoinToBackend,
+      registerProtocolClient,
+    } = require("./protocol-handler.cjs"));
     ({ RuntimeManager } = require("./runtime-manager.cjs"));
     ({
       countActiveAgentTasks,
@@ -1856,7 +1864,8 @@ function resolveRuntimePaths() {
 }
 
 class McpDesktopApplication {
-  constructor() {
+  constructor({ protocolRouter = null } = {}) {
+    this.protocolRouter = protocolRouter;
     this.win = null;
     this.tray = null;
     this.quitting = false;
@@ -2169,8 +2178,10 @@ class McpDesktopApplication {
       }
     }
     const postUpdate = consumePostUpdateMarker(this.runtimePaths.dataDir);
+    const hasPendingProtocol = Boolean(this.protocolRouter?.hasPending?.());
     const forceVisible =
       IS_SHOW_WINDOW ||
+      hasPendingProtocol ||
       (IS_HOT_RELAUNCH && !IS_SILENT_LAUNCH) ||
       Boolean(postUpdate?.showWindow);
     const silent = !forceVisible && (IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup));
@@ -2182,6 +2193,13 @@ class McpDesktopApplication {
     }
     this.createTray();
     bootCompleted = true;
+    registerProtocolClient({
+      app,
+      processObj: process,
+      env: process.env,
+      isSmokeTest: IS_SMOKE_TEST,
+      isMultiInstance: Boolean(MULTI_INSTANCE_ARGS.explicitMulti),
+    });
     if (IS_DEV_REPO) {
       this.watchRendererFiles();
     }
@@ -2848,6 +2866,7 @@ class McpDesktopApplication {
         this.win = null;
       }
       this.winActivity = { focused: false, visible: false, maximized: false, dragging: false };
+      this.protocolRouter?.markRendererNotReady?.();
       this.scheduleTrayMemoryReclaim();
     });
 
@@ -3295,6 +3314,22 @@ async function doOpenDir(){
     return true;
   }
 
+  buildWorkbenchTabUrl(tab = "messages", questionId = "") {
+    const raw = this.runtime.getWebUiUrl({ masked: false });
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      if (!u.pathname.startsWith("/remote/chat")) {
+        u.pathname = "/remote/chat";
+      }
+      if (tab) u.searchParams.set("tab", String(tab));
+      if (questionId) u.searchParams.set("questionId", String(questionId));
+      return u.toString();
+    } catch {
+      return raw;
+    }
+  }
+
   rebuildTrayMenu(snapshot, copy = this.getTrayCopy(snapshot)) {
     if (!this.tray) return;
     const isConnected = snapshot.phase === "connected";
@@ -3331,6 +3366,18 @@ async function doOpenDir(){
           if (uiUrl) shell.openExternal(uiUrl);
         },
       },
+      ...(Number(snapshot.pendingQuestionCount || 0) > 0
+        ? [
+            {
+              label: `${copy?.workbench?.rooms?.askInboxTag || "Pending Questions"} (${snapshot.pendingQuestionCount})`,
+              enabled: snapshot.hasConnectorUrl,
+              click: () => {
+                const target = this.buildWorkbenchTabUrl("automation");
+                if (target) shell.openExternal(target);
+              },
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         label: isConnected ? t.disconnect : t.connectLast,
@@ -3381,6 +3428,33 @@ async function doOpenDir(){
     this.runtime.on("audit-event", (entry) => {
       if (this.win && !this.win.isDestroyed()) {
         this.win.webContents.send("mcp-desktop:audit-event", entry);
+      }
+    });
+    this.runtime.on("peer-event", (entry) => {
+      if (this.win && !this.win.isDestroyed()) {
+        this.win.webContents.send("mcp-desktop:peer-event", entry);
+      }
+    });
+    this.runtime.on("question-event", (entry) => {
+      if (this.win && !this.win.isDestroyed()) {
+        this.win.webContents.send("mcp-desktop:question-event", entry);
+      }
+      this.rebuildTrayMenu(this.runtime.getSnapshot());
+      if (entry?.type === "question_created" && entry.question && !IS_SMOKE_TEST && !this.quitting) {
+        const q = entry.question;
+        const copy = this.getTrayCopy(this.runtime.getSnapshot());
+        const prefix = copy?.workbench?.rooms?.askInboxTag || "Pending Question";
+        const title = `${prefix} · @${q.callerAgent || q.engine || "agent"}`;
+        const body = String(q.title || q.contextSummary || "").slice(0, 140);
+        this.showSystemNotice({
+          title,
+          body,
+          silent: false,
+          onClick: () => {
+            const target = this.buildWorkbenchTabUrl("automation", q.id);
+            if (target) shell.openExternal(target);
+          },
+        });
       }
     });
     this.runtime.on("log-line", (entry) => {
@@ -4316,6 +4390,30 @@ async function doOpenDir(){
           if (error) throw Error(error);
           return;
         }
+        case "openWorkbenchTab": {
+          const url = this.buildWorkbenchTabUrl(payload?.tab || "messages", payload?.questionId || "");
+          if (url) {
+            await shell.openExternal(url);
+            return { ok: true, url };
+          }
+          return { ok: false, error: "Remote workbench URL is unavailable." };
+        }
+        case "listPendingQuestions":
+          return await this.runtime.listPendingQuestions();
+        case "answerPendingQuestion":
+          return await this.runtime.answerPendingQuestion(payload?.questionId, payload || {});
+        case "dismissPendingQuestion":
+          return await this.runtime.dismissPendingQuestion(payload?.questionId);
+        case "listBotTemplates":
+          return await this.runtime.listBotTemplates();
+        case "upsertBotTemplate":
+          return await this.runtime.upsertBotTemplate(payload || {});
+        case "deleteBotTemplate":
+          return await this.runtime.deleteBotTemplate(payload?.id);
+        case "getGlobalPolicy":
+          return await this.runtime.getGlobalPolicy();
+        case "saveGlobalPolicy":
+          return await this.runtime.saveGlobalPolicy(payload || {});
         case "discoverLocalTools":
           return this.runtime.discoverLocalTools();
         case "getAgentQuotas":
@@ -4423,6 +4521,39 @@ async function doOpenDir(){
           }
           return { ok: true };
         }
+        case "getPeersState":
+          return await this.runtime.getPeersState();
+        case "createPeerInvite":
+          return await this.runtime.createPeerInvite(payload || {});
+        case "leasePeerDiscovery":
+          return await this.runtime.leasePeerDiscovery(payload || {});
+        case "stopPeerDiscovery":
+          return await this.runtime.stopPeerDiscovery();
+        case "requestLanPair":
+          return await this.runtime.requestLanPair(payload || {});
+        case "approveLanPair":
+          return await this.runtime.approveLanPair(payload || {});
+        case "updatePeer":
+          return await this.runtime.updatePeer(payload || {});
+        case "removePeer":
+          return await this.runtime.removePeer(payload || {});
+        case "pingPeer":
+          return await this.runtime.pingPeer(payload || {});
+        case "consumePendingProtocolUris":
+          return this.protocolRouter ? this.protocolRouter.consumePending() : [];
+        case "joinPeerUri": {
+          const rawUri = String(payload?.uri || payload?.code || payload?.input || "").trim();
+          const res = await this.runtime.joinPeerUri({ ...(payload || {}), uri: rawUri });
+          if (res?.ok) return res;
+          if (!this.runtime?.sessionPort && /^localmcp:\/\//i.test(rawUri)) {
+            return await forwardProtocolJoinToBackend({
+              port: null,
+              secret: "",
+              parsedOrUri: rawUri,
+            });
+          }
+          return res;
+        }
         default:
           throw new Error(`Unknown action: ${action}`);
       }
@@ -4432,6 +4563,24 @@ async function doOpenDir(){
 
 if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
   let desktopApp = null;
+  const protocolRouter = createProtocolRouter({
+    onShowWindow: () => {
+      desktopApp?.showMainWindow();
+    },
+    onDeliverToRenderer: (item) => {
+      if (desktopApp?.win && !desktopApp.win.isDestroyed()) {
+        desktopApp.win.webContents.send("mcp-desktop:protocol-uri", item);
+        return true;
+      }
+      return false;
+    },
+  });
+  protocolRouter.handleArgv(process.argv, { source: "cold-start" });
+
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    protocolRouter.handleProtocolUrl(url, { source: "open-url" });
+  });
 
   app.on("window-all-closed", (event) => {
     event.preventDefault();
@@ -4443,6 +4592,7 @@ if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
       return;
     }
     desktopApp?.showMainWindow();
+    protocolRouter.handleArgv(argv, { source: "second-instance" });
   });
 
   app.on("activate", () => {
@@ -4450,7 +4600,7 @@ if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    desktopApp = new McpDesktopApplication();
+    desktopApp = new McpDesktopApplication({ protocolRouter });
     await desktopApp.bootstrap();
   }).catch((bootErr) => {
     handleStartupFatalError("appBootstrapError", bootErr?.stack || bootErr?.message || String(bootErr), bootErr);

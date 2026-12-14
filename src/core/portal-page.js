@@ -745,7 +745,7 @@ export function renderPortalPageHtml({
         <div class="identity-grid">
           <div class="id-cell">
             <span class="id-label" id="js-alias-label">${htmlEscape(t.deviceAliasLabel)}</span>
-            <span class="id-value">${htmlEscape(serverName || "LocalMCP")}</span>
+            <span class="id-value" style="display:inline-flex;align-items:center;gap:8px;"><span aria-hidden="true" style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:3px;background:var(--gold);color:var(--gold-ink);font-family:var(--font-mono);font-size:13px;font-weight:700;flex-shrink:0;">${htmlEscape(String(serverName || "PC").slice(0, 2).toUpperCase())}</span><span>${htmlEscape(serverName || "LocalMCP")}</span></span>
           </div>
           <div class="id-cell">
             <span class="id-label" id="js-platform-label">${htmlEscape(t.platformLabel)}</span>

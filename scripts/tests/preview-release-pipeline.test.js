@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const { parseWindowsVersionParts } = require("../../desktop/build/build-release.cjs");
+const { buildBundledPackageManifest } = require("../../desktop/build/release-bins.cjs");
+
+test("parseWindowsVersionParts maps stable and preview SemVer into valid 4-part Windows numeric versions", () => {
+  assert.deepEqual(parseWindowsVersionParts("0.2.10"), {
+    numeric: "0.2.10.0",
+    buildNumber: "",
+  });
+  assert.deepEqual(parseWindowsVersionParts("0.3.0-preview.42"), {
+    numeric: "0.3.0.42",
+    buildNumber: "42",
+  });
+  assert.deepEqual(parseWindowsVersionParts("v0.3.0-preview.70000"), {
+    numeric: "0.3.0.65535",
+    buildNumber: "65535",
+  });
+});
+
+test("buildBundledPackageManifest honors versionOverride without mutating repository package.json", () => {
+  const repoPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  const { prodPkg } = buildBundledPackageManifest({
+    rootDir: REPO_ROOT,
+    versionOverride: "0.3.0-preview.99",
+  });
+  assert.equal(prodPkg.version, "0.3.0-preview.99");
+  const repoPkgAfter = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  assert.equal(repoPkgAfter.version, repoPkg.version);
+});
+
+test("scripts/pack-npm.js applies LOCALMCP_BUILD_VERSION only in temporary CLI package directory", () => {
+  const repoPkgBefore = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  const outDir = execFileSync(process.execPath, [path.join(REPO_ROOT, "scripts", "pack-npm.js")], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    windowsHide: true,
+    env: {
+      ...process.env,
+      LOCALMCP_BUILD_VERSION: "0.3.0-preview.123",
+    },
+  }).trim();
+  try {
+    assert.ok(outDir && existsSync(path.join(outDir, "package.json")), "Expected packed CLI directory");
+    const cliPkg = JSON.parse(readFileSync(path.join(outDir, "package.json"), "utf8"));
+    assert.equal(cliPkg.name, "localmcp-cli");
+    assert.equal(cliPkg.version, "0.3.0-preview.123");
+    const repoPkgAfter = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    assert.equal(repoPkgAfter.version, repoPkgBefore.version);
+  } finally {
+    if (outDir && existsSync(outDir)) {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag preview via OIDC, keep prerelease isolated, and avoid duplicate Android pushes", () => {
+  const previewWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "preview-release.yml"), "utf8");
+  const releaseWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8");
+  assert.match(previewWf, /^  workflow_call:/m);
+  assert.match(previewWf, /^  workflow_dispatch:/m);
+  assert.doesNotMatch(previewWf, /^  push:/m, "preview-release.yml should be invoked via release.yml on preview push to avoid duplicate runs");
+  assert.match(previewWf, /cancel-in-progress:\s*true/);
+  assert.match(previewWf, /contents:\s*write/);
+  assert.match(previewWf, /LocalMCP-android-preview\.apk/);
+  assert.match(previewWf, /LocalMCP-preview-win-x64\.msi/);
+  assert.match(previewWf, /LocalMCP-preview-win-x64-portable\.zip/);
+  assert.match(previewWf, /LocalMCP-preview-mac-arm64\.dmg/);
+  assert.match(previewWf, /LocalMCP-preview-mac-arm64\.zip/);
+  assert.match(previewWf, /SHA256SUMS-preview\.txt/);
+  assert.match(previewWf, /refs\/tags\/preview:refs\/tags\/preview/);
+  assert.match(previewWf, /--prerelease/);
+  assert.doesNotMatch(previewWf, /gh release (?:create|edit)[^\n]*--latest/);
+  assert.match(previewWf, /npx localmcp-cli@preview/);
+
+  assert.match(releaseWf, /branches:\s*\n\s*-\s*preview/);
+  assert.match(releaseWf, /uses:\s*\.\/\.github\/workflows\/preview-release\.yml/);
+  assert.match(releaseWf, /id-token:\s*write/);
+  assert.match(releaseWf, /npm publish "\$TGZ_PATH" --tag preview --provenance --access public/);
+  assert.match(releaseWf, /github\.ref != 'refs\/heads\/preview'/);
+
+  const androidWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "android-apk.yml"), "utf8");
+  assert.doesNotMatch(androidWf, /^  push:/m, "android-apk.yml should not duplicate push builds on preview");
+  assert.match(androidWf, /^  pull_request:/m);
+});

@@ -751,6 +751,7 @@ export class AcpTaskManager {
     acpArgs = [],
     executableOverride = "",
     env = null,
+    contextBlocks = null,
   }) {
     if (!this.hub?.store) {
       throw new Error("AcpTaskManager requires an AgentHub instance.");
@@ -1059,9 +1060,13 @@ export class AcpTaskManager {
         this.taskRuns.delete(taskId);
       };
       try {
+        const promptBlocks =
+          Array.isArray(contextBlocks) && contextBlocks.length > 0
+            ? contextBlocks
+            : [{ type: "text", text: String(prompt || "") }];
         const result = await entry.client.prompt({
           sessionId: acpSessionId,
-          prompt: [{ type: "text", text: String(prompt || "") }],
+          prompt: promptBlocks,
         });
         run.pendingPermission = null;
         run.pendingResolveFn = null;

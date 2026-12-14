@@ -8,10 +8,21 @@ import {
   UPLOAD_CONCURRENCY,
 } from "/assets/composer-attachments.js";
 import {
+  exportBlobUrlToNative,
+  isAndroidMobileShell,
+  isEmbeddedAndroidShell,
+  notifyMobileSystem,
+  openMobileConnectScreen,
+  readActiveMobileDevice,
+  syncMobileTheme,
+  triggerMobileHapticTick,
+} from "/assets/mobile-bridge.js";
+import {
   getUserMessageCollapseKey,
   shouldCollapseUserMessage,
 } from "/assets/user-message-collapse.js";
 import {
+  ANDROID_EDGE_GUARD_PX,
   ANDROID_PREVIEW_APK_URL,
   buildOpenInAppDeepLink,
   buildOpenInAppLaunchUrl,
@@ -53,6 +64,7 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
+import { installProtocolPasteInterceptor } from "/assets/protocol-paste.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
 import {
   enqueueToastItem,
@@ -83,6 +95,28 @@ import {
   renderTimelineRunningBarMarkup,
   resolveRunningPhaseInfo,
 } from "/assets/turn-timeline.js";
+import {
+  renderRoomScopeBarMarkup,
+  renderRoomsListSectionMarkup,
+} from "/assets/room-list-module.js";
+import {
+  renderRoomComposerMarkup,
+  renderRoomHeaderMarkup,
+  renderRoomTimelineMarkup,
+} from "/assets/room-timeline-module.js";
+import {
+  renderRoomModalsMarkup,
+  renderRoomRightPaneMarkup,
+} from "/assets/room-side-module.js";
+import {
+  renderAskUserQuestionCardMarkup,
+  renderDesktopLeftRailMarkup,
+  renderMobileAutomationTabMarkup,
+  renderMobileBottomNavMarkup,
+  renderMobileContactsTabMarkup,
+  renderMobileMeTabMarkup,
+  renderMobileQuickAddPopoverMarkup,
+} from "/assets/mobile-tabs-module.js";
 
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
@@ -153,6 +187,10 @@ const ICONS = {
   terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>`,
   plus: `<svg width="15" height="15" ${ICON_ATTR}><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`,
   monitor: `<svg width="15" height="15" ${ICON_ATTR}><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>`,
+  laptop: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"></path></svg>`,
+  smartphone: `<svg width="15" height="15" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
+  radio: `<svg width="14" height="14" ${ICON_ATTR}><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"></path><circle cx="12" cy="12" r="2"></circle><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"></path><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path></svg>`,
+  pencil: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path></svg>`,
   sun: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`,
   moon: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path></svg>`,
   back: `<svg width="15" height="15" ${ICON_ATTR}><polyline points="15 18 9 12 15 6"></polyline></svg>`,
@@ -208,6 +246,10 @@ const ICONS = {
   moreHorizontal: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg>`,
   activity: `<svg width="13" height="13" ${ICON_ATTR}><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>`,
   smartphone: `<svg width="14" height="14" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
+  messageSquare: `<svg width="15" height="15" ${ICON_ATTR}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`,
+  users: `<svg width="15" height="15" ${ICON_ATTR}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>`,
+  zap: `<svg width="15" height="15" ${ICON_ATTR}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>`,
+  user: `<svg width="15" height="15" ${ICON_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
   share: `<svg width="15" height="15" ${ICON_ATTR}><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>`,
   externalLink: `<svg width="14" height="14" ${ICON_ATTR}><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>`,
 };
@@ -582,6 +624,24 @@ const state = {
   serverLanguage: "auto",
   serverName: "",
   deviceId: "",
+  hostDeviceId: "",
+  activeDeviceId: "",
+  peersDevices: [],
+  peersSelf: null,
+  peersLoaded: false,
+  peersIsTempTunnel: false,
+  deviceSelectorOpen: false,
+  showPeersModal: false,
+  peersModalLoading: false,
+  peersDiscovery: { active: false, nearby: [], pendingRequests: [] },
+  peersInvitePerm: "full",
+  peersCopiedInvite: false,
+  peersCreatingInvite: false,
+  peersJoinInput: "",
+  peersJoining: false,
+  peersEditingId: "",
+  peersEditingAlias: "",
+  peersRequestedIds: new Set(),
   connectionMode: "tunnel",
   isLoopback: null,
   allowedRoots: [],
@@ -710,6 +770,8 @@ const state = {
   hasUnreadBelow: false,
   openedSessions: new Set(),
   optimisticMessagesBySession: new Map(),
+  pendingHandoffTargetBySession: new Map(),
+  rawSegmentViewBySession: new Map(),
   drawerTimelineLock: null,
   rightTabScrollByKey: new Map(),
   shellScrollById: new Map(),
@@ -762,6 +824,41 @@ const state = {
   shellCompletions: null,
   shellLoading: false,
   quoteText: "",
+  listScope: localStorage.getItem("lmcp_ui_list_scope") || "all",
+  rooms: [],
+  botTemplates: [],
+  activeRoomId: "",
+  activeRoomDetail: null,
+  roomRightTab: "nodes",
+  roomMasterMenuOpen: false,
+  roomMentionOpen: false,
+  roomMentionQuery: "",
+  mobileTab: (() => {
+    try {
+      const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
+      if (["messages", "contacts", "automation", "me"].includes(qTab)) return qTab;
+    } catch {}
+    return "messages";
+  })(),
+  highlightedQuestionId: (() => {
+    try {
+      return String(new URLSearchParams(window.location.search).get("questionId") || "").trim();
+    } catch {
+      return "";
+    }
+  })(),
+  mobileQuickAddOpen: false,
+  pendingQuestions: [],
+  pendingQuestionCount: 0,
+  questionDrafts: new Map(),
+  globalPolicy: null,
+  policyDraft: null,
+  allRoomsTriggers: new Map(),
+  roomDraftById: new Map(),
+  roomSending: false,
+  roomKilling: false,
+  roomModal: "",
+  returnToRoomId: "",
   showCreateModal: false,
   creating: false,
   createEngine: "",
@@ -1419,6 +1516,60 @@ function modelDisplayLabel(engine, modelId) {
   return prettifyModelId(clean);
 }
 
+function isQuotaOrRateLimitError(text) {
+  const s = String(text || "");
+  if (!s) return false;
+  return /\b429\b|rate.?limit|quota|exhausted|too many requests|insufficient_quota|overloaded|billing|credit|额度|配额|限流|超限/i.test(s);
+}
+
+function stripLeadingHandoffShortcutUi(text) {
+  const raw = String(text || "");
+  const m = raw.match(/^\s*(?:↪\s*)?@handoff\/([a-zA-Z0-9_-]{6,32})\s*(?:\r?\n|$)/i);
+  if (!m) return { shortId: "", text: raw };
+  return { shortId: m[1], text: raw.slice(m[0].length) };
+}
+
+function getCrossEngineHandoffCandidates(currentEngine) {
+  const cur = String(currentEngine || "").trim().toLowerCase();
+  const list = Array.isArray(state?.engines) ? state.engines : [];
+  const seen = new Set();
+  const out = [];
+  for (const e of list) {
+    const eng = String(e?.engine || "").trim().toLowerCase();
+    if (!eng || eng === cur || seen.has(eng)) continue;
+    if (!e.available) continue;
+    seen.add(eng);
+    const cat = typeof resolveEngineCatalog === "function" ? resolveEngineCatalog(eng) : null;
+    const defaultModel = String(cat?.defaultModel || "").trim();
+    const defaultModelLabel =
+      defaultModel && typeof modelDisplayLabel === "function" ? modelDisplayLabel(eng, defaultModel) : defaultModel;
+    let quotaPct = "";
+    try {
+      const q = typeof resolveEngineQuotaSummary === "function" ? resolveEngineQuotaSummary(eng, null) : null;
+      if (q && q.primaryPct !== null && q.primaryPct !== undefined) {
+        quotaPct = `${q.primaryPct}%`;
+      }
+    } catch {}
+    out.push({
+      engine: eng,
+      label: typeof engineLabel === "function" ? engineLabel(eng) : eng,
+      defaultModel,
+      defaultModelLabel,
+      quotaPct,
+    });
+  }
+  return out;
+}
+
+function getPendingHandoffTarget(detail) {
+  const sid = String(detail?.id || "");
+  if (!sid) return null;
+  const target = state?.pendingHandoffTargetBySession?.get?.(sid);
+  if (!target || !target.engine) return null;
+  if (String(target.engine).toLowerCase() === String(detail?.engine || "").toLowerCase()) return null;
+  return target;
+}
+
 function resolveComposerModelState(detail) {
   const eng = detail?.engine || "";
   const cat = resolveEngineCatalog(eng);
@@ -1721,8 +1872,9 @@ function applyTheme(theme, { persist = true } = {}) {
   root.style.colorScheme = dark ? "dark" : "light";
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute("content", dark ? "#151412" : "#ffffff");
+    metaTheme.setAttribute("content", dark ? "#111110" : "#f5f4f1");
   }
+  syncMobileTheme(mode, dark);
   return dark;
 }
 
@@ -2584,6 +2736,60 @@ async function runActiveLinkProbe() {
   }
 }
 
+const PEER_UI_BYPASS_PREFIXES = [
+  "/api/ui/login",
+  "/api/ui/logout",
+  "/api/ui/session",
+  "/api/ui/session-check",
+  "/api/ui/ws-ticket",
+  "/api/ui/peers",
+  "/api/ui/ping",
+];
+
+function isRemoteDeviceSelected() {
+  const active = String(state.activeDeviceId || "").trim();
+  const host = String(state.hostDeviceId || "").trim();
+  return Boolean(active && host && active !== host);
+}
+
+function getActiveDeviceRecord() {
+  const list = Array.isArray(state.peersDevices) ? state.peersDevices : [];
+  if (list.length === 0) return null;
+  const activeId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
+  return list.find((d) => d.deviceId === activeId) || list.find((d) => d.isSelf) || list[0] || null;
+}
+
+function hasMultiDeviceSwitcher() {
+  return Array.isArray(state.peersDevices) && state.peersDevices.length >= 2;
+}
+
+function toActiveDeviceUiUrl(rawUrl) {
+  const input = String(rawUrl || "");
+  if (!input || !isRemoteDeviceSelected()) return input;
+  const peerId = encodeURIComponent(String(state.activeDeviceId).trim());
+  if (/^wss?:\/\//i.test(input)) {
+    try {
+      const u = new URL(input);
+      if (u.pathname === "/api/ui/ws") {
+        u.pathname = `/api/peers/${peerId}/ui/ws`;
+        return u.toString();
+      }
+    } catch {}
+    return input;
+  }
+  if (!input.startsWith("/api/ui/")) return input;
+  const pathOnly = input.split("?")[0];
+  if (PEER_UI_BYPASS_PREFIXES.includes(pathOnly)) return input;
+  return `/api/peers/${peerId}/ui${input.slice("/api/ui".length)}`;
+}
+
+function renderPlatformSvgIcon(platform) {
+  const clean = String(platform || "").trim().toLowerCase();
+  if (clean === "darwin" || clean === "mac" || clean === "macos") return ICONS.laptop;
+  if (clean === "android" || clean === "ios" || clean === "mobile") return ICONS.smartphone;
+  return ICONS.monitor;
+}
+
 let mobileRenewedTokenState = { baseUrl: "", bridgeRawToken: "", token: "", expiresAt: 0 };
 
 function getMobileBridge() {
@@ -2889,8 +3095,9 @@ function resolveP2pRpcRequest(url, options = {}) {
 }
 
 async function apiFetch(url, options = {}) {
+  const targetUrl = toActiveDeviceUiUrl(url);
   const t0 = nowPerfMs();
-  const p2pRpc = resolveP2pRpcRequest(url, options);
+  const p2pRpc = resolveP2pRpcRequest(targetUrl, options);
   if (p2pRpc) {
     try {
       const rpcRes = await liveP2p.sendRpc(p2pRpc.rpcMethod, p2pRpc.params, { timeoutMs: 4000 });
@@ -2914,7 +3121,7 @@ async function apiFetch(url, options = {}) {
   }
   let res;
   try {
-    res = await unifiedFetch(url, options);
+    res = await unifiedFetch(targetUrl, options);
   } catch (err) {
     if (err?.name !== "AbortError") {
       recordNetworkFailure();
@@ -2966,8 +3173,19 @@ function formatTokensCompact(n) {
   return String(num);
 }
 
+function parseDeviceRootFromPathname(pathname) {
+  const clean = String(pathname || "").replace(/\/+$/, "");
+  const m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
+  if (!m) return "";
+  try {
+    return decodeURIComponent(m[1]).trim();
+  } catch {
+    return String(m[1] || "").trim();
+  }
+}
+
 function buildChatBasePath() {
-  const devId = String(state.deviceId || "").trim();
+  const devId = String(state.activeDeviceId || state.deviceId || state.hostDeviceId || "").trim();
   return devId ? `/remote/chat/${encodeURIComponent(devId)}` : "/remote/chat";
 }
 
@@ -2976,11 +3194,12 @@ function canonicalizeChatBaseUrl() {
   if (parseRouteFromPathname(window.location.pathname)) return;
   const curState = window.history.state;
   const needsStateInit = !curState || typeof curState !== "object" || (!curState.lmcpList && !curState.lmcpDetail);
-  const needsPathFix = Boolean(state.deviceId && window.location.pathname !== targetBase);
+  const activeDev = String(state.activeDeviceId || state.deviceId || "").trim();
+  const needsPathFix = Boolean(activeDev && window.location.pathname !== targetBase);
   if (!needsStateInit && !needsPathFix) return;
   try {
     const nextState = curState && typeof curState === "object" && (curState.lmcpList || curState.lmcpDetail) ? curState : { lmcpList: true };
-    const nextPath = state.deviceId ? targetBase : window.location.pathname;
+    const nextPath = activeDev ? targetBase : window.location.pathname;
     window.history.replaceState(nextState, "", nextPath + window.location.search);
   } catch {}
 }
@@ -3057,7 +3276,9 @@ function hasAnyOpenModal() {
       state.showPermsModal ||
       state.showQuotaModal ||
       state.showEnvSecretModal ||
+      state.showPeersModal ||
       state.showAppInstallModal ||
+      state.roomModal ||
       state.filesDeleteModal ||
       state.lightboxImage ||
       state.shareModal
@@ -3065,7 +3286,15 @@ function hasAnyOpenModal() {
 }
 
 function hasAnyOpenMenu() {
-  return Boolean(state.mobileTopMenuOpen || state.rttPopoverOpen || state.ringPopoverOpen || state.openCombo);
+  return Boolean(
+    state.mobileTopMenuOpen ||
+      state.rttPopoverOpen ||
+      state.ringPopoverOpen ||
+      state.openCombo ||
+      state.deviceSelectorOpen ||
+      state.roomMasterMenuOpen ||
+      state.roomMentionOpen
+  );
 }
 
 function closeAllTransientMenus({ patch = true } = {}) {
@@ -3085,11 +3314,12 @@ function closeAllTransientMenus({ patch = true } = {}) {
     state.ringPopoverPinned = false;
     if (patch) patchRingWrapOnly({ skipHistorySync: true });
   }
-  if (state.mobileTopMenuOpen) {
+  const staleTopMenuEl = patch ? document.querySelector(".topbar-more-popover") : null;
+  if (state.mobileTopMenuOpen || staleTopMenuEl) {
     changed = true;
     state.mobileTopMenuOpen = false;
     if (patch) {
-      const menuEl = document.querySelector(".topbar-more-popover");
+      const menuEl = staleTopMenuEl || document.querySelector(".topbar-more-popover");
       if (menuEl) menuEl.remove();
       const menuBtn = document.querySelector('[data-action="toggle-topbar-menu"]');
       if (menuBtn) {
@@ -3106,21 +3336,38 @@ function closeAllTransientMenus({ patch = true } = {}) {
       for (const pop of document.querySelectorAll("#rtt-popover")) pop.remove();
     }
   }
+  if (state.deviceSelectorOpen) {
+    changed = true;
+    state.deviceSelectorOpen = false;
+    if (patch) patchDeviceSwitcherOnly();
+  }
+  if (state.roomMasterMenuOpen || state.roomMentionOpen) {
+    changed = true;
+    state.roomMasterMenuOpen = false;
+    state.roomMentionOpen = false;
+    if (patch) patchDetailPaneOnly({ skipHistorySync: true });
+  }
   return changed;
 }
 
 function closeActiveModal({ patch = true } = {}) {
   if (state.filesDeleteModal?.deleting || state.shareModal?.busy) return false;
   if (!hasAnyOpenModal()) return false;
+  const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
   state.showProjectModal = false;
   state.showPermsModal = false;
   state.showQuotaModal = false;
+  state.showPeersModal = false;
   state.showAppInstallModal = false;
+  state.roomModal = "";
   state.filesDeleteModal = null;
   state.lightboxImage = null;
   state.shareModal = null;
   closeEnvSecretModalState();
+  if (wasPeersOpen) {
+    stopWebPeersDiscoveryLoop();
+  }
   if (patch) render({ skipHistorySync: true });
   return true;
 }
@@ -3152,6 +3399,16 @@ function closeActiveDrawer({ patch = true } = {}) {
 }
 
 function getActiveReturnSession() {
+  if (state.activeRoomId && state.activeRoomDetail?.room) {
+    const r = state.activeRoomDetail.room;
+    return {
+      id: r.id,
+      title: r.title || r.id,
+      engine: "room",
+      status: r.runningCount > 0 ? "running" : r.status || "ready",
+      isRoom: true,
+    };
+  }
   const sid = String(state.selectedId || "").trim();
   if (!sid || state.hiddenSessionIds.has(sid)) return null;
   if (state.activeDetail && state.activeDetail.id === sid) return state.activeDetail;
@@ -3438,6 +3695,48 @@ const mobileHistory = createMobileHistoryController({
   },
 });
 
+let bootedMobileOrigin = "";
+
+async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
+  const cleanId = String(nextDeviceId || "").trim();
+  stopLiveTransport();
+  abortOlderLoad();
+  listLoadSeq += 1;
+  detailLoadSeq += 1;
+  detailCache.clear();
+  markdownHtmlCache.clear();
+  wkDisposeMedia(state.openFile);
+  mobileRenewedTokenState = { baseUrl: "", bridgeRawToken: "", token: "", expiresAt: 0 };
+
+  state.hostDeviceId = "";
+  state.activeDeviceId = cleanId;
+  state.deviceId = cleanId;
+  state.peersDevices = [];
+  state.selectedId = "";
+  state.activeDetail = null;
+  state.mobileDetailOpen = false;
+  state.enteredDetailFromList = false;
+  state.sessions = [];
+  state.projects = [];
+  state.engines = [];
+  state.skills = [];
+  state.skillsLoaded = false;
+  state.quotaData = null;
+  state.pagedSessions.clear();
+  state.anchoredProjectOrder = [];
+  state.listLoading = true;
+  render({ skipHistorySync: true });
+
+  await refreshWebPeers({ silent: true, renderAfter: false });
+  await loadCockpitData({ initial: true });
+  state.listLoading = false;
+  render({ skipHistorySync: true });
+  startLiveTransport();
+  if (state.rightPanelOpen) {
+    void syncRightPanelForSession({ force: true, reloadFiles: true });
+  }
+}
+
 async function openRemoteChatByUrlOrTarget(rawTarget) {
   const parsed = parseRemoteChatDeepLink(rawTarget);
   if (!parsed) return false;
@@ -3454,6 +3753,23 @@ async function openRemoteChatByUrlOrTarget(rawTarget) {
           }
         : state.pendingRoute;
     return true;
+  }
+
+  if (isEmbeddedAndroidShell()) {
+    const curNativeBase = getMobileApiBaseUrl();
+    if (curNativeBase && curNativeBase !== bootedMobileOrigin) {
+      bootedMobileOrigin = curNativeBase;
+      await resetWorkbenchForNativeOriginSwitch(parsed.deviceId || "");
+    }
+  }
+
+  const curDevId = String(state.activeDeviceId || state.hostDeviceId || state.deviceId || "").trim();
+  if (
+    parsed.deviceId &&
+    parsed.deviceId !== curDevId &&
+    (state.peersDevices || []).some((d) => d.deviceId === parsed.deviceId)
+  ) {
+    await switchActiveDevice(parsed.deviceId);
   }
 
   if (parsed.engine && parsed.sessionId) {
@@ -3622,8 +3938,273 @@ function renderMobileAppHandoffBarMarkup() {
   `;
 }
 
+function readInitialNativeAppUpdateState() {
+  try {
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.getAppUpdateStateJson === "function") {
+      const raw = String(bridge.getAppUpdateStateJson() || "").trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+let nativeAppUpdateState = readInitialNativeAppUpdateState();
+let lastNativeUpdateToastKey = "";
+
+function formatAppUpdateBytes(rawBytes) {
+  const bytes = Number(rawBytes || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function hasNativeAppUpdateAvailable(upd = nativeAppUpdateState) {
+  if (!upd || typeof upd !== "object") return false;
+  const st = String(upd.status || "");
+  if (st === "available" || st === "downloading" || st === "verifying" || st === "permission_required" || st === "installing") {
+    return true;
+  }
+  return Number(upd.latestVersionCode || 0) > Number(upd.currentVersionCode || 0) && st !== "idle";
+}
+
+function shouldShowMobileAppUpdateBanner(upd = nativeAppUpdateState) {
+  if (!isEmbeddedAndroidShell() || !upd || typeof upd !== "object") return false;
+  const st = String(upd.status || "idle");
+  if (st === "available") return !upd.dismissed;
+  if (st === "downloading" || st === "verifying" || st === "permission_required" || st === "installing") {
+    return true;
+  }
+  if (st === "error") {
+    const code = String(upd.errorCode || "");
+    return code === "sha256_mismatch" || code === "download_failed";
+  }
+  return false;
+}
+
+function renderMobileAppUpdateBannerMarkup() {
+  if (!shouldShowMobileAppUpdateBanner()) return "";
+  const upd = nativeAppUpdateState;
+  const wb = wbCopy();
+  const st = String(upd.status || "idle");
+  const sizeText = formatAppUpdateBytes(upd.sizeBytes);
+  const dlText = formatAppUpdateBytes(upd.downloadedBytes);
+  const pct = Math.max(0, Math.min(100, Number(upd.progress || 0)));
+  let label = "";
+  let isError = false;
+  let showAction = false;
+  let showClose = false;
+  let showProgress = false;
+
+  if (st === "available") {
+    const verSuffix = sizeText ? ` (${sizeText})` : upd.latestVersionName ? ` (v${upd.latestVersionName})` : "";
+    label = `${wb.appUpdateAvailable || "Update available"}${verSuffix}`;
+    showAction = true;
+    showClose = true;
+  } else if (st === "downloading") {
+    const detail = sizeText && dlText ? ` (${dlText}/${sizeText})` : "";
+    label = `${wb.appUpdateDownloading || "Downloading"} ${pct}%${detail}`;
+    showProgress = true;
+  } else if (st === "verifying") {
+    label = wb.appUpdateVerifying || "Verifying SHA-256...";
+    showProgress = true;
+  } else if (st === "permission_required") {
+    label = wb.appUpdatePermRequired || "Allow unknown app installs, then return to continue";
+    showClose = true;
+  } else if (st === "installing") {
+    label = wb.appUpdateInstalling || "Opening installer...";
+    showAction = true;
+    showClose = true;
+  } else if (st === "error") {
+    isError = true;
+    label =
+      upd.errorCode === "sha256_mismatch"
+        ? wb.appUpdateShaMismatch || "APK SHA-256 mismatch; file deleted"
+        : wb.appUpdateFailed || "Update failed; tap to retry";
+    showAction = Number(upd.latestVersionCode || 0) > Number(upd.currentVersionCode || 0);
+    showClose = true;
+  }
+
+  return `
+    <div class="mobile-app-update-bar${isError ? " is-error" : ""}" role="status" aria-live="polite">
+      <div class="mobile-app-update-main">
+        ${ICONS.download}
+        <span class="mobile-app-update-text">${esc(label)}</span>
+      </div>
+      <div class="mobile-app-update-ops">
+        ${
+          showAction
+            ? `<button type="button" class="btn btn-gold mobile-app-update-cta" data-action="start-app-update">${esc(wb.appUpdateNow || "Update")}</button>`
+            : ""
+        }
+        ${
+          showClose
+            ? `<button type="button" class="btn btn-icon mobile-app-update-close" data-action="dismiss-app-update" aria-label="${esc(UI_COPY.actions?.close || "Close")}">${ICONS.close}</button>`
+            : ""
+        }
+      </div>
+      ${showProgress ? `<div class="mobile-app-update-progress" style="width:${st === "verifying" ? 100 : pct}%"></div>` : ""}
+    </div>
+  `;
+}
+
+function renderMobileMoreUpdateItemsMarkup() {
+  if (!isEmbeddedAndroidShell()) return "";
+  const wb = wbCopy();
+  const upd = nativeAppUpdateState || readInitialNativeAppUpdateState() || {};
+  const bridge = getMobileBridge();
+  const st = String(upd.status || "idle");
+  const curVer =
+    String(upd.currentVersionName || "").trim() ||
+    (bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "") : "");
+  const channel =
+    String(upd.channel || "").trim() ||
+    (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "preview") : "preview");
+  const isAvailable =
+    Number(upd.latestVersionCode || 0) > Number(upd.currentVersionCode || 0) &&
+    (st === "available" || st === "installing" || st === "permission_required" || st === "error");
+  const isBusy = st === "checking" || st === "downloading" || st === "verifying";
+  const sizeText = formatAppUpdateBytes(upd.sizeBytes);
+  const actionName = isAvailable ? "start-app-update" : "check-app-update";
+  const mainLabel = isAvailable
+    ? `${wb.appUpdateNow || "Update"}${sizeText ? ` (${sizeText})` : ""}`
+    : st === "downloading"
+      ? `${wb.appUpdateDownloading || "Downloading"} ${Math.max(0, Math.min(100, Number(upd.progress || 0)))}%`
+      : st === "verifying"
+        ? wb.appUpdateVerifying || "Verifying SHA-256..."
+        : st === "checking"
+          ? wb.appUpdateChecking || "Checking..."
+          : wb.appUpdateCheck || "Check for Updates";
+  const metaLabel = isAvailable
+    ? `v${upd.latestVersionName || ""}`
+    : curVer
+      ? `v${curVer}`
+      : "";
+  const channelLabel =
+    channel === "stable" ? wb.appUpdateChannelStable || "Stable" : wb.appUpdateChannelPreview || "Preview";
+
+  return `
+    <button type="button" class="topbar-more-item${isAvailable ? " is-update-ready" : ""}" data-action="${actionName}"${isBusy ? " disabled" : ""}>
+      <span class="topbar-more-item-main">${ICONS.download}<span>${esc(mainLabel)}</span></span>
+      ${metaLabel ? `<span class="topbar-more-item-meta">${esc(metaLabel)}</span>` : ""}
+    </button>
+    <button type="button" class="topbar-more-item" data-action="toggle-app-update-channel"${isBusy ? " disabled" : ""}>
+      <span class="topbar-more-item-main">${ICONS.gitBranch}<span>${esc(wb.appUpdateChannelLabel || "Update Channel")}</span></span>
+      <span class="topbar-more-item-meta">${esc(channelLabel)}</span>
+    </button>
+  `;
+}
+
+function patchMobileAppUpdateSlot() {
+  if (typeof document === "undefined") return;
+  const slot = document.getElementById("mobile-app-update-slot");
+  if (slot) {
+    slot.innerHTML = renderMobileAppUpdateBannerMarkup();
+  }
+  const moreSlot = document.getElementById("topbar-more-update-slot");
+  if (moreSlot) {
+    moreSlot.innerHTML = renderMobileMoreUpdateItemsMarkup();
+  }
+  const moreBtn = document.querySelector(".topbar-more-btn");
+  if (moreBtn) {
+    moreBtn.classList.toggle("has-update-dot", Boolean(isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable()));
+  }
+}
+
+function applyNativeAppUpdateState(rawInput) {
+  let parsed = null;
+  if (rawInput && typeof rawInput === "object") {
+    parsed = rawInput;
+  } else {
+    try {
+      parsed = JSON.parse(String(rawInput || ""));
+    } catch {
+      return;
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return;
+  nativeAppUpdateState = parsed;
+  patchMobileAppUpdateSlot();
+
+  const wb = wbCopy();
+  const st = String(parsed.status || "");
+  const toastKey = `${st}:${parsed.channel || ""}:${parsed.latestVersionCode || 0}:${parsed.errorCode || ""}:${parsed.manual ? 1 : 0}`;
+  if (toastKey === lastNativeUpdateToastKey) return;
+
+  if (st === "up_to_date" && parsed.manual) {
+    lastNativeUpdateToastKey = toastKey;
+    pushToast(wb.appUpdateUpToDate || "Already up to date");
+  } else if (st === "permission_required") {
+    lastNativeUpdateToastKey = toastKey;
+    pushToast(wb.appUpdatePermRequired || "Allow unknown app installs, then return to continue");
+  } else if (st === "error") {
+    const code = String(parsed.errorCode || "");
+    if (code === "sha256_mismatch") {
+      lastNativeUpdateToastKey = toastKey;
+      pushToast(wb.appUpdateShaMismatch || "APK SHA-256 mismatch; file deleted", "error");
+    } else if (code === "not_found" && parsed.manual) {
+      lastNativeUpdateToastKey = toastKey;
+      pushToast(wb.appUpdateChannelEmpty || "No release available in this channel yet", "error");
+    } else if (parsed.manual || code === "download_failed") {
+      lastNativeUpdateToastKey = toastKey;
+      pushToast(wb.appUpdateFailed || "Update failed; tap to retry", "error");
+    }
+  }
+}
+
 if (typeof window !== "undefined") {
+  window.__lmcpHandleNativeBack = () => {
+    if (hasAnyOpenMenu() && closeAllTransientMenus({ patch: true })) {
+      triggerMobileHapticTick();
+      mobileHistory.scheduleSync();
+      return true;
+    }
+    if (hasAnyOpenModal()) {
+      if (state.filesDeleteModal?.deleting) {
+        triggerMobileHapticTick();
+        return true;
+      }
+      if (closeActiveModal({ patch: true })) {
+        triggerMobileHapticTick();
+        mobileHistory.scheduleSync();
+        return true;
+      }
+    }
+    if (closeActiveDrawer({ patch: true })) {
+      triggerMobileHapticTick();
+      mobileHistory.scheduleSync();
+      return true;
+    }
+    if (isPhoneViewport() && state.mobileDetailOpen) {
+      enterBackToListState({ useRender: false });
+      triggerMobileHapticTick();
+      return true;
+    }
+    return false;
+  };
+  window.__lmcpOpenConnectScreen = (reason = "") => openMobileConnectScreen(reason);
+  window.__lmcpExportBlobToNative = (blobUrl, fileName, mimeType) =>
+    exportBlobUrlToNative(blobUrl, fileName, mimeType);
+  window.__lmcpOpenSessionById = async (sid) => {
+    const cleanSid = String(sid || "").trim();
+    if (!cleanSid) return false;
+    const found = (state.sessions || []).find((s) => s.id === cleanSid);
+    if (!found) return false;
+    state.selectedId = found.id;
+    state.mobileDetailOpen = true;
+    state.enteredDetailFromList = true;
+    syncSessionUrl(found, { replace: false });
+    render({ skipHistorySync: true });
+    syncLiveSubscription();
+    await fetchSessionDetail(found.id, { silent: false });
+    render({ skipHistorySync: true });
+    return true;
+  };
   window.__lmcpOpenRemoteChatUrl = (rawTarget) => openRemoteChatByUrlOrTarget(rawTarget);
+  window.__lmcpOnAppUpdateState = (rawState) => applyNativeAppUpdateState(rawState);
 }
 
 function matchSessionForRoute(route, sessions) {
@@ -3949,6 +4530,7 @@ function bindMobileViewportEngine() {
     }
     const nativeInsets = document.documentElement.classList.contains("is-native-insets");
     const isInputFocused = Boolean(document.activeElement?.matches(inputSelector));
+    document.documentElement.classList.toggle("is-mobile-keyboard-open", Boolean(isInputFocused && isPhoneViewport()));
     if (!isInputFocused) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
@@ -4204,7 +4786,8 @@ function bindMobileSwipeGestureEngine() {
       const startX = Number(touch.clientX);
       const startY = Number(touch.clientY);
       const vw = window.innerWidth || document.documentElement.clientWidth || 390;
-      if (isPointInIosEdgeHotZone(startX, vw, IOS_EDGE_GUARD_PX)) return;
+      const edgeGuardPx = isAndroidMobileShell() ? ANDROID_EDGE_GUARD_PX : IOS_EDGE_GUARD_PX;
+      if (isPointInIosEdgeHotZone(startX, vw, edgeGuardPx)) return;
 
       const shell = document.getElementById("cockpit-shell");
       if (isSwipeBlockedTarget(e.target, { rootEl: shell, mode: "hard" })) return;
@@ -4256,6 +4839,10 @@ function bindMobileSwipeGestureEngine() {
         }
         const shell = document.getElementById("cockpit-shell");
         if (isSwipeBlockedTarget(activeGesture.target, { rootEl: shell, direction: axis })) {
+          activeGesture.lock = "vertical";
+          return;
+        }
+        if (isPhoneViewport() && !state.mobileDetailOpen && state.mobileTab !== "messages") {
           activeGesture.lock = "vertical";
           return;
         }
@@ -4539,11 +5126,55 @@ async function bootstrap() {
   bindSelectionQuoteEngine();
   bindVisibilitySyncEngine();
   installUiVersionWatcher();
+  const protocolInterceptor = installProtocolPasteInterceptor({
+    root: document,
+    win: window,
+    getCopy: () => UI_COPY.protocolPair,
+    onToast: pushToast,
+    joinEndpoint: "/api/peers/join",
+  });
 
-  state.pendingRoute = parseRouteFromPathname(window.location.pathname);
+  if (isEmbeddedAndroidShell()) {
+    const activeMobile = readActiveMobileDevice();
+    if (!activeMobile || !activeMobile.origin) {
+      openMobileConnectScreen("no_device");
+      return;
+    }
+    bootedMobileOrigin = activeMobile.origin;
+  }
+
+  let initialNativeRoute = null;
+  try {
+    const bridge = getMobileBridge();
+    const rawNativeRoute =
+      bridge && typeof bridge.consumePendingRouteJson === "function"
+        ? String(bridge.consumePendingRouteJson() || "").trim()
+        : "";
+    if (rawNativeRoute) {
+      initialNativeRoute = parseRemoteChatDeepLink(rawNativeRoute);
+    }
+  } catch {}
+
+  const parsedPathnameRoute = parseRouteFromPathname(window.location.pathname);
+  state.pendingRoute =
+    initialNativeRoute && initialNativeRoute.engine && initialNativeRoute.sessionId
+      ? {
+          ...(initialNativeRoute.deviceId ? { deviceId: initialNativeRoute.deviceId } : {}),
+          engine: initialNativeRoute.engine,
+          sessionId: initialNativeRoute.sessionId,
+        }
+      : parsedPathnameRoute;
+  const routeDeviceId =
+    state.pendingRoute?.deviceId ||
+    initialNativeRoute?.deviceId ||
+    parseDeviceRootFromPathname(window.location.pathname);
+  if (routeDeviceId) {
+    state.activeDeviceId = routeDeviceId;
+  }
   if (state.pendingRoute?.engine && state.pendingRoute?.sessionId) {
     state.selectedId = `${state.pendingRoute.engine}:${state.pendingRoute.sessionId}`;
     state.mobileDetailOpen = true;
+    state.stickyBottom = true;
   }
 
   const urlSecret = extractUrlSecret();
@@ -4558,10 +5189,12 @@ async function bootstrap() {
     }
   }
 
+  await refreshWebPeers({ silent: true, renderAfter: false });
   const loaded = await loadCockpitData({ initial: true });
-  if (!loaded) {
+  if (!loaded && !isRemoteDeviceSelected()) {
     return;
   }
+  state.authenticated = true;
   state.booting = false;
   render();
   if (state.rightPanelOpen) {
@@ -4622,6 +5255,17 @@ async function bootstrap() {
     window.__lmcpPendingRemoteChatUrl = null;
     void openRemoteChatByUrlOrTarget(queuedTarget);
   }
+  try {
+    const joinSearch = new URLSearchParams(window.location.search);
+    const joinRaw = (joinSearch.get("join") || "").trim();
+    if (joinRaw) {
+      joinSearch.delete("join");
+      const nextSearch = joinSearch.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash || ""}`;
+      window.history?.replaceState?.(null, "", nextUrl);
+      protocolInterceptor?.promptJoin?.(joinRaw, { trigger: "web-join" });
+    }
+  } catch {}
 }
 
 function scheduleInitialTopPrefetch() {
@@ -4874,8 +5518,18 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
 
   state.authenticated = true;
-  state.serverName = boot.data.serverName || "";
-  if (boot.data.deviceId !== undefined) state.deviceId = boot.data.deviceId || "";
+  if (!isRemoteDeviceSelected()) {
+    state.hostDeviceId = boot.data.deviceId || state.hostDeviceId;
+    if (!state.activeDeviceId && state.hostDeviceId) {
+      state.activeDeviceId = state.hostDeviceId;
+    }
+  }
+  const activePeerMeta = getActiveDeviceRecord();
+  state.serverName =
+    (isRemoteDeviceSelected() && (activePeerMeta?.alias || activePeerMeta?.name)) ||
+    boot.data.serverName ||
+    "";
+  if (boot.data.deviceId !== undefined) state.deviceId = boot.data.deviceId || state.activeDeviceId || "";
   state.connectionMode = boot.data.connectionMode || "tunnel";
   state.isLoopback = typeof boot.data.isLoopback === "boolean" ? boot.data.isLoopback : null;
   if (typeof boot.data.linkRoute === "string") {
@@ -4908,6 +5562,16 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     void refreshModelsCatalog({ refresh: false });
   }
   state.projects = boot.data.projects || [];
+  if (Array.isArray(boot.data.rooms)) state.rooms = boot.data.rooms;
+  if (Array.isArray(boot.data.botTemplates)) state.botTemplates = boot.data.botTemplates;
+  if (Array.isArray(boot.data.pendingQuestions)) state.pendingQuestions = boot.data.pendingQuestions;
+  if (boot.data.pendingQuestionCount !== undefined) {
+    state.pendingQuestionCount = Number(boot.data.pendingQuestionCount || 0);
+  }
+  if (boot.data.globalPolicy) state.globalPolicy = boot.data.globalPolicy;
+  if (initial && state.mobileTab === "automation") {
+    void loadAllRoomTriggersForAutomation();
+  }
   state.stats = boot.data.stats || null;
   state.hasMore = Boolean(boot.data.hasMore);
   state.nextOffset = Number(boot.data.nextOffset ?? (boot.data.sessions || []).length);
@@ -5338,6 +6002,10 @@ async function fetchSessionDetail(sessionId, opts = {}) {
   try {
     const qs = new URLSearchParams({ detail: sessionId, limit: String(limit) });
     if (knownVersion) qs.set("version", knownVersion);
+    const wantRawSegment = Boolean(
+      (typeof opts === "object" && opts.rawSegment) || state.rawSegmentViewBySession.has(sessionId)
+    );
+    if (wantRawSegment) qs.set("rawSegment", "1");
     const detail = await apiFetch(`/api/ui/sessions?${qs.toString()}`, {
       signal: ctl.signal,
     });
@@ -5644,6 +6312,14 @@ async function selectSessionById(id) {
   state.showDetailSkeleton = "";
 
   state.selectedId = id;
+  if (!state._keepingReturnToRoom) {
+    state.returnToRoomId = "";
+  }
+  state._keepingReturnToRoom = false;
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
+  state.roomMasterMenuOpen = false;
+  state.roomMentionOpen = false;
   state.openedSessions.add(id);
   state.hasUnreadBelow = false;
   state.tabletDrawerOpen = false;
@@ -5900,7 +6576,11 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
   if (res.ok) {
     const nextCwd = res.data.cwd || cwd;
     const nextSub = res.data.relPath || "";
-    const nextEntries = Array.isArray(res.data.entries) ? res.data.entries : [];
+    const nextEntries = (Array.isArray(res.data.entries) ? res.data.entries : []).map((ent) => ({
+      ...ent,
+      ...(ent?.downloadUrl ? { downloadUrl: resolveApiUrl(toActiveDeviceUiUrl(ent.downloadUrl)) } : {}),
+      ...(ent?.previewUrl ? { previewUrl: toActiveDeviceUiUrl(ent.previewUrl) } : {}),
+    }));
     state.filesCwd = nextCwd;
     state.filesSub = nextSub;
     state.filesEntries = nextEntries;
@@ -6299,7 +6979,7 @@ async function handleComposerFiles(fileList, sid) {
         "X-Attachment-Name": encodeURIComponent(nextName),
       };
       if (sessionCwd) headers["X-Workspace-Cwd"] = encodeURIComponent(sessionCwd);
-      const resp = await unifiedFetch(`/api/ui/attachments/upload?${qs.toString()}`, {
+      const resp = await unifiedFetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
         method: "POST",
         headers,
         body: uploadFile,
@@ -6309,11 +6989,14 @@ async function handleComposerFiles(fileList, sid) {
       if (!resp.ok || !data?.ok || !data?.attachment?.id) {
         throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
       }
+      const nextAtt = { ...data.attachment };
+      if (nextAtt.previewUrl) nextAtt.previewUrl = toActiveDeviceUiUrl(nextAtt.previewUrl);
+      if (nextAtt.url) nextAtt.url = toActiveDeviceUiUrl(nextAtt.url);
       updateJobItem(localId, (item) => ({
         ...item,
-        ...data.attachment,
+        ...nextAtt,
         localPreviewUrl,
-        previewUrl: localPreviewUrl || data.attachment.previewUrl,
+        previewUrl: localPreviewUrl || nextAtt.previewUrl,
         uploading: false,
       }));
     } catch (err) {
@@ -6596,7 +7279,14 @@ async function openWorkspaceFile(
     }
     state.openFileHighlight =
       resolvedLine > 0 ? { line: resolvedLine, endLine: resolvedEndLine, scrollOnce: true } : null;
-    state.openFile = { ...res.data, routeKind, relPath: derivedRel };
+    state.openFile = {
+      ...res.data,
+      ...(res.data.downloadUrl ? { downloadUrl: resolveApiUrl(toActiveDeviceUiUrl(res.data.downloadUrl)) } : {}),
+      ...(res.data.previewUrl ? { previewUrl: toActiveDeviceUiUrl(res.data.previewUrl) } : {}),
+      ...(res.data.rawUrl ? { rawUrl: toActiveDeviceUiUrl(res.data.rawUrl) } : {}),
+      routeKind,
+      relPath: derivedRel,
+    };
     state.fileDraft = res.data.kind === "text" && !isPartial ? String(res.data.content || "") : "";
     if (startEditing && res.data.kind === "text" && res.data.editable && !isPartial) {
       state.fileEditing = true;
@@ -7506,6 +8196,32 @@ function bindVisibilitySyncEngine() {
     }
     patchNetworkStatusPill();
   });
+  window.addEventListener("localmcp:app-resume", () => {
+    if (!state.authenticated || state.booting) return;
+    state.netStats.online = true;
+    state.netStats.consecutiveFailures = 0;
+    liveReconnectAttempts = 0;
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
+    liveP2p.resetRetries();
+    scheduleLiveHeartbeat();
+    if (!isLiveTransportOpen()) {
+      state.netStats.showOfflineAlert = false;
+      patchNetworkStatusPill();
+      startLiveTransport();
+    } else {
+      void measurePreferredLinkPing(2000, { record: false }).then((rtt) => {
+        if (rtt === null && state.authenticated) {
+          startLiveTransport();
+        } else if (!liveP2p.isActive() && liveMode === "ws") {
+          scheduleWebRtcUpgrade(250);
+        }
+      });
+    }
+    if (!document.hidden) {
+      void syncVisibleCockpitState({ reason: "app_resume" });
+    }
+  });
   try {
     const netConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     netConn?.addEventListener?.("change", () => {
@@ -7558,7 +8274,7 @@ function buildWsStreamUrl() {
   if (sub.terminalId) qs.set("terminalId", sub.terminalId);
   if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
   const suffix = qs.toString();
-  return `${wsOrigin}/api/ui/ws${suffix ? `?${suffix}` : ""}`;
+  return toActiveDeviceUiUrl(`${wsOrigin}/api/ui/ws${suffix ? `?${suffix}` : ""}`);
 }
 
 function buildWsProtocols() {
@@ -7578,7 +8294,7 @@ function buildSseStreamUrl(clientId = "", wsTicket = "") {
   if (sub.terminalId) qs.set("terminalId", sub.terminalId);
   if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
   const suffix = qs.toString();
-  return resolveApiUrl(suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream");
+  return resolveApiUrl(toActiveDeviceUiUrl(suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream"));
 }
 
 if (typeof window !== "undefined") {
@@ -7947,6 +8663,31 @@ function applySessionDelta(delta) {
   patchLiveRegions({ timelineChanged: true, incremental: true });
   if (prevStatus !== updated.status) {
     scheduleAdaptiveBackupPoll();
+    if (isAndroidMobileShell()) {
+      const sessTitle = updated.title || state.serverName || "LocalMCP";
+      const hadApproval = Boolean(cur.pendingPermission || cur.pendingQuestion);
+      const hasApproval = Boolean(updated.pendingPermission || updated.pendingQuestion);
+      if (hasApproval && !hadApproval) {
+        const approvalText =
+          updated.pendingPermission?.title ||
+          updated.pendingPermission?.command ||
+          updated.pendingQuestion?.question ||
+          "Agent task waiting for approval";
+        notifyMobileSystem({
+          title: sessTitle,
+          body: String(approvalText).slice(0, 140),
+          sessionId: updated.id,
+          kind: "approval",
+        });
+      } else if (prevStatus === "running" && updated.status !== "running" && updated.status !== "waiting") {
+        notifyMobileSystem({
+          title: sessTitle,
+          body: updated.status === "error" ? "Task ended with error" : "Task completed",
+          sessionId: updated.id,
+          kind: updated.status === "error" ? "error" : "done",
+        });
+      }
+    }
   }
 }
 
@@ -8060,7 +8801,7 @@ function syncLiveSubscription({ forceCatchup = false } = {}) {
     };
     state.netStats.subscribeCount += 1;
     syncNetMetricsSnapshot();
-    void unifiedFetch("/api/ui/stream/subscribe", {
+    void unifiedFetch(toActiveDeviceUiUrl("/api/ui/stream/subscribe"), {
       method: "POST",
       body: JSON.stringify({ clientId: state.transportClientId, ...payload }),
     })
@@ -8197,8 +8938,250 @@ async function handleLiveServerMessage(msg) {
     }
     return;
   }
+  if (typeof msg.type === "string" && msg.type.startsWith("peer_")) {
+    void refreshWebPeers({ silent: true, renderAfter: true });
+    if (state.showPeersModal) {
+      void loadWebPeersMgmtState({ renderAfter: true });
+    }
+    return;
+  }
+  if (
+    typeof msg.type === "string" &&
+    (msg.type.startsWith("room_") || msg.type === "bot_templates_updated")
+  ) {
+    void refreshRoomsList({ silent: true });
+    if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
+      void loadRoomDetailById(state.activeRoomId, { silent: true });
+    }
+    return;
+  }
+  if (msg.type === "question_created" || msg.type === "question_answered") {
+    if (msg.type === "question_created" && msg.question) {
+      const bridge = getMobileBridge();
+      if (bridge && typeof bridge.notify === "function") {
+        try {
+          bridge.notify(
+            String(msg.question.title || "Action Required"),
+            String(msg.question.contextSummary || msg.question.callerAgent || "Tap to answer"),
+            String(msg.question.sessionKey || msg.question.roomId || ""),
+            "ask_user"
+          );
+        } catch {}
+      }
+    }
+    void refreshPendingQuestions({ silent: true });
+    if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
+      void loadRoomDetailById(state.activeRoomId, { silent: true });
+    }
+    return;
+  }
+  if (msg.type === "global_policy_updated" && msg.policy) {
+    state.globalPolicy = msg.policy;
+    if (state.mobileTab === "me") {
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+  if (msg.type === "session_chain_updated") {
+    void refreshSessionsSlice({ background: true });
+    if (
+      state.selectedId &&
+      (state.selectedId === msg.prevSessionKey || state.selectedId === msg.nextSessionKey)
+    ) {
+      const targetId = msg.nextSessionKey || state.selectedId;
+      state.selectedId = targetId;
+      void fetchSessionDetail(targetId, { silent: true, forceFresh: true }).then((dRes) => {
+        if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === targetId) {
+          patchLiveRegions({ timelineChanged: true });
+        }
+      });
+    }
+    return;
+  }
   const reason = msg.type === "pulse" ? "pulse" : "event";
   await syncVisibleCockpitState({ reason });
+}
+
+async function refreshPendingQuestions({ silent = false } = {}) {
+  const res = await apiFetch("/api/ui/questions?limit=50");
+  if (!res.ok) return;
+  state.pendingQuestions = Array.isArray(res.data?.questions) ? res.data.questions : [];
+  state.pendingQuestionCount = Number(
+    res.data?.pendingCount ?? state.pendingQuestions.filter((q) => q.status === "pending").length
+  );
+  patchMobileBottomNavOnly();
+  if (state.mobileTab === "automation") {
+    patchSessionListOnly({ force: true });
+  }
+  if (state.activeRoomId && state.activeRoomDetail) {
+    patchDetailPaneOnly();
+  } else if (state.activeDetail) {
+    const permEl = document.getElementById("permission-region");
+    if (permEl) permEl.innerHTML = renderPermissionAndAskBannerMarkup(state.activeDetail);
+  }
+}
+
+async function loadAllRoomTriggersForAutomation() {
+  const rooms = Array.isArray(state.rooms) ? state.rooms : [];
+  for (const r of rooms.slice(0, 12)) {
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(r.id)}/triggers`);
+    if (res.ok && Array.isArray(res.data?.triggers)) {
+      state.allRoomsTriggers.set(r.id, res.data.triggers);
+    }
+  }
+  if (state.mobileTab === "automation") {
+    patchSessionListOnly({ force: true });
+  }
+}
+
+function patchMobileBottomNavOnly() {
+  const nav = document.getElementById("mobile-bottom-nav");
+  if (nav) {
+    const html = renderMobileBottomNavMarkup({
+      activeTab: state.mobileTab,
+      pendingQuestionCount: state.pendingQuestionCount,
+      copy: roomCopy(),
+      icons: ICONS,
+    });
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html.trim();
+    if (tmp.firstElementChild) {
+      nav.replaceWith(tmp.firstElementChild);
+    }
+  }
+  const rail = document.getElementById("desktop-left-rail");
+  if (rail) {
+    const html = renderDesktopLeftRailMarkup({
+      activeTab: state.mobileTab,
+      pendingQuestionCount: state.pendingQuestionCount,
+      copy: roomCopy(),
+      icons: ICONS,
+    });
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html.trim();
+    if (tmp.firstElementChild) {
+      rail.replaceWith(tmp.firstElementChild);
+    }
+  }
+}
+
+function handleBrandHomeTap() {
+  state.mobileTopMenuOpen = false;
+  state.mobileQuickAddOpen = false;
+  state.openCombo = "";
+  if (state.mobileDetailOpen) {
+    enterBackToListState({ useRender: false });
+    state.mobileTab = "messages";
+    render();
+    return;
+  }
+  if (isPhoneViewport() && state.mobileTab !== "messages") {
+    state.mobileTab = "messages";
+    render();
+    return;
+  }
+  state.deviceSelectorOpen = !state.deviceSelectorOpen;
+  patchDeviceSwitcherOnly();
+}
+
+window.__lmcpOnBrandHomeTap = handleBrandHomeTap;
+
+function roomCopy() {
+  return wbCopy().rooms || {};
+}
+
+async function refreshRoomsList({ silent = false } = {}) {
+  const res = await apiFetch("/api/ui/rooms");
+  if (!res.ok) return;
+  if (Array.isArray(res.data?.rooms)) state.rooms = res.data.rooms;
+  if (Array.isArray(res.data?.templates)) state.botTemplates = res.data.templates;
+  const scopeSlot = document.getElementById("room-scope-slot");
+  if (scopeSlot) {
+    scopeSlot.innerHTML = renderRoomScopeBarMarkup({
+      scope: state.listScope,
+      roomCount: state.rooms.length,
+      copy: roomCopy(),
+      icons: ICONS,
+    });
+  }
+  patchSessionListOnly({ force: true });
+  if (!silent && state.roomModal === "templates") {
+    render();
+  }
+}
+
+async function loadRoomDetailById(roomId, { silent = false } = {}) {
+  const cleanId = String(roomId || "").trim();
+  if (!cleanId) return null;
+  const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(cleanId)}`);
+  if (!res.ok) {
+    if (!silent) pushToast(res.data?.error || "Room load failed", true);
+    return null;
+  }
+  if (state.activeRoomId === cleanId) {
+    state.activeRoomDetail = {
+      room: res.data.room,
+      members: res.data.members || [],
+      messages: res.data.messages || [],
+      triggers: res.data.triggers || [],
+      activeChains: res.data.activeChains || [],
+    };
+    const idx = state.rooms.findIndex((r) => r.id === cleanId);
+    if (idx >= 0 && res.data.room) state.rooms[idx] = res.data.room;
+    else if (res.data.room) state.rooms.unshift(res.data.room);
+    patchDetailPaneOnly();
+    if (state.rightPanelOpen) patchRightPane();
+    patchSessionListOnly({ force: true });
+  }
+  return res.data;
+}
+
+async function selectRoomById(roomId) {
+  const cleanId = String(roomId || "").trim();
+  if (!cleanId) return;
+  state.activeRoomId = cleanId;
+  state.selectedId = "";
+  state.activeDetail = null;
+  state.returnToRoomId = "";
+  state.roomMasterMenuOpen = false;
+  state.roomMentionOpen = false;
+  state.tabletDrawerOpen = false;
+  state.mobileDetailOpen = true;
+  if (!state.activeRoomDetail || state.activeRoomDetail.room?.id !== cleanId) {
+    const summary = state.rooms.find((r) => r.id === cleanId);
+    state.activeRoomDetail = {
+      room: summary || { id: cleanId, title: cleanId },
+      members: [],
+      messages: [],
+      triggers: [],
+      activeChains: [],
+    };
+  }
+  render();
+  await loadRoomDetailById(cleanId);
+}
+
+function insertRoomMentionToken(token) {
+  const roomId = state.activeRoomId;
+  if (!roomId || !token) return;
+  const inp = document.getElementById("room-composer-input");
+  const cur = String(inp ? inp.value : state.roomDraftById.get(roomId) || "");
+  let next = "";
+  if (/(?:^|\s)@[^\s]*$/.test(cur)) {
+    next = cur.replace(/@[^\s]*$/, `${token} `);
+  } else {
+    next = `${cur}${cur && !/\s$/.test(cur) ? " " : ""}${token} `;
+  }
+  state.roomDraftById.set(roomId, next);
+  state.roomMentionOpen = false;
+  state.roomMentionQuery = "";
+  patchDetailPaneOnly();
+  const nextInp = document.getElementById("room-composer-input");
+  if (nextInp) {
+    nextInp.value = next;
+    nextInp.focus();
+    nextInp.setSelectionRange(next.length, next.length);
+  }
 }
 
 function closeActiveSocketsOnly() {
@@ -8529,7 +9512,7 @@ function getSessionCountLabel() {
       ? state.stats.filteredTotal
       : visibleCount;
   const totalCount = state.stats?.totalCount !== undefined ? state.stats.totalCount : state.sessions.length;
-  return `${filteredTotal}/${totalCount}`;
+  return filteredTotal === totalCount ? String(totalCount) : `${filteredTotal}/${totalCount}`;
 }
 
 function getCreateProjectOptions() {
@@ -8858,7 +9841,48 @@ function renderComboListMarkup(kind) {
       state.modelsLoading && models.length === 0
         ? `<div class="combo-empty">${esc(UI_COPY.session.modelLoading || "Loading models...")}</div>`
         : "";
-    if (allItems.length === 0) {
+    const pendingHandoff = !isCreate ? getPendingHandoffTarget(state.activeDetail) : null;
+    const crossCandidates = !isCreate
+      ? getCrossEngineHandoffCandidates(engine).filter(
+          (c) =>
+            !q ||
+            c.label.toLowerCase().includes(q) ||
+            c.engine.toLowerCase().includes(q) ||
+            c.defaultModel.toLowerCase().includes(q) ||
+            c.defaultModelLabel.toLowerCase().includes(q)
+        )
+      : [];
+    const rc = typeof roomCopy === "function" ? roomCopy() : {};
+    const crossSectionHtml =
+      crossCandidates.length > 0
+        ? `
+          <div class="composer-cross-engine-section">
+            <div class="composer-cross-engine-head">
+              <span>${esc(rc.handoffSectionTag || "Switch Engine & Continue")}</span>
+              ${
+                pendingHandoff
+                  ? `<button type="button" class="btn btn-compact btn-ghost" data-action="clear-handoff-target">${esc(rc.handoffClearBtn || "Cancel")}</button>`
+                  : ""
+              }
+            </div>
+            ${crossCandidates
+              .map((c) => {
+                const isPicked = Boolean(pendingHandoff && pendingHandoff.engine === c.engine);
+                return `
+                  <button type="button" class="combo-item composer-cross-engine-item${isPicked ? " is-active" : ""}" data-action="pick-handoff-engine" data-engine="${esc(c.engine)}" data-model="${esc(c.defaultModel)}">
+                    <div class="combo-item-top">
+                      <span class="combo-item-name">↪ ${esc(c.label)}</span>
+                      <span class="combo-item-meta">${c.quotaPct ? `<span class="combo-item-badge">${esc(c.quotaPct)}</span>` : ""}${isPicked ? ICONS.check : ""}</span>
+                    </div>
+                    ${c.defaultModelLabel ? `<div class="combo-item-sub">${esc(c.defaultModelLabel)}</div>` : ""}
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        `
+        : "";
+    if (allItems.length === 0 && !crossSectionHtml) {
       return loadingRow || `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
     }
     const actionName = isCreate ? "pick-create-model" : "pick-composer-model";
@@ -8866,12 +9890,12 @@ function renderComboListMarkup(kind) {
       allItems
         .map(
           (it) => `
-          <button type="button" class="combo-item${it.isActive ? " is-active" : ""}${!curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
+          <button type="button" class="combo-item${!pendingHandoff && it.isActive ? " is-active" : ""}${!pendingHandoff && !curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
               ${
-                it.badge || it.isActive
-                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${it.isActive ? ICONS.check : ""}</span>`
+                it.badge || (!pendingHandoff && it.isActive)
+                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${!pendingHandoff && it.isActive ? ICONS.check : ""}</span>`
                   : ""
               }
             </div>
@@ -8879,7 +9903,9 @@ function renderComboListMarkup(kind) {
           </button>
         `
         )
-        .join("") + loadingRow
+        .join("") +
+      loadingRow +
+      crossSectionHtml
     );
   }
 
@@ -9179,7 +10205,7 @@ function renderFilterCombosMarkup() {
         >
           <span class="combo-trigger-text">
             <span>${esc(engTrig.label)}</span>
-            <span class="combo-trigger-count">${esc(engTrig.count)}</span>
+            ${state.engineFilters.length > 0 ? `<span class="combo-trigger-count">${esc(engTrig.count)}</span>` : ""}
           </span>
           <span class="combo-caret">${ICONS.chevronDown}</span>
         </button>
@@ -9206,7 +10232,7 @@ function renderFilterCombosMarkup() {
         >
           <span class="combo-trigger-text">
             <span>${esc(projTrig.label)}</span>
-            ${Number(projTrig.count) > 0 ? `<span class="combo-trigger-count">${esc(projTrig.count)}</span>` : ""}
+            ${state.projectFilters.length > 0 && Number(projTrig.count) > 0 ? `<span class="combo-trigger-count">${esc(projTrig.count)}</span>` : ""}
           </span>
           <span class="combo-caret">${ICONS.chevronDown}</span>
         </button>
@@ -9222,14 +10248,6 @@ function renderFilterCombosMarkup() {
             : ""
         }
       </div>
-
-      ${
-        state.capabilities?.agents
-          ? `<button type="button" class="btn btn-ghost btn-icon project-add-btn" data-action="open-project-modal" title="${esc(
-              UI_COPY.projectModal?.title || "Create Project"
-            )}" aria-label="${esc(UI_COPY.projectModal?.button || "New Project")}">${ICONS.plus}</button>`
-          : ""
-      }
     </div>
   `;
 }
@@ -9256,45 +10274,56 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   });
   const fullTitle = s.title || UI_COPY.session.untitled;
   const isEditing = state.editingSessionId === s.id && state.editingSessionScope === "sidebar";
+  const engineShort = String(engineLabel(s.engine) || s.engine || "AI").slice(0, 2).toUpperCase();
+  const collabTarget = Array.isArray(s.collabNodes) && s.collabNodes.length > 0 ? s.collabNodes[0]?.target || s.collabNodes[0]?.label || "" : "";
+  const effectivePreview =
+    collabTarget && s.status === "running"
+      ? `${roomCopy().dispatchedPrefix || "▽ Dispatched to"} ${collabTarget}`
+      : previewText;
   return `
     <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
-      <div class="session-item-top">
-        <span class="session-engine-wrap">
-          ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
-          <span class="session-engine">${esc(engineLabel(s.engine))}</span>
-          ${hostBadge}
-          ${wtBadge}
-        </span>
-        <span class="session-item-top-right">
+      <div class="list-card-shell">
+        <span class="session-avatar" aria-hidden="true">${esc(engineShort)}</span>
+        <div class="list-card-main">
+          <div class="session-item-top">
+            <span class="session-engine-wrap">
+              ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
+              <span class="session-engine">${esc(engineLabel(s.engine))}</span>
+              ${hostBadge}
+              ${wtBadge}
+            </span>
+            <span class="session-item-top-right">
+              ${
+                !state.batchMode && !isEditing
+                  ? `<button type="button" class="session-inline-action-btn" data-action="start-rename-session" data-scope="sidebar" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>`
+                  : ""
+              }
+              <span class="status-pill ${stClass}">
+                <span class="status-dot"></span>
+                <span>${esc(statusLabel(s.status))}${esc(queueBadge)}</span>
+              </span>
+            </span>
+          </div>
           ${
-            !state.batchMode && !isEditing
-              ? `<button type="button" class="session-inline-action-btn" data-action="start-rename-session" data-scope="sidebar" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>`
-              : ""
+            isEditing
+              ? `
+                <div class="session-rename-box" data-action="noop-rename-box">
+                  <input type="text" class="session-rename-input" id="session-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
+                  <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
+                  <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
+                </div>
+              `
+              : `<div class="session-title" data-full-title="${esc(fullTitle)}" data-original-title="${esc(s.originalTitle || "")}">${esc(fullTitle)}</div>`
           }
-          <span class="status-pill ${stClass}">
-            <span class="status-dot"></span>
-            <span>${esc(statusLabel(s.status))}${esc(queueBadge)}</span>
-          </span>
-        </span>
-      </div>
-      ${
-        isEditing
-          ? `
-            <div class="session-rename-box" data-action="noop-rename-box">
-              <input type="text" class="session-rename-input" id="session-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
-              <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
-              <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
-            </div>
-          `
-          : `<div class="session-title" data-full-title="${esc(fullTitle)}" data-original-title="${esc(s.originalTitle || "")}">${esc(fullTitle)}</div>`
-      }
-      ${previewText ? `<div class="session-preview">${esc(previewText)}</div>` : ""}
-      <div class="session-meta-row">
-        <span class="session-meta-left">
-          ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
-          ${renderSessionCollabBadge(s, { UI_COPY })}
-        </span>
-        <span class="session-time">${esc(formatRelativeTime(s.updatedAt))}</span>
+          ${effectivePreview ? `<div class="session-preview">${esc(effectivePreview)}</div>` : ""}
+          <div class="session-meta-row">
+            <span class="session-meta-left">
+              ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
+              ${renderSessionCollabBadge(s, { UI_COPY })}
+            </span>
+            <span class="session-time">${esc(formatRelativeTime(s.updatedAt))}</span>
+          </div>
+        </div>
       </div>
     </div>
   `;
@@ -9322,11 +10351,66 @@ function renderSessionListSkeletonMarkup(count = 6) {
 }
 
 function renderSessionListMarkup() {
+  if (state.mobileTab !== "messages") {
+    if (state.mobileTab === "contacts") {
+      return renderMobileContactsTabMarkup({
+        devices: state.peersDevices || [],
+        engines: state.engines || [],
+        templates: state.botTemplates || [],
+        rooms: state.rooms || [],
+        activeDeviceId: state.activeDeviceId || state.deviceId || "",
+        serverName: state.serverName || "LocalMCP",
+        engineLabel,
+        copy: roomCopy(),
+        icons: ICONS,
+      });
+    }
+    if (state.mobileTab === "automation") {
+      return renderMobileAutomationTabMarkup({
+        questions: state.pendingQuestions || [],
+        questionDrafts: state.questionDrafts,
+        rooms: state.rooms || [],
+        triggersByRoom: state.allRoomsTriggers,
+        highlightedQuestionId: state.highlightedQuestionId || "",
+        copy: roomCopy(),
+        icons: ICONS,
+        formatRelativeTime,
+      });
+    }
+    if (state.mobileTab === "me") {
+      return renderMobileMeTabMarkup({
+        serverName: state.serverName || "LocalMCP",
+        deviceId: state.deviceId || "",
+        policy: state.globalPolicy,
+        policyDraft: state.policyDraft,
+        isAndroid: isEmbeddedAndroidShell(),
+        appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup() : "",
+        themeMode: state.themeMode || "auto",
+        langPref: localStorage.getItem("lmcp_ui_lang") || "auto",
+        copy: roomCopy(),
+        wbCopy: wbCopy(),
+        icons: ICONS,
+      });
+    }
+  }
+  const roomsHtml = renderRoomsListSectionMarkup({
+    rooms: state.rooms,
+    activeRoomId: state.activeRoomId,
+    scope: state.listScope,
+    searchQuery: state.searchQuery,
+    formatRelativeTime,
+    copy: roomCopy(),
+    icons: ICONS,
+  });
+  if (state.listScope === "groups") {
+    return roomsHtml;
+  }
   if (state.listLoading && state.sessions.length === 0) {
-    return renderSessionListSkeletonMarkup(6);
+    return roomsHtml + renderSessionListSkeletonMarkup(6);
   }
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0) {
+    if (roomsHtml) return roomsHtml;
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.emptyTitle)}</div>
@@ -9433,13 +10517,15 @@ function renderSessionListMarkup() {
         `;
       })
       .join("");
-    return sentinelNeeded
+    const finalProjHtml = sentinelNeeded
       ? `${groupHtml}<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
       : groupHtml;
+    return roomsHtml + finalProjHtml;
   }
 
   const filtered = getFilteredSessions();
   if (filtered.length === 0) {
+    if (roomsHtml) return roomsHtml;
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
@@ -9468,7 +10554,7 @@ function renderSessionListMarkup() {
       ? `<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
       : "";
 
-  return visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn;
+  return roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn;
 }
 
 function renderProcessGroupMarkup(detailId, group, idx) {
@@ -9490,16 +10576,56 @@ function renderProcessGroupMarkup(detailId, group, idx) {
 
 function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   if (!item) return "";
+  if (item.kind === "handoff_divider") {
+    const nextEng = String(item.toEngine || item.nextEngine || "").trim();
+    const nextEngLabel = engineLabel(nextEng);
+    const nextModel = String(item.toModel || item.nextModel || "").trim();
+    const nextModelLabel = nextModel ? modelDisplayLabel(nextEng, nextModel) : "";
+    const targetStr = nextModelLabel ? `${nextEngLabel} · ${nextModelLabel}` : nextEngLabel;
+    const label = String(roomCopy().handoffDividerTpl || "Switched to {target}").replace(
+      "{target}",
+      targetStr || "Next Agent"
+    );
+    const segKey = String(item.toSessionKey || item.nextSessionKey || "").trim();
+    return `
+      <div class="handoff-divider-row" data-turn-seq="${esc(item.seq ?? "")}" data-handoff-id="${esc(item.handoffId || "")}">
+        <span class="handoff-divider-line" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="handoff-divider-btn"
+          data-action="inspect-handoff-segment"
+          data-segment-key="${esc(segKey)}"
+          data-handoff-id="${esc(item.handoffId || "")}"
+          title="${esc(roomCopy().handoffInspectSegment || "Inspect Segment")}"
+        >
+          <span class="handoff-divider-tag">↪</span>
+          <span>${esc(label)}</span>
+        </button>
+        <span class="handoff-divider-line" aria-hidden="true"></span>
+      </div>
+    `;
+  }
   if (item.kind === "process_group" || item.kind === "tool_group") {
     return renderProcessGroupMarkup(detailId, item, idx);
   }
   if (item.kind === "user") {
     const rel = formatRelativeTime(item.time);
     const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel });
+    const stripped = stripLeadingHandoffShortcutUi(item.text);
+    const displayText = stripped.text || String(item.text || "");
+    const handoffShort = String(item.handoffShortId || stripped.shortId || "").trim();
+    const handoffTagHtml = handoffShort
+      ? `<div class="turn-handoff-tag"><span>↪ @handoff/${esc(handoffShort)}</span><span>·</span><span>${esc(roomCopy().handoffContextBadge || "Prior context")}</span></div>`
+      : "";
     const isOpt = Boolean(item._optimistic);
     const isOptFailed = Boolean(isOpt && item._optimisticStatus === "failed");
     const optId = String(item._optimisticId || "");
     const optErr = String(item._optimisticError || "").trim();
+    const canQuotaRescue = Boolean(
+      isOptFailed &&
+        isQuotaOrRateLimitError(optErr) &&
+        getCrossEngineHandoffCandidates(state.activeDetail?.engine || "").length > 0
+    );
     const sendStatusHtml = isOptFailed
       ? `<span class="turn-optimistic-badge is-failed">${esc(wbCopy().sendFailedStatus || UI_COPY.session.sendFailed || "Failed")}</span>`
       : isOpt
@@ -9510,14 +10636,19 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         <div class="turn-failed-card" role="alert" data-opt-id="${esc(optId)}">
           <div class="turn-failed-reason">${esc(optErr || wbCopy().taskInterruptedFallback || "Task interrupted before delivery")}</div>
           <div class="turn-failed-actions">
-            <button type="button" class="btn btn-compact btn-gold" data-action="retry-optimistic-msg" data-opt-id="${esc(optId)}">${ICONS.refresh}<span>${esc(wbCopy().retrySendBtn || "Retry")}</span></button>
+            ${
+              canQuotaRescue
+                ? `<button type="button" class="btn btn-compact btn-gold turn-quota-rescue-btn" data-action="open-quota-handoff-picker" data-restore-prompt="${esc(displayText)}">${ICONS.cpu}<span>${esc(roomCopy().handoffQuotaRescueBtn || "Continue on another agent")}</span></button>`
+                : ""
+            }
+            <button type="button" class="btn btn-compact ${canQuotaRescue ? "btn-ghost" : "btn-gold"}" data-action="retry-optimistic-msg" data-opt-id="${esc(optId)}">${ICONS.refresh}<span>${esc(wbCopy().retrySendBtn || "Retry")}</span></button>
             <button type="button" class="btn btn-compact btn-ghost" data-action="restore-optimistic-draft" data-opt-id="${esc(optId)}">${ICONS.fileEdit}<span>${esc(wbCopy().restoreToInputBtn || "Back to input")}</span></button>
             <button type="button" class="btn btn-compact btn-icon btn-ghost" data-action="dismiss-optimistic-msg" data-opt-id="${esc(optId)}" title="${esc(wbCopy().dismissFailedBtn || "Dismiss")}" aria-label="${esc(wbCopy().dismissFailedBtn || "Dismiss")}">${ICONS.close}</button>
           </div>
         </div>
       `
       : "";
-    const rawText = String(item.text || "");
+    const rawText = displayText;
     const collapsible = shouldCollapseUserMessage(rawText);
     const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
     const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
@@ -9531,6 +10662,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     return `
       <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
+        ${handoffTagHtml}
         ${bubbleHtml}
         ${failedCardHtml}
         <div class="turn-foot">
@@ -9554,9 +10686,23 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       itemsLen > 0 &&
       idx === itemsLen - 1
   );
+  const showAssistantQuotaRescue = Boolean(
+    !item.isStageReply &&
+      isQuotaOrRateLimitError(item.text) &&
+      getCrossEngineHandoffCandidates(state.activeDetail?.engine || "").length > 0
+  );
   return `
     <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}${isStreamingTail ? " is-streaming" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-md-sig="${esc(mdSig)}">
       ${mdHtml}
+      ${
+        showAssistantQuotaRescue
+          ? `<div class="turn-quota-rescue-bar">
+              <button type="button" class="btn btn-compact btn-gold turn-quota-rescue-btn" data-action="open-quota-handoff-picker">
+                ${ICONS.cpu}<span>${esc(roomCopy().handoffQuotaRescueBtn || "Continue on another agent")}</span>
+              </button>
+            </div>`
+          : ""
+      }
       ${
         !item.isStageReply
           ? `<div class="turn-foot">
@@ -9679,7 +10825,14 @@ function renderTimelineErrorBarMarkup(detail) {
   if (items.some((it) => it?._optimistic && it?._optimisticStatus === "failed")) {
     return "";
   }
-  return `<div class="timeline-error-bar" role="alert" data-err-sig="${esc(hashTextFnv1a(errMsg))}"><span class="timeline-error-dot" aria-hidden="true"></span><span class="timeline-error-text">${esc(errMsg)}</span></div>`;
+  const canQuotaRescue = Boolean(
+    isQuotaOrRateLimitError(errMsg) &&
+      getCrossEngineHandoffCandidates(detail.engine || "").length > 0
+  );
+  const rescueBtnHtml = canQuotaRescue
+    ? `<button type="button" class="btn btn-compact btn-gold turn-quota-rescue-btn" data-action="open-quota-handoff-picker">${ICONS.cpu}<span>${esc(roomCopy().handoffQuotaRescueBtn || "Continue on another agent")}</span></button>`
+    : "";
+  return `<div class="timeline-error-bar${canQuotaRescue ? " has-rescue" : ""}" role="alert" data-err-sig="${esc(hashTextFnv1a(errMsg))}"><span class="timeline-error-dot" aria-hidden="true"></span><span class="timeline-error-text">${esc(errMsg)}</span>${rescueBtnHtml}</div>`;
 }
 
 function buildAskCardMarkupForDetail(detail) {
@@ -9700,6 +10853,9 @@ function renderTimelineMarkup(detail) {
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   const askCardHtml = buildAskCardMarkupForDetail(detail);
   const errorBarHtml = renderTimelineErrorBarMarkup(detail);
+  const rawSegBannerHtml = state.rawSegmentViewBySession.has(detail.id)
+    ? `<div class="handoff-raw-banner"><span>${esc(roomCopy().handoffRawBanner || "Viewing individual session segment")}</span><button type="button" class="btn btn-compact btn-gold" data-action="return-handoff-chain">${esc(roomCopy().handoffReturnChain || "Back to Merged Thread")}</button></div>`
+    : "";
   if (state.showDetailSkeleton === detail.id && items.length === 0) {
     return renderTimelineSkeletonMarkup();
   }
@@ -9707,9 +10863,9 @@ function renderTimelineMarkup(detail) {
     if (state.loadingDetailFor === detail.id) {
       return "";
     }
-    if (askCardHtml || errorBarHtml || detail.status === "running") {
+    if (askCardHtml || errorBarHtml || rawSegBannerHtml || detail.status === "running") {
       const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta });
-      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
+      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${rawSegBannerHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
     }
     const emptyHint = resolveTimelineEmptyHint(detail, {
       copy: UI_COPY,
@@ -9728,7 +10884,7 @@ function renderTimelineMarkup(detail) {
   const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
   const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta });
 
-  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
+  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${rawSegBannerHtml}${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
 }
 
 const ENGINE_DEFAULT_PERM_OPTIONS = {
@@ -10519,6 +11675,11 @@ function renderComposerActionButtonsMarkup(detail) {
 }
 
 function patchComposerSendButton() {
+  const modeEl = document.getElementById("composer-mode-region");
+  if (modeEl && state.activeDetail) {
+    const hasDraft = Boolean(String(state.draftBySession.get(state.activeDetail.id) || "").trim());
+    patchRegionHtmlIfChanged(modeEl, hasDraft ? renderComposerModeHintMarkup(state.activeDetail) : "");
+  }
   const group = document.getElementById("composer-action-group");
   if (group && state.activeDetail) {
     group.innerHTML = renderComposerActionButtonsMarkup(state.activeDetail);
@@ -10625,7 +11786,8 @@ function renderComposerEffortSegmentedMarkup(detail) {
 function renderComposerModelPopoverMarkup(detail) {
   if (state.openCombo !== "composer-model" || !detail?.engine) return "";
   const ms = resolveComposerModelState(detail);
-  if (!ms.hasModels && !ms.showEffort) return "";
+  const hasCross = getCrossEngineHandoffCandidates(detail.engine).length > 0;
+  if (!ms.hasModels && !ms.showEffort && !hasCross) return "";
   return `
     <div class="combo-popover composer-popover" data-combo-popover="composer-model">
       <div class="composer-popover-head">
@@ -10643,23 +11805,35 @@ function renderComposerModelPopoverMarkup(detail) {
 function renderComposerModelSelectorsMarkup(detail) {
   if (!detail?.engine) return "";
   const ms = resolveComposerModelState(detail);
-  if (!ms.hasModels && !ms.showEffort) return "";
-  const isCustom = Boolean(ms.savedModel || ms.curEffort);
-  const titleParts = [
-    `${UI_COPY.session.modelLabel || "Model"}: ${ms.activeModelLabel}`,
-    ms.showEffort && ms.effectiveEffort ? `${UI_COPY.session.effortLabel || "Reasoning"}: ${effortDisplayLabel(ms.effectiveEffort)}` : "",
-  ].filter(Boolean);
+  const hasCross = getCrossEngineHandoffCandidates(detail.engine).length > 0;
+  if (!ms.hasModels && !ms.showEffort && !hasCross) return "";
+  const pendingHandoff = getPendingHandoffTarget(detail);
+  const isCustom = Boolean(pendingHandoff || ms.savedModel || ms.curEffort);
+  const handoffModelLabel = pendingHandoff?.model
+    ? modelDisplayLabel(pendingHandoff.engine, pendingHandoff.model)
+    : "";
+  const displayTrigger = pendingHandoff
+    ? `↪ ${engineLabel(pendingHandoff.engine)}${handoffModelLabel ? ` · ${handoffModelLabel}` : ""}`
+    : ms.triggerText;
+  const titleParts = pendingHandoff
+    ? [`${roomCopy().handoffArmedPrefix || "Handoff"}: ${displayTrigger}`]
+    : [
+        `${UI_COPY.session.modelLabel || "Model"}: ${ms.activeModelLabel}`,
+        ms.showEffort && ms.effectiveEffort
+          ? `${UI_COPY.session.effortLabel || "Reasoning"}: ${effortDisplayLabel(ms.effectiveEffort)}`
+          : "",
+      ].filter(Boolean);
 
   return `
     <button
       type="button"
-      class="composer-tool-btn composer-model-btn${state.openCombo === "composer-model" || isCustom ? " is-active" : ""}"
+      class="composer-tool-btn composer-model-btn${state.openCombo === "composer-model" || isCustom ? " is-active" : ""}${pendingHandoff ? " is-handoff-armed" : ""}"
       data-action="toggle-combo"
       data-combo="composer-model"
       title="${esc(titleParts.join(" · "))}"
     >
       ${ICONS.cpu}
-      <span class="composer-model-btn-text">${esc(ms.triggerText)}</span>
+      <span class="composer-model-btn-text">${esc(displayTrigger)}</span>
       <span class="composer-btn-caret">${ICONS.chevronDown}</span>
     </button>
   `;
@@ -10836,6 +12010,11 @@ function renderDetailHeaderInnerMarkup(detail) {
           ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
           : ""
       }
+      ${
+        state.returnToRoomId
+          ? `<button type="button" class="btn btn-compact room-return-btn" data-action="room-return-from-drilldown">${ICONS.back}<span>${esc(roomCopy().returnToRoomBtn || "Back to Room")}</span></button>`
+          : ""
+      }
       <div class="detail-heading-wrap">
         ${
           state.editingSessionId === detail.id && state.editingSessionScope === "header"
@@ -10886,8 +12065,53 @@ function renderDetailHeaderInnerMarkup(detail) {
 }
 
 function renderDetailPaneMarkup() {
-  const detail = state.activeDetail;
   const topProgressHtml = '<div class="lmcp-top-progress" aria-hidden="true"></div>';
+  if (state.activeRoomId && state.activeRoomDetail) {
+    const rCopy = roomCopy();
+    const headerHtml = renderRoomHeaderMarkup({
+      detail: state.activeRoomDetail,
+      rightPanelOpen: state.rightPanelOpen,
+      pcSidebarCollapsed: state.pcSidebarCollapsed,
+      masterMenuOpen: state.roomMasterMenuOpen,
+      killing: state.roomKilling,
+      copy: rCopy,
+      navCopy: UI_COPY.nav || {},
+      wbCopy: wbCopy(),
+      icons: ICONS,
+    });
+    const timelineHtml = renderRoomTimelineMarkup({
+      detail: state.activeRoomDetail,
+      pendingQuestions: state.pendingQuestions,
+      questionDrafts: state.questionDrafts,
+      copy: rCopy,
+      icons: ICONS,
+      formatRelativeTime,
+    });
+    const composerHtml = renderRoomComposerMarkup({
+      detail: state.activeRoomDetail,
+      draft: state.roomDraftById.get(state.activeRoomId) || "",
+      sending: state.roomSending,
+      mentionOpen: state.roomMentionOpen,
+      mentionQuery: state.roomMentionQuery,
+      copy: rCopy,
+      icons: ICONS,
+    });
+    return `
+      ${topProgressHtml}
+      <div class="detail-header room-detail-header" id="detail-header-region" data-header-sig="${esc(hashTextFnv1a(headerHtml))}">
+        ${headerHtml}
+      </div>
+      <div class="timeline-stage">
+        <div class="timeline-scroll" id="timeline-region">
+          ${timelineHtml}
+        </div>
+      </div>
+      <div class="composer-wrap room-composer-wrap" id="composer-region">
+        ${composerHtml}
+      </div>
+    `;
+  }
+  const detail = state.activeDetail;
   if (!detail) {
     const emptyHeaderHtml = renderDetailHeaderInnerMarkup(null);
     return `
@@ -10945,7 +12169,7 @@ function renderDetailPaneMarkup() {
         : "";
     composerHtml = `
       <div id="composer-queue-region">${renderQueueBannerMarkup(detail)}</div>
-      <div id="composer-mode-region">${renderComposerModeHintMarkup(detail)}</div>
+      <div id="composer-mode-region">${draft.trim() ? renderComposerModeHintMarkup(detail) : ""}</div>
       <div id="composer-secret-region">${renderComposerSecretBannerMarkup(detail)}</div>
       <form id="composer-form" class="composer-card">
         <div class="composer-drop-mask" aria-hidden="true">
@@ -10989,7 +12213,7 @@ function renderDetailPaneMarkup() {
     `;
   }
 
-  const permissionHtml = renderPermissionBannerMarkup(detail);
+  const permissionHtml = renderPermissionAndAskBannerMarkup(detail);
   const headerHtml = renderDetailHeaderInnerMarkup(detail);
 
   return `
@@ -11012,6 +12236,26 @@ function renderDetailPaneMarkup() {
       ${composerHtml}
     </div>
   `;
+}
+
+function renderPermissionAndAskBannerMarkup(detail) {
+  const baseHtml = renderPermissionBannerMarkup(detail);
+  if (!detail?.id) return baseHtml;
+  const matching = (state.pendingQuestions || []).filter(
+    (q) => q && q.status === "pending" && q.sessionKey && q.sessionKey === detail.id
+  );
+  if (matching.length === 0) return baseHtml;
+  const askHtml = matching
+    .map((q) =>
+      renderAskUserQuestionCardMarkup(q, {
+        draft: state.questionDrafts.get(q.id) || null,
+        copy: roomCopy(),
+        icons: ICONS,
+        formatRelativeTime,
+      })
+    )
+    .join("");
+  return baseHtml + askHtml;
 }
 
 function renderDelimitedTableMarkup(text, fileName, wb) {
@@ -11114,7 +12358,11 @@ function renderRightFilesMarkup() {
             `
             : `<div class="empty-state"><div class="empty-hint">${esc(wb.svgError || "Invalid SVG markup")}</div></div>`;
         } else if (routeKind === "html") {
-          const previewSrc = resolveApiUrl(`/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`);
+          const previewSrc = resolveApiUrl(
+            toActiveDeviceUiUrl(
+              `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`
+            )
+          );
           bodyHtml = `
             <iframe class="wb-html-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" src="${esc(previewSrc)}" title="${esc(f.name)}"></iframe>
           `;
@@ -11734,6 +12982,15 @@ function renderRightShellMarkup() {
 }
 
 function renderRightPaneMarkup() {
+  if (state.activeRoomId && state.activeRoomDetail) {
+    return renderRoomRightPaneMarkup({
+      detail: state.activeRoomDetail,
+      roomTab: state.roomRightTab,
+      copy: roomCopy(),
+      wbCopy: wbCopy(),
+      icons: ICONS,
+    });
+  }
   const wb = wbCopy();
   const bodyHtml =
     state.rightTab === "diff"
@@ -12897,6 +14154,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
 
   const matchesItemKind = (el, kind) => {
     if (!el) return false;
+    if (kind === "handoff_divider") return el.classList.contains("handoff-divider-row");
     if (kind === "user") return el.classList.contains("turn-user");
     if (kind === "assistant") return el.classList.contains("turn-assistant");
     if (kind === "process_group" || kind === "tool_group") return el.classList.contains("process-group");
@@ -12978,7 +14236,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
       const optStateChanged =
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
         (existingEl.dataset.optStatus || "") !== desiredOptStatus;
-      const nextText = String(item.text || "");
+      const nextText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
       const nextCollapsible = shouldCollapseUserMessage(nextText);
       const nextKey = getUserMessageCollapseKey(detail.id, item, idx);
       if (optStateChanged) {
@@ -13124,7 +14382,11 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
     patchRegionHtmlIfChanged(document.getElementById("permission-region"), renderPermissionBannerMarkup(state.activeDetail));
     patchRingWrapOnly();
     patchRegionHtmlIfChanged(document.getElementById("composer-queue-region"), renderQueueBannerMarkup(state.activeDetail));
-    patchRegionHtmlIfChanged(document.getElementById("composer-mode-region"), renderComposerModeHintMarkup(state.activeDetail));
+    const modeHasDraft = Boolean(String(state.draftBySession.get(state.activeDetail?.id) || "").trim());
+    patchRegionHtmlIfChanged(
+      document.getElementById("composer-mode-region"),
+      modeHasDraft ? renderComposerModeHintMarkup(state.activeDetail) : ""
+    );
     patchRegionHtmlIfChanged(document.getElementById("composer-secret-region"), renderComposerSecretBannerMarkup(state.activeDetail));
   }
   const modelBtnEl = document.querySelector('#composer-form [data-combo="composer-model"]');
@@ -13562,7 +14824,783 @@ function renderQuotaModalMarkup() {
   `;
 }
 
+let webPeersLeaseTimer = null;
+let webPeersPollTimer = null;
+
+function normalizePeerDevicesPayload(data) {
+  const rawSelf = data?.self || null;
+  const selfId = String(rawSelf?.deviceId || state.hostDeviceId || state.deviceId || "").trim();
+  const rawList = Array.isArray(data?.devices)
+    ? data.devices
+    : Array.isArray(data?.peers)
+    ? data.peers
+    : [];
+  const list = [];
+  if (selfId || rawSelf) {
+    list.push({
+      deviceId: selfId || "self",
+      alias: rawSelf?.alias || rawSelf?.name || rawSelf?.displayName || rawSelf?.hostname || state.serverName || "LocalMCP",
+      name: rawSelf?.name || rawSelf?.displayName || "",
+      hostname: rawSelf?.hostname || "",
+      platform: rawSelf?.platform || "linux",
+      online: true,
+      status: "online",
+      transportMode: "local",
+      permission: "full",
+      isSelf: true,
+    });
+  }
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.deviceId || item.hubId || "").trim();
+    if (!id || (selfId && id === selfId) || list.some((d) => d.deviceId === id)) continue;
+    const isOnline = Boolean(item.online || item.status === "online");
+    const transportMode =
+      item.transportMode === "direct" || (item.transportMode !== "relay" && Boolean(item.directLan))
+        ? "direct"
+        : "relay";
+    list.push({
+      ...item,
+      deviceId: id,
+      alias: item.alias || item.name || item.displayName || item.hostname || id,
+      platform: item.platform || "linux",
+      online: isOnline,
+      status: isOnline ? "online" : "reconnecting",
+      transportMode,
+      permission: item.permission === "readonly" ? "readonly" : "full",
+      isSelf: false,
+    });
+  }
+  return {
+    selfId,
+    rawSelf,
+    devices: list,
+    isTemporaryTunnel: Boolean(data?.isTemporaryTunnel ?? rawSelf?.isTemporaryTunnel),
+  };
+}
+
+async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
+  try {
+    const res = await fetch("/api/ui/peers", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok) return false;
+    const norm = normalizePeerDevicesPayload(data);
+    if (norm.selfId) {
+      state.hostDeviceId = norm.selfId;
+      if (!state.activeDeviceId) {
+        state.activeDeviceId = norm.selfId;
+      }
+    }
+    state.peersSelf = norm.rawSelf;
+    state.peersDevices = norm.devices;
+    state.peersLoaded = true;
+    state.peersIsTempTunnel = norm.isTemporaryTunnel;
+
+    if (
+      state.activeDeviceId &&
+      state.hostDeviceId &&
+      state.activeDeviceId !== state.hostDeviceId &&
+      !norm.devices.some((d) => d.deviceId === state.activeDeviceId)
+    ) {
+      await switchActiveDevice(state.hostDeviceId);
+      return true;
+    }
+
+    if (renderAfter && !state.booting) {
+      if (state.showPeersModal) {
+        render({ skipHistorySync: true });
+      } else {
+        patchDeviceSwitcherOnly();
+      }
+    }
+    return true;
+  } catch {
+    if (!silent) pushToast(wbCopy().peers?.pairError || "Failed to load devices", true);
+    return false;
+  }
+}
+
+async function loadWebPeersMgmtState({ renderAfter = true } = {}) {
+  try {
+    const res = await fetch("/api/peers", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok) return null;
+    if (data.isTemporaryTunnel !== undefined) {
+      state.peersIsTempTunnel = Boolean(data.isTemporaryTunnel);
+    }
+    if (data.discovery && typeof data.discovery === "object") {
+      state.peersDiscovery = data.discovery;
+    }
+    if (Array.isArray(data.peers)) {
+      const existingById = new Map((state.peersDevices || []).map((d) => [d.deviceId, d]));
+      const mergedRemote = data.peers.map((p) => {
+        const prev = existingById.get(p.deviceId) || {};
+        return {
+          ...prev,
+          ...p,
+          online: Boolean(p.online || prev.online || p.status === "online"),
+          status: p.online || prev.online || p.status === "online" ? "online" : "reconnecting",
+          transportMode:
+            p.transportMode ||
+            prev.transportMode ||
+            (p.directLan ? "direct" : "relay"),
+        };
+      });
+      const norm = normalizePeerDevicesPayload({
+        self: data.self || state.peersSelf,
+        devices: mergedRemote,
+        isTemporaryTunnel: state.peersIsTempTunnel,
+      });
+      if (norm.selfId) state.hostDeviceId = norm.selfId;
+      state.peersDevices = norm.devices;
+      state.peersLoaded = true;
+    }
+    if (renderAfter && state.showPeersModal) {
+      render({ skipHistorySync: true });
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function renewWebPeersDiscoveryLease() {
+  if (!state.showPeersModal) return null;
+  try {
+    const res = await fetch("/api/peers/discovery/lease", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok && state.showPeersModal) {
+      state.peersDiscovery = {
+        ...(state.peersDiscovery || {}),
+        ...data,
+      };
+      render({ skipHistorySync: true });
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function stopWebPeersDiscoveryLoop({ sendStop = true } = {}) {
+  if (webPeersLeaseTimer) {
+    clearInterval(webPeersLeaseTimer);
+    webPeersLeaseTimer = null;
+  }
+  if (webPeersPollTimer) {
+    clearInterval(webPeersPollTimer);
+    webPeersPollTimer = null;
+  }
+  if (sendStop) {
+    state.peersDiscovery = {
+      ...(state.peersDiscovery || {}),
+      active: false,
+      nearby: [],
+    };
+    try {
+      void fetch("/api/peers/discovery/stop", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        keepalive: true,
+      });
+    } catch {}
+  }
+}
+
+function openWebPeersModal() {
+  state.deviceSelectorOpen = false;
+  state.showPeersModal = true;
+  state.peersCopiedInvite = false;
+  render({ skipHistorySync: true });
+  void renewWebPeersDiscoveryLease();
+  void loadWebPeersMgmtState({ renderAfter: true });
+  if (webPeersLeaseTimer) clearInterval(webPeersLeaseTimer);
+  if (webPeersPollTimer) clearInterval(webPeersPollTimer);
+  webPeersLeaseTimer = setInterval(() => {
+    if (!state.showPeersModal) return;
+    void renewWebPeersDiscoveryLease();
+  }, 8000);
+  webPeersPollTimer = setInterval(() => {
+    if (!state.showPeersModal) return;
+    void loadWebPeersMgmtState({ renderAfter: true });
+  }, 2500);
+}
+
+async function copyWebPeerInvite() {
+  const pCopy = wbCopy().peers || {};
+  if (state.peersCreatingInvite) return;
+  state.peersCreatingInvite = true;
+  render({ skipHistorySync: true });
+  try {
+    const res = await fetch("/api/peers/invite", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ permission: state.peersInvitePerm === "readonly" ? "readonly" : "full" }),
+    });
+    const data = await res.json().catch(() => null);
+    const uri = String(data?.uri || data?.pairingCode || data?.shortCode || "").trim();
+    if (!res.ok || !data?.ok || !uri) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    await copyPlainText(uri);
+    state.peersCopiedInvite = true;
+    pushToast(pCopy.copiedInviteBtn || "Copied");
+    setTimeout(() => {
+      if (state.peersCopiedInvite) {
+        state.peersCopiedInvite = false;
+        if (state.showPeersModal) render({ skipHistorySync: true });
+      }
+    }, 1800);
+  } finally {
+    state.peersCreatingInvite = false;
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  }
+}
+
+async function submitWebPeerJoin() {
+  const pCopy = wbCopy().peers || {};
+  const inputEl = document.getElementById("web-peer-join-input");
+  const raw = String(inputEl instanceof HTMLInputElement ? inputEl.value : state.peersJoinInput || "").trim();
+  if (!raw || state.peersJoining) return;
+  state.peersJoining = true;
+  state.peersJoinInput = raw;
+  render({ skipHistorySync: true });
+  try {
+    const res = await fetch("/api/peers/join", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uri: raw }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    state.peersJoinInput = "";
+    const name = data?.peer?.alias || data?.peer?.hostname || data?.peer?.deviceId || "";
+    pushToast((pCopy.pairedToast || "Paired {name}").replace("{name}", name));
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+  } finally {
+    state.peersJoining = false;
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  }
+}
+
+async function requestWebLanPair(deviceId) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch("/api/peers/lan-request", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    state.peersRequestedIds.add(deviceId);
+    pushToast((pCopy.requestSentToast || "Sent {name}").replace("{name}", deviceId));
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function approveWebLanPair(requestId, approve) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch("/api/peers/lan-approve", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId, approve: Boolean(approve), ...(approve ? {} : { reject: true }) }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    const name = data?.peer?.alias || data?.deviceId || "";
+    pushToast(
+      approve
+        ? (pCopy.pairedToast || "Paired {name}").replace("{name}", name)
+        : (pCopy.declinedToast || "Declined {name}").replace("{name}", name)
+    );
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+    if (state.showPeersModal) render({ skipHistorySync: true });
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function updateWebPeer(deviceId, patch) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch || {}),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    const name = data?.peer?.alias || deviceId;
+    pushToast((pCopy.updatedToast || "Updated {name}").replace("{name}", name));
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+    if (state.showPeersModal) render({ skipHistorySync: true });
+    else patchDeviceSwitcherOnly();
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function commitWebPeerRename() {
+  const devId = state.peersEditingId;
+  if (!devId) return;
+  const inputEl = document.getElementById("web-peer-alias-input");
+  const clean = String(inputEl instanceof HTMLInputElement ? inputEl.value : state.peersEditingAlias || "").trim();
+  state.peersEditingId = "";
+  state.peersEditingAlias = "";
+  if (clean) {
+    await updateWebPeer(devId, { alias: clean });
+  } else if (state.showPeersModal) {
+    render({ skipHistorySync: true });
+  }
+}
+
+async function removeWebPeer(deviceId) {
+  const pCopy = wbCopy().peers || {};
+  try {
+    const res = await fetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    pushToast((pCopy.removedToast || "Removed {name}").replace("{name}", deviceId));
+    await Promise.all([
+      refreshWebPeers({ silent: true, renderAfter: false }),
+      loadWebPeersMgmtState({ renderAfter: false }),
+    ]);
+    if (state.activeDeviceId === deviceId && state.hostDeviceId) {
+      await switchActiveDevice(state.hostDeviceId);
+      return;
+    }
+    if (state.showPeersModal) render({ skipHistorySync: true });
+    else render({ skipHistorySync: true });
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  }
+}
+
+async function switchActiveDevice(nextDeviceId) {
+  const cleanId = String(nextDeviceId || "").trim();
+  if (!cleanId) return;
+  const curId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
+  state.deviceSelectorOpen = false;
+  if (cleanId === curId && state.sessions.length > 0) {
+    patchDeviceSwitcherOnly();
+    return;
+  }
+
+  stopLiveTransport();
+  abortOlderLoad();
+  listLoadSeq += 1;
+  detailLoadSeq += 1;
+  detailCache.clear();
+  markdownHtmlCache.clear();
+  wkDisposeMedia(state.openFile);
+
+  state.activeDeviceId = cleanId;
+  state.deviceId = cleanId;
+  state.selectedId = "";
+  state.activeDetail = null;
+  state.pendingRoute = null;
+  state.mobileDetailOpen = false;
+  state.enteredDetailFromList = false;
+  state.sessions = [];
+  state.projects = [];
+  state.engines = [];
+  state.skills = [];
+  state.skillsLoaded = false;
+  state.quotaData = null;
+  state.engineFilters = [];
+  state.projectFilters = [];
+  syncLegacyFilterMirrors();
+  state.pagedSessions.clear();
+  state.anchoredProjectOrder = [];
+  state.filesProjectKey = "";
+  state.filesCwd = "";
+  state.filesSub = "";
+  state.filesEntries = [];
+  state.openFile = null;
+  state.openFileHighlight = null;
+  state.fileEditing = false;
+  state.fileDraft = "";
+  state.diffCwd = "";
+  state.diffData = null;
+  state.diffError = "";
+  state.shells = [];
+  state.activeShellId = "";
+  state.shellChunksById.clear();
+  state.shellSeqById.clear();
+  state.shellCompletions = null;
+  state.createCwd = "";
+  state.createEngine = "";
+  state.listLoading = true;
+
+  const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
+  if (targetMeta) {
+    state.serverName = targetMeta.alias || targetMeta.name || targetMeta.hostname || cleanId;
+  }
+  const nextPath = `/remote/chat/${encodeURIComponent(cleanId)}`;
+  try {
+    window.history?.replaceState?.({ lmcpList: true }, "", `${nextPath}${window.location.search || ""}`);
+  } catch {}
+  render({ skipHistorySync: true });
+
+  const pCopy = wbCopy().peers || {};
+  if (targetMeta) {
+    pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", state.serverName));
+  }
+
+  await loadCockpitData({ initial: true });
+  state.listLoading = false;
+  render({ skipHistorySync: true });
+  startLiveTransport();
+  if (state.rightPanelOpen) {
+    void syncRightPanelForSession({ force: true, reloadFiles: true });
+  }
+}
+
+function getPeerLinkLabel(dev, pCopy) {
+  if (!dev || dev.isSelf || dev.transportMode === "local") return pCopy.linkLocal || "Local";
+  if (dev.transportMode === "direct" || dev.directLan) return pCopy.linkDirect || "Direct";
+  return pCopy.linkRelay || "Relay";
+}
+
+function renderDeviceSwitcherMarkup() {
+  const multi = hasMultiDeviceSwitcher();
+  if (!multi && !state.deviceSelectorOpen) return "";
+  const pCopy = wbCopy().peers || {};
+  const rawDevices = state.peersDevices || [];
+  const devices =
+    rawDevices.length > 0
+      ? rawDevices
+      : [{ deviceId: state.deviceId || "local", alias: state.serverName || "LocalMCP", isSelf: true, online: true }];
+  const activeDev = getActiveDeviceRecord() || devices[0];
+  const activeName = activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "";
+  const activeOnline = Boolean(activeDev?.isSelf || activeDev?.online || activeDev?.status === "online");
+  const activeLinkLabel = getPeerLinkLabel(activeDev, pCopy);
+
+  return `
+    <div class="device-switcher-wrap" data-combo-root="device-switcher">
+      <button
+        type="button"
+        id="device-switcher-trigger"
+        class="device-switcher-trigger${state.deviceSelectorOpen ? " is-open" : ""}"
+        data-action="toggle-device-switcher"
+        aria-label="${esc(pCopy.switcherAriaLabel || "Switch active device")}"
+        aria-expanded="${state.deviceSelectorOpen ? "true" : "false"}"
+        aria-haspopup="listbox"
+      >
+        <span class="device-switcher-left">
+          <span class="status-dot ${activeOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+          <span class="device-switcher-name" title="${esc(activeName)}">${esc(activeName)}</span>
+        </span>
+        <span class="device-switcher-right">
+          <span class="device-link-tag">${esc(activeLinkLabel)}</span>
+          <span class="device-switcher-caret">${ICONS.chevronDown}</span>
+        </span>
+      </button>
+      ${
+        state.deviceSelectorOpen
+          ? `<div class="device-switcher-popover" id="device-switcher-popover" role="listbox" aria-label="${esc(pCopy.switcherAriaLabel || "Switch active device")}">
+              <div class="device-switcher-list">
+                ${devices
+                  .map((dev) => {
+                    const isActive = activeDev?.deviceId === dev.deviceId;
+                    const devName = dev.alias || dev.name || dev.hostname || dev.deviceId;
+                    const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
+                    const linkLbl = getPeerLinkLabel(dev, pCopy);
+                    const rttMs = !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs) ? dev.rttMs : null;
+                    return `
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected="${isActive ? "true" : "false"}"
+                        class="device-switcher-option${isActive ? " is-active" : ""}"
+                        data-action="select-peer-device"
+                        data-device-id="${esc(dev.deviceId)}"
+                      >
+                        <span class="device-switcher-opt-main">
+                          <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                          <span class="device-switcher-name" title="${esc(devName)}">${esc(devName)}</span>
+                        </span>
+                        <span class="device-switcher-opt-meta">
+                          ${
+                            !isOnline
+                              ? `<span class="device-switcher-status-txt">${esc(pCopy.statusReconnecting || "Waiting")}</span>`
+                              : rttMs !== null
+                              ? `<span class="device-switcher-rtt">${esc(`${rttMs} ms`)}</span>`
+                              : !dev.isSelf
+                              ? `<span class="device-switcher-status-txt">${esc(pCopy.statusOnline || "Online")}</span>`
+                              : ""
+                          }
+                          <span class="device-link-tag">${esc(linkLbl)}</span>
+                          ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
+                        </span>
+                      </button>
+                    `;
+                  })
+                  .join("")}
+              </div>
+              <div class="device-switcher-footer">
+                <button type="button" id="device-switcher-add-btn" class="device-switcher-add-btn" data-action="open-peers-modal">
+                  ${ICONS.plus}
+                  <span>${esc(pCopy.addDeviceBtn || "Add Device")}</span>
+                </button>
+              </div>
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function patchDeviceSwitcherOnly() {
+  const slot = document.getElementById("device-switcher-slot");
+  if (!slot) return;
+  slot.innerHTML = renderDeviceSwitcherMarkup();
+}
+
+function renderActivePeerBannerMarkup() {
+  if (!isRemoteDeviceSelected()) return "";
+  const dev = getActiveDeviceRecord();
+  const pCopy = wbCopy().peers || {};
+  const devName = dev?.alias || dev?.name || dev?.hostname || state.activeDeviceId || "";
+  if (dev && !dev.isSelf && !dev.online) {
+    return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
+      (pCopy.reconnectingBanner || "{name} is waiting to reconnect.").replace("{name}", devName)
+    )}</div>`;
+  }
+  const caps = state.capabilities || {};
+  if (state.peersLoaded && caps.agents === false && caps.writes === false && caps.shell === false) {
+    return `<div class="peer-status-banner is-readonly" role="status">${esc(
+      pCopy.readonlyBanner || "Read-only access."
+    )}</div>`;
+  }
+  return "";
+}
+
+function renderPeersModalMarkup() {
+  const pCopy = wbCopy().peers || {};
+  const disc = state.peersDiscovery || {};
+  const nearbyList = Array.isArray(disc.nearby)
+    ? disc.nearby
+    : Array.isArray(disc.nearbyPeers)
+    ? disc.nearbyPeers
+    : [];
+  const pendingRequests = Array.isArray(disc.pendingRequests) ? disc.pendingRequests : [];
+  const linkedPeers = (state.peersDevices || []).filter((d) => !d.isSelf);
+  const pairedIdSet = new Set(linkedPeers.map((d) => d.deviceId));
+
+  return `
+    <div class="modal-backdrop" data-action="close-modals">
+      <div class="modal-card peer-modal-card" id="web-peer-modal" data-stop-prop="1">
+        <div class="modal-head hg-hatch">
+          <div class="modal-head-left">
+            <span class="modal-tag">[ ${esc(pCopy.modalTag || "01 // PEERS")} ]</span>
+            <h3 class="modal-title">${esc(pCopy.modalTitle || "Device Collaboration")}</h3>
+          </div>
+          <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(pCopy.closeBtn || "Close")}">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          ${pendingRequests
+            .map((req) => {
+              const name = req.displayName || req.hostname || req.deviceId || "Device";
+              return `
+                <div class="peer-incoming-bar" data-web-peer-request="${esc(req.requestId)}">
+                  <span>${esc((pCopy.incomingRequestText || "{name}").replace("{name}", name))}</span>
+                  <div class="peer-device-actions">
+                    <button type="button" class="btn btn-compact" data-action="peer-lan-approve" data-request-id="${esc(req.requestId)}" data-approve="0">${esc(pCopy.declineBtn || "Decline")}</button>
+                    <button type="button" class="btn btn-gold btn-compact" data-action="peer-lan-approve" data-request-id="${esc(req.requestId)}" data-approve="1">${esc(pCopy.allowBtn || "Allow")}</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+
+          ${
+            linkedPeers.length > 0
+              ? `<div class="peer-section">
+                  <div class="peer-section-head">
+                    <span class="peer-section-title">${esc(pCopy.pairedTitle || "Linked Devices")}</span>
+                    <span class="device-switcher-status-txt">${linkedPeers.length}</span>
+                  </div>
+                  ${linkedPeers
+                    .map((peer) => {
+                      const devId = peer.deviceId;
+                      const alias = peer.alias || peer.name || peer.hostname || devId;
+                      const isOnline = Boolean(peer.online || peer.status === "online");
+                      const linkLbl = getPeerLinkLabel(peer, pCopy);
+                      const isEditing = state.peersEditingId === devId;
+                      const rttMs = typeof peer.rttMs === "number" && Number.isFinite(peer.rttMs) ? peer.rttMs : null;
+                      const lossPct = typeof peer.packetLossPct === "number" && Number.isFinite(peer.packetLossPct) ? peer.packetLossPct : 0;
+                      const metaParts = [];
+                      if (isOnline) {
+                        metaParts.push(linkLbl);
+                        if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
+                        if (lossPct > 0) metaParts.push(`${lossPct.toFixed(1)}%`);
+                      }
+                      if (peer.osLabel) metaParts.push(peer.osLabel);
+                      if (isEditing) {
+                        return `
+                          <form id="web-peer-alias-form" class="peer-device-row">
+                            <input id="web-peer-alias-input" type="text" class="field-input" style="flex:1 1 160px;" value="${esc(state.peersEditingAlias)}" />
+                            <div class="peer-device-actions">
+                              <button type="button" class="btn btn-compact" data-action="peer-cancel-rename">${esc(pCopy.cancelBtn || "Cancel")}</button>
+                              <button type="submit" class="btn btn-gold btn-compact">${esc(pCopy.saveBtn || "Save")}</button>
+                            </div>
+                          </form>
+                        `;
+                      }
+                      return `
+                        <div class="peer-device-row is-card" data-web-peer-row="${esc(devId)}">
+                          <div class="peer-device-top">
+                            <div class="peer-device-main">
+                              <span class="peer-device-alias" title="${esc(alias)}">${esc(alias)}</span>
+                              <button type="button" class="btn btn-icon btn-compact" data-action="peer-start-rename" data-device-id="${esc(devId)}" data-alias="${esc(alias)}" title="${esc(pCopy.editAliasTitle || "Rename")}" aria-label="${esc(pCopy.editAliasTitle || "Rename")}">${ICONS.pencil}</button>
+                            </div>
+                            <div class="peer-device-actions">
+                              <span class="peer-status-inline">
+                                <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                                ${
+                                  isOnline
+                                    ? rttMs !== null
+                                      ? `<span class="peer-rtt-text">${esc(`${rttMs} ms`)}</span>`
+                                      : `<span class="device-switcher-status-txt">${esc(pCopy.statusOnline || "Online")}</span>`
+                                    : `<span class="device-switcher-status-txt">${esc(pCopy.statusReconnecting || "Waiting")}</span>`
+                                }
+                              </span>
+                              <div class="peer-perm-seg">
+                                <button type="button" class="peer-perm-btn${peer.permission !== "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="full">${esc(pCopy.permFull || "Full")}</button>
+                                <button type="button" class="peer-perm-btn${peer.permission === "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+                              </div>
+                              <button type="button" class="btn btn-icon btn-compact peer-remove-icon-btn" data-action="peer-remove" data-device-id="${esc(devId)}" title="${esc(pCopy.removeBtn || "Remove")}" aria-label="${esc(pCopy.removeBtn || "Remove")}">${ICONS.trash}</button>
+                            </div>
+                          </div>
+                          ${metaParts.length > 0 ? `<div class="peer-device-meta">${esc(metaParts.join(" · "))}</div>` : ""}
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>`
+              : ""
+          }
+
+          <div class="peer-section">
+            <div class="peer-section-head">
+              <span class="peer-section-title">${esc(pCopy.nearbyTitle || "Nearby LAN Devices")}</span>
+              <span class="device-switcher-status-txt"><span class="status-dot ${disc.active ? "is-online" : "is-reconnecting"}" style="display:inline-block;margin-right:5px;"></span>${esc(pCopy.nearbyScanning || "Discovering…")}</span>
+            </div>
+            ${
+              nearbyList.length > 0
+                ? nearbyList
+                    .map((dev) => {
+                      const devId = dev.deviceId || dev.hubId;
+                      const devName = dev.displayName || dev.hostname || devId;
+                      const paired = Boolean(dev.paired || pairedIdSet.has(devId));
+                      const sent = state.peersRequestedIds.has(devId);
+                      return `
+                        <div class="peer-device-row">
+                          <div class="peer-device-main">
+                            <span class="peer-device-alias" title="${esc(devName)}">${esc(devName)}</span>
+                          </div>
+                          <button type="button" class="btn btn-compact" data-action="peer-lan-request" data-device-id="${esc(devId)}" ${paired || sent ? "disabled" : ""}>${esc(
+                            paired ? pCopy.pairedBadge || "Paired" : sent ? pCopy.requestedBtn || "Requested" : pCopy.requestPairBtn || "Pair"
+                          )}</button>
+                        </div>
+                      `;
+                    })
+                    .join("")
+                : ""
+            }
+          </div>
+
+          <div class="peer-section">
+            <span class="peer-section-title">${esc(pCopy.inviteTitle || "Cross-Network Pairing")}</span>
+            <div class="peer-section-head">
+              <button type="button" class="btn" id="web-peer-copy-invite-btn" data-action="peer-copy-invite" ${state.peersCreatingInvite ? "disabled" : ""}>
+                ${state.peersCopiedInvite ? ICONS.check : ICONS.copy}
+                <span>${esc(state.peersCopiedInvite ? pCopy.copiedInviteBtn || "Copied" : pCopy.copyInviteBtn || "Copy Pairing Link")}</span>
+              </button>
+              <div class="peer-perm-seg">
+                <button type="button" class="peer-perm-btn${state.peersInvitePerm !== "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="full">${esc(pCopy.permFull || "Full Control")}</button>
+                <button type="button" class="peer-perm-btn${state.peersInvitePerm === "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+              </div>
+            </div>
+            ${state.peersIsTempTunnel ? `<p class="peer-temp-hint" id="web-peer-temp-hint">${esc(pCopy.tempDomainHint || "")}</p>` : ""}
+            <form id="web-peer-join-form" class="peer-join-row">
+              <input id="web-peer-join-input" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.peersJoinInput)}" placeholder="${esc(pCopy.joinPlaceholder || "Paste pairing link...")}" />
+              <button type="submit" class="btn btn-gold" ${state.peersJoining ? "disabled" : ""}>${esc(state.peersJoining ? pCopy.joiningBtn || "Joining…" : pCopy.joinBtn || "Join")}</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    if (state.showPeersModal) {
+      stopWebPeersDiscoveryLoop({ sendStop: true });
+    }
+  });
+}
+
 function renderModalsMarkup() {
+  if (state.roomModal) {
+    return renderRoomModalsMarkup({ state, copy: roomCopy(), icons: ICONS });
+  }
   if (state.showAppInstallModal) {
     const wb = wbCopy();
     const inAppBrowser = isAndroidInAppBrowser();
@@ -14000,6 +16038,10 @@ function renderModalsMarkup() {
     `;
   }
 
+  if (state.showPeersModal) {
+    return renderPeersModalMarkup();
+  }
+
   if (state.shareModal) {
     const sh = UI_COPY.share || {};
     const sm = state.shareModal;
@@ -14254,13 +16296,30 @@ function render({ skipHistorySync = false } = {}) {
           ${renderOpenInAppButtonMarkup("topbar-open-app-btn")}
           ${
             state.capabilities?.agents
-              ? `<button type="button" class="btn btn-gold" data-action="open-create">
+              ? `<button type="button" class="btn btn-gold desktop-only-create-btn" data-action="open-create">
                   ${ICONS.plus}
                   <span class="btn-label-desktop">${esc(UI_COPY.nav.newSession)}</span>
                   <span class="mobile-only-btn">${esc(UI_COPY.nav.newSessionShort)}</span>
                 </button>`
               : ""
           }
+          <div class="mobile-quick-add-wrap" data-combo-root="mobile-quick-add">
+            <button
+              type="button"
+              class="btn btn-icon btn-gold mobile-quick-add-btn${state.mobileQuickAddOpen ? " is-open" : ""}"
+              data-action="toggle-mobile-quick-add"
+              data-tip="${esc(roomCopy().quickAddTitle || "Quick Actions")}"
+              aria-label="${esc(roomCopy().quickAddTitle || "Quick Actions")}"
+              aria-expanded="${state.mobileQuickAddOpen ? "true" : "false"}"
+            >${ICONS.plus}</button>
+            ${renderMobileQuickAddPopoverMarkup({
+              open: state.mobileQuickAddOpen,
+              isAndroid: isEmbeddedAndroidShell(),
+              batchMode: state.batchMode,
+              copy: roomCopy(),
+              icons: ICONS,
+            })}
+          </div>
           <button type="button" class="btn btn-icon desktop-topbar-action" data-action="open-quota" data-tip="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
             ${ICONS.gauge}
           </button>
@@ -14278,7 +16337,7 @@ function render({ skipHistorySync = false } = {}) {
           <div class="topbar-menu-wrap" data-combo-root="topbar-more">
             <button
               type="button"
-              class="btn btn-icon topbar-more-btn${state.mobileTopMenuOpen ? " is-open" : ""}"
+              class="btn btn-icon topbar-more-btn${state.mobileTopMenuOpen ? " is-open" : ""}${isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable() ? " has-update-dot" : ""}"
               data-action="toggle-topbar-menu"
               title="${esc(wb.moreMenuLabel || "More")}"
               aria-label="${esc(wb.moreMenuLabel || "More")}"
@@ -14305,6 +16364,14 @@ function render({ skipHistorySync = false } = {}) {
                     <button type="button" class="topbar-more-item" data-action="open-perms">
                       <span class="topbar-more-item-main">${ICONS.shield}<span>${esc(UI_COPY.nav.permissions)}</span></span>
                     </button>
+                    ${
+                      isEmbeddedAndroidShell()
+                        ? `<button type="button" class="topbar-more-item" data-action="open-mobile-connect">
+                            <span class="topbar-more-item-main">${ICONS.laptop}<span>${esc(wb.peers?.manageBtn || "Devices")}</span></span>
+                          </button>
+                          <div id="topbar-more-update-slot">${renderMobileMoreUpdateItemsMarkup()}</div>`
+                        : ""
+                    }
                     ${renderThemeToggleButton({ variant: "menu" })}
                     <div class="topbar-more-divider"></div>
                     ${renderMobileMoreNetCardMarkup()}
@@ -14322,117 +16389,139 @@ function render({ skipHistorySync = false } = {}) {
           </div>
         </div>
       </header>
+      <div id="mobile-app-update-slot">${renderMobileAppUpdateBannerMarkup()}</div>
 
       <div id="cockpit-body" class="${bodyClasses}" style="--left-w:${getEffectivePaneWidths().left}px;--right-w:${getEffectivePaneWidths().right}px;">
         <div class="drawer-backdrop" data-action="close-drawers"></div>
-        <aside class="session-pane${state.listLoading || state.listFetching || state.loadingMore || state.loadingProjectKey ? " is-top-loading" : ""}">
+        <aside class="session-pane${state.listLoading || state.listFetching || state.loadingMore || state.loadingProjectKey ? " is-top-loading" : ""}${state.mobileTab !== "messages" ? " is-mobile-non-messages-tab" : ""}${state.batchMode ? " is-batch-mode" : ""}">
           <div class="lmcp-top-progress" aria-hidden="true"></div>
-          <div class="pane-kicker hg-hatch">
-            <span class="pane-kicker-tag">[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
-            <div class="pane-kicker-right">
-              <span id="session-count-region" class="pane-kicker-count">${esc(getSessionCountLabel())}</span>
-              <button
-                type="button"
-                id="list-pause-btn"
-                class="pane-kicker-btn pane-kicker-icon-btn${state.listRefreshPaused ? " is-active" : ""}"
-                data-action="toggle-list-pause"
-                data-tip="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
-                aria-label="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
-              >${state.listRefreshPaused ? ICONS.play : ICONS.pause}</button>
-              <button
-                type="button"
-                class="pane-kicker-btn pane-kicker-icon-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
-                data-action="toggle-batch-mode"
-                data-tip="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
-                aria-label="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
-              >${state.batchMode ? ICONS.check : ICONS.checkSquare}</button>
+          <div class="session-pane-layout">
+            ${renderDesktopLeftRailMarkup({
+              activeTab: state.mobileTab,
+              pendingQuestionCount: state.pendingQuestionCount,
+              copy: roomCopy(),
+              icons: ICONS,
+            })}
+            <div class="session-pane-body">
+              <div class="pane-kicker hg-hatch">
+                <span class="pane-kicker-tag">[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
+                <div class="pane-kicker-right">
+                  <span id="session-count-region" class="pane-kicker-count">${esc(getSessionCountLabel())}</span>
+                  <button
+                    type="button"
+                    id="list-pause-btn"
+                    class="pane-kicker-btn pane-kicker-icon-btn${state.listRefreshPaused ? " is-active" : ""}"
+                    data-action="toggle-list-pause"
+                    data-tip="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
+                    aria-label="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
+                  >${state.listRefreshPaused ? ICONS.play : ICONS.pause}</button>
+                  <button
+                    type="button"
+                    class="pane-kicker-btn pane-kicker-icon-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
+                    data-action="toggle-batch-mode"
+                    data-tip="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
+                    aria-label="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
+                  >${state.batchMode ? ICONS.check : ICONS.checkSquare}</button>
+                </div>
+              </div>
+              <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
+              ${renderActivePeerBannerMarkup()}
+              <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
+              <div class="filter-bar">
+                <div id="room-scope-slot">${renderRoomScopeBarMarkup({ scope: state.listScope, roomCount: state.rooms.length, copy: roomCopy(), icons: ICONS })}</div>
+                <div class="search-filter-row">
+                  <div class="search-box">
+                    <span class="search-icon">${ICONS.search}</span>
+                    <input
+                      type="search"
+                      id="session-search-input"
+                      class="search-input"
+                      value="${esc(state.searchQuery)}"
+                      placeholder="${esc(UI_COPY.nav.searchPlaceholder)}"
+                      autocomplete="off"
+                    />
+                    <button
+                      type="button"
+                      id="session-search-clear"
+                      class="search-clear"
+                      data-action="clear-search"
+                      aria-label="${esc(UI_COPY.nav.clearSearch)}"
+                      ${state.searchQuery ? "" : "hidden"}
+                    >${ICONS.close}</button>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn mobile-filter-toggle-btn${state.mobileFilterExpanded || activeFilterCount > 0 ? " is-active" : ""}"
+                    data-action="toggle-mobile-filters"
+                    title="${esc(wb.filterToggleLabel || "Filters")}"
+                    aria-expanded="${state.mobileFilterExpanded ? "true" : "false"}"
+                  >
+                    ${ICONS.sliders}
+                    ${activeFilterCount > 0 ? `<span class="mobile-filter-badge">${activeFilterCount}</span>` : ""}
+                  </button>
+                </div>
+                <div class="mobile-filter-drawer${state.mobileFilterExpanded ? " is-open" : ""}" id="mobile-filter-drawer">
+                  <div id="filter-combos-region">
+                    ${renderFilterCombosMarkup()}
+                  </div>
+                  <div class="mobile-filter-drawer-actions">
+                    <label class="toggle-filter">
+                      <input type="checkbox" data-action="toggle-running-only-mobile" ${state.runningOnly ? "checked" : ""} />
+                      <span>${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
+                    </label>
+                    <div class="view-switch" role="group">
+                      <button type="button" class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}" data-action="set-session-view" data-view="projects">${esc(wbCopy().viewByProject || "Projects")}</button>
+                      <button type="button" class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}" data-action="set-session-view" data-view="recent">${esc(wbCopy().viewByRecent || "Recent")}</button>
+                    </div>
+                    <button
+                      type="button"
+                      class="pane-kicker-btn${state.batchMode ? " is-active" : ""}"
+                      data-action="toggle-batch-mode"
+                    >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
+                    ${
+                      state.hiddenSessionIds.size > 0
+                        ? `<button type="button" class="btn btn-ghost restore-hidden-btn" data-action="batch-unhide-all">${esc(
+                            (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
+                          )}</button>`
+                        : ""
+                    }
+                  </div>
+                </div>
+                <div class="filter-subrow">
+                  <label class="toggle-filter">
+                    <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
+                    <span class="toggle-filter-label-desktop">${esc(UI_COPY.nav.runningOnly)}</span>
+                    <span class="toggle-filter-label-mobile">${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
+                  </label>
+                  ${
+                    state.hiddenSessionIds.size > 0
+                      ? `<button type="button" class="btn btn-ghost restore-hidden-btn desktop-only-restore-btn" data-action="batch-unhide-all">${esc(
+                          (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
+                        )}</button>`
+                      : ""
+                  }
+                  <div class="view-switch" role="group">
+                    <button
+                      type="button"
+                      class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}"
+                      data-action="set-session-view"
+                      data-view="projects"
+                    >${esc(wbCopy().viewByProject || "Projects")}</button>
+                    <button
+                      type="button"
+                      class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}"
+                      data-action="set-session-view"
+                      data-view="recent"
+                    >${esc(wbCopy().viewByRecent || "Recent")}</button>
+                  </div>
+                </div>
+              </div>
+              <div class="session-list" id="session-list-region">
+                ${renderSessionListMarkup()}
+              </div>
+              ${renderBatchBarMarkup()}
             </div>
           </div>
-          <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
-          <div class="filter-bar">
-            <div class="search-filter-row">
-              <div class="search-box">
-                <span class="search-icon">${ICONS.search}</span>
-                <input
-                  type="search"
-                  id="session-search-input"
-                  class="search-input"
-                  value="${esc(state.searchQuery)}"
-                  placeholder="${esc(UI_COPY.nav.searchPlaceholder)}"
-                  autocomplete="off"
-                />
-                <button
-                  type="button"
-                  id="session-search-clear"
-                  class="search-clear"
-                  data-action="clear-search"
-                  aria-label="${esc(UI_COPY.nav.clearSearch)}"
-                  ${state.searchQuery ? "" : "hidden"}
-                >${ICONS.close}</button>
-              </div>
-              <button
-                type="button"
-                class="btn mobile-filter-toggle-btn${state.mobileFilterExpanded || activeFilterCount > 0 ? " is-active" : ""}"
-                data-action="toggle-mobile-filters"
-                title="${esc(wb.filterToggleLabel || "Filters")}"
-                aria-expanded="${state.mobileFilterExpanded ? "true" : "false"}"
-              >
-                ${ICONS.sliders}
-                ${activeFilterCount > 0 ? `<span class="mobile-filter-badge">${activeFilterCount}</span>` : ""}
-              </button>
-            </div>
-            <div class="mobile-filter-drawer${state.mobileFilterExpanded ? " is-open" : ""}" id="mobile-filter-drawer">
-              <div id="filter-combos-region">
-                ${renderFilterCombosMarkup()}
-              </div>
-              <div class="mobile-filter-drawer-actions">
-                <button
-                  type="button"
-                  class="pane-kicker-btn${state.batchMode ? " is-active" : ""}"
-                  data-action="toggle-batch-mode"
-                >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
-                ${
-                  state.hiddenSessionIds.size > 0
-                    ? `<button type="button" class="btn btn-ghost restore-hidden-btn" data-action="batch-unhide-all">${esc(
-                        (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
-                      )}</button>`
-                    : ""
-                }
-              </div>
-            </div>
-            <div class="filter-subrow">
-              <label class="toggle-filter">
-                <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
-                <span class="toggle-filter-label-desktop">${esc(UI_COPY.nav.runningOnly)}</span>
-                <span class="toggle-filter-label-mobile">${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
-              </label>
-              ${
-                state.hiddenSessionIds.size > 0
-                  ? `<button type="button" class="btn btn-ghost restore-hidden-btn desktop-only-restore-btn" data-action="batch-unhide-all">${esc(
-                      (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
-                    )}</button>`
-                  : ""
-              }
-              <div class="view-switch" role="group">
-                <button
-                  type="button"
-                  class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}"
-                  data-action="set-session-view"
-                  data-view="projects"
-                >${esc(wbCopy().viewByProject || "Projects")}</button>
-                <button
-                  type="button"
-                  class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}"
-                  data-action="set-session-view"
-                  data-view="recent"
-                >${esc(wbCopy().viewByRecent || "Recent")}</button>
-              </div>
-            </div>
-          </div>
-          <div class="session-list" id="session-list-region">
-            ${renderSessionListMarkup()}
-          </div>
-          ${renderBatchBarMarkup()}
         </aside>
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
@@ -14447,6 +16536,12 @@ function render({ skipHistorySync = false } = {}) {
           ${state.rightPanelOpen ? renderRightPaneMarkup() : ""}
         </aside>
       </div>
+      ${renderMobileBottomNavMarkup({
+        activeTab: state.mobileTab,
+        pendingQuestionCount: state.pendingQuestionCount,
+        copy: roomCopy(),
+        icons: ICONS,
+      })}
       ${renderMobileAppHandoffBarMarkup()}
     </div>
     <button type="button" id="quote-float-btn" class="quote-float-btn" data-action="quote-selection" hidden>
@@ -14732,6 +16827,12 @@ document.addEventListener("focusin", (e) => {
 // Event delegation
 document.addEventListener("click", async (e) => {
   const clickTarget = e.target instanceof Element ? e.target : null;
+  const brandHomeEl = clickTarget?.closest?.("a.brand-home-link");
+  if (brandHomeEl && (isEmbeddedAndroidShell() || isPhoneViewport())) {
+    e.preventDefault();
+    handleBrandHomeTap();
+    return;
+  }
   const rawAnchor = clickTarget?.closest?.("a.md-link");
   if (rawAnchor) {
     const hrefAttr = rawAnchor.getAttribute("href") || "";
@@ -14757,6 +16858,19 @@ document.addEventListener("click", async (e) => {
     state.ringPopoverOpen = false;
     state.ringPopoverPinned = false;
     patchRingWrapOnly();
+  }
+  if (state.deviceSelectorOpen && !clickTarget?.closest('[data-combo-root="device-switcher"]')) {
+    state.deviceSelectorOpen = false;
+    patchDeviceSwitcherOnly();
+  }
+  if (state.mobileQuickAddOpen && !clickTarget?.closest('[data-combo-root="mobile-quick-add"]')) {
+    state.mobileQuickAddOpen = false;
+    document.querySelector(".mobile-quick-add-popover")?.remove();
+    const qaBtn = document.querySelector('[data-action="toggle-mobile-quick-add"]');
+    if (qaBtn) {
+      qaBtn.classList.remove("is-open");
+      qaBtn.setAttribute("aria-expanded", "false");
+    }
   }
   if (state.mobileTopMenuOpen && !clickTarget?.closest('[data-combo-root="topbar-more"]')) {
     state.mobileTopMenuOpen = false;
@@ -14810,6 +16924,522 @@ document.addEventListener("click", async (e) => {
 
   if (state.mobileTopMenuOpen && action !== "toggle-topbar-menu" && action !== "probe-link-rtt") {
     state.mobileTopMenuOpen = false;
+  }
+  if (state.deviceSelectorOpen && action !== "toggle-device-switcher") {
+    state.deviceSelectorOpen = false;
+  }
+  if (state.mobileQuickAddOpen && action !== "toggle-mobile-quick-add") {
+    state.mobileQuickAddOpen = false;
+  }
+  if (state.roomMasterMenuOpen && !action.startsWith("room-")) {
+    state.roomMasterMenuOpen = false;
+  }
+
+  if (action === "toggle-mobile-quick-add") {
+    state.mobileQuickAddOpen = !state.mobileQuickAddOpen;
+    state.mobileTopMenuOpen = false;
+    render();
+    return;
+  }
+
+  if (action === "toggle-running-only-mobile") {
+    state.runningOnly = Boolean(actionEl.checked);
+    localStorage.setItem("lmcp_ui_running_only", state.runningOnly ? "1" : "0");
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "mobile-switch-tab") {
+    const nextTab = String(actionEl.dataset.mobileTab || "messages");
+    if (!["messages", "contacts", "automation", "me"].includes(nextTab)) return;
+    state.mobileTab = nextTab;
+    state.mobileQuickAddOpen = false;
+    if (isPhoneViewport() && state.mobileDetailOpen) {
+      enterBackToListState({ useRender: false });
+    }
+    render();
+    if (nextTab === "automation") {
+      void refreshPendingQuestions({ silent: true });
+      void loadAllRoomTriggersForAutomation();
+    } else if (nextTab === "me" && !state.globalPolicy) {
+      const pRes = await apiFetch("/api/ui/policy");
+      if (pRes.ok && pRes.data?.policy) {
+        state.globalPolicy = pRes.data.policy;
+        patchSessionListOnly({ force: true });
+      }
+    }
+    return;
+  }
+
+  if (action === "contacts-start-engine") {
+    const eng = String(actionEl.dataset.engine || "").trim();
+    state.createEngine = eng || state.createEngine || "auto";
+    state.showCreateModal = true;
+    render();
+    return;
+  }
+
+  if (action === "me-open-connect") {
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.openConnectScreen === "function") {
+      bridge.openConnectScreen("");
+    } else {
+      state.showPeersModal = true;
+      render();
+    }
+    return;
+  }
+
+  if (action === "me-set-lang") {
+    const nextLang = String(actionEl.dataset.lang || "auto");
+    try {
+      localStorage.setItem("lmcp_ui_lang", nextLang);
+    } catch {}
+    UI_COPY = getUiCopy(nextLang);
+    render();
+    return;
+  }
+
+  if (action === "me-save-policy" || action === "me-rotate-policy-token") {
+    const mdEl = document.getElementById("me-policy-md-input");
+    const chkEl = document.getElementById("me-restricted-sandbox-chk");
+    const payload = {
+      policyMd: mdEl ? mdEl.value : state.globalPolicy?.policyMd || "",
+      defaultRestrictedSandbox: chkEl ? Boolean(chkEl.checked) : Boolean(state.globalPolicy?.defaultRestrictedSandbox),
+      ...(action === "me-rotate-policy-token" ? { rotateToken: true } : {}),
+    };
+    const res = await apiFetch("/api/ui/policy", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && res.data?.policy) {
+      state.globalPolicy = res.data.policy;
+      state.policyDraft = null;
+      pushToast(roomCopy().mePolicySavedToast || "Global policy saved");
+      patchSessionListOnly({ force: true });
+    } else {
+      pushToast(res.data?.error || "Failed to save policy", true);
+    }
+    return;
+  }
+
+  if (action === "ask-toggle-option") {
+    const qid = String(actionEl.dataset.questionId || "");
+    const opt = String(actionEl.dataset.option || "");
+    const multi = actionEl.dataset.multi === "1";
+    if (!qid || !opt) return;
+    const cur = state.questionDrafts.get(qid) || { selected: new Set(), freeText: "", submitting: false };
+    if (multi) {
+      if (cur.selected.has(opt)) cur.selected.delete(opt);
+      else cur.selected.add(opt);
+    } else {
+      const had = cur.selected.has(opt);
+      cur.selected.clear();
+      if (!had) cur.selected.add(opt);
+    }
+    state.questionDrafts.set(qid, cur);
+    if (state.mobileTab === "automation") {
+      patchSessionListOnly({ force: true });
+    }
+    if (state.activeRoomId) {
+      patchDetailPaneOnly();
+    } else if (state.activeDetail) {
+      const permEl = document.getElementById("permission-region");
+      if (permEl) permEl.innerHTML = renderPermissionAndAskBannerMarkup(state.activeDetail);
+    }
+    return;
+  }
+
+  if (action === "ask-submit") {
+    const qid = String(actionEl.dataset.questionId || "");
+    if (!qid) return;
+    const cur = state.questionDrafts.get(qid) || { selected: new Set(), freeText: "", submitting: false };
+    const inputEl = document.querySelector(`.ask-freetext-input[data-question-id="${CSS.escape(qid)}"]`);
+    if (inputEl instanceof HTMLInputElement) {
+      cur.freeText = inputEl.value;
+    }
+    const selectedOptions = Array.from(cur.selected);
+    const freeText = String(cur.freeText || "").trim();
+    if (selectedOptions.length === 0 && !freeText) {
+      pushToast(roomCopy().askFreeTextPlaceholder || "Select an option or type an answer", true);
+      return;
+    }
+    cur.submitting = true;
+    state.questionDrafts.set(qid, cur);
+    const res = await apiFetch(`/api/ui/questions/${encodeURIComponent(qid)}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ selectedOptions, freeText }),
+    });
+    state.questionDrafts.delete(qid);
+    if (res.ok) {
+      pushToast(roomCopy().askWokeToast || "Answer submitted and agent woken");
+      await refreshPendingQuestions({ silent: true });
+      if (state.activeRoomId) await loadRoomDetailById(state.activeRoomId, { silent: true });
+    } else {
+      pushToast(res.data?.error || "Failed to submit answer", true);
+      await refreshPendingQuestions({ silent: true });
+    }
+    return;
+  }
+
+  if (action === "ask-dismiss") {
+    const qid = String(actionEl.dataset.questionId || "");
+    if (!qid) return;
+    await apiFetch(`/api/ui/questions/${encodeURIComponent(qid)}/dismiss`, { method: "POST" });
+    state.questionDrafts.delete(qid);
+    await refreshPendingQuestions({ silent: true });
+    return;
+  }
+
+  if (action === "room-set-scope") {
+    const nextScope = String(actionEl.dataset.scope || "all");
+    if (nextScope === "managed") return;
+    state.listScope = nextScope;
+    localStorage.setItem("lmcp_ui_list_scope", nextScope);
+    const scopeSlot = document.getElementById("room-scope-slot");
+    if (scopeSlot) {
+      scopeSlot.innerHTML = renderRoomScopeBarMarkup({
+        scope: state.listScope,
+        roomCount: state.rooms.length,
+        copy: roomCopy(),
+        icons: ICONS,
+      });
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "room-select") {
+    const rid = actionEl.dataset.roomId || "";
+    if (rid) await selectRoomById(rid);
+    return;
+  }
+
+  if (action === "room-return-from-drilldown") {
+    const rid = state.returnToRoomId;
+    state.returnToRoomId = "";
+    if (rid) await selectRoomById(rid);
+    return;
+  }
+
+  if (action === "room-drilldown-session") {
+    const sk = actionEl.dataset.sessionKey || "";
+    if (!sk) return;
+    state.returnToRoomId = state.activeRoomId || state.returnToRoomId;
+    state._keepingReturnToRoom = true;
+    await selectSessionById(sk);
+    return;
+  }
+
+  if (action === "room-toggle-master-menu") {
+    state.roomMasterMenuOpen = !state.roomMasterMenuOpen;
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-set-master") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const mid = actionEl.dataset.memberId || "";
+    state.roomMasterMenuOpen = false;
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ masterMemberId: mid }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to switch master", true);
+    }
+    return;
+  }
+
+  if (action === "room-toggle-orchestrator-only") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const curVal = Boolean(state.activeRoomDetail?.room?.orchestratorOnly);
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ orchestratorOnly: !curVal }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+    }
+    return;
+  }
+
+  if (action === "room-kill") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid || state.roomKilling) return;
+    state.roomKilling = true;
+    patchDetailPaneOnly();
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/kill`, {
+      method: "POST",
+      body: JSON.stringify({ reason: "Room Kill-Switch triggered from UI" }),
+    });
+    state.roomKilling = false;
+    if (res.ok) {
+      pushToast(roomCopy().killConfirmToast || "Room emergency stop executed");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Kill-Switch failed", true);
+      patchDetailPaneOnly();
+    }
+    return;
+  }
+
+  if (action === "room-set-right-tab") {
+    state.roomRightTab = actionEl.dataset.tab === "triggers" ? "triggers" : "nodes";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-toggle-mention") {
+    state.roomMentionOpen = !state.roomMentionOpen;
+    state.roomMentionQuery = "";
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-close-mention") {
+    state.roomMentionOpen = false;
+    state.roomMentionQuery = "";
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-insert-mention") {
+    insertRoomMentionToken(actionEl.dataset.mention || "");
+    return;
+  }
+
+  if (action === "room-open-create-modal") {
+    state.roomModal = "create-room";
+    render();
+    return;
+  }
+
+  if (action === "room-open-templates-modal") {
+    state.roomModal = "templates";
+    render();
+    void refreshRoomsList({ silent: false });
+    return;
+  }
+
+  if (action === "room-open-bind-modal") {
+    state.roomModal = "bind-member";
+    render();
+    return;
+  }
+
+  if (action === "room-open-template-member-modal") {
+    state.roomModal = "template-member";
+    render();
+    return;
+  }
+
+  if (action === "room-open-trigger-modal") {
+    state.roomModal = "create-trigger";
+    render();
+    return;
+  }
+
+  if (action === "room-remove-member") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const mid = actionEl.dataset.memberId || "";
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members/${encodeURIComponent(mid)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) await loadRoomDetailById(rid);
+    return;
+  }
+
+  if (action === "room-toggle-trigger") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const tid = actionEl.dataset.triggerId || "";
+    const curTrg = (state.activeRoomDetail?.triggers || []).find((t) => t.id === tid);
+    if (!rid || !tid || !curTrg) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/triggers/${encodeURIComponent(tid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: !curTrg.enabled }),
+    });
+    if (res.ok) await loadRoomDetailById(rid);
+    return;
+  }
+
+  if (action === "room-fire-trigger") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const tid = actionEl.dataset.triggerId || "";
+    if (!rid || !tid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/triggers/${encodeURIComponent(tid)}/fire`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      pushToast(res.data?.skipped ? roomCopy().probeSkippedToast || "Probe unmatched (0 tokens)" : roomCopy().probeFiredToast || "Probe fired");
+      await loadRoomDetailById(rid);
+    }
+    return;
+  }
+
+  if (action === "room-delete-trigger") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const tid = actionEl.dataset.triggerId || "";
+    if (!rid || !tid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/triggers/${encodeURIComponent(tid)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) await loadRoomDetailById(rid);
+    return;
+  }
+
+  if (action === "room-delete-template") {
+    const tid = actionEl.dataset.templateId || "";
+    if (!tid) return;
+    const res = await apiFetch(`/api/ui/bot-templates/${encodeURIComponent(tid)}`, { method: "DELETE" });
+    if (res.ok) {
+      await refreshRoomsList({ silent: false });
+      render();
+    }
+    return;
+  }
+
+  if (action === "toggle-device-switcher") {
+    state.deviceSelectorOpen = !state.deviceSelectorOpen;
+    patchDeviceSwitcherOnly();
+    if (state.deviceSelectorOpen) {
+      void refreshWebPeers({ silent: true, renderAfter: true });
+    }
+    return;
+  }
+
+  if (action === "select-peer-device") {
+    const devId = actionEl.dataset.deviceId || "";
+    if (devId) {
+      await switchActiveDevice(devId);
+    }
+    return;
+  }
+
+  if (action === "open-mobile-connect") {
+    closeAllTransientMenus({ patch: true });
+    openMobileConnectScreen("switch");
+    return;
+  }
+
+  if (action === "check-app-update") {
+    closeAllTransientMenus({ patch: true });
+    const bridge = getMobileBridge();
+    lastNativeUpdateToastKey = "";
+    if (bridge && typeof bridge.checkForAppUpdate === "function") {
+      bridge.checkForAppUpdate(true);
+    }
+    return;
+  }
+
+  if (action === "start-app-update") {
+    closeAllTransientMenus({ patch: true });
+    const bridge = getMobileBridge();
+    lastNativeUpdateToastKey = "";
+    if (bridge && typeof bridge.startAppUpdate === "function") {
+      bridge.startAppUpdate();
+    }
+    return;
+  }
+
+  if (action === "dismiss-app-update") {
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.dismissAppUpdate === "function") {
+      bridge.dismissAppUpdate();
+    } else if (nativeAppUpdateState) {
+      nativeAppUpdateState = { ...nativeAppUpdateState, dismissed: true };
+      patchMobileAppUpdateSlot();
+    }
+    return;
+  }
+
+  if (action === "toggle-app-update-channel") {
+    closeAllTransientMenus({ patch: true });
+    const bridge = getMobileBridge();
+    const cur =
+      String(nativeAppUpdateState?.channel || "").trim() ||
+      (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "preview") : "preview");
+    const next = cur === "stable" ? "preview" : "stable";
+    lastNativeUpdateToastKey = "";
+    if (bridge && typeof bridge.setUpdateChannel === "function") {
+      bridge.setUpdateChannel(next);
+    }
+    const wb = wbCopy();
+    const label = next === "stable" ? wb.appUpdateChannelStable || "Stable" : wb.appUpdateChannelPreview || "Preview";
+    pushToast(`${wb.appUpdateChannelSwitched || "Update channel: "}${label}`);
+    patchMobileAppUpdateSlot();
+    return;
+  }
+
+  if (action === "open-peers-modal") {
+    openWebPeersModal();
+    return;
+  }
+
+  if (action === "peer-copy-invite") {
+    await copyWebPeerInvite();
+    return;
+  }
+
+  if (action === "peer-set-invite-perm") {
+    state.peersInvitePerm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
+    render();
+    return;
+  }
+
+  if (action === "peer-lan-request") {
+    const devId = actionEl.dataset.deviceId || "";
+    if (devId) await requestWebLanPair(devId);
+    return;
+  }
+
+  if (action === "peer-lan-approve") {
+    const reqId = actionEl.dataset.requestId || "";
+    const approve = actionEl.dataset.approve === "1";
+    if (reqId) await approveWebLanPair(reqId, approve);
+    return;
+  }
+
+  if (action === "peer-start-rename") {
+    const devId = actionEl.dataset.deviceId || "";
+    const curAlias = actionEl.dataset.alias || "";
+    if (devId) {
+      state.peersEditingId = devId;
+      state.peersEditingAlias = curAlias;
+      render();
+      requestAnimationFrame(() => document.getElementById("web-peer-alias-input")?.focus());
+    }
+    return;
+  }
+
+  if (action === "peer-cancel-rename") {
+    state.peersEditingId = "";
+    state.peersEditingAlias = "";
+    render();
+    return;
+  }
+
+  if (action === "peer-save-rename") {
+    await commitWebPeerRename();
+    return;
+  }
+
+  if (action === "peer-set-perm") {
+    const devId = actionEl.dataset.deviceId || "";
+    const perm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
+    if (devId) await updateWebPeer(devId, { permission: perm });
+    return;
+  }
+
+  if (action === "peer-remove") {
+    const devId = actionEl.dataset.deviceId || "";
+    if (devId) await removeWebPeer(devId);
+    return;
   }
   if (state.rttPopoverOpen && action !== "toggle-rtt-popover" && action !== "probe-link-rtt") {
     state.rttPopoverOpen = false;
@@ -15544,6 +18174,7 @@ document.addEventListener("click", async (e) => {
   if (action === "pick-composer-model" && state.activeDetail) {
     const eng = state.activeDetail.engine;
     const nextModel = actionEl.dataset.model || "";
+    state.pendingHandoffTargetBySession.delete(state.activeDetail.id);
     setSavedModelPref(eng, nextModel);
     if (eng === "antigravity") setSavedEffortPref(eng, "");
     const efforts = resolveEffortOptionsForEngine(eng, nextModel);
@@ -15554,6 +18185,80 @@ document.addEventListener("click", async (e) => {
     state.openCombo = "";
     state.comboQuery = "";
     render();
+    return;
+  }
+
+  if (action === "pick-handoff-engine" && state.activeDetail) {
+    const sid = state.activeDetail.id;
+    const nextEng = String(actionEl.dataset.engine || "").trim().toLowerCase();
+    const nextModel = String(actionEl.dataset.model || "").trim();
+    if (nextEng && nextEng !== String(state.activeDetail.engine || "").toLowerCase()) {
+      state.pendingHandoffTargetBySession.set(sid, {
+        engine: nextEng,
+        model: nextModel,
+        effort: "",
+      });
+    } else {
+      state.pendingHandoffTargetBySession.delete(sid);
+    }
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "clear-handoff-target" && state.activeDetail) {
+    state.pendingHandoffTargetBySession.delete(state.activeDetail.id);
+    render();
+    return;
+  }
+
+  if (action === "open-quota-handoff-picker" && state.activeDetail) {
+    const sid = state.activeDetail.id;
+    const restorePrompt = String(actionEl.dataset.restorePrompt || "").trim();
+    if (restorePrompt && !String(state.draftBySession.get(sid) || "").trim()) {
+      state.draftBySession.set(sid, restorePrompt);
+    }
+    state.openCombo = "composer-model";
+    state.comboQuery = "";
+    render();
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("composer-input");
+      if (inp && restorePrompt && !inp.value.trim()) {
+        inp.value = restorePrompt;
+        autoResizeComposer(inp);
+      }
+      const sec = document.querySelector('[data-combo-popover="composer-model"] .composer-cross-engine-section');
+      if (sec) sec.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    return;
+  }
+
+  if (action === "inspect-handoff-segment") {
+    const segKey = String(actionEl.dataset.segmentKey || "").trim();
+    if (!segKey) return;
+    const returnKey = state.selectedId || segKey;
+    state.rawSegmentViewBySession.set(segKey, { segmentKey: segKey, returnKey });
+    state.selectedId = segKey;
+    void fetchSessionDetail(segKey, { forceFresh: true, rawSegment: true }).then(() => {
+      render();
+    });
+    return;
+  }
+
+  if (action === "return-handoff-chain") {
+    const curId = state.selectedId || state.activeDetail?.id || "";
+    const meta = state.rawSegmentViewBySession.get(curId);
+    state.rawSegmentViewBySession.delete(curId);
+    const targetKey = meta?.returnKey || curId;
+    if (targetKey) {
+      state.selectedId = targetKey;
+      void fetchSessionDetail(targetKey, { forceFresh: true, rawSegment: false }).then(() => {
+        render();
+      });
+    } else {
+      render();
+    }
     return;
   }
 
@@ -16766,14 +19471,7 @@ document.addEventListener("click", async (e) => {
   if (action === "close-modals") {
     if (state.filesDeleteModal?.deleting) return;
     if (state.shareModal?.busy) return;
-    state.showCreateModal = false;
-    state.showProjectModal = false;
-    state.showPermsModal = false;
-    state.showQuotaModal = false;
-    state.filesDeleteModal = null;
-    state.lightboxImage = null;
-    state.shareModal = null;
-    closeEnvSecretModalState();
+    closeActiveModal({ patch: false });
     render();
   }
 });
@@ -16809,6 +19507,40 @@ document.addEventListener("change", async (e) => {
 });
 
 document.addEventListener("input", async (e) => {
+  if (e.target instanceof HTMLInputElement && e.target.classList.contains("ask-freetext-input")) {
+    const qid = String(e.target.dataset.questionId || "");
+    if (qid) {
+      const cur = state.questionDrafts.get(qid) || { selected: new Set(), freeText: "", submitting: false };
+      cur.freeText = e.target.value;
+      state.questionDrafts.set(qid, cur);
+    }
+    return;
+  }
+  if (e.target.id === "room-composer-input" && state.activeRoomId) {
+    const val = e.target.value;
+    state.roomDraftById.set(state.activeRoomId, val);
+    autoResizeComposer(e.target);
+    const sendBtn = document.querySelector('#room-composer-form button[type="submit"]');
+    if (sendBtn) sendBtn.disabled = state.roomSending || !val.trim();
+    const caret = e.target.selectionStart ?? val.length;
+    const before = val.slice(0, caret);
+    const mentionMatch = before.match(/(?:^|\s)@([^\s]*)$/);
+    if (mentionMatch) {
+      state.roomMentionOpen = true;
+      state.roomMentionQuery = mentionMatch[1] || "";
+      patchDetailPaneOnly();
+      const reopened = document.getElementById("room-composer-input");
+      if (reopened) {
+        reopened.focus();
+        reopened.setSelectionRange(caret, caret);
+      }
+    } else if (state.roomMentionOpen) {
+      state.roomMentionOpen = false;
+      state.roomMentionQuery = "";
+      patchDetailPaneOnly();
+    }
+    return;
+  }
   if (e.target.id === "composer-input" && state.activeDetail) {
     state.draftBySession.set(state.activeDetail.id, e.target.value);
     autoResizeComposer(e.target);
@@ -17026,14 +19758,14 @@ document.addEventListener("keydown", (e) => {
     }
   }
   if (
-    e.target.id === "composer-input" &&
+    (e.target.id === "composer-input" || e.target.id === "room-composer-input") &&
     e.key === "Enter" &&
     !e.shiftKey &&
     !isPhoneViewport() &&
     window.matchMedia("(hover: hover) and (pointer: fine)").matches
   ) {
     e.preventDefault();
-    const form = document.getElementById("composer-form");
+    const form = document.getElementById(e.target.id === "room-composer-input" ? "room-composer-form" : "composer-form");
     form?.requestSubmit();
   } else if (e.key === "Escape") {
     if (state.ringPopoverOpen) {
@@ -17042,16 +19774,12 @@ document.addEventListener("keydown", (e) => {
       patchRingWrapOnly();
     } else if (state.openCombo) {
       dismissOpenComboInPlace();
+    } else if (state.deviceSelectorOpen) {
+      state.deviceSelectorOpen = false;
+      patchDeviceSwitcherOnly();
     } else if (hasAnyOpenModal()) {
       if (state.filesDeleteModal?.deleting) return;
-      state.showCreateModal = false;
-      state.showProjectModal = false;
-      state.showPermsModal = false;
-      state.showQuotaModal = false;
-      state.filesDeleteModal = null;
-      state.lightboxImage = null;
-      closeEnvSecretModalState();
-      render();
+      closeActiveModal();
     } else if (state.filesCreatingKind) {
       state.filesCreatingKind = "";
       state.filesCreateDraft = "";
@@ -17161,6 +19889,78 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
     snippets: snips.map((s) => ({ title: s.title, content: s.content })),
   };
+
+  const pendingHandoff = getPendingHandoffTarget(detail);
+  if (pendingHandoff && pendingHandoff.engine && pendingHandoff.engine !== eng) {
+    state.sending = true;
+    state.stickyBottom = true;
+    state.hasUnreadBelow = false;
+    if (state.openCombo) dismissOpenComboInPlace();
+    state.openCombo = "";
+    state.openComboFromPlus = false;
+    if (includeComposerExtras) {
+      state.draftBySession.set(sid, "");
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        inp.value = "";
+        autoResizeComposer(inp);
+      }
+    }
+    patchComposerSendButton();
+    const hRes = await apiFetch("/api/ui/sessions/handoff", {
+      method: "POST",
+      body: JSON.stringify({
+        fromSessionId: sid,
+        targetEngine: pendingHandoff.engine,
+        targetModel: pendingHandoff.model || "",
+        targetEffort: pendingHandoff.effort || "",
+        prompt,
+        skills,
+        capabilities,
+        presets,
+        attachments: rawSendPayload.attachments,
+        snippets: rawSendPayload.snippets,
+      }),
+    });
+    state.sending = false;
+    if (hRes.ok) {
+      state.pendingHandoffTargetBySession.delete(sid);
+      state.rawSegmentViewBySession.delete(sid);
+      const ack = hRes.data || {};
+      const nextSid = String(ack.nextSessionKey || sid);
+      const nextLabel = ack.nextModel
+        ? `${engineLabel(ack.nextEngine || pendingHandoff.engine)} · ${modelDisplayLabel(ack.nextEngine || pendingHandoff.engine, ack.nextModel)}`
+        : engineLabel(ack.nextEngine || pendingHandoff.engine);
+      state.selectedId = nextSid;
+      if (includeComposerExtras) {
+        state.selectedSkillsBySession.set(sid, []);
+        state.selectedCapabilitiesBySession.set(sid, []);
+        state.selectedPresetsBySession.set(sid, []);
+        state.attachmentsBySession.set(sid, []);
+        state.pastedSnippetsBySession.set(sid, []);
+      }
+      await fetchSessionDetail(nextSid, { forceFresh: true });
+      void refreshSessionsSlice({ background: true });
+      render();
+      scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+      pushToast(
+        String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", nextLabel),
+        true
+      );
+      return true;
+    }
+    if (includeComposerExtras) {
+      state.draftBySession.set(sid, prevDraft);
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        inp.value = prevDraft;
+        autoResizeComposer(inp);
+      }
+    }
+    patchComposerSendButton();
+    pushToast(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed", false);
+    return false;
+  }
 
   state.sending = true;
   state.stickyBottom = true;
@@ -17302,9 +20102,190 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 }
 
 document.addEventListener("submit", async (e) => {
+  if (e.target.id === "web-peer-join-form") {
+    e.preventDefault();
+    await submitWebPeerJoin();
+    return;
+  }
+
+  if (e.target.id === "web-peer-alias-form") {
+    e.preventDefault();
+    await commitWebPeerRename();
+    return;
+  }
+
   if (e.target.id === "wb-create-form") {
     e.preventDefault();
     await submitWorkspaceCreate();
+    return;
+  }
+
+  if (e.target.id === "room-composer-form" && state.activeRoomId) {
+    e.preventDefault();
+    const rid = state.activeRoomId;
+    const text = String(state.roomDraftById.get(rid) || "").trim();
+    if (!text || state.roomSending) return;
+    state.roomSending = true;
+    state.roomMentionOpen = false;
+    patchDetailPaneOnly();
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content: text }),
+    });
+    state.roomSending = false;
+    if (res.ok) {
+      state.roomDraftById.set(rid, "");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to send room message", true);
+      patchDetailPaneOnly();
+    }
+    return;
+  }
+
+  if (e.target.id === "room-create-form") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const title = String(fd.get("title") || "").trim();
+    const chainSoftLimit = Number(fd.get("chainSoftLimit") || 10) || 10;
+    const orchestratorOnly = fd.get("orchestratorOnly") === "on";
+    if (!title) return;
+    const res = await apiFetch("/api/ui/rooms", {
+      method: "POST",
+      body: JSON.stringify({ title, chainSoftLimit, orchestratorOnly }),
+    });
+    if (res.ok && res.data?.room) {
+      state.roomModal = "";
+      pushToast((roomCopy().roomCreatedToast || 'Room "{name}" created').replace("{name}", res.data.room.title));
+      await refreshRoomsList({ silent: true });
+      await selectRoomById(res.data.room.id);
+    } else {
+      pushToast(res.data?.error || "Failed to create room", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-template-form") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const mountsRaw = String(fd.get("mountBoundaries") || "").trim();
+    const payload = {
+      name: String(fd.get("name") || "").trim(),
+      engine: String(fd.get("engine") || "auto").trim(),
+      defaultModel: String(fd.get("defaultModel") || "").trim(),
+      sandboxRoot: String(fd.get("sandboxRoot") || "").trim(),
+      mountBoundaries: mountsRaw ? mountsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
+      policyMd: String(fd.get("policyMd") || "").trim(),
+      policyAckToken: String(fd.get("policyAckToken") || "").trim(),
+      rolePrompt: String(fd.get("rolePrompt") || "").trim(),
+    };
+    const res = await apiFetch("/api/ui/bot-templates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && res.data?.template) {
+      pushToast((roomCopy().templateSavedToast || 'Template "{name}" saved').replace("{name}", res.data.template.name));
+      await refreshRoomsList({ silent: false });
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to save template", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-bind-member-form" && state.activeRoomId) {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const sessionKey = String(fd.get("sessionKey") || "").trim();
+    const sess = state.sessions.find((s) => s.id === sessionKey) || null;
+    const payload = {
+      mode: "bind",
+      deviceId: String(fd.get("deviceId") || "").trim(),
+      sessionKey,
+      engine: sess?.engine || "",
+      sessionId: sess?.sessionId || "",
+      cwd: sess?.cwd || "",
+      alias: String(fd.get("alias") || "").trim(),
+      role: String(fd.get("role") || "worker").trim(),
+    };
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      state.roomModal = "";
+      pushToast((roomCopy().memberAddedToast || "Added node @{alias}").replace("{alias}", res.data?.member?.alias || payload.alias));
+      await loadRoomDetailById(state.activeRoomId);
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to bind member", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-tpl-member-form" && state.activeRoomId) {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const payload = {
+      mode: "template",
+      templateId: String(fd.get("templateId") || "").trim(),
+      alias: String(fd.get("alias") || "").trim(),
+      role: String(fd.get("role") || "worker").trim(),
+      instantiateNow: fd.get("instantiateNow") === "on",
+    };
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      state.roomModal = "";
+      pushToast((roomCopy().memberAddedToast || "Added node @{alias}").replace("{alias}", res.data?.member?.alias || payload.alias || "bot"));
+      await loadRoomDetailById(state.activeRoomId);
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to add template node", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-trigger-form" && state.activeRoomId) {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get("name") || "").trim();
+    const triggerType = String(fd.get("triggerType") || "keyword_regex_slash").trim();
+    const cond = String(fd.get("condition") || "").trim();
+    const targetAlias = String(fd.get("targetAlias") || "").trim();
+    const config = {};
+    const action = { targetAlias };
+    if (triggerType === "keyword_regex_slash") {
+      if (cond.startsWith("/")) config.slash = cond;
+      else config.keywords = cond ? cond.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    } else if (triggerType === "mention_or_master") {
+      config.targetAlias = cond.replace(/^@+/, "") || targetAlias;
+    } else if (triggerType === "task_lifecycle") {
+      config.events = [cond || "on_task_completed"];
+      action.kind = "wake_master_review";
+    } else if (triggerType === "schedule_probe") {
+      config.intervalSeconds = 60;
+      config.probeCommand = cond;
+      config.nonEmptyOutput = true;
+    } else if (triggerType === "webhook") {
+      config.direction = /^https?:\/\//i.test(cond) ? "outbound" : "inbound";
+      if (/^https?:\/\//i.test(cond)) config.url = cond;
+      else if (cond) config.secret = cond;
+    }
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/triggers`, {
+      method: "POST",
+      body: JSON.stringify({ name, triggerType, config, action }),
+    });
+    if (res.ok) {
+      state.roomModal = "";
+      pushToast((roomCopy().triggerSavedToast || 'Trigger "{name}" added').replace("{name}", name));
+      await loadRoomDetailById(state.activeRoomId);
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to add trigger", true);
+    }
     return;
   }
 
@@ -17914,6 +20895,10 @@ document.addEventListener("input", (e) => {
   const el = e.target;
   if (el instanceof HTMLInputElement && (el.id === "session-rename-input" || el.id === "detail-rename-input")) {
     state.editingSessionDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "web-peer-join-input") {
+    state.peersJoinInput = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "web-peer-alias-input") {
+    state.peersEditingAlias = el.value;
   }
 });
 

@@ -23,7 +23,29 @@ const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
 const EXE_NAME = `${ASCII_NAME}.exe`;
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.2";
+const BUILD_VERSION_OVERRIDE = String(process.env.LOCALMCP_BUILD_VERSION || "").trim();
+const PKG_VERSION =
+  BUILD_VERSION_OVERRIDE ||
+  JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version ||
+  "0.0.2";
+
+function parseWindowsVersionParts(semverStr) {
+  const clean = String(semverStr || "0.0.2").replace(/^v/i, "").trim();
+  const match = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z0-9.-]*?(\d+))?/);
+  if (!match) {
+    return { numeric: "0.0.2.0", buildNumber: "" };
+  }
+  const major = Math.min(255, Number(match[1]) || 0);
+  const minor = Math.min(255, Number(match[2]) || 0);
+  const patch = Math.min(65535, Number(match[3]) || 0);
+  const build = match[4] !== undefined ? Math.min(65535, Number(match[4]) || 0) : 0;
+  return {
+    numeric: `${major}.${minor}.${patch}.${build}`,
+    buildNumber: match[4] !== undefined ? String(build) : "",
+  };
+}
+
+const WIN_VER = parseWindowsVersionParts(PKG_VERSION);
 
 function copyFileChecked(src, dest) {
   if (!fs.existsSync(src)) {
@@ -44,6 +66,12 @@ const WIX_CLOSE_APP_CUSTOM_ACTION =
 
 const WIX_CLOSE_APP_SEQUENCE_ITEM =
   '<Custom Action="closeRunningApp" Before="InstallValidate">1</Custom>';
+
+const WIX_REGISTER_PROTOCOL_CUSTOM_ACTION =
+  '<CustomAction Id="registerProtocol" Directory="APPLICATIONFOLDER" ExeCommand="powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$raw=&apos;[APPLICATIONFOLDER]&apos;.Trim(); if(-not $raw -or $raw -match &apos;^\\[.*\\]$&apos;){$la=[Environment]::GetFolderPath(&apos;LocalApplicationData&apos;); if($la){$raw=Join-Path $la &apos;Programs\\LocalMCP&apos;}}; if($raw){$exe=Join-Path ($raw.TrimEnd(&apos;\\&apos;)) &apos;LocalMCP.exe&apos;; $base=&apos;HKCU:\\Software\\Classes\\localmcp&apos;; New-Item -Path $base -Force | Out-Null; Set-ItemProperty -LiteralPath $base -Name &apos;(Default)&apos; -Value &apos;URL:LocalMCP Protocol&apos; -Force; New-ItemProperty -LiteralPath $base -Name &apos;URL Protocol&apos; -Value &apos;&apos; -PropertyType String -Force | Out-Null; $ico=$base+&apos;\\DefaultIcon&apos;; New-Item -Path $ico -Force | Out-Null; Set-ItemProperty -LiteralPath $ico -Name &apos;(Default)&apos; -Value (&apos;&quot;&apos;+$exe+&apos;&quot;,0&apos;) -Force; $cmd=$base+&apos;\\shell\\open\\command&apos;; New-Item -Path $cmd -Force | Out-Null; Set-ItemProperty -LiteralPath $cmd -Name &apos;(Default)&apos; -Value (&apos;&quot;&apos;+$exe+&apos;&quot; &quot;%1&quot;&apos;) -Force}&quot;" Execute="immediate" Impersonate="yes" Return="ignore"/>';
+
+const WIX_REGISTER_PROTOCOL_SEQUENCE_ITEM =
+  '<Custom Action="registerProtocol" After="InstallFinalize"><![CDATA[NOT REMOVE="ALL"]]></Custom>';
 
 function xmlAttrEscape(value) {
   return String(value || "")
@@ -84,10 +112,13 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
   const hasCloseAction = next.includes('Id="closeRunningApp"');
   const hasCloseExecSeq =
     /<InstallExecuteSequence\b[^>]*>[\s\S]*?Action="closeRunningApp"[\s\S]*?<\/InstallExecuteSequence>/.test(next);
+  const hasRegisterProtoAction = next.includes('Id="registerProtocol"');
+  const hasRegisterProtoSeq = next.includes('Action="registerProtocol"');
 
   const actionDecls = [];
   if (!hasCleanupAction) actionDecls.push(`    ${WIX_UNINSTALL_CUSTOM_ACTION}`);
   if (!hasCloseAction) actionDecls.push(`    ${WIX_CLOSE_APP_CUSTOM_ACTION}`);
+  if (!hasRegisterProtoAction) actionDecls.push(`    ${WIX_REGISTER_PROTOCOL_CUSTOM_ACTION}`);
 
   if (/<InstallExecuteSequence\b[^>]*>/.test(next) && next.includes("</InstallExecuteSequence>")) {
     if (actionDecls.length > 0) {
@@ -102,6 +133,12 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
         (_m, g1) => `${g1}\n          ${WIX_CLOSE_APP_SEQUENCE_ITEM}`
       );
     }
+    if (!hasRegisterProtoSeq) {
+      next = next.replace(
+        "</InstallExecuteSequence>",
+        () => `  ${WIX_REGISTER_PROTOCOL_SEQUENCE_ITEM}\n        </InstallExecuteSequence>`
+      );
+    }
     if (!hasCleanupSeq) {
       next = next.replace(
         "</InstallExecuteSequence>",
@@ -113,6 +150,7 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
       ...actionDecls,
       "    <InstallExecuteSequence>",
       `      ${WIX_CLOSE_APP_SEQUENCE_ITEM}`,
+      `      ${WIX_REGISTER_PROTOCOL_SEQUENCE_ITEM}`,
       `      ${WIX_UNINSTALL_SEQUENCE_ITEM}`,
       "    </InstallExecuteSequence>",
       "  </Product>",
@@ -374,8 +412,8 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
 
   await rcedit(rawElectronExe, {
     icon: icoPath,
-    "file-version": `${PKG_VERSION}.0`,
-    "product-version": `${PKG_VERSION}.0`,
+    "file-version": WIN_VER.numeric,
+    "product-version": WIN_VER.numeric,
     "version-string": {
       CompanyName: "Tong Li (ssesweb)",
       FileDescription: `${DISPLAY_NAME} (${ASCII_NAME})`,
@@ -421,6 +459,7 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
     "desktop/migration.cjs",
     "desktop/perf-profile.cjs",
     "desktop/preload.cjs",
+    "desktop/protocol-handler.cjs",
     "desktop/runtime-manager.cjs",
     "desktop/tunnel-subdomain.cjs",
     "desktop/frp-helper.cjs",
@@ -564,6 +603,8 @@ async function main() {
       productName: ASCII_NAME,
       publish: null,
       copyright: "Copyright (c) 2026 Tong Li (ssesweb)",
+      ...(BUILD_VERSION_OVERRIDE ? { extraMetadata: { version: PKG_VERSION } } : {}),
+      ...(WIN_VER.buildNumber ? { buildNumber: WIN_VER.buildNumber } : {}),
       directories: {
         output: RELEASE_DIR,
       },
@@ -644,6 +685,7 @@ async function main() {
 
 module.exports = {
   injectWixUninstallCleanup,
+  parseWindowsVersionParts,
   pruneNodeModules,
 };
 

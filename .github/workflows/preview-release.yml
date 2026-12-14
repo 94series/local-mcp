@@ -1,0 +1,726 @@
+name: Preview Rolling Release
+
+on:
+  workflow_call:
+    inputs:
+      version_base:
+        description: "Preview SemVer base (e.g. 0.3.0 -> 0.3.0-preview.<run_number>)"
+        type: string
+        default: "0.3.0"
+      dry_run:
+        description: "Dry run only: build and verify all 4 platforms without publishing GitHub Pre-release"
+        type: boolean
+        default: false
+    outputs:
+      preview_version:
+        description: "Synthesized dynamic preview SemVer"
+        value: ${{ jobs.prepare.outputs.preview_version }}
+      short_sha:
+        description: "Short commit SHA for this preview build"
+        value: ${{ jobs.prepare.outputs.short_sha }}
+      build_time:
+        description: "UTC build timestamp"
+        value: ${{ jobs.prepare.outputs.build_time }}
+  workflow_dispatch:
+    inputs:
+      version_base:
+        description: "Preview SemVer base (e.g. 0.3.0 -> 0.3.0-preview.<run_number>)"
+        type: string
+        default: "0.3.0"
+      dry_run:
+        description: "Dry run only: build and verify all 4 platforms without publishing GitHub Pre-release or npm @preview"
+        type: boolean
+        default: false
+
+concurrency:
+  group: preview-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CLOUDFLARED_VERSION: "2026.11.2"
+  RELEASE_FORCE_PINNED_BINS: "1"
+
+jobs:
+  prepare:
+    name: Prepare Dynamic Preview Version & Preflight
+    runs-on: ubuntu-latest
+    outputs:
+      preview_version: ${{ steps.meta.outputs.preview_version }}
+      android_version_code: ${{ steps.meta.outputs.android_version_code }}
+      source_version: ${{ steps.meta.outputs.source_version }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      build_time: ${{ steps.meta.outputs.build_time }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Synthesize dynamic preview version without mutating repo source
+        id: meta
+        env:
+          INPUT_VERSION_BASE: ${{ inputs.version_base }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          VJ_VER="$(node -p "require('./version.json').version")"
+          if [ "$PKG_VER" != "$VJ_VER" ]; then
+            echo "Version drift in repo source: package.json ($PKG_VER) != version.json ($VJ_VER)" >&2
+            exit 1
+          fi
+
+          BASE_VER="${INPUT_VERSION_BASE:-0.3.0}"
+          if ! [[ "$BASE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version_base '${BASE_VER}'; expected MAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+
+          PREVIEW_VER="${BASE_VER}-preview.${GITHUB_RUN_NUMBER}"
+          ANDROID_VER_CODE="$((30000 + GITHUB_RUN_NUMBER))"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          BUILD_TIME="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+
+          echo "preview_version=${PREVIEW_VER}" >> "$GITHUB_OUTPUT"
+          echo "android_version_code=${ANDROID_VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "source_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+
+          echo "Preview Version: ${PREVIEW_VER} (source stable=${PKG_VER}, androidCode=${ANDROID_VER_CODE}, sha=${SHORT_SHA})"
+
+  build-android:
+    needs: [prepare]
+    name: Build & Verify Android Preview APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Node dependencies & sync embedded web assets
+        run: |
+          npm ci
+          npm run ui:web
+          node scripts/sync-android-assets.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Prepare APK signing keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-release.jks"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "signing_mode=ci-secret" >> "${GITHUB_OUTPUT}"
+          else
+            PREVIEW_PASS="localmcp-preview-signing-2026"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias localmcp-preview \
+              -storepass "${PREVIEW_PASS}" \
+              -keypass "${PREVIEW_PASS}" \
+              -dname "CN=LocalMCP Preview, OU=Mobile, O=LocalMCP, L=Shenzhen, ST=Guangdong, C=CN"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=localmcp-preview" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Assemble Release APK
+        working-directory: android
+        env:
+          ANDROID_VERSION_NAME: ${{ needs.prepare.outputs.preview_version }}
+          ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          ANDROID_UPDATE_CHANNEL: preview
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK size (< 8MB), signature & SHA-256
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            echo "Release APK not found at ${RAW_APK}" >&2
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          OUT_APK="release-out/LocalMCP-android-preview.apk"
+          cp "${RAW_APK}" "${OUT_APK}"
+
+          SIZE_BYTES=$(stat -c%s "${OUT_APK}")
+          MAX_BYTES=$((8 * 1024 * 1024))
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
+          SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
+
+          echo "APK size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+          echo "APK SHA-256: ${SHA256}"
+
+          if [ "${SIZE_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (8 MB)" >&2
+            exit 1
+          fi
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found under Android SDK build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT=$("${APKSIGNER}" verify --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ "${SIGNING_MODE}" = "ci-secret" ]; then
+            EXPECTED_FP=$(node -e "import('./src/core/assetlinks.js').then(m => console.log(m.ANDROID_APP_SHA256_CERT_FINGERPRINTS[0].replace(/:/g, '').toLowerCase()))")
+            if ! printf '%s\n' "${CERT_OUT}" | grep -iFq "${EXPECTED_FP}"; then
+              echo "APK signing certificate SHA-256 mismatch! Expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+            echo "Verified official release APK signing fingerprint matches assetlinks.json (${EXPECTED_FP})."
+          fi
+
+          (cd release-out && sha256sum LocalMCP-android-preview.apk > SHA256SUMS-android.txt)
+          cat release-out/SHA256SUMS-android.txt
+
+          node scripts/generate-android-version.mjs \
+            --channel preview \
+            --version-code "${{ needs.prepare.outputs.android_version_code }}" \
+            --version-name "${{ needs.prepare.outputs.preview_version }}" \
+            --apk "${OUT_APK}" \
+            --apk-name "LocalMCP-android-preview.apk" \
+            --download-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/preview/LocalMCP-android-preview.apk" \
+            --out "release-out/android-version.json"
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel preview \
+            --manifest "release-out/android-version.json" \
+            --apk "${OUT_APK}"
+          cat release-out/android-version.json
+
+          {
+            echo "### LocalMCP Android Preview APK"
+            echo ""
+            echo "- **Version**: \`${{ needs.prepare.outputs.preview_version }}\` (\`versionCode=${{ needs.prepare.outputs.android_version_code }}\`)"
+            echo "- **Artifact**: \`LocalMCP-android-preview.apk\` + \`android-version.json\`"
+            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 8 MB\`)"
+            echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
+            echo "- **SHA-256**: \`${SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/localmcp-release.jks"
+
+      - name: Upload Android preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-android
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  pack-npm:
+    needs: [prepare]
+    name: Pack & Verify npm CLI (@preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies (for Web UI bundle & checks)
+        run: npm ci --ignore-scripts
+
+      - name: Build Web UI bundle & run consistency check on untouched source
+        run: |
+          npm run ui:web
+          npm run check
+
+      - name: Prepare CLI package with dynamic preview version
+        id: cli
+        env:
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          set -euo pipefail
+          CLI_DIR="$(node scripts/pack-npm.js)"
+          PACKED_VER="$(node -p "require('${CLI_DIR}/package.json').version")"
+          PACKED_NAME="$(node -p "require('${CLI_DIR}/package.json').name")"
+          if [ "$PACKED_NAME" != "localmcp-cli" ] || [ "$PACKED_VER" != "$LOCALMCP_BUILD_VERSION" ]; then
+            echo "Unexpected packed CLI metadata: ${PACKED_NAME}@${PACKED_VER} (expected localmcp-cli@${LOCALMCP_BUILD_VERSION})" >&2
+            exit 1
+          fi
+          echo "dir=${CLI_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Create & smoke-test verified CLI preview tarball
+        working-directory: ${{ steps.cli.outputs.dir }}
+        env:
+          EXPECTED_PREVIEW_VER: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          set -euo pipefail
+          npm pack --dry-run
+          mkdir -p "$GITHUB_WORKSPACE/npm-out"
+          npm pack --pack-destination "$GITHUB_WORKSPACE/npm-out"
+          TGZ_FILE="$(ls "$GITHUB_WORKSPACE/npm-out"/*.tgz | head -n 1)"
+          TEST_PREFIX="$(mktemp -d)"
+          npm install --prefix "$TEST_PREFIX" --no-audit --no-fund "$TGZ_FILE"
+          ACTUAL_VER="$("$TEST_PREFIX/node_modules/.bin/localmcp" --version)"
+          echo "Smoke-tested CLI version: ${ACTUAL_VER}"
+          if [ "$ACTUAL_VER" != "$EXPECTED_PREVIEW_VER" ]; then
+            echo "CLI --version mismatch: got '${ACTUAL_VER}', expected '${EXPECTED_PREVIEW_VER}'" >&2
+            exit 1
+          fi
+          "$TEST_PREFIX/node_modules/.bin/localmcp" --help >/dev/null
+          rm -rf "$TEST_PREFIX"
+
+      - name: Upload packed CLI preview tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-npm
+          path: npm-out/*.tgz
+          retention-days: 14
+          if-no-files-found: error
+
+  build-windows:
+    needs: [prepare]
+    name: Build & E2E-Verify Windows x64 Preview (MSI & Portable)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build UI, Web bundle, check syntax, and run unit tests
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+          npm run check
+          npm test
+
+      - name: Build Windows Preview MSI and Portable ZIP
+        run: npm run desktop:release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+
+      - name: Verify Windows preview artifacts & stage rolling preview filenames
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:LOCALMCP_BUILD_VERSION
+          $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
+          $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
+          $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
+
+          foreach ($p in @($setupPath, $zipPath)) {
+            if (-not (Test-Path $p)) { throw "Missing expected artifact: $p" }
+            $size = (Get-Item $p).Length
+            if ($size -lt 40MB) { throw "Artifact too small ($size bytes): $p" }
+            Write-Host "OK: $p ($([math]::Round($size / 1MB, 2)) MB)"
+          }
+
+          $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
+          $everythingBin = Join-Path $unpackedDir "resources\bin\Everything.exe"
+          & $cfBin --version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled cloudflared.exe failed to run" }
+          if (-not (Test-Path $everythingBin) -or ((Get-Item $everythingBin).Length -lt 1MB)) {
+            throw "Bundled Everything.exe missing or invalid"
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            $required = @(
+              "LocalMCP.exe",
+              "portable.flag",
+              "resources/bin/cloudflared.exe",
+              "resources/bin/Everything.exe",
+              "resources/bin/everything-LICENSE.txt",
+              "resources/app/desktop/migration.cjs",
+              "resources/app/desktop/hot-updater.cjs",
+              "resources/app/src/server.js"
+            )
+            foreach ($suffix in $required) {
+              if (-not ($entries | Where-Object { $_.EndsWith("/$suffix") })) {
+                throw "Portable ZIP missing required entry: $suffix"
+              }
+            }
+            foreach ($forbidden in @("GUIDE.md", ".env")) {
+              if ($entries | Where-Object { $_.EndsWith("/$forbidden") }) {
+                throw "Portable ZIP contains forbidden private file: $forbidden"
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+
+          node scripts/verify-release-e2e.mjs `
+            --platform win32 `
+            --app-dir (Join-Path $unpackedDir "resources\app") `
+            --exe (Join-Path $unpackedDir "LocalMCP.exe") `
+            --portable-zip $zipPath `
+            --msi $setupPath `
+            --test-msi-upgrade
+
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+          Copy-Item $setupPath -Destination "release-out/LocalMCP-preview-win-x64.msi"
+          Copy-Item $zipPath -Destination "release-out/LocalMCP-preview-win-x64-portable.zip"
+          $hashes = Get-FileHash "release-out/LocalMCP-*" -Algorithm SHA256
+          $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS-win.txt" -Encoding UTF8
+          Get-Content "release-out/SHA256SUMS-win.txt"
+
+      - name: Upload Windows preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-windows
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  build-macos:
+    needs: [prepare]
+    name: Build & E2E-Verify macOS arm64 Preview (DMG & ZIP)
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build UI, Web bundle, check syntax, and run unit tests
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+          npm run check
+          npm test
+
+      - name: Build macOS arm64 Preview DMG & ZIP
+        run: npm run desktop:release-mac
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+
+      - name: Verify macOS preview artifacts & stage rolling preview filenames
+        shell: bash
+        env:
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          echo "Runner arch: $ARCH"
+          test "$ARCH" = "arm64"
+          VER="$LOCALMCP_BUILD_VERSION"
+          DMG_PATH="dist-release/LocalMCP-${VER}-mac-arm64.dmg"
+          ZIP_PATH="dist-release/LocalMCP-${VER}-mac-arm64.zip"
+          for ART in "$DMG_PATH" "$ZIP_PATH"; do
+            test -f "$ART"
+            SIZE="$(stat -f%z "$ART")"
+            if [ "$SIZE" -lt 41943040 ]; then
+              echo "macOS artifact unexpectedly small ($ART): $SIZE bytes" >&2
+              exit 1
+            fi
+            echo "OK: $ART ($SIZE bytes)"
+          done
+
+          APP_DIR="$(find dist-release/mac-arm64 -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          test -n "$APP_DIR"
+          test -f "$APP_DIR/Contents/Resources/app/desktop/migration.cjs"
+          test -f "$APP_DIR/Contents/Resources/app/desktop/hot-updater.cjs"
+          BIN_DIR="$APP_DIR/Contents/Resources/bin"
+          for bin in cloudflared; do
+            test -x "$BIN_DIR/$bin"
+            INFO="$(file "$BIN_DIR/$bin")"
+            echo "$INFO"
+            echo "$INFO" | grep -qi "arm64"
+            "$BIN_DIR/$bin" --version
+          done
+
+          for forbidden in GUIDE.md .env; do
+            if [ -e "$APP_DIR/Contents/Resources/app/$forbidden" ]; then
+              echo "Forbidden private file packaged in macOS app: $forbidden" >&2
+              exit 1
+            fi
+          done
+
+          APP_EXE="$(find "$APP_DIR/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n 1)"
+          test -n "$APP_EXE"
+          node scripts/verify-release-e2e.mjs \
+            --platform darwin \
+            --app-dir "$APP_DIR/Contents/Resources/app" \
+            --exe "$APP_EXE"
+
+          mkdir -p release-out
+          cp "$DMG_PATH" "release-out/LocalMCP-preview-mac-arm64.dmg"
+          cp "$ZIP_PATH" "release-out/LocalMCP-preview-mac-arm64.zip"
+          (cd release-out && shasum -a 256 LocalMCP-* > SHA256SUMS-mac.txt)
+          cat release-out/SHA256SUMS-mac.txt
+
+      - name: Upload macOS preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-macos
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  publish-preview:
+    needs: [prepare, build-android, pack-npm, build-windows, build-macos]
+    if: ${{ inputs.dry_run != true }}
+    name: Publish Rolling Preview (GitHub Pre-release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download verified preview artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: verified-artifacts
+
+      - name: Move preview tag, merge checksums & publish GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          SOURCE_VERSION: ${{ needs.prepare.outputs.source_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p publish-assets
+          cp verified-artifacts/preview-android/LocalMCP-android-preview.apk publish-assets/
+          cp verified-artifacts/preview-android/android-version.json publish-assets/
+          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi publish-assets/
+          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip publish-assets/
+          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg publish-assets/
+          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip publish-assets/
+
+          cat \
+            verified-artifacts/preview-android/SHA256SUMS-android.txt \
+            verified-artifacts/preview-windows/SHA256SUMS-win.txt \
+            verified-artifacts/preview-macos/SHA256SUMS-mac.txt \
+            | sed '1s/^\xEF\xBB\xBF//' \
+            | tr -d '\r' \
+            | awk 'NF >= 2 && !seen[$2]++ { print $1 "  " $2 }' \
+            | sort -k2 > publish-assets/SHA256SUMS-preview.txt
+          cat publish-assets/SHA256SUMS-preview.txt
+
+          (
+            cd publish-assets
+            sha256sum -c SHA256SUMS-preview.txt
+            for f in LocalMCP-*; do
+              grep -Eq "^[0-9a-f]{64}  ${f}$" SHA256SUMS-preview.txt || { echo "Missing checksum entry for $f" >&2; exit 1; }
+            done
+          )
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel preview \
+            --manifest publish-assets/android-version.json \
+            --apk publish-assets/LocalMCP-android-preview.apk
+
+          # Move git tag preview unambiguously via explicit refs/tags/preview (branch preview also exists)
+          git tag -f preview "${GITHUB_SHA}"
+          git push origin --force "refs/tags/preview:refs/tags/preview"
+
+          REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          RUN_URL="${REPO_URL}/actions/runs/${GITHUB_RUN_ID}"
+          DL_BASE="${REPO_URL}/releases/download/preview"
+
+          {
+            echo "> **Rolling Preview Channel** — Built automatically from the \`preview\` branch. Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`) downloads or stable auto-updates."
+            echo ""
+            echo "### Build Metadata"
+            echo ""
+            echo "- **Preview Version**: \`${PREVIEW_VERSION}\`"
+            echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
+            echo "- **Build Time**: \`${BUILD_TIME}\`"
+            echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
+            echo ""
+            echo "### Downloads (All 4 Platforms)"
+            echo ""
+            echo "| Platform | Artifact / Command |"
+            echo "| :--- | :--- |"
+            echo "| **Android** | [\`LocalMCP-android-preview.apk\`](${DL_BASE}/LocalMCP-android-preview.apk) ([manifest](${DL_BASE}/android-version.json)) |"
+            echo "| **Windows x64 (MSI)** | [\`LocalMCP-preview-win-x64.msi\`](${DL_BASE}/LocalMCP-preview-win-x64.msi) |"
+            echo "| **Windows x64 (Portable)** | [\`LocalMCP-preview-win-x64-portable.zip\`](${DL_BASE}/LocalMCP-preview-win-x64-portable.zip) |"
+            echo "| **macOS Apple Silicon (DMG)** | [\`LocalMCP-preview-mac-arm64.dmg\`](${DL_BASE}/LocalMCP-preview-mac-arm64.dmg) |"
+            echo "| **macOS Apple Silicon (ZIP)** | [\`LocalMCP-preview-mac-arm64.zip\`](${DL_BASE}/LocalMCP-preview-mac-arm64.zip) |"
+            echo "| **Linux / CLI (npm \`@preview\`)** | \`npx localmcp-cli@preview\` / \`npm i -g localmcp-cli@preview\` |"
+            echo "| **Checksums** | [\`SHA256SUMS-preview.txt\`](${DL_BASE}/SHA256SUMS-preview.txt) |"
+            echo ""
+            echo "### Linux / Cross-Platform CLI Quick Start"
+            echo ""
+            echo '```bash'
+            echo "npx localmcp-cli@preview --version"
+            echo "npm i -g localmcp-cli@preview"
+            echo '```'
+            echo ""
+            echo "<details>"
+            echo "<summary><b>SHA-256 Checksums (SHA256SUMS-preview.txt)</b></summary>"
+            echo ""
+            echo '```text'
+            cat publish-assets/SHA256SUMS-preview.txt
+            echo '```'
+            echo "</details>"
+          } > preview-release-notes.md
+
+          if gh release view preview >/dev/null 2>&1; then
+            gh release upload preview publish-assets/* --clobber
+            gh release edit preview \
+              --title "LocalMCP Preview (${PREVIEW_VERSION})" \
+              --notes-file preview-release-notes.md \
+              --prerelease \
+              --draft=false
+          else
+            gh release create preview publish-assets/* \
+              --title "LocalMCP Preview (${PREVIEW_VERSION})" \
+              --notes-file preview-release-notes.md \
+              --prerelease \
+              --target "${GITHUB_SHA}"
+          fi
+
+          IS_PRE="$(gh release view preview --json isPrerelease --jq '.isPrerelease')"
+          LATEST_TAG="$(gh release view --json tagName --jq '.tagName' 2>/dev/null || echo '')"
+          echo "Verified preview release: isPrerelease=${IS_PRE}, latestStableTag=${LATEST_TAG}"
+          if [ "$IS_PRE" != "true" ]; then
+            echo "Safety check failed: preview release must remain prerelease=true" >&2
+            exit 1
+          fi
+          if [ "$LATEST_TAG" = "preview" ]; then
+            echo "Safety check failed: preview release must never take over releases/latest" >&2
+            exit 1
+          fi
+
+      - name: Publish verified CLI preview tarball to npm (manual workflow_dispatch only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true }}
+        env:
+          PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$(ls verified-artifacts/preview-npm/*.tgz | head -n 1)"
+          test -f "$TGZ_PATH"
+          TGZ_PATH="$(realpath "$TGZ_PATH")"
+
+          case "$PREVIEW_VERSION" in
+            *-preview.*) ;;
+            *)
+              echo "Refusing to publish non-preview version to npm @preview: ${PREVIEW_VERSION}" >&2
+              exit 1
+              ;;
+          esac
+
+          TAR_META="$(tar -xOf "$TGZ_PATH" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.name + '@' + d.version);")"
+          if [ "$TAR_META" != "localmcp-cli@${PREVIEW_VERSION}" ]; then
+            echo "Tarball metadata mismatch: got '${TAR_META}', expected 'localmcp-cli@${PREVIEW_VERSION}'" >&2
+            exit 1
+          fi
+
+          if npm view "localmcp-cli@${PREVIEW_VERSION}" version >/dev/null 2>&1; then
+            echo "localmcp-cli@${PREVIEW_VERSION} is already published on npm; skipping publish."
+          elif [ -n "${NPM_TOKEN:-}" ]; then
+            TMP_NPMRC="$(mktemp)"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "$TMP_NPMRC"
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public --userconfig "$TMP_NPMRC"
+          else
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public
+          fi
+
+          PROPAGATED=0
+          for attempt in 1 2 3 4 5 6; do
+            DIST_TAGS="$(npm dist-tag ls localmcp-cli 2>/dev/null || true)"
+            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-preview\.'; then
+              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a preview version!" >&2
+              echo "$DIST_TAGS" >&2
+              exit 1
+            fi
+            if echo "$DIST_TAGS" | grep -Fq "preview: ${PREVIEW_VERSION}"; then
+              echo "$DIST_TAGS"
+              PROPAGATED=1
+              break
+            fi
+            echo "Waiting for npm registry propagation of preview: ${PREVIEW_VERSION} (attempt ${attempt}/6)..."
+            sleep 10
+          done
+          if [ "$PROPAGATED" != "1" ]; then
+            echo "npm publish succeeded with --tag preview; registry async processing is still propagating."
+            npm dist-tag ls localmcp-cli || true
+          fi

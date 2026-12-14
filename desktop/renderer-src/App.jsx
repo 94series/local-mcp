@@ -16,10 +16,12 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Link2,
   Radar,
   Layers,
   Minus,
   Monitor,
+  MonitorSmartphone,
   Moon,
   Package,
   Pin,
@@ -32,6 +34,7 @@ import {
   Star,
   Sun,
   Terminal,
+  Users,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -45,6 +48,13 @@ import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
+import { PeerManagerModal } from "./PeerManagerModal.jsx";
+import { PeerSignalBars, PeerTelemetryPopover } from "./PeerTelemetryPopover.jsx";
+import { GroupMeshModal } from "./GroupMeshModal.jsx";
+import {
+  dispatchProtocolJoinRequest,
+  installProtocolPasteInterceptor,
+} from "../../src/ui/public/protocol-paste.js";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
@@ -1937,6 +1947,83 @@ export default function App() {
   const [sessionOnboardingAcked, setSessionOnboardingAcked] = useState(false);
   const [copySecurityOpen, setCopySecurityOpen] = useState(false);
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
+  const [peerModalOpen, setPeerModalOpen] = useState(false);
+  const [peerTelemetryOpen, setPeerTelemetryOpen] = useState(false);
+  const [peerTriggerRect, setPeerTriggerRect] = useState(null);
+  const peerTriggerRef = useRef(null);
+  const peerTelemetryCloseTimerRef = useRef(null);
+  const [groupMeshModalOpen, setGroupMeshModalOpen] = useState(false);
+  const [groupMeshTab, setGroupMeshTab] = useState("ask");
+  const [peersState, setPeersState] = useState({
+    ok: true,
+    self: null,
+    isTemporaryTunnel: false,
+    tunnelKind: "temporary",
+    peers: [],
+    discovery: { active: false, nearby: [], pendingRequests: [] },
+  });
+  const handleClosePeerModal = useCallback(() => setPeerModalOpen(false), []);
+  const refreshPeersState = useCallback(async () => {
+    if (!api) return null;
+    try {
+      const res = await api.invoke("getPeersState");
+      if (res && typeof res === "object") {
+        setPeersState((prev) => ({
+          ...prev,
+          ...res,
+          peers: Array.isArray(res.peers) ? res.peers : Array.isArray(res.devices) ? res.devices : prev.peers,
+          discovery: res.discovery || prev.discovery,
+        }));
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }, []);
+  const handlePingPeer = useCallback(
+    async (deviceId) => {
+      if (!api || !deviceId) return null;
+      try {
+        const res = await api.invoke("pingPeer", { deviceId });
+        await refreshPeersState();
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [refreshPeersState]
+  );
+  const openPeerTelemetry = useCallback(() => {
+    if (peerTelemetryCloseTimerRef.current) {
+      clearTimeout(peerTelemetryCloseTimerRef.current);
+      peerTelemetryCloseTimerRef.current = null;
+    }
+    const el = peerTriggerRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      setPeerTriggerRect({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+    }
+    setPeerTelemetryOpen(true);
+    void refreshPeersState();
+  }, [refreshPeersState]);
+  const scheduleClosePeerTelemetry = useCallback(() => {
+    if (peerTelemetryCloseTimerRef.current) {
+      clearTimeout(peerTelemetryCloseTimerRef.current);
+    }
+    peerTelemetryCloseTimerRef.current = setTimeout(() => {
+      peerTelemetryCloseTimerRef.current = null;
+      setPeerTelemetryOpen(false);
+    }, 140);
+  }, []);
+  useEffect(() => {
+    if (peerModalOpen) setPeerTelemetryOpen(false);
+  }, [peerModalOpen]);
+  useEffect(() => {
+    return () => {
+      if (peerTelemetryCloseTimerRef.current) clearTimeout(peerTelemetryCloseTimerRef.current);
+    };
+  }, []);
+  const [protocolJoinState, setProtocolJoinState] = useState(null);
   const [communityQrTab, setCommunityQrTab] = useState("wechat");
   const [wechatQrSourceIdx, setWechatQrSourceIdx] = useState(0);
   const [wechatGroupVersion, setWechatGroupVersion] = useState(() => new Date().toISOString().slice(0, 10));
@@ -2533,8 +2620,9 @@ export default function App() {
       .catch(() => {});
 
     const offState = api.onState((next) => {
+      const prevPhase = lastPhaseRef.current;
       const becameConnected =
-        lastPhaseRef.current !== "connected" && next.phase === "connected";
+        prevPhase !== "connected" && next.phase === "connected";
       lastPhaseRef.current = next.phase;
       setState(next);
       syncFrpDraftFromSettings(next?.settings);
@@ -2552,6 +2640,9 @@ export default function App() {
             .then(() => pushToast(nextCopy.desktop.connect.autoCopiedToast))
             .catch(() => {});
         }
+        void refreshPeersState();
+      } else if (prevPhase !== "idle" && next?.phase === "idle") {
+        void refreshPeersState();
       }
     });
 
@@ -2561,12 +2652,71 @@ export default function App() {
       }
     });
 
+    const offPeerEvent = api.onPeerEvent?.(() => {
+      void refreshPeersState();
+    });
+
+    const offQuestionEvent = api.onQuestionEvent?.((ev) => {
+      if (ev?.type === "question_created" && ev.question) {
+        const qTitle = String(ev.question.title || "").slice(0, 60);
+        pushToastRef.current?.(`@${ev.question.callerAgent || "agent"}: ${qTitle}`, false, 4500);
+      }
+    });
+
+    void refreshPeersState();
+
+    const openProtocolConfirm = ({ parsed, trigger, targetElement, clearOnConfirm }) => {
+      if (!parsed || !parsed.ok) return;
+      setProtocolJoinState({
+        parsed,
+        trigger: trigger || "paste",
+        sourceElement: targetElement || null,
+        clearOnConfirm: Boolean(clearOnConfirm),
+        busy: false,
+        error: "",
+      });
+    };
+
+    const offProtocolUri = api.onProtocolUri?.((item) => {
+      if (!mounted || !item?.parsed?.ok) return;
+      openProtocolConfirm({
+        parsed: item.parsed,
+        trigger: item.source || "protocol",
+        clearOnConfirm: false,
+      });
+    });
+
+    api
+      .invoke("consumePendingProtocolUris")
+      .then((items) => {
+        if (!mounted || !Array.isArray(items) || items.length === 0) return;
+        const latest = items[items.length - 1];
+        if (latest?.parsed?.ok) {
+          openProtocolConfirm({
+            parsed: latest.parsed,
+            trigger: latest.source || "cold-start",
+            clearOnConfirm: false,
+          });
+        }
+      })
+      .catch(() => {});
+
+    const protocolInterceptor = installProtocolPasteInterceptor({
+      root: document,
+      win: window,
+      showConfirmPrompt: openProtocolConfirm,
+    });
+
     return () => {
       mounted = false;
       offState?.();
       offToast?.();
+      offPeerEvent?.();
+      offQuestionEvent?.();
+      offProtocolUri?.();
+      protocolInterceptor?.dispose?.();
     };
-  }, []);
+  }, [refreshPeersState]);
 
   useEffect(() => {
     if (!api) return undefined;
@@ -3603,24 +3753,87 @@ export default function App() {
                   </div>
 
                   <div className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
-                    <div className="hg-hatch relative z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
-                      <div className="flex shrink-0 items-baseline gap-2 whitespace-nowrap">
-                        <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
-                        <span className="text-[14px] font-semibold text-foreground">
+                    <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-[var(--hg-connect-pad-x)]">
+                      <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+                        <span className="shrink-0 font-mono text-[13px] text-muted-foreground">01 //</span>
+                        <span className="truncate text-[14px] font-semibold text-foreground">
                           {state.phase === "connected" ? dCopy.connect.panelReady : dCopy.connect.panelMethod}
                         </span>
                       </div>
-                      <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                        [
-                        {state.phase === "connected" && resolvedProviderMeta
-                          ? curProvider === "auto"
-                            ? ` ${dCopy.connect.smartPrefix}${resolvedProviderMeta.name} `
-                            : ` ${resolvedProviderMeta.name} `
-                          : local
-                          ? ` ${UI_COPY.connection.localMode} `
-                          : ` ${UI_COPY.connection.tunnelMode} `}
-                        ]
-                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="hidden min-[1120px]:inline max-w-[140px] truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                          [
+                          {state.phase === "connected" && resolvedProviderMeta
+                            ? curProvider === "auto"
+                              ? ` ${dCopy.connect.smartPrefix}${resolvedProviderMeta.name} `
+                              : ` ${resolvedProviderMeta.name} `
+                            : local
+                            ? ` ${UI_COPY.connection.localMode} `
+                            : ` ${UI_COPY.connection.tunnelMode} `}
+                          ]
+                        </span>
+                        {(() => {
+                          const linkedPeers = Array.isArray(peersState?.peers) ? peersState.peers : [];
+                          const onlinePeers = linkedPeers.filter((p) => p?.online || p?.status === "online");
+                          const peerCopy = dCopy.peers || {};
+                          const bestOnlineRtt = onlinePeers.reduce((best, p) => {
+                            if (typeof p?.rttMs !== "number" || !Number.isFinite(p.rttMs)) return best;
+                            return best === null ? p.rttMs : Math.min(best, p.rttMs);
+                          }, null);
+                          const label =
+                            linkedPeers.length === 0
+                              ? `+ ${peerCopy.triggerAdd || "Add Device"}`
+                              : onlinePeers.length > 0
+                              ? (peerCopy.triggerOnline || "{n} Online").replace("{n}", String(onlinePeers.length))
+                              : (peerCopy.triggerReconnecting || "{n} Waiting").replace(
+                                  "{n}",
+                                  String(linkedPeers.length)
+                                );
+                          return (
+                            <>
+                              <Button
+                                ref={peerTriggerRef}
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-peer-manager-trigger="true"
+                                onMouseEnter={linkedPeers.length > 0 && !peerModalOpen ? openPeerTelemetry : undefined}
+                                onMouseLeave={linkedPeers.length > 0 ? scheduleClosePeerTelemetry : undefined}
+                                onClick={() => {
+                                  setPeerTelemetryOpen(false);
+                                  setPeerModalOpen(true);
+                                }}
+                                className="h-8 w-[128px] shrink-0 justify-center gap-1.5 whitespace-nowrap bg-background/85 px-1.5 text-[13px] font-medium"
+                              >
+                                {linkedPeers.length === 0 ? (
+                                  <MonitorSmartphone
+                                    size={ICON_SIZE.sm}
+                                    strokeWidth={ICON_STROKE}
+                                    className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`}
+                                  />
+                                ) : (
+                                  <PeerSignalBars online={onlinePeers.length > 0} rttMs={bestOnlineRtt} />
+                                )}
+                                <span className="truncate">{label}</span>
+                              </Button>
+                              <PeerTelemetryPopover
+                                open={peerTelemetryOpen && !peerModalOpen && linkedPeers.length > 0}
+                                anchorRect={peerTriggerRect}
+                                peers={linkedPeers}
+                                selfEndpoints={peersState?.self?.endpoints || null}
+                                copy={peerCopy}
+                                onPingPeer={handlePingPeer}
+                                onOpenManager={() => {
+                                  setPeerTelemetryOpen(false);
+                                  setPeerModalOpen(true);
+                                }}
+                                onMouseEnter={openPeerTelemetry}
+                                onMouseLeave={scheduleClosePeerTelemetry}
+                              />
+                            </>
+                          );
+                        })()}
+                      </div>
                     </div>
 
                     <div className="hg-connect-body relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -4164,8 +4377,9 @@ export default function App() {
                               type="button"
                               variant="outline"
                               size="sm"
+                              data-remote-workbench-trigger="true"
                               disabled={state.phase !== "connected"}
-                              className="shrink-0 gap-1.5 font-medium"
+                              className="h-8 w-[128px] shrink-0 justify-center gap-1.5 px-1.5 font-medium"
                               onClick={() => {
                                 if (local && remoteChatUrl) {
                                   void api.invoke("openExternalUrl", { url: remoteChatUrl });
@@ -7031,13 +7245,44 @@ export default function App() {
         </div>
 
         <div className={`flex h-full items-center ${state.platform === "darwin" ? "pr-1" : ""}`}>
-          <div className={`flex h-full items-center gap-3 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
+          <div className={`flex h-full items-center gap-2 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
+            {(() => {
+              const pendingQ = Number(state?.pendingQuestionCount || 0);
+              return (
+                <button
+                  type="button"
+                  data-group-mesh-trigger="true"
+                  onClick={() => {
+                    setGroupMeshTab(pendingQ > 0 ? "ask" : "templates");
+                    setGroupMeshModalOpen(true);
+                  }}
+                  className={`win-no-drag inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 font-mono text-[13px] leading-none tracking-wide transition-colors ${
+                    pendingQ > 0
+                      ? "border-[#dfb053] bg-[#dfb053]/15 text-foreground hover:bg-[#dfb053]/25"
+                      : "border-transparent text-muted-foreground hover:border-border hover:bg-accent/65 hover:text-foreground"
+                  }`}
+                >
+                  <Users
+                    size={ICON_SIZE.xs}
+                    strokeWidth={ICON_STROKE}
+                    className={`${ICON_CLS.xs} text-[#b8821e]/90 dark:text-[#dfb053]/90`}
+                  />
+                  <span>{UI_COPY.workbench?.rooms?.scopeGroups || "Groups"}</span>
+                  {pendingQ > 0 && (
+                    <span className="rounded-[2px] bg-[#dfb053] px-1 text-[13px] font-bold leading-[16px] text-[#16130d]">
+                      {pendingQ}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
+
             <button
               type="button"
               aria-label={dCopy.quickGuide.triggerAria}
               title={dCopy.quickGuide.triggerAria}
               onClick={() => setManualGuideOpen(true)}
-              className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
+              className="win-no-drag inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
             >
               <BookOpen
                 size={ICON_SIZE.xs}
@@ -7202,6 +7447,308 @@ export default function App() {
           setTimeout(() => setCopiedFlag(false), 1600);
         }}
       />
+
+      {(() => {
+        const pendingList = Array.isArray(peersState?.discovery?.pendingRequests)
+          ? peersState.discovery.pendingRequests
+          : [];
+        const topReq = !peerModalOpen ? pendingList[0] : null;
+        if (!topReq) return null;
+        const reqName = topReq.displayName || topReq.hostname || topReq.deviceId || "Device";
+        const peerCopy = dCopy.peers || {};
+        return (
+          <div
+            data-peer-lan-confirm-bar="true"
+            className="fixed top-[48px] left-1/2 z-[70] flex -translate-x-1/2 items-center gap-3 rounded-[3px] border border-[#e0ac42]/60 bg-popover px-4 py-2 text-popover-foreground shadow-[0_14px_34px_-12px_rgba(0,0,0,0.62)] dark:border-[#dfb053]/55"
+          >
+            <MonitorSmartphone size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-[#e0ac42] dark:text-[#dfb053]" />
+            <span className="whitespace-nowrap text-[13px] font-medium text-foreground">
+              {(peerCopy.incomingRequestText || "{name}").replace("{name}", reqName)}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-peer-lan-decline={topReq.requestId}
+                className="h-8 rounded-[2px] px-2.5 text-[13px]"
+                onClick={async () => {
+                  const res = await api?.invoke("approveLanPair", {
+                    requestId: topReq.requestId,
+                    approve: false,
+                    reject: true,
+                  });
+                  if (res?.ok) {
+                    pushToast((peerCopy.declinedToast || "Declined {name}").replace("{name}", reqName));
+                  }
+                  void refreshPeersState();
+                }}
+              >
+                {peerCopy.declineBtn || "Decline"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-peer-lan-allow={topReq.requestId}
+                className="hg-accent-btn h-8 rounded-[2px] border border-foreground/15 px-3 text-[13px] font-semibold"
+                onClick={async () => {
+                  const res = await api?.invoke("approveLanPair", {
+                    requestId: topReq.requestId,
+                    approve: true,
+                  });
+                  if (res?.ok) {
+                    pushToast((peerCopy.pairedToast || "Paired {name}").replace("{name}", reqName));
+                  } else if (res?.error) {
+                    pushToast(res.error, true);
+                  }
+                  void refreshPeersState();
+                }}
+              >
+                {peerCopy.allowBtn || "Allow"}
+              </Button>
+            </div>
+          </div>
+        );
+      })()}
+
+      <PeerManagerModal
+        open={peerModalOpen}
+        onClose={handleClosePeerModal}
+        peersState={peersState}
+        dCopy={dCopy}
+        pushToast={pushToast}
+        onRefresh={refreshPeersState}
+        onLeaseDiscovery={async () => {
+          if (!api) return null;
+          const res = await api.invoke("leasePeerDiscovery", {});
+          if (res?.ok) {
+            setPeersState((prev) => ({
+              ...prev,
+              discovery: {
+                ...(prev?.discovery || {}),
+                ...res,
+              },
+            }));
+          }
+          return res;
+        }}
+        onStopDiscovery={async () => {
+          if (!api) return null;
+          const res = await api.invoke("stopPeerDiscovery", {});
+          setPeersState((prev) => ({
+            ...prev,
+            discovery: {
+              ...(prev?.discovery || {}),
+              active: false,
+              nearby: [],
+            },
+          }));
+          return res;
+        }}
+        onRequestLanPair={async (deviceId) => await api?.invoke("requestLanPair", { deviceId })}
+        onApproveLanPair={async (requestId, approve, reqName = "") => {
+          const peerCopy = dCopy.peers || {};
+          const res = await api?.invoke("approveLanPair", {
+            requestId,
+            approve: Boolean(approve),
+            ...(approve ? {} : { reject: true }),
+          });
+          if (res?.ok) {
+            pushToast(
+              approve
+                ? (peerCopy.pairedToast || "Paired {name}").replace("{name}", reqName || res?.peer?.alias || "")
+                : (peerCopy.declinedToast || "Declined {name}").replace("{name}", reqName || "")
+            );
+          } else if (res?.error) {
+            pushToast(res.error, true);
+          }
+          await refreshPeersState();
+          return res;
+        }}
+        onCreateInvite={async (permission) => await api?.invoke("createPeerInvite", { permission })}
+        onJoinUri={async (uri) => {
+          const res = await api?.invoke("joinPeerUri", { uri });
+          await refreshPeersState();
+          return res;
+        }}
+        onUpdatePeer={async (deviceId, patch) => {
+          const res = await api?.invoke("updatePeer", { deviceId, ...(patch || {}) });
+          await refreshPeersState();
+          return res;
+        }}
+        onRemovePeer={async (deviceId) => {
+          const res = await api?.invoke("removePeer", { deviceId });
+          await refreshPeersState();
+          return res;
+        }}
+        onPingPeer={handlePingPeer}
+      />
+
+      <GroupMeshModal
+        open={groupMeshModalOpen}
+        initialTab={groupMeshTab}
+        onClose={() => setGroupMeshModalOpen(false)}
+        api={api}
+        rCopy={UI_COPY.workbench?.rooms || {}}
+        hasConnectorUrl={Boolean(state?.hasConnectorUrl)}
+        pushToast={pushToast}
+      />
+
+      {protocolJoinState?.parsed && (
+        <div
+          className="hg-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !protocolJoinState.busy) {
+              setProtocolJoinState(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={UI_COPY.protocolPair?.title || "设备互联配对"}
+            className="hg-modal-card w-full max-w-[440px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+          >
+            <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+            <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 font-mono text-[13px] font-semibold text-muted-foreground">
+                  [ {UI_COPY.protocolPair?.tag || "PEER // JOIN"} ]
+                </span>
+                <span className="truncate text-[15px] font-semibold text-foreground">
+                  {UI_COPY.protocolPair?.title || "设备互联配对"}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={protocolJoinState.busy}
+                aria-label={UI_COPY.protocolPair?.closeLabel || "关闭"}
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                onClick={() => setProtocolJoinState(null)}
+              >
+                <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+              </button>
+            </div>
+            <div className="flex flex-col gap-3.5 p-5">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-[2px] bg-[#e0ac42]/15 text-[#c78b1b] dark:bg-[#dfb053]/15 dark:text-[#dfb053]">
+                  <Link2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+                </span>
+                <p className="text-[14px] font-medium leading-relaxed text-foreground">
+                  {UI_COPY.protocolPair?.prompt || "检测到设备配对口令，是否立即关联该设备？"}
+                </p>
+              </div>
+              <div className="flex flex-col gap-1.5 rounded-[2px] border border-border bg-muted/35 px-3 py-2.5 text-[13px]">
+                {(protocolJoinState.parsed.name ||
+                  protocolJoinState.parsed.host ||
+                  protocolJoinState.parsed.origin) && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-muted-foreground">
+                      {UI_COPY.protocolPair?.targetLabel || "目标节点"}
+                    </span>
+                    <span className="truncate font-mono font-medium text-foreground">
+                      {protocolJoinState.parsed.name ||
+                        protocolJoinState.parsed.host ||
+                        protocolJoinState.parsed.origin}
+                    </span>
+                  </div>
+                )}
+                {protocolJoinState.parsed.deviceId && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-muted-foreground">
+                      {UI_COPY.protocolPair?.deviceLabel || "设备 ID"}
+                    </span>
+                    <span className="truncate font-mono font-medium text-foreground">
+                      {protocolJoinState.parsed.deviceId}
+                    </span>
+                  </div>
+                )}
+                {protocolJoinState.parsed.code && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-muted-foreground">
+                      {UI_COPY.protocolPair?.codeLabel || "配对口令"}
+                    </span>
+                    <span className="truncate font-mono font-medium text-foreground">
+                      {protocolJoinState.parsed.code}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="shrink-0 text-muted-foreground">
+                    {UI_COPY.protocolPair?.uriLabel || "协议地址"}
+                  </span>
+                  <span className="truncate font-mono text-foreground">
+                    {protocolJoinState.parsed.protocolUri}
+                  </span>
+                </div>
+              </div>
+              {protocolJoinState.error && (
+                <p className="rounded-[2px] border-l-2 border-destructive bg-destructive/10 px-2.5 py-2 text-[13px] text-destructive">
+                  {protocolJoinState.error}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-0.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={protocolJoinState.busy}
+                  onClick={() => setProtocolJoinState(null)}
+                >
+                  {UI_COPY.protocolPair?.cancelBtn || "取消"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="hg-accent-btn border border-foreground/15 font-semibold"
+                  disabled={protocolJoinState.busy}
+                  onClick={async () => {
+                    const current = protocolJoinState;
+                    setProtocolJoinState((prev) =>
+                      prev ? { ...prev, busy: true, error: "" } : null
+                    );
+                    const result = await dispatchProtocolJoinRequest(current.parsed, {
+                      trigger: current.trigger,
+                      win: window,
+                      onConfirmJoin: (parsedItem) =>
+                        api.invoke("joinPeerUri", { uri: parsedItem.protocolUri }),
+                    });
+                    if (result?.ok) {
+                      if (current.clearOnConfirm && current.sourceElement) {
+                        try {
+                          current.sourceElement.value = "";
+                          current.sourceElement.dispatchEvent?.(
+                            new Event("input", { bubbles: true })
+                          );
+                        } catch {}
+                      }
+                      setProtocolJoinState(null);
+                      void refreshPeersState();
+                      const okMsg =
+                        result.pendingBackend && !result.handledByEvent
+                          ? UI_COPY.protocolPair?.pendingToast || "已检测到配对口令并派发关联事件"
+                          : UI_COPY.protocolPair?.successToast || "已发起设备关联请求";
+                      pushToast(okMsg);
+                    } else {
+                      const errMsg = String(
+                        result?.error || UI_COPY.protocolPair?.errorToast || "设备关联失败"
+                      );
+                      setProtocolJoinState((prev) =>
+                        prev ? { ...prev, busy: false, error: errMsg } : null
+                      );
+                      pushToast(errMsg, true);
+                    }
+                  }}
+                >
+                  {protocolJoinState.busy
+                    ? UI_COPY.protocolPair?.connectingBtn || "关联中..."
+                    : UI_COPY.protocolPair?.confirmBtn || "立即关联"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {tsModalDownloading && (
         <div

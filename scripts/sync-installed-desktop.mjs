@@ -210,8 +210,24 @@ function restartInstalledDesktopApp(targetAppDir) {
   }
   if (process.platform === "darwin") {
     const appBundle = path.resolve(targetAppDir, "..", "..", "..");
+    const procPattern = `${appBundle}/Contents/MacOS/LocalMCP`;
     try {
-      execFileSync("pkill", ["-f", `${appBundle}/Contents/MacOS/LocalMCP`], { stdio: "ignore" });
+      execFileSync("pkill", ["-TERM", "-f", procPattern], { stdio: "ignore" });
+    } catch {}
+    const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+    for (let i = 0; i < 20; i += 1) {
+      let alive = false;
+      try {
+        execFileSync("pgrep", ["-f", procPattern], { stdio: "ignore" });
+        alive = true;
+      } catch {}
+      if (!alive) break;
+      Atomics.wait(waitBuf, 0, 0, 400);
+    }
+    try {
+      execFileSync("pgrep", ["-f", procPattern], { stdio: "ignore" });
+      execFileSync("pkill", ["-KILL", "-f", procPattern], { stdio: "ignore" });
+      Atomics.wait(waitBuf, 0, 0, 600);
     } catch {}
     execFileSync("open", ["-a", appBundle, "--args", "--show-window", "--reconnect-once"], { stdio: "ignore" });
     return appBundle;
@@ -236,7 +252,18 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isDirectCliEntry = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  if (path.resolve(process.argv[1]) === selfPath) return true;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+})();
+
+if (isDirectCliEntry) {
   try {
     const opts = parseCliArgs(process.argv.slice(2));
     const res = syncInstalledDesktopApp({

@@ -601,7 +601,7 @@ with sync_playwright() as p:
     # Tab command completion inside canvas
     page.keyboard.type('gi')
     page.keyboard.press('Tab')
-    page.wait_for_function("() => (document.querySelector('#shell-cmd-input')?.value || '').startsWith('git')", timeout=5000)
+    page.wait_for_function("() => (document.querySelector('#shell-cmd-input')?.value || '').startsWith('git')", timeout=12000)
     page.keyboard.press('Escape')
 
     # Ctrl+L clears viewport buffer

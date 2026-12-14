@@ -1,10 +1,12 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { normalizeCanonicalKey } from "../agents/project-grouping.js";
+import { createGroupMeshRepository, initGroupMeshTables } from "../rooms/db.js";
+import { createSessionChainsRepository, initSessionChainsTable } from "./handoff.js";
 import { isPlaceholderModelName } from "./copy.js";
 
 const DAY_MS = 86_400_000;
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 4;
 const MAX_INDEXED_TURN_CHARS = 4000;
 
 let cachedSqliteModule;
@@ -247,6 +249,11 @@ export function openUiDb(dbPath) {
     ) WITHOUT ROWID;
   `);
 
+  initGroupMeshTables(db);
+  const groupMeshRepo = createGroupMeshRepository(db);
+  initSessionChainsTable(db);
+  const sessionChainsRepo = createSessionChainsRepository(db);
+
   let ftsMode = "none";
   try {
     db.exec(`
@@ -299,7 +306,7 @@ export function openUiDb(dbPath) {
   const storedVer = Number(
     db.prepare("SELECT value FROM ui_meta WHERE key = 'schema_version'").get()?.value || 0
   );
-  if (ftsMode !== "none" && storedVer < 2) {
+  if (ftsMode !== "none" && storedVer < 4) {
     try {
       const ftsCount = Number(db.prepare("SELECT COUNT(*) AS cnt FROM session_turns_fts").get()?.cnt || 0);
       const turnsCount = Number(db.prepare("SELECT COUNT(*) AS cnt FROM session_turns").get()?.cnt || 0);
@@ -1203,6 +1210,8 @@ export function openUiDb(dbPath) {
   return {
     dbPath,
     ftsMode,
+    rooms: groupMeshRepo,
+    chains: sessionChainsRepo,
     countSessions,
     upsertSessions,
     deleteSessions,

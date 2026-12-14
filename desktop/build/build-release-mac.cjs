@@ -16,7 +16,10 @@ const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.2";
+const PKG_VERSION =
+  String(process.env.LOCALMCP_BUILD_VERSION || "").trim() ||
+  JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version ||
+  "0.0.2";
 
 function copyFileChecked(src, dest) {
   if (!fs.existsSync(src)) {
@@ -93,6 +96,7 @@ async function main() {
       "desktop/migration.cjs",
       "desktop/perf-profile.cjs",
       "desktop/preload.cjs",
+      "desktop/protocol-handler.cjs",
       "desktop/runtime-manager.cjs",
       "desktop/tunnel-subdomain.cjs",
       "desktop/frp-helper.cjs",
@@ -179,6 +183,13 @@ async function main() {
         identity: null,
         extendInfo: {
           LSHasLocalizedDisplayName: true,
+          CFBundleURLTypes: [
+            {
+              CFBundleURLName: "dev.localmcp.desktop",
+              CFBundleURLSchemes: ["localmcp"],
+              CFBundleTypeRole: "Editor",
+            },
+          ],
         },
         target: [{ target: "dmg", arch: ["arm64"] }],
         artifactName: `${ASCII_NAME}-${PKG_VERSION}-mac-\${arch}.\${ext}`,

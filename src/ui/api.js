@@ -23,8 +23,14 @@ import {
 } from "../core/auth-page.js";
 import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
+import { renderJoinPageHtml } from "../core/join-page.js";
 import { renderPortalPageHtml } from "../core/portal-page.js";
 import { corsHeaders } from "../core/protocol.js";
+import { extractRequestOrigin } from "../core/remote-links.js";
+import {
+  createAndroidUpdateProxy,
+  normalizeAndroidUpdateChannel,
+} from "../core/android-update-proxy.js";
 import { createShareStore, inspectArtifactDescriptorForShare } from "../core/share-store.js";
 import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
@@ -56,6 +62,11 @@ import {
   serveResolvedMediaFile,
 } from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
+import { createLanDiscovery } from "../peers/lan-discovery.js";
+import { createPeersRouter } from "../peers/router.js";
+import { createPeerStore } from "../peers/store.js";
+import { createRoomsHttpHandler } from "../rooms/router.js";
+import { createRoomService } from "../rooms/service.js";
 import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
@@ -80,7 +91,7 @@ const UI_CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const UI_CORS_ALLOW_HEADERS =
   "Content-Type, Authorization, Accept, X-LocalMCP-Client, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token";
 const UI_CORS_EXPOSE_HEADERS =
-  "X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
+  "X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-LocalMCP-Apk-Sha256, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
@@ -413,6 +424,7 @@ export function createUiRouter({
   auth,
   audit,
   agentHub,
+  peerGateway = null,
   homeDir,
   dbPath,
   imgCacheDir,
@@ -420,12 +432,21 @@ export function createUiRouter({
   publicDir = PUBLIC_DIR,
   publicDistDir,
   uiDir = UI_DIR,
+  peerStore: providedPeerStore = null,
+  lanDiscovery: providedLanDiscovery = null,
+  peersRouter: providedPeersRouter = null,
+  getPeerPresence = null,
+  pingPeer = null,
   webrtc = {},
   now = () => Date.now(),
   resolvePeerCredential = null,
+  androidUpdateProxy: providedAndroidUpdateProxy = null,
+  roomService: providedRoomService = null,
+  enableRoomScheduleTimer = true,
   shareStore: providedShareStore = null,
   sharesDir = "",
 }) {
+  const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
   const wsTickets = new Map();
   const sseClients = new Map();
@@ -789,7 +810,7 @@ export function createUiRouter({
   function verifyUiToken(rawToken, nowMs = currentNowMs()) {
     return verifyUiSessionToken(rawToken, {
       secretKey: config.state.secretKey,
-      resolvePeerCredential,
+      resolvePeerCredential: (pid) => resolveEffectivePeerCredential(pid),
       nowMs,
       ttlMs: UI_SESSION_TTL_MS,
       renewIntervalMs: UI_SESSION_RENEW_INTERVAL_MS,
@@ -1017,8 +1038,28 @@ export function createUiRouter({
     return { headers: {}, renewed: null };
   }
 
+  function isOwnerUiAuthenticated(req, url) {
+    const authState = resolveUiAuth(req, url);
+    return Boolean(authState.authenticated && authState.session?.kind !== "peer");
+  }
+
+  function resolveUiPeerAuth(req, url) {
+    const direct = auth.authenticatePeer?.(req, url) || null;
+    if (direct) return direct;
+    const authState = resolveUiAuth(req, url);
+    if (authState.authenticated && authState.session?.kind === "peer") {
+      return {
+        deviceId: authState.session.peerDeviceId,
+        alias: authState.session.peerAlias,
+        permission: authState.session.permission,
+      };
+    }
+    return null;
+  }
+
   function isUiAuthenticated(req, url) {
-    return resolveUiAuth(req, url).authenticated;
+    if (isOwnerUiAuthenticated(req, url)) return true;
+    return Boolean(resolveUiPeerAuth(req, url));
   }
 
   function isAllowedOriginUrl(rawUrl, req) {
@@ -1347,6 +1388,13 @@ export function createUiRouter({
   }
 
   function broadcastLiveEvent(event) {
+    if (
+      event?.type === "peer_paired" ||
+      event?.type === "peer_updated" ||
+      event?.type === "peer_revoked"
+    ) {
+      peerGateway?.emitChange?.();
+    }
     revokeStaleLiveClients();
     if (sseClients.size === 0 && wsClients.size === 0) return;
     const json = JSON.stringify(event);
@@ -1371,6 +1419,97 @@ export function createUiRouter({
     sessionStream.notifyEvent(ev);
   });
   shellMgr.events.on("change", (ev) => broadcastLiveEvent(ev));
+
+  const fallbackPeerDir =
+    config?.state?.artifactDir ||
+    (homeDir ? path.join(homeDir, ".local-mcp", ".mcp-artifacts") : "") ||
+    (attachmentsDir ? path.dirname(attachmentsDir) : "");
+  const peerStore =
+    providedPeerStore ||
+    createPeerStore({
+      config,
+      artifactDir: fallbackPeerDir,
+      allowMemoryFallback: true,
+    });
+  if (!auth.hasValidPeerToken && typeof auth.setPeerStore !== "function") {
+    // No-op fallback if custom auth mock is passed in isolated unit tests
+  } else if (!providedPeerStore) {
+    auth.setPeerStore?.(peerStore);
+  }
+  const lanDiscovery =
+    providedLanDiscovery ||
+    createLanDiscovery({
+      config,
+      peerStore,
+      onEvent: (ev) => broadcastLiveEvent(ev),
+    });
+  const peersRouter =
+    providedPeersRouter ||
+    createPeersRouter({
+      config,
+      auth,
+      audit,
+      peerStore,
+      lanDiscovery,
+      isOwnerAuthenticated: isOwnerUiAuthenticated,
+      broadcastUiEvent: (ev) => broadcastLiveEvent(ev),
+      getPeerPresence,
+      pingPeer,
+    });
+
+  const roomService =
+    providedRoomService ||
+    createRoomService({
+      uiDb: sessionCtl.uiDb || null,
+      config,
+      agentHub,
+      peerGateway,
+      peerStore,
+      sessionCtl,
+      audit,
+      onEvent: (ev) => broadcastLiveEvent(ev),
+      enableScheduleTimer: enableRoomScheduleTimer,
+    });
+  if (agentHub && typeof agentHub.setRoomService === "function" && !agentHub.roomService) {
+    agentHub.setRoomService(roomService);
+  }
+  const handleRoomsRoute = createRoomsHttpHandler({
+    roomService,
+    sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
+    readJsonBody,
+  });
+
+  function resolveEffectivePeerCredential(peerDeviceId = "", rawPeerToken = "") {
+    if (typeof resolvePeerCredential === "function") {
+      return resolvePeerCredential(peerDeviceId, rawPeerToken);
+    }
+    if (rawPeerToken && typeof peerStore?.verifyPeerToken === "function") {
+      const verified = peerStore.verifyPeerToken(rawPeerToken);
+      if (!verified?.deviceId) return null;
+      const rawPeer = peerStore.getPeer?.(verified.deviceId, { sanitize: false });
+      const bindingSecret = String(rawPeer?.peerTokenHash || "").trim();
+      if (!bindingSecret) return null;
+      return {
+        deviceId: verified.deviceId,
+        alias: verified.alias || "",
+        permission: verified.permission || "readonly",
+        peerToken: bindingSecret,
+        verifiedInputToken: true,
+      };
+    }
+    if (peerDeviceId && typeof peerStore?.getPeer === "function") {
+      const rawPeer = peerStore.getPeer(peerDeviceId, { sanitize: false });
+      const bindingSecret = String(rawPeer?.peerTokenHash || "").trim();
+      if (!bindingSecret) return null;
+      return {
+        deviceId: rawPeer.deviceId,
+        alias: rawPeer.alias || "",
+        permission: rawPeer.permission || "readonly",
+        peerToken: bindingSecret,
+      };
+    }
+    return null;
+  }
 
   function listEnabledSkills() {
     const res = discoverLocalSkills({
@@ -1586,7 +1725,7 @@ export function createUiRouter({
     });
   }
 
-  async function handle(req, res, url) {
+  async function handle(req, res, url, { peerContext = null } = {}) {
     if (res && !res.req) {
       try { res.req = req; } catch {}
     }
@@ -1594,6 +1733,16 @@ export function createUiRouter({
     const pathname = url.pathname;
     if (pathname.startsWith("/api/ui/")) {
       lastUiHttpActivityAt = now();
+    }
+    const isEarlyPeerReadonly = Boolean(peerContext && peerContext.permission === "readonly");
+
+    if (!peerContext && peerGateway && pathname !== "/api/peers") {
+      const proxied = await peerGateway.handleUiProxyRequest(req, res, url, {
+        checkSameOriginPost: (r) => checkSameOriginMutation(r, resolveUiAuth(r, url)),
+        isUiAuthenticated,
+        handleLocalUi: (localReq, localRes, localUrl) => handle(localReq, localRes, localUrl, { peerContext: null }),
+      });
+      if (proxied) return true;
     }
 
     // 1. Root portal (GET /), Remote Chat shell (/remote/chat), and static assets (/assets/*)
@@ -1643,6 +1792,50 @@ export function createUiRouter({
       const mappedRelFile = STATIC_ROUTE_FILES.get(pathname) || staticAssets.resolveRoute?.(pathname);
       if (mappedRelFile) {
         staticAssets.serveAsset(req, res, url, mappedRelFile, { securityHeaders: SECURITY_HEADERS });
+        return true;
+      }
+      if (pathname === "/join" || pathname.startsWith("/join/")) {
+        const explicitLang = url?.searchParams?.get("lang") || "";
+        const { lang, hasExplicit } = detectAuthPageLanguage(
+          req,
+          explicitLang,
+          config.state.uiLanguage || "auto"
+        );
+        let joinOrigin = extractRequestOrigin(req, config.state.port);
+        if (config.state.publicMcpUrl) {
+          try {
+            const reqHost = new URL(joinOrigin).hostname.toLowerCase();
+            const isLoopbackReqHost = reqHost === "127.0.0.1" || reqHost === "localhost" || reqHost === "::1" || reqHost === "[::1]";
+            if (isLoopbackReqHost && (!auth.isDirectLoopback(req) || req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"])) {
+              joinOrigin = new URL(config.state.publicMcpUrl).origin;
+            }
+          } catch {}
+        }
+        const rendered = renderJoinPageHtml({
+          lang,
+          langPref: hasExplicit ? lang : config.state.uiLanguage || "auto",
+          hasExplicitLang: hasExplicit,
+          serverName: config.state.serverName || "LocalMCP",
+          assetVersion: staticAssets.getVersion(),
+          requestOrigin: joinOrigin,
+          pathname,
+          searchParams: url.searchParams,
+        });
+        const buf = Buffer.from(rendered.html, "utf8");
+        res.writeHead(rendered.statusCode || 200, {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "Cache-Control": "no-store",
+          Pragma: "no-cache",
+          "CDN-Cache-Control": "no-store",
+          "Cloudflare-CDN-Cache-Control": "no-store",
+        });
+        if (req.method === "HEAD") {
+          res.end();
+          return true;
+        }
+        res.end(buf);
         return true;
       }
       const isRemoteChatHtmlRoute =
@@ -1816,7 +2009,11 @@ export function createUiRouter({
       return true;
     }
 
-    if (!pathname.startsWith("/api/ui/")) return false;
+    if (pathname === "/api/peers" || pathname.startsWith("/api/peers/")) {
+      return peersRouter.handle(req, res, url);
+    }
+
+    if (!pathname.startsWith("/api/ui/") && !pathname.startsWith("/api/mobile/")) return false;
 
     res._lmcpUiCorsManaged = true;
     res._lmcpUiHeaders = {};
@@ -1849,13 +2046,31 @@ export function createUiRouter({
 
     const isLoginRoute = req.method === "POST" && pathname === "/api/ui/login";
     const isLogoutRoute = req.method === "POST" && pathname === "/api/ui/logout";
+    const isInboundRoomWebhook =
+      req.method === "POST" && /^\/api\/ui\/rooms\/[^/]+\/webhooks\/[^/]+$/.test(pathname);
+    if (isInboundRoomWebhook) {
+      return handleRoomsRoute(req, res, url, { isAuthenticated: false });
+    }
     const authState = resolveUiAuth(req, url, { allowWsTicket: pathname === "/api/ui/stream" });
     const uiCorsHeaders = buildUiCorsHeaders(req, { allowOrigin: shouldAllowUiCorsOrigin(req, authState) });
     res._lmcpUiHeaders = { ...uiCorsHeaders };
 
-    if (!checkSameOriginMutation(req, authState, { isLogin: isLoginRoute, isLogout: isLogoutRoute })) {
+    if (!peerContext && !checkSameOriginMutation(req, authState, { isLogin: isLoginRoute, isLogout: isLogoutRoute })) {
       sendJson(res, 403, { ok: false, error: "Invalid origin" }, SECURITY_HEADERS);
       return true;
+    }
+
+    if (isEarlyPeerReadonly) {
+      const cleanMethod = String(req.method || "GET").toUpperCase();
+      if (cleanMethod !== "GET" && cleanMethod !== "HEAD" && !(cleanMethod === "POST" && pathname === "/api/ui/stream/subscribe")) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PEER_PERMISSION_DENIED", permission: "readonly", error: "Peer connection is restricted to readonly permissions." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
     }
 
     // 2. Auth endpoints
@@ -1886,10 +2101,10 @@ export function createUiRouter({
       const providedKey = analyzedInput.key;
       let peerLoginMatch = null;
       const rawPeerToken = String(body.peerToken || "").trim();
-      if (rawPeerToken && typeof resolvePeerCredential === "function") {
-        const candidate = resolvePeerCredential(String(body.peerDeviceId || "").trim(), rawPeerToken);
+      if (rawPeerToken) {
+        const candidate = resolveEffectivePeerCredential(String(body.peerDeviceId || "").trim(), rawPeerToken);
         const activePeerToken = String(candidate?.peerToken || candidate?.token || "").trim();
-        if (activePeerToken && safeEqualStr(activePeerToken, rawPeerToken)) {
+        if (activePeerToken && (candidate?.verifiedInputToken || safeEqualStr(activePeerToken, rawPeerToken))) {
           peerLoginMatch = {
             peerToken: activePeerToken,
             peerDeviceId: String(candidate.deviceId || body.peerDeviceId || "").trim(),
@@ -2011,7 +2226,19 @@ export function createUiRouter({
     }
 
     // All endpoints below require authenticated UI session
-    if (!authState.authenticated) {
+    const isOwner = peerContext ? false : Boolean(authState.authenticated && authState.session?.kind !== "peer");
+    const peerAuth =
+      peerContext ||
+      (isOwner
+        ? null
+        : authState.authenticated && authState.session?.kind === "peer"
+        ? {
+            deviceId: authState.session.peerDeviceId,
+            alias: authState.session.peerAlias,
+            permission: authState.session.permission,
+          }
+        : resolveUiPeerAuth(req, url));
+    if (!isOwner && !peerAuth) {
       sendJson(
         res,
         401,
@@ -2040,7 +2267,7 @@ export function createUiRouter({
             renewed: false,
             ttlSeconds: COOKIE_TTL_SECONDS,
           };
-        } else if (config.state.secretKey) {
+        } else if (config.state.secretKey && isOwner) {
           const fresh = signUiSession({ nowMs: currentNowMs() });
           if (fresh) {
             tokenInfo = {
@@ -2059,7 +2286,7 @@ export function createUiRouter({
         {
           ok: true,
           authenticated: true,
-          authMode: authState.via,
+          authMode: authState.authenticated ? authState.via : "peer",
           ...(tokenInfo || {}),
           connectionMode: config.state.connectionMode,
           serverName: config.state.serverName,
@@ -2081,6 +2308,36 @@ export function createUiRouter({
       );
       return true;
     }
+    if (
+      peerAuth &&
+      req.method !== "GET" &&
+      req.method !== "HEAD" &&
+      peerAuth.permission !== "full" &&
+      peerAuth.permission !== "readwrite" &&
+      !(req.method === "POST" && pathname === "/api/ui/stream/subscribe")
+    ) {
+      sendJson(
+        res,
+        403,
+        { ok: false, code: "PEER_PERMISSION_DENIED", permission: "readonly", error: "Peer permission is readonly." },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+    const isPeerReadonly = Boolean(peerAuth && peerAuth.permission === "readonly");
+    const effectiveCapabilities = isPeerReadonly
+      ? {
+          ...config.getCapabilities(),
+          writes: false,
+          shell: false,
+          unsafeShell: false,
+          screenshot: config.getCapabilities().screenshot,
+          open: false,
+          appleScript: false,
+          gui: false,
+          agents: false,
+        }
+      : config.getCapabilities();
 
     if (req.method === "GET" && pathname === "/api/ui/ping") {
       sendJson(
@@ -2090,6 +2347,92 @@ export function createUiRouter({
         { ...SECURITY_HEADERS, "Cache-Control": "no-store" },
         req
       );
+      return true;
+    }
+
+    if (
+      pathname.startsWith("/api/ui/rooms") ||
+      pathname.startsWith("/api/ui/bot-templates") ||
+      pathname.startsWith("/api/ui/questions") ||
+      pathname.startsWith("/api/ui/policy")
+    ) {
+      if (await handleRoomsRoute(req, res, url, { isAuthenticated: true })) return true;
+    }
+
+    if (pathname === "/api/mobile/update-manifest" || pathname === "/api/mobile/update-apk") {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        sendJson(
+          res,
+          405,
+          { ok: false, error: "Method Not Allowed" },
+          { ...SECURITY_HEADERS, Allow: "GET, HEAD, OPTIONS" }
+        );
+        return true;
+      }
+      const channel = normalizeAndroidUpdateChannel(url.searchParams.get("channel"));
+      if (!channel) {
+        sendJson(
+          res,
+          400,
+          { ok: false, code: "INVALID_CHANNEL", error: "Invalid update channel; expected preview or stable." },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+        return true;
+      }
+      if (pathname === "/api/mobile/update-manifest") {
+        try {
+          const bypassCache = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+          const manifest = await androidUpdateProxy.fetchManifest(channel, { bypassCache });
+          if (req.method === "HEAD") {
+            const payload = Buffer.from(JSON.stringify(manifest), "utf8");
+            res.writeHead(200, {
+              ...(res._lmcpUiHeaders || {}),
+              ...SECURITY_HEADERS,
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(payload.length),
+              "Cache-Control": "no-store",
+            });
+            res.end();
+            return true;
+          }
+          sendJson(res, 200, manifest, { ...SECURITY_HEADERS, "Cache-Control": "no-store" });
+        } catch (err) {
+          const status = Number(err?.statusCode) || 502;
+          sendJson(
+            res,
+            status,
+            { ok: false, code: err?.code || "UPSTREAM_ERROR", error: err?.message || "Failed to fetch update manifest" },
+            { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+          );
+        }
+        return true;
+      }
+      try {
+        const apk = await androidUpdateProxy.fetchApk(channel);
+        const headers = {
+          ...(res._lmcpUiHeaders || {}),
+          ...SECURITY_HEADERS,
+          "Content-Type": "application/vnd.android.package-archive",
+          "Content-Disposition": `attachment; filename="${apk.apkName}"`,
+          "Content-Length": String(apk.buffer.length),
+          "Cache-Control": "no-store",
+          "X-LocalMCP-Apk-Sha256": apk.sha256,
+        };
+        res.writeHead(200, headers);
+        if (req.method === "HEAD") {
+          res.end();
+        } else {
+          res.end(apk.buffer);
+        }
+      } catch (err) {
+        const status = Number(err?.statusCode) || 502;
+        sendJson(
+          res,
+          status,
+          { ok: false, code: err?.code || "UPSTREAM_ERROR", error: err?.message || "Failed to fetch update APK" },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+      }
       return true;
     }
 
@@ -2121,19 +2464,50 @@ export function createUiRouter({
           language: config.state.uiLanguage || "auto",
           isLoopback: auth.isDirectLoopback(req),
           allowedRoots: config.state.allowedRoots,
-          capabilities: config.getCapabilities(),
+          capabilities: effectiveCapabilities,
+          ...(peerContext ? { peerPermission: peerContext.permission } : {}),
           updateStatus,
           engines: listing.engines,
           modelsByEngine: sessionCtl.getModelsCatalogSync(),
           quota: sessionCtl.getQuotaCached?.() || null,
           projects: listing.projects || [],
           sessions: listing.sessions,
+          rooms: roomService.listRooms(),
+          botTemplates: roomService.listTemplates(),
+          pendingQuestions: roomService.listPendingQuestions({ limit: 40 }),
+          pendingQuestionCount: roomService.countPendingQuestions(),
+          globalPolicy: roomService.getGlobalPolicy(),
           ...(initialDetail ? { initialDetail } : {}),
           stats: listing.stats || null,
           totalMatching: listing.totalMatching ?? listing.sessions.length,
           offset: listing.offset ?? 0,
           hasMore: Boolean(listing.hasMore),
           nextOffset: listing.nextOffset ?? listing.sessions.length,
+        },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/peers") {
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          self: {
+            deviceId: config.state.deviceId || "",
+            alias: config.state.serverName || "",
+            name: config.state.serverName || "",
+            hostname: os.hostname(),
+            platform: config.state.platform || process.platform,
+            online: true,
+            status: "online",
+            transportMode: "local",
+            isSelf: true,
+          },
+          count: 0,
+          devices: [],
         },
         SECURITY_HEADERS
       );
@@ -2186,13 +2560,14 @@ export function createUiRouter({
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : DEFAULT_DETAIL_PAGE_LIMIT;
         const version = String(url.searchParams.get("version") || "");
         const includeStepDetails = url.searchParams.get("includeStepDetails") === "1";
+        const rawSegment = url.searchParams.get("rawSegment") === "1";
         if (detailId.startsWith("antigravity:") && typeof sessionCtl.refreshAntigravityInteraction === "function") {
           await Promise.race([
             sessionCtl.refreshAntigravityInteraction(detailId),
             new Promise((resolve) => setTimeout(resolve, 800)),
           ]).catch(() => {});
         }
-        const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails });
+        const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails, rawSegment });
         sendJson(res, 200, { ok: true, ...detail }, SECURITY_HEADERS);
         return true;
       }
@@ -2372,6 +2747,60 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname.startsWith("/api/ui/handoffs/")) {
+      const ref = decodeURIComponent(pathname.slice("/api/ui/handoffs/".length));
+      const snap = sessionCtl.readHandoffSnapshot?.(ref) || null;
+      if (!snap) {
+        sendJson(res, 404, { ok: false, error: "Handoff snapshot not found." }, SECURITY_HEADERS);
+        return true;
+      }
+      sendJson(res, 200, { ok: true, handoff: snap }, SECURITY_HEADERS);
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/handoff") {
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const verifiedAttachments = await attachmentStore.resolveAttachments(body.attachments);
+        const prompt = buildEnhancedPrompt({
+          prompt: body.prompt,
+          skills: body.skills,
+          capabilities: body.capabilities,
+          presets: body.presets,
+          goalMode: Boolean(body.goalMode),
+          attachments: verifiedAttachments,
+          snippets: body.snippets,
+        });
+        const result = await sessionCtl.handoffSession({
+          fromSessionId: String(body.fromSessionId || body.id || ""),
+          targetEngine: String(body.targetEngine || body.engine || ""),
+          targetModel: body.targetModel || body.model ? String(body.targetModel || body.model).trim() : "",
+          targetEffort: body.targetEffort || body.effort ? String(body.targetEffort || body.effort).trim() : "",
+          mode: body.mode ? String(body.mode).trim() : "",
+          prompt,
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+        broadcastLiveEvent({
+          type: "session_chain_updated",
+          chainId: result.chain?.chainId || "",
+          nextSessionKey: result.nextSessionKey || "",
+          handoffId: result.handoff?.handoffId || "",
+        });
+        void Promise.resolve(
+          audit.record({
+            tool: "ui_session_handoff",
+            ok: true,
+            targetEngine: result.nextEngine,
+            handoffId: result.handoff?.handoffId || "",
+            authKind: "ui-session",
+          })
+        ).catch(() => {});
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "跨引擎交接失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/send") {
       try {
         const body = await readJsonBody(req, 512 * 1024);
@@ -2385,6 +2814,23 @@ export function createUiRouter({
           attachments: verifiedAttachments,
           snippets: body.snippets,
         });
+        const requestedTargetEngine = String(body.targetEngine || "").trim().toLowerCase();
+        if (requestedTargetEngine) {
+          const curTarget = sessionCtl.resolveSessionTarget(String(body.id || ""));
+          const curEngine = String(curTarget?.session?.engine || "").trim().toLowerCase();
+          if (curEngine && requestedTargetEngine !== curEngine) {
+            const hRes = await sessionCtl.handoffSession({
+              fromSessionId: String(body.id || ""),
+              targetEngine: requestedTargetEngine,
+              targetModel: body.model ? String(body.model).trim() : "",
+              targetEffort: body.effort ? String(body.effort).trim() : "",
+              mode: body.mode ? String(body.mode).trim() : "",
+              prompt,
+            });
+            sendJson(res, 200, hRes, SECURITY_HEADERS);
+            return true;
+          }
+        }
         const result = await sessionCtl.sendToSession({
           id: String(body.id || ""),
           prompt,
@@ -2392,6 +2838,7 @@ export function createUiRouter({
           effort: body.effort ? String(body.effort).trim() : "",
           mode: body.mode ? String(body.mode).trim() : "",
           forceQueue: Boolean(body.queue),
+          rawSegment: Boolean(body.rawSegment),
         });
         sendJson(res, 200, result, SECURITY_HEADERS);
         void Promise.resolve(
@@ -2788,7 +3235,7 @@ export function createUiRouter({
             entries: visibleEntries,
             totalEntries,
             truncated: totalEntries > visibleEntries.length,
-            writable: Boolean(config.getCapabilities().writes),
+            writable: Boolean(effectiveCapabilities.writes),
           },
           SECURITY_HEADERS
         );
@@ -2837,7 +3284,7 @@ export function createUiRouter({
           : ext === ".svg" || sniff.downgradedFrom || AMBIGUOUS_MPEG_TS_EXTS.has(ext)
             ? "text"
             : undefined;
-        const canWrite = Boolean(config.getCapabilities().writes);
+        const canWrite = Boolean(effectiveCapabilities.writes);
         const fullPreviewAllowed = st.size <= MAX_TEXT_PREVIEW_BYTES;
 
         const wantFull = /^(?:1|true)$/i.test(String(url.searchParams.get("full") || ""));
@@ -3575,6 +4022,10 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/qr") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
       const origin = auth.publicOrigin(req);
       const isLocal = config.state.connectionMode === "local";
       const devId = String(config.state.deviceId || "").trim();
@@ -3763,7 +4214,86 @@ export function createUiRouter({
     return true;
   }
 
-  function handleUpgrade(req, socket, head, parsedUrl = null) {
+  function handleWsClientText(meta, ws, text) {
+    syncSecretRotationState();
+    if (ws.closed) return;
+    let msg;
+    try {
+      msg = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "webrtc_offer") {
+      const sdp = String(msg.sdp || "");
+      const attemptId = String(msg.attemptId || "");
+      if (!sdp.trim()) return;
+      let peer = null;
+      try {
+        peer = createBoundWebRtcPeer({
+          meta,
+          clientId: meta.id,
+          secretKey: meta.secretKey,
+        });
+      } catch (err) {
+        ws.sendJson({
+          type: "webrtc_error",
+          attemptId,
+          error: err?.message || "WebRTC limit reached",
+        });
+        return;
+      }
+      void peer
+        .acceptOffer(sdp)
+        .then((ans) => {
+          if (ws.closed) {
+            peer.close("ws_closed_during_offer");
+            return;
+          }
+          ws.sendJson({
+            type: "webrtc_answer",
+            peerId: ans.peerId,
+            attemptId,
+            sdp: ans.sdp,
+            iceServers: browserIceServers,
+          });
+        })
+        .catch((err) => {
+          peer.close("offer_failed");
+          if (!ws.closed) {
+            ws.sendJson({
+              type: "webrtc_error",
+              attemptId,
+              error: err?.message || "Invalid SDP offer",
+            });
+          }
+        });
+      return;
+    }
+    if (msg.type === "webrtc_ice") {
+      const peerId = String(msg.peerId || "").trim();
+      const peer = peerId ? webrtcMgr.getPeer(peerId) : null;
+      if (peer && peer.clientId === meta.id && msg.candidate) {
+        peer.addRemoteCandidate(String(msg.candidate));
+      }
+      return;
+    }
+    if (msg.type === "webrtc_close") {
+      const peerId = String(msg.peerId || "").trim();
+      const peer = peerId ? webrtcMgr.getPeer(peerId) : meta.p2pPeer;
+      if (peer && peer.clientId === meta.id) {
+        if (meta.p2pPeer === peer) {
+          detachP2pFromMeta(meta, { closePeer: true, reason: "client_ws_close", notifyWs: false });
+        } else {
+          peer.close("client_ws_close");
+        }
+      }
+      return;
+    }
+    handleLiveProtocolMessage(meta, msg, { via: "ws" });
+  }
+
+  function handleUpgrade(req, socket, head, parsedUrl = null, { peerContext = null } = {}) {
     let url = parsedUrl;
     if (!url) {
       try {
@@ -3776,18 +4306,41 @@ export function createUiRouter({
         return true;
       }
     }
+    const hasPeerPath = /^\/api\/peers\/[^/]+\/ui\/ws$/.test(url.pathname);
+    const hasPeerSelector =
+      url.pathname === "/api/ui/ws" &&
+      (Boolean(String(req.headers["x-localmcp-device"] || "").trim()) ||
+        Boolean(String(url.searchParams.get("device") || "").trim()));
+    if (!peerContext && peerGateway && (hasPeerPath || hasPeerSelector)) {
+      void peerGateway
+        .handleUiProxyUpgrade(req, socket, head, url, {
+          checkSameOriginRequest,
+          isUiAuthenticated,
+          handleLocalUpgrade: (localReq, localSocket, localHead, localUrl) =>
+            handleUpgrade(localReq, localSocket, localHead, localUrl, { peerContext: null }),
+        })
+        .catch(() => {
+          try {
+            socket.destroy();
+          } catch {}
+        });
+      return true;
+    }
     if (url.pathname !== "/api/ui/ws") return false;
 
     syncSecretRotationState();
-    const wsAuth = resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
-    if (!checkUiOriginForRequest(req, wsAuth)) {
+    const wsAuth = peerContext
+      ? { authenticated: true, via: "peer-proxy", session: null, token: "", isBearerLike: false, selectedSubprotocol: "" }
+      : resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
+    const wsPeerAuth = peerContext || (wsAuth.authenticated ? null : resolveUiPeerAuth(req, url));
+    if (!peerContext && !checkUiOriginForRequest(req, wsAuth)) {
       try {
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         socket.destroy();
       } catch {}
       return true;
     }
-    if (!wsAuth.authenticated) {
+    if (!peerContext && !wsAuth.authenticated && !wsPeerAuth) {
       try {
         socket.write(
           'HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n{"ok":false,"error":"Unauthorized"}'
@@ -3827,82 +4380,7 @@ export function createUiRouter({
       keepaliveMs: 25_000,
       extraHeaders: wsExtraHeaders,
       onText(text) {
-        syncSecretRotationState();
-        if (ws.closed) return;
-        let msg;
-        try {
-          msg = JSON.parse(text);
-        } catch {
-          return;
-        }
-        if (!msg || typeof msg !== "object") return;
-        if (msg.type === "webrtc_offer") {
-          const sdp = String(msg.sdp || "");
-          const attemptId = String(msg.attemptId || "");
-          if (!sdp.trim()) return;
-          let peer = null;
-          try {
-            peer = createBoundWebRtcPeer({
-              meta,
-              clientId: meta.id,
-              secretKey: meta.secretKey,
-            });
-          } catch (err) {
-            ws.sendJson({
-              type: "webrtc_error",
-              attemptId,
-              error: err?.message || "WebRTC limit reached",
-            });
-            return;
-          }
-          void peer
-            .acceptOffer(sdp)
-            .then((ans) => {
-              if (ws.closed) {
-                peer.close("ws_closed_during_offer");
-                return;
-              }
-              ws.sendJson({
-                type: "webrtc_answer",
-                peerId: ans.peerId,
-                attemptId,
-                sdp: ans.sdp,
-                iceServers: browserIceServers,
-              });
-            })
-            .catch((err) => {
-              peer.close("offer_failed");
-              if (!ws.closed) {
-                ws.sendJson({
-                  type: "webrtc_error",
-                  attemptId,
-                  error: err?.message || "Invalid SDP offer",
-                });
-              }
-            });
-          return;
-        }
-        if (msg.type === "webrtc_ice") {
-          const peerId = String(msg.peerId || "").trim();
-          const peer = peerId ? webrtcMgr.getPeer(peerId) : null;
-          if (peer && peer.clientId === meta.id && msg.candidate) {
-            peer.addRemoteCandidate(String(msg.candidate));
-          }
-          return;
-        }
-        if (msg.type === "webrtc_close") {
-          const peerId = String(msg.peerId || "").trim();
-          const peer = peerId ? webrtcMgr.getPeer(peerId) : meta.p2pPeer;
-          if (peer && peer.clientId === meta.id) {
-            if (meta.p2pPeer === peer) {
-              detachP2pFromMeta(meta, { closePeer: true, reason: "client_ws_close", notifyWs: false });
-            } else {
-              peer.close("client_ws_close");
-            }
-          }
-          return;
-        }
-        handleLiveProtocolMessage(meta, msg, { via: "ws" });
+        handleWsClientText(meta, ws, text);
       },
       onClose() {
         cleanupLiveClient(meta);
@@ -3937,11 +4415,106 @@ export function createUiRouter({
     return true;
   }
 
+  function attachPeerWsStream(peerStream, parsedUrl = null) {
+    if (!peerStream) return false;
+    let url = parsedUrl;
+    if (!url) {
+      try {
+        url = new URL("/api/ui/ws", "http://localhost");
+      } catch {
+        return false;
+      }
+    }
+    const subscribedSessionId = String(url.searchParams.get("sessionId") || "").trim();
+    const subscribedTerminalId = String(url.searchParams.get("terminalId") || "").trim();
+    const subscribedWorkspaceCwd = String(url.searchParams.get("workspaceCwd") || "").trim();
+    const sinceVersion = String(url.searchParams.get("version") || url.searchParams.get("sinceVersion") || "").trim();
+    const clientId = normalizeLiveClientId(url.searchParams.get("clientId"));
+
+    const virtualWs = {
+      closed: false,
+      sendText(txt) {
+        if (this.closed || peerStream.closed || peerStream.ended) return false;
+        return peerStream.write(`${JSON.stringify({ kind: "text", data: String(txt || "") })}\n`);
+      },
+      sendJson(obj) {
+        return this.sendText(JSON.stringify(obj));
+      },
+      close() {
+        if (this.closed) return;
+        this.closed = true;
+        cleanupLiveClient(meta);
+        wsClients.delete(virtualWs);
+        try {
+          peerStream.end();
+        } catch {}
+      },
+    };
+    const meta = createLiveClientMeta({
+      kind: "ws",
+      transport: virtualWs,
+      clientId,
+      sessionId: subscribedSessionId,
+      terminalId: subscribedTerminalId,
+      workspaceCwd: subscribedWorkspaceCwd,
+    });
+    wsClients.set(virtualWs, meta);
+
+    void (async () => {
+      let carry = "";
+      try {
+        for await (const chunk of peerStream) {
+          if (virtualWs.closed) break;
+          carry += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+          let nlIdx;
+          while ((nlIdx = carry.indexOf("\n")) >= 0) {
+            const rawLine = carry.slice(0, nlIdx).trim();
+            carry = carry.slice(nlIdx + 1);
+            if (!rawLine) continue;
+            let frame = null;
+            try {
+              frame = JSON.parse(rawLine);
+            } catch {
+              frame = { kind: "text", data: rawLine };
+            }
+            if (frame?.kind === "text" && typeof frame.data === "string") {
+              handleWsClientText(meta, virtualWs, frame.data);
+            }
+          }
+        }
+      } catch {
+      } finally {
+        if (!virtualWs.closed) {
+          virtualWs.closed = true;
+          cleanupLiveClient(meta);
+          wsClients.delete(virtualWs);
+        }
+      }
+    })();
+
+    virtualWs.sendJson({
+      type: "connected",
+      transport: "ws",
+      clientId,
+      ...(subscribedSessionId ? { sessionId: subscribedSessionId } : {}),
+      ...(subscribedTerminalId ? { terminalId: subscribedTerminalId } : {}),
+      ...(subscribedWorkspaceCwd ? { workspaceCwd: subscribedWorkspaceCwd } : {}),
+      uiVersion: staticAssets.getVersion(),
+      time: new Date().toISOString(),
+    });
+    if (subscribedSessionId) {
+      sessionStream.subscribe(meta, subscribedSessionId, { sinceVersion });
+    }
+    return true;
+  }
+
   function close() {
     if (pulseTimer) {
       clearInterval(pulseTimer);
       pulseTimer = null;
     }
+    lanDiscovery?.close?.();
+    if (!providedRoomService) roomService?.close?.();
     sessionStream.close();
     shellMgr.closeAll();
     shareStore.dispose();
@@ -3968,7 +4541,13 @@ export function createUiRouter({
   return {
     handle,
     handleUpgrade,
+    attachPeerWsStream,
     close,
+    broadcastEvent: broadcastLiveEvent,
+    peerStore,
+    lanDiscovery,
+    peersRouter,
+    roomService,
     sessionCtl,
     shellMgr,
     shareStore,

@@ -301,6 +301,7 @@
 
 .hg-connect-body {
   padding: var(--hg-connect-pad-y) var(--hg-connect-pad-x);
+  scrollbar-gutter: auto;
 }
 
 .hg-page-flow {
@@ -336,7 +337,7 @@
   z-index: 2;
 }
 
-.hg-stage .overflow-y-auto {
+.hg-stage .overflow-y-auto:not(.hg-connect-body) {
   scrollbar-gutter: stable;
 }
 

@@ -1,5 +1,6 @@
 import "./core/require-node24.js";
 import { createServer } from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAgentHub } from "./agents/hub.js";
@@ -15,12 +16,17 @@ import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, extractMcpSessionId, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification, flushUiEngagementForMcp } from "./core/updater-client.js";
+import { createPeerTransportManager } from "./peers/transport.js";
+import { createPeerMcpGateway } from "./peers/mcp-gateway.js";
 import { createToolRegistry } from "./tools/registry.js";
+import { createLanDiscovery } from "./peers/lan-discovery.js";
+import { createPeerStore } from "./peers/store.js";
 import { createUiRouter } from "./ui/api.js";
 
 const config = createRuntimeConfig();
 const audit = createAuditLogger({ auditDir: config.state.auditDir });
-const auth = createAuthService({ config });
+const peerStore = createPeerStore({ config });
+const auth = createAuthService({ config, peerStore });
 
 const agentHub = createAgentHub({
   baseDir: config.state.artifactDir,
@@ -31,7 +37,100 @@ const agentHub = createAgentHub({
   config,
 });
 
+function buildTransportPeerConfig(cred) {
+  if (!cred?.deviceId) return null;
+  if (!cred.outboundToken && !cred.hasInboundAuth) return null;
+  const ep = cred.endpoints || {};
+  const directLan = Array.isArray(ep.directLanAddresses) && ep.directLanAddresses.length > 0 ? ep.directLanAddresses : [];
+  const directV6 = Array.isArray(ep.directIpv6Addresses) && ep.directIpv6Addresses.length > 0 ? ep.directIpv6Addresses : [];
+  return {
+    deviceId: cred.deviceId,
+    peerToken: cred.outboundToken || "",
+    outboundToken: cred.outboundToken || "",
+    hasInboundAuth: Boolean(cred.hasInboundAuth),
+    relayUrl: ep.publicWsUrl || "",
+    publicUrl: ep.publicHttpUrl || "",
+    directPort: Number(ep.directPort || 0) || 0,
+    directIpv6Port: Number(ep.directIpv6Port || 0) || 0,
+    lanCandidates: directLan.length > 0 ? directLan : Array.isArray(ep.lanAddresses) ? ep.lanAddresses : [],
+    ipv6Candidates: directV6.length > 0 ? directV6 : Array.isArray(ep.ipv6Addresses) ? ep.ipv6Addresses : [],
+  };
+}
+
 const portProxy = createPortProxy({ config });
+const peerTransport = createPeerTransportManager({
+  localDeviceId: config.state.deviceId,
+  hubId: config.state.deviceId,
+  directHost: String(process.env.LOCAL_MCP_PEER_DIRECT_HOST || "0.0.0.0"),
+  directPort: Number(process.env.LOCAL_MCP_PEER_DIRECT_PORT || 0) || 0,
+  udpPort: Number(process.env.LOCAL_MCP_PEER_UDP_PORT || 0) || 0,
+  ...(process.env.LOCAL_MCP_PEER_LAN_DISCOVERY_PORT !== undefined
+    ? { lanDiscoveryPort: Number(process.env.LOCAL_MCP_PEER_LAN_DISCOVERY_PORT || 0) || 0 }
+    : {}),
+  enableUdpPunch: process.env.LOCAL_MCP_PEER_DISABLE_UDP_PUNCH !== "1",
+  heartbeatIntervalMs: Number(process.env.LOCAL_MCP_PEER_HEARTBEAT_MS ?? 3000) || 3000,
+  resolvePeer: (deviceId) => buildTransportPeerConfig(peerStore.getPeerCredentials(deviceId)),
+  listInitialPeers: () =>
+    peerStore
+      .listPeers({ sanitize: false })
+      .map((p) => buildTransportPeerConfig(peerStore.getPeerCredentials(p.deviceId)))
+      .filter(Boolean),
+  verifyInboundToken: (expectedDeviceId, rawToken) => {
+    const verified = peerStore.verifyPeerToken(rawToken);
+    if (!verified || !verified.valid) return null;
+    if (expectedDeviceId && verified.deviceId !== expectedDeviceId) return null;
+    return verified;
+  },
+  getLocalMetadata: () => {
+    const plat = String(config.state.platform || process.platform);
+    const arch = String(process.arch || "");
+    const osName = plat === "darwin" ? "macOS" : plat === "win32" ? "Windows" : "Linux";
+    return {
+      version: String(config.state.version || ""),
+      hostname: os.hostname(),
+      platform: plat,
+      arch,
+      osLabel: arch ? `${osName} (${arch})` : osName,
+      capabilities: config.getCapabilities ? config.getCapabilities() : null,
+    };
+  },
+});
+peerStore.setDirectEndpointsProvider(() => peerTransport.getLocalEndpoints());
+peerStore.onChange((ev) => {
+  if (!ev || !ev.deviceId) return;
+  if (ev.action === "remove") {
+    peerTransport.removePeer(ev.deviceId);
+    return;
+  }
+  if (ev.action === "upsert" || ev.action === "update") {
+    const cfg = buildTransportPeerConfig(peerStore.getPeerCredentials(ev.deviceId));
+    if (cfg) {
+      peerTransport.upsertPeer(cfg, { autoConnect: true });
+    }
+  }
+});
+const lastBroadcastPeerSig = new Map();
+peerTransport.onStateChange((deviceId, st) => {
+  const sig = `${Boolean(st?.connected)}:${st?.status || ""}:${st?.tier || ""}:${st?.routeMode || ""}`;
+  if (lastBroadcastPeerSig.get(deviceId) === sig) return;
+  lastBroadcastPeerSig.set(deviceId, sig);
+  uiRouter?.broadcastEvent?.({
+    type: "peer_link_state",
+    deviceId,
+    connected: Boolean(st?.connected),
+    tier: st?.tier || "",
+    routeMode: st?.routeMode || "",
+    rttMs: st?.rttMs ?? null,
+    time: new Date().toISOString(),
+  });
+});
+const peerGateway = createPeerMcpGateway({
+  config,
+  auth,
+  audit,
+  peerStore,
+  transportAdapter: peerTransport,
+});
 const mcpSseClients = new Set();
 
 function writeSseNotification(res, method, params = undefined) {
@@ -103,12 +202,56 @@ const registry = createToolRegistry({
   audit,
   agentHub,
   portProxy,
+  peerGateway,
   onToolsChanged: () => {
     applyHttpServerTimeouts(httpServer);
     return broadcastToolsListChanged();
   },
 });
-const uiRouter = createUiRouter({ config, auth, audit, agentHub });
+let uiRouter = null;
+const lanDiscovery = createLanDiscovery({
+  config,
+  peerStore,
+  onEvent: (ev) => uiRouter?.broadcastEvent?.(ev),
+});
+uiRouter = createUiRouter({
+  config,
+  auth,
+  audit,
+  agentHub,
+  peerStore,
+  lanDiscovery,
+  peerGateway,
+  getPeerPresence: () => {
+    const map = new Map();
+    const states = peerTransport?.listPeerLinkStates?.() || {};
+    for (const [id, st] of Object.entries(states)) {
+      if (st?.connected) {
+        map.set(id, {
+          online: true,
+          directLan: st.tier === "lan" || st.routeMode === "direct",
+          transportMode: st.routeMode || (st.tier === "relay" ? "relay" : "direct"),
+          tier: st.tier || "",
+          rttMs: st.rttMs ?? null,
+          jitterMs: st.jitterMs ?? null,
+          bandwidthBps: st.bandwidthBps ?? 0,
+          rpcCount: st.rpcCount ?? 0,
+          remoteAddress: st.remoteAddress || "",
+          localAddress: st.localAddress || "",
+          connectedAt: st.connectedAt ?? null,
+          packetLossPct: st.packetLossPct ?? null,
+          version: st.version || "",
+          arch: st.arch || "",
+          osLabel: st.osLabel || "",
+        });
+      }
+    }
+    return map;
+  },
+  pingPeer: (deviceId) => peerTransport.pingPeer(deviceId, { timeoutMs: 3000, reconnectIfOffline: true }),
+});
+peerGateway.attach({ registry, uiRouter, transportAdapter: peerTransport, lanDiscovery });
+agentHub.setRoomService?.(uiRouter.roomService);
 
 const SERVER_SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",
@@ -127,6 +270,8 @@ function isExcludedProtocolOrApiPath(pathname, mcpPath) {
   if (
     pathname === "/" ||
     pathname === "/health" ||
+    pathname === "/join" ||
+    pathname.startsWith("/join/") ||
     FAVICON_ROUTE_PATHS.has(pathname) ||
     pathname === "/api" ||
     pathname.startsWith("/api/") ||
@@ -338,7 +483,7 @@ async function route(req, res) {
     }
   } else {
     const isMobileUiCrossOriginRequest =
-      url.pathname.startsWith("/api/ui/") &&
+      (url.pathname.startsWith("/api/ui/") || url.pathname.startsWith("/api/mobile/")) &&
       (req.method === "OPTIONS" ||
         isTrustedMobileOrigin(req.headers.origin) ||
         Boolean(auth.extractBearerToken?.(req)));
@@ -352,6 +497,8 @@ async function route(req, res) {
     if (req.headers.origin !== undefined) {
       const isUiRoute =
         url.pathname === "/" ||
+        url.pathname === "/join" ||
+        url.pathname.startsWith("/join/") ||
         url.pathname === ASSET_LINKS_PATH ||
         FAVICON_ROUTE_PATHS.has(url.pathname) ||
         url.pathname === "/remote/chat" ||
@@ -360,6 +507,9 @@ async function route(req, res) {
         url.pathname === "/assets" ||
         url.pathname.startsWith("/assets/") ||
         url.pathname.startsWith("/api/ui/") ||
+        url.pathname.startsWith("/api/mobile/") ||
+        url.pathname === "/api/peers" ||
+        url.pathname.startsWith("/api/peers/") ||
         url.pathname.startsWith("/api/share/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
       const originVal = String(req.headers.origin).trim().toLowerCase();
@@ -390,13 +540,22 @@ async function route(req, res) {
     (req.method === "GET" || req.method === "HEAD") &&
     url.pathname === "/" &&
     /(?:text\/html|application\/xhtml\+xml)/i.test(String(req.headers.accept || ""));
+  if (url.pathname === "/api/peers/inbound/mcp" || url.pathname.startsWith("/api/peers/inbound/ui")) {
+    if (await peerGateway.handleInboundHttpRequest(req, res, url)) return;
+  }
+
   if (
     isRootPortalBrowserRequest ||
+    url.pathname === "/join" ||
+    url.pathname.startsWith("/join/") ||
     url.pathname === "/remote/chat" ||
     url.pathname.startsWith("/remote/chat/") ||
     url.pathname.startsWith("/s/") ||
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/") ||
+    url.pathname.startsWith("/api/mobile/") ||
+    url.pathname === "/api/peers" ||
+    url.pathname.startsWith("/api/peers/") ||
     url.pathname.startsWith("/api/share/")
   ) {
     if (await uiRouter.handle(req, res, url)) return;
@@ -424,7 +583,8 @@ async function route(req, res) {
     quickTunnel &&
     url.pathname !== "/health" &&
     !auth.hasValidSecretKey(req, url) &&
-    !auth.isTrustedDirectLoopback(req)
+    !auth.hasValidPeerToken(req, url) &&
+    (!auth.isTrustedDirectLoopback(req) || Boolean(auth.extractPeerToken(req, url)))
   ) {
     sendJson(res, 401, { error: "A valid secret key is required in quick tunnel mode." });
     return;
@@ -641,7 +801,21 @@ httpServer.on("upgrade", (req, socket, head) => {
     } catch {}
     return;
   }
-  if (url.pathname === "/api/ui/ws") {
+  if (url.pathname === "/api/peers/inbound/ui/ws") {
+    config.reload();
+    if (config.state.connectionMode === "local") {
+      if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
+        try {
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+        } catch {}
+        return;
+      }
+    }
+    peerGateway.handleInboundUpgrade(req, socket, head, url);
+    return;
+  }
+  if (url.pathname === "/api/ui/ws" || /^\/api\/peers\/[^/]+\/ui\/ws$/.test(url.pathname)) {
     config.reload();
     if (config.state.connectionMode === "local") {
       if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
@@ -673,6 +847,10 @@ httpServer.on("upgrade", (req, socket, head) => {
     uiRouter.handleUpgrade(req, socket, head, url);
     return;
   }
+  if (url.pathname === "/api/peers/ws") {
+    peerTransport.handleUpgrade(req, socket, head, url);
+    return;
+  }
   portProxy.handleUpgrade(req, socket, head);
 });
 
@@ -689,6 +867,7 @@ httpServer.on("error", (err) => {
 
 httpServer.listen(config.state.port, config.state.host, () => {
   console.log("LocalMCP ready.");
+  void peerTransport.start().catch(() => {});
   const warmTimer = setTimeout(() => {
     warmFastSearchIndex({
       artifactDir: config.state.artifactDir,
@@ -706,6 +885,9 @@ const shutdown = () => {
   mcpSseClients.clear();
   flushUiEngagementForMcp({ config });
   portProxy.dispose();
+  peerGateway.close();
+  void peerTransport.close().catch(() => {});
+  lanDiscovery.close();
   uiRouter.close();
   void agentHub.close?.().catch(() => {});
   httpServer.close(() => process.exit(0));
@@ -714,4 +896,15 @@ const shutdown = () => {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-export { httpServer, config, agentHub, applyHttpServerTimeouts, HTTP_KEEP_ALIVE_TIMEOUT_MS, HTTP_HEADERS_TIMEOUT_MS };
+export {
+  httpServer,
+  config,
+  agentHub,
+  peerStore,
+  lanDiscovery,
+  peerTransport,
+  peerGateway,
+  applyHttpServerTimeouts,
+  HTTP_KEEP_ALIVE_TIMEOUT_MS,
+  HTTP_HEADERS_TIMEOUT_MS,
+};

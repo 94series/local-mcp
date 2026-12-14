@@ -20,6 +20,16 @@ import {
   stripInternalSession,
 } from "./controller-helpers.js";
 import { createDetailLoader } from "./detail-loader.js";
+import {
+  buildAcpHandoffPromptBlocks,
+  createHandoffSnapshot,
+  createInMemorySessionChainsRepository,
+  formatNativeShortcutPrompt,
+  readHandoffSnapshot,
+  resolveDefaultHandoffDir,
+  stripLeadingHandoffShortcut,
+  supportsProtocolContextHook,
+} from "../handoff.js";
 import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
 import { createTurnIndexer } from "./turn-indexer.js";
@@ -44,6 +54,8 @@ export function createSessionController({
       ? process.env.LOCALMCP_UI_DB_PATH
       : path.join(homeDir, ".local-mcp", "ui-cache.sqlite");
   const uiDb = resolvedDbPath ? openUiDb(resolvedDbPath) : null;
+  const sessionChains = uiDb?.chains || createInMemorySessionChainsRepository();
+  const handoffDir = resolveDefaultHandoffDir(homeDir);
   const stepDetailStore = createStepDetailStore({ dbPath: resolvedDbPath });
   const customTitlesPath = resolvedDbPath ? path.join(path.dirname(resolvedDbPath), "session-titles.json") : "";
   const customTitles = new Map();
@@ -755,10 +767,19 @@ export function createSessionController({
     return { ok: true, sessionKey: newId, task };
   }
 
-  async function sendToSession({ id, prompt, model = "", effort = "", mode = "", forceQueue = false }) {
+  async function sendToSession({ id, prompt, model = "", effort = "", mode = "", forceQueue = false, rawSegment = false }) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
-    const { session, engines } = resolveSessionTarget(id);
+    let effectiveId = String(id || "").trim();
+    let chainRoutedFrom = "";
+    if (!rawSegment && effectiveId && sessionChains) {
+      const chain = sessionChains.getChainForSession(effectiveId);
+      if (chain?.tailSessionKey && chain.tailSessionKey !== effectiveId) {
+        chainRoutedFrom = effectiveId;
+        effectiveId = chain.tailSessionKey;
+      }
+    }
+    const { session, engines } = resolveSessionTarget(effectiveId);
     if (!session) throw new Error("未找到对应会话");
     const effectiveSession = applyAntigravityLiveOverlay(session);
     const resolvedMode = String(mode || "").trim() || (enginePermissionModes.get(effectiveSession.engine) || "");
@@ -831,7 +852,13 @@ export function createSessionController({
       };
     }
 
-    return dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
+    const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
+    return {
+      ...dispatchedRes,
+      engine: effectiveSession.engine,
+      sessionKey: effectiveId,
+      ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
+    };
   }
 
   function clearQueue(id) {
@@ -1411,39 +1438,265 @@ export function createSessionController({
     };
   }
 
+  function loadSingleSessionDetailWithOverlay(targetId, snap, engines, opts = {}) {
+    const isAg = String(targetId || "").startsWith("antigravity:");
+    if (isAg) {
+      void refreshAntigravityInteraction(targetId);
+    }
+    const liveAg = isAg ? antigravityLiveCache.get(extractAntigravitySid(targetId)) : null;
+    const incomingVer = String(opts?.version || "");
+    const hasLiveSigMismatch = Boolean(
+      liveAg &&
+        Date.now() - liveAg.fetchedAt <= ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS &&
+        incomingVer &&
+        !incomingVer.endsWith(`|ag:${liveAg.sig}`)
+    );
+    const effectiveOpts = hasLiveSigMismatch ? { ...opts, version: "" } : opts;
+    const res = detailLoader.loadSingleSessionDetail(targetId, snap, effectiveOpts);
+    if (res.unchanged) {
+      return { unchanged: true, version: res.version, id: res.id, engines };
+    }
+    return {
+      unchanged: false,
+      session: applyCustomTitle(applyAntigravityLiveOverlay(res.session)),
+      engines,
+    };
+  }
+
+  function loadMergedSessionDetail(id, opts = {}) {
+    const snap = snapshotStore.getSnapshot();
+    const engines = formatEngineViews(snap.probes);
+    if (opts.rawSegment || !sessionChains) {
+      return loadSingleSessionDetailWithOverlay(id, snap, engines, opts);
+    }
+    const chain = sessionChains.getChainForSession(id);
+    if (!chain || !Array.isArray(chain.allSessionKeys) || chain.allSessionKeys.length <= 1) {
+      return loadSingleSessionDetailWithOverlay(id, snap, engines, opts);
+    }
+
+    const segmentDetails = [];
+    for (const segKey of chain.allSessionKeys) {
+      try {
+        const segRes = loadSingleSessionDetailWithOverlay(segKey, snap, engines, {
+          ...opts,
+          version: "",
+        });
+        if (segRes?.session) {
+          segmentDetails.push({ key: segKey, session: segRes.session });
+        }
+      } catch {
+        // Segment may still be warming up on disk
+      }
+    }
+    if (segmentDetails.length === 0) {
+      return loadSingleSessionDetailWithOverlay(id, snap, engines, opts);
+    }
+
+    const mergedTimeline = [];
+    const mergedTurns = [];
+    const linkByNextKey = new Map(chain.links.map((lk) => [lk.nextSessionKey, lk]));
+    for (let i = 0; i < segmentDetails.length; i += 1) {
+      const seg = segmentDetails[i];
+      const link = linkByNextKey.get(seg.key) || null;
+      if (i > 0 && link) {
+        mergedTimeline.push({
+          kind: "handoff_divider",
+          id: `hdiv:${link.handoffId}`,
+          seq: `hdiv:${link.seq}`,
+          handoffId: link.handoffId,
+          shortId: link.shortId,
+          fromEngine: link.prevEngine,
+          fromSessionKey: link.prevSessionKey,
+          toEngine: link.nextEngine,
+          toSessionKey: link.nextSessionKey,
+          toModel: link.nextModel,
+          deliveryMode: link.deliveryMode,
+          time: link.createdAt,
+        });
+      }
+      let strippedFirst = false;
+      for (const item of Array.isArray(seg.session.timeline) ? seg.session.timeline : []) {
+        if (i > 0 && !strippedFirst && item && item.kind === "user" && typeof item.text === "string") {
+          const st = stripLeadingHandoffShortcut(item.text);
+          if (st.matched) {
+            strippedFirst = true;
+            mergedTimeline.push({
+              ...item,
+              text: st.text,
+              handoffShortId: st.shortId,
+              segmentKey: seg.key,
+            });
+            continue;
+          }
+        }
+        mergedTimeline.push({ ...item, segmentKey: seg.key });
+      }
+      for (const t of Array.isArray(seg.session.turns) ? seg.session.turns : []) {
+        mergedTurns.push(t);
+      }
+    }
+
+    const headSeg = segmentDetails[0].session;
+    const tailSeg = segmentDetails[segmentDetails.length - 1].session;
+    const compositeVersion = segmentDetails.map((s) => `${s.key}@${s.session.version || ""}`).join("|") + `|links:${chain.links.length}`;
+    if (opts.version && opts.version === compositeVersion) {
+      return { unchanged: true, version: compositeVersion, id: tailSeg.id || id, engines };
+    }
+    const mergedSession = applyCustomTitle({
+      ...tailSeg,
+      id: tailSeg.id || chain.tailSessionKey,
+      title: headSeg.title || tailSeg.title,
+      timeline: mergedTimeline,
+      turns: mergedTurns,
+      version: compositeVersion,
+      chain: {
+        chainId: chain.chainId,
+        headSessionKey: chain.headSessionKey,
+        tailSessionKey: chain.tailSessionKey,
+        activeEngine: tailSeg.engine,
+        links: chain.links,
+        segments: segmentDetails.map((s) => ({
+          id: s.key,
+          engine: s.session.engine,
+          sessionId: s.session.sessionId,
+          title: s.session.title,
+          status: s.session.status,
+        })),
+      },
+    });
+    return { unchanged: false, session: mergedSession, engines };
+  }
+
+  async function handoffSession({
+    fromSessionId,
+    targetEngine,
+    targetModel = "",
+    targetEffort = "",
+    prompt,
+    mode = "",
+  } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const cleanFromId = String(fromSessionId || "").trim();
+    const cleanTargetEngine = String(targetEngine || "").trim().toLowerCase();
+    const cleanPrompt = String(prompt || "").trim();
+    if (!cleanFromId) throw new Error("fromSessionId is required.");
+    if (!cleanTargetEngine) throw new Error("targetEngine is required.");
+    if (!cleanPrompt) throw new Error("请输入任务内容");
+
+    const mergedRes = loadMergedSessionDetail(cleanFromId, { limit: 120 });
+    const prevDetail = mergedRes?.session || null;
+    const resolvedTarget = resolveSessionTarget(prevDetail?.chain?.tailSessionKey || cleanFromId);
+    const prevSession = resolvedTarget.session || prevDetail;
+    if (!prevSession) throw new Error("未找到源会话");
+
+    const prevKey = prevSession.id || cleanFromId;
+    const prevEngine = prevSession.engine || (prevKey.includes(":") ? prevKey.split(":", 1)[0] : "");
+    const prevSid = prevSession.sessionId || (prevKey.includes(":") ? prevKey.slice(prevKey.indexOf(":") + 1) : prevKey);
+    const engines = resolvedTarget.engines || [];
+    const targetProbe = engines.find((e) => String(e.engine || "").toLowerCase() === cleanTargetEngine) || null;
+    const useHook = supportsProtocolContextHook(cleanTargetEngine, targetProbe);
+    const deliveryMode = useHook ? "hook" : "shortcut";
+    const existingChain = sessionChains.getChainForSession(prevKey);
+    const resolvedCwd = prevSession.cwd || config.state.allowedRoots?.[0] || process.cwd();
+
+    const { snapshot, handoffId, shortId, jsonPath, mdPath } = createHandoffSnapshot({
+      handoffDir,
+      fromSession: { ...prevSession, cwd: resolvedCwd },
+      detail: prevDetail ? { ...prevDetail, cwd: prevDetail.cwd || resolvedCwd } : { ...prevSession, cwd: resolvedCwd },
+      targetEngine: cleanTargetEngine,
+      targetModel: String(targetModel || "").trim(),
+      deliveryMode,
+      chainId: existingChain?.chainId || "",
+    });
+
+    const cleanModel = String(targetModel || "").trim();
+    const cleanEffort = normalizeEffortToken(targetEffort);
+    const cleanMode = String(mode || "").trim();
+    const dispatchedPrompt = useHook ? cleanPrompt : formatNativeShortcutPrompt(shortId, cleanPrompt);
+
+    const dispatchArgs = {
+      engine: cleanTargetEngine,
+      prompt: dispatchedPrompt,
+      cwd: resolvedCwd,
+      ...(cleanModel ? { model: cleanModel } : {}),
+      ...(cleanEffort ? { effort: cleanEffort } : {}),
+      ...(cleanMode ? { mode: cleanMode } : {}),
+      ...(useHook
+        ? {
+            contextBlocks: buildAcpHandoffPromptBlocks(snapshot, cleanPrompt),
+            handoffMeta: { handoffId, shortId, jsonPath, mdPath },
+          }
+        : {}),
+      new_session: true,
+      title: prevSession.title || summarizeTitle(cleanPrompt, "续聊会话"),
+      from_agent: "web-ui-handoff",
+    };
+
+    const res = await agentHub.dispatchTask(dispatchArgs);
+    const task = res?.task || {};
+    const nextSid = String(task.sessionId || task.taskId || `${Date.now()}`);
+    const nextEngine = String(task.engine || cleanTargetEngine);
+    const nextSessionKey = task.sessionId ? `${nextEngine}:${nextSid}` : `task:${task.taskId}`;
+
+    const { chain, link } = sessionChains.appendLink({
+      chainId: existingChain?.chainId || "",
+      prevEngine,
+      prevSessionId: prevSid,
+      prevSessionKey: prevKey,
+      nextEngine,
+      nextSessionId: nextSid,
+      nextSessionKey,
+      nextModel: cleanModel,
+      handoffId,
+      shortId,
+      deliveryMode,
+      cwd: resolvedCwd,
+    });
+
+    emitChange({
+      type: "session_chain_updated",
+      chainId: chain?.chainId || "",
+      prevSessionKey: prevKey,
+      nextSessionKey,
+      handoffId,
+      shortId,
+    });
+
+    return {
+      ok: true,
+      chain,
+      link,
+      handoff: {
+        handoffId,
+        shortId,
+        shortcut: `@handoff/${shortId}`,
+        deliveryMode,
+        jsonPath,
+        mdPath,
+        pairCount: snapshot.pairCount,
+      },
+      dispatchedPrompt,
+      nextSessionKey,
+      nextEngine,
+      nextModel: cleanModel,
+      task,
+    };
+  }
+
   return {
     events,
     uiDb,
+    sessionChains,
+    handoffDir,
+    readHandoffSnapshot: (ref) => readHandoffSnapshot(ref, { handoffDir }),
     turnIndexer,
     getTurnIndexStats: turnIndexer.getStats,
     hasActiveSessions: snapshotStore.hasActiveSessions,
     listSessions: (opts) => collectAll(opts),
     searchSessions,
-    getSessionDetail: (id, opts = {}) => {
-      const snap = snapshotStore.getSnapshot();
-      const isAg = String(id || "").startsWith("antigravity:");
-      if (isAg) {
-        void refreshAntigravityInteraction(id);
-      }
-      const liveAg = isAg ? antigravityLiveCache.get(extractAntigravitySid(id)) : null;
-      const incomingVer = String(opts?.version || "");
-      const hasLiveSigMismatch = Boolean(
-        liveAg &&
-          Date.now() - liveAg.fetchedAt <= ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS &&
-          incomingVer &&
-          !incomingVer.endsWith(`|ag:${liveAg.sig}`)
-      );
-      const effectiveOpts = hasLiveSigMismatch ? { ...opts, version: "" } : opts;
-      const res = detailLoader.loadSingleSessionDetail(id, snap, effectiveOpts);
-      if (res.unchanged) {
-        return { unchanged: true, version: res.version, id: res.id, engines: formatEngineViews(snap.probes) };
-      }
-      return {
-        unchanged: false,
-        session: applyCustomTitle(applyAntigravityLiveOverlay(res.session)),
-        engines: formatEngineViews(snap.probes),
-      };
-    },
+    getSessionDetail: loadMergedSessionDetail,
     refreshAntigravityInteraction,
     getAntigravityPermissionSettings,
     updateAntigravityPermissionSettings,
@@ -1459,6 +1712,7 @@ export function createSessionController({
     getModelsCatalogSync,
     createProject,
     createNewSession,
+    handoffSession,
     sendToSession,
     renameSession,
     clearQueue,

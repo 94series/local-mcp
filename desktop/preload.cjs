@@ -42,4 +42,19 @@ contextBridge.exposeInMainWorld("mcpDesktop", {
     ipcRenderer.on("mcp-desktop:toast", handler);
     return () => ipcRenderer.removeListener("mcp-desktop:toast", handler);
   },
+  onPeerEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:peer-event", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:peer-event", handler);
+  },
+  onProtocolUri: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:protocol-uri", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:protocol-uri", handler);
+  },
+  onQuestionEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:question-event", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:question-event", handler);
+  },
 });

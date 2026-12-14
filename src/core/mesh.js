@@ -279,7 +279,14 @@ ${MESH_MANAGED_MARKER}
 6. **注册身份与收件箱兜底**：
    - 注册：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<目录>"] [--role <r>]\`
    - 发送通知：\`${cmd} notify <TO_AGENT> "<消息>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<标题>"] [--task-id <id>]\`
-   - 查看收件箱：\`${cmd} inbox <AGENT_ID> [--all]\`${enabled.agents ? `\n\n- 在线工作台深链：\`agent_dispatch\` / \`agent_result\` 会返回无密钥 \`sessionUrl\`，也可以用 \`localmcp_info\` 或 \`list\` 顶层 \`sessionUrlTemplate\` 结合任意会话 \`{ engine, sessionId }\` 拼出预览链接发给用户点击查看。` : ""}
+   - 查看收件箱：\`${cmd} inbox <AGENT_ID> [--all]\`
+7. **协同群名册、Policy-Acked 与异步提问（永不阻塞）**：
+   - 查看群列表/名册：\`${cmd} room list [ROOM_ID]\`
+   - 按锚点回查上下文：\`${cmd} room read <room://roomId/msg/seq | ROOM_ID> [--limit <n>]\`
+   - 写入群账本：\`${cmd} room post <ROOM_ID> "<消息>" [--from <alias>]\`
+   - 离线异步提问用户（立刻返回 \`queued_async\`，用户回答后自动唤醒原会话）：\`${cmd} ask "<标题>" [--options "选项A|选项B"] [--multi] [--room <ROOM_ID>] [--session <engine:sid>] [--note "<背景>"]\`
+   - 跨软件换模上下文快捷读取（当首行看到 \`↪ @handoff/<shortId>\` 时立刻读取前序干净问答对、\`cwd\` 与 Git 状态）：\`${cmd} handoff <@handoff/shortId>\`
+   - 策略放行说明：阅读 \`POLICY.md\` 并回执动态 \`POLICY_ACK\` 且未越界时默认放行完整已启用本地能力；仅在显式开启受限沙箱开关时降级只读。${enabled.agents ? `\n\n- 在线工作台深链：\`agent_dispatch\` / \`agent_result\` 会返回无密钥 \`sessionUrl\`，也可以用 \`localmcp_info\` 或 \`list\` 顶层 \`sessionUrlTemplate\` 结合任意会话 \`{ engine, sessionId }\` 拼出预览链接发给用户点击查看。` : ""}${Array.isArray(runtimeSummary?.rooms) && runtimeSummary.rooms.length > 0 ? `\n\n## 当前活跃协同群名册\n${runtimeSummary.rooms.slice(0, 8).map((r) => `- ${r.title} (\`${r.id}\`, Master \`@${r.masterAlias || "none"}\`): ${(r.members || []).map((m) => `@${m.alias}(${m.engine || "auto"})`).join(", ")}`).join("\n")}` : ""}
 
 ## ZCode / Claude Code 活会话前台唤醒（\`zcode_inbox\` / \`claude_inbox\`）
 - ZCode 桌面端与 Claude Code CLI 均不暴露外部控制端口；如需让外部智能体实时唤醒并连续排队到某条运行中的会话，**目标会话需先用后台 Shell（\`run_in_background\`）挂起监听**：
@@ -344,7 +351,12 @@ ${MESH_MANAGED_MARKER}
 6. **Register identity & inbox fallback**:
    - Register: \`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<dir>"] [--role <r>]\`
    - Notify: \`${cmd} notify <TO_AGENT> "<message>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<title>"] [--task-id <id>]\`
-   - Read inbox: \`${cmd} inbox <AGENT_ID> [--all]\`${enabled.agents ? `\n\n- Remote Workbench live links: \`agent_dispatch\` / \`agent_result\` return a key-free \`sessionUrl\`, or combine \`localmcp_info\` / \`list\` top-level \`sessionUrlTemplate\` with \`{ engine, sessionId }\` to share a direct preview link.` : ""}
+   - Read inbox: \`${cmd} inbox <AGENT_ID> [--all]\`
+7. **Collab Rooms, Policy-Acked Full Capability & Non-Blocking Async \`ask_user\`**:
+   - Room roster/recall/post: \`${cmd} room list [ROOM_ID]\` / \`${cmd} room read <anchor|ROOM_ID>\` / \`${cmd} room post <ROOM_ID> "<msg>"\`
+   - Queue async user decision (never blocks; auto-resumes original session once answered): \`${cmd} ask "<title>" [--options "Opt A|Opt B"] [--multi] [--room <ROOM_ID>] [--session <engine:sid>] [--note "<summary>"]\`
+   - Cross-engine handoff recall (when a prompt starts with \`↪ @handoff/<shortId>\`, immediately load paired prior turns, \`cwd\`, and Git status): \`${cmd} handoff <@handoff/shortId>\`
+   - Policy-Acked capability: reading \`POLICY.md\` and confirming \`POLICY_ACK\` unlocks full enabled local capabilities by default (readonly sandbox is opt-in only).${enabled.agents ? `\n\n- Remote Workbench live links: \`agent_dispatch\` / \`agent_result\` return a key-free \`sessionUrl\`, or combine \`localmcp_info\` / \`list\` top-level \`sessionUrlTemplate\` with \`{ engine, sessionId }\` to share a direct preview link.` : ""}
 
 ## ZCode / Claude Code Live Session Wakeup (\`zcode_inbox\` / \`claude_inbox\`)
 - Neither ZCode Desktop nor Claude Code CLI exposes an external local control port. To allow external agents to wake and queue messages into an active session, **the target session must first arm the watcher with background Shell (\`run_in_background\`)**:
@@ -1048,8 +1060,54 @@ function buildToolRequest(argv) {
       if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
       return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
     }
+    case "room": {
+      const sub = String(p1 || "list").toLowerCase();
+      if (sub === "list") {
+        const args = { include_sessions: false };
+        if (p2) args.room_id = String(p2);
+        return { mode: "legacy_tool", toolName: "agent_list", toolArgs: args, flags };
+      }
+      if (sub === "read") {
+        if (!p2) throw new Error("Usage: node mesh.mjs room read <room://roomId/msg/seq | ROOM_ID> [--limit <n>]");
+        const args = { action: "room_read" };
+        if (String(p2).startsWith("room://")) args.anchor = String(p2);
+        else args.room_id = String(p2);
+        if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
+        return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
+      }
+      if (sub === "post") {
+        if (!p2 || !p3) throw new Error("Usage: node mesh.mjs room post <ROOM_ID> <MSG> [--from <alias>]");
+        const args = { action: "room_post", room_id: String(p2), message: String(p3) };
+        if (flags.from) args.from_agent = String(flags.from);
+        return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
+      }
+      throw new Error("Usage: node mesh.mjs room <list|read|post> ...");
+    }
+    case "ask": {
+      if (!p1) throw new Error("Usage: node mesh.mjs ask <TITLE> [--options 'A|B'] [--multi] [--room <ROOM_ID>] [--session <engine:sid>] [--note <SUMMARY>]");
+      const args = { action: "ask_user", title: String(p1) };
+      if (flags.note || flags.message) args.message = String(flags.note || flags.message);
+      if (flags.room) args.room_id = String(flags.room);
+      if (flags.session) args.reply_to = String(flags.session);
+      if (flags.from) args.from_agent = String(flags.from);
+      if (flags.options) {
+        args.options = String(flags.options)
+          .split("|")
+          .map((x) => x.trim())
+          .filter(Boolean);
+      }
+      if (flags.multi) args.multi_select = true;
+      return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
+    }
+    case "handoff": {
+      if (!p1) throw new Error("Usage: node mesh.mjs handoff <@handoff/shortId | shortId>");
+      const ref = String(p1).startsWith("@handoff/") || String(p1).startsWith("handoff://") || String(p1).startsWith("hof_")
+        ? String(p1)
+        : "@handoff/" + String(p1);
+      return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: { action: "room_read", anchor: ref }, flags };
+    }
     default:
-      throw new Error("Use: status | tools | schema | call | projects | list | search | send | dispatch | result | cancel | register | notify | inbox");
+      throw new Error("Use: status | tools | schema | call | projects | list | search | send | dispatch | result | cancel | register | notify | inbox | room | ask | handoff");
   }
 }
 
