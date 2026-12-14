@@ -10,6 +10,7 @@ import {
   isFallbackSessionTitle,
   loadFullParsedDetailByEngine,
   mergeCollabSummaries,
+  normalizeSessionLookupId,
   resolveSessionStopCapability,
   resolveSessionTaskCalibration,
   resolveSourceFingerprint,
@@ -99,7 +100,7 @@ export function createDetailLoader({
       forceFullParse = false,
     } = {}
   ) {
-    const cleanId = String(id || "").trim();
+    const cleanId = normalizeSessionLookupId(id);
     if (!cleanId) return { session: null, unchanged: false };
     const existing = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
     const colonIdx = cleanId.indexOf(":");
@@ -208,7 +209,7 @@ export function createDetailLoader({
     }
 
     // 2. Fast SQLite turn cache check by (source_mtime_ms, source_size)
-    const fp = resolveSourceFingerprint(homeDir, engine, sid, existing);
+    const fp = resolveSourceFingerprint(homeDir, engine, sid, existing, { env: agentHub?.env });
     if (
       !includeStepDetails &&
       !bypassTurnCache &&

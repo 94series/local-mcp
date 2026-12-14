@@ -14,6 +14,7 @@ import { openUiDb } from "../ui-db.js";
 import {
   attachReplyCapabilities,
   formatEngineViews,
+  normalizeSessionLookupId,
   resolveSessionStopCapability,
   resolveSourceFingerprint,
   stripInternalSession,
@@ -444,7 +445,7 @@ export function createSessionController({
   }
 
   function resolveSessionTarget(id) {
-    const cleanId = String(id || "").trim();
+    const cleanId = normalizeSessionLookupId(id);
     if (!cleanId) return { session: null, engines: [] };
     const snap = snapshotStore.getSnapshot();
     let session = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;

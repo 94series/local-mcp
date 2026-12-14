@@ -741,7 +741,7 @@ const ZH_COPY = Object.freeze({
     gemini: "Gemini CLI",
     "gemini-config": "Gemini",
     workbuddy: "WorkBuddy",
-    cursor: "Cursor",
+    cursor: "Grok Build / Cursor",
     windsurf: "Windsurf",
     zcode: "ZCode",
     kimi: "Kimi",
@@ -1112,7 +1112,7 @@ const ZH_COPY = Object.freeze({
       dsh: "请先安装 DeepSeek Harness（DSH）桌面端，或将其 CLI 目录加入 PATH。",
       antigravity: "请先安装并启动 Antigravity 桌面端（或安装 agy CLI）。",
       workbuddy: "请先安装并打开 WorkBuddy / CodeBuddy 桌面端。",
-      cursor: "请先安装并打开 Cursor 桌面端。",
+      cursor: "请先安装并打开 Cursor / Grok Build 桌面端。",
       windsurf: "请先安装并打开 Windsurf 桌面端。",
       trae: "请先安装并打开 Trae 桌面端。",
       qoder: "请先安装 Qoder 桌面端或 Qoder CLI。",
@@ -2243,7 +2243,7 @@ const EN_COPY = Object.freeze({
     gemini: "Gemini CLI",
     "gemini-config": "Gemini",
     workbuddy: "WorkBuddy",
-    cursor: "Cursor",
+    cursor: "Grok Build / Cursor",
     windsurf: "Windsurf",
     zcode: "ZCode",
     kimi: "Kimi",
@@ -2614,7 +2614,7 @@ const EN_COPY = Object.freeze({
       dsh: "Install DeepSeek Harness (DSH) desktop app or add its CLI directory to PATH.",
       antigravity: "Install and launch Antigravity desktop app (or install agy CLI).",
       workbuddy: "Install and open WorkBuddy / CodeBuddy desktop app.",
-      cursor: "Install and open Cursor desktop app.",
+      cursor: "Install and open Cursor / Grok Build desktop app.",
       windsurf: "Install and open Windsurf desktop app.",
       trae: "Install and open Trae desktop app.",
       qoder: "Install Qoder desktop app or Qoder CLI.",
@@ -3745,7 +3745,7 @@ const JA_COPY = Object.freeze({
     gemini: "Gemini CLI",
     "gemini-config": "Gemini",
     workbuddy: "WorkBuddy",
-    cursor: "Cursor",
+    cursor: "Grok Build / Cursor",
     windsurf: "Windsurf",
     zcode: "ZCode",
     kimi: "Kimi",
@@ -4116,7 +4116,7 @@ const JA_COPY = Object.freeze({
       dsh: "DeepSeek Harness (DSH) デスクトップ版を導入するか、CLI パスを通してください。",
       antigravity: "Antigravity デスクトップ版を起動するか、agy CLI を導入してください。",
       workbuddy: "WorkBuddy / CodeBuddy デスクトップ版を導入して開いてください。",
-      cursor: "Cursor デスクトップ版を導入して開いてください。",
+      cursor: "Cursor / Grok Build デスクトップ版を導入して開いてください。",
       windsurf: "Windsurf デスクトップ版を導入して開いてください。",
       trae: "Trae デスクトップ版を導入して開いてください。",
       qoder: "Qoder デスクトップ版または Qoder CLI を導入してください。",
@@ -5251,6 +5251,9 @@ function resolveStatusEngineDisplay(activeCopy, engine, matchedName = "") {
   if (rawName) {
     const low = rawName.toLowerCase();
     if (low === "codebuddy") return activeCopy?.engines?.workbuddy || "CodeBuddy";
+    if (low === "grokbuild" || low === "grok-build" || low === "grok build") {
+      return activeCopy?.engines?.cursor || "Grok Build / Cursor";
+    }
     if (activeCopy?.engines?.[low]) return activeCopy.engines[low];
     return rawName;
   }

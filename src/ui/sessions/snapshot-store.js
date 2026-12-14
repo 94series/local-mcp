@@ -15,6 +15,7 @@ import {
   resolveSessionStopCapability,
   resolveSessionTaskCalibration,
 } from "./controller-helpers.js";
+import { scanCursorSessions } from "./cursor.js";
 import { scanDshSessions } from "./dsh.js";
 import {
   scanClawShellAndDesktopSessions,
@@ -82,6 +83,8 @@ export function createSnapshotStore({
           s.transport === "acp" ||
           s.source === "codex_sqlite" ||
           s.source === "workbuddy_sqlite" ||
+          s.source === "cursor_sqlite" ||
+          s.source === "cursor_transcript" ||
           Number(s.totalTurns || 0) > 0)
     );
   }
@@ -260,6 +263,7 @@ export function createSnapshotStore({
       ["zcode", disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")],
       ["workbuddy", disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)],
       ["gemini", disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)],
+      ["cursor", disabledSet.has("cursor") ? [] : scanCursorSessions(homeDir, "", { env: agentHub?.env })],
       ["accio", disabledSet.has("accio") ? [] : scanAccioSessions(homeDir, "")],
       ["factory-droid", disabledSet.has("factory-droid") ? [] : scanFactorySessions(homeDir, "")],
       ["hermes", disabledSet.has("hermes") ? [] : scanHermesSessions(homeDir, "")],

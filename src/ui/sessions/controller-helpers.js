@@ -13,6 +13,12 @@ import { loadAccioSessionDetail } from "./accio.js";
 import { loadAntigravitySessionDetail } from "./antigravity.js";
 import { loadClaudeSessionDetail } from "./claude.js";
 import { loadCodexSessionDetail } from "./codex.js";
+import {
+  isCursorCloudAgentId,
+  loadCursorSessionDetail,
+  parseCursorDeepLink,
+  resolveCursorStoragePaths,
+} from "./cursor.js";
 import { loadDshSessionDetail } from "./dsh.js";
 import {
   loadEcosystemSessionDetail,
@@ -83,7 +89,18 @@ export function mapTaskStatusToUi(task) {
   return "ready";
 }
 
-export const SQLITE_FILE_RE = /\.(?:sqlite|sqlite3|db)$/i;
+export const SQLITE_FILE_RE = /\.(?:sqlite|sqlite3|db|vscdb)$/i;
+
+export function normalizeSessionLookupId(rawId) {
+  const clean = String(rawId || "").trim();
+  if (!clean) return "";
+  const cursorLink = parseCursorDeepLink(clean);
+  if (cursorLink?.sessionId) return `cursor:${cursorLink.sessionId}`;
+  const grokBuildPrefix = /^(?:grokbuild|grok-build|grok_build|cursor-cloud):(.+)$/i.exec(clean);
+  if (grokBuildPrefix?.[1]?.trim()) return `cursor:${grokBuildPrefix[1].trim()}`;
+  if (isCursorCloudAgentId(clean)) return `cursor:${clean}`;
+  return clean;
+}
 
 export const NON_STOPPABLE_TRANSPORTS = new Set([
   "codex_queue",
@@ -393,7 +410,7 @@ export function attachReplyCapabilities(items, probeMap, registered) {
 
 export function stripInternalSession(s) {
   if (!s) return s;
-  const { mtimeMs, _dshMeta, _openCodeMeta, _logTerminalDone, rolloutPath, source, sourcePath, sourceMtimeMs, sourceSize, ...rest } = s;
+  const { mtimeMs, _dshMeta, _openCodeMeta, _cursorMeta, _logTerminalDone, rolloutPath, source, sourcePath, sourceMtimeMs, sourceSize, ...rest } = s;
   if (typeof rest.preview === "string" && rest.preview.length > 140) {
     rest.preview = rest.preview.slice(0, 140);
   }
@@ -676,8 +693,43 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
   };
 }
 
-export function resolveSourceFingerprint(homeDir, engine, sid, existing) {
+export function resolveSourceFingerprint(homeDir, engine, sid, existing, { env = process.env } = {}) {
   let sourcePath = String(existing?.sourcePath || existing?.rolloutPath || existing?._dshMeta?.zstdFile || "");
+  if (engine === "cursor") {
+    const storage = resolveCursorStoragePaths({ homeDir, env });
+    const candidates = new Set();
+    if (sourcePath && existsSync(sourcePath)) candidates.add(sourcePath);
+    if (existing?._cursorMeta?.globalDbPath && existsSync(existing._cursorMeta.globalDbPath)) {
+      candidates.add(existing._cursorMeta.globalDbPath);
+    }
+    if (existing?._cursorMeta?.searchDbPath && existsSync(existing._cursorMeta.searchDbPath)) {
+      candidates.add(existing._cursorMeta.searchDbPath);
+    }
+    if (existing?._cursorMeta?.transcriptPath && existsSync(existing._cursorMeta.transcriptPath)) {
+      candidates.add(existing._cursorMeta.transcriptPath);
+    }
+    for (const p of storage.globalDbPaths) candidates.add(p);
+    for (const p of storage.searchDbPaths) candidates.add(p);
+    let maxMtime = Number(existing?.sourceMtimeMs || existing?.mtimeMs || 0);
+    let totalSize = 0;
+    let firstPath = sourcePath;
+    for (const p of candidates) {
+      const st = statSourceFingerprint(p);
+      if (!st.exists) continue;
+      if (!firstPath) firstPath = p;
+      if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
+      totalSize += st.size;
+    }
+    if (firstPath) {
+      return {
+        sourcePath: firstPath,
+        isSqlite: SQLITE_FILE_RE.test(firstPath),
+        isDirectory: false,
+        mtimeMs: maxMtime,
+        size: totalSize,
+      };
+    }
+  }
   if (engine === "antigravity" && (!sourcePath || !existsSync(sourcePath))) {
     const full = path.join(homeDir, ".gemini", "antigravity", "brain", sid);
     const c1 = path.join(full, ".system_generated", "logs", "transcript.jsonl");
@@ -766,6 +818,7 @@ export function loadFullParsedDetailByEngine(
   if (engine === "claude") return loadClaudeSessionDetail(homeDir, sid, existing, { collabCtx, tailOnly, tailLimit, allowIncremental });
   if (engine === "opencode") return loadOpenCodeSessionDetail(homeDir, sid, existing, { collabCtx, env });
   if (engine === "zcode") return loadZCodeSessionDetail(homeDir, sid, existing, { collabCtx });
+  if (engine === "cursor") return loadCursorSessionDetail(homeDir, sid, existing, { collabCtx, env });
   if (engine === "gemini") return loadGeminiSessionDetail(homeDir, sid, existing);
   if (engine === "accio") return loadAccioSessionDetail(homeDir, sid, existing);
   if (engine === "factory-droid") return loadFactorySessionDetail(homeDir, sid, existing);

@@ -49,11 +49,11 @@ export const ACP_AGENT_CATALOG = Object.freeze([
   {
     engine: "cursor",
     registryId: "cursor",
-    label: "Cursor",
+    label: "Grok Build / Cursor",
     binNames: ["cursor-agent"],
     acpArgs: ["acp"],
     protocolVersion: ACP_PROTOCOL_VERSION,
-    aliases: ["cursor-agent"],
+    aliases: ["cursor-agent", "grokbuild", "grok-build", "grok_build", "cursor-cloud"],
     coreEngine: true,
     installLink: "https://cursor.com/docs/cli/acp",
   },
