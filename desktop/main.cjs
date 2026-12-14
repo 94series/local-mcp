@@ -167,13 +167,15 @@ function findZeroDepLkgBackup({
   platform = process.platform,
 } = {}) {
   if (platform === "win32") {
-    const installDir = path.win32.dirname(String(execPath || ""));
+    const rawExec = String(execPath || "");
+    const pMod = process.platform !== "win32" && rawExec.startsWith("/") ? path.posix : path.win32;
+    const installDir = pMod.dirname(rawExec);
     if (!installDir) return "";
     const candidates = [];
     if (isPortable) {
-      candidates.push(path.win32.join(path.win32.dirname(installDir), `${path.win32.basename(installDir)}.lkg`));
+      candidates.push(pMod.join(pMod.dirname(installDir), `${pMod.basename(installDir)}.lkg`));
     } else {
-      candidates.push(path.win32.join(path.win32.dirname(installDir), "LocalMCP.lkg"));
+      candidates.push(pMod.join(pMod.dirname(installDir), "LocalMCP.lkg"));
     }
     for (const candidate of candidates) {
       try {
