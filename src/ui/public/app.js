@@ -2024,6 +2024,12 @@ const P2P_HEARTBEAT_VISIBLE_MS = 10_000;
 const P2P_HEARTBEAT_HIDDEN_MS = 30_000;
 const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 3500, 5000];
 
+function normalizeP2pRouteType(rawKind) {
+  if (rawKind === "local") return "local";
+  if (rawKind === "lan") return "lan";
+  return "p2p";
+}
+
 function resolveP2pLinkRouteOverride(p2pRouteKind) {
   const baseRoute = resolveNetworkLinkRoute({
     hostname: resolveApiHostname(),
@@ -2031,6 +2037,7 @@ function resolveP2pLinkRouteOverride(p2pRouteKind) {
     isLoopback: state.isLoopback,
     linkRouteOverride: "",
   });
+  if (p2pRouteKind === "local") return "local";
   if (p2pRouteKind === "p2p") return "p2p";
   if (p2pRouteKind === "lan") {
     return baseRoute === "local" ? "local" : "lan";
@@ -2063,7 +2070,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
     const ns = state.netStats;
     ns.p2pState = info.state || "idle";
     ns.p2pActive = Boolean(info.active);
-    ns.routeType = info.active ? (info.routeKind === "lan" ? "lan" : "p2p") : "relay";
+    ns.routeType = info.active ? normalizeP2pRouteType(info.routeKind) : "relay";
     ns.linkRoute = info.active ? resolveP2pLinkRouteOverride(ns.routeType) : "";
     ns.p2pPeerId = info.peerId || "";
     ns.p2pPair = info.pair || null;
@@ -2071,14 +2078,18 @@ const liveP2p = createBrowserWebRtcP2pClient({
   },
   onActivated({ routeKind, rttMs, pair, peerId }) {
     const ns = state.netStats;
+    const wasActive = Boolean(ns.p2pActive);
     ns.p2pActive = true;
     ns.p2pState = "open";
-    ns.routeType = routeKind === "lan" ? "lan" : "p2p";
+    ns.routeType = normalizeP2pRouteType(routeKind);
     ns.linkRoute = resolveP2pLinkRouteOverride(ns.routeType);
     ns.p2pUpgradeCount += 1;
     ns.p2pPeerId = peerId || "";
     ns.p2pPair = pair || null;
     liveLastMessageAt = Date.now();
+    if (!wasActive) {
+      ns.avgRttMs = null;
+    }
     if (Number.isFinite(Number(rttMs))) {
       recordNetworkRtt(rttMs);
     } else {
@@ -2089,7 +2100,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
   onRouteChanged({ routeKind, pair }) {
     const ns = state.netStats;
     if (!ns.p2pActive) return;
-    ns.routeType = routeKind === "lan" ? "lan" : "p2p";
+    ns.routeType = normalizeP2pRouteType(routeKind);
     ns.linkRoute = resolveP2pLinkRouteOverride(ns.routeType);
     ns.p2pPair = pair || ns.p2pPair;
     patchNetworkStatusPill();
@@ -2099,6 +2110,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
     ns.p2pActive = false;
     ns.routeType = "relay";
     ns.linkRoute = "";
+    ns.avgRttMs = null;
     ns.p2pDowngradeCount += 1;
     ns.p2pPeerId = "";
     ns.p2pPair = null;
@@ -2155,7 +2167,7 @@ function syncNetMetricsSnapshot() {
     window.__lmcpNetMetrics = {
       mode: liveMode,
       linkRoute,
-      routeType: ns.p2pActive ? (ns.routeType === "lan" ? "lan" : "p2p") : "relay",
+      routeType: ns.p2pActive ? normalizeP2pRouteType(ns.routeType) : "relay",
       p2pActive: Boolean(ns.p2pActive),
       p2pState: ns.p2pState || "idle",
       p2pUpgradeCount: Number(ns.p2pUpgradeCount || 0),

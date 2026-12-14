@@ -22,11 +22,13 @@ import {
   buildIceBindingRequest,
   buildIceBindingSuccess,
   classifyDirectRoute,
+  gatherLocalHostCandidates,
   isStunPacket,
   parseStunMessage,
   STUN_BINDING_REQUEST,
   STUN_BINDING_RESPONSE,
 } from "../../src/ui/webrtc/stun-ice.js";
+import { resolveFinalRouteKind } from "../../src/ui/public/webrtc-p2p.js";
 
 function resolvePythonPlaywrightBin() {
   const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
@@ -444,11 +446,31 @@ async function createNodeTestDataChannelClient({ serverAnswerSdp, clientCert, cl
 }
 
 test("WebRTC P2P security gate, STUN srflx classification, DataChannel cutover, terminal RPC, 0ms WS fallback, and clean UDP teardown", async (t) => {
-  // 1. Verify route classification covers LAN private IPv4/loopback vs global IPv6 / public STUN srflx P2P
+  // 1. Verify route classification covers loopback/same-host local vs LAN private IPv4 vs global IPv6 / public STUN srflx P2P
   assert.equal(classifyDirectRoute({ localAddress: "192.168.1.10", remoteAddress: "192.168.1.25", localType: "host", remoteType: "prflx" }), "lan");
-  assert.equal(classifyDirectRoute({ localAddress: "127.0.0.1", remoteAddress: "127.0.0.1", localType: "host", remoteType: "prflx" }), "lan");
+  assert.equal(classifyDirectRoute({ localAddress: "127.0.0.1", remoteAddress: "127.0.0.1", localType: "host", remoteType: "prflx" }), "local");
+  assert.equal(classifyDirectRoute({ localAddress: "::1", remoteAddress: "::1", localType: "host", remoteType: "prflx" }), "local");
+  assert.equal(
+    classifyDirectRoute({
+      localAddress: "192.168.1.10",
+      remoteAddress: "192.168.1.10",
+      localType: "host",
+      remoteType: "prflx",
+      localHostIps: new Set(["127.0.0.1", "192.168.1.10"]),
+    }),
+    "local"
+  );
   assert.equal(classifyDirectRoute({ localAddress: "192.168.1.10", remoteAddress: "203.0.113.45", localType: "srflx", remoteType: "srflx" }), "p2p");
   assert.equal(classifyDirectRoute({ localAddress: "2408:8207::1", remoteAddress: "2409:8a55::2", localType: "host", remoteType: "host" }), "p2p");
+  assert.equal(resolveFinalRouteKind("local", { localType: "host", remoteType: "host" }, { localIp: "127.0.0.1", remoteIp: "127.0.0.1" }), "local");
+  assert.equal(resolveFinalRouteKind("lan", { localType: "host", remoteType: "host", localIp: "192.168.1.10", remoteIp: "192.168.1.10" }, null), "local");
+  assert.equal(resolveFinalRouteKind("lan", { localType: "host", remoteType: "host", localIp: "192.168.1.10", remoteIp: "192.168.1.25" }, null), "lan");
+
+  const gathered = gatherLocalHostCandidates({ udp4Port: 45123, udp6Port: 0, includeLoopback: true });
+  assert.equal(gathered[0]?.ip, "127.0.0.1");
+  if (gathered.length > 1) {
+    assert.ok(gathered[0].priority >= gathered[1].priority);
+  }
 
   // 2. Local mock STUN server to deterministically verify server-reflexive (srflx) discovery over the bound ICE UDP socket
   const mockStun = dgram.createSocket("udp4");
@@ -598,7 +620,7 @@ test("WebRTC P2P security gate, STUN srflx classification, DataChannel cutover, 
   dcClient.sendJson({ type: "ping", ts: 101, probe: "p2p_verify" });
   const pongMsg = await dcClient.waitForJson((m) => m.type === "pong" && m.ts === 101);
   assert.equal(pongMsg.transport, "p2p");
-  assert.equal(pongMsg.routeKind, "lan");
+  assert.equal(pongMsg.routeKind, "local");
   assert.equal(router.getLiveClientCounts().webrtcOpen, 1);
 
   // Open a real shell and subscribe to it over DataChannel
@@ -831,9 +853,9 @@ with sync_playwright() as p:
     page.wait_for_selector(".session-item", timeout=12000)
 
     # Wait for background WebRTC DataChannel upgrade to complete and pass first-frame ping/pong
-    page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'lan' && window.__lmcpNetMetrics.lastRttMs !== null", timeout=10000)
+    page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.lastRttMs !== null", timeout=10000)
 
-    # Verify ... menu displays human-readable 局域网直连 (zero WebSocket/WebRTC jargon) + real ms latency
+    # Verify ... menu displays human-readable 本机直连 (zero WebSocket/WebRTC jargon) + real ms latency
     page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
     page.wait_for_selector('.topbar-more-net-card', timeout=3000)
     lan_card = page.evaluate("""() => {
@@ -844,8 +866,8 @@ with sync_playwright() as p:
         metrics: window.__lmcpNetMetrics,
       };
     }""")
-    assert lan_card["proto"] == "局域网直连", f"Expected 局域网直连, got {lan_card}"
-    assert lan_card["last"].endswith("ms") and lan_card["metrics"]["lastRttMs"] < 150, f"Unexpected LAN RTT: {lan_card}"
+    assert lan_card["proto"] == "本机直连", f"Expected 本机直连, got {lan_card}"
+    assert lan_card["last"].endswith("ms") and lan_card["metrics"]["lastRttMs"] < 150, f"Unexpected local RTT: {lan_card}"
 
     # Click session and verify P2P RPC + P2P live session_delta work end-to-end
     page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
@@ -887,15 +909,15 @@ with sync_playwright() as p:
     get_json(f"{ctrl}/append-delta?tag=PW_AFTER_DROP_WS_FALLBACK")
     page.wait_for_function("() => (document.getElementById('timeline-region')?.textContent || '').includes('PW_AFTER_DROP_WS_FALLBACK')", timeout=5000)
 
-    # Return to list & click Probe -> silently re-upgrades to 局域网直连!
+    # Return to list & click Probe -> silently re-upgrades to 本机直连!
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_timeout(40)
     page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
     page.wait_for_selector('.topbar-more-net-card [data-action="probe-link-rtt"]:not([disabled])', timeout=3000)
     page.click('.topbar-more-net-card [data-action="probe-link-rtt"]')
-    page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.p2pUpgradeCount >= 2", timeout=8000)
+    page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.p2pUpgradeCount >= 2", timeout=8000)
     reupgraded_proto = page.evaluate("""() => document.querySelector('.topbar-more-net-card [data-net-field="proto"]')?.textContent?.trim() || ''""")
-    assert reupgraded_proto == "局域网直连", f"Expected re-upgrade to 局域网直连, got {reupgraded_proto}"
+    assert reupgraded_proto == "本机直连", f"Expected re-upgrade to 本机直连, got {reupgraded_proto}"
     ctx.close()
 
     # Part 2: Strict NAT / WebRTC blocked scenario -> silently stays on 云端中转 with ZERO errors or banners

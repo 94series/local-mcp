@@ -14,10 +14,16 @@ function normalizeIp(raw) {
   return s;
 }
 
+function isLoopbackIp(raw) {
+  const ip = normalizeIp(raw);
+  if (!ip) return false;
+  return ip === "::1" || ip.startsWith("127.");
+}
+
 function isPrivateOrLocalIp(raw) {
   const ip = normalizeIp(raw);
   if (!ip) return false;
-  if (ip === "::1" || ip.startsWith("127.")) return true;
+  if (isLoopbackIp(ip)) return true;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
     const [a, b] = ip.split(".").map((n) => Number(n));
     if (a === 10) return true;
@@ -78,9 +84,22 @@ async function readBrowserSelectedPair(pc) {
 }
 
 export function resolveFinalRouteKind(serverRouteKind, browserPair, serverPair) {
-  const srvKind = serverRouteKind === "lan" ? "lan" : serverRouteKind === "p2p" ? "p2p" : "";
+  const srvKind =
+    serverRouteKind === "local"
+      ? "local"
+      : serverRouteKind === "lan"
+        ? "lan"
+        : serverRouteKind === "p2p"
+          ? "p2p"
+          : "";
   const remIp = normalizeIp(serverPair?.remoteIp || browserPair?.remoteIp || "");
   const locIp = normalizeIp(serverPair?.localIp || browserPair?.localIp || "");
+  if (srvKind === "local" || isLoopbackIp(remIp) || isLoopbackIp(locIp)) {
+    return "local";
+  }
+  if (locIp && remIp && locIp === remIp && isPrivateOrLocalIp(remIp)) {
+    return "local";
+  }
   if (
     (browserPair?.localType === "srflx" || browserPair?.remoteType === "srflx") &&
     remIp &&
