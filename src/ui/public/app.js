@@ -719,6 +719,7 @@ const state = {
   filesLastSelectAnchor: "",
   filesDeleteModal: null,
   openFile: null,
+  fileLoadingTarget: null,
   fileViewMode: "preview",
   openFileHighlight: null,
   pendingRightScroll: null,
@@ -5068,7 +5069,7 @@ function patchLoadingBarsOnly() {
   if (sessPane) {
     sessPane.classList.toggle("is-top-loading", listBusy);
   }
-  const detailBusy = Boolean(state.loadingDetailFor || state.loadingOlderFor || state.filesLoading || state.diffLoading);
+  const detailBusy = Boolean(state.loadingDetailFor || state.loadingOlderFor);
   const detailPane = document.getElementById("detail-pane-region");
   if (detailPane) {
     detailPane.classList.toggle("is-top-loading", detailBusy);
@@ -6369,12 +6370,59 @@ function scrollHighlightedFileLineIntoView() {
   target.scrollIntoView({ block: "center", inline: "nearest" });
 }
 
+let openFileReqSeq = 0;
+let openFileAbort = null;
+
+function cancelPendingWorkspaceFileLoad() {
+  openFileReqSeq += 1;
+  if (openFileAbort) {
+    try {
+      openFileAbort.abort();
+    } catch {}
+    openFileAbort = null;
+  }
+  state.fileLoadingTarget = null;
+}
+
+function guessImageFilePath(filePath) {
+  return /\.(png|jpe?g|webp|gif|bmp|ico|svg|avif)$/i.test(String(filePath || "").trim());
+}
+
 async function openWorkspaceFile(
   filePath,
   relPath = "",
   { line = 0, endLine = 0, openRightPanel = false, preferredMode = "", preserveScroll = false, silentOnError = false, startEditing = false, cwdOverride = "" } = {}
 ) {
   wkDisposeMedia(state.openFile);
+  if (openFileAbort) {
+    try {
+      openFileAbort.abort();
+    } catch {}
+  }
+  const reqSeq = ++openFileReqSeq;
+  const ctrl = new AbortController();
+  openFileAbort = ctrl;
+
+  const normalizedPath = String(filePath || "");
+  const baseName = normalizedPath.split(/[\\/]/).filter(Boolean).pop() || normalizedPath;
+  const activeCwd = cwdOverride || getActiveWorkspaceCwd();
+  const displayRel = relPath || deriveRelativeWorkspacePath(normalizedPath, activeCwd) || baseName;
+
+  if (!preserveScroll) {
+    state.pendingRightScroll = null;
+  }
+  state.openFile = null;
+  state.openFileHighlight = null;
+  state.fileLoadingTarget = {
+    path: normalizedPath,
+    relPath: displayRel,
+    name: baseName,
+    isImage: guessImageFilePath(baseName || normalizedPath),
+  };
+  state.filesLoading = true;
+  state.fileEditing = false;
+  state.fileDraft = "";
+
   if (openRightPanel) {
     const wasOpen = state.rightPanelOpen;
     const overlayMode = isDrawerRightViewport();
@@ -6387,7 +6435,7 @@ async function openWorkspaceFile(
     state.rightPanelOpen = true;
     localStorage.setItem("lmcp_ui_right_open", "1");
     if (isTabletViewport()) state.tabletDrawerOpen = false;
-    if (!state.filesCwd) state.filesCwd = getActiveWorkspaceCwd();
+    if (!state.filesCwd) state.filesCwd = activeCwd;
     if (!state.filesProjectKey) state.filesProjectKey = getActiveWorkspaceProjectContextKey();
     if (!wasOpen) {
       patchDrawerClassesOnly();
@@ -6396,24 +6444,27 @@ async function openWorkspaceFile(
       }
     }
   }
-  if (!preserveScroll) {
-    state.pendingRightScroll = null;
-  }
-  state.filesLoading = true;
-  state.fileEditing = false;
-  state.fileDraft = "";
-  patchRightPane();
-  patchLoadingBarsOnly();
 
-  const params = new URLSearchParams({ path: String(filePath || "") });
-  const activeCwd = cwdOverride || getActiveWorkspaceCwd();
+  patchRightPane();
+
+  const params = new URLSearchParams({ path: normalizedPath });
   if (activeCwd) params.set("cwd", activeCwd);
-  const [res, wk] = await Promise.all([
-    apiFetch(`/api/ui/workspace/file?${params.toString()}`),
-    ensureWorkspaceKit(),
-  ]);
+  let res;
+  let wk;
+  try {
+    [res, wk] = await Promise.all([
+      apiFetch(`/api/ui/workspace/file?${params.toString()}`, { signal: ctrl.signal }),
+      ensureWorkspaceKit(),
+    ]);
+  } catch (err) {
+    if (err?.name === "AbortError" || reqSeq !== openFileReqSeq) return;
+    res = { ok: false, data: { error: err?.message || "Failed to read file" } };
+  }
+  if (reqSeq !== openFileReqSeq || ctrl.signal.aborted) return;
+  if (openFileAbort === ctrl) openFileAbort = null;
+  state.fileLoadingTarget = null;
   state.filesLoading = false;
-  patchLoadingBarsOnly();
+
   const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
   if (res.ok) {
     const routeKind = wk.resolvePreviewRouteKind(res.data.name || filePath, res.data);
@@ -6434,14 +6485,18 @@ async function openWorkspaceFile(
       updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
         cwd: activeCwd || state.filesCwd || "",
         filesSub: state.filesSub || "",
-        openFilePath: state.openFile.path || String(filePath || ""),
+        openFilePath: state.openFile.path || normalizedPath,
         openFileRelPath: derivedRel || "",
         fileViewMode: state.fileViewMode,
         ...(preserveScroll ? {} : { previewScrollTop: 0, previewScrollLeft: 0 }),
       });
     }
     wk.initWorkspaceMediaPreview(state.openFile, {
-      onUpdate: () => patchRightPane(),
+      onUpdate: () => {
+        if (state.openFile?.path === res.data.path) {
+          patchRightPane();
+        }
+      },
     });
   } else {
     if (projKey && silentOnError) {
@@ -6889,6 +6944,7 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
       });
       return;
     }
+    cancelPendingWorkspaceFileLoad();
     wkDisposeMedia(state.openFile);
     state.openFile = null;
     state.openFileHighlight = null;
@@ -10130,6 +10186,49 @@ function renderRightListSkeletonMarkup(count = 6) {
   `;
 }
 
+function renderRightFileLoadingSkeletonMarkup(target) {
+  const wb = wbCopy();
+  const isImage = Boolean(target?.isImage);
+  const label = target?.relPath || target?.name || "";
+  const fullPath = target?.path || label;
+  const bodyHtml = isImage
+    ? `
+      <div class="wb-media-bar">
+        <span class="lmcp-skel" style="width:148px;height:14px;"></span>
+        <div class="wb-media-actions">
+          <span class="lmcp-skel" style="width:68px;height:26px;"></span>
+        </div>
+      </div>
+      <div class="wb-image-wrap">
+        <div class="skel-wb-media-stage" aria-busy="true">
+          <div class="lmcp-skel skel-wb-media-box"></div>
+          <div class="skel-wb-media-caption">${esc(wb.filesImageLoading || "Loading preview...")}</div>
+        </div>
+      </div>
+    `
+    : `
+      <div class="skel-wb-preview" aria-busy="true">
+        <div class="skel-wb-code">
+          ${Array.from({ length: 12 })
+            .map((_, i) => `<span class="lmcp-skel" style="width:${42 + ((i * 19) % 52)}%;height:14px;"></span>`)
+            .join("")}
+        </div>
+      </div>
+    `;
+  return `
+    <div class="wb-toolbar">
+      <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
+        <button type="button" class="btn btn-icon btn-compact" data-action="files-back-list" title="${esc(wb.backLabel || "Back")}" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>
+        <span class="wb-path-crumb" title="${esc(fullPath)}">${esc(label)}</span>
+      </div>
+      <div class="wb-toolbar-actions">
+        <span class="lmcp-skel" style="width:52px;height:26px;"></span>
+      </div>
+    </div>
+    ${bodyHtml}
+  `;
+}
+
 function renderDetailHeaderInnerMarkup(detail) {
   const rightBtnHtml = `
     <button
@@ -10397,6 +10496,9 @@ function renderDelimitedTableMarkup(text, fileName, wb) {
 function renderRightFilesMarkup() {
   const wb = wbCopy();
   const wk = workspaceKitMod;
+  if (state.fileLoadingTarget) {
+    return renderRightFileLoadingSkeletonMarkup(state.fileLoadingTarget);
+  }
   if (state.openFile) {
     if (!wk) {
       void ensureWorkspaceKit()
@@ -13511,7 +13613,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor || state.filesLoading || state.diffLoading ? " is-top-loading" : ""}" id="detail-pane-region">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region">
           ${renderDetailPaneMarkup()}
         </main>
 
@@ -14892,6 +14994,8 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "files-back-list") {
+    cancelPendingWorkspaceFileLoad();
+    state.filesLoading = false;
     wkDisposeMedia(state.openFile);
     state.openFile = null;
     state.openFileHighlight = null;

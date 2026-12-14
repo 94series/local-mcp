@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "n
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
 import {
   ALL_IMAGE_MIME,
@@ -221,6 +222,104 @@ function enqueueTranscode(task) {
   return run;
 }
 
+const WORKER_SCRIPT_URL = new URL("./media-transcode-worker.js", import.meta.url);
+const WORKER_IDLE_TTL_MS = 20_000;
+let transcodeWorker = null;
+let transcodeWorkerIdleTimer = null;
+let transcodeWorkerSeq = 0;
+const transcodeWorkerPending = new Map();
+
+function clearWorkerIdleTimer() {
+  if (transcodeWorkerIdleTimer) {
+    clearTimeout(transcodeWorkerIdleTimer);
+    transcodeWorkerIdleTimer = null;
+  }
+}
+
+function scheduleWorkerIdleShutdown() {
+  clearWorkerIdleTimer();
+  if (!transcodeWorker || transcodeWorkerPending.size > 0) return;
+  transcodeWorkerIdleTimer = setTimeout(() => {
+    transcodeWorkerIdleTimer = null;
+    if (transcodeWorker && transcodeWorkerPending.size === 0) {
+      const w = transcodeWorker;
+      transcodeWorker = null;
+      void w.terminate().catch(() => {});
+    }
+  }, WORKER_IDLE_TTL_MS);
+  if (typeof transcodeWorkerIdleTimer.unref === "function") {
+    transcodeWorkerIdleTimer.unref();
+  }
+}
+
+function rejectAllWorkerPending(err) {
+  for (const [, entry] of transcodeWorkerPending.entries()) {
+    entry.reject(err);
+  }
+  transcodeWorkerPending.clear();
+}
+
+function getTranscodeWorker() {
+  if (transcodeWorker) return transcodeWorker;
+  const worker = new Worker(WORKER_SCRIPT_URL, { type: "module" });
+  worker.on("message", (msg) => {
+    const entry = transcodeWorkerPending.get(msg?.id);
+    if (!entry) return;
+    transcodeWorkerPending.delete(msg.id);
+    if (transcodeWorkerPending.size === 0) {
+      worker.unref();
+      scheduleWorkerIdleShutdown();
+    }
+    if (msg.ok) {
+      entry.resolve(msg);
+    } else {
+      entry.reject(new Error(msg.error || "Worker transcode failed"));
+    }
+  });
+  worker.on("error", (err) => {
+    clearWorkerIdleTimer();
+    if (transcodeWorker === worker) transcodeWorker = null;
+    rejectAllWorkerPending(err);
+  });
+  worker.on("exit", (code) => {
+    clearWorkerIdleTimer();
+    if (transcodeWorker === worker) transcodeWorker = null;
+    if (transcodeWorkerPending.size > 0) {
+      rejectAllWorkerPending(new Error(`Transcode worker exited (${code})`));
+    }
+  });
+  worker.unref();
+  transcodeWorker = worker;
+  return worker;
+}
+
+function transcodeInWorker({ srcBuf, format, maxWidth, quality }) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = getTranscodeWorker();
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    clearWorkerIdleTimer();
+    const id = ++transcodeWorkerSeq;
+    transcodeWorkerPending.set(id, { resolve, reject });
+    const copy = new Uint8Array(srcBuf.length);
+    copy.set(srcBuf);
+    try {
+      worker.postMessage({ id, bytes: copy, format, maxWidth, quality }, [copy.buffer]);
+    } catch (err) {
+      transcodeWorkerPending.delete(id);
+      if (transcodeWorkerPending.size === 0) {
+        worker.unref();
+        scheduleWorkerIdleShutdown();
+      }
+      reject(err);
+    }
+  });
+}
+
 /**
  * Transcode a PNG or JPEG buffer into a resized WebP preview preserving alpha.
  */
@@ -272,6 +371,27 @@ export async function transcodeToWebpPreview(
     }
   }
 
+  try {
+    const workerRes = await transcodeInWorker({ srcBuf, format, maxWidth, quality });
+    const outBuf = Buffer.from(workerRes.bytes);
+    if (detectImageSignature(outBuf) !== "webp") {
+      throw new Error("WebP encoder produced invalid output");
+    }
+    return {
+      skipped: false,
+      buffer: outBuf,
+      format: "webp",
+      mime: "image/webp",
+      width: workerRes.width,
+      height: workerRes.height,
+      originalWidth: workerRes.originalWidth,
+      originalHeight: workerRes.originalHeight,
+      originalType: workerRes.originalType || (format === "png" ? "image/png" : "image/jpeg"),
+    };
+  } catch {
+    // Fallback to in-process WASM if worker thread cannot initialize.
+  }
+
   return enqueueTranscode(async () => {
     const codecs = await loadWasmCodecs();
     const arrayBuf = srcBuf.buffer.slice(srcBuf.byteOffset, srcBuf.byteOffset + srcBuf.byteLength);
@@ -301,14 +421,15 @@ export async function transcodeToWebpPreview(
       working = await codecs.resizeImage(decoded, {
         width: outWidth,
         height: outHeight,
-        method: "lanczos3",
-        premultiply: true,
-        linearRGB: true,
+        method: "triangle",
+        premultiply: false,
+        linearRGB: false,
       });
     }
 
     const encoded = await codecs.encodeWebp(working, {
       quality,
+      method: 2,
       alpha_compression: 1,
       alpha_filtering: 1,
       alpha_quality: 100,
