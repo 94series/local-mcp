@@ -145,9 +145,10 @@ function restartInstalledDesktopApp(targetAppDir) {
       throw new Error(`LocalMCP.exe not found next to ${targetAppDir}`);
     }
     const taskName = `LocalMCP-SyncRelaunch-${Date.now()}`;
+    const exeEscaped = exePath.replace(/'/g, "''");
     const psStop = [
-      `$exe = ${JSON.stringify(exePath)}`,
-      `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $exe } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
+      `$exe = '${exeEscaped}'`,
+      `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -ieq $exe } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
       `Start-Sleep -Milliseconds 1200`,
     ].join("; ");
     execFileSync(
