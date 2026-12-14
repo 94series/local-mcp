@@ -117,19 +117,19 @@
 @media (min-width: 1120px) and (min-height: 660px) {
   :root {
     --hg-titlebar-h: 38px;
-    --hg-rail-w: clamp(180px, 13.5vw, 212px);
-    --hg-core-size: clamp(296px, min(27vw, 45vh), 388px);
+    --hg-rail-w: clamp(176px, 11.5vw, 200px);
+    --hg-core-size: clamp(288px, min(24vw, 40vh), 360px);
     --hg-disc-size: calc(var(--hg-core-size) * 0.679);
     --hg-ripple-size: calc(var(--hg-core-size) * 0.716);
-    --hg-connect-panel-w: clamp(388px, 30vw, 456px);
-    --hg-connect-gap: clamp(40px, 4.5vw, 72px);
-    --hg-connect-pad-x: clamp(16px, 1.3vw, 20px);
-    --hg-connect-pad-y: clamp(10px, 0.9vw, 14px);
-    --hg-core-clock-size: clamp(26px, 2.0vw, 33px);
-    --hg-core-title-size: clamp(17px, 1.25vw, 20px);
-    --hg-core-hint-size: clamp(13px, 0.88vw, 14.5px);
-    --hg-core-icon-size: clamp(28px, 2.0vw, 34px);
-    --hg-page-pad: clamp(24px, 2.2vw, 34px);
+    --hg-connect-panel-w: clamp(376px, 24vw, 432px);
+    --hg-connect-gap: clamp(40px, 4vw, 68px);
+    --hg-connect-pad-x: clamp(16px, 1.1vw, 18px);
+    --hg-connect-pad-y: clamp(10px, 0.8vw, 12px);
+    --hg-core-clock-size: clamp(25px, 1.6vw, 30px);
+    --hg-core-title-size: clamp(16px, 1.1vw, 18px);
+    --hg-core-hint-size: clamp(13px, 0.8vw, 13.5px);
+    --hg-core-icon-size: clamp(26px, 1.6vw, 30px);
+    --hg-page-pad: clamp(24px, 2vw, 32px);
   }
 }
 
@@ -320,7 +320,7 @@
 
 .hg-page-flow-wide > * {
   width: 100%;
-  max-width: 1180px;
+  max-width: 1240px;
   margin-inline: auto;
 }
 

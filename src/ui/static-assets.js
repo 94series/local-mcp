@@ -70,6 +70,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/code-editor-helpers.js", relFile: "code-editor-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/secret-env-helpers.js", relFile: "secret-env-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/turn-timeline.js", relFile: "turn-timeline.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/user-message-collapse.js", relFile: "user-message-collapse.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/session-context-helpers.js", relFile: "session-context-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/composer-attachments.js", relFile: "composer-attachments.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/mobile-nav-helpers.js", relFile: "mobile-nav-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
@@ -83,6 +84,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/room-side-module.js", relFile: "room-side-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/mobile-tabs-module.js", relFile: "mobile-tabs-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/workspace-kit.js", relFile: "workspace-kit.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/share.js", relFile: "share.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/copy.js", relFile: "copy.js", root: "ui", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/manifest.json", relFile: "manifest.json", root: "public", contentType: "application/manifest+json; charset=utf-8", kind: "manifest" },
   { routePath: "/assets/icon.svg", relFile: "icon.svg", root: "public", contentType: "image/svg+xml; charset=utf-8", kind: "binary" },
@@ -110,11 +112,38 @@ export function matchesIfNoneMatch(headerVal, etag) {
   return false;
 }
 
-export function rewriteHtmlWithVersion(html, version) {
+export function computeInlineScriptCspHashes(html) {
+  const hashes = [];
+  const src = String(html || "");
+  const re = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const body = m[1] || "";
+    if (!body) continue;
+    const digest = createHash("sha256").update(body, "utf8").digest("base64");
+    hashes.push(`'sha256-${digest}'`);
+  }
+  return hashes;
+}
+
+export function buildCspForHtml(html) {
+  const hashes = computeInlineScriptCspHashes(html);
+  if (hashes.length === 0) return DEFAULT_CSP;
+  return DEFAULT_CSP.replace("script-src 'self'", `script-src 'self' ${hashes.join(" ")}`);
+}
+
+export function rewriteHtmlWithVersion(html, version, { inlineThemeScript = "" } = {}) {
   let out = String(html || "").replace(
     /\b(src|href)=(["'])(\/assets\/[^"'?#]+)\2/g,
     (_, attr, quote, assetPath) => `${attr}=${quote}${assetPath}?v=${version}${quote}`
   );
+  if (inlineThemeScript) {
+    const safeInline = String(inlineThemeScript).replace(/<\/script/gi, "<\\/script");
+    out = out.replace(
+      /<script\s+src=(["'])\/assets\/theme-init\.js\?v=[^"']+\1\s*><\/script>/i,
+      `<script data-lmcp-asset="/assets/theme-init.js?v=${version}">${safeInline}</script>`
+    );
+  }
   const metaTag = `<meta name="lmcp-ui-version" content="${version}" />`;
   if (/<meta\s+name=["']lmcp-ui-version["'][^>]*>/i.test(out)) {
     out = out.replace(/<meta\s+name=["']lmcp-ui-version["'][^>]*>/i, metaTag);
@@ -158,9 +187,9 @@ export function rewriteManifestWithVersion(rawJson, version) {
   );
 }
 
-function buildRewrittenContent(def, rawBuf, version) {
+function buildRewrittenContent(def, rawBuf, version, opts = {}) {
   if (def.kind === "html") {
-    return Buffer.from(rewriteHtmlWithVersion(rawBuf.toString("utf8"), version), "utf8");
+    return Buffer.from(rewriteHtmlWithVersion(rawBuf.toString("utf8"), version, opts), "utf8");
   }
   if (def.kind === "js") {
     return Buffer.from(rewriteJsImportsWithVersion(rawBuf.toString("utf8"), version), "utf8");
@@ -324,13 +353,18 @@ export function createUiStaticAssets({ publicDir, publicDistDir = "", uiDir }) {
     const defByRel = new Map();
     const routeToRel = new Map();
 
+    const themeRawEntry = rawEntries.find((item) => item.def.relFile === "theme-init.js");
+    const inlineThemeScript = themeRawEntry ? themeRawEntry.rawBuf.toString("utf8").trim() : "";
+
     for (const { def, rawBuf } of rawEntries) {
-      const content = buildRewrittenContent(def, rawBuf, version);
+      const content = buildRewrittenContent(def, rawBuf, version, { inlineThemeScript });
       const variants = buildCompressedVariants(content, def.contentType);
+      const csp = def.kind === "html" ? buildCspForHtml(content.toString("utf8")) : DEFAULT_CSP;
       entries.set(def.relFile, {
         content,
         contentType: def.contentType,
         etag: computeStrongEtag(content),
+        csp,
         ...variants,
       });
       defByRel.set(def.relFile, def);
@@ -386,7 +420,7 @@ export function createUiStaticAssets({ publicDir, publicDistDir = "", uiDir }) {
       ...cacheHeaders,
       ...(extraHeaders || {}),
       ...(entry.compressible ? { Vary: "Accept-Encoding" } : {}),
-      ...(includeCsp ? { "Content-Security-Policy": DEFAULT_CSP } : {}),
+      ...(includeCsp ? { "Content-Security-Policy": entry.csp || DEFAULT_CSP } : {}),
     };
 
     if (matchesIfNoneMatch(req.headers?.["if-none-match"], entry.etag)) {
@@ -441,6 +475,12 @@ export function createUiStaticAssets({ publicDir, publicDistDir = "", uiDir }) {
   function getVersion() {
     return computeSnapshot().version;
   }
+
+  setImmediate(() => {
+    try {
+      computeSnapshot();
+    } catch {}
+  });
 
   return {
     getVersion,

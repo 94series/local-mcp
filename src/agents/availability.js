@@ -59,7 +59,7 @@ const OFFICIAL_INSTALL_HINTS = Object.freeze({
   dsh: "请先安装 DeepSeek Harness（DSH）桌面端，或将其内置 CLI 目录加入 PATH。",
   antigravity: "请先安装并启动 Antigravity 桌面端（或安装 agy CLI）。",
   workbuddy: "请先安装并打开 WorkBuddy / CodeBuddy 桌面端。",
-  cursor: "请先安装 Cursor（https://www.cursor.com ）并打开桌面端。",
+  cursor: "请先安装 Cursor / Grok Build（https://www.cursor.com ）并打开桌面端。",
   windsurf: "请先安装 Windsurf（https://windsurf.com ）并打开桌面端。",
   trae: "请先安装 Trae 桌面端并打开窗口。",
   qoder: "请先安装 Qoder 桌面端并打开窗口。",

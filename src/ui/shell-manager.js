@@ -272,9 +272,17 @@ export function createShellManager({ config }) {
       return serializeShell(entry);
     }
     const text = String(data ?? "");
+    const cleanCmd = text.replace(/\r?\n$/, "").trim();
+    if (/^(?:clear|cls|clear-host)$/i.test(cleanCmd)) {
+      entry.chunks = [];
+      entry.totalBytes = 0;
+      entry.lastActivityAt = new Date().toISOString();
+      return { ...serializeShell(entry), cleared: true };
+    }
     const payload = text.endsWith("\n") ? text : `${text}\n`;
-    if (echo && text.trim()) {
-      appendChunk(entry, "input", `$ ${text.replace(/\r?\n$/, "")}\n`);
+    if (echo && cleanCmd) {
+      const glyph = entry.shellName === "PowerShell" ? ">" : "$";
+      appendChunk(entry, "input", `${glyph} ${text.replace(/\r?\n$/, "")}\n`);
     }
     entry.proc.stdin.write(payload);
     entry.lastActivityAt = new Date().toISOString();

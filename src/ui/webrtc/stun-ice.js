@@ -114,9 +114,40 @@ export function isGlobalUnicastIpv6(raw) {
   return Number.isFinite(firstWord) && (firstWord & 0xe000) === 0x2000;
 }
 
-export function classifyDirectRoute({ localAddress = "", remoteAddress = "", localType = "host", remoteType = "host" } = {}) {
+export function getLocalHostIpSet() {
+  const out = new Set(["127.0.0.1", "::1"]);
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      if (!Array.isArray(entries)) continue;
+      for (const info of entries) {
+        const ip = normalizeIp(info?.address || "");
+        if (ip) out.add(ip);
+      }
+    }
+  } catch {}
+  return out;
+}
+
+export function classifyDirectRoute({
+  localAddress = "",
+  remoteAddress = "",
+  localType = "host",
+  remoteType = "host",
+  localHostIps = null,
+} = {}) {
   const localNorm = normalizeIp(localAddress);
   const remoteNorm = normalizeIp(remoteAddress);
+  if (isLoopbackIp(remoteNorm) || isLoopbackIp(localNorm)) {
+    return "local";
+  }
+  if (
+    remoteNorm &&
+    isPrivateLanIp(remoteNorm) &&
+    ((localNorm && remoteNorm === localNorm) || (localHostIps && typeof localHostIps.has === "function" && localHostIps.has(remoteNorm)))
+  ) {
+    return "local";
+  }
   if (remoteNorm && isGlobalUnicastIpv6(remoteNorm)) {
     return "p2p";
   }
@@ -463,6 +494,12 @@ export function gatherLocalHostCandidates({ udp4Port = 0, udp6Port = 0, includeL
     });
   };
 
+  if (includeLoopback && udp4Port > 0) {
+    pushCand("127.0.0.1", udp4Port, 4, 0);
+  }
+  if (includeLoopback && udp6Port > 0) {
+    pushCand("::1", udp6Port, 6, 4);
+  }
   for (const ip of v4Rfc1918.slice(0, 6)) {
     pushCand(ip, udp4Port, 4);
   }
@@ -479,9 +516,6 @@ export function gatherLocalHostCandidates({ udp4Port = 0, udp6Port = 0, includeL
   }
   for (const ip of v6Ula.slice(0, 2)) {
     pushCand(ip, udp6Port, 6, 300);
-  }
-  if (includeLoopback && udp4Port > 0) {
-    pushCand("127.0.0.1", udp4Port, 4, 1000);
   }
   return out;
 }
@@ -517,6 +551,7 @@ export class IceAgent {
     this.udp4Port = 0;
     this.udp6Port = 0;
     this.localCandidates = [];
+    this.localHostIpSet = new Set(["127.0.0.1", "::1"]);
     this.localPrimaryIpv4 = "";
     this.localPrimaryIpv6 = "";
     this.srflxCandidate = null;
@@ -571,6 +606,7 @@ export class IceAgent {
       }
     }
 
+    this.localHostIpSet = getLocalHostIpSet();
     this.localCandidates = gatherLocalHostCandidates({
       udp4Port: this.udp4Port,
       udp6Port: this.udp6Port,
@@ -580,7 +616,10 @@ export class IceAgent {
       this.localCandidates.find((c) => c.family === 4 && !isLoopbackIp(c.ip))?.ip ||
       this.localCandidates.find((c) => c.family === 4)?.ip ||
       "127.0.0.1";
-    this.localPrimaryIpv6 = this.localCandidates.find((c) => c.family === 6)?.ip || "";
+    this.localPrimaryIpv6 =
+      this.localCandidates.find((c) => c.family === 6 && !isLoopbackIp(c.ip))?.ip ||
+      this.localCandidates.find((c) => c.family === 6)?.ip ||
+      "";
 
     if (this.enableStun) {
       void this._startStunGathering();
@@ -738,7 +777,7 @@ export class IceAgent {
   _selectEndpoint({ address, port, family, socket, remoteType = "prflx", nominated = false }) {
     const cleanRemote = normalizeIp(address);
     const localIp = family === 6
-      ? (this.localPrimaryIpv6 || "::1")
+      ? (isLoopbackIp(cleanRemote) ? "::1" : (this.localPrimaryIpv6 || "::1"))
       : (isLoopbackIp(cleanRemote) ? "127.0.0.1" : this.localPrimaryIpv4);
     const localType =
       family === 4 && !isPrivateLanIp(cleanRemote) && this.srflxCandidate ? "srflx" : "host";
@@ -747,6 +786,7 @@ export class IceAgent {
       remoteAddress: cleanRemote,
       localType,
       remoteType,
+      localHostIps: this.localHostIpSet,
     });
     const prev = this.selectedEndpoint;
     const changed =
@@ -754,9 +794,13 @@ export class IceAgent {
       prev.address !== cleanRemote ||
       prev.port !== port ||
       prev.family !== family ||
+      prev.routeKind !== routeKind ||
       (nominated && !prev.nominated);
 
-    if (!prev || nominated || !prev.nominated || (prev.routeKind !== "lan" && routeKind === "lan")) {
+    const routeRank = { p2p: 1, lan: 2, local: 3 };
+    const prevRank = prev ? (routeRank[prev.routeKind] || 0) : 0;
+    const nextRank = routeRank[routeKind] || 0;
+    if (!prev || nominated || !prev.nominated || nextRank > prevRank) {
       this.selectedEndpoint = {
         address: cleanRemote,
         port,

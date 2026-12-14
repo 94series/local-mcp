@@ -1211,6 +1211,41 @@ export class AcpTaskManager {
     };
   }
 
+  getSessionModes(sessionId = "") {
+    const cleanSid = String(sessionId || "").trim();
+    if (!cleanSid) return null;
+    for (const run of this.taskRuns.values()) {
+      if (run.sessionId === cleanSid || run.acpSessionId === cleanSid) {
+        const st = run.client?.getSessionState?.(run.acpSessionId || run.sessionId);
+        const modes = st?.modes || null;
+        return {
+          availableModes: Array.isArray(modes?.availableModes) ? modes.availableModes : [],
+          currentModeId: String(modes?.currentModeId || ""),
+          sessionId: run.acpSessionId || run.sessionId,
+        };
+      }
+    }
+    return null;
+  }
+
+  async setSessionMode(sessionId = "", modeId = "") {
+    const cleanSid = String(sessionId || "").trim();
+    const cleanMode = String(modeId || "").trim();
+    if (!cleanSid || !cleanMode) {
+      return { ok: false, error: "Missing ACP sessionId or modeId." };
+    }
+    for (const run of this.taskRuns.values()) {
+      if (run.sessionId === cleanSid || run.acpSessionId === cleanSid) {
+        const targetSid = run.acpSessionId || run.sessionId;
+        if (typeof run.client?.setMode === "function") {
+          await run.client.setMode(targetSid, cleanMode);
+          return { ok: true, sessionId: targetSid, mode: cleanMode };
+        }
+      }
+    }
+    return { ok: false, error: "No active ACP session found for mode switch." };
+  }
+
   /**
    * Cancel an active ACP task via standard `session/cancel`.
    */

@@ -470,6 +470,10 @@ with sync_playwright() as p:
     # Click primary long session (scroll it back into view via JS click so list scrollTop stays at saved_list_top)
     page.locator(f'.session-item[data-id="{sid1_full}"]').evaluate("el => el.click()")
     page.wait_for_selector('#timeline-region .timeline-inner', timeout=10000)
+    page.wait_for_function(
+        "() => { const tl = document.getElementById('timeline-region'); return Boolean(tl && tl.clientHeight > 0 && tl.scrollHeight > tl.clientHeight * 4); }",
+        timeout=10000,
+    )
     page.wait_for_timeout(120)
 
     # Ensure > 4 screens height and scroll to bottom

@@ -35,6 +35,7 @@ import {
   scanClaudeSessions,
   scanCodexSessions,
   scanCoPawSessions,
+  scanCursorSessions,
   scanDshSessions,
   scanFactorySessions,
   scanGeminiSessions,
@@ -48,6 +49,7 @@ import {
   scanWorkBuddySessions,
   scanZCodeSessions,
 } from "../ui/sessions.js";
+import { isCursorCloudAgentId, parseCursorDeepLink } from "../ui/sessions/cursor.js";
 import { createQuotaService, DEFAULT_AGENT_LIST_QUOTA_WAIT_MS } from "../ui/engine-quota.js";
 
 const ENGINE_ALIASES = new Map([
@@ -76,6 +78,11 @@ const ENGINE_ALIASES = new Map([
   ["cherry-studio", "cherrystudio"],
   ["grokbot", "grokbot"],
   ["grok-bot", "grokbot"],
+  ["grokbuild", "cursor"],
+  ["grok-build", "cursor"],
+  ["grok_build", "cursor"],
+  ["grok build", "cursor"],
+  ["cursor-cloud", "cursor"],
   ["roo", "roo"],
   ["roo-code", "roo"],
   ["openhands", "openhands"],
@@ -116,6 +123,14 @@ function isCanonicalCandidateSessionId(engine, sessionId) {
     const body = /^session-/i.test(sid) ? sid.slice("session-".length) : sid;
     return Boolean(body) && !isHexOrUuidPrefix(body);
   }
+  if (normEngine === "cursor") {
+    if (/^bc-$/i.test(sid)) return false;
+    if (/^bc-/i.test(sid)) {
+      const body = sid.slice(3);
+      return Boolean(body) && !isHexOrUuidPrefix(body);
+    }
+    return !isHexOrUuidPrefix(sid);
+  }
   if (normEngine === "opencode" || normEngine === "zcode") {
     return !isHexOrUuidPrefix(sid) && !/^ses_[0-9a-z]{4}$/i.test(sid) && !/^ses_[0-9a-f]{4,12}$/i.test(sid);
   }
@@ -135,6 +150,14 @@ function isShortOrInvalidSessionId(engine, rawId) {
     }
     return isHexOrUuidPrefix(clean);
   }
+  if (normEngine === "cursor") {
+    if (/^bc-$/i.test(clean)) return true;
+    if (/^bc-/i.test(clean)) {
+      const body = clean.slice(3);
+      return !isUuid(body) && (isHexOrUuidPrefix(body) || body.length < 12);
+    }
+    return isHexOrUuidPrefix(clean);
+  }
   if (normEngine === "opencode" || normEngine === "zcode") {
     return isHexOrUuidPrefix(clean) || /^ses_[0-9a-z]{4}$/i.test(clean) || /^ses_[0-9a-f]{4,12}$/i.test(clean);
   }
@@ -143,18 +166,28 @@ function isShortOrInvalidSessionId(engine, rawId) {
 
 function looksLikeBareShortSessionId(rawTarget) {
   const clean = String(rawTarget || "").trim();
-  if (!clean || isUuid(clean)) return false;
+  if (!clean || isUuid(clean) || isCursorCloudAgentId(clean)) return false;
   return (
     /^[0-9a-f]{6,31}$/i.test(clean) ||
     /^[0-9a-f]{8}(?:-[0-9a-f]{0,4}){1,4}(?:-[0-9a-f]{0,11})?$/i.test(clean) ||
     /^ses_[0-9a-z]{4}$/i.test(clean) ||
     /^ses_[0-9a-f]{4,12}$/i.test(clean) ||
-    /^session-[0-9a-f]{4,35}(?:-[0-9a-f-]{0,31})?$/i.test(clean)
+    /^session-[0-9a-f]{4,35}(?:-[0-9a-f-]{0,31})?$/i.test(clean) ||
+    /^bc-[0-9a-f]{4,35}(?:-[0-9a-f-]{0,31})?$/i.test(clean)
   );
 }
 
 export function parseEngineSessionTarget(rawTarget) {
   const text = String(rawTarget || "").trim();
+  const cursorLink = parseCursorDeepLink(text);
+  if (cursorLink) {
+    return {
+      engine: "cursor",
+      sessionId: cursorLink.sessionId,
+      kind: cursorLink.kind,
+      deeplink: cursorLink.deeplink,
+    };
+  }
   const idx = text.indexOf(":");
   if (idx <= 0) return null;
   const prefix = text.slice(0, idx).trim().toLowerCase();
@@ -324,6 +357,7 @@ export class AgentHub {
     this.homeDir = homeDir || os.homedir();
     this.env = env || process.env;
     this.config = config;
+    this.sessionSearcher = null;
     const effectiveEnv = this._getEffectiveEnv();
     this.acpManager = new AcpTaskManager({
       hub: this,
@@ -395,7 +429,7 @@ export class AgentHub {
     this.reconcileStaleTasks({ atStartup: true });
   }
 
-  async respondToAcpPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow, cancelled = false } = {}) {
+  async respondToAcpPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow, cancelled = false, responses = null } = {}) {
     const acpRes = this.acpManager.respondToPermission({
       taskId,
       sessionId,
@@ -422,6 +456,7 @@ export class AgentHub {
         optionId,
         allow,
         cancelled,
+        responses,
       });
       if (res?.ok) return res;
     }
@@ -531,7 +566,7 @@ export class AgentHub {
           addCandidate(item?.engine || eng, item?.sessionId, item);
         }
       } else {
-        for (const item of scanSessionIdsByEngine(eng, this.homeDir, { limit: 500 })) {
+        for (const item of scanSessionIdsByEngine(eng, this.homeDir, { limit: 500, env: this.env })) {
           addCandidate(item.engine || eng, item.sessionId, item);
         }
       }
@@ -554,6 +589,9 @@ export class AgentHub {
       if (c.engine === "dsh") {
         return candLower === `session-${needle}` || `session-${candLower}` === needle;
       }
+      if (c.engine === "cursor") {
+        return candLower === `bc-${needle}` || `bc-${candLower}` === needle;
+      }
       return false;
     });
     if (exactMatches.length === 1) {
@@ -568,6 +606,7 @@ export class AgentHub {
     }
 
     const dshStrippedNeedle = needle.startsWith("session-") ? needle.slice("session-".length) : "";
+    const bcStrippedNeedle = needle.startsWith("bc-") ? needle.slice(3) : "";
     const prefixMatches = candidates.filter((c) => {
       const candLower = c.sessionId.toLowerCase();
       if (candLower.startsWith(needle)) return true;
@@ -575,6 +614,11 @@ export class AgentHub {
         const candBody = candLower.slice("session-".length);
         if (candBody.startsWith(needle)) return true;
         if (dshStrippedNeedle.length >= 4 && candBody.startsWith(dshStrippedNeedle)) return true;
+      }
+      if (c.engine === "cursor" && candLower.startsWith("bc-")) {
+        const candBody = candLower.slice(3);
+        if (candBody.startsWith(needle)) return true;
+        if (bcStrippedNeedle.length >= 4 && candBody.startsWith(bcStrippedNeedle)) return true;
       }
       return false;
     });
@@ -689,7 +733,7 @@ export class AgentHub {
     }
 
     if (!forceNewSession && !targetIsEngine && !cleanEngine && cleanTarget) {
-      if (isUuid(cleanTarget)) {
+      if (isUuid(cleanTarget) || isCursorCloudAgentId(cleanTarget)) {
         const res = this._resolveSessionCandidate({ rawId: cleanTarget });
         if (res.status === "ambiguous") {
           this._throwAmbiguousSessionError(cleanTarget, res.matches);
@@ -702,7 +746,12 @@ export class AgentHub {
             resolvedFromShortId: false,
           };
         }
-        return { kind: "session", engine: "antigravity", sessionId: cleanTarget, resolvedFromShortId: false };
+        return {
+          kind: "session",
+          engine: isCursorCloudAgentId(cleanTarget) ? "cursor" : "antigravity",
+          sessionId: cleanTarget,
+          resolvedFromShortId: false,
+        };
       }
       if (looksLikeBareShortSessionId(cleanTarget)) {
         const res = this._resolveSessionCandidate({ rawId: cleanTarget });
@@ -1329,7 +1378,7 @@ export class AgentHub {
 
   probeEngines({ force = false } = {}) {
     const now = Date.now();
-    if (!force && this._probeCache.value && now - this._probeCache.at < 5000) {
+    if (!force && this._probeCache.value && now - this._probeCache.at < 30_000) {
       return this._probeCache.value;
     }
     const out = [];
@@ -1380,7 +1429,11 @@ export class AgentHub {
     return ready ? ready.engine : "";
   }
 
-  async listAgents({ from_agent, engine, project, include_sessions = true, limit = 12 } = {}, { caller = null } = {}) {
+  setSessionSearcher(fn) {
+    this.sessionSearcher = typeof fn === "function" ? fn : null;
+  }
+
+  async listAgents({ from_agent, engine, project, query, include_sessions = true, limit = 12 } = {}, { caller = null } = {}) {
     const { resolvedFromAgent } = resolveCallerOrigin({ from_agent }, caller);
     const refreshJobs = [];
     for (const provider of this.providers.values()) {
@@ -1461,6 +1514,73 @@ export class AgentHub {
         };
       };
 
+      const cleanQuery = String(query || "").trim();
+      const cleanProj = String(project || "").trim();
+      let searchMeta = null;
+
+      if (cleanQuery && typeof this.sessionSearcher === "function") {
+        const searchRes = this.sessionSearcher({
+          q: cleanQuery,
+          engine: filterEngine,
+          project: cleanProj,
+          limit: maxLimit,
+        });
+        const matchedList = Array.isArray(searchRes?.sessions) ? searchRes.sessions : [];
+        discoveredSessions = matchedList.map((s) => ({
+          ...mapScannedSession(s),
+          ...(s.matchSnippet ? { matchSnippet: s.matchSnippet } : {}),
+          ...(Number(s.matchSeq) > 0 ? { matchSeq: Number(s.matchSeq) } : {}),
+          ...(Number(s.matchCount) > 0 ? { matchCount: Number(s.matchCount) } : {}),
+          ...(s.matchSource ? { matchSource: s.matchSource } : {}),
+        }));
+        const totalSessions = Number(searchRes?.totalMatching ?? discoveredSessions.length);
+        const idxStats = searchRes?.indexStats || {};
+        searchMeta = {
+          query: cleanQuery,
+          totalMatching: totalSessions,
+          usedFts: Boolean(searchRes?.usedFts),
+          indexedSessions: Number(idxStats.indexedSessions || 0),
+          totalSessions: Number(idxStats.totalSessions || 0),
+          totalIndexedTurns: Number(idxStats.totalIndexedTurns || 0),
+        };
+        const projects = discoverAgentProjects({
+          homeDir: this.homeDir,
+          env: this.env,
+          allowedRoots: this.getAllowedRoots(),
+          sessions: discoveredSessions,
+          registryDir: this.store.baseDir,
+        });
+        const taskCap = Math.min(maxLimit, 20);
+        const allRecentTasks = this.store.listTasks({ limit: 500 });
+        const recentTasks = allRecentTasks.slice(0, taskCap).map((t) => ({
+          taskId: t.taskId,
+          status: t.status,
+          engine: t.engine,
+          targetAgent: t.targetAgent || undefined,
+          sessionId: t.sessionId || undefined,
+          title: t.title || undefined,
+          transport: t.transport || undefined,
+          foregroundVisible: typeof t.foregroundVisible === "boolean" ? t.foregroundVisible : undefined,
+          lastUpdatedAt: t.lastUpdatedAt,
+        }));
+        return this._withPiggyback(
+          {
+            ok: true,
+            engines,
+            projects,
+            registered,
+            discoveredSessions,
+            totalSessions,
+            sessionsTruncated: totalSessions > discoveredSessions.length,
+            searchMeta,
+            recentTasks,
+            totalTasks: allRecentTasks.length,
+            tasksTruncated: allRecentTasks.length > recentTasks.length,
+          },
+          resolvedFromAgent
+        );
+      }
+
       const collected = [];
       if (wantEngine("antigravity")) {
         const ag = this.providers.get("antigravity");
@@ -1488,6 +1608,7 @@ export class AgentHub {
         ["zcode", scanZCodeSessions],
         ["workbuddy", scanWorkBuddySessions],
         ["gemini", scanGeminiSessions],
+        ["cursor", scanCursorSessions],
         ["accio", scanAccioSessions],
         ["factory-droid", scanFactorySessions],
         ["hermes", scanHermesSessions],
@@ -1588,8 +1709,7 @@ export class AgentHub {
         }
       }
 
-      const cleanProj = String(project || "").trim();
-      const filteredCollected = cleanProj
+      const filteredByProj = cleanProj
         ? (() => {
             const targetKey = normalizeProjectPathKey(cleanProj);
             const lowerProj = cleanProj.toLowerCase();
@@ -1600,6 +1720,23 @@ export class AgentHub {
             });
           })()
         : collected;
+
+      const filteredCollected = cleanQuery
+        ? (() => {
+            const tokens = cleanQuery.toLowerCase().split(/\s+/).filter(Boolean);
+            const matched = filteredByProj.filter((s) => {
+              const hay = `${s.title || ""} ${s.preview || ""} ${s.cwd || ""} ${s.projectName || ""} ${s.id || ""} ${s.sessionId || ""} ${s.engine || ""}`.toLowerCase();
+              return tokens.every((tok) => hay.includes(tok));
+            });
+            searchMeta = {
+              query: cleanQuery,
+              totalMatching: matched.length,
+              usedFts: false,
+              fallbackMetadataOnly: true,
+            };
+            return matched;
+          })()
+        : filteredByProj;
 
       const totalSessions = filteredCollected.length;
       discoveredSessions = filteredCollected
@@ -1647,6 +1784,7 @@ export class AgentHub {
           discoveredSessions,
           totalSessions,
           sessionsTruncated: totalSessions > discoveredSessions.length,
+          ...(searchMeta ? { searchMeta } : {}),
           recentTasks,
           totalTasks: allRecentTasks.length,
           tasksTruncated: allRecentTasks.length > recentTasks.length,

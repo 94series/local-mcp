@@ -194,6 +194,7 @@ export async function buildWebUi({ silent = false } = {}) {
   try {
     const appOut = path.join(stageDir, "app.js");
     const kitOut = path.join(stageDir, "workspace-kit.js");
+    const shareOut = path.join(stageDir, "share.js");
     const cssOut = path.join(stageDir, "styles.css");
     const themeOut = path.join(stageDir, "theme-init.js");
     const htmlOut = path.join(stageDir, "index.html");
@@ -210,6 +211,14 @@ export async function buildWebUi({ silent = false } = {}) {
       plugins: [createWorkspaceKitPlugin()],
     });
     fs.writeFileSync(kitOut, kitCode, "utf8");
+
+    if (fs.existsSync(path.join(publicDir, "share.js"))) {
+      const shareCode = await bundleSingleEntry(rolldown, {
+        input: path.join(publicDir, "share.js"),
+        plugins: [createWebResolverPlugin({ trimmedCopySource })],
+      });
+      fs.writeFileSync(shareOut, shareCode, "utf8");
+    }
 
     const cssRaw = fs.readFileSync(path.join(publicDir, "styles.css"));
     const cssMin = lightningcss.transform({
@@ -251,6 +260,7 @@ export async function buildWebUi({ silent = false } = {}) {
       path.join(publicDir, "markdown-parser.js"),
       path.join(publicDir, "syntax-highlight.js"),
       path.join(publicDir, "turn-timeline.js"),
+      path.join(publicDir, "user-message-collapse.js"),
       path.join(publicDir, "session-context-helpers.js"),
       path.join(publicDir, "composer-attachments.js"),
       path.join(publicDir, "mobile-nav-helpers.js"),

@@ -3309,6 +3309,7 @@ class RuntimeManager extends EventEmitter {
       silentStartup: false,
       lightweightModeOnClose: true,
       rotateKeyEachSession: false,
+      allowPublicShare: seed.ALLOW_PUBLIC_SHARE !== undefined ? seed.ALLOW_PUBLIC_SHARE === "1" : true,
       persistedSecretKey: seed.SECRET_KEY?.trim() || this.generateShortSecret(),
       launchCount: 0,
       everConnected: false,
@@ -3663,6 +3664,7 @@ class RuntimeManager extends EventEmitter {
       "silentStartup",
       "lightweightModeOnClose",
       "rotateKeyEachSession",
+      "allowPublicShare",
       "communityPromptDismissed",
       "onboardingDismissed",
       "copySecurityAcked",
@@ -3904,6 +3906,10 @@ class RuntimeManager extends EventEmitter {
       rest.tailscaleLastFqdn = String(rest.tailscaleLastFqdn || "").trim();
     }
 
+    if (rest.allowPublicShare !== undefined) {
+      rest.allowPublicShare = Boolean(rest.allowPublicShare);
+    }
+
     const prevPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     const prevAutoUpdate = this.settings.autoUpdate !== false;
     const prevNotifyAgent = this.settings.notifyAgentOnUpdate !== false;
@@ -3941,7 +3947,8 @@ class RuntimeManager extends EventEmitter {
         partial.defaultShell !== undefined ||
         partial.disabledSessionEngines !== undefined ||
         partial.guideSourceMode !== undefined ||
-        partial.guideSourceFile !== undefined) &&
+        partial.guideSourceFile !== undefined ||
+        partial.allowPublicShare !== undefined) &&
       this.phase === "connected" &&
       this.sessionPort &&
       this.sessionSecret
@@ -4433,6 +4440,7 @@ class RuntimeManager extends EventEmitter {
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
         rotateKeyEachSession: Boolean(this.settings.rotateKeyEachSession),
+        allowPublicShare: this.settings.allowPublicShare !== false,
         onboardingDismissed: Boolean(this.settings.onboardingDismissed),
         copySecurityAcked: Boolean(this.settings.copySecurityAcked),
         trayLightweightNotified: Boolean(this.settings.trayLightweightNotified),
@@ -4588,6 +4596,7 @@ class RuntimeManager extends EventEmitter {
       `ALLOW_GUI=${p.ALLOW_GUI ? "1" : "0"}`,
       `ALLOW_APPLESCRIPT=${p.ALLOW_APPLESCRIPT ? "1" : "0"}`,
       `ALLOW_AGENTS=${p.ALLOW_AGENTS !== false ? "1" : "0"}`,
+      `ALLOW_PUBLIC_SHARE=${this.settings.allowPublicShare !== false ? "1" : "0"}`,
       ...(this.binDir ? [`LOCAL_MCP_BIN_DIR=${this.binDir}`] : []),
       "",
     ];
@@ -5013,6 +5022,7 @@ class RuntimeManager extends EventEmitter {
       ALLOW_GUI: this.settings.permissions.ALLOW_GUI ? "1" : "0",
       ALLOW_APPLESCRIPT: this.settings.permissions.ALLOW_APPLESCRIPT ? "1" : "0",
       ALLOW_AGENTS: this.settings.permissions.ALLOW_AGENTS !== false ? "1" : "0",
+      ALLOW_PUBLIC_SHARE: this.settings.allowPublicShare !== false ? "1" : "0",
       FORCE_COLOR: "0",
     };
     if (useElectronAsNode) {
@@ -9010,6 +9020,86 @@ class RuntimeManager extends EventEmitter {
     } catch {
       return false;
     }
+  }
+
+  getSharesDirPath() {
+    return path.join(this.dataDir, ".mcp-artifacts", "shares");
+  }
+
+  async getPublicShareStats() {
+    if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${this.sessionPort}/__local_admin/shares`, {
+          headers: { "x-secret-key": this.sessionSecret },
+          signal: AbortSignal.timeout(2500),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.ok) {
+            return {
+              ok: true,
+              enabled: this.settings.allowPublicShare !== false,
+              activeCount: Number(data.activeCount || 0),
+              totalBlobBytes: Number(data.totalBlobBytes || 0),
+            };
+          }
+        }
+      } catch {}
+    }
+    const idxPath = path.join(this.getSharesDirPath(), "index.json");
+    let activeCount = 0;
+    let totalBlobBytes = 0;
+    if (fs.existsSync(idxPath)) {
+      try {
+        const idx = JSON.parse(fs.readFileSync(idxPath, "utf8"));
+        const nowMs = Date.now();
+        for (const rec of Object.values(idx?.shares || {})) {
+          if (!rec) continue;
+          if (rec.expiresAt && Date.parse(rec.expiresAt) <= nowMs) continue;
+          activeCount += 1;
+          totalBlobBytes += Number(rec.snapshotArtifactBytes || 0);
+        }
+      } catch {}
+    }
+    return {
+      ok: true,
+      enabled: this.settings.allowPublicShare !== false,
+      activeCount,
+      totalBlobBytes,
+    };
+  }
+
+  async revokeAllPublicShares() {
+    if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${this.sessionPort}/__local_admin/shares/revoke-all`, {
+          method: "POST",
+          headers: { "x-secret-key": this.sessionSecret },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.ok) {
+            return { ok: true, revokedCount: Number(data.revokedCount || 0) };
+          }
+        }
+      } catch {}
+    }
+    const sharesDir = this.getSharesDirPath();
+    let revokedCount = 0;
+    const idxPath = path.join(sharesDir, "index.json");
+    if (fs.existsSync(idxPath)) {
+      try {
+        const idx = JSON.parse(fs.readFileSync(idxPath, "utf8"));
+        revokedCount = Object.keys(idx?.shares || {}).length;
+      } catch {}
+    }
+    if (fs.existsSync(sharesDir)) {
+      try {
+        fs.rmSync(sharesDir, { recursive: true, force: true });
+      } catch {}
+    }
+    return { ok: true, revokedCount };
   }
 
   async updatePermission(key, enabled) {

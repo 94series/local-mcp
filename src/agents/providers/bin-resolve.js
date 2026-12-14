@@ -303,9 +303,23 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
       ? ["/Applications/ZCode.app"]
       : [],
     cursor: platform === "win32"
-      ? [path.join(localAppData, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"), path.join(localAppData, "Programs", "cursor", "Cursor.exe"), path.join(progFiles, "Cursor", "Cursor.exe")]
+      ? [
+          path.join(localAppData, "Programs", "cursor", "resources", "app", "bin", "grok-build.cmd"),
+          path.join(localAppData, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"),
+          path.join(localAppData, "Programs", "cursor", "Cursor.exe"),
+          path.join(localAppData, "Programs", "Grok Build", "Grok Build.exe"),
+          path.join(progFiles, "Cursor", "Cursor.exe"),
+          path.join(progFiles, "Grok Build", "Grok Build.exe"),
+        ]
       : platform === "darwin"
-      ? ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor", "/Applications/Cursor.app"]
+      ? [
+          "/Applications/Grok Build.app/Contents/Resources/app/bin/grok-build",
+          "/Applications/Grok Build.app/Contents/Resources/app/bin/cursor",
+          "/Applications/Grok Build.app",
+          "/Applications/Cursor.app/Contents/Resources/app/bin/grok-build",
+          "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+          "/Applications/Cursor.app",
+        ]
       : [],
     windsurf: platform === "win32"
       ? [path.join(localAppData, "Programs", "Windsurf", "resources", "app", "bin", "windsurf.cmd"), path.join(localAppData, "Programs", "Windsurf", "Windsurf.exe"), path.join(progFiles, "Windsurf", "Windsurf.exe")]

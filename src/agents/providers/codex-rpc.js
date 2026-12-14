@@ -226,6 +226,47 @@ export function createCodexAppServerPool({
       ? `Modify file${locations[0] ? `: ${path.basename(locations[0])}` : ""}`
       : String(params.title || "Codex input requested");
 
+    const rawQuestions = isUserInput && Array.isArray(params.questions) ? params.questions : [];
+    const normalizedQuestions = rawQuestions
+      .map((q, qIdx) => {
+        if (!q || typeof q !== "object") return null;
+        const qText = sanitizeSensitiveText(String(q.question || q.prompt || q.header || "").trim());
+        const opts = (Array.isArray(q.options) ? q.options : [])
+          .map((opt, oIdx) => {
+            if (typeof opt === "string") return { id: String(oIdx), label: sanitizeSensitiveText(opt.trim()) };
+            const label = sanitizeSensitiveText(String(opt?.label || opt?.text || opt?.title || "").trim());
+            if (!label) return null;
+            return {
+              id: String(opt?.id || opt?.value || label),
+              label,
+              ...(opt?.description ? { description: sanitizeSensitiveText(String(opt.description).trim()) } : {}),
+            };
+          })
+          .filter(Boolean);
+        if (!qText && opts.length === 0) return null;
+        return {
+          id: String(q.id || `q_${qIdx}`),
+          header: sanitizeSensitiveText(String(q.header || "").trim()),
+          question: qText,
+          multiSelect: Boolean(q.multiSelect || q.isMultiSelect),
+          options: opts,
+        };
+      })
+      .filter(Boolean);
+
+    const pendingQuestion =
+      isUserInput && normalizedQuestions.length > 0
+        ? {
+            engine: "codex",
+            requestId,
+            taskId: run.taskId,
+            sessionId: run.threadId,
+            toolName: "request_user_input",
+            stepId: requestId,
+            questions: normalizedQuestions,
+          }
+        : null;
+
     const pendingPerm = {
       requestId,
       sessionId: run.threadId,
@@ -241,10 +282,16 @@ export function createCodexAppServerPool({
       ],
     };
 
+    const nextInputRequests = pendingQuestion
+      ? { codex_question: pendingQuestion, acp_permission: pendingPerm }
+      : { acp_permission: pendingPerm };
+
     run.store?.updateTask?.(run.taskId, {
       status: "input_required",
-      statusMessage: `Codex approval requested: ${pendingPerm.title}`,
-      inputRequests: { acp_permission: pendingPerm },
+      statusMessage: pendingQuestion
+        ? `Codex input requested: ${pendingQuestion.questions[0]?.question || pendingPerm.title}`
+        : `Codex approval requested: ${pendingPerm.title}`,
+      inputRequests: nextInputRequests,
     });
     run.diskLogger?.logEvent?.("approval_requested", pendingPerm.title);
 
@@ -252,7 +299,7 @@ export function createCodexAppServerPool({
       taskId: run.taskId,
       engine: "codex",
       sessionId: run.threadId,
-      inputRequests: { acp_permission: pendingPerm },
+      inputRequests: nextInputRequests,
     };
     approvalHandler?.(taskSnapshot, pendingPerm);
 
@@ -262,7 +309,7 @@ export function createCodexAppServerPool({
         requestId,
         sessionId: run.threadId,
         kind: isUserInput ? "input" : "approval",
-        questions: Array.isArray(params.questions) ? params.questions : [],
+        questions: rawQuestions,
         resolve: (resolution) => {
           pendingApprovals.delete(run.taskId);
           const allow = Boolean(resolution?.allow);
@@ -275,10 +322,26 @@ export function createCodexAppServerPool({
             });
           }
           if (isUserInput) {
+            const respList = Array.isArray(resolution?.responses) ? resolution.responses : null;
+            if (respList && respList.length > 0 && !cancelled) {
+              const answersObj = {};
+              rawQuestions.forEach((q, idx) => {
+                const qKey = q?.id || `q_${idx}`;
+                const r = respList[idx] || {};
+                const picked = Array.isArray(r.selectedOptionIds)
+                  ? r.selectedOptionIds.map((v) => String(v)).filter(Boolean)
+                  : [];
+                const writeIn = String(r.writeInResponse || "").trim();
+                const merged = writeIn ? [...picked, writeIn] : picked;
+                answersObj[qKey] = { answers: merged };
+              });
+              resolve({ answers: answersObj });
+              return;
+            }
             resolve({
               answers: allow
                 ? Object.fromEntries(
-                    (Array.isArray(params.questions) ? params.questions : []).map((q) => [
+                    rawQuestions.map((q) => [
                       q.id || "q",
                       { answers: [String(resolution?.optionId || "yes")] },
                     ])
@@ -374,6 +437,7 @@ export function createCodexAppServerPool({
     threadId = "",
     model = "",
     effort = "",
+    approvalPolicy = "",
     taskId = "",
     store = null,
   } = {}) {
@@ -395,12 +459,15 @@ export function createCodexAppServerPool({
     const effectiveModel = resolvedDefaults.model;
     const cleanEffort = normalizeEffortToken(resolvedDefaults.effort);
 
+    const cleanApprovalPolicy = ["untrusted", "on-failure", "on-request", "never"].includes(String(approvalPolicy || "").trim())
+      ? String(approvalPolicy).trim()
+      : "on-request";
     let resolvedThreadId = cleanThreadId;
     if (!resolvedThreadId) {
       const started = await entry.rpc.request("thread/start", {
         cwd: cleanCwd,
         ...(effectiveModel ? { model: effectiveModel } : {}),
-        approvalPolicy: "on-request",
+        approvalPolicy: cleanApprovalPolicy,
       });
       resolvedThreadId = String(started?.thread?.id || "").trim();
       if (!resolvedThreadId) {
@@ -525,7 +592,7 @@ export function createCodexAppServerPool({
     };
   }
 
-  function respondToPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow = false, cancelled = false } = {}) {
+  function respondToPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow = false, cancelled = false, responses = null } = {}) {
     let pending = taskId ? pendingApprovals.get(taskId) : null;
     if (!pending && (sessionId || requestId)) {
       for (const item of pendingApprovals.values()) {
@@ -536,7 +603,7 @@ export function createCodexAppServerPool({
       }
     }
     if (!pending) return { ok: false, error: "No pending Codex app-server approval request." };
-    pending.resolve({ allow, cancelled, optionId });
+    pending.resolve({ allow, cancelled, optionId, responses });
     return { ok: true, taskId: pending.taskId, requestId: pending.requestId, allow: Boolean(allow) };
   }
 

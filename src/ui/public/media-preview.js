@@ -10,7 +10,41 @@ export const MEDIA_ICONS = {
 };
 
 const activeImageLoads = new Map();
-const activeBlobUrls = new Set();
+const imageBlobCache = new Map(); // targetUrl -> { blobUrl, meta }
+const MAX_IMAGE_BLOB_CACHE = 12;
+
+function getCachedImageBlob(targetUrl) {
+  if (!targetUrl || !imageBlobCache.has(targetUrl)) return null;
+  const entry = imageBlobCache.get(targetUrl);
+  imageBlobCache.delete(targetUrl);
+  imageBlobCache.set(targetUrl, entry);
+  return entry;
+}
+
+function putCachedImageBlob(targetUrl, entry) {
+  if (!targetUrl || !entry?.blobUrl) return;
+  if (imageBlobCache.has(targetUrl)) {
+    const prev = imageBlobCache.get(targetUrl);
+    if (prev?.blobUrl && prev.blobUrl !== entry.blobUrl) {
+      try {
+        URL.revokeObjectURL(prev.blobUrl);
+      } catch {}
+    }
+    imageBlobCache.delete(targetUrl);
+  }
+  imageBlobCache.set(targetUrl, entry);
+  while (imageBlobCache.size > MAX_IMAGE_BLOB_CACHE) {
+    const oldestKey = imageBlobCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = imageBlobCache.get(oldestKey);
+    imageBlobCache.delete(oldestKey);
+    if (evicted?.blobUrl) {
+      try {
+        URL.revokeObjectURL(evicted.blobUrl);
+      } catch {}
+    }
+  }
+}
 
 function formatShortType(mime, fileName) {
   const m = String(mime || "").toLowerCase();
@@ -59,22 +93,7 @@ export function disposeWorkspaceMediaState(file) {
   activeImageLoads.clear();
 
   if (file?.mediaState) {
-    for (const key of ["previewBlobUrl", "rawBlobUrl"]) {
-      const url = file.mediaState[key];
-      if (url && activeBlobUrls.has(url)) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {}
-        activeBlobUrls.delete(url);
-      }
-      file.mediaState[key] = "";
-    }
-  }
-  for (const url of Array.from(activeBlobUrls)) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {}
-    activeBlobUrls.delete(url);
+    file.mediaState.loading = false;
   }
 }
 
@@ -134,6 +153,33 @@ export async function fetchImageChannel(file, mode, { onUpdate } = {}) {
     return;
   }
 
+  const cached = getCachedImageBlob(targetUrl);
+  if (cached?.blobUrl) {
+    const meta = cached.meta || {};
+    if (meta.originalSize > 0) ms.originalSize = meta.originalSize;
+    if (meta.originalType) ms.originalType = meta.originalType;
+    if (ms.mode === "preview") {
+      ms.previewBlobUrl = cached.blobUrl;
+      ms.previewFormat = meta.previewFormat || ms.previewFormat;
+      if (meta.previewSize > 0) ms.previewSize = meta.previewSize;
+      if (meta.previewWidth > 0 && meta.previewHeight > 0) {
+        ms.previewWidth = meta.previewWidth;
+        ms.previewHeight = meta.previewHeight;
+      }
+      if (meta.originalWidth > 0 && meta.originalHeight > 0) {
+        ms.originalWidth = meta.originalWidth;
+        ms.originalHeight = meta.originalHeight;
+      }
+      ms.cacheStatus = "MEM";
+    } else {
+      ms.rawBlobUrl = cached.blobUrl;
+    }
+    ms.loading = false;
+    ms.error = "";
+    onUpdate?.();
+    return;
+  }
+
   const reqKey = `${file.path}:${ms.mode}`;
   if (activeImageLoads.has(reqKey)) return;
 
@@ -167,7 +213,6 @@ export async function fetchImageChannel(file, mode, { onUpdate } = {}) {
     if (ctrl.signal.aborted) return;
 
     const blobUrl = URL.createObjectURL(blob);
-    activeBlobUrls.add(blobUrl);
 
     if (origSizeHdr > 0) ms.originalSize = origSizeHdr;
     if (origTypeHdr) ms.originalType = origTypeHdr;
@@ -188,6 +233,19 @@ export async function fetchImageChannel(file, mode, { onUpdate } = {}) {
       ms.rawBlobUrl = blobUrl;
       if (origSizeHdr <= 0 && blob.size > 0) ms.originalSize = blob.size;
     }
+    putCachedImageBlob(targetUrl, {
+      blobUrl,
+      meta: {
+        originalSize: ms.originalSize,
+        originalType: ms.originalType,
+        previewFormat: ms.previewFormat,
+        previewSize: ms.previewSize,
+        previewWidth: ms.previewWidth,
+        previewHeight: ms.previewHeight,
+        originalWidth: ms.originalWidth,
+        originalHeight: ms.originalHeight,
+      },
+    });
     ms.loading = false;
     ms.error = "";
     onUpdate?.();
@@ -258,7 +316,12 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
 
     let stageHtml = "";
     if (ms.loading && !activeSrc) {
-      stageHtml = `<div class="wb-media-status">${esc(loadingText)}</div>`;
+      stageHtml = `
+        <div class="skel-wb-media-stage" aria-busy="true" aria-label="${esc(loadingText)}">
+          <div class="lmcp-skel skel-wb-media-box"></div>
+          <div class="skel-wb-media-caption">${esc(loadingText)}</div>
+        </div>
+      `;
     } else if (ms.error && !activeSrc) {
       stageHtml = `
         <div class="wb-download-card" style="width:100%;max-width:440px;">

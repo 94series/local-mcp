@@ -68,6 +68,599 @@ const ACP_EXTRA_NPM_PACKAGES = Object.freeze({
   nova: "@compass-ai/nova",
 });
 
+export const TOOL_I18N_CATALOG = Object.freeze({
+  computer_status: Object.freeze({
+    zh: ["本机状态", "查看主机系统信息、已授权根目录、权限能力、引导规则与技能列表"],
+    en: ["System Status", "Return host status, allowed roots, capabilities, GUIDE rules, and skills"],
+    ja: ["システム状態", "ホスト状態・許可ルート・権限・GUIDE ルール・スキル一覧を取得"],
+  }),
+  localmcp_info: Object.freeze({
+    zh: ["信息与更新", "查看版本、公网入口与工作台地址、调用统计、更新状态或原地热重载"],
+    en: ["LocalMCP Info", "Inspect version, public workbench URL, call stats, updates, or live reload"],
+    ja: ["情報・更新", "バージョン・公開 URL・呼び出し統計・更新状態の確認や無停止リロード"],
+  }),
+  code_diagnostics: Object.freeze({
+    zh: ["代码诊断", "运行 TypeScript (tsc)、ESLint 或 Ruff 静态检查并返回代码错误"],
+    en: ["Code Diagnostics", "Run TypeScript (tsc), ESLint, and ruff diagnostics on workspace files"],
+    ja: ["コード診断", "TypeScript (tsc)・ESLint・Ruff の静的解析を実行してエラーを報告"],
+  }),
+  list_roots: Object.freeze({
+    zh: ["授权目录", "列出当前允许访问的工作区根目录白名单"],
+    en: ["List Roots", "List the workspace root directories currently authorized for access"],
+    ja: ["許可フォルダ", "アクセス許可されているワークスペースルート一覧を表示"],
+  }),
+  list_directory: Object.freeze({
+    zh: ["浏览目录", "按 1 到 3 层深度列出指定目录中的文件与子文件夹"],
+    en: ["List Directory", "Browse files and subfolders inside an authorized directory (depth 1-3)"],
+    ja: ["フォルダ一覧", "許可フォルダ内のファイルとサブフォルダを深さ 1〜3 階層で一覧表示"],
+  }),
+  read_file: Object.freeze({
+    zh: ["读取文件", "按行号区间或字节偏移读取本地文件内容，避免一次性加载超大文件"],
+    en: ["Read File", "Read local file contents by line range or byte offset safely"],
+    ja: ["ファイル読取", "行範囲またはバイト位置を指定してローカルファイルを読み取り"],
+  }),
+  write_file: Object.freeze({
+    zh: ["写入文件", "创建、覆盖或追加写入 UTF-8 文本或 Base64 二进制文件"],
+    en: ["Write File", "Create, overwrite, or append UTF-8 text or Base64 file contents"],
+    ja: ["ファイル書込", "UTF-8 テキストまたは Base64 ファイルを新規作成・上書き・追記"],
+  }),
+  edit_file: Object.freeze({
+    zh: ["编辑文件", "对指定 UTF-8 文件执行精确文本替换、批量改动或按行段替换"],
+    en: ["Edit File", "Apply exact string replacement, batch edits, or line-range updates"],
+    ja: ["ファイル編集", "UTF-8 ファイルに対して文字列置換・一括編集・行範囲置換を実行"],
+  }),
+  apply_patch: Object.freeze({
+    zh: ["应用补丁", "将统一 Diff 或结构化补丁直接应用到目标文件"],
+    en: ["Apply Patch", "Apply a unified diff or structured patch directly to target files"],
+    ja: ["パッチ適用", "統一 Diff または構造化パッチを対象ファイルへ直接適用"],
+  }),
+  transfer_file: Object.freeze({
+    zh: ["传输文件", "查看文件属性、分块读写、复制移动、永久删除或通过 HTTP 下载上传"],
+    en: ["Transfer File", "Stat, chunk-read/write, copy, move, delete, or download/upload via HTTP"],
+    ja: ["ファイル転送", "属性取得・分割 I/O・コピー/移動・削除・HTTP 経由の送受信を実行"],
+  }),
+  search_files: Object.freeze({
+    zh: ["搜索文件", "调用 Windows Everything 或 macOS Spotlight 毫秒级检索本地文件路径"],
+    en: ["Search Files", "Instant indexed file search via Windows Everything or macOS Spotlight"],
+    ja: ["ファイル検索", "Windows Everything や macOS Spotlight でローカルファイルを高速検索"],
+  }),
+  run_shell: Object.freeze({
+    zh: ["执行命令", "在已授权工作区内运行 Shell 脚本并返回退出码与输出"],
+    en: ["Run Shell", "Execute a shell script inside authorized roots and return output"],
+    ja: ["シェル実行", "許可ワークスペース内でシェルスクリプトを実行し結果を取得"],
+  }),
+  run_command: Object.freeze({
+    zh: ["运行指令", "不经过 Shell 解释器直接按参数数组执行本地可执行程序"],
+    en: ["Run Command", "Execute a binary directly with argv without shell interpolation"],
+    ja: ["コマンド実行", "シェルを介さず引数配列でローカルコマンドを直接実行"],
+  }),
+  run_powershell: Object.freeze({
+    zh: ["执行 PowerShell", "在 Windows 授权目录内运行 UTF-8 PowerShell 脚本"],
+    en: ["Run PowerShell", "Run a UTF-8 PowerShell script inside authorized Windows roots"],
+    ja: ["PowerShell 実行", "Windows の許可フォルダ内で UTF-8 PowerShell スクリプトを実行"],
+  }),
+  run_applescript: Object.freeze({
+    zh: ["执行 AppleScript", "在 macOS 上运行 AppleScript 自动化脚本控制本机应用"],
+    en: ["Run AppleScript", "Execute AppleScript automation against native macOS applications"],
+    ja: ["AppleScript 実行", "macOS 上で AppleScript を実行しネイティブアプリを自動操作"],
+  }),
+  take_screenshot: Object.freeze({
+    zh: ["屏幕截图", "捕获当前桌面或指定显示器的 PNG 屏幕画面"],
+    en: ["Screenshot", "Capture the current desktop display as a PNG image"],
+    ja: ["画面キャプチャ", "現在のデスクトップ画面を PNG 画像としてキャプチャ"],
+  }),
+  open_target: Object.freeze({
+    zh: ["打开目标", "使用本机默认程序打开网页链接、本地路径或应用程序"],
+    en: ["Open Target", "Open a URL, local file path, or application with the OS default handler"],
+    ja: ["対象を開く", "URL・ローカルパス・アプリを OS の既定ハンドラで開く"],
+  }),
+  get_cursor_position: Object.freeze({
+    zh: ["获取光标", "读取当前 Windows 鼠标指针的屏幕坐标 (x, y)"],
+    en: ["Cursor Position", "Read the current Windows mouse cursor coordinates (x, y)"],
+    ja: ["カーソル位置", "現在の Windows マウスカーソル座標 (x, y) を取得"],
+  }),
+  move_mouse: Object.freeze({
+    zh: ["移动鼠标", "将 Windows 鼠标指针移动到指定屏幕坐标 (x, y)"],
+    en: ["Move Mouse", "Move the Windows mouse cursor to screen coordinates (x, y)"],
+    ja: ["マウス移動", "Windows マウスカーソルを指定座標 (x, y) へ移動"],
+  }),
+  mouse_click: Object.freeze({
+    zh: ["鼠标点击", "在指定 Windows 屏幕坐标执行左键、右键或双击操作"],
+    en: ["Mouse Click", "Click Windows screen coordinates (x, y) with the requested button"],
+    ja: ["マウスクリック", "指定した Windows 画面座標 (x, y) をクリック"],
+  }),
+  press_keys: Object.freeze({
+    zh: ["键盘按键", "向当前活动 Windows 窗口发送组合键或功能键"],
+    en: ["Press Keys", "Send a key chord or shortcut to the active Windows window"],
+    ja: ["キー入力", "アクティブな Windows ウィンドウへショートカットキーを送信"],
+  }),
+  type_text: Object.freeze({
+    zh: ["输入文本", "向当前活动 Windows 窗口输入或粘贴 UTF-8 文本"],
+    en: ["Type Text", "Paste or type UTF-8 text into the active Windows application"],
+    ja: ["テキスト入力", "アクティブな Windows アプリへ UTF-8 テキストを入力"],
+  }),
+  desktop_inspect: Object.freeze({
+    zh: ["桌面探测", "后台无焦点读取桌面应用窗口列表与无障碍 UI 控件树"],
+    en: ["Desktop Inspect", "Inspect desktop windows and accessibility UI trees in background without stealing focus"],
+    ja: ["画面要素解析", "フォーカスを奪わずバックグラウンドでウィンドウと UI ツリーを解析"],
+  }),
+  desktop_act: Object.freeze({
+    zh: ["桌面操控", "在后台不抢占鼠标键盘焦点的前提下操作桌面应用控件"],
+    en: ["Desktop Act", "Execute background UI actions on a desktop app without stealing focus"],
+    ja: ["デスクトップ操作", "フォーカスを奪わずにデスクトップアプリの UI 操作を実行"],
+  }),
+  expose_port: Object.freeze({
+    zh: ["端口映射", "复用现有公网隧道免 SSH 透出本机 localhost 端口或反向代理"],
+    en: ["Expose Port", "Expose a localhost port or reverse relay over the active tunnel without SSH"],
+    ja: ["ポート公開", "既存トンネルを再利用し SSH 不要で localhost ポートを公開・中継"],
+  }),
+  agent_list: Object.freeze({
+    zh: ["查看智能体", "列出或全文检索本机已发现的 AI 引擎、项目、会话与任务"],
+    en: ["List Agents", "List or search local AI engines, projects, active sessions, and tasks"],
+    ja: ["エージェント一覧", "ローカル AI エンジン・プロジェクト・セッション・タスクを一覧検索"],
+  }),
+  agent_project: Object.freeze({
+    zh: ["管理项目", "列出、新建或注册供多智能体协同使用的工作区项目"],
+    en: ["Manage Projects", "List, create, or register workspace projects for multi-agent workflows"],
+    ja: ["プロジェクト管理", "マルチエージェント連携用のワークスペースプロジェクトを作成・登録"],
+  }),
+  agent_register: Object.freeze({
+    zh: ["注册智能体", "向本机协作总线注册或续期当前智能体会话身份"],
+    en: ["Register Agent", "Register or renew an agent identity on the local collaboration mesh"],
+    ja: ["エージェント登録", "ローカル連携メッシュへエージェントを登録・更新"],
+  }),
+  agent_dispatch: Object.freeze({
+    zh: ["派发任务", "将子任务派发给本机指定 AI 引擎或智能体并返回实时预览链接"],
+    en: ["Dispatch Task", "Dispatch a task to a local agent or engine with a live workbench preview URL"],
+    ja: ["タスク送信", "指定エンジン・エージェントへタスクを委任しライブ確認リンクを返却"],
+  }),
+  agent_result: Object.freeze({
+    zh: ["查询回执", "查询已派发异步任务的执行状态、回传结果或取消任务"],
+    en: ["Task Result", "Query status, report output, or cancel a dispatched agent task"],
+    ja: ["実行結果取得", "委任済みタスクの進捗・結果の取得、またはキャンセルを実行"],
+  }),
+  agent_notify: Object.freeze({
+    zh: ["跨会话通知", "在跨智能体/跨会话之间发送通知、读取收件箱或发起用户提问"],
+    en: ["Agent Notify", "Send cross-session notifications, read inbox messages, or ask the user"],
+    ja: ["セッション通知", "セッション間通知の送信・受信箱確認・ユーザーへの質問を実行"],
+  }),
+  bash: Object.freeze({
+    zh: ["终端命令", "在工作区终端执行 Shell 命令并捕获标准输出与退出码"],
+    en: ["Shell Command", "Execute a shell command in the workspace terminal and capture output"],
+    ja: ["シェルコマンド", "ワークスペース端末でシェルコマンドを実行し出力を取得"],
+  }),
+  grep: Object.freeze({
+    zh: ["文本检索", "按关键词或正则表达式在代码库中高速匹配文本内容"],
+    en: ["Content Search", "Search source files by literal text or regular expression"],
+    ja: ["テキスト検索", "キーワードや正規表現でコードベース内の文字列を高速検索"],
+  }),
+  glob: Object.freeze({
+    zh: ["路径匹配", "按通配符模式快速列出匹配的文件路径"],
+    en: ["File Glob", "Match workspace file paths using wildcard glob patterns"],
+    ja: ["パス一致検索", "ワイルドカードパターンに一致するファイルパスを一覧取得"],
+  }),
+  web_search: Object.freeze({
+    zh: ["联网搜索", "检索公开网页与最新技术文档以核验实时信息"],
+    en: ["Web Search", "Search public web pages and up-to-date technical documentation"],
+    ja: ["Web検索", "公開 Web ページや最新ドキュメントを検索して情報を確認"],
+  }),
+  web_fetch: Object.freeze({
+    zh: ["抓取网页", "读取指定网页链接的正文内容以供分析和引用"],
+    en: ["Fetch Web Page", "Fetch and read the text content of a specified URL"],
+    ja: ["Web取得", "指定した URL のページ本文を取得して内容を確認"],
+  }),
+  image_gen: Object.freeze({
+    zh: ["图像生成", "按提示词生成或编辑配图、原型草图与视觉素材"],
+    en: ["Image Gen", "Generate or edit images, mockups, and visual assets from a brief"],
+    ja: ["画像生成", "指示に合わせて画像・モックアップ・ビジュアル素材を生成・編集"],
+  }),
+  browser_task: Object.freeze({
+    zh: ["浏览器操控", "在真实浏览器中打开页面、点击交互、填写表单并截图检查"],
+    en: ["Browser Automation", "Navigate, click, fill forms, and inspect live web pages in a browser"],
+    ja: ["ブラウザ操作", "実ブラウザで画面遷移・クリック・入力・表示確認を実行"],
+  }),
+  subagent: Object.freeze({
+    zh: ["派发子代理", "启动独立子代理并行调研、编码或验证并返回结果摘要"],
+    en: ["Subagent", "Launch an isolated subagent for parallel research, coding, or verification"],
+    ja: ["サブエージェント", "独立したサブエージェントを起動し調査・実装・検証を並行実行"],
+  }),
+  update_plan: Object.freeze({
+    zh: ["更新计划", "记录或更新当前任务的执行步骤清单与阶段进度"],
+    en: ["Update Plan", "Track and update the active task checklist and milestone status"],
+    ja: ["計画更新", "現在の作業ステップと進捗チェックリストを更新"],
+  }),
+  ask_user: Object.freeze({
+    zh: ["向用户确认", "在存在关键分支或需求歧义时向用户发起选择或确认提问"],
+    en: ["Ask User", "Ask the user to clarify requirements or confirm a critical choice"],
+    ja: ["ユーザー確認", "要件の曖昧さや重要な分岐についてユーザーへ選択・確認を依頼"],
+  }),
+  code_outline: Object.freeze({
+    zh: ["结构大纲", "快速提取源码文件里的类、函数、段落与精确行号范围"],
+    en: ["Code Outline", "Extract symbols, sections, and line ranges from source files"],
+    ja: ["コード概要", "ソースファイル内の関数・クラス・セクションと行番号を抽出"],
+  }),
+  task_manager: Object.freeze({
+    zh: ["任务管理", "查看后台任务状态、读取输出日志、发送输入或终止任务"],
+    en: ["Task Manager", "Inspect background task status, read logs, send input, or stop tasks"],
+    ja: ["タスク管理", "バックグラウンドタスクの状態確認・ログ閲覧・入力送信・停止を実行"],
+  }),
+  schedule_task: Object.freeze({
+    zh: ["定时调度", "创建一次性计时器或 Cron 周期提醒任务"],
+    en: ["Schedule Task", "Create a one-shot timer or recurring cron notification schedule"],
+    ja: ["スケジュール設定", "単発タイマーまたは定期 Cron 通知ジョブを設定"],
+  }),
+});
+
+const TOOL_NAME_ALIASES = Object.freeze({
+  read: "read_file",
+  view_file: "read_file",
+  view_file_outline: "code_outline",
+  view_code_item: "read_file",
+  read_slices: "read_file",
+  quick_outline: "code_outline",
+  write: "write_file",
+  write_to_file: "write_file",
+  create_file: "write_file",
+  edit: "edit_file",
+  multiedit: "edit_file",
+  multi_edit: "edit_file",
+  apply_edits: "edit_file",
+  replace_file_content: "edit_file",
+  multi_replace_file_content: "edit_file",
+  ls: "list_directory",
+  list_dir: "list_directory",
+  find_by_name: "search_files",
+  batch_search: "search_files",
+  grep_search: "grep",
+  ripgrep: "grep",
+  rg: "grep",
+  shell: "bash",
+  shell_command: "run_shell",
+  exec_command: "run_command",
+  run_checks: "run_command",
+  command_status: "task_manager",
+  send_command_input: "task_manager",
+  manage_task: "task_manager",
+  websearch: "web_search",
+  search_web: "web_search",
+  webfetch: "web_fetch",
+  read_url_content: "web_fetch",
+  generate_image: "image_gen",
+  "image-generator": "image_gen",
+  browser_subagent: "browser_task",
+  browser: "browser_task",
+  task: "subagent",
+  agent: "subagent",
+  invoke_subagent: "subagent",
+  define_subagent: "subagent",
+  manage_subagents: "subagent",
+  send_message: "agent_notify",
+  todowrite: "update_plan",
+  update_steps: "update_plan",
+  update_focus: "update_plan",
+  ask_question: "ask_user",
+  askuserquestion: "ask_user",
+  request_user_input: "ask_user",
+  schedule: "schedule_task",
+});
+
+export const COMMAND_I18N_CATALOG = Object.freeze({
+  handoff: Object.freeze({
+    zh: ["交接 /handoff", "整理当前进度与关键文件，无缝交接给另一模型或新会话继续执行"],
+    en: ["Handoff /handoff", "Package current progress and relevant files to hand off seamlessly to another engine or fresh thread"],
+    ja: ["引き継ぎ /handoff", "現在の進捗と関連ファイルをまとめ、別のモデルや新規スレッドへ引き継ぎます"],
+  }),
+  advisor: Object.freeze({
+    zh: ["顾问 /advisor", "基于真实代码库给出只读架构复核与风险建议，不修改任何文件"],
+    en: ["Advisor /advisor", "Give an independent read-only architectural second opinion on workspace files without editing code"],
+    ja: ["アドバイザー /advisor", "コードを変更せず、実ファイルに基づき独立した設計レビューとリスク助言を行います"],
+  }),
+  committee: Object.freeze({
+    zh: ["会审 /committee", "从多视角深挖根因并综合反方意见形成只读共识方案，不修改文件"],
+    en: ["Committee /committee", "Perform multi-perspective root-cause analysis and consensus planning in read-only mode"],
+    ja: ["委員会 /committee", "多角的な原因分析と反論検証を行い、読み取り専用で合意案をまとめます"],
+  }),
+  compact: Object.freeze({
+    zh: ["压缩上下文 /compact", "立即总结历史对话内容，释放上下文窗口空间"],
+    en: ["Compact /compact", "Summarize conversation history immediately to free up the context window"],
+    ja: ["コンテキスト圧縮 /compact", "これまでの会話履歴を要約し、コンテキストウィンドウの空き容量を確保します"],
+  }),
+  goal: Object.freeze({
+    zh: ["目标模式 /goal", "持续推进并自动验证，直到指定目标彻底完成"],
+    en: ["Goal Mode /goal", "Keep executing and verifying autonomously until the target goal is fully achieved"],
+    ja: ["ゴールモード /goal", "指定した目標が完全に完了・検証されるまで継続して実行します"],
+  }),
+  boost: Object.freeze({
+    zh: ["深度协同 /boost", "调用多视角深度规划与协同编排处理复杂研发任务"],
+    en: ["Boost /boost", "Invoke multi-perspective deep planning and orchestration for complex tasks"],
+    ja: ["ブースト /boost", "複雑な課題に対し多角的な設計・マルチエージェント協調を起動します"],
+  }),
+  plan: Object.freeze({
+    zh: ["分步规划 /plan", "动手前先拆解需求、方案取舍与执行步骤，确认后再实施"],
+    en: ["Plan /plan", "Break down goals, tradeoffs, and step-by-step plans before editing code"],
+    ja: ["実装計画 /plan", "実装前に要件・設計方針・実行手順を整理して確認します"],
+  }),
+  "grill-me": Object.freeze({
+    zh: ["需求拷问 /grill-me", "通过交互式追问提前暴露设计盲区并敲定关键决策"],
+    en: ["Design Interview /grill-me", "Align on a plan through targeted interactive questions to resolve design decisions"],
+    ja: ["設計ヒアリング /grill-me", "対話形式の質問で設計の曖昧さや意思決定事項を事前に明確化します"],
+  }),
+  teamwork: Object.freeze({
+    zh: ["多代理协作 /teamwork", "将大型任务拆给多个自治智能体并行推进并汇总交付"],
+    en: ["Teamwork /teamwork", "Coordinate a team of autonomous agents in parallel on large projects"],
+    ja: ["チーム協調 /teamwork", "大規模タスクを複数の自律エージェントに分割して並行推進します"],
+  }),
+  learn: Object.freeze({
+    zh: ["沉淀规范 /learn", "将已验证的纠偏经验或复杂配置沉淀为可复用的长期规则"],
+    en: ["Learn /learn", "Persist verified corrections or complex setups for future sessions"],
+    ja: ["ルール学習 /learn", "検証済みの修正方針や複雑な手順を次回以降も再利用できるよう保存します"],
+  }),
+  browser: Object.freeze({
+    zh: ["浏览器任务 /browser", "打开并操作真实网页、检索动态页面或完成多步交互"],
+    en: ["Browser /browser", "Open, browse, and interact with live web pages and apps"],
+    ja: ["ブラウザ操作 /browser", "実ブラウザで Web ページの閲覧・検索・操作を行います"],
+  }),
+  schedule: Object.freeze({
+    zh: ["定时执行 /schedule", "设定一次性倒计时或按 Cron 周期自动执行的指令"],
+    en: ["Schedule /schedule", "Run an instruction on a recurring cron schedule or one-shot timer"],
+    ja: ["スケジュール /schedule", "単発タイマーまたは定期スケジュールで指示を自動実行します"],
+  }),
+  clear: Object.freeze({
+    zh: ["清空会话 /clear", "重置当前对话历史，以空白上下文重新开始"],
+    en: ["Clear /clear", "Reset the current conversation history and start fresh"],
+    ja: ["履歴クリア /clear", "現在の会話履歴をリセットして新しい文脈で開始します"],
+  }),
+  reset: Object.freeze({
+    zh: ["重置状态 /reset", "重置当前会话上下文与临时运行状态"],
+    en: ["Reset /reset", "Reset the current session context and temporary state"],
+    ja: ["リセット /reset", "現在のセッション文脈と一時状態をリセットします"],
+  }),
+  review: Object.freeze({
+    zh: ["代码审查 /review", "审查当前改动中的逻辑缺陷、边界风险与回归问题"],
+    en: ["Code Review /review", "Review current diffs for bugs, edge cases, and regressions"],
+    ja: ["コードレビュー /review", "変更差分の不具合・エッジケース・回帰リスクを点検します"],
+  }),
+  init: Object.freeze({
+    zh: ["初始化项目 /init", "分析当前仓库结构并生成项目协作说明与基础配置"],
+    en: ["Init /init", "Inspect the repository and initialize project instructions and config"],
+    ja: ["初期化 /init", "リポジトリ構成を解析しプロジェクト用の設定と案内を初期化します"],
+  }),
+  status: Object.freeze({
+    zh: ["运行状态 /status", "查看当前会话、模型配额、工作区路径与连接状态"],
+    en: ["Status /status", "Inspect current session, model quota, workspace, and connection status"],
+    ja: ["状態確認 /status", "現在のセッション・モデル残量・ワークスペース・接続状態を表示します"],
+  }),
+  model: Object.freeze({
+    zh: ["切换模型 /model", "查看并切换当前会话使用的 AI 模型与思考深度档位"],
+    en: ["Switch Model /model", "Inspect and switch the active AI model and reasoning effort"],
+    ja: ["モデル切替 /model", "使用中の AI モデルや推論レベルを確認・切り替えます"],
+  }),
+  help: Object.freeze({
+    zh: ["指令帮助 /help", "查看当前引擎支持的斜杠指令、快捷键与常用用法"],
+    en: ["Help /help", "List supported slash commands, shortcuts, and common usage"],
+    ja: ["ヘルプ /help", "利用可能なスラッシュコマンド・ショートカット・使い方を表示します"],
+  }),
+  "localmcp-mesh": Object.freeze({
+    zh: ["本机协作总线 (localmcp-mesh)", "直连本地 /mcp 端点调用系统状态、Everything 毫秒搜索、文件补丁、桌面操控、端口透出与跨会话协同工具"],
+    en: ["LocalMCP Mesh (localmcp-mesh)", "Connect to local /mcp tools for system status, Everything search, file edits, background Cua, port preview, and agent mesh"],
+    ja: ["ローカル連携メッシュ (localmcp-mesh)", "ローカル /mcp に接続し、高速検索・ファイル編集・背景 UI 操作・ポート公開・エージェント連携を利用します"],
+  }),
+  "localmcp-calendar": Object.freeze({
+    zh: ["本地日历提醒 (localmcp-calendar)", "在 Windows 与 macOS 上创建、查询和删除本地日历日程与提醒事项"],
+    en: ["Local Calendar (localmcp-calendar)", "Create, list, and remove local calendar events and reminders on Windows and macOS"],
+    ja: ["ローカルカレンダー (localmcp-calendar)", "Windows・macOS でローカル予定やリマインダーの作成・一覧・削除を行います"],
+  }),
+  "agy-customizations": Object.freeze({
+    zh: ["自定义扩展指南", "说明自定义技能、规则、插件、钩子与 MCP 服务的加载优先级及编写方式"],
+    en: ["Customizations Guide", "Reference for configuring skills, rules, plugins, hooks, and MCP servers"],
+    ja: ["カスタマイズガイド", "スキル・ルール・プラグイン・フック・MCP サーバーの設定と優先順位を案内します"],
+  }),
+  "antigravity-guide": Object.freeze({
+    zh: ["Antigravity 使用指南", "查阅命令行、桌面端、快捷键、斜杠指令与扩展定制的完整参考"],
+    en: ["Antigravity Guide", "Comprehensive quick reference for CLI, IDE, slash commands, keybindings, and customizations"],
+    ja: ["Antigravity ガイド", "CLI・IDE・スラッシュコマンド・ショートカット・拡張設定の総合リファレンスです"],
+  }),
+  artifacts: Object.freeze({
+    zh: ["Cloudflare Artifacts", "通过 Workers、REST API 或 Git 客户端管理版本化代码与产物仓库"],
+    en: ["Cloudflare Artifacts", "Build and debug versioned Git-compatible storage with Cloudflare Artifacts"],
+    ja: ["Cloudflare Artifacts", "Workers・REST API・Git からバージョン管理ストレージを構築・運用します"],
+  }),
+  automation: Object.freeze({
+    zh: ["定时自动化向导", "设计、创建、验证和排查定时后台自动化任务"],
+    en: ["Scheduled Automations", "Design, create, verify, and troubleshoot recurring background automations"],
+    ja: ["自動スケジュール支援", "定期実行されるバックグラウンド自動化タスクの設計・検証・障害対応を行います"],
+  }),
+  conversations: Object.freeze({
+    zh: ["会话管理接口", "通过本地接口创建、列举、重命名、归档、置顶或删除桌面会话"],
+    en: ["Conversations API", "Create, list, inspect, rename, pin, archive, or delete local conversations"],
+    ja: ["会話管理 API", "ローカル会話の作成・一覧・名前変更・ピン留め・アーカイブ・削除を操作します"],
+  }),
+  generative_ui: Object.freeze({
+    zh: ["交互式界面组件", "在对话中直接渲染交互式图表、数据可视化或教学演示组件"],
+    en: ["Generative UI", "Render rich interactive HTML widgets, diagrams, and visualizations inline"],
+    ja: ["インタラクティブ UI", "チャット内に図表・データ可視化・操作可能な HTML ウィジェットを描画します"],
+  }),
+  "mcp-app-development": Object.freeze({
+    zh: ["MCP 应用开发", "构建、打包与调试带交互式界面面板的 MCP 工具应用"],
+    en: ["MCP App Development", "Build, package, and debug interactive UI apps for MCP server tools"],
+    ja: ["MCP アプリ開発", "対話型 UI を備えた MCP ツールアプリの構築・パッケージング・デバッグを行います"],
+  }),
+  "migrate-agent-settings": Object.freeze({
+    zh: ["迁移其他工具配置", "将 Claude Code、Codex、Cursor 或 Gemini CLI 的技能、规则与 MCP 迁移整合"],
+    en: ["Migrate Agent Settings", "Import MCP servers, skills, commands, and rules from Claude Code, Codex, Cursor, or Gemini CLI"],
+    ja: ["他ツール設定の移行", "Claude Code・Codex・Cursor・Gemini CLI の設定やスキルを一括移行します"],
+  }),
+  "migrate-workflows": Object.freeze({
+    zh: ["工作流迁移至技能", "扫描旧版工作流配置并自动迁移为新版标准 SKILL.md 技能"],
+    en: ["Migrate Workflows", "Automatically migrate legacy workflow files to modern SKILL.md skills"],
+    ja: ["ワークフロー移行", "旧ワークフロー定義を最新の SKILL.md 形式へ自動移行します"],
+  }),
+  plugin: Object.freeze({
+    zh: ["插件管理与开发", "启用、停用、安装、卸载或新建打包了技能、规则与 MCP 的插件"],
+    en: ["Plugin Management", "Manage, install, enable, disable, or author bundled plugins"],
+    ja: ["プラグイン管理", "スキル・ルール・MCP をまとめたプラグインの管理・作成を行います"],
+  }),
+  "run-workflow": Object.freeze({
+    zh: ["多代理编排工作流", "编写并运行 Python 编排脚本，将多文件并行任务分发给多个代理汇总"],
+    en: ["Workflow Orchestration", "Write and run Python workflow scripts to orchestrate parallel or staged agents"],
+    ja: ["ワークフロー編成", "Python スクリプトで複数エージェントの並列・段階実行を編成します"],
+  }),
+  "ui-plugin-navigation": Object.freeze({
+    zh: ["侧栏插件面板导航", "发现当前任务相关的侧栏插件面板并给出快捷打开入口"],
+    en: ["UI Plugin Navigation", "Discover and open relevant UI plugin panels in the side pane"],
+    ja: ["UI プラグイン案内", "作業に関連するサイドパネルのプラグイン画面を探して開きます"],
+  }),
+  "chrome-devtools": Object.freeze({
+    zh: ["Chrome 开发者工具调试", "通过 Chrome DevTools 排查网页报错、网络请求、性能瓶颈与界面交互"],
+    en: ["Chrome DevTools", "Debug web pages, network requests, performance traces, and browser automation"],
+    ja: ["Chrome DevTools 連携", "Web ページのデバッグ・通信監視・性能計測・ブラウザ操作を行います"],
+  }),
+  "a11y-debugging": Object.freeze({
+    zh: ["无障碍访问审计", "检查语义化 HTML、ARIA 标签、键盘导航、焦点状态与色彩对比度"],
+    en: ["Accessibility Audit", "Audit semantic HTML, ARIA labels, keyboard focus, tap targets, and contrast"],
+    ja: ["アクセシビリティ監査", "セマンティック HTML・ARIA・キーボード操作・コントラストを検証します"],
+  }),
+  "cookie-debugging": Object.freeze({
+    zh: ["Cookie 与登录态排查", "诊断 401/403 鉴权跳转、会话过期、SameSite 与 Cookie 响应头异常"],
+    en: ["Cookie & Auth Debugging", "Diagnose 401/403 redirects, session expiry, SameSite, and Set-Cookie issues"],
+    ja: ["Cookie・認証デバッグ", "401/403・認証リダイレクト・セッション切れ・SameSite 警告を調査します"],
+  }),
+  "debug-optimize-lcp": Object.freeze({
+    zh: ["首屏 LCP 性能优化", "定位并优化网页最大内容绘制耗时与核心性能指标"],
+    en: ["LCP Performance", "Diagnose and optimize Largest Contentful Paint and Core Web Vitals"],
+    ja: ["LCP 性能最適化", "最大コンテンツ描画 (LCP) の遅延原因を特定して高速化します"],
+  }),
+  "memory-leak-debugging": Object.freeze({
+    zh: ["内存泄漏排查", "抓取并对比堆快照以定位前端或 Node.js 内存持续增长与 OOM 问题"],
+    en: ["Memory Leak Debugging", "Capture and compare heap snapshots to diagnose JS/Node.js memory leaks"],
+    ja: ["メモリリーク調査", "ヒープスナップショットを比較し JS/Node.js のメモリリークを特定します"],
+  }),
+  troubleshooting: Object.freeze({
+    zh: ["浏览器连接排障", "排查 Chrome DevTools 无法发现页面、连接失败或服务初始化异常"],
+    en: ["DevTools Troubleshooting", "Troubleshoot Chrome DevTools target discovery and connection failures"],
+    ja: ["接続トラブル対応", "Chrome DevTools のページ取得失敗や初期化エラーを切り分けます"],
+  }),
+  cloudflare: Object.freeze({
+    zh: ["Cloudflare 架构选型与排障", "为应用、代理、存储与安全选择 Cloudflare 产品并排查 52x/403 故障"],
+    en: ["Cloudflare Platform", "Select Cloudflare products and diagnose proxy 52x/1xxx/403 errors"],
+    ja: ["Cloudflare 選定・障害対応", "Cloudflare 製品の構成選定や 52x・403 エラーの切り分けを行います"],
+  }),
+  "cf-cli": Object.freeze({
+    zh: ["Cloudflare 官方 cf CLI", "通过命令行管理 Workers 部署、DNS、D1、KV、R2 与配置模式"],
+    en: ["Cloudflare cf CLI", "Manage Cloudflare Workers, DNS, D1, KV, and R2 from the official cf CLI"],
+    ja: ["Cloudflare cf CLI", "公式 cf CLI で Workers・DNS・D1・KV・R2 を操作します"],
+  }),
+  wrangler: Object.freeze({
+    zh: ["Wrangler 命令行运维", "在既有 wrangler 配置项目中执行本地开发、预览、部署与资源管理"],
+    en: ["Wrangler CLI", "Run local dev, previews, deployments, and resource management with Wrangler"],
+    ja: ["Wrangler CLI", "Wrangler 設定のあるプロジェクトで開発・プレビュー・デプロイを実行します"],
+  }),
+  "agents-sdk": Object.freeze({
+    zh: ["Cloudflare Agents SDK", "构建、调试与审查基于 Cloudflare Agents SDK 的有状态智能体应用"],
+    en: ["Cloudflare Agents SDK", "Build, debug, or review stateful AI agent apps on Cloudflare Agents SDK"],
+    ja: ["Cloudflare Agents SDK", "Cloudflare Agents SDK を使ったエージェントアプリを構築・検証します"],
+  }),
+  "durable-objects": Object.freeze({
+    zh: ["Cloudflare Durable Objects", "开发与排查基于 Durable Objects 的强一致持久状态与协调服务"],
+    en: ["Durable Objects", "Build, debug, and review Cloudflare Durable Objects persistent state code"],
+    ja: ["Durable Objects", "Cloudflare Durable Objects による永続状態管理と協調処理を実装します"],
+  }),
+  "workers-best-practices": Object.freeze({
+    zh: ["Workers 生产最佳实践", "审查并优化 Cloudflare Workers 生产配置、并发安全与性能表现"],
+    en: ["Workers Best Practices", "Production guidelines for writing, reviewing, and configuring Cloudflare Workers"],
+    ja: ["Workers 運用指針", "Cloudflare Workers の本番設計・設定・レビューのベストプラクティスです"],
+  }),
+  "workers-development": Object.freeze({
+    zh: ["Workers 本地调试与观测", "本地运行和检查 Workers 绑定数据、链路追踪与线上观测日志"],
+    en: ["Workers Dev & Observability", "Run, seed, inspect bindings, and query traces/logs for Cloudflare Workers"],
+    ja: ["Workers 開発・観測", "ローカル実行・バインディング確認・トレースとログ調査を行います"],
+  }),
+  "workers-profiling": Object.freeze({
+    zh: ["Workers 性能剖析", "分析已部署 Workers 与 Durable Objects 的 CPU 与内存热点开销"],
+    en: ["Workers Profiling", "Profile CPU usage and memory allocation in deployed Cloudflare Workers"],
+    ja: ["Workers 性能分析", "本番 Workers の CPU・メモリ使用量をプロファイルして最適化します"],
+  }),
+  gmail: Object.freeze({
+    zh: ["Gmail 邮件操作", "检索、阅读、发送、草稿管理、标签整理与下载 Gmail 附件"],
+    en: ["Gmail CLI", "Read, search, send, draft, label, and manage Gmail messages and attachments"],
+    ja: ["Gmail 操作", "Gmail の検索・閲覧・送信・下書き・ラベル整理・添付取得を行います"],
+  }),
+  "gemini-api-dev": Object.freeze({
+    zh: ["Gemini API 开发指南", "使用官方 Python/TypeScript SDK 接入文本、多模态、生图、视频与函数调用"],
+    en: ["Gemini API Dev", "SDK guidance for Gemini text, multimodal, media generation, and tool calling"],
+    ja: ["Gemini API 開発", "公式 SDK によるテキスト・マルチモーダル・メディア生成・関数呼び出し開発を支援します"],
+  }),
+  "gemini-api-cli": Object.freeze({
+    zh: ["Gemini API 命令行", "通过 gemini-api 命令行执行媒体生成、音视频转写与深度研究"],
+    en: ["Gemini API CLI", "Invoke Gemini media generation, transcription, and Deep Research from the shell"],
+    ja: ["Gemini API CLI", "シェルから Gemini のメディア生成・文字起こし・Deep Research を実行します"],
+  }),
+  "gemini-live-api-dev": Object.freeze({
+    zh: ["Gemini Live 实时流开发", "构建基于 WebSocket 的低延迟音视频双向实时交互应用"],
+    en: ["Gemini Live API", "Build real-time bidirectional audio/video streaming apps with Gemini Live API"],
+    ja: ["Gemini Live API 開発", "WebSocket によるリアルタイム双方向音声・映像ストリーミングを実装します"],
+  }),
+  "web-perf": Object.freeze({
+    zh: ["网页性能诊断优化", "分析并优化 LCP、INP、CLS、渲染阻塞、网络缓存与可访问性"],
+    en: ["Web Performance", "Audit and optimize Core Web Vitals, load speed, caching, and accessibility"],
+    ja: ["Web パフォーマンス最適化", "Core Web Vitals・読み込み速度・キャッシュ・アクセシビリティを改善します"],
+  }),
+});
+
+const COMMAND_NAME_ALIASES = Object.freeze({
+  "paseo-handoff": "handoff",
+  "paseo-advisor": "advisor",
+  "paseo-committee": "committee",
+});
+
+export const PERM_I18N_DESCRIPTIONS = Object.freeze({
+  ALLOW_WRITES: Object.freeze({
+    zh: "允许写入、编辑、应用补丁及复制/移动/删除工作区文件（write_file / edit_file / apply_patch / transfer_file）",
+    en: "Allow creating, editing, patching, copying, moving, or deleting workspace files (write_file / edit_file / apply_patch / transfer_file)",
+    ja: "ワークスペース内のファイル書込・編集・パッチ適用・転送/削除を許可（write_file / edit_file / apply_patch / transfer_file）",
+  }),
+  ALLOW_SHELL: Object.freeze({
+    zh: "允许在授权目录内执行终端命令与脚本（run_shell / run_command / run_powershell）",
+    en: "Allow running shell scripts and commands inside authorized roots (run_shell / run_command / run_powershell)",
+    ja: "許可ルート内でのシェル・コマンド・PowerShell 実行を許可（run_shell / run_command / run_powershell）",
+  }),
+  ALLOW_SCREENSHOT: Object.freeze({
+    zh: "允许截取当前本机屏幕画面并返回 PNG 图像（take_screenshot）",
+    en: "Allow capturing the local desktop screen as PNG images (take_screenshot)",
+    ja: "ローカル画面のスクリーンショット取得を許可（take_screenshot）",
+  }),
+  ALLOW_OPEN: Object.freeze({
+    zh: "允许调用系统默认程序打开网页链接、文件或本机应用（open_target）",
+    en: "Allow opening URLs, local paths, or applications via OS defaults (open_target)",
+    ja: "OS 既定ハンドラで URL・ファイル・アプリを開く操作を許可（open_target）",
+  }),
+  ALLOW_GUI: Object.freeze({
+    zh: "允许无焦点后台读取桌面 UI 树并操控桌面控件或键鼠（desktop_inspect / desktop_act）",
+    en: "Allow background accessibility UI inspection and desktop/input control (desktop_inspect / desktop_act)",
+    ja: "非フォーカスでの画面要素解析とデスクトップ/入力操作を許可（desktop_inspect / desktop_act）",
+  }),
+  ALLOW_APPLESCRIPT: Object.freeze({
+    zh: "允许在 macOS 上执行 AppleScript 控制本地应用（run_applescript）",
+    en: "Allow executing AppleScript automation on macOS (run_applescript)",
+    ja: "macOS 上で AppleScript によるアプリ自動操作を許可（run_applescript）",
+  }),
+  ALLOW_AGENTS: Object.freeze({
+    zh: "允许发现本机智能体、派发跨引擎任务与跨会话通知（agent_list / agent_project / agent_dispatch / agent_notify）",
+    en: "Allow local agent discovery, cross-engine task dispatch, and cross-session messaging (agent_list / agent_project / agent_dispatch / agent_notify)",
+    ja: "ローカルエージェント検索・タスク委任・セッション間通知を許可（agent_list / agent_project / agent_dispatch / agent_notify）",
+  }),
+});
+
+const PERM_SHORT_KEY_MAP = Object.freeze({
+  writes: "ALLOW_WRITES",
+  shell: "ALLOW_SHELL",
+  screenshot: "ALLOW_SCREENSHOT",
+  open: "ALLOW_OPEN",
+  gui: "ALLOW_GUI",
+  applescript: "ALLOW_APPLESCRIPT",
+  agents: "ALLOW_AGENTS",
+});
+
 const ZH_COPY = Object.freeze({
   langCode: "zh",
   brand: {
@@ -164,7 +757,7 @@ const ZH_COPY = Object.freeze({
     gemini: "Gemini CLI",
     "gemini-config": "Gemini",
     workbuddy: "WorkBuddy",
-    cursor: "Cursor",
+    cursor: "Grok Build / Cursor",
     windsurf: "Windsurf",
     zcode: "ZCode",
     kimi: "Kimi",
@@ -310,6 +903,8 @@ const ZH_COPY = Object.freeze({
     retryDetail: "重试",
     expandAllLines: "展开全部（{n} 行）",
     collapseLines: "收起",
+    expandUserMessage: "展开全文",
+    collapseUserMessage: "收起",
     previewImageBtn: "预览",
     openFileTitle: "点击在右侧面板打开预览",
     exitOk: "退出码 0",
@@ -335,6 +930,31 @@ const ZH_COPY = Object.freeze({
     permissionRejectOnce: "拒绝",
     permissionCancel: "取消本轮",
     permissionFailed: "权限审批失败",
+    agAllowOnce: "仅本次允许",
+    agAllowConversation: "本会话始终允许",
+    agAllowAlways: "始终允许",
+    agDeny: "拒绝",
+    agDenyPlaceholder: "可选：告诉智能体改做什么（点击拒绝时附带）",
+    agPermTitle: "本地权限",
+    agPermRequestReview: "逐项审批",
+    agPermDefault: "默认",
+    agPermAuto: "自动",
+    agPermTurbo: "全自动",
+    agPermUpdated: "已切换 Antigravity 权限档位：{preset}",
+    agPermFailed: "切换权限档位失败",
+    planApprove: "批准计划并执行",
+    planReject: "要求修改计划",
+    permModeDefault: "默认",
+    permModeAcceptEdits: "自动编辑",
+    permModePlan: "计划模式",
+    permModeBypass: "全自动",
+    permModeUntrusted: "仅建议",
+    permModeOnRequest: "按需确认",
+    permModeOnFailure: "自动编辑",
+    permModeNever: "全自动",
+    permModeUpdated: "已切换权限模式：{preset}",
+    permModeFailed: "切换权限模式失败",
+    askCustomPlaceholder: "可选：输入其他说明或自定义回复",
     askCardTitle: "等待你的确认",
     askSingleHint: "单选",
     askMultiHint: "可多选",
@@ -510,7 +1130,7 @@ const ZH_COPY = Object.freeze({
       dsh: "请先安装 DeepSeek Harness（DSH）桌面端，或将其 CLI 目录加入 PATH。",
       antigravity: "请先安装并启动 Antigravity 桌面端（或安装 agy CLI）。",
       workbuddy: "请先安装并打开 WorkBuddy / CodeBuddy 桌面端。",
-      cursor: "请先安装并打开 Cursor 桌面端。",
+      cursor: "请先安装并打开 Cursor / Grok Build 桌面端。",
       windsurf: "请先安装并打开 Windsurf 桌面端。",
       trae: "请先安装并打开 Trae 桌面端。",
       qoder: "请先安装 Qoder 桌面端或 Qoder CLI。",
@@ -625,17 +1245,26 @@ const ZH_COPY = Object.freeze({
     skillPickerTitle: "快捷能力与本地技能",
     skillSearchPlaceholder: "搜索快捷能力或技能...",
     skillEmpty: "暂无可用本地技能",
+    skillOverflowHint: "另有 {n} 项（输入关键词筛选）",
     capabilitiesTitle: "平台快捷能力",
     skillsSectionTitle: "本地技能",
     capWebSearch: "联网搜索",
+    capWebSearchDesc: "实时检索公开网页与最新文档佐证回答",
     capImageGen: "图像生成",
+    capImageGenDesc: "按需求生成或编辑配图与界面草图",
     capCodeReview: "代码审查",
+    capCodeReviewDesc: "重点排查缺陷、边界风险与回归问题",
     capPlanMode: "深度规划",
+    capPlanModeDesc: "先拆解目标与分步方案，确认后再改代码",
     capBrowserTask: "浏览器操作",
+    capBrowserTaskDesc: "操控浏览器验证页面交互、表单与真实界面",
     presetsTitle: "协作预设",
     presetHandoff: "交接 /handoff",
+    presetHandoffDesc: "整理当前进度与关键文件，无缝交接给另一模型或新会话继续执行",
     presetAdvisor: "顾问 /advisor",
+    presetAdvisorDesc: "基于真实代码库给出只读架构复核与风险建议，不修改任何文件",
     presetCommittee: "会审 /committee",
+    presetCommitteeDesc: "多视角深挖根因并综合反方意见形成只读共识方案，不修改文件",
     closePopover: "收起",
     goalBtn: "GOAL",
     goalTitle: "开启标准目标模式：持续推进直到目标完成并验证",
@@ -690,6 +1319,18 @@ const ZH_COPY = Object.freeze({
     filesReadOnly: "未开启文件写入权限，当前仅只读预览",
     filesDownload: "下载文件",
     filesLargeHint: "文件较大，建议直接下载到本地查看",
+    filesSliceRange: "L{start}–L{end} / {total} 行",
+    filesSliceRangeApprox: "L{start}–L{end} · {size}",
+    filesLoadAbove: "向上加载 {step} 行（上方还有 {remain} 行）",
+    filesLoadBelow: "向下加载 {step} 行（下方还有 {remain} 行）",
+    filesLoadBelowMore: "向下加载 {step} 行",
+    filesLoadingSlice: "正在加载片段...",
+    filesExpandFull: "展开全文",
+    filesDownloadFull: "下载全文",
+    filesJumpPlaceholder: "行号",
+    filesJumpGo: "跳转",
+    filesJumpTitle: "跳转到指定行",
+    filesLineTruncatedHint: "超长单行已截断",
     filesBinaryHint: "二进制文件不支持文本预览，可直接下载",
     filesLoading: "加载中...",
     filesViewOriginal: "查看原图",
@@ -1005,6 +1646,62 @@ const ZH_COPY = Object.freeze({
       handoffSuccessToast: "已带上下文切换至 {target}",
       handoffContextBadge: "已附带前序上下文",
       handoffClearBtn: "取消跨软件切换",
+    },
+  },
+  share: {
+    btn: "分享",
+    modalKicker: "SYS // SHARE",
+    modalTitle: "公开只读分享",
+    disabledHint: "桌面端已关闭“公开只读分享”总开关",
+    modeLabel: "同步方式",
+    modeSnapshot: "静态快照",
+    modeLive: "实时同步",
+    ttlLabel: "有效期",
+    ttl3d: "3 天",
+    ttl7d: "7 天",
+    ttl30d: "30 天",
+    ttlNever: "永久",
+    allowDownloadLabel: "允许下载产物",
+    createBtn: "生成分享链接",
+    creatingBtn: "正在生成...",
+    copyLinkBtn: "复制链接",
+    copiedToast: "分享链接已复制",
+    openLinkBtn: "新标签预览",
+    updateSnapshotBtn: "更新快照",
+    updatingBtn: "更新中...",
+    updatedToast: "分享快照已更新",
+    exportHtmlBtn: "导出离线 HTML",
+    revokeBtn: "撤销链接",
+    revokedToast: "分享链接已撤销",
+    createdToast: "只读分享链接已生成",
+    activeBadge: "已生效",
+    linkLabel: "公开只读链接",
+    metaArtifacts: "{n} 个产物",
+    metaSnapshotSize: "快照 {size} / 10 MB",
+    metaExpires: "有效期至 {time}",
+    metaNeverExpires: "长期有效",
+    readonlyBadge: "只读分享",
+    liveBadge: "实时同步 · 只读",
+    archivedBadge: "原会话已归档 · 最后快照",
+    artifactsBtn: "产物",
+    noArtifacts: "本会话暂无可预览产物",
+    downloadBtn: "下载",
+    closeBtn: "关闭",
+    themeBtn: "切换主题",
+    unavailableArtifact: "该产物超出 10 MB 快照总限额，且原文件已移动或删除。",
+    downloadDisabled: "此分享已限制为仅在线预览",
+    redactedFooter: "只读分享视图 · 命令细节与本机路径已隐去",
+    thoughtSummary: "思考过程",
+    stepsDoneTpl: "执行了 {n} 步操作",
+    stepsRunning: "正在处理",
+    actions: {
+      shell: "执行命令",
+      read: "读取文件",
+      edit: "修改文件",
+      search: "检索内容",
+      web: "访问网页",
+      agent: "协同处理",
+      tool: "调用工具",
     },
   },
   desktop: {
@@ -1411,6 +2108,12 @@ const ZH_COPY = Object.freeze({
       secMaintenance: "维护与卸载",
       fixedKeyLabel: "固定连接密钥",
       fixedKeyPlaceholder: "输入 8 位以上密钥",
+      publicShareLabel: "公开只读分享",
+      publicShareActive: "生效中的分享链接",
+      publicShareRevokeAll: "全部作废",
+      publicShareOnToast: "已开启公开只读分享",
+      publicShareOffToast: "已关闭公开只读分享，所有链接立即失效",
+      publicShareRevokedToast: "已作废 {n} 条分享链接",
       cfDomainLabel: "自有域名绑定",
       cfAuthorized: "已授权",
       cfUnauthorized: "未授权",
@@ -1741,6 +2444,7 @@ const ZH_COPY = Object.freeze({
       expose_port: "端口映射",
       localmcp_info: "信息与更新",
       agent_list: "查看智能体",
+      agent_project: "管理项目",
       agent_register: "注册智能体",
       agent_dispatch: "派发任务",
       agent_result: "查询回执",
@@ -1845,7 +2549,7 @@ const EN_COPY = Object.freeze({
     gemini: "Gemini CLI",
     "gemini-config": "Gemini",
     workbuddy: "WorkBuddy",
-    cursor: "Cursor",
+    cursor: "Grok Build / Cursor",
     windsurf: "Windsurf",
     zcode: "ZCode",
     kimi: "Kimi",
@@ -1991,6 +2695,8 @@ const EN_COPY = Object.freeze({
     retryDetail: "Retry",
     expandAllLines: "Expand all ({n} lines)",
     collapseLines: "Collapse",
+    expandUserMessage: "Show more",
+    collapseUserMessage: "Show less",
     previewImageBtn: "Preview",
     openFileTitle: "Open in workspace panel",
     exitOk: "exit 0",
@@ -2016,6 +2722,31 @@ const EN_COPY = Object.freeze({
     permissionRejectOnce: "Reject",
     permissionCancel: "Cancel Turn",
     permissionFailed: "Permission response failed",
+    agAllowOnce: "Yes, allow this time",
+    agAllowConversation: "Always in conversation",
+    agAllowAlways: "Yes, always allow",
+    agDeny: "No",
+    agDenyPlaceholder: "Optional: tell the agent what to do instead",
+    agPermTitle: "Local Permissions",
+    agPermRequestReview: "Request Review",
+    agPermDefault: "Default",
+    agPermAuto: "Auto",
+    agPermTurbo: "Turbo",
+    agPermUpdated: "Antigravity permission preset set to {preset}",
+    agPermFailed: "Failed to update permission preset",
+    planApprove: "Approve Plan",
+    planReject: "Request Changes",
+    permModeDefault: "Default",
+    permModeAcceptEdits: "Auto Edit",
+    permModePlan: "Plan",
+    permModeBypass: "Full Auto",
+    permModeUntrusted: "Suggest",
+    permModeOnRequest: "On Request",
+    permModeOnFailure: "Auto Edit",
+    permModeNever: "Full Auto",
+    permModeUpdated: "Permission mode set to {preset}",
+    permModeFailed: "Failed to update permission mode",
+    askCustomPlaceholder: "Optional: type a custom answer or note",
     askCardTitle: "Awaiting Your Input",
     askSingleHint: "Single choice",
     askMultiHint: "Multi-select",
@@ -2191,7 +2922,7 @@ const EN_COPY = Object.freeze({
       dsh: "Install DeepSeek Harness (DSH) desktop app or add its CLI directory to PATH.",
       antigravity: "Install and launch Antigravity desktop app (or install agy CLI).",
       workbuddy: "Install and open WorkBuddy / CodeBuddy desktop app.",
-      cursor: "Install and open Cursor desktop app.",
+      cursor: "Install and open Cursor / Grok Build desktop app.",
       windsurf: "Install and open Windsurf desktop app.",
       trae: "Install and open Trae desktop app.",
       qoder: "Install Qoder desktop app or Qoder CLI.",
@@ -2306,17 +3037,26 @@ const EN_COPY = Object.freeze({
     skillPickerTitle: "Capabilities & Skills",
     skillSearchPlaceholder: "Search capabilities & skills...",
     skillEmpty: "No local skills found",
+    skillOverflowHint: "+{n} more (type to filter)",
     capabilitiesTitle: "Quick Capabilities",
     skillsSectionTitle: "Local Skills",
     capWebSearch: "Web Search",
+    capWebSearchDesc: "Search the live web and latest docs to verify answers",
     capImageGen: "Image Gen",
+    capImageGenDesc: "Generate or edit images, mockups, and visual assets",
     capCodeReview: "Code Review",
+    capCodeReviewDesc: "Audit diffs for bugs, edge cases, and regressions",
     capPlanMode: "Deep Plan",
+    capPlanModeDesc: "Break down goals and step-by-step plans before editing",
     capBrowserTask: "Browser",
+    capBrowserTaskDesc: "Drive a browser to inspect live pages, forms, and UI state",
     presetsTitle: "Workflow Presets",
     presetHandoff: "Handoff /handoff",
+    presetHandoffDesc: "Package current progress and relevant files to hand off seamlessly to another engine or fresh thread",
     presetAdvisor: "Advisor /advisor",
+    presetAdvisorDesc: "Give an independent read-only architectural second opinion on workspace files without editing code",
     presetCommittee: "Committee /committee",
+    presetCommitteeDesc: "Perform multi-perspective root-cause analysis and consensus planning in read-only mode",
     closePopover: "Close",
     goalBtn: "GOAL",
     goalTitle: "Enable standard Goal mode: execute thoroughly until verified",
@@ -2371,6 +3111,18 @@ const EN_COPY = Object.freeze({
     filesReadOnly: "File Writes disabled on Desktop (read-only preview)",
     filesDownload: "Download File",
     filesLargeHint: "File is too large for inline preview; download to inspect locally",
+    filesSliceRange: "L{start}–L{end} / {total} lines",
+    filesSliceRangeApprox: "L{start}–L{end} · {size}",
+    filesLoadAbove: "Load {step} lines above ({remain} left)",
+    filesLoadBelow: "Load {step} lines below ({remain} left)",
+    filesLoadBelowMore: "Load {step} more lines",
+    filesLoadingSlice: "Loading slice...",
+    filesExpandFull: "Full File",
+    filesDownloadFull: "Download Full",
+    filesJumpPlaceholder: "Line",
+    filesJumpGo: "Go",
+    filesJumpTitle: "Jump to line",
+    filesLineTruncatedHint: "Long lines truncated",
     filesBinaryHint: "Binary file cannot be previewed as text; download directly",
     filesLoading: "Loading...",
     filesViewOriginal: "View Original",
@@ -2686,6 +3438,62 @@ const EN_COPY = Object.freeze({
       handoffSuccessToast: "Handed off to {target}",
       handoffContextBadge: "Prior context attached",
       handoffClearBtn: "Cancel engine switch",
+    },
+  },
+  share: {
+    btn: "Share",
+    modalKicker: "SYS // SHARE",
+    modalTitle: "Public Read-Only Share",
+    disabledHint: "Public read-only sharing is turned off in Desktop Settings",
+    modeLabel: "Sync Mode",
+    modeSnapshot: "Snapshot",
+    modeLive: "Live Sync",
+    ttlLabel: "Expiration",
+    ttl3d: "3 Days",
+    ttl7d: "7 Days",
+    ttl30d: "30 Days",
+    ttlNever: "Never",
+    allowDownloadLabel: "Allow Artifact Downloads",
+    createBtn: "Create Share Link",
+    creatingBtn: "Creating...",
+    copyLinkBtn: "Copy Link",
+    copiedToast: "Share link copied",
+    openLinkBtn: "Preview",
+    updateSnapshotBtn: "Update Snapshot",
+    updatingBtn: "Updating...",
+    updatedToast: "Share snapshot updated",
+    exportHtmlBtn: "Export Offline HTML",
+    revokeBtn: "Revoke Link",
+    revokedToast: "Share link revoked",
+    createdToast: "Read-only share link created",
+    activeBadge: "ACTIVE",
+    linkLabel: "Public Read-Only Link",
+    metaArtifacts: "{n} artifacts",
+    metaSnapshotSize: "Snapshot {size} / 10 MB",
+    metaExpires: "Expires {time}",
+    metaNeverExpires: "No expiration",
+    readonlyBadge: "READ-ONLY",
+    liveBadge: "LIVE · READ-ONLY",
+    archivedBadge: "SOURCE ARCHIVED · LAST SNAPSHOT",
+    artifactsBtn: "Artifacts",
+    noArtifacts: "No previewable artifacts in this session",
+    downloadBtn: "Download",
+    closeBtn: "Close",
+    themeBtn: "Theme",
+    unavailableArtifact: "This artifact exceeded the 10 MB snapshot limit and the original file is unavailable.",
+    downloadDisabled: "Preview-only share",
+    redactedFooter: "Read-only share view · Commands and local paths redacted",
+    thoughtSummary: "Thought process",
+    stepsDoneTpl: "Completed {n} steps",
+    stepsRunning: "Working",
+    actions: {
+      shell: "Run command",
+      read: "Read file",
+      edit: "Edit file",
+      search: "Search",
+      web: "Browse web",
+      agent: "Agent task",
+      tool: "Use tool",
     },
   },
   desktop: {
@@ -3092,6 +3900,12 @@ const EN_COPY = Object.freeze({
       secMaintenance: "Maintenance & Uninstall",
       fixedKeyLabel: "Fixed Secret Key",
       fixedKeyPlaceholder: "8+ character key",
+      publicShareLabel: "Public Read-Only Share",
+      publicShareActive: "Active Share Links",
+      publicShareRevokeAll: "Revoke All",
+      publicShareOnToast: "Public read-only sharing enabled",
+      publicShareOffToast: "Public sharing disabled; all links blocked",
+      publicShareRevokedToast: "Revoked {n} share link(s)",
       cfDomainLabel: "Cloudflare Custom Domain",
       cfAuthorized: "Authorized",
       cfUnauthorized: "Not linked",
@@ -3422,6 +4236,7 @@ const EN_COPY = Object.freeze({
       expose_port: "Expose Port",
       localmcp_info: "LocalMCP Info",
       agent_list: "List Agents",
+      agent_project: "Manage Projects",
       agent_register: "Register Agent",
       agent_dispatch: "Dispatch Task",
       agent_result: "Task Result",
@@ -3526,7 +4341,7 @@ const JA_COPY = Object.freeze({
     gemini: "Gemini CLI",
     "gemini-config": "Gemini",
     workbuddy: "WorkBuddy",
-    cursor: "Cursor",
+    cursor: "Grok Build / Cursor",
     windsurf: "Windsurf",
     zcode: "ZCode",
     kimi: "Kimi",
@@ -3672,6 +4487,8 @@ const JA_COPY = Object.freeze({
     retryDetail: "再試行",
     expandAllLines: "すべて展開（{n} 行）",
     collapseLines: "折りたたむ",
+    expandUserMessage: "全文を表示",
+    collapseUserMessage: "折りたたむ",
     previewImageBtn: "プレビュー",
     openFileTitle: "右パネルでファイルを開く",
     exitOk: "exit 0",
@@ -3697,6 +4514,31 @@ const JA_COPY = Object.freeze({
     permissionRejectOnce: "拒否",
     permissionCancel: "キャンセル",
     permissionFailed: "権限承認に失敗しました",
+    agAllowOnce: "今回のみ許可",
+    agAllowConversation: "この会話では常に許可",
+    agAllowAlways: "常に許可",
+    agDeny: "拒否",
+    agDenyPlaceholder: "任意：代わりに実行してほしい指示を入力",
+    agPermTitle: "ローカル権限",
+    agPermRequestReview: "毎回確認",
+    agPermDefault: "標準",
+    agPermAuto: "自動",
+    agPermTurbo: "フル自動",
+    agPermUpdated: "Antigravity 権限モードを「{preset}」に変更しました",
+    agPermFailed: "権限モードの更新に失敗しました",
+    planApprove: "計画を承認して実行",
+    planReject: "計画の修正を依頼",
+    permModeDefault: "標準",
+    permModeAcceptEdits: "自動編集",
+    permModePlan: "計画モード",
+    permModeBypass: "フル自動",
+    permModeUntrusted: "提案のみ",
+    permModeOnRequest: "必要時確認",
+    permModeOnFailure: "自動編集",
+    permModeNever: "フル自動",
+    permModeUpdated: "権限モードを「{preset}」に変更しました",
+    permModeFailed: "権限モードの更新に失敗しました",
+    askCustomPlaceholder: "任意：自由入力・補足を入力",
     askCardTitle: "確認待ち",
     askSingleHint: "単一選択",
     askMultiHint: "複数選択可",
@@ -3872,7 +4714,7 @@ const JA_COPY = Object.freeze({
       dsh: "DeepSeek Harness (DSH) デスクトップ版を導入するか、CLI パスを通してください。",
       antigravity: "Antigravity デスクトップ版を起動するか、agy CLI を導入してください。",
       workbuddy: "WorkBuddy / CodeBuddy デスクトップ版を導入して開いてください。",
-      cursor: "Cursor デスクトップ版を導入して開いてください。",
+      cursor: "Cursor / Grok Build デスクトップ版を導入して開いてください。",
       windsurf: "Windsurf デスクトップ版を導入して開いてください。",
       trae: "Trae デスクトップ版を導入して開いてください。",
       qoder: "Qoder デスクトップ版または Qoder CLI を導入してください。",
@@ -3987,17 +4829,26 @@ const JA_COPY = Object.freeze({
     skillPickerTitle: "クイック機能・スキル",
     skillSearchPlaceholder: "機能やスキルを検索...",
     skillEmpty: "利用可能なスキルがありません",
+    skillOverflowHint: "他 {n} 件（キーワードで絞り込み）",
     capabilitiesTitle: "プラットフォーム機能",
     skillsSectionTitle: "ローカルスキル",
     capWebSearch: "Web検索",
+    capWebSearchDesc: "最新の Web 情報や公式ドキュメントを検索して回答に反映",
     capImageGen: "画像生成",
+    capImageGenDesc: "指示に沿って画像や UI モックを生成・編集",
     capCodeReview: "コードレビュー",
+    capCodeReviewDesc: "差分から不具合・エッジケース・回帰リスクを重点点検",
     capPlanMode: "詳細計画",
+    capPlanModeDesc: "編集前に目標と実行手順を整理してから実装",
     capBrowserTask: "ブラウザ操作",
+    capBrowserTaskDesc: "実ブラウザで画面表示・フォーム・動作を検証",
     presetsTitle: "協調プリセット",
     presetHandoff: "引き継ぎ /handoff",
+    presetHandoffDesc: "現在の進捗と関連ファイルをまとめ、別のモデルや新規スレッドへ引き継ぎます",
     presetAdvisor: "アドバイザー /advisor",
+    presetAdvisorDesc: "コードを変更せず、実ファイルに基づき独立した設計レビューとリスク助言を行います",
     presetCommittee: "委員会 /committee",
+    presetCommitteeDesc: "多角的な原因分析と反論検証を行い、読み取り専用で合意案をまとめます",
     closePopover: "閉じる",
     goalBtn: "GOAL",
     goalTitle: "標準 Goal モード：完了・検証まで継続して実行",
@@ -4052,6 +4903,18 @@ const JA_COPY = Object.freeze({
     filesReadOnly: "ファイル書込が無効のため読み取り専用です",
     filesDownload: "ダウンロード",
     filesLargeHint: "サイズが大きいため、ダウンロードしてご確認ください",
+    filesSliceRange: "L{start}–L{end} / {total} 行",
+    filesSliceRangeApprox: "L{start}–L{end} · {size}",
+    filesLoadAbove: "上へ {step} 行読込（残り {remain} 行）",
+    filesLoadBelow: "下へ {step} 行読込（残り {remain} 行）",
+    filesLoadBelowMore: "下へ {step} 行読込",
+    filesLoadingSlice: "読込中...",
+    filesExpandFull: "全文表示",
+    filesDownloadFull: "全文保存",
+    filesJumpPlaceholder: "行番号",
+    filesJumpGo: "移動",
+    filesJumpTitle: "指定行へ移動",
+    filesLineTruncatedHint: "長い行を省略",
     filesBinaryHint: "バイナリファイルはテキスト表示できません。ダウンロードしてください",
     filesLoading: "読み込み中...",
     filesViewOriginal: "原画像を見る",
@@ -4367,6 +5230,62 @@ const JA_COPY = Object.freeze({
       handoffSuccessToast: "{target} へ引き継ぎました",
       handoffContextBadge: "前履歴添付済み",
       handoffClearBtn: "切替解除",
+    },
+  },
+  share: {
+    btn: "共有",
+    modalKicker: "SYS // SHARE",
+    modalTitle: "公開閲覧共有",
+    disabledHint: "デスクトップ設定で「公開閲覧共有」がオフになっています",
+    modeLabel: "同期モード",
+    modeSnapshot: "スナップショット",
+    modeLive: "リアルタイム同期",
+    ttlLabel: "有効期限",
+    ttl3d: "3日",
+    ttl7d: "7日",
+    ttl30d: "30日",
+    ttlNever: "無期限",
+    allowDownloadLabel: "成果物ダウンロード許可",
+    createBtn: "共有リンク作成",
+    creatingBtn: "作成中...",
+    copyLinkBtn: "リンクコピー",
+    copiedToast: "共有リンクをコピーしました",
+    openLinkBtn: "プレビュー",
+    updateSnapshotBtn: "スナップショット更新",
+    updatingBtn: "更新中...",
+    updatedToast: "スナップショットを更新しました",
+    exportHtmlBtn: "オフライン HTML 出力",
+    revokeBtn: "リンク取消",
+    revokedToast: "共有リンクを取り消しました",
+    createdToast: "閲覧専用リンクを作成しました",
+    activeBadge: "有効",
+    linkLabel: "公開閲覧リンク",
+    metaArtifacts: "成果物 {n} 件",
+    metaSnapshotSize: "保存 {size} / 10 MB",
+    metaExpires: "期限 {time}",
+    metaNeverExpires: "無期限",
+    readonlyBadge: "閲覧専用",
+    liveBadge: "リアルタイム · 閲覧専用",
+    archivedBadge: "元セッション終了 · 最終スナップショット",
+    artifactsBtn: "成果物",
+    noArtifacts: "プレビュー可能な成果物はありません",
+    downloadBtn: "ダウンロード",
+    closeBtn: "閉じる",
+    themeBtn: "テーマ切替",
+    unavailableArtifact: "10 MB 上限超過のため未保存で、元ファイルも利用できません。",
+    downloadDisabled: "プレビューのみ許可",
+    redactedFooter: "閲覧専用ページ · コマンド詳細とローカルパスは非表示",
+    thoughtSummary: "思考プロセス",
+    stepsDoneTpl: "{n} 件の操作を実行",
+    stepsRunning: "処理中",
+    actions: {
+      shell: "コマンド実行",
+      read: "ファイル読取",
+      edit: "ファイル編集",
+      search: "内容検索",
+      web: "Web参照",
+      agent: "エージェント連携",
+      tool: "ツール実行",
     },
   },
   desktop: {
@@ -4773,6 +5692,12 @@ const JA_COPY = Object.freeze({
       secMaintenance: "メンテナンスと削除",
       fixedKeyLabel: "固定接続キー",
       fixedKeyPlaceholder: "8文字以上のキー",
+      publicShareLabel: "公開閲覧共有",
+      publicShareActive: "有効な共有リンク",
+      publicShareRevokeAll: "すべて取消",
+      publicShareOnToast: "公開閲覧共有を有効にしました",
+      publicShareOffToast: "公開共有を無効化しました（全リンク停止）",
+      publicShareRevokedToast: "{n} 件の共有リンクを取り消しました",
       cfDomainLabel: "独自ドメイン連携",
       cfAuthorized: "認証済み",
       cfUnauthorized: "未認証",
@@ -5103,6 +6028,7 @@ const JA_COPY = Object.freeze({
       expose_port: "ポート公開",
       localmcp_info: "情報・更新",
       agent_list: "エージェント一覧",
+      agent_project: "プロジェクト管理",
       agent_register: "エージェント登録",
       agent_dispatch: "タスク送信",
       agent_result: "実行結果取得",
@@ -5195,6 +6121,9 @@ function resolveStatusEngineDisplay(activeCopy, engine, matchedName = "") {
   if (rawName) {
     const low = rawName.toLowerCase();
     if (low === "codebuddy") return activeCopy?.engines?.workbuddy || "CodeBuddy";
+    if (low === "grokbuild" || low === "grok-build" || low === "grok build") {
+      return activeCopy?.engines?.cursor || "Grok Build / Cursor";
+    }
     if (activeCopy?.engines?.[low]) return activeCopy.engines[low];
     return rawName;
   }
@@ -5537,4 +6466,123 @@ export function resolveAgentAvailabilityHint(row = {}, copyOrLocale = null) {
     return hints.readyAcp.replace("{cmd}", acpCommand);
   }
   return rawNext || acpCommand || "";
+}
+
+export function normalizeToolLookupId(rawName = "") {
+  const raw = String(rawName || "").trim();
+  if (!raw) return "";
+  const candidates = [];
+  const pushCandidate = (val) => {
+    const clean = String(val || "").trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    const snake = clean
+      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+      .replace(/[-\s]+/g, "_")
+      .toLowerCase();
+    candidates.push(lower, snake);
+  };
+  pushCandidate(raw);
+  if (raw.includes("__")) pushCandidate(raw.split("__").pop());
+  if (raw.includes(":")) pushCandidate(raw.split(":").pop());
+  if (raw.includes(".") && !raw.includes("/") && !raw.includes("\\")) {
+    pushCandidate(raw.split(".").pop());
+  }
+  const lowRaw = raw.toLowerCase();
+  if (lowRaw.startsWith("mcp_")) {
+    const parts = lowRaw.split("_").filter(Boolean);
+    for (let i = 1; i < parts.length; i += 1) {
+      candidates.push(parts.slice(i).join("_"));
+    }
+  }
+  for (const cand of candidates) {
+    if (TOOL_I18N_CATALOG[cand]) return cand;
+    const mapped = TOOL_NAME_ALIASES[cand];
+    if (mapped && TOOL_I18N_CATALOG[mapped]) return mapped;
+  }
+  return candidates[0] || "";
+}
+
+export function localizeToolMeta(rawToolName = "", copyOrLocale = null) {
+  const raw = String(rawToolName || "").trim();
+  if (!raw) return { id: "", raw: "", name: "", description: "", known: false };
+  const activeCopy = resolveCopyFromArg(copyOrLocale);
+  const lang = activeCopy?.langCode || "zh";
+  const id = normalizeToolLookupId(raw);
+  const entry = id ? TOOL_I18N_CATALOG[id] : null;
+  if (entry) {
+    const pair = entry[lang] || entry.en || entry.zh;
+    return {
+      id,
+      raw,
+      name: pair?.[0] || raw,
+      description: pair?.[1] || "",
+      known: true,
+    };
+  }
+  const fallbackName = activeCopy?.desktop?.toolNames?.[raw] || activeCopy?.desktop?.toolNames?.[id] || raw;
+  return {
+    id: id || raw.toLowerCase(),
+    raw,
+    name: fallbackName,
+    description: "",
+    known: fallbackName !== raw,
+  };
+}
+
+export function localizeCommandOrSkillMeta(rawName = "", fallbackDesc = "", copyOrLocale = null) {
+  const raw = String(rawName || "").trim();
+  const cleanFallback = String(fallbackDesc || "").trim();
+  if (!raw) return { id: "", raw: "", label: "", description: cleanFallback, localized: false };
+  const activeCopy = resolveCopyFromArg(copyOrLocale);
+  const lang = activeCopy?.langCode || "zh";
+  const stripped = raw
+    .replace(/^[/|$@]+/, "")
+    .replace(/^skill:/i, "")
+    .trim()
+    .toLowerCase();
+  const canonical = COMMAND_NAME_ALIASES[stripped] || stripped;
+  const cmdEntry = COMMAND_I18N_CATALOG[canonical];
+  if (cmdEntry) {
+    const pair = cmdEntry[lang] || cmdEntry.en || cmdEntry.zh;
+    return {
+      id: canonical,
+      raw,
+      label: pair?.[0] || raw,
+      description: pair?.[1] || cleanFallback,
+      localized: true,
+    };
+  }
+  const toolId = normalizeToolLookupId(stripped);
+  const toolEntry = toolId ? TOOL_I18N_CATALOG[toolId] : null;
+  if (toolEntry) {
+    const pair = toolEntry[lang] || toolEntry.en || toolEntry.zh;
+    return {
+      id: toolId,
+      raw,
+      label: pair?.[0] || raw,
+      description: pair?.[1] || cleanFallback,
+      localized: true,
+    };
+  }
+  return {
+    id: stripped,
+    raw,
+    label: raw,
+    description: cleanFallback,
+    localized: false,
+  };
+}
+
+export function localizePermDescription(permKey = "", copyOrLocale = null) {
+  const raw = String(permKey || "").trim();
+  if (!raw) return "";
+  const activeCopy = resolveCopyFromArg(copyOrLocale);
+  const lang = activeCopy?.langCode || "zh";
+  const canonical = PERM_I18N_DESCRIPTIONS[raw]
+    ? raw
+    : PERM_SHORT_KEY_MAP[raw.toLowerCase()] || raw.toUpperCase();
+  const entry = PERM_I18N_DESCRIPTIONS[canonical];
+  if (!entry) return "";
+  return entry[lang] || entry.en || entry.zh || "";
 }

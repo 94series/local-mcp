@@ -1355,7 +1355,7 @@ $bitmap.Dispose()
         auth.requireCapability("ALLOW_OPEN", config.state.allowOpen, args.control_pin, authContext);
         const rawTarget = String(args.target || "").trim();
         if (!rawTarget) throw new Error("target is required.");
-        const isUrl = /^https?:\/\//i.test(rawTarget);
+        const isUrl = /^(?:https?|cursor|grok-build|vscode|antigravity|localmcp):\/\//i.test(rawTarget);
         const resolvedTarget = isUrl
           ? rawTarget
           : rawTarget.includes("/") || rawTarget.includes("\\") || rawTarget.startsWith(".") || rawTarget.startsWith("~")

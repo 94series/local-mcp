@@ -60,9 +60,25 @@ function detectMimeByExtOrMagic(filePath, buf) {
   return "image/png";
 }
 
+const CUSTOM_ICON_CACHE_TTL_MS = 10_000;
+const customIconCache = new Map();
+
 function resolveCustomIcon(state = {}, pathname = "/favicon.png") {
-  const candidates = [];
   const configured = String(state?.customIconPath || process.env.LOCAL_MCP_CUSTOM_ICON || "").trim();
+  const cacheKey = `${pathname}|${configured}`;
+  const now = Date.now();
+  const cached = customIconCache.get(cacheKey);
+  if (cached && now - cached.checkedAt < CUSTOM_ICON_CACHE_TTL_MS) {
+    if (!cached.filePath) return null;
+    try {
+      const st = statSync(cached.filePath);
+      if (st.isFile() && st.size === cached.size && st.mtimeMs === cached.mtimeMs) {
+        return cached.result;
+      }
+    } catch {}
+  }
+
+  const candidates = [];
   if (configured) candidates.push(configured);
   const homeDir = os.homedir();
   if (homeDir) {
@@ -93,11 +109,20 @@ function resolveCustomIcon(state = {}, pathname = "/favicon.png") {
       const st = statSync(filePath);
       if (!st.isFile() || st.size === 0 || st.size > MAX_CUSTOM_ICON_BYTES) continue;
       const buf = readFileSync(filePath);
-      return { buf, mime: detectMimeByExtOrMagic(filePath, buf) };
+      const result = { buf, mime: detectMimeByExtOrMagic(filePath, buf) };
+      customIconCache.set(cacheKey, {
+        checkedAt: now,
+        filePath,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        result,
+      });
+      return result;
     } catch {
       continue;
     }
   }
+  customIconCache.set(cacheKey, { checkedAt: now, filePath: "", size: 0, mtimeMs: 0, result: null });
   return null;
 }
 
@@ -133,19 +158,28 @@ export function handleFaviconRequest(req, res, url, state = {}) {
   }
   const { body, contentType } = resolveFaviconPayload(url.pathname, state);
   const etag = `"${createHash("sha256").update(body).digest("hex").slice(0, 16)}"`;
-  const headers = {
-    "content-type": contentType,
-    "content-length": String(body.length),
+  const baseHeaders = {
     etag,
-    "cache-control": "public, max-age=300, must-revalidate",
+    "cache-control": "public, max-age=3600, stale-while-revalidate=86400",
     "access-control-allow-origin": "*",
     "x-content-type-options": "nosniff",
   };
-  if (String(req.headers["if-none-match"] || "").trim() === etag) {
-    res.writeHead(304, headers).end();
+  const inm = String(req.headers["if-none-match"] || "").trim();
+  if (
+    inm &&
+    (inm === "*" ||
+      inm
+        .split(",")
+        .some((part) => part.trim().replace(/^W\//i, "") === etag))
+  ) {
+    res.writeHead(304, baseHeaders).end();
     return true;
   }
-  res.writeHead(200, headers);
+  res.writeHead(200, {
+    ...baseHeaders,
+    "content-type": contentType,
+    "content-length": String(body.length),
+  });
   if (req.method === "HEAD") {
     res.end();
   } else {

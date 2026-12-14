@@ -3456,7 +3456,7 @@ test("universal localmcp-mesh connector supports tools/schema/call/status, calle
     // Toggling ALLOW_GUI=false via updatePermission must auto-refresh managed SKILL.md
     await manager.discoverLocalTools({ autoSync: true, homedir: home });
     const syncOff = autoSyncMesh("", home, new Set(["codex"]), "zh", {
-      version: "0.2.4",
+      version: manager.appVersion,
       platform: process.platform,
       permissions: { ...manager.settings.permissions, ALLOW_GUI: false },
     });
@@ -3466,7 +3466,7 @@ test("universal localmcp-mesh connector supports tools/schema/call/status, calle
     // Restore full permissions & start real backend
     await manager.updatePermission("ALLOW_GUI", true);
     autoSyncMesh("", home, new Set(["codex"]), "zh", {
-      version: "0.2.4",
+      version: manager.appVersion,
       platform: process.platform,
       permissions: manager.settings.permissions,
     });

@@ -6,6 +6,7 @@ import { listArmedEngineSessions, readArmedEngineSession } from "../../agents/zc
 import { isPlaceholderModelName } from "../copy.js";
 import {
   enrichToolStepWithOutput,
+  extractAskQuestionsPayload,
   extractCollabHintsFromCall,
   parseInboundCollabHeader,
 } from "../tool-normalizer.js";
@@ -45,6 +46,8 @@ function createClaudeState({ filePath, sessionId, needFull = false, collabCtx = 
     toolMap: new Map(),
     outboundCollabHints: [],
     seenOutRefs: new Set(),
+    pendingAskCall: null,
+    pendingPlanCall: null,
   };
 }
 
@@ -65,7 +68,7 @@ function processClaudeLine(line, state, isTailOrFull = true) {
   const time = obj.timestamp || "";
   if (obj.type === "user" && obj.message) {
     const content = obj.message.content;
-    if (Array.isArray(content) && state.needFull) {
+    if (Array.isArray(content)) {
       for (const c of content) {
         const isResultBlock =
           c?.type === "tool_result" ||
@@ -77,14 +80,22 @@ function processClaudeLine(line, state, isTailOrFull = true) {
           (typeof c?.type === "string" && /(?:tool_result|call_output)$/i.test(c.type));
         const refId = String(c?.tool_use_id || c?.call_id || "");
         if (isResultBlock && refId) {
-          const target = state.toolMap.get(refId);
-          if (target) {
-            const rawOut = c.content ?? c.output ?? c.result ?? "";
-            const outStr = extractContentText(rawOut) || (typeof rawOut === "string" ? rawOut : JSON.stringify(rawOut));
-            enrichToolStepWithOutput(target, outStr, {
-              isError: Boolean(c.is_error || c.error),
-              sanitize: sanitizeSensitiveText,
-            });
+          if (state.pendingAskCall && state.pendingAskCall.id === refId) {
+            state.pendingAskCall = null;
+          }
+          if (state.pendingPlanCall && state.pendingPlanCall.id === refId) {
+            state.pendingPlanCall = null;
+          }
+          if (state.needFull) {
+            const target = state.toolMap.get(refId);
+            if (target) {
+              const rawOut = c.content ?? c.output ?? c.result ?? "";
+              const outStr = extractContentText(rawOut) || (typeof rawOut === "string" ? rawOut : JSON.stringify(rawOut));
+              enrichToolStepWithOutput(target, outStr, {
+                isError: Boolean(c.is_error || c.error),
+                sanitize: sanitizeSensitiveText,
+              });
+            }
           }
         }
       }
@@ -103,6 +114,8 @@ function processClaudeLine(line, state, isTailOrFull = true) {
       const txt = stripInjectedXml(extractContentText(content));
       if (txt) {
         state.lastTurnRole = "user";
+        state.pendingAskCall = null;
+        state.pendingPlanCall = null;
         state.preview = txt.replace(/\s+/g, " ").slice(0, 140);
         if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(txt);
         if (state.needFull) state.rawItems.push({ kind: "user", text: txt, time });
@@ -137,6 +150,13 @@ function processClaudeLine(line, state, isTailOrFull = true) {
         } else if (isClaudeToolUseBlock(block)) {
           const toolName = block.name || block.tool_name || block.function?.name || block.type || "tool";
           const toolArgs = block.input ?? block.arguments ?? block.args ?? block.function?.arguments ?? {};
+          const lowTool = String(toolName).trim().toLowerCase();
+          const callId = String(block.id || block.call_id || "").trim();
+          if (lowTool === "askuserquestion" || lowTool === "ask_user_question" || lowTool === "ask_question") {
+            state.pendingAskCall = { id: callId, name: toolName, args: toolArgs, time };
+          } else if (lowTool === "exitplanmode" || lowTool === "exit_plan_mode") {
+            state.pendingPlanCall = { id: callId, name: toolName, args: toolArgs, time };
+          }
           state.lastTurnRole = "tool_use";
           if (state.outboundCollabHints.length < 12) {
             for (const cHint of extractCollabHintsFromCall(toolName, toolArgs)) {
@@ -190,17 +210,48 @@ function processClaudeLine(line, state, isTailOrFull = true) {
 
 function resolveClaudeStatus(state, mtimeMs) {
   const ageMs = Date.now() - mtimeMs;
-  const claudeTerminalDone = state.lastTurnRole === "assistant";
-  const status =
-    ageMs < ACTIVE_MTIME_WINDOW_MS && (state.lastTurnRole === "user" || state.lastTurnRole === "tool_use")
-      ? "running"
-      : "ready";
-  return { status, claudeTerminalDone };
+  const claudeTerminalDone = state.lastTurnRole === "assistant" && !state.pendingAskCall && !state.pendingPlanCall;
+  let status = "ready";
+  let pendingQuestion = null;
+  let pendingPermission = null;
+
+  if (state.pendingAskCall && ageMs < 86_400_000) {
+    const parsedAsk = extractAskQuestionsPayload(state.pendingAskCall.args, {
+      sanitize: sanitizeSensitiveText,
+    });
+    if (parsedAsk && parsedAsk.questions.length > 0) {
+      status = "waiting";
+      pendingQuestion = {
+        engine: "claude",
+        toolName: state.pendingAskCall.name || "AskUserQuestion",
+        stepId: state.pendingAskCall.id || "",
+        time: state.pendingAskCall.time || "",
+        questions: parsedAsk.questions,
+      };
+    }
+  } else if (state.pendingPlanCall && ageMs < 86_400_000) {
+    status = "waiting";
+    pendingPermission = {
+      engine: "claude",
+      requestId: `claude_plan:${state.pendingPlanCall.id || state.sessionId}`,
+      interactionType: "plan_approval",
+      kind: "plan_approval",
+      title: "Approve plan and start execution?",
+      allowDenyInstruction: true,
+      options: [
+        { optionId: "allow_once", kind: "allow_once", allow: true, labelKey: "planApprove", name: "Approve Plan" },
+        { optionId: "deny", kind: "reject_once", allow: false, labelKey: "planReject", name: "Request Changes" },
+      ],
+    };
+  } else if (ageMs < ACTIVE_MTIME_WINDOW_MS && (state.lastTurnRole === "user" || state.lastTurnRole === "tool_use")) {
+    status = "running";
+  }
+  return { status, claudeTerminalDone, pendingQuestion, pendingPermission };
 }
 
 function finalizeClaudeState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
   const fullId = `claude:${state.sessionId}`;
-  const { status, claudeTerminalDone } = resolveClaudeStatus(state, mtimeMs);
+  const { status, claudeTerminalDone, pendingQuestion, pendingPermission } = resolveClaudeStatus(state, mtimeMs);
   const title =
     summarizeTitle(state.customTitle) ||
     state.firstPrompt ||
@@ -248,6 +299,8 @@ function finalizeClaudeState(state, { mtimeMs, size = 0, foldedTimeline } = {}) 
           })
       : undefined,
     extra: {
+      ...(pendingQuestion ? { pendingQuestion } : {}),
+      ...(pendingPermission ? { pendingPermission } : {}),
       ...(claudeTerminalDone ? { _logTerminalDone: true } : {}),
       ...(state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
       ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),

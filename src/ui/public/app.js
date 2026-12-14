@@ -18,6 +18,10 @@ import {
   triggerMobileHapticTick,
 } from "/assets/mobile-bridge.js";
 import {
+  getUserMessageCollapseKey,
+  shouldCollapseUserMessage,
+} from "/assets/user-message-collapse.js";
+import {
   ANDROID_EDGE_GUARD_PX,
   ANDROID_PREVIEW_APK_URL,
   buildOpenInAppDeepLink,
@@ -47,11 +51,14 @@ import {
   formatQuotaResetLocalized,
   getUiCopy,
   isPlaceholderModelName,
+  localizeCommandOrSkillMeta,
+  localizePermDescription,
   localizePlanType,
   localizeQuotaBucketLabel,
   localizeQuotaGroupName,
   localizeQuotaWindowLabel,
   localizeRuntimeStatusText,
+  localizeToolMeta,
   resolveAgentAvailabilityHint,
   resolveTimelineEmptyHint,
   resolveUiLocale,
@@ -207,6 +214,7 @@ const ICONS = {
   question: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`,
   tool: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`,
   chevronDown: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="6 9 12 15 18 9"></polyline></svg>`,
+  chevronUp: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="18 15 12 9 6 15"></polyline></svg>`,
   panelRight: `<svg width="15" height="15" ${ICON_ATTR}><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="15" y1="4" x2="15" y2="20"></line></svg>`,
   folder: `<svg width="14" height="14" ${ICON_ATTR}><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`,
   gitBranch: `<svg width="14" height="14" ${ICON_ATTR}><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>`,
@@ -242,6 +250,8 @@ const ICONS = {
   users: `<svg width="15" height="15" ${ICON_ATTR}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>`,
   zap: `<svg width="15" height="15" ${ICON_ATTR}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>`,
   user: `<svg width="15" height="15" ${ICON_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
+  share: `<svg width="15" height="15" ${ICON_ATTR}><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>`,
+  externalLink: `<svg width="14" height="14" ${ICON_ATTR}><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -636,6 +646,7 @@ const state = {
   isLoopback: null,
   allowedRoots: [],
   capabilities: {},
+  shareModal: null,
   engines: [],
   modelsByEngine: {},
   projects: [],
@@ -747,6 +758,13 @@ const state = {
   modelByEngine: readJsonStorage(MODEL_PREFS_KEY, {}),
   effortByEngine: readJsonStorage(EFFORT_PREFS_KEY, {}),
   modelsAutoRefreshed: false,
+  agPermPreset: "",
+  agPermAvailable: false,
+  agPermLoading: false,
+  agPermSaving: false,
+  agPermLoadedAt: 0,
+  permModeByKey: new Map(),
+  permissionBusy: false,
   activeDetail: null,
   stickyBottom: true,
   hasUnreadBelow: false,
@@ -761,6 +779,7 @@ const state = {
   expandedStepDetails: new Set(), // stepKey
   stepDetailCache: new Map(), // `${sessionId}::${stepId}` -> { loading, error, data }
   expandedCodeBlocks: new Set(), // blockKey
+  expandedUserMessages: new Set(), // userMsgKey
   draftBySession: new Map(),
   sending: false,
   stopping: false,
@@ -781,9 +800,11 @@ const state = {
   filesLastSelectAnchor: "",
   filesDeleteModal: null,
   openFile: null,
+  fileLoadingTarget: null,
   fileViewMode: "preview",
   openFileHighlight: null,
   pendingRightScroll: null,
+  fileSliceLoadingDir: "",
   fileEditing: false,
   fileDraft: "",
   fileSaving: false,
@@ -1148,17 +1169,132 @@ function restoreLockedTimelinePosition({ releaseLock = false } = {}) {
   }
 }
 
-function renderTurnMarkdownCached(detailId, item) {
+const LOCAL_MD_IMG_BLOB_CACHE_MAX = 48;
+const localMdImgBlobCache = new Map();
+const localMdImgInFlight = new Map();
+
+function parentDirOfPath(filePath) {
+  const clean = String(filePath || "").replace(/[\\/]+$/, "");
+  if (!clean) return "";
+  const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  if (idx < 0) return "";
+  if (idx === 0) return "/";
+  if (idx === 2 && /^[a-zA-Z]:/.test(clean)) return `${clean.slice(0, 2)}${clean[2]}`;
+  return clean.slice(0, idx);
+}
+
+function isAbsoluteFsPath(filePath) {
+  const s = String(filePath || "");
+  return /^(?:[a-zA-Z]:[\\/]|\/|\\\\)/.test(s);
+}
+
+function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
+  const cleanPath = String(filePath || "").trim();
+  if (!cleanPath) return null;
+  const params = new URLSearchParams({ path: cleanPath, mode: "preview", w: "1600" });
+  const rawParams = new URLSearchParams({ path: cleanPath, mode: "raw" });
+  if (!isAbsoluteFsPath(cleanPath) && baseDir) {
+    params.set("cwd", baseDir);
+    rawParams.set("cwd", baseDir);
+  }
+  const previewPath = `/api/ui/workspace/file-raw?${params.toString()}`;
+  const rawPath = `/api/ui/workspace/file-raw?${rawParams.toString()}`;
+  const deferSrc = isMobileContainerEnv();
+  return {
+    src: deferSrc ? previewPath : resolveApiUrl(previewPath),
+    rawSrc: deferSrc ? rawPath : resolveApiUrl(rawPath),
+    deferSrc,
+  };
+}
+
+function markLocalMdImageFailed(img) {
+  if (!(img instanceof HTMLImageElement) || img.dataset.localFailed === "1") return;
+  img.dataset.localFailed = "1";
+  const localPath = img.dataset.localPath || "";
+  const altText = img.getAttribute("alt") || "";
+  const fileName = shortPath(localPath) || localPath || altText || "image";
+  const fallback = document.createElement("div");
+  fallback.className = "md-img-fallback";
+  const labelHtml = altText ? `<span class="md-img-fallback-alt">${esc(altText)}</span>` : "";
+  const pathBtnHtml = localPath
+    ? `<button type="button" class="md-file-link" data-action="open-file-link" data-file-path="${esc(localPath)}" title="${esc(localPath)}"><span class="md-file-link-text">${esc(fileName)}</span></button>`
+    : "";
+  fallback.innerHTML = `<span class="md-img-fallback-icon" aria-hidden="true">${ICONS.fileRead || ""}</span>${labelHtml}${pathBtnHtml}`;
+  const fig = img.closest("figure.md-figure");
+  if (fig && fig.querySelectorAll("img").length === 1) {
+    fig.replaceWith(fallback);
+  } else {
+    img.replaceWith(fallback);
+  }
+}
+
+function hydrateLocalMarkdownImages(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  const imgs = container.querySelectorAll('img.md-img[data-local-image="1"]');
+  for (const img of imgs) {
+    if (!(img instanceof HTMLImageElement)) continue;
+    const deferredSrc = img.dataset.localSrc || "";
+    if (!deferredSrc || img.getAttribute("src")) continue;
+    const cachedBlob = localMdImgBlobCache.get(deferredSrc);
+    if (cachedBlob) {
+      localMdImgBlobCache.delete(deferredSrc);
+      localMdImgBlobCache.set(deferredSrc, cachedBlob);
+      img.src = cachedBlob;
+      continue;
+    }
+    let promise = localMdImgInFlight.get(deferredSrc);
+    if (!promise) {
+      promise = unifiedFetch(deferredSrc)
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          localMdImgBlobCache.set(deferredSrc, blobUrl);
+          while (localMdImgBlobCache.size > LOCAL_MD_IMG_BLOB_CACHE_MAX) {
+            const oldestKey = localMdImgBlobCache.keys().next().value;
+            if (!oldestKey) break;
+            const oldestUrl = localMdImgBlobCache.get(oldestKey);
+            localMdImgBlobCache.delete(oldestKey);
+            try {
+              URL.revokeObjectURL(oldestUrl);
+            } catch {}
+          }
+          return blobUrl;
+        })
+        .finally(() => {
+          localMdImgInFlight.delete(deferredSrc);
+        });
+      localMdImgInFlight.set(deferredSrc, promise);
+    }
+    void promise
+      .then((blobUrl) => {
+        if (img.isConnected && img.dataset.localFailed !== "1") {
+          img.src = blobUrl;
+        }
+      })
+      .catch(() => {
+        if (img.isConnected) markLocalMdImageFailed(img);
+      });
+  }
+}
+
+function renderTurnMarkdownCached(detailId, item, baseDir = "") {
   const copyLbl = UI_COPY.session.copyCode || "";
   const seqKey = item?.seq !== undefined && item?.seq !== null ? String(item.seq) : "";
-  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${hashTextFnv1a(item?.text || "")}`;
+  const effectiveBase =
+    baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
+  const mobileFlag = isMobileContainerEnv() ? "m" : "w";
+  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${hashTextFnv1a(item?.text || "")}`;
   if (markdownHtmlCache.has(key)) {
     const html = markdownHtmlCache.get(key);
     markdownHtmlCache.delete(key);
     markdownHtmlCache.set(key, html);
     return html;
   }
-  const html = renderMarkdown(item?.text || "", { copyCodeLabel: copyLbl });
+  const html = renderMarkdown(item?.text || "", {
+    copyCodeLabel: copyLbl,
+    resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
+  });
   markdownHtmlCache.set(key, html);
   while (markdownHtmlCache.size > MAX_MD_CACHE) {
     const oldestKey = markdownHtmlCache.keys().next().value;
@@ -1464,7 +1600,11 @@ function resolveComposerModelState(detail) {
     : "";
   const effortShort = effectiveEffort ? effortDisplayLabel(effectiveEffort, { short: true }) : "";
   const labelAlreadyHasTier = Boolean(validImpliedEff && (!curEffort || curEffort === validImpliedEff) && /\((low|medium|high|xhigh|max|none)\)\s*$/i.test(activeModelLabel));
-  const triggerText = effortShort && !labelAlreadyHasTier ? `${activeModelLabel} · ${effortShort}` : activeModelLabel;
+  const cleanBaseLabel =
+    curEffort && validImpliedEff && curEffort !== validImpliedEff
+      ? activeModelLabel.replace(/\s*\((low|medium|high|xhigh|max|none)\)\s*$/i, "").trim() || activeModelLabel
+      : activeModelLabel;
+  const triggerText = effortShort && !labelAlreadyHasTier ? `${cleanBaseLabel} · ${effortShort}` : activeModelLabel;
   const hasModels = models.length > 0 || Boolean(catalogDefault) || Boolean(observedModel);
   return {
     eng,
@@ -1528,11 +1668,11 @@ function getEngineQuickCapabilities(engine) {
   const w = wbCopy();
   const eng = String(engine || "").toLowerCase();
   const catalog = {
-    web_search: { id: "web_search", label: w.capWebSearch || "Web Search", icon: ICONS.globe },
-    image_gen: { id: "image_gen", label: w.capImageGen || "Image Gen", icon: ICONS.image },
-    code_review: { id: "code_review", label: w.capCodeReview || "Code Review", icon: ICONS.search },
-    plan_mode: { id: "plan_mode", label: w.capPlanMode || "Deep Plan", icon: ICONS.plan },
-    browser_task: { id: "browser_task", label: w.capBrowserTask || "Browser", icon: ICONS.layers },
+    web_search: { id: "web_search", label: w.capWebSearch || "Web Search", desc: w.capWebSearchDesc || "", icon: ICONS.globe },
+    image_gen: { id: "image_gen", label: w.capImageGen || "Image Gen", desc: w.capImageGenDesc || "", icon: ICONS.image },
+    code_review: { id: "code_review", label: w.capCodeReview || "Code Review", desc: w.capCodeReviewDesc || "", icon: ICONS.search },
+    plan_mode: { id: "plan_mode", label: w.capPlanMode || "Deep Plan", desc: w.capPlanModeDesc || "", icon: ICONS.plan },
+    browser_task: { id: "browser_task", label: w.capBrowserTask || "Browser", desc: w.capBrowserTaskDesc || "", icon: ICONS.layers },
   };
   const orderByEngine = {
     codex: ["web_search", "image_gen", "code_review", "plan_mode"],
@@ -1548,9 +1688,9 @@ function getEngineQuickCapabilities(engine) {
 function getWorkflowPresets() {
   const w = wbCopy();
   return [
-    { id: "handoff", slash: "/handoff", label: w.presetHandoff || "Handoff /handoff", icon: ICONS.arrowUp },
-    { id: "advisor", slash: "/advisor", label: w.presetAdvisor || "Advisor /advisor", icon: ICONS.search },
-    { id: "committee", slash: "/committee", label: w.presetCommittee || "Committee /committee", icon: ICONS.layers },
+    { id: "handoff", slash: "/handoff", label: w.presetHandoff || "Handoff /handoff", desc: w.presetHandoffDesc || "", icon: ICONS.arrowUp },
+    { id: "advisor", slash: "/advisor", label: w.presetAdvisor || "Advisor /advisor", desc: w.presetAdvisorDesc || "", icon: ICONS.search },
+    { id: "committee", slash: "/committee", label: w.presetCommittee || "Committee /committee", desc: w.presetCommitteeDesc || "", icon: ICONS.layers },
   ];
 }
 
@@ -1629,7 +1769,7 @@ function resolveComposerPopoverLayout({
 function positionComposerPopovers() {
   const card = document.getElementById("composer-form");
   const pop = card?.querySelector(
-    '[data-combo-popover="composer-model"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
+    '[data-combo-popover="composer-model"], [data-combo-popover="composer-ag-perm"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
   );
   if (card && pop) {
     const vw = document.documentElement.clientWidth || window.innerWidth || 390;
@@ -1647,7 +1787,7 @@ function positionComposerPopovers() {
         : `[data-action="toggle-combo"][data-combo="${kind}"]`;
     const trigger = card.querySelector(triggerSel);
     const triggerRect = trigger ? trigger.getBoundingClientRect() : null;
-    const alignRight = kind === "composer-model" || Boolean(trigger?.closest(".composer-bar-right"));
+    const alignRight = kind === "composer-model" || kind === "composer-ag-perm" || Boolean(trigger?.closest(".composer-bar-right"));
     const layout = resolveComposerPopoverLayout({
       vw,
       cardRect,
@@ -1786,14 +1926,10 @@ function renderThemeToggleButton({ variant = "topbar" } = {}) {
   if (isMenu) {
     return `<button type="button" class="topbar-more-item" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" title="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}"><span class="topbar-more-item-main">${meta.icon}<span>${esc(meta.label)}</span></span>${renderThemeDotsMarkup(meta.cur)}</button>`;
   }
-  const cls = isAuth
-    ? "btn btn-ghost theme-toggle-btn"
-    : "btn btn-icon-mobile theme-toggle-btn desktop-topbar-action";
-  const labelHtml = isAuth
-    ? `<span>${esc(meta.label)}</span>`
-    : `<span class="btn-label-desktop">${esc(meta.label)}</span>`;
-  const dotsHtml = renderThemeDotsMarkup(meta.cur, isAuth ? "" : "btn-label-desktop");
-  return `<button type="button" class="${cls}" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" title="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}">${meta.icon}${labelHtml}${dotsHtml}</button>`;
+  if (isAuth) {
+    return `<button type="button" class="btn btn-ghost theme-toggle-btn" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" title="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}">${meta.icon}<span>${esc(meta.label)}</span>${renderThemeDotsMarkup(meta.cur)}</button>`;
+  }
+  return `<button type="button" class="btn btn-icon theme-toggle-btn desktop-topbar-action" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" data-tip="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}">${meta.icon}</button>`;
 }
 
 function renderThemeSegmented() {
@@ -2040,6 +2176,12 @@ const P2P_HEARTBEAT_VISIBLE_MS = 10_000;
 const P2P_HEARTBEAT_HIDDEN_MS = 30_000;
 const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 3500, 5000];
 
+function normalizeP2pRouteType(rawKind) {
+  if (rawKind === "local") return "local";
+  if (rawKind === "lan") return "lan";
+  return "p2p";
+}
+
 function resolveP2pLinkRouteOverride(p2pRouteKind) {
   const baseRoute = resolveNetworkLinkRoute({
     hostname: resolveApiHostname(),
@@ -2047,6 +2189,7 @@ function resolveP2pLinkRouteOverride(p2pRouteKind) {
     isLoopback: state.isLoopback,
     linkRouteOverride: "",
   });
+  if (p2pRouteKind === "local") return "local";
   if (p2pRouteKind === "p2p") return "p2p";
   if (p2pRouteKind === "lan") {
     return baseRoute === "local" ? "local" : "lan";
@@ -2079,7 +2222,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
     const ns = state.netStats;
     ns.p2pState = info.state || "idle";
     ns.p2pActive = Boolean(info.active);
-    ns.routeType = info.active ? (info.routeKind === "lan" ? "lan" : "p2p") : "relay";
+    ns.routeType = info.active ? normalizeP2pRouteType(info.routeKind) : "relay";
     ns.linkRoute = info.active ? resolveP2pLinkRouteOverride(ns.routeType) : "";
     ns.p2pPeerId = info.peerId || "";
     ns.p2pPair = info.pair || null;
@@ -2087,14 +2230,18 @@ const liveP2p = createBrowserWebRtcP2pClient({
   },
   onActivated({ routeKind, rttMs, pair, peerId }) {
     const ns = state.netStats;
+    const wasActive = Boolean(ns.p2pActive);
     ns.p2pActive = true;
     ns.p2pState = "open";
-    ns.routeType = routeKind === "lan" ? "lan" : "p2p";
+    ns.routeType = normalizeP2pRouteType(routeKind);
     ns.linkRoute = resolveP2pLinkRouteOverride(ns.routeType);
     ns.p2pUpgradeCount += 1;
     ns.p2pPeerId = peerId || "";
     ns.p2pPair = pair || null;
     liveLastMessageAt = Date.now();
+    if (!wasActive) {
+      ns.avgRttMs = null;
+    }
     if (Number.isFinite(Number(rttMs))) {
       recordNetworkRtt(rttMs);
     } else {
@@ -2105,7 +2252,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
   onRouteChanged({ routeKind, pair }) {
     const ns = state.netStats;
     if (!ns.p2pActive) return;
-    ns.routeType = routeKind === "lan" ? "lan" : "p2p";
+    ns.routeType = normalizeP2pRouteType(routeKind);
     ns.linkRoute = resolveP2pLinkRouteOverride(ns.routeType);
     ns.p2pPair = pair || ns.p2pPair;
     patchNetworkStatusPill();
@@ -2115,6 +2262,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
     ns.p2pActive = false;
     ns.routeType = "relay";
     ns.linkRoute = "";
+    ns.avgRttMs = null;
     ns.p2pDowngradeCount += 1;
     ns.p2pPeerId = "";
     ns.p2pPair = null;
@@ -2171,7 +2319,7 @@ function syncNetMetricsSnapshot() {
     window.__lmcpNetMetrics = {
       mode: liveMode,
       linkRoute,
-      routeType: ns.p2pActive ? (ns.routeType === "lan" ? "lan" : "p2p") : "relay",
+      routeType: ns.p2pActive ? normalizeP2pRouteType(ns.routeType) : "relay",
       p2pActive: Boolean(ns.p2pActive),
       p2pState: ns.p2pState || "idle",
       p2pUpgradeCount: Number(ns.p2pUpgradeCount || 0),
@@ -3132,7 +3280,8 @@ function hasAnyOpenModal() {
       state.showAppInstallModal ||
       state.roomModal ||
       state.filesDeleteModal ||
-      state.lightboxImage
+      state.lightboxImage ||
+      state.shareModal
   );
 }
 
@@ -3202,7 +3351,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
 }
 
 function closeActiveModal({ patch = true } = {}) {
-  if (state.filesDeleteModal?.deleting) return false;
+  if (state.filesDeleteModal?.deleting || state.shareModal?.busy) return false;
   if (!hasAnyOpenModal()) return false;
   const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
@@ -3214,6 +3363,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.roomModal = "";
   state.filesDeleteModal = null;
   state.lightboxImage = null;
+  state.shareModal = null;
   closeEnvSecretModalState();
   if (wasPeersOpen) {
     stopWebPeersDiscoveryLoop();
@@ -5120,7 +5270,7 @@ async function bootstrap() {
 
 function scheduleInitialTopPrefetch() {
   clearTimeout(prefetchTimer);
-  prefetchTimer = setTimeout(async () => {
+  const runPrefetch = async () => {
     const visible = getFilteredSessions();
     const candidates = visible
       .filter((s) => s && s.id && s.id !== state.selectedId && !getDetailCache(s.id)?.session)
@@ -5129,7 +5279,16 @@ function scheduleInitialTopPrefetch() {
       if (state.selectedId && state.loadingDetailFor) break;
       await prefetchSessionDetail(item.id);
     }
-  }, 350);
+  };
+  prefetchTimer = setTimeout(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(() => {
+        void runPrefetch();
+      }, { timeout: 2500 });
+    } else {
+      void runPrefetch();
+    }
+  }, 2500);
 }
 
 function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = "" } = {}) {
@@ -5324,12 +5483,39 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     params.set("detailLimit", String(DEFAULT_DETAIL_LIMIT));
   }
 
-  const boot = await apiFetch(`/api/ui/bootstrap?${params.toString()}`);
+  const bootUrl = `/api/ui/bootstrap?${params.toString()}`;
+  let boot = null;
+  if (initial && typeof window !== "undefined" && window.__lmcpEarlyBoot) {
+    const early = window.__lmcpEarlyBoot;
+    window.__lmcpEarlyBoot = null;
+    if (
+      !isMobileContainerEnv() &&
+      early.url === bootUrl &&
+      Date.now() - Number(early.startedAt || 0) < 15000 &&
+      early.promise
+    ) {
+      try {
+        const res = await early.promise;
+        if (res.ok || res.status === 401) {
+          const data = await res.json().catch(() => ({}));
+          boot = { ok: res.ok && data?.ok !== false, status: res.status, data };
+        }
+      } catch {
+        boot = null;
+      }
+    }
+  }
+  if (!boot) {
+    boot = await apiFetch(bootUrl);
+  }
   if (boot.status === 401) {
     handleAuthExpired("bootstrap_401");
     return false;
   }
   if (!boot.ok || seq !== listLoadSeq) return false;
+  if (typeof boot.data?.uiVersion === "string" && boot.data.uiVersion) {
+    void checkUiVersionUpdate(boot.data.uiVersion);
+  }
 
   state.authenticated = true;
   if (!isRemoteDeviceSelected()) {
@@ -5617,7 +5803,7 @@ function patchLoadingBarsOnly() {
   if (sessPane) {
     sessPane.classList.toggle("is-top-loading", listBusy);
   }
-  const detailBusy = Boolean(state.loadingDetailFor || state.loadingOlderFor || state.filesLoading || state.diffLoading);
+  const detailBusy = Boolean(state.loadingDetailFor || state.loadingOlderFor);
   const detailPane = document.getElementById("detail-pane-region");
   if (detailPane) {
     detailPane.classList.toggle("is-top-loading", detailBusy);
@@ -6069,22 +6255,35 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       if (targetBtn) targetBtn.classList.add("is-selected");
     }
   }
-  detailPane.innerHTML = renderDetailPaneMarkup();
-  patchLoadingBarsOnly();
-  const composerEl = document.getElementById("composer-input");
-  if (composerEl) autoResizeComposer(composerEl);
-  bindTimelineScrollTracker();
-  const timeline = document.getElementById("timeline-region");
-  if (timeline && state.activeDetail) {
-    const savedAnchor = getSessionReadingAnchor(state.activeDetail.id);
-    if (state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.activeDetail.id) {
-      restoreTimelineToSnapshot(timeline, state.drawerTimelineLock, { forceAnchor: true });
-    } else if (!state.stickyBottom && savedAnchor) {
-      restoreTimelineToSnapshot(timeline, savedAnchor, { forceAnchor: false });
-    } else {
-      scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180 });
+  const existingTimeline = document.getElementById("timeline-region");
+  const existingInner = existingTimeline?.querySelector(".timeline-inner");
+  const sameRenderedDetail = Boolean(
+    state.activeDetail &&
+      !state.showDetailSkeleton &&
+      existingTimeline &&
+      existingInner?.dataset.sessionId === state.activeDetail.id &&
+      existingTimeline.dataset.renderedSig === computeTimelineSignature(state.activeDetail)
+  );
+  if (!sameRenderedDetail) {
+    detailPane.innerHTML = renderDetailPaneMarkup();
+    patchLoadingBarsOnly();
+    const composerEl = document.getElementById("composer-input");
+    if (composerEl) autoResizeComposer(composerEl);
+    bindTimelineScrollTracker();
+    const timeline = document.getElementById("timeline-region");
+    if (timeline && state.activeDetail) {
+      const savedAnchor = getSessionReadingAnchor(state.activeDetail.id);
+      if (state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.activeDetail.id) {
+        restoreTimelineToSnapshot(timeline, state.drawerTimelineLock, { forceAnchor: true });
+      } else if (!state.stickyBottom && savedAnchor) {
+        restoreTimelineToSnapshot(timeline, savedAnchor, { forceAnchor: false });
+      } else {
+        scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180 });
+      }
+      updateScrollBottomPill();
     }
-    updateScrollBottomPill();
+  } else {
+    patchLoadingBarsOnly();
   }
   if (!skipHistorySync) {
     mobileHistory.scheduleSync();
@@ -6819,27 +7018,6 @@ function deriveRelativeWorkspacePath(absPath, baseCwd) {
   if (fullNorm.toLowerCase().startsWith(`${baseNorm.toLowerCase()}/`)) {
     return fullNorm.slice(baseNorm.length + 1);
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -6943,9 +7121,11 @@ function syncCodeEditorPresentation(textarea, { immediate = false } = {}) {
   applyCodeEditorHighlightNow(textarea);
 }
 
+const FILE_WINDOW_STEP_LINES = 500;
+
 function scrollHighlightedFileLineIntoView() {
   const target = document.querySelector(".wb-file-preview-pre .wb-code-line.is-target");
-  if (!target) return;
+  if (!target) return false;
   const container = target.closest(".wb-file-preview");
   if (container && isElementLaidOut(container)) {
     const cRect = container.getBoundingClientRect();
@@ -6953,17 +7133,79 @@ function scrollHighlightedFileLineIntoView() {
     const relTop = tRect.top - cRect.top + container.scrollTop;
     const desiredTop = Math.max(0, relTop - Math.max(0, (container.clientHeight - tRect.height) / 2));
     container.scrollTop = Math.min(Math.max(0, container.scrollHeight - container.clientHeight), desiredTop);
-    return;
+    return true;
   }
   target.scrollIntoView({ block: "center", inline: "nearest" });
+  return true;
+}
+
+let openFileReqSeq = 0;
+let openFileAbort = null;
+
+function cancelPendingWorkspaceFileLoad() {
+  openFileReqSeq += 1;
+  if (openFileAbort) {
+    try {
+      openFileAbort.abort();
+    } catch {}
+    openFileAbort = null;
+  }
+  state.fileLoadingTarget = null;
+  state.fileSliceLoadingDir = "";
+}
+
+function guessImageFilePath(filePath) {
+  return /\.(png|jpe?g|webp|gif|bmp|ico|svg|avif)$/i.test(String(filePath || "").trim());
 }
 
 async function openWorkspaceFile(
   filePath,
   relPath = "",
-  { line = 0, endLine = 0, openRightPanel = false, preferredMode = "", preserveScroll = false, silentOnError = false, startEditing = false } = {}
+  {
+    line = 0,
+    endLine = 0,
+    openRightPanel = false,
+    preferredMode = "",
+    preserveScroll = false,
+    silentOnError = false,
+    startEditing = false,
+    cwdOverride = "",
+    full = false,
+    alignFunction = true,
+    maxLines = FILE_WINDOW_STEP_LINES,
+  } = {}
 ) {
   wkDisposeMedia(state.openFile);
+  if (openFileAbort) {
+    try {
+      openFileAbort.abort();
+    } catch {}
+  }
+  const reqSeq = ++openFileReqSeq;
+  const ctrl = new AbortController();
+  openFileAbort = ctrl;
+
+  const normalizedPath = String(filePath || "");
+  const baseName = normalizedPath.split(/[\\/]/).filter(Boolean).pop() || normalizedPath;
+  const activeCwd = cwdOverride || getActiveWorkspaceCwd();
+  const displayRel = relPath || deriveRelativeWorkspacePath(normalizedPath, activeCwd) || baseName;
+
+  if (!preserveScroll) {
+    state.pendingRightScroll = null;
+  }
+  state.openFile = null;
+  state.openFileHighlight = null;
+  state.fileSliceLoadingDir = "";
+  state.fileLoadingTarget = {
+    path: normalizedPath,
+    relPath: displayRel,
+    name: baseName,
+    isImage: guessImageFilePath(baseName || normalizedPath),
+  };
+  state.filesLoading = true;
+  state.fileEditing = false;
+  state.fileDraft = "";
+
   if (openRightPanel) {
     const wasOpen = state.rightPanelOpen;
     const overlayMode = isDrawerRightViewport();
@@ -6976,7 +7218,7 @@ async function openWorkspaceFile(
     state.rightPanelOpen = true;
     localStorage.setItem("lmcp_ui_right_open", "1");
     if (isTabletViewport()) state.tabletDrawerOpen = false;
-    if (!state.filesCwd) state.filesCwd = getActiveWorkspaceCwd();
+    if (!state.filesCwd) state.filesCwd = activeCwd;
     if (!state.filesProjectKey) state.filesProjectKey = getActiveWorkspaceProjectContextKey();
     if (!wasOpen) {
       patchDrawerClassesOnly();
@@ -6985,34 +7227,58 @@ async function openWorkspaceFile(
       }
     }
   }
-  if (!preserveScroll) {
-    state.pendingRightScroll = null;
-  }
-  state.filesLoading = true;
-  state.fileEditing = false;
-  state.fileDraft = "";
-  patchRightPane();
-  patchLoadingBarsOnly();
 
-  const params = new URLSearchParams({ path: String(filePath || "") });
-  const activeCwd = getActiveWorkspaceCwd();
+  patchRightPane();
+
+  const params = new URLSearchParams({ path: normalizedPath });
   if (activeCwd) params.set("cwd", activeCwd);
-  const [res, wk] = await Promise.all([
-    apiFetch(`/api/ui/workspace/file?${params.toString()}`),
-    ensureWorkspaceKit(),
-  ]);
+  if (full || startEditing) {
+    params.set("full", "1");
+  } else {
+    params.set("windowed", "1");
+    params.set("maxLines", String(Math.max(20, Math.floor(Number(maxLines) || FILE_WINDOW_STEP_LINES))));
+    if (line > 0) {
+      params.set("line", String(Math.floor(line)));
+      if (endLine >= line) params.set("endLine", String(Math.floor(endLine)));
+      params.set("align", alignFunction ? "function" : "none");
+    } else {
+      params.set("preferFullVisual", "1");
+    }
+  }
+  let res;
+  let wk;
+  try {
+    [res, wk] = await Promise.all([
+      apiFetch(`/api/ui/workspace/file?${params.toString()}`, { signal: ctrl.signal }),
+      ensureWorkspaceKit(),
+    ]);
+  } catch (err) {
+    if (err?.name === "AbortError" || reqSeq !== openFileReqSeq) return;
+    res = { ok: false, data: { error: err?.message || "Failed to read file" } };
+  }
+  if (reqSeq !== openFileReqSeq || ctrl.signal.aborted) return;
+  if (openFileAbort === ctrl) openFileAbort = null;
+  state.fileLoadingTarget = null;
   state.filesLoading = false;
-  patchLoadingBarsOnly();
+
   const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
   if (res.ok) {
+    const isPartial = Boolean(res.data.partial);
     const routeKind = wk.resolvePreviewRouteKind(res.data.name || filePath, res.data);
     const derivedRel = relPath || deriveRelativeWorkspacePath(res.data.path, activeCwd) || res.data.name;
-    const defaultMode = wk.isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
+    const defaultMode = !isPartial && line <= 0 && wk.isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
     state.fileViewMode =
-      preferredMode === "source" || (preferredMode === "preview" && wk.isVisualPreviewRouteKind(routeKind))
+      preferredMode === "source" || (preferredMode === "preview" && !isPartial && wk.isVisualPreviewRouteKind(routeKind))
         ? preferredMode
         : defaultMode;
-    state.openFileHighlight = line > 0 ? { line, endLine: endLine >= line ? endLine : line } : null;
+    let resolvedLine = line > 0 ? Math.floor(line) : 0;
+    let resolvedEndLine = endLine >= resolvedLine ? Math.floor(endLine) : resolvedLine;
+    if (resolvedLine > 0 && res.data.clamped && Number(res.data.endLine) > 0) {
+      resolvedLine = Math.min(resolvedLine, Number(res.data.endLine));
+      resolvedEndLine = Math.min(resolvedEndLine, Number(res.data.endLine));
+    }
+    state.openFileHighlight =
+      resolvedLine > 0 ? { line: resolvedLine, endLine: resolvedEndLine, scrollOnce: true } : null;
     state.openFile = {
       ...res.data,
       ...(res.data.downloadUrl ? { downloadUrl: resolveApiUrl(toActiveDeviceUiUrl(res.data.downloadUrl)) } : {}),
@@ -7021,8 +7287,8 @@ async function openWorkspaceFile(
       routeKind,
       relPath: derivedRel,
     };
-    state.fileDraft = res.data.kind === "text" ? String(res.data.content || "") : "";
-    if (startEditing && res.data.kind === "text" && res.data.editable) {
+    state.fileDraft = res.data.kind === "text" && !isPartial ? String(res.data.content || "") : "";
+    if (startEditing && res.data.kind === "text" && res.data.editable && !isPartial) {
       state.fileEditing = true;
     }
     if (projKey) {
@@ -7030,14 +7296,18 @@ async function openWorkspaceFile(
       updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
         cwd: activeCwd || state.filesCwd || "",
         filesSub: state.filesSub || "",
-        openFilePath: state.openFile.path || String(filePath || ""),
+        openFilePath: state.openFile.path || normalizedPath,
         openFileRelPath: derivedRel || "",
         fileViewMode: state.fileViewMode,
         ...(preserveScroll ? {} : { previewScrollTop: 0, previewScrollLeft: 0 }),
       });
     }
     wk.initWorkspaceMediaPreview(state.openFile, {
-      onUpdate: () => patchRightPane(),
+      onUpdate: () => {
+        if (state.openFile?.path === res.data.path) {
+          patchRightPane();
+        }
+      },
     });
   } else {
     if (projKey && silentOnError) {
@@ -7062,6 +7332,130 @@ async function openWorkspaceFile(
       requestAnimationFrame(() => document.getElementById("file-editor-input")?.focus());
     }
   }
+}
+
+async function loadWorkspaceFileMore(dir) {
+  const f = state.openFile;
+  if (!f || f.kind !== "text" || state.fileSliceLoadingDir) return;
+  const isUp = dir === "up";
+  const curStart = Math.max(1, Number(f.startLine || 1));
+  const curEnd = Math.max(curStart, Number(f.endLine || curStart));
+  if (isUp && (!f.hasMoreAbove || curStart <= 1)) return;
+  if (!isUp && !f.hasMoreBelow) return;
+
+  const reqStart = isUp ? Math.max(1, curStart - FILE_WINDOW_STEP_LINES) : curEnd + 1;
+  const reqEnd = isUp ? curStart - 1 : curEnd + FILE_WINDOW_STEP_LINES;
+  const targetPath = f.path;
+  const previewEl = document.querySelector("#right-pane-region .wb-file-preview");
+  const prevScrollHeight = previewEl ? previewEl.scrollHeight : 0;
+  const prevScrollTop = previewEl ? previewEl.scrollTop : 0;
+  const prevScrollLeft = previewEl ? previewEl.scrollLeft : 0;
+  const computedLineH = previewEl
+    ? parseFloat(getComputedStyle(previewEl).getPropertyValue("--wb-code-line-height")) || 21
+    : 21;
+
+  state.fileSliceLoadingDir = isUp ? "up" : "down";
+  state.pendingRightScroll = { top: prevScrollTop, left: prevScrollLeft };
+  patchRightPane();
+
+  const params = new URLSearchParams({
+    path: targetPath,
+    startLine: String(reqStart),
+    endLine: String(reqEnd),
+    maxLines: String(FILE_WINDOW_STEP_LINES),
+  });
+  let res;
+  let wk;
+  try {
+    [res, wk] = await Promise.all([
+      apiFetch(`/api/ui/workspace/file?${params.toString()}`),
+      ensureWorkspaceKit(),
+    ]);
+  } catch (err) {
+    res = { ok: false, data: { error: err?.message || "Failed to load slice" } };
+  }
+
+  if (state.openFile?.path !== targetPath) return;
+  state.fileSliceLoadingDir = "";
+
+  if (!res.ok || res.data?.kind !== "text") {
+    state.pendingRightScroll = { top: prevScrollTop, left: prevScrollLeft };
+    pushToast(resolveFriendlyFileError(res.data), true);
+    patchRightPane();
+    return;
+  }
+
+  const prevStartLine = curStart;
+  const prevEndLine = curEnd;
+  const merged = wk.mergeFileWindowSlice(state.openFile, res.data, isUp ? "up" : "down");
+  const stillPartial = Boolean(merged.partial);
+  state.openFile = {
+    ...state.openFile,
+    ...merged,
+    editable: Boolean(state.openFile.canEditFull) && !stillPartial,
+  };
+  if (!stillPartial) {
+    state.fileDraft = String(merged.content || "");
+  }
+
+  if (isUp) {
+    const droppedBottom = merged.trimmedOpposite ? Math.max(0, prevEndLine - merged.endLine) : 0;
+    state.pendingRightScroll = {
+      left: prevScrollLeft,
+      anchorPrevScrollHeight: prevScrollHeight,
+      anchorPrevScrollTop: prevScrollTop,
+      anchorDroppedBottomPx: droppedBottom * computedLineH,
+    };
+  } else {
+    const droppedTop = merged.trimmedOpposite ? Math.max(0, merged.startLine - prevStartLine) : 0;
+    state.pendingRightScroll = {
+      top: Math.max(0, prevScrollTop - droppedTop * computedLineH),
+      left: prevScrollLeft,
+    };
+  }
+  patchRightPane();
+}
+
+async function expandOpenWorkspaceFileFull({ startEditing = false, preferredMode = "" } = {}) {
+  const f = state.openFile;
+  if (!f || f.kind !== "text" || !f.fullPreviewAllowed) return;
+  const hl = state.openFileHighlight;
+  const keepLine = startEditing ? 0 : hl?.line || 0;
+  const keepEndLine = startEditing ? 0 : hl?.endLine || keepLine;
+  await openWorkspaceFile(f.path, f.relPath || "", {
+    line: keepLine,
+    endLine: keepEndLine,
+    full: true,
+    startEditing,
+    preferredMode: preferredMode || (startEditing ? "source" : state.fileViewMode),
+    preserveScroll: !keepLine && !startEditing,
+  });
+}
+
+async function jumpOpenWorkspaceFileToLine(rawValue) {
+  const f = state.openFile;
+  if (!f || f.kind !== "text") return;
+  const parsed = Math.floor(Number(String(rawValue || "").trim()));
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    document.getElementById("wb-file-jump-input")?.focus();
+    return;
+  }
+  const clampedTarget = f.totalLinesExact && Number(f.totalLines) > 0 ? Math.min(parsed, Number(f.totalLines)) : parsed;
+  const curStart = Math.max(1, Number(f.startLine || 1));
+  const curEnd = Math.max(curStart, Number(f.endLine || curStart));
+  if (!f.partial || (clampedTarget >= curStart && clampedTarget <= curEnd)) {
+    state.fileViewMode = "source";
+    state.openFileHighlight = { line: clampedTarget, endLine: clampedTarget, scrollOnce: true };
+    state.pendingRightScroll = null;
+    patchRightPane();
+    return;
+  }
+  await openWorkspaceFile(f.path, f.relPath || "", {
+    line: clampedTarget,
+    endLine: clampedTarget,
+    alignFunction: true,
+    preferredMode: "source",
+  });
 }
 
 async function saveOpenWorkspaceFile() {
@@ -7362,6 +7756,13 @@ async function submitActiveShellCommand() {
   state.shellCompletions = null;
   state.shellComposingText = "";
   setShellDraftAndCaret("", 0);
+  state.shellScrollById.set(active.id, { top: 0, stickyBottom: true });
+
+  if (/^(?:clear|cls|clear-host)$/i.test(trimmed)) {
+    await clearActiveShell();
+    focusShellTerminalInput();
+    return;
+  }
 
   const payload = trimmed
     ? { id: active.id, data: raw.replace(/\r?\n$/, ""), echo: true }
@@ -7374,6 +7775,7 @@ async function submitActiveShellCommand() {
     pushToast(res.data?.error || "Shell error", true);
   }
   await fetchShellOutput(active.id);
+  patchShellViewportOnly({ forceBottom: true });
 }
 
 async function interruptActiveShell() {
@@ -7485,6 +7887,7 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
       });
       return;
     }
+    cancelPendingWorkspaceFileLoad();
     wkDisposeMedia(state.openFile);
     state.openFile = null;
     state.openFileHighlight = null;
@@ -7602,27 +8005,6 @@ function resolveClientUiVersion() {
     const v = new URL(import.meta.url).searchParams.get("v");
     if (v && /^[0-9a-f]{8,16}$/i.test(v.trim())) return v.trim();
   } catch {}
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -7749,7 +8131,6 @@ function installUiVersionWatcher() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) void checkUiVersionUpdate();
   });
-  void checkUiVersionUpdate();
 }
 
 function bindVisibilitySyncEngine() {
@@ -9106,7 +9487,8 @@ function getFilteredSessions({ includeHidden = false } = {}) {
     if (engSet && !engSet.has(s.engine)) return false;
     if (projList && !projList.some((pf) => matchSessionProjectFilter(s, pf))) return false;
     if (qTokens.length === 0) return true;
-    const hay = `${s.title || ""}\n${s.cwd || ""}\n${s.projectName || ""}\n${s.worktreeName || ""}\n${s.preview || ""}\n${s.engine || ""}`.toLowerCase();
+    if (s.matchSource === "content" || s.matchSource === "both") return true;
+    const hay = `${s.title || ""}\n${s.cwd || ""}\n${s.projectName || ""}\n${s.worktreeName || ""}\n${s.preview || ""}\n${s.engine || ""}\n${s.matchSnippet || ""}`.toLowerCase();
     return qTokens.every((t) => hay.includes(t));
   });
 }
@@ -9346,15 +9728,65 @@ function renderComboListMarkup(kind) {
       defaultSub && defaultSub !== baseDefaultLabel ? `${baseDefaultLabel} · ${defaultSub}` : baseDefaultLabel;
     const defaultTag = UI_COPY.session.quotaDefaultTag || "默认";
     const rawQuery = String(state.comboQuery || "").trim();
-    const allItems = [
-      {
-        id: "",
-        label: defaultLabel,
-        sub: defaultRaw && defaultRaw !== defaultSub ? defaultRaw : "",
-        badge: "",
-        isDefaultMatch: false,
-      },
-      ...models.map((m) => {
+    const stripAgTierId = (rawId) => String(rawId || "").trim().replace(/-tiered-/gi, "-").replace(/-(xhigh|high|medium|low)$/i, "");
+    const stripAgTierLabel = (rawLbl) => String(rawLbl || "").trim().replace(/\s*\((xhigh|high|medium|low)\)\s*$/i, "").trim();
+    const curValFamilyLow = engine === "antigravity" && curVal ? stripAgTierId(normalizeModelIdForCatalog(engine, curVal)).toLowerCase() : "";
+    const defaultFamilyLow = engine === "antigravity" && normalizedDefaultId ? stripAgTierId(normalizedDefaultId).toLowerCase() : "";
+
+    let mappedModels;
+    if (engine === "antigravity") {
+      const familyGroups = new Map();
+      for (const m of models) {
+        const normId = normalizeModelIdForCatalog(engine, m.id);
+        const famId = stripAgTierId(normId);
+        const famKey = famId.toLowerCase();
+        const pretty = modelDisplayLabel(engine, m.id);
+        const normItemLow = normId.toLowerCase();
+        const isEngineDefault = Boolean(
+          defaultRaw &&
+            (m.id === defaultRaw ||
+              (normalizedDefaultId && (m.id === normalizedDefaultId || normItemLow === normalizedDefaultLow)))
+        );
+        const isCurExact = Boolean(curVal && (curVal === m.id || normalizeModelIdForCatalog(engine, curVal).toLowerCase() === normItemLow));
+        const hasTierSuffix = normId.toLowerCase() !== famKey;
+        const existing = familyGroups.get(famKey);
+        if (!existing) {
+          familyGroups.set(famKey, {
+            id: m.id,
+            familyKey: famKey,
+            label: hasTierSuffix ? stripAgTierLabel(pretty) || pretty : pretty,
+            sub: hasTierSuffix ? (famId !== stripAgTierLabel(pretty) ? famId : "") : m.id !== pretty ? m.id : "",
+            badge: isEngineDefault ? defaultTag : "",
+            isDefaultMatch: isEngineDefault,
+            isActive: isCurExact || Boolean(curValFamilyLow && curValFamilyLow === famKey),
+            hasTierSuffix,
+            _priority: isCurExact ? 3 : isEngineDefault ? 2 : /-medium$/i.test(normId) ? 1 : 0,
+          });
+        } else {
+          const prio = isCurExact ? 3 : isEngineDefault ? 2 : /-medium$/i.test(normId) ? 1 : 0;
+          if (prio > existing._priority) {
+            existing.id = m.id;
+            existing._priority = prio;
+          }
+          if (isEngineDefault) {
+            existing.isDefaultMatch = true;
+            existing.badge = defaultTag;
+          }
+          if (isCurExact || (curValFamilyLow && curValFamilyLow === famKey)) {
+            existing.isActive = true;
+          }
+        }
+      }
+      if (defaultFamilyLow) {
+        const defGroup = familyGroups.get(defaultFamilyLow);
+        if (defGroup) {
+          defGroup.isDefaultMatch = true;
+          defGroup.badge = defaultTag;
+        }
+      }
+      mappedModels = Array.from(familyGroups.values());
+    } else {
+      mappedModels = models.map((m) => {
         const pretty = modelDisplayLabel(engine, m.id);
         const normItemLow = normalizeModelIdForCatalog(engine, m.id).toLowerCase();
         const isEngineDefault = Boolean(
@@ -9368,8 +9800,21 @@ function renderComboListMarkup(kind) {
           sub: m.id !== pretty ? m.id : "",
           badge: isEngineDefault ? defaultTag : "",
           isDefaultMatch: isEngineDefault,
+          isActive: curVal === m.id,
         };
-      }),
+      });
+    }
+
+    const allItems = [
+      {
+        id: "",
+        label: defaultLabel,
+        sub: defaultRaw && defaultRaw !== defaultSub ? defaultRaw : "",
+        badge: "",
+        isDefaultMatch: false,
+        isActive: curVal === "",
+      },
+      ...mappedModels,
     ].filter(
       (it) =>
         !q ||
@@ -9389,6 +9834,7 @@ function renderComboListMarkup(kind) {
         sub: rawQuery,
         badge: "",
         isDefaultMatch: false,
+        isActive: curVal === rawQuery,
       });
     }
     const loadingRow =
@@ -9444,12 +9890,12 @@ function renderComboListMarkup(kind) {
       allItems
         .map(
           (it) => `
-          <button type="button" class="combo-item${!pendingHandoff && curVal === it.id ? " is-active" : ""}${!pendingHandoff && !curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
+          <button type="button" class="combo-item${!pendingHandoff && it.isActive ? " is-active" : ""}${!pendingHandoff && !curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
               ${
-                it.badge || (!pendingHandoff && curVal === it.id)
-                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${!pendingHandoff && curVal === it.id ? ICONS.check : ""}</span>`
+                it.badge || (!pendingHandoff && it.isActive)
+                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${!pendingHandoff && it.isActive ? ICONS.check : ""}</span>`
                   : ""
               }
             </div>
@@ -9512,17 +9958,37 @@ function renderComboListMarkup(kind) {
     const pickedCaps = new Set(state.selectedCapabilitiesBySession.get(sid) || []);
     const pickedPresets = new Set(state.selectedPresetsBySession.get(sid) || []);
     const presets = getWorkflowPresets().filter(
-      (p) => !q || p.label.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.slash.toLowerCase().includes(q)
+      (p) =>
+        !q ||
+        p.label.toLowerCase().includes(q) ||
+        p.desc.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        p.slash.toLowerCase().includes(q)
     );
     const caps = getEngineQuickCapabilities(eng).filter(
-      (c) => !q || c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)
-    );
-    const skills = (state.skills || []).filter(
-      (s) =>
+      (c) =>
         !q ||
-        String(s.name || "").toLowerCase().includes(q) ||
-        String(s.description || "").toLowerCase().includes(q)
+        c.label.toLowerCase().includes(q) ||
+        c.desc.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q)
     );
+    const skills = (state.skills || [])
+      .map((s) => {
+        const meta = localizeCommandOrSkillMeta(s.name, s.description || "", UI_COPY);
+        return {
+          ...s,
+          localizedLabel: meta.localized && meta.label && meta.label.toLowerCase() !== String(s.name || "").toLowerCase() ? meta.label : "",
+          localizedDescription: meta.description || s.description || "",
+        };
+      })
+      .filter(
+        (s) =>
+          !q ||
+          String(s.name || "").toLowerCase().includes(q) ||
+          String(s.description || "").toLowerCase().includes(q) ||
+          String(s.localizedLabel || "").toLowerCase().includes(q) ||
+          String(s.localizedDescription || "").toLowerCase().includes(q)
+      );
     const w = wbCopy();
     const parts = [];
     if (presets.length > 0) {
@@ -9531,18 +9997,22 @@ function renderComboListMarkup(kind) {
           <div class="composer-section-head">
             <span class="composer-section-label">${esc(w.presetsTitle || "Workflow Presets")}</span>
           </div>
-          <div class="composer-cap-grid">
+          <div class="composer-preset-list">
             ${presets
               .map(
                 (p) => `
                   <button
                     type="button"
-                    class="composer-cap-btn${pickedPresets.has(p.id) ? " is-active" : ""}"
+                    class="combo-item composer-preset-item${pickedPresets.has(p.id) ? " is-active" : ""}"
                     data-action="toggle-preset-item"
                     data-preset="${esc(p.id)}"
+                    title="${esc(p.desc || p.label)}"
                   >
-                    ${p.icon}
-                    <span>${esc(p.label)}</span>
+                    <div class="combo-item-top">
+                      <span class="combo-item-name composer-preset-name">${p.icon}<span>${esc(p.label)}</span></span>
+                      ${pickedPresets.has(p.id) ? `<span class="combo-item-meta">${ICONS.check}</span>` : ""}
+                    </div>
+                    ${p.desc ? `<div class="combo-item-sub">${esc(p.desc)}</div>` : ""}
                   </button>
                 `
               )
@@ -9567,9 +10037,10 @@ function renderComboListMarkup(kind) {
                     class="composer-cap-btn${pickedCaps.has(c.id) ? " is-active" : ""}"
                     data-action="toggle-capability-item"
                     data-cap="${esc(c.id)}"
+                    title="${esc(c.desc || c.label)}"
                   >
-                    ${c.icon}
-                    <span>${esc(c.label)}</span>
+                    <span class="composer-cap-head">${c.icon}<span>${esc(c.label)}</span></span>
+                    ${c.desc ? `<span class="composer-cap-desc">${esc(c.desc)}</span>` : ""}
                   </button>
                 `
               )
@@ -9580,7 +10051,7 @@ function renderComboListMarkup(kind) {
     }
     const skillOverflowHtml =
       skills.length > 80
-        ? `<div class="combo-empty" style="padding:6px 10px;font-size:13px;">+${skills.length - 80} more (type to filter)</div>`
+        ? `<div class="combo-empty" style="padding:6px 10px;font-size:13px;">${esc((w.skillOverflowHint || "+{n} more (type to filter)").replace("{n}", String(skills.length - 80)))}</div>`
         : "";
     const skillRows =
       skills.length > 0
@@ -9588,12 +10059,16 @@ function renderComboListMarkup(kind) {
             .slice(0, 80)
             .map(
               (s) => `
-                <button type="button" class="combo-item${pickedSkills.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}">
+                <button type="button" class="combo-item${pickedSkills.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}" title="${esc(s.localizedDescription || s.name)}">
                   <div class="combo-item-top">
                     <span class="combo-item-name">${s.pinned ? "★ " : ""}/${esc(s.name)}</span>
-                    ${pickedSkills.has(s.name) ? `<span class="combo-item-meta">${ICONS.check}</span>` : ""}
+                    ${
+                      s.localizedLabel || pickedSkills.has(s.name)
+                        ? `<span class="combo-item-meta">${s.localizedLabel ? `<span class="combo-item-tag">${esc(s.localizedLabel)}</span>` : ""}${pickedSkills.has(s.name) ? ICONS.check : ""}</span>`
+                        : ""
+                    }
                   </div>
-                  ${s.description ? `<div class="combo-item-sub">${esc(s.description)}</div>` : ""}
+                  ${s.localizedDescription ? `<div class="combo-item-sub">${esc(s.localizedDescription)}</div>` : ""}
                 </button>
               `
             )
@@ -9660,27 +10135,6 @@ function renderComboListMarkup(kind) {
         : "";
     return `${upHtml}${rowsHtml}${mentionOverflowHtml}`;
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -9812,7 +10266,8 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
     : s.projectName
     ? s.projectName
     : shortPath(s.cwd);
-  const previewText = localizeRuntimeStatusText(s.preview, {
+  const rawPreview = state.searchQuery.trim() && s.matchSnippet ? s.matchSnippet : s.preview;
+  const previewText = localizeRuntimeStatusText(rawPreview, {
     copy: UI_COPY,
     engine: s.engine,
     engineLabel: engineLabel(s.engine),
@@ -10108,6 +10563,7 @@ function renderProcessGroupMarkup(detailId, group, idx) {
     ICONS,
     toolVariantIcon,
     toolVerbLabel,
+    localizeToolMeta,
     formatDurationMs,
     engineLabel,
     userToggledGroups: state.userToggledGroups,
@@ -10192,18 +10648,28 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         </div>
       `
       : "";
+    const rawText = displayText;
+    const collapsible = shouldCollapseUserMessage(rawText);
+    const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
+    const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
+    const isCollapsed = collapsible && !isExpanded;
+    const toggleLabel = isExpanded
+      ? UI_COPY.session.collapseUserMessage || "Show less"
+      : UI_COPY.session.expandUserMessage || "Show more";
+    const bubbleHtml = collapsible
+      ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}" data-user-msg-key="${esc(userMsgKey)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${esc(rawText)}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div></div>`
+      : `<div class="turn-user-bubble">${esc(rawText)}</div>`;
     return `
       <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
         ${handoffTagHtml}
-        <div class="turn-user-bubble">${esc(displayText)}</div>
+        ${bubbleHtml}
         ${failedCardHtml}
         <div class="turn-foot">
           ${sendStatusHtml}
           ${rel ? `<span>${esc(rel)}</span>` : ""}
-          <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(displayText)}">
+          <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(rawText)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
             ${ICONS.copy}
-            <span>${esc(UI_COPY.session.copyText)}</span>
           </button>
         </div>
       </article>
@@ -10241,9 +10707,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         !item.isStageReply
           ? `<div class="turn-foot">
               ${rel ? `<span>${esc(rel)}</span>` : ""}
-              <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
+              <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(item.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
                 ${ICONS.copy}
-                <span>${esc(UI_COPY.session.copyText)}</span>
               </button>
             </div>`
           : ""
@@ -10308,27 +10773,6 @@ function renderTimelineHistoryBarContent(detail) {
     );
     return `<span class="timeline-history-end">${esc(label)}</span>`;
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -10420,7 +10864,7 @@ function renderTimelineMarkup(detail) {
       return "";
     }
     if (askCardHtml || errorBarHtml || rawSegBannerHtml || detail.status === "running") {
-      const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
+      const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta });
       return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${rawSegBannerHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
     }
     const emptyHint = resolveTimelineEmptyHint(detail, {
@@ -10438,15 +10882,142 @@ function renderTimelineMarkup(detail) {
   const barInner = renderTimelineHistoryBarContent(detail);
   const barHtml = `<div class="timeline-history-bar" id="timeline-history-bar"${barInner ? "" : " hidden"}>${barInner}</div>`;
   const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
-  const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
+  const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta });
 
   return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${rawSegBannerHtml}${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
+}
+
+const ENGINE_DEFAULT_PERM_OPTIONS = {
+  antigravity: [
+    { id: "request_review", labelKey: "agPermRequestReview", label: "Request Review" },
+    { id: "default", labelKey: "agPermDefault", label: "Default" },
+    { id: "auto", labelKey: "agPermAuto", label: "Auto" },
+    { id: "turbo", labelKey: "agPermTurbo", label: "Turbo" },
+  ],
+  claude: [
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "acceptEdits", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+    { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "bypassPermissions", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  codex: [
+    { id: "untrusted", labelKey: "permModeUntrusted", label: "Suggest" },
+    { id: "on-request", labelKey: "permModeOnRequest", label: "On Request" },
+    { id: "on-failure", labelKey: "permModeOnFailure", label: "Auto Edit" },
+    { id: "never", labelKey: "permModeNever", label: "Full Auto" },
+  ],
+  gemini: [
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "auto_edit", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+    { id: "yolo", labelKey: "permModeBypass", label: "YOLO" },
+  ],
+};
+
+function supportsUniversalPermMode(detail) {
+  if (!detail?.engine) return false;
+  const eng = String(detail.engine).trim().toLowerCase();
+  if (ENGINE_DEFAULT_PERM_OPTIONS[eng]) return true;
+  if (detail.transport === "acp") return true;
+  const cached = state.permModeByKey.get(detail.id || eng);
+  return Boolean(cached && cached.available && Array.isArray(cached.options) && cached.options.length > 0);
+}
+
+function resolvePermOptionLabel(opt, fallbackMode = "") {
+  const s = UI_COPY.session || {};
+  if (opt && typeof opt === "object") {
+    if (opt.labelKey && s[opt.labelKey]) return s[opt.labelKey];
+    if (opt.label) return opt.label;
+    if (opt.id) return opt.id;
+  }
+  const clean = String(fallbackMode || "").trim();
+  const keyMap = {
+    request_review: "agPermRequestReview",
+    default: "permModeDefault",
+    auto: "agPermAuto",
+    turbo: "agPermTurbo",
+    acceptEdits: "permModeAcceptEdits",
+    plan: "permModePlan",
+    bypassPermissions: "permModeBypass",
+    untrusted: "permModeUntrusted",
+    "on-request": "permModeOnRequest",
+    "on-failure": "permModeOnFailure",
+    never: "permModeNever",
+    auto_edit: "permModeAcceptEdits",
+    yolo: "permModeBypass",
+  };
+  return (keyMap[clean] && s[keyMap[clean]]) || clean || s.agPermTitle || "Permissions";
+}
+
+function getEffectivePermModeState(detail) {
+  if (!detail?.engine) return { available: false, mode: "", options: [] };
+  const eng = String(detail.engine).trim().toLowerCase();
+  const key = detail.transport === "acp" ? detail.id || eng : eng;
+  const cached = state.permModeByKey.get(key);
+  if (cached) return cached;
+  const fallbackOpts = ENGINE_DEFAULT_PERM_OPTIONS[eng] || [];
+  const defaultMode = eng === "codex" ? "on-request" : eng === "antigravity" ? state.agPermPreset || "" : fallbackOpts[0]?.id || "";
+  return {
+    available: fallbackOpts.length > 0,
+    mode: defaultMode,
+    options: fallbackOpts,
+    loadedAt: 0,
+  };
+}
+
+async function ensureAntigravityPermissionsLoaded({ force = false, detail = state.activeDetail } = {}) {
+  const target = detail || state.activeDetail;
+  if (!target?.engine) return;
+  const eng = String(target.engine).trim().toLowerCase();
+  const key = target.transport === "acp" ? target.id || eng : eng;
+  const cached = state.permModeByKey.get(key);
+  if (state.agPermLoading) return;
+  if (!force && cached?.loadedAt && Date.now() - cached.loadedAt < 15_000) return;
+  state.agPermLoading = true;
+  try {
+    const qs = new URLSearchParams();
+    if (target.id) qs.set("id", target.id);
+    if (eng) qs.set("engine", eng);
+    const res = await apiFetch(`/api/ui/sessions/permission-mode?${qs.toString()}`);
+    if (res.ok && res.data) {
+      const next = {
+        available: Boolean(res.data.available),
+        mode: String(res.data.mode || ""),
+        options: Array.isArray(res.data.options) && res.data.options.length > 0
+          ? res.data.options
+          : ENGINE_DEFAULT_PERM_OPTIONS[eng] || [],
+        live: Boolean(res.data.live),
+        loadedAt: Date.now(),
+      };
+      state.permModeByKey.set(key, next);
+      if (eng === "antigravity") {
+        state.agPermAvailable = next.available;
+        state.agPermPreset = next.mode;
+        state.agPermLoadedAt = next.loadedAt;
+      }
+      if (state.activeDetail && (state.activeDetail.id === target.id || state.activeDetail.engine === target.engine)) {
+        if (state.openCombo === "composer-ag-perm") {
+          render();
+        } else {
+          const btn = document.querySelector('#composer-form [data-combo="composer-ag-perm"]');
+          if (btn) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = renderComposerAgPermSelectorMarkup(state.activeDetail);
+            const nextBtn = tmp.querySelector('[data-combo="composer-ag-perm"]');
+            if (nextBtn) btn.outerHTML = nextBtn.outerHTML;
+          }
+        }
+      }
+    }
+  } finally {
+    state.agPermLoading = false;
+  }
 }
 
 function renderPermissionBannerMarkup(detail) {
   const perm = detail?.pendingPermission;
   if (!perm || !state.capabilities?.agents) return "";
   const opts = Array.isArray(perm.options) ? perm.options : [];
+  const isAg = perm.engine === "antigravity";
   const locText =
     perm.command ||
     (Array.isArray(perm.locations) && perm.locations.length > 0 ? perm.locations.join(", ") : "");
@@ -10455,20 +11026,30 @@ function renderPermissionBannerMarkup(detail) {
       const kind = String(opt.kind || "");
       const isAllow = kind.startsWith("allow");
       const isReject = kind.startsWith("reject");
-      const cls = isAllow ? "btn btn-gold" : isReject ? "btn btn-danger" : "btn btn-ghost";
-      return `<button type="button" class="${cls}" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-option-id="${esc(opt.optionId)}">${esc(opt.name || opt.optionId)}</button>`;
+      const isPrimary = opt.optionId === "allow_once" || (!isAg && isAllow);
+      const cls = isPrimary ? "btn btn-gold" : isReject ? "btn btn-danger" : "btn btn-ghost";
+      const label = (opt.labelKey && UI_COPY.session?.[opt.labelKey]) || opt.name || opt.optionId;
+      const allowAttr = typeof opt.allow === "boolean" ? ` data-allow="${opt.allow ? "1" : "0"}"` : "";
+      const scopeAttr = opt.scope ? ` data-scope="${esc(opt.scope)}"` : "";
+      return `<button type="button" class="${cls}" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-option-id="${esc(opt.optionId)}" data-interaction-type="${esc(perm.interactionType || "")}" data-trajectory-id="${esc(perm.trajectoryId || "")}" data-step-index="${esc(perm.stepIndex ?? "")}" data-abs-uri="${esc(perm.absolutePathUri || "")}" data-proposed-cmd="${esc(perm.proposedCommandLine || "")}"${allowAttr}${scopeAttr}${state.permissionBusy ? " disabled" : ""}>${esc(label)}</button>`;
     })
     .join("");
-  const cancelBtn = `<button type="button" class="btn btn-ghost" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-cancelled="1">${esc(UI_COPY.session.permissionCancel || "Cancel")}</button>`;
+  const cancelBtn = isAg
+    ? ""
+    : `<button type="button" class="btn btn-ghost" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-cancelled="1"${state.permissionBusy ? " disabled" : ""}>${esc(UI_COPY.session.permissionCancel || "Cancel")}</button>`;
+  const denyInputHtml = perm.allowDenyInstruction
+    ? `<input type="text" id="permission-deny-input" class="permission-deny-input" placeholder="${esc(UI_COPY.session.agDenyPlaceholder || "Optional: tell the agent what to do instead")}" autocomplete="off" />`
+    : "";
 
   return `
-    <div class="permission-banner">
+    <div class="permission-banner" data-perm-id="${esc(perm.requestId || "")}">
       <div class="permission-head">
         <span class="permission-tag">${esc(UI_COPY.session.permissionTitle || "Permission Request")}</span>
         ${perm.kind ? `<span class="permission-kind">${esc(perm.kind)}</span>` : ""}
       </div>
       <div class="permission-title">${esc(perm.title || "")}</div>
       ${locText ? `<pre class="permission-meta">${esc(locText)}</pre>` : ""}
+      ${denyInputHtml}
       <div class="permission-actions">${btnHtml}${cancelBtn}</div>
     </div>
   `;
@@ -10800,11 +11381,11 @@ function renderComposerChipsMarkup(detail) {
         .join("")}
       ${pickedPresets
         .map((presetId) => {
-          const pre = presetDefs.get(presetId) || { id: presetId, slash: `/${presetId}`, icon: ICONS.layers };
+          const pre = presetDefs.get(presetId) || { id: presetId, slash: `/${presetId}`, label: `/${presetId}`, desc: "", icon: ICONS.layers };
           return `
-            <span class="composer-chip is-preset">
+            <span class="composer-chip is-preset" title="${esc(pre.desc || pre.label || pre.slash)}">
               ${pre.icon}
-              <span>${esc(pre.slash)}</span>
+              <span>${esc(pre.label || pre.slash)}</span>
               <button type="button" class="composer-chip-remove" data-action="remove-preset-chip" data-preset="${esc(presetId)}" aria-label="Remove preset">${ICONS.close}</button>
             </span>
           `;
@@ -10812,9 +11393,9 @@ function renderComposerChipsMarkup(detail) {
         .join("")}
       ${pickedCaps
         .map((capId) => {
-          const cap = capDefs.get(capId) || { id: capId, label: capId, icon: ICONS.sparkles };
+          const cap = capDefs.get(capId) || { id: capId, label: capId, desc: "", icon: ICONS.sparkles };
           return `
-            <span class="composer-chip is-cap">
+            <span class="composer-chip is-cap" title="${esc(cap.desc || cap.label)}">
               ${cap.icon}
               <span>${esc(cap.label)}</span>
               <button type="button" class="composer-chip-remove" data-action="remove-capability-chip" data-cap="${esc(capId)}" aria-label="Remove capability">${ICONS.close}</button>
@@ -10823,14 +11404,19 @@ function renderComposerChipsMarkup(detail) {
         })
         .join("")}
       ${pickedSkills
-        .map(
-          (sk) => `
-            <span class="composer-chip">
+        .map((sk) => {
+          const rawSkill = (state.skills || []).find((item) => item.name === sk);
+          const meta = localizeCommandOrSkillMeta(sk, rawSkill?.description || "", UI_COPY);
+          const tip = meta.description
+            ? `${meta.localized && meta.label ? `${meta.label} — ` : ""}${meta.description}`
+            : `/${sk}`;
+          return `
+            <span class="composer-chip" title="${esc(tip)}">
               <span>/${esc(sk)}</span>
               <button type="button" class="composer-chip-remove" data-action="remove-skill-chip" data-skill="${esc(sk)}" aria-label="Remove skill">${ICONS.close}</button>
             </span>
-          `
-        )
+          `;
+        })
         .join("")}
     </div>
     ${
@@ -11040,41 +11626,17 @@ function renderComposerStopButtonMarkup(detail) {
   const isStoppable = isRunning || detail.status === "waiting";
   const stopCap = resolveClientStopCapability(detail);
   if (stopCap.stopMode === "hard" && stopCap.canStop && isStoppable) {
-    const label = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort;
-    const title = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stop;
-    return `<button type="button" class="btn btn-danger composer-stop-btn" data-action="stop-session" data-stop-mode="hard" ${state.stopping ? "disabled" : ""} title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
+    const tip = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stop;
+    return `<button type="button" class="btn btn-icon btn-danger composer-stop-btn" data-action="stop-session" data-stop-mode="hard" ${state.stopping ? "disabled" : ""} data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICONS.stop}</button>`;
   }
   if (stopCap.stopMode === "queue_only" && Number(detail.queuedCount || 0) > 0) {
-    const label = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopQueueOnlyShort || UI_COPY.session.stopShort;
-    const title = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopQueueOnly || UI_COPY.session.stop;
-    return `<button type="button" class="btn btn-stop-queue composer-stop-btn" data-action="stop-session" data-stop-mode="queue_only" ${state.stopping ? "disabled" : ""} title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
+    const tip = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopQueueOnly || UI_COPY.session.stop;
+    return `<button type="button" class="btn btn-icon btn-stop-queue composer-stop-btn" data-action="stop-session" data-stop-mode="queue_only" ${state.stopping ? "disabled" : ""} data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICONS.stop}</button>`;
   }
   if (isRunning && stopCap.stopMode === "unsupported") {
-    const label = UI_COPY.session.stopUnsupportedShort || "No Stop";
-    const title = UI_COPY.session.stopUnsupported || "Remote stop is not supported on this engine";
-    return `<button type="button" class="btn btn-stop-unsupported composer-stop-btn" data-stop-mode="unsupported" disabled title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
+    const tip = UI_COPY.session.stopUnsupported || "Remote stop is not supported on this engine";
+    return `<button type="button" class="btn btn-icon btn-stop-unsupported composer-stop-btn" data-stop-mode="unsupported" disabled data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICONS.stop}</button>`;
   }
-  if (state.lightboxImage) {
-    const wb = wbCopy();
-    const img = state.lightboxImage;
-    return `
-      <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
-        <div class="modal-card lightbox-modal-card" data-stop-prop="1">
-          <div class="modal-head hg-hatch">
-            <div class="modal-head-left">
-              <span class="modal-tag">[ ${esc(wb.lightboxTag || "MEDIA // PREVIEW")} ]</span>
-              <h3 class="modal-title">${esc(img.alt || wb.lightboxTitle || "Image Preview")}</h3>
-            </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
-          </div>
-          <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   return "";
 }
 
@@ -11277,6 +11839,70 @@ function renderComposerModelSelectorsMarkup(detail) {
   `;
 }
 
+function renderComposerAgPermPopoverMarkup(detail) {
+  if (state.openCombo !== "composer-ag-perm" || !supportsUniversalPermMode(detail)) return "";
+  const pm = getEffectivePermModeState(detail);
+  const options = Array.isArray(pm.options) ? pm.options : [];
+  if (options.length === 0) return "";
+  const itemsHtml = options
+    .map((opt) => {
+      const id = String(opt.id || "");
+      const active = pm.mode === id;
+      return `
+        <button
+          type="button"
+          class="ag-perm-item${active ? " is-active" : ""}"
+          data-action="pick-ag-perm-preset"
+          data-preset="${esc(id)}"
+          ${state.agPermSaving ? "disabled" : ""}
+        >
+          <span class="ag-perm-item-label">${esc(resolvePermOptionLabel(opt, id))}</span>
+          ${active ? `<span class="ag-perm-item-check" aria-hidden="true">✓</span>` : ""}
+        </button>
+      `;
+    })
+    .join("");
+  return `
+    <div class="combo-popover composer-popover ag-perm-popover" data-combo-popover="composer-ag-perm">
+      <div class="composer-popover-head">
+        <span class="composer-section-label">${esc(UI_COPY.session.agPermTitle || "Local Permissions")}</span>
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="ag-perm-list">${itemsHtml}</div>
+    </div>
+  `;
+}
+
+function renderComposerAgPermSelectorMarkup(detail) {
+  if (!supportsUniversalPermMode(detail) || !state.capabilities?.agents) return "";
+  const pm = getEffectivePermModeState(detail);
+  if (!pm.loadedAt && !state.agPermLoading) {
+    const snapDetail = detail;
+    setTimeout(() => {
+      if (state.activeDetail?.id === snapDetail.id && !state.agPermLoading) {
+        void ensureAntigravityPermissionsLoaded({ detail: snapDetail });
+      }
+    }, 600);
+  }
+  const activeOpt = (pm.options || []).find((o) => o.id === pm.mode) || null;
+  const label = resolvePermOptionLabel(activeOpt, pm.mode);
+  const title = `${UI_COPY.session.agPermTitle || "Local Permissions"}: ${label}`;
+  const isFullAuto = ["turbo", "bypassPermissions", "never", "yolo"].includes(pm.mode);
+  return `
+    <button
+      type="button"
+      class="composer-tool-btn composer-ag-perm-btn${state.openCombo === "composer-ag-perm" || isFullAuto ? " is-active" : ""}"
+      data-action="toggle-combo"
+      data-combo="composer-ag-perm"
+      title="${esc(title)}"
+    >
+      ${ICONS.shield}
+      <span class="composer-ag-perm-btn-text">${esc(label)}</span>
+      <span class="composer-btn-caret">${ICONS.chevronDown}</span>
+    </button>
+  `;
+}
+
 function renderRightListSkeletonMarkup(count = 6) {
   return `
     <div class="skel-wb-list">
@@ -11294,30 +11920,72 @@ function renderRightListSkeletonMarkup(count = 6) {
   `;
 }
 
+function renderRightFileLoadingSkeletonMarkup(target) {
+  const wb = wbCopy();
+  const isImage = Boolean(target?.isImage);
+  const label = target?.relPath || target?.name || "";
+  const fullPath = target?.path || label;
+  const bodyHtml = isImage
+    ? `
+      <div class="wb-media-bar">
+        <span class="lmcp-skel" style="width:148px;height:14px;"></span>
+        <div class="wb-media-actions">
+          <span class="lmcp-skel" style="width:68px;height:26px;"></span>
+        </div>
+      </div>
+      <div class="wb-image-wrap">
+        <div class="skel-wb-media-stage" aria-busy="true">
+          <div class="lmcp-skel skel-wb-media-box"></div>
+          <div class="skel-wb-media-caption">${esc(wb.filesImageLoading || "Loading preview...")}</div>
+        </div>
+      </div>
+    `
+    : `
+      <div class="skel-wb-preview" aria-busy="true">
+        <div class="skel-wb-code">
+          ${Array.from({ length: 12 })
+            .map((_, i) => `<span class="lmcp-skel" style="width:${42 + ((i * 19) % 52)}%;height:14px;"></span>`)
+            .join("")}
+        </div>
+      </div>
+    `;
+  return `
+    <div class="wb-toolbar">
+      <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
+        <button type="button" class="btn btn-icon btn-compact" data-action="files-back-list" title="${esc(wb.backLabel || "Back")}" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>
+        <span class="wb-path-crumb" title="${esc(fullPath)}">${esc(label)}</span>
+      </div>
+      <div class="wb-toolbar-actions">
+        <span class="lmcp-skel" style="width:52px;height:26px;"></span>
+      </div>
+    </div>
+    ${bodyHtml}
+  `;
+}
+
 function renderDetailHeaderInnerMarkup(detail) {
+  const wsTip = state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace";
   const rightBtnHtml = `
     <button
       type="button"
-      class="btn btn-icon-mobile edge-action-btn${state.rightPanelOpen ? " btn-gold" : ""}"
+      class="btn btn-icon edge-action-btn${state.rightPanelOpen ? " btn-gold" : ""}"
       data-action="toggle-right-panel"
-      title="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
-      aria-label="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
+      data-tip="${esc(wsTip)}"
+      aria-label="${esc(wsTip)}"
     >
       ${ICONS.panelRight}
-      <span class="btn-label-desktop">${esc(wbCopy().toolsBtn || "Workspace")}</span>
     </button>
   `;
 
   if (!detail) {
     return `
       <div class="detail-header-left">
-        <button type="button" class="btn tablet-drawer-btn" data-action="toggle-tablet-drawer">
+        <button type="button" class="btn btn-icon tablet-drawer-btn" data-action="toggle-tablet-drawer" data-tip="${esc(UI_COPY.nav.toggleSidebar)}" aria-label="${esc(UI_COPY.nav.toggleSidebar)}">
           ${ICONS.sidebar}
-          <span>${esc(UI_COPY.nav.toggleSidebar)}</span>
         </button>
         ${
           state.pcSidebarCollapsed
-            ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
+            ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
             : ""
         }
       </div>
@@ -11334,13 +12002,12 @@ function renderDetailHeaderInnerMarkup(detail) {
       <button type="button" class="btn btn-icon mobile-back-btn" data-action="back-list" aria-label="${esc(UI_COPY.nav.backToList)}">
         ${ICONS.back}
       </button>
-      <button type="button" class="btn tablet-drawer-btn" data-action="toggle-tablet-drawer">
+      <button type="button" class="btn btn-icon tablet-drawer-btn" data-action="toggle-tablet-drawer" data-tip="${esc(UI_COPY.nav.toggleSidebar)}" aria-label="${esc(UI_COPY.nav.toggleSidebar)}">
         ${ICONS.sidebar}
-        <span>${esc(UI_COPY.nav.toggleSidebar)}</span>
       </button>
       ${
         state.pcSidebarCollapsed
-          ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
+          ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
           : ""
       }
       ${
@@ -11354,16 +12021,16 @@ function renderDetailHeaderInnerMarkup(detail) {
             ? `
               <div class="detail-rename-box" data-action="noop-rename-box">
                 <input type="text" class="detail-rename-input" id="detail-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
-                <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
-                <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
+                <button type="button" class="session-rename-ok" data-action="commit-rename-session" data-tip="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
+                <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" data-tip="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
               </div>
             `
             : `
               <div class="detail-title-row">
                 <h2 class="detail-title" data-full-title="${esc(detail.title || UI_COPY.session.untitled)}" data-original-title="${esc(detail.originalTitle || "")}" data-rename-id="${esc(detail.id)}">${esc(detail.title || UI_COPY.session.untitled)}</h2>
                 <div class="detail-title-actions">
-                  <button type="button" class="detail-title-btn" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}" title="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>
-                  <button type="button" class="detail-title-btn" data-action="copy-session-title" data-id="${esc(detail.id)}" title="${esc(UI_COPY.session.copyTitle)}" aria-label="${esc(UI_COPY.session.copyTitle)}">${ICONS.copy}</button>
+                  <button type="button" class="detail-title-btn" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>
+                  <button type="button" class="detail-title-btn" data-action="copy-session-title" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.copyTitle)}" aria-label="${esc(UI_COPY.session.copyTitle)}">${ICONS.copy}</button>
                 </div>
               </div>
             `
@@ -11374,13 +12041,18 @@ function renderDetailHeaderInnerMarkup(detail) {
             <span class="status-dot"></span>
             <span>${esc(state.stopping && detail.id === state.activeDetail?.id ? wbCopy().stoppingShort || UI_COPY.session.stopping : statusLabel(detail.status))}</span>
           </span>
-          ${detail.cwd ? `<span class="detail-sub-cwd" title="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
+          ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
         </div>
       </div>
     </div>
     <div class="detail-header-actions">
       ${renderNetAlertPillMarkup("detail-net-alert", "mobile-detail-net-alert")}
       ${renderOpenInAppButtonMarkup("mobile-only-btn detail-open-app-btn")}
+      ${
+        state.capabilities?.publicShare !== false
+          ? `<button type="button" class="btn btn-icon detail-share-btn" data-action="open-share-modal" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.share?.btn || "Share")}" aria-label="${esc(UI_COPY.share?.btn || "Share")}">${ICONS.share}</button>`
+          : ""
+      }
       ${stopBtnHtml}
       ${rightBtnHtml}
       ${
@@ -11509,6 +12181,7 @@ function renderDetailPaneMarkup() {
         ${renderComposerMentionPopoverMarkup()}
         ${skillsPopoverHtml}
         ${renderComposerModelPopoverMarkup(detail)}
+        ${renderComposerAgPermPopoverMarkup(detail)}
         ${chipsHtml}
         <textarea
           id="composer-input"
@@ -11531,6 +12204,7 @@ function renderDetailPaneMarkup() {
           <div class="composer-bar-spacer"></div>
           <div class="composer-bar-right">
             ${renderComposerRingWrapMarkup(detail)}
+            ${renderComposerAgPermSelectorMarkup(detail)}
             ${renderComposerModelSelectorsMarkup(detail)}
             <div class="composer-action-group" id="composer-action-group">${renderComposerActionButtonsMarkup(detail)}</div>
           </div>
@@ -11631,6 +12305,9 @@ function renderDelimitedTableMarkup(text, fileName, wb) {
 function renderRightFilesMarkup() {
   const wb = wbCopy();
   const wk = workspaceKitMod;
+  if (state.fileLoadingTarget) {
+    return renderRightFileLoadingSkeletonMarkup(state.fileLoadingTarget);
+  }
   if (state.openFile) {
     if (!wk) {
       void ensureWorkspaceKit()
@@ -11641,13 +12318,16 @@ function renderRightFilesMarkup() {
       return renderRightListSkeletonMarkup(6);
     }
     const f = state.openFile;
-    const canEdit = f.kind === "text" && f.editable;
+    const isPartial = Boolean(f.partial);
+    const canEdit = f.kind === "text" && f.editable && !isPartial;
+    const canTriggerEdit = canEdit || (f.kind === "text" && isPartial && Boolean(f.canEditFull));
     const isDirty = state.fileEditing && state.fileDraft !== String(f.content || "");
     const isMediaView = f.kind === "image" || f.kind === "video" || f.kind === "audio";
     const routeKind = wk.resolvePreviewRouteKind(f.relPath || f.name || f.path, f);
-    const visualCapable = f.kind === "text" && wk.isVisualPreviewRouteKind(routeKind);
-    const activeMode = !state.fileEditing && visualCapable && state.fileViewMode === "preview" ? "preview" : "source";
+    const visualCapable = f.kind === "text" && wk.isVisualPreviewRouteKind(routeKind) && (!isPartial || Boolean(f.fullPreviewAllowed));
+    const activeMode = !state.fileEditing && !isPartial && visualCapable && state.fileViewMode === "preview" ? "preview" : "source";
     let bodyHtml = "";
+    let sliceBarHtml = "";
     if (f.kind === "text") {
       if (state.fileEditing) {
         const filePath = f.relPath || f.name || f.path;
@@ -11659,7 +12339,11 @@ function renderRightFilesMarkup() {
       } else if (activeMode === "preview") {
         const text = String(f.content || "");
         if (routeKind === "markdown") {
-          bodyHtml = `<div class="wb-md-preview">${renderMarkdown(text, { copyCodeLabel: UI_COPY.session.copyCode })}</div>`;
+          const fileBaseDir = parentDirOfPath(f.path || "");
+          bodyHtml = `<div class="wb-md-preview">${renderMarkdown(text, {
+            copyCodeLabel: UI_COPY.session.copyCode,
+            resolveLocalImageUrl: (imgPath) => buildMarkdownLocalImageUrl(imgPath, fileBaseDir),
+          })}</div>`;
         } else if (routeKind === "csv") {
           bodyHtml = renderDelimitedTableMarkup(text, f.relPath || f.name || f.path, wb);
         } else if (routeKind === "svg") {
@@ -11687,11 +12371,85 @@ function renderRightFilesMarkup() {
         const text = String(f.content || "");
         const filePath = f.relPath || f.name || f.path;
         const lang = wk.resolveLanguageFromPath(filePath, text);
+        const startLine = Math.max(1, Number(f.startLine || 1));
+        const endLine = Math.max(startLine, Number(f.endLine || startLine + wk.countCodeLines(text) - 1));
+        const fmtNum = (n) => Number(n || 0).toLocaleString();
+        let topEdgeHtml = "";
+        let bottomEdgeHtml = "";
+        if (isPartial) {
+          const loadingUp = state.fileSliceLoadingDir === "up";
+          const loadingDown = state.fileSliceLoadingDir === "down";
+          const anySliceBusy = Boolean(state.fileSliceLoadingDir);
+          if (f.hasMoreAbove && startLine > 1) {
+            const remainAbove = startLine - 1;
+            const stepAbove = Math.min(FILE_WINDOW_STEP_LINES, remainAbove);
+            const labelAbove = loadingUp
+              ? wb.filesLoadingSlice || "Loading slice..."
+              : (wb.filesLoadAbove || "Load {step} lines above ({remain} left)")
+                  .replace("{step}", fmtNum(stepAbove))
+                  .replace("{remain}", fmtNum(remainAbove));
+            topEdgeHtml =
+              `<div class="wb-window-edge is-top">` +
+              `<button type="button" class="wb-window-edge-btn" data-action="file-load-more" data-dir="up"${anySliceBusy ? " disabled" : ""}>` +
+              `${ICONS.chevronUp}<span>${esc(labelAbove)}</span>` +
+              `</button></div>`;
+          }
+          if (f.hasMoreBelow) {
+            const hasTotal = f.totalLinesExact && Number(f.totalLines) > endLine;
+            const remainBelow = hasTotal ? Number(f.totalLines) - endLine : 0;
+            const stepBelow = hasTotal ? Math.min(FILE_WINDOW_STEP_LINES, remainBelow) : FILE_WINDOW_STEP_LINES;
+            const labelBelow = loadingDown
+              ? wb.filesLoadingSlice || "Loading slice..."
+              : hasTotal
+                ? (wb.filesLoadBelow || "Load {step} lines below ({remain} left)")
+                    .replace("{step}", fmtNum(stepBelow))
+                    .replace("{remain}", fmtNum(remainBelow))
+                : (wb.filesLoadBelowMore || "Load {step} more lines").replace("{step}", fmtNum(stepBelow));
+            bottomEdgeHtml =
+              `<div class="wb-window-edge is-bottom">` +
+              `<button type="button" class="wb-window-edge-btn" data-action="file-load-more" data-dir="down"${anySliceBusy ? " disabled" : ""}>` +
+              `${ICONS.chevronDown}<span>${esc(labelBelow)}</span>` +
+              `</button></div>`;
+          }
+          const rangeText =
+            f.totalLinesExact && Number(f.totalLines) > 0
+              ? (wb.filesSliceRange || "L{start}–L{end} / {total} lines")
+                  .replace("{start}", fmtNum(startLine))
+                  .replace("{end}", fmtNum(endLine))
+                  .replace("{total}", fmtNum(f.totalLines))
+              : (wb.filesSliceRangeApprox || "L{start}–L{end} · {size}")
+                  .replace("{start}", fmtNum(startLine))
+                  .replace("{end}", fmtNum(endLine))
+                  .replace("{size}", formatBytes(f.size));
+          const maxJumpAttr = f.totalLinesExact && Number(f.totalLines) > 0 ? ` max="${Number(f.totalLines)}"` : "";
+          const actionBtnHtml = f.fullPreviewAllowed
+            ? `<button type="button" class="btn btn-compact" data-action="file-expand-full">${esc(wb.filesExpandFull || "Full File")}</button>`
+            : `<a class="btn btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}">${ICONS.download}<span>${esc(wb.filesDownloadFull || "Download Full")}</span></a>`;
+          sliceBarHtml = `
+            <div class="wb-subbar wb-slice-bar">
+              <div class="wb-slice-meta">
+                <span class="wb-file-meta">${esc(rangeText)}</span>
+                ${!f.fullPreviewAllowed && f.totalLinesExact ? `<span class="wb-file-meta">· ${esc(formatBytes(f.size))}</span>` : ""}
+                ${f.lineTruncated ? `<span class="wb-slice-tag">${esc(wb.filesLineTruncatedHint || "Long lines truncated")}</span>` : ""}
+              </div>
+              <div class="wb-slice-actions">
+                <span class="wb-jump-group">
+                  <input id="wb-file-jump-input" class="wb-jump-input" type="number" min="1"${maxJumpAttr} inputmode="numeric" placeholder="${esc(wb.filesJumpPlaceholder || "Line")}" title="${esc(wb.filesJumpTitle || "Jump to line")}" aria-label="${esc(wb.filesJumpTitle || "Jump to line")}" />
+                  <button type="button" class="btn btn-compact" data-action="file-jump-line">${esc(wb.filesJumpGo || "Go")}</button>
+                </span>
+                ${actionBtnHtml}
+              </div>
+            </div>
+          `;
+        }
         bodyHtml = wk.renderCodePreviewMarkup(text, {
           lang,
           filePath,
+          startLine,
           highlightLine: state.openFileHighlight?.line || 0,
           highlightEndLine: state.openFileHighlight?.endLine || 0,
+          topEdgeHtml,
+          bottomEdgeHtml,
         }).markup;
       }
     } else if (isMediaView) {
@@ -11731,6 +12489,8 @@ function renderRightFilesMarkup() {
         `
         : "";
 
+    const showReadOnlySubbar = f.kind === "text" && !state.capabilities?.writes && !sliceBarHtml;
+
     return `
       <div class="wb-toolbar">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
@@ -11745,7 +12505,7 @@ function renderRightFilesMarkup() {
               : ""
           }
           ${
-            f.kind === "text" && !state.fileEditing && canEdit
+            f.kind === "text" && !state.fileEditing && canTriggerEdit
               ? `<button type="button" class="btn btn-compact" data-action="file-start-edit">${esc(wb.modeEdit || wb.filesEdit || "Edit")}</button>`
               : ""
           }
@@ -11769,7 +12529,8 @@ function renderRightFilesMarkup() {
           }
         </div>
       </div>
-      ${f.kind === "text" && !canEdit ? `<div class="wb-subbar"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
+      ${sliceBarHtml}
+      ${showReadOnlySubbar ? `<div class="wb-subbar"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
       ${bodyHtml}
     `;
   }
@@ -12157,21 +12918,25 @@ function renderRightShellMarkup() {
       `
       : "";
 
+  const glyph = active.shellName === "PowerShell" ? ">" : "$";
+  const promptLabel = `${shortPath(active.cwd)} ${glyph}`;
   const liveLineHtml =
     active.status === "running"
       ? `
         <div class="shell-live-line" id="shell-live-line">
-          <div class="shell-live-mirror" id="shell-live-mirror">${renderShellLiveMirrorHtml(active)}</div>
-          <textarea
+          <span class="shell-prompt-badge" id="shell-prompt-badge">${esc(promptLabel)}</span>
+          <input
+            type="text"
             id="shell-cmd-input"
             class="shell-tty-input"
-            rows="1"
+            value="${esc(state.shellCmdDraft)}"
+            placeholder="${esc(wb.shellPlaceholder || "")}"
             autocomplete="off"
             autocorrect="off"
             autocapitalize="off"
             spellcheck="false"
             aria-label="${esc(wb.shellAriaLabel || "Interactive terminal")}"
-          >${esc(state.shellCmdDraft)}</textarea>
+          />
         </div>
       `
       : "";
@@ -12346,6 +13111,7 @@ function bindRightPanePostRender() {
       }
     });
   }
+  hydrateLocalMarkdownImages(document.getElementById("right-pane-region"));
   const editorInput = document.getElementById("file-editor-input");
   if (editorInput) {
     const editorEl = editorInput.closest(".wb-code-editor");
@@ -12370,15 +13136,22 @@ function bindRightPanePostRender() {
     }
     syncCodeEditorScroll(editorInput);
   }
-  if (state.rightTab === "files" && state.openFileHighlight?.line > 0) {
-    scrollHighlightedFileLineIntoView();
-  } else if (state.pendingRightScroll && state.rightTab === "files") {
+  if (state.pendingRightScroll && state.rightTab === "files") {
     const scrollEl = getRightPaneScrollEl("files");
     if (scrollEl) {
       const pending = state.pendingRightScroll;
       state.pendingRightScroll = null;
-      scrollEl.scrollTop = Math.max(0, Number(pending.top || 0));
+      if (Number.isFinite(pending.anchorPrevScrollHeight)) {
+        const deltaH = scrollEl.scrollHeight - pending.anchorPrevScrollHeight + Number(pending.anchorDroppedBottomPx || 0);
+        scrollEl.scrollTop = Math.max(0, Number(pending.anchorPrevScrollTop || 0) + deltaH);
+      } else {
+        scrollEl.scrollTop = Math.max(0, Number(pending.top || 0));
+      }
       scrollEl.scrollLeft = Math.max(0, Number(pending.left || 0));
+    }
+  } else if (state.rightTab === "files" && state.openFileHighlight?.line > 0 && state.openFileHighlight.scrollOnce !== false) {
+    if (scrollHighlightedFileLineIntoView()) {
+      state.openFileHighlight.scrollOnce = false;
     }
   } else if (state.rightTab !== "shell") {
     const scrollEl = getRightPaneScrollEl(state.rightTab);
@@ -12425,24 +13198,29 @@ function patchRightPane() {
   bindRightPanePostRender();
 }
 
-function patchShellViewportOnly() {
+function patchShellViewportOnly({ forceBottom = false } = {}) {
   const vp = document.getElementById("shell-output-view");
   const streamEl = document.getElementById("shell-output-stream");
   if (!vp || !streamEl || !state.activeShellId) {
     patchRightPane();
     return;
   }
-  const nearBottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 60;
+  const savedScroll = state.shellScrollById.get(state.activeShellId);
+  const nearBottom = forceBottom || savedScroll?.stickyBottom !== false || vp.scrollHeight - vp.scrollTop - vp.clientHeight < 96;
   streamEl.innerHTML = renderShellOutputMarkup(state.activeShellId);
   patchShellLiveLineOnly({ skipScroll: true });
-  if (nearBottom) vp.scrollTop = vp.scrollHeight;
+  if (nearBottom) {
+    vp.scrollTop = vp.scrollHeight;
+    state.shellScrollById.set(state.activeShellId, { top: vp.scrollTop, stickyBottom: true });
+  }
 }
 
 function patchShellLiveLineOnly({ skipScroll = false } = {}) {
   const active = getActiveShell();
-  const mirrorEl = document.getElementById("shell-live-mirror");
-  if (mirrorEl && active) {
-    mirrorEl.innerHTML = renderShellLiveMirrorHtml(active);
+  const badgeEl = document.getElementById("shell-prompt-badge");
+  if (badgeEl && active) {
+    const glyph = active.shellName === "PowerShell" ? ">" : "$";
+    badgeEl.textContent = `${shortPath(active.cwd)} ${glyph}`;
   }
   const compSlot = document.getElementById("shell-complete-slot");
   if (compSlot) {
@@ -13258,7 +14036,7 @@ function syncTimelineErrorBar(inner, detail) {
 function syncTimelineRunningBar(inner, detail) {
   if (!inner) return false;
   const curBar = inner.querySelector(":scope > .timeline-running-bar");
-  const info = resolveRunningPhaseInfo(detail, { UI_COPY });
+  const info = resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta });
   if (!info) {
     if (curBar) {
       curBar.remove();
@@ -13267,28 +14045,33 @@ function syncTimelineRunningBar(inner, detail) {
     return false;
   }
   if (!curBar) {
-    inner.insertAdjacentHTML("beforeend", renderTimelineRunningBarMarkup(detail, { UI_COPY }));
+    inner.insertAdjacentHTML("beforeend", renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta }));
     return true;
   }
+  const toolDisplay = info.toolDisplayName || info.toolName;
   if (
     curBar.dataset.phase !== info.phase ||
     (curBar.dataset.tool || "") !== info.toolName ||
+    (curBar.dataset.toolDisplay || "") !== toolDisplay ||
     curBar.querySelector(".timeline-running-label")?.textContent !== info.label
   ) {
     curBar.dataset.phase = info.phase;
     curBar.dataset.tool = info.toolName;
+    curBar.dataset.toolDisplay = toolDisplay;
     const labelEl = curBar.querySelector(".timeline-running-label");
     if (labelEl) {
       labelEl.textContent = info.label;
     }
     const toolEl = curBar.querySelector(".timeline-running-tool");
-    if (info.toolName) {
+    if (toolDisplay) {
       if (toolEl) {
-        toolEl.textContent = info.toolName;
+        toolEl.textContent = toolDisplay;
+        toolEl.title = info.toolDescription || info.toolName;
       } else {
         const span = document.createElement("span");
         span.className = "timeline-running-tool";
-        span.textContent = info.toolName;
+        span.textContent = toolDisplay;
+        span.title = info.toolDescription || info.toolName;
         curBar.appendChild(span);
       }
     } else if (toolEl) {
@@ -13453,19 +14236,51 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
       const optStateChanged =
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
         (existingEl.dataset.optStatus || "") !== desiredOptStatus;
+      const nextText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
+      const nextCollapsible = shouldCollapseUserMessage(nextText);
+      const nextKey = getUserMessageCollapseKey(detail.id, item, idx);
       if (optStateChanged) {
+        const prevKey = existingEl.querySelector(".turn-user-bubble")?.dataset?.userMsgKey || "";
+        if (prevKey && prevKey !== nextKey && state.expandedUserMessages.has(prevKey)) {
+          state.expandedUserMessages.add(nextKey);
+        }
         const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
         if (nextArt) {
           existingEl.replaceWith(nextArt);
           if (seqStr) existingBySeq.set(seqStr, nextArt);
         }
-      } else {
+      } else if (!hasActiveSelectionInside(existingEl)) {
         const bubble = existingEl.querySelector(".turn-user-bubble");
-        const cleanUserText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
-        if (bubble && bubble.textContent !== cleanUserText && !hasActiveSelectionInside(existingEl)) {
-          bubble.textContent = cleanUserText;
-          const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
-          if (copyBtn) copyBtn.dataset.copy = cleanUserText;
+        const bodyEl = bubble?.querySelector(".turn-user-body");
+        const curText = bodyEl ? bodyEl.textContent : bubble?.textContent;
+        const curCollapsible = Boolean(bubble?.classList.contains("is-collapsible"));
+        const curKey = bubble?.dataset?.userMsgKey || "";
+        const nextExpanded = nextCollapsible && state.expandedUserMessages.has(nextKey);
+        const curExpanded = Boolean(bubble?.classList.contains("is-expanded"));
+        if (
+          !bubble ||
+          curText !== nextText ||
+          curCollapsible !== nextCollapsible ||
+          (nextCollapsible && curKey !== nextKey)
+        ) {
+          const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
+          if (nextArt) {
+            existingEl.replaceWith(nextArt);
+            if (seqStr) existingBySeq.set(seqStr, nextArt);
+          }
+        } else if (nextCollapsible && curExpanded !== nextExpanded) {
+          bubble.classList.toggle("is-collapsed", !nextExpanded);
+          bubble.classList.toggle("is-expanded", nextExpanded);
+          bubble.dataset.collapsed = nextExpanded ? "false" : "true";
+          const toggleBtn = bubble.querySelector('[data-action="toggle-user-msg"]');
+          if (toggleBtn) {
+            toggleBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+            toggleBtn.innerHTML = `<span>${esc(
+              nextExpanded
+                ? UI_COPY.session.collapseUserMessage || "Show less"
+                : UI_COPY.session.expandUserMessage || "Show more"
+            )}</span>${nextExpanded ? ICONS.chevronUp : ICONS.chevronDown}`;
+          }
         }
       }
     }
@@ -13474,6 +14289,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
   syncTimelineAskCard(inner, detail);
   syncTimelineErrorBar(inner, detail);
   syncTimelineRunningBar(inner, detail);
+  hydrateLocalMarkdownImages(timelineEl);
   observeTimelineResize(timelineEl);
 
   const nextTurnsSigAfter = computeTurnsSignature(detail);
@@ -15095,12 +15911,12 @@ function renderModalsMarkup() {
   if (state.showPermsModal) {
     const caps = state.capabilities || {};
     const rows = [
-      [UI_COPY.permsModal.writes, caps.writes],
-      [UI_COPY.permsModal.shell, caps.shell],
-      [UI_COPY.permsModal.screenshot, caps.screenshot],
-      [UI_COPY.permsModal.open, caps.open],
-      [UI_COPY.permsModal.gui, caps.gui],
-      [UI_COPY.permsModal.agents, caps.agents],
+      ["writes", UI_COPY.permsModal.writes, caps.writes],
+      ["shell", UI_COPY.permsModal.shell, caps.shell],
+      ["screenshot", UI_COPY.permsModal.screenshot, caps.screenshot],
+      ["open", UI_COPY.permsModal.open, caps.open],
+      ["gui", UI_COPY.permsModal.gui, caps.gui],
+      ["agents", UI_COPY.permsModal.agents, caps.agents],
     ];
     return `
       <div class="modal-backdrop" data-action="close-modals">
@@ -15123,16 +15939,20 @@ function renderModalsMarkup() {
                 ${renderThemeSegmented()}
               </div>
               ${rows
-                .map(
-                  ([label, on]) => `
-                    <div class="perm-row">
-                      <span>${esc(label)}</span>
+                .map(([key, label, on]) => {
+                  const desc = localizePermDescription(key, UI_COPY);
+                  return `
+                    <div class="perm-row" title="${esc(desc || label)}">
+                      <div class="perm-row-info">
+                        <span class="perm-row-label">${esc(label)}</span>
+                        ${desc ? `<span class="perm-row-desc">${esc(desc)}</span>` : ""}
+                      </div>
                       <span class="perm-state ${on ? "is-on" : "is-off"}">${esc(
                     on ? UI_COPY.permsModal.enabled : UI_COPY.permsModal.disabled
                   )}</span>
                     </div>
-                  `
-                )
+                  `;
+                })
                 .join("")}
             </div>
           </div>
@@ -15220,6 +16040,121 @@ function renderModalsMarkup() {
 
   if (state.showPeersModal) {
     return renderPeersModalMarkup();
+  }
+
+  if (state.shareModal) {
+    const sh = UI_COPY.share || {};
+    const sm = state.shareModal;
+    const active = sm.activeShare || null;
+    const fmtSize = (b) => {
+      const n = Number(b || 0);
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    };
+    const fmtExp = (iso) => {
+      if (!iso) return sh.metaNeverExpires || "No expiration";
+      try {
+        return String(sh.metaExpires || "Expires {time}").replace(
+          "{time}",
+          new Date(iso).toLocaleString(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+        );
+      } catch {
+        return iso;
+      }
+    };
+    const ttlChoices = [
+      { key: "3d", label: sh.ttl3d || "3 Days" },
+      { key: "7d", label: sh.ttl7d || "7 Days" },
+      { key: "30d", label: sh.ttl30d || "30 Days" },
+      { key: "never", label: sh.ttlNever || "Never" },
+    ];
+    const exportHref = active
+      ? resolveApiUrl(`/api/ui/shares/export?shareId=${encodeURIComponent(active.shareId)}`)
+      : resolveApiUrl(`/api/ui/shares/export?sessionId=${encodeURIComponent(sm.sessionId)}`);
+
+    return `
+      <div class="modal-backdrop" data-action="close-modals">
+        <div class="modal-card share-modal-card" data-stop-prop="1">
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(sh.modalKicker || "SYS // SHARE")} ]</span>
+              <h3 class="modal-title">${esc(sh.modalTitle || "Public Read-Only Share")}</h3>
+            </div>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(sh.closeBtn || "Close")}" ${sm.busy ? "disabled" : ""}>${ICONS.close}</button>
+          </div>
+          <div class="modal-body share-modal-body">
+            ${
+              sm.loading
+                ? `<div class="share-modal-loading"><span class="status-dot" style="background:var(--gold)"></span><span>${esc(UI_COPY.session?.loadingDetail || "Loading...")}</span></div>`
+                : !sm.enabled
+                  ? `<div class="share-disabled-banner">${esc(sh.disabledHint || "Public sharing is disabled in desktop settings")}</div>`
+                  : `
+                    ${
+                      active
+                        ? `
+                          <div class="share-active-box">
+                            <div class="share-active-head">
+                              <span class="share-active-label">${esc(sh.linkLabel || "Public Read-Only Link")}</span>
+                              <span class="share-active-pill">${esc(sh.activeBadge || "ACTIVE")}</span>
+                            </div>
+                            <div class="share-link-row">
+                              <input type="text" class="share-link-input" readonly value="${esc(active.url || "")}" />
+                              <button type="button" class="btn btn-gold btn-compact" data-action="share-copy-link">${ICONS.copy}<span>${esc(sh.copyLinkBtn || "Copy")}</span></button>
+                              <a class="btn btn-icon btn-compact" href="${esc(active.url || "#")}" target="_blank" rel="noopener noreferrer" title="${esc(sh.openLinkBtn || "Preview")}" aria-label="${esc(sh.openLinkBtn || "Preview")}">${ICONS.externalLink}</a>
+                            </div>
+                            <div class="share-meta-chips">
+                              <span>${esc(String(sh.metaArtifacts || "{n} artifacts").replace("{n}", String(active.artifactCount || 0)))}</span>
+                              <span>${esc(String(sh.metaSnapshotSize || "Snapshot {size} / 10 MB").replace("{size}", fmtSize(active.snapshotArtifactBytes || 0)))}</span>
+                              <span>${esc(fmtExp(active.expiresAt))}</span>
+                            </div>
+                          </div>
+                        `
+                        : ""
+                    }
+                    <div class="share-form-row">
+                      <span class="share-form-label">${esc(sh.modeLabel || "Sync Mode")}</span>
+                      <div class="share-seg-group">
+                        <button type="button" class="share-seg-btn${sm.mode === "snapshot" ? " is-active" : ""}" data-action="share-set-mode" data-mode="snapshot" ${sm.busy ? "disabled" : ""}>${esc(sh.modeSnapshot || "Snapshot")}</button>
+                        <button type="button" class="share-seg-btn${sm.mode === "live" ? " is-active" : ""}" data-action="share-set-mode" data-mode="live" ${sm.busy ? "disabled" : ""}>${esc(sh.modeLive || "Live Sync")}</button>
+                      </div>
+                    </div>
+                    <div class="share-form-row">
+                      <span class="share-form-label">${esc(sh.ttlLabel || "Expiration")}</span>
+                      <div class="share-seg-group share-seg-4">
+                        ${ttlChoices
+                          .map(
+                            (opt) =>
+                              `<button type="button" class="share-seg-btn${sm.ttlKey === opt.key ? " is-active" : ""}" data-action="share-set-ttl" data-ttl="${esc(opt.key)}" ${sm.busy ? "disabled" : ""}>${esc(opt.label)}</button>`
+                          )
+                          .join("")}
+                      </div>
+                    </div>
+                    <label class="share-check-row">
+                      <input type="checkbox" id="share-allow-download" ${sm.allowDownload ? "checked" : ""} ${sm.busy ? "disabled" : ""} />
+                      <span>${esc(sh.allowDownloadLabel || "Allow Artifact Downloads")}</span>
+                    </label>
+                  `
+            }
+          </div>
+          <div class="modal-foot share-modal-foot">
+            <a class="btn btn-compact" href="${esc(exportHref)}" download>${ICONS.download}<span>${esc(sh.exportHtmlBtn || "Export Offline HTML")}</span></a>
+            <div class="share-modal-foot-right">
+              ${
+                sm.enabled && active
+                  ? `
+                    <button type="button" class="btn btn-danger btn-compact" data-action="share-revoke" ${sm.busy ? "disabled" : ""}>${ICONS.trash}<span>${esc(sh.revokeBtn || "Revoke")}</span></button>
+                    <button type="button" class="btn btn-gold btn-compact" data-action="share-refresh" ${sm.busy ? "disabled" : ""}>${ICONS.refresh}<span>${esc(sm.busy ? sh.updatingBtn || "Updating..." : sh.updateSnapshotBtn || "Update Snapshot")}</span></button>
+                  `
+                  : sm.enabled
+                    ? `<button type="button" class="btn btn-gold btn-compact" data-action="share-create" ${sm.busy || sm.loading ? "disabled" : ""}>${ICONS.share}<span>${esc(sm.busy ? sh.creatingBtn || "Creating..." : sh.createBtn || "Create Share Link")}</span></button>`
+                    : `<button type="button" class="btn btn-compact" data-action="close-modals">${esc(sh.closeBtn || "Close")}</button>`
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   return "";
@@ -15320,19 +16255,20 @@ function render({ skipHistorySync = false } = {}) {
             type="button"
             class="btn btn-icon pc-collapse-btn"
             data-action="toggle-pc-sidebar"
-            title="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
+            data-tip="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
+            aria-label="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
           >${ICONS.sidebar}</button>
-          <a class="brand-home-link" href="/" title="${esc(UI_COPY.nav.portalHome || "Service Portal")}" aria-label="${esc(UI_COPY.nav.portalHome || "Service Portal")}">
+          <a class="brand-home-link" href="/" data-tip="${esc(`${UI_COPY.brand.name} · ${UI_COPY.brand.cockpitTitle} (${UI_COPY.nav.portalHome || "Service Portal"})`)}" aria-label="${esc(UI_COPY.nav.portalHome || "Service Portal")}">
             <span class="brand-mark">${ICONS.terminal}</span>
-            <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
+            <span class="brand-title">${esc(UI_COPY.brand.name)}</span>
           </a>
-          <span class="brand-code">// LocalMCP · ${esc(modeCode)}</span>
+          <span class="brand-code" data-tip="${esc(`LocalMCP · ${modeCode}`)}">// ${esc(modeCode)}</span>
           ${(() => {
-            const rawName = String(state.serverName || "").trim();
-            if (!rawName) return "";
-            const m = rawName.match(/^LocalMCP\s*\((.+)\)$/i);
-            const shortName = m ? m[1].trim() : rawName;
-            return `<span class="server-name"${state.deviceId ? ` title="${esc(state.deviceId)}"` : ""}>· ${esc(shortName)}</span>`;
+            const rawHost = String(state.serverName || "").trim();
+            if (!rawHost) return "";
+            const stripped = rawHost.replace(/^LocalMCP\s*\(([^)]+)\)$/i, "$1").trim() || rawHost;
+            const tip = state.deviceId ? `${rawHost} (${state.deviceId})` : rawHost;
+            return `<span class="server-name" data-tip="${esc(tip)}">· ${esc(stripped)}</span>`;
           })()}
           ${(() => {
             const upd = state.updateStatus;
@@ -15351,7 +16287,7 @@ function render({ skipHistorySync = false } = {}) {
                   )
                 : "",
             ].filter(Boolean);
-            return `<a class="brand-code" href="${esc(info?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest")}" target="_blank" rel="noopener noreferrer" title="${esc(tipParts.join("\n"))}" style="color:var(--gold,#dfb053);text-decoration:none;">· v${esc(info?.latestVersion || "")} (${esc(stLabel)})</a>`;
+            return `<a class="brand-code" href="${esc(info?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest")}" target="_blank" rel="noopener noreferrer" data-tip="${esc(tipParts.join(" · "))}" style="color:var(--gold,#dfb053);text-decoration:none;">· v${esc(info?.latestVersion || "")} (${esc(stLabel)})</a>`;
           })()}
           ${renderDesktopNetBadgeMarkup()}
         </div>
@@ -15372,7 +16308,7 @@ function render({ skipHistorySync = false } = {}) {
               type="button"
               class="btn btn-icon btn-gold mobile-quick-add-btn${state.mobileQuickAddOpen ? " is-open" : ""}"
               data-action="toggle-mobile-quick-add"
-              title="${esc(roomCopy().quickAddTitle || "Quick Actions")}"
+              data-tip="${esc(roomCopy().quickAddTitle || "Quick Actions")}"
               aria-label="${esc(roomCopy().quickAddTitle || "Quick Actions")}"
               aria-expanded="${state.mobileQuickAddOpen ? "true" : "false"}"
             >${ICONS.plus}</button>
@@ -15384,20 +16320,17 @@ function render({ skipHistorySync = false } = {}) {
               icons: ICONS,
             })}
           </div>
-          <button type="button" class="btn btn-icon-mobile desktop-topbar-action" data-action="open-quota" title="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
+          <button type="button" class="btn btn-icon desktop-topbar-action" data-action="open-quota" data-tip="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
             ${ICONS.gauge}
-            <span class="btn-label-desktop">${esc(UI_COPY.session.quotaBtn || "Quota")}</span>
           </button>
-          <button type="button" class="btn btn-icon-mobile desktop-topbar-action" data-action="open-perms" title="${esc(UI_COPY.nav.permissions)}" aria-label="${esc(UI_COPY.nav.permissions)}">
+          <button type="button" class="btn btn-icon desktop-topbar-action" data-action="open-perms" data-tip="${esc(UI_COPY.nav.permissions)}" aria-label="${esc(UI_COPY.nav.permissions)}">
             ${ICONS.shield}
-            <span class="btn-label-desktop">${esc(UI_COPY.nav.permissions)}</span>
           </button>
           ${renderThemeToggleButton({ variant: "topbar" })}
           ${
             state.connectionMode !== "local"
-              ? `<button type="button" class="btn btn-icon-mobile edge-action-btn desktop-topbar-action" data-action="logout" title="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
+              ? `<button type="button" class="btn btn-icon edge-action-btn desktop-topbar-action" data-action="logout" data-tip="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
                   ${ICONS.logout}
-                  <span class="btn-label-desktop">${esc(UI_COPY.auth.logout)}</span>
                 </button>`
               : ""
           }
@@ -15479,14 +16412,16 @@ function render({ skipHistorySync = false } = {}) {
                     id="list-pause-btn"
                     class="pane-kicker-btn pane-kicker-icon-btn${state.listRefreshPaused ? " is-active" : ""}"
                     data-action="toggle-list-pause"
-                    title="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
+                    data-tip="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
                     aria-label="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
                   >${state.listRefreshPaused ? ICONS.play : ICONS.pause}</button>
                   <button
                     type="button"
-                    class="pane-kicker-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
+                    class="pane-kicker-btn pane-kicker-icon-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
                     data-action="toggle-batch-mode"
-                  >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
+                    data-tip="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
+                    aria-label="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
+                  >${state.batchMode ? ICONS.check : ICONS.checkSquare}</button>
                 </div>
               </div>
               <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
@@ -15591,7 +16526,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor || state.filesLoading || state.diffLoading ? " is-top-loading" : ""}" id="detail-pane-region">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region">
           ${renderDetailPaneMarkup()}
         </main>
 
@@ -15761,6 +16696,7 @@ function render({ skipHistorySync = false } = {}) {
     }
     updateScrollBottomPill();
   }
+  hydrateLocalMarkdownImages(tl);
   bindRightPanePostRender();
   if (state.openCombo || state.ringPopoverOpen) {
     if (state.openCombo && !isPhoneViewport()) {
@@ -15956,9 +16892,17 @@ document.addEventListener("click", async (e) => {
   const previewImgEl =
     !clickTarget?.closest("[data-action], a") &&
     clickTarget?.closest?.("img.md-img, img.composer-att-thumb, .wb-image-checker img");
-  if (previewImgEl instanceof HTMLImageElement && (previewImgEl.currentSrc || previewImgEl.src)) {
+  if (
+    previewImgEl instanceof HTMLImageElement &&
+    previewImgEl.dataset.localFailed !== "1" &&
+    (previewImgEl.currentSrc || previewImgEl.src)
+  ) {
+    const lightboxSrc =
+      !isMobileContainerEnv() && previewImgEl.dataset.rawSrc
+        ? previewImgEl.dataset.rawSrc
+        : previewImgEl.currentSrc || previewImgEl.src;
     state.lightboxImage = {
-      src: previewImgEl.currentSrc || previewImgEl.src,
+      src: lightboxSrc,
       alt: previewImgEl.alt || "",
     };
     render();
@@ -16732,6 +17676,9 @@ document.addEventListener("click", async (e) => {
     if (combo === "skills" && !state.skillsLoaded) {
       await ensureSkillsLoaded();
     }
+    if (combo === "composer-ag-perm") {
+      void ensureAntigravityPermissionsLoaded({ force: true });
+    }
     if (combo === "composer-model" && state.activeDetail?.engine) {
       const cat = resolveEngineCatalog(state.activeDetail.engine);
       if (
@@ -16742,6 +17689,43 @@ document.addEventListener("click", async (e) => {
         state.modelsAutoRefreshed = true;
         void refreshModelsCatalog({ refresh: false });
       }
+    }
+    render();
+    return;
+  }
+
+  if (action === "pick-ag-perm-preset") {
+    const preset = String(actionEl.dataset.preset || "").trim();
+    const detail = state.activeDetail;
+    if (!preset || !detail?.engine || state.agPermSaving) return;
+    state.agPermSaving = true;
+    state.openCombo = "";
+    render();
+    const res = await apiFetch("/api/ui/sessions/permission-mode", {
+      method: "POST",
+      body: JSON.stringify({
+        id: detail.id || "",
+        engine: detail.engine || "",
+        mode: preset,
+      }),
+    });
+    state.agPermSaving = false;
+    if (res.ok && res.data?.ok) {
+      const eng = String(detail.engine || "").trim().toLowerCase();
+      const key = detail.transport === "acp" ? detail.id || eng : eng;
+      const prev = getEffectivePermModeState(detail);
+      const nextMode = String(res.data.mode || preset);
+      state.permModeByKey.set(key, { ...prev, available: true, mode: nextMode, loadedAt: Date.now() });
+      if (eng === "antigravity") {
+        state.agPermPreset = nextMode;
+        state.agPermAvailable = true;
+        state.agPermLoadedAt = Date.now();
+      }
+      const matchedOpt = (prev.options || []).find((o) => o.id === nextMode) || null;
+      const tpl = UI_COPY.session.permModeUpdated || UI_COPY.session.agPermUpdated || "Permission mode set to {preset}";
+      pushToast(tpl.replace("{preset}", resolvePermOptionLabel(matchedOpt, nextMode)));
+    } else {
+      pushToast(res.data?.error || UI_COPY.session.permModeFailed || UI_COPY.session.agPermFailed || "Failed to update permission mode", true);
     }
     render();
     return;
@@ -17553,7 +18537,9 @@ document.addEventListener("click", async (e) => {
     const line = Number(actionEl.dataset.fileLine || 0) || 0;
     const endLine = Number(actionEl.dataset.fileEndLine || 0) || 0;
     if (filePath) {
-      await openWorkspaceFile(filePath, "", { line, endLine, openRightPanel: true });
+      const insideMdPreview = Boolean(actionEl.closest(".wb-md-preview"));
+      const cwdOverride = insideMdPreview && state.openFile?.path ? parentDirOfPath(state.openFile.path) : "";
+      await openWorkspaceFile(filePath, "", { line, endLine, openRightPanel: true, cwdOverride });
     }
     return;
   }
@@ -17561,11 +18547,32 @@ document.addEventListener("click", async (e) => {
   if (action === "file-set-mode") {
     const mode = actionEl.dataset.mode === "source" ? "source" : "preview";
     if (state.openFile) {
+      if (mode === "preview" && state.openFile.partial && state.openFile.fullPreviewAllowed) {
+        await expandOpenWorkspaceFileFull({ preferredMode: "preview" });
+        return;
+      }
       state.fileEditing = false;
       state.fileViewMode = mode;
       persistActiveRightWorkspaceState();
       patchRightPane();
     }
+    return;
+  }
+
+  if (action === "file-load-more") {
+    const dir = actionEl.dataset.dir === "up" ? "up" : "down";
+    await loadWorkspaceFileMore(dir);
+    return;
+  }
+
+  if (action === "file-expand-full") {
+    await expandOpenWorkspaceFileFull();
+    return;
+  }
+
+  if (action === "file-jump-line") {
+    const inputEl = document.getElementById("wb-file-jump-input");
+    await jumpOpenWorkspaceFileToLine(inputEl?.value || "");
     return;
   }
 
@@ -17577,6 +18584,8 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "files-back-list") {
+    cancelPendingWorkspaceFileLoad();
+    state.filesLoading = false;
     wkDisposeMedia(state.openFile);
     state.openFile = null;
     state.openFileHighlight = null;
@@ -17611,11 +18620,17 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "file-start-edit") {
-    if (state.openFile?.kind === "text" && state.openFile.editable) {
-      state.fileEditing = true;
-      state.fileDraft = String(state.openFile.content || "");
-      patchRightPane();
-      document.getElementById("file-editor-input")?.focus();
+    if (state.openFile?.kind === "text") {
+      if (state.openFile.partial && state.openFile.canEditFull) {
+        await expandOpenWorkspaceFileFull({ startEditing: true });
+        return;
+      }
+      if (state.openFile.editable && !state.openFile.partial) {
+        state.fileEditing = true;
+        state.fileDraft = String(state.openFile.content || "");
+        patchRightPane();
+        document.getElementById("file-editor-input")?.focus();
+      }
     }
     return;
   }
@@ -17976,6 +18991,30 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "toggle-user-msg") {
+    const userMsgKey = actionEl.dataset.userMsgKey || "";
+    if (!userMsgKey) return;
+    const wasExpanded = state.expandedUserMessages.has(userMsgKey);
+    if (wasExpanded) state.expandedUserMessages.delete(userMsgKey);
+    else state.expandedUserMessages.add(userMsgKey);
+    const bubble = actionEl.closest(".turn-user-bubble");
+    if (bubble) {
+      const nowExpanded = !wasExpanded;
+      bubble.classList.toggle("is-collapsed", !nowExpanded);
+      bubble.classList.toggle("is-expanded", nowExpanded);
+      bubble.dataset.collapsed = nowExpanded ? "false" : "true";
+      actionEl.setAttribute("aria-expanded", nowExpanded ? "true" : "false");
+      actionEl.innerHTML = `<span>${esc(
+        nowExpanded
+          ? UI_COPY.session.collapseUserMessage || "Show less"
+          : UI_COPY.session.expandUserMessage || "Show more"
+      )}</span>${nowExpanded ? ICONS.chevronUp : ICONS.chevronDown}`;
+    } else {
+      patchLiveRegions({ forceTimeline: true });
+    }
+    return;
+  }
+
   if (action === "toggle-ask-option" && state.activeDetail) {
     const sid = actionEl.dataset.sessionId || state.activeDetail.id;
     const qIdx = Number(actionEl.dataset.qIdx);
@@ -18022,8 +19061,68 @@ document.addEventListener("click", async (e) => {
 
   if (action === "send-ask-reply" && state.activeDetail) {
     const sid = actionEl.dataset.sessionId || state.activeDetail.id;
-    const questions = state.activeDetail.pendingQuestion?.questions || [];
-    const replyText = formatAskReplyText(questions, state.selectedAskOptionsBySession.get(sid));
+    const pq = state.activeDetail.pendingQuestion;
+    const questions = pq?.questions || [];
+    const selMap = state.selectedAskOptionsBySession.get(sid);
+    const customInputEl = document.getElementById("ask-custom-input");
+    const customText = customInputEl ? String(customInputEl.value || "").trim() : "";
+    const isLiveStructuredAsk = Boolean(
+      (state.activeDetail.engine === "antigravity" && pq?.trajectoryId) ||
+        (state.activeDetail.engine === "codex" && pq?.requestId)
+    );
+    if (isLiveStructuredAsk) {
+      const responses = questions.map((q, qIdx) => {
+        const picked = selMap?.get(qIdx);
+        const opts = Array.isArray(q.options) ? q.options : [];
+        const selectedOptionIds = [];
+        if (picked && picked.size > 0) {
+          for (const oIdx of picked) {
+            const opt = opts[oIdx];
+            const optId = typeof opt === "object" && opt?.id !== undefined ? String(opt.id) : String(oIdx);
+            selectedOptionIds.push(optId);
+          }
+        }
+        const writeIn = qIdx === 0 ? customText : "";
+        return {
+          id: q.id || `q_${qIdx}`,
+          question: q.question || "",
+          options: opts.map((opt, oIdx) => ({
+            id: typeof opt === "object" && opt?.id !== undefined ? String(opt.id) : String(oIdx),
+            text: typeof opt === "string" ? opt : opt?.label || opt?.text || "",
+          })),
+          isMultiSelect: Boolean(q.multiSelect),
+          selectedOptionIds,
+          writeInResponse: writeIn,
+          skipped: selectedOptionIds.length === 0 && !writeIn,
+        };
+      });
+      state.sending = true;
+      patchLiveRegions();
+      const res = await apiFetch("/api/ui/sessions/permission", {
+        method: "POST",
+        body: JSON.stringify({
+          id: sid,
+          taskId: pq.taskId || state.activeDetail.activeTaskId || "",
+          requestId: pq.requestId || "",
+          allow: true,
+          interactionType: "ask_question",
+          ...(pq.trajectoryId ? { trajectoryId: pq.trajectoryId } : {}),
+          ...(pq.stepIndex !== undefined ? { stepIndex: pq.stepIndex } : {}),
+          responses,
+        }),
+      });
+      state.sending = false;
+      if (res.ok) {
+        state.selectedAskOptionsBySession.delete(sid);
+        await loadCockpitData();
+      } else {
+        pushToast(res.data?.error || UI_COPY.session.permissionFailed || "Failed to submit answer", true);
+      }
+      render();
+      return;
+    }
+    const baseReply = formatAskReplyText(questions, selMap);
+    const replyText = [baseReply, customText].filter(Boolean).join("\n");
     if (replyText) {
       await sendSessionPrompt(sid, replyText, { includeComposerExtras: false });
     }
@@ -18106,6 +19205,15 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "acp-permission") {
+    if (state.permissionBusy) return;
+    const denyInputEl = document.getElementById("permission-deny-input");
+    const denyInstruction = denyInputEl ? String(denyInputEl.value || "").trim() : "";
+    const allowAttr = actionEl.dataset.allow;
+    const allowVal = allowAttr === "1" ? true : allowAttr === "0" ? false : undefined;
+    const stepIndexRaw = actionEl.dataset.stepIndex;
+    const stepIndexVal = stepIndexRaw !== undefined && stepIndexRaw !== "" ? Number(stepIndexRaw) : undefined;
+    state.permissionBusy = true;
+    patchLiveRegions();
     const res = await apiFetch("/api/ui/sessions/permission", {
       method: "POST",
       body: JSON.stringify({
@@ -18113,9 +19221,18 @@ document.addEventListener("click", async (e) => {
         taskId: actionEl.dataset.taskId || "",
         requestId: actionEl.dataset.requestId || "",
         optionId: actionEl.dataset.optionId || "",
+        ...(allowVal !== undefined ? { allow: allowVal } : {}),
         cancelled: actionEl.dataset.cancelled === "1",
+        ...(actionEl.dataset.interactionType ? { interactionType: actionEl.dataset.interactionType } : {}),
+        ...(actionEl.dataset.trajectoryId ? { trajectoryId: actionEl.dataset.trajectoryId } : {}),
+        ...(Number.isInteger(stepIndexVal) ? { stepIndex: stepIndexVal } : {}),
+        ...(actionEl.dataset.scope ? { scope: actionEl.dataset.scope } : {}),
+        ...(actionEl.dataset.absUri ? { absolutePathUri: actionEl.dataset.absUri } : {}),
+        ...(actionEl.dataset.proposedCmd ? { proposedCommandLine: actionEl.dataset.proposedCmd } : {}),
+        ...(allowVal === false && denyInstruction ? { userDenyInstruction: denyInstruction } : {}),
       }),
     });
+    state.permissionBusy = false;
     if (!res.ok) {
       pushToast(res.data?.error || UI_COPY.session.permissionFailed || "Permission failed", true);
     }
@@ -18181,8 +19298,179 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "open-share-modal") {
+    const sid = actionEl.dataset.id || state.activeDetail?.id || "";
+    if (!sid) return;
+    state.shareModal = {
+      sessionId: sid,
+      loading: true,
+      busy: false,
+      enabled: state.capabilities?.publicShare !== false,
+      activeShare: null,
+      mode: "snapshot",
+      ttlKey: "7d",
+      allowDownload: true,
+    };
+    render();
+    try {
+      const res = await apiFetch(`/api/ui/shares?sessionId=${encodeURIComponent(sid)}`);
+      if (!state.shareModal || state.shareModal.sessionId !== sid) return;
+      const bodyData = res?.data || {};
+      const existing = res?.ok && Array.isArray(bodyData.shares) && bodyData.shares.length > 0 ? bodyData.shares[0] : null;
+      state.shareModal.loading = false;
+      state.shareModal.enabled = bodyData.enabled !== false;
+      state.shareModal.activeShare = existing;
+      if (existing) {
+        state.shareModal.mode = existing.mode || "snapshot";
+        state.shareModal.ttlKey = existing.ttlKey || "7d";
+        state.shareModal.allowDownload = existing.allowDownload !== false;
+      }
+      render();
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.loading = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to load share info", true);
+    }
+    return;
+  }
+
+  if (action === "share-set-mode" && state.shareModal) {
+    state.shareModal.mode = actionEl.dataset.mode === "live" ? "live" : "snapshot";
+    render();
+    return;
+  }
+
+  if (action === "share-set-ttl" && state.shareModal) {
+    const nextTtl = actionEl.dataset.ttl || "7d";
+    state.shareModal.ttlKey = ["3d", "7d", "30d", "never"].includes(nextTtl) ? nextTtl : "7d";
+    render();
+    return;
+  }
+
+  if (action === "share-create" && state.shareModal && !state.shareModal.busy) {
+    const sm = state.shareModal;
+    sm.busy = true;
+    render();
+    try {
+      const res = await apiFetch("/api/ui/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: sm.sessionId,
+          mode: sm.mode,
+          ttlKey: sm.ttlKey,
+          allowDownload: sm.allowDownload,
+        }),
+      });
+      const bodyData = res?.data || {};
+      if (!res?.ok || !bodyData.share) {
+        throw new Error(bodyData.error || "Failed to create share");
+      }
+      if (state.shareModal) {
+        state.shareModal.activeShare = bodyData.share;
+        state.shareModal.busy = false;
+        render();
+        if (bodyData.share.url && navigator.clipboard) {
+          navigator.clipboard.writeText(bodyData.share.url).catch(() => {});
+        }
+        pushToast(UI_COPY.share?.createdToast || "Share link created");
+      }
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.busy = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to create share", true);
+    }
+    return;
+  }
+
+  if (action === "share-refresh" && state.shareModal?.activeShare && !state.shareModal.busy) {
+    const sm = state.shareModal;
+    sm.busy = true;
+    render();
+    try {
+      const res = await apiFetch("/api/ui/shares/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          shareId: sm.activeShare.shareId,
+          mode: sm.mode,
+          ttlKey: sm.ttlKey,
+          allowDownload: sm.allowDownload,
+        }),
+      });
+      const bodyData = res?.data || {};
+      if (!res?.ok || !bodyData.share) {
+        throw new Error(bodyData.error || "Failed to update share");
+      }
+      if (state.shareModal) {
+        state.shareModal.activeShare = bodyData.share;
+        state.shareModal.busy = false;
+        render();
+        pushToast(UI_COPY.share?.updatedToast || "Share snapshot updated");
+      }
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.busy = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to update share", true);
+    }
+    return;
+  }
+
+  if (action === "share-revoke" && state.shareModal?.activeShare && !state.shareModal.busy) {
+    const sm = state.shareModal;
+    sm.busy = true;
+    render();
+    try {
+      const res = await apiFetch("/api/ui/shares/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shareId: sm.activeShare.shareId }),
+      });
+      if (!res?.ok) {
+        throw new Error(res?.data?.error || "Failed to revoke share");
+      }
+      if (state.shareModal) {
+        state.shareModal.activeShare = null;
+        state.shareModal.busy = false;
+        render();
+        pushToast(UI_COPY.share?.revokedToast || "Share link revoked");
+      }
+    } catch (err) {
+      if (state.shareModal) {
+        state.shareModal.busy = false;
+        render();
+      }
+      pushToast(err?.message || "Failed to revoke share", true);
+    }
+    return;
+  }
+
+  if (action === "share-copy-link" && state.shareModal?.activeShare?.url) {
+    const urlStr = state.shareModal.activeShare.url;
+    try {
+      await navigator.clipboard.writeText(urlStr);
+      pushToast(UI_COPY.share?.copiedToast || "Share link copied");
+    } catch {
+      const inp = document.querySelector(".share-link-input");
+      if (inp) {
+        inp.focus();
+        inp.select();
+        document.execCommand?.("copy");
+      }
+      pushToast(UI_COPY.share?.copiedToast || "Share link copied");
+    }
+    return;
+  }
+
   if (action === "close-modals") {
     if (state.filesDeleteModal?.deleting) return;
+    if (state.shareModal?.busy) return;
     closeActiveModal({ patch: false });
     render();
   }
@@ -18213,6 +19501,8 @@ document.addEventListener("change", async (e) => {
     state.projectParentDir = e.target.value;
   } else if (e.target.id === "project-git-init") {
     state.projectGitInit = Boolean(e.target.checked);
+  } else if (e.target.id === "share-allow-download" && state.shareModal) {
+    state.shareModal.allowDownload = Boolean(e.target.checked);
   }
 });
 
@@ -18264,7 +19554,7 @@ document.addEventListener("input", async (e) => {
       state.comboQuery = "";
       if (!state.skillsLoaded) await ensureSkillsLoaded();
       render();
-    } else if (/^\/(?:handoff|advisor|committee|han|adv|com)/i.test(e.target.value) && !/\s/.test(e.target.value)) {
+    } else if (/^\/[a-z0-9_-]{1,32}$/i.test(e.target.value)) {
       state.comboQuery = e.target.value.slice(1);
       if (state.openCombo !== "skills") {
         state.openCombo = "skills";
@@ -18325,6 +19615,11 @@ document.addEventListener("input", async (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229 || e.target?.dataset?.composing === "1") return;
+  if (e.target.id === "wb-file-jump-input" && e.key === "Enter") {
+    e.preventDefault();
+    void jumpOpenWorkspaceFileToLine(e.target.value);
+    return;
+  }
   if (e.target.id === "file-editor-input") {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
@@ -18511,6 +19806,17 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
+
+document.addEventListener(
+  "error",
+  (ev) => {
+    const target = ev.target;
+    if (target instanceof HTMLImageElement && target.dataset.localImage === "1") {
+      markLocalMdImageFailed(target);
+    }
+  },
+  true
+);
 
 async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true, overrideExtras = null } = {}) {
   const detail = state.activeDetail;
@@ -19610,4 +20916,105 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function bindInstantTooltips() {
+  if (typeof window === "undefined" || window.__lmcpTooltipBound) return;
+  window.__lmcpTooltipBound = true;
+  const finePointer = typeof window.matchMedia === "function" ? window.matchMedia("(hover: hover) and (pointer: fine)") : null;
+  let tipEl = null;
+  let activeTarget = null;
+  let showTimer = null;
+
+  function ensureTipEl() {
+    if (tipEl && tipEl.isConnected) return tipEl;
+    tipEl = document.createElement("div");
+    tipEl.id = "lmcp-tooltip";
+    tipEl.className = "lmcp-tooltip";
+    tipEl.setAttribute("role", "tooltip");
+    document.body.appendChild(tipEl);
+    return tipEl;
+  }
+
+  function hideTip() {
+    if (showTimer) {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+    activeTarget = null;
+    if (tipEl) {
+      tipEl.classList.remove("is-visible");
+    }
+  }
+
+  function positionAndShow(target) {
+    if (!target || !target.isConnected) {
+      hideTip();
+      return;
+    }
+    const text = String(target.getAttribute("data-tip") || "").trim();
+    if (!text) {
+      hideTip();
+      return;
+    }
+    const el = ensureTipEl();
+    el.textContent = text;
+    el.classList.remove("is-visible");
+    el.style.left = "0px";
+    el.style.top = "0px";
+    const tr = target.getBoundingClientRect();
+    if (tr.width <= 0 || tr.height <= 0) return;
+    const tipRect = el.getBoundingClientRect();
+    const gap = 7;
+    let left = tr.left + (tr.width - tipRect.width) / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+    let top = tr.bottom + gap;
+    if (top + tipRect.height > window.innerHeight - 8) {
+      top = Math.max(8, tr.top - tipRect.height - gap);
+    }
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+    el.classList.add("is-visible");
+  }
+
+  function scheduleShow(target, delayMs = 110) {
+    if (!target) return;
+    const text = String(target.getAttribute("data-tip") || "").trim();
+    if (!text) return;
+    if (activeTarget === target && tipEl?.classList.contains("is-visible")) return;
+    if (showTimer) clearTimeout(showTimer);
+    activeTarget = target;
+    showTimer = setTimeout(() => {
+      showTimer = null;
+      if (activeTarget === target) positionAndShow(target);
+    }, delayMs);
+  }
+
+  document.addEventListener("pointerover", (e) => {
+    if (e.pointerType && e.pointerType !== "mouse" && e.pointerType !== "pen") return;
+    if (finePointer && !finePointer.matches) return;
+    const target = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+    if (!target) {
+      if (activeTarget) hideTip();
+      return;
+    }
+    scheduleShow(target, 110);
+  });
+
+  document.addEventListener("pointerout", (e) => {
+    if (!activeTarget) return;
+    const rel = e.relatedTarget instanceof Element ? e.relatedTarget.closest("[data-tip]") : null;
+    if (rel !== activeTarget) hideTip();
+  });
+
+  document.addEventListener("focusin", (e) => {
+    const target = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+    if (target && target.matches(":focus-visible")) scheduleShow(target, 80);
+  });
+  document.addEventListener("focusout", hideTip);
+  document.addEventListener("pointerdown", hideTip, true);
+  document.addEventListener("scroll", hideTip, true);
+  window.addEventListener("blur", hideTip);
+  window.addEventListener("resize", hideTip);
+}
+
+bindInstantTooltips();
 void bootstrap();

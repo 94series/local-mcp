@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getCuaClient, isCuaDriverAvailable } from "../tools/desktop-cua.js";
@@ -30,9 +31,10 @@ export const DESKTOP_WINDOW_SPECS = Object.freeze({
     newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   cursor: {
-    appPatterns: [/^cursor$/i],
-    titlePatterns: [/\bcursor\b/i],
+    appPatterns: [/^cursor$/i, /^grok\s*build$/i],
+    titlePatterns: [/\bcursor\b/i, /\bgrok\s*build\b/i],
     projectWindowed: true,
+    unifiedAgentsWindowPatterns: [/\b(?:grok\s*build|cursor)\s+agents\b/i],
     chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
     newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
@@ -201,7 +203,7 @@ export const DESKTOP_WINDOW_SPECS = Object.freeze({
 });
 
 const BROWSER_APP_RE = /^(?:google\s*chrome|chrome|msedge|microsoft\s*edge|edge|firefox|safari|arc|brave|opera|vivaldi)$/i;
-const IDE_OR_TERMINAL_APP_RE = /^(?:code|visual studio code|cursor|windsurf|antigravity|zcode|windowsterminal|windows terminal|powershell|pwsh|cmd|terminal|iterm2?|warp|wezterm|alacritty)$/i;
+const IDE_OR_TERMINAL_APP_RE = /^(?:code|visual studio code|cursor|grok\s*build|windsurf|antigravity|zcode|windowsterminal|windows terminal|powershell|pwsh|cmd|terminal|iterm2?|warp|wezterm|alacritty)$/i;
 
 export function isBrowserAppWindow(win) {
   const appName = String(win?.app_name || win?.app || "").trim();
@@ -341,6 +343,56 @@ export function launchProjectIdeWindow({ executable = "", cwd = "" } = {}) {
   }
 }
 
+export function openDesktopDeepLink({ executable = "", deeplink = "" } = {}) {
+  const link = String(deeplink || "").trim();
+  if (!link || !/^[a-z][a-z0-9+.-]*:\/\//i.test(link)) return false;
+  const exe = String(executable || "").trim();
+  try {
+    if (PLATFORM === "darwin") {
+      const child = spawn("open", [link], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref?.();
+      return Boolean(child?.pid || true);
+    }
+    if (PLATFORM === "win32") {
+      let guiExe = "";
+      if (exe && /\.exe$/i.test(exe) && existsSync(exe)) {
+        guiExe = exe;
+      } else if (exe && /\.(?:cmd|bat)$/i.test(exe)) {
+        const siblingCursor = path.resolve(path.dirname(exe), "..", "..", "..", "Cursor.exe");
+        const siblingGrok = path.resolve(path.dirname(exe), "..", "..", "..", "Grok Build.exe");
+        if (existsSync(siblingCursor)) guiExe = siblingCursor;
+        else if (existsSync(siblingGrok)) guiExe = siblingGrok;
+      }
+      if (guiExe) {
+        const child = spawn(guiExe, ["--open-url", "--", link], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref?.();
+        return Boolean(child?.pid || true);
+      }
+      const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", link], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref?.();
+      return Boolean(child?.pid || true);
+    }
+    if (exe && existsSync(exe)) {
+      const child = spawn(exe, ["--open-url", link], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref?.();
+      return Boolean(child?.pid || true);
+    }
+    const child = spawn("xdg-open", [link], { detached: true, stdio: "ignore", windowsHide: true });
+    child.unref?.();
+    return Boolean(child?.pid || true);
+  } catch {
+    return false;
+  }
+}
+
 export function matchDesktopWindow(engine, windows = [], { cwd = "", strictProjectWindow } = {}) {
   const cleanEng = String(engine || "").toLowerCase().trim();
   const escaped = cleanEng.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -381,6 +433,20 @@ export function matchDesktopWindow(engine, windows = [], { cwd = "", strictProje
         return bScore - aScore;
       });
       return projectMatches[0];
+    }
+    if (Array.isArray(spec.unifiedAgentsWindowPatterns) && spec.unifiedAgentsWindowPatterns.length > 0) {
+      const unifiedMatches = matches.filter((w) => {
+        const title = String(w?.title || "").trim();
+        return spec.unifiedAgentsWindowPatterns.some((re) => re.test(title));
+      });
+      if (unifiedMatches.length > 0) {
+        unifiedMatches.sort((a, b) => {
+          const aScore = (a.is_on_screen ? 1000 : 0) + (a.minimized ? -500 : 0) + (Number(a.z_index) || 0);
+          const bScore = (b.is_on_screen ? 1000 : 0) + (b.minimized ? -500 : 0) + (Number(b.z_index) || 0);
+          return bScore - aScore;
+        });
+        return unifiedMatches[0];
+      }
     }
     if (enforceProject && spec.projectWindowed) {
       return null;

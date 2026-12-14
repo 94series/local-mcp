@@ -28,13 +28,18 @@ import { createRuntimeConfig } from "../src/core/config.js";
 import { createUiRouter } from "../src/ui/api.js";
 import {
   getUiCopy,
+  localizeCommandOrSkillMeta,
+  localizePermDescription,
   localizePlanType,
   localizeQuotaBucketLabel,
   localizeQuotaGroupName,
   localizeQuotaWindowLabel,
   localizeRuntimeStatusText,
+  localizeToolMeta,
+  normalizeToolLookupId,
   resolveAgentAvailabilityHint,
   resolveTimelineEmptyHint,
+  TOOL_I18N_CATALOG,
 } from "../src/ui/copy.js";
 import { parseAntigravityEntries } from "../src/ui/sessions/antigravity.js";
 import { summarizeTitle, toPreviewText } from "../src/ui/sessions/io-cache.js";
@@ -56,6 +61,7 @@ const {
   renderPendingAskCardMarkup,
   renderProcessGroupMarkup,
   renderTimelineRunningBarMarkup,
+  renderToolStepMarkup,
   resolveRunningPhaseInfo,
 } = await import("../src/ui/public/turn-timeline.js");
 
@@ -1896,4 +1902,172 @@ test("Workflow presets (/handoff, /advisor, /committee), trilingual 47+ engine n
   assert.match(appJs, /toggle-preset-item/);
   assert.match(appJs, /remove-preset-chip/);
   assert.match(appJs, /getWorkflowPresets/);
+});
+
+test("tri-lingual tool, command, skill, and permission i18n catalog switches cleanly across zh/en/ja", () => {
+  const requiredTools = [
+    "computer_status",
+    "localmcp_info",
+    "code_diagnostics",
+    "list_roots",
+    "list_directory",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "apply_patch",
+    "transfer_file",
+    "search_files",
+    "run_shell",
+    "run_command",
+    "take_screenshot",
+    "open_target",
+    "expose_port",
+    "run_applescript",
+    "run_powershell",
+    "get_cursor_position",
+    "move_mouse",
+    "mouse_click",
+    "press_keys",
+    "type_text",
+    "desktop_inspect",
+    "desktop_act",
+    "agent_list",
+    "agent_project",
+    "agent_register",
+    "agent_dispatch",
+    "agent_result",
+    "agent_notify",
+  ];
+
+  for (const loc of ["zh", "en", "ja"]) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy.workbench.presetHandoffDesc, `${loc} presetHandoffDesc missing`);
+    assert.ok(copy.workbench.presetAdvisorDesc, `${loc} presetAdvisorDesc missing`);
+    assert.ok(copy.workbench.presetCommitteeDesc, `${loc} presetCommitteeDesc missing`);
+    assert.ok(copy.workbench.capWebSearchDesc, `${loc} capWebSearchDesc missing`);
+    assert.ok(copy.workbench.capBrowserTaskDesc, `${loc} capBrowserTaskDesc missing`);
+
+    for (const toolId of requiredTools) {
+      assert.ok(TOOL_I18N_CATALOG[toolId], `Missing TOOL_I18N_CATALOG entry for ${toolId}`);
+      const meta = localizeToolMeta(toolId, copy);
+      assert.equal(meta.known, true, `${loc} ${toolId} should be known`);
+      assert.ok(meta.name && meta.description, `${loc} ${toolId} missing name or description`);
+      assert.ok(copy.desktop.toolNames[toolId], `${loc} desktop.toolNames missing ${toolId}`);
+    }
+
+    for (const cmd of ["@handoff", "/handoff", "/advisor", "/committee", "/compact", "/goal", "/boost", "localmcp-mesh", "localmcp-calendar", "agy-customizations", "antigravity-guide"]) {
+      const cmdMeta = localizeCommandOrSkillMeta(cmd, "fallback", copy);
+      assert.equal(cmdMeta.localized, true, `${loc} ${cmd} should resolve to localized metadata`);
+      assert.ok(cmdMeta.description && cmdMeta.description !== "fallback", `${loc} ${cmd} missing localized desc`);
+    }
+
+    for (const perm of ["ALLOW_WRITES", "ALLOW_SHELL", "ALLOW_SCREENSHOT", "ALLOW_OPEN", "ALLOW_GUI", "ALLOW_APPLESCRIPT", "ALLOW_AGENTS", "writes", "shell", "agents"]) {
+      assert.ok(localizePermDescription(perm, copy), `${loc} ${perm} missing localized description`);
+    }
+  }
+
+  // Distinct translations across zh / en / ja
+  assert.notEqual(
+    localizeCommandOrSkillMeta("/compact", "", "zh").description,
+    localizeCommandOrSkillMeta("/compact", "", "en").description
+  );
+  assert.notEqual(
+    localizeCommandOrSkillMeta("@handoff", "", "zh").description,
+    localizeCommandOrSkillMeta("@handoff", "", "ja").description
+  );
+  assert.notEqual(
+    localizeToolMeta("expose_port", "zh").description,
+    localizeToolMeta("expose_port", "en").description
+  );
+
+  // Prefix / alias normalization and custom fallback preservation
+  assert.equal(normalizeToolLookupId("mcp_localmcp__search_files"), "search_files");
+  assert.equal(normalizeToolLookupId("default_api:read_file"), "read_file");
+  assert.equal(normalizeToolLookupId("WebSearch"), "web_search");
+  assert.equal(normalizeToolLookupId("mcp_agy-fast_fast_batch_search"), "search_files");
+  const customSkill = localizeCommandOrSkillMeta("my-private-skill", "Custom Chinese description", "zh");
+  assert.equal(customSkill.localized, false);
+  assert.equal(customSkill.description, "Custom Chinese description");
+
+  // Timeline running bar & tool step drawer include localized tool descriptions while preserving raw toolName
+  const runningDetail = {
+    status: "running",
+    timeline: [{ kind: "process_group", steps: [{ stepKind: "tool", name: "expose_port", status: "running" }] }],
+  };
+  const infoZh = resolveRunningPhaseInfo(runningDetail, { UI_COPY: getUiCopy("zh"), localizeToolMeta });
+  const infoJa = resolveRunningPhaseInfo(runningDetail, { UI_COPY: getUiCopy("ja"), localizeToolMeta });
+  assert.equal(infoZh.toolName, "expose_port");
+  assert.match(infoZh.toolDisplayName, /端口映射/);
+  assert.match(infoZh.toolDescription, /localhost/);
+  assert.match(infoJa.toolDisplayName, /ポート公開/);
+  const barHtml = renderTimelineRunningBarMarkup(runningDetail, { UI_COPY: getUiCopy("zh"), localizeToolMeta });
+  assert.match(barHtml, /端口映射/);
+
+  const stepHtmlZh = renderToolStepMarkup(
+    "sess-1",
+    { stepKind: "tool", id: "st-1", name: "expose_port", variant: "others", inputPreview: "{\"port\":3000}", hasDetail: true },
+    "k1",
+    {
+      UI_COPY: getUiCopy("zh"),
+      ICONS: { chevronRight: ">" },
+      toolVariantIcon: () => "",
+      toolVerbLabel: () => "工具",
+      localizeToolMeta,
+      formatDurationMs: () => "",
+      expandedStepDetails: new Set(["k1"]),
+      stepDetailCache: new Map(),
+      expandedCodeBlocks: new Set(),
+      renderAnsiHtml: (s) => s,
+    }
+  );
+  assert.match(stepHtmlZh, /tool-detail-desc/);
+  assert.match(stepHtmlZh, /端口映射/);
+});
+
+test("long user message auto-collapse thresholds, stable keys, trilingual copy, and UI contracts", async () => {
+  const {
+    USER_MSG_COLLAPSE_MAX_LINES,
+    USER_MSG_COLLAPSE_MAX_CHARS,
+    analyzeUserMessageCollapse,
+    shouldCollapseUserMessage,
+    getUserMessageCollapseKey,
+  } = await import("../src/ui/public/user-message-collapse.js");
+
+  assert.equal(USER_MSG_COLLAPSE_MAX_LINES, 6);
+  assert.equal(USER_MSG_COLLAPSE_MAX_CHARS, 380);
+
+  assert.equal(shouldCollapseUserMessage(""), false);
+  assert.equal(shouldCollapseUserMessage("short message"), false);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\n\n"), false);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\ng"), true);
+  assert.equal(shouldCollapseUserMessage("x".repeat(380)), false);
+  assert.equal(shouldCollapseUserMessage("x".repeat(381)), true);
+
+  const crlfInfo = analyzeUserMessageCollapse("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n");
+  assert.equal(crlfInfo.lineCount, 7);
+  assert.equal(crlfInfo.shouldCollapse, true);
+
+  assert.equal(getUserMessageCollapseKey("s1", { seq: 12 }, 3), "s1::u::12");
+  assert.equal(getUserMessageCollapseKey("s1", { _optimisticId: "opt_9" }, 3), "s1::uopt::opt_9");
+  assert.equal(getUserMessageCollapseKey("s1", {}, 4), "s1::uidx::4");
+
+  for (const loc of ["zh", "en", "ja"]) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy?.session?.expandUserMessage, `${loc} missing session.expandUserMessage`);
+    assert.ok(copy?.session?.collapseUserMessage, `${loc} missing session.collapseUserMessage`);
+  }
+  assert.notEqual(getUiCopy("zh").session.expandUserMessage, getUiCopy("en").session.expandUserMessage);
+  assert.notEqual(getUiCopy("zh").session.expandUserMessage, getUiCopy("ja").session.expandUserMessage);
+
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const shareSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "share.js"), "utf8");
+  const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
+
+  assert.match(appSrc, /data-action="toggle-user-msg"/);
+  assert.match(appSrc, /expandedUserMessages/);
+  assert.match(shareSrc, /data-action="toggle-user-msg"/);
+  assert.match(shareSrc, /expandedUserMessages/);
+  assert.match(cssSrc, /\.turn-user-bubble\.is-collapsed\s+\.turn-user-body-wrap\s*\{/);
+  assert.match(cssSrc, /\.turn-user-toggle\s*\{/);
 });

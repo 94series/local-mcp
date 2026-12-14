@@ -32,8 +32,22 @@ import { loadGeminiSessionDetail, scanGeminiSessions } from "../../src/ui/sessio
 import { scanWorkBuddySessions } from "../../src/ui/sessions/workbuddy.js";
 import { loadZCodeSessionDetail, scanZCodeSessions } from "../../src/ui/sessions/zcode.js";
 import { loadDshSessionDetail, scanDshSessions } from "../../src/ui/sessions/dsh.js";
+import {
+  buildCursorDeepLink,
+  isCursorCloudAgentId,
+  loadCursorSessionDetail,
+  parseConversationSearchBody,
+  parseCursorDeepLink,
+  scanCursorSessionIds,
+  scanCursorSessions,
+} from "../../src/ui/sessions/cursor.js";
 import { parseAntigravityEntries } from "../../src/ui/sessions/antigravity.js";
 import { resolveSessionTaskCalibration } from "../../src/ui/sessions/controller-helpers.js";
+import { createAgentHub, normalizeEngineName, parseEngineSessionTarget } from "../../src/agents/hub.js";
+import { matchDesktopWindow } from "../../src/agents/cua-push.js";
+import { createDesktopIdeAdapter } from "../../src/agents/providers.js";
+import { createRuntimeConfig } from "../../src/core/config.js";
+import { getSqliteSync } from "../../src/ui/sessions/io-cache.js";
 
 async function makeTempDir(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "lmcp-sess-test-"));
@@ -49,6 +63,10 @@ test("sessions.js export completeness contract", () => {
     "scanAntigravitySessions",
     "scanCodexSessions",
     "scanClaudeSessions",
+    "scanCursorSessions",
+    "loadCursorSessionDetail",
+    "parseCursorDeepLink",
+    "buildCursorDeepLink",
     "scanDshSessions",
     "scanOpenCodeSessions",
     "scanWorkBuddySessions",
@@ -1288,4 +1306,323 @@ test("turn-folding, opencode, and zcode preserve truncation metadata and partial
   const ocDetail = loadOpenCodeSessionDetail(home, sid, { cwd: home });
   assert.equal(ocDetail.parseWarnings, 1);
   assert.ok(ocDetail.timeline.some((item) => item.kind === "user" && item.text === "hello opencode"));
+});
+
+test("Grok Build / Cursor scanner, detail loader, deeplink routing, and Glass Agents CUA integration", async (t) => {
+  const dir = await makeTempDir(t);
+  const bcId = "bc-14d86809-8b99-4fed-bf91-6f5c4b6b42b1";
+  const deeplink = `cursor://anysphere.cursor-deeplink/background-agent?bcId=${bcId}`;
+
+  // 1. Deeplink & alias parsing
+  const parsed = parseCursorDeepLink(deeplink);
+  assert.deepEqual(parsed, {
+    engine: "cursor",
+    sessionId: bcId,
+    kind: "background-agent",
+    deeplink,
+  });
+  const parsedBareUuid = parseCursorDeepLink(
+    "grok-build://anysphere.cursor-deeplink/background-agent?bcId=14d86809-8b99-4fed-bf91-6f5c4b6b42b1"
+  );
+  assert.equal(parsedBareUuid?.sessionId, bcId);
+  assert.equal(parsedBareUuid?.deeplink, deeplink);
+  assert.equal(buildCursorDeepLink(bcId), deeplink);
+  assert.equal(isCursorCloudAgentId(bcId), true);
+  assert.equal(normalizeEngineName("grokbuild"), "cursor");
+  assert.equal(normalizeEngineName("grok-build"), "cursor");
+  assert.equal(normalizeEngineName("Grok Build"), "cursor");
+  assert.equal(parseEngineSessionTarget(deeplink)?.engine, "cursor");
+  assert.equal(parseEngineSessionTarget(deeplink)?.sessionId, bcId);
+  assert.deepEqual(parseEngineSessionTarget(`grokbuild:${bcId}`), { engine: "cursor", sessionId: bcId });
+
+  // 2. Self-calibrating conversation-search body parser
+  const reversedTurns = parseConversationSearchBody("assistant:\nHi - what would you like to build?\n\nuser:\nhi", {
+    source: "cloud-cache",
+  });
+  assert.equal(reversedTurns.length, 2);
+  assert.equal(reversedTurns[0].kind, "user");
+  assert.equal(reversedTurns[0].text, "hi");
+  assert.equal(reversedTurns[1].kind, "assistant");
+  assert.match(reversedTurns[1].text, /what would you like to build/);
+
+  const chronoTurns = parseConversationSearchBody("user:\nfirst question\n\nassistant:\nfirst answer", {
+    source: "local",
+  });
+  assert.equal(chronoTurns[0].kind, "user");
+  assert.equal(chronoTurns[1].kind, "assistant");
+
+  // 3. Build realistic Cursor / Grok Build SQLite fixture (state.vscdb + conversation-search.db + workspaceStorage)
+  const sqlite = getSqliteSync();
+  assert.ok(sqlite?.DatabaseSync, "node:sqlite must be available");
+  const fakeHome = path.join(dir, "home");
+  const fakeAppData = path.join(dir, "appdata");
+  const fakeProj = path.join(dir, "my-local-repo");
+  await mkdir(fakeProj, { recursive: true });
+  const userBase =
+    process.platform === "win32"
+      ? path.join(fakeAppData, "Cursor")
+      : process.platform === "darwin"
+      ? path.join(fakeHome, "Library", "Application Support", "Cursor")
+      : path.join(fakeHome, ".config", "Cursor");
+  const gsDir = path.join(userBase, "User", "globalStorage");
+  const wsDir = path.join(userBase, "User", "workspaceStorage", "ws-local-1");
+  await mkdir(gsDir, { recursive: true });
+  await mkdir(wsDir, { recursive: true });
+  const projUri =
+    process.platform === "win32"
+      ? `file:///${fakeProj.replace(/\\/g, "/")}`
+      : `file://${fakeProj}`;
+  await writeFile(path.join(wsDir, "workspace.json"), JSON.stringify({ folder: projUri }), "utf8");
+
+  const now = Date.now();
+  const localCompId = "aaaaaaaa-1111-4222-8333-444444444444";
+  const stateDbPath = path.join(gsDir, "state.vscdb");
+  const stateDb = new sqlite.DatabaseSync(stateDbPath);
+  stateDb.exec(`
+    CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+    CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+    CREATE TABLE composerHeaders (
+      composerId TEXT PRIMARY KEY,
+      workspaceId TEXT,
+      createdAt INTEGER,
+      lastUpdatedAt INTEGER,
+      isArchived INTEGER,
+      isSubagent INTEGER,
+      recency INTEGER,
+      checkpointAt INTEGER,
+      subagentTypeName TEXT,
+      value TEXT
+    );
+  `);
+  stateDb
+    .prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)")
+    .run(
+      "cloudAgentRepository.agents.grok%7Cuser_demo",
+      JSON.stringify([
+        {
+          bcId,
+          createdAt: now - 12000,
+          updatedAt: now - 2000,
+          lastMessageActivityAtMs: now - 2000,
+          workspaceRootPath: "/agent",
+          name: "General greeting",
+          branchName: "main",
+          repoUrl: "origin.cursor.com/git/quiet-phoenix/tmp-demo",
+          status: 2,
+          workflowStatus: 2,
+          hasPendingInteraction: false,
+          isArchived: false,
+          modelDetails: { modelName: "grok-code-fast", maxMode: false },
+        },
+      ])
+    );
+  stateDb
+    .prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)")
+    .run(
+      "glass.cloudAgentProjects.v1",
+      JSON.stringify([{ id: "proj-1", name: "quiet-phoenix/tmp-demo" }])
+    );
+  stateDb
+    .prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)")
+    .run("glass.cloudAgentProjectMembership.v1", JSON.stringify({ [bcId]: "proj-1" }));
+
+  // Draft + empty ephemeral composer should be skipped; real local composer should be kept
+  stateDb
+    .prepare(
+      "INSERT INTO composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, value) VALUES (?, ?, ?, ?, 0, 0, ?, ?)"
+    )
+    .run(
+      "empty-state-draft",
+      "empty-window",
+      now - 5000,
+      now - 5000,
+      now - 5000,
+      JSON.stringify({ composerId: "empty-state-draft", isDraft: true })
+    );
+  stateDb
+    .prepare(
+      "INSERT INTO composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, value) VALUES (?, ?, ?, ?, 0, 0, ?, ?)"
+    )
+    .run(
+      localCompId,
+      "ws-local-1",
+      now - 9000,
+      now - 5000,
+      now - 5000,
+      JSON.stringify({ composerId: localCompId, name: "Fix build script", isDraft: false })
+    );
+  stateDb
+    .prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)")
+    .run(
+      `composerData:${localCompId}`,
+      JSON.stringify({
+        composerId: localCompId,
+        name: "Fix build script",
+        createdAt: now - 9000,
+        lastUpdatedAt: now - 5000,
+        fullConversationHeadersOnly: [
+          { bubbleId: "b1", type: 1 },
+          { bubbleId: "b2", type: 2 },
+        ],
+      })
+    );
+  stateDb
+    .prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)")
+    .run(`bubbleId:${localCompId}:b1`, JSON.stringify({ bubbleId: "b1", type: 1, text: "Check package.json", createdAt: now - 8000 }));
+  stateDb
+    .prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)")
+    .run(
+      `bubbleId:${localCompId}:b2`,
+      JSON.stringify({
+        bubbleId: "b2",
+        type: 2,
+        text: "All scripts look healthy.",
+        thinking: { text: "Inspecting package scripts." },
+        toolFormerData: {
+          toolCallId: "tc-1",
+          name: "read_file",
+          rawArgs: JSON.stringify({ path: "package.json" }),
+          result: "{\"name\":\"demo\"}",
+          status: "completed",
+        },
+        createdAt: now - 5000,
+      })
+    );
+  stateDb.close();
+
+  const searchDbPath = path.join(gsDir, "conversation-search.db");
+  const searchDb = new sqlite.DatabaseSync(searchDbPath);
+  searchDb.exec(`
+    CREATE TABLE conversations (
+      fts_rowid INTEGER PRIMARY KEY,
+      source TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      branches TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      is_archived INTEGER NOT NULL
+    );
+    CREATE TABLE conversation_fts_content (id INTEGER PRIMARY KEY, c0 TEXT, c1 TEXT, c2 TEXT);
+  `);
+  searchDb
+    .prepare("INSERT INTO conversations VALUES (1, 'cloud-cache', 'scope-1', ?, 'General greeting', 'main', ?, 0)")
+    .run(bcId, now - 2000);
+  searchDb
+    .prepare("INSERT INTO conversation_fts_content VALUES (1, 'General greeting', ?, 'main')")
+    .run("assistant:\nHi - what would you like to build?\n\nuser:\nhi");
+  searchDb.close();
+
+  const testEnv = { ...process.env, APPDATA: fakeAppData, XDG_CONFIG_HOME: path.join(fakeHome, ".config") };
+  const scanned = scanCursorSessions(fakeHome, "", { env: testEnv });
+  assert.equal(scanned.length, 2, "must scan cloud agent + local composer and skip drafts");
+  const cloudSum = scanned.find((s) => s.sessionId === bcId);
+  const localSum = scanned.find((s) => s.sessionId === localCompId);
+  assert.ok(cloudSum);
+  assert.equal(cloudSum.title, "General greeting");
+  assert.equal(cloudSum.projectName, "quiet-phoenix/tmp-demo");
+  assert.equal(cloudSum.cwd, "", "remote /agent path must not pollute local cwd");
+  assert.equal(cloudSum.deeplink, deeplink);
+  assert.equal(cloudSum.branch, "main");
+  assert.equal(cloudSum.usage?.model, "grok-code-fast");
+  assert.ok(localSum);
+  assert.equal(localSum.cwd, fakeProj);
+
+  const ids = scanCursorSessionIds(fakeHome, 20, { env: testEnv });
+  assert.ok(ids.some((x) => x.sessionId === bcId));
+
+  // Detail loading via full deeplink & local composer with toolFormerData
+  const cloudDetail = loadCursorSessionDetail(fakeHome, deeplink, cloudSum, { env: testEnv });
+  assert.equal(cloudDetail.sessionId, bcId);
+  assert.equal(cloudDetail.timeline.length, 2);
+  assert.equal(cloudDetail.timeline[0].kind, "user");
+  assert.equal(cloudDetail.timeline[0].text, "hi");
+  assert.equal(cloudDetail.timeline[1].kind, "assistant");
+
+  const localDetail = loadCursorSessionDetail(fakeHome, localCompId, localSum, { env: testEnv });
+  assert.ok(localDetail.timeline.some((x) => x.kind === "user" && x.text === "Check package.json"));
+  assert.ok(localDetail.timeline.some((x) => x.kind === "process_group"));
+  assert.ok(localDetail.timeline.some((x) => x.kind === "assistant" && x.text === "All scripts look healthy."));
+
+  // 4. Unified Grok Build Agents window matching + classic project isolation
+  const glassWins = [
+    { window_id: 201, pid: 5001, app_name: "Cursor", title: "Grok Build Agents", is_on_screen: true, bounds: { width: 1200, height: 800 } },
+  ];
+  assert.equal(matchDesktopWindow("cursor", glassWins, { cwd: fakeProj })?.window_id, 201);
+  const macGrokWins = [
+    { window_id: 202, pid: 5002, app_name: "Grok Build", title: "Grok Build Agents", is_on_screen: true, bounds: { width: 1200, height: 800 } },
+  ];
+  assert.equal(matchDesktopWindow("cursor", macGrokWins, { cwd: fakeProj })?.window_id, 202);
+  const otherProjWins = [
+    { window_id: 203, pid: 5003, app_name: "Cursor", title: "other-project - Cursor", is_on_screen: true, bounds: { width: 1200, height: 800 } },
+  ];
+  assert.equal(matchDesktopWindow("cursor", otherProjWins, { cwd: fakeProj }), null);
+
+  // 5. Desktop IDE adapter focuses bcId via cursor:// deeplink before CUA push, and hub routes deeplink target
+  const openedLinks = [];
+  const cuaLog = [];
+  const mockCua = {
+    async callTool(name, args) {
+      cuaLog.push({ name, args });
+      if (name === "list_windows") return { structuredContent: { windows: glassWins } };
+      if (name === "inspect_window") {
+        return {
+          structuredContent: {
+            ui_tree_revision: 1,
+            elements: [{ element_token: "inp-1", role: "textarea", name: "Ask Grok Build", frame: { x: 100, y: 600, width: 600, height: 80 } }],
+          },
+        };
+      }
+      return { structuredContent: { ok: true } };
+    },
+  };
+  const cursorAdapter = createDesktopIdeAdapter({
+    engine: "cursor",
+    label: "Cursor",
+    dataDir: path.join(fakeHome, ".cursor"),
+    cliNames: [],
+    findBundled: () => path.join(dir, "Cursor.exe"),
+    openDeepLink: ({ deeplink: link }) => {
+      openedLinks.push(link);
+      return true;
+    },
+    deepLinkWaitMs: 0,
+    cuaClient: mockCua,
+    homeDir: fakeHome,
+    env: testEnv,
+  });
+  await cursorAdapter.refreshProbe();
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: fakeProj,
+    homeDir: fakeHome,
+    env: testEnv,
+    providers: new Map([["cursor", cursorAdapter]]),
+  });
+  const listed = await hub.listAgents({ include_sessions: true, engine: "grokbuild" });
+  assert.ok(listed.discoveredSessions.some((s) => s.sessionId === bcId));
+
+  const notifyRes = await hub.notifyOrInbox({
+    to_agent: deeplink,
+    message: "follow up on cloud agent",
+  });
+  assert.equal(notifyRes.delivery, "push");
+  assert.equal(notifyRes.transport, "cua_ui");
+  assert.deepEqual(openedLinks, [deeplink]);
+  assert.ok(cuaLog.some((c) => c.name === "type_text" && c.args.text === "follow up on cloud agent"));
+
+  // 6. SessionController resolves detail by full cursor:// deeplink
+  const cfg = createRuntimeConfig({ cwd: fakeProj, env: { ...testEnv, SECRET_KEY: "test-secret" } });
+  const ctl = sessionsEntry.createSessionController({
+    config: cfg,
+    agentHub: hub,
+    homeDir: fakeHome,
+    dbPath: path.join(dir, "ui-cache.sqlite"),
+    env: testEnv,
+    enableTurnIndexer: false,
+  });
+  t.after(() => ctl.close());
+  const ctlDetail = ctl.getSessionDetail(deeplink);
+  assert.equal(ctlDetail.session?.id, `cursor:${bcId}`);
+  assert.equal(ctlDetail.session?.timeline?.length, 2);
 });

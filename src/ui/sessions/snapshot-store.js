@@ -1,3 +1,5 @@
+import { Worker } from "node:worker_threads";
+
 import { scanAgentEcosystem } from "../../agents/ecosystem-discovery.js";
 import { discoverAgentProjects } from "../../agents/projects.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
@@ -15,6 +17,7 @@ import {
   resolveSessionStopCapability,
   resolveSessionTaskCalibration,
 } from "./controller-helpers.js";
+import { scanCursorSessions } from "./cursor.js";
 import { scanDshSessions } from "./dsh.js";
 import {
   scanClawShellAndDesktopSessions,
@@ -31,6 +34,23 @@ import { scanOpenCodeSessions } from "./opencode.js";
 import { scanWorkBuddySessions } from "./workbuddy.js";
 import { scanZCodeSessions } from "./zcode.js";
 
+const SNAPSHOT_FRESH_TTL_MS = 8_000;
+const SNAPSHOT_INMEM_TTL_MS = 3_000;
+const PROJECTS_CACHE_TTL_MS = 60_000;
+const ECO_CACHE_TTL_MS = 60_000;
+const BG_SYNC_MIN_GAP_MS = 4_000;
+const PROBE_REUSE_BG_MS = 60_000;
+const SNAPSHOT_WORKER_URL = new URL("./snapshot-worker.js", import.meta.url);
+
+function pickSerializableEnv(env) {
+  if (!env || typeof env !== "object") return {};
+  const out = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
 export function createSnapshotStore({
   config,
   agentHub,
@@ -44,20 +64,56 @@ export function createSnapshotStore({
 }) {
   let snapshotCache = null;
   let projectsCache = null;
+  let ecoCache = null;
   let bgSyncTimer = null;
   let bgSyncRunning = false;
-  let lastBgSyncAt = 0;
+  let bgWorker = null;
+  let bgSyncPending = false;
+  let bgSyncPendingForceProjects = false;
+  let lastBgSyncFinishedAt = 0;
+  let lastProbesAt = 0;
 
-  function invalidateSnapshot({ includeProjects = false } = {}) {
-    snapshotCache = null;
-    if (includeProjects) projectsCache = null;
+  function resolveDisabledSpec() {
+    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
+      .map((e) => String(e || "").trim().toLowerCase())
+      .filter(Boolean)
+      .sort();
+    return {
+      disabledList,
+      disabledSig: disabledList.join(","),
+      disabledSet: new Set(disabledList),
+    };
+  }
+
+  function canUseWorkerThread() {
+    const envObj = agentHub?.env || process.env;
+    if (String(envObj?.LOCALMCP_INLINE_SNAPSHOT_SYNC || "").trim() === "1") return false;
+    const dbPath = String(uiDb?.dbPath || "").trim();
+    return Boolean(dbPath && dbPath !== ":memory:");
+  }
+
+  function getCachedEcoAgents({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && ecoCache && now - ecoCache.at < ECO_CACHE_TTL_MS) {
+      return ecoCache.agents;
+    }
+    try {
+      const ecoScan = scanAgentEcosystem({ home: homeDir, env: agentHub?.env });
+      const agents = Array.isArray(ecoScan?.agents)
+        ? ecoScan.agents.map((ag) => ({ engine: ag.engine }))
+        : [];
+      ecoCache = { at: now, agents };
+      return agents;
+    } catch {
+      return ecoCache?.agents || [];
+    }
   }
 
   function getCachedProjects(sessionsList, { force = false } = {}) {
     const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
     const rootsSig = roots.join("|");
     const now = Date.now();
-    if (!force && projectsCache && projectsCache.rootsSig === rootsSig && now - projectsCache.at < 15_000) {
+    if (!force && projectsCache && projectsCache.rootsSig === rootsSig && now - projectsCache.at < PROJECTS_CACHE_TTL_MS) {
       return projectsCache.projects;
     }
     const projects = discoverAgentProjects({
@@ -83,6 +139,8 @@ export function createSnapshotStore({
           s.transport === "acp" ||
           s.source === "codex_sqlite" ||
           s.source === "workbuddy_sqlite" ||
+          s.source === "cursor_sqlite" ||
+          s.source === "cursor_transcript" ||
           Number(s.totalTurns || 0) > 0)
     );
   }
@@ -114,7 +172,18 @@ export function createSnapshotStore({
         nowMs
       );
       if (!auth) continue;
-      const { authTask, effStatus, canStop, stopMode, remoteStopSupported, pendingPermission, taskUpdatedMs, lastError, lastErrorTaskId, lastErrorAt } = auth;
+      const {
+        authTask,
+        effStatus,
+        canStop,
+        stopMode,
+        remoteStopSupported,
+        pendingPermission,
+        taskUpdatedMs,
+        lastError,
+        lastErrorTaskId,
+        lastErrorAt,
+      } = auth;
 
       if (existing) {
         existing.activeTaskId = authTask.taskId;
@@ -131,7 +200,9 @@ export function createSnapshotStore({
         existing.stopMode = stopMode;
         existing.remoteStopSupported = remoteStopSupported;
         if (
-          (effStatus === "running" || effStatus === "waiting" || (authTask.status === "completed" && taskUpdatedMs > (existing.mtimeMs || 0))) &&
+          (effStatus === "running" ||
+            effStatus === "waiting" ||
+            (authTask.status === "completed" && taskUpdatedMs > (existing.mtimeMs || 0))) &&
           taskUpdatedMs > (existing.mtimeMs || 0)
         ) {
           existing.mtimeMs = taskUpdatedMs;
@@ -190,7 +261,8 @@ export function createSnapshotStore({
       if (!grouped.has(id)) {
         if (session.status === "running" || session.status === "waiting") {
           const ageMs = nowMs - (Number(session.sourceMtimeMs || session.mtimeMs || 0) || 0);
-          const maxWin = session.engine === "workbuddy" ? 15 * 60_000 : session.status === "waiting" ? DAY_MS : ACTIVE_MTIME_WINDOW_MS;
+          const maxWin =
+            session.engine === "workbuddy" ? 15 * 60_000 : session.status === "waiting" ? DAY_MS : ACTIVE_MTIME_WINDOW_MS;
           if (ageMs >= maxWin || session._logTerminalDone) {
             session.status = "ready";
             session.pendingPermission = null;
@@ -240,16 +312,154 @@ export function createSnapshotStore({
     return collabCtx;
   }
 
-  function scanDiskSessionsSnapshot({ forceProjects = false } = {}) {
-    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
-      .map((e) => String(e || "").trim().toLowerCase())
-      .filter(Boolean)
-      .sort();
-    const disabledSig = disabledList.join(",");
-    const disabledSet = new Set(disabledList);
+  function resolveProbesForSync(disabledSet, { reuseCached = false } = {}) {
     const now = Date.now();
+    if (
+      reuseCached &&
+      snapshotCache?.probes &&
+      snapshotCache?.disabledSig === resolveDisabledSpec().disabledSig &&
+      now - lastProbesAt < PROBE_REUSE_BG_MS
+    ) {
+      return { probes: snapshotCache.probes, probeMap: snapshotCache.probeMap };
+    }
     const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
-    const probeMap = new Map(probes.map((p) => [p.engine, p]));
+    lastProbesAt = now;
+    return { probes, probeMap: new Map(probes.map((p) => [p.engine, p])) };
+  }
+
+  function commitScannedEngineBuckets({
+    engineBuckets,
+    disabledSig,
+    disabledSet,
+    probes,
+    probeMap,
+    registered,
+    projectsOverride = null,
+    forceProjects = false,
+  }) {
+    const truncatedEngines = engineBuckets
+      .filter(([, list]) => list.length >= MAX_SESSIONS_PER_ENGINE)
+      .map(([eng]) => eng);
+
+    const rawList = [
+      ...engineBuckets.flatMap(([, list]) => list),
+      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
+        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
+      ),
+    ];
+
+    attachReplyCapabilities(rawList, probeMap, registered);
+
+    const byKey = new Map();
+    for (const s of rawList) {
+      if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
+    }
+
+    applyTasksOverlay(byKey, probeMap);
+    pruneEmptyVirtualShells(byKey);
+
+    const sortedList = Array.from(byKey.values())
+      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
+      .filter((s) => hasSessionDiskBacking(s) || isActiveTaskStatus(s.status))
+      .sort((a, b) => {
+        if (a.status === "running" && b.status !== "running") return -1;
+        if (b.status === "running" && a.status !== "running") return 1;
+        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      });
+
+    const collabCtx = applyCollabSummariesToList(sortedList, registered);
+    let projectsRaw;
+    if (Array.isArray(projectsOverride)) {
+      const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
+      projectsCache = { at: Date.now(), rootsSig: roots.join("|"), projects: projectsOverride };
+      projectsRaw = projectsOverride;
+    } else {
+      projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
+    }
+
+    if (uiDb) {
+      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
+      const prevFingerprints = uiDb.getSourceFingerprints();
+      const changedItems = [];
+      const seenIds = new Set();
+      for (const s of annotated) {
+        if (!s?.id) continue;
+        seenIds.add(s.id);
+        const prev = prevFingerprints.get(s.id);
+        const curSourceMtime = Number(s.sourceMtimeMs ?? s.mtimeMs) || 0;
+        const curSourceSize = Number(s.sourceSize ?? s._dshMeta?.size) || 0;
+        const curMtime = Number(s.mtimeMs) || 0;
+        if (
+          !prev ||
+          Math.abs(curSourceMtime - prev.sourceMtimeMs) > 0.5 ||
+          curSourceSize !== prev.sourceSize ||
+          Math.abs(curMtime - prev.mtimeMs) > 0.5 ||
+          String(s.status || "ready") !== String(prev.status || "ready") ||
+          String(s.title || "") !== String(prev.title || "") ||
+          String(s.preview || "") !== String(prev.preview || "") ||
+          String(s.projectKey || "") !== String(prev.projectKey || "") ||
+          String(s.cwd || "") !== String(prev.cwd || "")
+        ) {
+          changedItems.push(s);
+        }
+      }
+      const removedIds = [];
+      for (const prevId of prevFingerprints.keys()) {
+        if (!seenIds.has(prevId)) removedIds.push(prevId);
+      }
+      const changed = changedItems.length > 0 || removedIds.length > 0;
+      if (changedItems.length > 0) {
+        uiDb.upsertSessions(changedItems, { pruneIds: false });
+      }
+      if (removedIds.length > 0) {
+        uiDb.deleteSessions(removedIds);
+      }
+      for (let i = 0; i < sortedList.length; i += 1) {
+        if (annotated[i]) {
+          sortedList[i].projectKey = annotated[i].projectKey;
+          sortedList[i].projectPath = annotated[i].projectPath;
+          if (annotated[i].projectName) sortedList[i].projectName = annotated[i].projectName;
+          if (annotated[i].isWorktree) sortedList[i].isWorktree = true;
+          if (annotated[i].worktreeName) sortedList[i].worktreeName = annotated[i].worktreeName;
+        }
+      }
+      snapshotCache = {
+        at: Date.now(),
+        stale: false,
+        disabledSig,
+        disabledSet,
+        probes,
+        probeMap,
+        registered,
+        byKey,
+        sortedList,
+        collabCtx,
+        truncatedEngines,
+        changedDuringSync: changed,
+      };
+      return snapshotCache;
+    }
+
+    snapshotCache = {
+      at: Date.now(),
+      stale: false,
+      disabledSig,
+      disabledSet,
+      probes,
+      probeMap,
+      registered,
+      byKey,
+      sortedList,
+      collabCtx,
+      truncatedEngines,
+      changedDuringSync: true,
+    };
+    return snapshotCache;
+  }
+
+  function scanDiskSessionsSnapshot({ forceProjects = false } = {}) {
+    const { disabledSig, disabledSet } = resolveDisabledSpec();
+    const { probes, probeMap } = resolveProbesForSync(disabledSet, { reuseCached: false });
     const registered = agentHub.store.listRegistered({});
 
     const engineBuckets = [
@@ -261,6 +471,7 @@ export function createSnapshotStore({
       ["zcode", disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")],
       ["workbuddy", disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)],
       ["gemini", disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)],
+      ["cursor", disabledSet.has("cursor") ? [] : scanCursorSessions(homeDir, "", { env: agentHub?.env })],
       ["accio", disabledSet.has("accio") ? [] : scanAccioSessions(homeDir, "")],
       ["factory-droid", disabledSet.has("factory-droid") ? [] : scanFactorySessions(homeDir, "")],
       ["hermes", disabledSet.has("hermes") ? [] : scanHermesSessions(homeDir, "")],
@@ -271,314 +482,255 @@ export function createSnapshotStore({
     ];
     const coveredBucketEngines = new Set(engineBuckets.map(([eng]) => eng));
     try {
-      const ecoScan = scanAgentEcosystem({ home: homeDir, env: agentHub?.env });
-      for (const ag of ecoScan.agents) {
-        if (coveredBucketEngines.has(ag.engine) || disabledSet.has(ag.engine)) continue;
+      const ecoAgents = getCachedEcoAgents({ force: forceProjects });
+      for (const ag of ecoAgents) {
+        if (!ag?.engine || coveredBucketEngines.has(ag.engine) || disabledSet.has(ag.engine)) continue;
         coveredBucketEngines.add(ag.engine);
         const list = scanClawShellAndDesktopSessions(homeDir, ag.engine, { env: agentHub?.env });
         if (list.length > 0) engineBuckets.push([ag.engine, list]);
       }
     } catch {}
-    const truncatedEngines = engineBuckets
-      .filter(([, list]) => list.length >= MAX_SESSIONS_PER_ENGINE)
-      .map(([eng]) => eng);
 
-    const rawList = [
-      ...engineBuckets.flatMap(([, list]) => list),
-      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
-        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
-      ),
-    ];
-
-    attachReplyCapabilities(rawList, probeMap, registered);
-
-    const byKey = new Map();
-    for (const s of rawList) {
-      if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
-    }
-
-    applyTasksOverlay(byKey, probeMap);
-    pruneEmptyVirtualShells(byKey);
-
-    const sortedList = Array.from(byKey.values())
-      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
-      .filter((s) => hasSessionDiskBacking(s) || isActiveTaskStatus(s.status))
-      .sort((a, b) => {
-        if (a.status === "running" && b.status !== "running") return -1;
-        if (b.status === "running" && a.status !== "running") return 1;
-        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
-      });
-
-    const collabCtx = applyCollabSummariesToList(sortedList, registered);
-    const projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
-    if (uiDb) {
-      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
-      const prevFingerprints = uiDb.getSourceFingerprints();
-      let changed = prevFingerprints.size !== annotated.length;
-      if (!changed) {
-        for (const s of annotated) {
-          const prev = prevFingerprints.get(s.id);
-          if (
-            !prev ||
-            Math.abs((Number(s.sourceMtimeMs ?? s.mtimeMs) || 0) - prev.sourceMtimeMs) > 0.5 ||
-            (Number(s.sourceSize ?? s._dshMeta?.size) || 0) !== prev.sourceSize ||
-            Math.abs((Number(s.mtimeMs) || 0) - prev.mtimeMs) > 0.5
-          ) {
-            changed = true;
-            break;
-          }
-        }
-      }
-      if (changed || forceProjects) {
-        uiDb.upsertSessions(annotated, { pruneIds: true });
-      }
-      for (let i = 0; i < sortedList.length; i += 1) {
-        if (annotated[i]) {
-          sortedList[i].projectKey = annotated[i].projectKey;
-          sortedList[i].projectPath = annotated[i].projectPath;
-          if (annotated[i].projectName) sortedList[i].projectName = annotated[i].projectName;
-          if (annotated[i].isWorktree) sortedList[i].isWorktree = true;
-          if (annotated[i].worktreeName) sortedList[i].worktreeName = annotated[i].worktreeName;
-        }
-      }
-      lastBgSyncAt = Date.now();
-      snapshotCache = {
-        at: lastBgSyncAt,
-        disabledSig,
-        disabledSet,
-        probes,
-        probeMap,
-        registered,
-        byKey,
-        sortedList,
-        collabCtx,
-        truncatedEngines,
-        changedDuringSync: changed,
-      };
-      return snapshotCache;
-    }
-
-    lastBgSyncAt = Date.now();
-    snapshotCache = {
-      at: lastBgSyncAt,
+    return commitScannedEngineBuckets({
+      engineBuckets,
       disabledSig,
       disabledSet,
       probes,
       probeMap,
       registered,
-      byKey,
-      sortedList,
-      collabCtx,
-      truncatedEngines,
-      changedDuringSync: true,
-    };
-    return snapshotCache;
+      forceProjects,
+    });
   }
 
-  function yieldToEventLoop() {
-    return new Promise((resolve) => setImmediate(resolve));
-  }
+  function runBackgroundSyncWorker({ forceProjects = false } = {}) {
+    if (isClosed() || !uiDb || bgSyncRunning) return;
+    bgSyncRunning = true;
+    const { disabledList, disabledSig, disabledSet } = resolveDisabledSpec();
+    const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
+    const rootsSig = roots.join("|");
+    const needProjects =
+      forceProjects ||
+      !projectsCache ||
+      projectsCache.rootsSig !== rootsSig ||
+      Date.now() - projectsCache.at >= Math.floor(PROJECTS_CACHE_TTL_MS * 0.75);
+    const cachedEcoAgents =
+      !forceProjects && ecoCache && Date.now() - ecoCache.at < Math.floor(ECO_CACHE_TTL_MS * 0.75) ? ecoCache.agents : null;
 
-  async function scanDiskSessionsSnapshotAsync({ forceProjects = false } = {}) {
-    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
-      .map((e) => String(e || "").trim().toLowerCase())
-      .filter(Boolean)
-      .sort();
-    const disabledSig = disabledList.join(",");
-    const disabledSet = new Set(disabledList);
-    const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
-    const probeMap = new Map(probes.map((p) => [p.engine, p]));
-    const registered = agentHub.store.listRegistered({});
-
-    const scannerDefs = [
-      ["antigravity", () => scanAntigravitySessions(homeDir, "")],
-      ["codex", () => scanCodexSessions(homeDir, "")],
-      ["claude", () => scanClaudeSessions(homeDir, "")],
-      ["dsh", () => scanDshSessions(homeDir, "")],
-      ["opencode", () => scanOpenCodeSessions(homeDir, "", { env: agentHub?.env })],
-      ["zcode", () => scanZCodeSessions(homeDir, "")],
-      ["workbuddy", () => scanWorkBuddySessions(homeDir)],
-      ["gemini", () => scanGeminiSessions(homeDir)],
-      ["accio", () => scanAccioSessions(homeDir, "")],
-      ["factory-droid", () => scanFactorySessions(homeDir, "")],
-      ["hermes", () => scanHermesSessions(homeDir, "")],
-      ["openclaw", () => scanOpenClawSessions(homeDir, "", { env: agentHub?.env })],
-      ["moonclaw", () => scanMoonClawSessions(homeDir, "", { env: agentHub?.env })],
-      ["qoder", () => scanQoderSessions(homeDir, "")],
-      ["copaw", () => scanCoPawSessions(homeDir, "")],
-    ];
-    const engineBuckets = [];
-    for (const [eng, fn] of scannerDefs) {
-      if (isClosed()) return snapshotCache;
-      engineBuckets.push([eng, disabledSet.has(eng) ? [] : fn()]);
-      await yieldToEventLoop();
-    }
-    if (isClosed()) return snapshotCache;
-
-    const coveredBucketEngines = new Set(engineBuckets.map(([eng]) => eng));
+    let w = null;
     try {
-      const ecoScan = scanAgentEcosystem({ home: homeDir, env: agentHub?.env });
-      await yieldToEventLoop();
-      for (const ag of ecoScan.agents) {
-        if (isClosed()) return snapshotCache;
-        if (coveredBucketEngines.has(ag.engine) || disabledSet.has(ag.engine)) continue;
-        coveredBucketEngines.add(ag.engine);
-        const list = scanClawShellAndDesktopSessions(homeDir, ag.engine, { env: agentHub?.env });
-        if (list.length > 0) engineBuckets.push([ag.engine, list]);
-        await yieldToEventLoop();
-      }
-    } catch {}
-    if (isClosed()) return snapshotCache;
-
-    const truncatedEngines = engineBuckets
-      .filter(([, list]) => list.length >= MAX_SESSIONS_PER_ENGINE)
-      .map(([eng]) => eng);
-
-    const rawList = [
-      ...engineBuckets.flatMap(([, list]) => list),
-      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
-        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
-      ),
-    ];
-
-    attachReplyCapabilities(rawList, probeMap, registered);
-
-    const byKey = new Map();
-    for (const s of rawList) {
-      if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
-    }
-
-    applyTasksOverlay(byKey, probeMap);
-    pruneEmptyVirtualShells(byKey);
-
-    const sortedList = Array.from(byKey.values())
-      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
-      .filter((s) => hasSessionDiskBacking(s) || isActiveTaskStatus(s.status))
-      .sort((a, b) => {
-        if (a.status === "running" && b.status !== "running") return -1;
-        if (b.status === "running" && a.status !== "running") return 1;
-        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      w = new Worker(SNAPSHOT_WORKER_URL, {
+        workerData: {
+          homeDir,
+          env: pickSerializableEnv(agentHub?.env || process.env),
+          disabledList,
+          allowedRoots: roots,
+          registryDir: agentHub.store?.baseDir || "",
+          includeProjects: needProjects,
+          cachedEcoAgents,
+        },
       });
-
-    const collabCtx = applyCollabSummariesToList(sortedList, registered);
-    await yieldToEventLoop();
-    if (isClosed()) return snapshotCache;
-
-    const projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
-    await yieldToEventLoop();
-    if (isClosed()) return snapshotCache;
-
-    if (uiDb) {
-      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
-      const prevFingerprints = uiDb.getSourceFingerprints();
-      let changed = prevFingerprints.size !== annotated.length;
-      if (!changed) {
-        for (const s of annotated) {
-          const prev = prevFingerprints.get(s.id);
-          if (
-            !prev ||
-            Math.abs((Number(s.sourceMtimeMs ?? s.mtimeMs) || 0) - prev.sourceMtimeMs) > 0.5 ||
-            (Number(s.sourceSize ?? s._dshMeta?.size) || 0) !== prev.sourceSize ||
-            Math.abs((Number(s.mtimeMs) || 0) - prev.mtimeMs) > 0.5
-          ) {
-            changed = true;
-            break;
-          }
+      w.unref?.();
+      bgWorker = w;
+    } catch {
+      bgWorker = null;
+      bgSyncRunning = false;
+      try {
+        const res = scanDiskSessionsSnapshot({ forceProjects });
+        lastBgSyncFinishedAt = Date.now();
+        if (res?.changedDuringSync) {
+          events.emit("change", { type: "sessions_updated", source: "background_sync", time: new Date().toISOString() });
         }
-      }
-      if (changed || forceProjects) {
-        uiDb.upsertSessions(annotated, { pruneIds: true });
-      }
-      for (let i = 0; i < sortedList.length; i += 1) {
-        if (annotated[i]) {
-          sortedList[i].projectKey = annotated[i].projectKey;
-          sortedList[i].projectPath = annotated[i].projectPath;
-          if (annotated[i].projectName) sortedList[i].projectName = annotated[i].projectName;
-          if (annotated[i].isWorktree) sortedList[i].isWorktree = true;
-          if (annotated[i].worktreeName) sortedList[i].worktreeName = annotated[i].worktreeName;
-        }
-      }
-      lastBgSyncAt = Date.now();
-      snapshotCache = {
-        at: lastBgSyncAt,
-        disabledSig,
-        disabledSet,
-        probes,
-        probeMap,
-        registered,
-        byKey,
-        sortedList,
-        collabCtx,
-        truncatedEngines,
-        changedDuringSync: changed,
-      };
-      return snapshotCache;
+      } catch {}
+      return;
     }
 
-    lastBgSyncAt = Date.now();
-    snapshotCache = {
-      at: lastBgSyncAt,
-      disabledSig,
-      disabledSet,
-      probes,
-      probeMap,
-      registered,
-      byKey,
-      sortedList,
-      collabCtx,
-      truncatedEngines,
-      changedDuringSync: true,
+    let handledMessage = false;
+    const finishWorker = () => {
+      if (bgWorker === w) bgWorker = null;
+      bgSyncRunning = false;
+      lastBgSyncFinishedAt = Date.now();
+      if (bgSyncPending && !isClosed()) {
+        const nextForceProjects = bgSyncPendingForceProjects;
+        bgSyncPending = false;
+        bgSyncPendingForceProjects = false;
+        scheduleBackgroundSync({ forceProjects: nextForceProjects });
+      }
     };
-    return snapshotCache;
+
+    w.once("message", (msg) => {
+      handledMessage = true;
+      if (isClosed() || !msg || !msg.ok || !Array.isArray(msg.engineBuckets)) {
+        finishWorker();
+        return;
+      }
+      try {
+        if (Array.isArray(msg.ecoAgents)) {
+          ecoCache = { at: Date.now(), agents: msg.ecoAgents };
+        }
+        const { probes, probeMap } = resolveProbesForSync(disabledSet, { reuseCached: true });
+        const registered = agentHub.store.listRegistered({});
+        const res = commitScannedEngineBuckets({
+          engineBuckets: msg.engineBuckets,
+          disabledSig,
+          disabledSet,
+          probes,
+          probeMap,
+          registered,
+          projectsOverride: Array.isArray(msg.projectsRaw) ? msg.projectsRaw : null,
+          forceProjects: false,
+        });
+        if (res?.changedDuringSync) {
+          events.emit("change", { type: "sessions_updated", source: "background_sync", time: new Date().toISOString() });
+        }
+      } catch {
+      } finally {
+        finishWorker();
+      }
+    });
+
+    w.once("error", () => {
+      if (!handledMessage) finishWorker();
+    });
+
+    w.once("exit", () => {
+      if (!handledMessage) finishWorker();
+    });
   }
 
-  function scheduleBackgroundSync({ minAgeMs = 0 } = {}) {
-    if (isClosed() || !uiDb || bgSyncRunning || bgSyncTimer) return;
-    if (minAgeMs > 0 && lastBgSyncAt > 0 && Date.now() - lastBgSyncAt < minAgeMs) return;
-    bgSyncTimer = setTimeout(async () => {
+  function scheduleBackgroundSync({ forceProjects = false, immediate = false } = {}) {
+    if (isClosed() || !uiDb) return;
+    if (bgSyncRunning) {
+      bgSyncPending = true;
+      if (forceProjects) bgSyncPendingForceProjects = true;
+      return;
+    }
+    if (bgSyncTimer) {
+      if (forceProjects) bgSyncPendingForceProjects = true;
+      return;
+    }
+    const sinceLast = lastBgSyncFinishedAt > 0 ? Date.now() - lastBgSyncFinishedAt : Infinity;
+    const delay = immediate ? 15 : Math.max(15, BG_SYNC_MIN_GAP_MS - sinceLast);
+    bgSyncTimer = setTimeout(() => {
       bgSyncTimer = null;
+      const runForceProjects = forceProjects || bgSyncPendingForceProjects;
+      bgSyncPendingForceProjects = false;
       if (isClosed() || bgSyncRunning) return;
+      if (canUseWorkerThread()) {
+        runBackgroundSyncWorker({ forceProjects: runForceProjects });
+        return;
+      }
       bgSyncRunning = true;
       try {
-        const res = await scanDiskSessionsSnapshotAsync({ forceProjects: false });
-        if (!isClosed() && res?.changedDuringSync) {
+        const res = scanDiskSessionsSnapshot({ forceProjects: runForceProjects });
+        lastBgSyncFinishedAt = Date.now();
+        if (res?.changedDuringSync) {
           events.emit("change", { type: "sessions_updated", source: "background_sync", time: new Date().toISOString() });
         }
       } catch {
       } finally {
         bgSyncRunning = false;
       }
-    }, 15);
+    }, delay);
     bgSyncTimer.unref?.();
   }
 
+  function syncKnownAcpOverlay(byKey, disabledSet, probeMap, registered) {
+    const knownAcpList = (agentHub.acpManager?.listKnownSessions?.() || []).filter(
+      (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
+    );
+    if (knownAcpList.length === 0) return [];
+    attachReplyCapabilities(knownAcpList, probeMap, registered);
+    const updated = [];
+    for (const ks of knownAcpList) {
+      if (!ks?.id) continue;
+      const ksStatus = ks.status === "running" || ks.status === "waiting" ? ks.status : "ready";
+      const cur = byKey.get(ks.id);
+      if (cur) {
+        cur.status = ksStatus;
+        cur.transport = ks.transport || cur.transport;
+        cur.acpSupported = true;
+        if (ksStatus !== "waiting") cur.pendingPermission = null;
+        updated.push(cur);
+      } else {
+        const created = { ...ks, status: ksStatus };
+        byKey.set(ks.id, created);
+        updated.push(created);
+      }
+    }
+    return updated;
+  }
+
+  function invalidateSnapshot({ includeProjects = false } = {}) {
+    if (includeProjects) projectsCache = null;
+    if (uiDb && snapshotCache && snapshotCache.byKey) {
+      try {
+        const acpTouched = syncKnownAcpOverlay(
+          snapshotCache.byKey,
+          snapshotCache.disabledSet || new Set(),
+          snapshotCache.probeMap,
+          snapshotCache.registered || []
+        );
+        const taskTouched = applyTasksOverlay(snapshotCache.byKey, snapshotCache.probeMap);
+        const touchedMap = new Map();
+        for (const item of [...acpTouched, ...taskTouched]) {
+          if (item?.id) touchedMap.set(item.id, item);
+        }
+        const touched = Array.from(touchedMap.values());
+        const pruned = pruneEmptyVirtualShells(snapshotCache.byKey);
+        if (touched.length > 0 || pruned.length > 0) {
+          const sortedList = Array.from(snapshotCache.byKey.values()).sort((a, b) => {
+            if (a.status === "running" && b.status !== "running") return -1;
+            if (b.status === "running" && a.status !== "running") return 1;
+            return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+          });
+          snapshotCache.sortedList = sortedList;
+          if (touched.length > 0) {
+            const projs = projectsCache?.projects || [];
+            uiDb.upsertSessions(annotateSessionsWithProjects(touched, projs), { pruneIds: false });
+          }
+          if (pruned.length > 0) {
+            uiDb.deleteSessions?.(pruned);
+          }
+        }
+      } catch {}
+      snapshotCache.stale = true;
+      scheduleBackgroundSync({ forceProjects: includeProjects, immediate: true });
+      return;
+    }
+    snapshotCache = null;
+  }
+
   function getSnapshot({ force = false } = {}) {
-    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
-      .map((e) => String(e || "").trim().toLowerCase())
-      .filter(Boolean)
-      .sort();
-    const disabledSig = disabledList.join(",");
+    const { disabledSig, disabledSet } = resolveDisabledSpec();
     const now = Date.now();
 
-    if (!force && snapshotCache && snapshotCache.disabledSig === disabledSig && now - snapshotCache.at < 3000) {
+    if (!force && snapshotCache && snapshotCache.disabledSig === disabledSig) {
       for (const [id, session] of snapshotCache.byKey.entries()) {
         session.queuedCount = (followUpQueues.get(id) || []).length;
       }
-      return snapshotCache;
-    }
-
-    if (!force && snapshotCache && snapshotCache.disabledSig === disabledSig && uiDb && now - snapshotCache.at < 20_000) {
-      for (const [id, session] of snapshotCache.byKey.entries()) {
-        session.queuedCount = (followUpQueues.get(id) || []).length;
+      const ttl = uiDb ? SNAPSHOT_FRESH_TTL_MS : SNAPSHOT_INMEM_TTL_MS;
+      const isFresh = !snapshotCache.stale && now - snapshotCache.at < ttl;
+      if (isFresh) {
+        return snapshotCache;
       }
-      scheduleBackgroundSync({ minAgeMs: 6000 });
-      return snapshotCache;
+      if (uiDb) {
+        // Stale-while-revalidate: serve immediately (< 1ms) and refresh off-thread in background.
+        try {
+          syncKnownAcpOverlay(
+            snapshotCache.byKey,
+            disabledSet,
+            snapshotCache.probeMap,
+            snapshotCache.registered || []
+          );
+          applyTasksOverlay(snapshotCache.byKey, snapshotCache.probeMap);
+        } catch {}
+        scheduleBackgroundSync({ forceProjects: false });
+        return snapshotCache;
+      }
     }
 
     if (!force && !snapshotCache && uiDb && uiDb.countSessions() > 0) {
-      const disabledSet = new Set(disabledList);
-      const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
-      const probeMap = new Map(probes.map((p) => [p.engine, p]));
+      const { probes, probeMap } = resolveProbesForSync(disabledSet, { reuseCached: false });
       const registered = agentHub.store.listRegistered({});
       const cachedRows = uiDb.getAllSessions().filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()));
 
@@ -630,6 +782,7 @@ export function createSnapshotStore({
       }
       snapshotCache = {
         at: Date.now(),
+        stale: false,
         disabledSig,
         disabledSet,
         probes,
@@ -640,7 +793,7 @@ export function createSnapshotStore({
         collabCtx,
         fromColdCache: true,
       };
-      scheduleBackgroundSync();
+      scheduleBackgroundSync({ immediate: true });
       return snapshotCache;
     }
 
@@ -662,16 +815,31 @@ export function createSnapshotStore({
   }
 
   function stopBackgroundSync() {
+    bgSyncPending = false;
+    bgSyncPendingForceProjects = false;
     if (bgSyncTimer) {
       clearTimeout(bgSyncTimer);
       bgSyncTimer = null;
     }
+    if (bgWorker) {
+      const w = bgWorker;
+      bgWorker = null;
+      bgSyncRunning = false;
+      try {
+        void w.terminate();
+      } catch {}
+    }
+  }
+
+  function getCachedSnapshot() {
+    return snapshotCache;
   }
 
   return {
     invalidateSnapshot,
     getCachedProjects,
     getSnapshot,
+    getCachedSnapshot,
     scheduleBackgroundSync,
     hasSnapshotCache,
     hasActiveSessions,

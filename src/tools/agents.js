@@ -36,7 +36,7 @@ export function createAgentTools({ config, auth, agentHub }) {
     {
       name: "agent_list",
       title: "List agents",
-      description: "List engines, projects, sessions, tasks, and template.",
+      description: "List or full-text search engines, projects, sessions, and tasks.",
       inputSchema: {
         type: "object",
         properties: {
@@ -44,6 +44,7 @@ export function createAgentTools({ config, auth, agentHub }) {
           engine: { type: "string" },
           project: { type: "string" },
           room_id: { type: "string" },
+          query: { type: "string" },
           include_sessions: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 30 },
           control_pin: { type: "string" },

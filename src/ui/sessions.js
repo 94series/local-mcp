@@ -3,6 +3,13 @@ import { scanAccioSessionIds, scanAccioSessions } from "./sessions/accio.js";
 import { scanAntigravitySessionIds, scanAntigravitySessions } from "./sessions/antigravity.js";
 import { scanClaudeSessionIds, scanClaudeSessions } from "./sessions/claude.js";
 import { scanCodexSessionIds, scanCodexSessions } from "./sessions/codex.js";
+import {
+  buildCursorDeepLink,
+  loadCursorSessionDetail,
+  parseCursorDeepLink,
+  scanCursorSessionIds,
+  scanCursorSessions,
+} from "./sessions/cursor.js";
 import { scanDshSessionIds, scanDshSessions } from "./sessions/dsh.js";
 import {
   scanClawShellAndDesktopSessions,
@@ -27,6 +34,10 @@ export {
   scanCodexSessions,
   scanClaudeSessions,
   scanCoPawSessions,
+  scanCursorSessions,
+  loadCursorSessionDetail,
+  parseCursorDeepLink,
+  buildCursorDeepLink,
   scanDshSessions,
   scanFactorySessions,
   scanHermesSessions,
@@ -46,6 +57,7 @@ const SESSION_ID_SCANNERS = {
   antigravity: scanAntigravitySessionIds,
   codex: scanCodexSessionIds,
   claude: scanClaudeSessionIds,
+  cursor: scanCursorSessionIds,
   dsh: scanDshSessionIds,
   opencode: scanOpenCodeSessionIds,
   pi: scanPiSessionIds,
@@ -58,12 +70,12 @@ const SESSION_ID_SCANNERS = {
   openclaw: scanOpenClawSessionIds,
 };
 
-export function scanSessionIdsByEngine(engine, homeDir, { limit = 200 } = {}) {
+export function scanSessionIdsByEngine(engine, homeDir, { limit = 200, env = process.env } = {}) {
   const cleanEngine = String(engine || "").trim().toLowerCase();
   const maxItems = Math.max(1, Math.min(Number(limit) || 200, 500));
   if (!cleanEngine || !homeDir) return [];
   const scanner = SESSION_ID_SCANNERS[cleanEngine];
-  if (scanner) return scanner(homeDir, maxItems);
+  if (scanner) return scanner(homeDir, maxItems, { env });
   if (cleanEngine === "moonclaw") {
     return scanMoonClawSessions(homeDir).slice(0, maxItems).map((s) => ({
       engine: "moonclaw",

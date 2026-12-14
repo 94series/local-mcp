@@ -25,7 +25,7 @@ export function parseFileLink(value) {
     return undefined;
   }
 
-  if (isFileScheme && /^\/[a-z]:[\\/]/i.test(filePath)) {
+  if (/^\/[a-z]:[\\/]/i.test(filePath)) {
     filePath = filePath.slice(1);
   }
   if (filePath.length === 0 || /[\u0000-\u001f\u007f]/.test(filePath)) {

@@ -38,17 +38,18 @@ export function countCodeLines(text) {
   return lines;
 }
 
-export function buildLineNumbersText(lineCount) {
+export function buildLineNumbersText(lineCount, startLine = 1) {
   const count = Math.max(1, Number.isFinite(Number(lineCount)) ? Math.floor(Number(lineCount)) : 1);
+  const base = Math.max(1, Number.isFinite(Number(startLine)) ? Math.floor(Number(startLine)) : 1);
   const lines = new Array(count);
   for (let i = 0; i < count; i += 1) {
-    lines[i] = String(i + 1);
+    lines[i] = String(base + i);
   }
   return lines.join("\n");
 }
 
-export function getGutterDigitWidth(lineCount) {
-  const count = Math.max(1, Number.isFinite(Number(lineCount)) ? Math.floor(Number(lineCount)) : 1);
+export function getGutterDigitWidth(maxLineNumber) {
+  const count = Math.max(1, Number.isFinite(Number(maxLineNumber)) ? Math.floor(Number(maxLineNumber)) : 1);
   return Math.max(2, String(count).length);
 }
 
@@ -115,12 +116,13 @@ export function renderEditorHighlightHtml(
   };
 }
 
-export function annotateHighlightedLines(html, startLine = 0, endLine = 0) {
+export function annotateHighlightedLines(html, startLine = 0, endLine = 0, baseLine = 1) {
   const lines = String(html || "").split("\n");
+  const base = Math.max(1, Number.isFinite(Number(baseLine)) ? Math.floor(Number(baseLine)) : 1);
   const openTags = [];
   const out = [];
   for (let i = 0; i < lines.length; i += 1) {
-    const ln = i + 1;
+    const ln = base + i;
     const isTarget = startLine > 0 && ln >= startLine && ln <= (endLine >= startLine ? endLine : startLine);
     const prefix = openTags.join("");
     const lineBody = lines[i];
@@ -142,33 +144,166 @@ export function annotateHighlightedLines(html, startLine = 0, endLine = 0) {
 
 export function renderCodePreviewMarkup(
   text,
-  { lang = "", filePath = "", highlightLine = 0, highlightEndLine = 0 } = {}
+  {
+    lang = "",
+    filePath = "",
+    highlightLine = 0,
+    highlightEndLine = 0,
+    startLine = 1,
+    topEdgeHtml = "",
+    bottomEdgeHtml = "",
+  } = {}
 ) {
   const normalized = normalizeCodeNewlines(text);
   const lineCount = countCodeLines(normalized);
-  const digitWidth = getGutterDigitWidth(lineCount);
-  const gutterText = buildLineNumbersText(lineCount);
+  const baseLine = Math.max(1, Number.isFinite(Number(startLine)) ? Math.floor(Number(startLine)) : 1);
+  const endLine = baseLine + lineCount - 1;
+  const digitWidth = getGutterDigitWidth(endLine);
+  const gutterText = buildLineNumbersText(lineCount, baseLine);
   const resolvedLang = lang || resolveLanguageFromPath(filePath, normalized);
-  const rawHl = resolvedLang
-    ? highlightCode(normalized, { lang: resolvedLang, filePath })
-    : escHtml(normalized);
+  const plainFallback = shouldUsePlainTextEditor(normalized);
+  const rawHl =
+    resolvedLang && !plainFallback
+      ? highlightCode(normalized, { lang: resolvedLang, filePath })
+      : escHtml(normalized);
   const hasLineHighlight = Number(highlightLine) > 0;
   let codeHtml = hasLineHighlight
-    ? annotateHighlightedLines(rawHl, Number(highlightLine), Number(highlightEndLine))
+    ? annotateHighlightedLines(rawHl, Number(highlightLine), Number(highlightEndLine), baseLine)
     : rawHl;
   if (!hasLineHighlight && (normalized.length === 0 || normalized.endsWith("\n"))) {
     codeHtml = `${codeHtml}<span class="wb-code-eol" aria-hidden="true"></span>`;
   }
+  const topHtml = topEdgeHtml ? String(topEdgeHtml) : "";
+  const bottomHtml = bottomEdgeHtml ? String(bottomEdgeHtml) : "";
   return {
     lineCount,
+    startLine: baseLine,
+    endLine,
     digitWidth,
     gutterText,
     codeHtml,
     markup:
       `<div class="wb-file-preview" style="--wb-gutter-digits:${digitWidth};">` +
+      topHtml +
+      `<div class="wb-file-preview-grid">` +
       `<div class="wb-file-gutter" aria-hidden="true">${gutterText}</div>` +
       `<pre class="wb-file-preview-pre"><code>${codeHtml}</code></pre>` +
+      `</div>` +
+      bottomHtml +
       `</div>`,
+  };
+}
+
+export function mergeFileWindowSlice(
+  current,
+  incoming,
+  direction,
+  { maxLines = 4000, maxBytes = 512 * 1024 } = {}
+) {
+  const curLines = normalizeCodeNewlines(current?.content || "").split("\n");
+  const inLines = normalizeCodeNewlines(incoming?.content || "").split("\n");
+  const curStart = Math.max(1, Math.floor(Number(current?.startLine) || 1));
+  const curEnd = Math.max(curStart, Math.floor(Number(current?.endLine) || curStart + curLines.length - 1));
+  const inStart = Math.max(1, Math.floor(Number(incoming?.startLine) || 1));
+  const inEnd = Math.max(inStart, Math.floor(Number(incoming?.endLine) || inStart + inLines.length - 1));
+
+  let lines;
+  let startLine;
+  let endLine;
+  let hasMoreAbove;
+  let hasMoreBelow;
+  let trimmedOpposite = false;
+
+  if (direction === "up") {
+    const overlap = Math.max(0, inEnd - curStart + 1);
+    const keepCur = overlap > 0 ? curLines.slice(overlap) : curLines;
+    lines = [...inLines, ...keepCur];
+    startLine = inStart;
+    endLine = startLine + lines.length - 1;
+    hasMoreAbove = Boolean(incoming?.hasMoreAbove ?? startLine > 1);
+    hasMoreBelow = Boolean(current?.hasMoreBelow);
+    if (lines.length > maxLines) {
+      lines = lines.slice(0, maxLines);
+      endLine = startLine + lines.length - 1;
+      hasMoreBelow = true;
+      trimmedOpposite = true;
+    }
+    let byteLens = lines.map((lineText) => getUtf8ByteLength(lineText));
+    let totalBytes = byteLens.reduce((acc, b, idx) => acc + b + (idx > 0 ? 1 : 0), 0);
+    while (lines.length > 1 && totalBytes > maxBytes) {
+      const removed = byteLens.pop();
+      lines.pop();
+      totalBytes -= removed + 1;
+      endLine = startLine + lines.length - 1;
+      hasMoreBelow = true;
+      trimmedOpposite = true;
+    }
+    const text = lines.join("\n");
+    return {
+      content: text,
+      startLine,
+      endLine,
+      lineCount: lines.length,
+      totalLines: incoming?.totalLines ?? current?.totalLines ?? null,
+      totalLinesExact: Boolean(incoming?.totalLinesExact ?? current?.totalLinesExact),
+      hasMoreAbove,
+      hasMoreBelow,
+      partial:
+        hasMoreAbove ||
+        hasMoreBelow ||
+        Boolean(current?.truncatedByBytes || incoming?.truncatedByBytes || current?.lineTruncated || incoming?.lineTruncated),
+      truncatedByBytes: Boolean(current?.truncatedByBytes || incoming?.truncatedByBytes),
+      lineTruncated: Boolean(current?.lineTruncated || incoming?.lineTruncated),
+      trimmedOpposite,
+    };
+  }
+
+  const overlap = Math.max(0, curEnd - inStart + 1);
+  const keepIn = overlap > 0 ? inLines.slice(overlap) : inLines;
+  lines = [...curLines, ...keepIn];
+  startLine = curStart;
+  endLine = startLine + lines.length - 1;
+  hasMoreAbove = Boolean(current?.hasMoreAbove ?? startLine > 1);
+  hasMoreBelow = Boolean(incoming?.hasMoreBelow);
+  if (lines.length > maxLines) {
+    const drop = lines.length - maxLines;
+    lines = lines.slice(drop);
+    startLine += drop;
+    endLine = startLine + lines.length - 1;
+    hasMoreAbove = true;
+    trimmedOpposite = true;
+  }
+  const byteLens = lines.map((lineText) => getUtf8ByteLength(lineText));
+  let totalBytes = byteLens.reduce((acc, b, idx) => acc + b + (idx > 0 ? 1 : 0), 0);
+  let dropCount = 0;
+  while (lines.length - dropCount > 1 && totalBytes > maxBytes) {
+    totalBytes -= byteLens[dropCount] + 1;
+    dropCount += 1;
+  }
+  if (dropCount > 0) {
+    lines = lines.slice(dropCount);
+    startLine += dropCount;
+    endLine = startLine + lines.length - 1;
+    hasMoreAbove = true;
+    trimmedOpposite = true;
+  }
+  const text = lines.join("\n");
+  return {
+    content: text,
+    startLine,
+    endLine,
+    lineCount: lines.length,
+    totalLines: incoming?.totalLines ?? current?.totalLines ?? null,
+    totalLinesExact: Boolean(incoming?.totalLinesExact ?? current?.totalLinesExact),
+    hasMoreAbove,
+    hasMoreBelow,
+    partial:
+      hasMoreAbove ||
+      hasMoreBelow ||
+      Boolean(current?.truncatedByBytes || incoming?.truncatedByBytes || current?.lineTruncated || incoming?.lineTruncated),
+    truncatedByBytes: Boolean(current?.truncatedByBytes || incoming?.truncatedByBytes),
+    lineTruncated: Boolean(current?.lineTruncated || incoming?.lineTruncated),
+    trimmedOpposite,
   };
 }
 

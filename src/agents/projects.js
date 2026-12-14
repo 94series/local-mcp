@@ -921,6 +921,9 @@ export function discoverAgentProjects({
   for (const item of readIdeWorkspaceStorageEntries("Cursor", { homeDir, env })) {
     addRecord(item.path, { engine: "cursor", source: "cursor_workspace", updatedAtMs: item.updatedAtMs });
   }
+  for (const item of readIdeWorkspaceStorageEntries("Grok Build", { homeDir, env })) {
+    addRecord(item.path, { engine: "cursor", source: "cursor_workspace", updatedAtMs: item.updatedAtMs });
+  }
   for (const item of readIdeWorkspaceStorageEntries("Windsurf", { homeDir, env })) {
     addRecord(item.path, { engine: "windsurf", source: "windsurf_workspace", updatedAtMs: item.updatedAtMs });
   }

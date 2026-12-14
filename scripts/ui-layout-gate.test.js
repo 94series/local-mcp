@@ -357,7 +357,7 @@ with sync_playwright() as p:
 
             inspect_common(page, f"chat-{lang}-{vw}x{vh}")
 
-            # Ensure no clipping on topbar/detail header buttons
+            # Ensure no clipping on primary CTA and exact 32px icon geometry on secondary toolbar buttons
             btns = page.evaluate("""() => {
                 const grab = (sel) => {
                     const el = document.querySelector(sel);
@@ -370,6 +370,8 @@ with sync_playwright() as p:
                         height: r.height,
                         clipped: el.scrollWidth > el.clientWidth + 1,
                         text: el.textContent.trim(),
+                        tip: (el.getAttribute('data-tip') || '').trim(),
+                        aria: (el.getAttribute('aria-label') || '').trim(),
                     };
                 };
                 return {
@@ -378,27 +380,22 @@ with sync_playwright() as p:
                     permsBtn: grab('.topbar-actions [data-action="open-perms"]'),
                     themeBtn: grab('.topbar-actions [data-action="toggle-theme"]'),
                     logoutBtn: grab('.topbar-actions [data-action="logout"]'),
+                    shareBtn: grab('.detail-header-actions [data-action="open-share-modal"]'),
                     stopBtn: grab('.detail-header-actions [data-action="stop-session"]'),
                     wsBtn: grab('.detail-header-actions [data-action="toggle-right-panel"]'),
                 };
             }""")
             for k, b in btns.items():
                 assert b is not None, f"{lang} {vw}x{vh}: missing {k}"
-                assert abs(b["width"] - 128) <= 1, f"{lang} {vw}x{vh} {k} width={b['width']} != 128"
+                expected_w = 128 if k == "newBtn" else 32
+                assert abs(b["width"] - expected_w) <= 1, f"{lang} {vw}x{vh} {k} width={b['width']} != {expected_w}"
                 assert abs(b["height"] - 32) <= 1, f"{lang} {vw}x{vh} {k} height={b['height']} != 32"
                 assert not b["clipped"], f"{lang} {vw}x{vh} {k} clipped ({b['text']})"
+                if k != "newBtn":
+                    assert b["tip"] and b["aria"], f"{lang} {vw}x{vh} {k} icon button missing data-tip/aria-label"
 
-            if vw >= 1280:
-                # Expanded right pane: Stop aligns under New Session, Workspace aligns under Quota
-                for prop in ("left", "right"):
-                    assert abs(btns["stopBtn"][prop] - btns["newBtn"][prop]) <= 1, (
-                        f"{lang} {vw}x{vh} open stop vs new {prop}: {btns['stopBtn'][prop]} vs {btns['newBtn'][prop]}"
-                    )
-                    assert abs(btns["wsBtn"][prop] - btns["quotaBtn"][prop]) <= 1, (
-                        f"{lang} {vw}x{vh} open ws vs quota {prop}: {btns['wsBtn'][prop]} vs {btns['quotaBtn'][prop]}"
-                    )
-
-            # Collapse right drawer and assert right-edge alignment: Workspace under Logout, Stop under Theme
+            # Collapse right drawer and assert right-edge vertical icon-column alignment:
+            # Workspace under Logout, Stop under Theme, Share under Permissions
             close_sel = '.detail-header-actions [data-action="toggle-right-panel"]' if vw >= 1280 else '#right-pane-region [data-action="toggle-right-panel"]'
             page.click(close_sel)
             page.wait_for_timeout(180)
@@ -410,8 +407,10 @@ with sync_playwright() as p:
                     return { left: r.left, right: r.right };
                 };
                 return {
+                    permsBtn: grab('.topbar-actions [data-action="open-perms"]'),
                     themeBtn: grab('.topbar-actions [data-action="toggle-theme"]'),
                     logoutBtn: grab('.topbar-actions [data-action="logout"]'),
+                    shareBtn: grab('.detail-header-actions [data-action="open-share-modal"]'),
                     stopBtn: grab('.detail-header-actions [data-action="stop-session"]'),
                     wsBtn: grab('.detail-header-actions [data-action="toggle-right-panel"]'),
                 };
@@ -423,6 +422,23 @@ with sync_playwright() as p:
                 assert abs(btns_closed["stopBtn"][prop] - btns_closed["themeBtn"][prop]) <= 1, (
                     f"{lang} {vw}x{vh} closed stop vs theme {prop}: {btns_closed['stopBtn'][prop]} vs {btns_closed['themeBtn'][prop]}"
                 )
+                assert abs(btns_closed["shareBtn"][prop] - btns_closed["permsBtn"][prop]) <= 1, (
+                    f"{lang} {vw}x{vh} closed share vs perms {prop}: {btns_closed['shareBtn'][prop]} vs {btns_closed['permsBtn'][prop]}"
+                )
+
+            if lang == "zh" and vw == 1440:
+                page.hover('.detail-header-actions [data-action="toggle-right-panel"]')
+                page.wait_for_selector('#lmcp-tooltip.is-visible', timeout=2000)
+                tip_state = page.evaluate("""() => {
+                    const tip = document.getElementById('lmcp-tooltip');
+                    const r = tip.getBoundingClientRect();
+                    return {
+                        text: tip.textContent.trim(),
+                        inViewport: r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight,
+                    };
+                }""")
+                assert tip_state["text"] and tip_state["inViewport"], f"Instant tooltip check failed: {tip_state}"
+                page.mouse.move(10, 10)
 
     # 3. Inspect open modals (create, quota, perms) + Calm Network UI on desktop & mobile
     page.set_viewport_size({"width": 1440, "height": 900})
@@ -562,7 +578,7 @@ with sync_playwright() as p:
     page.click('[data-action="set-right-tab"][data-tab="shell"]')
     page.wait_for_selector('[data-action="shell-new"]', timeout=5000)
     page.click('[data-action="shell-new"]')
-    page.wait_for_selector('#shell-output-view .shell-cursor', timeout=10000)
+    page.wait_for_selector('#shell-output-view #shell-cmd-input', timeout=10000)
 
     assert page.locator('#shell-input-form').count() == 0, "Legacy bottom shell-input-form must be removed"
     inspect_common(page, "shell-desktop-1440x900")
@@ -576,7 +592,7 @@ with sync_playwright() as p:
 
     page.keyboard.press('ArrowUp')
     page.wait_for_timeout(80)
-    recalled = page.evaluate("() => document.querySelector('#shell-live-mirror')?.textContent || ''")
+    recalled = page.evaluate("() => document.querySelector('#shell-cmd-input')?.value || ''")
     assert 'LMCP_CANVAS_E2E_77' in recalled, f"ArrowUp history recall expected command, got {recalled!r}"
     page.keyboard.press('Escape')
     page.wait_for_timeout(60)
@@ -614,7 +630,7 @@ with sync_playwright() as p:
             assert b["fs"] >= 12.9, f"{vw}x{vh} quick-key {b['text']} font={b['fs']} < 13"
         page.click('.shell-quick-key[data-key="up"]')
         page.wait_for_timeout(60)
-        assert 'LMCP_CANVAS_E2E_77' in (page.evaluate("() => document.querySelector('#shell-live-mirror')?.textContent || ''"))
+        assert 'LMCP_CANVAS_E2E_77' in (page.evaluate("() => document.querySelector('#shell-cmd-input')?.value || ''"))
 
     page.click('[data-action="shell-close"]')
     page.wait_for_timeout(150)

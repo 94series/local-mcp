@@ -10,6 +10,7 @@ import {
   isFallbackSessionTitle,
   loadFullParsedDetailByEngine,
   mergeCollabSummaries,
+  normalizeSessionLookupId,
   resolveSessionStopCapability,
   resolveSessionTaskCalibration,
   resolveSourceFingerprint,
@@ -99,7 +100,7 @@ export function createDetailLoader({
       forceFullParse = false,
     } = {}
   ) {
-    const cleanId = String(id || "").trim();
+    const cleanId = normalizeSessionLookupId(id);
     if (!cleanId) return { session: null, unchanged: false };
     const existing = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
     const colonIdx = cleanId.indexOf(":");
@@ -135,7 +136,7 @@ export function createDetailLoader({
                 status: effStatus,
                 activeTaskId: task.taskId,
                 pendingPermission: cal.pendingPermission,
-                pendingQuestion: effStatus === "waiting" ? existing.pendingQuestion ?? null : null,
+                pendingQuestion: effStatus === "waiting" ? cal.pendingQuestion ?? existing.pendingQuestion ?? null : null,
                 lastError: effStatus === "error" ? cal.lastError || "" : "",
                 lastErrorTaskId: effStatus === "error" ? cal.lastErrorTaskId || "" : "",
                 lastErrorAt: effStatus === "error" ? cal.lastErrorAt || "" : "",
@@ -208,7 +209,7 @@ export function createDetailLoader({
     }
 
     // 2. Fast SQLite turn cache check by (source_mtime_ms, source_size)
-    const fp = resolveSourceFingerprint(homeDir, engine, sid, existing);
+    const fp = resolveSourceFingerprint(homeDir, engine, sid, existing, { env: agentHub?.env });
     if (
       !includeStepDetails &&
       !bypassTurnCache &&
@@ -331,11 +332,13 @@ export function createDetailLoader({
       if (resolvedCal) {
         merged.status = resolvedCal.effStatus;
         merged.activeTaskId = resolvedCal.authTask.taskId;
-        merged.pendingPermission = resolvedCal.pendingPermission;
+        merged.pendingPermission = resolvedCal.pendingPermission ?? merged.pendingPermission ?? null;
         merged.lastError = resolvedCal.effStatus === "error" ? resolvedCal.lastError || "" : "";
         merged.lastErrorTaskId = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorTaskId || "" : "";
         merged.lastErrorAt = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorAt || "" : "";
-        if (resolvedCal.effStatus !== "waiting") {
+        if (resolvedCal.effStatus === "waiting") {
+          merged.pendingQuestion = resolvedCal.pendingQuestion ?? merged.pendingQuestion ?? null;
+        } else {
           merged.pendingQuestion = null;
         }
       }

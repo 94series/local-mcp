@@ -31,6 +31,7 @@ import {
   createAndroidUpdateProxy,
   normalizeAndroidUpdateChannel,
 } from "../core/android-update-proxy.js";
+import { createShareStore, inspectArtifactDescriptorForShare } from "../core/share-store.js";
 import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
 import {
@@ -49,10 +50,16 @@ import {
   sniffWorkspaceFile,
 } from "./file-sniff.js";
 import {
+  DEFAULT_WINDOW_LINES,
+  MAX_WINDOW_BYTES,
+  readWorkspaceTextWindow,
+} from "./file-window.js";
+import {
   classifyWorkspaceMedia,
   createImagePreviewCache,
   handleWorkspaceMediaRequest,
   resolveWorkspaceMediaDescriptor,
+  serveResolvedMediaFile,
 } from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
 import { createLanDiscovery } from "../peers/lan-discovery.js";
@@ -60,6 +67,7 @@ import { createPeersRouter } from "../peers/router.js";
 import { createPeerStore } from "../peers/store.js";
 import { createRoomsHttpHandler } from "../rooms/router.js";
 import { createRoomService } from "../rooms/service.js";
+import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
 import { DEFAULT_DETAIL_PAGE_LIMIT } from "./sessions/io-cache.js";
@@ -87,6 +95,7 @@ const UI_CORS_EXPOSE_HEADERS =
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
+const VISUAL_PREVIEW_TEXT_EXTS = new Set([".md", ".markdown", ".mdx", ".csv", ".tsv", ".svg", ".html", ".htm"]);
 const MAX_DIFF_CHARS = 160 * 1024;
 const MAX_ENV_SECRET_VALUE_BYTES = 32 * 1024;
 const ENV_SECRET_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -112,15 +121,31 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}, req = res?
   if (managedUiHeaders?.Vary && extraHeaders?.Vary && managedUiHeaders.Vary !== extraHeaders.Vary) {
     headers.Vary = mergeVaryHeader(managedUiHeaders.Vary, extraHeaders.Vary);
   }
-  if (req?.method !== "HEAD" && jsonBuf.length > GZIP_MIN_BYTES && /\bgzip\b/i.test(acceptEnc)) {
-    const gz = zlib.gzipSync(jsonBuf, { level: 6 });
-    const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
-    headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
-    headers["Content-Encoding"] = "gzip";
-    headers["Content-Length"] = String(gz.length);
-    res.writeHead(statusCode, headers);
-    res.end(gz);
-    return;
+  if (req?.method !== "HEAD" && jsonBuf.length > GZIP_MIN_BYTES) {
+    if (/\bbr\b/i.test(acceptEnc)) {
+      const br = zlib.brotliCompressSync(jsonBuf, {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+      });
+      if (br.length < jsonBuf.length) {
+        const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
+        headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
+        headers["Content-Encoding"] = "br";
+        headers["Content-Length"] = String(br.length);
+        res.writeHead(statusCode, headers);
+        res.end(br);
+        return;
+      }
+    }
+    if (/\bgzip\b/i.test(acceptEnc)) {
+      const gz = zlib.gzipSync(jsonBuf, { level: 6 });
+      const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
+      headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
+      headers["Content-Encoding"] = "gzip";
+      headers["Content-Length"] = String(gz.length);
+      res.writeHead(statusCode, headers);
+      res.end(gz);
+      return;
+    }
   }
   headers["Content-Length"] = String(jsonBuf.length);
   res.writeHead(statusCode, headers);
@@ -418,6 +443,8 @@ export function createUiRouter({
   androidUpdateProxy: providedAndroidUpdateProxy = null,
   roomService: providedRoomService = null,
   enableRoomScheduleTimer = true,
+  shareStore: providedShareStore = null,
+  sharesDir = "",
 }) {
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
@@ -441,7 +468,21 @@ export function createUiRouter({
     handshakeTimeoutMs: webrtc?.handshakeTimeoutMs ?? 12_000,
     idleTimeoutMs: webrtc?.idleTimeoutMs ?? 45_000,
   });
-  const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
+  let lastUiHttpActivityAt = 0;
+  const UI_HTTP_ACTIVE_WINDOW_MS = 60_000;
+  const hasActiveUiConsumers = () =>
+    sseClients.size > 0 ||
+    wsClients.size > 0 ||
+    webrtcMgr.getActiveCount() > 0 ||
+    (lastUiHttpActivityAt > 0 && now() - lastUiHttpActivityAt < UI_HTTP_ACTIVE_WINDOW_MS);
+  const sessionCtl = createSessionController({
+    config,
+    agentHub,
+    homeDir,
+    dbPath,
+    hasActiveConsumers: hasActiveUiConsumers,
+  });
+  agentHub?.setSessionSearcher?.((opts) => sessionCtl.searchSessions(opts));
   const sessionStream = createSessionStreamManager({ sessionCtl });
   const shellMgr = createShellManager({ config });
   const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
@@ -457,6 +498,18 @@ export function createUiRouter({
     attachmentsDir,
     getWorkspaceDirs: () => sessionCtl.getKnownWorkspaces?.() || config.state?.allowedRoots || [],
   });
+  const shareStore = providedShareStore || createShareStore({ config, rootDir: sharesDir, now });
+
+  function loadSessionForShare(sessionId) {
+    const cleanId = String(sessionId || "").trim();
+    if (!cleanId) return null;
+    try {
+      const res = sessionCtl.getSessionDetail(cleanId, { limit: 2000, forceFullParse: true });
+      return res?.session || null;
+    } catch {
+      return null;
+    }
+  }
 
   async function resolveUploadWorkspaceDir({ sessionId = "", clientCwd = "" } = {}) {
     const cleanSessionId = String(sessionId || "").trim();
@@ -531,12 +584,14 @@ export function createUiRouter({
       if (meta.id && wsClientsById.get(meta.id) === meta) {
         wsClientsById.delete(meta.id);
       }
+      maybeStopPulseTimer();
       return;
     }
     sseClients.delete(meta.transport);
     if (meta.id && sseClientsById.get(meta.id) === meta) {
       sseClientsById.delete(meta.id);
     }
+    maybeStopPulseTimer();
   }
 
   function sendToLiveClient(meta, eventObj, prebuiltSsePayload = "", prebuiltJson = "") {
@@ -1576,44 +1631,59 @@ export function createUiRouter({
   // Also emit SSE comment keepalive ticks so reverse proxies / tunnels never drop quiet connections.
   let idlePulseTicks = 0;
   let keepaliveTicks = 0;
-  const pulseTimer = setInterval(() => {
-    if (sseClients.size === 0 && wsClients.size === 0) return;
-    const active = Boolean(sessionCtl.hasActiveSessions?.());
-    keepaliveTicks += 1;
-    if (!active) {
-      idlePulseTicks += 1;
-      if (idlePulseTicks < 4) {
-        if (keepaliveTicks >= 10) {
-          keepaliveTicks = 0;
-          for (const [res, meta] of Array.from(sseClients.entries())) {
-            try {
-              res.write(": keepalive\n\n");
-            } catch {
-              cleanupLiveClient(meta);
-            }
-          }
-        }
+  let pulseTimer = null;
+  function maybeStopPulseTimer() {
+    if (pulseTimer && sseClients.size === 0 && wsClients.size === 0) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+      idlePulseTicks = 0;
+      keepaliveTicks = 0;
+    }
+  }
+  function ensurePulseTimer() {
+    if (pulseTimer || (sseClients.size === 0 && wsClients.size === 0)) return;
+    pulseTimer = setInterval(() => {
+      if (sseClients.size === 0 && wsClients.size === 0) {
+        maybeStopPulseTimer();
         return;
       }
-    }
-    idlePulseTicks = 0;
-    keepaliveTicks = 0;
-    broadcastLiveEvent({
-      type: "pulse",
-      active,
-      uiVersion: staticAssets.getVersion(),
-      time: new Date().toISOString(),
-    });
-  }, 1500);
-  pulseTimer.unref?.();
+      const active = Boolean(sessionCtl.hasActiveSessions?.());
+      keepaliveTicks += 1;
+      if (!active) {
+        idlePulseTicks += 1;
+        if (idlePulseTicks < 4) {
+          if (keepaliveTicks >= 10) {
+            keepaliveTicks = 0;
+            for (const [res, meta] of Array.from(sseClients.entries())) {
+              try {
+                res.write(": keepalive\n\n");
+              } catch {
+                cleanupLiveClient(meta);
+              }
+            }
+          }
+          return;
+        }
+      }
+      idlePulseTicks = 0;
+      keepaliveTicks = 0;
+      broadcastLiveEvent({
+        type: "pulse",
+        active,
+        uiVersion: staticAssets.getVersion(),
+        time: new Date().toISOString(),
+      });
+    }, 1500);
+    pulseTimer.unref?.();
+  }
 
   const STATIC_ROUTE_FILES = new Map(
     UI_STATIC_ASSET_DEFS.filter((def) => def.kind !== "html").map((def) => [def.routePath, def.relFile])
   );
 
-  function sendSsrHtml(req, res, html, extraHeaders = null) {
+  function sendSsrHtml(req, res, html, extraHeaders = null, statusCode = 200) {
     const buf = Buffer.from(html, "utf8");
-    res.writeHead(200, {
+    res.writeHead(statusCode, {
       ...SECURITY_HEADERS,
       ...(extraHeaders || {}),
       "Content-Type": "text/html; charset=utf-8",
@@ -1661,6 +1731,9 @@ export function createUiRouter({
     }
     syncSecretRotationState();
     const pathname = url.pathname;
+    if (pathname.startsWith("/api/ui/")) {
+      lastUiHttpActivityAt = now();
+    }
     const isEarlyPeerReadonly = Boolean(peerContext && peerContext.permission === "readonly");
 
     if (!peerContext && peerGateway && pathname !== "/api/peers") {
@@ -1786,6 +1859,154 @@ export function createUiRouter({
         });
         return true;
       }
+
+      if (pathname.startsWith("/s/")) {
+        const shareToken = decodeURIComponent(pathname.slice(3).replace(/\/+$/, "")).trim();
+        if (!shareToken || shareToken.includes("/")) return false;
+        const explicitLang = url?.searchParams?.get("lang") || "";
+        const { lang } = detectAuthPageLanguage(req, explicitLang, config.state.uiLanguage || "auto");
+        const shareHeaders = {
+          "Content-Security-Policy": SHARE_PAGE_CSP,
+          "X-Robots-Tag": "noindex, nofollow",
+        };
+        if (config.state.allowPublicShare === false) {
+          return sendSsrHtml(
+            req,
+            res,
+            renderShareUnavailableHtml({ reason: "disabled", lang, assetVersion: staticAssets.getVersion() }),
+            shareHeaders,
+            403
+          );
+        }
+        const publicShare = await shareStore.getPublicShare(shareToken, {
+          liveDetailLoader: loadSessionForShare,
+          attachmentStore,
+        });
+        if (!publicShare) {
+          return sendSsrHtml(
+            req,
+            res,
+            renderShareUnavailableHtml({ reason: "not_found", lang, assetVersion: staticAssets.getVersion() }),
+            shareHeaders,
+            404
+          );
+        }
+        return sendSsrHtml(
+          req,
+          res,
+          renderShareShellHtml({
+            token: shareToken,
+            lang,
+            serverName: config.state.serverName || "LocalMCP",
+            assetVersion: staticAssets.getVersion(),
+          }),
+          shareHeaders,
+          200
+        );
+      }
+    }
+
+    if (pathname.startsWith("/api/share/")) {
+      const shareApiHeaders = {
+        ...SECURITY_HEADERS,
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+      };
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        sendJson(res, 405, { ok: false, error: "Method not allowed" }, shareApiHeaders);
+        return true;
+      }
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled." },
+          shareApiHeaders
+        );
+        return true;
+      }
+      const rest = pathname.slice("/api/share/".length);
+      const parts = rest.split("/").filter(Boolean);
+      if (parts.length === 1) {
+        const shareToken = decodeURIComponent(parts[0]);
+        const payload = await shareStore.getPublicShare(shareToken, {
+          liveDetailLoader: loadSessionForShare,
+          attachmentStore,
+        });
+        if (!payload) {
+          sendJson(res, 404, { ok: false, code: "SHARE_NOT_FOUND", error: "Share link not found or expired." }, shareApiHeaders);
+          return true;
+        }
+        sendJson(res, 200, { ok: true, share: payload }, shareApiHeaders);
+        return true;
+      }
+      if (parts.length === 3 && parts[1] === "artifact") {
+        const shareToken = decodeURIComponent(parts[0]);
+        const artifactId = decodeURIComponent(parts[2]);
+        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId);
+        if (!resolved.found) {
+          sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
+          return true;
+        }
+        if (!resolved.available) {
+          sendJson(
+            res,
+            410,
+            {
+              ok: false,
+              code: "ARTIFACT_UNAVAILABLE",
+              name: resolved.artifact?.name || "",
+              error: "Original artifact is no longer available.",
+            },
+            shareApiHeaders
+          );
+          return true;
+        }
+        const descriptor = await inspectArtifactDescriptorForShare({
+          filePath: resolved.filePath,
+          artifact: resolved.artifact,
+          allowDownload: resolved.allowDownload,
+          rawBaseUrl: `/api/share/${encodeURIComponent(shareToken)}/artifact/${encodeURIComponent(artifactId)}/raw`,
+          maxTextPreviewBytes: MAX_TEXT_PREVIEW_BYTES,
+        });
+        sendJson(res, 200, descriptor, shareApiHeaders);
+        return true;
+      }
+      if (parts.length === 4 && parts[1] === "artifact" && parts[3] === "raw") {
+        const shareToken = decodeURIComponent(parts[0]);
+        const artifactId = decodeURIComponent(parts[2]);
+        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId);
+        if (!resolved.found) {
+          sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
+          return true;
+        }
+        if (!resolved.available) {
+          sendJson(
+            res,
+            410,
+            {
+              ok: false,
+              code: "ARTIFACT_UNAVAILABLE",
+              name: resolved.artifact?.name || "",
+              error: "Original artifact is no longer available.",
+            },
+            shareApiHeaders
+          );
+          return true;
+        }
+        return serveResolvedMediaFile(req, res, url, {
+          realPath: resolved.filePath,
+          displayName: resolved.artifact.name,
+          cache: imgCache,
+          securityHeaders: shareApiHeaders,
+          sendJson,
+          allowDownload: resolved.allowDownload,
+          allowInlinePdf: true,
+          sandboxHtml: true,
+        });
+      }
+      sendJson(res, 404, { ok: false, error: "Not found" }, shareApiHeaders);
+      return true;
     }
 
     if (pathname === "/api/peers" || pathname.startsWith("/api/peers/")) {
@@ -2238,6 +2459,7 @@ export function createUiRouter({
           serverName: config.state.serverName,
           deviceId: config.state.deviceId || "",
           version: config.state.version,
+          uiVersion: staticAssets.getVersion(),
           connectionMode: config.state.connectionMode,
           language: config.state.uiLanguage || "auto",
           isLoopback: auth.isDirectLoopback(req),
@@ -2339,6 +2561,12 @@ export function createUiRouter({
         const version = String(url.searchParams.get("version") || "");
         const includeStepDetails = url.searchParams.get("includeStepDetails") === "1";
         const rawSegment = url.searchParams.get("rawSegment") === "1";
+        if (detailId.startsWith("antigravity:") && typeof sessionCtl.refreshAntigravityInteraction === "function") {
+          await Promise.race([
+            sessionCtl.refreshAntigravityInteraction(detailId),
+            new Promise((resolve) => setTimeout(resolve, 800)),
+          ]).catch(() => {});
+        }
         const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails, rawSegment });
         sendJson(res, 200, { ok: true, ...detail }, SECURITY_HEADERS);
         return true;
@@ -2652,11 +2880,77 @@ export function createUiRouter({
           optionId: String(body.optionId || ""),
           allow: typeof body.allow === "boolean" ? body.allow : undefined,
           cancelled: Boolean(body.cancelled),
+          interactionType: String(body.interactionType || ""),
+          trajectoryId: String(body.trajectoryId || ""),
+          stepIndex: body.stepIndex !== undefined ? Number(body.stepIndex) : undefined,
+          scope: String(body.scope || ""),
+          userDenyInstruction: String(body.userDenyInstruction || ""),
+          absolutePathUri: String(body.absolutePathUri || ""),
+          proposedCommandLine: String(body.proposedCommandLine || ""),
+          responses: Array.isArray(body.responses) ? body.responses : null,
         });
         await audit.record({ tool: "ui_session_permission", ok: true, authKind: "ui-session" });
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "审批失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/antigravity/permissions") {
+      try {
+        const result = await sessionCtl.getAntigravityPermissionSettings();
+        sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "读取权限档位失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/antigravity/permissions") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.updateAntigravityPermissionSettings({
+          preset: String(body.preset || ""),
+        });
+        await audit.record({ tool: "ui_antigravity_permission_preset", preset: result.preset || "", ok: true, authKind: "ui-session" });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "更新权限档位失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/sessions/permission-mode") {
+      try {
+        const id = String(url.searchParams.get("id") || "").trim();
+        const engine = String(url.searchParams.get("engine") || "").trim();
+        const result = await sessionCtl.getPermissionMode({ id, engine });
+        sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "读取权限模式失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/permission-mode") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.setPermissionMode({
+          id: String(body.id || ""),
+          engine: String(body.engine || ""),
+          mode: String(body.mode || ""),
+        });
+        await audit.record({
+          tool: "ui_session_permission_mode",
+          engine: result.engine || "",
+          mode: result.mode || "",
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "更新权限模式失败" }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -2680,6 +2974,171 @@ export function createUiRouter({
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "重命名失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/shares") {
+      const filterSessionId = String(url.searchParams.get("sessionId") || "").trim();
+      const publicOrigin = auth.publicOrigin(req);
+      const shares = shareStore.listShares({ sessionId: filterSessionId }).map((item) => ({
+        ...item,
+        url: `${publicOrigin}${item.path}`,
+      }));
+      const stats = shareStore.getStats();
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          enabled: config.state.allowPublicShare !== false,
+          activeCount: stats.activeCount,
+          totalBlobBytes: stats.totalBlobBytes,
+          maxSnapshotBytes: stats.maxSnapshotBytes,
+          shares,
+        },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shares") {
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled in desktop settings." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const sid = String(body.sessionId || "").trim();
+        const detail = loadSessionForShare(sid);
+        if (!detail) {
+          sendJson(res, 404, { ok: false, error: "Session not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const meta = await shareStore.createShare({
+          sessionId: sid,
+          mode: body.mode,
+          ttlKey: body.ttlKey,
+          allowDownload: body.allowDownload !== false,
+          detail,
+          attachmentStore,
+        });
+        const publicOrigin = auth.publicOrigin(req);
+        await audit.record({
+          tool: "ui_share_create",
+          shareId: meta.shareId,
+          mode: meta.mode,
+          ttlKey: meta.ttlKey,
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(
+          res,
+          200,
+          { ok: true, share: { ...meta, url: `${publicOrigin}${meta.path}` } },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to create share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shares/refresh") {
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled in desktop settings." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const shareId = String(body.shareId || "").trim();
+        const existing = shareStore.listShares().find((s) => s.shareId === shareId);
+        if (!existing) {
+          sendJson(res, 404, { ok: false, error: "Share not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const detail = body.refreshSnapshot === false ? null : loadSessionForShare(existing.sessionId);
+        const meta = await shareStore.refreshShare(shareId, {
+          detail,
+          mode: body.mode,
+          ttlKey: body.ttlKey,
+          allowDownload: body.allowDownload,
+          attachmentStore,
+        });
+        const publicOrigin = auth.publicOrigin(req);
+        await audit.record({ tool: "ui_share_refresh", shareId: meta.shareId, ok: true, authKind: "ui-session" });
+        sendJson(
+          res,
+          200,
+          { ok: true, share: { ...meta, url: `${publicOrigin}${meta.path}` } },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to refresh share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shares/revoke") {
+      try {
+        const body = await readJsonBody(req);
+        if (body.all === true) {
+          const result = shareStore.revokeAllShares();
+          await audit.record({ tool: "ui_share_revoke_all", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+        } else {
+          const result = shareStore.revokeShare(String(body.shareId || ""));
+          await audit.record({ tool: "ui_share_revoke", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+        }
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to revoke share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/shares/export") {
+      try {
+        const shareId = String(url.searchParams.get("shareId") || "").trim();
+        const sid = String(url.searchParams.get("sessionId") || "").trim();
+        const explicitLang = url.searchParams.get("lang") || "";
+        const { lang } = detectAuthPageLanguage(req, explicitLang, config.state.uiLanguage || "auto");
+        let exported = null;
+        if (shareId) {
+          exported = await shareStore.exportOfflineHtmlByShareId(shareId, { lang });
+        } else if (sid) {
+          const detail = loadSessionForShare(sid);
+          if (detail) {
+            exported = await shareStore.exportOfflineHtmlDirect({ detail, attachmentStore, lang });
+          }
+        }
+        if (!exported) {
+          sendJson(res, 404, { ok: false, error: "Share or session not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const buf = Buffer.from(exported.html, "utf8");
+        const safeAscii = exported.filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          ...(res._lmcpUiHeaders || {}),
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "Content-Disposition": `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(exported.filename)}`,
+          "Cache-Control": "no-store",
+        });
+        res.end(buf);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to export HTML" }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -2794,10 +3253,12 @@ export function createUiRouter({
           sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
           return true;
         }
-        let targetInput = rawPath;
-        if (rawCwd && !path.isAbsolute(rawPath)) {
+        const normalizedRawPath =
+          process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(rawPath) ? rawPath.slice(1) : rawPath;
+        let targetInput = normalizedRawPath;
+        if (rawCwd && !path.isAbsolute(normalizedRawPath)) {
           const baseDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
-          targetInput = path.resolve(baseDir, rawPath);
+          targetInput = path.resolve(baseDir, normalizedRawPath);
         }
         const realPath = await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
         const st = await stat(realPath);
@@ -2818,8 +3279,113 @@ export function createUiRouter({
           return true;
         }
         const downloadUrl = `/api/ui/workspace/file-raw?path=${encodeURIComponent(realPath)}&mode=raw&download=1`;
+        const routeKind = sniff.isSvgText
+          ? "svg"
+          : ext === ".svg" || sniff.downgradedFrom || AMBIGUOUS_MPEG_TS_EXTS.has(ext)
+            ? "text"
+            : undefined;
+        const canWrite = Boolean(effectiveCapabilities.writes);
+        const fullPreviewAllowed = st.size <= MAX_TEXT_PREVIEW_BYTES;
 
-        if (st.size > MAX_TEXT_PREVIEW_BYTES) {
+        const wantFull = /^(?:1|true)$/i.test(String(url.searchParams.get("full") || ""));
+        const windowedFlag = /^(?:1|true)$/i.test(String(url.searchParams.get("windowed") || ""));
+        const preferFullVisual = /^(?:1|true)$/i.test(String(url.searchParams.get("preferFullVisual") || ""));
+        const alignParam = String(url.searchParams.get("align") || "").trim().toLowerCase();
+        const alignFunction = alignParam ? alignParam !== "0" && alignParam !== "false" && alignParam !== "none" : true;
+        const rawLine = Number(url.searchParams.get("line") || 0);
+        const rawStartLine = Number(url.searchParams.get("startLine") || 0);
+        const rawEndLine = Number(url.searchParams.get("endLine") || 0);
+        const rawMaxLines = Number(url.searchParams.get("maxLines") || 0);
+        const lineNum = Number.isFinite(rawLine) && rawLine > 0 ? Math.floor(rawLine) : 0;
+        const startLineNum = Number.isFinite(rawStartLine) && rawStartLine > 0 ? Math.floor(rawStartLine) : 0;
+        const endLineNum = Number.isFinite(rawEndLine) && rawEndLine > 0 ? Math.floor(rawEndLine) : 0;
+        const maxLinesNum = Number.isFinite(rawMaxLines) && rawMaxLines > 0 ? Math.floor(rawMaxLines) : DEFAULT_WINDOW_LINES;
+
+        const hasExplicitRange = startLineNum > 0 || lineNum > 0;
+        const isVisualTextExt = sniff.isSvgText || VISUAL_PREVIEW_TEXT_EXTS.has(ext);
+        const skipWindowForVisual = preferFullVisual && !hasExplicitRange && isVisualTextExt && fullPreviewAllowed;
+        const useWindow = !wantFull && !skipWindowForVisual && (windowedFlag || hasExplicitRange);
+
+        let knownTotalLines = null;
+        if (useWindow) {
+          const win = await readWorkspaceTextWindow(realPath, {
+            fileSize: st.size,
+            encoding: sniff.encoding,
+            fileExt: ext,
+            startLine: startLineNum,
+            endLine: startLineNum > 0 ? endLineNum : 0,
+            line: lineNum,
+            highlightEndLine: lineNum > 0 ? endLineNum : 0,
+            maxLines: maxLinesNum,
+            alignFunction,
+          });
+          if (win.hasBinaryBytes) {
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                kind: "download",
+                reason: "binary",
+                name,
+                path: realPath,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                downloadUrl,
+              },
+              SECURITY_HEADERS
+            );
+            return true;
+          }
+
+          const fitsFullInWindow =
+            startLineNum === 0 &&
+            fullPreviewAllowed &&
+            st.size <= MAX_WINDOW_BYTES &&
+            !win.lineTruncated &&
+            !win.truncatedByBytes &&
+            win.totalLines !== null &&
+            win.totalLines <= maxLinesNum;
+
+          if (!fitsFullInWindow) {
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                kind: "text",
+                ...(routeKind ? { routeKind } : {}),
+                name,
+                path: realPath,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                content: win.content,
+                partial: win.partial,
+                startLine: win.startLine,
+                endLine: win.endLine,
+                lineCount: win.lineCount,
+                totalLines: win.totalLines,
+                totalLinesExact: win.totalLinesExact,
+                hasMoreAbove: win.hasMoreAbove,
+                hasMoreBelow: win.hasMoreBelow,
+                truncatedByBytes: win.truncatedByBytes,
+                lineTruncated: win.lineTruncated,
+                alignedToLine: win.alignedToLine,
+                alignedSymbol: win.alignedSymbol,
+                clamped: win.clamped,
+                fullPreviewAllowed,
+                editable: canWrite && !win.partial && fullPreviewAllowed,
+                canEditFull: canWrite && fullPreviewAllowed,
+                downloadUrl,
+              },
+              SECURITY_HEADERS
+            );
+            return true;
+          }
+          knownTotalLines = win.totalLines;
+        }
+
+        if (!fullPreviewAllowed) {
           sendJson(
             res,
             200,
@@ -2868,11 +3434,6 @@ export function createUiRouter({
         } else {
           content = rawBuf.toString("utf8");
         }
-        const routeKind = sniff.isSvgText
-          ? "svg"
-          : ext === ".svg" || sniff.downgradedFrom || AMBIGUOUS_MPEG_TS_EXTS.has(ext)
-            ? "text"
-            : undefined;
         sendJson(
           res,
           200,
@@ -2885,7 +3446,20 @@ export function createUiRouter({
             size: st.size,
             mtimeMs: st.mtimeMs,
             content,
-            editable: Boolean(effectiveCapabilities.writes),
+            partial: false,
+            ...(knownTotalLines !== null
+              ? {
+                  startLine: 1,
+                  endLine: knownTotalLines,
+                  totalLines: knownTotalLines,
+                  totalLinesExact: true,
+                  hasMoreAbove: false,
+                  hasMoreBelow: false,
+                }
+              : {}),
+            fullPreviewAllowed: true,
+            editable: canWrite,
+            canEditFull: canWrite,
             downloadUrl,
           },
           SECURITY_HEADERS
@@ -3514,6 +4088,7 @@ export function createUiRouter({
       });
       sseClients.set(res, meta);
       sseClientsById.set(clientId, meta);
+      ensurePulseTimer();
       if (subscribedSessionId) {
         sessionStream.subscribe(meta, subscribedSessionId, { sinceVersion });
       }
@@ -3816,6 +4391,7 @@ export function createUiRouter({
     meta.transport = ws;
     wsClients.set(ws, meta);
     wsClientsById.set(clientId, meta);
+    ensurePulseTimer();
     ws.sendJson({
       type: "connected",
       transport: "ws",
@@ -3933,11 +4509,16 @@ export function createUiRouter({
   }
 
   function close() {
-    clearInterval(pulseTimer);
+    if (pulseTimer) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+    }
     lanDiscovery?.close?.();
     if (!providedRoomService) roomService?.close?.();
     sessionStream.close();
     shellMgr.closeAll();
+    shareStore.dispose();
+    agentHub?.setSessionSearcher?.(null);
     sessionCtl.close();
     webrtcMgr.closeAll("server_shutdown");
     for (const [ws] of Array.from(wsClients.entries())) {
@@ -3969,6 +4550,7 @@ export function createUiRouter({
     roomService,
     sessionCtl,
     shellMgr,
+    shareStore,
     webrtcMgr,
     getAssetVersion: () => staticAssets.getVersion(),
     getLiveClientCounts: () => ({

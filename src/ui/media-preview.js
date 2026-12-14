@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "n
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
 import {
   ALL_IMAGE_MIME,
@@ -221,6 +222,104 @@ function enqueueTranscode(task) {
   return run;
 }
 
+const WORKER_SCRIPT_URL = new URL("./media-transcode-worker.js", import.meta.url);
+const WORKER_IDLE_TTL_MS = 20_000;
+let transcodeWorker = null;
+let transcodeWorkerIdleTimer = null;
+let transcodeWorkerSeq = 0;
+const transcodeWorkerPending = new Map();
+
+function clearWorkerIdleTimer() {
+  if (transcodeWorkerIdleTimer) {
+    clearTimeout(transcodeWorkerIdleTimer);
+    transcodeWorkerIdleTimer = null;
+  }
+}
+
+function scheduleWorkerIdleShutdown() {
+  clearWorkerIdleTimer();
+  if (!transcodeWorker || transcodeWorkerPending.size > 0) return;
+  transcodeWorkerIdleTimer = setTimeout(() => {
+    transcodeWorkerIdleTimer = null;
+    if (transcodeWorker && transcodeWorkerPending.size === 0) {
+      const w = transcodeWorker;
+      transcodeWorker = null;
+      void w.terminate().catch(() => {});
+    }
+  }, WORKER_IDLE_TTL_MS);
+  if (typeof transcodeWorkerIdleTimer.unref === "function") {
+    transcodeWorkerIdleTimer.unref();
+  }
+}
+
+function rejectAllWorkerPending(err) {
+  for (const [, entry] of transcodeWorkerPending.entries()) {
+    entry.reject(err);
+  }
+  transcodeWorkerPending.clear();
+}
+
+function getTranscodeWorker() {
+  if (transcodeWorker) return transcodeWorker;
+  const worker = new Worker(WORKER_SCRIPT_URL, { type: "module" });
+  worker.on("message", (msg) => {
+    const entry = transcodeWorkerPending.get(msg?.id);
+    if (!entry) return;
+    transcodeWorkerPending.delete(msg.id);
+    if (transcodeWorkerPending.size === 0) {
+      worker.unref();
+      scheduleWorkerIdleShutdown();
+    }
+    if (msg.ok) {
+      entry.resolve(msg);
+    } else {
+      entry.reject(new Error(msg.error || "Worker transcode failed"));
+    }
+  });
+  worker.on("error", (err) => {
+    clearWorkerIdleTimer();
+    if (transcodeWorker === worker) transcodeWorker = null;
+    rejectAllWorkerPending(err);
+  });
+  worker.on("exit", (code) => {
+    clearWorkerIdleTimer();
+    if (transcodeWorker === worker) transcodeWorker = null;
+    if (transcodeWorkerPending.size > 0) {
+      rejectAllWorkerPending(new Error(`Transcode worker exited (${code})`));
+    }
+  });
+  worker.unref();
+  transcodeWorker = worker;
+  return worker;
+}
+
+function transcodeInWorker({ srcBuf, format, maxWidth, quality }) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = getTranscodeWorker();
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    clearWorkerIdleTimer();
+    const id = ++transcodeWorkerSeq;
+    transcodeWorkerPending.set(id, { resolve, reject });
+    const copy = new Uint8Array(srcBuf.length);
+    copy.set(srcBuf);
+    try {
+      worker.postMessage({ id, bytes: copy, format, maxWidth, quality }, [copy.buffer]);
+    } catch (err) {
+      transcodeWorkerPending.delete(id);
+      if (transcodeWorkerPending.size === 0) {
+        worker.unref();
+        scheduleWorkerIdleShutdown();
+      }
+      reject(err);
+    }
+  });
+}
+
 /**
  * Transcode a PNG or JPEG buffer into a resized WebP preview preserving alpha.
  */
@@ -272,6 +371,27 @@ export async function transcodeToWebpPreview(
     }
   }
 
+  try {
+    const workerRes = await transcodeInWorker({ srcBuf, format, maxWidth, quality });
+    const outBuf = Buffer.from(workerRes.bytes);
+    if (detectImageSignature(outBuf) !== "webp") {
+      throw new Error("WebP encoder produced invalid output");
+    }
+    return {
+      skipped: false,
+      buffer: outBuf,
+      format: "webp",
+      mime: "image/webp",
+      width: workerRes.width,
+      height: workerRes.height,
+      originalWidth: workerRes.originalWidth,
+      originalHeight: workerRes.originalHeight,
+      originalType: workerRes.originalType || (format === "png" ? "image/png" : "image/jpeg"),
+    };
+  } catch {
+    // Fallback to in-process WASM if worker thread cannot initialize.
+  }
+
   return enqueueTranscode(async () => {
     const codecs = await loadWasmCodecs();
     const arrayBuf = srcBuf.buffer.slice(srcBuf.byteOffset, srcBuf.byteOffset + srcBuf.byteLength);
@@ -301,14 +421,15 @@ export async function transcodeToWebpPreview(
       working = await codecs.resizeImage(decoded, {
         width: outWidth,
         height: outHeight,
-        method: "lanczos3",
-        premultiply: true,
-        linearRGB: true,
+        method: "triangle",
+        premultiply: false,
+        linearRGB: false,
       });
     }
 
     const encoded = await codecs.encodeWebp(working, {
       quality,
+      method: 2,
       alpha_compression: 1,
       alpha_filtering: 1,
       alpha_quality: 100,
@@ -742,28 +863,73 @@ export async function handleWorkspaceMediaRequest(
   url,
   { config, cache, securityHeaders, sendJson }
 ) {
-  const inFlight = (cache && cache.__inFlight) || new Map();
-  if (cache && !cache.__inFlight) cache.__inFlight = inFlight;
-
   try {
     const rawPath = String(url.searchParams.get("path") || "").trim();
+    const rawCwd = String(url.searchParams.get("cwd") || "").trim();
     if (!rawPath) {
       sendJson(res, 400, { ok: false, error: "Missing path" }, securityHeaders);
       return true;
     }
-    const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+    const normalizedRawPath =
+      process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(rawPath) ? rawPath.slice(1) : rawPath;
+    let targetInput = normalizedRawPath;
+    if (rawCwd && !path.isAbsolute(normalizedRawPath)) {
+      const baseDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+      targetInput = path.resolve(baseDir, normalizedRawPath);
+    }
+    const realPath = await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
+    return serveResolvedMediaFile(req, res, url, {
+      realPath,
+      displayName: path.basename(realPath),
+      cache,
+      securityHeaders,
+      sendJson,
+      isLegacyDownload: url.pathname === "/api/ui/workspace/download",
+      allowDownload: true,
+      allowInlinePdf: false,
+      sandboxHtml: false,
+    });
+  } catch (err) {
+    sendJson(res, 403, { ok: false, error: err.message || "Failed to read media file" }, securityHeaders);
+    return true;
+  }
+}
+
+export async function serveResolvedMediaFile(
+  req,
+  res,
+  url,
+  {
+    realPath,
+    displayName = "",
+    cache = null,
+    securityHeaders = {},
+    sendJson,
+    isLegacyDownload = false,
+    allowDownload = true,
+    allowInlinePdf = false,
+    sandboxHtml = false,
+  }
+) {
+  const inFlight = (cache && cache.__inFlight) || new Map();
+  if (cache && !cache.__inFlight) cache.__inFlight = inFlight;
+  try {
     const st = await stat(realPath);
     if (!st.isFile()) {
       sendJson(res, 400, { ok: false, error: "Target is not a file" }, securityHeaders);
       return true;
     }
 
-    const name = path.basename(realPath);
+    const name = displayName || path.basename(realPath);
+    const ext = path.extname(name).toLowerCase();
     const media = await sniffWorkspaceFile(realPath, { size: st.size });
-    const isLegacyDownload = url.pathname === "/api/ui/workspace/download";
     const wantDownload =
       url.searchParams.get("download") === "1" ||
       (isLegacyDownload && url.searchParams.get("inline") !== "1" && url.searchParams.get("mode") !== "preview");
+    if (wantDownload && !allowDownload) {
+      sendJson(res, 403, { ok: false, error: "Downloads are disabled for this share" }, securityHeaders);
+      return true;
+    }
     const rawMode = String(url.searchParams.get("mode") || "").trim().toLowerCase();
     const isPreviewMode = !wantDownload && rawMode === "preview";
     const hasVersionParam = url.searchParams.has("v");
@@ -914,17 +1080,27 @@ export async function handleWorkspaceMediaRequest(
       }
     }
 
+    const isPdfInline = !wantDownload && allowInlinePdf && (ext === ".pdf" || media.mime === "application/pdf");
+    const isHtmlTarget = ext === ".html" || ext === ".htm";
+    const effectiveHeaders = { ...securityHeaders };
+    if (isPdfInline) {
+      effectiveHeaders["X-Frame-Options"] = "SAMEORIGIN";
+    }
+    if (isHtmlTarget && sandboxHtml) {
+      effectiveHeaders["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+    }
+
     return streamRawFile(req, res, {
       realPath,
       name,
       st,
-      media,
-      wantDownload,
+      media: isPdfInline ? { ...media, category: "pdf", mime: "application/pdf" } : media,
+      wantDownload: wantDownload || (isHtmlTarget && sandboxHtml),
       isPreviewPassthrough: isPreviewMode,
       previewFallback: false,
-      overrideMime: "",
+      overrideMime: isPdfInline ? "application/pdf" : "",
       cacheControl,
-      securityHeaders,
+      securityHeaders: effectiveHeaders,
     });
   } catch (err) {
     sendJson(res, 403, { ok: false, error: err.message || "Failed to read media file" }, securityHeaders);
@@ -953,6 +1129,7 @@ function streamRawFile(
     media.category === "image" ||
     media.category === "video" ||
     media.category === "audio" ||
+    media.category === "pdf" ||
     media.category === "unsupported_media" ||
     media.category === "text";
   const effectiveMime = overrideMime || (media.category !== "other" ? media.mime : "application/octet-stream");

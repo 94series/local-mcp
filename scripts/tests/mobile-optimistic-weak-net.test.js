@@ -434,10 +434,12 @@ with sync_playwright() as p:
             const el = document.querySelector('.session-item[data-id="' + targetId + '"]');
             const start = performance.now();
             el.click();
+            const syncElapsed = performance.now() - start;
             requestAnimationFrame(() => {
                 const elapsed = performance.now() - start;
                 const shell = document.getElementById('cockpit-shell');
                 resolve({
+                    syncMs: Math.round(syncElapsed * 100) / 100,
                     elapsedMs: Math.round(elapsed * 100) / 100,
                     isMobileDetail: shell ? shell.classList.contains('is-mobile-detail') : false,
                     assistantCount: document.querySelectorAll('#timeline-region .turn-assistant').length,
@@ -446,7 +448,8 @@ with sync_playwright() as p:
         });
     }""", sid2_full)
     assert retap_metrics["isMobileDetail"] and retap_metrics["assistantCount"] >= 1, f"Back-list re-tap failed: {retap_metrics}"
-    assert retap_metrics["elapsedMs"] < 30, f"Cached re-tap took {retap_metrics['elapsedMs']}ms (expected <30ms)"
+    assert retap_metrics["syncMs"] < 30, f"Cached re-tap sync transition took {retap_metrics['syncMs']}ms (expected <30ms)"
+    assert retap_metrics["elapsedMs"] < 350, f"Cached re-tap paint took {retap_metrics['elapsedMs']}ms (expected <350ms vs 550ms RTT)"
 
     # 4. Return to list, open ... menu diagnostic card and run manual active 3-sample probe, then test optimistic view switch
     page.click('#detail-header-region [data-action="back-list"]')

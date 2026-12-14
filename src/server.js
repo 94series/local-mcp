@@ -14,7 +14,7 @@ import { ASSET_LINKS_PATH, handleAssetLinksRequest } from "./core/assetlinks.js"
 import { FAVICON_ROUTE_PATHS, handleFaviconRequest } from "./core/favicon.js";
 import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
-import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
+import { corsHeaders, extractMcpSessionId, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification, flushUiEngagementForMcp } from "./core/updater-client.js";
 import { createPeerTransportManager } from "./peers/transport.js";
 import { createPeerMcpGateway } from "./peers/mcp-gateway.js";
@@ -157,18 +157,44 @@ function broadcastToolsListChanged() {
   return sent;
 }
 
-const mcpSseKeepAliveTimer = setInterval(() => {
-  for (const client of mcpSseClients) {
-    try {
-      if (!client.res.writableEnded) {
-        client.res.write(": ping\n\n");
-      }
-    } catch {
-      mcpSseClients.delete(client);
-    }
+let mcpSseKeepAliveTimer = null;
+function stopMcpSseKeepAlive() {
+  if (mcpSseKeepAliveTimer) {
+    clearInterval(mcpSseKeepAliveTimer);
+    mcpSseKeepAliveTimer = null;
   }
-}, 25000);
-mcpSseKeepAliveTimer.unref?.();
+}
+function ensureMcpSseKeepAlive() {
+  if (mcpSseKeepAliveTimer || mcpSseClients.size === 0) return;
+  mcpSseKeepAliveTimer = setInterval(() => {
+    if (mcpSseClients.size === 0) {
+      stopMcpSseKeepAlive();
+      return;
+    }
+    for (const client of mcpSseClients) {
+      try {
+        if (!client.res.writableEnded) {
+          client.res.write(": ping\n\n");
+        }
+      } catch {
+        mcpSseClients.delete(client);
+      }
+    }
+    if (mcpSseClients.size === 0) {
+      stopMcpSseKeepAlive();
+    }
+  }, 25000);
+  mcpSseKeepAliveTimer.unref?.();
+}
+
+const HTTP_KEEP_ALIVE_TIMEOUT_MS = 120000;
+const HTTP_HEADERS_TIMEOUT_MS = 125000;
+
+function applyHttpServerTimeouts(server) {
+  if (!server) return;
+  server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
+}
 
 const registry = createToolRegistry({
   config,
@@ -177,7 +203,10 @@ const registry = createToolRegistry({
   agentHub,
   portProxy,
   peerGateway,
-  onToolsChanged: () => broadcastToolsListChanged(),
+  onToolsChanged: () => {
+    applyHttpServerTimeouts(httpServer);
+    return broadcastToolsListChanged();
+  },
 });
 let uiRouter = null;
 const lanDiscovery = createLanDiscovery({
@@ -257,6 +286,8 @@ function isExcludedProtocolOrApiPath(pathname, mcpPath) {
     pathname.startsWith("/p/") ||
     pathname === "/r" ||
     pathname.startsWith("/r/") ||
+    pathname === "/s" ||
+    pathname.startsWith("/s/") ||
     pathname === "/mcp" ||
     pathname.startsWith("/mcp/") ||
     (mcpPath && (pathname === mcpPath || pathname.startsWith(`${mcpPath}/`)))
@@ -319,6 +350,7 @@ function handleLocalAdmin(req, res, url) {
   }
 
   if (req.method === "POST" && url.pathname === "/__local_admin/reload") {
+    applyHttpServerTimeouts(httpServer);
     const prevToolsHash = registry.computeToolsHash({ kind: "secret-key" });
     const prevInstructions = registry.getInstructions();
     const reloaded = config.reload({ force: true });
@@ -343,6 +375,8 @@ function handleLocalAdmin(req, res, url) {
       publicMcpUrl: config.state.publicMcpUrl,
       quickTunnel: config.state.quickTunnel,
       capabilities: config.getCapabilities(),
+      keepAliveTimeout: httpServer.keepAliveTimeout,
+      headersTimeout: httpServer.headersTimeout,
     });
     return true;
   }
@@ -369,6 +403,8 @@ function handleLocalAdmin(req, res, url) {
       publicMcpUrl: config.state.publicMcpUrl,
       quickTunnel: config.state.quickTunnel,
       capabilities: config.getCapabilities(),
+      keepAliveTimeout: httpServer.keepAliveTimeout,
+      headersTimeout: httpServer.headersTimeout,
       recentEvents: audit.recent(100),
     });
     return true;
@@ -388,6 +424,25 @@ function handleLocalAdmin(req, res, url) {
           sendJson(res, 500, { ok: false, error: err?.message || "Failed to load quota" });
         }
       });
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/__local_admin/shares") {
+    const stats = uiRouter.shareStore.getStats();
+    sendJson(res, 200, {
+      ok: true,
+      enabled: config.state.allowPublicShare !== false,
+      activeCount: stats.activeCount,
+      totalBlobBytes: stats.totalBlobBytes,
+      maxSnapshotBytes: stats.maxSnapshotBytes,
+    });
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/__local_admin/shares/revoke-all") {
+    const result = uiRouter.shareStore.revokeAllShares();
+    audit.record({ tool: "local_admin_share_revoke_all", ...result, ok: true, authKind: "local-admin" });
+    sendJson(res, 200, { ok: true, ...result });
     return true;
   }
 
@@ -448,12 +503,14 @@ async function route(req, res) {
         FAVICON_ROUTE_PATHS.has(url.pathname) ||
         url.pathname === "/remote/chat" ||
         url.pathname.startsWith("/remote/chat/") ||
+        url.pathname.startsWith("/s/") ||
         url.pathname === "/assets" ||
         url.pathname.startsWith("/assets/") ||
         url.pathname.startsWith("/api/ui/") ||
         url.pathname.startsWith("/api/mobile/") ||
         url.pathname === "/api/peers" ||
-        url.pathname.startsWith("/api/peers/");
+        url.pathname.startsWith("/api/peers/") ||
+        url.pathname.startsWith("/api/share/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
       const originVal = String(req.headers.origin).trim().toLowerCase();
       const allowed = ["127.0.0.1", "localhost", "[::1]"].map(
@@ -493,11 +550,13 @@ async function route(req, res) {
     url.pathname.startsWith("/join/") ||
     url.pathname === "/remote/chat" ||
     url.pathname.startsWith("/remote/chat/") ||
+    url.pathname.startsWith("/s/") ||
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/") ||
     url.pathname.startsWith("/api/mobile/") ||
     url.pathname === "/api/peers" ||
-    url.pathname.startsWith("/api/peers/")
+    url.pathname.startsWith("/api/peers/") ||
+    url.pathname.startsWith("/api/share/")
   ) {
     if (await uiRouter.handle(req, res, url)) return;
   }
@@ -623,6 +682,7 @@ async function route(req, res) {
         res.write(": connected\n\n");
         const clientEntry = { res, sessionId: mcpSessionId, authContext };
         mcpSseClients.add(clientEntry);
+        ensureMcpSseKeepAlive();
         if (consumePendingReloadNotification(config.state.artifactDir, mcpSessionId, sessionEntry.createdAt)) {
           try {
             writeSseNotification(res, "notifications/tools/list_changed");
@@ -630,6 +690,7 @@ async function route(req, res) {
         }
         const cleanup = () => {
           mcpSseClients.delete(clientEntry);
+          if (mcpSseClients.size === 0) stopMcpSseKeepAlive();
         };
         req.on("close", cleanup);
         res.on("close", cleanup);
@@ -662,6 +723,7 @@ async function route(req, res) {
             try { client.res.end(); } catch {}
           }
         }
+        if (mcpSseClients.size === 0) stopMcpSseKeepAlive();
       }
       sendJson(res, 200, { ok: true });
       return;
@@ -678,10 +740,16 @@ async function route(req, res) {
       if (await handleModernRpc(req, res, body, registry, authContext, config.state)) return;
       if (await handleClassicStatelessRpc(req, res, body, registry, authContext, config.state, auth)) return;
     }
-    const needInstructions = Array.isArray(body)
+    const isInitializeRequest = Array.isArray(body)
       ? body.some((item) => item?.method === "initialize")
       : body?.method === "initialize";
-    const server = registry.createStatelessMcpServer(authContext, { includeInstructions: needInstructions });
+    if (req.method === "POST" && !isInitializeRequest) {
+      const reqSessionId = extractMcpSessionId(req);
+      if (reqSessionId && !res.hasHeader("mcp-session-id")) {
+        res.setHeader("Mcp-Session-Id", reqSessionId);
+      }
+    }
+    const server = registry.createStatelessMcpServer(authContext, { includeInstructions: isInitializeRequest });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -719,6 +787,8 @@ const httpServer = createServer((req, res) => {
     else sendJson(res, 500, { error: "Internal server error" });
   });
 });
+httpServer.keepAliveTimeout = 120000;
+httpServer.headersTimeout = 125000;
 
 httpServer.on("upgrade", (req, socket, head) => {
   let url;
@@ -803,13 +873,12 @@ httpServer.listen(config.state.port, config.state.host, () => {
       artifactDir: config.state.artifactDir,
       allowedRoots: config.state.allowedRoots,
     });
-    void agentHub.quotaService?.warm?.();
   }, 50);
   warmTimer.unref?.();
 });
 
 const shutdown = () => {
-  clearInterval(mcpSseKeepAliveTimer);
+  stopMcpSseKeepAlive();
   for (const client of mcpSseClients) {
     try { client.res.end(); } catch {}
   }
@@ -827,4 +896,15 @@ const shutdown = () => {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-export { httpServer, config, agentHub, peerStore, lanDiscovery, peerTransport, peerGateway };
+export {
+  httpServer,
+  config,
+  agentHub,
+  peerStore,
+  lanDiscovery,
+  peerTransport,
+  peerGateway,
+  applyHttpServerTimeouts,
+  HTTP_KEEP_ALIVE_TIMEOUT_MS,
+  HTTP_HEADERS_TIMEOUT_MS,
+};

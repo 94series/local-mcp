@@ -14,6 +14,7 @@ import { openUiDb } from "../ui-db.js";
 import {
   attachReplyCapabilities,
   formatEngineViews,
+  normalizeSessionLookupId,
   resolveSessionStopCapability,
   resolveSourceFingerprint,
   stripInternalSession,
@@ -31,8 +32,18 @@ import {
 } from "../handoff.js";
 import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
+import { createTurnIndexer } from "./turn-indexer.js";
 
-export function createSessionController({ config, agentHub, homeDir = os.homedir(), dbPath, env = process.env, fetchFn } = {}) {
+export function createSessionController({
+  config,
+  agentHub,
+  homeDir = os.homedir(),
+  dbPath,
+  env = process.env,
+  fetchFn,
+  enableTurnIndexer = true,
+  hasActiveConsumers = null,
+} = {}) {
   const events = new EventEmitter();
   events.setMaxListeners(50);
 
@@ -112,6 +123,130 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
   // Map<sessionFullId, Array<{ id, prompt, model, effort, mode, createdAt }>>
   const followUpQueues = new Map();
+  // Map<engine, string> persisted in-memory permission mode preference for CLI/RPC engines
+  const enginePermissionModes = new Map([
+    ["claude", "default"],
+    ["codex", "on-request"],
+    ["gemini", "default"],
+  ]);
+  // Map<sessionId, { fetchedAt, waiting, running, trajectoryId, stepIndex, pendingPermission, pendingQuestion, sig }>
+  const antigravityLiveCache = new Map();
+  const antigravityLiveInflight = new Map();
+  const ANTIGRAVITY_LIVE_TTL_MS = 1500;
+  const ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS = 30_000;
+
+  function extractAntigravitySid(idOrSid) {
+    const clean = String(idOrSid || "").trim();
+    if (!clean) return "";
+    if (clean.startsWith("antigravity:")) return clean.slice("antigravity:".length).trim();
+    return clean;
+  }
+
+  function isAcpBackedAntigravity(sessionOrSid) {
+    if (!sessionOrSid) return false;
+    if (typeof sessionOrSid === "object") {
+      if (sessionOrSid.transport === "acp") return true;
+      if (sessionOrSid.activeTaskId && agentHub?.acpManager?.hasTask?.(sessionOrSid.activeTaskId)) return true;
+      if (sessionOrSid.sessionId && agentHub?.acpManager?.hasSession?.(sessionOrSid.sessionId)) return true;
+      return false;
+    }
+    const sid = extractAntigravitySid(sessionOrSid);
+    return Boolean(sid && agentHub?.acpManager?.hasSession?.(sid));
+  }
+
+  function applyAntigravityLiveOverlay(session) {
+    if (!session || session.engine !== "antigravity" || !session.sessionId) return session;
+    if (isAcpBackedAntigravity(session)) return session;
+    const live = antigravityLiveCache.get(session.sessionId);
+    if (!live || Date.now() - live.fetchedAt > ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS) {
+      return session;
+    }
+    const baseVersion = session.version ? `${session.version}|ag:${live.sig}` : undefined;
+    if (live.waiting) {
+      return {
+        ...session,
+        status: "waiting",
+        canStop: true,
+        pendingPermission: live.pendingPermission || session.pendingPermission || null,
+        pendingQuestion: live.pendingQuestion || session.pendingQuestion || null,
+        ...(baseVersion ? { version: baseVersion } : {}),
+      };
+    }
+    const clearedPerm = session.pendingPermission?.engine === "antigravity" ? null : session.pendingPermission ?? null;
+    const clearedQuestion = session.pendingQuestion?.engine === "antigravity" ? null : session.pendingQuestion ?? null;
+    if (live.running && session.status !== "running") {
+      return {
+        ...session,
+        status: "running",
+        canStop: true,
+        pendingPermission: clearedPerm,
+        pendingQuestion: null,
+        ...(baseVersion ? { version: baseVersion } : {}),
+      };
+    }
+    return {
+      ...session,
+      pendingPermission: clearedPerm,
+      pendingQuestion: session.status === "waiting" ? clearedQuestion : null,
+      ...(baseVersion ? { version: baseVersion } : {}),
+    };
+  }
+
+  async function refreshAntigravityInteraction(idOrSid, { force = false } = {}) {
+    if (closed) return null;
+    const raw = String(idOrSid || "").trim();
+    if (!raw || (raw.includes(":") && !raw.startsWith("antigravity:"))) return null;
+    const sid = extractAntigravitySid(raw);
+    if (!sid || isAcpBackedAntigravity(sid)) return null;
+    const provider = agentHub?.providers?.get?.("antigravity");
+    if (!provider || typeof provider.getLiveInteraction !== "function") return null;
+
+    const existing = antigravityLiveCache.get(sid);
+    if (!force && existing && Date.now() - existing.fetchedAt < ANTIGRAVITY_LIVE_TTL_MS) {
+      return existing;
+    }
+    if (antigravityLiveInflight.has(sid)) {
+      return antigravityLiveInflight.get(sid);
+    }
+
+    const promise = Promise.resolve()
+      .then(() => provider.getLiveInteraction(sid))
+      .then((res) => {
+        const waiting = Boolean(res?.waiting);
+        const running = Boolean(res?.running);
+        const permId = res?.pendingPermission?.requestId || "";
+        const qId = res?.pendingQuestion?.requestId || "";
+        const sig = `${waiting ? 1 : 0}:${running ? 1 : 0}:${permId}:${qId}`;
+        const next = {
+          fetchedAt: Date.now(),
+          waiting,
+          running,
+          trajectoryId: String(res?.trajectoryId || ""),
+          stepIndex: Number.isInteger(res?.stepIndex) ? res.stepIndex : -1,
+          pendingPermission: res?.pendingPermission || null,
+          pendingQuestion: res?.pendingQuestion || null,
+          sig,
+        };
+        const prevSig = existing?.sig || "";
+        antigravityLiveCache.set(sid, next);
+        if (antigravityLiveCache.size > 64) {
+          const oldestKey = antigravityLiveCache.keys().next().value;
+          if (oldestKey) antigravityLiveCache.delete(oldestKey);
+        }
+        if (prevSig !== sig) {
+          emitChange({ type: "session_live_interaction", sessionId: `antigravity:${sid}` });
+        }
+        return next;
+      })
+      .catch(() => existing || null)
+      .finally(() => {
+        antigravityLiveInflight.delete(sid);
+      });
+
+    antigravityLiveInflight.set(sid, promise);
+    return promise;
+  }
+
   const discoveredCollabHints = new Map();
   let draining = false;
   let closed = false;
@@ -192,10 +327,19 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     scheduleTaskInspectReconcile,
   });
 
+  const turnIndexer = createTurnIndexer({
+    uiDb,
+    homeDir,
+    env,
+    isClosed: () => closed,
+    enabled: enableTurnIndexer,
+  });
+
   const emitChange = (payload = { type: "sessions_updated" }) => {
     snapshotStore.invalidateSnapshot({
       includeProjects: payload?.type === "projects_updated" || payload?.type === "session_created",
     });
+    turnIndexer.schedule();
     events.emit("change", { ...payload, time: new Date().toISOString() });
   };
 
@@ -222,6 +366,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   } = {}) {
     const snap = snapshotStore.getSnapshot({ force });
     const projectsRaw = snapshotStore.getCachedProjects(snap.sortedList, { force });
+    turnIndexer.schedule();
 
     const paged =
       uiDb && uiDb.countSessions() > 0
@@ -280,9 +425,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       }
       if (detailId && item.id === detailId) {
         const loaded = detailLoader.loadSingleSessionDetail(detailId, snap);
-        if (loaded.session) return applyCustomTitle(loaded.session);
+        if (loaded.session) return applyCustomTitle(applyAntigravityLiveOverlay(loaded.session));
       }
-      return applyCustomTitle(stripInternalSession(item));
+      return applyCustomTitle(applyAntigravityLiveOverlay(stripInternalSession(item)));
     });
 
     const groupCountByKey = new Map();
@@ -312,7 +457,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   }
 
   function resolveSessionTarget(id) {
-    const cleanId = String(id || "").trim();
+    const cleanId = normalizeSessionLookupId(id);
     if (!cleanId) return { session: null, engines: [] };
     const snap = snapshotStore.getSnapshot();
     let session = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
@@ -528,13 +673,27 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       }
     } finally {
       draining = false;
+      if (followUpQueues.size === 0) {
+        stopQueueTimer();
+      }
     }
   }
 
-  const queueTimer = setInterval(() => {
-    void drainQueues();
-  }, 2500);
-  queueTimer.unref?.();
+  let queueTimer = null;
+  function ensureQueueTimer() {
+    if (closed || queueTimer || followUpQueues.size === 0) return;
+    queueTimer = setInterval(() => {
+      void drainQueues();
+    }, 2500);
+    queueTimer.unref?.();
+  }
+
+  function stopQueueTimer() {
+    if (queueTimer) {
+      clearInterval(queueTimer);
+      queueTimer = null;
+    }
+  }
 
   async function createProject({
     project = "",
@@ -585,11 +744,12 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       cleanProj || shouldCreateProject
         ? undefined
         : await config.resolveAllowedPath(cwd || config.state.allowedRoots[0] || ".", { mustExist: true });
+    const cleanEngine = String(engine || "auto").trim();
     const cleanModel = String(model || "").trim();
     const cleanEffort = normalizeEffortToken(effort);
-    const cleanMode = String(mode || "").trim();
+    const cleanMode = String(mode || "").trim() || (enginePermissionModes.get(cleanEngine) || "");
     const res = await agentHub.dispatchTask({
-      engine: String(engine || "auto").trim(),
+      engine: cleanEngine,
       prompt: cleanPrompt,
       ...(cleanProj ? { project: cleanProj } : {}),
       ...(resolvedCwd ? { cwd: resolvedCwd } : cwd ? { cwd } : {}),
@@ -621,28 +781,56 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     }
     const { session, engines } = resolveSessionTarget(effectiveId);
     if (!session) throw new Error("未找到对应会话");
-    const engineMeta = engines.find((e) => e.engine === session.engine);
+    const effectiveSession = applyAntigravityLiveOverlay(session);
+    const resolvedMode = String(mode || "").trim() || (enginePermissionModes.get(effectiveSession.engine) || "");
+    if (
+      !forceQueue &&
+      effectiveSession.engine === "antigravity" &&
+      effectiveSession.status === "waiting" &&
+      effectiveSession.pendingQuestion?.trajectoryId
+    ) {
+      const pq = effectiveSession.pendingQuestion;
+      const questions = Array.isArray(pq.questions) ? pq.questions : [];
+      const responses = questions.map((q, idx) => ({
+        question: q.question || "",
+        options: Array.isArray(q.options) ? q.options : [],
+        isMultiSelect: Boolean(q.multiSelect),
+        selectedOptionIds: [],
+        writeInResponse: idx === 0 ? cleanPrompt : "",
+        skipped: idx > 0,
+      }));
+      const ansRes = await respondToPermission({
+        id,
+        interactionType: "ask_question",
+        trajectoryId: pq.trajectoryId,
+        stepIndex: pq.stepIndex,
+        responses,
+      });
+      return { ok: true, answeredQuestion: true, ...ansRes };
+    }
+    const engineMeta = engines.find((e) => e.engine === effectiveSession.engine);
     const isAcpSession = Boolean(
-      session.transport === "acp" ||
+      effectiveSession.transport === "acp" ||
         engineMeta?.transport === "acp" ||
-        agentHub.acpManager?.hasSession?.(session.sessionId)
+        agentHub.acpManager?.hasSession?.(effectiveSession.sessionId)
     );
     const supportsLiveConcurrentPush = Boolean(
-      isAcpSession || (session.engine !== "antigravity" && (engineMeta?.foregroundPush || engineMeta?.queueSupported))
+      isAcpSession || (effectiveSession.engine !== "antigravity" && (engineMeta?.foregroundPush || engineMeta?.queueSupported))
     );
 
-    if (forceQueue || ((session.status === "running" || session.status === "waiting") && !supportsLiveConcurrentPush)) {
+    if (forceQueue || ((effectiveSession.status === "running" || effectiveSession.status === "waiting") && !supportsLiveConcurrentPush)) {
       const list = followUpQueues.get(id) || [];
       const entry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         prompt: cleanPrompt,
         model: String(model || "").trim(),
         effort: normalizeEffortToken(effort),
-        mode: String(mode || "").trim(),
+        mode: resolvedMode,
         createdAt: new Date().toISOString(),
       };
       list.push(entry);
       followUpQueues.set(id, list);
+      ensureQueueTimer();
       const queuedStopCap = resolveSessionStopCapability({
         engine: session.engine,
         status: session.status,
@@ -664,10 +852,10 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       };
     }
 
-    const dispatchedRes = await dispatchFollowUpNow(session, cleanPrompt, { model, effort, mode });
+    const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
     return {
       ...dispatchedRes,
-      engine: session.engine,
+      engine: effectiveSession.engine,
       sessionKey: effectiveId,
       ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
     };
@@ -764,19 +952,107 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     };
   }
 
-  async function respondToPermission({ id = "", taskId = "", requestId = "", optionId = "", allow, cancelled = false } = {}) {
+  async function respondToPermission({
+    id = "",
+    taskId = "",
+    requestId = "",
+    optionId = "",
+    allow,
+    cancelled = false,
+    interactionType = "",
+    trajectoryId = "",
+    stepIndex,
+    scope = "",
+    userDenyInstruction = "",
+    absolutePathUri = "",
+    proposedCommandLine = "",
+    responses = null,
+  } = {}) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
     }
     let resolvedTaskId = String(taskId || "").trim();
     let resolvedSessionId = "";
+    let resolvedEngine = "";
+    let foundSession = null;
     if (id) {
       const { session: found } = resolveSessionTarget(id);
       if (found) {
+        foundSession = found;
         if (!resolvedTaskId && found.activeTaskId) resolvedTaskId = found.activeTaskId;
         if (found.sessionId) resolvedSessionId = found.sessionId;
+        if (found.engine) resolvedEngine = found.engine;
+      } else if (String(id).startsWith("antigravity:")) {
+        resolvedEngine = "antigravity";
+        resolvedSessionId = extractAntigravitySid(id);
       }
     }
+
+    const isAcpTarget = Boolean(
+      !interactionType &&
+        !trajectoryId &&
+        ((resolvedTaskId && agentHub.acpManager?.hasTask?.(resolvedTaskId)) ||
+          (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)) ||
+          foundSession?.transport === "acp")
+    );
+
+    if (resolvedEngine === "antigravity" && !isAcpTarget) {
+      const provider = agentHub?.providers?.get?.("antigravity");
+      if (!provider || typeof provider.respondToInteraction !== "function") {
+        throw new Error("当前 Antigravity 适配器不支持远程交互审批");
+      }
+      const res = await provider.respondToInteraction({
+        sessionId: resolvedSessionId,
+        trajectoryId,
+        stepIndex,
+        interactionType,
+        optionId,
+        allow,
+        scope,
+        cancelled: Boolean(cancelled),
+        userDenyInstruction,
+        absolutePathUri,
+        proposedCommandLine,
+        responses,
+      });
+      if (!res?.ok) {
+        throw new Error(res?.error || "未找到待审批的 Antigravity 交互请求");
+      }
+      antigravityLiveCache.delete(resolvedSessionId);
+      emitChange({
+        type: "session_permission_resolved",
+        sessionId: id || `antigravity:${resolvedSessionId}`,
+        taskId: resolvedTaskId,
+      });
+      const refreshTimer = setTimeout(() => {
+        void refreshAntigravityInteraction(resolvedSessionId, { force: true });
+      }, 450);
+      refreshTimer.unref?.();
+      return res;
+    }
+
+    if (resolvedEngine === "claude" && String(interactionType || "").trim() === "plan_approval") {
+      const approved = !cancelled && (typeof allow === "boolean" ? allow : optionId !== "deny");
+      const denyText = String(userDenyInstruction || "").trim();
+      const followText = approved
+        ? "Approve the plan and proceed with implementation."
+        : denyText || "Please revise the plan before implementing.";
+      const sent = await dispatchFollowUpNow(foundSession || { id, engine: "claude", sessionId: resolvedSessionId }, followText, {
+        mode: approved ? "acceptEdits" : "plan",
+      });
+      emitChange({ type: "session_permission_resolved", sessionId: id || resolvedSessionId, taskId: sent?.taskId || resolvedTaskId });
+      return { ok: true, engine: "claude", approved, ...sent };
+    }
+
+    if (resolvedEngine === "dsh" && !isAcpTarget) {
+      const approved = !cancelled && (typeof allow === "boolean" ? allow : optionId !== "deny");
+      const denyText = String(userDenyInstruction || "").trim();
+      const followText = approved ? "Yes, proceed." : denyText || "No, do not proceed.";
+      const sent = await dispatchFollowUpNow(foundSession || { id, engine: "dsh", sessionId: resolvedSessionId }, followText, {});
+      emitChange({ type: "session_permission_resolved", sessionId: id || resolvedSessionId, taskId: sent?.taskId || resolvedTaskId });
+      return { ok: true, engine: "dsh", approved, ...sent };
+    }
+
     const res = await agentHub.respondToAcpPermission({
       taskId: resolvedTaskId,
       sessionId: resolvedSessionId,
@@ -784,6 +1060,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       optionId,
       allow,
       cancelled: Boolean(cancelled),
+      responses,
     });
     if (!res.ok) {
       throw new Error(res.error || "未找到待审批的 ACP 权限请求");
@@ -792,10 +1069,187 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return res;
   }
 
+  async function getPermissionMode({ id = "", engine = "" } = {}) {
+    let resolvedEngine = String(engine || "").trim().toLowerCase();
+    let resolvedSessionId = "";
+    let isAcp = false;
+    if (id) {
+      const { session: found } = resolveSessionTarget(id);
+      if (found) {
+        resolvedEngine = resolvedEngine || String(found.engine || "").trim().toLowerCase();
+        resolvedSessionId = String(found.sessionId || "").trim();
+        isAcp = Boolean(found.transport === "acp" || (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)));
+      } else if (id.includes(":")) {
+        const idx = id.indexOf(":");
+        resolvedEngine = resolvedEngine || id.slice(0, idx).trim().toLowerCase();
+        resolvedSessionId = id.slice(idx + 1).trim();
+        isAcp = Boolean(resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId));
+      }
+    }
+
+    if (isAcp && resolvedSessionId && typeof agentHub.acpManager?.getSessionModes === "function") {
+      const acpModes = agentHub.acpManager.getSessionModes(resolvedSessionId);
+      if (acpModes && Array.isArray(acpModes.availableModes) && acpModes.availableModes.length > 0) {
+        return {
+          available: true,
+          engine: resolvedEngine || "acp",
+          transport: "acp",
+          live: true,
+          mode: acpModes.currentModeId || "",
+          options: acpModes.availableModes.map((m) => ({
+            id: String(m.id || m.modeId || ""),
+            label: String(m.name || m.label || m.id || ""),
+          })).filter((o) => o.id),
+        };
+      }
+    }
+
+    if (resolvedEngine === "antigravity" && !isAcp) {
+      const ag = await getAntigravityPermissionSettings();
+      return {
+        available: Boolean(ag.available),
+        engine: "antigravity",
+        live: true,
+        mode: ag.preset || "",
+        options: [
+          { id: "request_review", labelKey: "agPermRequestReview", label: "Request Review" },
+          { id: "default", labelKey: "agPermDefault", label: "Default" },
+          { id: "auto", labelKey: "agPermAuto", label: "Auto" },
+          { id: "turbo", labelKey: "agPermTurbo", label: "Turbo" },
+        ],
+      };
+    }
+
+    if (resolvedEngine === "claude") {
+      return {
+        available: true,
+        engine: "claude",
+        live: false,
+        mode: enginePermissionModes.get("claude") || "default",
+        options: [
+          { id: "default", labelKey: "permModeDefault", label: "Default" },
+          { id: "acceptEdits", labelKey: "permModeAcceptEdits", label: "Accept Edits" },
+          { id: "plan", labelKey: "permModePlan", label: "Plan" },
+          { id: "bypassPermissions", labelKey: "permModeBypass", label: "Bypass (YOLO)" },
+        ],
+      };
+    }
+
+    if (resolvedEngine === "codex") {
+      return {
+        available: true,
+        engine: "codex",
+        live: false,
+        mode: enginePermissionModes.get("codex") || "on-request",
+        options: [
+          { id: "untrusted", labelKey: "permModeUntrusted", label: "Suggest" },
+          { id: "on-request", labelKey: "permModeOnRequest", label: "On Request" },
+          { id: "on-failure", labelKey: "permModeOnFailure", label: "Auto Edit" },
+          { id: "never", labelKey: "permModeNever", label: "Full Auto" },
+        ],
+      };
+    }
+
+    if (resolvedEngine === "gemini") {
+      return {
+        available: true,
+        engine: "gemini",
+        live: false,
+        mode: enginePermissionModes.get("gemini") || "default",
+        options: [
+          { id: "default", labelKey: "permModeDefault", label: "Default" },
+          { id: "auto_edit", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+          { id: "yolo", labelKey: "permModeBypass", label: "YOLO" },
+        ],
+      };
+    }
+
+    return {
+      available: false,
+      engine: resolvedEngine,
+      live: false,
+      mode: "",
+      options: [],
+    };
+  }
+
+  async function setPermissionMode({ id = "", engine = "", mode = "" } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const cleanMode = String(mode || "").trim();
+    if (!cleanMode) throw new Error("Missing permission mode.");
+
+    let resolvedEngine = String(engine || "").trim().toLowerCase();
+    let resolvedSessionId = "";
+    let isAcp = false;
+    if (id) {
+      const { session: found } = resolveSessionTarget(id);
+      if (found) {
+        resolvedEngine = resolvedEngine || String(found.engine || "").trim().toLowerCase();
+        resolvedSessionId = String(found.sessionId || "").trim();
+        isAcp = Boolean(found.transport === "acp" || (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)));
+      } else if (id.includes(":")) {
+        const idx = id.indexOf(":");
+        resolvedEngine = resolvedEngine || id.slice(0, idx).trim().toLowerCase();
+        resolvedSessionId = id.slice(idx + 1).trim();
+        isAcp = Boolean(resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId));
+      }
+    }
+
+    if (isAcp && resolvedSessionId && typeof agentHub.acpManager?.setSessionMode === "function") {
+      const acpSet = await agentHub.acpManager.setSessionMode(resolvedSessionId, cleanMode);
+      if (acpSet?.ok) {
+        emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
+        return { ok: true, engine: resolvedEngine || "acp", live: true, mode: cleanMode };
+      }
+    }
+
+    if (resolvedEngine === "antigravity" && !isAcp) {
+      const res = await updateAntigravityPermissionSettings({ preset: cleanMode });
+      return { ok: true, engine: "antigravity", live: true, mode: res.preset };
+    }
+
+    const allowedByEngine = {
+      claude: ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"],
+      codex: ["untrusted", "on-request", "on-failure", "never"],
+      gemini: ["default", "auto_edit", "yolo"],
+    };
+    const allowed = allowedByEngine[resolvedEngine];
+    if (!allowed || !allowed.includes(cleanMode)) {
+      throw new Error(`Unsupported permission mode '${cleanMode}' for engine '${resolvedEngine || "unknown"}'.`);
+    }
+    enginePermissionModes.set(resolvedEngine, cleanMode);
+    emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
+    return { ok: true, engine: resolvedEngine, live: false, mode: cleanMode };
+  }
+
+  async function getAntigravityPermissionSettings() {
+    const provider = agentHub?.providers?.get?.("antigravity");
+    if (!provider || typeof provider.getPermissionSettings !== "function") {
+      return { available: false, preset: "", presetEnum: "", artifactReviewMode: "", presets: [] };
+    }
+    return await provider.getPermissionSettings();
+  }
+
+  async function updateAntigravityPermissionSettings({ preset = "" } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const provider = agentHub?.providers?.get?.("antigravity");
+    if (!provider || typeof provider.updatePermissionSettings !== "function") {
+      throw new Error("当前 Antigravity 适配器不支持修改权限档位");
+    }
+    const res = await provider.updatePermissionSettings({ preset });
+    emitChange({ type: "antigravity_permissions_updated", preset: res.preset });
+    return res;
+  }
+
   function buildQuotaUsageSummaryMap() {
-    const snap = snapshotStore.getSnapshot();
+    const hasPersisted = Boolean(uiDb && uiDb.countSessions() > 0);
+    const snap = hasPersisted ? snapshotStore.getCachedSnapshot() : snapshotStore.getSnapshot();
     const usageSummaryMap = uiDb ? uiDb.getEngineUsageSummary() : new Map();
-    if (!uiDb) {
+    if (!uiDb && snap?.sortedList) {
       for (const s of snap.sortedList) {
         let acc = usageSummaryMap.get(s.engine);
         if (!acc) {
@@ -827,13 +1281,21 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   }
 
   function resolveSharedQuotaService() {
+    const shouldRefreshQuota = () => {
+      if (typeof hasActiveConsumers === "function") {
+        return Boolean(hasActiveConsumers() || snapshotStore.hasActiveSessions());
+      }
+      return true;
+    };
+    const readCachedCodexUsage = () =>
+      snapshotStore.getCachedSnapshot()?.sortedList?.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null;
     const shared = agentHub?.quotaService;
     if (shared && !fetchFn) {
       shared.setProviders({
         getProbes: () => (typeof agentHub.probeEngines === "function" ? agentHub.probeEngines() : snapshotStore.getSnapshot().probes),
         getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
-        getCodexSnapshotUsage: () =>
-          snapshotStore.getSnapshot().sortedList.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null,
+        getCodexSnapshotUsage: readCachedCodexUsage,
+        shouldBackgroundRefresh: shouldRefreshQuota,
       });
       return shared;
     }
@@ -844,8 +1306,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       fetchFn,
       getProbes: () => (agentHub && typeof agentHub.probeEngines === "function" ? agentHub.probeEngines() : snapshotStore.getSnapshot().probes),
       getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
-      getCodexSnapshotUsage: () =>
-        snapshotStore.getSnapshot().sortedList.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null,
+      getCodexSnapshotUsage: readCachedCodexUsage,
+      shouldBackgroundRefresh: shouldRefreshQuota,
       autoStart: true,
     });
   }
@@ -891,24 +1353,50 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
   const statsTimer = setInterval(() => {
     try {
-      if (snapshotStore.hasSnapshotCache()) {
-        snapshotStore.scheduleBackgroundSync();
+      if (!snapshotStore.hasSnapshotCache()) return;
+      if (typeof hasActiveConsumers === "function" && !hasActiveConsumers() && !snapshotStore.hasActiveSessions()) {
+        return;
       }
+      snapshotStore.scheduleBackgroundSync();
     } catch {}
   }, 15_000);
   statsTimer.unref?.();
 
   function close() {
     closed = true;
-    clearInterval(queueTimer);
+    stopQueueTimer();
     clearInterval(statsTimer);
     if (ownsQuotaService) {
       quotaService.close();
     }
+    turnIndexer.stop();
     snapshotStore.stopBackgroundSync();
     stepDetailStore.close();
     agentHub?.events?.off?.("change", onHubChange);
     uiDb?.close?.();
+  }
+
+  function searchSessions({ q = "", engine = "", project = "", limit = 20, warmIndex = true } = {}) {
+    const cleanQ = String(q || "").trim();
+    snapshotStore.getSnapshot();
+    if (warmIndex && cleanQ && uiDb) {
+      const st = uiDb.getTurnIndexStats();
+      if (st.totalSessions > 0 && st.indexedSessions === 0) {
+        turnIndexer.indexPendingBatch({ maxSessions: 12, maxMs: 250 });
+      }
+      turnIndexer.schedule();
+    }
+    const res = collectAll({
+      q: cleanQ,
+      engineFilter: engine,
+      projectFilter: project,
+      view: "recent",
+      limit: Math.max(1, Math.min(100, Number(limit) || 20)),
+    });
+    return {
+      ...res,
+      indexStats: turnIndexer.getStats(),
+    };
   }
 
   function getKnownWorkspaces() {
@@ -950,25 +1438,46 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     };
   }
 
+  function loadSingleSessionDetailWithOverlay(targetId, snap, engines, opts = {}) {
+    const isAg = String(targetId || "").startsWith("antigravity:");
+    if (isAg) {
+      void refreshAntigravityInteraction(targetId);
+    }
+    const liveAg = isAg ? antigravityLiveCache.get(extractAntigravitySid(targetId)) : null;
+    const incomingVer = String(opts?.version || "");
+    const hasLiveSigMismatch = Boolean(
+      liveAg &&
+        Date.now() - liveAg.fetchedAt <= ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS &&
+        incomingVer &&
+        !incomingVer.endsWith(`|ag:${liveAg.sig}`)
+    );
+    const effectiveOpts = hasLiveSigMismatch ? { ...opts, version: "" } : opts;
+    const res = detailLoader.loadSingleSessionDetail(targetId, snap, effectiveOpts);
+    if (res.unchanged) {
+      return { unchanged: true, version: res.version, id: res.id, engines };
+    }
+    return {
+      unchanged: false,
+      session: applyCustomTitle(applyAntigravityLiveOverlay(res.session)),
+      engines,
+    };
+  }
+
   function loadMergedSessionDetail(id, opts = {}) {
     const snap = snapshotStore.getSnapshot();
     const engines = formatEngineViews(snap.probes);
     if (opts.rawSegment || !sessionChains) {
-      const res = detailLoader.loadSingleSessionDetail(id, snap, opts);
-      if (res.unchanged) return { unchanged: true, version: res.version, id: res.id, engines };
-      return { unchanged: false, session: applyCustomTitle(res.session), engines };
+      return loadSingleSessionDetailWithOverlay(id, snap, engines, opts);
     }
     const chain = sessionChains.getChainForSession(id);
     if (!chain || !Array.isArray(chain.allSessionKeys) || chain.allSessionKeys.length <= 1) {
-      const res = detailLoader.loadSingleSessionDetail(id, snap, opts);
-      if (res.unchanged) return { unchanged: true, version: res.version, id: res.id, engines };
-      return { unchanged: false, session: applyCustomTitle(res.session), engines };
+      return loadSingleSessionDetailWithOverlay(id, snap, engines, opts);
     }
 
     const segmentDetails = [];
     for (const segKey of chain.allSessionKeys) {
       try {
-        const segRes = detailLoader.loadSingleSessionDetail(segKey, snap, {
+        const segRes = loadSingleSessionDetailWithOverlay(segKey, snap, engines, {
           ...opts,
           version: "",
         });
@@ -980,9 +1489,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       }
     }
     if (segmentDetails.length === 0) {
-      const res = detailLoader.loadSingleSessionDetail(id, snap, opts);
-      if (res.unchanged) return { unchanged: true, version: res.version, id: res.id, engines };
-      return { unchanged: false, session: applyCustomTitle(res.session), engines };
+      return loadSingleSessionDetailWithOverlay(id, snap, engines, opts);
     }
 
     const mergedTimeline = [];
@@ -1184,9 +1691,17 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     sessionChains,
     handoffDir,
     readHandoffSnapshot: (ref) => readHandoffSnapshot(ref, { handoffDir }),
+    turnIndexer,
+    getTurnIndexStats: turnIndexer.getStats,
     hasActiveSessions: snapshotStore.hasActiveSessions,
     listSessions: (opts) => collectAll(opts),
+    searchSessions,
     getSessionDetail: loadMergedSessionDetail,
+    refreshAntigravityInteraction,
+    getAntigravityPermissionSettings,
+    updateAntigravityPermissionSettings,
+    getPermissionMode,
+    setPermissionMode,
     getSessionStepDetail: detailLoader.getSessionStepDetail,
     resolveSessionTarget,
     getKnownWorkspaces,
