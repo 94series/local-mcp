@@ -712,6 +712,7 @@ with sync_playwright() as p:
     touch_swipe(tcdp, 460, 260, 680, 264)
     tpage.wait_for_timeout(240)
     assert not tpage.evaluate("() => document.getElementById('cockpit-body').classList.contains('right-panel-open')"), "Right swipe on tablet should close right panel"
+    tpage.wait_for_function("() => getComputedStyle(document.querySelector('.drawer-backdrop')).display === 'none'", timeout=2500)
 
     # Tap session inside tabletDrawerOpen switches session cleanly without async popstate clobber
     tpage.click('#detail-header-region [data-action="toggle-tablet-drawer"]')

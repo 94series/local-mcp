@@ -474,7 +474,7 @@ export function createMobileHistoryController({
   onRouteBackToList = () => {},
   onRouteToSession = async () => false,
   epoch = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-  popWaitTimeoutMs = 220,
+  popWaitTimeoutMs = 800,
 } = {}) {
   let committedStack = [];
   let suppressedPopCount = 0;

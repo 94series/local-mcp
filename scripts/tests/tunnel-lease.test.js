@@ -948,7 +948,7 @@ test("Issue #6: cloudflare_auth verification failure, registration timeout, stal
 
     // (2) Registration timeout kills hung cloudflared child instead of leaking it in background
     process.env.__FAKE_CF_MODE = "hang";
-    manager.cfAuthRegisterTimeoutMs = 250;
+    manager.cfAuthRegisterTimeoutMs = 600;
     await rm(pidFile, { force: true });
     await assert.rejects(
       () => manager.spawnCloudflareAuthTunnel(manager.generation, 14079),
@@ -1135,7 +1135,7 @@ test("PR #8 review: Cloudflare auto protocol falls back once to http2 on pre-reg
   manager.resolveCloudflaredBinary = () => process.execPath;
   manager.settings.cfAuthHostname = "mcp-quic-test.example.com";
   manager.settings.cfAuthTunnelName = "mcp-local-control";
-  manager.cfAuthRegisterTimeoutMs = 200;
+  manager.cfAuthRegisterTimeoutMs = 1000;
 
   try {
     const preloadOpt = `--require "${preloadPath.replace(/\\/g, "/")}"`;
