@@ -1373,7 +1373,7 @@ export class AgentHub {
 
   probeEngines({ force = false } = {}) {
     const now = Date.now();
-    if (!force && this._probeCache.value && now - this._probeCache.at < 5000) {
+    if (!force && this._probeCache.value && now - this._probeCache.at < 30_000) {
       return this._probeCache.value;
     }
     const out = [];

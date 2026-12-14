@@ -1,3 +1,5 @@
+import { Worker } from "node:worker_threads";
+
 import { stripTimelineStepPayloads } from "../step-details.js";
 import {
   isFallbackSessionTitle,
@@ -6,10 +8,21 @@ import {
 } from "./controller-helpers.js";
 import { TURNS_PARSER_VERSION } from "./io-cache.js";
 
-const DEFAULT_INITIAL_DELAY_MS = 1500;
-const DEFAULT_TICK_DELAY_MS = 250;
-const DEFAULT_BATCH_SIZE = 4;
-const DEFAULT_TIME_BUDGET_MS = 120;
+const DEFAULT_INITIAL_DELAY_MS = 3000;
+const DEFAULT_TICK_DELAY_MS = 350;
+const DEFAULT_BATCH_SIZE = 2;
+const DEFAULT_TIME_BUDGET_MS = 80;
+const DEFAULT_WORKER_COOLDOWN_MS = 10_000;
+const WORKER_SCRIPT_URL = new URL("./turn-indexer-worker.js", import.meta.url);
+
+function pickSerializableEnv(env) {
+  if (!env || typeof env !== "object") return {};
+  const out = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
 
 export function createTurnIndexer({
   uiDb,
@@ -25,12 +38,20 @@ export function createTurnIndexer({
   let timer = null;
   let running = false;
   let startedOnce = false;
+  let worker = null;
+  let lastWorkerFinishedAt = 0;
   const skipFingerprints = new Map();
 
   function isEnabled() {
     if (!enabled || !uiDb || isClosed()) return false;
     if (String(env?.LOCALMCP_DISABLE_TURN_INDEXER || "").trim() === "1") return false;
     return true;
+  }
+
+  function canUseWorkerThread() {
+    if (String(env?.LOCALMCP_INLINE_TURN_INDEXER || "").trim() === "1") return false;
+    const dbPath = String(uiDb?.dbPath || "").trim();
+    return Boolean(dbPath && dbPath !== ":memory:");
   }
 
   function indexOneSession(session) {
@@ -127,8 +148,75 @@ export function createTurnIndexer({
     return { indexed, remaining: nextPending.length };
   }
 
+  function launchWorker() {
+    if (!isEnabled() || worker || running) return;
+    let hasPending = false;
+    try {
+      const pending = uiDb.getUnindexedSessions({ limit: 1, parserVer: TURNS_PARSER_VERSION });
+      hasPending = pending.length > 0;
+    } catch {
+      hasPending = false;
+    }
+    if (!hasPending) return;
+
+    running = true;
+    let w = null;
+    let remainingAfterExit = 0;
+    try {
+      w = new Worker(WORKER_SCRIPT_URL, {
+        workerData: {
+          dbPath: uiDb.dbPath,
+          homeDir,
+          env: pickSerializableEnv(env),
+          tickDelayMs,
+        },
+      });
+      w.unref?.();
+      worker = w;
+    } catch {
+      worker = null;
+      running = false;
+      return;
+    }
+
+    w.on("message", (msg) => {
+      if (msg && msg.type === "done") {
+        remainingAfterExit = Number(msg.remaining || 0);
+      }
+    });
+
+    const onFinish = () => {
+      if (worker === w) worker = null;
+      running = false;
+      lastWorkerFinishedAt = Date.now();
+      if (remainingAfterExit > 0 && isEnabled()) {
+        schedule({ immediate: false });
+      }
+    };
+
+    w.once("error", onFinish);
+    w.once("exit", onFinish);
+  }
+
   function schedule({ immediate = false } = {}) {
-    if (!isEnabled() || running || timer) return;
+    if (!isEnabled() || running || worker || timer) return;
+    if (canUseWorkerThread()) {
+      const sinceLast = lastWorkerFinishedAt > 0 ? Date.now() - lastWorkerFinishedAt : Infinity;
+      const delay = immediate
+        ? 50
+        : !startedOnce
+          ? initialDelayMs
+          : Math.max(tickDelayMs, DEFAULT_WORKER_COOLDOWN_MS - sinceLast);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!isEnabled() || running || worker) return;
+        startedOnce = true;
+        launchWorker();
+      }, delay);
+      timer.unref?.();
+      return;
+    }
+
     const delay = immediate ? 10 : startedOnce ? tickDelayMs : initialDelayMs;
     timer = setTimeout(() => {
       timer = null;
@@ -155,6 +243,17 @@ export function createTurnIndexer({
       clearTimeout(timer);
       timer = null;
     }
+    if (worker) {
+      const w = worker;
+      worker = null;
+      running = false;
+      try {
+        w.postMessage({ type: "stop" });
+      } catch {}
+      try {
+        void w.terminate();
+      } catch {}
+    }
   }
 
   function getStats() {
@@ -163,8 +262,9 @@ export function createTurnIndexer({
 
   return {
     schedule,
+    stop,
+    indexOneSession,
     indexPendingBatch,
     getStats,
-    stop,
   };
 }

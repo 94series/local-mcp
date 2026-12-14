@@ -552,13 +552,20 @@ export function openUiDb(dbPath) {
   function getSourceFingerprints() {
     if (closed) return new Map();
     const map = new Map();
-    const rows = db.prepare("SELECT id, source_path, source_mtime_ms, source_size, mtime_ms FROM sessions").all();
+    const rows = db
+      .prepare("SELECT id, source_path, source_mtime_ms, source_size, mtime_ms, status, title, preview, project_key, cwd FROM sessions")
+      .all();
     for (const r of rows) {
       map.set(r.id, {
         sourcePath: r.source_path,
         sourceMtimeMs: Number(r.source_mtime_ms) || 0,
         sourceSize: Number(r.source_size) || 0,
         mtimeMs: Number(r.mtime_ms) || 0,
+        status: r.status || "ready",
+        title: r.title || "",
+        preview: r.preview || "",
+        projectKey: r.project_key || "",
+        cwd: r.cwd || "",
       });
     }
     return map;

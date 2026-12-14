@@ -341,7 +341,7 @@ function finalizeWindowSelection({
 export async function readWorkspaceTextWindow(
   filePath,
   {
-    fileSize = 0,
+    fileSize = null,
     encoding = "utf-8",
     fileExt = "",
     startLine = 0,
@@ -377,9 +377,10 @@ export async function readWorkspaceTextWindow(
     : DEFAULT_ANCHOR_BEFORE_LINES;
   const preCaptureStart = anchorMode ? Math.max(1, targetLine - lookbackLines) : effectiveStart;
 
-  const shouldCountExactTotal = !Number.isFinite(fileSize) || fileSize <= exactCountMaxBytes;
+  const hasKnownFileSize = fileSize !== null && fileSize !== undefined && Number.isFinite(Number(fileSize));
+  const shouldCountExactTotal = !hasKnownFileSize || Number(fileSize) <= exactCountMaxBytes;
 
-  if (Number.isFinite(fileSize) && fileSize === 0) {
+  if (hasKnownFileSize && Number(fileSize) === 0) {
     return {
       content: "",
       startLine: 1,
