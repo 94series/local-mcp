@@ -337,7 +337,7 @@ test("real Electron opens zero-dep Recovery UI (not raw JS crash popup) when a l
   }
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "lmcp-electron-rec-"));
-  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+  t.after(() => rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {}));
 
   // Build an isolated broken app copy that ONLY has desktop/main.cjs and package.json (missing ./device-icon.cjs etc.)
   const brokenAppDir = path.join(tmpDir, "broken-app");
