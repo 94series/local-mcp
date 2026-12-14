@@ -23,7 +23,16 @@ import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
 import { createTurnIndexer } from "./turn-indexer.js";
 
-export function createSessionController({ config, agentHub, homeDir = os.homedir(), dbPath, env = process.env, fetchFn, enableTurnIndexer = true } = {}) {
+export function createSessionController({
+  config,
+  agentHub,
+  homeDir = os.homedir(),
+  dbPath,
+  env = process.env,
+  fetchFn,
+  enableTurnIndexer = true,
+  hasActiveConsumers = null,
+} = {}) {
   const events = new EventEmitter();
   events.setMaxListeners(50);
 
@@ -645,13 +654,27 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       }
     } finally {
       draining = false;
+      if (followUpQueues.size === 0) {
+        stopQueueTimer();
+      }
     }
   }
 
-  const queueTimer = setInterval(() => {
-    void drainQueues();
-  }, 2500);
-  queueTimer.unref?.();
+  let queueTimer = null;
+  function ensureQueueTimer() {
+    if (closed || queueTimer || followUpQueues.size === 0) return;
+    queueTimer = setInterval(() => {
+      void drainQueues();
+    }, 2500);
+    queueTimer.unref?.();
+  }
+
+  function stopQueueTimer() {
+    if (queueTimer) {
+      clearInterval(queueTimer);
+      queueTimer = null;
+    }
+  }
 
   async function createProject({
     project = "",
@@ -777,6 +800,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       };
       list.push(entry);
       followUpQueues.set(id, list);
+      ensureQueueTimer();
       const queuedStopCap = resolveSessionStopCapability({
         engine: session.engine,
         status: session.status,
@@ -1008,9 +1032,10 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   }
 
   function buildQuotaUsageSummaryMap() {
-    const snap = snapshotStore.getSnapshot();
+    const hasPersisted = Boolean(uiDb && uiDb.countSessions() > 0);
+    const snap = hasPersisted ? snapshotStore.getCachedSnapshot() : snapshotStore.getSnapshot();
     const usageSummaryMap = uiDb ? uiDb.getEngineUsageSummary() : new Map();
-    if (!uiDb) {
+    if (!uiDb && snap?.sortedList) {
       for (const s of snap.sortedList) {
         let acc = usageSummaryMap.get(s.engine);
         if (!acc) {
@@ -1042,13 +1067,21 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   }
 
   function resolveSharedQuotaService() {
+    const shouldRefreshQuota = () => {
+      if (typeof hasActiveConsumers === "function") {
+        return Boolean(hasActiveConsumers() || snapshotStore.hasActiveSessions());
+      }
+      return true;
+    };
+    const readCachedCodexUsage = () =>
+      snapshotStore.getCachedSnapshot()?.sortedList?.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null;
     const shared = agentHub?.quotaService;
     if (shared && !fetchFn) {
       shared.setProviders({
         getProbes: () => (typeof agentHub.probeEngines === "function" ? agentHub.probeEngines() : snapshotStore.getSnapshot().probes),
         getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
-        getCodexSnapshotUsage: () =>
-          snapshotStore.getSnapshot().sortedList.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null,
+        getCodexSnapshotUsage: readCachedCodexUsage,
+        shouldBackgroundRefresh: shouldRefreshQuota,
       });
       return shared;
     }
@@ -1059,8 +1092,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       fetchFn,
       getProbes: () => (agentHub && typeof agentHub.probeEngines === "function" ? agentHub.probeEngines() : snapshotStore.getSnapshot().probes),
       getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
-      getCodexSnapshotUsage: () =>
-        snapshotStore.getSnapshot().sortedList.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null,
+      getCodexSnapshotUsage: readCachedCodexUsage,
+      shouldBackgroundRefresh: shouldRefreshQuota,
       autoStart: true,
     });
   }
@@ -1106,16 +1139,18 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
   const statsTimer = setInterval(() => {
     try {
-      if (snapshotStore.hasSnapshotCache()) {
-        snapshotStore.scheduleBackgroundSync();
+      if (!snapshotStore.hasSnapshotCache()) return;
+      if (typeof hasActiveConsumers === "function" && !hasActiveConsumers() && !snapshotStore.hasActiveSessions()) {
+        return;
       }
+      snapshotStore.scheduleBackgroundSync();
     } catch {}
   }, 15_000);
   statsTimer.unref?.();
 
   function close() {
     closed = true;
-    clearInterval(queueTimer);
+    stopQueueTimer();
     clearInterval(statsTimer);
     if (ownsQuotaService) {
       quotaService.close();

@@ -436,7 +436,20 @@ export function createUiRouter({
     handshakeTimeoutMs: webrtc?.handshakeTimeoutMs ?? 12_000,
     idleTimeoutMs: webrtc?.idleTimeoutMs ?? 45_000,
   });
-  const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
+  let lastUiHttpActivityAt = 0;
+  const UI_HTTP_ACTIVE_WINDOW_MS = 60_000;
+  const hasActiveUiConsumers = () =>
+    sseClients.size > 0 ||
+    wsClients.size > 0 ||
+    webrtcMgr.getActiveCount() > 0 ||
+    (lastUiHttpActivityAt > 0 && now() - lastUiHttpActivityAt < UI_HTTP_ACTIVE_WINDOW_MS);
+  const sessionCtl = createSessionController({
+    config,
+    agentHub,
+    homeDir,
+    dbPath,
+    hasActiveConsumers: hasActiveUiConsumers,
+  });
   agentHub?.setSessionSearcher?.((opts) => sessionCtl.searchSessions(opts));
   const sessionStream = createSessionStreamManager({ sessionCtl });
   const shellMgr = createShellManager({ config });
@@ -527,12 +540,14 @@ export function createUiRouter({
       if (meta.id && wsClientsById.get(meta.id) === meta) {
         wsClientsById.delete(meta.id);
       }
+      maybeStopPulseTimer();
       return;
     }
     sseClients.delete(meta.transport);
     if (meta.id && sseClientsById.get(meta.id) === meta) {
       sseClientsById.delete(meta.id);
     }
+    maybeStopPulseTimer();
   }
 
   function sendToLiveClient(meta, eventObj, prebuiltSsePayload = "", prebuiltJson = "") {
@@ -1454,36 +1469,51 @@ export function createUiRouter({
   // Also emit SSE comment keepalive ticks so reverse proxies / tunnels never drop quiet connections.
   let idlePulseTicks = 0;
   let keepaliveTicks = 0;
-  const pulseTimer = setInterval(() => {
-    if (sseClients.size === 0 && wsClients.size === 0) return;
-    const active = Boolean(sessionCtl.hasActiveSessions?.());
-    keepaliveTicks += 1;
-    if (!active) {
-      idlePulseTicks += 1;
-      if (idlePulseTicks < 4) {
-        if (keepaliveTicks >= 10) {
-          keepaliveTicks = 0;
-          for (const [res, meta] of Array.from(sseClients.entries())) {
-            try {
-              res.write(": keepalive\n\n");
-            } catch {
-              cleanupLiveClient(meta);
-            }
-          }
-        }
+  let pulseTimer = null;
+  function maybeStopPulseTimer() {
+    if (pulseTimer && sseClients.size === 0 && wsClients.size === 0) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+      idlePulseTicks = 0;
+      keepaliveTicks = 0;
+    }
+  }
+  function ensurePulseTimer() {
+    if (pulseTimer || (sseClients.size === 0 && wsClients.size === 0)) return;
+    pulseTimer = setInterval(() => {
+      if (sseClients.size === 0 && wsClients.size === 0) {
+        maybeStopPulseTimer();
         return;
       }
-    }
-    idlePulseTicks = 0;
-    keepaliveTicks = 0;
-    broadcastLiveEvent({
-      type: "pulse",
-      active,
-      uiVersion: staticAssets.getVersion(),
-      time: new Date().toISOString(),
-    });
-  }, 1500);
-  pulseTimer.unref?.();
+      const active = Boolean(sessionCtl.hasActiveSessions?.());
+      keepaliveTicks += 1;
+      if (!active) {
+        idlePulseTicks += 1;
+        if (idlePulseTicks < 4) {
+          if (keepaliveTicks >= 10) {
+            keepaliveTicks = 0;
+            for (const [res, meta] of Array.from(sseClients.entries())) {
+              try {
+                res.write(": keepalive\n\n");
+              } catch {
+                cleanupLiveClient(meta);
+              }
+            }
+          }
+          return;
+        }
+      }
+      idlePulseTicks = 0;
+      keepaliveTicks = 0;
+      broadcastLiveEvent({
+        type: "pulse",
+        active,
+        uiVersion: staticAssets.getVersion(),
+        time: new Date().toISOString(),
+      });
+    }, 1500);
+    pulseTimer.unref?.();
+  }
 
   const STATIC_ROUTE_FILES = new Map(
     UI_STATIC_ASSET_DEFS.filter((def) => def.kind !== "html").map((def) => [def.routePath, def.relFile])
@@ -1539,6 +1569,9 @@ export function createUiRouter({
     }
     syncSecretRotationState();
     const pathname = url.pathname;
+    if (pathname.startsWith("/api/ui/")) {
+      lastUiHttpActivityAt = now();
+    }
 
     // 1. Root portal (GET /), Remote Chat shell (/remote/chat), and static assets (/assets/*)
     if (req.method === "GET" || req.method === "HEAD") {
@@ -3121,6 +3154,7 @@ export function createUiRouter({
       });
       sseClients.set(res, meta);
       sseClientsById.set(clientId, meta);
+      ensurePulseTimer();
       if (subscribedSessionId) {
         sessionStream.subscribe(meta, subscribedSessionId, { sinceVersion });
       }
@@ -3396,6 +3430,7 @@ export function createUiRouter({
     meta.transport = ws;
     wsClients.set(ws, meta);
     wsClientsById.set(clientId, meta);
+    ensurePulseTimer();
     ws.sendJson({
       type: "connected",
       transport: "ws",
@@ -3420,7 +3455,10 @@ export function createUiRouter({
   }
 
   function close() {
-    clearInterval(pulseTimer);
+    if (pulseTimer) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+    }
     sessionStream.close();
     shellMgr.closeAll();
     agentHub?.setSessionSearcher?.(null);

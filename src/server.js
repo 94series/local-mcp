@@ -58,18 +58,35 @@ function broadcastToolsListChanged() {
   return sent;
 }
 
-const mcpSseKeepAliveTimer = setInterval(() => {
-  for (const client of mcpSseClients) {
-    try {
-      if (!client.res.writableEnded) {
-        client.res.write(": ping\n\n");
-      }
-    } catch {
-      mcpSseClients.delete(client);
-    }
+let mcpSseKeepAliveTimer = null;
+function stopMcpSseKeepAlive() {
+  if (mcpSseKeepAliveTimer) {
+    clearInterval(mcpSseKeepAliveTimer);
+    mcpSseKeepAliveTimer = null;
   }
-}, 25000);
-mcpSseKeepAliveTimer.unref?.();
+}
+function ensureMcpSseKeepAlive() {
+  if (mcpSseKeepAliveTimer || mcpSseClients.size === 0) return;
+  mcpSseKeepAliveTimer = setInterval(() => {
+    if (mcpSseClients.size === 0) {
+      stopMcpSseKeepAlive();
+      return;
+    }
+    for (const client of mcpSseClients) {
+      try {
+        if (!client.res.writableEnded) {
+          client.res.write(": ping\n\n");
+        }
+      } catch {
+        mcpSseClients.delete(client);
+      }
+    }
+    if (mcpSseClients.size === 0) {
+      stopMcpSseKeepAlive();
+    }
+  }, 25000);
+  mcpSseKeepAliveTimer.unref?.();
+}
 
 const registry = createToolRegistry({
   config,
@@ -463,6 +480,7 @@ async function route(req, res) {
         res.write(": connected\n\n");
         const clientEntry = { res, sessionId: mcpSessionId, authContext };
         mcpSseClients.add(clientEntry);
+        ensureMcpSseKeepAlive();
         if (consumePendingReloadNotification(config.state.artifactDir, mcpSessionId, sessionEntry.createdAt)) {
           try {
             writeSseNotification(res, "notifications/tools/list_changed");
@@ -470,6 +488,7 @@ async function route(req, res) {
         }
         const cleanup = () => {
           mcpSseClients.delete(clientEntry);
+          if (mcpSseClients.size === 0) stopMcpSseKeepAlive();
         };
         req.on("close", cleanup);
         res.on("close", cleanup);
@@ -502,6 +521,7 @@ async function route(req, res) {
             try { client.res.end(); } catch {}
           }
         }
+        if (mcpSseClients.size === 0) stopMcpSseKeepAlive();
       }
       sendJson(res, 200, { ok: true });
       return;
@@ -624,13 +644,12 @@ httpServer.listen(config.state.port, config.state.host, () => {
       artifactDir: config.state.artifactDir,
       allowedRoots: config.state.allowedRoots,
     });
-    void agentHub.quotaService?.warm?.();
   }, 50);
   warmTimer.unref?.();
 });
 
 const shutdown = () => {
-  clearInterval(mcpSseKeepAliveTimer);
+  stopMcpSseKeepAlive();
   for (const client of mcpSseClients) {
     try { client.res.end(); } catch {}
   }

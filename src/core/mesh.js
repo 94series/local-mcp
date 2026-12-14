@@ -23,6 +23,44 @@ function normalizeLf(text) {
   return String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }
 
+function parseSemverTuple(raw) {
+  const m = String(raw || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] || "",
+  };
+}
+
+export function compareMeshSemver(a, b) {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (!pa || !pb) return 0;
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (!pa.prerelease && pb.prerelease) return 1;
+  if (pa.prerelease && !pb.prerelease) return -1;
+  if (pa.prerelease === pb.prerelease) return 0;
+  return pa.prerelease < pb.prerelease ? -1 : 1;
+}
+
+export function extractManagedSkillVersion(markdown) {
+  const m = String(markdown || "").match(/LocalMCP v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
+  return m ? m[1] : "";
+}
+
+function readExistingManagedSkillVersion(dir) {
+  try {
+    const md = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+    return extractManagedSkillVersion(md);
+  } catch {
+    return "";
+  }
+}
+
 function sanitizeSkillDescription(raw) {
   const cleaned = String(raw || "")
     .replace(/[<>]/g, "")
@@ -1487,6 +1525,10 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
   const dest = primary(dir, home);
   const linkedIds = [];
   const errors = [];
+  const currentVersion = summarizeRuntimeCapabilities(runtimeSummary).version;
+  const allowDowngrade = Boolean(runtimeSummary?.allowDowngrade);
+  let skippedDowngrade = false;
+  let existingVersion = "";
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (!fs.existsSync(dest)) {
@@ -1499,8 +1541,13 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
     } else {
       const realExisting = fs.realpathSync(dest);
       if (owned(realExisting)) {
-        const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting, runtimeSummary });
-        writeManagedMeshFiles(realExisting, renderedFiles, null, true);
+        existingVersion = readExistingManagedSkillVersion(realExisting);
+        if (!allowDowngrade && existingVersion && compareMeshSemver(existingVersion, currentVersion) > 0) {
+          skippedDowngrade = true;
+        } else {
+          const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting, runtimeSummary });
+          writeManagedMeshFiles(realExisting, renderedFiles, null, true);
+        }
       } else {
         return { ok: false, skipped: true, linkedIds };
       }
@@ -1532,8 +1579,11 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
         } else if (linkStat) {
           if (owned(link)) {
             if (linkStat.isDirectory()) {
-              const renderedFiles = buildMeshSkillFiles(locale, { skillDir: link, runtimeSummary });
-              writeManagedMeshFiles(link, renderedFiles, null, true);
+              const linkExistingVersion = readExistingManagedSkillVersion(link);
+              if (allowDowngrade || !linkExistingVersion || compareMeshSemver(linkExistingVersion, currentVersion) <= 0) {
+                const renderedFiles = buildMeshSkillFiles(locale, { skillDir: link, runtimeSummary });
+                writeManagedMeshFiles(link, renderedFiles, null, true);
+              }
             }
             recordLinkedId(id);
           }
@@ -1579,6 +1629,7 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
       ok: true,
       primarySkillPath: realDest,
       linkedIds,
+      ...(skippedDowngrade ? { skippedDowngrade: true, existingVersion, currentVersion } : {}),
       ...(errors.length > 0 ? { errors } : {}),
     };
   } catch (err) {
