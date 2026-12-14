@@ -34,6 +34,7 @@ import {
   Star,
   Sun,
   Terminal,
+  Users,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -3641,14 +3642,14 @@ export default function App() {
 
                   <div className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
                     <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
-                      <div className="flex shrink-0 items-baseline gap-2 whitespace-nowrap">
-                        <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
-                        <span className="text-[14px] font-semibold text-foreground">
+                      <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+                        <span className="shrink-0 font-mono text-[13px] text-muted-foreground">01 //</span>
+                        <span className="truncate text-[14px] font-semibold text-foreground">
                           {state.phase === "connected" ? dCopy.connect.panelReady : dCopy.connect.panelMethod}
                         </span>
                       </div>
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="hidden min-[1120px]:inline max-w-[140px] truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
                           [
                           {state.phase === "connected" && resolvedProviderMeta
                             ? curProvider === "auto"
@@ -3672,52 +3673,29 @@ export default function App() {
                                   "{n}",
                                   String(linkedPeers.length)
                                 );
-                          const pendingQ = Number(state?.pendingQuestionCount || 0);
                           return (
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <button
-                                type="button"
-                                data-group-mesh-trigger="true"
-                                onClick={() => {
-                                  setGroupMeshTab(pendingQ > 0 ? "ask" : "templates");
-                                  setGroupMeshModalOpen(true);
-                                }}
-                                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2.5 text-[13px] font-medium transition-colors ${
-                                  pendingQ > 0
-                                    ? "border-[#dfb053] bg-[#dfb053]/15 text-foreground hover:bg-[#dfb053]/25"
-                                    : "border-border bg-background/85 text-foreground hover:border-foreground/35 hover:bg-accent"
-                                }`}
-                              >
-                                <span>{UI_COPY.workbench?.rooms?.scopeGroups || "Groups"}</span>
-                                {pendingQ > 0 && (
-                                  <span className="rounded-[2px] bg-[#dfb053] px-1 text-[13px] font-bold leading-[18px] text-[#16130d]">
-                                    {pendingQ}
-                                  </span>
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                data-peer-manager-trigger="true"
-                                onClick={() => setPeerModalOpen(true)}
-                                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-border bg-background/85 px-2.5 text-[13px] font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-accent"
-                              >
-                                {linkedPeers.length === 0 ? (
-                                  <MonitorSmartphone
-                                    size={ICON_SIZE.sm}
-                                    strokeWidth={ICON_STROKE}
-                                    className={`${ICON_CLS.sm} text-muted-foreground`}
-                                  />
-                                ) : (
-                                  <span
-                                    aria-hidden="true"
-                                    className={`size-2 shrink-0 rounded-full ${
-                                      onlinePeers.length > 0 ? "bg-emerald-500" : "bg-amber-500"
-                                    }`}
-                                  />
-                                )}
-                                <span>{label}</span>
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              data-peer-manager-trigger="true"
+                              onClick={() => setPeerModalOpen(true)}
+                              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-border bg-background/85 px-2.5 text-[13px] font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-accent"
+                            >
+                              {linkedPeers.length === 0 ? (
+                                <MonitorSmartphone
+                                  size={ICON_SIZE.sm}
+                                  strokeWidth={ICON_STROKE}
+                                  className={`${ICON_CLS.sm} text-muted-foreground`}
+                                />
+                              ) : (
+                                <span
+                                  aria-hidden="true"
+                                  className={`size-2 shrink-0 rounded-full ${
+                                    onlinePeers.length > 0 ? "bg-emerald-500" : "bg-amber-500"
+                                  }`}
+                                />
+                              )}
+                              <span>{label}</span>
+                            </button>
                           );
                         })()}
                       </div>
@@ -7048,13 +7026,44 @@ export default function App() {
         </div>
 
         <div className={`flex h-full items-center ${state.platform === "darwin" ? "pr-1" : ""}`}>
-          <div className={`flex h-full items-center gap-3 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
+          <div className={`flex h-full items-center gap-2 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
+            {(() => {
+              const pendingQ = Number(state?.pendingQuestionCount || 0);
+              return (
+                <button
+                  type="button"
+                  data-group-mesh-trigger="true"
+                  onClick={() => {
+                    setGroupMeshTab(pendingQ > 0 ? "ask" : "templates");
+                    setGroupMeshModalOpen(true);
+                  }}
+                  className={`win-no-drag inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 font-mono text-[13px] leading-none tracking-wide transition-colors ${
+                    pendingQ > 0
+                      ? "border-[#dfb053] bg-[#dfb053]/15 text-foreground hover:bg-[#dfb053]/25"
+                      : "border-transparent text-muted-foreground hover:border-border hover:bg-accent/65 hover:text-foreground"
+                  }`}
+                >
+                  <Users
+                    size={ICON_SIZE.xs}
+                    strokeWidth={ICON_STROKE}
+                    className={`${ICON_CLS.xs} text-[#b8821e]/90 dark:text-[#dfb053]/90`}
+                  />
+                  <span>{UI_COPY.workbench?.rooms?.scopeGroups || "Groups"}</span>
+                  {pendingQ > 0 && (
+                    <span className="rounded-[2px] bg-[#dfb053] px-1 text-[13px] font-bold leading-[16px] text-[#16130d]">
+                      {pendingQ}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
+
             <button
               type="button"
               aria-label={dCopy.quickGuide.triggerAria}
               title={dCopy.quickGuide.triggerAria}
               onClick={() => setManualGuideOpen(true)}
-              className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
+              className="win-no-drag inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
             >
               <BookOpen
                 size={ICON_SIZE.xs}

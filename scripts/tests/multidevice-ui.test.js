@@ -356,13 +356,28 @@ with sync_playwright() as p:
             const panel = document.querySelector('.hg-connect-panel');
             const hatch = panel.querySelector('.hg-hatch');
             const trig = document.querySelector('[data-peer-manager-trigger="true"]');
+            const groupTrig = document.querySelector('[data-group-mesh-trigger="true"]');
+            const bar = document.querySelector('.win-dragbar');
             const pb = panel.getBoundingClientRect();
             const hb = hatch.getBoundingClientRect();
             const tb = trig.getBoundingClientRect();
-            return { panelH: pb.height, hatchH: hb.height, trigH: tb.height };
+            const gb = groupTrig ? groupTrig.getBoundingClientRect() : null;
+            const bb = bar ? bar.getBoundingClientRect() : null;
+            return {
+                panelH: pb.height,
+                hatchH: hb.height,
+                trigH: tb.height,
+                trigRight: tb.right,
+                hatchRight: hb.right,
+                hatchOverflow: hatch.scrollWidth - hatch.clientWidth,
+                hasGroupInBar: Boolean(gb && bb && gb.left >= bb.left && gb.right <= bb.right),
+            };
         }
         """)
         assert abs(base_metrics["trigH"] - 32.0) <= 1.0, f"[{lang_code}] trigger height expected ~32px, got {base_metrics}"
+        assert base_metrics["trigRight"] <= base_metrics["hatchRight"] - 10.0, f"[{lang_code}] peer trigger clipped at right edge of .hg-hatch: {base_metrics}"
+        assert base_metrics["hatchOverflow"] <= 1.0, f"[{lang_code}] .hg-hatch overflowed horizontally: {base_metrics}"
+        assert base_metrics["hasGroupInBar"], f"[{lang_code}] group trigger must fit cleanly in topbar: {base_metrics}"
 
         # Before opening modal, lease & stop must both be 0
         calls_before = page.evaluate("() => window.__peerCalls")
