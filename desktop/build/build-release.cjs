@@ -20,7 +20,7 @@ const rcedit = typeof rceditMod === "function" ? rceditMod : rceditMod.rcedit;
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
-const DISPLAY_NAME = "本地智控";
+const DISPLAY_NAME = "LocalMCP";
 const ASCII_NAME = "LocalMCP";
 const EXE_NAME = `${ASCII_NAME}.exe`;
 const BUILD_VERSION_OVERRIDE = String(process.env.LOCALMCP_BUILD_VERSION || "").trim();
@@ -416,8 +416,8 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
     "product-version": WIN_VER.numeric,
     "version-string": {
       CompanyName: "Tong Li (ssesweb)",
-      FileDescription: `${DISPLAY_NAME} (${ASCII_NAME})`,
-      ProductName: `${DISPLAY_NAME} (${ASCII_NAME})`,
+      FileDescription: ASCII_NAME,
+      ProductName: ASCII_NAME,
       InternalName: ASCII_NAME,
       OriginalFilename: EXE_NAME,
     },

@@ -3061,7 +3061,7 @@ export default function App() {
               {UI_COPY.brand.name}
             </span>
             <span className="font-mono text-[13px] text-muted-foreground">
-              // LocalMCP · ZENITH
+              // ZENITH
             </span>
           </div>
           {!isMacBoot && (
@@ -7239,7 +7239,7 @@ export default function App() {
               {UI_COPY.brand.name}
             </span>
             <span className="font-mono text-[13px] text-muted-foreground">
-              // LocalMCP · {isDark ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode}
+              // {isDark ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode}
             </span>
           </div>
         </div>

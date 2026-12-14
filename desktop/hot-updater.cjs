@@ -1495,17 +1495,25 @@ function buildPsInstalledPostHelpers() {
     "  try {",
     "    $wsh = New-Object -ComObject WScript.Shell",
     "    $hadDeadPubDesk = $false",
-    "    foreach ($pubLnk in @('C:\\Users\\Public\\Desktop\\本地智控.lnk', 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\本地智控.lnk')) {",
+    "    $hadLegacyUserDesk = $false",
+    "    foreach ($pubLnk in @('C:\\Users\\Public\\Desktop\\LocalMCP.lnk', 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\LocalMCP.lnk', 'C:\\Users\\Public\\Desktop\\本地智控.lnk', 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\本地智控.lnk')) {",
     "      if (Test-Path -LiteralPath $pubLnk) {",
     "        $psc = $wsh.CreateShortcut($pubLnk)",
     "        $ptp = [string]$psc.TargetPath",
-    "        if (-not $ptp -or -not (Test-Path -LiteralPath $ptp) -or ($ptp -ne $targetExe)) {",
+    "        $isLegacyPub = $pubLnk -like '*本地智控.lnk'",
+    "        if ($isLegacyPub -or -not $ptp -or -not (Test-Path -LiteralPath $ptp) -or ($ptp -ne $targetExe)) {",
     "          if ($pubLnk -like '*Desktop*') { $hadDeadPubDesk = $true }",
     "          Remove-Item -LiteralPath $pubLnk -Force -ErrorAction SilentlyContinue",
     "        }",
     "      }",
     "    }",
-    "    $smLnk = Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'",
+    "    foreach ($legUsr in @((Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {",
+    "      if (Test-Path -LiteralPath $legUsr) {",
+    "        if ($legUsr -like '*Desktop*') { $hadLegacyUserDesk = $true }",
+    "        Remove-Item -LiteralPath $legUsr -Force -ErrorAction SilentlyContinue",
+    "      }",
+    "    }",
+    "    $smLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'LocalMCP.lnk'",
     "    $smSc = if (Test-Path -LiteralPath $smLnk) { $wsh.CreateShortcut($smLnk) } else { $null }",
     "    if (-not $smSc -or -not $smSc.TargetPath -or -not (Test-Path -LiteralPath $smSc.TargetPath) -or ($smSc.TargetPath -ne $targetExe)) {",
     "      if (Test-Path -LiteralPath $smLnk) { Remove-Item -LiteralPath $smLnk -Force -ErrorAction SilentlyContinue }",
@@ -1515,10 +1523,10 @@ function buildPsInstalledPostHelpers() {
     "      $nsc.IconLocation = \"$targetExe,0\"",
     "      $nsc.Save()",
     "    }",
-    "    $dkLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'",
+    "    $dkLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'LocalMCP.lnk'",
     "    $dkExists = Test-Path -LiteralPath $dkLnk",
     "    $dkTp = if ($dkExists) { [string]($wsh.CreateShortcut($dkLnk).TargetPath) } else { '' }",
-    "    if (($dkExists -and (-not $dkTp -or -not (Test-Path -LiteralPath $dkTp) -or ($dkTp -ne $targetExe))) -or (-not $dkExists -and $hadDeadPubDesk)) {",
+    "    if (($dkExists -and (-not $dkTp -or -not (Test-Path -LiteralPath $dkTp) -or ($dkTp -ne $targetExe))) -or (-not $dkExists -and ($hadDeadPubDesk -or $hadLegacyUserDesk))) {",
     "      if ($dkExists) { Remove-Item -LiteralPath $dkLnk -Force -ErrorAction SilentlyContinue }",
     "      $dsc = $wsh.CreateShortcut($dkLnk)",
     "      $dsc.TargetPath = $targetExe",
@@ -2357,11 +2365,16 @@ function healWindowsInstalledShortcuts({
   const publicProgramsDir =
     dirs.publicProgramsDir || path.join(programData, "Microsoft", "Windows", "Start Menu", "Programs");
 
-  const shortcutFile = "本地智控.lnk";
+  const shortcutFile = "LocalMCP.lnk";
+  const legacyShortcutFile = "本地智控.lnk";
   const userDesktopLnk = path.join(userDesktopDir, shortcutFile);
   const userStartMenuLnk = path.join(userProgramsDir, shortcutFile);
   const publicDesktopLnk = path.join(publicDesktopDir, shortcutFile);
   const publicStartMenuLnk = path.join(publicProgramsDir, shortcutFile);
+  const legacyUserDesktopLnk = path.join(userDesktopDir, legacyShortcutFile);
+  const legacyUserStartMenuLnk = path.join(userProgramsDir, legacyShortcutFile);
+  const legacyPublicDesktopLnk = path.join(publicDesktopDir, legacyShortcutFile);
+  const legacyPublicStartMenuLnk = path.join(publicProgramsDir, legacyShortcutFile);
 
   const inspectLnk = (lnkPath) => {
     if (!lnkPath || !fs.existsSync(lnkPath)) {
@@ -2386,7 +2399,7 @@ function healWindowsInstalledShortcuts({
     cwd: workDir,
     icon: execPath,
     iconIndex: 0,
-    description: "本地智控 (LocalMCP)",
+    description: "LocalMCP",
     appUserModelId: "dev.localmcp.desktop",
   };
 
@@ -2405,23 +2418,43 @@ function healWindowsInstalledShortcuts({
   const removedDuplicates = [];
   const repaired = [];
   let hadBrokenPublicDesktop = false;
+  let hadLegacyUserDesktop = false;
 
-  for (const pubLnk of [publicDesktopLnk, publicStartMenuLnk]) {
+  for (const pubLnk of [publicDesktopLnk, publicStartMenuLnk, legacyPublicDesktopLnk, legacyPublicStartMenuLnk]) {
     const st = inspectLnk(pubLnk);
-    if (st.exists && !st.valid) {
-      if (pubLnk === publicDesktopLnk) hadBrokenPublicDesktop = true;
+    const isLegacy = pubLnk === legacyPublicDesktopLnk || pubLnk === legacyPublicStartMenuLnk;
+    if (st.exists && (isLegacy || !st.valid)) {
+      if (pubLnk === publicDesktopLnk || pubLnk === legacyPublicDesktopLnk) hadBrokenPublicDesktop = true;
       try {
         fs.unlinkSync(pubLnk);
         removedPublic.push(pubLnk);
       } catch {
-        try {
-          if (shellApi.writeShortcutLink(pubLnk, "replace", details)) {
-            repaired.push(pubLnk);
-            if (pubLnk === publicDesktopLnk) hadBrokenPublicDesktop = false;
-          }
-        } catch {}
+        if (!isLegacy) {
+          try {
+            if (shellApi.writeShortcutLink(pubLnk, "replace", details)) {
+              repaired.push(pubLnk);
+              if (pubLnk === publicDesktopLnk) hadBrokenPublicDesktop = false;
+            }
+          } catch {}
+        }
       }
     }
+  }
+
+  for (const legLnk of [legacyUserDesktopLnk, legacyUserStartMenuLnk]) {
+    const st = inspectLnk(legLnk);
+    if (!st.exists) continue;
+    const isOwnedOrBroken =
+      !st.target ||
+      !fs.existsSync(st.target) ||
+      st.valid ||
+      /localmcp\.exe$/i.test(path.win32.basename(st.target));
+    if (!isOwnedOrBroken) continue;
+    try {
+      fs.unlinkSync(legLnk);
+      removedDuplicates.push(legLnk);
+      if (legLnk === legacyUserDesktopLnk) hadLegacyUserDesktop = true;
+    } catch {}
   }
 
   let hadDuplicateUserDesktop = false;
@@ -2464,7 +2497,7 @@ function healWindowsInstalledShortcuts({
   const dkState = inspectLnk(userDesktopLnk);
   if (
     (dkState.exists && !dkState.valid) ||
-    (!dkState.exists && (hadBrokenPublicDesktop || hadDuplicateUserDesktop))
+    (!dkState.exists && (hadBrokenPublicDesktop || hadDuplicateUserDesktop || hadLegacyUserDesktop))
   ) {
     try {
       if (writeFreshShortcut(userDesktopLnk)) {
@@ -2518,6 +2551,10 @@ function cleanupLegacyProgramFilesInstall({
     "if ($currentExe -and (Test-Path -LiteralPath $currentExe)) {",
     "  $wsh = New-Object -ComObject WScript.Shell",
     "  $userLnks = @(",
+    "    (Join-Path ([Environment]::GetFolderPath('Desktop')) 'LocalMCP.lnk'),",
+    "    (Join-Path ([Environment]::GetFolderPath('Programs')) 'LocalMCP.lnk'),",
+    "    'C:\\Users\\Public\\Desktop\\LocalMCP.lnk',",
+    "    'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\LocalMCP.lnk',",
     "    (Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'),",
     "    (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'),",
     "    'C:\\Users\\Public\\Desktop\\本地智控.lnk',",
@@ -2525,6 +2562,10 @@ function cleanupLegacyProgramFilesInstall({
     "  )",
     "  foreach ($lnk in $userLnks) {",
     "    if (Test-Path -LiteralPath $lnk) {",
+    "      if ($lnk -like '*本地智控.lnk') {",
+    "        Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue",
+    "        continue",
+    "      }",
     "      $sc = $wsh.CreateShortcut($lnk)",
     "      if ($sc.TargetPath -match 'Program Files\\\\LocalMCP') {",
     "        try {",
@@ -2535,8 +2576,8 @@ function cleanupLegacyProgramFilesInstall({
     "      }",
     "    }",
     "  }",
-    "  $userDeskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'",
-    "  if (-not (Test-Path -LiteralPath $userDeskLnk) -and -not (Test-Path -LiteralPath 'C:\\Users\\Public\\Desktop\\本地智控.lnk')) {",
+    "  $userDeskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'LocalMCP.lnk'",
+    "  if (-not (Test-Path -LiteralPath $userDeskLnk) -and -not (Test-Path -LiteralPath 'C:\\Users\\Public\\Desktop\\LocalMCP.lnk')) {",
     "    try {",
     "      $sc = $wsh.CreateShortcut($userDeskLnk)",
     "      $sc.TargetPath = $currentExe",
@@ -2616,8 +2657,12 @@ function cleanupLegacyNsisUserInstall({
     "  if ($currentExe -and (Test-Path -LiteralPath $currentExe)) {",
     "    try {",
     "      $wsh = New-Object -ComObject WScript.Shell",
-    "      foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {",
+    "      foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'LocalMCP.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'LocalMCP.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {",
     "        if (Test-Path -LiteralPath $lnk) {",
+    "          if ($lnk -like '*本地智控.lnk') {",
+    "            Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue",
+    "            continue",
+    "          }",
     "          $sc = $wsh.CreateShortcut($lnk)",
     "          if ($sc.TargetPath -match '(?i)Programs\\\\local-mcp\\\\LocalMCP\\.exe$') {",
     "            $sc.TargetPath = $currentExe",

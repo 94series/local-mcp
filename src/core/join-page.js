@@ -3,8 +3,8 @@ import { parseLocalMcpUri } from "../peers/uri.js";
 
 const JOIN_I18N = {
   zh: {
-    pageTitle: "设备互联接入 · 本地智控 LocalMCP",
-    brand: "本地智控",
+    pageTitle: "设备互联接入 · LocalMCP",
+    brand: "LocalMCP",
     pageSubTitle: "设备接入",
     kicker: "PEER // JOIN",
     statusReady: "READY",
@@ -13,14 +13,14 @@ const JOIN_I18N = {
     headingValid: "检测到设备配对请求",
     headingEmpty: "输入或粘贴配对口令",
     headingInvalid: "配对口令无效或不受支持",
-    descValid: "正在尝试唤醒桌面端「本地智控」完成设备关联。如未自动弹出客户端，请使用下方操作继续。",
+    descValid: "正在尝试唤醒桌面端 LocalMCP 完成设备关联。如未自动弹出客户端，请使用下方操作继续。",
     descEmpty: "粘贴以 localmcp://join/ 开头的配对链接或短口令，即可快速关联目标设备。",
     descInvalid: "当前链接缺少有效配对口令或包含非法字符，请核对来源后重新粘贴。",
     targetHostLabel: "目标节点",
     deviceIdLabel: "设备 ID",
     codeLabel: "配对口令",
     uriLabel: "协议地址",
-    openDesktopBtn: "打开本地智控客户端",
+    openDesktopBtn: "打开 LocalMCP 客户端",
     openWebBtn: "在当前网页工作台直接接入",
     copyBtn: "一键复制配对口令",
     copiedBtn: "已复制",
@@ -710,7 +710,7 @@ export function renderJoinPageHtml({
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
         </span>
         <span class="brand-title"><span id="js-brand-name">${htmlEscape(t.brand)}</span><span class="brand-title-suffix"> · <span id="js-sub-title">${htmlEscape(t.pageSubTitle)}</span></span></span>
-        <span class="brand-code" id="js-theme-code">// LocalMCP · ${htmlEscape(t.themeDarkCode)}</span>
+        <span class="brand-code" id="js-theme-code">// ${htmlEscape(t.themeDarkCode)}</span>
       </a>
       <div class="topbar-actions">
         <div class="lang-seg" role="radiogroup" aria-label="Language">
@@ -811,7 +811,7 @@ export function renderJoinPageHtml({
         if (metaTheme) metaTheme.setAttribute("content", isDark ? "#151412" : "#ffffff");
         var d = I18N[META.lang] || I18N.zh;
         var codeEl = document.getElementById("js-theme-code");
-        if (codeEl) codeEl.textContent = "// LocalMCP · " + (isDark ? d.themeDarkCode : d.themeLightCode);
+        if (codeEl) codeEl.textContent = "// " + (isDark ? d.themeDarkCode : d.themeLightCode);
         var themeBtn = document.getElementById("js-theme-btn");
         if (themeBtn) {
           themeBtn.setAttribute("data-theme-mode", mode);

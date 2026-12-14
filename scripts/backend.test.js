@@ -902,15 +902,17 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   await mkdir(fakeDesktop, { recursive: true });
   await mkdir(fakeStart, { recursive: true });
   await writeFile(fakeExe, "stub", "utf8");
-  const validLnk = path.join(fakeDesktop, "本地智控.lnk");
+  const validLnk = path.join(fakeDesktop, "LocalMCP.lnk");
+  const legacyLnk = path.join(fakeDesktop, "本地智控.lnk");
   const dupLnk = path.join(fakeDesktop, "本地智控 (2).lnk");
   const otherLnk = path.join(fakeDesktop, "OtherApp (2).lnk");
   await writeFile(validLnk, "valid", "utf8");
+  await writeFile(legacyLnk, "legacy", "utf8");
   await writeFile(dupLnk, "dup-msi", "utf8");
   await writeFile(otherLnk, "other", "utf8");
   const fakeShell = {
     readShortcutLink(p) {
-      if (p === validLnk) return { target: fakeExe };
+      if (p === validLnk || p === legacyLnk) return { target: fakeExe };
       if (p === dupLnk) return { target: "" };
       return { target: "C:\\Windows\\notepad.exe" };
     },
@@ -927,7 +929,9 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   });
   assert.equal(healRes.healed, true);
   assert.equal(healRes.removedDuplicates.includes(dupLnk), true);
+  assert.equal(healRes.removedDuplicates.includes(legacyLnk), true);
   assert.equal(existsSync(dupLnk), false);
+  assert.equal(existsSync(legacyLnk), false);
   assert.equal(existsSync(validLnk), true);
   assert.equal(existsSync(otherLnk), true);
 });

@@ -146,8 +146,8 @@ class DesktopErrorBoundary extends React.Component {
             <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
               <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
             </span>
-            <span className="text-[14px] font-semibold">本地智控</span>
-            <span className="font-mono text-[13px] text-muted-foreground">// LocalMCP</span>
+            <span className="text-[14px] font-semibold">LocalMCP</span>
+            <span className="font-mono text-[13px] text-muted-foreground">// RECOVERY</span>
           </div>
           {!isMac && (
             <div className="win-controls">

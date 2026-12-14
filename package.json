@@ -6,7 +6,7 @@
   "author": "Tong Li (https://www.quietphoenix.top)",
   "type": "module",
   "main": "desktop/main.cjs",
-  "description": "LocalMCP (本地智控) - Guarded stateless MCP server and cross-platform desktop client with smart tunneling and cross-agent orchestration.",
+  "description": "LocalMCP - Guarded stateless MCP server and cross-platform desktop client with smart tunneling and cross-agent orchestration.",
   "repository": {
     "type": "git",
     "url": "https://github.com/ssesweb/local-mcp.git"

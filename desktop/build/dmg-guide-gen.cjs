@@ -232,9 +232,9 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
 
   const i18n = {
     zh: {
-      docTitle: "本地智控 · macOS 安装",
-      brand: "本地智控 · LocalMCP",
-      heading: "安装并解锁本地智控",
+      docTitle: "LocalMCP · macOS 安装",
+      brand: "LocalMCP",
+      heading: "安装并解锁 LocalMCP",
       lead: "解除 macOS 未签名拦截，自动移入应用程序并推出磁盘。",
       aiBtn: "复制给 AI 助手（安装并解锁）",
       aiCopied: "已复制，直接发给 Codex / Claude 即可",
@@ -245,8 +245,8 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
       repairCliBtn: "复制解锁命令",
       rawSummary: "查看原始终端命令",
       releasesLabel: "GitHub Releases",
-      aiInstallPrompt: `请帮我在 macOS 上安装并解锁 LocalMCP（本地智控 ${verBadge}）：执行以下命令将应用安装到 /Applications/LocalMCP.app、清除 Gatekeeper 隔离属性、推出 DMG 并启动（保留原有配置）：\n\n${INSTALL_CMD}`,
-      aiRepairPrompt: `请帮我解锁 macOS 上的 LocalMCP（本地智控 ${verBadge}，解决“已损坏无法打开”提示）：执行以下命令清除 Gatekeeper 隔离属性并启动：\n\n${REPAIR_CMD}`,
+      aiInstallPrompt: `请帮我在 macOS 上安装并解锁 LocalMCP（${verBadge}）：执行以下命令将应用安装到 /Applications/LocalMCP.app、清除 Gatekeeper 隔离属性、推出 DMG 并启动（保留原有配置）：\n\n${INSTALL_CMD}`,
+      aiRepairPrompt: `请帮我解锁 macOS 上的 LocalMCP（${verBadge}，解决“已损坏无法打开”提示）：执行以下命令清除 Gatekeeper 隔离属性并启动：\n\n${REPAIR_CMD}`,
     },
     en: {
       docTitle: "LocalMCP · macOS Setup",

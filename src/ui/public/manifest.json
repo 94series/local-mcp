@@ -1,6 +1,6 @@
 {
-  "name": "本地智控 · 远程工作台",
-  "short_name": "本地智控",
+  "name": "LocalMCP · 远程工作台",
+  "short_name": "LocalMCP",
   "start_url": "/remote/chat",
   "scope": "/",
   "display": "standalone",

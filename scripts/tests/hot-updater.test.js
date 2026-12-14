@@ -880,16 +880,17 @@ test("healWindowsInstalledShortcuts cleans dead Program Files public links, repa
 
   const pubDeskLnk = path.join(publicDesktopDir, "本地智控.lnk");
   const pubSmLnk = path.join(publicProgramsDir, "本地智控.lnk");
-  const userDeskLnk = path.join(userDesktopDir, "本地智控.lnk");
-  const userSmLnk = path.join(userProgramsDir, "本地智控.lnk");
+  const legacyUserDeskLnk = path.join(userDesktopDir, "本地智控.lnk");
+  const userDeskLnk = path.join(userDesktopDir, "LocalMCP.lnk");
+  const userSmLnk = path.join(userProgramsDir, "LocalMCP.lnk");
 
-  // Case 1: Dead Public shortcuts (pointing to deleted Program Files) + broken AppsFolder user desktop .lnk + missing user Start Menu .lnk
+  // Case 1: Dead legacy Public shortcuts + broken legacy user desktop .lnk + missing user Start Menu .lnk -> cleanly migrates to LocalMCP.lnk
   await writeFile(pubDeskLnk, "dead-pub-desk", "utf8");
   fakeLinks.set(pubDeskLnk, { target: path.join(dir, "Program Files", "LocalMCP", "LocalMCP.exe") });
   await writeFile(pubSmLnk, "dead-pub-sm", "utf8");
   fakeLinks.set(pubSmLnk, { target: path.join(dir, "Program Files", "LocalMCP", "LocalMCP.exe") });
-  await writeFile(userDeskLnk, "appsfolder-pidl", "utf8");
-  fakeLinks.set(userDeskLnk, "THROW_APPSFOLDER");
+  await writeFile(legacyUserDeskLnk, "appsfolder-pidl", "utf8");
+  fakeLinks.set(legacyUserDeskLnk, "THROW_APPSFOLDER");
 
   const res1 = hu.healWindowsInstalledShortcuts({
     execPath: canonicalExe,
@@ -902,6 +903,7 @@ test("healWindowsInstalledShortcuts cleans dead Program Files public links, repa
   assert.equal(res1.healed, true);
   assert.equal(existsSync(pubDeskLnk), false);
   assert.equal(existsSync(pubSmLnk), false);
+  assert.equal(existsSync(legacyUserDeskLnk), false);
   assert.equal(existsSync(userSmLnk), true);
   assert.equal(existsSync(userDeskLnk), true);
   assert.equal(fakeLinks.get(userSmLnk).target, canonicalExe);

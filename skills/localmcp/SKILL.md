@@ -1,9 +1,9 @@
 ---
 name: localmcp
-description: "LocalMCP（本地智控）开源本地桥接与多引擎 Agent 协同技能。支持纯本地直连（--tunnel local）与一键公网发布（--tunnel auto）、毫秒级快速搜索（Everything / Spotlight mdfind / Linux locate + 大页分页）、跨 Agent 自动发现与任务编排（Claude Code、Codex、Antigravity、OpenCode、DSH、ZCode、WorkBuddy、Kimi、Qwen Code）、安全文件读写/补丁、终端命令、代码诊断与远程工作台。适用于本地文件极速检索、多智能体协作、将本机能力安全桥接到云端 Gemini/ChatGPT 或自动化自举本地 MCP 服务。"
+description: "LocalMCP 开源本地桥接与多引擎 Agent 协同技能。支持纯本地直连（--tunnel local）与一键公网发布（--tunnel auto）、毫秒级快速搜索（Everything / Spotlight mdfind / Linux locate + 大页分页）、跨 Agent 自动发现与任务编排（Claude Code、Codex、Antigravity、OpenCode、DSH、ZCode、WorkBuddy、Kimi、Qwen Code）、安全文件读写/补丁、终端命令、代码诊断与远程工作台。适用于本地文件极速检索、多智能体协作、将本机能力安全桥接到云端 Gemini/ChatGPT 或自动化自举本地 MCP 服务。"
 ---
 
-# LocalMCP（本地智控）
+# LocalMCP
 
 **LocalMCP** 是开源（Apache-2.0）跨平台本地 MCP 桥接与多引擎 Agent 编排工具，支持 **Windows / macOS / Linux**，既可**纯本地零公网运行**，也可**一键发布公网加密隧道**供云端 AI（Gemini / ChatGPT）或手机远程工作台（`/remote/chat`）接入。
 

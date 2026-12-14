@@ -27,8 +27,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-const APP_DISPLAY_NAME = "本地智控";
-const APP_WINDOW_TITLE = "本地智控 · LocalMCP";
+const APP_DISPLAY_NAME = "LocalMCP";
+const APP_WINDOW_TITLE = "LocalMCP";
 const APP_DIR = path.resolve(__dirname, "..");
 const EXE_DIR = path.dirname(process.execPath);
 const IS_PORTABLE_MODE = fs.existsSync(path.join(EXE_DIR, "portable.flag"));
@@ -758,9 +758,9 @@ function buildZeroDepRecoveryCopy(locale) {
     };
   }
   return {
-    windowTitle: "本地智控 · 启动恢复",
+    windowTitle: "LocalMCP · 启动恢复",
     badge: "[ SYS // RECOVERY ]",
-    heading: "本地智控启动异常",
+    heading: "LocalMCP 启动异常",
     dataSafe: "您的本地配置、访问密钥与目录权限均保存在独立数据目录中，覆盖重装不会丢失配置。",
     btnReinstall: "一键下载并覆盖重装",
     btnRollback: "一键回退上一正常版本",
@@ -774,7 +774,7 @@ function buildZeroDepRecoveryCopy(locale) {
     statusChecking: "正在获取官方校验清单 SHA256SUMS.txt...",
     statusDownloading: "正在下载官方最新安装包...",
     statusVerifying: "正在校验安装包 SHA-256 完整性...",
-    statusInstalling: "已拉起覆盖重装程序，完成后将自动重新打开本地智控...",
+    statusInstalling: "已拉起覆盖重装程序，完成后将自动重新打开 LocalMCP...",
     statusRollback: "正在恢复上一正常版本，完成后将自动重启...",
     copiedCli: "已复制终端一键重装命令，粘贴到终端回车即可覆盖重装。",
     copiedAgent: "已复制 AI 诊断包，可直接粘贴给 AI 编程助手排查。",
@@ -2343,7 +2343,7 @@ class McpDesktopApplication {
     this.macDmgPromptShown = true;
     const copy = this.getTrayCopy(this.runtime.getSnapshot());
     const p = copy?.desktop?.dmgPrompt || {
-      title: "本地智控 · 磁盘映像运行提示",
+      title: "LocalMCP · 磁盘映像运行提示",
       message: "当前正在只读 DMG 磁盘映像内运行",
       detail:
         "直接从 DMG 磁盘运行会导致桌面残留挂载磁盘，且无法保存自动更新。是否一键移入「应用程序」文件夹、清除隔离标记并推出磁盘？",

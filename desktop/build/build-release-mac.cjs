@@ -14,7 +14,7 @@ const { createMacDmgBackgroundPng, createMacDmgInstallHelperHtml } = require("./
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
-const DISPLAY_NAME = "本地智控";
+const DISPLAY_NAME = "LocalMCP";
 const ASCII_NAME = "LocalMCP";
 const PKG_VERSION =
   String(process.env.LOCALMCP_BUILD_VERSION || "").trim() ||

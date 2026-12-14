@@ -113,11 +113,11 @@ export function extractCredentialFromInput(rawInput) {
 
 const OAUTH_I18N = {
   zh: {
-    pageTitle: "连接授权 · 本地智控 LocalMCP",
-    brand: "本地智控 · LocalMCP",
+    pageTitle: "连接授权 · LocalMCP",
+    brand: "LocalMCP",
     headingTpl: "授权 {client} 连接本机",
     descKeyTpl: "即将接入「{server}」，两步完成本机授权：",
-    descPinTpl: "即将接入「{server}」。请输入本机「本地智控」客户端中配置的独立控制授权码。",
+    descPinTpl: "即将接入「{server}」。请输入本机 LocalMCP 客户端中配置的独立控制授权码。",
     fieldKeyLabel: "连接密钥",
     fieldPinLabel: "控制授权码",
     placeholderKey: "粘贴连接密钥或带 secret-key 的完整链接",
@@ -127,11 +127,11 @@ const OAUTH_I18N = {
     pasteBtn: "粘贴",
     submitBtn: "确认授权",
     submittingBtn: "授权中...",
-    errorKey: "连接密钥不匹配，请打开本机「本地智控」客户端核对当前密钥后重试。",
+    errorKey: "连接密钥不匹配，请打开本机 LocalMCP 客户端核对当前密钥后重试。",
     errorPin: "控制授权码不匹配，请核对本机设置后重试。",
     targetLabel: "目标设备",
     deviceIdLabel: "设备 ID",
-    step1Pre: "打开本地智控「01 接入」，点击",
+    step1Pre: "打开 LocalMCP「01 接入」，点击",
     step1Chip: "复制连接地址",
     step2Text: "回到此页点击下方「粘贴」并确认授权",
   },
@@ -160,7 +160,7 @@ const OAUTH_I18N = {
   },
   ja: {
     pageTitle: "接続の許可 · LocalMCP",
-    brand: "LocalMCP · 本地智控",
+    brand: "LocalMCP",
     headingTpl: "{client} の接続を許可",
     descKeyTpl: "「{server}」へ接続します（2 ステップで完了）：",
     descPinTpl: "「{server}」へ接続します。LocalMCP に設定された制御 PIN を入力してください。",
@@ -185,8 +185,8 @@ const OAUTH_I18N = {
 
 const UI_I18N = {
   zh: {
-    pageTitle: "本地智控 · 远程工作台",
-    brand: "本地智控 · 远程工作台",
+    pageTitle: "LocalMCP · 远程工作台",
+    brand: "LocalMCP · 远程工作台",
     headingTpl: "验证访问密钥",
     descKeyTpl: "即将接入「{server}」，两步完成工作台验证：",
     descPinTpl: "即将接入「{server}」，请输入访问密钥。",
@@ -204,7 +204,7 @@ const UI_I18N = {
     sessionLinkHint: "已识别目标会话链接（该链接不含密钥），请粘贴桌面端『复制连接地址』或纯访问密钥以继续跳转",
     targetLabel: "目标设备",
     deviceIdLabel: "设备 ID",
-    step1Pre: "打开本地智控「01 接入」，点击",
+    step1Pre: "打开 LocalMCP「01 接入」，点击",
     step1Chip: "复制连接地址",
     step2Text: "回到此页点击下方「粘贴」并进入工作台",
     langAuto: "自动",

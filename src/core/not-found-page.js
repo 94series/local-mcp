@@ -2,8 +2,8 @@ import { htmlEscape } from "./auth-page.js";
 
 const NOT_FOUND_I18N = {
   zh: {
-    pageTitle: "404 · 页面不存在 · 本地智控",
-    brand: "本地智控",
+    pageTitle: "404 · 页面不存在 · LocalMCP",
+    brand: "LocalMCP",
     pageSubTitle: "404",
     kicker: "404 // NOT FOUND",
     statusBadge: "HTTP 404",
@@ -519,7 +519,7 @@ export function renderNotFoundPageHtml({
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
         </span>
         <span class="brand-title"><span id="js-brand-name">${htmlEscape(t.brand)}</span><span class="brand-title-suffix"> · <span id="js-sub-title">${htmlEscape(t.pageSubTitle)}</span></span></span>
-        <span class="brand-code" id="js-theme-code">// LocalMCP · ${htmlEscape(t.themeLightCode)}</span>
+        <span class="brand-code" id="js-theme-code">// ${htmlEscape(t.themeLightCode)}</span>
       </a>
       <div class="topbar-actions">
         <div class="lang-seg" role="radiogroup" aria-label="Language">
@@ -632,7 +632,7 @@ export function renderNotFoundPageHtml({
         var d = I18N[META.lang] || I18N.zh;
         var code = isDark ? (d.themeDarkCode || "ECLIPSE") : (d.themeLightCode || "ZENITH");
         var codeEl = document.getElementById("js-theme-code");
-        if (codeEl) codeEl.textContent = "// LocalMCP · " + code;
+        if (codeEl) codeEl.textContent = "// " + code;
 
         var themeBtn = document.getElementById("js-theme-btn");
         if (themeBtn) {

@@ -10,8 +10,8 @@ const DEFAULT_TRAY_COPY = {
 };
 
 const DEFAULT_APP_MENU_COPY = {
-  about: "关于本地智控",
-  hide: "隐藏本地智控",
+  about: "关于 LocalMCP",
+  hide: "隐藏 LocalMCP",
   hideOthers: "隐藏其他",
   unhide: "全部显示",
   edit: "编辑",
@@ -29,8 +29,8 @@ const DEFAULT_APP_MENU_COPY = {
   front: "前置全部窗口",
 };
 
-function resolveMenuText(copy, defaultAppName = "本地智控") {
-  const appTitle = String(copy?.brand?.name || defaultAppName || "本地智控").trim() || "本地智控";
+function resolveMenuText(copy, defaultAppName = "LocalMCP") {
+  const appTitle = String(copy?.brand?.name || defaultAppName || "LocalMCP").trim() || "LocalMCP";
   const tray = {
     ...DEFAULT_TRAY_COPY,
     ...(copy?.desktop?.tray && typeof copy.desktop.tray === "object" ? copy.desktop.tray : {}),
@@ -76,7 +76,7 @@ function buildMacAppMenuTemplate({
   platform = process.platform,
   snapshot = {},
   copy = null,
-  defaultAppName = "本地智控",
+  defaultAppName = "LocalMCP",
   handlers = {},
 } = {}) {
   if (platform !== "darwin") return null;

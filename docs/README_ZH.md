@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1>LocalMCP · 本地智控</h1>
+<h1>LocalMCP</h1>
 
 <p><strong>一键连通云端 Gemini / ChatGPT、多引擎智能体编排与远程工作台</strong></p>
 
@@ -181,7 +181,7 @@
       <sub>微信交流群（LocalMCP）</sub>
     </td>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/qq-group-qr.webp" width="160" alt="本地智控 QQ 交流群二维码 (801123215)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/qq-group-qr.webp" width="160" alt="LocalMCP QQ 交流群二维码 (801123215)" /><br />
       <sub>QQ 交流群（801123215）</sub>
     </td>
     <td align="center">

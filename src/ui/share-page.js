@@ -2,7 +2,7 @@ import { htmlEscape } from "../core/auth-page.js";
 
 const SHARE_SHELL_I18N = {
   zh: {
-    pageTitle: "只读分享 · 本地智控",
+    pageTitle: "只读分享 · LocalMCP",
     loading: "正在载入只读会话...",
     disabledKicker: "403 // SHARE DISABLED",
     disabledHeading: "公开分享已关闭",

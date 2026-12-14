@@ -2,8 +2,8 @@ import { htmlEscape } from "./auth-page.js";
 
 const PORTAL_I18N = {
   zh: {
-    pageTitle: "本地智控 · 服务门户",
-    brand: "本地智控",
+    pageTitle: "LocalMCP · 服务门户",
+    brand: "LocalMCP",
     portalTitle: "服务索引",
     nodeTag: "HOST // ONLINE",
     statusOnline: "LINK ACTIVE",
@@ -710,7 +710,7 @@ export function renderPortalPageHtml({
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
         </span>
         <span class="brand-title"><span id="js-brand-name">${htmlEscape(t.brand)}</span><span class="brand-title-suffix"> · <span id="js-portal-title">${htmlEscape(t.portalTitle)}</span></span></span>
-        <span class="brand-code" id="js-theme-code">// LocalMCP · ${htmlEscape(t.themeLightCode)}</span>
+        <span class="brand-code" id="js-theme-code">// ${htmlEscape(t.themeLightCode)}</span>
       </div>
       <div class="topbar-actions">
         <div class="lang-seg" role="radiogroup" aria-label="Language">
@@ -877,7 +877,7 @@ export function renderPortalPageHtml({
         var d = I18N[META.lang] || I18N.zh;
         var code = isDark ? (d.themeDarkCode || "ECLIPSE") : (d.themeLightCode || "ZENITH");
         var codeEl = document.getElementById("js-theme-code");
-        if (codeEl) codeEl.textContent = "// LocalMCP · " + code;
+        if (codeEl) codeEl.textContent = "// " + code;
 
         var themeBtn = document.getElementById("js-theme-btn");
         if (themeBtn) {
