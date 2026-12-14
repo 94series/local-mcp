@@ -11,6 +11,16 @@ const {
   buildFixedTunnelResourceKeys,
   resolveCoordDir,
 } = require("../core/instance-coordination.cjs");
+const {
+  buildProxyTunnelEnv,
+  createCloudflareEdgeProxyRelay,
+  createProxyAwareFetch,
+  detectSystemProxy,
+} = require("../core/system-proxy.cjs");
+
+const cliPublicFetch = createProxyAwareFetch({
+  detectSystemProxy: (opts) => (hasActiveTunInterface() ? Promise.resolve(null) : detectSystemProxy(opts)),
+});
 
 function extractTunnelIdFromToken(token) {
   const raw = String(token || "").trim();
@@ -156,7 +166,7 @@ async function ensureCloudflared(homeDir) {
   else throw new Error("cloudflared not found; please install cloudflared first");
 
   const url = `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`;
-  const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(45000) });
+  const res = await cliPublicFetch(url, { redirect: "follow", signal: AbortSignal.timeout(45000) });
   if (!res.ok) throw new Error(`Failed to download cloudflared (${res.status})`);
   fs.mkdirSync(path.dirname(localBin), { recursive: true, mode: 0o700 });
   const buf = Buffer.from(await res.arrayBuffer());
@@ -315,6 +325,107 @@ function waitForUrl(child, regex, timeoutMs, providerName) {
 
 export const LOCALHOST_RUN_URL_RE = /https:\/\/(?!(?:admin|www|docs)\.)[a-z0-9.-]+\.(?:lhr\.life|localhost\.run)\b/i;
 
+async function spawnCloudflaredWithFallback({
+  bin,
+  buildArgs,
+  waitRegex,
+  timeoutMs,
+  providerName,
+  tunnelEnv,
+  config = {},
+  onChild = null,
+}) {
+  const detectProxy =
+    typeof config.detectSystemProxy === "function"
+      ? config.detectSystemProxy
+      : (opts) => (hasActiveTunInterface() ? Promise.resolve(null) : detectSystemProxy(opts));
+  const createRelay =
+    typeof config.createEdgeRelay === "function"
+      ? config.createEdgeRelay
+      : createCloudflareEdgeProxyRelay;
+  const spawnFn = typeof config.spawnFn === "function" ? config.spawnFn : spawn;
+
+  const attempt = async ({ protocol, env, useEdgeRelay = false, systemProxy = null }) => {
+    let relay = null;
+    if (useEdgeRelay && systemProxy) {
+      relay = await createRelay(systemProxy);
+    }
+    const edgeArgs = [];
+    if (relay?.edges?.length) {
+      for (const addr of relay.edges) {
+        edgeArgs.push("--edge", addr);
+      }
+    }
+    const child = spawnFn(bin, buildArgs({ protocol, edgeArgs }), {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const closeRelay = () => {
+      if (!relay) return;
+      const current = relay;
+      relay = null;
+      void current.close?.().catch(() => {});
+    };
+    child.once("exit", closeRelay);
+    child.once("error", closeRelay);
+    if (onChild) onChild(child);
+    try {
+      const origin = await waitForUrl(child, waitRegex, timeoutMs, providerName);
+      return {
+        child,
+        origin,
+        stop: () => {
+          try { child.kill(); } catch {}
+          closeRelay();
+        },
+      };
+    } catch (err) {
+      try { child.kill(); } catch {}
+      closeRelay();
+      throw err;
+    }
+  };
+
+  let lastErr = null;
+  try {
+    return await attempt({ protocol: "auto", env: tunnelEnv });
+  } catch (err) {
+    lastErr = err;
+    const msg = String(err?.message || err || "");
+    if (/\b429\b|rate limit/i.test(msg)) throw err;
+  }
+
+  try {
+    return await attempt({ protocol: "http2", env: tunnelEnv });
+  } catch (err) {
+    lastErr = err;
+    const msg = String(err?.message || err || "");
+    if (/\b429\b|rate limit/i.test(msg)) throw err;
+  }
+
+  const systemProxy = await detectProxy({ targetUrl: "https://api.cloudflare.com" });
+  if (!systemProxy) {
+    throw lastErr;
+  }
+
+  const proxyEnv = buildProxyTunnelEnv(systemProxy);
+  try {
+    return await attempt({ protocol: "http2", env: proxyEnv, systemProxy });
+  } catch (err) {
+    lastErr = err;
+    const msg = String(err?.message || err || "");
+    if (/\b429\b|rate limit/i.test(msg)) throw err;
+  }
+
+  return await attempt({
+    protocol: "http2",
+    env: proxyEnv,
+    useEdgeRelay: true,
+    systemProxy,
+  });
+}
+
 async function startSingleProvider(provider, config, port, homeDir) {
   const tunnelEnv = buildCleanTunnelEnv();
   const knownHostsOpt =
@@ -361,14 +472,25 @@ async function startSingleProvider(provider, config, port, homeDir) {
   }
 
   if (provider === "cloudflare_quick") {
-    const bin = await ensureCloudflared(homeDir);
-    const child = spawn(
+    const bin = config.cloudflaredBin || (await ensureCloudflared(homeDir));
+    const res = await spawnCloudflaredWithFallback({
       bin,
-      ["tunnel", "--url", `http://127.0.0.1:${port}`, "--no-autoupdate"],
-      { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-    );
-    const origin = await waitForUrl(child, /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i, 30000, "cloudflare_quick");
-    return { origin, provider, stop: () => { try { child.kill(); } catch {} } };
+      buildArgs: ({ protocol, edgeArgs }) => [
+        "tunnel",
+        "--url",
+        `http://127.0.0.1:${port}`,
+        "--protocol",
+        protocol,
+        ...edgeArgs,
+        "--no-autoupdate",
+      ],
+      waitRegex: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
+      timeoutMs: Number(config.cfTimeoutMs) > 0 ? Number(config.cfTimeoutMs) : 30000,
+      providerName: "cloudflare_quick",
+      tunnelEnv,
+      config,
+    });
+    return { origin: res.origin, provider, stop: res.stop };
   }
 
   if (provider === "cloudflare_auth") {
@@ -400,20 +522,34 @@ async function startSingleProvider(provider, config, port, homeDir) {
     if (!leaseRes.ok) throw leaseRes.error;
     const lease = leaseRes.lease;
     try {
-      const bin = await ensureCloudflared(homeDir);
-      const child = spawn(
+      const bin = config.cloudflaredBin || (await ensureCloudflared(homeDir));
+      const res = await spawnCloudflaredWithFallback({
         bin,
-        ["tunnel", "run", "--no-autoupdate", "--token", config.cfToken],
-        { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-      );
-      lease.renew({ childPid: child.pid, port });
-      child.once("exit", () => lease.release());
-      await waitForUrl(child, /Registered tunnel connection/i, 25000, "cloudflare_auth");
+        buildArgs: ({ protocol, edgeArgs }) => [
+          "tunnel",
+          "--protocol",
+          protocol,
+          ...edgeArgs,
+          "--no-autoupdate",
+          "run",
+          "--token",
+          config.cfToken,
+        ],
+        waitRegex: /Registered tunnel connection/i,
+        timeoutMs: Number(config.cfTimeoutMs) > 0 ? Number(config.cfTimeoutMs) : 25000,
+        providerName: "cloudflare_auth",
+        tunnelEnv,
+        config,
+        onChild: (child) => {
+          lease.renew({ childPid: child.pid, port });
+        },
+      });
+      res.child.once("exit", () => lease.release());
       return {
         origin: `https://${host}`,
         provider,
         stop: () => {
-          try { child.kill(); } catch {}
+          res.stop();
           lease.release();
         },
       };
@@ -602,7 +738,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
       let lastWarmStage = "";
       while (Date.now() < probeDeadline) {
         try {
-          const res = await fetch(`${origin}/health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+          const res = await cliPublicFetch(`${origin}/health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
           await res.body?.cancel?.().catch(() => {});
           if (res.status >= 200 && res.status < 300) break;
         } catch (err) {
