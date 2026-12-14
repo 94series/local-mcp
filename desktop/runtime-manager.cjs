@@ -90,10 +90,18 @@ const {
   writeUpdatePreferences,
 } = require("../src/core/update-state.cjs");
 
+const {
+  buildProxyTunnelEnv,
+  createCloudflareEdgeProxyRelay,
+  createProxyAwareFetch,
+  detectSystemProxy,
+} = require("../src/core/system-proxy.cjs");
+
 const execFileAsync = promisify(execFile);
 const CLOUDFLARE_TUNNEL_PROTOCOL = "auto";
 const CLOUDFLARE_AUTO_PROBE_TIMEOUT_MS = 7000;
 const CLOUDFLARE_PROTOCOL_PREF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CLOUDFLARE_PROXY_PREF_TTL_MS = 24 * 60 * 60 * 1000;
 
 const UPDATE_SOURCES = [
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
@@ -212,6 +220,33 @@ function isCloudflareControlPlaneOrNonProtocolError(err, msg) {
   if (err?.cfTunnelRegistered) return true;
   return /429|限流|cert|凭证|绑定域名|未填写|授权登录|取消授权|already exists|no such host|tunnel list|tunnel create|tunnel route|tunnel not found|tunnel.*deleted|does not exist|unauthorized|invalid tunnel|provided tunnel token|failed to parse credentials|cloudflare api|api error|rate limit/i.test(
     String(msg || "")
+  );
+}
+
+function isCloudflareRateLimitError(msg) {
+  return /\b429\b|限流|rate limit/i.test(String(msg || ""));
+}
+
+function isCloudflareProxyFallbackEligibleError(err, msg) {
+  if (!err && !msg) return false;
+  if (err?.isTunnelLeaseConflict) return false;
+  if (err?.cfTunnelRegistered) return false;
+  const text = String(msg || err?.message || "");
+  if (isCloudflareRateLimitError(text)) return false;
+  if (
+    /绑定域名|未填写|授权登录|取消授权|缺少或无效的隧道凭证|already exists|unauthorized|invalid tunnel|provided tunnel token|failed to parse credentials|tunnel not found|tunnel.*deleted|does not exist|cert\.pem|error\s*(?:code\s*[=:]\s*)?1003\b/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+  return Boolean(
+    err?.cfRetryable ||
+      err?.cfTimeout ||
+      err?.cfQuicFailure ||
+      /超时|timeout|no such host|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|EOF|fetch failed|暂未就绪|quic|udp|dial|提前退出|退出 \(code=|列表失败|创建 Cloudflare 命名隧道失败/i.test(
+        text
+      )
   );
 }
 
@@ -811,9 +846,25 @@ class RuntimeManager extends EventEmitter {
       Number(options.cfProtocolPrefTtlMs) > 0
         ? Number(options.cfProtocolPrefTtlMs)
         : CLOUDFLARE_PROTOCOL_PREF_TTL_MS;
+    this.cfProxyPrefTtlMs =
+      Number(options.cfProxyPrefTtlMs) > 0
+        ? Number(options.cfProxyPrefTtlMs)
+        : CLOUDFLARE_PROXY_PREF_TTL_MS;
     this._uiCopyMod = null;
     this.hasActiveTunInterfaceFn =
       typeof options.hasActiveTunInterface === "function" ? options.hasActiveTunInterface : hasActiveTunInterface;
+    this.resolveElectronProxyFn =
+      typeof options.resolveElectronProxy === "function" ? options.resolveElectronProxy : null;
+    this.electronNetFetchFn =
+      typeof options.electronNetFetch === "function" ? options.electronNetFetch : null;
+    this.detectSystemProxyFn =
+      typeof options.detectSystemProxy === "function" ? options.detectSystemProxy : null;
+    this.createEdgeRelayFn =
+      typeof options.createEdgeRelay === "function" ? options.createEdgeRelay : createCloudflareEdgeProxyRelay;
+    this._publicFetch = createProxyAwareFetch({
+      detectSystemProxy: (opts) => this.detectActiveSystemProxy(opts),
+      electronNetFetch: this.electronNetFetchFn,
+    });
     this._downloadInFlight = null;
     this._downloadSessionSeq = 0;
     this._downloadSessionId = 0;
@@ -4889,6 +4940,11 @@ class RuntimeManager extends EventEmitter {
     this.tunnelChild = child;
     child.once("exit", () => {
       this.trackedTunnelChildren?.delete(child);
+      if (child._cfEdgeRelay) {
+        const relay = child._cfEdgeRelay;
+        child._cfEdgeRelay = null;
+        void relay.close?.().catch(() => {});
+      }
     });
     return child;
   }
@@ -4901,6 +4957,11 @@ class RuntimeManager extends EventEmitter {
     }
     if (this.backendChild === child) {
       this.backendChild = null;
+    }
+    if (child._cfEdgeRelay) {
+      const relay = child._cfEdgeRelay;
+      child._cfEdgeRelay = null;
+      await relay.close?.().catch(() => {});
     }
     const alive = child.pid && child.exitCode == null && child.signalCode == null;
     if (!alive) return;
@@ -5607,6 +5668,31 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  async detectActiveSystemProxy(options = {}) {
+    if (this.detectSystemProxyFn) {
+      try {
+        return await this.detectSystemProxyFn(options);
+      } catch {
+        return null;
+      }
+    }
+    if (this.hasActiveTunInterfaceFn()) {
+      return null;
+    }
+    try {
+      return await detectSystemProxy({
+        ...options,
+        electronResolveProxy: this.resolveElectronProxyFn,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async fetchPublicUrl(input, init = {}) {
+    return await this._publicFetch(input, init);
+  }
+
   async resolveCloudflareZoneInfo({ force = false } = {}) {
     const meta = this.readCloudflareCertMeta();
     if (!meta?.zoneID || !meta?.apiToken) {
@@ -5618,7 +5704,7 @@ class RuntimeManager extends EventEmitter {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);
     try {
-      const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${meta.zoneID}`, {
+      const res = await this.fetchPublicUrl(`https://api.cloudflare.com/client/v4/zones/${meta.zoneID}`, {
         signal: ctrl.signal,
         headers: {
           Authorization: `Bearer ${meta.apiToken}`,
@@ -5681,12 +5767,14 @@ class RuntimeManager extends EventEmitter {
       } catch {}
     }
     this.cancelCloudflareAuth();
+    const sysProxy = await this.detectActiveSystemProxy({ targetUrl: "https://dash.cloudflare.com" });
+    const loginEnv = sysProxy ? buildProxyTunnelEnv(sysProxy) : buildCleanTunnelEnv();
     const startedAt = Date.now();
     return await new Promise((resolve, reject) => {
       let settled = false;
       const child = spawn(cfBin, ["tunnel", "login"], {
         cwd: this.dataDir,
-        env: buildCleanTunnelEnv(),
+        env: loginEnv,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -6110,6 +6198,86 @@ class RuntimeManager extends EventEmitter {
     return this.writeTunnelRuntimeState(next);
   }
 
+  redactProxyUrl(rawUrl) {
+    const text = String(rawUrl || "").trim();
+    if (!text) return "";
+    try {
+      const parsed = new URL(text);
+      if (parsed.username || parsed.password) {
+        parsed.username = "";
+        parsed.password = "";
+      }
+      return parsed.toString().replace(/\/+$/, "");
+    } catch {
+      return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^@\s/]+@/i, "$1");
+    }
+  }
+
+  getPreferredCloudflareProxyMode(proxyInfo, now = Date.now()) {
+    const state = this.readTunnelRuntimeState();
+    const activeProxyUrl = this.redactProxyUrl(proxyInfo?.primaryUrl);
+    if (!state) return "direct";
+    const mode = String(state.preferredCloudflareProxyMode || "").trim().toLowerCase();
+    const savedProxyUrl = this.redactProxyUrl(state.preferredCloudflareProxyUrl);
+    const expiresAt = Number(state.proxyPrefExpiresAt);
+    if (!activeProxyUrl) {
+      if (mode) this.clearCloudflareProxyMode();
+      return "direct";
+    }
+    if (
+      (mode === "control_plane" || mode === "edge_relay") &&
+      savedProxyUrl === activeProxyUrl &&
+      Number.isFinite(expiresAt) &&
+      expiresAt > now
+    ) {
+      return mode;
+    }
+    if (mode) {
+      this.clearCloudflareProxyMode();
+    }
+    return "direct";
+  }
+
+  rememberCloudflareProxyMode(
+    mode,
+    proxyInfo,
+    { reason = "", ttlMs = this.cfProxyPrefTtlMs, now = Date.now() } = {}
+  ) {
+    const activeProxyUrl = this.redactProxyUrl(proxyInfo?.primaryUrl);
+    if ((mode !== "control_plane" && mode !== "edge_relay") || !activeProxyUrl) {
+      this.clearCloudflareProxyMode();
+      return false;
+    }
+    if (!this.tunnelStatePath) return false;
+    const safeTtlMs =
+      Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
+        ? Number(ttlMs)
+        : CLOUDFLARE_PROXY_PREF_TTL_MS;
+    const existing = this.readTunnelRuntimeState() || {};
+    const payload = {
+      ...existing,
+      preferredCloudflareProxyMode: mode,
+      preferredCloudflareProxyUrl: activeProxyUrl,
+      proxyPrefUpdatedAt: now,
+      proxyPrefExpiresAt: now + safeTtlMs,
+      proxyPrefReason: String(reason || ""),
+    };
+    return this.writeTunnelRuntimeState(payload);
+  }
+
+  clearCloudflareProxyMode() {
+    if (!this.tunnelStatePath) return false;
+    const existing = this.readTunnelRuntimeState();
+    if (!existing) return true;
+    const next = { ...existing };
+    delete next.preferredCloudflareProxyMode;
+    delete next.preferredCloudflareProxyUrl;
+    delete next.proxyPrefUpdatedAt;
+    delete next.proxyPrefExpiresAt;
+    delete next.proxyPrefReason;
+    return this.writeTunnelRuntimeState(next);
+  }
+
   async _connectSingleTunnelProvider(candidate, gen, port, secret, verifyDetail = "正在验证公网端到端握手", providerOptions = {}) {
     const isCf = candidate === "cloudflare_auth" || candidate === "cloudflare_quick" || candidate === "cloudflare";
     const autoProbeMs = Math.max(
@@ -6120,7 +6288,12 @@ class RuntimeManager extends EventEmitter {
     const attemptWithProtocol = async (protocol, attemptOpts = {}) => {
       let spawnedChild = null;
       const tunnelStartedAt = Date.now();
-      const useFastAutoProbe = Boolean(isCf && protocol === "auto" && attemptOpts.fastAutoProbe !== false);
+      const effectiveProxyMode = attemptOpts.proxyMode || "direct";
+      const effectiveSystemProxy = attemptOpts.systemProxy || null;
+      const effectiveProtocol = effectiveProxyMode === "edge_relay" ? "http2" : protocol;
+      const useFastAutoProbe = Boolean(
+        isCf && effectiveProtocol === "auto" && attemptOpts.fastAutoProbe !== false
+      );
       const baseTimeoutMs =
         candidate === "cloudflare_auth"
           ? this.cfAuthRegisterTimeoutMs || 25000
@@ -6133,7 +6306,9 @@ class RuntimeManager extends EventEmitter {
       try {
         const origin = await this.spawnTunnelByProvider(candidate, gen, port, {
           ...providerOptions,
-          protocol,
+          protocol: effectiveProtocol,
+          ...(effectiveProxyMode !== "direct" ? { proxyMode: effectiveProxyMode } : {}),
+          ...(effectiveSystemProxy ? { systemProxy: effectiveSystemProxy } : {}),
           ...(registerTimeoutMs ? { registerTimeoutMs } : {}),
           onChild: (c) => {
             spawnedChild = c;
@@ -6166,6 +6341,7 @@ class RuntimeManager extends EventEmitter {
       } catch (err) {
         err.cfTunnelRegistered = Boolean(err.cfTunnelRegistered || spawnedChild?._tunnelRegistered);
         err.cfQuicFailure = Boolean(err.cfQuicFailure || spawnedChild?._cfQuicFailure);
+        err.cfProxyMode = effectiveProxyMode;
         if (spawnedChild?._cfEnteredTunnelRun && !err.cfControlPlaneError) {
           err.cfEnteredTunnelRun = true;
         }
@@ -6178,63 +6354,185 @@ class RuntimeManager extends EventEmitter {
       return await attemptWithProtocol(CLOUDFLARE_TUNNEL_PROTOCOL);
     }
 
+    const systemProxy = await this.detectActiveSystemProxy({ targetUrl: "https://api.cloudflare.com" });
     const preferredProtocol = this.getPreferredCloudflareProtocol();
     const initialProtocol = preferredProtocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
     if (initialProtocol === "http2") {
       this.writeAppLog("info", `Cloudflare ${candidate} using remembered http2 protocol preference`);
     }
 
-    try {
-      const origin = await attemptWithProtocol(initialProtocol, {
-        fastAutoProbe: initialProtocol === "auto",
-      });
-      if (initialProtocol === "auto" && origin) {
-        const curState = this.readTunnelRuntimeState();
-        if (curState?.preferredCloudflareProtocol) {
-          this.clearCloudflareProtocolPreference();
+    const rememberedProxyMode = this.getPreferredCloudflareProxyMode(systemProxy);
+    if (rememberedProxyMode !== "direct" && systemProxy) {
+      this.writeAppLog(
+        "info",
+        `Cloudflare ${candidate} using remembered system proxy mode (${rememberedProxyMode} via ${this.redactProxyUrl(systemProxy.primaryUrl)})`
+      );
+      try {
+        return await attemptWithProtocol(
+          rememberedProxyMode === "edge_relay" ? "http2" : initialProtocol,
+          {
+            proxyMode: rememberedProxyMode,
+            systemProxy,
+            fastAutoProbe: rememberedProxyMode !== "edge_relay" && initialProtocol === "auto",
+          }
+        );
+      } catch (rememberedErr) {
+        const rememberedMsg = String(rememberedErr instanceof Error ? rememberedErr.message : rememberedErr || "");
+        if (
+          this.generation !== gen ||
+          rememberedErr?.isTunnelLeaseConflict ||
+          isCloudflareRateLimitError(rememberedMsg)
+        ) {
+          throw rememberedErr;
         }
-      }
-      return origin;
-    } catch (err) {
-      const msg = String(err instanceof Error ? err.message : err || "");
-      const isNonProtocolError = isCloudflareControlPlaneOrNonProtocolError(err, msg);
-
-      if (initialProtocol === "http2") {
-        if (this.generation !== gen || isNonProtocolError) {
-          throw err;
-        }
-        this.clearCloudflareProtocolPreference();
+        this.clearCloudflareProxyMode();
         this.writeAppLog(
           "warn",
-          `Cloudflare ${candidate} failed on remembered http2 protocol (${msg}); cleared http2 preference and falling back to auto`
+          `Cloudflare ${candidate} failed on remembered proxy mode ${rememberedProxyMode} (${rememberedMsg}); cleared preference and retrying standard path`
         );
-        return await attemptWithProtocol("auto", { fastAutoProbe: false });
+      }
+    }
+
+    const runDirectProtocolChain = async () => {
+      try {
+        const origin = await attemptWithProtocol(initialProtocol, {
+          fastAutoProbe: initialProtocol === "auto",
+          ...(systemProxy ? { systemProxy } : {}),
+        });
+        if (initialProtocol === "auto" && origin) {
+          const curState = this.readTunnelRuntimeState();
+          if (curState?.preferredCloudflareProtocol) {
+            this.clearCloudflareProtocolPreference();
+          }
+        }
+        return origin;
+      } catch (err) {
+        const msg = String(err instanceof Error ? err.message : err || "");
+        const isNonProtocolError = isCloudflareControlPlaneOrNonProtocolError(err, msg);
+
+        if (initialProtocol === "http2") {
+          if (this.generation !== gen || isNonProtocolError) {
+            throw err;
+          }
+          this.clearCloudflareProtocolPreference();
+          this.writeAppLog(
+            "warn",
+            `Cloudflare ${candidate} failed on remembered http2 protocol (${msg}); cleared http2 preference and falling back to auto`
+          );
+          return await attemptWithProtocol("auto", {
+            fastAutoProbe: false,
+            ...(systemProxy ? { systemProxy } : {}),
+          });
+        }
+
+        const shouldFallbackHttp2 =
+          CLOUDFLARE_TUNNEL_PROTOCOL === "auto" &&
+          this.generation === gen &&
+          !err?.cfTunnelRegistered &&
+          !isNonProtocolError &&
+          (Boolean(err?.cfQuicFailure) || Boolean(err?.cfTimeout) || /注册超时|暂未就绪|quic|timeout|udp/i.test(msg));
+        if (!shouldFallbackHttp2) {
+          throw err;
+        }
+        this.writeAppLog(
+          "warn",
+          `Cloudflare ${candidate} stalled on auto protocol before registration (${msg}); retrying with http2`
+        );
+        const origin = await attemptWithProtocol("http2", {
+          ...(systemProxy ? { systemProxy } : {}),
+        });
+        if (origin && this.generation === gen) {
+          this.rememberCloudflareProtocolPreference("http2", {
+            reason: `auto_quic_fallback:${candidate}`,
+          });
+          this.writeAppLog(
+            "info",
+            `Remembered Cloudflare http2 protocol preference after pre-registration fallback succeeded (${candidate})`
+          );
+        }
+        return origin;
+      }
+    };
+
+    try {
+      return await runDirectProtocolChain();
+    } catch (directErr) {
+      const directMsg = String(directErr instanceof Error ? directErr.message : directErr || "");
+      if (
+        this.generation !== gen ||
+        !systemProxy ||
+        !isCloudflareProxyFallbackEligibleError(directErr, directMsg)
+      ) {
+        throw directErr;
       }
 
-      const shouldFallbackHttp2 =
-        CLOUDFLARE_TUNNEL_PROTOCOL === "auto" &&
-        this.generation === gen &&
-        !err?.cfTunnelRegistered &&
-        !isNonProtocolError &&
-        (Boolean(err?.cfQuicFailure) || Boolean(err?.cfTimeout) || /注册超时|暂未就绪|quic|timeout|udp/i.test(msg));
-      if (!shouldFallbackHttp2) {
-        throw err;
+      // If cloudflare_auth control plane already ran with systemProxy and still failed, don't duplicate list/create calls.
+      if (directErr?.cfControlPlaneError && directErr?.cfUsedControlPlaneProxy) {
+        throw directErr;
       }
-      this.writeAppLog(
-        "warn",
-        `Cloudflare ${candidate} stalled on auto protocol before registration (${msg}); retrying with http2`
-      );
-      const origin = await attemptWithProtocol("http2");
-      if (origin && this.generation === gen) {
-        this.rememberCloudflareProtocolPreference("http2", {
-          reason: `auto_quic_fallback:${candidate}`,
-        });
+
+      let lastProxyErr = directErr;
+
+      // Stage A: proxy control-plane API calls while letting cloudflared dial edge directly (useful when 443 is blocked but 7844 direct works).
+      if (candidate !== "cloudflare_auth" && !directErr?.cfUsedControlPlaneProxy) {
+        const controlProto = directErr?.cfQuicFailure ? "http2" : initialProtocol;
         this.writeAppLog(
-          "info",
-          `Remembered Cloudflare http2 protocol preference after pre-registration fallback succeeded (${candidate})`
+          "warn",
+          `Cloudflare ${candidate} failed directly (${directMsg}); retrying with system proxy control-plane (${this.redactProxyUrl(systemProxy.primaryUrl)}, protocol=${controlProto})`
         );
+        try {
+          const origin = await attemptWithProtocol(controlProto, {
+            proxyMode: "control_plane",
+            systemProxy,
+            fastAutoProbe: controlProto === "auto",
+          });
+          if (origin && this.generation === gen) {
+            this.rememberCloudflareProxyMode("control_plane", systemProxy, {
+              reason: `system_proxy_control_plane:${candidate}`,
+            });
+          }
+          return origin;
+        } catch (cpErr) {
+          lastProxyErr = cpErr;
+          const cpMsg = String(cpErr instanceof Error ? cpErr.message : cpErr || "");
+          if (
+            this.generation !== gen ||
+            !isCloudflareProxyFallbackEligibleError(cpErr, cpMsg)
+          ) {
+            throw cpErr;
+          }
+        }
       }
-      return origin;
+
+      // Stage B: proxy both control-plane AND edge connections via local TCP CONNECT/SOCKS5 relay (--edge + --protocol http2).
+      if (!lastProxyErr?.cfControlPlaneError) {
+        const lastMsg = String(lastProxyErr instanceof Error ? lastProxyErr.message : lastProxyErr || "");
+        this.writeAppLog(
+          "warn",
+          `Cloudflare ${candidate} edge connection failed directly (${lastMsg}); retrying via local system-proxy edge relay (${this.redactProxyUrl(systemProxy.primaryUrl)})`
+        );
+        try {
+          const origin = await attemptWithProtocol("http2", {
+            proxyMode: "edge_relay",
+            systemProxy,
+            fastAutoProbe: false,
+          });
+          if (origin && this.generation === gen) {
+            this.rememberCloudflareProxyMode("edge_relay", systemProxy, {
+              reason: `system_proxy_edge_relay:${candidate}`,
+            });
+          }
+          return origin;
+        } catch (relayErr) {
+          this.writeAppLog(
+            "warn",
+            `Cloudflare ${candidate} system-proxy edge relay failed: ${relayErr?.message || relayErr}`
+          );
+          throw directErr;
+        }
+      }
+
+      throw lastProxyErr;
     }
   }
 
@@ -7210,11 +7508,19 @@ class RuntimeManager extends EventEmitter {
   }
 
   async spawnCloudflareAuthTunnel(gen, port, options = {}) {
-    const protocol = options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
+    const proxyMode = options.proxyMode || "direct";
+    const systemProxy =
+      options.systemProxy !== undefined
+        ? options.systemProxy
+        : await this.detectActiveSystemProxy({ targetUrl: "https://api.cloudflare.com" });
+    const useEdgeRelay = Boolean(systemProxy && proxyMode === "edge_relay");
+    const useControlPlaneProxy = Boolean(systemProxy);
+    const protocol = useEdgeRelay || options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
     const markControlPlaneError = (err) => {
       const wrapped = err instanceof Error ? err : new Error(String(err || "Cloudflare 控制面准备失败"));
       wrapped.cfControlPlaneError = true;
       wrapped.cfEnteredTunnelRun = false;
+      wrapped.cfUsedControlPlaneProxy = useControlPlaneProxy;
       return wrapped;
     };
 
@@ -7243,7 +7549,7 @@ class RuntimeManager extends EventEmitter {
     const cfDir = this.cfConfigDir || path.join(os.homedir(), ".cloudflared");
     const isActiveTunnel = (t) => Boolean(t?.id) && (!t.deleted_at || String(t.deleted_at).startsWith("0001-01-01"));
     const hasLocalCred = (id) => Boolean(id) && this.isValidCloudflareCredentialsFile(path.join(cfDir, `${id}.json`), id);
-    const cfEnv = buildCleanTunnelEnv();
+    const cfEnv = useControlPlaneProxy ? buildProxyTunnelEnv(systemProxy) : buildCleanTunnelEnv();
 
     let tunnelId = "";
     let credFile = "";
@@ -7273,9 +7579,14 @@ class RuntimeManager extends EventEmitter {
           timeout: 12000,
           windowsHide: true,
         });
-        const rawOut = String(stdout || "");
-        const arrIdx = rawOut.indexOf("[");
-        const parsed = arrIdx >= 0 ? JSON.parse(rawOut.slice(arrIdx)) : null;
+        const rawOut = String(stdout || "").trim();
+        let parsed = null;
+        if (rawOut === "null" || /(?:^|\r?\n)null$/.test(rawOut)) {
+          parsed = [];
+        } else {
+          const arrIdx = rawOut.indexOf("[");
+          parsed = arrIdx >= 0 ? JSON.parse(rawOut.slice(arrIdx)) : null;
+        }
         if (!Array.isArray(parsed)) {
           throw new Error("Cloudflare tunnel list 返回格式无效");
         }
@@ -7422,6 +7733,28 @@ class RuntimeManager extends EventEmitter {
     const registerTimeoutMs =
       Number(options.registerTimeoutMs) > 0 ? Number(options.registerTimeoutMs) : defaultRegisterTimeoutMs;
 
+    let edgeRelay = null;
+    if (useEdgeRelay) {
+      edgeRelay = await this.createEdgeRelayFn(systemProxy, {
+        onError: (err, target) => {
+          this.writeAppLog(
+            "warn",
+            `Cloudflare edge proxy relay error (${target?.host || "edge"}:${target?.port || 7844}): ${err?.message || err}`
+          );
+        },
+      });
+      if (this.generation !== gen) {
+        await edgeRelay.close?.().catch(() => {});
+        return "";
+      }
+    }
+    const edgeArgs = [];
+    if (edgeRelay?.edges?.length) {
+      for (const edgeAddr of edgeRelay.edges) {
+        edgeArgs.push("--edge", edgeAddr);
+      }
+    }
+
     const runTunnelProcess = () =>
       new Promise((resolve, reject) => {
         let settled = false;
@@ -7443,7 +7776,18 @@ class RuntimeManager extends EventEmitter {
 
         child = spawn(
           cfBin,
-          ["tunnel", "--config", cfgPath, "--protocol", protocol, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`, "run"],
+          [
+            "tunnel",
+            "--config",
+            cfgPath,
+            "--protocol",
+            protocol,
+            ...edgeArgs,
+            "--no-autoupdate",
+            "--metrics",
+            `127.0.0.1:${metricsPort}`,
+            "run",
+          ],
           {
             cwd: this.dataDir,
             env: cfEnv,
@@ -7452,6 +7796,8 @@ class RuntimeManager extends EventEmitter {
           }
         );
         child._cfProtocol = protocol;
+        child._cfProxyMode = useEdgeRelay ? "edge_relay" : useControlPlaneProxy ? "control_plane" : "direct";
+        child._cfEdgeRelay = edgeRelay;
         child._cfQuicFailure = false;
         child._cfEnteredTunnelRun = true;
         child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
@@ -7498,6 +7844,11 @@ class RuntimeManager extends EventEmitter {
         });
 
         child.once("error", (err) => {
+          if (child?._cfEdgeRelay) {
+            const relay = child._cfEdgeRelay;
+            child._cfEdgeRelay = null;
+            void relay.close?.().catch(() => {});
+          }
           if (!settled) {
             settled = true;
             clearTimeout(timer);
@@ -7638,7 +7989,11 @@ class RuntimeManager extends EventEmitter {
   }
 
   async spawnQuickTunnelAndWaitOrigin(gen, port, options = {}) {
-    const protocol = options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
+    const proxyMode = options.proxyMode || "direct";
+    const systemProxy = options.systemProxy || null;
+    const useProxyEnv = Boolean(systemProxy && (proxyMode === "control_plane" || proxyMode === "edge_relay"));
+    const useEdgeRelay = Boolean(systemProxy && proxyMode === "edge_relay");
+    const protocol = useEdgeRelay || options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
     const cfBin = this.resolveCloudflaredBinary();
     const localUrl = `http://127.0.0.1:${port}`;
     let metricsPort = 0;
@@ -7651,6 +8006,29 @@ class RuntimeManager extends EventEmitter {
       throw wrapped;
     }
     if (this.generation !== gen) return "";
+
+    let edgeRelay = null;
+    if (useEdgeRelay) {
+      edgeRelay = await this.createEdgeRelayFn(systemProxy, {
+        onError: (err, target) => {
+          this.writeAppLog(
+            "warn",
+            `Cloudflare quick edge proxy relay error (${target?.host || "edge"}:${target?.port || 7844}): ${err?.message || err}`
+          );
+        },
+      });
+      if (this.generation !== gen) {
+        await edgeRelay.close?.().catch(() => {});
+        return "";
+      }
+    }
+    const edgeArgs = [];
+    if (edgeRelay?.edges?.length) {
+      for (const edgeAddr of edgeRelay.edges) {
+        edgeArgs.push("--edge", edgeAddr);
+      }
+    }
+    const cfEnv = useProxyEnv ? buildProxyTunnelEnv(systemProxy) : buildCleanTunnelEnv();
 
     const defaultRegisterTimeoutMs =
       protocol === "auto"
@@ -7679,15 +8057,27 @@ class RuntimeManager extends EventEmitter {
 
       child = spawn(
         cfBin,
-        ["tunnel", "--url", localUrl, "--protocol", protocol, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`],
+        [
+          "tunnel",
+          "--url",
+          localUrl,
+          "--protocol",
+          protocol,
+          ...edgeArgs,
+          "--no-autoupdate",
+          "--metrics",
+          `127.0.0.1:${metricsPort}`,
+        ],
         {
           cwd: this.dataDir,
-          env: buildCleanTunnelEnv(),
+          env: cfEnv,
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         }
       );
       child._cfProtocol = protocol;
+      child._cfProxyMode = useEdgeRelay ? "edge_relay" : useProxyEnv ? "control_plane" : "direct";
+      child._cfEdgeRelay = edgeRelay;
       child._cfQuicFailure = false;
       child._cfEnteredTunnelRun = true;
       child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
@@ -7718,6 +8108,11 @@ class RuntimeManager extends EventEmitter {
       });
 
       child.once("error", (err) => {
+        if (child?._cfEdgeRelay) {
+          const relay = child._cfEdgeRelay;
+          child._cfEdgeRelay = null;
+          void relay.close?.().catch(() => {});
+        }
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -7897,7 +8292,7 @@ class RuntimeManager extends EventEmitter {
     const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
     try {
-      const res = await fetch(`${cleanOrigin}/health`, {
+      const res = await this.fetchPublicUrl(`${cleanOrigin}/health`, {
         method: "GET",
         headers: {
           accept: "application/json",
@@ -8357,7 +8752,7 @@ class RuntimeManager extends EventEmitter {
         const transport = new transportMod.StreamableHTTPClientTransport(urlObj, {
           requestInit: { headers: { "x-secret-key": secret } },
           fetch: (input, init) =>
-            fetch(input, {
+            this.fetchPublicUrl(input, {
               ...init,
               signal: AbortSignal.any([
                 ...(init?.signal ? [init.signal] : []),

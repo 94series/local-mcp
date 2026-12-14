@@ -9,6 +9,7 @@ const {
   dialog,
   ipcMain,
   Menu,
+  net,
   Notification,
   nativeImage,
   nativeTheme,
@@ -167,7 +168,7 @@ function findZeroDepLkgBackup({
 } = {}) {
   if (platform === "win32") {
     const rawExec = String(execPath || "");
-    const pathMod = rawExec.includes("\\") ? path.win32 : path;
+    const pathMod = rawExec.includes("\\") ? path.win32 : rawExec.startsWith("/") ? path.posix : path;
     const installDir = pathMod.dirname(rawExec);
     if (!installDir) return "";
     const candidates = [];
@@ -1225,6 +1226,12 @@ async function showBootRecoveryWindow({ stage = "bootError", error = null } = {}
   bootRecoveryWindowActive = true;
 
   const dataDir = resolveEarlyRecoveryDataDir();
+  try {
+    if (dataDir && app && typeof app.setPath === "function" && !app.isReady?.()) {
+      fs.mkdirSync(dataDir, { recursive: true });
+      app.setPath("userData", dataDir);
+    }
+  } catch {}
   const version = readEarlyRecoveryAppVersion();
   const locale = detectBootRecoveryLocale(dataDir);
   const classified = classifyBootFatalError(error, locale);
@@ -1911,6 +1918,14 @@ class McpDesktopApplication {
       mode: paths.mode,
       instanceId: FIXED_INSTANCE_ID,
       isIsolatedInstance: Boolean(FIXED_INSTANCE_ID || FIXED_DATA_DIR_OVERRIDE),
+      resolveElectronProxy:
+        session?.defaultSession && typeof session.defaultSession.resolveProxy === "function"
+          ? (targetUrl) => session.defaultSession.resolveProxy(targetUrl)
+          : null,
+      electronNetFetch:
+        net && typeof net.fetch === "function"
+          ? (input, init) => (app?.isReady?.() ? net.fetch(input, init) : fetch(input, init))
+          : null,
     });
     this.runtime.setPerformanceContext(STARTUP_PERF.hardwareProfile);
     activeRuntimeForErrors = this.runtime;

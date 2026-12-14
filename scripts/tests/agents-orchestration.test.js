@@ -1172,6 +1172,7 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
     homeDir: dir,
     env: { DEEPSEEK_API_KEY: "sk-test-dsh-fixture" },
     serverUrls: [serverUrl],
+    cuaClient: { callTool: async () => ({ content: [{ text: "[]" }] }) },
     spawnCli: (opts) => {
       spawnCalls.push(opts);
       return { pid: process.pid };
