@@ -356,18 +356,27 @@ with sync_playwright() as p:
             const panel = document.querySelector('.hg-connect-panel');
             const hatch = panel.querySelector('.hg-hatch');
             const trig = document.querySelector('[data-peer-manager-trigger="true"]');
+            const wb = document.querySelector('[data-remote-workbench-trigger="true"]');
             const groupTrig = document.querySelector('[data-group-mesh-trigger="true"]');
             const bar = document.querySelector('.win-dragbar');
             const pb = panel.getBoundingClientRect();
             const hb = hatch.getBoundingClientRect();
             const tb = trig.getBoundingClientRect();
+            const wbb = wb ? wb.getBoundingClientRect() : null;
             const gb = groupTrig ? groupTrig.getBoundingClientRect() : null;
             const bb = bar ? bar.getBoundingClientRect() : null;
+            const trigSpan = trig.querySelector('span:last-child');
             return {
                 panelH: pb.height,
                 hatchH: hb.height,
+                trigW: tb.width,
                 trigH: tb.height,
+                trigLeft: tb.left,
                 trigRight: tb.right,
+                trigTextClipped: Boolean(trigSpan && trigSpan.scrollWidth > trigSpan.clientWidth + 1),
+                wbW: wbb ? wbb.width : 0,
+                wbLeft: wbb ? wbb.left : 0,
+                wbRight: wbb ? wbb.right : 0,
                 hatchRight: hb.right,
                 hatchOverflow: hatch.scrollWidth - hatch.clientWidth,
                 hasGroupInBar: Boolean(gb && bb && gb.left >= bb.left && gb.right <= bb.right),
@@ -375,6 +384,12 @@ with sync_playwright() as p:
         }
         """)
         assert abs(base_metrics["trigH"] - 32.0) <= 1.0, f"[{lang_code}] trigger height expected ~32px, got {base_metrics}"
+        assert abs(base_metrics["trigW"] - 128.0) <= 1.0, f"[{lang_code}] trigger width expected 2U=128px, got {base_metrics}"
+        assert not base_metrics["trigTextClipped"], f"[{lang_code}] peer trigger text clipped inside 128px: {base_metrics}"
+        if base_metrics["wbW"] > 0:
+            assert abs(base_metrics["wbW"] - 128.0) <= 1.0, f"[{lang_code}] workbench btn expected 2U=128px, got {base_metrics}"
+            assert abs(base_metrics["trigLeft"] - base_metrics["wbLeft"]) <= 1.0, f"[{lang_code}] peer trigger & workbench left edges misaligned: {base_metrics}"
+            assert abs(base_metrics["trigRight"] - base_metrics["wbRight"]) <= 1.0, f"[{lang_code}] peer trigger & workbench right edges misaligned: {base_metrics}"
         assert base_metrics["trigRight"] <= base_metrics["hatchRight"] - 10.0, f"[{lang_code}] peer trigger clipped at right edge of .hg-hatch: {base_metrics}"
         assert base_metrics["hatchOverflow"] <= 1.0, f"[{lang_code}] .hg-hatch overflowed horizontally: {base_metrics}"
         assert base_metrics["hasGroupInBar"], f"[{lang_code}] group trigger must fit cleanly in topbar: {base_metrics}"

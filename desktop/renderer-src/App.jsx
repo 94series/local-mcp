@@ -3641,7 +3641,7 @@ export default function App() {
                   </div>
 
                   <div className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
-                    <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+                    <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-[var(--hg-connect-pad-x)]">
                       <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
                         <span className="shrink-0 font-mono text-[13px] text-muted-foreground">01 //</span>
                         <span className="truncate text-[14px] font-semibold text-foreground">
@@ -3674,17 +3674,19 @@ export default function App() {
                                   String(linkedPeers.length)
                                 );
                           return (
-                            <button
+                            <Button
                               type="button"
+                              variant="outline"
+                              size="sm"
                               data-peer-manager-trigger="true"
                               onClick={() => setPeerModalOpen(true)}
-                              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-border bg-background/85 px-2.5 text-[13px] font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-accent"
+                              className="h-8 w-[128px] shrink-0 justify-center gap-1.5 whitespace-nowrap bg-background/85 px-1.5 text-[13px] font-medium"
                             >
                               {linkedPeers.length === 0 ? (
                                 <MonitorSmartphone
                                   size={ICON_SIZE.sm}
                                   strokeWidth={ICON_STROKE}
-                                  className={`${ICON_CLS.sm} text-muted-foreground`}
+                                  className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`}
                                 />
                               ) : (
                                 <span
@@ -3694,8 +3696,8 @@ export default function App() {
                                   }`}
                                 />
                               )}
-                              <span>{label}</span>
-                            </button>
+                              <span className="truncate">{label}</span>
+                            </Button>
                           );
                         })()}
                       </div>
@@ -4242,8 +4244,9 @@ export default function App() {
                               type="button"
                               variant="outline"
                               size="sm"
+                              data-remote-workbench-trigger="true"
                               disabled={state.phase !== "connected"}
-                              className="shrink-0 gap-1.5 font-medium"
+                              className="h-8 w-[128px] shrink-0 justify-center gap-1.5 px-1.5 font-medium"
                               onClick={() => {
                                 if (local && remoteChatUrl) {
                                   void api.invoke("openExternalUrl", { url: remoteChatUrl });
