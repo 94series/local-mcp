@@ -158,7 +158,19 @@ function restartInstalledDesktopApp(targetAppDir) {
     );
     execFileSync(
       "schtasks.exe",
-      ["/Create", "/TN", taskName, "/TR", `"${exePath}" --show-window --reconnect-once`, "/SC", "ONCE", "/ST", "23:59", "/F", "/IT"],
+      [
+        "/Create",
+        "/TN",
+        taskName,
+        "/TR",
+        `cmd.exe /c start "" /NORMAL "${exePath}" --show-window --reconnect-once`,
+        "/SC",
+        "ONCE",
+        "/ST",
+        "23:59",
+        "/F",
+        "/IT",
+      ],
       { stdio: "ignore", windowsHide: true }
     );
     try {
