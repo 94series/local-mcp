@@ -48,7 +48,7 @@ export function renderRoomScopeBarMarkup({ scope = "all", roomCount = 0, copy = 
                 aria-label="${esc(c.templatesTitle || "Bot Templates")}"
               >${icons.layers || ""}<span>${esc(c.templatesBtn || "Templates")}</span></button>
             </div>`
-          : ""
+          : `<div class="room-scope-actions is-placeholder" aria-hidden="true"></div>`
       }
     </div>
   `;

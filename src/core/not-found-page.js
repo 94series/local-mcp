@@ -315,7 +315,6 @@ export function renderNotFoundPageHtml({
     .lang-opt[aria-checked="true"] {
       background: var(--card);
       color: var(--fg);
-      font-weight: 600;
     }
     .ctl-btn {
       appearance: none;

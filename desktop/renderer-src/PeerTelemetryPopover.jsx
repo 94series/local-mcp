@@ -250,9 +250,9 @@ export function PeerTelemetryPopover({
                 type="button"
                 data-peer-telemetry-tab={p.deviceId}
                 onClick={() => setSelectedId(p.deviceId)}
-                className={`inline-flex h-7 max-w-[126px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[2px] border px-2 text-[13px] transition-colors ${
+                className={`inline-flex h-7 max-w-[126px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[2px] border px-2 text-[13px] font-medium transition-colors ${
                   active
-                    ? "border-primary bg-primary/12 font-medium text-foreground"
+                    ? "border-primary bg-primary/12 text-foreground"
                     : "border-transparent bg-transparent text-muted-foreground hover:border-border hover:text-foreground"
                 }`}
               >
@@ -265,7 +265,7 @@ export function PeerTelemetryPopover({
       )}
 
       {/* UU Remote style header: signal bars + 网络延时：X ms + uptime */}
-      <div className="flex items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
+      <div className="flex min-h-[40px] items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <PeerSignalBars online={isOnline} rttMs={rttMs} />
           <span className="shrink-0 text-[13px] font-medium text-foreground">

@@ -141,7 +141,12 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
-      <div className="flex max-h-[84vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[3px] border border-border bg-card text-foreground shadow-xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        data-group-mesh-modal="true"
+        className="flex h-[min(560px,84vh)] max-h-[84vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[3px] border border-border bg-card text-foreground shadow-xl"
+      >
         <div className="hg-hatch flex h-11 shrink-0 items-center justify-between border-b border-border px-4">
           <div className="flex items-center gap-2 font-mono text-[13px] font-semibold">
             <span>[ GROUP MESH ]</span>
@@ -186,10 +191,11 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
               <button
                 key={item.id}
                 type="button"
+                data-group-mesh-tab={item.id}
                 onClick={() => setTab(item.id)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] border px-3 text-[13px] font-medium transition-colors ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] border px-3 text-[13px] font-medium tabular-nums transition-colors ${
                   active
-                    ? "border-[#dfb053] bg-[#dfb053] text-[#16130d] font-semibold"
+                    ? "border-[#dfb053] bg-[#dfb053] text-[#16130d]"
                     : "border-border bg-background text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -200,7 +206,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
           })}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-4">
           {loading && !policy && questions.length === 0 && templates.length === 0 ? (
             <div className="py-8 text-center text-[13px] text-muted-foreground">...</div>
           ) : tab === "ask" ? (
@@ -217,7 +223,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                     <div
                       key={q.id}
                       className={`flex flex-col gap-2 rounded-[3px] border p-3 ${
-                        isPending ? "border-l-[3px] border-border border-l-[#dfb053] bg-background" : "border-border bg-muted/30 opacity-80"
+                        isPending ? "border-border bg-background shadow-[inset_3px_0_0_#dfb053]" : "border-border bg-muted/30 opacity-80"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 text-[13px]">
@@ -243,7 +249,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                                     onClick={() => toggleOption(q, opt)}
                                     className={`h-8 rounded-[2px] border px-2.5 text-[13px] font-medium ${
                                       active
-                                        ? "border-[#dfb053] bg-[#dfb053] text-[#16130d] font-semibold"
+                                        ? "border-[#dfb053] bg-[#dfb053] text-[#16130d]"
                                         : "border-border bg-card text-foreground hover:border-foreground/40"
                                     }`}
                                   >

@@ -993,6 +993,7 @@ button {
 .combo-list {
   max-height: 260px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   padding: 4px;
   display: flex;
@@ -1160,6 +1161,7 @@ button {
 .session-list {
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
@@ -1590,6 +1592,7 @@ button {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
   overflow-anchor: none;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -3466,7 +3469,6 @@ html.dark .sh-bool {
   background: var(--gold-soft);
   border-color: var(--gold);
   color: var(--fg);
-  font-weight: 600;
 }
 
 .composer-model-btn {
@@ -3602,6 +3604,7 @@ html.dark .sh-bool {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
+  scrollbar-gutter: stable;
   padding: 6px;
 }
 
@@ -3678,7 +3681,6 @@ html.dark .sh-bool {
   background: var(--gold-soft);
   border-color: var(--gold);
   color: var(--fg);
-  font-weight: 600;
 }
 
 .composer-preset-list {
@@ -3741,7 +3743,7 @@ html.dark .sh-bool {
 }
 
 .composer-cap-btn.is-active .composer-cap-head {
-  font-weight: 600;
+  color: var(--fg);
 }
 
 .composer-cap-head > span {
@@ -3864,7 +3866,6 @@ html.dark .sh-bool {
   background: var(--gold-soft);
   border-color: var(--gold);
   color: var(--fg);
-  font-weight: 600;
 }
 
 .right-pane-body {
@@ -4229,6 +4230,7 @@ html.dark .sh-bool {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
 
@@ -5199,6 +5201,14 @@ html:not(.dark) .wb-image-checker {
   overscroll-behavior: contain;
 }
 
+.create-modal-card {
+  height: 520px;
+}
+
+.perms-modal-card {
+  height: 540px;
+}
+
 .modal-head {
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
@@ -5241,8 +5251,11 @@ html:not(.dark) .wb-image-checker {
 }
 
 .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 16px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
@@ -6405,7 +6418,9 @@ html:not(.dark) .wb-image-checker {
 
 /* Language Segmented Switcher */
 .lang-seg {
-  display: inline-flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   align-items: center;
   border: 1px solid var(--border-strong);
   border-radius: 2px;
@@ -6424,6 +6439,7 @@ html:not(.dark) .wb-image-checker {
   font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 500;
+  text-align: center;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -6431,7 +6447,6 @@ html:not(.dark) .wb-image-checker {
 .lang-seg-btn.is-active {
   background: var(--gold);
   color: var(--gold-ink);
-  font-weight: 600;
 }
 
 @media (hover: hover) {
@@ -6495,7 +6510,6 @@ html:not(.dark) .wb-image-checker {
 .view-switch-btn.is-active {
   background: var(--gold-soft);
   color: var(--fg);
-  font-weight: 600;
 }
 
 .project-section {
@@ -7605,6 +7619,13 @@ html:not(.dark) .wb-image-checker {
 /* Quota Panel & Mobile Drawer */
 .quota-modal-card {
   max-width: min(720px, calc(100vw - 24px));
+  height: 640px;
+}
+
+.quota-refresh-btn {
+  min-width: 108px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .quota-grid {
@@ -8466,6 +8487,7 @@ html:not(.dark) .wb-image-checker {
   border-radius: 2px;
   border: 1px solid var(--border);
   background: transparent;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 13px;
@@ -8559,7 +8581,7 @@ html:not(.dark) .wb-image-checker {
   top: calc(100% + 6px);
   right: 0;
   min-width: 232px;
-  width: max-content;
+  width: 256px;
   max-width: calc(100vw - 20px);
   padding: 10px;
   border-radius: 2px;
@@ -8704,12 +8726,15 @@ html:not(.dark) .wb-image-checker {
 .topbar .topbar-more-probe-btn,
 .rtt-popover-foot .rtt-popover-probe-btn {
   height: 28px;
+  min-width: 72px;
+  justify-content: center;
   padding: 0 8px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
   font-size: 13px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
@@ -9184,6 +9209,7 @@ html:not(.dark) .wb-image-checker {
   flex-direction: column;
   max-height: 260px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 4px;
   gap: 2px;
 }
@@ -9274,6 +9300,7 @@ html:not(.dark) .wb-image-checker {
 
 .peer-modal-card {
   max-width: min(580px, calc(100vw - 24px));
+  height: 580px;
 }
 
 .peer-section {
@@ -9409,13 +9436,13 @@ html:not(.dark) .wb-image-checker {
   background: transparent;
   color: var(--muted);
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .peer-perm-btn.is-active {
   background: var(--fg);
   color: var(--bg);
-  font-weight: 600;
 }
 
 .peer-join-row {
@@ -9485,7 +9512,6 @@ html:not(.dark) .wb-image-checker {
 .room-scope-btn.is-active {
   background: var(--gold);
   color: var(--gold-ink);
-  font-weight: 600;
 }
 
 .room-scope-btn.is-reserved {
@@ -9503,6 +9529,12 @@ html:not(.dark) .wb-image-checker {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+.room-scope-actions.is-placeholder {
+  height: 32px;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .room-scope-act-btn {
@@ -9940,12 +9972,13 @@ html:not(.dark) .wb-image-checker {
 .room-modal-card {
   width: min(520px, calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
-  overflow-y: auto;
+  overflow: hidden;
   border-radius: 3px;
 }
 
 .room-modal-wide {
   width: min(680px, calc(100vw - 24px));
+  height: 620px;
 }
 
 .room-form-grid {
@@ -10132,7 +10165,6 @@ html:not(.dark) .wb-image-checker {
   border-color: var(--gold);
   background: var(--gold);
   color: var(--gold-ink);
-  font-weight: 600;
 }
 
 .ask-opt-mark {
@@ -10381,6 +10413,7 @@ html:not(.dark) .wb-image-checker {
   background: var(--elevated);
   color: var(--muted);
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -10391,7 +10424,6 @@ html:not(.dark) .wb-image-checker {
 .me-lang-btn.is-active {
   background: var(--gold);
   color: var(--gold-ink);
-  font-weight: 600;
 }
 
 @media (max-width: 639px) {
@@ -10475,7 +10507,6 @@ html:not(.dark) .wb-image-checker {
 
   .mobile-bottom-tab.is-active {
     color: var(--gold);
-    font-weight: 600;
   }
 
   .mobile-bottom-tab-icon {
@@ -10490,6 +10521,10 @@ html:not(.dark) .wb-image-checker {
   .mobile-bottom-tab-label {
     font-size: 13px;
     line-height: 1.15;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .mobile-tab-badge {
@@ -10586,7 +10621,6 @@ html:not(.dark) .wb-image-checker {
     border-color: var(--gold);
     background: var(--gold-soft);
     color: var(--fg);
-    font-weight: 600;
   }
 
   .desktop-rail-icon {
@@ -10755,6 +10789,7 @@ html:not(.dark) .wb-image-checker {
 /* Public Read-Only Share Modal & Cockpit-Reused Guest Viewer (/s/:token) */
 .share-modal-card {
   width: min(560px, calc(100vw - 24px));
+  height: 460px;
 }
 
 .share-modal-body {
@@ -10870,13 +10905,13 @@ html:not(.dark) .wb-image-checker {
   background: transparent;
   color: var(--muted);
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .share-seg-btn.is-active {
   background: var(--gold);
   color: var(--gold-ink);
-  font-weight: 600;
 }
 
 .share-check-row {

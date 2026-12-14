@@ -1249,7 +1249,7 @@ function LibraryPage({
                   variant="outline"
                   disabled={quotaLoading}
                   onClick={() => loadQuotas({ forceRefresh: true })}
-                  className="gap-1.5"
+                  className="min-w-[120px] justify-center gap-1.5 tabular-nums"
                 >
                   <RefreshCw
                     size={ICON_SIZE.xs}
@@ -1610,10 +1610,10 @@ function LibraryPage({
             <section className="flex shrink-0 flex-col gap-2.5 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2.5">
                 <div className="flex flex-wrap items-baseline gap-2.5">
-                  <span className="font-mono text-[13px] text-muted-foreground">
+                  <span className="font-mono text-[13px] tabular-nums text-muted-foreground">
                     [ INDEX // {filteredSkills.length} ]
                   </span>
-                  <h2 className="text-[16px] font-semibold">
+                  <h2 className="text-[16px] font-semibold tabular-nums">
                     {activeScopeRow
                       ? `${getScopeDisplayName(activeScopeRow)}（${filteredSkills.length}）`
                       : libCopy.indexHeading.replace("{n}", String(library.skills.length))}
@@ -1660,9 +1660,9 @@ function LibraryPage({
                       key={tab.id}
                       type="button"
                       onClick={() => setSelectedScope(tab.id)}
-                      className={`inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-[2px] border px-2.5 py-1 font-mono text-[13px] transition-colors ${
+                      className={`inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-[2px] border px-2.5 py-1 font-mono text-[13px] font-medium tabular-nums transition-colors ${
                         active
-                          ? "border-[#e0ac42] bg-[#e0ac42]/15 font-semibold text-[#b8821e] dark:border-[#dfb053] dark:bg-[#dfb053]/15 dark:text-[#dfb053]"
+                          ? "border-[#e0ac42] bg-[#e0ac42]/15 text-[#b8821e] dark:border-[#dfb053] dark:bg-[#dfb053]/15 dark:text-[#dfb053]"
                           : "border-border bg-muted/20 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                       }`}
                     >
@@ -3414,10 +3414,10 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  className={`relative flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-[14px] transition-colors duration-120 ${
+                  className={`relative flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
                     active
-                      ? "font-semibold text-background dark:text-foreground"
-                      : "font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                      ? "text-background dark:text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
                   aria-current={active ? "page" : undefined}
                   onClick={() => {
@@ -3493,10 +3493,10 @@ export default function App() {
             })()}
             <button
               type="button"
-              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] transition-colors duration-120 ${
+              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-medium transition-colors duration-120 ${
                 view === "settings"
-                  ? "font-semibold text-background dark:text-foreground"
-                  : "font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  ? "text-background dark:text-foreground"
+                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
               aria-current={view === "settings" ? "page" : undefined}
               onClick={() => setView("settings")}
@@ -3518,10 +3518,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] transition-colors duration-120 ${
+              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-medium transition-colors duration-120 ${
                 view === "about"
-                  ? "font-semibold text-background dark:text-foreground"
-                  : "font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  ? "text-background dark:text-foreground"
+                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
               aria-current={view === "about" ? "page" : undefined}
               onClick={() => setView("about")}
@@ -3541,7 +3541,7 @@ export default function App() {
               />
               <span className="relative z-10 truncate">{dCopy.nav.about}</span>
               {(state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
-                (state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) && (
+                (state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) ? (
                 <span
                   className="relative z-10 ml-auto size-2 shrink-0 rounded-full bg-[var(--hg-accent)]"
                   title={
@@ -3549,6 +3549,11 @@ export default function App() {
                       ? dCopy.nav.newVersionTip.replace("{ver}", state.updateInfo.latestVersion)
                       : dCopy.nav.needsFullTip
                   }
+                />
+              ) : (
+                <span
+                  className="pointer-events-none relative z-10 ml-auto size-2 shrink-0 rounded-full opacity-0"
+                  aria-hidden="true"
                 />
               )}
             </button>
@@ -4504,6 +4509,7 @@ export default function App() {
                           </Button>
                         </div>
                       )}
+                      <div className="mt-auto" aria-hidden="true" />
                       {!local && <Separator />}
 
                       <button
@@ -4512,7 +4518,7 @@ export default function App() {
                         onClick={() => setView("dirs")}
                       >
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.dirsLabel}</span>
-                        <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
+                        <span className="inline-flex items-center gap-1 font-mono text-[13.5px] tabular-nums text-foreground">
                           {dCopy.connect.dirsCount.replace("{n}", String(state.allowedRoots.length))}
                           <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                         </span>
@@ -5219,17 +5225,19 @@ export default function App() {
                         </Button>
                       ))}
                     </div>
-                    {logSource === "audit" && (
-                      <Button
-                        size="xs"
-                        className="h-8"
-                        variant={agentsOnly ? "default" : "outline"}
-                        aria-pressed={agentsOnly}
-                        onClick={() => setAgentsOnly((active) => !active)}
-                      >
-                        {dCopy.logs.agentsFilter}
-                      </Button>
-                    )}
+                    <Button
+                      size="xs"
+                      className={cn("h-8 shrink-0", logSource !== "audit" && "invisible pointer-events-none")}
+                      tabIndex={logSource === "audit" ? 0 : -1}
+                      aria-hidden={logSource !== "audit" ? true : undefined}
+                      variant={agentsOnly ? "default" : "outline"}
+                      aria-pressed={agentsOnly}
+                      onClick={() => {
+                        if (logSource === "audit") setAgentsOnly((active) => !active);
+                      }}
+                    >
+                      {dCopy.logs.agentsFilter}
+                    </Button>
                     <Input
                       type="search"
                       className="h-8 max-w-[190px] text-[13.5px]"
@@ -5239,7 +5247,7 @@ export default function App() {
                     />
                     <div className="ml-auto flex items-center gap-1">
                       {logMeta.truncated && (
-                        <span className="mr-1 font-mono text-[13px] text-muted-foreground">
+                        <span className="mr-1 font-mono text-[13px] tabular-nums text-muted-foreground">
                           {logRecords.length}/{logMeta.totalCount}
                         </span>
                       )}
@@ -7184,7 +7192,7 @@ export default function App() {
               )}
           </div>
 
-          <footer className="grid h-7 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-border bg-card px-3.5 font-mono text-[13px] text-muted-foreground">
+          <footer className="grid h-7 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-t border-border bg-card px-3.5 font-mono text-[13px] tabular-nums text-muted-foreground">
             <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
             <PerfHud resetHint={resolvedLang === "zh" ? "点击重置 1% Low 统计" : resolvedLang === "ja" ? "クリックで 1% Low をリセット" : "Click to reset 1% Low"} />
             <span className="inline-flex min-w-0 items-center gap-1.5 justify-self-end whitespace-nowrap">
@@ -7279,6 +7287,7 @@ export default function App() {
 
             <button
               type="button"
+              data-quick-guide-trigger="true"
               aria-label={dCopy.quickGuide.triggerAria}
               title={dCopy.quickGuide.triggerAria}
               onClick={() => setManualGuideOpen(true)}
