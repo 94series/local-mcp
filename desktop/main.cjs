@@ -94,24 +94,37 @@ function resolveBootHealthyDelayMs(env = process.env) {
   return 15_000;
 }
 
+function resolveSafeAppDataDir({
+  env = process.env,
+  platform = process.platform,
+  homeDir = os.homedir(),
+  appObj = app,
+} = {}) {
+  try {
+    if (appObj && typeof appObj.getPath === "function") {
+      const p = appObj.getPath("appData");
+      if (p) return p;
+    }
+  } catch {}
+  if (platform === "win32") {
+    return (
+      String(env?.APPDATA || "").trim() ||
+      path.join(String(env?.USERPROFILE || homeDir), "AppData", "Roaming")
+    );
+  }
+  if (platform === "darwin") {
+    return path.join(String(env?.HOME || homeDir), "Library", "Application Support");
+  }
+  return String(env?.XDG_CONFIG_HOME || "").trim() || path.join(String(env?.HOME || homeDir), ".config");
+}
+
 function resolveEarlyRecoveryDataDir() {
   const envDir = String(process.env.LOCAL_MCP_DATA_DIR || "").trim();
   if (envDir) return path.resolve(envDir);
   const cliDir = parseUserDataDirArg(process.argv);
   if (cliDir) return path.resolve(cliDir);
   if (IS_PORTABLE_MODE) return path.join(EXE_DIR, "data");
-  try {
-    if (app && typeof app.getPath === "function") {
-      return path.join(app.getPath("appData"), "local-mcp");
-    }
-  } catch {}
-  if (process.platform === "win32") {
-    return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "local-mcp");
-  }
-  if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "local-mcp");
-  }
-  return path.join(os.homedir(), ".local-mcp");
+  return path.join(resolveSafeAppDataDir(), "local-mcp");
 }
 
 function readEarlyRecoveryAppVersion() {
@@ -1730,10 +1743,8 @@ if (IS_ELECTRON_MAIN && localModulesLoaded) {
     // Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp),
     // and isolate --smoke-test into a disposable temp folder so smoke runs never collide with a live desktop instance.
     app.setName(APP_DISPLAY_NAME);
-    DEFAULT_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
     MULTI_INSTANCE_ARGS = parseDesktopMultiInstanceArgs(process.argv, process.env);
     CLI_USER_DATA_DIR = parseUserDataDirArg(process.argv);
-    FIXED_USER_DATA_DIR = DEFAULT_USER_DATA_DIR;
 
     if (IS_SMOKE_TEST) {
       const customSmokeDir = String(process.env.LOCAL_MCP_SMOKE_DATA_DIR || "").trim();
@@ -1744,10 +1755,13 @@ if (IS_ELECTRON_MAIN && localModulesLoaded) {
         SMOKE_EPHEMERAL_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-smoke-"));
         FIXED_USER_DATA_DIR = SMOKE_EPHEMERAL_DIR;
       }
+      DEFAULT_USER_DATA_DIR = FIXED_USER_DATA_DIR;
     } else if (MULTI_INSTANCE_ARGS.explicitMulti) {
+      DEFAULT_USER_DATA_DIR = path.join(resolveSafeAppDataDir(), "local-mcp");
+      FIXED_USER_DATA_DIR = DEFAULT_USER_DATA_DIR;
       const profilesRoot = IS_PORTABLE_MODE
         ? path.join(EXE_DIR, "data-profiles")
-        : path.join(app.getPath("appData"), "local-mcp-profiles");
+        : path.join(resolveSafeAppDataDir(), "local-mcp-profiles");
       if (MULTI_INSTANCE_ARGS.profileSlug) {
         const slug = IS_DEV_REPO ? `dev-${MULTI_INSTANCE_ARGS.profileSlug}` : MULTI_INSTANCE_ARGS.profileSlug;
         FIXED_USER_DATA_DIR = path.join(profilesRoot, slug);
@@ -1837,9 +1851,11 @@ if (IS_ELECTRON_MAIN && localModulesLoaded) {
 function resolveRuntimePaths() {
   let migrationResult = null;
   if (!IS_PORTABLE_MODE && !IS_DEV_REPO && !IS_SMOKE_TEST && !FIXED_DATA_DIR_OVERRIDE) {
+    DEFAULT_USER_DATA_DIR = DEFAULT_USER_DATA_DIR || path.join(resolveSafeAppDataDir(), "local-mcp");
+    FIXED_USER_DATA_DIR = FIXED_USER_DATA_DIR || DEFAULT_USER_DATA_DIR;
     try {
       migrationResult = migrateLegacyUserData({
-        appDataDir: app.getPath("appData"),
+        appDataDir: resolveSafeAppDataDir(),
         targetDataDir: FIXED_USER_DATA_DIR,
       });
     } catch {

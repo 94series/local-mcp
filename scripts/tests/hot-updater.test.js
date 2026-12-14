@@ -3087,3 +3087,71 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
   assert.equal(backToStable.hasUpdate, false);
   assert.equal(manager.getSnapshot().settings.updateChannel, "stable");
 });
+
+test("runStagedExecutableSmokeTest passes isolated APPDATA/LOCALAPPDATA and main.cjs --smoke-test survives missing appData profile", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const dir = await temporary(t);
+  const captured = [];
+  await hotUpdater.runStagedExecutableSmokeTest(process.execPath, {
+    cwd: dir,
+    spawnFn: (exe, args, opts) => {
+      captured.push({ exe, args, env: opts?.env });
+      const emitter = new EventEmitter();
+      emitter.stdout = new PassThrough();
+      emitter.stderr = new PassThrough();
+      emitter.kill = () => {};
+      process.nextTick(() => {
+        emitter.stdout.end('MCP_DESKTOP_SMOKE_OK:{"phase":"idle"}\n');
+        emitter.emit("exit", 0);
+      });
+      return emitter;
+    },
+  });
+  assert.equal(captured.length, 1);
+  assert.deepEqual(captured[0].args, ["--smoke-test"]);
+  assert.equal(path.dirname(captured[0].env.LOCAL_MCP_SMOKE_DATA_DIR), path.dirname(captured[0].env.HOME));
+  assert.equal(captured[0].env.USERPROFILE, captured[0].env.HOME);
+  assert.equal(captured[0].env.APPDATA, path.join(captured[0].env.HOME, "AppData", "Roaming"));
+  assert.equal(captured[0].env.LOCALAPPDATA, path.join(captured[0].env.HOME, "AppData", "Local"));
+  assert.equal(captured[0].env.XDG_CONFIG_HOME, path.join(captured[0].env.HOME, ".config"));
+
+  const electronBin =
+    process.platform === "win32"
+      ? path.join(root, "node_modules", "electron", "dist", "electron.exe")
+      : process.platform === "darwin"
+        ? path.join(root, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron")
+        : path.join(root, "node_modules", "electron", "dist", "electron");
+  if (!existsSync(electronBin)) return;
+
+  // Simulate legacy v0.2.10 runStagedExecutableSmokeTest (USERPROFILE overridden to empty dir WITHOUT APPDATA/AppData)
+  const legacyHome = path.join(dir, "legacy-empty-home");
+  const legacySmokeData = path.join(dir, "legacy-smoke-data");
+  await mkdir(legacyHome, { recursive: true });
+  await mkdir(legacySmokeData, { recursive: true });
+  const legacyEnv = {
+    ...process.env,
+    HOME: legacyHome,
+    USERPROFILE: legacyHome,
+    LOCAL_MCP_SMOKE_DATA_DIR: legacySmokeData,
+  };
+  delete legacyEnv.APPDATA;
+  delete legacyEnv.LOCALAPPDATA;
+  delete legacyEnv.ELECTRON_RUN_AS_NODE;
+  delete legacyEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+  delete legacyEnv.LOCAL_MCP_BUNDLED_APP_DIR;
+
+  const { execFile: execFileCb } = await import("node:child_process");
+  const smokeRes = await new Promise((resolve) => {
+    execFileCb(electronBin, [path.join(root, "desktop", "main.cjs"), "--smoke-test"], {
+      cwd: root,
+      env: legacyEnv,
+      timeout: 25000,
+      windowsHide: true,
+    }, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code ?? 1 : 0, stdout: String(stdout || ""), stderr: String(stderr || "") });
+    });
+  });
+  assert.equal(smokeRes.code, 0, `Expected Electron --smoke-test to survive blank USERPROFILE:\n${smokeRes.stderr}`);
+  assert.match(smokeRes.stdout, /MCP_DESKTOP_SMOKE_OK:/);
+});

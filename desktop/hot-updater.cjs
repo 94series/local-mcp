@@ -2872,14 +2872,24 @@ async function runStagedExecutableSmokeTest(
   const smokeTmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), "localmcp-staged-smoke-"));
   const smokeDataDir = path.join(smokeTmp, "data");
   const smokeHomeDir = path.join(smokeTmp, "home");
+  const smokeAppDataDir = path.join(smokeHomeDir, "AppData", "Roaming");
+  const smokeLocalAppDataDir = path.join(smokeHomeDir, "AppData", "Local");
+  const smokeXdgConfigDir = path.join(smokeHomeDir, ".config");
+  const smokeMacSupportDir = path.join(smokeHomeDir, "Library", "Application Support");
   await fs.promises.mkdir(smokeDataDir, { recursive: true });
-  await fs.promises.mkdir(smokeHomeDir, { recursive: true });
+  await fs.promises.mkdir(smokeAppDataDir, { recursive: true });
+  await fs.promises.mkdir(smokeLocalAppDataDir, { recursive: true });
+  await fs.promises.mkdir(smokeXdgConfigDir, { recursive: true });
+  await fs.promises.mkdir(smokeMacSupportDir, { recursive: true });
 
   const childEnv = {
     ...process.env,
     LOCAL_MCP_SMOKE_DATA_DIR: smokeDataDir,
     HOME: smokeHomeDir,
     USERPROFILE: smokeHomeDir,
+    APPDATA: smokeAppDataDir,
+    LOCALAPPDATA: smokeLocalAppDataDir,
+    XDG_CONFIG_HOME: smokeXdgConfigDir,
   };
   delete childEnv.ELECTRON_RUN_AS_NODE;
   delete childEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
