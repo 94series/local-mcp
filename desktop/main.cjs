@@ -9,6 +9,7 @@ const {
   dialog,
   ipcMain,
   Menu,
+  net,
   Notification,
   nativeImage,
   nativeTheme,
@@ -1900,6 +1901,14 @@ class McpDesktopApplication {
       mode: paths.mode,
       instanceId: FIXED_INSTANCE_ID,
       isIsolatedInstance: Boolean(FIXED_INSTANCE_ID || FIXED_DATA_DIR_OVERRIDE),
+      resolveElectronProxy:
+        session?.defaultSession && typeof session.defaultSession.resolveProxy === "function"
+          ? (targetUrl) => session.defaultSession.resolveProxy(targetUrl)
+          : null,
+      electronNetFetch:
+        net && typeof net.fetch === "function"
+          ? (input, init) => (app?.isReady?.() ? net.fetch(input, init) : fetch(input, init))
+          : null,
     });
     this.runtime.setPerformanceContext(STARTUP_PERF.hardwareProfile);
     activeRuntimeForErrors = this.runtime;
