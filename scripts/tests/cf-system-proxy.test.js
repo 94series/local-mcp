@@ -225,11 +225,43 @@ test("system proxy parsers handle Electron, macOS scutil, Windows registry, env 
   const winEnabled = parseWindowsRegProxy(`
     ProxyEnable    REG_DWORD    0x1
     ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892
-    ProxyOverride  REG_SZ    localhost;127.*;*.corp.internal;<local>
+    ProxyOverride  REG_SZ    localhost;127.*;192.168.*;10.*;*.corp.internal;<local>
   `);
   assert.equal(winEnabled.httpUrl, "http://127.0.0.1:7890");
   assert.equal(winEnabled.httpsUrl, "http://127.0.0.1:7891");
   assert.equal(winEnabled.socksUrl, "socks5://127.0.0.1:7892");
+  assert.equal(shouldBypassProxy("http://192.168.1.50:8080/api", winEnabled), true);
+  assert.equal(shouldBypassProxy("http://10.0.0.12/health", winEnabled), true);
+  assert.equal(shouldBypassProxy("http://api.corp.internal/v1", winEnabled), true);
+  assert.equal(shouldBypassProxy("https://api.cloudflare.com/client/v4", winEnabled), false);
+
+  const builtWinEnv = buildProxyTunnelEnv(
+    winEnabled,
+    { Http_Proxy: "http://stale:1", No_Proxy: "corp.local" },
+    { platform: "win32" }
+  );
+  assert.equal(builtWinEnv.HTTP_PROXY, "http://127.0.0.1:7890");
+  assert.equal(builtWinEnv.HTTPS_PROXY, "http://127.0.0.1:7891");
+  assert.equal(builtWinEnv.Http_Proxy, undefined);
+  assert.equal(builtWinEnv.http_proxy, undefined);
+  assert.equal(builtWinEnv.No_Proxy, undefined);
+  assert.equal(builtWinEnv.no_proxy, undefined);
+  assert.match(builtWinEnv.NO_PROXY, /corp\.local/);
+  assert.match(builtWinEnv.NO_PROXY, /127\.0\.0\.1/);
+
+  let invokedWinRegBin = "";
+  const detectedWin = await detectSystemProxy({
+    platform: "win32",
+    env: { SystemRoot: "D:\\Win" },
+    execFileFn: async (bin) => {
+      invokedWinRegBin = bin;
+      return {
+        stdout: "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    127.0.0.1:7890\r\n",
+      };
+    },
+  });
+  assert.equal(invokedWinRegBin, "D:\\Win\\System32\\reg.exe");
+  assert.equal(detectedWin.primaryUrl, "http://127.0.0.1:7890");
 
   const envSocks = parseEnvProxy({ ALL_PROXY: "socks5h://127.0.0.1:1080" });
   assert.equal(envSocks.socksUrl, "socks5://127.0.0.1:1080");
@@ -616,51 +648,53 @@ test("cloudflare_auth treats Go nil-slice JSON null from tunnel list as empty ar
   const cfDir = await makeTempDir(t);
   const fakeTunnelId = "22222222-3333-4444-5555-666666666666";
   const logPath = path.join(dir, "cf-null-list-cmds.log");
-  const scriptPath = path.join(dir, "fake-cloudflared-null.cjs");
+  const preloadPath = path.join(dir, "fake-cloudflared-null-preload.cjs");
   const { writeFile } = await import("node:fs/promises");
 
   await writeFile(
-    scriptPath,
+    preloadPath,
     `"use strict";
 const fs = require("node:fs");
 const path = require("node:path");
-const args = process.argv.slice(2);
-const logFile = ${JSON.stringify(logPath)};
-const cfDir = ${JSON.stringify(cfDir)};
-const tunnelId = ${JSON.stringify(fakeTunnelId)};
-fs.appendFileSync(logFile, JSON.stringify({ args, httpsProxy: process.env.HTTPS_PROXY || "" }) + "\\n");
-if (args.includes("list")) {
-  process.stdout.write("null\\n");
-  process.exit(0);
-}
-if (args.includes("create")) {
-  fs.writeFileSync(
-    path.join(cfDir, tunnelId + ".json"),
-    JSON.stringify({ AccountTag: "acc", TunnelID: tunnelId, TunnelSecret: "c2VjcmV0" }),
-    "utf8"
-  );
-  process.stdout.write("Created tunnel mcp-local-control with id " + tunnelId + "\\n");
-  process.exit(0);
-}
-if (args.includes("route")) {
-  process.stdout.write("Added CNAME\\n");
-  process.exit(0);
-}
-if (args.includes("run")) {
-  process.stderr.write("INF Registered tunnel connection connIndex=0\\n");
-  setInterval(() => {}, 10000);
+const Module = require("node:module");
+if (path.basename(process.argv[1] || "") === "tunnel") {
+  const args = process.argv.slice(1);
+  Module.runMain = () => {
+    const logFile = ${JSON.stringify(logPath)};
+    const cfDir = ${JSON.stringify(cfDir)};
+    const tunnelId = ${JSON.stringify(fakeTunnelId)};
+    fs.appendFileSync(logFile, JSON.stringify({ args, httpsProxy: process.env.HTTPS_PROXY || "" }) + "\\n");
+    if (args.includes("list")) {
+      process.stdout.write("null\\n");
+      process.exit(0);
+    }
+    if (args.includes("create")) {
+      fs.writeFileSync(
+        path.join(cfDir, tunnelId + ".json"),
+        JSON.stringify({ AccountTag: "acc", TunnelID: tunnelId, TunnelSecret: "c2VjcmV0" }),
+        "utf8"
+      );
+      process.stdout.write("Created tunnel mcp-local-control with id " + tunnelId + "\\n");
+      process.exit(0);
+    }
+    if (args.includes("route")) {
+      process.stdout.write("Added CNAME\\n");
+      process.exit(0);
+    }
+    if (args.includes("run")) {
+      process.stderr.write("INF Registered tunnel connection connIndex=0\\n");
+      setInterval(() => {}, 10000);
+      return;
+    }
+  };
 }
 `,
     "utf8"
   );
 
-  // Use a tiny shell/node wrapper so execFile/spawn executes the JS script directly
-  const wrapperPath = path.join(dir, process.platform === "win32" ? "fake-cf.cmd" : "fake-cf.sh");
-  if (process.platform === "win32") {
-    await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
-  } else {
-    await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
-  }
+  const prevNodeOptions = process.env.NODE_OPTIONS;
+  const preloadOpt = `--require "${preloadPath.replace(/\\/g, "/")}"`;
+  process.env.NODE_OPTIONS = prevNodeOptions ? `${prevNodeOptions} ${preloadOpt}` : preloadOpt;
 
   const manager = new RuntimeManager(root, {
     dataDir: dir,
@@ -675,7 +709,7 @@ if (args.includes("run")) {
   });
   manager.cfConfigDir = cfDir;
   manager.hasCloudflareCert = () => true;
-  manager.resolveCloudflaredBinary = () => wrapperPath;
+  manager.resolveCloudflaredBinary = () => process.execPath;
   manager.settings.cfAuthHostname = "mcp-fresh.example.com";
   manager.settings.cfAuthTunnelName = "mcp-local-control";
   manager.verifyPublicEndpoint = async () => true;
@@ -693,6 +727,8 @@ if (args.includes("run")) {
     );
     assert.ok(entries.every((e) => e.httpsProxy === "http://127.0.0.1:7880"));
   } finally {
+    if (prevNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = prevNodeOptions;
     await manager.dispose();
   }
 });

@@ -4,6 +4,7 @@ const { execFile } = require("node:child_process");
 const http = require("node:http");
 const https = require("node:https");
 const net = require("node:net");
+const path = require("node:path");
 const { Readable } = require("node:stream");
 const tls = require("node:tls");
 const { promisify } = require("node:util");
@@ -336,8 +337,10 @@ async function detectSystemProxy(options = {}) {
     }
   } else if (!detected && platform === "win32") {
     try {
+      const sysRoot = String(env.SystemRoot || env.SYSTEMROOT || process.env.SystemRoot || "C:\\Windows").trim() || "C:\\Windows";
+      const regExe = path.win32.join(sysRoot, "System32", "reg.exe");
       const { stdout } = await execFn(
-        "reg",
+        regExe,
         ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
         { timeout: 2500, windowsHide: true }
       );
@@ -390,6 +393,9 @@ function shouldBypassProxy(urlStr, proxyInfo = null) {
       if (hostname.endsWith(suffix) || hostname === rule.slice(2)) return true;
     } else if (rule.startsWith(".")) {
       if (hostname.endsWith(rule) || hostname === rule.slice(1)) return true;
+    } else if (rule.endsWith("*")) {
+      const prefix = rule.slice(0, -1);
+      if (prefix && hostname.startsWith(prefix)) return true;
     } else if (hostname === rule) {
       return true;
     }
@@ -397,15 +403,25 @@ function shouldBypassProxy(urlStr, proxyInfo = null) {
   return false;
 }
 
-function buildProxyTunnelEnv(proxyInfo, baseEnv = process.env) {
+function buildProxyTunnelEnv(proxyInfo, baseEnv = process.env, options = {}) {
+  const platform = options.platform || process.platform;
+  const isWin = platform === "win32";
   const env = { ...baseEnv };
-  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) {
-    delete env[key];
+  const existingNoProxyParts = [];
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    if (upper === "HTTP_PROXY" || upper === "HTTPS_PROXY" || upper === "ALL_PROXY") {
+      delete env[key];
+    } else if (upper === "NO_PROXY") {
+      const val = String(env[key] || "").trim();
+      if (val) existingNoProxyParts.push(val);
+      delete env[key];
+    }
   }
-  const existingRaw = String(env.NO_PROXY || env.no_proxy || "").trim();
   const mergedNoProxy = Array.from(
     new Set([
-      ...existingRaw
+      ...existingNoProxyParts
+        .join(",")
         .split(",")
         .map((item) => item.trim())
         .filter(Boolean),
@@ -413,7 +429,9 @@ function buildProxyTunnelEnv(proxyInfo, baseEnv = process.env) {
     ])
   ).join(",");
   env.NO_PROXY = mergedNoProxy;
-  env.no_proxy = mergedNoProxy;
+  if (!isWin) {
+    env.no_proxy = mergedNoProxy;
+  }
 
   if (!proxyInfo) return env;
   const httpUrl = proxyInfo.httpUrl || proxyInfo.httpsUrl || "";
@@ -422,19 +440,21 @@ function buildProxyTunnelEnv(proxyInfo, baseEnv = process.env) {
 
   if (httpUrl) {
     env.HTTP_PROXY = httpUrl;
-    env.http_proxy = httpUrl;
+    if (!isWin) env.http_proxy = httpUrl;
   }
   if (httpsUrl) {
     env.HTTPS_PROXY = httpsUrl;
-    env.https_proxy = httpsUrl;
+    if (!isWin) env.https_proxy = httpsUrl;
   }
   if (!httpUrl && !httpsUrl && socksUrl) {
     env.ALL_PROXY = socksUrl;
-    env.all_proxy = socksUrl;
     env.HTTP_PROXY = socksUrl;
-    env.http_proxy = socksUrl;
     env.HTTPS_PROXY = socksUrl;
-    env.https_proxy = socksUrl;
+    if (!isWin) {
+      env.all_proxy = socksUrl;
+      env.http_proxy = socksUrl;
+      env.https_proxy = socksUrl;
+    }
   }
   return env;
 }
