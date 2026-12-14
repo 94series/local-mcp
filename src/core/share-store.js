@@ -1028,11 +1028,12 @@ export async function buildOfflineShareHtml({
 [data-theme="light"]{--bg:#f5f4f1;--panel:#ffffff;--panel2:#eeece6;--text:#161513;--muted:#666159;--border:rgba(22,21,19,.13);--gold:#e0ac42;--gold-fg:#16130d;--code-bg:#eeece6}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 "Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif}
-.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--border)}
-.top-left{display:flex;align-items:center;gap:10px;min-width:0}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--border);overflow:hidden}
+.top-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1;overflow:hidden}
 .brand{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:2px;background:var(--gold);color:var(--gold-fg);font:700 13px/1 monospace;flex-shrink:0}
-.title{margin:0;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.badge{font:13px/1.2 monospace;padding:3px 8px;border:1px solid var(--border);border-radius:2px;color:var(--gold);white-space:nowrap}
+.title{margin:0;font-size:15px;font-weight:600;min-width:0;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font:13px/1.2 monospace;padding:3px 8px;border:1px solid var(--border);border-radius:2px;color:var(--gold);white-space:nowrap;flex-shrink:0}
+@media (max-width:639px){.topbar{padding:10px 12px}.badge{display:none}}
 .top-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .btn{height:32px;padding:0 12px;border:1px solid var(--border);border-radius:2px;background:var(--panel2);color:var(--text);font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
 .btn:hover{border-color:var(--gold)}

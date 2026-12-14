@@ -463,6 +463,11 @@ function render() {
     : share.mode === "live"
       ? S.liveBadge || "LIVE · READ-ONLY"
       : S.readonlyBadge || "READ-ONLY";
+  const badgeSepIdx = String(badgeText).indexOf(" · ");
+  const badgeHtml =
+    badgeSepIdx > 0
+      ? `<span class="share-badge-main">${esc(badgeText.slice(0, badgeSepIdx))}</span><span class="share-badge-extra">${esc(badgeText.slice(badgeSepIdx + 1))}</span>`
+      : `<span class="share-badge-main">${esc(badgeText)}</span>`;
   const badgeCls = share.sourceArchived ? " is-archived" : share.mode === "live" ? " is-live" : "";
   const timelineHtml = (Array.isArray(share.timeline) ? share.timeline : [])
     .map((item, idx) => renderTimelineItem(item, idx))
@@ -474,7 +479,7 @@ function render() {
       <div class="brand-group">
         <span class="brand-mark">${ICONS.terminal}</span>
         <h1 class="brand-title share-title" title="${esc(share.title || "")}">${esc(share.title || "Shared Conversation")}</h1>
-        <span class="share-badge${badgeCls}">${esc(badgeText)}</span>
+        <span class="share-badge${badgeCls}" title="${esc(badgeText)}">${badgeHtml}</span>
         <span class="server-name share-expiry-meta">${esc(formatExpiry(share.expiresAt))}</span>
       </div>
       <div class="topbar-actions share-topbar-actions">

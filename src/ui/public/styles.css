@@ -9130,8 +9130,23 @@ html:not(.dark) .wb-image-checker {
   color: var(--muted);
 }
 
+.share-topbar {
+  overflow: hidden;
+}
+
+.share-topbar .brand-group {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
 .share-topbar .share-title {
   margin: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .share-topbar-actions {
@@ -9152,6 +9167,13 @@ html:not(.dark) .wb-image-checker {
   color: var(--gold);
   white-space: nowrap;
   flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.share-badge-extra {
+  margin-left: 4px;
 }
 
 .share-badge.is-live {
@@ -9463,6 +9485,21 @@ html:not(.dark) .wb-image-checker {
 }
 
 @media (max-width: 639px) {
+  .share-topbar .brand-group {
+    gap: 6px;
+  }
+  .share-topbar .share-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .share-topbar .share-badge {
+    padding: 1px 6px;
+    max-width: 46%;
+  }
+  .share-badge-extra {
+    display: none;
+  }
   .share-body.right-panel-open .share-right-pane {
     width: 100vw;
     left: 0;

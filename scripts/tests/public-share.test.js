@@ -576,4 +576,17 @@ test("offline share HTML auto-collapses long user messages while keeping short o
   assert.match(enHtml, /"collapseMsg":"Show less"/);
   assert.match(jaHtml, /全文を表示/);
   assert.match(jaHtml, /"collapseMsg":"折りたたむ"/);
+  assert.match(zhHtml, /\.top-left\{[^}]*flex:1;overflow:hidden\}/);
+});
+
+test("share topbar CSS prevents mobile .brand-title overflow:visible from overlapping badge and actions", () => {
+  const cssPath = path.resolve(process.cwd(), "src", "ui", "public", "styles.css");
+  const css = fs.readFileSync(cssPath, "utf8");
+  assert.match(css, /\.share-topbar\s*\{[^}]*overflow:\s*hidden;/s);
+  assert.match(css, /\.share-topbar\s+\.brand-group\s*\{[^}]*overflow:\s*hidden;/s);
+  assert.match(
+    css,
+    /\.share-topbar\s+\.share-title\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s
+  );
+  assert.match(css, /\.share-badge-extra\s*\{\s*display:\s*none;\s*\}/s);
 });
