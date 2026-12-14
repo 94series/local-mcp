@@ -21,8 +21,9 @@ import {
 import { createDetailLoader } from "./detail-loader.js";
 import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
+import { createTurnIndexer } from "./turn-indexer.js";
 
-export function createSessionController({ config, agentHub, homeDir = os.homedir(), dbPath, env = process.env, fetchFn } = {}) {
+export function createSessionController({ config, agentHub, homeDir = os.homedir(), dbPath, env = process.env, fetchFn, enableTurnIndexer = true } = {}) {
   const events = new EventEmitter();
   events.setMaxListeners(50);
 
@@ -298,10 +299,19 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     scheduleTaskInspectReconcile,
   });
 
+  const turnIndexer = createTurnIndexer({
+    uiDb,
+    homeDir,
+    env,
+    isClosed: () => closed,
+    enabled: enableTurnIndexer,
+  });
+
   const emitChange = (payload = { type: "sessions_updated" }) => {
     snapshotStore.invalidateSnapshot({
       includeProjects: payload?.type === "projects_updated" || payload?.type === "session_created",
     });
+    turnIndexer.schedule();
     events.emit("change", { ...payload, time: new Date().toISOString() });
   };
 
@@ -328,6 +338,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   } = {}) {
     const snap = snapshotStore.getSnapshot({ force });
     const projectsRaw = snapshotStore.getCachedProjects(snap.sortedList, { force });
+    turnIndexer.schedule();
 
     const paged =
       uiDb && uiDb.countSessions() > 0
@@ -1109,10 +1120,34 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     if (ownsQuotaService) {
       quotaService.close();
     }
+    turnIndexer.stop();
     snapshotStore.stopBackgroundSync();
     stepDetailStore.close();
     agentHub?.events?.off?.("change", onHubChange);
     uiDb?.close?.();
+  }
+
+  function searchSessions({ q = "", engine = "", project = "", limit = 20, warmIndex = true } = {}) {
+    const cleanQ = String(q || "").trim();
+    snapshotStore.getSnapshot();
+    if (warmIndex && cleanQ && uiDb) {
+      const st = uiDb.getTurnIndexStats();
+      if (st.totalSessions > 0 && st.indexedSessions === 0) {
+        turnIndexer.indexPendingBatch({ maxSessions: 12, maxMs: 250 });
+      }
+      turnIndexer.schedule();
+    }
+    const res = collectAll({
+      q: cleanQ,
+      engineFilter: engine,
+      projectFilter: project,
+      view: "recent",
+      limit: Math.max(1, Math.min(100, Number(limit) || 20)),
+    });
+    return {
+      ...res,
+      indexStats: turnIndexer.getStats(),
+    };
   }
 
   function getKnownWorkspaces() {
@@ -1157,8 +1192,11 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   return {
     events,
     uiDb,
+    turnIndexer,
+    getTurnIndexStats: turnIndexer.getStats,
     hasActiveSessions: snapshotStore.hasActiveSessions,
     listSessions: (opts) => collectAll(opts),
+    searchSessions,
     getSessionDetail: (id, opts = {}) => {
       const snap = snapshotStore.getSnapshot();
       const isAg = String(id || "").startsWith("antigravity:");

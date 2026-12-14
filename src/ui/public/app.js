@@ -8306,7 +8306,8 @@ function getFilteredSessions({ includeHidden = false } = {}) {
     if (engSet && !engSet.has(s.engine)) return false;
     if (projList && !projList.some((pf) => matchSessionProjectFilter(s, pf))) return false;
     if (qTokens.length === 0) return true;
-    const hay = `${s.title || ""}\n${s.cwd || ""}\n${s.projectName || ""}\n${s.worktreeName || ""}\n${s.preview || ""}\n${s.engine || ""}`.toLowerCase();
+    if (s.matchSource === "content" || s.matchSource === "both") return true;
+    const hay = `${s.title || ""}\n${s.cwd || ""}\n${s.projectName || ""}\n${s.worktreeName || ""}\n${s.preview || ""}\n${s.engine || ""}\n${s.matchSnippet || ""}`.toLowerCase();
     return qTokens.every((t) => hay.includes(t));
   });
 }
@@ -8956,7 +8957,8 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
     : s.projectName
     ? s.projectName
     : shortPath(s.cwd);
-  const previewText = localizeRuntimeStatusText(s.preview, {
+  const rawPreview = state.searchQuery.trim() && s.matchSnippet ? s.matchSnippet : s.preview;
+  const previewText = localizeRuntimeStatusText(rawPreview, {
     copy: UI_COPY,
     engine: s.engine,
     engineLabel: engineLabel(s.engine),

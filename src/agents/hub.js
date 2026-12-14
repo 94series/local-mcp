@@ -324,6 +324,7 @@ export class AgentHub {
     this.homeDir = homeDir || os.homedir();
     this.env = env || process.env;
     this.config = config;
+    this.sessionSearcher = null;
     const effectiveEnv = this._getEffectiveEnv();
     this.acpManager = new AcpTaskManager({
       hub: this,
@@ -1375,7 +1376,11 @@ export class AgentHub {
     return ready ? ready.engine : "";
   }
 
-  async listAgents({ from_agent, engine, project, include_sessions = true, limit = 12 } = {}, { caller = null } = {}) {
+  setSessionSearcher(fn) {
+    this.sessionSearcher = typeof fn === "function" ? fn : null;
+  }
+
+  async listAgents({ from_agent, engine, project, query, include_sessions = true, limit = 12 } = {}, { caller = null } = {}) {
     const { resolvedFromAgent } = resolveCallerOrigin({ from_agent }, caller);
     const refreshJobs = [];
     for (const provider of this.providers.values()) {
@@ -1455,6 +1460,73 @@ export class AgentHub {
           preview: String(s.preview || "").slice(0, 140),
         };
       };
+
+      const cleanQuery = String(query || "").trim();
+      const cleanProj = String(project || "").trim();
+      let searchMeta = null;
+
+      if (cleanQuery && typeof this.sessionSearcher === "function") {
+        const searchRes = this.sessionSearcher({
+          q: cleanQuery,
+          engine: filterEngine,
+          project: cleanProj,
+          limit: maxLimit,
+        });
+        const matchedList = Array.isArray(searchRes?.sessions) ? searchRes.sessions : [];
+        discoveredSessions = matchedList.map((s) => ({
+          ...mapScannedSession(s),
+          ...(s.matchSnippet ? { matchSnippet: s.matchSnippet } : {}),
+          ...(Number(s.matchSeq) > 0 ? { matchSeq: Number(s.matchSeq) } : {}),
+          ...(Number(s.matchCount) > 0 ? { matchCount: Number(s.matchCount) } : {}),
+          ...(s.matchSource ? { matchSource: s.matchSource } : {}),
+        }));
+        const totalSessions = Number(searchRes?.totalMatching ?? discoveredSessions.length);
+        const idxStats = searchRes?.indexStats || {};
+        searchMeta = {
+          query: cleanQuery,
+          totalMatching: totalSessions,
+          usedFts: Boolean(searchRes?.usedFts),
+          indexedSessions: Number(idxStats.indexedSessions || 0),
+          totalSessions: Number(idxStats.totalSessions || 0),
+          totalIndexedTurns: Number(idxStats.totalIndexedTurns || 0),
+        };
+        const projects = discoverAgentProjects({
+          homeDir: this.homeDir,
+          env: this.env,
+          allowedRoots: this.getAllowedRoots(),
+          sessions: discoveredSessions,
+          registryDir: this.store.baseDir,
+        });
+        const taskCap = Math.min(maxLimit, 20);
+        const allRecentTasks = this.store.listTasks({ limit: 500 });
+        const recentTasks = allRecentTasks.slice(0, taskCap).map((t) => ({
+          taskId: t.taskId,
+          status: t.status,
+          engine: t.engine,
+          targetAgent: t.targetAgent || undefined,
+          sessionId: t.sessionId || undefined,
+          title: t.title || undefined,
+          transport: t.transport || undefined,
+          foregroundVisible: typeof t.foregroundVisible === "boolean" ? t.foregroundVisible : undefined,
+          lastUpdatedAt: t.lastUpdatedAt,
+        }));
+        return this._withPiggyback(
+          {
+            ok: true,
+            engines,
+            projects,
+            registered,
+            discoveredSessions,
+            totalSessions,
+            sessionsTruncated: totalSessions > discoveredSessions.length,
+            searchMeta,
+            recentTasks,
+            totalTasks: allRecentTasks.length,
+            tasksTruncated: allRecentTasks.length > recentTasks.length,
+          },
+          resolvedFromAgent
+        );
+      }
 
       const collected = [];
       if (wantEngine("antigravity")) {
@@ -1583,8 +1655,7 @@ export class AgentHub {
         }
       }
 
-      const cleanProj = String(project || "").trim();
-      const filteredCollected = cleanProj
+      const filteredByProj = cleanProj
         ? (() => {
             const targetKey = normalizeProjectPathKey(cleanProj);
             const lowerProj = cleanProj.toLowerCase();
@@ -1595,6 +1666,23 @@ export class AgentHub {
             });
           })()
         : collected;
+
+      const filteredCollected = cleanQuery
+        ? (() => {
+            const tokens = cleanQuery.toLowerCase().split(/\s+/).filter(Boolean);
+            const matched = filteredByProj.filter((s) => {
+              const hay = `${s.title || ""} ${s.preview || ""} ${s.cwd || ""} ${s.projectName || ""} ${s.id || ""} ${s.sessionId || ""} ${s.engine || ""}`.toLowerCase();
+              return tokens.every((tok) => hay.includes(tok));
+            });
+            searchMeta = {
+              query: cleanQuery,
+              totalMatching: matched.length,
+              usedFts: false,
+              fallbackMetadataOnly: true,
+            };
+            return matched;
+          })()
+        : filteredByProj;
 
       const totalSessions = filteredCollected.length;
       discoveredSessions = filteredCollected
@@ -1642,6 +1730,7 @@ export class AgentHub {
           discoveredSessions,
           totalSessions,
           sessionsTruncated: totalSessions > discoveredSessions.length,
+          ...(searchMeta ? { searchMeta } : {}),
           recentTasks,
           totalTasks: allRecentTasks.length,
           tasksTruncated: allRecentTasks.length > recentTasks.length,

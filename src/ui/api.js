@@ -437,6 +437,7 @@ export function createUiRouter({
     idleTimeoutMs: webrtc?.idleTimeoutMs ?? 45_000,
   });
   const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
+  agentHub?.setSessionSearcher?.((opts) => sessionCtl.searchSessions(opts));
   const sessionStream = createSessionStreamManager({ sessionCtl });
   const shellMgr = createShellManager({ config });
   const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
@@ -3422,6 +3423,7 @@ export function createUiRouter({
     clearInterval(pulseTimer);
     sessionStream.close();
     shellMgr.closeAll();
+    agentHub?.setSessionSearcher?.(null);
     sessionCtl.close();
     webrtcMgr.closeAll("server_shutdown");
     for (const [ws] of Array.from(wsClients.entries())) {

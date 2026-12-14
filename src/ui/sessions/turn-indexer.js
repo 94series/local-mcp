@@ -1,0 +1,170 @@
+import { stripTimelineStepPayloads } from "../step-details.js";
+import {
+  isFallbackSessionTitle,
+  loadFullParsedDetailByEngine,
+  resolveSourceFingerprint,
+} from "./controller-helpers.js";
+import { TURNS_PARSER_VERSION } from "./io-cache.js";
+
+const DEFAULT_INITIAL_DELAY_MS = 1500;
+const DEFAULT_TICK_DELAY_MS = 250;
+const DEFAULT_BATCH_SIZE = 4;
+const DEFAULT_TIME_BUDGET_MS = 120;
+
+export function createTurnIndexer({
+  uiDb,
+  homeDir,
+  env = process.env,
+  isClosed = () => false,
+  enabled = true,
+  initialDelayMs = DEFAULT_INITIAL_DELAY_MS,
+  tickDelayMs = DEFAULT_TICK_DELAY_MS,
+  batchSize = DEFAULT_BATCH_SIZE,
+  timeBudgetMs = DEFAULT_TIME_BUDGET_MS,
+} = {}) {
+  let timer = null;
+  let running = false;
+  let startedOnce = false;
+  const skipFingerprints = new Map();
+
+  function isEnabled() {
+    if (!enabled || !uiDb || isClosed()) return false;
+    if (String(env?.LOCALMCP_DISABLE_TURN_INDEXER || "").trim() === "1") return false;
+    return true;
+  }
+
+  function indexOneSession(session) {
+    if (!session?.id || !uiDb || isClosed()) return false;
+    const cleanId = String(session.id).trim();
+    const colonIdx = cleanId.indexOf(":");
+    const engine = session.engine || (colonIdx > 0 ? cleanId.slice(0, colonIdx) : "");
+    const sid = session.sessionId || (colonIdx > 0 ? cleanId.slice(colonIdx + 1) : cleanId);
+    if (!engine || !sid) return false;
+
+    const fp = resolveSourceFingerprint(homeDir, engine, sid, session);
+    const effMtime = Number(fp.mtimeMs || session.sourceMtimeMs || session.mtimeMs) || 0;
+    const effSize = Number(fp.size ?? session.sourceSize) || 0;
+    const fpKey = `${effMtime}|${effSize}|${TURNS_PARSER_VERSION}`;
+
+    if (skipFingerprints.get(cleanId) === fpKey) {
+      return false;
+    }
+
+    if (uiDb.hasValidTurns(cleanId, effMtime, effSize, TURNS_PARSER_VERSION)) {
+      return false;
+    }
+
+    let detailed = null;
+    try {
+      detailed = loadFullParsedDetailByEngine(homeDir, engine, sid, session, {
+        collabCtx: null,
+        tailOnly: false,
+        allowIncremental: true,
+        env,
+      });
+    } catch {
+      detailed = null;
+    }
+
+    const fullTimeline = Array.isArray(detailed?.timeline) ? detailed.timeline : [];
+    const { timeline: slimTimeline } = stripTimelineStepPayloads(fullTimeline);
+    const finalMtime = fp.isSqlite
+      ? Math.max(effMtime, Number(detailed?.sourceMtimeMs || detailed?.mtimeMs || 0))
+      : Number(detailed?.sourceMtimeMs || effMtime) || 0;
+    const finalSize = fp.isSqlite
+      ? Number(fp.size || 0)
+      : Number(detailed?.sourceSize ?? effSize) || 0;
+    const nextTitle =
+      detailed?.title && (!isFallbackSessionTitle(detailed.title) || !session.title)
+        ? detailed.title
+        : session.title || detailed?.title || "";
+
+    try {
+      uiDb.saveSessionTurns(cleanId, {
+        sessionObj: session,
+        turns: slimTimeline,
+        sourceMtimeMs: finalMtime,
+        sourceSize: finalSize,
+        parserVer: TURNS_PARSER_VERSION,
+        usage: detailed?.usage || session.usage,
+        title: nextTitle,
+        preview: detailed?.preview || session.preview || "",
+        status: detailed?.status || session.status || "",
+      });
+      skipFingerprints.set(cleanId, `${finalMtime}|${finalSize}|${TURNS_PARSER_VERSION}`);
+      return true;
+    } catch {
+      skipFingerprints.set(cleanId, fpKey);
+      return false;
+    }
+  }
+
+  function indexPendingBatch({ maxSessions = batchSize, maxMs = timeBudgetMs } = {}) {
+    if (!uiDb || isClosed()) {
+      return { indexed: 0, remaining: 0 };
+    }
+    const candidates = uiDb.getUnindexedSessions({
+      limit: Math.max(1, Number(maxSessions) || batchSize),
+      parserVer: TURNS_PARSER_VERSION,
+    });
+    if (candidates.length === 0) {
+      return { indexed: 0, remaining: 0 };
+    }
+
+    const startMs = Date.now();
+    let indexed = 0;
+    let processed = 0;
+    for (const s of candidates) {
+      if (isClosed()) break;
+      if (processed > 0 && Date.now() - startMs >= maxMs) break;
+      processed += 1;
+      if (indexOneSession(s)) {
+        indexed += 1;
+      }
+    }
+
+    const nextPending = uiDb.getUnindexedSessions({ limit: 1, parserVer: TURNS_PARSER_VERSION });
+    return { indexed, remaining: nextPending.length };
+  }
+
+  function schedule({ immediate = false } = {}) {
+    if (!isEnabled() || running || timer) return;
+    const delay = immediate ? 10 : startedOnce ? tickDelayMs : initialDelayMs;
+    timer = setTimeout(() => {
+      timer = null;
+      if (!isEnabled() || running) return;
+      startedOnce = true;
+      running = true;
+      let res = { indexed: 0, remaining: 0 };
+      try {
+        res = indexPendingBatch({ maxSessions: batchSize, maxMs: timeBudgetMs });
+      } catch {
+        // non-fatal background indexing error
+      } finally {
+        running = false;
+      }
+      if (res.remaining > 0 && res.indexed > 0 && isEnabled()) {
+        schedule({ immediate: false });
+      }
+    }, delay);
+    timer.unref?.();
+  }
+
+  function stop() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function getStats() {
+    return uiDb ? uiDb.getTurnIndexStats() : { totalSessions: 0, indexedSessions: 0, totalIndexedTurns: 0, ftsMode: "none" };
+  }
+
+  return {
+    schedule,
+    indexPendingBatch,
+    getStats,
+    stop,
+  };
+}
