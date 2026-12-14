@@ -5559,22 +5559,35 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       if (targetBtn) targetBtn.classList.add("is-selected");
     }
   }
-  detailPane.innerHTML = renderDetailPaneMarkup();
-  patchLoadingBarsOnly();
-  const composerEl = document.getElementById("composer-input");
-  if (composerEl) autoResizeComposer(composerEl);
-  bindTimelineScrollTracker();
-  const timeline = document.getElementById("timeline-region");
-  if (timeline && state.activeDetail) {
-    const savedAnchor = getSessionReadingAnchor(state.activeDetail.id);
-    if (state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.activeDetail.id) {
-      restoreTimelineToSnapshot(timeline, state.drawerTimelineLock, { forceAnchor: true });
-    } else if (!state.stickyBottom && savedAnchor) {
-      restoreTimelineToSnapshot(timeline, savedAnchor, { forceAnchor: false });
-    } else {
-      scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180 });
+  const existingTimeline = document.getElementById("timeline-region");
+  const existingInner = existingTimeline?.querySelector(".timeline-inner");
+  const sameRenderedDetail = Boolean(
+    state.activeDetail &&
+      !state.showDetailSkeleton &&
+      existingTimeline &&
+      existingInner?.dataset.sessionId === state.activeDetail.id &&
+      existingTimeline.dataset.renderedSig === computeTimelineSignature(state.activeDetail)
+  );
+  if (!sameRenderedDetail) {
+    detailPane.innerHTML = renderDetailPaneMarkup();
+    patchLoadingBarsOnly();
+    const composerEl = document.getElementById("composer-input");
+    if (composerEl) autoResizeComposer(composerEl);
+    bindTimelineScrollTracker();
+    const timeline = document.getElementById("timeline-region");
+    if (timeline && state.activeDetail) {
+      const savedAnchor = getSessionReadingAnchor(state.activeDetail.id);
+      if (state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.activeDetail.id) {
+        restoreTimelineToSnapshot(timeline, state.drawerTimelineLock, { forceAnchor: true });
+      } else if (!state.stickyBottom && savedAnchor) {
+        restoreTimelineToSnapshot(timeline, savedAnchor, { forceAnchor: false });
+      } else {
+        scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180 });
+      }
+      updateScrollBottomPill();
     }
-    updateScrollBottomPill();
+  } else {
+    patchLoadingBarsOnly();
   }
   if (!skipHistorySync) {
     mobileHistory.scheduleSync();
