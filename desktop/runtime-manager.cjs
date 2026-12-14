@@ -7473,9 +7473,14 @@ class RuntimeManager extends EventEmitter {
           timeout: 12000,
           windowsHide: true,
         });
-        const rawOut = String(stdout || "");
-        const arrIdx = rawOut.indexOf("[");
-        const parsed = arrIdx >= 0 ? JSON.parse(rawOut.slice(arrIdx)) : null;
+        const rawOut = String(stdout || "").trim();
+        let parsed = null;
+        if (rawOut === "null" || /(?:^|\r?\n)null$/.test(rawOut)) {
+          parsed = [];
+        } else {
+          const arrIdx = rawOut.indexOf("[");
+          parsed = arrIdx >= 0 ? JSON.parse(rawOut.slice(arrIdx)) : null;
+        }
         if (!Array.isArray(parsed)) {
           throw new Error("Cloudflare tunnel list 返回格式无效");
         }

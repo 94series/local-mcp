@@ -610,3 +610,90 @@ test("CLI startTunnel cloudflare_quick falls back to system proxy edge_relay and
   res.stop();
   assert.equal(relayClosed, true);
 });
+
+test("cloudflare_auth treats Go nil-slice JSON null from tunnel list as empty array and proceeds to create", async (t) => {
+  const dir = await makeTempDir(t);
+  const cfDir = await makeTempDir(t);
+  const fakeTunnelId = "22222222-3333-4444-5555-666666666666";
+  const logPath = path.join(dir, "cf-null-list-cmds.log");
+  const scriptPath = path.join(dir, "fake-cloudflared-null.cjs");
+  const { writeFile } = await import("node:fs/promises");
+
+  await writeFile(
+    scriptPath,
+    `"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const logFile = ${JSON.stringify(logPath)};
+const cfDir = ${JSON.stringify(cfDir)};
+const tunnelId = ${JSON.stringify(fakeTunnelId)};
+fs.appendFileSync(logFile, JSON.stringify({ args, httpsProxy: process.env.HTTPS_PROXY || "" }) + "\\n");
+if (args.includes("list")) {
+  process.stdout.write("null\\n");
+  process.exit(0);
+}
+if (args.includes("create")) {
+  fs.writeFileSync(
+    path.join(cfDir, tunnelId + ".json"),
+    JSON.stringify({ AccountTag: "acc", TunnelID: tunnelId, TunnelSecret: "c2VjcmV0" }),
+    "utf8"
+  );
+  process.stdout.write("Created tunnel mcp-local-control with id " + tunnelId + "\\n");
+  process.exit(0);
+}
+if (args.includes("route")) {
+  process.stdout.write("Added CNAME\\n");
+  process.exit(0);
+}
+if (args.includes("run")) {
+  process.stderr.write("INF Registered tunnel connection connIndex=0\\n");
+  setInterval(() => {}, 10000);
+}
+`,
+    "utf8"
+  );
+
+  // Use a tiny shell/node wrapper so execFile/spawn executes the JS script directly
+  const wrapperPath = path.join(dir, process.platform === "win32" ? "fake-cf.cmd" : "fake-cf.sh");
+  if (process.platform === "win32") {
+    await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
+  } else {
+    await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
+  }
+
+  const manager = new RuntimeManager(root, {
+    dataDir: dir,
+    hasActiveTunInterface: () => false,
+    detectSystemProxy: async () => ({
+      httpUrl: "http://127.0.0.1:7880",
+      httpsUrl: "http://127.0.0.1:7880",
+      preferredHttpUrl: "http://127.0.0.1:7880",
+      primaryUrl: "http://127.0.0.1:7880",
+      source: "macos_scutil",
+    }),
+  });
+  manager.cfConfigDir = cfDir;
+  manager.hasCloudflareCert = () => true;
+  manager.resolveCloudflaredBinary = () => wrapperPath;
+  manager.settings.cfAuthHostname = "mcp-fresh.example.com";
+  manager.settings.cfAuthTunnelName = "mcp-local-control";
+  manager.verifyPublicEndpoint = async () => true;
+
+  try {
+    const origin = await manager.connectAndVerifyTunnel("cloudflare_auth", manager.generation, 15210, "sec");
+    assert.equal(origin, "https://mcp-fresh.example.com");
+    const entries = (await readFile(logPath, "utf8"))
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.deepEqual(
+      entries.map((e) => e.args[1] === "--config" ? "run" : e.args[1]),
+      ["list", "create", "route", "run"]
+    );
+    assert.ok(entries.every((e) => e.httpsProxy === "http://127.0.0.1:7880"));
+  } finally {
+    await manager.dispose();
+  }
+});
+
