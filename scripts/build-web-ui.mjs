@@ -260,6 +260,7 @@ export async function buildWebUi({ silent = false } = {}) {
       path.join(publicDir, "markdown-parser.js"),
       path.join(publicDir, "syntax-highlight.js"),
       path.join(publicDir, "turn-timeline.js"),
+      path.join(publicDir, "user-message-collapse.js"),
       path.join(publicDir, "session-context-helpers.js"),
       path.join(publicDir, "composer-attachments.js"),
       path.join(publicDir, "mobile-nav-helpers.js"),

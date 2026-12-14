@@ -1,6 +1,10 @@
 import { getUiCopy } from "/assets/copy.js";
 import { escHtml as esc, renderMarkdown } from "/assets/markdown.js";
 import { highlightCode } from "/assets/syntax-highlight.js";
+import {
+  getUserMessageCollapseKey,
+  shouldCollapseUserMessage,
+} from "/assets/user-message-collapse.js";
 
 globalThis.__lmcpHighlightCode = highlightCode;
 
@@ -22,6 +26,8 @@ const ICONS = {
   download: `<svg width="14" height="14" ${ICON_ATTR}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`,
   close: `<svg width="15" height="15" ${ICON_ATTR}><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`,
   chevronRight: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="9 18 15 12 9 6"></polyline></svg>`,
+  chevronDown: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="6 9 12 15 18 9"></polyline></svg>`,
+  chevronUp: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="18 15 12 9 6 15"></polyline></svg>`,
   layers: `<svg width="14" height="14" ${ICON_ATTR}><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>`,
   copy: `<svg width="13" height="13" ${ICON_ATTR}><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`,
   code: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>`,
@@ -52,6 +58,7 @@ const state = {
   artifactData: null,
   artifactViewTab: "preview",
   expandedGroups: new Set(),
+  expandedUserMessages: new Set(),
   lastUpdatedAt: "",
   pollTimer: null,
 };
@@ -236,7 +243,15 @@ function renderTimelineItem(item, idx) {
   const copyBtn = `<button type="button" class="msg-action-btn" data-action="copy-msg" data-msg-idx="${idx}" title="${esc(sessCopy.copyText || "Copy")}" aria-label="${esc(sessCopy.copyText || "Copy")}">${ICONS.copy}</button>`;
 
   if (item.kind === "user") {
-    const bodyHtml = renderMarkdown(item.text || "", mdOpts);
+    const rawText = String(item.text || "");
+    const bodyHtml = renderMarkdown(rawText, mdOpts);
+    const collapsible = shouldCollapseUserMessage(rawText);
+    const userMsgKey = getUserMessageCollapseKey(token || "share", item, idx);
+    const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
+    const isCollapsed = collapsible && !isExpanded;
+    const toggleLabel = isExpanded
+      ? sessCopy.collapseUserMessage || "Show less"
+      : sessCopy.expandUserMessage || "Show more";
     const attHtml =
       Array.isArray(item.attachments) && item.attachments.length > 0
         ? `<div class="share-msg-attachments">${item.attachments
@@ -248,11 +263,13 @@ function renderTimelineItem(item, idx) {
             )
             .join("")}</div>`
         : "";
+    const innerHtml = collapsible
+      ? `<div class="turn-user-body-wrap"><div class="turn-user-body md-prose">${bodyHtml}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div>${attHtml}`
+      : `<div class="md-prose">${bodyHtml}</div>${attHtml}`;
     return `
       <article class="turn-user">
-        <div class="turn-user-bubble">
-          <div class="md-prose">${bodyHtml}</div>
-          ${attHtml}
+        <div class="turn-user-bubble${collapsible ? ` is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}` : ""}"${collapsible ? ` data-user-msg-key="${esc(userMsgKey)}" data-collapsed="${isCollapsed ? "true" : "false"}"` : ""}>
+          ${innerHtml}
         </div>
         <div class="turn-foot">${tLabel ? `<span>${esc(tLabel)}</span>` : ""}${copyBtn}</div>
       </article>
@@ -679,6 +696,29 @@ document.addEventListener("click", (e) => {
     if (key) {
       if (state.expandedGroups.has(key)) state.expandedGroups.delete(key);
       else state.expandedGroups.add(key);
+      render();
+    }
+    return;
+  }
+  if (action === "toggle-user-msg") {
+    const userMsgKey = actionEl.dataset.userMsgKey || "";
+    if (!userMsgKey) return;
+    const wasExpanded = state.expandedUserMessages.has(userMsgKey);
+    if (wasExpanded) state.expandedUserMessages.delete(userMsgKey);
+    else state.expandedUserMessages.add(userMsgKey);
+    const bubble = actionEl.closest(".turn-user-bubble");
+    if (bubble) {
+      const nowExpanded = !wasExpanded;
+      bubble.classList.toggle("is-collapsed", !nowExpanded);
+      bubble.classList.toggle("is-expanded", nowExpanded);
+      bubble.dataset.collapsed = nowExpanded ? "false" : "true";
+      actionEl.setAttribute("aria-expanded", nowExpanded ? "true" : "false");
+      actionEl.innerHTML = `<span>${esc(
+        nowExpanded
+          ? sessCopy.collapseUserMessage || "Show less"
+          : sessCopy.expandUserMessage || "Show more"
+      )}</span>${nowExpanded ? ICONS.chevronUp : ICONS.chevronDown}`;
+    } else {
       render();
     }
     return;

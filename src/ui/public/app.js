@@ -8,6 +8,10 @@ import {
   UPLOAD_CONCURRENCY,
 } from "/assets/composer-attachments.js";
 import {
+  getUserMessageCollapseKey,
+  shouldCollapseUserMessage,
+} from "/assets/user-message-collapse.js";
+import {
   ANDROID_PREVIEW_APK_URL,
   buildOpenInAppDeepLink,
   buildOpenInAppLaunchUrl,
@@ -713,6 +717,7 @@ const state = {
   expandedStepDetails: new Set(), // stepKey
   stepDetailCache: new Map(), // `${sessionId}::${stepId}` -> { loading, error, data }
   expandedCodeBlocks: new Set(), // blockKey
+  expandedUserMessages: new Set(), // userMsgKey
   draftBySession: new Map(),
   sending: false,
   stopping: false,
@@ -9500,15 +9505,26 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         </div>
       `
       : "";
+    const rawText = String(item.text || "");
+    const collapsible = shouldCollapseUserMessage(rawText);
+    const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
+    const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
+    const isCollapsed = collapsible && !isExpanded;
+    const toggleLabel = isExpanded
+      ? UI_COPY.session.collapseUserMessage || "Show less"
+      : UI_COPY.session.expandUserMessage || "Show more";
+    const bubbleHtml = collapsible
+      ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}" data-user-msg-key="${esc(userMsgKey)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${esc(rawText)}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div></div>`
+      : `<div class="turn-user-bubble">${esc(rawText)}</div>`;
     return `
       <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
-        <div class="turn-user-bubble">${esc(item.text)}</div>
+        ${bubbleHtml}
         ${failedCardHtml}
         <div class="turn-foot">
           ${sendStatusHtml}
           ${rel ? `<span>${esc(rel)}</span>` : ""}
-          <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(item.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
+          <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(rawText)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
             ${ICONS.copy}
           </button>
         </div>
@@ -12950,18 +12966,51 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
       const optStateChanged =
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
         (existingEl.dataset.optStatus || "") !== desiredOptStatus;
+      const nextText = String(item.text || "");
+      const nextCollapsible = shouldCollapseUserMessage(nextText);
+      const nextKey = getUserMessageCollapseKey(detail.id, item, idx);
       if (optStateChanged) {
+        const prevKey = existingEl.querySelector(".turn-user-bubble")?.dataset?.userMsgKey || "";
+        if (prevKey && prevKey !== nextKey && state.expandedUserMessages.has(prevKey)) {
+          state.expandedUserMessages.add(nextKey);
+        }
         const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
         if (nextArt) {
           existingEl.replaceWith(nextArt);
           if (seqStr) existingBySeq.set(seqStr, nextArt);
         }
-      } else {
+      } else if (!hasActiveSelectionInside(existingEl)) {
         const bubble = existingEl.querySelector(".turn-user-bubble");
-        if (bubble && bubble.textContent !== String(item.text || "") && !hasActiveSelectionInside(existingEl)) {
-          bubble.textContent = String(item.text || "");
-          const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
-          if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
+        const bodyEl = bubble?.querySelector(".turn-user-body");
+        const curText = bodyEl ? bodyEl.textContent : bubble?.textContent;
+        const curCollapsible = Boolean(bubble?.classList.contains("is-collapsible"));
+        const curKey = bubble?.dataset?.userMsgKey || "";
+        const nextExpanded = nextCollapsible && state.expandedUserMessages.has(nextKey);
+        const curExpanded = Boolean(bubble?.classList.contains("is-expanded"));
+        if (
+          !bubble ||
+          curText !== nextText ||
+          curCollapsible !== nextCollapsible ||
+          (nextCollapsible && curKey !== nextKey)
+        ) {
+          const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
+          if (nextArt) {
+            existingEl.replaceWith(nextArt);
+            if (seqStr) existingBySeq.set(seqStr, nextArt);
+          }
+        } else if (nextCollapsible && curExpanded !== nextExpanded) {
+          bubble.classList.toggle("is-collapsed", !nextExpanded);
+          bubble.classList.toggle("is-expanded", nextExpanded);
+          bubble.dataset.collapsed = nextExpanded ? "false" : "true";
+          const toggleBtn = bubble.querySelector('[data-action="toggle-user-msg"]');
+          if (toggleBtn) {
+            toggleBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+            toggleBtn.innerHTML = `<span>${esc(
+              nextExpanded
+                ? UI_COPY.session.collapseUserMessage || "Show less"
+                : UI_COPY.session.expandUserMessage || "Show more"
+            )}</span>${nextExpanded ? ICONS.chevronUp : ICONS.chevronDown}`;
+          }
         }
       }
     }
@@ -16222,6 +16271,30 @@ document.addEventListener("click", async (e) => {
     if (state.expandedCodeBlocks.has(codeKey)) state.expandedCodeBlocks.delete(codeKey);
     else state.expandedCodeBlocks.add(codeKey);
     patchLiveRegions({ forceTimeline: true });
+    return;
+  }
+
+  if (action === "toggle-user-msg") {
+    const userMsgKey = actionEl.dataset.userMsgKey || "";
+    if (!userMsgKey) return;
+    const wasExpanded = state.expandedUserMessages.has(userMsgKey);
+    if (wasExpanded) state.expandedUserMessages.delete(userMsgKey);
+    else state.expandedUserMessages.add(userMsgKey);
+    const bubble = actionEl.closest(".turn-user-bubble");
+    if (bubble) {
+      const nowExpanded = !wasExpanded;
+      bubble.classList.toggle("is-collapsed", !nowExpanded);
+      bubble.classList.toggle("is-expanded", nowExpanded);
+      bubble.dataset.collapsed = nowExpanded ? "false" : "true";
+      actionEl.setAttribute("aria-expanded", nowExpanded ? "true" : "false");
+      actionEl.innerHTML = `<span>${esc(
+        nowExpanded
+          ? UI_COPY.session.collapseUserMessage || "Show less"
+          : UI_COPY.session.expandUserMessage || "Show more"
+      )}</span>${nowExpanded ? ICONS.chevronUp : ICONS.chevronDown}`;
+    } else {
+      patchLiveRegions({ forceTimeline: true });
+    }
     return;
   }
 

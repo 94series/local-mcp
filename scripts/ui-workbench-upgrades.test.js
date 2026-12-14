@@ -2023,3 +2023,51 @@ test("tri-lingual tool, command, skill, and permission i18n catalog switches cle
   assert.match(stepHtmlZh, /tool-detail-desc/);
   assert.match(stepHtmlZh, /端口映射/);
 });
+
+test("long user message auto-collapse thresholds, stable keys, trilingual copy, and UI contracts", async () => {
+  const {
+    USER_MSG_COLLAPSE_MAX_LINES,
+    USER_MSG_COLLAPSE_MAX_CHARS,
+    analyzeUserMessageCollapse,
+    shouldCollapseUserMessage,
+    getUserMessageCollapseKey,
+  } = await import("../src/ui/public/user-message-collapse.js");
+
+  assert.equal(USER_MSG_COLLAPSE_MAX_LINES, 6);
+  assert.equal(USER_MSG_COLLAPSE_MAX_CHARS, 380);
+
+  assert.equal(shouldCollapseUserMessage(""), false);
+  assert.equal(shouldCollapseUserMessage("short message"), false);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\n\n"), false);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\ng"), true);
+  assert.equal(shouldCollapseUserMessage("x".repeat(380)), false);
+  assert.equal(shouldCollapseUserMessage("x".repeat(381)), true);
+
+  const crlfInfo = analyzeUserMessageCollapse("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n");
+  assert.equal(crlfInfo.lineCount, 7);
+  assert.equal(crlfInfo.shouldCollapse, true);
+
+  assert.equal(getUserMessageCollapseKey("s1", { seq: 12 }, 3), "s1::u::12");
+  assert.equal(getUserMessageCollapseKey("s1", { _optimisticId: "opt_9" }, 3), "s1::uopt::opt_9");
+  assert.equal(getUserMessageCollapseKey("s1", {}, 4), "s1::uidx::4");
+
+  for (const loc of ["zh", "en", "ja"]) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy?.session?.expandUserMessage, `${loc} missing session.expandUserMessage`);
+    assert.ok(copy?.session?.collapseUserMessage, `${loc} missing session.collapseUserMessage`);
+  }
+  assert.notEqual(getUiCopy("zh").session.expandUserMessage, getUiCopy("en").session.expandUserMessage);
+  assert.notEqual(getUiCopy("zh").session.expandUserMessage, getUiCopy("ja").session.expandUserMessage);
+
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const shareSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "share.js"), "utf8");
+  const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
+
+  assert.match(appSrc, /data-action="toggle-user-msg"/);
+  assert.match(appSrc, /expandedUserMessages/);
+  assert.match(shareSrc, /data-action="toggle-user-msg"/);
+  assert.match(shareSrc, /expandedUserMessages/);
+  assert.match(cssSrc, /\.turn-user-bubble\.is-collapsed\s+\.turn-user-body-wrap\s*\{/);
+  assert.match(cssSrc, /\.turn-user-toggle\s*\{/);
+});

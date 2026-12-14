@@ -549,3 +549,31 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
   assert.equal((await fetch(`${base}/s/${shareToken}`)).status, 404);
   assert.equal((await fetch(`${base}/api/share/${shareToken}`)).status, 404);
 });
+
+test("offline share HTML auto-collapses long user messages while keeping short ones expanded", async () => {
+  const shortText = "Quick check on line 1\nline 2";
+  const longText = Array.from({ length: 12 }, (_, i) => `Requirement line ${i + 1}: detail explanation for task`).join("\n");
+  const sharePayload = {
+    title: "Long User Message Collapse Test",
+    allowDownload: false,
+    artifacts: [],
+    timeline: [
+      { kind: "user", seq: 1, text: shortText },
+      { kind: "user", seq: 2, text: longText },
+      { kind: "assistant", seq: 3, text: "Acknowledged." },
+    ],
+  };
+
+  const zhHtml = await buildOfflineShareHtml({ sharePayload, lang: "zh" });
+  const enHtml = await buildOfflineShareHtml({ sharePayload, lang: "en" });
+  const jaHtml = await buildOfflineShareHtml({ sharePayload, lang: "ja" });
+
+  assert.equal((zhHtml.match(/data-action="toggle-user-msg"/g) || []).length, 1);
+  assert.match(zhHtml, /class="msg-bubble is-collapsible is-collapsed" data-collapsed="true"/);
+  assert.match(zhHtml, /展开全文/);
+  assert.match(zhHtml, /"collapseMsg":"收起"/);
+  assert.match(enHtml, /Show more/);
+  assert.match(enHtml, /"collapseMsg":"Show less"/);
+  assert.match(jaHtml, /全文を表示/);
+  assert.match(jaHtml, /"collapseMsg":"折りたたむ"/);
+});

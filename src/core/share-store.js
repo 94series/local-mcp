@@ -12,6 +12,7 @@ import {
 import path from "node:path";
 import { classifyExtensionMedia, sniffWorkspaceFile } from "../ui/file-sniff.js";
 import { escHtml, parseFileLink, renderMarkdown } from "../ui/public/markdown.js";
+import { shouldCollapseUserMessage } from "../ui/public/user-message-collapse.js";
 
 export const MAX_SNAPSHOT_ARTIFACT_BYTES = 10 * 1024 * 1024;
 export const MAX_SHARES = 200;
@@ -783,6 +784,8 @@ function defaultOfflineLabels(lang = "zh") {
       download: "Download",
       copy: "Copy",
       copied: "Copied",
+      expandMsg: "Show more",
+      collapseMsg: "Show less",
       noArtifacts: "No artifacts",
       unavailable: "This artifact was larger than the 10 MB offline snapshot budget and is not embedded.",
       thoughtSummary: "Thought process",
@@ -808,6 +811,8 @@ function defaultOfflineLabels(lang = "zh") {
       download: "ダウンロード",
       copy: "コピー",
       copied: "コピー済",
+      expandMsg: "全文を表示",
+      collapseMsg: "折りたたむ",
       noArtifacts: "成果物なし",
       unavailable: "この成果物は 10 MB スナップショット上限を超えるためオフライン版には未同梱です。",
       thoughtSummary: "思考プロセス",
@@ -832,6 +837,8 @@ function defaultOfflineLabels(lang = "zh") {
     download: "下载",
     copy: "复制",
     copied: "已复制",
+    expandMsg: "展开全文",
+    collapseMsg: "收起",
     noArtifacts: "无产物",
     unavailable: "该产物超出 10 MB 快照总限额，未嵌入离线包。",
     thoughtSummary: "思考过程",
@@ -959,10 +966,14 @@ export async function buildOfflineShareHtml({
   const timelineHtml = (Array.isArray(sharePayload?.timeline) ? sharePayload.timeline : [])
     .map((item) => {
       if (item.kind === "user") {
-        const bodyHtml = renderMarkdown(item.text || "", {
+        const rawText = String(item.text || "");
+        const bodyHtml = renderMarkdown(rawText, {
           resolveLocalImageUrl: resolveOfflineImage,
           copyLabel: L.copy,
         });
+        if (shouldCollapseUserMessage(rawText)) {
+          return `<article class="msg msg-user"><div class="msg-bubble is-collapsible is-collapsed" data-collapsed="true"><div class="msg-body-wrap"><div class="md-body">${bodyHtml}</div></div><div class="msg-toggle-row"><button type="button" class="msg-toggle-btn" data-action="toggle-user-msg" aria-expanded="false">${escHtml(L.expandMsg)}</button></div></div></article>`;
+        }
         return `<article class="msg msg-user"><div class="msg-bubble md-body">${bodyHtml}</div></article>`;
       }
       if (item.kind === "assistant") {
@@ -1028,7 +1039,15 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 "Segoe UI Va
 .btn-gold{background:var(--gold);color:var(--gold-fg);border-color:var(--gold);font-weight:600}
 .wrap{max-width:840px;margin:0 auto;padding:24px 18px 64px;display:flex;flex-direction:column;gap:18px}
 .msg-user{display:flex;justify-content:flex-end}
-.msg-bubble{max-width:82%;background:var(--panel);border:1px solid var(--border);border-radius:3px;padding:12px 16px}
+.msg-bubble{max-width:82%;min-width:0;overflow-wrap:anywhere;word-break:break-word;background:var(--panel);border:1px solid var(--border);border-right:3px solid var(--gold);border-radius:3px;padding:12px 16px}
+.msg-body-wrap{position:relative;min-width:0}
+.msg-bubble.is-collapsed .msg-body-wrap{max-height:126px;overflow:hidden}
+.msg-bubble.is-collapsed .msg-body-wrap::after{content:"";position:absolute;left:0;right:0;bottom:0;height:40px;pointer-events:none;background:linear-gradient(to bottom,rgba(25,24,21,0) 0%,var(--panel) 92%)}
+[data-theme="light"] .msg-bubble.is-collapsed .msg-body-wrap::after{background:linear-gradient(to bottom,rgba(255,255,255,0) 0%,var(--panel) 92%)}
+.msg-toggle-row{margin-top:8px;padding-top:6px;border-top:1px solid var(--border);display:flex;align-items:center}
+.msg-toggle-btn{border:0;background:transparent;padding:2px 6px;margin-left:-6px;border-radius:2px;color:var(--gold);font-size:13px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+[data-theme="light"] .msg-toggle-btn{color:var(--text)}
+.msg-toggle-btn:hover{background:var(--panel2)}
 .msg-assistant{padding:4px 0}
 .proc-group{border:1px solid var(--border);border-radius:3px;background:var(--panel);padding:8px 12px}
 .proc-summary{cursor:pointer;font-size:13px;color:var(--muted);list-style:none}
@@ -1168,6 +1187,18 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 "Segoe UI Va
     a.click();
   });
   document.addEventListener("click", (e) => {
+    const toggleBtn = e.target.closest("[data-action='toggle-user-msg']");
+    if (toggleBtn) {
+      const bubble = toggleBtn.closest(".msg-bubble");
+      if (bubble) {
+        const nextExpanded = bubble.classList.contains("is-collapsed");
+        bubble.classList.toggle("is-collapsed", !nextExpanded);
+        bubble.setAttribute("data-collapsed", nextExpanded ? "false" : "true");
+        toggleBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+        toggleBtn.textContent = nextExpanded ? data.labels.collapseMsg : data.labels.expandMsg;
+      }
+      return;
+    }
     const fileBtn = e.target.closest("[data-action='open-file-link']");
     if (fileBtn) {
       const fp = fileBtn.getAttribute("data-file-path") || "";

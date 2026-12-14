@@ -1522,6 +1522,82 @@ button {
   word-break: break-word;
 }
 
+.turn-user-bubble.is-collapsible {
+  white-space: normal;
+}
+
+.turn-user-body-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.turn-user-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.turn-user-bubble.is-collapsed .turn-user-body-wrap {
+  max-height: 126px;
+  overflow: hidden;
+}
+
+.turn-user-bubble.is-collapsed .turn-user-body-wrap::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 40px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(238, 236, 230, 0) 0%, var(--elevated) 92%);
+}
+
+html.dark .turn-user-bubble.is-collapsed .turn-user-body-wrap::after {
+  background: linear-gradient(to bottom, rgba(34, 32, 28, 0) 0%, var(--elevated) 92%);
+}
+
+.turn-user-toggle-row {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.turn-user-toggle {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 2px;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+html.dark .turn-user-toggle {
+  color: var(--gold);
+}
+
+.turn-user-toggle svg {
+  flex-shrink: 0;
+}
+
+@media (hover: hover) {
+  .turn-user-toggle:hover {
+    background: var(--gold-soft);
+  }
+}
+
 .turn-foot {
   display: flex;
   align-items: center;
@@ -9106,7 +9182,8 @@ html:not(.dark) .wb-image-checker {
   display: none;
 }
 
-.share-cockpit .turn-user-bubble {
+.share-cockpit .turn-user-bubble,
+.share-cockpit .turn-user-body {
   white-space: normal;
 }
 
