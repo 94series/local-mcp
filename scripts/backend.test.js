@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
+import net from "node:net";
 import { existsSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -1106,5 +1107,247 @@ test("runtime-manager loopback health probe ignores proxy env vars and spawnBack
     assert.equal(await mgr.isLocalBackendHealthy(port, 1000), true);
   } finally {
     await mgr.dispose();
+  }
+});
+
+test("server keepAliveTimeout/headersTimeout survive >5.5s idle keep-alive socket and POST /mcp echoes Mcp-Session-Id without altering tools/list", async (t) => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dir];
+  manager.sessionSecret = randomUUID();
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+
+  const readHttp11Response = (socket, state) =>
+    new Promise((resolve, reject) => {
+      const tryParse = () => {
+        const headerEnd = state.buf.indexOf("\r\n\r\n");
+        if (headerEnd === -1) return false;
+        const headerText = state.buf.subarray(0, headerEnd).toString("latin1");
+        const lines = headerText.split("\r\n");
+        const statusLine = lines[0] || "";
+        const headers = {};
+        for (const line of lines.slice(1)) {
+          const idx = line.indexOf(":");
+          if (idx > 0) {
+            headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+          }
+        }
+        const bodyStart = headerEnd + 4;
+        const isChunked = String(headers["transfer-encoding"] || "").toLowerCase().includes("chunked");
+        let body = "";
+        let nextOffset = bodyStart;
+        if (isChunked) {
+          const parts = [];
+          let cursor = bodyStart;
+          while (true) {
+            const sizeEnd = state.buf.indexOf("\r\n", cursor);
+            if (sizeEnd === -1) return false;
+            const sizeHex = state.buf.subarray(cursor, sizeEnd).toString("latin1").split(";")[0].trim();
+            const chunkSize = Number.parseInt(sizeHex, 16);
+            if (!Number.isFinite(chunkSize) || chunkSize < 0) {
+              cleanup();
+              reject(new Error(`Invalid chunk size: ${sizeHex}`));
+              return true;
+            }
+            const dataStart = sizeEnd + 2;
+            if (chunkSize === 0) {
+              if (state.buf.length < dataStart + 2) return false;
+              nextOffset = dataStart + 2;
+              break;
+            }
+            if (state.buf.length < dataStart + chunkSize + 2) return false;
+            parts.push(state.buf.subarray(dataStart, dataStart + chunkSize));
+            cursor = dataStart + chunkSize + 2;
+          }
+          body = Buffer.concat(parts).toString("utf8");
+        } else {
+          const contentLength = Number(headers["content-length"] || 0);
+          if (state.buf.length < bodyStart + contentLength) return false;
+          body = state.buf.subarray(bodyStart, bodyStart + contentLength).toString("utf8");
+          nextOffset = bodyStart + contentLength;
+        }
+        state.buf = state.buf.subarray(nextOffset);
+        cleanup();
+        resolve({ statusLine, headers, body });
+        return true;
+      };
+      const onData = (chunk) => {
+        state.buf = Buffer.concat([state.buf, chunk]);
+        tryParse();
+      };
+      const onError = (err) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Keep-alive TCP socket closed unexpectedly before response completed"));
+      };
+      const cleanup = () => {
+        socket.off("data", onData);
+        socket.off("error", onError);
+        socket.off("close", onClose);
+      };
+      socket.on("data", onData);
+      socket.on("error", onError);
+      socket.on("close", onClose);
+      tryParse();
+    });
+
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const origin = `http://127.0.0.1:${port}`;
+    const adminHeaders = { "x-secret-key": manager.sessionSecret };
+
+    // 1. Verify httpServer timeout settings on initial start and after live /__local_admin/reload
+    const stateRes = await fetch(`${origin}/__local_admin/state`, { headers: adminHeaders });
+    assert.equal(stateRes.status, 200);
+    const stateJson = await stateRes.json();
+    assert.equal(stateJson.keepAliveTimeout, 120000);
+    assert.equal(stateJson.headersTimeout, 125000);
+
+    const reloadRes = await fetch(`${origin}/__local_admin/reload`, { method: "POST", headers: adminHeaders });
+    assert.equal(reloadRes.status, 200);
+    const reloadJson = await reloadRes.json();
+    assert.equal(reloadJson.keepAliveTimeout, 120000);
+    assert.equal(reloadJson.headersTimeout, 125000);
+
+    // 2. Same node:net TCP socket idle > 5500ms between two GET /health requests must return 200 twice with zero ECONNRESET
+    const socket = net.connect(port, "127.0.0.1");
+    t.after(() => socket.destroy());
+    await once(socket, "connect");
+    const socketErrors = [];
+    let socketClosedEarly = false;
+    socket.on("error", (err) => socketErrors.push(err));
+    socket.on("close", () => {
+      socketClosedEarly = true;
+    });
+    const readerState = { buf: Buffer.alloc(0) };
+    const reqBytes = `GET /health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: keep-alive\r\n\r\n`;
+
+    const firstPromise = readHttp11Response(socket, readerState);
+    socket.write(reqBytes);
+    const first = await firstPromise;
+    assert.match(first.statusLine, /^HTTP\/1\.1 200\b/);
+    assert.equal(JSON.parse(first.body).ok, true);
+
+    await delay(5600);
+    assert.equal(socketClosedEarly, false, "origin must keep idle keep-alive socket open past 5.5s");
+    assert.equal(socketErrors.length, 0, "origin must not emit ECONNRESET during 5.6s idle wait");
+
+    const secondPromise = readHttp11Response(socket, readerState);
+    socket.write(reqBytes);
+    const second = await secondPromise;
+    assert.match(second.statusLine, /^HTTP\/1\.1 200\b/);
+    assert.equal(JSON.parse(second.body).ok, true);
+    assert.equal(socketErrors.length, 0);
+    socket.destroy();
+
+    // 3. POST /mcp Mcp-Session-Id semantics across initialize, classic RPC, modern RPC, and stateless transport fallback
+    const baseHeaders = {
+      "x-secret-key": manager.sessionSecret,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    const postMcp = (body, extraHeaders = {}) =>
+      fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { ...baseHeaders, ...extraHeaders },
+        body: JSON.stringify(body),
+      });
+
+    // 3a. initialize issues a new authoritative Mcp-Session-Id (even if client sent an unknown stale header)
+    const initRes = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "keepalive-test", version: "1.0" } },
+      },
+      { "Mcp-Session-Id": "stale-unregistered-sid" }
+    );
+    assert.equal(initRes.status, 200);
+    const issuedSid = initRes.headers.get("mcp-session-id");
+    assert.ok(issuedSid && issuedSid.startsWith("lmcp_sid_"), `Expected newly issued lmcp_sid_*, got ${issuedSid}`);
+    assert.notEqual(issuedSid, "stale-unregistered-sid");
+
+    // 3b. Classic tools/list without Mcp-Session-Id vs with Mcp-Session-Id -> echoes header & zero JSON structure diff
+    const listNoSidRes = await postMcp({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    assert.equal(listNoSidRes.status, 200);
+    assert.equal(listNoSidRes.headers.get("mcp-session-id"), null);
+    const listNoSidText = await listNoSidRes.text();
+    const listNoSidJson = JSON.parse(listNoSidText);
+
+    const listWithSidRes = await postMcp(
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      { "Mcp-Session-Id": issuedSid }
+    );
+    assert.equal(listWithSidRes.status, 200);
+    assert.equal(listWithSidRes.headers.get("mcp-session-id"), issuedSid);
+    const listWithSidText = await listWithSidRes.text();
+    assert.equal(listWithSidText, listNoSidText, "tools/list JSON payload must be byte-for-byte identical with or without Mcp-Session-Id");
+    assert.ok(Array.isArray(listNoSidJson.result?.tools) && listNoSidJson.result.tools.length > 0);
+
+    // Whitespace-only Mcp-Session-Id must not be echoed
+    const listBlankSidRes = await postMcp(
+      { jsonrpc: "2.0", id: 3, method: "tools/list", params: {} },
+      { "Mcp-Session-Id": "   " }
+    );
+    assert.equal(listBlankSidRes.status, 200);
+    assert.equal(listBlankSidRes.headers.get("mcp-session-id"), null);
+
+    // 3c. Classic tools/call, ping, and notifications/initialized echo Mcp-Session-Id
+    const callRes = await postMcp(
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "computer_status", arguments: {} } },
+      { "Mcp-Session-Id": issuedSid }
+    );
+    assert.equal(callRes.status, 200);
+    assert.equal(callRes.headers.get("mcp-session-id"), issuedSid);
+    const callJson = await callRes.json();
+    assert.equal(callJson.result.structuredContent.platform, process.platform);
+
+    const pingRes = await postMcp(
+      { jsonrpc: "2.0", id: 5, method: "ping", params: {} },
+      { "Mcp-Session-Id": issuedSid }
+    );
+    assert.equal(pingRes.status, 200);
+    assert.equal(pingRes.headers.get("mcp-session-id"), issuedSid);
+
+    const notifRes = await postMcp(
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { "Mcp-Session-Id": issuedSid }
+    );
+    assert.equal(notifRes.status, 202);
+    assert.equal(notifRes.headers.get("mcp-session-id"), issuedSid);
+
+    // 3d. Modern RPC (2026-07-28) tools/list and tools/call echo Mcp-Session-Id and keep tools schema unchanged
+    const modernMeta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+    const modernListRes = await postMcp(
+      { jsonrpc: "2.0", id: 6, method: "tools/list", params: { _meta: modernMeta } },
+      { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list", "Mcp-Session-Id": issuedSid }
+    );
+    assert.equal(modernListRes.status, 200);
+    assert.equal(modernListRes.headers.get("mcp-session-id"), issuedSid);
+    const modernListJson = await modernListRes.json();
+    assert.equal(JSON.stringify(modernListJson.result.tools), JSON.stringify(listNoSidJson.result.tools));
+
+    const modernCallRes = await postMcp(
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "computer_status", arguments: {}, _meta: modernMeta } },
+      { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "computer_status", "Mcp-Session-Id": issuedSid }
+    );
+    assert.equal(modernCallRes.status, 200);
+    assert.equal(modernCallRes.headers.get("mcp-session-id"), issuedSid);
+
+    // 3e. Stateless StreamableHTTPServerTransport fallback path echoes Mcp-Session-Id on non-initialize requests
+    const fallbackRes = await postMcp(
+      { jsonrpc: "2.0", id: 8, method: "resources/list", params: {} },
+      { "Mcp-Session-Id": issuedSid }
+    );
+    assert.equal(fallbackRes.status, 200);
+    assert.equal(fallbackRes.headers.get("mcp-session-id"), issuedSid);
+  } finally {
+    await manager.dispose();
   }
 });

@@ -13,7 +13,7 @@ import { ASSET_LINKS_PATH, handleAssetLinksRequest } from "./core/assetlinks.js"
 import { FAVICON_ROUTE_PATHS, handleFaviconRequest } from "./core/favicon.js";
 import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
-import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
+import { corsHeaders, extractMcpSessionId, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification, flushUiEngagementForMcp } from "./core/updater-client.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createUiRouter } from "./ui/api.js";
@@ -88,13 +88,25 @@ function ensureMcpSseKeepAlive() {
   mcpSseKeepAliveTimer.unref?.();
 }
 
+const HTTP_KEEP_ALIVE_TIMEOUT_MS = 120000;
+const HTTP_HEADERS_TIMEOUT_MS = 125000;
+
+function applyHttpServerTimeouts(server) {
+  if (!server) return;
+  server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
+}
+
 const registry = createToolRegistry({
   config,
   auth,
   audit,
   agentHub,
   portProxy,
-  onToolsChanged: () => broadcastToolsListChanged(),
+  onToolsChanged: () => {
+    applyHttpServerTimeouts(httpServer);
+    return broadcastToolsListChanged();
+  },
 });
 const uiRouter = createUiRouter({ config, auth, audit, agentHub });
 
@@ -193,6 +205,7 @@ function handleLocalAdmin(req, res, url) {
   }
 
   if (req.method === "POST" && url.pathname === "/__local_admin/reload") {
+    applyHttpServerTimeouts(httpServer);
     const prevToolsHash = registry.computeToolsHash({ kind: "secret-key" });
     const prevInstructions = registry.getInstructions();
     const reloaded = config.reload({ force: true });
@@ -217,6 +230,8 @@ function handleLocalAdmin(req, res, url) {
       publicMcpUrl: config.state.publicMcpUrl,
       quickTunnel: config.state.quickTunnel,
       capabilities: config.getCapabilities(),
+      keepAliveTimeout: httpServer.keepAliveTimeout,
+      headersTimeout: httpServer.headersTimeout,
     });
     return true;
   }
@@ -243,6 +258,8 @@ function handleLocalAdmin(req, res, url) {
       publicMcpUrl: config.state.publicMcpUrl,
       quickTunnel: config.state.quickTunnel,
       capabilities: config.getCapabilities(),
+      keepAliveTimeout: httpServer.keepAliveTimeout,
+      headersTimeout: httpServer.headersTimeout,
       recentEvents: audit.recent(100),
     });
     return true;
@@ -563,10 +580,16 @@ async function route(req, res) {
       if (await handleModernRpc(req, res, body, registry, authContext, config.state)) return;
       if (await handleClassicStatelessRpc(req, res, body, registry, authContext, config.state, auth)) return;
     }
-    const needInstructions = Array.isArray(body)
+    const isInitializeRequest = Array.isArray(body)
       ? body.some((item) => item?.method === "initialize")
       : body?.method === "initialize";
-    const server = registry.createStatelessMcpServer(authContext, { includeInstructions: needInstructions });
+    if (req.method === "POST" && !isInitializeRequest) {
+      const reqSessionId = extractMcpSessionId(req);
+      if (reqSessionId && !res.hasHeader("mcp-session-id")) {
+        res.setHeader("Mcp-Session-Id", reqSessionId);
+      }
+    }
+    const server = registry.createStatelessMcpServer(authContext, { includeInstructions: isInitializeRequest });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -604,6 +627,8 @@ const httpServer = createServer((req, res) => {
     else sendJson(res, 500, { error: "Internal server error" });
   });
 });
+httpServer.keepAliveTimeout = 120000;
+httpServer.headersTimeout = 125000;
 
 httpServer.on("upgrade", (req, socket, head) => {
   let url;
@@ -689,4 +714,4 @@ const shutdown = () => {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-export { httpServer, config, agentHub };
+export { httpServer, config, agentHub, applyHttpServerTimeouts, HTTP_KEEP_ALIVE_TIMEOUT_MS, HTTP_HEADERS_TIMEOUT_MS };
