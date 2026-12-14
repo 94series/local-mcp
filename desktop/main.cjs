@@ -106,16 +106,17 @@ function resolveSafeAppDataDir({
       if (p) return p;
     }
   } catch {}
+  const pMod = platform === "win32" ? path.win32 : path.posix;
   if (platform === "win32") {
     return (
       String(env?.APPDATA || "").trim() ||
-      path.join(String(env?.USERPROFILE || homeDir), "AppData", "Roaming")
+      pMod.join(String(env?.USERPROFILE || homeDir), "AppData", "Roaming")
     );
   }
   if (platform === "darwin") {
-    return path.join(String(env?.HOME || homeDir), "Library", "Application Support");
+    return pMod.join(String(env?.HOME || homeDir), "Library", "Application Support");
   }
-  return String(env?.XDG_CONFIG_HOME || "").trim() || path.join(String(env?.HOME || homeDir), ".config");
+  return String(env?.XDG_CONFIG_HOME || "").trim() || pMod.join(String(env?.HOME || homeDir), ".config");
 }
 
 function resolveEarlyRecoveryDataDir() {
@@ -727,73 +728,76 @@ function performZeroDepLkgRollback({
 function buildZeroDepRecoveryCopy(locale) {
   if (locale === "ja") {
     return {
-      windowTitle: "LocalMCP ・ 起動リカバリ",
+      windowTitle: "LocalMCP · 起動リカバリ",
       badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
       heading: "LocalMCP の起動に失敗しました",
-      dataSafe: "ローカル設定・アクセスキー・許可ディレクトリは独立データフォルダに保存されており、上書き再インストールしても失われません。",
-      btnReinstall: "最新版をダウンロードして上書き修復",
-      btnRollback: "直前の正常バージョンへ戻す",
-      btnRelease: "公式ダウンロードページを開く",
-      btnRetry: "再起動して再試行",
-      btnCopyCli: "ターミナル修復コマンドをコピー",
-      btnCopyAgent: "AI アシスタント向け診断情報をコピー",
-      btnOpenDir: "設定フォルダを開く",
+      dataSafe: "設定・キー・許可ディレクトリは安全に保護されています",
+      btnReinstall: "ダウンロード修復",
+      btnRollback: "前バージョンへ",
+      btnRelease: "公式リリース",
+      btnRetry: "再起動試行",
+      btnCopyCli: "修復コマンド",
+      btnCopyAgent: "AI 診断情報",
+      btnOpenDir: "設定フォルダ",
       btnQuit: "終了",
-      detailsSummary: "エラー詳細・ターミナル修復コマンドを表示",
-      statusChecking: "公式パッケージのチェックサムを取得中...",
-      statusDownloading: "最新インストールパッケージをダウンロード中...",
+      detailsSummary: "エラー詳細・修復コマンド",
+      statusChecking: "SHA256SUMS.txt を取得中...",
+      statusDownloading: "公式パッケージをダウンロード中...",
       statusVerifying: "SHA-256 整合性を検証中...",
-      statusInstalling: "上書き再インストールを起動しました。完了後に自動再起動します...",
-      statusRollback: "正常バージョンへの復元を開始しました。完了後に自動再起動します...",
-      copiedCli: "ターミナル修復コマンドをコピーしました。",
-      copiedAgent: "AI 向け診断情報をコピーしました。",
+      statusInstalling: "上書き修復を開始しました。完了後に再起動します...",
+      statusRollback: "正常バージョンへ復元中。完了後に再起動します...",
+      copiedCli: "修復コマンドをコピーしました。",
+      copiedAgent: "AI 診断情報をコピーしました。",
     };
   }
   if (locale === "en") {
     return {
       windowTitle: "LocalMCP · Startup Recovery",
       badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
       heading: "LocalMCP failed to start",
-      dataSafe: "Your settings, access keys, and allowed roots are stored in a separate data folder and will NOT be lost when reinstalling.",
-      btnReinstall: "Download & Reinstall Latest",
-      btnRollback: "Rollback to Last Known Good",
-      btnRelease: "Open Official Downloads",
+      dataSafe: "Settings, keys, and allowed roots remain preserved in data dir",
+      btnReinstall: "Download & Repair",
+      btnRollback: "Rollback LKG",
+      btnRelease: "Official Releases",
       btnRetry: "Retry Launch",
-      btnCopyCli: "Copy Terminal Repair Command",
-      btnCopyAgent: "Copy Diagnostics for AI",
-      btnOpenDir: "Open Data Folder",
+      btnCopyCli: "Repair Command",
+      btnCopyAgent: "AI Diagnostics",
+      btnOpenDir: "Data Folder",
       btnQuit: "Quit",
-      detailsSummary: "View Error Details & One-Line Terminal Reinstall",
-      statusChecking: "Fetching official SHA-256 checksums...",
-      statusDownloading: "Downloading latest official package...",
+      detailsSummary: "Error Details & Terminal Command",
+      statusChecking: "Fetching SHA256SUMS.txt...",
+      statusDownloading: "Downloading official package...",
       statusVerifying: "Verifying SHA-256 integrity...",
-      statusInstalling: "Reinstall started. LocalMCP will reopen automatically...",
-      statusRollback: "Restoring previous working version. LocalMCP will reopen automatically...",
-      copiedCli: "Copied terminal reinstall command to clipboard.",
-      copiedAgent: "Copied diagnostic report for AI assistant.",
+      statusInstalling: "Reinstall started. Reopening automatically...",
+      statusRollback: "Restoring previous build. Reopening automatically...",
+      copiedCli: "Copied terminal reinstall command.",
+      copiedAgent: "Copied diagnostics for AI assistant.",
     };
   }
   return {
     windowTitle: "LocalMCP · 启动恢复",
     badge: "[ SYS // RECOVERY ]",
+    statusTag: "[ FAULT ]",
     heading: "LocalMCP 启动异常",
-    dataSafe: "您的本地配置、访问密钥与目录权限均保存在独立数据目录中，覆盖重装不会丢失配置。",
-    btnReinstall: "一键下载并覆盖重装",
-    btnRollback: "一键回退上一正常版本",
-    btnRelease: "打开官方下载页",
+    dataSafe: "本地配置、访问密钥与目录白名单保存在独立数据目录，修复不会丢失",
+    btnReinstall: "下载并覆盖重装",
+    btnRollback: "回退上一版本",
+    btnRelease: "官方下载页",
     btnRetry: "重试启动",
-    btnCopyCli: "复制终端一键重装命令",
-    btnCopyAgent: "复制给 AI 助手排查",
+    btnCopyCli: "复制重装命令",
+    btnCopyAgent: "复制诊断给 AI",
     btnOpenDir: "打开配置目录",
     btnQuit: "退出",
-    detailsSummary: "查看错误详情与终端一键重装命令",
-    statusChecking: "正在获取官方校验清单 SHA256SUMS.txt...",
-    statusDownloading: "正在下载官方最新安装包...",
-    statusVerifying: "正在校验安装包 SHA-256 完整性...",
-    statusInstalling: "已拉起覆盖重装程序，完成后将自动重新打开 LocalMCP...",
+    detailsSummary: "查看错误详情与终端重装命令",
+    statusChecking: "正在获取 SHA256SUMS.txt 校验清单...",
+    statusDownloading: "正在下载官方安装包...",
+    statusVerifying: "正在校验 SHA-256 完整性...",
+    statusInstalling: "已拉起覆盖安装程序，完成后将自动重启...",
     statusRollback: "正在恢复上一正常版本，完成后将自动重启...",
-    copiedCli: "已复制终端一键重装命令，粘贴到终端回车即可覆盖重装。",
-    copiedAgent: "已复制 AI 诊断包，可直接粘贴给 AI 编程助手排查。",
+    copiedCli: "已复制终端重装命令，粘贴回车即可覆盖重装。",
+    copiedAgent: "已复制 AI 诊断包，可直接粘贴给 AI 排查。",
   };
 }
 
@@ -807,20 +811,20 @@ function classifyBootFatalError(error, locale = "zh") {
       return {
         category: "missing_module",
         missingModule: missing,
-        summary: `プログラムファイルが不足または破損しています（欠落モジュール：${missing}）。更新の中断やセキュリティソフトによる隔離が原因の可能性があります。下のボタンから最新版を上書き再インストールしてください。`,
+        summary: `プログラムファイルが不足または破損（${missing}）。クリック一つで最新版を上書き修復できます。`,
       };
     }
     if (locale === "en") {
       return {
         category: "missing_module",
         missingModule: missing,
-        summary: `Program files are missing or incomplete (missing module: ${missing}), typically caused by an interrupted update or antivirus removal. Click below to download and reinstall cleanly.`,
+        summary: `Missing or incomplete module (${missing}). Download and repair the installation below.`,
       };
     }
     return {
       category: "missing_module",
       missingModule: missing,
-      summary: `检测到程序文件缺失或损坏（缺失模块：${missing}），通常由更新中断、安全软件误删或文件同步不完整引起。请点击下方「一键下载并覆盖重装」即可恢复。`,
+      summary: `程序文件缺失或损坏（缺失模块：${missing}），点击「下载并覆盖重装」即可修复。`,
     };
   }
   if (/SyntaxError/i.test(rawMsg) || (error && error.name === "SyntaxError")) {
@@ -828,40 +832,40 @@ function classifyBootFatalError(error, locale = "zh") {
       return {
         category: "corrupted_file",
         missingModule: "",
-        summary: "プログラムスクリプトの破損を検出しました。最新版の上書き再インストールで修復できます。",
+        summary: "スクリプトファイルの破損を検出しました。最新版の上書き修復をお試しください。",
       };
     }
     if (locale === "en") {
       return {
         category: "corrupted_file",
         missingModule: "",
-        summary: "Detected a corrupted program script. Reinstalling the latest official release will repair it.",
+        summary: "Detected a corrupted script file. Repair using the latest official release below.",
       };
     }
     return {
       category: "corrupted_file",
       missingModule: "",
-      summary: "检测到程序脚本文件已损坏，点击下方「一键下载并覆盖重装」即可修复。",
+      summary: "检测到程序脚本文件损坏，点击「下载并覆盖重装」即可修复。",
     };
   }
   if (locale === "ja") {
     return {
       category: "startup_crash",
       missingModule: "",
-      summary: "メインプロセスの起動中に致命的なエラーが発生しました。最新版の上書き再インストール、または公式ダウンロードページからの再インストールをお試しください。",
+      summary: "メインプロセスの起動中に異常が発生しました。再試行または上書き修復をお試しください。",
     };
   }
   if (locale === "en") {
     return {
       category: "startup_crash",
       missingModule: "",
-      summary: "A fatal error prevented the desktop main process from starting. Use one-click reinstall below or download the latest official package.",
+      summary: "A fatal error prevented startup. Retry launch or download & repair below.",
     };
   }
   return {
     category: "startup_crash",
     missingModule: "",
-    summary: "主进程启动时发生异常，无法进入正常界面。建议点击下方「一键下载并覆盖重装」恢复使用，或打开官方下载页手动覆盖安装。",
+    summary: "主进程启动发生异常，可重试启动、一键覆盖重装或回退上一可用版本。",
   };
 }
 
@@ -888,18 +892,23 @@ function buildZeroDepBootRecoveryHtml({
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
-  const bg = dark ? "#111110" : "#f5f4f1";
+  const sysCode = dark ? "// ECLIPSE" : "// ZENITH";
+  const stageBg = dark ? "#111110" : "#f5f4f1";
+  const gridLine = dark ? "rgba(242,239,233,0.04)" : "rgba(22,21,19,0.05)";
   const panelBg = dark ? "#191815" : "#ffffff";
-  const subBg = dark ? "#121110" : "#eeece6";
+  const subBg = dark ? "#151412" : "#eeece6";
   const fg = dark ? "#f2efe9" : "#161513";
-  const muted = dark ? "#a6a095" : "#5e5a52";
-  const border = dark ? "rgba(242,239,233,0.12)" : "rgba(22,21,19,0.15)";
+  const muted = dark ? "#9e988e" : "#666159";
+  const border = dark ? "rgba(242,239,233,0.11)" : "rgba(22,21,19,0.13)";
+  const hatchStripe = dark ? "rgba(242,239,233,0.03)" : "rgba(22,21,19,0.03)";
   const accent = dark ? "#dfb053" : "#e0ac42";
-  const safeBg = dark ? "rgba(63,185,132,0.12)" : "rgba(63,185,132,0.14)";
-  const safeBorder = dark ? "rgba(63,185,132,0.38)" : "rgba(38,140,98,0.35)";
-  const safeFg = dark ? "#68d3a5" : "#1d6e4c";
-  const errBg = dark ? "rgba(229,83,83,0.10)" : "rgba(229,83,83,0.09)";
-  const errBorder = dark ? "rgba(229,83,83,0.35)" : "rgba(205,60,60,0.32)";
+  const accentText = dark ? "#dfb053" : "#b8821e";
+  const accentSoft = dark ? "rgba(223,176,83,0.12)" : "rgba(224,172,66,0.14)";
+  const safeFg = dark ? "#3fb984" : "#1d6e4c";
+  const faultFg = "#e55353";
+
+  const iconSvg = (paths, size = 14, stroke = "currentColor", sw = 1.75) =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
   const clientData = JSON.stringify({
     copy: c,
@@ -926,6 +935,20 @@ function buildZeroDepBootRecoveryHtml({
     .filter(Boolean)
     .join("\n");
 
+  const hasLkg = Boolean(lkgPath);
+  const topRowHtml = hasLkg
+    ? `
+      <button id="btnReinstall" class="btn primary" onclick="doReinstall()">${iconSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>')}<span>${esc(c.btnReinstall)}</span></button>
+      <button id="btnRollback" class="btn" onclick="doRollback()">${iconSvg('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>')}<span>${esc(c.btnRollback)}</span></button>
+      <button id="btnRelease" class="btn" onclick="doOpenRelease()">${iconSvg('<path d="M7 7h10v10"/><path d="M7 17 17 7"/>')}<span>${esc(c.btnRelease)}</span></button>
+      <button id="btnRetry" class="btn" onclick="doRetry()">${iconSvg('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>')}<span>${esc(c.btnRetry)}</span></button>
+    `
+    : `
+      <button id="btnReinstall" class="btn primary span-2" onclick="doReinstall()">${iconSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>')}<span>${esc(c.btnReinstall)}</span></button>
+      <button id="btnRelease" class="btn" onclick="doOpenRelease()">${iconSvg('<path d="M7 7h10v10"/><path d="M7 17 17 7"/>')}<span>${esc(c.btnRelease)}</span></button>
+      <button id="btnRetry" class="btn" onclick="doRetry()">${iconSvg('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>')}<span>${esc(c.btnRetry)}</span></button>
+    `;
+
   return `<!doctype html>
 <html lang="${locale === "ja" ? "ja" : locale === "en" ? "en" : "zh-CN"}">
 <head>
@@ -937,117 +960,256 @@ function buildZeroDepBootRecoveryHtml({
   html, body {
     margin: 0;
     padding: 0;
-    background: ${bg};
+    min-height: 100%;
+    background-color: ${stageBg};
+    background-image:
+      linear-gradient(to right, ${gridLine} 1px, transparent 1px),
+      linear-gradient(to bottom, ${gridLine} 1px, transparent 1px);
+    background-size: 28px 28px;
     color: ${fg};
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    font-family: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", -apple-system, sans-serif;
     font-size: 14px;
-    line-height: 1.55;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 740px; margin: 0 auto; padding: 24px 24px 28px; }
-  .card {
+  .shell {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .topbar {
+    height: 40px;
+    padding: 0 16px;
     background: ${panelBg};
-    border: 1px solid ${border};
-    border-top: 2px solid ${accent};
-    border-radius: 3px;
-    overflow: hidden;
-  }
-  .hatch {
+    border-bottom: 1px solid ${border};
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 18px;
-    border-bottom: 1px solid ${border};
-    background: repeating-linear-gradient(-45deg, transparent, transparent 6px, ${dark ? "rgba(242,239,233,0.03)" : "rgba(22,21,19,0.03)"} 6px, ${dark ? "rgba(242,239,233,0.03)" : "rgba(22,21,19,0.03)"} 12px);
     font-family: "Cascadia Mono", "Consolas", monospace;
     font-size: 13px;
   }
-  .badge { color: ${accent}; font-weight: 700; letter-spacing: 0.04em; }
-  .meta { color: ${muted}; }
-  .body { padding: 20px 20px 18px; }
-  h1 { margin: 0 0 12px; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-  .summary {
-    margin: 0 0 12px;
-    padding: 12px 14px;
-    background: ${errBg};
-    border: 1px solid ${errBorder};
-    border-radius: 3px;
-    font-size: 14px;
-    color: ${fg};
-  }
-  .safe {
-    margin: 0 0 16px;
-    padding: 10px 14px;
-    background: ${safeBg};
-    border: 1px solid ${safeBorder};
-    border-radius: 3px;
-    font-size: 13.5px;
-    color: ${safeFg};
+  .brand {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
   }
-  .safe-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: #3fb984;
-    margin-top: 7px;
+  .brand-tile {
+    width: 20px;
+    height: 20px;
+    border-radius: 2px;
+    background: ${accent};
+    color: #16130d;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
   }
-  .progress-wrap {
-    display: none;
-    margin: 0 0 14px;
-    padding: 10px 12px;
-    background: ${subBg};
-    border: 1px solid ${border};
-    border-radius: 3px;
-  }
-  .progress-wrap.active { display: block; }
-  .progress-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; color: ${fg}; }
-  .progress-track { height: 6px; background: ${border}; border-radius: 2px; overflow: hidden; }
-  .progress-bar { height: 100%; width: 0%; background: ${accent}; transition: width 160ms linear; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-  button {
-    appearance: none;
-    cursor: pointer;
-    border-radius: 3px;
-    padding: 8px 14px;
-    font-size: 13.5px;
+  .sys-code { color: ${muted}; font-weight: 600; }
+  .fault-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: ${faultFg};
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .fault-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: ${faultFg};
+  }
+  .stage {
+    flex: 1;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .panel {
+    background: ${panelBg};
+    border: 1px solid ${border};
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .hatch {
+    height: 36px;
+    padding: 0 16px;
+    border-bottom: 1px solid ${border};
+    background: repeating-linear-gradient(-45deg, transparent, transparent 6px, ${hatchStripe} 6px, ${hatchStripe} 12px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .badge { color: ${accentText}; font-weight: 700; letter-spacing: 0.04em; }
+  .meta { color: ${muted}; }
+  .hero {
+    padding: 16px;
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    border-bottom: 1px solid ${border};
+  }
+  .hero-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 2px;
+    background: ${accentSoft};
+    border: 1px solid ${accent};
+    color: ${accentText};
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .hero-copy { flex: 1; min-width: 0; }
+  h1 {
+    margin: 0 0 4px;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: ${fg};
+  }
+  .summary {
+    margin: 0;
+    font-size: 13.5px;
+    color: ${muted};
+    line-height: 1.45;
+  }
+  .row {
+    padding: 10px 16px;
+    border-bottom: 1px solid ${border};
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13.5px;
+  }
+  .safe-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: ${fg};
+    min-width: 0;
+  }
+  .safe-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: ${safeFg};
+    flex-shrink: 0;
+  }
+  .path-chip {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 13px;
+    color: ${muted};
+  }
+  .actions-wrap {
+    padding: 14px 16px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .action-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .btn {
+    appearance: none;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 2px;
     border: 1px solid ${border};
     background: ${subBg};
     color: ${fg};
-    line-height: 1.3;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: border-color 120ms ease, filter 120ms ease;
   }
-  button:hover:not(:disabled) { border-color: ${accent}; }
-  button:disabled { opacity: 0.55; cursor: not-allowed; }
-  button.primary {
+  .btn.span-2 { grid-column: span 2; }
+  .btn:hover:not(:disabled) { border-color: ${accent}; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn.primary {
     background: ${accent};
     color: #16130d;
     border-color: ${accent};
-  }
-  button.primary:hover:not(:disabled) { filter: brightness(1.06); }
-  #statusMsg {
-    min-height: 22px;
-    margin: 6px 0 12px;
-    font-size: 13.5px;
-    color: ${accent};
-  }
-  details {
-    border: 1px solid ${border};
-    border-radius: 3px;
-    background: ${subBg};
-    padding: 8px 12px;
-  }
-  summary {
-    cursor: pointer;
-    font-size: 13.5px;
-    color: ${muted};
     font-weight: 600;
   }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.06); }
+  .progress-wrap {
+    display: none;
+    margin: 0 16px 12px;
+    padding: 10px 12px;
+    background: ${subBg};
+    border: 1px solid ${border};
+    border-radius: 2px;
+  }
+  .progress-wrap.active { display: block; }
+  .progress-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    margin-bottom: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-track { height: 5px; background: ${border}; border-radius: 2px; overflow: hidden; }
+  .progress-bar { height: 100%; width: 0%; background: ${accent}; transition: width 160ms linear; }
+  #statusMsg {
+    min-height: 20px;
+    padding: 0 16px 12px;
+    font-size: 13px;
+    color: ${accent};
+    display: none;
+  }
+  #statusMsg.visible { display: block; }
+  details.diag {
+    background: ${panelBg};
+    border: 1px solid ${border};
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  summary {
+    height: 36px;
+    padding: 0 16px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 13px;
+    color: ${muted};
+    font-weight: 600;
+    list-style: none;
+    user-select: none;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { color: ${fg}; }
+  .diag-body {
+    padding: 12px 16px 14px;
+    border-top: 1px solid ${border};
+    background: ${subBg};
+  }
   .cli-box {
-    margin: 10px 0;
-    padding: 9px 11px;
+    margin: 0 0 10px;
+    padding: 8px 10px;
     background: ${panelBg};
     border: 1px solid ${border};
     border-radius: 2px;
@@ -1059,8 +1221,8 @@ function buildZeroDepBootRecoveryHtml({
   }
   textarea {
     width: 100%;
-    height: 168px;
-    margin-top: 8px;
+    height: 128px;
+    margin: 0;
     padding: 10px;
     background: ${panelBg};
     color: ${muted};
@@ -1068,24 +1230,67 @@ function buildZeroDepBootRecoveryHtml({
     border-radius: 2px;
     font-family: "Cascadia Mono", "Consolas", monospace;
     font-size: 13px;
+    line-height: 1.45;
     resize: vertical;
+  }
+  .footer {
+    height: 28px;
+    padding: 0 16px;
+    background: ${panelBg};
+    border-top: 1px solid ${border};
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 13px;
+    color: ${muted};
+    font-variant-numeric: tabular-nums;
   }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="card">
-    <div class="hatch">
-      <span class="badge">${esc(c.badge)}</span>
-      <span class="meta">v${esc(version)} · ${esc(process.platform)}/${esc(process.arch)}</span>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-tile">${iconSvg('<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>', 13, "#16130d", 2.25)}</span>
+      <span>LocalMCP</span>
+      <span class="sys-code">${sysCode}</span>
     </div>
-    <div class="body">
-      <h1>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${accent}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/></svg>
-        <span>${esc(c.heading)}</span>
-      </h1>
-      <div class="summary" id="errorSummary">${esc(summary)}</div>
-      <div class="safe"><span class="safe-dot"></span><span>${esc(c.dataSafe)}</span></div>
+    <div class="fault-pill"><span class="fault-dot"></span><span>${esc(c.statusTag)}</span></div>
+  </header>
+
+  <main class="stage">
+    <section class="panel">
+      <div class="hatch">
+        <span class="badge">${esc(c.badge)}</span>
+        <span class="meta">v${esc(version)} · ${esc(process.platform)} ${esc(process.arch)}</span>
+      </div>
+
+      <div class="hero">
+        <div class="hero-icon">${iconSvg('<path d="M12 9v4"/><path d="M12 17h.01"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>', 20, accentText, 1.75)}</div>
+        <div class="hero-copy">
+          <h1>${esc(c.heading)}</h1>
+          <p class="summary" id="errorSummary">${esc(summary)}</p>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="safe-label">
+          <span class="safe-dot"></span>
+          <span>${esc(c.dataSafe)}</span>
+        </div>
+        <span class="path-chip" title="${esc(dataDir)}">${esc(dataDir)}</span>
+      </div>
+
+      <div class="actions-wrap">
+        <div class="action-grid">${topRowHtml}</div>
+        <div class="action-grid">
+          <button id="btnCopyCli" class="btn" onclick="doCopyCli()">${iconSvg('<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>')}<span>${esc(c.btnCopyCli)}</span></button>
+          <button id="btnCopyAgent" class="btn" onclick="doCopyAgent()">${iconSvg('<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>')}<span>${esc(c.btnCopyAgent)}</span></button>
+          <button id="btnOpenDir" class="btn" onclick="doOpenDir()">${iconSvg('<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>')}<span>${esc(c.btnOpenDir)}</span></button>
+          <button id="btnQuit" class="btn" onclick="doQuit()">${iconSvg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>')}<span>${esc(c.btnQuit)}</span></button>
+        </div>
+      </div>
 
       <div class="progress-wrap" id="progressWrap">
         <div class="progress-head">
@@ -1094,29 +1299,25 @@ function buildZeroDepBootRecoveryHtml({
         </div>
         <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
       </div>
-
-      <div class="actions">
-        <button id="btnReinstall" class="primary" onclick="doReinstall()">${esc(c.btnReinstall)}</button>
-        ${lkgPath ? `<button id="btnRollback" onclick="doRollback()">${esc(c.btnRollback)}</button>` : ""}
-        <button id="btnRelease" onclick="doOpenRelease()">${esc(c.btnRelease)}</button>
-        <button id="btnRetry" onclick="doRetry()">${esc(c.btnRetry)}</button>
-      </div>
-      <div class="actions">
-        <button id="btnCopyCli" onclick="doCopyCli()">${esc(c.btnCopyCli)}</button>
-        <button id="btnCopyAgent" onclick="doCopyAgent()">${esc(c.btnCopyAgent)}</button>
-        <button id="btnOpenDir" onclick="doOpenDir()">${esc(c.btnOpenDir)}</button>
-        <button id="btnQuit" onclick="doQuit()">${esc(c.btnQuit)}</button>
-      </div>
-
       <div id="statusMsg"></div>
+    </section>
 
-      <details>
-        <summary>${esc(c.detailsSummary)}</summary>
+    <details class="diag">
+      <summary>
+        <span>[ SYS // LOGS ] ${esc(c.detailsSummary)}</span>
+        ${iconSvg('<path d="m6 9 6 6 6-6"/>', 14, muted, 1.75)}
+      </summary>
+      <div class="diag-body">
         <div class="cli-box">${esc(cliRepairCmd)}</div>
         <textarea id="diagLog" readonly>${esc(diagText)}</textarea>
-      </details>
-    </div>
-  </div>
+      </div>
+    </details>
+  </main>
+
+  <footer class="footer">
+    <span>STAGE // ${esc(stage)}</span>
+    <span>v${esc(version)} · ZERO-DEP RECOVERY</span>
+  </footer>
 </div>
 <script>
 const api = window.localmcpRecovery;
@@ -1127,7 +1328,11 @@ const progLabel = document.getElementById("progressLabel");
 const progPct = document.getElementById("progressPct");
 const progBar = document.getElementById("progressBar");
 
-function setTip(text) { statusEl.textContent = String(text || ""); }
+function setTip(text) {
+  const clean = String(text || "");
+  statusEl.textContent = clean;
+  statusEl.classList.toggle("visible", Boolean(clean));
+}
 function setBusy(busy) {
   ["btnReinstall", "btnRollback", "btnRetry"].forEach((id) => {
     const el = document.getElementById(id);
@@ -1756,47 +1961,53 @@ if (IS_ELECTRON_MAIN && localModulesLoaded) {
         FIXED_USER_DATA_DIR = SMOKE_EPHEMERAL_DIR;
       }
       DEFAULT_USER_DATA_DIR = FIXED_USER_DATA_DIR;
-    } else if (MULTI_INSTANCE_ARGS.explicitMulti) {
+    } else {
       DEFAULT_USER_DATA_DIR = path.join(resolveSafeAppDataDir(), "local-mcp");
       FIXED_USER_DATA_DIR = DEFAULT_USER_DATA_DIR;
-      const profilesRoot = IS_PORTABLE_MODE
-        ? path.join(EXE_DIR, "data-profiles")
-        : path.join(resolveSafeAppDataDir(), "local-mcp-profiles");
-      if (MULTI_INSTANCE_ARGS.profileSlug) {
-        const slug = IS_DEV_REPO ? `dev-${MULTI_INSTANCE_ARGS.profileSlug}` : MULTI_INSTANCE_ARGS.profileSlug;
-        FIXED_USER_DATA_DIR = path.join(profilesRoot, slug);
-        FIXED_DATA_DIR_OVERRIDE = FIXED_USER_DATA_DIR;
-        FIXED_INSTANCE_ID = `desktop:${slug}`;
-        FIXED_INSTANCE_LABEL = slug;
+      if (MULTI_INSTANCE_ARGS.explicitMulti) {
+        const profilesRoot = IS_PORTABLE_MODE
+          ? path.join(EXE_DIR, "data-profiles")
+          : path.join(resolveSafeAppDataDir(), "local-mcp-profiles");
+        if (MULTI_INSTANCE_ARGS.profileSlug) {
+          const slug = IS_DEV_REPO ? `dev-${MULTI_INSTANCE_ARGS.profileSlug}` : MULTI_INSTANCE_ARGS.profileSlug;
+          FIXED_USER_DATA_DIR = path.join(profilesRoot, slug);
+          FIXED_DATA_DIR_OVERRIDE = FIXED_USER_DATA_DIR;
+          FIXED_INSTANCE_ID = `desktop:${slug}`;
+          FIXED_INSTANCE_LABEL = slug;
+          fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+          writeInstanceLockFile({ dataDir: FIXED_USER_DATA_DIR, instanceId: FIXED_INSTANCE_ID, mode: "desktop" });
+          HAS_INSTANCE_SLOT_LOCK = true;
+        } else if (MULTI_INSTANCE_ARGS.wantsNewInstance) {
+          const slot = allocateAutoInstanceSlot({
+            baseProfilesDir: profilesRoot,
+            prefix: IS_DEV_REPO ? "dev-instance-" : "instance-",
+            scopePrefix: "desktop",
+          });
+          FIXED_USER_DATA_DIR = slot.dataDir;
+          FIXED_DATA_DIR_OVERRIDE = slot.dataDir;
+          FIXED_INSTANCE_ID = slot.instanceId;
+          FIXED_INSTANCE_LABEL = slot.slotName;
+          HAS_INSTANCE_SLOT_LOCK = true;
+        }
+      } else if (String(process.env.LOCAL_MCP_DATA_DIR || "").trim()) {
+        const customDataDir = path.resolve(String(process.env.LOCAL_MCP_DATA_DIR).trim());
+        FIXED_USER_DATA_DIR = customDataDir;
+        FIXED_DATA_DIR_OVERRIDE = customDataDir;
         fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-        writeInstanceLockFile({ dataDir: FIXED_USER_DATA_DIR, instanceId: FIXED_INSTANCE_ID, mode: "desktop" });
-        HAS_INSTANCE_SLOT_LOCK = true;
-      } else if (MULTI_INSTANCE_ARGS.wantsNewInstance) {
-        const slot = allocateAutoInstanceSlot({
-          baseProfilesDir: profilesRoot,
-          prefix: IS_DEV_REPO ? "dev-instance-" : "instance-",
-          scopePrefix: "desktop",
-        });
-        FIXED_USER_DATA_DIR = slot.dataDir;
-        FIXED_DATA_DIR_OVERRIDE = slot.dataDir;
-        FIXED_INSTANCE_ID = slot.instanceId;
-        FIXED_INSTANCE_LABEL = slot.slotName;
-        HAS_INSTANCE_SLOT_LOCK = true;
+      } else if (CLI_USER_DATA_DIR) {
+        const customCliDataDir = path.resolve(CLI_USER_DATA_DIR);
+        FIXED_USER_DATA_DIR = customCliDataDir;
+        FIXED_DATA_DIR_OVERRIDE = customCliDataDir;
+        fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+      } else if (IS_PORTABLE_MODE) {
+        FIXED_USER_DATA_DIR = path.join(EXE_DIR, "data");
+        fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
       }
-    } else if (String(process.env.LOCAL_MCP_DATA_DIR || "").trim()) {
-      const customDataDir = path.resolve(String(process.env.LOCAL_MCP_DATA_DIR).trim());
-      FIXED_USER_DATA_DIR = customDataDir;
-      FIXED_DATA_DIR_OVERRIDE = customDataDir;
-      fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-    } else if (CLI_USER_DATA_DIR) {
-      const customCliDataDir = path.resolve(CLI_USER_DATA_DIR);
-      FIXED_USER_DATA_DIR = customCliDataDir;
-      FIXED_DATA_DIR_OVERRIDE = customCliDataDir;
-      fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-    } else if (IS_PORTABLE_MODE) {
-      FIXED_USER_DATA_DIR = path.join(EXE_DIR, "data");
-      fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
     }
+    if (!FIXED_USER_DATA_DIR || !path.isAbsolute(FIXED_USER_DATA_DIR)) {
+      FIXED_USER_DATA_DIR = resolveEarlyRecoveryDataDir();
+    }
+    fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
     app.setPath("userData", FIXED_USER_DATA_DIR);
     STARTUP_PERF = applyChromiumStartupSwitches(app, {
       userDataDir: FIXED_USER_DATA_DIR,
@@ -4681,5 +4892,6 @@ if (!IS_ELECTRON_MAIN) {
     buildZeroDepMacLkgRollbackScript,
     buildZeroDepBootRecoveryHtml,
     performZeroDepForceReinstall,
+    resolveSafeAppDataDir,
   };
 }

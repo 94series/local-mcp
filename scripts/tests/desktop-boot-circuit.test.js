@@ -148,4 +148,28 @@ test("real Electron --hot-relaunch --silent lifecycle with isolated LOCAL_MCP_DA
     expectedVersion: String(pkg.version || "").trim(),
     label: `dev-electron-${process.platform}`,
   });
+
+  // Verify default startup path assigns FIXED_USER_DATA_DIR outside explicitMulti and resolveSafeAppDataDir never throws
+  const mainSrc = await readFile(path.join(REPO_ROOT, "desktop", "main.cjs"), "utf8");
+  assert.match(mainSrc, /if\s*\(IS_SMOKE_TEST\)\s*\{[\s\S]*?\}\s*else\s*\{\s*DEFAULT_USER_DATA_DIR\s*=\s*path\.join\(resolveSafeAppDataDir\(\),\s*"local-mcp"\);\s*FIXED_USER_DATA_DIR\s*=\s*DEFAULT_USER_DATA_DIR;\s*if\s*\(MULTI_INSTANCE_ARGS\.explicitMulti\)/);
+  assert.match(mainSrc, /if\s*\(!FIXED_USER_DATA_DIR\s*\|\|\s*!path\.isAbsolute\(FIXED_USER_DATA_DIR\)\)/);
+  const { resolveSafeAppDataDir } = await import("../../desktop/main.cjs").then((m) => m.default || m);
+  assert.equal(
+    resolveSafeAppDataDir({
+      appObj: { getPath: () => { throw new Error("Failed to get 'appData' path"); } },
+      platform: "win32",
+      env: { USERPROFILE: "C:\\Temp\\blank-home" },
+      homeDir: "C:\\Temp\\fallback-home",
+    }),
+    path.win32.join("C:\\Temp\\blank-home", "AppData", "Roaming")
+  );
+  assert.equal(
+    resolveSafeAppDataDir({
+      appObj: { getPath: () => { throw new Error("Failed"); } },
+      platform: "darwin",
+      env: { HOME: "/Users/demo" },
+      homeDir: "/Users/demo",
+    }),
+    "/Users/demo/Library/Application Support"
+  );
 });
