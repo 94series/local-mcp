@@ -1121,7 +1121,15 @@ function restoreTimelineToSnapshot(tl, snap, { forceAnchor = true } = {}) {
   markProgrammaticTimelineScroll(tl, { targetTop: tl.scrollTop, durationMs: 200, mode: "instant" });
   const distBottom = Math.max(0, Number(tl.scrollHeight || 0) - Number(tl.scrollTop || 0) - Number(tl.clientHeight || 0));
   if (forceAnchor) {
-    state.stickyBottom = snap.stickyBottom !== false && distBottom <= STICKY_BOTTOM_THRESHOLD;
+    const grewWhileLocked =
+      Number.isFinite(Number(snap.scrollHeight)) &&
+      Number(snap.scrollHeight) > 0 &&
+      Number(tl.scrollHeight || 0) > Number(snap.scrollHeight) + 2 &&
+      distBottom > 2;
+    state.stickyBottom = !grewWhileLocked && snap.stickyBottom !== false && distBottom <= STICKY_BOTTOM_THRESHOLD;
+    if (grewWhileLocked) {
+      state.hasUnreadBelow = true;
+    }
   }
   if (typeof tl.__setLastTop === "function") tl.__setLastTop(tl.scrollTop);
   updateScrollBottomPill();
