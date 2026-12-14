@@ -679,7 +679,6 @@ export function renderAuthPageHtml({
     .lang-opt[aria-checked="true"] {
       background: var(--surface);
       color: var(--fg);
-      font-weight: 600;
     }
     .body {
       padding: 22px 20px 20px;

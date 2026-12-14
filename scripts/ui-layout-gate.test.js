@@ -648,3 +648,327 @@ with sync_playwright() as p:
   assert.equal(pyRes.status, 0, `Playwright layout gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   assert.ok(String(pyRes.stdout || "").includes("PLAYWRIGHT_LAYOUT_GATE_OK"));
 });
+
+test("Web & Mobile UI zero-layout-shift gate across tabs, scope strip, RTT probe, and modals", async (t) => {
+  const pyBin = resolvePythonPlaywrightBin();
+  if (!pyBin) {
+    t.skip("Python playwright package is unavailable in this environment");
+    return;
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ui-shift-gate-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const agSid = "eeee1111-2222-4333-8444-ffffffffffff";
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
+  mkdirSync(agLogs, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Verify zero layout shift across tabs and modals" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Zero shift layout gate active." }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const secret = "shift-gate-secret-2026";
+  const config = createRuntimeConfig({
+    cwd: repo,
+    homeDir: home,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: repo,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      MCP_SERVER_NAME: "ShiftGateHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({ engine: "antigravity", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true }),
+        },
+      ],
+    ]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  srv.on("upgrade", (req, socket, head) => {
+    router.handleUpgrade(req, socket, head);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const sessionUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${agSid}`;
+
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+  assert.ok(cookiePair.includes("="), "Missing session cookie");
+
+  const pyScript = `
+import sys
+from playwright.sync_api import sync_playwright
+
+origin = sys.argv[1]
+session_url = sys.argv[2]
+cookie_pair = sys.argv[3]
+ck_name, ck_val = cookie_pair.split("=", 1)
+
+def assert_box_same(a, b, label, keys=("width", "height", "x", "y"), tol=1.0):
+    assert a is not None and b is not None, f"{label}: missing rect a={a} b={b}"
+    for k in keys:
+        diff = abs(float(a[k]) - float(b[k]))
+        assert diff <= tol, f"{label}: {k} shifted {a[k]:.2f} -> {b[k]:.2f} (diff={diff:.2f} > {tol})"
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("NO_BROWSER")
+        sys.exit(0)
+
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    # 1. Portal page language toggle zero shift
+    page.goto(origin + "/", wait_until="networkidle")
+    portal_lang_0 = page.evaluate("""() => Array.from(document.querySelectorAll('.lang-opt')).map(b => b.getBoundingClientRect())""")
+    for plang in ("en", "ja", "zh"):
+        page.click(f'.lang-opt[data-lang="{plang}"]')
+        page.wait_for_timeout(40)
+        portal_lang_cur = page.evaluate("""() => Array.from(document.querySelectorAll('.lang-opt')).map(b => b.getBoundingClientRect())""")
+        for idx in range(len(portal_lang_0)):
+            assert_box_same(portal_lang_0[idx], portal_lang_cur[idx], f"portal-lang-btn-{idx}-on-{plang}", ("width", "height"), tol=0.5)
+
+    # 2. Web Desktop (1440x900) cockpit switches
+    page.goto(session_url, wait_until="networkidle")
+    page.evaluate("() => { localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_right_open', '1'); }")
+    page.reload(wait_until="networkidle")
+    page.wait_for_selector('#right-pane-region .right-tab-btn', timeout=10000)
+
+    # 2a. Right-pane tabs (files <-> diff <-> shell) zero width/height shift
+    right_0 = page.evaluate("""() => ({
+        pane: document.getElementById('right-pane-region').getBoundingClientRect(),
+        head: document.querySelector('#right-pane-region .right-pane-head').getBoundingClientRect(),
+        tabs: Array.from(document.querySelectorAll('#right-pane-region .right-tab-btn')).map(b => b.getBoundingClientRect()),
+    })""")
+    for tab in ("diff", "shell", "files"):
+        page.click(f'#right-pane-region [data-action="set-right-tab"][data-tab="{tab}"]')
+        page.wait_for_timeout(60)
+        right_cur = page.evaluate("""() => ({
+            pane: document.getElementById('right-pane-region').getBoundingClientRect(),
+            head: document.querySelector('#right-pane-region .right-pane-head').getBoundingClientRect(),
+            tabs: Array.from(document.querySelectorAll('#right-pane-region .right-tab-btn')).map(b => b.getBoundingClientRect()),
+        })""")
+        assert_box_same(right_0["pane"], right_cur["pane"], f"web-right-pane-{tab}")
+        assert_box_same(right_0["head"], right_cur["head"], f"web-right-head-{tab}")
+        for idx in range(len(right_0["tabs"])):
+            assert_box_same(right_0["tabs"][idx], right_cur["tabs"][idx], f"web-right-tab-{idx}-on-{tab}")
+
+    # 2b. Desktop 4-tab Left Rail zero shift
+    rail_0 = page.evaluate("""() => ({
+        rail: document.getElementById('desktop-left-rail').getBoundingClientRect(),
+        detail: document.getElementById('detail-pane-region').getBoundingClientRect(),
+        tabs: Array.from(document.querySelectorAll('#desktop-left-rail .desktop-rail-tab')).map(b => b.getBoundingClientRect()),
+    })""")
+    for mtab in ("contacts", "automation", "me", "messages"):
+        page.click(f'#desktop-left-rail .desktop-rail-tab[data-mobile-tab="{mtab}"]')
+        page.wait_for_timeout(60)
+        rail_cur = page.evaluate("""() => ({
+            rail: document.getElementById('desktop-left-rail').getBoundingClientRect(),
+            detail: document.getElementById('detail-pane-region').getBoundingClientRect(),
+            tabs: Array.from(document.querySelectorAll('#desktop-left-rail .desktop-rail-tab')).map(b => b.getBoundingClientRect()),
+        })""")
+        assert_box_same(rail_0["rail"], rail_cur["rail"], f"web-left-rail-{mtab}")
+        assert_box_same(rail_0["detail"], rail_cur["detail"], f"web-detail-pane-{mtab}", ("x", "width"))
+        for idx in range(len(rail_0["tabs"])):
+            assert_box_same(rail_0["tabs"][idx], rail_cur["tabs"][idx], f"web-rail-tab-{idx}-on-{mtab}")
+
+    # 2c. Room scope strip (all <-> groups <-> direct) zero #session-list-region Y shift
+    scope_0 = page.evaluate("""() => ({
+        strip: document.getElementById('room-scope-strip').getBoundingClientRect(),
+        list: document.getElementById('session-list-region').getBoundingClientRect(),
+        btns: Array.from(document.querySelectorAll('.room-scope-btn')).map(b => b.getBoundingClientRect()),
+    })""")
+    for sc in ("groups", "direct", "all"):
+        page.click(f'.room-scope-btn[data-scope="{sc}"]')
+        page.wait_for_timeout(50)
+        scope_cur = page.evaluate("""() => ({
+            strip: document.getElementById('room-scope-strip').getBoundingClientRect(),
+            list: document.getElementById('session-list-region').getBoundingClientRect(),
+            btns: Array.from(document.querySelectorAll('.room-scope-btn')).map(b => b.getBoundingClientRect()),
+        })""")
+        assert_box_same(scope_0["strip"], scope_cur["strip"], f"web-scope-strip-{sc}")
+        assert_box_same(scope_0["list"], scope_cur["list"], f"web-session-list-{sc}", ("y", "width"))
+        for idx in range(len(scope_0["btns"])):
+            assert_box_same(scope_0["btns"][idx], scope_cur["btns"][idx], f"web-scope-btn-{idx}-on-{sc}")
+
+    # 2d. RTT popover & Probe button locked width
+    page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
+    page.wait_for_selector('#rtt-popover .rtt-popover-probe-btn', timeout=3000)
+    rtt_0 = page.evaluate("""() => ({
+        pop: document.getElementById('rtt-popover').getBoundingClientRect(),
+        btn: document.querySelector('#rtt-popover .rtt-popover-probe-btn').getBoundingClientRect(),
+    })""")
+    page.click('#rtt-popover .rtt-popover-probe-btn')
+    page.wait_for_timeout(30)
+    rtt_during = page.evaluate("""() => ({
+        pop: document.getElementById('rtt-popover').getBoundingClientRect(),
+        btn: document.querySelector('#rtt-popover .rtt-popover-probe-btn').getBoundingClientRect(),
+    })""")
+    assert_box_same(rtt_0["pop"], rtt_during["pop"], "web-rtt-popover-probe-during", ("width",))
+    assert_box_same(rtt_0["btn"], rtt_during["btn"], "web-rtt-probe-btn-during", ("width", "height"))
+    page.wait_for_timeout(220)
+    page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
+
+    # 2e. Create modal locked box across engine/model combobox switches
+    page.click('.topbar-actions [data-action="open-create"]')
+    page.wait_for_selector('.create-modal-card', timeout=5000)
+    cm_0 = page.locator('.create-modal-card').bounding_box()
+    if page.locator('[data-combo="create-model"]').count() > 0:
+        page.click('[data-combo="create-model"]')
+        page.wait_for_timeout(60)
+        cm_1 = page.locator('.create-modal-card').bounding_box()
+        assert_box_same(cm_0, cm_1, "web-create-modal-combo-toggle")
+    page.click('.modal-head [data-action="close-modals"]')
+
+    # 2f. Perms modal locked height & lang/theme segmented tabs zero jump
+    page.click('.topbar-actions [data-action="open-perms"]')
+    page.wait_for_selector('.perms-modal-card', timeout=5000)
+    pm_0 = page.locator('.perms-modal-card').bounding_box()
+    lseg_0 = page.locator('.lang-seg').first.bounding_box()
+    tseg_0 = page.locator('.lang-seg').nth(1).bounding_box()
+    for lcode in ("en", "ja", "zh"):
+        page.click(f'.lang-seg-btn[data-lang="{lcode}"]')
+        page.wait_for_timeout(50)
+        pm_cur = page.locator('.perms-modal-card').bounding_box()
+        lseg_cur = page.locator('.lang-seg').first.bounding_box()
+        tseg_cur = page.locator('.lang-seg').nth(1).bounding_box()
+        assert_box_same(pm_0, pm_cur, f"web-perms-modal-lang-{lcode}")
+        assert_box_same(lseg_0, lseg_cur, f"web-perms-lang-seg-{lcode}", ("height",))
+        assert_box_same(tseg_0, tseg_cur, f"web-perms-theme-seg-{lcode}", ("height",))
+    for th in ("light", "dark"):
+        th_btn = page.locator(f'.lang-seg-btn[data-theme="{th}"]')
+        if th_btn.count() > 0:
+            th_btn.click()
+            page.wait_for_timeout(40)
+            pm_th = page.locator('.perms-modal-card').bounding_box()
+            tseg_th = page.locator('.lang-seg').nth(1).bounding_box()
+            assert_box_same(pm_0, pm_th, f"web-perms-modal-theme-{th}")
+            assert_box_same(tseg_0, tseg_th, f"web-perms-theme-seg-on-{th}")
+    page.click('.modal-head [data-action="close-modals"]')
+
+    # 2g. Quota modal locked height & Refresh button width
+    page.click('.topbar-actions [data-action="open-quota"]')
+    page.wait_for_selector('.quota-modal-card .quota-refresh-btn', timeout=5000)
+    qm_0 = page.locator('.quota-modal-card').bounding_box()
+    qb_0 = page.locator('.quota-refresh-btn').bounding_box()
+    page.click('.quota-refresh-btn')
+    page.wait_for_timeout(30)
+    qm_cur = page.locator('.quota-modal-card').bounding_box()
+    qb_cur = page.locator('.quota-refresh-btn').bounding_box()
+    assert_box_same(qm_0, qm_cur, "web-quota-modal-refresh")
+    assert_box_same(qb_0, qb_cur, "web-quota-refresh-btn", ("width", "height"))
+    page.wait_for_timeout(200)
+    page.click('.modal-head [data-action="close-modals"]')
+
+    # 3. Mobile 375x812: 4-tab bottom nav zero shift, topbar menu Probe width locked, bottom-sheet modals zero shift
+    page.set_viewport_size({"width": 375, "height": 812})
+    page.wait_for_timeout(150)
+    if page.evaluate("() => document.getElementById('cockpit-body')?.classList.contains('right-panel-open')"):
+        page.click('#right-pane-region [data-action="toggle-right-panel"]')
+        page.wait_for_timeout(200)
+    if page.locator('#detail-header-region [data-action="back-list"]').is_visible():
+        page.click('#detail-header-region [data-action="back-list"]')
+        page.wait_for_timeout(100)
+
+    mob_0 = page.evaluate("""() => ({
+        nav: document.getElementById('mobile-bottom-nav').getBoundingClientRect(),
+        tabs: Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.getBoundingClientRect()),
+        shell: document.getElementById('cockpit-shell').getBoundingClientRect(),
+    })""")
+    for mtab in ("contacts", "automation", "me", "messages"):
+        page.click(f'#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="{mtab}"]')
+        page.wait_for_timeout(60)
+        overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        assert overflow <= 1, f"mobile 375x812 tab {mtab} overflow={overflow}"
+        mob_cur = page.evaluate("""() => ({
+            nav: document.getElementById('mobile-bottom-nav').getBoundingClientRect(),
+            tabs: Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.getBoundingClientRect()),
+            shell: document.getElementById('cockpit-shell').getBoundingClientRect(),
+        })""")
+        assert_box_same(mob_0["nav"], mob_cur["nav"], f"mobile-bottom-nav-{mtab}")
+        assert_box_same(mob_0["shell"], mob_cur["shell"], f"mobile-shell-{mtab}")
+        for idx in range(len(mob_0["tabs"])):
+            assert_box_same(mob_0["tabs"][idx], mob_cur["tabs"][idx], f"mobile-bottom-tab-{idx}-on-{mtab}")
+
+    # Mobile More Menu Probe button fixed width
+    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
+    page.wait_for_selector('.topbar-more-popover .topbar-more-probe-btn', timeout=3000)
+    mprobe_0 = page.locator('.topbar-more-popover .topbar-more-probe-btn').bounding_box()
+    page.click('.topbar-more-popover .topbar-more-probe-btn')
+    page.wait_for_timeout(30)
+    mprobe_1 = page.locator('.topbar-more-popover .topbar-more-probe-btn').bounding_box()
+    assert_box_same(mprobe_0, mprobe_1, "mobile-topbar-more-probe-btn", ("width", "height"))
+
+    # Mobile Perms Modal bottom sheet lang switch zero height/width jump
+    page.click('.topbar-more-popover [data-action="open-perms"]')
+    page.wait_for_selector('.perms-modal-card', timeout=5000)
+    mpm_0 = page.locator('.perms-modal-card').bounding_box()
+    for lcode in ("en", "ja", "zh"):
+        page.click(f'.lang-seg-btn[data-lang="{lcode}"]')
+        page.wait_for_timeout(50)
+        mpm_cur = page.locator('.perms-modal-card').bounding_box()
+        assert_box_same(mpm_0, mpm_cur, f"mobile-perms-modal-lang-{lcode}")
+    page.click('.modal-head [data-action="close-modals"]')
+
+    assert len(errors) == 0, f"Web/Mobile zero layout shift console/page errors: {errors}"
+    browser.close()
+    print("WEB_MOBILE_ZERO_LAYOUT_SHIFT_OK")
+`;
+
+  const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, origin, sessionUrl, cookiePair], 90000);
+  if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
+    t.skip("Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
+    return;
+  }
+  assert.equal(pyRes.status, 0, `Web/Mobile zero-layout-shift Playwright gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
+  assert.ok(String(pyRes.stdout || "").includes("WEB_MOBILE_ZERO_LAYOUT_SHIFT_OK"));
+});

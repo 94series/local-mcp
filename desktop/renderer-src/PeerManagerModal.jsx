@@ -231,7 +231,7 @@ export function PeerManagerModal({
         aria-modal="true"
         aria-label={copy.modalTitle || "Device Collaboration"}
         data-peer-manager-dialog="true"
-        className="hg-modal-card flex max-h-[calc(100vh-32px)] w-full max-w-[600px] flex-col overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+        className="hg-modal-card flex h-[min(560px,calc(100vh-32px))] max-h-[calc(100vh-32px)] w-full max-w-[600px] flex-col overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
       >
         <span className="block h-[2px] w-full shrink-0 bg-[#e0ac42] dark:bg-[#dfb053]" />
         <div className="hg-hatch flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">
@@ -255,7 +255,7 @@ export function PeerManagerModal({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto [scrollbar-gutter:stable] px-5 py-4">
           {pendingRequests.length > 0 && (
             <div className="space-y-2">
               {pendingRequests.map((req) => {

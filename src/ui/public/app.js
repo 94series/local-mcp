@@ -14811,7 +14811,7 @@ function renderQuotaModalMarkup() {
             <h3 class="modal-title">${esc(s.quotaTitle || "Global Engine Quota & Usage")}</h3>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" class="btn btn-compact" data-action="refresh-quota" ${state.quotaLoading ? "disabled" : ""}>
+            <button type="button" class="btn btn-compact quota-refresh-btn" data-action="refresh-quota" ${state.quotaLoading ? "disabled" : ""}>
               ${ICONS.refresh}
               <span>${esc(state.quotaLoading ? s.quotaRefreshing || "Refreshing..." : s.quotaRefresh || "Refresh")}</span>
             </button>
@@ -15680,7 +15680,7 @@ function renderModalsMarkup() {
 
     return `
       <div class="modal-backdrop" data-action="close-modals">
-        <div class="modal-card" data-stop-prop="1">
+        <div class="modal-card create-modal-card" data-stop-prop="1">
           <div class="modal-head hg-hatch">
             <div class="modal-head-left">
               <span class="modal-tag">[ ${esc(UI_COPY.createModal.tag)} ]</span>
@@ -15920,7 +15920,7 @@ function renderModalsMarkup() {
     ];
     return `
       <div class="modal-backdrop" data-action="close-modals">
-        <div class="modal-card" data-stop-prop="1">
+        <div class="modal-card perms-modal-card" data-stop-prop="1">
           <div class="modal-head hg-hatch">
             <div class="modal-head-left">
               <span class="modal-tag">[ ${esc(UI_COPY.permsModal.tag)} ]</span>

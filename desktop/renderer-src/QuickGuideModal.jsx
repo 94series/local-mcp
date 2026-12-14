@@ -127,12 +127,12 @@ export function QuickGuideModal({
         role="dialog"
         aria-modal="true"
         aria-label={copy.title}
-        className="hg-modal-card max-h-[calc(100vh-36px)] w-[min(92vw,880px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+        className="hg-modal-card h-[min(496px,calc(100vh-36px))] max-h-[calc(100vh-36px)] w-[min(92vw,880px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
         onClick={(e) => e.stopPropagation()}
       >
             <span className="block h-px w-full bg-[#e0ac42]/70 dark:bg-[#dfb053]/65" />
 
-            <div className="grid max-h-[calc(100vh-38px)] min-h-[min(420px,calc(100vh-56px))] grid-cols-[minmax(280px,52%)_minmax(0,1fr)]">
+            <div className="grid h-full grid-cols-[minmax(280px,52%)_minmax(0,1fr)]">
               <div className="hg-stage relative flex min-w-0 flex-col items-center justify-between border-r border-border bg-[#121110] p-4">
                 <div className="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
                   {(!hasRemoteUrl || !isImgLoaded) && (
@@ -159,7 +159,7 @@ export function QuickGuideModal({
                       }
                       className={
                         isImgLoaded
-                          ? "block h-auto max-h-[min(54vh,380px)] w-auto max-w-full select-none rounded-[2px] border border-white/10 bg-[#151412] object-contain opacity-100 shadow-md transition-opacity duration-150"
+                          ? "block aspect-[4/3] h-auto max-h-[min(54vh,380px)] w-full max-w-full select-none rounded-[2px] border border-white/10 bg-[#151412] object-contain opacity-100 shadow-md transition-opacity duration-150"
                           : "pointer-events-none absolute h-0 w-0 opacity-0"
                       }
                       draggable={false}
@@ -229,10 +229,10 @@ export function QuickGuideModal({
                               {`0${idx + 1}`}
                             </span>
                             <span
-                              className={`truncate text-[14px] transition-colors ${
+                              className={`truncate text-[14px] font-medium transition-colors ${
                                 active
-                                  ? "font-semibold text-foreground"
-                                  : "font-normal text-muted-foreground hover:text-foreground"
+                                  ? "text-foreground"
+                                  : "text-muted-foreground hover:text-foreground"
                               }`}
                             >
                               {item.title}
@@ -311,22 +311,23 @@ export function QuickGuideModal({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {activeIdx > 0 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-w-[82px]"
-                        onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
-                      >
-                        {copy.prevBtn}
-                      </Button>
-                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={activeIdx === 0}
+                      tabIndex={activeIdx === 0 ? -1 : 0}
+                      aria-hidden={activeIdx === 0 ? true : undefined}
+                      className={`w-[88px] justify-center ${activeIdx === 0 ? "invisible pointer-events-none" : ""}`}
+                      onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
+                    >
+                      {copy.prevBtn}
+                    </Button>
                     {isLastStep ? (
                       <Button
                         type="button"
                         size="sm"
-                        className="hg-accent-btn min-w-[104px] border border-foreground/15 font-semibold"
+                        className="hg-accent-btn w-[112px] justify-center border border-foreground/15 font-medium"
                         onClick={() => onAckAndClose?.()}
                       >
                         {copy.doneBtn}
@@ -335,7 +336,7 @@ export function QuickGuideModal({
                       <Button
                         type="button"
                         size="sm"
-                        className="hg-accent-btn min-w-[96px] border border-foreground/15 font-semibold"
+                        className="hg-accent-btn w-[112px] justify-center border border-foreground/15 font-medium"
                         onClick={() =>
                           setActiveIdx((i) => Math.min(TUTORIAL_STEP_IDS.length - 1, i + 1))
                         }
