@@ -687,6 +687,12 @@ const state = {
   modelByEngine: readJsonStorage(MODEL_PREFS_KEY, {}),
   effortByEngine: readJsonStorage(EFFORT_PREFS_KEY, {}),
   modelsAutoRefreshed: false,
+  agPermPreset: "",
+  agPermAvailable: false,
+  agPermLoading: false,
+  agPermSaving: false,
+  agPermLoadedAt: 0,
+  permissionBusy: false,
   activeDetail: null,
   stickyBottom: true,
   hasUnreadBelow: false,
@@ -1594,7 +1600,7 @@ function resolveComposerPopoverLayout({
 function positionComposerPopovers() {
   const card = document.getElementById("composer-form");
   const pop = card?.querySelector(
-    '[data-combo-popover="composer-model"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
+    '[data-combo-popover="composer-model"], [data-combo-popover="composer-ag-perm"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
   );
   if (card && pop) {
     const vw = document.documentElement.clientWidth || window.innerWidth || 390;
@@ -1612,7 +1618,7 @@ function positionComposerPopovers() {
         : `[data-action="toggle-combo"][data-combo="${kind}"]`;
     const trigger = card.querySelector(triggerSel);
     const triggerRect = trigger ? trigger.getBoundingClientRect() : null;
-    const alignRight = kind === "composer-model" || Boolean(trigger?.closest(".composer-bar-right"));
+    const alignRight = kind === "composer-model" || kind === "composer-ag-perm" || Boolean(trigger?.closest(".composer-bar-right"));
     const layout = resolveComposerPopoverLayout({
       vw,
       cardRect,
@@ -9409,10 +9415,56 @@ function renderTimelineMarkup(detail) {
   return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
 }
 
+function agPermPresetLabel(preset) {
+  const s = UI_COPY.session || {};
+  switch (String(preset || "").trim()) {
+    case "request_review":
+      return s.agPermRequestReview || "Request Review";
+    case "default":
+      return s.agPermDefault || "Default";
+    case "auto":
+      return s.agPermAuto || "Auto";
+    case "turbo":
+      return s.agPermTurbo || "Turbo";
+    default:
+      return s.agPermTitle || "Permissions";
+  }
+}
+
+async function ensureAntigravityPermissionsLoaded({ force = false } = {}) {
+  if (state.agPermLoading) return;
+  if (!force && state.agPermLoadedAt && Date.now() - state.agPermLoadedAt < 15_000) return;
+  state.agPermLoading = true;
+  try {
+    const res = await apiFetch("/api/ui/antigravity/permissions");
+    if (res.ok && res.data) {
+      state.agPermAvailable = Boolean(res.data.available);
+      state.agPermPreset = String(res.data.preset || "");
+      state.agPermLoadedAt = Date.now();
+      if (state.activeDetail?.engine === "antigravity") {
+        if (state.openCombo === "composer-ag-perm") {
+          render();
+        } else {
+          const btn = document.querySelector('#composer-form [data-combo="composer-ag-perm"]');
+          if (btn) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = renderComposerAgPermSelectorMarkup(state.activeDetail);
+            const nextBtn = tmp.querySelector('[data-combo="composer-ag-perm"]');
+            if (nextBtn) btn.outerHTML = nextBtn.outerHTML;
+          }
+        }
+      }
+    }
+  } finally {
+    state.agPermLoading = false;
+  }
+}
+
 function renderPermissionBannerMarkup(detail) {
   const perm = detail?.pendingPermission;
   if (!perm || !state.capabilities?.agents) return "";
   const opts = Array.isArray(perm.options) ? perm.options : [];
+  const isAg = perm.engine === "antigravity";
   const locText =
     perm.command ||
     (Array.isArray(perm.locations) && perm.locations.length > 0 ? perm.locations.join(", ") : "");
@@ -9421,20 +9473,30 @@ function renderPermissionBannerMarkup(detail) {
       const kind = String(opt.kind || "");
       const isAllow = kind.startsWith("allow");
       const isReject = kind.startsWith("reject");
-      const cls = isAllow ? "btn btn-gold" : isReject ? "btn btn-danger" : "btn btn-ghost";
-      return `<button type="button" class="${cls}" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-option-id="${esc(opt.optionId)}">${esc(opt.name || opt.optionId)}</button>`;
+      const isPrimary = opt.optionId === "allow_once" || (!isAg && isAllow);
+      const cls = isPrimary ? "btn btn-gold" : isReject ? "btn btn-danger" : "btn btn-ghost";
+      const label = (opt.labelKey && UI_COPY.session?.[opt.labelKey]) || opt.name || opt.optionId;
+      const allowAttr = typeof opt.allow === "boolean" ? ` data-allow="${opt.allow ? "1" : "0"}"` : "";
+      const scopeAttr = opt.scope ? ` data-scope="${esc(opt.scope)}"` : "";
+      return `<button type="button" class="${cls}" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-option-id="${esc(opt.optionId)}" data-interaction-type="${esc(perm.interactionType || "")}" data-trajectory-id="${esc(perm.trajectoryId || "")}" data-step-index="${esc(perm.stepIndex ?? "")}" data-abs-uri="${esc(perm.absolutePathUri || "")}" data-proposed-cmd="${esc(perm.proposedCommandLine || "")}"${allowAttr}${scopeAttr}${state.permissionBusy ? " disabled" : ""}>${esc(label)}</button>`;
     })
     .join("");
-  const cancelBtn = `<button type="button" class="btn btn-ghost" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-cancelled="1">${esc(UI_COPY.session.permissionCancel || "Cancel")}</button>`;
+  const cancelBtn = isAg
+    ? ""
+    : `<button type="button" class="btn btn-ghost" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-cancelled="1"${state.permissionBusy ? " disabled" : ""}>${esc(UI_COPY.session.permissionCancel || "Cancel")}</button>`;
+  const denyInputHtml = perm.allowDenyInstruction
+    ? `<input type="text" id="permission-deny-input" class="permission-deny-input" placeholder="${esc(UI_COPY.session.agDenyPlaceholder || "Optional: tell the agent what to do instead")}" autocomplete="off" />`
+    : "";
 
   return `
-    <div class="permission-banner">
+    <div class="permission-banner" data-perm-id="${esc(perm.requestId || "")}">
       <div class="permission-head">
         <span class="permission-tag">${esc(UI_COPY.session.permissionTitle || "Permission Request")}</span>
         ${perm.kind ? `<span class="permission-kind">${esc(perm.kind)}</span>` : ""}
       </div>
       <div class="permission-title">${esc(perm.title || "")}</div>
       ${locText ? `<pre class="permission-meta">${esc(locText)}</pre>` : ""}
+      ${denyInputHtml}
       <div class="permission-actions">${btnHtml}${cancelBtn}</div>
     </div>
   `;
@@ -10204,6 +10266,64 @@ function renderComposerModelSelectorsMarkup(detail) {
   `;
 }
 
+function renderComposerAgPermPopoverMarkup(detail) {
+  if (state.openCombo !== "composer-ag-perm" || detail?.engine !== "antigravity") return "";
+  const presets = ["request_review", "default", "auto", "turbo"];
+  const itemsHtml = presets
+    .map((id) => {
+      const active = state.agPermPreset === id;
+      return `
+        <button
+          type="button"
+          class="ag-perm-item${active ? " is-active" : ""}"
+          data-action="pick-ag-perm-preset"
+          data-preset="${esc(id)}"
+          ${state.agPermSaving ? "disabled" : ""}
+        >
+          <span class="ag-perm-item-label">${esc(agPermPresetLabel(id))}</span>
+          ${active ? `<span class="ag-perm-item-check" aria-hidden="true">✓</span>` : ""}
+        </button>
+      `;
+    })
+    .join("");
+  return `
+    <div class="combo-popover composer-popover ag-perm-popover" data-combo-popover="composer-ag-perm">
+      <div class="composer-popover-head">
+        <span class="composer-section-label">${esc(UI_COPY.session.agPermTitle || "Local Permissions")}</span>
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="ag-perm-list">${itemsHtml}</div>
+    </div>
+  `;
+}
+
+function renderComposerAgPermSelectorMarkup(detail) {
+  if (detail?.engine !== "antigravity" || !state.capabilities?.agents) return "";
+  if (!state.agPermLoadedAt && !state.agPermLoading) {
+    setTimeout(() => {
+      if (state.activeDetail?.engine === "antigravity" && !state.agPermLoadedAt && !state.agPermLoading) {
+        void ensureAntigravityPermissionsLoaded();
+      }
+    }, 600);
+  }
+  const preset = state.agPermPreset || "";
+  const label = agPermPresetLabel(preset);
+  const title = `${UI_COPY.session.agPermTitle || "Local Permissions"}: ${label}`;
+  return `
+    <button
+      type="button"
+      class="composer-tool-btn composer-ag-perm-btn${state.openCombo === "composer-ag-perm" || preset === "turbo" ? " is-active" : ""}"
+      data-action="toggle-combo"
+      data-combo="composer-ag-perm"
+      title="${esc(title)}"
+    >
+      ${ICONS.shield}
+      <span class="composer-ag-perm-btn-text">${esc(label)}</span>
+      <span class="composer-btn-caret">${ICONS.chevronDown}</span>
+    </button>
+  `;
+}
+
 function renderRightListSkeletonMarkup(count = 6) {
   return `
     <div class="skel-wb-list">
@@ -10429,6 +10549,7 @@ function renderDetailPaneMarkup() {
         ${renderComposerMentionPopoverMarkup()}
         ${skillsPopoverHtml}
         ${renderComposerModelPopoverMarkup(detail)}
+        ${renderComposerAgPermPopoverMarkup(detail)}
         ${chipsHtml}
         <textarea
           id="composer-input"
@@ -10451,6 +10572,7 @@ function renderDetailPaneMarkup() {
           <div class="composer-bar-spacer"></div>
           <div class="composer-bar-right">
             ${renderComposerRingWrapMarkup(detail)}
+            ${renderComposerAgPermSelectorMarkup(detail)}
             ${renderComposerModelSelectorsMarkup(detail)}
             <div class="composer-action-group" id="composer-action-group">${renderComposerActionButtonsMarkup(detail)}</div>
           </div>
@@ -14257,6 +14379,9 @@ document.addEventListener("click", async (e) => {
     if (combo === "skills" && !state.skillsLoaded) {
       await ensureSkillsLoaded();
     }
+    if (combo === "composer-ag-perm") {
+      void ensureAntigravityPermissionsLoaded({ force: true });
+    }
     if (combo === "composer-model" && state.activeDetail?.engine) {
       const cat = resolveEngineCatalog(state.activeDetail.engine);
       if (
@@ -14267,6 +14392,30 @@ document.addEventListener("click", async (e) => {
         state.modelsAutoRefreshed = true;
         void refreshModelsCatalog({ refresh: false });
       }
+    }
+    render();
+    return;
+  }
+
+  if (action === "pick-ag-perm-preset") {
+    const preset = String(actionEl.dataset.preset || "").trim();
+    if (!preset || state.agPermSaving) return;
+    state.agPermSaving = true;
+    state.openCombo = "";
+    render();
+    const res = await apiFetch("/api/ui/antigravity/permissions", {
+      method: "POST",
+      body: JSON.stringify({ preset }),
+    });
+    state.agPermSaving = false;
+    if (res.ok && res.data?.ok) {
+      state.agPermPreset = String(res.data.preset || preset);
+      state.agPermAvailable = true;
+      state.agPermLoadedAt = Date.now();
+      const tpl = UI_COPY.session.agPermUpdated || "Antigravity permission preset set to {preset}";
+      pushToast(tpl.replace("{preset}", agPermPresetLabel(state.agPermPreset)));
+    } else {
+      pushToast(res.data?.error || UI_COPY.session.agPermFailed || "Failed to update permission preset", true);
     }
     render();
     return;
@@ -15476,8 +15625,56 @@ document.addEventListener("click", async (e) => {
 
   if (action === "send-ask-reply" && state.activeDetail) {
     const sid = actionEl.dataset.sessionId || state.activeDetail.id;
-    const questions = state.activeDetail.pendingQuestion?.questions || [];
-    const replyText = formatAskReplyText(questions, state.selectedAskOptionsBySession.get(sid));
+    const pq = state.activeDetail.pendingQuestion;
+    const questions = pq?.questions || [];
+    const selMap = state.selectedAskOptionsBySession.get(sid);
+    if (state.activeDetail.engine === "antigravity" && pq?.trajectoryId) {
+      const responses = questions.map((q, qIdx) => {
+        const picked = selMap?.get(qIdx);
+        const opts = Array.isArray(q.options) ? q.options : [];
+        const selectedOptionIds = [];
+        if (picked && picked.size > 0) {
+          for (const oIdx of picked) {
+            const opt = opts[oIdx];
+            const optId = typeof opt === "object" && opt?.id !== undefined ? String(opt.id) : String(oIdx);
+            selectedOptionIds.push(optId);
+          }
+        }
+        return {
+          question: q.question || "",
+          options: opts.map((opt, oIdx) => ({
+            id: typeof opt === "object" && opt?.id !== undefined ? String(opt.id) : String(oIdx),
+            text: typeof opt === "string" ? opt : opt?.label || opt?.text || "",
+          })),
+          isMultiSelect: Boolean(q.multiSelect),
+          selectedOptionIds,
+          writeInResponse: "",
+          skipped: selectedOptionIds.length === 0,
+        };
+      });
+      state.sending = true;
+      patchLiveRegions();
+      const res = await apiFetch("/api/ui/sessions/permission", {
+        method: "POST",
+        body: JSON.stringify({
+          id: sid,
+          interactionType: "ask_question",
+          trajectoryId: pq.trajectoryId,
+          stepIndex: pq.stepIndex,
+          responses,
+        }),
+      });
+      state.sending = false;
+      if (res.ok) {
+        state.selectedAskOptionsBySession.delete(sid);
+        await loadCockpitData();
+      } else {
+        pushToast(res.data?.error || UI_COPY.session.permissionFailed || "Failed to submit answer", true);
+      }
+      render();
+      return;
+    }
+    const replyText = formatAskReplyText(questions, selMap);
     if (replyText) {
       await sendSessionPrompt(sid, replyText, { includeComposerExtras: false });
     }
@@ -15560,6 +15757,15 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "acp-permission") {
+    if (state.permissionBusy) return;
+    const denyInputEl = document.getElementById("permission-deny-input");
+    const denyInstruction = denyInputEl ? String(denyInputEl.value || "").trim() : "";
+    const allowAttr = actionEl.dataset.allow;
+    const allowVal = allowAttr === "1" ? true : allowAttr === "0" ? false : undefined;
+    const stepIndexRaw = actionEl.dataset.stepIndex;
+    const stepIndexVal = stepIndexRaw !== undefined && stepIndexRaw !== "" ? Number(stepIndexRaw) : undefined;
+    state.permissionBusy = true;
+    patchLiveRegions();
     const res = await apiFetch("/api/ui/sessions/permission", {
       method: "POST",
       body: JSON.stringify({
@@ -15567,9 +15773,18 @@ document.addEventListener("click", async (e) => {
         taskId: actionEl.dataset.taskId || "",
         requestId: actionEl.dataset.requestId || "",
         optionId: actionEl.dataset.optionId || "",
+        ...(allowVal !== undefined ? { allow: allowVal } : {}),
         cancelled: actionEl.dataset.cancelled === "1",
+        ...(actionEl.dataset.interactionType ? { interactionType: actionEl.dataset.interactionType } : {}),
+        ...(actionEl.dataset.trajectoryId ? { trajectoryId: actionEl.dataset.trajectoryId } : {}),
+        ...(Number.isInteger(stepIndexVal) ? { stepIndex: stepIndexVal } : {}),
+        ...(actionEl.dataset.scope ? { scope: actionEl.dataset.scope } : {}),
+        ...(actionEl.dataset.absUri ? { absolutePathUri: actionEl.dataset.absUri } : {}),
+        ...(actionEl.dataset.proposedCmd ? { proposedCommandLine: actionEl.dataset.proposedCmd } : {}),
+        ...(allowVal === false && denyInstruction ? { userDenyInstruction: denyInstruction } : {}),
       }),
     });
+    state.permissionBusy = false;
     if (!res.ok) {
       pushToast(res.data?.error || UI_COPY.session.permissionFailed || "Permission failed", true);
     }

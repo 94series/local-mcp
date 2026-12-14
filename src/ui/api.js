@@ -1981,6 +1981,12 @@ export function createUiRouter({
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : DEFAULT_DETAIL_PAGE_LIMIT;
         const version = String(url.searchParams.get("version") || "");
         const includeStepDetails = url.searchParams.get("includeStepDetails") === "1";
+        if (detailId.startsWith("antigravity:") && typeof sessionCtl.refreshAntigravityInteraction === "function") {
+          await Promise.race([
+            sessionCtl.refreshAntigravityInteraction(detailId),
+            new Promise((resolve) => setTimeout(resolve, 800)),
+          ]).catch(() => {});
+        }
         const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails });
         sendJson(res, 200, { ok: true, ...detail }, SECURITY_HEADERS);
         return true;
@@ -2222,11 +2228,43 @@ export function createUiRouter({
           optionId: String(body.optionId || ""),
           allow: typeof body.allow === "boolean" ? body.allow : undefined,
           cancelled: Boolean(body.cancelled),
+          interactionType: String(body.interactionType || ""),
+          trajectoryId: String(body.trajectoryId || ""),
+          stepIndex: body.stepIndex !== undefined ? Number(body.stepIndex) : undefined,
+          scope: String(body.scope || ""),
+          userDenyInstruction: String(body.userDenyInstruction || ""),
+          absolutePathUri: String(body.absolutePathUri || ""),
+          proposedCommandLine: String(body.proposedCommandLine || ""),
+          responses: Array.isArray(body.responses) ? body.responses : null,
         });
         await audit.record({ tool: "ui_session_permission", ok: true, authKind: "ui-session" });
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "审批失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/antigravity/permissions") {
+      try {
+        const result = await sessionCtl.getAntigravityPermissionSettings();
+        sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "读取权限档位失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/antigravity/permissions") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.updateAntigravityPermissionSettings({
+          preset: String(body.preset || ""),
+        });
+        await audit.record({ tool: "ui_antigravity_permission_preset", preset: result.preset || "", ok: true, authKind: "ui-session" });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "更新权限档位失败" }, SECURITY_HEADERS);
       }
       return true;
     }

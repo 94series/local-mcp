@@ -100,6 +100,124 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
   // Map<sessionFullId, Array<{ id, prompt, model, effort, mode, createdAt }>>
   const followUpQueues = new Map();
+  // Map<sessionId, { fetchedAt, waiting, running, trajectoryId, stepIndex, pendingPermission, pendingQuestion, sig }>
+  const antigravityLiveCache = new Map();
+  const antigravityLiveInflight = new Map();
+  const ANTIGRAVITY_LIVE_TTL_MS = 1500;
+  const ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS = 30_000;
+
+  function extractAntigravitySid(idOrSid) {
+    const clean = String(idOrSid || "").trim();
+    if (!clean) return "";
+    if (clean.startsWith("antigravity:")) return clean.slice("antigravity:".length).trim();
+    return clean;
+  }
+
+  function isAcpBackedAntigravity(sessionOrSid) {
+    if (!sessionOrSid) return false;
+    if (typeof sessionOrSid === "object") {
+      if (sessionOrSid.transport === "acp") return true;
+      if (sessionOrSid.activeTaskId && agentHub?.acpManager?.hasTask?.(sessionOrSid.activeTaskId)) return true;
+      if (sessionOrSid.sessionId && agentHub?.acpManager?.hasSession?.(sessionOrSid.sessionId)) return true;
+      return false;
+    }
+    const sid = extractAntigravitySid(sessionOrSid);
+    return Boolean(sid && agentHub?.acpManager?.hasSession?.(sid));
+  }
+
+  function applyAntigravityLiveOverlay(session) {
+    if (!session || session.engine !== "antigravity" || !session.sessionId) return session;
+    if (isAcpBackedAntigravity(session)) return session;
+    const live = antigravityLiveCache.get(session.sessionId);
+    if (!live || Date.now() - live.fetchedAt > ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS) {
+      return session;
+    }
+    const baseVersion = session.version ? `${session.version}|ag:${live.sig}` : undefined;
+    if (live.waiting) {
+      return {
+        ...session,
+        status: "waiting",
+        canStop: true,
+        pendingPermission: live.pendingPermission || session.pendingPermission || null,
+        pendingQuestion: live.pendingQuestion || session.pendingQuestion || null,
+        ...(baseVersion ? { version: baseVersion } : {}),
+      };
+    }
+    const clearedPerm = session.pendingPermission?.engine === "antigravity" ? null : session.pendingPermission ?? null;
+    const clearedQuestion = session.pendingQuestion?.engine === "antigravity" ? null : session.pendingQuestion ?? null;
+    if (live.running && session.status !== "running") {
+      return {
+        ...session,
+        status: "running",
+        canStop: true,
+        pendingPermission: clearedPerm,
+        pendingQuestion: null,
+        ...(baseVersion ? { version: baseVersion } : {}),
+      };
+    }
+    return {
+      ...session,
+      pendingPermission: clearedPerm,
+      pendingQuestion: session.status === "waiting" ? clearedQuestion : null,
+      ...(baseVersion ? { version: baseVersion } : {}),
+    };
+  }
+
+  async function refreshAntigravityInteraction(idOrSid, { force = false } = {}) {
+    if (closed) return null;
+    const raw = String(idOrSid || "").trim();
+    if (!raw || (raw.includes(":") && !raw.startsWith("antigravity:"))) return null;
+    const sid = extractAntigravitySid(raw);
+    if (!sid || isAcpBackedAntigravity(sid)) return null;
+    const provider = agentHub?.providers?.get?.("antigravity");
+    if (!provider || typeof provider.getLiveInteraction !== "function") return null;
+
+    const existing = antigravityLiveCache.get(sid);
+    if (!force && existing && Date.now() - existing.fetchedAt < ANTIGRAVITY_LIVE_TTL_MS) {
+      return existing;
+    }
+    if (antigravityLiveInflight.has(sid)) {
+      return antigravityLiveInflight.get(sid);
+    }
+
+    const promise = Promise.resolve()
+      .then(() => provider.getLiveInteraction(sid))
+      .then((res) => {
+        const waiting = Boolean(res?.waiting);
+        const running = Boolean(res?.running);
+        const permId = res?.pendingPermission?.requestId || "";
+        const qId = res?.pendingQuestion?.requestId || "";
+        const sig = `${waiting ? 1 : 0}:${running ? 1 : 0}:${permId}:${qId}`;
+        const next = {
+          fetchedAt: Date.now(),
+          waiting,
+          running,
+          trajectoryId: String(res?.trajectoryId || ""),
+          stepIndex: Number.isInteger(res?.stepIndex) ? res.stepIndex : -1,
+          pendingPermission: res?.pendingPermission || null,
+          pendingQuestion: res?.pendingQuestion || null,
+          sig,
+        };
+        const prevSig = existing?.sig || "";
+        antigravityLiveCache.set(sid, next);
+        if (antigravityLiveCache.size > 64) {
+          const oldestKey = antigravityLiveCache.keys().next().value;
+          if (oldestKey) antigravityLiveCache.delete(oldestKey);
+        }
+        if (prevSig !== sig) {
+          emitChange({ type: "session_live_interaction", sessionId: `antigravity:${sid}` });
+        }
+        return next;
+      })
+      .catch(() => existing || null)
+      .finally(() => {
+        antigravityLiveInflight.delete(sid);
+      });
+
+    antigravityLiveInflight.set(sid, promise);
+    return promise;
+  }
+
   const discoveredCollabHints = new Map();
   let draining = false;
   let closed = false;
@@ -268,9 +386,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       }
       if (detailId && item.id === detailId) {
         const loaded = detailLoader.loadSingleSessionDetail(detailId, snap);
-        if (loaded.session) return applyCustomTitle(loaded.session);
+        if (loaded.session) return applyCustomTitle(applyAntigravityLiveOverlay(loaded.session));
       }
-      return applyCustomTitle(stripInternalSession(item));
+      return applyCustomTitle(applyAntigravityLiveOverlay(stripInternalSession(item)));
     });
 
     const groupCountByKey = new Map();
@@ -600,17 +718,43 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     if (!cleanPrompt) throw new Error("请输入内容");
     const { session, engines } = resolveSessionTarget(id);
     if (!session) throw new Error("未找到对应会话");
-    const engineMeta = engines.find((e) => e.engine === session.engine);
+    const effectiveSession = applyAntigravityLiveOverlay(session);
+    if (
+      !forceQueue &&
+      effectiveSession.engine === "antigravity" &&
+      effectiveSession.status === "waiting" &&
+      effectiveSession.pendingQuestion?.trajectoryId
+    ) {
+      const pq = effectiveSession.pendingQuestion;
+      const questions = Array.isArray(pq.questions) ? pq.questions : [];
+      const responses = questions.map((q, idx) => ({
+        question: q.question || "",
+        options: Array.isArray(q.options) ? q.options : [],
+        isMultiSelect: Boolean(q.multiSelect),
+        selectedOptionIds: [],
+        writeInResponse: idx === 0 ? cleanPrompt : "",
+        skipped: idx > 0,
+      }));
+      const ansRes = await respondToPermission({
+        id,
+        interactionType: "ask_question",
+        trajectoryId: pq.trajectoryId,
+        stepIndex: pq.stepIndex,
+        responses,
+      });
+      return { ok: true, answeredQuestion: true, ...ansRes };
+    }
+    const engineMeta = engines.find((e) => e.engine === effectiveSession.engine);
     const isAcpSession = Boolean(
-      session.transport === "acp" ||
+      effectiveSession.transport === "acp" ||
         engineMeta?.transport === "acp" ||
-        agentHub.acpManager?.hasSession?.(session.sessionId)
+        agentHub.acpManager?.hasSession?.(effectiveSession.sessionId)
     );
     const supportsLiveConcurrentPush = Boolean(
-      isAcpSession || (session.engine !== "antigravity" && (engineMeta?.foregroundPush || engineMeta?.queueSupported))
+      isAcpSession || (effectiveSession.engine !== "antigravity" && (engineMeta?.foregroundPush || engineMeta?.queueSupported))
     );
 
-    if (forceQueue || ((session.status === "running" || session.status === "waiting") && !supportsLiveConcurrentPush)) {
+    if (forceQueue || ((effectiveSession.status === "running" || effectiveSession.status === "waiting") && !supportsLiveConcurrentPush)) {
       const list = followUpQueues.get(id) || [];
       const entry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -737,19 +881,85 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     };
   }
 
-  async function respondToPermission({ id = "", taskId = "", requestId = "", optionId = "", allow, cancelled = false } = {}) {
+  async function respondToPermission({
+    id = "",
+    taskId = "",
+    requestId = "",
+    optionId = "",
+    allow,
+    cancelled = false,
+    interactionType = "",
+    trajectoryId = "",
+    stepIndex,
+    scope = "",
+    userDenyInstruction = "",
+    absolutePathUri = "",
+    proposedCommandLine = "",
+    responses = null,
+  } = {}) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
     }
     let resolvedTaskId = String(taskId || "").trim();
     let resolvedSessionId = "";
+    let resolvedEngine = "";
+    let foundSession = null;
     if (id) {
       const { session: found } = resolveSessionTarget(id);
       if (found) {
+        foundSession = found;
         if (!resolvedTaskId && found.activeTaskId) resolvedTaskId = found.activeTaskId;
         if (found.sessionId) resolvedSessionId = found.sessionId;
+        if (found.engine) resolvedEngine = found.engine;
+      } else if (String(id).startsWith("antigravity:")) {
+        resolvedEngine = "antigravity";
+        resolvedSessionId = extractAntigravitySid(id);
       }
     }
+
+    const isAcpTarget = Boolean(
+      !interactionType &&
+        !trajectoryId &&
+        ((resolvedTaskId && agentHub.acpManager?.hasTask?.(resolvedTaskId)) ||
+          (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)) ||
+          foundSession?.transport === "acp")
+    );
+
+    if (resolvedEngine === "antigravity" && !isAcpTarget) {
+      const provider = agentHub?.providers?.get?.("antigravity");
+      if (!provider || typeof provider.respondToInteraction !== "function") {
+        throw new Error("当前 Antigravity 适配器不支持远程交互审批");
+      }
+      const res = await provider.respondToInteraction({
+        sessionId: resolvedSessionId,
+        trajectoryId,
+        stepIndex,
+        interactionType,
+        optionId,
+        allow,
+        scope,
+        cancelled: Boolean(cancelled),
+        userDenyInstruction,
+        absolutePathUri,
+        proposedCommandLine,
+        responses,
+      });
+      if (!res?.ok) {
+        throw new Error(res?.error || "未找到待审批的 Antigravity 交互请求");
+      }
+      antigravityLiveCache.delete(resolvedSessionId);
+      emitChange({
+        type: "session_permission_resolved",
+        sessionId: id || `antigravity:${resolvedSessionId}`,
+        taskId: resolvedTaskId,
+      });
+      const refreshTimer = setTimeout(() => {
+        void refreshAntigravityInteraction(resolvedSessionId, { force: true });
+      }, 450);
+      refreshTimer.unref?.();
+      return res;
+    }
+
     const res = await agentHub.respondToAcpPermission({
       taskId: resolvedTaskId,
       sessionId: resolvedSessionId,
@@ -762,6 +972,27 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       throw new Error(res.error || "未找到待审批的 ACP 权限请求");
     }
     emitChange({ type: "session_permission_resolved", sessionId: id || resolvedSessionId, taskId: res.taskId });
+    return res;
+  }
+
+  async function getAntigravityPermissionSettings() {
+    const provider = agentHub?.providers?.get?.("antigravity");
+    if (!provider || typeof provider.getPermissionSettings !== "function") {
+      return { available: false, preset: "", presetEnum: "", artifactReviewMode: "", presets: [] };
+    }
+    return await provider.getPermissionSettings();
+  }
+
+  async function updateAntigravityPermissionSettings({ preset = "" } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const provider = agentHub?.providers?.get?.("antigravity");
+    if (!provider || typeof provider.updatePermissionSettings !== "function") {
+      throw new Error("当前 Antigravity 适配器不支持修改权限档位");
+    }
+    const res = await provider.updatePermissionSettings({ preset });
+    emitChange({ type: "antigravity_permissions_updated", preset: res.preset });
     return res;
   }
 
@@ -930,12 +1161,32 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     listSessions: (opts) => collectAll(opts),
     getSessionDetail: (id, opts = {}) => {
       const snap = snapshotStore.getSnapshot();
-      const res = detailLoader.loadSingleSessionDetail(id, snap, opts);
+      const isAg = String(id || "").startsWith("antigravity:");
+      if (isAg) {
+        void refreshAntigravityInteraction(id);
+      }
+      const liveAg = isAg ? antigravityLiveCache.get(extractAntigravitySid(id)) : null;
+      const incomingVer = String(opts?.version || "");
+      const hasLiveSigMismatch = Boolean(
+        liveAg &&
+          Date.now() - liveAg.fetchedAt <= ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS &&
+          incomingVer &&
+          !incomingVer.endsWith(`|ag:${liveAg.sig}`)
+      );
+      const effectiveOpts = hasLiveSigMismatch ? { ...opts, version: "" } : opts;
+      const res = detailLoader.loadSingleSessionDetail(id, snap, effectiveOpts);
       if (res.unchanged) {
         return { unchanged: true, version: res.version, id: res.id, engines: formatEngineViews(snap.probes) };
       }
-      return { unchanged: false, session: applyCustomTitle(res.session), engines: formatEngineViews(snap.probes) };
+      return {
+        unchanged: false,
+        session: applyCustomTitle(applyAntigravityLiveOverlay(res.session)),
+        engines: formatEngineViews(snap.probes),
+      };
     },
+    refreshAntigravityInteraction,
+    getAntigravityPermissionSettings,
+    updateAntigravityPermissionSettings,
     getSessionStepDetail: detailLoader.getSessionStepDetail,
     resolveSessionTarget,
     getKnownWorkspaces,

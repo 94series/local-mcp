@@ -38,7 +38,7 @@ export function computeSessionDeltaSignature(session) {
     .join("|");
   const permId = session.pendingPermission?.requestId || "";
   const askSig = session.pendingQuestion
-    ? `${session.pendingQuestion.stepId || ""}:${(session.pendingQuestion.questions || []).length}:${(session.pendingQuestion.questions?.[0]?.question || "").slice(0, 24)}`
+    ? `${session.pendingQuestion.requestId || session.pendingQuestion.stepId || ""}:${(session.pendingQuestion.questions || []).length}:${(session.pendingQuestion.questions?.[0]?.question || "").slice(0, 24)}`
     : "";
   const errSig =
     session.status === "error"
@@ -277,6 +277,9 @@ export function createSessionStreamManager({
       );
       if (shouldQueryDetail) {
         w.lastDetailCheckAt = now;
+        if (w.sessionId.startsWith("antigravity:") && typeof sessionCtl.refreshAntigravityInteraction === "function") {
+          void sessionCtl.refreshAntigravityInteraction(w.sessionId);
+        }
         const bypass = Boolean(fileChanged || forceBypassCache || isDirSource);
         const detailRes = sessionCtl.getSessionDetail(w.sessionId, {
           limit: DEFAULT_DETAIL_PAGE_LIMIT,

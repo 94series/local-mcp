@@ -6464,10 +6464,70 @@ html:not(.dark) .wb-image-checker {
   word-break: break-all;
 }
 
+.permission-deny-input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--rail);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.permission-deny-input:focus {
+  outline: none;
+  border-color: var(--gold);
+}
+
 .permission-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.ag-perm-popover {
+  min-width: 200px;
+  max-width: 240px;
+}
+
+.ag-perm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+}
+
+.ag-perm-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ag-perm-item:hover {
+  background: var(--hover);
+}
+
+.ag-perm-item.is-active {
+  border-color: var(--gold);
+  background: var(--gold-soft, rgba(223, 176, 83, 0.12));
+  color: var(--gold);
+  font-weight: 600;
+}
+
+.ag-perm-item-check {
+  font-size: 13px;
+  line-height: 1;
 }
 
 /* Antigravity Pending Ask Question Card (timeline bottom) */
