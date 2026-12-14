@@ -218,6 +218,26 @@ test("sanitizeSessionForShare redacts commands/stdout/paths, blocks .env, and en
   assert.equal(serialized.includes("PRIVATE_INTERNAL_NOTE"), false);
   assert.equal(serialized.includes(ws), false);
 
+  // Embedded user home paths in title & prose should be masked to ~/...
+  const homeRes = await sanitizeSessionForShare({
+    detail: {
+      id: "codex:homepath",
+      engine: "codex",
+      title: "Work in C:\\Users\\alice\\Documents\\GitHub\\proj",
+      cwd: ws,
+      timeline: [
+        { kind: "user", text: "Check `C:\\Users\\alice\\Documents\\GitHub\\proj` and /Users/bob/src/app" },
+      ],
+    },
+    config: cfg,
+  });
+  assert.equal(homeRes.title.includes("alice"), false);
+  assert.equal(homeRes.title.includes("~/Documents/GitHub/proj"), true);
+  assert.equal(homeRes.timeline[0].text.includes("alice"), false);
+  assert.equal(homeRes.timeline[0].text.includes("bob"), false);
+  assert.equal(homeRes.timeline[0].text.includes("~/Documents/GitHub/proj"), true);
+  assert.equal(homeRes.timeline[0].text.includes("~/src/app"), true);
+
   const pg = res.timeline.find((i) => i.kind === "process_group");
   assert.ok(pg);
   assert.equal(pg.count, 3);

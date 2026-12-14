@@ -79,7 +79,7 @@ export function renderShareShellHtml({
   <script src="${htmlEscape(themeUrl)}"></script>
 </head>
 <body class="share-page-body">
-  <div id="share-root" class="share-app-shell">
+  <div id="share-root" class="cockpit-shell share-cockpit">
     <div class="share-loading-state">
       <span class="status-dot" style="background:var(--gold)"></span>
       <span>${htmlEscape(t.loading)}</span>

@@ -11,7 +11,13 @@ const ICONS = {
   terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>`,
   sun: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`,
   moon: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path></svg>`,
+  panelRight: `<svg width="15" height="15" ${ICON_ATTR}><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="15" y1="4" x2="15" y2="20"></line></svg>`,
   file: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>`,
+  fileEdit: `<svg width="14" height="14" ${ICON_ATTR}><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>`,
+  search: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`,
+  globe: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>`,
+  agent: `<svg width="14" height="14" ${ICON_ATTR}><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect></svg>`,
+  tool: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`,
   image: `<svg width="14" height="14" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
   download: `<svg width="14" height="14" ${ICON_ATTR}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`,
   close: `<svg width="15" height="15" ${ICON_ATTR}><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`,
@@ -20,20 +26,24 @@ const ICONS = {
   copy: `<svg width="13" height="13" ${ICON_ATTR}><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`,
   code: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>`,
   eye: `<svg width="14" height="14" ${ICON_ATTR}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
+  back: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="15 18 9 12 15 6"></polyline></svg>`,
 };
 
 const token = document.querySelector('meta[name="lmcp-share-token"]')?.getAttribute("content") || "";
 const initialLang = document.querySelector('meta[name="lmcp-share-lang"]')?.getAttribute("content") || "zh";
 const copyBundle = getUiCopy(initialLang);
 const S = copyBundle.share || {};
+const sessCopy = copyBundle.session || {};
+const wbCopy = copyBundle.workbench || {};
 
 const state = {
   loading: true,
   error: "",
   errorCode: "",
   share: null,
-  drawerOpen: false,
-  drawerMode: "list",
+  rightOpen: false,
+  rightTab: "list",
+  artifactFilter: "",
   activeArtifactId: "",
   activeArtifactLine: 0,
   activeArtifactEndLine: 0,
@@ -72,9 +82,40 @@ function formatExpiry(iso) {
   }
 }
 
+function formatMsgTime(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+function formatDuration(ms) {
+  const v = Number(ms || 0);
+  if (!Number.isFinite(v) || v < 1000) return "";
+  const sec = Math.round(v / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem ? `${min}m ${rem}s` : `${min}m`;
+}
+
 function actionLabel(type) {
   const map = S.actions || {};
   return map[type] || map.tool || "Use tool";
+}
+
+function actionIcon(type) {
+  if (type === "shell") return ICONS.terminal;
+  if (type === "read") return ICONS.file;
+  if (type === "edit") return ICONS.fileEdit;
+  if (type === "search") return ICONS.search;
+  if (type === "web") return ICONS.globe;
+  if (type === "agent") return ICONS.agent;
+  return ICONS.tool;
 }
 
 function isDarkTheme() {
@@ -122,47 +163,78 @@ function renderProcessGroup(group, idx) {
       group.latestSummary?.variant === "thinking"
         ? S.thoughtSummary || "Thought process"
         : actionLabel(group.latestSummary?.variant);
-    summary = `${S.stepsRunning || "Working"} · ${verb}`;
+    summary = `<span class="process-live-verb">${esc(S.stepsRunning || "Working")}</span><span> · ${esc(verb)}</span>`;
   } else if (group.count > 0) {
     const head = String(S.stepsDoneTpl || "Completed {n} steps").replace("{n}", String(group.count));
-    summary = cats ? `${head}（${cats}）` : head;
+    summary = `<span>${esc(cats ? `${head}（${cats}）` : head)}</span>`;
   } else {
-    summary = S.thoughtSummary || "Thought process";
+    summary = `<span>${esc(S.thoughtSummary || "Thought process")}</span>`;
   }
 
+  const dur = formatDuration(group.durationMs);
+  const groupCls = [
+    "process-group",
+    isOpen ? "is-open" : "",
+    group.active ? "is-active" : "",
+    group.unrecoveredError ? "has-error" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   const stepsHtml = isOpen
-    ? `<div class="share-proc-steps">
+    ? `<div class="process-steps">
         ${(Array.isArray(group.steps) ? group.steps : [])
           .map((st) => {
             if (st.stepKind === "commentary") {
-              return `<div class="share-proc-note md-body">${renderMarkdown(st.text || "", {
+              return `<div class="stage-commentary-row"><div class="stage-commentary-body md-prose">${renderMarkdown(st.text || "", {
                 resolveLocalImageUrl: resolveSharedImageUrl,
-                copyLabel: copyBundle.session?.copyText || "Copy",
-              })}</div>`;
+                copyCodeLabel: sessCopy.copyCode || sessCopy.copyText || "Copy",
+              })}</div></div>`;
             }
-            const errCls = st.status === "error" && !st.recovered ? " is-error" : st.status === "running" ? " is-running" : "";
-            return `<div class="share-proc-step${errCls}"><span class="share-step-dot"></span><span>${esc(actionLabel(st.actionType))}</span></div>`;
+            const stCls =
+              st.status === "error" && !st.recovered
+                ? " is-error"
+                : st.status === "running"
+                  ? " is-running"
+                  : "";
+            return `
+              <div class="tool-row-wrap">
+                <div class="tool-row share-tool-row${stCls}">
+                  <span class="tool-icon">${actionIcon(st.actionType)}</span>
+                  <span class="share-tool-label">${esc(actionLabel(st.actionType))}</span>
+                </div>
+              </div>
+            `;
           })
           .join("")}
       </div>`
     : "";
 
   return `
-    <div class="share-proc-group${isOpen ? " is-open" : ""}">
-      <button type="button" class="share-proc-toggle" data-action="toggle-group" data-group-key="${esc(gKey)}">
-        <span class="share-proc-chevron">${ICONS.chevronRight}</span>
-        <span>${esc(summary)}</span>
+    <section class="${groupCls}">
+      <button type="button" class="process-header" data-action="toggle-group" data-group-key="${esc(gKey)}" aria-expanded="${isOpen ? "true" : "false"}">
+        <span class="process-header-left">
+          <span class="process-icon">${ICONS.layers}</span>
+          <span class="process-summary-text">${summary}</span>
+        </span>
+        <span class="process-header-right">
+          ${dur ? `<span>${esc(dur)}</span>` : ""}
+          <span class="chevron-glyph">${ICONS.chevronRight}</span>
+        </span>
       </button>
       ${stepsHtml}
-    </div>
+    </section>
   `;
 }
 
 function renderTimelineItem(item, idx) {
   const mdOpts = {
     resolveLocalImageUrl: resolveSharedImageUrl,
-    copyLabel: copyBundle.session?.copyText || "Copy",
+    copyCodeLabel: sessCopy.copyCode || sessCopy.copyText || "Copy",
   };
+  const tLabel = formatMsgTime(item.time);
+  const copyBtn = `<button type="button" class="msg-action-btn" data-action="copy-msg" data-msg-idx="${idx}" title="${esc(sessCopy.copyText || "Copy")}" aria-label="${esc(sessCopy.copyText || "Copy")}">${ICONS.copy}</button>`;
+
   if (item.kind === "user") {
     const bodyHtml = renderMarkdown(item.text || "", mdOpts);
     const attHtml =
@@ -176,12 +248,27 @@ function renderTimelineItem(item, idx) {
             )
             .join("")}</div>`
         : "";
-    return `<article class="share-msg share-msg-user"><div class="share-user-bubble"><div class="md-body">${bodyHtml}</div>${attHtml}</div></article>`;
+    return `
+      <article class="turn-user">
+        <div class="turn-user-bubble">
+          <div class="md-prose">${bodyHtml}</div>
+          ${attHtml}
+        </div>
+        <div class="turn-foot">${tLabel ? `<span>${esc(tLabel)}</span>` : ""}${copyBtn}</div>
+      </article>
+    `;
   }
+
   if (item.kind === "assistant") {
     const bodyHtml = renderMarkdown(item.text || "", mdOpts);
-    return `<article class="share-msg share-msg-assistant"><div class="md-body">${bodyHtml}</div></article>`;
+    return `
+      <article class="turn-assistant">
+        <div class="md-prose">${bodyHtml}</div>
+        <div class="turn-foot">${tLabel ? `<span>${esc(tLabel)}</span>` : ""}${copyBtn}</div>
+      </article>
+    `;
   }
+
   if (item.kind === "process_group") {
     return renderProcessGroup(item, idx);
   }
@@ -203,76 +290,88 @@ function renderCodeLines(text, ext, line, endLine) {
     .join("")}</div>`;
 }
 
-function renderArtifactDrawer() {
-  if (!state.drawerOpen || !state.share) return "";
+function renderRightPane() {
+  if (!state.share) return "";
   const artifacts = Array.isArray(state.share.artifacts) ? state.share.artifacts : [];
-  let headTitle = S.artifactsBtn || "Artifacts";
-  let extraHeadBtns = "";
-  let bodyHtml = "";
+  const activeMeta = artifacts.find((a) => a.id === state.activeArtifactId) || null;
+  const activeTitle = state.artifactData?.name || activeMeta?.name || state.activeArtifactId;
+  const inPreview = state.rightTab === "preview" && Boolean(state.activeArtifactId);
 
-  if (state.drawerMode === "list") {
-    bodyHtml =
-      artifacts.length === 0
-        ? `<div class="share-drawer-empty">${esc(S.noArtifacts || "No previewable artifacts")}</div>`
-        : `<div class="share-art-list">${artifacts
-            .map(
-              (a) => `
-                <button type="button" class="share-art-row" data-action="open-artifact" data-artifact-id="${esc(a.id)}">
-                  <span class="share-art-icon">${a.mediaKind === "image" ? ICONS.image : ICONS.file}</span>
-                  <span class="share-art-name">${esc(a.name)}</span>
-                  <span class="share-art-size">${esc(formatBytes(a.size))}</span>
-                </button>
-              `
-            )
-            .join("")}</div>`;
-  } else {
-    const meta = artifacts.find((a) => a.id === state.activeArtifactId);
-    headTitle = state.artifactData?.name || meta?.name || state.activeArtifactId;
-    if (state.artifactData?.kind === "html" || state.artifactData?.isMarkdown) {
+  let rightActionsHtml = "";
+  if (inPreview && state.artifactData) {
+    if (state.artifactData.kind === "html" || state.artifactData.isMarkdown) {
       const nextTab = state.artifactViewTab === "source" ? "preview" : "source";
-      extraHeadBtns += `<button type="button" class="btn btn-compact" data-action="toggle-artifact-tab" data-tab="${esc(nextTab)}">${
+      const tabTitle = nextTab === "source" ? wbCopy.fileSource || "Source" : wbCopy.filePreview || "Preview";
+      rightActionsHtml += `<button type="button" class="btn btn-icon btn-compact" data-action="toggle-artifact-tab" data-tab="${esc(nextTab)}" title="${esc(tabTitle)}" aria-label="${esc(tabTitle)}">${
         nextTab === "source" ? ICONS.code : ICONS.eye
-      }<span>${esc(nextTab === "source" ? copyBundle.workbench?.fileSource || "Source" : copyBundle.workbench?.filePreview || "Preview")}</span></button>`;
+      }</button>`;
     }
-    if (state.artifactData?.downloadUrl && state.share.allowDownload !== false) {
-      extraHeadBtns += `<a class="btn btn-compact" href="${esc(state.artifactData.downloadUrl)}" download>${ICONS.download}<span>${esc(S.downloadBtn || "Download")}</span></a>`;
+    if (state.artifactData.downloadUrl && state.share.allowDownload !== false) {
+      rightActionsHtml += `<a class="btn btn-icon btn-compact" href="${esc(state.artifactData.downloadUrl)}" download title="${esc(S.downloadBtn || "Download")}" aria-label="${esc(S.downloadBtn || "Download")}">${ICONS.download}</a>`;
     }
-    if (artifacts.length > 1) {
-      extraHeadBtns = `<button type="button" class="btn btn-compact" data-action="open-artifacts-list">${ICONS.layers}<span>${esc(S.artifactsBtn || "Artifacts")}</span></button>${extraHeadBtns}`;
-    }
+  }
+  rightActionsHtml += `<button type="button" class="btn btn-icon btn-compact" data-action="close-right-pane" title="${esc(S.closeBtn || "Close")}" aria-label="${esc(S.closeBtn || "Close")}">${ICONS.close}</button>`;
 
+  let bodyHtml = "";
+  if (!inPreview) {
+    const q = String(state.artifactFilter || "").trim().toLowerCase();
+    const filtered = q ? artifacts.filter((a) => String(a.name || "").toLowerCase().includes(q)) : artifacts;
+    const filterBar =
+      artifacts.length > 6
+        ? `<div class="wb-toolbar share-art-filter-bar"><input type="search" id="share-art-filter" class="share-art-filter-input" value="${esc(state.artifactFilter)}" placeholder="${esc(wbCopy.searchPlaceholder || "Filter...")}" autocomplete="off" /></div>`
+        : "";
+    const listHtml =
+      filtered.length === 0
+        ? `<div class="share-pane-empty">${esc(S.noArtifacts || "No previewable artifacts")}</div>`
+        : `<div class="wb-file-list">${filtered
+            .map((a) => {
+              const isSelected = a.id === state.activeArtifactId;
+              return `
+                <div class="wb-file-row-wrap${isSelected ? " is-selected" : ""}">
+                  <button type="button" class="wb-file-row share-art-row" data-action="open-artifact" data-artifact-id="${esc(a.id)}" title="${esc(a.name)}">
+                    <span class="share-art-icon">${a.mediaKind === "image" ? ICONS.image : ICONS.file}</span>
+                    <span class="share-art-name">${esc(a.name)}</span>
+                    <span class="share-art-size">${esc(formatBytes(a.size))}</span>
+                  </button>
+                </div>
+              `;
+            })
+            .join("")}</div>`;
+    bodyHtml = `${filterBar}<div class="wb-scroll" id="share-right-scroll">${listHtml}</div>`;
+  } else {
+    let previewInner = "";
     if (state.artifactLoading) {
-      bodyHtml = `<div class="share-drawer-empty"><span class="status-dot" style="background:var(--gold)"></span><span>${esc(copyBundle.session?.loadingDetail || "Loading...")}</span></div>`;
+      previewInner = `<div class="share-pane-empty"><span class="status-dot" style="background:var(--gold)"></span><span>${esc(sessCopy.loadingDetail || "Loading...")}</span></div>`;
     } else if (state.artifactError) {
-      bodyHtml = `<div class="share-drawer-empty">${esc(state.artifactError)}</div>`;
+      previewInner = `<div class="share-pane-empty">${esc(state.artifactError)}</div>`;
     } else if (state.artifactData) {
       const d = state.artifactData;
       if (d.kind === "image") {
-        bodyHtml = `<div class="share-art-media"><img class="share-art-img" src="${esc(d.previewUrl || d.rawUrl)}" alt="${esc(d.name)}" /></div>`;
+        previewInner = `<div class="share-art-media"><img class="share-art-img" src="${esc(d.previewUrl || d.rawUrl)}" alt="${esc(d.name)}" /></div>`;
       } else if (d.kind === "video") {
-        bodyHtml = `<div class="share-art-media"><video class="share-art-video" controls preload="metadata" src="${esc(d.streamUrl)}"></video></div>`;
+        previewInner = `<div class="share-art-media"><video class="share-art-video" controls preload="metadata" src="${esc(d.streamUrl)}"></video></div>`;
       } else if (d.kind === "audio") {
-        bodyHtml = `<div class="share-art-media"><audio class="share-art-audio" controls preload="metadata" src="${esc(d.streamUrl)}"></audio></div>`;
+        previewInner = `<div class="share-art-media"><audio class="share-art-audio" controls preload="metadata" src="${esc(d.streamUrl)}"></audio></div>`;
       } else if (d.kind === "pdf") {
-        bodyHtml = `<iframe class="share-art-iframe" src="${esc(d.previewUrl)}" title="${esc(d.name)}"></iframe>`;
+        previewInner = `<iframe class="share-art-iframe" src="${esc(d.previewUrl)}" title="${esc(d.name)}"></iframe>`;
       } else if (d.kind === "html") {
         if (state.artifactViewTab === "source") {
-          bodyHtml = renderCodeLines(d.content || "", d.ext || ".html", state.activeArtifactLine, state.activeArtifactEndLine);
+          previewInner = renderCodeLines(d.content || "", d.ext || ".html", state.activeArtifactLine, state.activeArtifactEndLine);
         } else {
-          bodyHtml = `<iframe class="share-art-iframe is-sandbox" sandbox="" srcdoc="${esc(d.content || "")}" title="${esc(d.name)}"></iframe>`;
+          previewInner = `<iframe class="share-art-iframe is-sandbox" sandbox="" srcdoc="${esc(d.content || "")}" title="${esc(d.name)}"></iframe>`;
         }
       } else if (d.kind === "text") {
         if (d.isMarkdown && state.artifactViewTab !== "source") {
-          bodyHtml = `<div class="share-art-md md-body">${renderMarkdown(d.content || "", {
+          previewInner = `<div class="share-art-md md-prose">${renderMarkdown(d.content || "", {
             resolveLocalImageUrl: resolveSharedImageUrl,
-            copyLabel: copyBundle.session?.copyText || "Copy",
+            copyCodeLabel: sessCopy.copyCode || sessCopy.copyText || "Copy",
           })}</div>`;
         } else {
-          bodyHtml = renderCodeLines(d.content || "", d.ext || "", state.activeArtifactLine, state.activeArtifactEndLine);
+          previewInner = renderCodeLines(d.content || "", d.ext || "", state.activeArtifactLine, state.activeArtifactEndLine);
         }
       } else {
-        bodyHtml = `
-          <div class="share-drawer-empty">
+        previewInner = `
+          <div class="share-pane-empty">
             <div>${esc(d.name)} (${esc(formatBytes(d.size))})</div>
             ${
               d.downloadUrl && state.share.allowDownload !== false
@@ -283,24 +382,31 @@ function renderArtifactDrawer() {
         `;
       }
     }
+    const subbarHtml = `
+      <div class="wb-subbar share-preview-subbar">
+        <button type="button" class="btn btn-ghost btn-compact" data-action="show-artifacts-list">${ICONS.back}<span>${esc(S.artifactsBtn || "Artifacts")} (${artifacts.length})</span></button>
+        <span class="share-preview-meta">${esc(formatBytes(state.artifactData?.size ?? activeMeta?.size ?? 0))}</span>
+      </div>
+    `;
+    bodyHtml = `${subbarHtml}<div class="wb-scroll" id="share-right-scroll">${previewInner}</div>`;
   }
 
   return `
-    <div class="modal-backdrop share-drawer-backdrop" data-action="close-drawer">
-      <div class="modal-card share-drawer-card" data-stop-prop="1">
-        <div class="modal-head hg-hatch">
-          <div class="modal-head-left">
-            <span class="modal-tag">[ ARTIFACT ]</span>
-            <h3 class="modal-title">${esc(headTitle)}</h3>
-          </div>
-          <div class="share-drawer-actions">
-            ${extraHeadBtns}
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-drawer" aria-label="${esc(S.closeBtn || "Close")}">${ICONS.close}</button>
-          </div>
+    ${state.rightOpen ? '<div class="share-mobile-backdrop" data-action="close-right-pane"></div>' : ""}
+    <aside class="right-pane share-right-pane" aria-label="${esc(S.artifactsBtn || "Artifacts")}">
+      <div class="right-pane-head">
+        <div class="right-tabs share-right-tabs">
+          <button type="button" class="right-tab-btn${!inPreview ? " is-active" : ""}" data-action="show-artifacts-list">${ICONS.layers}<span>${esc(S.artifactsBtn || "Artifacts")} (${artifacts.length})</span></button>
+          ${
+            state.activeArtifactId
+              ? `<button type="button" class="right-tab-btn share-preview-tab${inPreview ? " is-active" : ""}" data-action="show-artifact-preview" title="${esc(activeTitle)}"><span class="share-preview-tab-name">${esc(activeTitle)}</span></button>`
+              : ""
+          }
         </div>
-        <div class="modal-body share-drawer-body">${bodyHtml}</div>
+        <div class="share-right-actions">${rightActionsHtml}</div>
       </div>
-    </div>
+      <div class="right-pane-body">${bodyHtml}</div>
+    </aside>
   `;
 }
 
@@ -308,8 +414,13 @@ function render() {
   const root = document.getElementById("share-root");
   if (!root) return;
 
+  const prevTimelineScroll = document.getElementById("share-timeline-scroll")?.scrollTop ?? null;
+  const prevRightScroll = document.getElementById("share-right-scroll")?.scrollTop ?? null;
+  const filterFocused = document.activeElement?.id === "share-art-filter";
+  const filterSelStart = filterFocused ? document.activeElement.selectionStart : null;
+
   if (state.loading) {
-    root.innerHTML = `<div class="share-loading-state"><span class="status-dot" style="background:var(--gold)"></span><span>${esc(copyBundle.session?.loadingDetail || "Loading...")}</span></div>`;
+    root.innerHTML = `<div class="share-loading-state"><span class="status-dot" style="background:var(--gold)"></span><span>${esc(sessCopy.loadingDetail || "Loading...")}</span></div>`;
     return;
   }
 
@@ -339,23 +450,20 @@ function render() {
   const timelineHtml = (Array.isArray(share.timeline) ? share.timeline : [])
     .map((item, idx) => renderTimelineItem(item, idx))
     .join("");
+  const artTitle = `${S.artifactsBtn || "Artifacts"} (${artifacts.length})`;
 
   root.innerHTML = `
-    <header class="share-topbar">
-      <div class="share-topbar-left">
-        <span class="share-brand-box">${ICONS.terminal}</span>
-        <div class="share-title-block">
-          <h1 class="share-title">${esc(share.title || "Shared Conversation")}</h1>
-          <div class="share-meta-row">
-            <span class="share-badge${badgeCls}">${esc(badgeText)}</span>
-            <span class="share-meta-item">${esc(formatExpiry(share.expiresAt))}</span>
-          </div>
-        </div>
+    <header class="topbar share-topbar">
+      <div class="brand-group">
+        <span class="brand-mark">${ICONS.terminal}</span>
+        <h1 class="brand-title share-title" title="${esc(share.title || "")}">${esc(share.title || "Shared Conversation")}</h1>
+        <span class="share-badge${badgeCls}">${esc(badgeText)}</span>
+        <span class="server-name share-expiry-meta">${esc(formatExpiry(share.expiresAt))}</span>
       </div>
-      <div class="share-topbar-actions">
+      <div class="topbar-actions share-topbar-actions">
         ${
           artifacts.length > 0
-            ? `<button type="button" class="btn btn-compact" data-action="open-artifacts-list">${ICONS.layers}<span>${esc(S.artifactsBtn || "Artifacts")} (${artifacts.length})</span></button>`
+            ? `<button type="button" class="btn btn-compact${state.rightOpen ? " btn-gold" : ""}" data-action="toggle-right-pane" title="${esc(artTitle)}" aria-label="${esc(artTitle)}">${ICONS.panelRight}<span>${artifacts.length}</span></button>`
             : ""
         }
         <button type="button" class="btn btn-icon btn-compact" data-action="toggle-theme" title="${esc(S.themeBtn || "Theme")}" aria-label="${esc(S.themeBtn || "Theme")}">${
@@ -363,14 +471,37 @@ function render() {
         }</button>
       </div>
     </header>
-    <main class="share-main">
-      <div class="share-stream">${timelineHtml}</div>
-    </main>
-    <footer class="share-footer">${esc(S.redactedFooter || "")}</footer>
-    ${renderArtifactDrawer()}
+    <div class="share-body${state.rightOpen ? " right-panel-open" : ""}">
+      <main class="detail-pane hg-stage">
+        <div class="timeline-scroll" id="share-timeline-scroll">
+          <div class="timeline-inner">${timelineHtml}</div>
+          <footer class="share-footer">${esc(S.redactedFooter || "")}</footer>
+        </div>
+      </main>
+      ${renderRightPane()}
+    </div>
   `;
 
-  if (state.drawerOpen && state.activeArtifactLine > 0) {
+  const nextTimeline = document.getElementById("share-timeline-scroll");
+  if (nextTimeline && prevTimelineScroll !== null) {
+    nextTimeline.scrollTop = prevTimelineScroll;
+  }
+  const nextRight = document.getElementById("share-right-scroll");
+  if (nextRight && prevRightScroll !== null && state.rightTab === "list") {
+    nextRight.scrollTop = prevRightScroll;
+  }
+  if (filterFocused) {
+    const inp = document.getElementById("share-art-filter");
+    if (inp) {
+      inp.focus();
+      if (filterSelStart !== null) {
+        try {
+          inp.setSelectionRange(filterSelStart, filterSelStart);
+        } catch {}
+      }
+    }
+  }
+  if (state.rightOpen && state.rightTab === "preview" && state.activeArtifactLine > 0) {
     const hiEl = root.querySelector(`.share-code-line[data-line="${state.activeArtifactLine}"]`);
     if (hiEl) hiEl.scrollIntoView({ block: "center" });
   }
@@ -378,8 +509,8 @@ function render() {
 
 async function openArtifact(artifactId, { line = 0, endLine = 0 } = {}) {
   if (!artifactId || !token) return;
-  state.drawerOpen = true;
-  state.drawerMode = "artifact";
+  state.rightOpen = true;
+  state.rightTab = "preview";
   state.activeArtifactId = artifactId;
   state.activeArtifactLine = Number(line || 0) || 0;
   state.activeArtifactEndLine = Number(endLine || 0) || 0;
@@ -442,6 +573,9 @@ async function fetchShare({ silent = false } = {}) {
     state.error = "";
     state.errorCode = "";
     state.loading = false;
+    if (nextShare.title) {
+      document.title = `${nextShare.title} · LocalMCP`;
+    }
     if (changed) {
       render();
     }
@@ -475,21 +609,30 @@ function ensurePolling() {
   }, 5000);
 }
 
+document.addEventListener("input", (e) => {
+  if (e.target?.id === "share-art-filter") {
+    state.artifactFilter = e.target.value || "";
+    render();
+  }
+});
+
 document.addEventListener("click", (e) => {
-  const stopProp = e.target.closest("[data-stop-prop]");
   const actionEl = e.target.closest("[data-action]");
   if (!actionEl) {
     const copyBtn = e.target.closest(".md-copy-btn");
     if (copyBtn) {
       const codeEl = copyBtn.closest(".md-code-block")?.querySelector("code");
       if (codeEl && navigator.clipboard) {
-        navigator.clipboard.writeText(codeEl.textContent || "").then(() => {
-          const orig = copyBtn.textContent;
-          copyBtn.textContent = copyBundle.session?.copiedText || "Copied";
-          setTimeout(() => {
-            copyBtn.textContent = orig;
-          }, 1400);
-        }).catch(() => {});
+        navigator.clipboard
+          .writeText(codeEl.textContent || "")
+          .then(() => {
+            const orig = copyBtn.textContent;
+            copyBtn.textContent = sessCopy.copiedText || "Copied";
+            setTimeout(() => {
+              copyBtn.textContent = orig;
+            }, 1400);
+          })
+          .catch(() => {});
       }
       return;
     }
@@ -502,14 +645,33 @@ document.addEventListener("click", (e) => {
   }
 
   const action = actionEl.dataset.action;
-  if (action === "close-drawer") {
-    if (stopProp && !actionEl.classList.contains("btn")) return;
-    state.drawerOpen = false;
+  if (action === "toggle-theme") {
+    toggleTheme();
+    return;
+  }
+  if (action === "toggle-right-pane") {
+    state.rightOpen = !state.rightOpen;
+    if (state.rightOpen && !state.activeArtifactId) {
+      state.rightTab = "list";
+    }
     render();
     return;
   }
-  if (action === "toggle-theme") {
-    toggleTheme();
+  if (action === "close-right-pane") {
+    state.rightOpen = false;
+    render();
+    return;
+  }
+  if (action === "show-artifacts-list") {
+    state.rightOpen = true;
+    state.rightTab = "list";
+    render();
+    return;
+  }
+  if (action === "show-artifact-preview" && state.activeArtifactId) {
+    state.rightOpen = true;
+    state.rightTab = "preview";
+    render();
     return;
   }
   if (action === "toggle-group") {
@@ -521,10 +683,12 @@ document.addEventListener("click", (e) => {
     }
     return;
   }
-  if (action === "open-artifacts-list") {
-    state.drawerOpen = true;
-    state.drawerMode = "list";
-    render();
+  if (action === "copy-msg") {
+    const idx = Number(actionEl.dataset.msgIdx);
+    const item = Array.isArray(state.share?.timeline) ? state.share.timeline[idx] : null;
+    if (item?.text && navigator.clipboard) {
+      navigator.clipboard.writeText(item.text).catch(() => {});
+    }
     return;
   }
   if (action === "open-artifact") {
@@ -550,8 +714,8 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && state.drawerOpen) {
-    state.drawerOpen = false;
+  if (e.key === "Escape" && state.rightOpen) {
+    state.rightOpen = false;
     render();
   }
 });

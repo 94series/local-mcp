@@ -119,6 +119,46 @@ export function sanitizeDisplayFilename(rawName) {
   return cleaned || "artifact";
 }
 
+export function redactLocalHomePaths(rawText) {
+  const src = String(rawText ?? "");
+  if (!src) return src;
+  return src
+    .replace(
+      /\b[A-Za-z]:\\Users\\[^\\/\s"'`<>|)\]]+\\([^\s"'`<>|)\]]*)/gi,
+      (_m, tail) => `~/${String(tail || "").replace(/\\/g, "/")}`
+    )
+    .replace(/\b[A-Za-z]:\/Users\/[^\\/\s"'`<>|)\]]+\//gi, "~/")
+    .replace(/(^|[\s(`"'>])\/(?:Users|home)\/[^\\/\s"'`<>|)\]]+\//g, "$1~/");
+}
+
+function redactSharePayloadHomePaths(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  const nextTimeline = Array.isArray(payload.timeline)
+    ? payload.timeline.map((item) => {
+        if (!item || typeof item !== "object") return item;
+        if (item.kind === "user" || item.kind === "assistant") {
+          return { ...item, text: redactLocalHomePaths(item.text || "") };
+        }
+        if (item.kind === "process_group" && Array.isArray(item.steps)) {
+          return {
+            ...item,
+            steps: item.steps.map((st) =>
+              st?.stepKind === "commentary"
+                ? { ...st, text: redactLocalHomePaths(st.text || "") }
+                : st
+            ),
+          };
+        }
+        return item;
+      })
+    : [];
+  return {
+    ...payload,
+    title: redactLocalHomePaths(payload.title || ""),
+    timeline: nextTimeline,
+  };
+}
+
 export function classifySafeToolAction(step) {
   if (!step || typeof step !== "object") return "tool";
   if (step.stepKind === "collab") return "agent";
@@ -571,9 +611,9 @@ export async function sanitizeSessionForShare({
     const outParts = [];
     for (const seg of segments) {
       if (seg.isCode) {
-        outParts.push(seg.text);
+        outParts.push(redactLocalHomePaths(seg.text));
       } else {
-        outParts.push(await rewriteProseSegment(seg.text));
+        outParts.push(redactLocalHomePaths(await rewriteProseSegment(seg.text)));
       }
     }
     return outParts.join("\n");
@@ -716,9 +756,10 @@ export async function sanitizeSessionForShare({
     };
   }
 
-  const cleanTitle = looksLikeLocalPathLabel(detail?.title)
+  const rawCleanTitle = looksLikeLocalPathLabel(detail?.title)
     ? formatSafeRedactedLabel(detail?.title)
     : String(detail?.title || "").trim() || "Shared Conversation";
+  const cleanTitle = redactLocalHomePaths(rawCleanTitle);
 
   return {
     title: cleanTitle,
@@ -1438,41 +1479,41 @@ export function createShareStore({
             });
             idx.shares[rec.shareId] = rec;
             writeIndex(idx);
-            return payload;
+            return redactSharePayloadHomePaths(payload);
           }
-          return {
+          return redactSharePayloadHomePaths({
             ...cached,
             mode: rec.mode,
             allowDownload: rec.allowDownload !== false,
             expiresAt: rec.expiresAt,
             sourceArchived: false,
-          };
+          });
         }
       } catch {}
 
       const fallback = readShareSnapshot(rec.shareId);
       if (fallback) {
-        return {
+        return redactSharePayloadHomePaths({
           ...fallback,
           mode: rec.mode,
           allowDownload: rec.allowDownload !== false,
           expiresAt: rec.expiresAt,
           status: "archived",
           sourceArchived: true,
-        };
+        });
       }
       return null;
     }
 
     const snap = readShareSnapshot(rec.shareId);
     if (!snap) return null;
-    return {
+    return redactSharePayloadHomePaths({
       ...snap,
       mode: rec.mode,
       allowDownload: rec.allowDownload !== false,
       expiresAt: rec.expiresAt,
       sourceArchived: false,
-    };
+    });
   }
 
   async function resolvePublicArtifact(token, artifactId) {
