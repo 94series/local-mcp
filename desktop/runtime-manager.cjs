@@ -73,14 +73,17 @@ const {
 } = require("./tunnel-subdomain.cjs");
 const {
   DEFAULT_RELEASE_URL,
+  DEFAULT_UPDATE_CHANNEL,
   DEFAULT_UPDATE_POLICY,
   buildUnifiedUpdateState,
   countActiveAgentTasks,
   extractReleaseDigest,
   flushUiEngagement,
   isAutoUpdateEnabledForPolicy,
+  isPreviewVersion,
   loadBundledVersionMeta,
   maxSemver,
+  normalizeUpdateChannel,
   normalizeUpdatePolicy,
   readUpdatePreferences,
   recordUiActivity,
@@ -96,6 +99,11 @@ const UPDATE_SOURCES = [
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
   "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
   "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
+];
+
+const PREVIEW_UPDATE_SOURCES = [
+  "https://github.com/ssesweb/local-mcp/releases/download/preview/preview-version.json",
+  "https://api.github.com/repos/ssesweb/local-mcp/releases/tags/preview",
 ];
 
 const COMMUNITY_QQ_GROUP = "801123215";
@@ -260,20 +268,16 @@ function parseCloudflaredMetricsOrigin(line) {
 }
 
 function compareSemver(a, b) {
-  const pa = String(a || "0.0.0")
-    .replace(/^v/i, "")
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
-  const pb = String(b || "0.0.0")
-    .replace(/^v/i, "")
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i += 1) {
-    if ((pa[i] || 0) !== (pb[i] || 0)) {
-      return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
-    }
+  return compareSemverStrict(a, b);
+}
+
+function extractPreviewSemverFromRelease(data) {
+  const candidates = [String(data?.name || ""), String(data?.body || "")];
+  for (const text of candidates) {
+    const m = text.match(/\bv?(\d+\.\d+\.\d+-(?:preview|alpha|beta|rc)[0-9a-zA-Z.-]*)\b/i);
+    if (m && m[1]) return m[1].trim();
   }
-  return 0;
+  return "";
 }
 
 function parseReleaseMarkdownNotes(rawBody) {
@@ -538,7 +542,12 @@ class RuntimeManager extends EventEmitter {
     this.binDir = options.binDir || "";
     this.isBundled = Boolean(options.isBundled);
     this.mode = options.mode || "dev";
-    this.updateSources = Array.isArray(options.updateSources) && options.updateSources.length > 0 ? options.updateSources : UPDATE_SOURCES;
+    this.hasCustomUpdateSources = Array.isArray(options.updateSources) && options.updateSources.length > 0;
+    this.updateSources = this.hasCustomUpdateSources ? options.updateSources : UPDATE_SOURCES;
+    this.previewUpdateSources =
+      Array.isArray(options.previewUpdateSources) && options.previewUpdateSources.length > 0
+        ? options.previewUpdateSources
+        : PREVIEW_UPDATE_SOURCES;
     this.allowLoopbackPatchForTests = Boolean(options.allowLoopbackPatchForTests);
     this.updateBucketSeed =
       String(options.updateBucketSeed || "").trim() ||
@@ -875,6 +884,13 @@ class RuntimeManager extends EventEmitter {
     try {
       const cached = JSON.parse(fs.readFileSync(this.updateCachePath, "utf8"));
       if (!cached || typeof cached !== "object") return;
+      const activeChannel = normalizeUpdateChannel(this.settings?.updateChannel, this.appVersion);
+      const cachedChannel = cached.updateChannel || cached.channel
+        ? normalizeUpdateChannel(cached.updateChannel || cached.channel, this.appVersion)
+        : activeChannel;
+      if (cachedChannel !== activeChannel) {
+        return;
+      }
       const rawLatest = String(cached.latestVersion || this.appVersion).trim() || this.appVersion;
       const killSwitch = Boolean(cached.killSwitch);
       const blockedVersions = Array.isArray(cached.blockedVersions) ? cached.blockedVersions : [];
@@ -887,7 +903,8 @@ class RuntimeManager extends EventEmitter {
         isManual: false,
       });
       const circuit = isUpdateBlockedByCircuit(this.dataDir, rawLatest);
-      const versionAllowed = !killSwitch && !blockedVersions.includes(rawLatest);
+      const channelAllowsVersion = activeChannel === "preview" || !isPreviewVersion(rawLatest);
+      const versionAllowed = !killSwitch && !blockedVersions.includes(rawLatest) && channelAllowsVersion;
       const hasUpdate = versionAllowed && compareSemver(rawLatest, this.appVersion) > 0;
       const latestVersion = hasUpdate ? rawLatest : this.appVersion;
       const downloadUrl = String(cached.downloadUrl || "");
@@ -975,6 +992,7 @@ class RuntimeManager extends EventEmitter {
       } catch {}
 
       const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+      const channel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
       const notifyAgentOnUpdate = this.settings.notifyAgentOnUpdate !== false;
       const unified = buildUnifiedUpdateState({
         raw: this.updateInfo,
@@ -997,6 +1015,8 @@ class RuntimeManager extends EventEmitter {
         state: unified.state,
         policy,
         updatePolicy: policy,
+        channel,
+        updateChannel: channel,
         autoUpdate: isAutoUpdateEnabledForPolicy(policy),
         notifyAgentOnUpdate,
         lastNotifiedVersion: mergedLastNotified,
@@ -1530,7 +1550,12 @@ class RuntimeManager extends EventEmitter {
         hasManifestDownloads = Boolean(data.downloads);
       } else if (data?.tag_name) {
         sourceKind = "github_release";
-        latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
+        const rawTag = String(data.tag_name).replace(/^v/i, "").trim();
+        const extractedPreview =
+          !/^\d+\.\d+\.\d+/.test(rawTag) || Boolean(data.prerelease)
+            ? extractPreviewSemverFromRelease(data)
+            : "";
+        latestVersion = extractedPreview || rawTag;
         publishedAt = String(data.published_at || data.created_at || "").trim();
         releaseTitle = String(data.name || "").trim();
         rawBody = String(data.body || "");
@@ -1559,7 +1584,7 @@ class RuntimeManager extends EventEmitter {
             else if (name.endsWith("-mac-arm64.dmg")) assetDownloads.macDmg = dl;
             else if (name.endsWith("-app.zip")) assetDownloads.appDeltaZip = dl;
             else if (name === "LocalMCP-app-manifest.json") assetDownloads.appManifestUrl = dl;
-            else if (name === "SHA256SUMS.txt") sumsMain = dl;
+            else if (name === "SHA256SUMS.txt" || name === "SHA256SUMS-preview.txt") sumsMain = dl;
             else if (name === "SHA256SUMS-win.txt") sumsWin = dl;
             else if (name === "SHA256SUMS-mac.txt") sumsMac = dl;
           }
@@ -1716,11 +1741,15 @@ class RuntimeManager extends EventEmitter {
         return this.updateInfo;
       }
 
-      this.updateInfo = { ...this.updateInfo, state: "checking", checking: true, error: "" };
+      const channel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
+      this.updateInfo = { ...this.updateInfo, state: "checking", channel, updateChannel: channel, checking: true, error: "" };
       this.emitState();
 
       const checkSignal = isOwnedByActiveDownload ? this._downloadAbortController?.signal || null : null;
-      const sources = this.updateSources || UPDATE_SOURCES;
+      const sources =
+        channel === "preview"
+          ? Array.from(new Set([...(this.previewUpdateSources || PREVIEW_UPDATE_SOURCES), ...(this.updateSources || UPDATE_SOURCES)]))
+          : this.updateSources || UPDATE_SOURCES;
       const settled = await Promise.allSettled(sources.map((url) => this.fetchSingleUpdateSource(url, checkSignal)));
 
       if (_downloadSessionId > 0 && _downloadSessionId !== this._downloadSessionId) {
@@ -1790,6 +1819,9 @@ class RuntimeManager extends EventEmitter {
         if (globalKillSwitch || cand.killSwitch || globalBlocked.includes(cand.latestVersion)) {
           continue;
         }
+        if (channel !== "preview" && isPreviewVersion(cand.latestVersion)) {
+          continue;
+        }
         if (compareSemver(cand.latestVersion, this.appVersion) > 0) {
           const published = await this.verifyReleaseAssetsPublished(cand);
           if (!published) continue;
@@ -1798,7 +1830,10 @@ class RuntimeManager extends EventEmitter {
         break;
       }
       if (!best && sorted.length > 0) {
-        best = sorted.find((c) => compareSemver(c.latestVersion, this.appVersion) <= 0) || null;
+        best =
+          sorted.find(
+            (c) => (channel === "preview" || !isPreviewVersion(c.latestVersion)) && compareSemver(c.latestVersion, this.appVersion) <= 0
+          ) || null;
       }
 
       if (_downloadSessionId > 0 && _downloadSessionId !== this._downloadSessionId) {
@@ -3298,6 +3333,7 @@ class RuntimeManager extends EventEmitter {
       autoConnect: false,
       autoUpdate: true,
       updatePolicy: DEFAULT_UPDATE_POLICY,
+      updateChannel: normalizeUpdateChannel("", this.appVersion),
       notifyAgentOnUpdate: true,
       autoScanDrives: true,
       autoInjectMesh: true,
@@ -3388,6 +3424,7 @@ class RuntimeManager extends EventEmitter {
           : manualAllowedRoots;
 
         const loadedPolicy = normalizeUpdatePolicy(saved.updatePolicy, saved.autoUpdate);
+        const loadedChannel = normalizeUpdateChannel(saved.updateChannel, this.appVersion);
         return {
           ...defaults,
           ...saved,
@@ -3398,6 +3435,7 @@ class RuntimeManager extends EventEmitter {
           preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
           autoConnect: Boolean(saved.autoConnect),
           updatePolicy: loadedPolicy,
+          updateChannel: loadedChannel,
           autoUpdate: isAutoUpdateEnabledForPolicy(loadedPolicy),
           notifyAgentOnUpdate: saved.notifyAgentOnUpdate !== false,
           autoScanDrives,
@@ -3683,6 +3721,9 @@ class RuntimeManager extends EventEmitter {
       next.updatePolicy = syncedPolicy;
       next.autoUpdate = isAutoUpdateEnabledForPolicy(syncedPolicy);
     }
+    if (has("updateChannel")) {
+      next.updateChannel = normalizeUpdateChannel(diskObj.updateChannel, this.appVersion);
+    }
     if (has("windowBounds")) {
       next.windowBounds = normalizeWindowBounds(diskObj.windowBounds);
     }
@@ -3889,6 +3930,10 @@ class RuntimeManager extends EventEmitter {
       rest.autoUpdate = nextAuto;
       rest.updatePolicy = nextAuto ? "auto_hot_notify_restart" : "notify_only";
     }
+    if (rest.updateChannel !== undefined || rest.channel !== undefined) {
+      rest.updateChannel = normalizeUpdateChannel(rest.updateChannel ?? rest.channel, this.appVersion);
+      delete rest.channel;
+    }
     if (rest.notifyAgentOnUpdate !== undefined) {
       rest.notifyAgentOnUpdate = Boolean(rest.notifyAgentOnUpdate);
     }
@@ -3911,6 +3956,7 @@ class RuntimeManager extends EventEmitter {
     }
 
     const prevPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+    const prevChannel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
     const prevAutoUpdate = this.settings.autoUpdate !== false;
     const prevNotifyAgent = this.settings.notifyAgentOnUpdate !== false;
     this.settings = {
@@ -3922,9 +3968,38 @@ class RuntimeManager extends EventEmitter {
     };
     this.writeSettingsAtomic(this.settings);
     const nextPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+    const nextChannel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
     const nextAutoUpdate = this.settings.autoUpdate !== false;
     const nextNotifyAgent = this.settings.notifyAgentOnUpdate !== false;
-    if (prevPolicy !== nextPolicy || prevAutoUpdate !== nextAutoUpdate || prevNotifyAgent !== nextNotifyAgent) {
+    if (prevChannel !== nextChannel) {
+      this.cancelUpdateDownload();
+      this.updateInfo = {
+        ...this.updateInfo,
+        channel: nextChannel,
+        updateChannel: nextChannel,
+        latestVersion: this.appVersion,
+        hasUpdate: false,
+        readyToApply: false,
+        readySinceAt: "",
+        stagedInstallerPath: "",
+        stagedAppBundlePath: "",
+        stagedWinDirPath: "",
+        stagedExePath: "",
+        stagedAppDirPath: "",
+        verifiedSha256: "",
+        notes: [],
+        notesI18n: {},
+        summary: "",
+        highlights: [],
+        error: "",
+      };
+      this.saveCachedUpdateState();
+      this.emit("update-channel-changed", nextChannel);
+      this.emitState();
+      if (nextPolicy !== "disabled") {
+        void this.checkForUpdates({ silent: false, force: true });
+      }
+    } else if (prevPolicy !== nextPolicy || prevAutoUpdate !== nextAutoUpdate || prevNotifyAgent !== nextNotifyAgent) {
       this.saveCachedUpdateState();
       if (prevAutoUpdate !== nextAutoUpdate) {
         this.emit("auto-update-changed", nextAutoUpdate);
@@ -4346,6 +4421,7 @@ class RuntimeManager extends EventEmitter {
       detectedDrives: this.detectSystemDrives(),
       updateState: unified.state,
       updatePolicy: unified.policy,
+      updateChannel: unified.channel,
       notifyAgentOnUpdate: unified.notifyAgentOnUpdate,
       lastNotifiedVersion: unified.lastNotifiedVersion,
       activeTaskCount: unified.activeTaskCount,
@@ -4430,6 +4506,7 @@ class RuntimeManager extends EventEmitter {
         autoConnect: Boolean(this.settings.autoConnect),
         autoUpdate: unified.autoUpdate,
         updatePolicy: unified.policy,
+        updateChannel: unified.channel,
         notifyAgentOnUpdate: unified.notifyAgentOnUpdate,
         lastNotifiedVersion: unified.lastNotifiedVersion,
         autoScanDrives: Boolean(this.settings.autoScanDrives),

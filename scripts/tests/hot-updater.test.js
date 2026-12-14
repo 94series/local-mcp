@@ -2968,3 +2968,112 @@ test("Windows PS 5.1 multi-arg updater relaunch across all 3 scripts, fast-searc
   const evStubRes = await waitForStubOut(evOut);
   assert.deepEqual(evStubRes.args, evArgs);
 });
+
+test("updateChannel switches between stable and preview feeds, compares SemVer prereleases accurately, and parses rolling preview GitHub releases", async (t) => {
+  const updateState = await import("../../src/core/update-state.cjs");
+  assert.equal(hotUpdater.compareSemver("0.3.0", "0.3.0-preview.99"), 1);
+  assert.equal(hotUpdater.compareSemver("0.3.0-preview.42", "0.3.0-preview.9"), 1);
+  assert.equal(hotUpdater.compareSemver("0.3.0-preview.42", "0.3.0-preview.42"), 0);
+  assert.equal(hotUpdater.compareSemver("0.3.0-preview.1", "0.2.10"), 1);
+  assert.equal(updateState.compareSemver("0.3.0", "0.3.0-preview.42"), 1);
+  assert.equal(updateState.compareSemver("0.3.0-preview.12", "0.3.0-preview.2"), 1);
+  assert.equal(updateState.normalizeUpdateChannel("", "0.2.10"), "stable");
+  assert.equal(updateState.normalizeUpdateChannel("", "0.3.0-preview.12"), "preview");
+  assert.equal(updateState.normalizeUpdateChannel("stable", "0.3.0-preview.12"), "stable");
+  assert.equal(updateState.normalizeUpdateChannel("preview", "0.2.10"), "preview");
+
+  const dir = await temporary(t);
+  const previewAssetName = process.platform === "darwin" ? "LocalMCP-preview-mac-arm64.zip" : "LocalMCP-preview-win-x64.msi";
+  const fakeBuf = Buffer.from("LOCALMCP-PREVIEW-BINARY-TEST-PAYLOAD");
+  const fakeSha = createHash("sha256").update(fakeBuf).digest("hex");
+
+  let origin = "";
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/stable-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "0.2.10",
+          notes: ["Stable current"],
+          releasePage: `${origin}/releases/latest`,
+          downloads: {
+            winSetup: `${origin}/LocalMCP-0.2.10-win-x64.msi`,
+            macZip: `${origin}/LocalMCP-0.2.10-mac-arm64.zip`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/github-preview-tag") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          tag_name: "preview",
+          prerelease: true,
+          name: "LocalMCP Preview (99.3.0-preview.55)",
+          body: "- **Preview Version**: `99.3.0-preview.55`\n- **Commit SHA**: `edf5219`",
+          html_url: `${origin}/releases/tag/preview`,
+          assets: [
+            {
+              name: previewAssetName,
+              size: fakeBuf.length,
+              digest: `sha256:${fakeSha}`,
+              browser_download_url: `${origin}/${previewAssetName}`,
+            },
+            {
+              name: "SHA256SUMS-preview.txt",
+              size: 128,
+              browser_download_url: `${origin}/SHA256SUMS-preview.txt`,
+            },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url === `/${previewAssetName}`) {
+      res.writeHead(200, { "content-length": String(fakeBuf.length) });
+      res.end(req.method === "HEAD" ? undefined : fakeBuf);
+      return;
+    }
+    if (req.url === "/SHA256SUMS-preview.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${fakeSha}  ${previewAssetName}\n`);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  origin = `http://127.0.0.1:${srv.address().port}`;
+
+  const manager = new RuntimeManager(root, {
+    dataDir: dir,
+    isBundled: true,
+    mode: "installed",
+    allowLoopbackPatchForTests: true,
+    updateSources: [`${origin}/stable-version.json`],
+    previewUpdateSources: [`${origin}/github-preview-tag`],
+  });
+  t.after(() => manager.dispose());
+
+  // Stable channel ignores preview releases
+  assert.equal(manager.getSnapshot().settings.updateChannel, "stable");
+  const stableRes = await manager.checkForUpdates({ force: true });
+  assert.equal(stableRes.hasUpdate, false);
+
+  // Switch to preview channel -> persists & immediately detects 99.3.0-preview.55 + SHA256SUMS-preview.txt
+  manager.saveSettings({ updateChannel: "preview" });
+  assert.equal(manager.getSnapshot().settings.updateChannel, "preview");
+  const previewRes = await manager.checkForUpdates({ force: true });
+  assert.equal(previewRes.hasUpdate, true);
+  assert.equal(previewRes.latestVersion, "99.3.0-preview.55");
+  assert.equal(previewRes.downloadUrl, `${origin}/${previewAssetName}`);
+  assert.equal(previewRes.checksumsUrl, `${origin}/SHA256SUMS-preview.txt`);
+
+  // Switching back to stable clears stale preview update state
+  manager.saveSettings({ updateChannel: "stable" });
+  const backToStable = await manager.checkForUpdates({ force: true });
+  assert.equal(backToStable.hasUpdate, false);
+  assert.equal(manager.getSnapshot().settings.updateChannel, "stable");
+});

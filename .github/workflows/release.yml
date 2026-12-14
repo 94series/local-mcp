@@ -82,8 +82,10 @@ jobs:
           cache: npm
       - name: Install dependencies (for Web UI bundle & checks)
         run: npm ci --ignore-scripts
-      - name: Build Web UI bundle
-        run: npm run ui:web
+      - name: Build Desktop UI & Web UI bundle
+        run: |
+          npm run desktop:ui
+          npm run ui:web
       - name: Check syntax & version consistency
         run: npm run check
       - name: Prepare CLI package

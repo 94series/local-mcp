@@ -274,8 +274,9 @@ jobs:
       - name: Install dependencies (for Web UI bundle & checks)
         run: npm ci --ignore-scripts
 
-      - name: Build Web UI bundle & run consistency check on untouched source
+      - name: Build Desktop UI, Web UI bundle & run consistency check on untouched source
         run: |
+          npm run desktop:ui
           npm run ui:web
           npm run check
 
@@ -601,6 +602,53 @@ jobs:
           REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
           RUN_URL="${REPO_URL}/actions/runs/${GITHUB_RUN_ID}"
           DL_BASE="${REPO_URL}/releases/download/preview"
+
+          PREVIEW_VERSION="${PREVIEW_VERSION}" \
+          SOURCE_VERSION="${SOURCE_VERSION}" \
+          SHORT_SHA="${SHORT_SHA}" \
+          GITHUB_SHA="${GITHUB_SHA}" \
+          BUILD_TIME="${BUILD_TIME}" \
+          REPO_URL="${REPO_URL}" \
+          DL_BASE="${DL_BASE}" \
+          node -e '
+            const fs = require("node:fs");
+            const shaText = fs.readFileSync("publish-assets/SHA256SUMS-preview.txt", "utf8");
+            const sha256 = {};
+            for (const rawLine of shaText.split(/\r?\n/)) {
+              const m = rawLine.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+              if (m) sha256[m[2].trim()] = m[1].toLowerCase();
+            }
+            const pv = process.env.PREVIEW_VERSION;
+            const sv = process.env.SOURCE_VERSION;
+            const sha = process.env.SHORT_SHA;
+            const dl = process.env.DL_BASE;
+            const manifest = {
+              channel: "preview",
+              version: pv,
+              sourceVersion: sv,
+              shortSha: sha,
+              commitSha: process.env.GITHUB_SHA,
+              publishedAt: new Date().toISOString(),
+              buildTime: process.env.BUILD_TIME,
+              releasePage: `${process.env.REPO_URL}/releases/tag/preview`,
+              downloads: {
+                winSetup: `${dl}/LocalMCP-preview-win-x64.msi`,
+                winPortable: `${dl}/LocalMCP-preview-win-x64-portable.zip`,
+                macDmg: `${dl}/LocalMCP-preview-mac-arm64.dmg`,
+                macZip: `${dl}/LocalMCP-preview-mac-arm64.zip`,
+                androidApk: `${dl}/LocalMCP-android-preview.apk`,
+                checksums: `${dl}/SHA256SUMS-preview.txt`,
+                sha256,
+              },
+              notes: [`Rolling preview build ${pv} (${sha})`],
+              notesI18n: {
+                zh: [`预览通道滚动构建 ${pv}（提交 ${sha}）`],
+                en: [`Rolling preview build ${pv} (commit ${sha})`],
+                ja: [`プレビューチャネルビルド ${pv}（コミット ${sha}）`],
+              },
+            };
+            fs.writeFileSync("publish-assets/preview-version.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
+          '
 
           {
             echo "> **Rolling Preview Channel** — Built automatically from the \`preview\` branch. Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`) downloads or stable auto-updates."

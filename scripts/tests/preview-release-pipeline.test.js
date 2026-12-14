@@ -76,6 +76,8 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(previewWf, /LocalMCP-preview-mac-arm64\.dmg/);
   assert.match(previewWf, /LocalMCP-preview-mac-arm64\.zip/);
   assert.match(previewWf, /SHA256SUMS-preview\.txt/);
+  assert.match(previewWf, /preview-version\.json/);
+  assert.match(previewWf, /npm run desktop:ui\s*\n\s*npm run ui:web\s*\n\s*npm run check/);
   assert.match(previewWf, /refs\/tags\/preview:refs\/tags\/preview/);
   assert.match(previewWf, /--prerelease/);
   assert.doesNotMatch(previewWf, /gh release (?:create|edit)[^\n]*--latest/);
@@ -83,6 +85,7 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
 
   assert.match(releaseWf, /branches:\s*\n\s*-\s*preview/);
   assert.match(releaseWf, /uses:\s*\.\/\.github\/workflows\/preview-release\.yml/);
+  assert.match(releaseWf, /npm run desktop:ui\s*\n\s*npm run ui:web/);
   assert.match(releaseWf, /id-token:\s*write/);
   assert.match(releaseWf, /npm publish "\$TGZ_PATH" --tag preview --provenance --access public/);
   assert.match(releaseWf, /github\.ref != 'refs\/heads\/preview'/);

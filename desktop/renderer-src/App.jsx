@@ -6604,6 +6604,36 @@ export default function App() {
 
                     <div className="flex flex-col divide-y divide-border border-t border-border px-4">
                       <div className="flex h-11 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.about.channelLabel}</span>
+                        <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-[128px_128px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "stable", label: dCopy.about.channelStable },
+                            { id: "preview", label: dCopy.about.channelPreview },
+                          ].map((opt) => {
+                            const activeChannel =
+                              state.settings.updateChannel ||
+                              state.updateChannel ||
+                              (/-preview\./i.test(String(state.version || "")) ? "preview" : "stable");
+                            return (
+                              <Button
+                                key={opt.id}
+                                type="button"
+                                variant={activeChannel === opt.id ? "default" : "ghost"}
+                                size="xs"
+                                className="h-full w-full whitespace-nowrap px-1.5"
+                                onClick={() => {
+                                  if (activeChannel === opt.id) return;
+                                  void updateSetting({ updateChannel: opt.id });
+                                  pushToast(dCopy.about.channelUpdatedToast.replace("{channel}", opt.label));
+                                }}
+                              >
+                                {opt.label}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="flex h-11 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.about.policyLabel}</span>
                         <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-[128px_64px_64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[

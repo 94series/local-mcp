@@ -21,7 +21,13 @@ const UPDATE_POLICIES = Object.freeze([
   "disabled",
 ]);
 
+const UPDATE_CHANNELS = Object.freeze([
+  "stable",
+  "preview",
+]);
+
 const DEFAULT_UPDATE_POLICY = "auto_hot_notify_restart";
+const DEFAULT_UPDATE_CHANNEL = "stable";
 const DEFAULT_RELEASE_URL = "https://github.com/ssesweb/local-mcp/releases/latest";
 const MAX_HIGHLIGHTS = 3;
 const MAX_SUMMARY_CHARS = 140;
@@ -71,26 +77,75 @@ function writeJsonAtomicSafe(filePath, data) {
   }
 }
 
+function parseSemverParts(raw) {
+  const clean = String(raw || "0.0.0")
+    .trim()
+    .replace(/^v/i, "")
+    .split("+")[0];
+  const dashIdx = clean.indexOf("-");
+  const coreStr = dashIdx >= 0 ? clean.slice(0, dashIdx) : clean;
+  const preStr = dashIdx >= 0 ? clean.slice(dashIdx + 1) : "";
+  const core = coreStr.split(".").map((n) => parseInt(n, 10) || 0);
+  const pre = preStr
+    ? preStr
+        .split(".")
+        .map((part) => part.trim())
+        .filter(Boolean)
+    : [];
+  return { core, pre };
+}
+
 /**
- * Compare two semantic version strings (major.minor.patch).
+ * Compare two SemVer 2.0 version strings (major.minor.patch with optional prerelease identifiers).
  */
 function compareSemver(a, b) {
-  const pa = String(a || "0.0.0")
-    .trim()
-    .replace(/^v/i, "")
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
-  const pb = String(b || "0.0.0")
-    .trim()
-    .replace(/^v/i, "")
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
   for (let i = 0; i < 3; i += 1) {
-    if ((pa[i] || 0) !== (pb[i] || 0)) {
-      return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+    if ((pa.core[i] || 0) !== (pb.core[i] || 0)) {
+      return (pa.core[i] || 0) > (pb.core[i] || 0) ? 1 : -1;
     }
   }
+  const aHasPre = pa.pre.length > 0;
+  const bHasPre = pb.pre.length > 0;
+  if (!aHasPre && !bHasPre) return 0;
+  if (!aHasPre && bHasPre) return 1;
+  if (aHasPre && !bHasPre) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i >= pa.pre.length) return -1;
+    if (i >= pb.pre.length) return 1;
+    const ia = pa.pre[i];
+    const ib = pb.pre[i];
+    if (ia === ib) continue;
+    const aNum = /^\d+$/.test(ia);
+    const bNum = /^\d+$/.test(ib);
+    if (aNum && bNum) {
+      const na = Number(ia);
+      const nb = Number(ib);
+      if (na !== nb) return na > nb ? 1 : -1;
+      continue;
+    }
+    if (aNum && !bNum) return -1;
+    if (!aNum && bNum) return 1;
+    return ia > ib ? 1 : -1;
+  }
   return 0;
+}
+
+function isPreviewVersion(version) {
+  return /-(?:preview|alpha|beta|rc)\b/i.test(String(version || "").trim());
+}
+
+function normalizeUpdateChannel(channel, currentVersion = "") {
+  const raw = String(channel || "").trim().toLowerCase();
+  if (UPDATE_CHANNELS.includes(raw)) {
+    return raw;
+  }
+  if (currentVersion && isPreviewVersion(currentVersion)) {
+    return "preview";
+  }
+  return DEFAULT_UPDATE_CHANNEL;
 }
 
 function maxSemver(a, b) {
@@ -163,7 +218,7 @@ function getDesktopSettingsFilePath(artifactDir) {
 /**
  * Read persisted update policy, agent notification mute toggle, and consumed versions.
  */
-function readUpdatePreferences({ artifactDir = "", dataDir = "", settings = null } = {}) {
+function readUpdatePreferences({ artifactDir = "", dataDir = "", settings = null, currentVersion = "" } = {}) {
   const resolvedArt = resolveArtifactDir({ artifactDir, dataDir });
   const diskSettings = settings && typeof settings === "object" ? settings : readJsonSafe(getDesktopSettingsFilePath(resolvedArt));
   const diskState = readJsonSafe(getUpdateStateFilePath(resolvedArt));
@@ -173,6 +228,13 @@ function readUpdatePreferences({ artifactDir = "", dataDir = "", settings = null
     policy = normalizeUpdatePolicy(diskSettings.updatePolicy, diskSettings.autoUpdate);
   } else if (diskState && (typeof diskState.policy === "string" || typeof diskState.updatePolicy === "string" || typeof diskState.autoUpdate === "boolean")) {
     policy = normalizeUpdatePolicy(diskState.policy || diskState.updatePolicy, diskState.autoUpdate);
+  }
+
+  let channel = normalizeUpdateChannel("", currentVersion);
+  if (diskSettings && typeof diskSettings.updateChannel === "string" && diskSettings.updateChannel.trim()) {
+    channel = normalizeUpdateChannel(diskSettings.updateChannel, currentVersion);
+  } else if (diskState && typeof (diskState.updateChannel || diskState.channel) === "string" && String(diskState.updateChannel || diskState.channel).trim()) {
+    channel = normalizeUpdateChannel(diskState.updateChannel || diskState.channel, currentVersion);
   }
 
   let notifyAgentOnUpdate = true;
@@ -192,6 +254,8 @@ function readUpdatePreferences({ artifactDir = "", dataDir = "", settings = null
 
   return {
     policy,
+    channel,
+    updateChannel: channel,
     autoUpdate: isAutoUpdateEnabledForPolicy(policy),
     notifyAgentOnUpdate,
     lastNotifiedVersion,
@@ -207,6 +271,8 @@ function writeUpdatePreferences({
   artifactDir = "",
   dataDir = "",
   policy = undefined,
+  channel = undefined,
+  updateChannel = undefined,
   autoUpdate = undefined,
   notifyAgentOnUpdate = undefined,
   lastNotifiedVersion = undefined,
@@ -235,6 +301,11 @@ function writeUpdatePreferences({
     next.policy = resolvedPolicy;
     next.updatePolicy = resolvedPolicy;
     next.autoUpdate = isAutoUpdateEnabledForPolicy(resolvedPolicy);
+  }
+  if (channel !== undefined || updateChannel !== undefined) {
+    const resolvedChannel = normalizeUpdateChannel(updateChannel !== undefined ? updateChannel : channel);
+    next.channel = resolvedChannel;
+    next.updateChannel = resolvedChannel;
   }
   if (typeof notifyAgentOnUpdate === "boolean") {
     next.notifyAgentOnUpdate = notifyAgentOnUpdate;
@@ -657,11 +728,16 @@ function buildUnifiedUpdateState({
   autoUpdate: autoUpdateOverride = undefined,
 } = {}) {
   const resolvedArt = resolveArtifactDir({ artifactDir, dataDir });
-  const prefs = readUpdatePreferences({ artifactDir: resolvedArt, dataDir, settings });
+  const curHint = String(currentVersion || raw?.currentVersion || "").trim().replace(/^v/i, "");
+  const prefs = readUpdatePreferences({ artifactDir: resolvedArt, dataDir, settings, currentVersion: curHint });
   const diskState = prefs.diskState || {};
   const mergedRaw = { ...diskState, ...(raw && typeof raw === "object" ? raw : {}) };
 
   const cur = String(currentVersion || mergedRaw.currentVersion || "").trim().replace(/^v/i, "");
+  const effectiveChannel = normalizeUpdateChannel(
+    mergedRaw.updateChannel || mergedRaw.channel || prefs.channel,
+    cur
+  );
   const rawLatest = String(mergedRaw.latestVersion || cur || "").trim().replace(/^v/i, "");
   const killSwitch = Boolean(mergedRaw.killSwitch);
   const rawHasUpdate = !killSwitch && Boolean(rawLatest && cur && compareSemver(rawLatest, cur) > 0);
@@ -729,6 +805,8 @@ function buildUnifiedUpdateState({
   const updateInfo = {
     state,
     policy: effectivePolicy,
+    channel: effectiveChannel,
+    updateChannel: effectiveChannel,
     currentVersion: cur,
     latestVersion,
     updateType,
@@ -764,6 +842,8 @@ function buildUnifiedUpdateState({
   return {
     state,
     policy: effectivePolicy,
+    channel: effectiveChannel,
+    updateChannel: effectiveChannel,
     autoUpdate: isAutoUpdateEnabledForPolicy(effectivePolicy),
     notifyAgentOnUpdate: prefs.notifyAgentOnUpdate,
     lastNotifiedVersion: prefs.lastNotifiedVersion,
@@ -1312,8 +1392,10 @@ module.exports = {
   AMBIENT_QUIET_THRESHOLD_MS,
   DEFAULT_RELEASE_URL,
   DEFAULT_STALE_TASK_MAX_AGE_MS,
+  DEFAULT_UPDATE_CHANNEL,
   DEFAULT_UPDATE_POLICY,
   MAX_HIGHLIGHTS,
+  UPDATE_CHANNELS,
   UPDATE_POLICIES,
   UPDATE_STATES,
   buildUnifiedUpdateState,
@@ -1329,9 +1411,11 @@ module.exports = {
   formatOneLineUpdateNotice,
   getUiEngagementFilePath,
   isAutoUpdateEnabledForPolicy,
+  isPreviewVersion,
   loadBundledVersionMeta,
   maxSemver,
   normalizeJustUpdatedReceipt,
+  normalizeUpdateChannel,
   normalizeUpdatePolicy,
   parseNotesFromReleaseBody,
   readUiEngagement,

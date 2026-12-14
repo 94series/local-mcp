@@ -10,19 +10,55 @@ const { countActiveAgentTasks } = require("../src/core/update-state.cjs");
 
 const execFileAsync = promisify(execFile);
 
+function parseSemverParts(raw) {
+  const clean = String(raw || "0.0.0")
+    .trim()
+    .replace(/^v/i, "")
+    .split("+")[0];
+  const dashIdx = clean.indexOf("-");
+  const coreStr = dashIdx >= 0 ? clean.slice(0, dashIdx) : clean;
+  const preStr = dashIdx >= 0 ? clean.slice(dashIdx + 1) : "";
+  const core = coreStr.split(".").map((n) => parseInt(n, 10) || 0);
+  const pre = preStr
+    ? preStr
+        .split(".")
+        .map((part) => part.trim())
+        .filter(Boolean)
+    : [];
+  return { core, pre };
+}
+
 function compareSemver(a, b) {
-  const pa = String(a || "0.0.0")
-    .replace(/^v/i, "")
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
-  const pb = String(b || "0.0.0")
-    .replace(/^v/i, "")
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
   for (let i = 0; i < 3; i += 1) {
-    if ((pa[i] || 0) !== (pb[i] || 0)) {
-      return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+    if ((pa.core[i] || 0) !== (pb.core[i] || 0)) {
+      return (pa.core[i] || 0) > (pb.core[i] || 0) ? 1 : -1;
     }
+  }
+  const aHasPre = pa.pre.length > 0;
+  const bHasPre = pb.pre.length > 0;
+  if (!aHasPre && !bHasPre) return 0;
+  if (!aHasPre && bHasPre) return 1;
+  if (aHasPre && !bHasPre) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i >= pa.pre.length) return -1;
+    if (i >= pb.pre.length) return 1;
+    const ia = pa.pre[i];
+    const ib = pb.pre[i];
+    if (ia === ib) continue;
+    const aNum = /^\d+$/.test(ia);
+    const bNum = /^\d+$/.test(ib);
+    if (aNum && bNum) {
+      const na = Number(ia);
+      const nb = Number(ib);
+      if (na !== nb) return na > nb ? 1 : -1;
+      continue;
+    }
+    if (aNum && !bNum) return -1;
+    if (!aNum && bNum) return 1;
+    return ia > ib ? 1 : -1;
   }
   return 0;
 }
