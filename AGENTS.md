@@ -123,7 +123,10 @@
 - **日常修改验证三步门禁**：
   1. 修改桌面端前端源码后执行 `npm run desktop:ui` 生成最新静态产物。
   2. 执行 `npm run check` 完成全仓语法、PowerShell AST、`renderer-dist` 资源完整性与文档版本直链检查。
-  3. 执行 `npm test`（在桌面热更新会话内运行时先清空环境变量 `LOCAL_MCP_BUNDLED_APP_DIR` 与 `LOCAL_MCP_HOT_OVERRIDE_ACTIVE`）通过全部后端与 CLI 自动化测试。
+  3. 执行 `npm test` 通过全部后端、桌面端与 CLI 自动化测试，并遵循以下单测运行约定：
+     - **统一入口与热更环境清理**：全量回归及 `scripts/cli.test.js`（依赖 `npm_execpath` 校验 `npm pack --dry-run`）统一经 `npm test` 执行；在桌面热更新会话内运行时先清空环境变量 `LOCAL_MCP_BUNDLED_APP_DIR` 与 `LOCAL_MCP_HOT_OVERRIDE_ACTIVE`。
+     - **确保 Electron 测试二进制就绪**：运行全量测试或 `scripts/tests/boot-recovery-guard.test.js` 前确认 `node_modules/electron/dist` 已安装（若曾使用 `--ignore-scripts`，先执行 `npx install-electron` 或配合 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 执行 `node node_modules/electron/install.js`）。
+     - **真 Electron 与回环端口测试的运行环境**：`boot-recovery-guard.test.js` 等拉起真实 `Electron` 进程或监听 `127.0.0.1` 回环端口的用例需在允许回环连接与 Electron 缓存目录写入的宿主终端执行；纯逻辑/纯解析单测可直接在受限沙箱中按文件运行 `node --test <file>`。
 - **CI 与三段式原子发版工作流（标准免费 Runner：`ubuntu-latest`、`windows-latest`、`macos-latest`）**：
   - 主干 CI（`.github/workflows/ci.yml`）：`push` / `PR` 到 `main` 时运行 `npm ci`、`npm run check`、`npm test` 与 `npm run desktop:ui`。
   - 三段式原子发版（`.github/workflows/release.yml`）：
