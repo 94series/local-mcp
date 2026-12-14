@@ -6881,6 +6881,13 @@ async function submitActiveShellCommand() {
   state.shellCompletions = null;
   state.shellComposingText = "";
   setShellDraftAndCaret("", 0);
+  state.shellScrollById.set(active.id, { top: 0, stickyBottom: true });
+
+  if (/^(?:clear|cls|clear-host)$/i.test(trimmed)) {
+    await clearActiveShell();
+    focusShellTerminalInput();
+    return;
+  }
 
   const payload = trimmed
     ? { id: active.id, data: raw.replace(/\r?\n$/, ""), echo: true }
@@ -6893,6 +6900,7 @@ async function submitActiveShellCommand() {
     pushToast(res.data?.error || "Shell error", true);
   }
   await fetchShellOutput(active.id);
+  patchShellViewportOnly({ forceBottom: true });
 }
 
 async function interruptActiveShell() {
@@ -11353,21 +11361,25 @@ function renderRightShellMarkup() {
       `
       : "";
 
+  const glyph = active.shellName === "PowerShell" ? ">" : "$";
+  const promptLabel = `${shortPath(active.cwd)} ${glyph}`;
   const liveLineHtml =
     active.status === "running"
       ? `
         <div class="shell-live-line" id="shell-live-line">
-          <div class="shell-live-mirror" id="shell-live-mirror">${renderShellLiveMirrorHtml(active)}</div>
-          <textarea
+          <span class="shell-prompt-badge" id="shell-prompt-badge">${esc(promptLabel)}</span>
+          <input
+            type="text"
             id="shell-cmd-input"
             class="shell-tty-input"
-            rows="1"
+            value="${esc(state.shellCmdDraft)}"
+            placeholder="${esc(wb.shellPlaceholder || "")}"
             autocomplete="off"
             autocorrect="off"
             autocapitalize="off"
             spellcheck="false"
             aria-label="${esc(wb.shellAriaLabel || "Interactive terminal")}"
-          >${esc(state.shellCmdDraft)}</textarea>
+          />
         </div>
       `
       : "";
@@ -11613,24 +11625,29 @@ function patchRightPane() {
   bindRightPanePostRender();
 }
 
-function patchShellViewportOnly() {
+function patchShellViewportOnly({ forceBottom = false } = {}) {
   const vp = document.getElementById("shell-output-view");
   const streamEl = document.getElementById("shell-output-stream");
   if (!vp || !streamEl || !state.activeShellId) {
     patchRightPane();
     return;
   }
-  const nearBottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 60;
+  const savedScroll = state.shellScrollById.get(state.activeShellId);
+  const nearBottom = forceBottom || savedScroll?.stickyBottom !== false || vp.scrollHeight - vp.scrollTop - vp.clientHeight < 96;
   streamEl.innerHTML = renderShellOutputMarkup(state.activeShellId);
   patchShellLiveLineOnly({ skipScroll: true });
-  if (nearBottom) vp.scrollTop = vp.scrollHeight;
+  if (nearBottom) {
+    vp.scrollTop = vp.scrollHeight;
+    state.shellScrollById.set(state.activeShellId, { top: vp.scrollTop, stickyBottom: true });
+  }
 }
 
 function patchShellLiveLineOnly({ skipScroll = false } = {}) {
   const active = getActiveShell();
-  const mirrorEl = document.getElementById("shell-live-mirror");
-  if (mirrorEl && active) {
-    mirrorEl.innerHTML = renderShellLiveMirrorHtml(active);
+  const badgeEl = document.getElementById("shell-prompt-badge");
+  if (badgeEl && active) {
+    const glyph = active.shellName === "PowerShell" ? ">" : "$";
+    badgeEl.textContent = `${shortPath(active.cwd)} ${glyph}`;
   }
   const compSlot = document.getElementById("shell-complete-slot");
   if (compSlot) {
