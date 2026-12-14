@@ -1,5 +1,7 @@
 "use strict";
 
+const electronMod = require("electron");
+const IS_ELECTRON_MAIN = Boolean(electronMod && typeof electronMod === "object" && electronMod.app);
 const {
   app,
   BrowserWindow,
@@ -15,17 +17,30 @@ const {
   session,
   shell,
   Tray,
-} = require("electron");
+} = IS_ELECTRON_MAIN ? electronMod : {};
 const { execFile, spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
-const {
-  getDeviceIconState,
-  setDeviceIconPreset,
-  importCustomDeviceIcon,
-} = require("./device-icon.cjs");
-const { buildMacAppMenuKey, buildMacAppMenuTemplate } = require("./mac-menu.cjs");
+const { pathToFileURL } = require("node:url");
+
+const APP_DISPLAY_NAME = "本地智控";
+const APP_WINDOW_TITLE = "本地智控 · LocalMCP";
+const APP_DIR = path.resolve(__dirname, "..");
+const EXE_DIR = path.dirname(process.execPath);
+const IS_PORTABLE_MODE = fs.existsSync(path.join(EXE_DIR, "portable.flag"));
+const IS_DEV_REPO = fs.existsSync(path.join(APP_DIR, ".git")) && !IS_PORTABLE_MODE;
+const IS_SILENT_LAUNCH = process.argv.includes("--silent");
+const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
+const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
+const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
+const IS_SHOW_WINDOW = process.argv.includes("--show-window");
+
+const RECOVERY_RELEASE_PAGE = "https://github.com/ssesweb/local-mcp/releases/latest";
+const RECOVERY_DOWNLOAD_BASE = "https://github.com/ssesweb/local-mcp/releases/latest/download";
 
 function isSafeExternalUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
@@ -55,75 +70,6 @@ function isSafeExternalUrl(rawUrl) {
     return false;
   }
 }
-const { pathToFileURL } = require("node:url");
-const {
-  applyPreparedFullUpdateLocked,
-  cleanupLegacyHotUpdateArtifacts,
-  cleanupLegacyNsisUserInstall,
-  cleanupLegacyProgramFilesInstall,
-  cleanupStaleLkgArtifacts,
-  compareSemver,
-  consumePostUpdateMarker,
-  consumeReconnectMarker,
-  ejectMountedLocalMcpDmgs,
-  healWindowsInstalledShortcuts,
-  isRunningFromMacDmgVolume,
-  isSafeIdleWindow,
-  isUpdateBlockedByCircuit,
-  launchMacAppRelaunch,
-  launchMacDmgMoveToApplications,
-  launchMacSilentInstaller,
-  launchMacUninstallScript,
-  launchWindowsFastUpdater,
-  launchWindowsPortableUpdater,
-  launchWindowsSilentInstaller,
-  launchWindowsUninstallScript,
-  markBootHealthy,
-  recordBootAttempt,
-  evaluateBootCrashCircuit,
-  recordUpdateApplyFailure,
-  recordUpdateApplySuccess,
-  resolveMacAppBundlePath,
-  resolveMacDmgVolumePath,
-  writePostUpdateMarker,
-  writeReconnectMarker,
-} = require("./hot-updater.cjs");
-
-const { createAppIconPng, createMacTrayIconPng } = require("./icon-gen.cjs");
-const { migrateLegacyUserData } = require("./migration.cjs");
-const {
-  applyChromiumStartupSwitches,
-  clearGpuCrashState,
-  computeAdaptiveZoomFactor,
-  detectHardwareProfile,
-  normalizeWindowBounds,
-  reclaimMemoryAfterWindowClosed,
-  recordGpuCrash,
-} = require("./perf-profile.cjs");
-const { RuntimeManager } = require("./runtime-manager.cjs");
-const {
-  countActiveAgentTasks,
-  normalizeUpdatePolicy,
-} = require("../src/core/update-state.cjs");
-const {
-  allocateAutoInstanceSlot,
-  detectCtrlLaunchModifier,
-  parseDesktopMultiInstanceArgs,
-  releaseInstanceLockFile,
-  writeInstanceLockFile,
-} = require("../src/core/instance-coordination.cjs");
-
-const APP_DISPLAY_NAME = "本地智控";
-const APP_WINDOW_TITLE = "本地智控 · LocalMCP";
-const APP_DIR = path.resolve(__dirname, "..");
-const EXE_DIR = path.dirname(process.execPath);
-const IS_PORTABLE_MODE = fs.existsSync(path.join(EXE_DIR, "portable.flag"));
-const IS_DEV_REPO = fs.existsSync(path.join(APP_DIR, ".git")) && !IS_PORTABLE_MODE;
-const IS_SILENT_LAUNCH = process.argv.includes("--silent");
-const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
-const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
-const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
-const IS_SHOW_WINDOW = process.argv.includes("--show-window");
 
 function parseUserDataDirArg(argv = process.argv) {
   const list = Array.isArray(argv) ? argv : [];
@@ -147,75 +93,1728 @@ function resolveBootHealthyDelayMs(env = process.env) {
   return 15_000;
 }
 
-// Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp),
-// and isolate --smoke-test into a disposable temp folder so smoke runs never collide with a live desktop instance.
-app.setName(APP_DISPLAY_NAME);
-const DEFAULT_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
-const MULTI_INSTANCE_ARGS = parseDesktopMultiInstanceArgs(process.argv, process.env);
-const CLI_USER_DATA_DIR = parseUserDataDirArg(process.argv);
+function resolveEarlyRecoveryDataDir() {
+  const envDir = String(process.env.LOCAL_MCP_DATA_DIR || "").trim();
+  if (envDir) return path.resolve(envDir);
+  const cliDir = parseUserDataDirArg(process.argv);
+  if (cliDir) return path.resolve(cliDir);
+  if (IS_PORTABLE_MODE) return path.join(EXE_DIR, "data");
+  try {
+    if (app && typeof app.getPath === "function") {
+      return path.join(app.getPath("appData"), "local-mcp");
+    }
+  } catch {}
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "local-mcp");
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "local-mcp");
+  }
+  return path.join(os.homedir(), ".local-mcp");
+}
+
+function readEarlyRecoveryAppVersion() {
+  try {
+    const raw = fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8").replace(/^\uFEFF/, "");
+    const pkg = JSON.parse(raw);
+    return String(pkg?.version || "").trim() || "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function detectBootRecoveryLocale(dataDir = "") {
+  try {
+    if (dataDir) {
+      const settingsPath = path.join(dataDir, "desktop-settings.json");
+      if (fs.existsSync(settingsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8").replace(/^\uFEFF/, ""));
+        const lang = String(parsed?.uiLanguage || "").trim().toLowerCase();
+        if (lang === "zh" || lang === "en" || lang === "ja") return lang;
+      }
+    }
+  } catch {}
+  let sysLocale = "";
+  try {
+    sysLocale = String(app?.getLocale?.() || Intl.DateTimeFormat().resolvedOptions().locale || "").toLowerCase();
+  } catch {}
+  if (sysLocale.startsWith("zh")) return "zh";
+  if (sysLocale.startsWith("ja")) return "ja";
+  return "en";
+}
+
+function buildBootCliRepairCommand(platform = process.platform) {
+  if (platform === "darwin") {
+    return "curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash";
+  }
+  if (platform === "win32") {
+    return "irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex";
+  }
+  return "npx -y localmcp-cli@latest --ui";
+}
+
+function resolveZeroDepMacAppBundlePath(execPath = process.execPath) {
+  const normalized = String(execPath || "").replace(/\\/g, "/");
+  const idx = normalized.indexOf(".app/Contents/");
+  if (idx < 0) return "";
+  return normalized.slice(0, idx + 4);
+}
+
+function findZeroDepLkgBackup({
+  execPath = process.execPath,
+  isPortable = IS_PORTABLE_MODE,
+  platform = process.platform,
+} = {}) {
+  if (platform === "win32") {
+    const installDir = path.win32.dirname(String(execPath || ""));
+    if (!installDir) return "";
+    const candidates = [];
+    if (isPortable) {
+      candidates.push(path.win32.join(path.win32.dirname(installDir), `${path.win32.basename(installDir)}.lkg`));
+    } else {
+      candidates.push(path.win32.join(path.win32.dirname(installDir), "LocalMCP.lkg"));
+    }
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate)) return candidate;
+      } catch {}
+    }
+    return "";
+  }
+  if (platform === "darwin") {
+    const appBundle = resolveZeroDepMacAppBundlePath(execPath);
+    if (!appBundle) return "";
+    const parent = path.posix.dirname(appBundle);
+    const base = path.posix.basename(appBundle);
+    try {
+      const entries = fs.readdirSync(parent, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isDirectory() && entry.name.startsWith(`${base}.bak`)) {
+          return path.posix.join(parent, entry.name);
+        }
+      }
+    } catch {}
+  }
+  return "";
+}
+
+function parseRecoverySha256Sums(sumsText, artifactName) {
+  const target = String(artifactName || "").trim().toLowerCase();
+  if (!target || !sumsText) return "";
+  const lines = String(sumsText).replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(trimmed);
+    if (m && m[2].trim().toLowerCase() === target) {
+      return m[1].toLowerCase();
+    }
+  }
+  return "";
+}
+
+function verifyRecoveryFileSha256(filePath, expectedHex) {
+  return new Promise((resolve, reject) => {
+    const expected = String(expectedHex || "").trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(expected)) {
+      reject(new Error("Invalid expected SHA-256 checksum"));
+      return;
+    }
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => {
+      const actual = hash.digest("hex").toLowerCase();
+      if (actual !== expected) {
+        reject(new Error(`SHA-256 mismatch: expected ${expected.slice(0, 12)}..., got ${actual.slice(0, 12)}...`));
+        return;
+      }
+      resolve(actual);
+    });
+  });
+}
+
+function downloadRecoveryFile(rawUrl, destPath, { onProgress = null, maxRedirects = 6, timeoutMs = 45_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (destPath && fs.existsSync(destPath)) fs.unlinkSync(destPath);
+      } catch {}
+      reject(err);
+    };
+    const requestOnce = (urlStr, redirectsLeft) => {
+      let parsed;
+      try {
+        parsed = new URL(urlStr);
+      } catch (err) {
+        finishErr(err);
+        return;
+      }
+      if (!isSafeExternalUrl(urlStr)) {
+        finishErr(new Error(`Blocked unsafe recovery download URL: ${urlStr}`));
+        return;
+      }
+      const client = parsed.protocol === "http:" ? http : https;
+      const req = client.get(
+        urlStr,
+        {
+          headers: { "User-Agent": "LocalMCP-BootRecovery/1.0" },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          const status = Number(res.statusCode || 0);
+          if (status >= 300 && status < 400 && res.headers.location) {
+            res.resume();
+            if (redirectsLeft <= 0) {
+              finishErr(new Error("Too many redirects while downloading recovery package"));
+              return;
+            }
+            const nextUrl = new URL(res.headers.location, urlStr).toString();
+            requestOnce(nextUrl, redirectsLeft - 1);
+            return;
+          }
+          if (status !== 200) {
+            res.resume();
+            finishErr(new Error(`Download failed with HTTP ${status} for ${urlStr}`));
+            return;
+          }
+          const totalBytes = Number(res.headers["content-length"] || 0);
+          let receivedBytes = 0;
+          if (!destPath) {
+            const chunks = [];
+            res.on("data", (chunk) => {
+              chunks.push(chunk);
+              receivedBytes += chunk.length;
+            });
+            res.on("error", finishErr);
+            res.on("end", () => {
+              if (settled) return;
+              settled = true;
+              resolve(Buffer.concat(chunks).toString("utf8"));
+            });
+            return;
+          }
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          const out = fs.createWriteStream(destPath);
+          let lastEmitAt = 0;
+          res.on("data", (chunk) => {
+            receivedBytes += chunk.length;
+            if (typeof onProgress === "function") {
+              const now = Date.now();
+              if (now - lastEmitAt >= 120 || (totalBytes > 0 && receivedBytes >= totalBytes)) {
+                lastEmitAt = now;
+                const percent = totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : -1;
+                try {
+                  onProgress({ receivedBytes, totalBytes, percent });
+                } catch {}
+              }
+            }
+          });
+          res.on("error", (err) => {
+            out.destroy();
+            finishErr(err);
+          });
+          out.on("error", finishErr);
+          out.on("finish", () => {
+            out.close(() => {
+              if (settled) return;
+              settled = true;
+              resolve({ destPath, receivedBytes, totalBytes });
+            });
+          });
+          res.pipe(out);
+        }
+      );
+      req.on("timeout", () => {
+        req.destroy(new Error(`Download timed out after ${timeoutMs}ms`));
+      });
+      req.on("error", finishErr);
+    };
+    requestOnce(rawUrl, maxRedirects);
+  });
+}
+
+function escapePsSingleQuoted(value) {
+  return String(value || "").replace(/'/g, "''");
+}
+
+function escapeShSingleQuoted(value) {
+  return String(value || "").replace(/'/g, "'\\''");
+}
+
+function buildZeroDepWindowsMsiReinstallPs({ msiPath, targetExePath, currentPid }) {
+  const msi = escapePsSingleQuoted(msiPath);
+  const exe = escapePsSingleQuoted(targetExePath);
+  const pid = Math.max(0, Number(currentPid) || 0);
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$parentPid = ${pid}`,
+    "for ($i = 0; $i -lt 60; $i++) {",
+    "  if ($parentPid -le 0 -or -not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 300",
+    "}",
+    "Start-Sleep -Milliseconds 600",
+    `$msiPath = '${msi}'`,
+    `$targetExe = '${exe}'`,
+    "$msiArgs = '/i \"' + $msiPath + '\" /qn /norestart'",
+    "$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -PassThru -Wait -WindowStyle Hidden",
+    "if ($proc -and $proc.ExitCode -eq 0 -and (Test-Path -LiteralPath $targetExe)) {",
+    "  Start-Process -FilePath $targetExe -ArgumentList '--show-window --reconnect-once'",
+    "}",
+    "Remove-Item -LiteralPath $msiPath -Force -ErrorAction SilentlyContinue",
+    "",
+  ].join("\r\n");
+}
+
+function buildZeroDepWindowsPortableReinstallPs({ zipPath, installDir, targetExePath, currentPid }) {
+  const zip = escapePsSingleQuoted(zipPath);
+  const dir = escapePsSingleQuoted(installDir);
+  const exe = escapePsSingleQuoted(targetExePath);
+  const pid = Math.max(0, Number(currentPid) || 0);
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$parentPid = ${pid}`,
+    "for ($i = 0; $i -lt 60; $i++) {",
+    "  if ($parentPid -le 0 -or -not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 300",
+    "}",
+    "Start-Sleep -Milliseconds 600",
+    `$zipPath = '${zip}'`,
+    `$installDir = '${dir}'`,
+    `$targetExe = '${exe}'`,
+    "$stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ('localmcp-rec-stage-' + [Guid]::NewGuid().ToString('N'))",
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+    "[System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stageDir)",
+    "$srcRoot = $stageDir",
+    "$topItems = @(Get-ChildItem -LiteralPath $stageDir)",
+    "if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer -and (Test-Path -LiteralPath (Join-Path $topItems[0].FullName 'LocalMCP.exe'))) {",
+    "  $srcRoot = $topItems[0].FullName",
+    "}",
+    "Get-ChildItem -LiteralPath $installDir -Force | Where-Object { $_.Name -ne 'data' -and $_.Name -ne 'portable.flag' } | ForEach-Object {",
+    "  Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue",
+    "}",
+    "Get-ChildItem -LiteralPath $srcRoot -Force | Where-Object { $_.Name -ne 'data' -and $_.Name -ne 'portable.flag' } | ForEach-Object {",
+    "  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $installDir $_.Name) -Recurse -Force",
+    "}",
+    "Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue",
+    "Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue",
+    "if (Test-Path -LiteralPath $targetExe) {",
+    "  Start-Process -FilePath $targetExe -ArgumentList '--show-window --reconnect-once'",
+    "}",
+    "",
+  ].join("\r\n");
+}
+
+function buildZeroDepWindowsLkgRollbackPs({ lkgDir, installDir, targetExePath, currentPid, isPortable }) {
+  const lkg = escapePsSingleQuoted(lkgDir);
+  const dir = escapePsSingleQuoted(installDir);
+  const exe = escapePsSingleQuoted(targetExePath);
+  const pid = Math.max(0, Number(currentPid) || 0);
+  const portableFlag = isPortable ? "$true" : "$false";
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$parentPid = ${pid}`,
+    "for ($i = 0; $i -lt 60; $i++) {",
+    "  if ($parentPid -le 0 -or -not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 300",
+    "}",
+    "Start-Sleep -Milliseconds 600",
+    `$lkgDir = '${lkg}'`,
+    `$installDir = '${dir}'`,
+    `$targetExe = '${exe}'`,
+    `$isPortable = ${portableFlag}`,
+    "if ($isPortable) {",
+    "  Get-ChildItem -LiteralPath $installDir -Force | Where-Object { $_.Name -ne 'data' -and $_.Name -ne 'portable.flag' } | ForEach-Object {",
+    "    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue",
+    "  }",
+    "  Get-ChildItem -LiteralPath $lkgDir -Force | Where-Object { $_.Name -ne 'data' -and $_.Name -ne 'portable.flag' } | ForEach-Object {",
+    "    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $installDir $_.Name) -Recurse -Force",
+    "  }",
+    "} else {",
+    "  $brokenDir = $installDir + '.broken-' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()",
+    "  if (Test-Path -LiteralPath $installDir) { Move-Item -LiteralPath $installDir -Destination $brokenDir -Force }",
+    "  Move-Item -LiteralPath $lkgDir -Destination $installDir -Force",
+    "  Remove-Item -LiteralPath $brokenDir -Recurse -Force -ErrorAction SilentlyContinue",
+    "}",
+    "if (Test-Path -LiteralPath $targetExe) {",
+    "  Start-Process -FilePath $targetExe -ArgumentList '--show-window --reconnect-once'",
+    "}",
+    "",
+  ].join("\r\n");
+}
+
+function buildZeroDepMacZipReinstallScript({ zipPath, targetAppPath, currentPid }) {
+  const zip = escapeShSingleQuoted(zipPath);
+  const appPath = escapeShSingleQuoted(targetAppPath);
+  const pid = Math.max(0, Number(currentPid) || 0);
+  return [
+    "#!/bin/sh",
+    "set -e",
+    `PARENT_PID=${pid}`,
+    "i=0",
+    'while [ "$i" -lt 60 ]; do',
+    '  if [ "$PARENT_PID" -le 0 ] || ! kill -0 "$PARENT_PID" 2>/dev/null; then',
+    "    break",
+    "  fi",
+    "  sleep 0.3",
+    "  i=$((i + 1))",
+    "done",
+    "sleep 0.5",
+    `ZIP_PATH='${zip}'`,
+    `TARGET_APP='${appPath}'`,
+    'STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/localmcp-rec-XXXXXX")"',
+    'cleanup() { rm -rf "$STAGE_DIR" "$ZIP_PATH"; }',
+    "trap cleanup EXIT",
+    'ditto -x -k "$ZIP_PATH" "$STAGE_DIR"',
+    'NEW_APP="$(find "$STAGE_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)"',
+    'if [ -z "$NEW_APP" ]; then exit 1; fi',
+    'xattr -cr "$NEW_APP" 2>/dev/null || true',
+    'BACKUP_APP="${TARGET_APP}.bak.$(date +%s)"',
+    'if [ -d "$TARGET_APP" ]; then mv "$TARGET_APP" "$BACKUP_APP"; fi',
+    'if ! mv "$NEW_APP" "$TARGET_APP"; then',
+    '  if [ -d "$BACKUP_APP" ]; then mv "$BACKUP_APP" "$TARGET_APP"; fi',
+    "  exit 1",
+    "fi",
+    'rm -rf "$BACKUP_APP" 2>/dev/null || true',
+    'open -a "$TARGET_APP" --args --show-window --reconnect-once',
+    "",
+  ].join("\n");
+}
+
+function buildZeroDepMacLkgRollbackScript({ lkgAppPath, targetAppPath, currentPid }) {
+  const lkg = escapeShSingleQuoted(lkgAppPath);
+  const appPath = escapeShSingleQuoted(targetAppPath);
+  const pid = Math.max(0, Number(currentPid) || 0);
+  return [
+    "#!/bin/sh",
+    "set -e",
+    `PARENT_PID=${pid}`,
+    "i=0",
+    'while [ "$i" -lt 60 ]; do',
+    '  if [ "$PARENT_PID" -le 0 ] || ! kill -0 "$PARENT_PID" 2>/dev/null; then',
+    "    break",
+    "  fi",
+    "  sleep 0.3",
+    "  i=$((i + 1))",
+    "done",
+    "sleep 0.5",
+    `LKG_APP='${lkg}'`,
+    `TARGET_APP='${appPath}'`,
+    'BROKEN_APP="${TARGET_APP}.broken.$(date +%s)"',
+    'if [ -d "$TARGET_APP" ]; then mv "$TARGET_APP" "$BROKEN_APP"; fi',
+    'mv "$LKG_APP" "$TARGET_APP"',
+    'rm -rf "$BROKEN_APP" 2>/dev/null || true',
+    'open -a "$TARGET_APP" --args --show-window --reconnect-once',
+    "",
+  ].join("\n");
+}
+
+function spawnDetachedWindowsPs(psContent, tag) {
+  const workDir = path.join(os.tmpdir(), "localmcp-recovery");
+  fs.mkdirSync(workDir, { recursive: true });
+  const stamp = `${Date.now()}-${process.pid}`;
+  const psPath = path.join(workDir, `${tag}-${stamp}.ps1`);
+  const vbsPath = path.join(workDir, `${tag}-${stamp}.vbs`);
+  fs.writeFileSync(psPath, `\uFEFF${psContent}`, "utf8");
+  const psCmd = `powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${psPath}"`;
+  const vbsContent = `Set sh = CreateObject("WScript.Shell")\r\nsh.Run "${psCmd.replace(/"/g, '""')}", 0, False\r\n`;
+  fs.writeFileSync(vbsPath, vbsContent, "utf8");
+  const child = spawn("wscript.exe", ["//B", "//NoLogo", vbsPath], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
+  return { psPath, vbsPath };
+}
+
+function spawnDetachedPosixSh(shContent, tag) {
+  const workDir = path.join(os.tmpdir(), "localmcp-recovery");
+  fs.mkdirSync(workDir, { recursive: true });
+  const stamp = `${Date.now()}-${process.pid}`;
+  const shPath = path.join(workDir, `${tag}-${stamp}.sh`);
+  fs.writeFileSync(shPath, shContent, { encoding: "utf8", mode: 0o700 });
+  const child = spawn("/bin/sh", [shPath], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
+  return { shPath };
+}
+
+async function performZeroDepForceReinstall({
+  dataDir = resolveEarlyRecoveryDataDir(),
+  onProgress = null,
+  platform = process.platform,
+  isPortable = IS_PORTABLE_MODE,
+  isDevRepo = IS_DEV_REPO,
+  execPath = process.execPath,
+  baseUrl = "",
+  dryRun = false,
+} = {}) {
+  const allowDev = process.env.LOCAL_MCP_RECOVERY_ALLOW_DEV === "1" || dryRun;
+  if (isDevRepo && !allowDev) {
+    return {
+      ok: false,
+      devRepo: true,
+      message: "当前为源码仓库开发运行模式，已阻止覆盖安装。请运行 npm ci && npm run desktop:ui，或点击打开官方下载页。",
+    };
+  }
+
+  let artifactName = "";
+  if (platform === "win32") {
+    artifactName = isPortable ? "LocalMCP-win-x64-portable.zip" : "LocalMCP-win-x64.msi";
+  } else if (platform === "darwin") {
+    artifactName = "LocalMCP-mac-arm64.zip";
+  } else {
+    return {
+      ok: false,
+      unsupportedPlatform: true,
+      message: "当前平台请使用终端修复命令或前往官方 Releases 页面重新安装。",
+    };
+  }
+
+  const rawBase = String(baseUrl || process.env.LOCAL_MCP_RECOVERY_BASE_URL || RECOVERY_DOWNLOAD_BASE).trim().replace(/\/+$/, "");
+  if (!isSafeExternalUrl(rawBase)) {
+    throw new Error(`Unsafe recovery base URL: ${rawBase}`);
+  }
+
+  const emit = (phase, percent, detail = "") => {
+    if (typeof onProgress === "function") {
+      try {
+        onProgress({ phase, percent, detail, artifactName });
+      } catch {}
+    }
+  };
+
+  emit("checksums", 5, "SHA256SUMS.txt");
+  const sumsText = await downloadRecoveryFile(`${rawBase}/SHA256SUMS.txt`, "");
+  const expectedSha = parseRecoverySha256Sums(sumsText, artifactName);
+  if (!expectedSha) {
+    throw new Error(`SHA256SUMS.txt does not contain checksum for ${artifactName}`);
+  }
+
+  const workDir = path.join(os.tmpdir(), "localmcp-recovery");
+  fs.mkdirSync(workDir, { recursive: true });
+  const downloadPath = path.join(workDir, `${Date.now()}-${artifactName}`);
+  emit("downloading", 10, artifactName);
+  await downloadRecoveryFile(`${rawBase}/${artifactName}`, downloadPath, {
+    onProgress: ({ percent, receivedBytes, totalBytes }) => {
+      const scaled = percent >= 0 ? Math.min(90, 10 + Math.round(percent * 0.8)) : -1;
+      emit("downloading", scaled, `${Math.round(receivedBytes / 1048576)} MB${totalBytes > 0 ? ` / ${Math.round(totalBytes / 1048576)} MB` : ""}`);
+    },
+  });
+
+  emit("verifying", 92, artifactName);
+  const actualSha = await verifyRecoveryFileSha256(downloadPath, expectedSha);
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      artifactName,
+      downloadPath,
+      sha256: actualSha,
+    };
+  }
+
+  try {
+    if (dataDir) {
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dataDir, "reconnect-after-update.json"),
+        JSON.stringify({ requestedAt: Date.now(), source: "boot-recovery-reinstall" }, null, 2),
+        "utf8"
+      );
+    }
+  } catch {}
+
+  emit("installing", 96, artifactName);
+  if (platform === "win32") {
+    const installDir = path.win32.dirname(execPath);
+    if (isPortable) {
+      const ps = buildZeroDepWindowsPortableReinstallPs({
+        zipPath: downloadPath,
+        installDir,
+        targetExePath: execPath,
+        currentPid: process.pid,
+      });
+      spawnDetachedWindowsPs(ps, "reinstall-portable");
+    } else {
+      const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+      const targetExe = path.win32.join(localAppData, "Programs", "LocalMCP", "LocalMCP.exe");
+      const ps = buildZeroDepWindowsMsiReinstallPs({
+        msiPath: downloadPath,
+        targetExePath: targetExe,
+        currentPid: process.pid,
+      });
+      spawnDetachedWindowsPs(ps, "reinstall-msi");
+    }
+  } else if (platform === "darwin") {
+    const targetAppPath = resolveZeroDepMacAppBundlePath(execPath) || "/Applications/LocalMCP.app";
+    const sh = buildZeroDepMacZipReinstallScript({
+      zipPath: downloadPath,
+      targetAppPath,
+      currentPid: process.pid,
+    });
+    spawnDetachedPosixSh(sh, "reinstall-mac");
+  }
+
+  emit("relaunching", 100, artifactName);
+  return {
+    ok: true,
+    launched: true,
+    artifactName,
+    sha256: actualSha,
+  };
+}
+
+function performZeroDepLkgRollback({
+  lkgPath,
+  platform = process.platform,
+  isPortable = IS_PORTABLE_MODE,
+  execPath = process.execPath,
+} = {}) {
+  const candidate = String(lkgPath || "").trim();
+  if (!candidate || !fs.existsSync(candidate)) {
+    return { ok: false, message: "未找到可用的历史正常版本备份。" };
+  }
+  if (platform === "win32") {
+    const installDir = path.win32.dirname(execPath);
+    const ps = buildZeroDepWindowsLkgRollbackPs({
+      lkgDir: candidate,
+      installDir,
+      targetExePath: execPath,
+      currentPid: process.pid,
+      isPortable,
+    });
+    spawnDetachedWindowsPs(ps, "rollback-lkg");
+    return { ok: true, launched: true, lkgPath: candidate };
+  }
+  if (platform === "darwin") {
+    const targetAppPath = resolveZeroDepMacAppBundlePath(execPath) || "/Applications/LocalMCP.app";
+    const sh = buildZeroDepMacLkgRollbackScript({
+      lkgAppPath: candidate,
+      targetAppPath,
+      currentPid: process.pid,
+    });
+    spawnDetachedPosixSh(sh, "rollback-lkg-mac");
+    return { ok: true, launched: true, lkgPath: candidate };
+  }
+  return { ok: false, message: "当前平台不支持自动回退。" };
+}
+
+function buildZeroDepRecoveryCopy(locale) {
+  if (locale === "ja") {
+    return {
+      windowTitle: "LocalMCP ・ 起動リカバリ",
+      badge: "[ SYS // RECOVERY ]",
+      heading: "LocalMCP の起動に失敗しました",
+      dataSafe: "ローカル設定・アクセスキー・許可ディレクトリは独立データフォルダに保存されており、上書き再インストールしても失われません。",
+      btnReinstall: "最新版をダウンロードして上書き修復",
+      btnRollback: "直前の正常バージョンへ戻す",
+      btnRelease: "公式ダウンロードページを開く",
+      btnRetry: "再起動して再試行",
+      btnCopyCli: "ターミナル修復コマンドをコピー",
+      btnCopyAgent: "AI アシスタント向け診断情報をコピー",
+      btnOpenDir: "設定フォルダを開く",
+      btnQuit: "終了",
+      detailsSummary: "エラー詳細・ターミナル修復コマンドを表示",
+      statusChecking: "公式パッケージのチェックサムを取得中...",
+      statusDownloading: "最新インストールパッケージをダウンロード中...",
+      statusVerifying: "SHA-256 整合性を検証中...",
+      statusInstalling: "上書き再インストールを起動しました。完了後に自動再起動します...",
+      statusRollback: "正常バージョンへの復元を開始しました。完了後に自動再起動します...",
+      copiedCli: "ターミナル修復コマンドをコピーしました。",
+      copiedAgent: "AI 向け診断情報をコピーしました。",
+    };
+  }
+  if (locale === "en") {
+    return {
+      windowTitle: "LocalMCP · Startup Recovery",
+      badge: "[ SYS // RECOVERY ]",
+      heading: "LocalMCP failed to start",
+      dataSafe: "Your settings, access keys, and allowed roots are stored in a separate data folder and will NOT be lost when reinstalling.",
+      btnReinstall: "Download & Reinstall Latest",
+      btnRollback: "Rollback to Last Known Good",
+      btnRelease: "Open Official Downloads",
+      btnRetry: "Retry Launch",
+      btnCopyCli: "Copy Terminal Repair Command",
+      btnCopyAgent: "Copy Diagnostics for AI",
+      btnOpenDir: "Open Data Folder",
+      btnQuit: "Quit",
+      detailsSummary: "View Error Details & One-Line Terminal Reinstall",
+      statusChecking: "Fetching official SHA-256 checksums...",
+      statusDownloading: "Downloading latest official package...",
+      statusVerifying: "Verifying SHA-256 integrity...",
+      statusInstalling: "Reinstall started. LocalMCP will reopen automatically...",
+      statusRollback: "Restoring previous working version. LocalMCP will reopen automatically...",
+      copiedCli: "Copied terminal reinstall command to clipboard.",
+      copiedAgent: "Copied diagnostic report for AI assistant.",
+    };
+  }
+  return {
+    windowTitle: "本地智控 · 启动恢复",
+    badge: "[ SYS // RECOVERY ]",
+    heading: "本地智控启动异常",
+    dataSafe: "您的本地配置、访问密钥与目录权限均保存在独立数据目录中，覆盖重装不会丢失配置。",
+    btnReinstall: "一键下载并覆盖重装",
+    btnRollback: "一键回退上一正常版本",
+    btnRelease: "打开官方下载页",
+    btnRetry: "重试启动",
+    btnCopyCli: "复制终端一键重装命令",
+    btnCopyAgent: "复制给 AI 助手排查",
+    btnOpenDir: "打开配置目录",
+    btnQuit: "退出",
+    detailsSummary: "查看错误详情与终端一键重装命令",
+    statusChecking: "正在获取官方校验清单 SHA256SUMS.txt...",
+    statusDownloading: "正在下载官方最新安装包...",
+    statusVerifying: "正在校验安装包 SHA-256 完整性...",
+    statusInstalling: "已拉起覆盖重装程序，完成后将自动重新打开本地智控...",
+    statusRollback: "正在恢复上一正常版本，完成后将自动重启...",
+    copiedCli: "已复制终端一键重装命令，粘贴到终端回车即可覆盖重装。",
+    copiedAgent: "已复制 AI 诊断包，可直接粘贴给 AI 编程助手排查。",
+  };
+}
+
+function classifyBootFatalError(error, locale = "zh") {
+  const rawMsg = String(error && error.message ? error.message : error || "Unknown startup error");
+  const code = String(error && error.code ? error.code : "");
+  const modMatch = /Cannot find module\s+['"]([^'"]+)['"]/i.exec(rawMsg);
+  if (code === "MODULE_NOT_FOUND" || modMatch) {
+    const missing = modMatch ? modMatch[1] : "unknown";
+    if (locale === "ja") {
+      return {
+        category: "missing_module",
+        missingModule: missing,
+        summary: `プログラムファイルが不足または破損しています（欠落モジュール：${missing}）。更新の中断やセキュリティソフトによる隔離が原因の可能性があります。下のボタンから最新版を上書き再インストールしてください。`,
+      };
+    }
+    if (locale === "en") {
+      return {
+        category: "missing_module",
+        missingModule: missing,
+        summary: `Program files are missing or incomplete (missing module: ${missing}), typically caused by an interrupted update or antivirus removal. Click below to download and reinstall cleanly.`,
+      };
+    }
+    return {
+      category: "missing_module",
+      missingModule: missing,
+      summary: `检测到程序文件缺失或损坏（缺失模块：${missing}），通常由更新中断、安全软件误删或文件同步不完整引起。请点击下方「一键下载并覆盖重装」即可恢复。`,
+    };
+  }
+  if (/SyntaxError/i.test(rawMsg) || (error && error.name === "SyntaxError")) {
+    if (locale === "ja") {
+      return {
+        category: "corrupted_file",
+        missingModule: "",
+        summary: "プログラムスクリプトの破損を検出しました。最新版の上書き再インストールで修復できます。",
+      };
+    }
+    if (locale === "en") {
+      return {
+        category: "corrupted_file",
+        missingModule: "",
+        summary: "Detected a corrupted program script. Reinstalling the latest official release will repair it.",
+      };
+    }
+    return {
+      category: "corrupted_file",
+      missingModule: "",
+      summary: "检测到程序脚本文件已损坏，点击下方「一键下载并覆盖重装」即可修复。",
+    };
+  }
+  if (locale === "ja") {
+    return {
+      category: "startup_crash",
+      missingModule: "",
+      summary: "メインプロセスの起動中に致命的なエラーが発生しました。最新版の上書き再インストール、または公式ダウンロードページからの再インストールをお試しください。",
+    };
+  }
+  if (locale === "en") {
+    return {
+      category: "startup_crash",
+      missingModule: "",
+      summary: "A fatal error prevented the desktop main process from starting. Use one-click reinstall below or download the latest official package.",
+    };
+  }
+  return {
+    category: "startup_crash",
+    missingModule: "",
+    summary: "主进程启动时发生异常，无法进入正常界面。建议点击下方「一键下载并覆盖重装」恢复使用，或打开官方下载页手动覆盖安装。",
+  };
+}
+
+function buildZeroDepBootRecoveryHtml({
+  locale = "zh",
+  dark = true,
+  stage = "bootError",
+  summary = "",
+  detail = "",
+  version = "unknown",
+  dataDir = "",
+  appDir = "",
+  logPath = "",
+  lkgPath = "",
+  isDevRepo = false,
+  cliRepairCmd = "",
+  releaseUrl = RECOVERY_RELEASE_PAGE,
+  agentPrompt = "",
+}) {
+  const c = buildZeroDepRecoveryCopy(locale);
+  const esc = (s) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const bg = dark ? "#111110" : "#f5f4f1";
+  const panelBg = dark ? "#191815" : "#ffffff";
+  const subBg = dark ? "#121110" : "#eeece6";
+  const fg = dark ? "#f2efe9" : "#161513";
+  const muted = dark ? "#a6a095" : "#5e5a52";
+  const border = dark ? "rgba(242,239,233,0.12)" : "rgba(22,21,19,0.15)";
+  const accent = dark ? "#dfb053" : "#e0ac42";
+  const safeBg = dark ? "rgba(63,185,132,0.12)" : "rgba(63,185,132,0.14)";
+  const safeBorder = dark ? "rgba(63,185,132,0.38)" : "rgba(38,140,98,0.35)";
+  const safeFg = dark ? "#68d3a5" : "#1d6e4c";
+  const errBg = dark ? "rgba(229,83,83,0.10)" : "rgba(229,83,83,0.09)";
+  const errBorder = dark ? "rgba(229,83,83,0.35)" : "rgba(205,60,60,0.32)";
+
+  const clientData = JSON.stringify({
+    copy: c,
+    cliRepairCmd,
+    releaseUrl,
+    agentPrompt,
+    hasLkg: Boolean(lkgPath),
+    isDevRepo: Boolean(isDevRepo),
+  }).replace(/</g, "\\u003c");
+
+  const diagText = [
+    `LocalMCP Boot Recovery Diagnostics`,
+    `Stage: ${stage}`,
+    `Version: ${version}`,
+    `Platform: ${process.platform} ${process.arch} (Electron ${process.versions.electron || "?"}, Node ${process.versions.node || "?"})`,
+    `App Dir: ${appDir}`,
+    `Data Dir: ${dataDir}`,
+    logPath ? `Recovery Log: ${logPath}` : "",
+    lkgPath ? `LKG Backup: ${lkgPath}` : "",
+    "",
+    "--- Error ---",
+    detail,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return `<!doctype html>
+<html lang="${locale === "ja" ? "ja" : locale === "en" ? "en" : "zh-CN"}">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>${esc(c.windowTitle)}</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: ${bg};
+    color: ${fg};
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 740px; margin: 0 auto; padding: 24px 24px 28px; }
+  .card {
+    background: ${panelBg};
+    border: 1px solid ${border};
+    border-top: 2px solid ${accent};
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .hatch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 18px;
+    border-bottom: 1px solid ${border};
+    background: repeating-linear-gradient(-45deg, transparent, transparent 6px, ${dark ? "rgba(242,239,233,0.03)" : "rgba(22,21,19,0.03)"} 6px, ${dark ? "rgba(242,239,233,0.03)" : "rgba(22,21,19,0.03)"} 12px);
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 13px;
+  }
+  .badge { color: ${accent}; font-weight: 700; letter-spacing: 0.04em; }
+  .meta { color: ${muted}; }
+  .body { padding: 20px 20px 18px; }
+  h1 { margin: 0 0 12px; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .summary {
+    margin: 0 0 12px;
+    padding: 12px 14px;
+    background: ${errBg};
+    border: 1px solid ${errBorder};
+    border-radius: 3px;
+    font-size: 14px;
+    color: ${fg};
+  }
+  .safe {
+    margin: 0 0 16px;
+    padding: 10px 14px;
+    background: ${safeBg};
+    border: 1px solid ${safeBorder};
+    border-radius: 3px;
+    font-size: 13.5px;
+    color: ${safeFg};
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .safe-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #3fb984;
+    margin-top: 7px;
+    flex-shrink: 0;
+  }
+  .progress-wrap {
+    display: none;
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    background: ${subBg};
+    border: 1px solid ${border};
+    border-radius: 3px;
+  }
+  .progress-wrap.active { display: block; }
+  .progress-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; color: ${fg}; }
+  .progress-track { height: 6px; background: ${border}; border-radius: 2px; overflow: hidden; }
+  .progress-bar { height: 100%; width: 0%; background: ${accent}; transition: width 160ms linear; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  button {
+    appearance: none;
+    cursor: pointer;
+    border-radius: 3px;
+    padding: 8px 14px;
+    font-size: 13.5px;
+    font-weight: 600;
+    border: 1px solid ${border};
+    background: ${subBg};
+    color: ${fg};
+    line-height: 1.3;
+  }
+  button:hover:not(:disabled) { border-color: ${accent}; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary {
+    background: ${accent};
+    color: #16130d;
+    border-color: ${accent};
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.06); }
+  #statusMsg {
+    min-height: 22px;
+    margin: 6px 0 12px;
+    font-size: 13.5px;
+    color: ${accent};
+  }
+  details {
+    border: 1px solid ${border};
+    border-radius: 3px;
+    background: ${subBg};
+    padding: 8px 12px;
+  }
+  summary {
+    cursor: pointer;
+    font-size: 13.5px;
+    color: ${muted};
+    font-weight: 600;
+  }
+  .cli-box {
+    margin: 10px 0;
+    padding: 9px 11px;
+    background: ${panelBg};
+    border: 1px solid ${border};
+    border-radius: 2px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 13px;
+    color: ${accent};
+    word-break: break-all;
+    user-select: all;
+  }
+  textarea {
+    width: 100%;
+    height: 168px;
+    margin-top: 8px;
+    padding: 10px;
+    background: ${panelBg};
+    color: ${muted};
+    border: 1px solid ${border};
+    border-radius: 2px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 13px;
+    resize: vertical;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="hatch">
+      <span class="badge">${esc(c.badge)}</span>
+      <span class="meta">v${esc(version)} · ${esc(process.platform)}/${esc(process.arch)}</span>
+    </div>
+    <div class="body">
+      <h1>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${accent}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/></svg>
+        <span>${esc(c.heading)}</span>
+      </h1>
+      <div class="summary" id="errorSummary">${esc(summary)}</div>
+      <div class="safe"><span class="safe-dot"></span><span>${esc(c.dataSafe)}</span></div>
+
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-head">
+          <span id="progressLabel"></span>
+          <span id="progressPct"></span>
+        </div>
+        <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+      </div>
+
+      <div class="actions">
+        <button id="btnReinstall" class="primary" onclick="doReinstall()">${esc(c.btnReinstall)}</button>
+        ${lkgPath ? `<button id="btnRollback" onclick="doRollback()">${esc(c.btnRollback)}</button>` : ""}
+        <button id="btnRelease" onclick="doOpenRelease()">${esc(c.btnRelease)}</button>
+        <button id="btnRetry" onclick="doRetry()">${esc(c.btnRetry)}</button>
+      </div>
+      <div class="actions">
+        <button id="btnCopyCli" onclick="doCopyCli()">${esc(c.btnCopyCli)}</button>
+        <button id="btnCopyAgent" onclick="doCopyAgent()">${esc(c.btnCopyAgent)}</button>
+        <button id="btnOpenDir" onclick="doOpenDir()">${esc(c.btnOpenDir)}</button>
+        <button id="btnQuit" onclick="doQuit()">${esc(c.btnQuit)}</button>
+      </div>
+
+      <div id="statusMsg"></div>
+
+      <details>
+        <summary>${esc(c.detailsSummary)}</summary>
+        <div class="cli-box">${esc(cliRepairCmd)}</div>
+        <textarea id="diagLog" readonly>${esc(diagText)}</textarea>
+      </details>
+    </div>
+  </div>
+</div>
+<script>
+const api = window.localmcpRecovery;
+const DATA = ${clientData};
+const statusEl = document.getElementById("statusMsg");
+const progWrap = document.getElementById("progressWrap");
+const progLabel = document.getElementById("progressLabel");
+const progPct = document.getElementById("progressPct");
+const progBar = document.getElementById("progressBar");
+
+function setTip(text) { statusEl.textContent = String(text || ""); }
+function setBusy(busy) {
+  ["btnReinstall", "btnRollback", "btnRetry"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = Boolean(busy);
+  });
+}
+if (api && typeof api.onProgress === "function") {
+  api.onProgress((info) => {
+    if (!info) return;
+    progWrap.classList.add("active");
+    const phaseMap = {
+      checksums: DATA.copy.statusChecking,
+      downloading: DATA.copy.statusDownloading,
+      verifying: DATA.copy.statusVerifying,
+      installing: DATA.copy.statusInstalling,
+      relaunching: DATA.copy.statusInstalling,
+    };
+    const baseText = phaseMap[info.phase] || DATA.copy.statusDownloading;
+    progLabel.textContent = info.detail ? baseText + " (" + info.detail + ")" : baseText;
+    if (typeof info.percent === "number" && info.percent >= 0) {
+      progPct.textContent = info.percent + "%";
+      progBar.style.width = Math.max(4, Math.min(100, info.percent)) + "%";
+    } else {
+      progPct.textContent = "...";
+      progBar.style.width = "35%";
+    }
+  });
+}
+
+async function doReinstall() {
+  setBusy(true);
+  progWrap.classList.add("active");
+  progLabel.textContent = DATA.copy.statusChecking;
+  progPct.textContent = "5%";
+  progBar.style.width = "5%";
+  setTip(DATA.copy.statusChecking);
+  try {
+    const res = await api.invoke("forceReinstall");
+    if (res && res.ok) {
+      progPct.textContent = "100%";
+      progBar.style.width = "100%";
+      setTip(DATA.copy.statusInstalling);
+    } else {
+      setBusy(false);
+      setTip((res && res.message) || "Failed");
+    }
+  } catch (err) {
+    setBusy(false);
+    setTip(String(err && err.message ? err.message : err));
+  }
+}
+
+async function doRollback() {
+  setBusy(true);
+  setTip(DATA.copy.statusRollback);
+  try {
+    const res = await api.invoke("rollbackLkg");
+    if (!res || !res.ok) {
+      setBusy(false);
+      setTip((res && res.message) || "Rollback failed");
+    }
+  } catch (err) {
+    setBusy(false);
+    setTip(String(err && err.message ? err.message : err));
+  }
+}
+
+async function doOpenRelease() {
+  try { await api.invoke("openRelease"); } catch (err) { setTip(String(err)); }
+}
+async function doRetry() {
+  try { await api.invoke("retryLaunch"); } catch (err) { setTip(String(err)); }
+}
+async function doCopyCli() {
+  try { await api.invoke("copyText", { text: DATA.cliRepairCmd }); setTip(DATA.copy.copiedCli); } catch (err) { setTip(String(err)); }
+}
+async function doCopyAgent() {
+  try { await api.invoke("copyText", { text: DATA.agentPrompt }); setTip(DATA.copy.copiedAgent); } catch (err) { setTip(String(err)); }
+}
+async function doOpenDir() {
+  try { await api.invoke("openDataDir"); } catch (err) { setTip(String(err)); }
+}
+async function doQuit() {
+  try { await api.invoke("quit"); } catch {}
+}
+</script>
+</body>
+</html>`;
+}
+
+let bootRecoveryWindowActive = false;
+let activeBootRecoveryWindow = null;
+let bootRecoveryPreloadFile = "";
+let bootRecoveryHtmlFile = "";
+
+function cleanupBootRecoveryTempFiles() {
+  for (const fp of [bootRecoveryPreloadFile, bootRecoveryHtmlFile]) {
+    if (!fp) continue;
+    try {
+      if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    } catch {}
+  }
+  bootRecoveryPreloadFile = "";
+  bootRecoveryHtmlFile = "";
+}
+
+async function showBootRecoveryWindow({ stage = "bootError", error = null } = {}) {
+  if (!IS_ELECTRON_MAIN || bootRecoveryWindowActive) return;
+  bootRecoveryWindowActive = true;
+
+  const dataDir = resolveEarlyRecoveryDataDir();
+  const version = readEarlyRecoveryAppVersion();
+  const locale = detectBootRecoveryLocale(dataDir);
+  const classified = classifyBootFatalError(error, locale);
+  const detail = String(error && error.stack ? error.stack : error && error.message ? error.message : error || stage);
+  const lkgPath = findZeroDepLkgBackup({
+    execPath: process.execPath,
+    isPortable: IS_PORTABLE_MODE,
+    platform: process.platform,
+  });
+  const cliRepairCmd = buildBootCliRepairCommand(process.platform);
+
+  let logPath = "";
+  try {
+    const logDir = path.join(dataDir, ".mcp-logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    logPath = path.join(logDir, "boot-recovery.log");
+    fs.appendFileSync(
+      logPath,
+      `\n[${new Date().toISOString()}] stage=${stage} category=${classified.category} version=${version}\n${detail}\n`,
+      "utf8"
+    );
+  } catch {}
+
+  try {
+    app.releaseSingleInstanceLock();
+  } catch {}
+
+  const agentPrompt = [
+    "LocalMCP 桌面客户端在启动阶段触发了零依赖恢复救生艇，请帮我排查并修复（优先覆盖重装最新版，保留原配置与密钥）：",
+    "",
+    `- Stage: ${stage} (${classified.category})`,
+    classified.missingModule ? `- Missing Module: ${classified.missingModule}` : "",
+    `- Platform: ${process.platform} ${process.arch}`,
+    `- Version: ${version}`,
+    `- App Dir: ${APP_DIR}`,
+    `- Data Dir: ${dataDir}`,
+    `- Latest Release: ${RECOVERY_RELEASE_PAGE}`,
+    `- One-Line Reinstall: ${cliRepairCmd}`,
+    "",
+    detail,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const openUi = () => {
+    const probeFile = String(process.env.LOCAL_MCP_RECOVERY_PROBE_FILE || "").trim();
+    try {
+      const dark = Boolean(nativeTheme?.shouldUseDarkColors);
+      const html = buildZeroDepBootRecoveryHtml({
+        locale,
+        dark,
+        stage,
+        summary: classified.summary,
+        detail,
+        version,
+        dataDir,
+        appDir: APP_DIR,
+        logPath,
+        lkgPath,
+        isDevRepo: IS_DEV_REPO,
+        cliRepairCmd,
+        releaseUrl: RECOVERY_RELEASE_PAGE,
+        agentPrompt,
+      });
+
+      const preloadDir = path.join(os.tmpdir(), "localmcp-recovery");
+      fs.mkdirSync(preloadDir, { recursive: true });
+      const stamp = `${process.pid}-${Date.now()}`;
+      bootRecoveryPreloadFile = path.join(preloadDir, `recovery-preload-${stamp}.cjs`);
+      bootRecoveryHtmlFile = path.join(preloadDir, `recovery-ui-${stamp}.html`);
+      fs.writeFileSync(
+        bootRecoveryPreloadFile,
+        [
+          '"use strict";',
+          'const { contextBridge, ipcRenderer } = require("electron");',
+          'contextBridge.exposeInMainWorld("localmcpRecovery", {',
+          '  invoke: (action, payload) => ipcRenderer.invoke("localmcp-recovery:action", { action, payload }),',
+          '  onProgress: (cb) => {',
+          '    if (typeof cb !== "function") return () => {};',
+          '    const fn = (_e, data) => cb(data);',
+          '    ipcRenderer.on("localmcp-recovery:progress", fn);',
+          '    return () => ipcRenderer.removeListener("localmcp-recovery:progress", fn);',
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(bootRecoveryHtmlFile, html, "utf8");
+
+      let recoveryWin = null;
+      let recoveryIntentionalExit = false;
+      try {
+        ipcMain.removeHandler("localmcp-recovery:action");
+      } catch {}
+      ipcMain.handle("localmcp-recovery:action", async (_event, req) => {
+        const action = String(req?.action || "");
+        const payload = req?.payload || {};
+        switch (action) {
+          case "forceReinstall": {
+            const res = await performZeroDepForceReinstall({
+              dataDir,
+              onProgress: (info) => {
+                if (recoveryWin && !recoveryWin.isDestroyed()) {
+                  recoveryWin.webContents.send("localmcp-recovery:progress", info);
+                }
+              },
+            });
+            if (res?.ok && res?.launched) {
+              setTimeout(() => {
+                recoveryIntentionalExit = true;
+                cleanupBootRecoveryTempFiles();
+                app.exit(0);
+              }, 300);
+            }
+            return res;
+          }
+          case "rollbackLkg": {
+            const res = performZeroDepLkgRollback({ lkgPath });
+            if (res?.ok && res?.launched) {
+              setTimeout(() => {
+                recoveryIntentionalExit = true;
+                cleanupBootRecoveryTempFiles();
+                app.exit(0);
+              }, 300);
+            }
+            return res;
+          }
+          case "openRelease":
+            await shell.openExternal(RECOVERY_RELEASE_PAGE);
+            return { ok: true };
+          case "copyText":
+            clipboard.writeText(String(payload?.text || ""));
+            return { ok: true };
+          case "openDataDir":
+            fs.mkdirSync(dataDir, { recursive: true });
+            await shell.openPath(dataDir);
+            return { ok: true };
+          case "retryLaunch": {
+            recoveryIntentionalExit = true;
+            cleanupBootRecoveryTempFiles();
+            const cleanArgs = process.argv.slice(1).filter((a) => a !== "--silent");
+            delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+            delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
+            app.relaunch({ args: [...cleanArgs, "--show-window"] });
+            app.exit(0);
+            return { ok: true };
+          }
+          case "quit":
+            recoveryIntentionalExit = true;
+            cleanupBootRecoveryTempFiles();
+            app.exit(0);
+            return { ok: true };
+          default:
+            return { ok: false, message: `Unknown recovery action: ${action}` };
+        }
+      });
+
+      const copy = buildZeroDepRecoveryCopy(locale);
+      recoveryWin = new BrowserWindow({
+        title: copy.windowTitle,
+        width: 780,
+        height: 620,
+        minWidth: 640,
+        minHeight: 500,
+        show: !probeFile,
+        autoHideMenuBar: true,
+        backgroundColor: dark ? "#111110" : "#f5f4f1",
+        webPreferences: {
+          preload: bootRecoveryPreloadFile,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+          spellcheck: false,
+        },
+      });
+      activeBootRecoveryWindow = recoveryWin;
+
+      recoveryWin.webContents.setWindowOpenHandler(({ url }) => {
+        if (isSafeExternalUrl(url)) void shell.openExternal(url);
+        return { action: "deny" };
+      });
+
+      recoveryWin.on("closed", () => {
+        activeBootRecoveryWindow = null;
+        cleanupBootRecoveryTempFiles();
+        if (!recoveryIntentionalExit) {
+          app.exit(1);
+        }
+      });
+
+      if (probeFile) {
+        recoveryWin.webContents.once("did-finish-load", async () => {
+          try {
+            const dom = await recoveryWin.webContents.executeJavaScript(
+              `({
+                title: document.title,
+                summary: document.getElementById("errorSummary")?.textContent || "",
+                hasReinstallBtn: Boolean(document.getElementById("btnReinstall")),
+                hasRollbackBtn: Boolean(document.getElementById("btnRollback")),
+                hasReleaseBtn: Boolean(document.getElementById("btnRelease")),
+                hasCopyCliBtn: Boolean(document.getElementById("btnCopyCli")),
+                hasBridge: Boolean(window.localmcpRecovery && typeof window.localmcpRecovery.invoke === "function"),
+              })`
+            );
+            fs.mkdirSync(path.dirname(probeFile), { recursive: true });
+            fs.writeFileSync(
+              probeFile,
+              JSON.stringify({ ok: true, stage, category: classified.category, missingModule: classified.missingModule, logPath, lkgPath, dom }, null, 2),
+              "utf8"
+            );
+          } catch (probeErr) {
+            try {
+              fs.writeFileSync(probeFile, JSON.stringify({ ok: false, error: String(probeErr) }, null, 2), "utf8");
+            } catch {}
+          } finally {
+            recoveryIntentionalExit = true;
+            cleanupBootRecoveryTempFiles();
+            app.exit(0);
+          }
+        });
+      }
+
+      void recoveryWin.loadFile(bootRecoveryHtmlFile).catch((loadErr) => {
+        try {
+          process.stderr.write(`[boot-recovery] loadFile error: ${loadErr?.stack || loadErr}\n`);
+        } catch {}
+        if (probeFile) {
+          try {
+            fs.writeFileSync(probeFile, JSON.stringify({ ok: false, error: String(loadErr) }, null, 2), "utf8");
+          } catch {}
+          cleanupBootRecoveryTempFiles();
+          app.exit(1);
+        }
+      });
+      if (!probeFile) {
+        recoveryWin.show();
+        recoveryWin.focus();
+      }
+      return;
+    } catch (openUiErr) {
+      cleanupBootRecoveryTempFiles();
+      try {
+        process.stderr.write(`[boot-recovery] openUi error: ${openUiErr?.stack || openUiErr}\n`);
+      } catch {}
+      if (probeFile) {
+        try {
+          fs.writeFileSync(probeFile, JSON.stringify({ ok: false, error: String(openUiErr?.stack || openUiErr) }, null, 2), "utf8");
+        } catch {}
+        app.exit(1);
+        return;
+      }
+    }
+
+    try {
+      const copy = buildZeroDepRecoveryCopy(locale);
+      const buttons = [copy.btnRelease, copy.btnCopyCli, copy.btnQuit];
+      const idx = dialog.showMessageBoxSync({
+        type: "error",
+        title: copy.windowTitle,
+        message: copy.heading,
+        detail: `${classified.summary}\n\n${copy.dataSafe}\n\n${detail.slice(0, 600)}`,
+        buttons,
+        defaultId: 0,
+        cancelId: buttons.length - 1,
+        noLink: true,
+      });
+      if (idx === 0) {
+        void shell.openExternal(RECOVERY_RELEASE_PAGE);
+      } else if (idx === 1) {
+        clipboard.writeText(cliRepairCmd);
+      }
+    } catch {}
+    app.exit(1);
+  };
+
+  if (app.isReady()) {
+    openUi();
+  } else {
+    app.once("ready", () => {
+      try {
+        openUi();
+      } catch (readyErr) {
+        try {
+          process.stderr.write(`[boot-recovery] ready error: ${readyErr?.stack || readyErr}\n`);
+        } catch {}
+        app.exit(1);
+      }
+    });
+  }
+}
+
+let activeRuntimeForErrors = null;
+let bootCompleted = false;
+let recordUpdateApplyFailureHook = null;
+
+function handleStartupFatalError(kind, detail, rawErr = null) {
+  try {
+    activeRuntimeForErrors?.writeAppLog("error", `${kind}: ${detail}`);
+  } catch {}
+  if (!bootCompleted) {
+    try {
+      const dataDir = activeRuntimeForErrors?.dataDir || resolveEarlyRecoveryDataDir();
+      const ver = activeRuntimeForErrors?.appVersion || readEarlyRecoveryAppVersion();
+      if (typeof recordUpdateApplyFailureHook === "function") {
+        recordUpdateApplyFailureHook(dataDir, ver, `${kind}: ${String(detail).slice(0, 120)}`);
+      }
+    } catch {}
+    if (IS_SMOKE_TEST) {
+      try {
+        process.stderr.write(`MCP_DESKTOP_BOOT_FATAL:${JSON.stringify({ kind, detail: String(detail).slice(0, 600) })}\n`);
+      } catch {}
+      try {
+        app?.releaseSingleInstanceLock?.();
+      } catch {}
+      app?.exit?.(1);
+      return;
+    }
+    void showBootRecoveryWindow({
+      stage: kind,
+      error: rawErr instanceof Error ? rawErr : new Error(String(detail || kind)),
+    });
+  }
+}
+
+if (IS_ELECTRON_MAIN) {
+  process.on("uncaughtException", (err) => {
+    const code = err && err.code ? String(err.code) : "";
+    const msg = err && err.message ? String(err.message) : String(err);
+    if (msg === "aborted" || code === "ECONNRESET" || code === "EPIPE") {
+      return;
+    }
+    handleStartupFatalError("uncaughtException", err?.stack || msg, err);
+  });
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
+    if (msg === "aborted" || msg.includes("AbortError")) {
+      return;
+    }
+    handleStartupFatalError("unhandledRejection", msg, reason instanceof Error ? reason : new Error(msg));
+  });
+}
+
+// BOOT_RECOVERY_GUARD_INSTALLED
+let getDeviceIconState;
+let setDeviceIconPreset;
+let importCustomDeviceIcon;
+let buildMacAppMenuKey;
+let buildMacAppMenuTemplate;
+let applyPreparedFullUpdateLocked;
+let cleanupLegacyHotUpdateArtifacts;
+let cleanupLegacyNsisUserInstall;
+let cleanupLegacyProgramFilesInstall;
+let cleanupStaleLkgArtifacts;
+let compareSemver;
+let consumePostUpdateMarker;
+let consumeReconnectMarker;
+let ejectMountedLocalMcpDmgs;
+let healWindowsInstalledShortcuts;
+let isRunningFromMacDmgVolume;
+let isSafeIdleWindow;
+let isUpdateBlockedByCircuit;
+let launchMacAppRelaunch;
+let launchMacDmgMoveToApplications;
+let launchMacSilentInstaller;
+let launchMacUninstallScript;
+let launchWindowsFastUpdater;
+let launchWindowsPortableUpdater;
+let launchWindowsSilentInstaller;
+let launchWindowsUninstallScript;
+let markBootHealthy;
+let recordBootAttempt;
+let evaluateBootCrashCircuit;
+let recordUpdateApplyFailure;
+let recordUpdateApplySuccess;
+let resolveMacAppBundlePath;
+let resolveMacDmgVolumePath;
+let writePostUpdateMarker;
+let writeReconnectMarker;
+let createAppIconPng;
+let createMacTrayIconPng;
+let migrateLegacyUserData;
+let applyChromiumStartupSwitches;
+let clearGpuCrashState;
+let computeAdaptiveZoomFactor;
+let detectHardwareProfile;
+let normalizeWindowBounds;
+let reclaimMemoryAfterWindowClosed;
+let recordGpuCrash;
+let RuntimeManager;
+let countActiveAgentTasks;
+let normalizeUpdatePolicy;
+let allocateAutoInstanceSlot;
+let detectCtrlLaunchModifier;
+let parseDesktopMultiInstanceArgs;
+let releaseInstanceLockFile;
+let writeInstanceLockFile;
+
+let localModulesLoaded = false;
+if (IS_ELECTRON_MAIN) {
+  try {
+    ({
+      getDeviceIconState,
+      setDeviceIconPreset,
+      importCustomDeviceIcon,
+    } = require("./device-icon.cjs"));
+    ({ buildMacAppMenuKey, buildMacAppMenuTemplate } = require("./mac-menu.cjs"));
+    ({
+      applyPreparedFullUpdateLocked,
+      cleanupLegacyHotUpdateArtifacts,
+      cleanupLegacyNsisUserInstall,
+      cleanupLegacyProgramFilesInstall,
+      cleanupStaleLkgArtifacts,
+      compareSemver,
+      consumePostUpdateMarker,
+      consumeReconnectMarker,
+      ejectMountedLocalMcpDmgs,
+      healWindowsInstalledShortcuts,
+      isRunningFromMacDmgVolume,
+      isSafeIdleWindow,
+      isUpdateBlockedByCircuit,
+      launchMacAppRelaunch,
+      launchMacDmgMoveToApplications,
+      launchMacSilentInstaller,
+      launchMacUninstallScript,
+      launchWindowsFastUpdater,
+      launchWindowsPortableUpdater,
+      launchWindowsSilentInstaller,
+      launchWindowsUninstallScript,
+      markBootHealthy,
+      recordBootAttempt,
+      evaluateBootCrashCircuit,
+      recordUpdateApplyFailure,
+      recordUpdateApplySuccess,
+      resolveMacAppBundlePath,
+      resolveMacDmgVolumePath,
+      writePostUpdateMarker,
+      writeReconnectMarker,
+    } = require("./hot-updater.cjs"));
+    recordUpdateApplyFailureHook = recordUpdateApplyFailure;
+    ({ createAppIconPng, createMacTrayIconPng } = require("./icon-gen.cjs"));
+    ({ migrateLegacyUserData } = require("./migration.cjs"));
+    ({
+      applyChromiumStartupSwitches,
+      clearGpuCrashState,
+      computeAdaptiveZoomFactor,
+      detectHardwareProfile,
+      normalizeWindowBounds,
+      reclaimMemoryAfterWindowClosed,
+      recordGpuCrash,
+    } = require("./perf-profile.cjs"));
+    ({ RuntimeManager } = require("./runtime-manager.cjs"));
+    ({
+      countActiveAgentTasks,
+      normalizeUpdatePolicy,
+    } = require("../src/core/update-state.cjs"));
+    ({
+      allocateAutoInstanceSlot,
+      detectCtrlLaunchModifier,
+      parseDesktopMultiInstanceArgs,
+      releaseInstanceLockFile,
+      writeInstanceLockFile,
+    } = require("../src/core/instance-coordination.cjs"));
+    localModulesLoaded = true;
+  } catch (bootLoadErr) {
+    handleStartupFatalError(
+      "moduleLoadError",
+      bootLoadErr?.stack || bootLoadErr?.message || String(bootLoadErr),
+      bootLoadErr
+    );
+  }
+}
+
+let DEFAULT_USER_DATA_DIR = "";
+let MULTI_INSTANCE_ARGS = { explicitMulti: false, profileSlug: "", wantsNewInstance: false };
+let CLI_USER_DATA_DIR = "";
 let SMOKE_EPHEMERAL_DIR = "";
-let FIXED_USER_DATA_DIR = DEFAULT_USER_DATA_DIR;
+let FIXED_USER_DATA_DIR = "";
 let FIXED_DATA_DIR_OVERRIDE = "";
 let FIXED_INSTANCE_ID = "";
 let FIXED_INSTANCE_LABEL = "";
 let HAS_INSTANCE_SLOT_LOCK = false;
+let STARTUP_PERF = { gpuFallbackActive: false, gpuStatePath: "" };
+let gotSingleInstanceLock = false;
 
-if (IS_SMOKE_TEST) {
-  const customSmokeDir = String(process.env.LOCAL_MCP_SMOKE_DATA_DIR || "").trim();
-  if (customSmokeDir) {
-    FIXED_USER_DATA_DIR = path.resolve(customSmokeDir);
-    fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-  } else {
-    SMOKE_EPHEMERAL_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-smoke-"));
-    FIXED_USER_DATA_DIR = SMOKE_EPHEMERAL_DIR;
-  }
-} else if (MULTI_INSTANCE_ARGS.explicitMulti) {
-  const profilesRoot = IS_PORTABLE_MODE
-    ? path.join(EXE_DIR, "data-profiles")
-    : path.join(app.getPath("appData"), "local-mcp-profiles");
-  if (MULTI_INSTANCE_ARGS.profileSlug) {
-    const slug = IS_DEV_REPO ? `dev-${MULTI_INSTANCE_ARGS.profileSlug}` : MULTI_INSTANCE_ARGS.profileSlug;
-    FIXED_USER_DATA_DIR = path.join(profilesRoot, slug);
-    FIXED_DATA_DIR_OVERRIDE = FIXED_USER_DATA_DIR;
-    FIXED_INSTANCE_ID = `desktop:${slug}`;
-    FIXED_INSTANCE_LABEL = slug;
-    fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-    writeInstanceLockFile({ dataDir: FIXED_USER_DATA_DIR, instanceId: FIXED_INSTANCE_ID, mode: "desktop" });
-    HAS_INSTANCE_SLOT_LOCK = true;
-  } else if (MULTI_INSTANCE_ARGS.wantsNewInstance) {
-    const slot = allocateAutoInstanceSlot({
-      baseProfilesDir: profilesRoot,
-      prefix: IS_DEV_REPO ? "dev-instance-" : "instance-",
-      scopePrefix: "desktop",
+if (IS_ELECTRON_MAIN && localModulesLoaded) {
+  try {
+    // Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp),
+    // and isolate --smoke-test into a disposable temp folder so smoke runs never collide with a live desktop instance.
+    app.setName(APP_DISPLAY_NAME);
+    DEFAULT_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
+    MULTI_INSTANCE_ARGS = parseDesktopMultiInstanceArgs(process.argv, process.env);
+    CLI_USER_DATA_DIR = parseUserDataDirArg(process.argv);
+    FIXED_USER_DATA_DIR = DEFAULT_USER_DATA_DIR;
+
+    if (IS_SMOKE_TEST) {
+      const customSmokeDir = String(process.env.LOCAL_MCP_SMOKE_DATA_DIR || "").trim();
+      if (customSmokeDir) {
+        FIXED_USER_DATA_DIR = path.resolve(customSmokeDir);
+        fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+      } else {
+        SMOKE_EPHEMERAL_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-smoke-"));
+        FIXED_USER_DATA_DIR = SMOKE_EPHEMERAL_DIR;
+      }
+    } else if (MULTI_INSTANCE_ARGS.explicitMulti) {
+      const profilesRoot = IS_PORTABLE_MODE
+        ? path.join(EXE_DIR, "data-profiles")
+        : path.join(app.getPath("appData"), "local-mcp-profiles");
+      if (MULTI_INSTANCE_ARGS.profileSlug) {
+        const slug = IS_DEV_REPO ? `dev-${MULTI_INSTANCE_ARGS.profileSlug}` : MULTI_INSTANCE_ARGS.profileSlug;
+        FIXED_USER_DATA_DIR = path.join(profilesRoot, slug);
+        FIXED_DATA_DIR_OVERRIDE = FIXED_USER_DATA_DIR;
+        FIXED_INSTANCE_ID = `desktop:${slug}`;
+        FIXED_INSTANCE_LABEL = slug;
+        fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+        writeInstanceLockFile({ dataDir: FIXED_USER_DATA_DIR, instanceId: FIXED_INSTANCE_ID, mode: "desktop" });
+        HAS_INSTANCE_SLOT_LOCK = true;
+      } else if (MULTI_INSTANCE_ARGS.wantsNewInstance) {
+        const slot = allocateAutoInstanceSlot({
+          baseProfilesDir: profilesRoot,
+          prefix: IS_DEV_REPO ? "dev-instance-" : "instance-",
+          scopePrefix: "desktop",
+        });
+        FIXED_USER_DATA_DIR = slot.dataDir;
+        FIXED_DATA_DIR_OVERRIDE = slot.dataDir;
+        FIXED_INSTANCE_ID = slot.instanceId;
+        FIXED_INSTANCE_LABEL = slot.slotName;
+        HAS_INSTANCE_SLOT_LOCK = true;
+      }
+    } else if (String(process.env.LOCAL_MCP_DATA_DIR || "").trim()) {
+      const customDataDir = path.resolve(String(process.env.LOCAL_MCP_DATA_DIR).trim());
+      FIXED_USER_DATA_DIR = customDataDir;
+      FIXED_DATA_DIR_OVERRIDE = customDataDir;
+      fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+    } else if (CLI_USER_DATA_DIR) {
+      const customCliDataDir = path.resolve(CLI_USER_DATA_DIR);
+      FIXED_USER_DATA_DIR = customCliDataDir;
+      FIXED_DATA_DIR_OVERRIDE = customCliDataDir;
+      fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+    } else if (IS_PORTABLE_MODE) {
+      FIXED_USER_DATA_DIR = path.join(EXE_DIR, "data");
+      fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+    }
+    app.setPath("userData", FIXED_USER_DATA_DIR);
+    STARTUP_PERF = applyChromiumStartupSwitches(app, {
+      userDataDir: FIXED_USER_DATA_DIR,
+      env: process.env,
+      platform: process.platform,
     });
-    FIXED_USER_DATA_DIR = slot.dataDir;
-    FIXED_DATA_DIR_OVERRIDE = slot.dataDir;
-    FIXED_INSTANCE_ID = slot.instanceId;
-    FIXED_INSTANCE_LABEL = slot.slotName;
-    HAS_INSTANCE_SLOT_LOCK = true;
+    if (process.platform === "win32") {
+      app.setAppUserModelId("dev.localmcp.desktop");
+    }
+
+    gotSingleInstanceLock = IS_SMOKE_TEST
+      ? true
+      : app.requestSingleInstanceLock({
+          multiInstanceIntent: Boolean(MULTI_INSTANCE_ARGS.explicitMulti),
+        });
+    if (!gotSingleInstanceLock && IS_HOT_RELAUNCH) {
+      const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+      for (let i = 0; i < 60 && !gotSingleInstanceLock; i += 1) {
+        Atomics.wait(waitBuf, 0, 0, 200);
+        gotSingleInstanceLock = app.requestSingleInstanceLock({
+          multiInstanceIntent: Boolean(MULTI_INSTANCE_ARGS.explicitMulti),
+        });
+      }
+    }
+    if (!gotSingleInstanceLock) {
+      if (
+        !IS_SMOKE_TEST &&
+        !IS_HOT_RELAUNCH &&
+        !MULTI_INSTANCE_ARGS.explicitMulti &&
+        detectCtrlLaunchModifier({ platform: process.platform, argv: process.argv, env: process.env })
+      ) {
+        const cleanArgs = process.argv
+          .slice(1)
+          .filter((a) => a !== "--silent" && a !== "--hot-relaunch");
+        delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+        delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
+        app.relaunch({ args: [...cleanArgs, "--new-instance", "--show-window"] });
+        app.exit(0);
+      }
+      app.quit();
+    }
+  } catch (startupInitErr) {
+    localModulesLoaded = false;
+    handleStartupFatalError(
+      "startupInitError",
+      startupInitErr?.stack || startupInitErr?.message || String(startupInitErr),
+      startupInitErr
+    );
   }
-} else if (String(process.env.LOCAL_MCP_DATA_DIR || "").trim()) {
-  const customDataDir = path.resolve(String(process.env.LOCAL_MCP_DATA_DIR).trim());
-  FIXED_USER_DATA_DIR = customDataDir;
-  FIXED_DATA_DIR_OVERRIDE = customDataDir;
-  fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-} else if (CLI_USER_DATA_DIR) {
-  const customCliDataDir = path.resolve(CLI_USER_DATA_DIR);
-  FIXED_USER_DATA_DIR = customCliDataDir;
-  FIXED_DATA_DIR_OVERRIDE = customCliDataDir;
-  fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-} else if (IS_PORTABLE_MODE) {
-  FIXED_USER_DATA_DIR = path.join(EXE_DIR, "data");
-  fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
-}
-app.setPath("userData", FIXED_USER_DATA_DIR);
-const STARTUP_PERF = applyChromiumStartupSwitches(app, {
-  userDataDir: FIXED_USER_DATA_DIR,
-  env: process.env,
-  platform: process.platform,
-});
-if (process.platform === "win32") {
-  app.setAppUserModelId("dev.localmcp.desktop");
 }
 
 function resolveRuntimePaths() {
@@ -254,70 +1853,6 @@ function resolveRuntimePaths() {
     mode: IS_PORTABLE_MODE ? "portable" : IS_DEV_REPO ? "dev" : "installed",
     migrationResult,
   };
-}
-
-let activeRuntimeForErrors = null;
-let bootCompleted = false;
-function handleStartupFatalError(kind, detail) {
-  activeRuntimeForErrors?.writeAppLog("error", `${kind}: ${detail}`);
-  if (!bootCompleted && !IS_SMOKE_TEST) {
-    try {
-      const dataDir = activeRuntimeForErrors?.dataDir || FIXED_USER_DATA_DIR;
-      const ver = activeRuntimeForErrors?.appVersion || "";
-      recordUpdateApplyFailure(dataDir, ver, `${kind}: ${String(detail).slice(0, 120)}`);
-    } catch {}
-    try {
-      app.releaseSingleInstanceLock();
-    } catch {}
-    app.exit(1);
-  }
-}
-process.on("uncaughtException", (err) => {
-  const code = err && err.code ? String(err.code) : "";
-  const msg = err && err.message ? String(err.message) : String(err);
-  if (msg === "aborted" || code === "ECONNRESET" || code === "EPIPE") {
-    return;
-  }
-  handleStartupFatalError("uncaughtException", err?.stack || msg);
-});
-process.on("unhandledRejection", (reason) => {
-  const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
-  if (msg === "aborted" || msg.includes("AbortError")) {
-    return;
-  }
-  handleStartupFatalError("unhandledRejection", msg);
-});
-
-let gotSingleInstanceLock = IS_SMOKE_TEST
-  ? true
-  : app.requestSingleInstanceLock({
-      multiInstanceIntent: Boolean(MULTI_INSTANCE_ARGS.explicitMulti),
-    });
-if (!gotSingleInstanceLock && IS_HOT_RELAUNCH) {
-  const waitBuf = new Int32Array(new SharedArrayBuffer(4));
-  for (let i = 0; i < 60 && !gotSingleInstanceLock; i += 1) {
-    Atomics.wait(waitBuf, 0, 0, 200);
-    gotSingleInstanceLock = app.requestSingleInstanceLock({
-      multiInstanceIntent: Boolean(MULTI_INSTANCE_ARGS.explicitMulti),
-    });
-  }
-}
-if (!gotSingleInstanceLock) {
-  if (
-    !IS_SMOKE_TEST &&
-    !IS_HOT_RELAUNCH &&
-    !MULTI_INSTANCE_ARGS.explicitMulti &&
-    detectCtrlLaunchModifier({ platform: process.platform, argv: process.argv, env: process.env })
-  ) {
-    const cleanArgs = process.argv
-      .slice(1)
-      .filter((a) => a !== "--silent" && a !== "--hot-relaunch");
-    delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-    delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
-    app.relaunch({ args: [...cleanArgs, "--new-instance", "--show-window"] });
-    app.exit(0);
-  }
-  app.quit();
 }
 
 class McpDesktopApplication {
@@ -1342,7 +2877,10 @@ class McpDesktopApplication {
       this.loadRecoveryPage(win, `render-process-gone: ${details?.reason || "crashed"} (exitCode=${details?.exitCode ?? "?"})`);
     });
 
-    void win.loadFile(this.resolveRendererIndex());
+    void win.loadFile(this.resolveRendererIndex()).catch((err) => {
+      if (this.quitting || win.isDestroyed()) return;
+      this.loadRecoveryPage(win, `loadFile failed: ${err?.message || err}`);
+    });
   }
 
   buildDiagnosticReport(extraError = "") {
@@ -1373,21 +2911,20 @@ class McpDesktopApplication {
   }
 
   buildCliRepairCommand() {
-    if (process.platform === "darwin") {
-      return "curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash";
-    }
-    if (process.platform === "win32") {
-      return "irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex";
-    }
-    return "npx -y localmcp-cli@latest --ui";
+    return buildBootCliRepairCommand(process.platform);
   }
 
   buildRecoveryContext(reason = "") {
     const report = this.buildDiagnosticReport(reason);
-    const releaseUrl = "https://github.com/ssesweb/local-mcp/releases/latest";
+    const releaseUrl = RECOVERY_RELEASE_PAGE;
     const cliRepairCmd = this.buildCliRepairCommand();
+    const lkgPath = findZeroDepLkgBackup({
+      execPath: process.execPath,
+      isPortable: IS_PORTABLE_MODE,
+      platform: process.platform,
+    });
     const agentPrompt = [
-      "LocalMCP 桌面客户端进入了崩溃恢复页，请帮我排查并修复（优先尝试在线更新或覆盖安装最新版，保留原有配置与密钥）：",
+      "LocalMCP 桌面客户端进入了崩溃恢复页，请帮我排查并修复（优先尝试在线覆盖重装最新版，保留原有配置与密钥）：",
       "",
       `- Platform: ${process.platform} ${process.arch}`,
       `- Current Version: ${this.runtime.appVersion || "unknown"}`,
@@ -1405,6 +2942,7 @@ class McpDesktopApplication {
       agentPrompt,
       cliRepairCmd,
       releaseUrl,
+      lkgPath,
       platform: process.platform,
       version: this.runtime.appVersion || "",
       dataDir: this.runtimePaths.dataDir,
@@ -1426,37 +2964,43 @@ class McpDesktopApplication {
       releaseUrl: ctx.releaseUrl,
       cliRepairCmd: ctx.cliRepairCmd,
       agentPrompt: ctx.agentPrompt,
+      hasLkg: Boolean(ctx.lkgPath),
     }).replace(/</g, "\\u003c");
     const isMac = process.platform === "darwin";
     const html = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>LocalMCP 恢复模式</title>
 <style>
-  body{margin:0;background:#111110;color:#ecebe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:${isMac ? "44px 28px 28px" : "28px"};line-height:1.5}
+  body{margin:0;background:#111110;color:#ecebe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:${isMac ? "44px 28px 28px" : "28px"};line-height:1.55;font-size:14px}
   .box{max-width:740px;margin:0 auto;border:1px solid #2c2a24;border-top:2px solid #dfb053;background:#181714;border-radius:3px;padding:22px}
   h1{margin:0 0 8px;font-size:18px;color:#dfb053}
-  p{margin:0 0 14px;font-size:13.5px;color:#a8a498}
+  p{margin:0 0 12px;font-size:14px;color:#a8a498}
+  .safe{margin:0 0 14px;padding:9px 12px;background:rgba(63,185,132,0.12);border:1px solid rgba(63,185,132,0.36);border-radius:3px;font-size:13.5px;color:#68d3a5}
   .btns{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
-  button{cursor:pointer;border-radius:2px;padding:7px 13px;font-size:13px;font-weight:600;border:1px solid #3a372e;background:#24221c;color:#ecebe6}
-  button:hover{border-color:#dfb053}
+  button{cursor:pointer;border-radius:3px;padding:7px 13px;font-size:13.5px;font-weight:600;border:1px solid #3a372e;background:#24221c;color:#ecebe6}
+  button:hover:not(:disabled){border-color:#dfb053}
+  button:disabled{opacity:0.55;cursor:not-allowed}
   button.primary{background:#dfb053;color:#16130d;border-color:#dfb053}
-  .cli{margin:10px 0;padding:8px 10px;background:#0e0e0c;border:1px solid #2c2a24;border-radius:2px;font-family:Consolas,monospace;font-size:12px;color:#dfb053;word-break:break-all;user-select:all}
-  textarea{width:100%;height:210px;box-sizing:border-box;background:#0e0e0c;color:#c9c5b8;border:1px solid #2c2a24;border-radius:2px;padding:10px;font-family:Consolas,monospace;font-size:12.5px;resize:vertical}
-  #msg{font-size:13px;color:#dfb053;min-height:20px;margin-top:8px}
+  .cli{margin:10px 0;padding:8px 10px;background:#0e0e0c;border:1px solid #2c2a24;border-radius:2px;font-family:Consolas,monospace;font-size:13px;color:#dfb053;word-break:break-all;user-select:all}
+  textarea{width:100%;height:190px;box-sizing:border-box;background:#0e0e0c;color:#c9c5b8;border:1px solid #2c2a24;border-radius:2px;padding:10px;font-family:Consolas,monospace;font-size:13px;resize:vertical}
+  #msg{font-size:13.5px;color:#dfb053;min-height:22px;margin-top:8px}
 </style></head><body><div class="box">
 <h1>界面加载异常 · 恢复救生艇</h1>
-<p>若因版本代码异常导致白屏，优先点击「一键拉取最新修复版」在线更新；也可打开下载页、复制终端单行修复命令或发给 AI 助手自动处理。</p>
+<p>若因程序文件缺失或版本异常导致白屏，优先点击「一键下载并覆盖重装」（即使当前已是最新版本号也可强制修复）；也可打开官方下载页或复制终端命令。</p>
+<div class="safe">您的本地配置、访问密钥与目录权限均保存在独立数据目录中，覆盖重装不会丢失配置。</div>
 <div class="btns">
-  <button class="primary" onclick="doRepairUpdate()">一键拉取最新修复版</button>
-  <button onclick="doCopyAgent()">复制给 AI 助手（解锁/自动修复）</button>
-  <button onclick="doOpenRelease()">打开最新下载页</button>
+  <button id="btnForceReinstall" class="primary" onclick="doForceReinstall()">一键下载并覆盖重装</button>
+  ${ctx.lkgPath ? `<button id="btnRollbackLkg" onclick="doRollbackLkg()">一键回退上一正常版本</button>` : ""}
+  <button onclick="doRepairUpdate()">检查增量更新</button>
+  <button onclick="doOpenRelease()">打开官方下载页</button>
   <button onclick="doReload()">重新加载界面</button>
 </div>
 <div class="btns">
-  <button onclick="doCopyCli()">复制终端命令</button>
+  <button onclick="doCopyAgent()">复制给 AI 助手排查</button>
+  <button onclick="doCopyCli()">复制终端一键重装命令</button>
   <button onclick="doReset()">重置默认配置</button>
   <button onclick="doOpenDir()">打开配置目录</button>
 </div>
-<details style="margin:10px 0;"><summary style="cursor:pointer;font-size:12.5px;color:#a8a498;">查看终端一键重装命令</summary><div class="cli" title="终端单行覆盖安装最新修复版">${escapedCli}</div></details>
+<details style="margin:10px 0;"><summary style="cursor:pointer;font-size:13.5px;color:#a8a498;">查看终端一键重装命令</summary><div class="cli" title="终端单行覆盖安装最新修复版">${escapedCli}</div></details>
 <textarea id="log" readonly>${escapedReport}</textarea>
 <div id="msg"></div>
 <script>
@@ -1471,13 +3015,35 @@ function doCopyAgent(){ return copyStr(RECOVERY.agentPrompt, '已复制 AI 诊�
 async function doOpenRelease(){
   try { if (api) await api.invoke('openExternalUrl', { url: RECOVERY.releaseUrl }); else window.open(RECOVERY.releaseUrl, '_blank'); } catch(e){ tip('打开失败：' + e); }
 }
+async function doForceReinstall(){
+  const btn = document.getElementById('btnForceReinstall');
+  if (btn) btn.disabled = true;
+  tip('正在下载官方最新安装包并校验 SHA-256，请稍候...');
+  try {
+    const res = await api.invoke('forceReinstallLatest');
+    if (res && res.ok) tip('已校验并拉起覆盖重装，完成后将自动重启...');
+    else { if (btn) btn.disabled = false; tip((res && res.message) || '覆盖重装未执行，请尝试打开官方下载页。'); }
+  } catch(e){
+    if (btn) btn.disabled = false;
+    tip('下载重装失败：' + (e && e.message ? e.message : e) + '，请尝试打开官方下载页或执行终端命令。');
+  }
+}
+async function doRollbackLkg(){
+  const btn = document.getElementById('btnRollbackLkg');
+  if (btn) btn.disabled = true;
+  tip('正在恢复上一正常版本并自动重启...');
+  try {
+    const res = await api.invoke('rollbackLkg');
+    if (!res || !res.ok) { if (btn) btn.disabled = false; tip((res && res.message) || '未找到可回退备份'); }
+  } catch(e){ if (btn) btn.disabled = false; tip('回退失败：' + (e && e.message ? e.message : e)); }
+}
 async function doRepairUpdate(){
   tip('正在检查并拉取最新修复版...');
   try {
     const res = await api.invoke('repairViaUpdate');
-    if (res && res.upToDate) tip('当前已是最新版本，请尝试点击「打开最新下载页」或执行上方终端命令覆盖安装。');
+    if (res && res.upToDate) tip('当前已是最新版本号，请点击「一键下载并覆盖重装」强制修复损坏文件。');
     else tip('已拉取修复版，正在自动应用并重启...');
-  } catch(e){ tip('在线修复失败：' + (e && e.message ? e.message : e) + '，请尝试打开下载页或终端命令'); }
+  } catch(e){ tip('在线修复失败：' + (e && e.message ? e.message : e) + '，请点击「一键下载并覆盖重装」或打开下载页'); }
 }
 async function doReload(){
   try { if (api) await api.invoke('reloadMainWindow'); else location.reload(); } catch(e){ tip('重载失败：' + e); }
@@ -2583,6 +4149,35 @@ async function doOpenDir(){
           }
           return await this.launchPreparedFullUpdate({ prep, forceSilent: false });
         }
+        case "forceReinstallLatest": {
+          const res = await performZeroDepForceReinstall({
+            dataDir: this.runtimePaths.dataDir,
+          });
+          if (res?.ok && res?.launched) {
+            setTimeout(() => {
+              this.quitting = true;
+              this.disposedDone = true;
+              void this.runtime.dispose().finally(() => app.exit(0));
+            }, 250);
+          }
+          return res;
+        }
+        case "rollbackLkg": {
+          const lkgPath = findZeroDepLkgBackup({
+            execPath: process.execPath,
+            isPortable: IS_PORTABLE_MODE,
+            platform: process.platform,
+          });
+          const res = performZeroDepLkgRollback({ lkgPath });
+          if (res?.ok && res?.launched) {
+            setTimeout(() => {
+              this.quitting = true;
+              this.disposedDone = true;
+              void this.runtime.dispose().finally(() => app.exit(0));
+            }, 250);
+          }
+          return res;
+        }
         case "openDataDir":
           await shell.openPath(this.runtimePaths.dataDir);
           return { ok: true };
@@ -2831,7 +4426,7 @@ async function doOpenDir(){
   }
 }
 
-if (gotSingleInstanceLock) {
+if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
   let desktopApp = null;
 
   app.on("window-all-closed", (event) => {
@@ -2853,6 +4448,8 @@ if (gotSingleInstanceLock) {
   app.whenReady().then(async () => {
     desktopApp = new McpDesktopApplication();
     await desktopApp.bootstrap();
+  }).catch((bootErr) => {
+    handleStartupFatalError("appBootstrapError", bootErr?.stack || bootErr?.message || String(bootErr), bootErr);
   });
 
   app.on("before-quit", (event) => {
@@ -2879,4 +4476,23 @@ if (gotSingleInstanceLock) {
       });
     }
   });
+}
+
+if (!IS_ELECTRON_MAIN) {
+  module.exports = {
+    BOOT_RECOVERY_GUARD_MARKER: "BOOT_RECOVERY_GUARD_INSTALLED",
+    classifyBootFatalError,
+    detectBootRecoveryLocale,
+    findZeroDepLkgBackup,
+    parseRecoverySha256Sums,
+    verifyRecoveryFileSha256,
+    downloadRecoveryFile,
+    buildZeroDepWindowsMsiReinstallPs,
+    buildZeroDepWindowsPortableReinstallPs,
+    buildZeroDepWindowsLkgRollbackPs,
+    buildZeroDepMacZipReinstallScript,
+    buildZeroDepMacLkgRollbackScript,
+    buildZeroDepBootRecoveryHtml,
+    performZeroDepForceReinstall,
+  };
 }

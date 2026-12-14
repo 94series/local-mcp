@@ -70,7 +70,8 @@
   - **分级同步与生效验证**：
     1. 全部文件完整落盘复制完成后再触发重载或重启；仅同步 `src/`（含 `src/ui/public/` 静态资源与后端模块）至 `<app>/src/` 时：远程工作台静态文件由服务端按磁盘 `mtime` 自动刷新版本哈希，浏览器刷新即可预览；后端变更通过 `localmcp_info(action="reload")` 无断连重载生效。
     2. 仅更新桌面端界面时先在仓库执行 `npm run desktop:ui`，再将 `desktop/renderer-dist/` 覆盖同步至 `<app>/desktop/renderer-dist/`（清理旧哈希文件），保持主进程与在线隧道全程在线完成渲染层热刷新预览。
-    3. 修改 `desktop/*.cjs` 与 `desktop/*.ps1` 主进程模块后：完整落盘同步至 `<app>/desktop/`（保持 `main.cjs`、`runtime-manager.cjs`、`mac-menu.cjs` 与 `device-icon.cjs` 等跨模块方法签名完整一致），并通过脱离当前终端进程树的交互桌面会话任务（如 Windows `schtasks /IT`）携带 `--show-window --reconnect-once` 拉起重启（Windows `LocalMCP.exe` / macOS `LocalMCP.app`），等待重连完成后访问 `/health`（确认返回 `200`）、`/favicon.ico` 及远程工作台页面完成真机核验；在在线隧道会话存在且无需验证主进程重启时，保持在线进程持续运行仅完成文件落盘与静态/热重载同步。
+    3. 修改 `desktop/*.cjs` 与 `desktop/*.ps1` 主进程模块后：统一执行 `npm run desktop:sync`（`scripts/sync-installed-desktop.mjs`）完整同步全部 `desktop/*.cjs`、`desktop/win-uninstall-cleanup.ps1`、`desktop/renderer-dist/`、`src/` 及内置技能并自动通过全链路静态依赖图校验（禁止手工挑选单个 `.cjs` 拷贝），再按需追加 `--restart` 或通过脱离当前终端进程树的交互桌面会话任务（如 Windows `schtasks /IT`）携带 `--show-window --reconnect-once` 拉起重启（Windows `LocalMCP.exe` / macOS `LocalMCP.app`），等待重连完成后访问 `/health`（确认返回 `200`）、`/favicon.ico` 及远程工作台页面完成真机核验；在在线隧道会话存在且无需验证主进程重启时，保持在线进程持续运行仅完成 `npm run desktop:sync` 落盘与静态/热重载同步。
+- **零依赖启动救援兜底**：`desktop/main.cjs` 顶部在 `BOOT_RECOVERY_GUARD_INSTALLED` 之前仅加载 `electron` 与 Node 内置模块，遇到缺模块或启动期致命异常时弹出 `[ SYS // RECOVERY ]` 恢复救生艇（支持强制下载校验覆盖重装最新版、检测到 `LKG` 备份一键回退、打开官方下载页与复制修复命令），不再暴露原始英文 Electron 报错弹窗。
 - 本节阅读确认口令：`LOCALMCP_DOC_ACK` 包含 `runtime-sync-ack`
 
 ## 4. 本地开发、配置目录、极速安装与 CLI 运维细则

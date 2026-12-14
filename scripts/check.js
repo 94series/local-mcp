@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { verifyDesktopModuleGraph } from "./desktop-integrity.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -365,21 +366,18 @@ for (const platform of ["win32", "darwin", "linux"]) {
   }
 }
 
-// Release Bundle Completeness Gate: every top-level desktop/*.cjs module must be packaged on both Windows & macOS.
+// Release Bundle Completeness & Static Desktop Require-Graph Gate:
+// 1) desktop/main.cjs must install its boot recovery guard before any local require();
+// 2) every desktop/*.cjs module and its full relative dependency graph must exist and be packaged on Windows & macOS;
+// 3) renderer-dist assets must match index.html.
 {
-  const winReleaseSrc = readFileSync(path.resolve("desktop/build/build-release.cjs"), "utf8");
-  const macReleaseSrc = readFileSync(path.resolve("desktop/build/build-release-mac.cjs"), "utf8");
-  const desktopCjsFiles = readdirSync(path.resolve("desktop"), { withFileTypes: true })
-    .filter((e) => e.isFile() && e.name.endsWith(".cjs"))
-    .map((e) => `desktop/${e.name}`);
-  for (const rel of desktopCjsFiles) {
-    if (!winReleaseSrc.includes(`"${rel}"`)) {
-      throw new Error(`Release Gate failed: ${rel} is missing from desktop/build/build-release.cjs`);
-    }
-    if (!macReleaseSrc.includes(`"${rel}"`)) {
-      throw new Error(`Release Gate failed: ${rel} is missing from desktop/build/build-release-mac.cjs`);
-    }
-  }
+  verifyDesktopModuleGraph(process.cwd(), {
+    checkBootGuard: true,
+    checkReleaseBuilders: true,
+    checkRendererDist: true,
+    throwOnError: true,
+    label: "repo-root",
+  });
 }
 
 // POSIX Shell Compliance & sh -n Gate for all generated macOS #!/bin/sh scripts and scripts/install.sh.
