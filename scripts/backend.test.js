@@ -766,9 +766,11 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
 
   assert.equal(perfProfile.computeAdaptiveZoomFactor(880, 560), 1);
   assert.equal(perfProfile.computeAdaptiveZoomFactor(1280, 760), 1);
-  assert.equal(perfProfile.computeAdaptiveZoomFactor(1920, 1032), 1.25);
-  assert.equal(perfProfile.computeAdaptiveZoomFactor(2048, 1104), 1.35);
-  assert.equal(perfProfile.computeAdaptiveZoomFactor(2560, 1392), 1.45);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(1920, 1032), 1);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(2048, 1104), 1);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(2560, 1392), 1.05);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(3440, 1392), 1.05);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(3840, 2112), 1.15);
   assert.deepEqual(perfProfile.normalizeWindowBounds({ x: 100.4, y: 50.6, width: 1024, height: 700 }), {
     x: 100,
     y: 51,
