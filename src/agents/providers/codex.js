@@ -240,7 +240,7 @@ export function createCodexAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, effort = "", title = "", profile = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, effort = "", mode = "", title = "", profile = "", foreground = false, taskId, store }) {
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
       if (foreground || !bin || !cliAuthed) {
@@ -274,6 +274,7 @@ export function createCodexAdapter({
             cwd: resolvedCwd || cwd,
             model: effectiveModel,
             effort: effectiveEffort,
+            ...(mode ? { approvalPolicy: mode } : {}),
             taskId,
             store,
           });
@@ -287,6 +288,9 @@ export function createCodexAdapter({
       if (effectiveModel) args.push("-m", effectiveModel);
       const cleanEffort = normalizeEffortToken(effectiveEffort);
       if (cleanEffort) args.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
+      if (["untrusted", "on-failure", "on-request", "never"].includes(String(mode || "").trim())) {
+        args.push("-c", `approval_policy=${JSON.stringify(String(mode).trim())}`);
+      }
       if (resolvedCwd) args.push("-C", resolvedCwd);
       args.push(prompt);
       const child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
@@ -299,7 +303,7 @@ export function createCodexAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", profile = "", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", foreground = false, taskId, store }) {
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
       if (foreground || !bin || !targetId || !cliAuthed) {
@@ -335,6 +339,7 @@ export function createCodexAdapter({
             threadId: targetId,
             model,
             effort,
+            ...(mode ? { approvalPolicy: mode } : {}),
             taskId,
             store,
           });

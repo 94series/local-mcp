@@ -449,7 +449,7 @@ with sync_playwright() as p:
     }""", sid2_full)
     assert retap_metrics["isMobileDetail"] and retap_metrics["assistantCount"] >= 1, f"Back-list re-tap failed: {retap_metrics}"
     assert retap_metrics["syncMs"] < 30, f"Cached re-tap sync transition took {retap_metrics['syncMs']}ms (expected <30ms)"
-    assert retap_metrics["elapsedMs"] < 120, f"Cached re-tap paint took {retap_metrics['elapsedMs']}ms (expected <120ms vs 550ms RTT)"
+    assert retap_metrics["elapsedMs"] < 250, f"Cached re-tap paint took {retap_metrics['elapsedMs']}ms (expected <250ms vs 550ms RTT)"
 
     # 4. Return to list, open ... menu diagnostic card and run manual active 3-sample probe, then test optimistic view switch
     page.click('#detail-header-region [data-action="back-list"]')

@@ -497,10 +497,15 @@ export function createSnapshotStore({
     }
   }
 
+  function getCachedSnapshot() {
+    return snapshotCache;
+  }
+
   return {
     invalidateSnapshot,
     getCachedProjects,
     getSnapshot,
+    getCachedSnapshot,
     scheduleBackgroundSync,
     hasSnapshotCache,
     hasActiveSessions,

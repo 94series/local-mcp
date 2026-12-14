@@ -244,3 +244,141 @@ test("createAntigravityAdapter responds to interactions and updates permission p
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+import { parseSingleClaudeJsonl } from "../../src/ui/sessions/claude.js";
+
+test("extractAntigravityLiveInteraction supports elicitation, deploy, and sendCommandInput", () => {
+  for (const [reqKey, expectedType] of [
+    ["elicitation", "elicitation"],
+    ["deploy", "deploy"],
+    ["sendCommandInput", "send_command_input"],
+  ]) {
+    const live = extractAntigravityLiveInteraction(
+      {
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        trajectory: {
+          trajectoryId: "traj-ext-1",
+          steps: [
+            {
+              type: "CORTEX_STEP_TYPE_GENERIC",
+              status: "CORTEX_STEP_STATUS_WAITING",
+              requestedInteraction: { [reqKey]: {} },
+            },
+          ],
+        },
+      },
+      "f0711dc1-6a0d-47f5-8ae5-2f2601e1db7e"
+    );
+    assert.equal(live.waiting, true);
+    assert.equal(live.pendingPermission?.interactionType, expectedType);
+    const payload = buildAntigravityInteractionPayload({
+      trajectoryId: "traj-ext-1",
+      stepIndex: 0,
+      interactionType: expectedType,
+      allow: true,
+    });
+    assert.equal(payload[reqKey]?.confirm, true);
+  }
+});
+
+test("parseSingleClaudeJsonl detects AskUserQuestion and ExitPlanMode and clears on tool_result", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-ask-test-"));
+  const askFile = path.join(tmpDir, "sess-ask.jsonl");
+  const planFile = path.join(tmpDir, "sess-plan.jsonl");
+  try {
+    fs.writeFileSync(
+      askFile,
+      [
+        JSON.stringify({
+          type: "user",
+          timestamp: "2026-12-14T06:00:00Z",
+          message: { role: "user", content: "Help me pick a database" },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-14T06:00:01Z",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_ask_1",
+                name: "AskUserQuestion",
+                input: {
+                  questions: [
+                    {
+                      header: "DB",
+                      question: "Which databases should we support?",
+                      multiSelect: true,
+                      options: [
+                        { label: "PostgreSQL", description: "Relational" },
+                        { label: "SQLite", description: "Embedded" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ].join("\n") + "\n"
+    );
+    const statAsk = fs.statSync(askFile);
+    const parsedAsk = parseSingleClaudeJsonl(
+      { full: askFile, mtimeMs: statAsk.mtimeMs, size: statAsk.size },
+      { sessionId: "sess-ask", needFull: true }
+    );
+    assert.equal(parsedAsk.status, "waiting");
+    assert.equal(parsedAsk.pendingQuestion?.engine, "claude");
+    assert.equal(parsedAsk.pendingQuestion?.questions?.length, 1);
+    assert.equal(parsedAsk.pendingQuestion?.questions?.[0]?.multiSelect, true);
+
+    const turnTimelineSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/ui/public/turn-timeline.js"),
+      "utf8"
+    );
+    assert.match(turnTimelineSrc, /id="ask-custom-input"/);
+
+    fs.appendFileSync(
+      askFile,
+      JSON.stringify({
+        type: "user",
+        timestamp: "2026-12-14T06:00:05Z",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_ask_1", content: "PostgreSQL" }],
+        },
+      }) + "\n"
+    );
+    const statAsk2 = fs.statSync(askFile);
+    const parsedAfter = parseSingleClaudeJsonl(
+      { full: askFile, mtimeMs: statAsk2.mtimeMs + 1000, size: statAsk2.size },
+      { sessionId: "sess-ask", needFull: true }
+    );
+    assert.equal(parsedAfter.pendingQuestion, undefined);
+
+    fs.writeFileSync(
+      planFile,
+      [
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-14T06:01:00Z",
+          message: {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "toolu_plan_1", name: "ExitPlanMode", input: {} }],
+          },
+        }),
+      ].join("\n") + "\n"
+    );
+    const statPlan = fs.statSync(planFile);
+    const parsedPlan = parseSingleClaudeJsonl(
+      { full: planFile, mtimeMs: statPlan.mtimeMs, size: statPlan.size },
+      { sessionId: "sess-plan", needFull: true }
+    );
+    assert.equal(parsedPlan.status, "waiting");
+    assert.equal(parsedPlan.pendingPermission?.engine, "claude");
+    assert.equal(parsedPlan.pendingPermission?.interactionType, "plan_approval");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -23,6 +23,44 @@ function normalizeLf(text) {
   return String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }
 
+function parseSemverTuple(raw) {
+  const m = String(raw || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] || "",
+  };
+}
+
+export function compareMeshSemver(a, b) {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (!pa || !pb) return 0;
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (!pa.prerelease && pb.prerelease) return 1;
+  if (pa.prerelease && !pb.prerelease) return -1;
+  if (pa.prerelease === pb.prerelease) return 0;
+  return pa.prerelease < pb.prerelease ? -1 : 1;
+}
+
+export function extractManagedSkillVersion(markdown) {
+  const m = String(markdown || "").match(/LocalMCP v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
+  return m ? m[1] : "";
+}
+
+function readExistingManagedSkillVersion(dir) {
+  try {
+    const md = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+    return extractManagedSkillVersion(md);
+  } catch {
+    return "";
+  }
+}
+
 function sanitizeSkillDescription(raw) {
   const cleaned = String(raw || "")
     .replace(/[<>]/g, "")
@@ -149,13 +187,13 @@ function summarizeRuntimeCapabilities(runtimeSummary = null) {
     enabled,
     descriptions: {
       zh: sanitizeSkillDescription(
-        `内置通用动态本地 MCP 连接器，直连本机 LocalMCP /mcp 端点实时拉取工具列表并调用已授权能力（含 ${zhParts.join("、")}）。当用户需要查看或调用 LocalMCP 工具、毫秒搜文件、读写代码、后台桌面操控、端口透出或跨会话协同发消息/派发任务时触发。`
+        `内置通用动态本地 MCP 连接器，直连本机 LocalMCP /mcp 端点实时拉取工具列表并调用已授权能力（含 ${zhParts.join("、")}）。当用户需要查看或调用 LocalMCP 工具、毫秒搜文件、全文搜历史会话、读写代码、后台桌面操控、端口透出或跨会话协同发消息/派发任务时触发。`
       ),
       en: sanitizeSkillDescription(
-        `Universal dynamic local MCP connector via LocalMCP. Directly connects to the local /mcp endpoint to list live tools and invoke authorized capabilities (${enParts.join(", ")}). Trigger when asked to list/call LocalMCP tools, search files, edit code, control desktop UI, expose local ports, message another session, or delegate subtasks.`
+        `Universal dynamic local MCP connector via LocalMCP. Directly connects to the local /mcp endpoint to list live tools and invoke authorized capabilities (${enParts.join(", ")}). Trigger when asked to list/call LocalMCP tools, search files or session history, edit code, control desktop UI, expose local ports, message another session, or delegate subtasks.`
       ),
       ja: sanitizeSkillDescription(
-        `汎用ローカル MCP コネクタ内蔵スキル。ローカル LocalMCP /mcp エンドポイントへ直結し、リアルタイムのツール一覧取得と認可済み機能の実行（${jaParts.join("、")}）を行います。ローカルツール実行、高速検索、コード編集、画面操作、ポート公開、別セッション連携時に使用します。`
+        `汎用ローカル MCP コネクタ内蔵スキル。ローカル LocalMCP /mcp エンドポイントへ直結し、リアルタイムのツール一覧取得と認可済み機能の実行（${jaParts.join("、")}）を行います。ローカルツール実行、高速ファイル検索、過去セッション全文検索、コード編集、画面操作、ポート公開、別セッション連携時に使用します。`
       ),
     },
   };
@@ -225,8 +263,9 @@ ${MESH_MANAGED_MARKER}
    \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
 
 ## 多智能体协同快捷命令（无需 cd，完整兼容）
-1. **动态探测引擎、项目、会话与实时能力**：
-   \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` 或 \`${cmd} projects\`
+1. **动态探测引擎、项目、会话与实时能力 / 全文检索历史会话**：
+   - 列出与筛选：\`${cmd} list [--query "<关键词>"] [--engine <name>] [--project <name|path>] [--limit <n>]\` 或 \`${cmd} projects\`
+   - 快捷全文搜历史会话（返回命中片段 \`matchSnippet\` 与轮次 \`matchSeq\`）：\`${cmd} search "<关键词>" [--engine <name>] [--project <name|path>] [--limit <n>]\`
 2. **新建/纳管项目并写入各智能体侧边栏**：
    - 新建项目（自动 \`git init\` 并跨引擎注册）：\`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
    - 纳管已有项目：\`${cmd} projects register <path> [--engines all|a,b]\`
@@ -289,8 +328,9 @@ ${MESH_MANAGED_MARKER}
    \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
 
 ## Multi-Agent Shortcut Commands (no \`cd\` required)
-1. **Introspect engines, projects, sessions, and capabilities**:
-   \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` or \`${cmd} projects\`
+1. **Introspect engines, projects, sessions, and capabilities / full-text search session history**:
+   - List & filter: \`${cmd} list [--query "<keyword>"] [--engine <name>] [--project <name|path>] [--limit <n>]\` or \`${cmd} projects\`
+   - Full-text search past sessions (returns \`matchSnippet\` & \`matchSeq\`): \`${cmd} search "<keyword>" [--engine <name>] [--project <name|path>] [--limit <n>]\`
 2. **Create or register a project across local agent sidebars**:
    - Create (with \`git init\` + multi-engine sync): \`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
    - Register existing path: \`${cmd} projects register <path> [--engines all|a,b]\`
@@ -353,8 +393,9 @@ ${MESH_MANAGED_MARKER}
    \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
 
 ## マルチエージェント連携ショートカット（\`cd\` 不要・完全互換）
-1. **エンジン・プロジェクト・セッション・能力を動的検出**：
-   \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` または \`${cmd} projects\`
+1. **エンジン・プロジェクト・セッション・能力を動的検出 / 過去セッションを全文検索**：
+   - 一覧・絞り込み：\`${cmd} list [--query "<キーワード>"] [--engine <name>] [--project <name|path>] [--limit <n>]\` または \`${cmd} projects\`
+   - 過去セッション全文検索（\`matchSnippet\` と \`matchSeq\` を返却）：\`${cmd} search "<キーワード>" [--engine <name>] [--project <name|path>] [--limit <n>]\`
 2. **プロジェクトを新規作成・各エージェントへ一括登録**：
    - 新規作成（\`git init\` ＆全エンジン登録）：\`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
    - 既存フォルダを登録：\`${cmd} projects register <path> [--engines all|a,b]\`
@@ -893,6 +934,19 @@ function buildToolRequest(argv) {
       const args = { include_sessions: true };
       if (flags.engine) args.engine = String(flags.engine);
       if (flags.project) args.project = String(flags.project);
+      if (flags.query || flags.q) args.query = String(flags.query || flags.q);
+      if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
+      if (flags.from) args.from_agent = String(flags.from);
+      return { mode: "legacy_tool", toolName: "agent_list", toolArgs: args, flags };
+    }
+    case "search": {
+      const qVal = p1 || flags.query || flags.q;
+      if (!qVal) {
+        throw new Error("Usage: node mesh.mjs search <KEYWORD> [--engine <name>] [--project <name|path>] [--limit <n>] [--from <agent>]");
+      }
+      const args = { include_sessions: true, query: String(qVal) };
+      if (flags.engine) args.engine = String(flags.engine);
+      if (flags.project) args.project = String(flags.project);
       if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
       if (flags.from) args.from_agent = String(flags.from);
       return { mode: "legacy_tool", toolName: "agent_list", toolArgs: args, flags };
@@ -995,7 +1049,7 @@ function buildToolRequest(argv) {
       return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
     }
     default:
-      throw new Error("Use: status | tools | schema | call | projects | list | send | dispatch | result | cancel | register | notify | inbox");
+      throw new Error("Use: status | tools | schema | call | projects | list | search | send | dispatch | result | cancel | register | notify | inbox");
   }
 }
 
@@ -1471,6 +1525,10 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
   const dest = primary(dir, home);
   const linkedIds = [];
   const errors = [];
+  const currentVersion = summarizeRuntimeCapabilities(runtimeSummary).version;
+  const allowDowngrade = Boolean(runtimeSummary?.allowDowngrade);
+  let skippedDowngrade = false;
+  let existingVersion = "";
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (!fs.existsSync(dest)) {
@@ -1483,8 +1541,13 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
     } else {
       const realExisting = fs.realpathSync(dest);
       if (owned(realExisting)) {
-        const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting, runtimeSummary });
-        writeManagedMeshFiles(realExisting, renderedFiles, null, true);
+        existingVersion = readExistingManagedSkillVersion(realExisting);
+        if (!allowDowngrade && existingVersion && compareMeshSemver(existingVersion, currentVersion) > 0) {
+          skippedDowngrade = true;
+        } else {
+          const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting, runtimeSummary });
+          writeManagedMeshFiles(realExisting, renderedFiles, null, true);
+        }
       } else {
         return { ok: false, skipped: true, linkedIds };
       }
@@ -1516,8 +1579,11 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
         } else if (linkStat) {
           if (owned(link)) {
             if (linkStat.isDirectory()) {
-              const renderedFiles = buildMeshSkillFiles(locale, { skillDir: link, runtimeSummary });
-              writeManagedMeshFiles(link, renderedFiles, null, true);
+              const linkExistingVersion = readExistingManagedSkillVersion(link);
+              if (allowDowngrade || !linkExistingVersion || compareMeshSemver(linkExistingVersion, currentVersion) <= 0) {
+                const renderedFiles = buildMeshSkillFiles(locale, { skillDir: link, runtimeSummary });
+                writeManagedMeshFiles(link, renderedFiles, null, true);
+              }
             }
             recordLinkedId(id);
           }
@@ -1563,6 +1629,7 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
       ok: true,
       primarySkillPath: realDest,
       linkedIds,
+      ...(skippedDowngrade ? { skippedDowngrade: true, existingVersion, currentVersion } : {}),
       ...(errors.length > 0 ? { errors } : {}),
     };
   } catch (err) {

@@ -3542,6 +3542,7 @@ export function createQuotaService({
   perEngineTimeoutMs = DEFAULT_ENGINE_QUOTA_TIMEOUT_MS,
   coldStartWaitMs = DEFAULT_AGENT_LIST_QUOTA_WAIT_MS,
   autoStart = true,
+  shouldBackgroundRefresh = null,
 } = {}) {
   let cache = null;
   let inflight = null;
@@ -3553,11 +3554,18 @@ export function createQuotaService({
   let probesProvider = typeof getProbes === "function" ? getProbes : () => [];
   let usageSummaryProvider = typeof getUsageSummaryMap === "function" ? getUsageSummaryMap : null;
   let codexUsageProvider = typeof getCodexSnapshotUsage === "function" ? getCodexSnapshotUsage : null;
+  let shouldRefreshPredicate = typeof shouldBackgroundRefresh === "function" ? shouldBackgroundRefresh : null;
 
-  function setProviders({ getProbes: nextProbes, getUsageSummaryMap: nextUsage, getCodexSnapshotUsage: nextCodex } = {}) {
+  function setProviders({
+    getProbes: nextProbes,
+    getUsageSummaryMap: nextUsage,
+    getCodexSnapshotUsage: nextCodex,
+    shouldBackgroundRefresh: nextShouldRefresh,
+  } = {}) {
     if (typeof nextProbes === "function") probesProvider = nextProbes;
     if (typeof nextUsage === "function") usageSummaryProvider = nextUsage;
     if (typeof nextCodex === "function") codexUsageProvider = nextCodex;
+    if (typeof nextShouldRefresh === "function") shouldRefreshPredicate = nextShouldRefresh;
   }
 
   async function collectSnapshot() {
@@ -3724,7 +3732,7 @@ export function createQuotaService({
     const geminiQuota = geminiWrapped.value || null;
 
     const codexRateData = readLatestCodexRateLimits(homeDir, 8);
-    const codexSnapUsage = codexUsageProvider ? codexUsageProvider() : null;
+    const codexSnapUsage = !codexRateData?.rateLimits && codexUsageProvider ? codexUsageProvider() : null;
     const effectiveCodexRl = codexRateData?.rateLimits || codexSnapUsage?.rateLimits || null;
     const codexBuckets = [];
     if (effectiveCodexRl?.primary) {
@@ -4036,6 +4044,7 @@ export function createQuotaService({
     if (closed || refreshTimer || !(refreshIntervalMs > 0)) return;
     refreshTimer = setInterval(() => {
       if (closed) return;
+      if (shouldRefreshPredicate && !shouldRefreshPredicate()) return;
       void startRefresh({ force: false }).catch(() => {});
     }, refreshIntervalMs);
     refreshTimer.unref?.();

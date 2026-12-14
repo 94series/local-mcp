@@ -2138,7 +2138,7 @@ class McpDesktopApplication {
   async bootstrap() {
     if (!process.env.LOCAL_MCP_SYSTEM_LOCALE) {
       try {
-        const preferred = app.getPreferredSystemLanguages?.()?.[0] || app.getLocale?.() || "";
+        const preferred = app.getLocale?.() || app.getPreferredSystemLanguages?.()?.[0] || "";
         if (preferred) process.env.LOCAL_MCP_SYSTEM_LOCALE = String(preferred).trim();
       } catch {}
     }

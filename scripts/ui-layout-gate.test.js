@@ -562,7 +562,7 @@ with sync_playwright() as p:
     page.click('[data-action="set-right-tab"][data-tab="shell"]')
     page.wait_for_selector('[data-action="shell-new"]', timeout=5000)
     page.click('[data-action="shell-new"]')
-    page.wait_for_selector('#shell-output-view .shell-cursor', timeout=10000)
+    page.wait_for_selector('#shell-output-view #shell-cmd-input', timeout=10000)
 
     assert page.locator('#shell-input-form').count() == 0, "Legacy bottom shell-input-form must be removed"
     inspect_common(page, "shell-desktop-1440x900")
@@ -576,7 +576,7 @@ with sync_playwright() as p:
 
     page.keyboard.press('ArrowUp')
     page.wait_for_timeout(80)
-    recalled = page.evaluate("() => document.querySelector('#shell-live-mirror')?.textContent || ''")
+    recalled = page.evaluate("() => document.querySelector('#shell-cmd-input')?.value || ''")
     assert 'LMCP_CANVAS_E2E_77' in recalled, f"ArrowUp history recall expected command, got {recalled!r}"
     page.keyboard.press('Escape')
     page.wait_for_timeout(60)
@@ -614,7 +614,7 @@ with sync_playwright() as p:
             assert b["fs"] >= 12.9, f"{vw}x{vh} quick-key {b['text']} font={b['fs']} < 13"
         page.click('.shell-quick-key[data-key="up"]')
         page.wait_for_timeout(60)
-        assert 'LMCP_CANVAS_E2E_77' in (page.evaluate("() => document.querySelector('#shell-live-mirror')?.textContent || ''"))
+        assert 'LMCP_CANVAS_E2E_77' in (page.evaluate("() => document.querySelector('#shell-cmd-input')?.value || ''"))
 
     page.click('[data-action="shell-close"]')
     page.wait_for_timeout(150)

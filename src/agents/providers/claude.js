@@ -207,7 +207,7 @@ export function createClaudeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, effort = "", title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, effort = "", mode = "", title = "", foreground = false, taskId, store }) {
       const bin = findBin();
       const normalizedCwd = resolveCwdPath(cwd);
       const cliAuthed = Boolean(bin && checkAuth(bin).loggedIn);
@@ -232,6 +232,10 @@ export function createClaudeAdapter({
       if (effectiveModel) args.push("--model", effectiveModel);
       const cleanEffort = normalizeEffortToken(effectiveEffort);
       if (cleanEffort) args.push("--effort", cleanEffort);
+      const cleanPermMode = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"].includes(String(mode || "").trim())
+        ? String(mode).trim()
+        : "";
+      if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
       const child = runSpawnCli({
         bin,
         args,
@@ -251,7 +255,7 @@ export function createClaudeAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", fromAgent = "local-mcp", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", fromAgent = "local-mcp", foreground = false, taskId, store }) {
       let armedTarget = targetId ? getArmedSession(targetId) : null;
       if (!armedTarget && !targetId) {
         const armedList = getArmedSessions();
@@ -313,6 +317,10 @@ export function createClaudeAdapter({
       if (model) args.push("--model", model);
       const cleanEffort = normalizeEffortToken(effort);
       if (cleanEffort) args.push("--effort", cleanEffort);
+      const cleanPermMode = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"].includes(String(mode || "").trim())
+        ? String(mode).trim()
+        : "";
+      if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
         delivered: true,

@@ -436,7 +436,21 @@ export function createUiRouter({
     handshakeTimeoutMs: webrtc?.handshakeTimeoutMs ?? 12_000,
     idleTimeoutMs: webrtc?.idleTimeoutMs ?? 45_000,
   });
-  const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
+  let lastUiHttpActivityAt = 0;
+  const UI_HTTP_ACTIVE_WINDOW_MS = 60_000;
+  const hasActiveUiConsumers = () =>
+    sseClients.size > 0 ||
+    wsClients.size > 0 ||
+    webrtcMgr.getActiveCount() > 0 ||
+    (lastUiHttpActivityAt > 0 && now() - lastUiHttpActivityAt < UI_HTTP_ACTIVE_WINDOW_MS);
+  const sessionCtl = createSessionController({
+    config,
+    agentHub,
+    homeDir,
+    dbPath,
+    hasActiveConsumers: hasActiveUiConsumers,
+  });
+  agentHub?.setSessionSearcher?.((opts) => sessionCtl.searchSessions(opts));
   const sessionStream = createSessionStreamManager({ sessionCtl });
   const shellMgr = createShellManager({ config });
   const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
@@ -526,12 +540,14 @@ export function createUiRouter({
       if (meta.id && wsClientsById.get(meta.id) === meta) {
         wsClientsById.delete(meta.id);
       }
+      maybeStopPulseTimer();
       return;
     }
     sseClients.delete(meta.transport);
     if (meta.id && sseClientsById.get(meta.id) === meta) {
       sseClientsById.delete(meta.id);
     }
+    maybeStopPulseTimer();
   }
 
   function sendToLiveClient(meta, eventObj, prebuiltSsePayload = "", prebuiltJson = "") {
@@ -1453,36 +1469,51 @@ export function createUiRouter({
   // Also emit SSE comment keepalive ticks so reverse proxies / tunnels never drop quiet connections.
   let idlePulseTicks = 0;
   let keepaliveTicks = 0;
-  const pulseTimer = setInterval(() => {
-    if (sseClients.size === 0 && wsClients.size === 0) return;
-    const active = Boolean(sessionCtl.hasActiveSessions?.());
-    keepaliveTicks += 1;
-    if (!active) {
-      idlePulseTicks += 1;
-      if (idlePulseTicks < 4) {
-        if (keepaliveTicks >= 10) {
-          keepaliveTicks = 0;
-          for (const [res, meta] of Array.from(sseClients.entries())) {
-            try {
-              res.write(": keepalive\n\n");
-            } catch {
-              cleanupLiveClient(meta);
-            }
-          }
-        }
+  let pulseTimer = null;
+  function maybeStopPulseTimer() {
+    if (pulseTimer && sseClients.size === 0 && wsClients.size === 0) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+      idlePulseTicks = 0;
+      keepaliveTicks = 0;
+    }
+  }
+  function ensurePulseTimer() {
+    if (pulseTimer || (sseClients.size === 0 && wsClients.size === 0)) return;
+    pulseTimer = setInterval(() => {
+      if (sseClients.size === 0 && wsClients.size === 0) {
+        maybeStopPulseTimer();
         return;
       }
-    }
-    idlePulseTicks = 0;
-    keepaliveTicks = 0;
-    broadcastLiveEvent({
-      type: "pulse",
-      active,
-      uiVersion: staticAssets.getVersion(),
-      time: new Date().toISOString(),
-    });
-  }, 1500);
-  pulseTimer.unref?.();
+      const active = Boolean(sessionCtl.hasActiveSessions?.());
+      keepaliveTicks += 1;
+      if (!active) {
+        idlePulseTicks += 1;
+        if (idlePulseTicks < 4) {
+          if (keepaliveTicks >= 10) {
+            keepaliveTicks = 0;
+            for (const [res, meta] of Array.from(sseClients.entries())) {
+              try {
+                res.write(": keepalive\n\n");
+              } catch {
+                cleanupLiveClient(meta);
+              }
+            }
+          }
+          return;
+        }
+      }
+      idlePulseTicks = 0;
+      keepaliveTicks = 0;
+      broadcastLiveEvent({
+        type: "pulse",
+        active,
+        uiVersion: staticAssets.getVersion(),
+        time: new Date().toISOString(),
+      });
+    }, 1500);
+    pulseTimer.unref?.();
+  }
 
   const STATIC_ROUTE_FILES = new Map(
     UI_STATIC_ASSET_DEFS.filter((def) => def.kind !== "html").map((def) => [def.routePath, def.relFile])
@@ -1538,6 +1569,9 @@ export function createUiRouter({
     }
     syncSecretRotationState();
     const pathname = url.pathname;
+    if (pathname.startsWith("/api/ui/")) {
+      lastUiHttpActivityAt = now();
+    }
 
     // 1. Root portal (GET /), Remote Chat shell (/remote/chat), and static assets (/assets/*)
     if (req.method === "GET" || req.method === "HEAD") {
@@ -2265,6 +2299,40 @@ export function createUiRouter({
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "更新权限档位失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/sessions/permission-mode") {
+      try {
+        const id = String(url.searchParams.get("id") || "").trim();
+        const engine = String(url.searchParams.get("engine") || "").trim();
+        const result = await sessionCtl.getPermissionMode({ id, engine });
+        sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "读取权限模式失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/permission-mode") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.setPermissionMode({
+          id: String(body.id || ""),
+          engine: String(body.engine || ""),
+          mode: String(body.mode || ""),
+        });
+        await audit.record({
+          tool: "ui_session_permission_mode",
+          engine: result.engine || "",
+          mode: result.mode || "",
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "更新权限模式失败" }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -3120,6 +3188,7 @@ export function createUiRouter({
       });
       sseClients.set(res, meta);
       sseClientsById.set(clientId, meta);
+      ensurePulseTimer();
       if (subscribedSessionId) {
         sessionStream.subscribe(meta, subscribedSessionId, { sinceVersion });
       }
@@ -3395,6 +3464,7 @@ export function createUiRouter({
     meta.transport = ws;
     wsClients.set(ws, meta);
     wsClientsById.set(clientId, meta);
+    ensurePulseTimer();
     ws.sendJson({
       type: "connected",
       transport: "ws",
@@ -3419,9 +3489,13 @@ export function createUiRouter({
   }
 
   function close() {
-    clearInterval(pulseTimer);
+    if (pulseTimer) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+    }
     sessionStream.close();
     shellMgr.closeAll();
+    agentHub?.setSessionSearcher?.(null);
     sessionCtl.close();
     webrtcMgr.closeAll("server_shutdown");
     for (const [ws] of Array.from(wsClients.entries())) {
