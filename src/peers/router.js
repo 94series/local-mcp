@@ -203,6 +203,7 @@ export function createPeersRouter({
   isOwnerAuthenticated = null,
   broadcastUiEvent = null,
   getPeerPresence = null,
+  pingPeer = null,
 } = {}) {
   if (!config || !auth || !peerStore || !lanDiscovery) {
     throw new Error("createPeersRouter requires config, auth, peerStore, and lanDiscovery.");
@@ -241,6 +242,19 @@ export function createPeersRouter({
             map.set(deviceId, {
               online: Boolean(prev.online || info?.online),
               directLan: Boolean(prev.directLan || info?.directLan),
+              ...(info?.transportMode ? { transportMode: info.transportMode } : {}),
+              ...(info?.tier ? { tier: info.tier } : {}),
+              ...(typeof info?.rttMs === "number" ? { rttMs: info.rttMs } : {}),
+              ...(typeof info?.jitterMs === "number" ? { jitterMs: info.jitterMs } : {}),
+              ...(typeof info?.bandwidthBps === "number" ? { bandwidthBps: info.bandwidthBps } : {}),
+              ...(typeof info?.rpcCount === "number" ? { rpcCount: info.rpcCount } : {}),
+              ...(info?.remoteAddress ? { remoteAddress: info.remoteAddress } : {}),
+              ...(info?.localAddress ? { localAddress: info.localAddress } : {}),
+              ...(typeof info?.connectedAt === "number" ? { connectedAt: info.connectedAt } : {}),
+              ...(typeof info?.packetLossPct === "number" ? { packetLossPct: info.packetLossPct } : {}),
+              ...(info?.version ? { version: info.version } : {}),
+              ...(info?.arch ? { arch: info.arch } : {}),
+              ...(info?.osLabel ? { osLabel: info.osLabel } : {}),
             });
           }
         }
@@ -630,6 +644,42 @@ export function createPeersRouter({
         sendPeerJson(res, 200, { ok: true, self });
       } catch (err) {
         sendPeerJson(res, 400, { ok: false, error: err?.message || "Invalid displayName" });
+      }
+      return true;
+    }
+
+    // Active telemetry probe / instant reconnect: POST /api/peers/:deviceId/ping
+    const pingMatch = pathname.match(/^\/api\/peers\/([^/]+)\/ping$/);
+    if (pingMatch && req.method === "POST") {
+      let deviceId = "";
+      try {
+        deviceId = decodeURIComponent(pingMatch[1]).trim();
+      } catch {
+        sendPeerJson(res, 400, { ok: false, error: "Invalid deviceId" });
+        return true;
+      }
+      const existingPeer = peerStore.getPeer(deviceId, { sanitize: true });
+      if (!existingPeer) {
+        sendPeerJson(res, 404, { ok: false, error: "Peer device not found." });
+        return true;
+      }
+      if (typeof pingPeer !== "function") {
+        sendPeerJson(res, 200, { ok: true, connected: false, peer: existingPeer });
+        return true;
+      }
+      try {
+        const probe = await pingPeer(deviceId);
+        const presenceMap = buildPresenceMap();
+        const refreshed = peerStore.listPeers({ sanitize: true, presenceMap }).find((p) => p.deviceId === deviceId) || existingPeer;
+        sendPeerJson(res, 200, {
+          ok: Boolean(probe?.ok),
+          connected: Boolean(probe?.connected ?? refreshed?.online),
+          rttMs: probe?.rttMs ?? refreshed?.rttMs ?? null,
+          error: probe?.error || "",
+          peer: refreshed,
+        });
+      } catch (err) {
+        sendPeerJson(res, 502, { ok: false, error: err?.message || "Failed to probe peer." });
       }
       return true;
     }

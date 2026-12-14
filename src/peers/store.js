@@ -119,6 +119,21 @@ function isLinkLocalIpv4(ip) {
   return /^169\.254\./.test(String(ip || ""));
 }
 
+function isExcludedTunnelOrReservedIpv4(ip) {
+  const parts = String(ip || "").split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  if (parts[0] === 0 || parts[0] === 127 || parts[0] >= 224) return true;
+  if (parts[0] === 169 && parts[1] === 254) return true;
+  if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
+  return false;
+}
+
+function isVirtualBridgeInterfaceName(name) {
+  return /(?:vethernet|wsl|hyper-v|default switch|docker|br-|virbr|vmnet|vboxnet|clash|mihomo|sing-box|nekobox|flclash|meta\b|tun\d*|utun)/i.test(
+    String(name || "")
+  );
+}
+
 function isGlobalUnicastIpv6(rawIp) {
   const clean = String(rawIp || "").split("%")[0].trim().toLowerCase();
   if (!clean || clean === "::1" || clean === "::") return false;
@@ -158,15 +173,28 @@ export function normalizeEndpointAddress(raw, defaultPort = 0, kind = "ipv4") {
   return port > 0 && port <= 65535 ? `${ip}:${port}` : ip;
 }
 
+let cachedDefaultNicMap = { at: 0, map: null };
+
 export function collectLocalNetworkCandidates({ port = 0, interfacesFn = os.networkInterfaces } = {}) {
   let map = {};
   try {
-    map = interfacesFn() || {};
+    if (interfacesFn === os.networkInterfaces) {
+      const now = Date.now();
+      if (cachedDefaultNicMap.map && now - cachedDefaultNicMap.at < 2000) {
+        map = cachedDefaultNicMap.map;
+      } else {
+        map = os.networkInterfaces() || {};
+        cachedDefaultNicMap = { at: now, map };
+      }
+    } else {
+      map = interfacesFn() || {};
+    }
   } catch {
     map = {};
   }
 
-  const rfc1918Ipv4 = [];
+  const rfc1918PrimaryIpv4 = [];
+  const rfc1918VirtualIpv4 = [];
   const otherIpv4 = [];
   const globalIpv6 = [];
   const lanBroadcasts = [];
@@ -174,21 +202,26 @@ export function collectLocalNetworkCandidates({ port = 0, interfacesFn = os.netw
   const seen6 = new Set();
   const seenBroadcast = new Set();
 
-  for (const entries of Object.values(map)) {
+  for (const [ifaceName, entries] of Object.entries(map)) {
     if (!Array.isArray(entries)) continue;
+    const virtualIface = isVirtualBridgeInterfaceName(ifaceName);
     for (const entry of entries) {
       if (!entry || entry.internal || !entry.address) continue;
       const fam = entry.family === 4 || entry.family === "IPv4" ? "IPv4" : entry.family === 6 || entry.family === "IPv6" ? "IPv6" : "";
       if (fam === "IPv4") {
         const ip = String(entry.address).trim();
-        if (!ip || isLinkLocalIpv4(ip) || ip === "127.0.0.1") continue;
+        if (!ip || isLinkLocalIpv4(ip) || isExcludedTunnelOrReservedIpv4(ip)) continue;
         const formatted = normalizeEndpointAddress(ip, port, "ipv4");
         if (formatted && !seen4.has(formatted)) {
           seen4.add(formatted);
-          if (isPrivateLanIpv4(ip)) rfc1918Ipv4.push(formatted);
-          else otherIpv4.push(formatted);
+          if (isPrivateLanIpv4(ip)) {
+            if (virtualIface) rfc1918VirtualIpv4.push(formatted);
+            else rfc1918PrimaryIpv4.push(formatted);
+          } else {
+            otherIpv4.push(formatted);
+          }
         }
-        if (entry.netmask) {
+        if (entry.netmask && !virtualIface) {
           const bcast = computeIpv4Broadcast(ip, entry.netmask);
           if (bcast && !seenBroadcast.has(bcast)) {
             seenBroadcast.add(bcast);
@@ -208,7 +241,7 @@ export function collectLocalNetworkCandidates({ port = 0, interfacesFn = os.netw
   }
 
   return {
-    lanAddresses: [...rfc1918Ipv4, ...otherIpv4].slice(0, 12),
+    lanAddresses: [...rfc1918PrimaryIpv4, ...rfc1918VirtualIpv4, ...otherIpv4].slice(0, 12),
     ipv6Addresses: globalIpv6.slice(0, 8),
     lanBroadcasts,
   };
@@ -236,21 +269,35 @@ function computeIpv4Broadcast(ip, netmask) {
 
 export function normalizeEndpoints(rawEndpoints = {}, fallbackPort = 0) {
   const port = Number(rawEndpoints?.port || fallbackPort || 0) || 0;
+  const directPort = Number(rawEndpoints?.directPort || 0) || 0;
+  const directIpv6Port = Number(rawEndpoints?.directIpv6Port || 0) || 0;
   const publicWsUrl = httpOriginToWsUrl(rawEndpoints?.publicWsUrl || rawEndpoints?.publicHttpUrl || rawEndpoints?.publicUrl || "");
   const publicHttpUrl = wsUrlToHttpOrigin(publicWsUrl) || normalizeHttpOrigin(rawEndpoints?.publicHttpUrl || rawEndpoints?.publicUrl || "");
   const rawLan = Array.isArray(rawEndpoints?.lanAddresses) ? rawEndpoints.lanAddresses : [];
   const rawV6 = Array.isArray(rawEndpoints?.ipv6Addresses) ? rawEndpoints.ipv6Addresses : [];
+  const rawDirectLan = Array.isArray(rawEndpoints?.directLanAddresses) ? rawEndpoints.directLanAddresses : [];
+  const rawDirectV6 = Array.isArray(rawEndpoints?.directIpv6Addresses) ? rawEndpoints.directIpv6Addresses : [];
   const lanAddresses = Array.from(
     new Set(rawLan.map((item) => normalizeEndpointAddress(item, port, "ipv4")).filter(Boolean))
   ).slice(0, 12);
   const ipv6Addresses = Array.from(
     new Set(rawV6.map((item) => normalizeEndpointAddress(item, port, "ipv6")).filter(Boolean))
   ).slice(0, 8);
+  const directLanAddresses = Array.from(
+    new Set(rawDirectLan.map((item) => normalizeEndpointAddress(item, directPort, "ipv4")).filter(Boolean))
+  ).slice(0, 12);
+  const directIpv6Addresses = Array.from(
+    new Set(rawDirectV6.map((item) => normalizeEndpointAddress(item, directIpv6Port, "ipv6")).filter(Boolean))
+  ).slice(0, 8);
   return {
     publicWsUrl,
     ...(publicHttpUrl ? { publicHttpUrl } : {}),
     lanAddresses,
     ipv6Addresses,
+    ...(directPort > 0 ? { directPort } : {}),
+    ...(directIpv6Port > 0 ? { directIpv6Port } : {}),
+    ...(directLanAddresses.length > 0 ? { directLanAddresses } : {}),
+    ...(directIpv6Addresses.length > 0 ? { directIpv6Addresses } : {}),
   };
 }
 
@@ -455,6 +502,7 @@ export function createPeerStore({
   platform = config?.state?.platform || process.platform,
   hostname = os.hostname(),
   interfacesFn = os.networkInterfaces,
+  getDirectEndpoints = null,
 } = {}) {
   const resolvedArtifactDir = artifactDir || stateDir || config?.state?.artifactDir || "";
   const inMemoryOnly = !filePath && !resolvedArtifactDir;
@@ -470,6 +518,26 @@ export function createPeerStore({
   let lastStatKey = "";
   let storeData = null;
   let lastSeenWriteAt = 0;
+  let directEndpointsProvider = typeof getDirectEndpoints === "function" ? getDirectEndpoints : null;
+  const changeListeners = new Set();
+
+  function emitChange(event = {}) {
+    for (const fn of changeListeners) {
+      try {
+        fn(event);
+      } catch {}
+    }
+  }
+
+  function onChange(listener) {
+    if (typeof listener !== "function") return () => {};
+    changeListeners.add(listener);
+    return () => changeListeners.delete(listener);
+  }
+
+  function setDirectEndpointsProvider(fn) {
+    directEndpointsProvider = typeof fn === "function" ? fn : null;
+  }
 
   function hashWithSalt(salt, kind, rawToken) {
     const clean = String(rawToken || "").trim();
@@ -628,15 +696,45 @@ export function createPeerStore({
     const port = Number(config?.state?.port || 0) || 0;
     const tunnel = detectTunnelInfo({ config });
     const net = collectLocalNetworkCandidates({ port, interfacesFn });
+    let direct = null;
+    if (directEndpointsProvider) {
+      try {
+        direct = directEndpointsProvider() || null;
+      } catch {}
+    }
+    const directPort = Number(direct?.directPort || 0) || 0;
+    const directIpv6Port = Number(direct?.directIpv6Port || 0) || 0;
+    const directLanAddresses =
+      directPort > 0
+        ? Array.isArray(direct?.lanCandidates) && direct.lanCandidates.length > 0
+          ? direct.lanCandidates
+              .map((c) => normalizeEndpointAddress(c?.ip ? `${c.ip}:${c.port || directPort}` : c, directPort, "ipv4"))
+              .filter(Boolean)
+          : collectLocalNetworkCandidates({ port: directPort, interfacesFn }).lanAddresses
+        : [];
+    const directIpv6Addresses =
+      directIpv6Port > 0
+        ? Array.isArray(direct?.ipv6Candidates) && direct.ipv6Candidates.length > 0
+          ? direct.ipv6Candidates
+              .map((c) => normalizeEndpointAddress(c?.ip ? `[${c.ip}]:${c.port || directIpv6Port}` : c, directIpv6Port, "ipv6"))
+              .filter(Boolean)
+          : collectLocalNetworkCandidates({ port: directIpv6Port, interfacesFn }).ipv6Addresses
+        : [];
     return {
       tunnel,
       port,
+      directPort,
+      directIpv6Port,
       lanBroadcasts: net.lanBroadcasts,
       endpoints: {
         publicWsUrl: tunnel.publicWsUrl,
         ...(tunnel.publicHttpUrl ? { publicHttpUrl: tunnel.publicHttpUrl } : {}),
         lanAddresses: net.lanAddresses,
         ipv6Addresses: net.ipv6Addresses,
+        ...(directPort > 0 ? { directPort } : {}),
+        ...(directIpv6Port > 0 ? { directIpv6Port } : {}),
+        ...(directLanAddresses.length > 0 ? { directLanAddresses } : {}),
+        ...(directIpv6Addresses.length > 0 ? { directIpv6Addresses } : {}),
       },
     };
   }
@@ -669,6 +767,7 @@ export function createPeerStore({
     data.displayName = clean;
     data.displayNameCustomized = true;
     saveStore(data);
+    emitChange({ action: "self_name", deviceId: data.hubId });
     return getSelfInfo();
   }
 
@@ -687,11 +786,32 @@ export function createPeerStore({
         ...(peer.endpoints?.publicHttpUrl ? { publicHttpUrl: peer.endpoints.publicHttpUrl } : {}),
         lanAddresses: Array.isArray(peer.endpoints?.lanAddresses) ? [...peer.endpoints.lanAddresses] : [],
         ipv6Addresses: Array.isArray(peer.endpoints?.ipv6Addresses) ? [...peer.endpoints.ipv6Addresses] : [],
+        ...(Number(peer.endpoints?.directPort) > 0 ? { directPort: Number(peer.endpoints.directPort) } : {}),
+        ...(Number(peer.endpoints?.directIpv6Port) > 0 ? { directIpv6Port: Number(peer.endpoints.directIpv6Port) } : {}),
+        ...(Array.isArray(peer.endpoints?.directLanAddresses) && peer.endpoints.directLanAddresses.length > 0
+          ? { directLanAddresses: [...peer.endpoints.directLanAddresses] }
+          : {}),
+        ...(Array.isArray(peer.endpoints?.directIpv6Addresses) && peer.endpoints.directIpv6Addresses.length > 0
+          ? { directIpv6Addresses: [...peer.endpoints.directIpv6Addresses] }
+          : {}),
       },
       pairedAt: peer.pairedAt,
       lastSeenAt: peer.lastSeenAt,
       online: Boolean(presence?.online),
       directLan: Boolean(presence?.directLan),
+      ...(presence?.transportMode ? { transportMode: String(presence.transportMode) } : {}),
+      ...(presence?.tier ? { tier: String(presence.tier) } : {}),
+      ...(typeof presence?.rttMs === "number" ? { rttMs: presence.rttMs } : {}),
+      ...(typeof presence?.jitterMs === "number" ? { jitterMs: presence.jitterMs } : {}),
+      ...(typeof presence?.bandwidthBps === "number" ? { bandwidthBps: presence.bandwidthBps } : {}),
+      ...(typeof presence?.rpcCount === "number" ? { rpcCount: presence.rpcCount } : {}),
+      ...(presence?.remoteAddress ? { remoteAddress: String(presence.remoteAddress) } : {}),
+      ...(presence?.localAddress ? { localAddress: String(presence.localAddress) } : {}),
+      ...(typeof presence?.connectedAt === "number" ? { connectedAt: presence.connectedAt } : {}),
+      ...(typeof presence?.packetLossPct === "number" ? { packetLossPct: presence.packetLossPct } : {}),
+      ...(presence?.version ? { version: String(presence.version) } : {}),
+      ...(presence?.arch ? { arch: String(presence.arch) } : {}),
+      ...(presence?.osLabel ? { osLabel: String(presence.osLabel) } : {}),
       hasOutboundToken: Boolean(peer.outboundToken),
       hasInboundAuth: Boolean(peer.peerTokenHash),
     };
@@ -758,6 +878,10 @@ export function createPeerStore({
         publicHttpUrl: endpoints?.publicHttpUrl ?? prev?.endpoints?.publicHttpUrl ?? "",
         lanAddresses: endpoints?.lanAddresses ?? prev?.endpoints?.lanAddresses ?? [],
         ipv6Addresses: endpoints?.ipv6Addresses ?? prev?.endpoints?.ipv6Addresses ?? [],
+        directPort: endpoints?.directPort ?? prev?.endpoints?.directPort ?? 0,
+        directIpv6Port: endpoints?.directIpv6Port ?? prev?.endpoints?.directIpv6Port ?? 0,
+        directLanAddresses: endpoints?.directLanAddresses ?? prev?.endpoints?.directLanAddresses ?? [],
+        directIpv6Addresses: endpoints?.directIpv6Addresses ?? prev?.endpoints?.directIpv6Addresses ?? [],
       },
       endpoints?.port || 0
     );
@@ -782,7 +906,9 @@ export function createPeerStore({
       data.peers.push(record);
     }
     saveStore(data);
-    return sanitizePeerForUi(record);
+    const sanitized = sanitizePeerForUi(record);
+    emitChange({ action: "upsert", deviceId: cleanId, peer: sanitized });
+    return sanitized;
   }
 
   function updatePeer(deviceId, patch = {}) {
@@ -817,7 +943,9 @@ export function createPeerStore({
       current.lastSeenAt = String(patch.lastSeenAt);
     }
     saveStore(data);
-    return sanitizePeerForUi(current);
+    const sanitized = sanitizePeerForUi(current);
+    emitChange({ action: "update", deviceId: cleanId, peer: sanitized });
+    return sanitized;
   }
 
   function removePeer(deviceId) {
@@ -827,6 +955,7 @@ export function createPeerStore({
     if (idx < 0) return false;
     data.peers.splice(idx, 1);
     saveStore(data);
+    emitChange({ action: "remove", deviceId: cleanId });
     return true;
   }
 
@@ -1003,5 +1132,7 @@ export function createPeerStore({
     acceptIncomingInvite,
     parsePairingInput: parsePairingUri,
     buildPairingUri,
+    onChange,
+    setDirectEndpointsProvider,
   };
 }

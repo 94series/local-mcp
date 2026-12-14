@@ -159,6 +159,7 @@ with sync_playwright() as p:
                 lanApprove: [],
                 update: [],
                 remove: [],
+                ping: [],
             }};
             let mockState = {{
                 phase: "standby",
@@ -318,6 +319,13 @@ with sync_playwright() as p:
                         mockPeersState.peers = mockPeersState.peers.filter((p) => p.deviceId !== payload.deviceId);
                         return {{ ok: true, deleted: true, deviceId: payload.deviceId }};
                     }}
+                    if (action === "pingPeer") {{
+                        calls.ping.push(payload.deviceId);
+                        mockPeersState.peers = mockPeersState.peers.map((p) =>
+                            p.deviceId === payload.deviceId ? {{ ...p, rttMs: 7, packetLossPct: 0 }} : p
+                        );
+                        return {{ ok: true, connected: true, rttMs: 7, peer: mockPeersState.peers.find((p) => p.deviceId === payload.deviceId) }};
+                    }}
                     if (action === "updateSetting" || action === "updateDesktopSettings") {{
                         mockState.settings = {{ ...mockState.settings, ...payload }};
                         for (const cb of stateListeners) cb(JSON.parse(JSON.stringify(mockState)));
@@ -398,16 +406,16 @@ with sync_playwright() as p:
         calls_before = page.evaluate("() => window.__peerCalls")
         assert calls_before["lease"] == 0 and calls_before["stop"] == 0, f"[{lang_code}] unexpected idle lease: {calls_before}"
 
-        # Update to 2 online peers -> assert ZERO panel & hatch height jump!
+        # Update to 2 online peers (with full live telemetry) -> assert ZERO panel & hatch height jump!
         page.evaluate("""
         () => window.__setMockPeersState({
             ok: true,
-            self: { deviceId: "win_office", displayName: "Office-Win", platform: "win32", isTemporaryTunnel: true, tunnelKind: "temporary" },
+            self: { deviceId: "win_office", displayName: "Office-Win", platform: "win32", isTemporaryTunnel: true, tunnelKind: "temporary", endpoints: { lanAddresses: ["192.168.18.6:24892"] } },
             isTemporaryTunnel: true,
             tunnelKind: "temporary",
             peers: [
-                { deviceId: "mac_1", alias: "Home-Mac", platform: "darwin", permission: "full", online: true, status: "online", transportMode: "direct", directLan: true },
-                { deviceId: "lin_2", alias: "Lab-Linux", platform: "linux", permission: "readonly", online: true, status: "online", transportMode: "relay" },
+                { deviceId: "mac_1", alias: "Home-Mac", platform: "darwin", arch: "arm64", osLabel: "macOS (arm64)", version: "0.2.10", permission: "full", online: true, status: "online", transportMode: "direct", tier: "lan", directLan: true, rttMs: 11, remoteAddress: "192.168.18.3", localAddress: "192.168.18.6", connectedAt: Date.now() - 43000, packetLossPct: 0 },
+                { deviceId: "lin_2", alias: "Lab-Linux", platform: "linux", arch: "x64", osLabel: "Linux (x64)", version: "0.2.10", permission: "readonly", online: true, status: "online", transportMode: "relay", tier: "relay", rttMs: 48, remoteAddress: "203.0.113.10", localAddress: "192.168.18.6", connectedAt: Date.now() - 120000, packetLossPct: 0.5 },
             ],
             discovery: { active: false, nearby: [], pendingRequests: [] },
         })
@@ -423,6 +431,63 @@ with sync_playwright() as p:
         """)
         assert abs(after_metrics["panelH"] - base_metrics["panelH"]) <= 0.5, f"[{lang_code}] panel height jumped: {base_metrics} vs {after_metrics}"
         assert abs(after_metrics["hatchH"] - base_metrics["hatchH"]) <= 0.5, f"[{lang_code}] hatch height jumped: {base_metrics} vs {after_metrics}"
+
+        # Hover peer trigger -> UU-Remote-style live telemetry popover appears cleanly inside viewport
+        page.hover("[data-peer-manager-trigger='true']")
+        page.wait_for_selector("[data-peer-telemetry-popover='true']", timeout=5000)
+        pop_gate = page.evaluate("""
+        () => {
+            const pop = document.querySelector('[data-peer-telemetry-popover="true"]');
+            const rect = pop.getBoundingClientRect();
+            const txt = pop.innerText || "";
+            const badWords = ["STUN", "hole", "UDP", "打洞", "NAT"];
+            const jargon = badWords.filter((w) => txt.toLowerCase().includes(w.toLowerCase()));
+            const smallFonts = [];
+            const bigRadii = [];
+            for (const el of pop.querySelectorAll("*")) {
+                const st = getComputedStyle(el);
+                if (st.display === "none" || st.visibility === "hidden") continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) continue;
+                const hasText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim().length > 0);
+                if (hasText && parseFloat(st.fontSize) < 12.9) {
+                    smallFonts.push({ text: el.textContent.trim().slice(0, 30), fontSize: st.fontSize });
+                }
+                if (r.width > 12 && r.height > 12) {
+                    for (const k of ["borderTopLeftRadius", "borderTopRightRadius"]) {
+                        if (parseFloat(st[k]) > 3.2) bigRadii.push({ cls: String(el.className), radius: st[k] });
+                    }
+                }
+            }
+            return {
+                inViewport: rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight,
+                overflowX: pop.scrollWidth - pop.clientWidth,
+                rtt: document.querySelector('[data-peer-telemetry-rtt="true"]')?.innerText?.trim() || "",
+                uptime: document.querySelector('[data-peer-telemetry-uptime="true"]')?.innerText?.trim() || "",
+                hasIps: txt.includes("192.168.18.3") && txt.includes("192.168.18.6"),
+                hasVersion: txt.includes("v0.2.10"),
+                hasOs: txt.includes("macOS (arm64)"),
+                jargon,
+                smallFonts,
+                bigRadii,
+            };
+        }
+        """)
+        assert pop_gate["inViewport"], f"[{lang_code}] telemetry popover out of viewport: {pop_gate}"
+        assert pop_gate["overflowX"] <= 1, f"[{lang_code}] telemetry popover overflowed: {pop_gate}"
+        assert pop_gate["rtt"] == "11 ms", f"[{lang_code}] unexpected initial RTT: {pop_gate}"
+        assert ":" in pop_gate["uptime"], f"[{lang_code}] missing uptime clock: {pop_gate}"
+        assert pop_gate["hasIps"] and pop_gate["hasVersion"] and pop_gate["hasOs"], f"[{lang_code}] missing telemetry fields: {pop_gate}"
+        assert pop_gate["jargon"] == [], f"[{lang_code}] telemetry jargon leaked: {pop_gate}"
+        assert pop_gate["smallFonts"] == [], f"[{lang_code}] telemetry fonts < 13px: {pop_gate}"
+        assert pop_gate["bigRadii"] == [], f"[{lang_code}] telemetry radii > 3px: {pop_gate}"
+
+        # Click active latency test button inside popover -> updates RTT to 7 ms
+        page.click("[data-peer-telemetry-ping='mac_1']")
+        page.wait_for_function("() => document.querySelector('[data-peer-telemetry-rtt]')?.innerText?.trim() === '7 ms'", timeout=5000)
+        # Switch peer tab inside popover -> shows second peer telemetry
+        page.click("[data-peer-telemetry-tab='lin_2']")
+        page.wait_for_function("() => document.querySelector('[data-peer-telemetry-rtt]')?.innerText?.trim() === '48 ms'", timeout=5000)
 
         # Test top-center incoming confirmation bar when modal closed
         page.evaluate("""
@@ -522,6 +587,7 @@ with sync_playwright() as p:
         assert final_calls["lanRequest"] == ["mac_lan_1"]
         assert any(u.get("permission") == "readonly" for u in final_calls["update"])
         assert final_calls["remove"] == ["peer_joined_1"]
+        assert "mac_1" in final_calls["ping"]
         assert errors == [], f"[{lang_code}] desktop runtime errors: {errors}"
         ctx.close()
 

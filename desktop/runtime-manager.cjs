@@ -8986,6 +8986,15 @@ class RuntimeManager extends EventEmitter {
     return { ok: true, deleted: true, deviceId };
   }
 
+  async pingPeer(payload = {}) {
+    const deviceId = String(payload?.deviceId || "").trim();
+    if (!deviceId) return { ok: false, error: "Missing deviceId." };
+    if (this._hasLivePeerBackend()) {
+      return await this._requestPeerBackend("POST", `/api/peers/${encodeURIComponent(deviceId)}/ping`, {});
+    }
+    return { ok: false, connected: false, error: "Peer transport requires an active connection." };
+  }
+
   async notifyActiveBackendReload() {
     if (this.phase !== "connected" || !this.sessionPort || !this.sessionSecret) {
       return false;

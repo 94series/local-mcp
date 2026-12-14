@@ -1,5 +1,6 @@
 import "./core/require-node24.js";
 import { createServer } from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAgentHub } from "./agents/hub.js";
@@ -36,22 +37,92 @@ const agentHub = createAgentHub({
   config,
 });
 
+function buildTransportPeerConfig(cred) {
+  if (!cred?.deviceId) return null;
+  if (!cred.outboundToken && !cred.hasInboundAuth) return null;
+  const ep = cred.endpoints || {};
+  const directLan = Array.isArray(ep.directLanAddresses) && ep.directLanAddresses.length > 0 ? ep.directLanAddresses : [];
+  const directV6 = Array.isArray(ep.directIpv6Addresses) && ep.directIpv6Addresses.length > 0 ? ep.directIpv6Addresses : [];
+  return {
+    deviceId: cred.deviceId,
+    peerToken: cred.outboundToken || "",
+    outboundToken: cred.outboundToken || "",
+    hasInboundAuth: Boolean(cred.hasInboundAuth),
+    relayUrl: ep.publicWsUrl || "",
+    publicUrl: ep.publicHttpUrl || "",
+    directPort: Number(ep.directPort || 0) || 0,
+    directIpv6Port: Number(ep.directIpv6Port || 0) || 0,
+    lanCandidates: directLan.length > 0 ? directLan : Array.isArray(ep.lanAddresses) ? ep.lanAddresses : [],
+    ipv6Candidates: directV6.length > 0 ? directV6 : Array.isArray(ep.ipv6Addresses) ? ep.ipv6Addresses : [],
+  };
+}
+
 const portProxy = createPortProxy({ config });
 const peerTransport = createPeerTransportManager({
   localDeviceId: config.state.deviceId,
   hubId: config.state.deviceId,
-  resolvePeer: (deviceId) => {
-    const cred = peerStore.getPeerCredentials(deviceId);
-    if (!cred?.outboundToken) return null;
+  directHost: String(process.env.LOCAL_MCP_PEER_DIRECT_HOST || "0.0.0.0"),
+  directPort: Number(process.env.LOCAL_MCP_PEER_DIRECT_PORT || 0) || 0,
+  udpPort: Number(process.env.LOCAL_MCP_PEER_UDP_PORT || 0) || 0,
+  ...(process.env.LOCAL_MCP_PEER_LAN_DISCOVERY_PORT !== undefined
+    ? { lanDiscoveryPort: Number(process.env.LOCAL_MCP_PEER_LAN_DISCOVERY_PORT || 0) || 0 }
+    : {}),
+  enableUdpPunch: process.env.LOCAL_MCP_PEER_DISABLE_UDP_PUNCH !== "1",
+  heartbeatIntervalMs: Number(process.env.LOCAL_MCP_PEER_HEARTBEAT_MS ?? 3000) || 3000,
+  resolvePeer: (deviceId) => buildTransportPeerConfig(peerStore.getPeerCredentials(deviceId)),
+  listInitialPeers: () =>
+    peerStore
+      .listPeers({ sanitize: false })
+      .map((p) => buildTransportPeerConfig(peerStore.getPeerCredentials(p.deviceId)))
+      .filter(Boolean),
+  verifyInboundToken: (expectedDeviceId, rawToken) => {
+    const verified = peerStore.verifyPeerToken(rawToken);
+    if (!verified || !verified.valid) return null;
+    if (expectedDeviceId && verified.deviceId !== expectedDeviceId) return null;
+    return verified;
+  },
+  getLocalMetadata: () => {
+    const plat = String(config.state.platform || process.platform);
+    const arch = String(process.arch || "");
+    const osName = plat === "darwin" ? "macOS" : plat === "win32" ? "Windows" : "Linux";
     return {
-      deviceId: cred.deviceId,
-      peerToken: cred.outboundToken,
-      relayUrl: cred.endpoints?.publicWsUrl || "",
-      publicUrl: cred.endpoints?.publicHttpUrl || "",
-      lanCandidates: cred.endpoints?.lanAddresses || [],
-      ipv6Candidates: cred.endpoints?.ipv6Addresses || [],
+      version: String(config.state.version || ""),
+      hostname: os.hostname(),
+      platform: plat,
+      arch,
+      osLabel: arch ? `${osName} (${arch})` : osName,
+      capabilities: config.getCapabilities ? config.getCapabilities() : null,
     };
   },
+});
+peerStore.setDirectEndpointsProvider(() => peerTransport.getLocalEndpoints());
+peerStore.onChange((ev) => {
+  if (!ev || !ev.deviceId) return;
+  if (ev.action === "remove") {
+    peerTransport.removePeer(ev.deviceId);
+    return;
+  }
+  if (ev.action === "upsert" || ev.action === "update") {
+    const cfg = buildTransportPeerConfig(peerStore.getPeerCredentials(ev.deviceId));
+    if (cfg) {
+      peerTransport.upsertPeer(cfg, { autoConnect: true });
+    }
+  }
+});
+const lastBroadcastPeerSig = new Map();
+peerTransport.onStateChange((deviceId, st) => {
+  const sig = `${Boolean(st?.connected)}:${st?.status || ""}:${st?.tier || ""}:${st?.routeMode || ""}`;
+  if (lastBroadcastPeerSig.get(deviceId) === sig) return;
+  lastBroadcastPeerSig.set(deviceId, sig);
+  uiRouter?.broadcastEvent?.({
+    type: "peer_link_state",
+    deviceId,
+    connected: Boolean(st?.connected),
+    tier: st?.tier || "",
+    routeMode: st?.routeMode || "",
+    rttMs: st?.rttMs ?? null,
+    time: new Date().toISOString(),
+  });
 });
 const peerGateway = createPeerMcpGateway({
   config,
@@ -127,11 +198,28 @@ uiRouter = createUiRouter({
     const states = peerTransport?.listPeerLinkStates?.() || {};
     for (const [id, st] of Object.entries(states)) {
       if (st?.connected) {
-        map.set(id, { online: true, directLan: st.tier === "lan" });
+        map.set(id, {
+          online: true,
+          directLan: st.tier === "lan" || st.routeMode === "direct",
+          transportMode: st.routeMode || (st.tier === "relay" ? "relay" : "direct"),
+          tier: st.tier || "",
+          rttMs: st.rttMs ?? null,
+          jitterMs: st.jitterMs ?? null,
+          bandwidthBps: st.bandwidthBps ?? 0,
+          rpcCount: st.rpcCount ?? 0,
+          remoteAddress: st.remoteAddress || "",
+          localAddress: st.localAddress || "",
+          connectedAt: st.connectedAt ?? null,
+          packetLossPct: st.packetLossPct ?? null,
+          version: st.version || "",
+          arch: st.arch || "",
+          osLabel: st.osLabel || "",
+        });
       }
     }
     return map;
   },
+  pingPeer: (deviceId) => peerTransport.pingPeer(deviceId, { timeoutMs: 3000, reconnectIfOffline: true }),
 });
 peerGateway.attach({ registry, uiRouter, transportAdapter: peerTransport, lanDiscovery });
 agentHub.setRoomService?.(uiRouter.roomService);
@@ -709,6 +797,7 @@ httpServer.on("error", (err) => {
 
 httpServer.listen(config.state.port, config.state.host, () => {
   console.log("LocalMCP ready.");
+  void peerTransport.start().catch(() => {});
   const warmTimer = setTimeout(() => {
     warmFastSearchIndex({
       artifactDir: config.state.artifactDir,

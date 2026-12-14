@@ -49,6 +49,7 @@ import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
 import { PeerManagerModal } from "./PeerManagerModal.jsx";
+import { PeerSignalBars, PeerTelemetryPopover } from "./PeerTelemetryPopover.jsx";
 import { GroupMeshModal } from "./GroupMeshModal.jsx";
 import {
   dispatchProtocolJoinRequest,
@@ -1916,6 +1917,10 @@ export default function App() {
   const [copySecurityOpen, setCopySecurityOpen] = useState(false);
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
   const [peerModalOpen, setPeerModalOpen] = useState(false);
+  const [peerTelemetryOpen, setPeerTelemetryOpen] = useState(false);
+  const [peerTriggerRect, setPeerTriggerRect] = useState(null);
+  const peerTriggerRef = useRef(null);
+  const peerTelemetryCloseTimerRef = useRef(null);
   const [groupMeshModalOpen, setGroupMeshModalOpen] = useState(false);
   const [groupMeshTab, setGroupMeshTab] = useState("ask");
   const [peersState, setPeersState] = useState({
@@ -1943,6 +1948,49 @@ export default function App() {
     } catch {
       return null;
     }
+  }, []);
+  const handlePingPeer = useCallback(
+    async (deviceId) => {
+      if (!api || !deviceId) return null;
+      try {
+        const res = await api.invoke("pingPeer", { deviceId });
+        await refreshPeersState();
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [refreshPeersState]
+  );
+  const openPeerTelemetry = useCallback(() => {
+    if (peerTelemetryCloseTimerRef.current) {
+      clearTimeout(peerTelemetryCloseTimerRef.current);
+      peerTelemetryCloseTimerRef.current = null;
+    }
+    const el = peerTriggerRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      setPeerTriggerRect({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+    }
+    setPeerTelemetryOpen(true);
+    void refreshPeersState();
+  }, [refreshPeersState]);
+  const scheduleClosePeerTelemetry = useCallback(() => {
+    if (peerTelemetryCloseTimerRef.current) {
+      clearTimeout(peerTelemetryCloseTimerRef.current);
+    }
+    peerTelemetryCloseTimerRef.current = setTimeout(() => {
+      peerTelemetryCloseTimerRef.current = null;
+      setPeerTelemetryOpen(false);
+    }, 140);
+  }, []);
+  useEffect(() => {
+    if (peerModalOpen) setPeerTelemetryOpen(false);
+  }, [peerModalOpen]);
+  useEffect(() => {
+    return () => {
+      if (peerTelemetryCloseTimerRef.current) clearTimeout(peerTelemetryCloseTimerRef.current);
+    };
   }, []);
   const [protocolJoinState, setProtocolJoinState] = useState(null);
   const [communityQrTab, setCommunityQrTab] = useState("wechat");
@@ -3664,6 +3712,10 @@ export default function App() {
                           const linkedPeers = Array.isArray(peersState?.peers) ? peersState.peers : [];
                           const onlinePeers = linkedPeers.filter((p) => p?.online || p?.status === "online");
                           const peerCopy = dCopy.peers || {};
+                          const bestOnlineRtt = onlinePeers.reduce((best, p) => {
+                            if (typeof p?.rttMs !== "number" || !Number.isFinite(p.rttMs)) return best;
+                            return best === null ? p.rttMs : Math.min(best, p.rttMs);
+                          }, null);
                           const label =
                             linkedPeers.length === 0
                               ? `+ ${peerCopy.triggerAdd || "Add Device"}`
@@ -3674,30 +3726,47 @@ export default function App() {
                                   String(linkedPeers.length)
                                 );
                           return (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              data-peer-manager-trigger="true"
-                              onClick={() => setPeerModalOpen(true)}
-                              className="h-8 w-[128px] shrink-0 justify-center gap-1.5 whitespace-nowrap bg-background/85 px-1.5 text-[13px] font-medium"
-                            >
-                              {linkedPeers.length === 0 ? (
-                                <MonitorSmartphone
-                                  size={ICON_SIZE.sm}
-                                  strokeWidth={ICON_STROKE}
-                                  className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`}
-                                />
-                              ) : (
-                                <span
-                                  aria-hidden="true"
-                                  className={`size-2 shrink-0 rounded-full ${
-                                    onlinePeers.length > 0 ? "bg-emerald-500" : "bg-amber-500"
-                                  }`}
-                                />
-                              )}
-                              <span className="truncate">{label}</span>
-                            </Button>
+                            <>
+                              <Button
+                                ref={peerTriggerRef}
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-peer-manager-trigger="true"
+                                onMouseEnter={linkedPeers.length > 0 && !peerModalOpen ? openPeerTelemetry : undefined}
+                                onMouseLeave={linkedPeers.length > 0 ? scheduleClosePeerTelemetry : undefined}
+                                onClick={() => {
+                                  setPeerTelemetryOpen(false);
+                                  setPeerModalOpen(true);
+                                }}
+                                className="h-8 w-[128px] shrink-0 justify-center gap-1.5 whitespace-nowrap bg-background/85 px-1.5 text-[13px] font-medium"
+                              >
+                                {linkedPeers.length === 0 ? (
+                                  <MonitorSmartphone
+                                    size={ICON_SIZE.sm}
+                                    strokeWidth={ICON_STROKE}
+                                    className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`}
+                                  />
+                                ) : (
+                                  <PeerSignalBars online={onlinePeers.length > 0} rttMs={bestOnlineRtt} />
+                                )}
+                                <span className="truncate">{label}</span>
+                              </Button>
+                              <PeerTelemetryPopover
+                                open={peerTelemetryOpen && !peerModalOpen && linkedPeers.length > 0}
+                                anchorRect={peerTriggerRect}
+                                peers={linkedPeers}
+                                selfEndpoints={peersState?.self?.endpoints || null}
+                                copy={peerCopy}
+                                onPingPeer={handlePingPeer}
+                                onOpenManager={() => {
+                                  setPeerTelemetryOpen(false);
+                                  setPeerModalOpen(true);
+                                }}
+                                onMouseEnter={openPeerTelemetry}
+                                onMouseLeave={scheduleClosePeerTelemetry}
+                              />
+                            </>
                           );
                         })()}
                       </div>
@@ -7365,6 +7434,7 @@ export default function App() {
           await refreshPeersState();
           return res;
         }}
+        onPingPeer={handlePingPeer}
       />
 
       <GroupMeshModal

@@ -33,15 +33,33 @@ export const DISCOVERY_TYPE_RES = 0x02;
 const DISCOVERY_REQ_BYTES = 55;
 const DISCOVERY_RES_HEADER_BYTES = 17;
 
+const cipherSupportCache = new Map();
+
+function canUseAeadCipher(name) {
+  const key = String(name || "").toLowerCase();
+  if (!key) return false;
+  if (cipherSupportCache.has(key)) return cipherSupportCache.get(key);
+  let ok = false;
+  try {
+    const testCipher = createCipheriv(key, Buffer.alloc(32), Buffer.alloc(12), { authTagLength: UDP_AUTH_TAG_BYTES });
+    testCipher.final();
+    ok = true;
+  } catch {
+    ok = false;
+  }
+  cipherSupportCache.set(key, ok);
+  return ok;
+}
+
 /**
- * Select the strongest supported Node.js AEAD cipher for UDP peer packets.
+ * Select a universally supported AEAD cipher (preferring AES-256-GCM for Electron BoringSSL + Node OpenSSL interop).
  */
-export function selectAeadCipher(preferred = "chacha20-poly1305") {
+export function selectAeadCipher(preferred = "aes-256-gcm") {
   const supported = new Set(getCiphers().map((c) => c.toLowerCase()));
   const pref = String(preferred || "").toLowerCase();
-  if (pref && supported.has(pref)) return pref;
-  if (supported.has("chacha20-poly1305")) return "chacha20-poly1305";
-  if (supported.has("aes-256-gcm")) return "aes-256-gcm";
+  for (const cand of [pref, "aes-256-gcm", "chacha20-poly1305"]) {
+    if (cand && supported.has(cand) && canUseAeadCipher(cand)) return cand;
+  }
   throw new Error("No supported AEAD cipher available in Node crypto");
 }
 

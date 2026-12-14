@@ -981,7 +981,6 @@ test("5~10 min router reboot capped backoff (1s->2s->4s->8s->15s->15~20s) and in
 
 test("src/server.js exposes /api/peers/ws upgrade endpoint and drops unauthorized clients cleanly", async (t) => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "lmcp-p3-srv-"));
-  t.after(() => rm(tmpDir, { recursive: true, force: true }));
 
   const probe = net.createServer();
   await new Promise((r) => probe.listen(0, "127.0.0.1", r));
@@ -997,23 +996,40 @@ test("src/server.js exposes /api/peers/ws upgrade endpoint and drops unauthorize
       CONNECTION_MODE: "local",
       LOCALMCP_RUNTIME_DIR: tmpDir,
       LOCAL_CONTROL_ROOTS: tmpDir,
+      LOCAL_MCP_PEER_DIRECT_PORT: "0",
+      LOCAL_MCP_PEER_UDP_PORT: "0",
+      LOCAL_MCP_PEER_LAN_DISCOVERY_PORT: "0",
+      LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1",
+      APPDATA: tmpDir,
+      HOME: tmpDir,
+      USERPROFILE: tmpDir,
     },
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  child.stdout?.resume();
+  child.stderr?.resume();
 
   t.after(async () => {
-    try { child.kill("SIGTERM"); } catch {}
-    await new Promise((resolve) => {
-      const tmr = setTimeout(() => {
-        try { child.kill("SIGKILL"); } catch {}
-        resolve();
-      }, 2000);
-      child.once("exit", () => {
-        clearTimeout(tmr);
-        resolve();
+    if (child.exitCode === null && !child.killed) {
+      try { child.kill("SIGTERM"); } catch {}
+    }
+    if (child.exitCode === null) {
+      await new Promise((resolve) => {
+        const tmr = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch {}
+          resolve();
+        }, 2000);
+        tmr.unref?.();
+        child.once("exit", () => {
+          clearTimeout(tmr);
+          resolve();
+        });
       });
-    });
+    }
+    try { child.stdout?.destroy(); } catch {}
+    try { child.stderr?.destroy(); } catch {}
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }).catch(() => {});
   });
 
   await waitForCondition(async () => {

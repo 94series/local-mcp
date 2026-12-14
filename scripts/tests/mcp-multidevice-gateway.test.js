@@ -24,8 +24,15 @@ import {
   isUiRequestAllowedInReadonly,
   parseAgentTargetDevicePrefix,
 } from "../../src/peers/mcp-gateway.js";
-import { createPeerStore, generatePeerToken } from "../../src/peers/store.js";
-import { createPeerTransportManager } from "../../src/peers/transport.js";
+import {
+  collectLocalNetworkCandidates as collectStoreNetworkCandidates,
+  createPeerStore,
+  generatePeerToken,
+} from "../../src/peers/store.js";
+import {
+  collectLocalNetworkCandidates as collectTransportNetworkCandidates,
+  createPeerTransportManager,
+} from "../../src/peers/transport.js";
 import { createToolRegistry } from "../../src/tools/registry.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { root, temporary } from "./backend-test-helpers.mjs";
@@ -726,7 +733,7 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
     await callMcpA("tools/call", { name: "read_file", arguments: { device: "mac-b", path: "remote-b.txt" } })
   ).result;
   assert.equal(droppedRes.isError, true);
-  assert.equal(droppedRes.structuredContent.code, "PEER_OFFLINE");
+  assert.ok(["PEER_OFFLINE", "PEER_RECONNECTING"].includes(droppedRes.structuredContent.code));
   // Local MCP connection stays healthy right after remote failure
   const localAfterDrop = (
     await callMcpA("tools/call", { name: "read_file", arguments: { path: "local-a.txt" } })
@@ -1149,4 +1156,232 @@ test("real createPeerStore + PeerTransportManager live tunnel routes MCP RPC, Ra
   });
   assert.equal(uiReconnectRes.status, 503);
   assert.equal((await uiReconnectRes.json()).code, "PEER_RECONNECTING");
+});
+
+test("dual isolated real server.js instances auto-connect via directional direct LAN WS, stay online with discovery closed, filter TUN IPs, and survive abrupt WS proxy disconnects", async (t) => {
+  // 1. TUN fake-IP (198.18.0.0/15) & link-local filtering + physical NIC priority
+  const fakeIfaces = () => ({
+    "Meta TUN": [{ address: "198.18.0.1", netmask: "255.254.0.0", family: "IPv4", internal: false }],
+    "vEthernet (WSL)": [{ address: "172.23.96.1", netmask: "255.255.240.0", family: "IPv4", internal: false }],
+    "Wi-Fi": [{ address: "192.168.18.6", netmask: "255.255.255.0", family: "IPv4", internal: false }],
+    "LinkLocal": [{ address: "169.254.10.2", netmask: "255.255.0.0", family: "IPv4", internal: false }],
+  });
+  const storeNet = collectStoreNetworkCandidates({ port: 24892, interfacesFn: fakeIfaces });
+  assert.deepEqual(storeNet.lanAddresses, ["192.168.18.6:24892", "172.23.96.1:24892"]);
+  const trNet = collectTransportNetworkCandidates({ directPort: 45123, networkInterfacesFn: fakeIfaces });
+  assert.deepEqual(trNet.lanIps, ["192.168.18.6", "172.23.96.1"]);
+
+  // 2. Public HTTPS HTTP-only fallback reports transportMode='relay' honestly (never 'direct')
+  const tmpCfgDir = await temporary(t);
+  const cfgHonest = createRuntimeConfig({
+    cwd: tmpCfgDir,
+    env: { SECRET_KEY: "honest-sec", CONNECTION_MODE: "tunnel", LOCALMCP_INSTANCE_ID: "honest-inst" },
+  });
+  const storeHonest = createPeerStore({ config: cfgHonest, artifactDir: path.join(tmpCfgDir, ".mcp-artifacts") });
+  storeHonest.upsertPeer({
+    deviceId: "mac_relayonly01",
+    alias: "RemoteMac",
+    hostname: "remote-mac.local",
+    platform: "darwin",
+    permission: "full",
+    peerToken: generatePeerToken(),
+    outboundToken: generatePeerToken(),
+    endpoints: { publicHttpUrl: "https://mcp-remote.example.com", publicWsUrl: "wss://mcp-remote.example.com" },
+  });
+  const gwHonest = createPeerMcpGateway({
+    config: cfgHonest,
+    auth: createAuthService({ config: cfgHonest, peerStore: storeHonest }),
+    peerStore: storeHonest,
+  });
+  assert.equal(gwHonest.listPeers()[0].transportMode, "relay");
+  gwHonest.close();
+
+  // 3. Two fresh isolated real src/server.js instances with asymmetric invite/join pairing
+  const dirA = await temporary(t);
+  const dirB = await temporary(t);
+  await writeFile(path.join(dirA, "from-a.txt"), "alpha-payload", "utf8");
+  await writeFile(path.join(dirB, "from-b.txt"), "beta-payload", "utf8");
+
+  const portA = await pickFreePort();
+  const portB = await pickFreePort();
+  const secretA = `iso-sec-a-${randomUUID()}`;
+  const secretB = `iso-sec-b-${randomUUID()}`;
+
+  const mkEnv = (port, secret, dir, id, name) => ({
+    PORT: String(port),
+    HOST: "127.0.0.1",
+    SECRET_KEY: secret,
+    CONNECTION_MODE: "tunnel",
+    PUBLIC_MCP_URL: `http://127.0.0.1:${port}/mcp`,
+    LOCALMCP_INSTANCE_ID: id,
+    LOCALMCP_RUNTIME_DIR: dir,
+    LOCALMCP_UI_DB_PATH: path.join(dir, "ui.sqlite"),
+    LOCAL_MCP_PEER_DIRECT_PORT: "0",
+    LOCAL_MCP_PEER_UDP_PORT: "0",
+    LOCAL_MCP_PEER_LAN_DISCOVERY_PORT: "0",
+    LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1",
+    HOME: dir,
+    USERPROFILE: dir,
+    APPDATA: dir,
+    LOCAL_CONTROL_ROOTS: dir,
+    ALLOW_WRITES: "1",
+    ALLOW_SHELL: "1",
+    ALLOW_AGENTS: "1",
+    MCP_SERVER_NAME: name,
+  });
+
+  const srvA = spawnNodeServer(path.join(root, "src", "server.js"), mkEnv(portA, secretA, dirA, "iso-a", "IsoWinA"), dirA);
+  const srvB = spawnNodeServer(path.join(root, "src", "server.js"), mkEnv(portB, secretB, dirB, "iso-b", "IsoMacB"), dirB);
+  const originA = `http://127.0.0.1:${portA}`;
+  const originB = `http://127.0.0.1:${portB}`;
+
+  t.after(async () => {
+    await srvA.stop();
+    await srvB.stop();
+  });
+
+  const waitHealth = async (origin, srv) => {
+    const deadline = Date.now() + 12_000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${origin}/health`);
+        if (r.ok) return await r.json();
+      } catch {}
+      await delay(80);
+    }
+    throw new Error(`Server ${origin} did not become ready. Logs:\n${srv.getLogs()}`);
+  };
+  const [healthA, healthB] = await Promise.all([waitHealth(originA, srvA), waitHealth(originB, srvB)]);
+
+  // Wait briefly for peerTransport.start() to bind directPort on both servers
+  const waitDirectPort = async (origin, secret) => {
+    const deadline = Date.now() + 6_000;
+    while (Date.now() < deadline) {
+      const r = await fetch(`${origin}/api/peers`, { headers: { "x-secret-key": secret } });
+      const j = await r.json();
+      if (j.self?.endpoints?.directPort > 0) return j.self.endpoints;
+      await delay(60);
+    }
+    throw new Error(`directPort did not start on ${origin}`);
+  };
+  const [epA, epB] = await Promise.all([waitDirectPort(originA, secretA), waitDirectPort(originB, secretB)]);
+  assert.ok(epA.directPort > 0);
+  assert.ok(epB.directPort > 0);
+
+  // Pair A -> B using real asymmetric invite/join flow (tokens on A and B are distinct)
+  const invRes = await fetch(`${originB}/api/peers/invite`, {
+    method: "POST",
+    headers: { "x-secret-key": secretB, "content-type": "application/json" },
+    body: JSON.stringify({ permission: "full" }),
+  });
+  assert.equal(invRes.status, 200);
+  const invJson = await invRes.json();
+
+  const joinRes = await fetch(`${originA}/api/peers/join`, {
+    method: "POST",
+    headers: { "x-secret-key": secretA, "content-type": "application/json" },
+    body: JSON.stringify({ uri: invJson.uri, targetOrigin: originB, permission: "full" }),
+  });
+  assert.equal(joinRes.status, 200);
+
+  // Wait for BOTH servers to auto-connect live peerTransport with discovery CLOSED
+  const waitLivePeer = async (origin, secret, targetId) => {
+    const deadline = Date.now() + 8_000;
+    let last = null;
+    while (Date.now() < deadline) {
+      const r = await fetch(`${origin}/api/peers`, { headers: { "x-secret-key": secret } });
+      const j = await r.json();
+      const p = (j.peers || []).find((item) => item.deviceId === targetId);
+      last = { discoveryActive: j.discovery?.active, peer: p };
+      if (p?.online && p?.transportMode === "direct") return last;
+      await delay(80);
+    }
+    throw new Error(`Peer ${targetId} did not become live direct on ${origin}: ${JSON.stringify(last)}`);
+  };
+
+  const [liveOnA, liveOnB] = await Promise.all([
+    waitLivePeer(originA, secretA, healthB.deviceId),
+    waitLivePeer(originB, secretB, healthA.deviceId),
+  ]);
+  assert.equal(liveOnA.discoveryActive, false);
+  assert.equal(liveOnA.peer.online, true);
+  assert.equal(liveOnA.peer.directLan, true);
+  assert.equal(liveOnA.peer.transportMode, "direct");
+  assert.equal(liveOnB.discoveryActive, false);
+  assert.equal(liveOnB.peer.online, true);
+  assert.equal(liveOnB.peer.directLan, true);
+  assert.equal(liveOnB.peer.transportMode, "direct");
+
+  const callMcp = async (origin, secret, name, args) => {
+    const res = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "x-secret-key": secret,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: randomUUID(), method: "tools/call", params: { name, arguments: args } }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    return body.result;
+  };
+
+  // Bidirectional MCP calls + metadata version/capabilities propagation
+  const infoA = (await callMcp(originA, secretA, "localmcp_info", { device: "list" })).structuredContent;
+  assert.equal(infoA.devices[0].online, true);
+  assert.equal(infoA.devices[0].transportMode, "direct");
+  assert.equal(infoA.devices[0].tier, "lan");
+  assert.ok(infoA.devices[0].version, "remote version should be populated from hello handshake");
+  assert.ok(infoA.devices[0].capabilities, "remote capabilities should be populated from hello handshake");
+
+  const [readAB, readBA] = await Promise.all([
+    callMcp(originA, secretA, "read_file", { device: healthB.deviceId, path: "from-b.txt" }),
+    callMcp(originB, secretB, "read_file", { device: healthA.deviceId, path: "from-a.txt" }),
+  ]);
+  assert.equal(readAB.structuredContent.content, "beta-payload");
+  assert.equal(readBA.structuredContent.content, "alpha-payload");
+
+  // 4-way concurrent MCP calls succeed fast over live LAN direct link
+  const tConc = Date.now();
+  const concResults = await Promise.all([1, 2, 3, 4].map(() =>
+    callMcp(originA, secretA, "computer_status", { device: healthB.deviceId })
+  ));
+  for (const r of concResults) {
+    assert.equal(r.isError, undefined);
+    assert.equal(r.structuredContent.deviceId, healthB.deviceId);
+  }
+  assert.ok(Date.now() - tConc < 5000, "4-way LAN direct concurrency should finish well under 5s");
+
+  // Abrupt WS proxy disconnect does NOT crash either server
+  const ws = await createTestWsClient(`ws://127.0.0.1:${portA}/api/peers/${healthB.deviceId}/ui/ws`, {
+    "x-secret-key": secretA,
+  });
+  const firstMsg = await ws.nextJson();
+  assert.equal(firstMsg.type, "connected");
+  ws.close();
+  await delay(250);
+
+  const afterWsA = await callMcp(originA, secretA, "computer_status", { device: healthB.deviceId });
+  assert.equal(afterWsA.structuredContent.deviceId, healthB.deviceId);
+
+  // Active UU-Remote-style telemetry probe: POST /api/peers/:deviceId/ping returns live RTT, IPs, uptime, version, OS
+  const pingRes = await fetch(`${originA}/api/peers/${encodeURIComponent(healthB.deviceId)}/ping`, {
+    method: "POST",
+    headers: { "x-secret-key": secretA },
+  });
+  assert.equal(pingRes.status, 200);
+  const pingJson = await pingRes.json();
+  assert.equal(pingJson.ok, true);
+  assert.equal(pingJson.connected, true);
+  assert.equal(typeof pingJson.rttMs, "number");
+  assert.ok(pingJson.rttMs >= 1 && pingJson.rttMs < 2000);
+  assert.equal(pingJson.peer.tier, "lan");
+  assert.equal(pingJson.peer.transportMode, "direct");
+  assert.ok(pingJson.peer.remoteAddress);
+  assert.ok(pingJson.peer.localAddress);
+  assert.ok(pingJson.peer.connectedAt > 0);
+  assert.equal(pingJson.peer.packetLossPct, 0);
+  assert.ok(pingJson.peer.version);
+  assert.ok(pingJson.peer.osLabel);
 });

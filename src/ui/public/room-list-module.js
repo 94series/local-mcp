@@ -30,22 +30,26 @@ export function renderRoomScopeBarMarkup({ scope = "all", roomCount = 0, copy = 
           )
           .join("")}
       </div>
-      <div class="room-scope-actions">
-        <button
-          type="button"
-          class="btn btn-compact room-scope-act-btn"
-          data-action="room-open-create-modal"
-          title="${esc(c.createRoomTitle || "New Collab Room")}"
-          aria-label="${esc(c.createRoomTitle || "New Collab Room")}"
-        >${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
-        <button
-          type="button"
-          class="btn btn-ghost btn-compact room-scope-act-btn"
-          data-action="room-open-templates-modal"
-          title="${esc(c.templatesTitle || "Bot Templates")}"
-          aria-label="${esc(c.templatesTitle || "Bot Templates")}"
-        >${icons.layers || ""}<span>${esc(c.templatesBtn || "Templates")}</span></button>
-      </div>
+      ${
+        scope === "groups"
+          ? `<div class="room-scope-actions">
+              <button
+                type="button"
+                class="btn btn-compact room-scope-act-btn"
+                data-action="room-open-create-modal"
+                title="${esc(c.createRoomTitle || "New Collab Room")}"
+                aria-label="${esc(c.createRoomTitle || "New Collab Room")}"
+              >${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-compact room-scope-act-btn"
+                data-action="room-open-templates-modal"
+                title="${esc(c.templatesTitle || "Bot Templates")}"
+                aria-label="${esc(c.templatesTitle || "Bot Templates")}"
+              >${icons.layers || ""}<span>${esc(c.templatesBtn || "Templates")}</span></button>
+            </div>`
+          : ""
+      }
     </div>
   `;
 }

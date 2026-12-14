@@ -411,6 +411,7 @@ export function createUiRouter({
   lanDiscovery: providedLanDiscovery = null,
   peersRouter: providedPeersRouter = null,
   getPeerPresence = null,
+  pingPeer = null,
   webrtc = {},
   now = () => Date.now(),
   resolvePeerCredential = null,
@@ -1398,6 +1399,7 @@ export function createUiRouter({
       isOwnerAuthenticated: isOwnerUiAuthenticated,
       broadcastUiEvent: (ev) => broadcastLiveEvent(ev),
       getPeerPresence,
+      pingPeer,
     });
 
   const roomService =

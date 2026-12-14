@@ -837,6 +837,10 @@ button {
   cursor: pointer;
 }
 
+.search-clear[hidden] {
+  display: none;
+}
+
 /* Searchable Filter Comboboxes (Engine & Project) */
 .filter-combo-row {
   display: flex;
@@ -8818,12 +8822,26 @@ html:not(.dark) .wb-image-checker {
   background: var(--bg);
 }
 
+.peer-device-row.is-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+
+.peer-device-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 .peer-device-main {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
-  flex: 1 1 180px;
+  flex: 1 1 160px;
 }
 
 .peer-device-alias {
@@ -8841,6 +8859,34 @@ html:not(.dark) .wb-image-checker {
   gap: 6px;
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+.peer-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.peer-rtt-text,
+.device-switcher-rtt {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ok, #10b981);
+}
+
+.peer-device-meta {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peer-remove-icon-btn:hover {
+  color: var(--danger, #ef4444);
 }
 
 .peer-perm-seg {
@@ -9874,19 +9920,7 @@ html:not(.dark) .wb-image-checker {
   }
 
   .session-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    border: 1px solid var(--border-strong);
-    border-radius: 3px;
-    background: var(--elevated);
-    color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 13px;
-    font-weight: 700;
-    flex-shrink: 0;
+    display: none;
   }
 
   .room-avatar-grid {

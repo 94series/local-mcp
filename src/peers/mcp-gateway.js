@@ -568,6 +568,28 @@ function buildPeerEndpointBase(peer) {
   return "";
 }
 
+function isLocalOrLanHttpUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return false;
+  try {
+    const u = new URL(clean);
+    const host = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local")) {
+      return true;
+    }
+    const parts = host.split(".").map(Number);
+    if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      if (parts[0] === 10) return true;
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+      if (parts[0] === 192 && parts[1] === 168) return true;
+      if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function buildPeerAuthHeaders(peer, selfDeviceId = "") {
   const headers = {};
   const explicitSecretKey = String(peer?.secretKey || "").trim();
@@ -834,13 +856,23 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
       keepaliveMs: 25_000,
       extraHeaders: { "X-LocalMCP-Peer-Device": String(peer.deviceId || "") },
       onText(text) {
-        if (!upSocket.destroyed && upSocket.writable) {
-          upSocket.write(encodeClientWsFrame(0x1, Buffer.from(text, "utf8")));
+        try {
+          if (!upSocket.destroyed && upSocket.writable) {
+            upSocket.write(encodeClientWsFrame(0x1, Buffer.from(text, "utf8")));
+          }
+        } catch {
+          untrack();
+          cleanup();
         }
       },
       onBinary(buf) {
-        if (!upSocket.destroyed && upSocket.writable) {
-          upSocket.write(encodeClientWsFrame(0x2, buf));
+        try {
+          if (!upSocket.destroyed && upSocket.writable) {
+            upSocket.write(encodeClientWsFrame(0x2, buf));
+          }
+        } catch {
+          untrack();
+          cleanup();
         }
       },
       onClose() {
@@ -862,19 +894,33 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
 
     const parser = createClientWsFrameParser({
       onText(text) {
-        clientWs.sendText(text);
+        try {
+          if (!clientWs.closed) clientWs.sendText(text);
+        } catch {
+          untrack();
+          cleanup();
+        }
       },
       onBinary(buf) {
-        clientWs.sendFrame(0x2, buf);
+        try {
+          if (!clientWs.closed) clientWs.sendFrame(0x2, buf);
+        } catch {
+          untrack();
+          cleanup();
+        }
       },
       onPing(payload) {
-        if (!upSocket.destroyed && upSocket.writable) {
-          upSocket.write(encodeClientWsFrame(0xA, payload));
-        }
+        try {
+          if (!upSocket.destroyed && upSocket.writable) {
+            upSocket.write(encodeClientWsFrame(0xA, payload));
+          }
+        } catch {}
       },
       onClose(code) {
         untrack();
-        clientWs.close(code || 1000);
+        try {
+          if (!clientWs.closed) clientWs.close(code || 1000);
+        } catch {}
         try {
           upSocket.destroy();
         } catch {}
@@ -882,16 +928,33 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
     });
 
     if (upConn.leftover && upConn.leftover.length > 0) {
-      parser.push(upConn.leftover);
+      try {
+        parser.push(upConn.leftover);
+      } catch {
+        untrack();
+        cleanup();
+        return true;
+      }
     }
-    upSocket.on("data", (chunk) => parser.push(chunk));
+    upSocket.on("data", (chunk) => {
+      try {
+        parser.push(chunk);
+      } catch {
+        untrack();
+        cleanup();
+      }
+    });
     upSocket.on("close", () => {
       untrack();
-      clientWs.close(1001, "peer_closed");
+      try {
+        if (!clientWs.closed) clientWs.close(1001, "peer_closed");
+      } catch {}
     });
     upSocket.on("error", () => {
       untrack();
-      clientWs.close(1006, "peer_error");
+      try {
+        if (!clientWs.closed) clientWs.close(1006, "peer_error");
+      } catch {}
     });
     return true;
   }
@@ -1062,6 +1125,10 @@ export function createPeerMcpGateway({
         tier: st.tier || "",
         rttMs: st.rttMs ?? null,
         lastOnlineAt: st.lastConnectedAt || null,
+        ...(st.version ? { version: st.version } : {}),
+        ...(st.hostname ? { hostname: st.hostname } : {}),
+        ...(st.platform ? { platform: st.platform } : {}),
+        ...(st.capabilities ? { capabilities: st.capabilities } : {}),
       };
     }
     if (typeof t.getPeerStatus === "function") return t.getPeerStatus(deviceId);
@@ -1113,7 +1180,8 @@ export function createPeerMcpGateway({
 
     let online = false;
     let status = "offline";
-    if (live) {
+    const liveHasEverConnected = Boolean(live && (live.connected || live.lastOnlineAt));
+    if (live && (live.connected || !httpBase || liveHasEverConnected)) {
       const liveStatus = String(live.status || "").trim().toLowerCase();
       online = typeof live.online === "boolean" ? live.online : Boolean(live.connected);
       if (online) status = "online";
@@ -1140,9 +1208,7 @@ export function createPeerMcpGateway({
     }
 
     const rawMode = String(
-      live?.transportMode ||
-        live?.mode ||
-        live?.connectionType ||
+      (live && (live.connected || !httpBase || liveHasEverConnected) ? live?.transportMode || live?.mode || live?.connectionType : "") ||
         (presence?.directLan ? "direct" : "") ||
         raw.transportMode ||
         raw.mode ||
@@ -1157,10 +1223,10 @@ export function createPeerMcpGateway({
         transportMode = "direct";
       } else if (rawMode === "relay" || rawMode === "tunnel" || rawMode === "ws") {
         transportMode = "relay";
-      } else if (Array.isArray(raw.endpoints?.lanAddresses) && raw.endpoints.lanAddresses.length > 0 && !raw.endpoints?.publicHttpUrl && !raw.endpoints?.publicWsUrl) {
-        transportMode = "direct";
+      } else if (httpBase) {
+        transportMode = isLocalOrLanHttpUrl(httpBase) ? "direct" : "relay";
       } else {
-        transportMode = httpBase ? "direct" : "relay";
+        transportMode = "relay";
       }
     } else if (rawMode === "direct" || rawMode === "relay") {
       transportMode = rawMode;
@@ -1424,7 +1490,9 @@ export function createPeerMcpGateway({
       }
       if (typeof t.sendRpc === "function") {
         const live = getTransportPeerState(peer.deviceId);
-        if (live || !buildPeerEndpointBase(rawPeer)) {
+        const hasHttpFallback = Boolean(buildPeerEndpointBase(rawPeer));
+        const mustUseTransport = Boolean(live?.connected) || !hasHttpFallback || Boolean(live && live.lastOnlineAt);
+        if (mustUseTransport) {
           if (live && !live.connected) {
             const offErr = new Error(`Peer '${peer.deviceId}' is currently ${live.status || "reconnecting"}.`);
             offErr.code = live.status === "reconnecting" ? "PEER_RECONNECTING" : "PEER_OFFLINE";

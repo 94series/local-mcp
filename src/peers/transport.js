@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import dgram from "node:dgram";
 import { EventEmitter } from "node:events";
 import { createServer as createHttpServer } from "node:http";
@@ -18,6 +18,7 @@ import {
   decodeLanDiscoveryResponse,
   encodeLanDiscoveryQuery,
   encodeLanDiscoveryResponse,
+  selectAeadCipher,
   verifyLanDiscoveryQuery,
 } from "./hole-punch.js";
 import { DEFAULT_STUN_SERVERS, discoverPublicEndpoints } from "./stun.js";
@@ -48,6 +49,17 @@ function safeStrEqual(a, b) {
   const right = Buffer.from(String(b ?? ""), "utf8");
   if (left.length !== right.length) return false;
   return timingSafeEqual(left, right);
+}
+
+function cleanIpAddr(raw) {
+  return String(raw || "").trim().replace(/^::ffff:/i, "");
+}
+
+function computeMedian(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const nums = values.filter((n) => typeof n === "number" && Number.isFinite(n)).sort((a, b) => a - b);
+  if (nums.length === 0) return null;
+  return nums[Math.floor((nums.length - 1) / 2)];
 }
 
 /**
@@ -113,6 +125,29 @@ function computeIpv4Broadcast(ip, netmask) {
   return intToIpv4((ipInt | (~maskInt >>> 0)) >>> 0);
 }
 
+function isExcludedTunnelOrReservedIpv4(ip) {
+  const parts = String(ip || "").split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  if (parts[0] === 0 || parts[0] >= 224) return true;
+  if (parts[0] === 169 && parts[1] === 254) return true;
+  if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
+  return false;
+}
+
+function isVirtualBridgeInterfaceName(name) {
+  return /(?:vethernet|wsl|hyper-v|default switch|docker|br-|virbr|vmnet|vboxnet|clash|mihomo|sing-box|nekobox|flclash|meta\b|tun\d*|utun)/i.test(
+    String(name || "")
+  );
+}
+
+function deriveDirectionalSessionSecret(tokenA, tokenB) {
+  const a = String(tokenA || "").trim();
+  const b = String(tokenB || "").trim();
+  if (!a || !b) return a || b || "";
+  const pair = a <= b ? `${a}|${b}` : `${b}|${a}`;
+  return createHash("sha256").update(`localmcp-peer-session-v1:${pair}`).digest("hex");
+}
+
 /**
  * Enumerate active non-internal LAN IPv4 and Global Unicast IPv6 interface candidates.
  */
@@ -127,29 +162,38 @@ export function collectLocalNetworkCandidates({
   } catch {
     ifaces = {};
   }
-  const lanIps = [];
+  const primaryLanIps = [];
+  const virtualLanIps = [];
   const ipv6Addrs = [];
   const broadcasts = new Set();
   const fpParts = [];
 
   for (const [name, entries] of Object.entries(ifaces)) {
     if (!Array.isArray(entries)) continue;
+    const virtualIface = isVirtualBridgeInterfaceName(name);
     for (const entry of entries) {
       if (!entry || entry.internal) continue;
       const family = String(entry.family || "");
       const addr = String(entry.address || "").split("%")[0].trim();
       if (!addr) continue;
       if (family === "IPv4" || family === "4") {
-        if (!lanIps.includes(addr)) lanIps.push(addr);
+        if (isExcludedTunnelOrReservedIpv4(addr)) continue;
+        const targetList = virtualIface ? virtualLanIps : primaryLanIps;
+        if (!primaryLanIps.includes(addr) && !virtualLanIps.includes(addr)) {
+          targetList.push(addr);
+        }
         fpParts.push(`${name}:4:${addr}`);
-        const bcast = computeIpv4Broadcast(addr, entry.netmask);
-        if (bcast) broadcasts.add(bcast);
+        if (!virtualIface) {
+          const bcast = computeIpv4Broadcast(addr, entry.netmask);
+          if (bcast) broadcasts.add(bcast);
+        }
       } else if ((family === "IPv6" || family === "6") && isGlobalUnicastIpv6(addr)) {
         if (!ipv6Addrs.includes(addr)) ipv6Addrs.push(addr);
         fpParts.push(`${name}:6:${addr}`);
       }
     }
   }
+  const lanIps = [...primaryLanIps, ...virtualLanIps];
   if (lanIps.length > 0) {
     broadcasts.add("255.255.255.255");
   }
@@ -509,6 +553,8 @@ export class PeerTransportManager extends EventEmitter {
     this.hubId = String(options.hubId || this.localDeviceId).trim();
     this.resolvePeerFn = typeof options.resolvePeer === "function" ? options.resolvePeer : null;
     this.listInitialPeersFn = typeof options.listInitialPeers === "function" ? options.listInitialPeers : null;
+    this.verifyInboundTokenFn = typeof options.verifyInboundToken === "function" ? options.verifyInboundToken : null;
+    this.getLocalMetadataFn = typeof options.getLocalMetadata === "function" ? options.getLocalMetadata : null;
 
     this.directHost = String(options.directHost || "0.0.0.0");
     this.requestedDirectPort = Number(options.directPort ?? 0) || 0;
@@ -536,6 +582,7 @@ export class PeerTransportManager extends EventEmitter {
     this.udpPunchTimeoutMs = Math.max(200, Number(options.udpPunchTimeoutMs ?? 3000));
     this.authTimeoutMs = Math.max(200, Number(options.authTimeoutMs ?? 3000));
     this.wsKeepaliveMs = Math.max(0, Number(options.wsKeepaliveMs ?? 25_000));
+    this.heartbeatIntervalMs = Math.max(0, Number(options.heartbeatIntervalMs ?? 0));
     this.relayStandbyKeepaliveMs = Math.max(5_000, Number(options.relayStandbyKeepaliveMs ?? 60_000));
     this.relayStandbyMode = options.relayStandbyMode === "ondemand" ? "ondemand" : "lowfreq";
     this.udpKeepaliveMs = Math.max(0, Number(options.udpKeepaliveMs ?? 15_000));
@@ -545,7 +592,7 @@ export class PeerTransportManager extends EventEmitter {
     this.backoffCapMaxMs = Number(options.backoffCapMaxMs ?? DEFAULT_BACKOFF_CAP_MAX_MS);
     this.randomFn = typeof options.randomFn === "function" ? options.randomFn : Math.random;
     this.rejectUnauthorizedTls = options.rejectUnauthorizedTls !== false;
-    this.cipher = options.cipher || "chacha20-poly1305";
+    this.cipher = selectAeadCipher(options.cipher || "aes-256-gcm");
     this.localIpv6Overrides = Array.isArray(options.localIpv6Overrides) ? options.localIpv6Overrides : null;
 
     this.directPort = 0;
@@ -563,6 +610,7 @@ export class PeerTransportManager extends EventEmitter {
     this.closed = false;
     this._startPromise = null;
     this._lastNicFingerprint = null;
+    this._cachedLocalNic = { at: 0, snap: null };
     this._cachedStun = { at: 0, result: null };
 
     this.peers = new Map();
@@ -573,7 +621,19 @@ export class PeerTransportManager extends EventEmitter {
     this.drainTimers = new Set();
   }
 
-  _getLocalCandidates() {
+  _getLocalCandidates({ force = false } = {}) {
+    const canCache = this.networkInterfacesFn === os.networkInterfaces;
+    const now = Date.now();
+    if (
+      canCache &&
+      !force &&
+      this._cachedLocalNic.snap &&
+      now - this._cachedLocalNic.at < 2000 &&
+      this._cachedLocalNic.directPort === this.directPort &&
+      this._cachedLocalNic.directIpv6Port === this.directIpv6Port
+    ) {
+      return this._cachedLocalNic.snap;
+    }
     const snap = collectLocalNetworkCandidates({
       networkInterfacesFn: this.networkInterfacesFn,
       directPort: this.directPort,
@@ -584,6 +644,14 @@ export class PeerTransportManager extends EventEmitter {
       snap.ipv6Candidates = this.directIpv6Port > 0
         ? this.localIpv6Overrides.map((ip) => ({ ip, port: this.directIpv6Port }))
         : [];
+    }
+    if (canCache) {
+      this._cachedLocalNic = {
+        at: now,
+        snap,
+        directPort: this.directPort,
+        directIpv6Port: this.directIpv6Port,
+      };
     }
     return snap;
   }
@@ -739,22 +807,43 @@ export class PeerTransportManager extends EventEmitter {
     if (local) return local.config;
     if (this.resolvePeerFn) {
       const ext = this.resolvePeerFn(cleanId);
-      if (ext && ext.peerToken) {
+      if (ext && (ext.peerToken || ext.outboundToken || (this.verifyInboundTokenFn && ext.hasInboundAuth))) {
         return this._ensurePeerEntry({ ...ext, deviceId: cleanId }, { autoConnect: false }).config;
       }
     }
     return null;
   }
 
+  _getPeerSharedSecret(peer) {
+    return String(peer?.sessionSecret || peer?.config?.peerToken || peer?.config?.outboundToken || "").trim();
+  }
+
   _normalizePeerConfig(raw) {
     const deviceId = String(raw?.deviceId || "").trim();
     if (!deviceId) throw new Error("Peer deviceId is required");
-    const peerToken = String(raw?.peerToken || "").trim();
-    if (!peerToken) throw new Error(`peerToken is required for peer ${deviceId}`);
-    const relayUrl = String(raw?.relayUrl || "").trim() || deriveRelayWsUrl(raw?.publicUrl);
+    const outboundToken = String(raw?.outboundToken || raw?.peerToken || "").trim();
+    const peerToken = String(raw?.peerToken || outboundToken || "").trim();
+    const hasInboundAuth = Boolean(raw?.hasInboundAuth);
+    if (!peerToken && !(this.verifyInboundTokenFn && hasInboundAuth)) {
+      throw new Error(`peerToken is required for peer ${deviceId}`);
+    }
+    const rawRelayUrl = String(raw?.relayUrl || "").trim();
+    let relayUrl = "";
+    if (rawRelayUrl) {
+      try {
+        const parsedRelay = new URL(rawRelayUrl);
+        relayUrl = !parsedRelay.pathname || parsedRelay.pathname === "/" ? deriveRelayWsUrl(rawRelayUrl) : rawRelayUrl;
+      } catch {
+        relayUrl = rawRelayUrl;
+      }
+    } else {
+      relayUrl = deriveRelayWsUrl(raw?.publicUrl);
+    }
     return {
       deviceId,
       peerToken,
+      outboundToken,
+      hasInboundAuth,
       hubId: String(raw?.hubId || deviceId).trim(),
       role: String(raw?.role || "peer"),
       relayUrl,
@@ -776,6 +865,17 @@ export class PeerTransportManager extends EventEmitter {
         deviceId: cfg.deviceId,
         config: cfg,
         unpaired: false,
+        sessionSecret: "",
+        remoteMeta: {},
+        pingSent: 0,
+        pingAck: 0,
+        hbSeq: 0,
+        hbWindow: [],
+        rttWindow: [],
+        pendingHeartbeats: new Map(),
+        heartbeatTimer: null,
+        trafficWindow: [],
+        rpcCount: 0,
         links: new Map(),
         activeLink: null,
         lastTier: cfg.relayUrl ? "relay" : "lan",
@@ -808,6 +908,9 @@ export class PeerTransportManager extends EventEmitter {
       peer.config = {
         ...peer.config,
         ...cfg,
+        peerToken: cfg.peerToken || peer.config.peerToken,
+        outboundToken: cfg.outboundToken || peer.config.outboundToken,
+        hasInboundAuth: cfg.hasInboundAuth || peer.config.hasInboundAuth,
         relayUrl: cfg.relayUrl || peer.config.relayUrl,
         lanCandidates: cfg.lanCandidates.length > 0 ? cfg.lanCandidates : peer.config.lanCandidates,
         ipv6Candidates: cfg.ipv6Candidates.length > 0 ? cfg.ipv6Candidates : peer.config.ipv6Candidates,
@@ -845,6 +948,15 @@ export class PeerTransportManager extends EventEmitter {
       clearTimeout(peer.reconnectTimer);
       peer.reconnectTimer = null;
     }
+    if (peer.heartbeatTimer) {
+      clearInterval(peer.heartbeatTimer);
+      peer.heartbeatTimer = null;
+    }
+    for (const hb of peer.pendingHeartbeats.values()) {
+      clearTimeout(hb.timer);
+      hb.reject(new Error(`Peer ${cleanId} unpaired`));
+    }
+    peer.pendingHeartbeats.clear();
     for (const waiter of peer.connectWaiters.splice(0)) {
       clearTimeout(waiter.timer);
       waiter.reject(new Error(`Peer ${cleanId} unpaired`));
@@ -896,17 +1008,69 @@ export class PeerTransportManager extends EventEmitter {
     const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
     const tier = active ? active.tier : peer.lastTier || "relay";
     const routeMode = tier === "relay" ? "relay" : "direct";
+    const now = Date.now();
+    let packetLossPct = null;
+    const hbWindow = Array.isArray(peer.hbWindow) ? peer.hbWindow : [];
+    const settledHb = hbWindow.filter((item) => item.acked || now - item.sentAt > 3500);
+    if (settledHb.length > 0) {
+      const lost = settledHb.filter((item) => !item.acked).length;
+      packetLossPct = Math.max(0, Math.min(100, Number(((lost / settledHb.length) * 100).toFixed(1))));
+    } else if (Number(peer.pingSent || 0) > 0) {
+      const sent = Number(peer.pingSent || 0);
+      const ack = Math.min(Number(peer.pingAck || 0), sent);
+      packetLossPct = Math.max(0, Math.min(100, Number((((sent - ack) / sent) * 100).toFixed(1))));
+    } else if (active) {
+      packetLossPct = 0;
+    }
+    const rttWindow = Array.isArray(peer.rttWindow) ? peer.rttWindow : [];
+    const activeSamples = active && Array.isArray(active.rttSamples) ? active.rttSamples : [];
+    const displayedRttMs = active
+      ? activeSamples.length > 0
+        ? computeMedian(activeSamples)
+        : active.rttMs ?? null
+      : null;
+    let jitterMs = null;
+    const jitterSrc = rttWindow.slice(-10);
+    if (jitterSrc.length >= 2) {
+      const diffs = [];
+      for (let i = 1; i < jitterSrc.length; i += 1) {
+        diffs.push(Math.abs(jitterSrc[i] - jitterSrc[i - 1]));
+      }
+      const medDiff = computeMedian(diffs);
+      jitterMs = medDiff !== null ? Math.round(medDiff) : 0;
+    } else if (active && typeof displayedRttMs === "number") {
+      jitterMs = 0;
+    }
+    const trafficCutoff = now - 5000;
+    const trafficWindow = Array.isArray(peer.trafficWindow) ? peer.trafficWindow.filter((e) => e.ts >= trafficCutoff) : [];
+    peer.trafficWindow = trafficWindow;
+    const recentBytes = trafficWindow.reduce((sum, e) => sum + e.bytes, 0);
+    const bandwidthBps = active ? Math.round(recentBytes / 5) : 0;
     return {
       connected: Boolean(active),
       status: active ? "online" : "reconnecting",
       routeMode,
       tier,
-      rttMs: active ? active.rttMs ?? null : null,
-      remoteAddress: active ? active.remoteAddress || "" : "",
+      rttMs: displayedRttMs,
+      jitterMs: active ? jitterMs : null,
+      bandwidthBps,
+      rpcCount: Number(peer.rpcCount || 0),
+      remoteAddress: active ? cleanIpAddr(active.remoteAddress) : "",
+      localAddress: active ? cleanIpAddr(active.localAddress) : "",
+      connectedAt: active ? active.connectedAt || peer.lastConnectedAt || null : null,
       lastConnectedAt: peer.lastConnectedAt,
+      packetLossPct,
+      pingSent: Number(peer.pingSent || 0),
+      pingAck: Number(peer.pingAck || 0),
       reconnectAttempt: peer.reconnectAttempt,
       nextRetryAt: active ? null : peer.nextRetryAt,
       nextRetryDelayMs: active ? null : peer.nextRetryDelayMs,
+      ...(peer.remoteMeta?.version ? { version: peer.remoteMeta.version } : {}),
+      ...(peer.remoteMeta?.hostname ? { hostname: peer.remoteMeta.hostname } : {}),
+      ...(peer.remoteMeta?.platform ? { platform: peer.remoteMeta.platform } : {}),
+      ...(peer.remoteMeta?.arch ? { arch: peer.remoteMeta.arch } : {}),
+      ...(peer.remoteMeta?.osLabel ? { osLabel: peer.remoteMeta.osLabel } : {}),
+      ...(peer.remoteMeta?.capabilities ? { capabilities: peer.remoteMeta.capabilities } : {}),
     };
   }
 
@@ -942,16 +1106,165 @@ export class PeerTransportManager extends EventEmitter {
     return () => this.stateListeners.delete(handler);
   }
 
-  _emitPeerState(peer) {
+  _emitPeerState(peer, { force = false } = {}) {
     const state = this.getPeerLinkState(peer.deviceId);
     const sig = `${state.connected}:${state.status}:${state.routeMode}:${state.tier}:${state.reconnectAttempt}`;
-    if (peer.stateSig === sig) return;
+    if (!force && peer.stateSig === sig) return;
     peer.stateSig = sig;
     this.emit("state", peer.deviceId, state);
     for (const listener of this.stateListeners) {
       try {
         listener(peer.deviceId, state);
       } catch {}
+    }
+  }
+
+  _recordTraffic(peer, bytes) {
+    const n = Number(bytes || 0);
+    if (!peer || !Number.isFinite(n) || n <= 0) return;
+    const now = Date.now();
+    peer.trafficWindow.push({ ts: now, bytes: n });
+    if (peer.trafficWindow.length > 200) {
+      const cutoff = now - 5000;
+      peer.trafficWindow = peer.trafficWindow.filter((e) => e.ts >= cutoff);
+    }
+  }
+
+  _recordRttSample(peer, link, rttMs) {
+    const clean = Math.max(1, Math.round(Number(rttMs) || 1));
+    if (clean >= 60_000) return;
+    if (link) {
+      if (!Array.isArray(link.rttSamples)) link.rttSamples = [];
+      link.rttSamples.push(clean);
+      if (link.rttSamples.length > 5) link.rttSamples.shift();
+      link.rttMs = computeMedian(link.rttSamples) ?? clean;
+    }
+    peer.rttWindow.push(clean);
+    if (peer.rttWindow.length > 20) peer.rttWindow.shift();
+  }
+
+  _ensureHeartbeatTimer(peer) {
+    if (this.heartbeatIntervalMs <= 0 || this.closed || peer.unpaired) return;
+    if (peer.heartbeatTimer) return;
+    peer.heartbeatTimer = setInterval(() => {
+      if (this.closed || peer.unpaired) {
+        clearInterval(peer.heartbeatTimer);
+        peer.heartbeatTimer = null;
+        return;
+      }
+      const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
+      if (!active) return;
+      void this._measureLinkRtt(peer, active, { timeoutMs: Math.min(3000, this.heartbeatIntervalMs) }).catch(() => {});
+    }, this.heartbeatIntervalMs);
+    peer.heartbeatTimer.unref?.();
+  }
+
+  _sendLinkHeartbeat(peer, link, { timeoutMs = 2500, recordSample = true } = {}) {
+    if (!peer || !link || link.closed) return Promise.reject(new Error("Link closed"));
+    const seq = ++peer.hbSeq;
+    const sentAt = Date.now();
+    const hbEntry = { seq, sentAt, acked: false };
+    peer.hbWindow.push(hbEntry);
+    if (peer.hbWindow.length > 20) peer.hbWindow.shift();
+    peer.pingSent = Number(peer.pingSent || 0) + 1;
+    const payload = { kind: "link_ping", seq, ts: sentAt };
+    const sent = link.sendJson(payload);
+    if (!sent) return Promise.reject(new Error("Failed to send link_ping"));
+    this._recordTraffic(peer, 48);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        peer.pendingHeartbeats.delete(seq);
+        reject(new Error("Heartbeat timeout"));
+      }, Math.max(300, timeoutMs));
+      timer.unref?.();
+      peer.pendingHeartbeats.set(seq, { resolve, reject, timer, sentAt, hbEntry, link, recordSample });
+    });
+  }
+
+  async _measureLinkRtt(peer, link, { timeoutMs = 2500 } = {}) {
+    const firstRtt = await this._sendLinkHeartbeat(peer, link, { timeoutMs, recordSample: false });
+    let measured = firstRtt;
+    if (
+      link.tier === "lan" &&
+      firstRtt > 50 &&
+      !link.closed &&
+      !this.closed &&
+      !peer.unpaired &&
+      peer.activeLink === link
+    ) {
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 25);
+        t.unref?.();
+      });
+      if (!link.closed && !this.closed && !peer.unpaired && peer.activeLink === link) {
+        try {
+          const warmRtt = await this._sendLinkHeartbeat(peer, link, {
+            timeoutMs: Math.min(1500, timeoutMs),
+            recordSample: false,
+          });
+          measured = Math.min(firstRtt, warmRtt);
+        } catch {}
+      }
+    }
+    this._recordRttSample(peer, link, measured);
+    this._emitPeerState(peer);
+    return measured;
+  }
+
+  async pingPeer(deviceId, { timeoutMs = 3000, reconnectIfOffline = true } = {}) {
+    const cleanId = String(deviceId || "").trim();
+    const peer = this.peers.get(cleanId);
+    if (!peer || peer.unpaired) {
+      return { ok: false, connected: false, error: `Unknown or unpaired peer: ${cleanId}`, state: this.getPeerLinkState(cleanId) };
+    }
+    let active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
+    if (!active && reconnectIfOffline) {
+      try {
+        await Promise.race([
+          this.connectPeer(cleanId, { force: true }),
+          new Promise((r) => {
+            const t = setTimeout(r, Math.max(400, timeoutMs));
+            t.unref?.();
+          }),
+        ]);
+      } catch {}
+      active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
+    }
+    if (!active) {
+      return {
+        ok: false,
+        connected: false,
+        error: "Peer is currently reconnecting.",
+        state: this.getPeerLinkState(cleanId),
+      };
+    }
+    try {
+      const measuredRtt = await this._measureLinkRtt(peer, active, { timeoutMs: Math.max(500, timeoutMs) });
+      const state = this.getPeerLinkState(cleanId);
+      return { ok: true, connected: true, rttMs: state.rttMs ?? measuredRtt, sampleRttMs: measuredRtt, state };
+    } catch {
+      const t0 = Date.now();
+      try {
+        await this.sendRpc(
+          cleanId,
+          { jsonrpc: "2.0", id: `ping_${randomBytes(4).toString("hex")}`, method: "ping" },
+          Math.max(500, timeoutMs)
+        );
+        const measuredRtt = Math.max(1, Date.now() - t0);
+        this._recordRttSample(peer, peer.activeLink || active, measuredRtt);
+        peer.pingAck = Math.min(Number(peer.pingSent || 0), Number(peer.pingAck || 0) + 1);
+        this._emitPeerState(peer);
+        const state = this.getPeerLinkState(cleanId);
+        return { ok: true, connected: true, rttMs: state.rttMs ?? measuredRtt, sampleRttMs: measuredRtt, state };
+      } catch (err) {
+        this._emitPeerState(peer);
+        return {
+          ok: false,
+          connected: Boolean(peer.activeLink && !peer.activeLink.closed),
+          error: err?.message || "Ping timed out.",
+          state: this.getPeerLinkState(cleanId),
+        };
+      }
     }
   }
 
@@ -1087,12 +1400,24 @@ export class PeerTransportManager extends EventEmitter {
 
   _buildHelloPayload({ stunResult = null } = {}) {
     const local = this._getLocalCandidates();
+    let meta = null;
+    if (this.getLocalMetadataFn) {
+      try {
+        meta = this.getLocalMetadataFn() || null;
+      } catch {}
+    }
     return {
       lanIps: local.lanIps,
       directPort: this.directPort,
       ipv6Addrs: local.ipv6Addrs,
       directIpv6Port: this.directIpv6Port,
       udpPort: this.udpPort,
+      ...(meta?.version ? { version: String(meta.version) } : {}),
+      ...(meta?.hostname ? { hostname: String(meta.hostname) } : {}),
+      ...(meta?.platform ? { platform: String(meta.platform) } : {}),
+      ...(meta?.arch ? { arch: String(meta.arch) } : {}),
+      ...(meta?.osLabel ? { osLabel: String(meta.osLabel) } : {}),
+      ...(meta?.capabilities && typeof meta.capabilities === "object" ? { capabilities: meta.capabilities } : {}),
       ...(stunResult
         ? {
             udpStunEndpoints: stunResult.mappedEndpoints || [],
@@ -1152,10 +1477,10 @@ export class PeerTransportManager extends EventEmitter {
       onAuthFailed?.(new Error(reason));
       onAuthFailed = null;
       try {
-        rawSocket?.destroy();
+        ws.close(4001, reason);
       } catch {}
       try {
-        ws.close(4001, reason);
+        rawSocket?.destroy();
       } catch {}
     };
 
@@ -1169,7 +1494,8 @@ export class PeerTransportManager extends EventEmitter {
       tier: defaultTier,
       direction: "inbound",
       connectedAt: Date.now(),
-      remoteAddress: rawSocket?.remoteAddress || "",
+      remoteAddress: cleanIpAddr(rawSocket?.remoteAddress || ""),
+      localAddress: cleanIpAddr(rawSocket?.localAddress || ""),
       rttMs: null,
       get closed() {
         return ws.closed;
@@ -1178,6 +1504,7 @@ export class PeerTransportManager extends EventEmitter {
       sendBinary: (buf) => ws.sendBinary(buf),
       setKeepaliveMs: (ms) => ws.setKeepaliveMs?.(ms),
       ping: () => {
+        if (peer) peer.pingSent = Number(peer.pingSent || 0) + 1;
         lastPingSentAt = Date.now();
         return ws.ping(String(lastPingSentAt));
       },
@@ -1210,8 +1537,6 @@ export class PeerTransportManager extends EventEmitter {
 
         const cfg = this._resolvePeerConfig(clientId);
         if (
-          !cfg ||
-          !cfg.peerToken ||
           targetServerId !== this.localDeviceId ||
           msg.serverNonce !== serverNonce ||
           !clientNonce
@@ -1219,16 +1544,37 @@ export class PeerTransportManager extends EventEmitter {
           killUnauthenticated();
           return;
         }
-        const expectedMac = computePeerAuthMac({
-          peerToken: cfg.peerToken,
-          direction: "c2s",
-          clientDeviceId: clientId,
-          serverDeviceId: this.localDeviceId,
-          clientNonce,
-          serverNonce,
-          tier: effectiveTier,
-        });
-        if (!safeStrEqual(expectedMac, providedMac)) {
+
+        let authedMode = "";
+        let clientProvidedToken = "";
+        if (cfg?.peerToken && providedMac) {
+          const expectedMac = computePeerAuthMac({
+            peerToken: cfg.peerToken,
+            direction: "c2s",
+            clientDeviceId: clientId,
+            serverDeviceId: this.localDeviceId,
+            clientNonce,
+            serverNonce,
+            tier: effectiveTier,
+          });
+          if (safeStrEqual(expectedMac, providedMac)) {
+            authedMode = "hmac";
+          }
+        }
+        if (!authedMode && this.verifyInboundTokenFn && typeof msg.clientToken === "string" && msg.clientToken.trim()) {
+          const rawClientToken = msg.clientToken.trim();
+          let verified = null;
+          try {
+            verified = this.verifyInboundTokenFn(clientId, rawClientToken);
+          } catch {
+            verified = null;
+          }
+          if (verified && verified.valid && (!verified.deviceId || verified.deviceId === clientId)) {
+            authedMode = "directional";
+            clientProvidedToken = rawClientToken;
+          }
+        }
+        if (!authedMode) {
           killUnauthenticated();
           return;
         }
@@ -1236,24 +1582,34 @@ export class PeerTransportManager extends EventEmitter {
         authenticated = true;
         clearTimeout(authTimer);
         wrapped.tier = effectiveTier;
-        peer = this._ensurePeerEntry(cfg, { autoConnect: false });
+        const ensuredCfg = cfg || { deviceId: clientId, hasInboundAuth: true };
+        peer = this._ensurePeerEntry(ensuredCfg, { autoConnect: false });
 
-        const serverMac = computePeerAuthMac({
-          peerToken: cfg.peerToken,
-          direction: "s2c",
-          clientDeviceId: clientId,
-          serverDeviceId: this.localDeviceId,
-          clientNonce,
-          serverNonce,
-          tier: effectiveTier,
-        });
+        const serverToken = String(peer.config.outboundToken || peer.config.peerToken || "").trim();
+        if (authedMode === "directional" && clientProvidedToken) {
+          peer.sessionSecret = deriveDirectionalSessionSecret(clientProvidedToken, serverToken);
+        }
+
+        const serverMac = peer.config.peerToken
+          ? computePeerAuthMac({
+              peerToken: peer.config.peerToken,
+              direction: "s2c",
+              clientDeviceId: clientId,
+              serverDeviceId: this.localDeviceId,
+              clientNonce,
+              serverNonce,
+              tier: effectiveTier,
+            })
+          : "";
 
         const hello = this._buildHelloPayload();
         ws.sendJson({
           kind: "auth_ok",
           serverDeviceId: this.localDeviceId,
           clientDeviceId: clientId,
-          serverMac,
+          authMode: authedMode,
+          ...(serverMac ? { serverMac } : {}),
+          ...(authedMode === "directional" && serverToken ? { serverToken } : {}),
           ...hello,
         });
 
@@ -1279,13 +1635,31 @@ export class PeerTransportManager extends EventEmitter {
     };
 
     hooks.onPong = (payload) => {
-      const ts = Number(payload?.toString?.("utf8"));
-      if (Number.isFinite(ts) && ts > 0) {
-        const rtt = Math.max(1, Date.now() - ts);
-        if (rtt < 60_000) wrapped.rttMs = rtt;
-      } else if (lastPingSentAt > 0) {
-        const rtt = Math.max(1, Date.now() - lastPingSentAt);
-        if (rtt < 60_000) wrapped.rttMs = rtt;
+      const raw = payload?.toString?.("utf8")?.trim() || "";
+      const ts = /^\d{12,15}$/.test(raw) ? Number(raw) : 0;
+      let rtt = null;
+      if (ts > 0) {
+        const delta = Math.max(1, Date.now() - ts);
+        if (delta < 60_000) rtt = delta;
+        lastPingSentAt = 0;
+      } else if (!raw && lastPingSentAt > 0) {
+        const delta = Math.max(1, Date.now() - lastPingSentAt);
+        lastPingSentAt = 0;
+        if (delta < 10_000) rtt = delta;
+      }
+      if (rtt !== null) {
+        if (peer) {
+          this._recordRttSample(peer, wrapped, rtt);
+          if (Number(peer.pingAck || 0) < Number(peer.pingSent || 0)) {
+            peer.pingAck = Number(peer.pingAck || 0) + 1;
+          } else {
+            peer.pingSent = Number(peer.pingSent || 0) + 1;
+            peer.pingAck = Number(peer.pingAck || 0) + 1;
+          }
+          this._emitPeerState(peer);
+        } else {
+          wrapped.rttMs = rtt;
+        }
       }
     };
 
@@ -1301,6 +1675,7 @@ export class PeerTransportManager extends EventEmitter {
       kind: "auth_challenge",
       serverDeviceId: this.localDeviceId,
       serverNonce,
+      authModes: this.verifyInboundTokenFn ? ["hmac", "directional"] : ["hmac"],
       protocolVersion: 1,
       ts: Date.now(),
     });
@@ -1357,15 +1732,20 @@ export class PeerTransportManager extends EventEmitter {
           }
           serverNonce = String(msg.serverNonce);
           clientNonce = randomBytes(32).toString("hex");
-          const clientMac = computePeerAuthMac({
-            peerToken: peer.config.peerToken,
-            direction: "c2s",
-            clientDeviceId: this.localDeviceId,
-            serverDeviceId: peer.deviceId,
-            clientNonce,
-            serverNonce,
-            tier,
-          });
+          const outboundToken = String(peer.config.outboundToken || peer.config.peerToken || "").trim();
+          const serverAuthModes = Array.isArray(msg.authModes) ? msg.authModes : [];
+          const useDirectional = Boolean(outboundToken) && (serverAuthModes.includes("directional") || Boolean(this.verifyInboundTokenFn));
+          const clientMac = peer.config.peerToken
+            ? computePeerAuthMac({
+                peerToken: peer.config.peerToken,
+                direction: "c2s",
+                clientDeviceId: this.localDeviceId,
+                serverDeviceId: peer.deviceId,
+                clientNonce,
+                serverNonce,
+                tier,
+              })
+            : "";
           stage = "await_ok";
           sentAuthAt = Date.now();
           ws.sendJson({
@@ -1375,7 +1755,8 @@ export class PeerTransportManager extends EventEmitter {
             clientNonce,
             serverNonce,
             tier,
-            clientMac,
+            ...(clientMac ? { clientMac } : {}),
+            ...(useDirectional ? { authMode: "directional", clientToken: outboundToken } : {}),
             ...this._buildHelloPayload(),
           });
           return;
@@ -1385,16 +1766,36 @@ export class PeerTransportManager extends EventEmitter {
             failAuth("invalid_auth_ok");
             return;
           }
-          const expectedServerMac = computePeerAuthMac({
-            peerToken: peer.config.peerToken,
-            direction: "s2c",
-            clientDeviceId: this.localDeviceId,
-            serverDeviceId: peer.deviceId,
-            clientNonce,
-            serverNonce,
-            tier,
-          });
-          if (!safeStrEqual(expectedServerMac, String(msg.serverMac || ""))) {
+          let serverAuthed = false;
+          if (msg.authMode === "directional" && this.verifyInboundTokenFn) {
+            const rawServerToken = String(msg.serverToken || "").trim();
+            let verified = null;
+            try {
+              verified = rawServerToken ? this.verifyInboundTokenFn(peer.deviceId, rawServerToken) : null;
+            } catch {
+              verified = null;
+            }
+            if (verified && verified.valid && (!verified.deviceId || verified.deviceId === peer.deviceId)) {
+              serverAuthed = true;
+              const outboundToken = String(peer.config.outboundToken || peer.config.peerToken || "").trim();
+              peer.sessionSecret = deriveDirectionalSessionSecret(outboundToken, rawServerToken);
+            }
+          }
+          if (!serverAuthed && peer.config.peerToken && msg.serverMac) {
+            const expectedServerMac = computePeerAuthMac({
+              peerToken: peer.config.peerToken,
+              direction: "s2c",
+              clientDeviceId: this.localDeviceId,
+              serverDeviceId: peer.deviceId,
+              clientNonce,
+              serverNonce,
+              tier,
+            });
+            if (safeStrEqual(expectedServerMac, String(msg.serverMac || ""))) {
+              serverAuthed = true;
+            }
+          }
+          if (!serverAuthed) {
             failAuth("bad_server_mac");
             return;
           }
@@ -1409,7 +1810,8 @@ export class PeerTransportManager extends EventEmitter {
             tier,
             direction: "outbound",
             connectedAt: Date.now(),
-            remoteAddress: remoteAddressHint || ws.socket?.remoteAddress || "",
+            remoteAddress: cleanIpAddr(remoteAddressHint || ws.socket?.remoteAddress || ""),
+            localAddress: cleanIpAddr(ws.socket?.localAddress || ""),
             rttMs,
             get closed() {
               return ws.closed;
@@ -1418,11 +1820,14 @@ export class PeerTransportManager extends EventEmitter {
             sendBinary: (buf) => ws.sendBinary(buf),
             setKeepaliveMs: (ms) => ws.setKeepaliveMs?.(ms),
             ping: () => {
+              peer.pingSent = Number(peer.pingSent || 0) + 1;
               lastPingSentAt = Date.now();
               return ws.ping(String(lastPingSentAt));
             },
             close: (code = 1000, reason = "") => ws.close(code, reason),
           };
+          peer.pingSent = Number(peer.pingSent || 0) + 1;
+          peer.pingAck = Number(peer.pingAck || 0) + 1;
           resolve(peerLink);
         }
       };
@@ -1437,13 +1842,27 @@ export class PeerTransportManager extends EventEmitter {
 
       hooks.onPong = (payload) => {
         if (!peerLink) return;
-        const ts = Number(payload?.toString?.("utf8"));
-        if (Number.isFinite(ts) && ts > 0) {
-          const rtt = Math.max(1, Date.now() - ts);
-          if (rtt < 60_000) peerLink.rttMs = rtt;
-        } else if (lastPingSentAt > 0) {
-          const rtt = Math.max(1, Date.now() - lastPingSentAt);
-          if (rtt < 60_000) peerLink.rttMs = rtt;
+        const raw = payload?.toString?.("utf8")?.trim() || "";
+        const ts = /^\d{12,15}$/.test(raw) ? Number(raw) : 0;
+        let rtt = null;
+        if (ts > 0) {
+          const delta = Math.max(1, Date.now() - ts);
+          if (delta < 60_000) rtt = delta;
+          lastPingSentAt = 0;
+        } else if (!raw && lastPingSentAt > 0) {
+          const delta = Math.max(1, Date.now() - lastPingSentAt);
+          lastPingSentAt = 0;
+          if (delta < 10_000) rtt = delta;
+        }
+        if (rtt !== null) {
+          this._recordRttSample(peer, peerLink, rtt);
+          if (Number(peer.pingAck || 0) < Number(peer.pingSent || 0)) {
+            peer.pingAck = Number(peer.pingAck || 0) + 1;
+          } else {
+            peer.pingSent = Number(peer.pingSent || 0) + 1;
+            peer.pingAck = Number(peer.pingAck || 0) + 1;
+          }
+          this._emitPeerState(peer);
         }
       };
 
@@ -1537,6 +1956,25 @@ export class PeerTransportManager extends EventEmitter {
     if (typeof msg.symmetricSuspected === "boolean") {
       peer.remoteSymmetricSuspected = msg.symmetricSuspected;
     }
+    if (!peer.remoteMeta) peer.remoteMeta = {};
+    if (typeof msg.version === "string" && msg.version.trim()) {
+      peer.remoteMeta.version = msg.version.trim();
+    }
+    if (typeof msg.hostname === "string" && msg.hostname.trim()) {
+      peer.remoteMeta.hostname = msg.hostname.trim();
+    }
+    if (typeof msg.platform === "string" && msg.platform.trim()) {
+      peer.remoteMeta.platform = msg.platform.trim();
+    }
+    if (typeof msg.arch === "string" && msg.arch.trim()) {
+      peer.remoteMeta.arch = msg.arch.trim();
+    }
+    if (typeof msg.osLabel === "string" && msg.osLabel.trim()) {
+      peer.remoteMeta.osLabel = msg.osLabel.trim();
+    }
+    if (msg.capabilities && typeof msg.capabilities === "object") {
+      peer.remoteMeta.capabilities = msg.capabilities;
+    }
     return lanUpdated;
   }
 
@@ -1565,6 +2003,15 @@ export class PeerTransportManager extends EventEmitter {
 
     peer.links.set(link.tier, link);
     this._recomputeActiveLink(peer);
+    if (this.heartbeatIntervalMs > 0 && peer.activeLink === link) {
+      this._ensureHeartbeatTimer(peer);
+      const probeTimer = setTimeout(() => {
+        if (!this.closed && !peer.unpaired && !link.closed && peer.activeLink === link) {
+          void this._measureLinkRtt(peer, link, { timeoutMs: 2500 }).catch(() => {});
+        }
+      }, 250);
+      probeTimer.unref?.();
+    }
     void this._triggerRendezvousUpgrades(peer, link);
   }
 
@@ -1587,6 +2034,9 @@ export class PeerTransportManager extends EventEmitter {
     peer.activeLink = bestLink;
 
     if (bestLink) {
+      if (prevLink && prevLink !== bestLink && prevLink.tier !== bestLink.tier) {
+        peer.rttWindow = [];
+      }
       peer.lastConnectedAt = Date.now();
       peer.lastTier = bestLink.tier;
       peer.reconnectAttempt = 0;
@@ -1721,7 +2171,7 @@ export class PeerTransportManager extends EventEmitter {
    */
   notifyNetworkChange() {
     if (this.closed) return false;
-    const snap = this._getLocalCandidates();
+    const snap = this._getLocalCandidates({ force: true });
     if (snap.fingerprint === this._lastNicFingerprint) return false;
     this._lastNicFingerprint = snap.fingerprint;
     this._cachedStun = { at: 0, result: null };
@@ -2037,12 +2487,14 @@ export class PeerTransportManager extends EventEmitter {
       peer.udpChannel.close("restart_punch");
     }
 
+    const sharedSecret = this._getPeerSharedSecret(peer);
+    if (!sharedSecret) return null;
     const channel = new UdpPeerChannel({
       socket: this.udpSocket,
       router: this.udpRouter,
       localDeviceId: this.localDeviceId,
       remoteDeviceId: peer.deviceId,
-      peerToken: peer.config.peerToken,
+      peerToken: sharedSecret,
       cipher: this.cipher,
       keepaliveMs: this.udpKeepaliveMs,
       deadTimeoutMs: this.udpDeadTimeoutMs,
@@ -2160,10 +2612,12 @@ export class PeerTransportManager extends EventEmitter {
 
   _sendLanDiscovery(peer) {
     if (!this.enableLanDiscovery || !this.udpSocket || peer.unpaired || this.closed) return false;
+    const sharedSecret = this._getPeerSharedSecret(peer);
+    if (!sharedSecret) return false;
     const hubId = peer.config.hubId || peer.deviceId;
     const { packet, nonce } = encodeLanDiscoveryQuery({
       hubId,
-      peerToken: peer.config.peerToken,
+      peerToken: sharedSecret,
       replyPort: this.udpPort,
     });
     const nonceHex = nonce.toString("hex");
@@ -2194,66 +2648,73 @@ export class PeerTransportManager extends EventEmitter {
 
   _handleDiscoveryPacket(msg, rinfo) {
     if (this.closed || !Buffer.isBuffer(msg) || msg.length < 5) return;
-    if (msg[4] === DISCOVERY_TYPE_REQ) {
-      for (const peer of this.peers.values()) {
-        if (peer.unpaired) continue;
-        const verified = verifyLanDiscoveryQuery({
-          packet: msg,
-          hubId: this.hubId,
-          peerToken: peer.config.peerToken,
-        });
-        if (!verified) continue;
-        const local = this._getLocalCandidates();
-        const resBuf = encodeLanDiscoveryResponse({
-          peerToken: peer.config.peerToken,
-          reqNonce: verified.nonce,
-          deviceId: this.localDeviceId,
-          hubId: this.hubId,
-          directPort: this.directPort,
-          directIpv6Port: this.directIpv6Port,
-          lanIps: local.lanIps,
-          cipher: this.cipher,
-        });
-        const replyPort = verified.replyPort || rinfo.port;
-        const sender = this.lanDiscoverySocket || this.udpSocket;
-        if (sender && rinfo.address && replyPort) {
-          try { sender.send(resBuf, replyPort, rinfo.address, () => {}); } catch {}
+    try {
+      if (msg[4] === DISCOVERY_TYPE_REQ) {
+        for (const peer of this.peers.values()) {
+          if (peer.unpaired) continue;
+          const sharedSecret = this._getPeerSharedSecret(peer);
+          if (!sharedSecret) continue;
+          const verified = verifyLanDiscoveryQuery({
+            packet: msg,
+            hubId: this.hubId,
+            peerToken: sharedSecret,
+          });
+          if (!verified) continue;
+          const local = this._getLocalCandidates();
+          const resBuf = encodeLanDiscoveryResponse({
+            peerToken: sharedSecret,
+            reqNonce: verified.nonce,
+            deviceId: this.localDeviceId,
+            hubId: this.hubId,
+            directPort: this.directPort,
+            directIpv6Port: this.directIpv6Port,
+            lanIps: local.lanIps,
+            cipher: this.cipher,
+          });
+          const replyPort = verified.replyPort || rinfo.port;
+          const sender = this.lanDiscoverySocket || this.udpSocket;
+          if (sender && rinfo.address && replyPort) {
+            try { sender.send(resBuf, replyPort, rinfo.address, () => {}); } catch {}
+          }
+          return;
         }
         return;
       }
-      return;
-    }
 
-    if (msg[4] === DISCOVERY_TYPE_RES) {
-      for (const peer of this.peers.values()) {
-        if (peer.unpaired || peer.pendingDiscoveryNonces.size === 0) continue;
-        const data = decodeLanDiscoveryResponse({
-          packet: msg,
-          peerToken: peer.config.peerToken,
-          expectedDeviceId: peer.deviceId,
-          cipher: this.cipher,
-        });
-        if (!data || !peer.pendingDiscoveryNonces.has(data.reqNonce)) continue;
-        peer.pendingDiscoveryNonces.delete(data.reqNonce);
-        const ips = Array.isArray(data.lanIps) ? data.lanIps.slice() : [];
-        if (rinfo?.address && !ips.includes(rinfo.address)) {
-          ips.push(rinfo.address);
+      if (msg[4] === DISCOVERY_TYPE_RES) {
+        for (const peer of this.peers.values()) {
+          if (peer.unpaired || peer.pendingDiscoveryNonces.size === 0) continue;
+          const sharedSecret = this._getPeerSharedSecret(peer);
+          if (!sharedSecret) continue;
+          const data = decodeLanDiscoveryResponse({
+            packet: msg,
+            peerToken: sharedSecret,
+            expectedDeviceId: peer.deviceId,
+            cipher: this.cipher,
+          });
+          if (!data || !peer.pendingDiscoveryNonces.has(data.reqNonce)) continue;
+          peer.pendingDiscoveryNonces.delete(data.reqNonce);
+          const ips = Array.isArray(data.lanIps) ? data.lanIps.slice() : [];
+          if (rinfo?.address && !ips.includes(rinfo.address)) {
+            ips.push(rinfo.address);
+          }
+          const port = Number(data.directPort) || peer.config.directPort || 0;
+          if (ips.length > 0 && port > 0) {
+            peer.remoteLanCandidates = normalizeCandidateList(
+              ips.map((ip) => ({ ip, port })),
+              port
+            );
+            peer.config.directPort = port;
+            void this._probeLanCandidates(peer);
+          }
+          return;
         }
-        const port = Number(data.directPort) || peer.config.directPort || 0;
-        if (ips.length > 0 && port > 0) {
-          peer.remoteLanCandidates = normalizeCandidateList(
-            ips.map((ip) => ({ ip, port })),
-            port
-          );
-          peer.config.directPort = port;
-          void this._probeLanCandidates(peer);
-        }
-        return;
       }
-    }
+    } catch {}
   }
 
   _handlePeerJsonMessage(peer, link, text) {
+    this._recordTraffic(peer, Buffer.byteLength(String(text || ""), "utf8"));
     let msg;
     try {
       msg = JSON.parse(text);
@@ -2267,7 +2728,30 @@ export class PeerTransportManager extends EventEmitter {
     if (!msg || typeof msg !== "object") return;
     const kind = msg.kind;
 
+    if (kind === "link_ping") {
+      link.sendJson({ kind: "link_pong", seq: msg.seq ?? 0, ts: msg.ts ?? Date.now() });
+      return;
+    }
+
+    if (kind === "link_pong") {
+      const pending = peer.pendingHeartbeats.get(msg.seq);
+      if (pending) {
+        clearTimeout(pending.timer);
+        peer.pendingHeartbeats.delete(msg.seq);
+        const rtt = Math.max(1, Date.now() - pending.sentAt);
+        pending.hbEntry.acked = true;
+        peer.pingAck = Number(peer.pingAck || 0) + 1;
+        if (pending.recordSample !== false) {
+          this._recordRttSample(peer, pending.link || link, rtt);
+          this._emitPeerState(peer);
+        }
+        pending.resolve(rtt);
+      }
+      return;
+    }
+
     if (kind === "rpc_req" && msg.rpcId) {
+      peer.rpcCount = Number(peer.rpcCount || 0) + 1;
       void this._dispatchIncomingRpc(peer, link, msg);
       return;
     }
@@ -2275,6 +2759,7 @@ export class PeerTransportManager extends EventEmitter {
     if (kind === "rpc_res" && msg.rpcId) {
       const pending = peer.pendingRpcs.get(msg.rpcId);
       if (!pending) return;
+      peer.rpcCount = Number(peer.rpcCount || 0) + 1;
       clearTimeout(pending.timer);
       peer.pendingRpcs.delete(msg.rpcId);
       if (msg.ok) {

@@ -2,29 +2,14 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
-  Laptop,
-  Monitor,
-  MonitorSmartphone,
   Pencil,
-  Radio,
-  Smartphone,
   Trash2,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE, ICON_STROKE_CHECK } from "@/lib/icons";
-
-function renderPlatformIcon(platform) {
-  const clean = String(platform || "").trim().toLowerCase();
-  if (clean === "darwin" || clean === "mac" || clean === "macos") {
-    return <Laptop size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />;
-  }
-  if (clean === "android" || clean === "ios" || clean === "mobile") {
-    return <Smartphone size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />;
-  }
-  return <Monitor size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />;
-}
+import { PeerSignalBars, formatPeerChannel, formatPeerSystemLabel } from "./PeerTelemetryPopover.jsx";
 
 export function PeerManagerModal({
   open,
@@ -41,6 +26,7 @@ export function PeerManagerModal({
   onJoinUri,
   onUpdatePeer,
   onRemovePeer,
+  onPingPeer,
 }) {
   const copy = dCopy?.peers || {};
   const [invitePerm, setInvitePerm] = useState("full");
@@ -269,7 +255,7 @@ export function PeerManagerModal({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {pendingRequests.length > 0 && (
             <div className="space-y-2">
               {pendingRequests.map((req) => {
@@ -280,12 +266,9 @@ export function PeerManagerModal({
                     data-peer-modal-request={req.requestId}
                     className="flex items-center justify-between gap-3 rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-3 py-2.5 dark:border-[#dfb053]/45 dark:bg-[#dfb053]/10"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      {renderPlatformIcon(req.platform)}
-                      <span className="truncate text-[13px] font-medium text-foreground">
-                        {(copy.incomingRequestText || "{name}").replace("{name}", name)}
-                      </span>
-                    </div>
+                    <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+                      {(copy.incomingRequestText || "{name}").replace("{name}", name)}
+                    </span>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <Button
                         type="button"
@@ -311,13 +294,197 @@ export function PeerManagerModal({
             </div>
           )}
 
-          {/* 1. Nearby LAN Discovery (AirDrop on-demand) */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[14px] font-semibold text-foreground">
-                <Radio size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
-                <span>{copy.nearbyTitle}</span>
+          {/* 1. Paired Devices List (primary focus at top when linked devices exist) */}
+          {peersList.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[14px] font-semibold text-foreground">
+                  {copy.pairedTitle}
+                </span>
+                <span className="font-mono text-[13px] tabular-nums text-muted-foreground">
+                  {peersList.length}
+                </span>
               </div>
+
+              <div className="space-y-2">
+                {peersList.map((peer) => {
+                  const devId = peer.deviceId;
+                  const alias = peer.alias || peer.hostname || devId;
+                  const isOnline = Boolean(peer.online || peer.status === "online");
+                  const isDirect = peer.transportMode === "direct" || (peer.transportMode !== "relay" && Boolean(peer.directLan));
+                  const perm = peer.permission === "readonly" ? "readonly" : "full";
+                  const isEditing = editingId === devId;
+                  const rttMs = typeof peer.rttMs === "number" && Number.isFinite(peer.rttMs) ? peer.rttMs : null;
+                  const lossPct =
+                    typeof peer.packetLossPct === "number" && Number.isFinite(peer.packetLossPct)
+                      ? peer.packetLossPct
+                      : 0;
+                  const metaParts = [];
+                  if (isOnline) {
+                    metaParts.push(formatPeerChannel(peer, copy));
+                    if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
+                    if (lossPct > 0) metaParts.push(`${copy.telemetryLoss || "Loss"} ${lossPct.toFixed(1)}%`);
+                  }
+                  const sysLabel = formatPeerSystemLabel(peer);
+                  if (sysLabel && sysLabel !== "--") metaParts.push(sysLabel);
+
+                  return (
+                    <div
+                      key={devId}
+                      data-peer-row={devId}
+                      className="rounded-[2px] border border-border bg-card px-3 py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          {isEditing ? (
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <Input
+                                type="text"
+                                autoFocus
+                                data-peer-alias-input={devId}
+                                value={editingAlias}
+                                onChange={(e) => setEditingAlias(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void commitAlias(peer);
+                                  } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    setEditingId("");
+                                  }
+                                }}
+                                className="h-8 min-w-0 flex-1 rounded-[2px] text-[13px]"
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-peer-alias-save={devId}
+                                className="h-8 shrink-0 rounded-[2px] px-2.5 text-[13px]"
+                                onClick={() => void commitAlias(peer)}
+                              >
+                                {copy.saveBtn}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-8 shrink-0 rounded-[2px] px-2 text-[13px]"
+                                onClick={() => setEditingId("")}
+                              >
+                                {copy.cancelBtn}
+                              </Button>
+                            </div>
+                          ) : (
+                            <>
+                              <span
+                                title={alias}
+                                className="truncate text-[13px] font-medium text-foreground"
+                              >
+                                {alias}
+                              </span>
+                              <button
+                                type="button"
+                                data-peer-rename={devId}
+                                aria-label={copy.editAliasTitle}
+                                title={copy.editAliasTitle}
+                                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+                                onClick={() => {
+                                  setEditingId(devId);
+                                  setEditingAlias(alias);
+                                }}
+                              >
+                                <Pencil size={13} strokeWidth={ICON_STROKE} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+
+                        {!isEditing && (
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span
+                              data-peer-status={isOnline ? "online" : "reconnecting"}
+                              data-peer-link={isDirect ? "direct" : "relay"}
+                              className="inline-flex shrink-0 items-center gap-1.5"
+                            >
+                              <PeerSignalBars online={isOnline} rttMs={rttMs} />
+                              {isOnline ? (
+                                <span
+                                  data-peer-rtt={devId}
+                                  className={`font-mono text-[13px] tabular-nums ${
+                                    rttMs === null || rttMs <= 35 ? "text-emerald-500" : "text-amber-500"
+                                  }`}
+                                >
+                                  {rttMs !== null ? `${rttMs} ms` : copy.statusOnline}
+                                </span>
+                              ) : (
+                                <span className="text-[13px] text-amber-500">
+                                  {copy.statusReconnecting}
+                                </span>
+                              )}
+                            </span>
+                            <div
+                              role="group"
+                              aria-label={copy.permLabel}
+                              className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5"
+                            >
+                              {[
+                                ["full", copy.permFull],
+                                ["readonly", copy.permReadonly],
+                              ].map(([val, label]) => (
+                                <button
+                                  key={val}
+                                  type="button"
+                                  data-peer-perm={`${devId}:${val}`}
+                                  disabled={busyId === devId}
+                                  onClick={() => void handlePermissionSwitch(peer, val)}
+                                  className={`h-full cursor-pointer rounded-[2px] px-2 text-[13px] font-medium transition-colors ${
+                                    perm === val
+                                      ? "bg-primary text-primary-foreground"
+                                      : "text-muted-foreground hover:text-foreground"
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={busyId === devId}
+                              data-peer-remove={devId}
+                              aria-label={copy.removeBtn}
+                              title={copy.removeBtn}
+                              className="size-8 shrink-0 rounded-[2px] p-0 text-muted-foreground hover:bg-destructive/12 hover:text-destructive"
+                              onClick={() => void handleRemove(peer)}
+                            >
+                              <Trash2 size={14} strokeWidth={ICON_STROKE} />
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                      {!isEditing && metaParts.length > 0 && (
+                        <div
+                          data-peer-telemetry-line={devId}
+                          className="mt-1.5 truncate font-mono text-[13px] tabular-nums text-muted-foreground"
+                        >
+                          {metaParts.join(" · ")}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 2. Nearby LAN Discovery (compact header when idle; rows expand on discovery) */}
+          <section className={`space-y-2 ${peersList.length > 0 ? "border-t border-border pt-4" : ""}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[14px] font-semibold text-foreground">
+                {copy.nearbyTitle}
+              </span>
               <span
                 data-peer-discovery-status={discovery.active ? "active" : "idle"}
                 className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground"
@@ -331,11 +498,7 @@ export function PeerManagerModal({
               </span>
             </div>
 
-            {nearbyList.length === 0 ? (
-              <div className="rounded-[2px] border border-dashed border-border bg-muted/20 px-3 py-3 text-[13px] text-muted-foreground">
-                {copy.nearbyEmpty}
-              </div>
-            ) : (
+            {nearbyList.length > 0 && (
               <div className="space-y-1.5">
                 {nearbyList.map((dev) => {
                   const devId = dev.deviceId || dev.hubId;
@@ -348,12 +511,9 @@ export function PeerManagerModal({
                       data-peer-nearby-row={devId}
                       className="flex items-center justify-between gap-2.5 rounded-[2px] border border-border bg-card px-3 py-2"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {renderPlatformIcon(dev.platform)}
-                        <span className="truncate text-[13px] font-medium text-foreground">
-                          {displayName}
-                        </span>
-                      </div>
+                      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+                        {displayName}
+                      </span>
                       <Button
                         type="button"
                         size="sm"
@@ -376,41 +536,13 @@ export function PeerManagerModal({
             )}
           </section>
 
-          {/* 2. Cross-network Invite & Paste Join */}
+          {/* 3. Cross-network Invite & Paste Join */}
           <section className="space-y-2.5 border-t border-border pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[14px] font-semibold text-foreground">
-                <MonitorSmartphone size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
-                <span>{copy.inviteTitle}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[13px] text-muted-foreground">{copy.invitePermLabel}</span>
-                <div
-                  role="group"
-                  className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5"
-                >
-                  {[
-                    ["full", copy.permFull],
-                    ["readonly", copy.permReadonly],
-                  ].map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setInvitePerm(val)}
-                      className={`h-full cursor-pointer rounded-[2px] px-2.5 text-[13px] font-medium transition-colors ${
-                        invitePerm === val
-                          ? "bg-primary text-primary-foreground"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <span className="block text-[14px] font-semibold text-foreground">
+              {copy.inviteTitle}
+            </span>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <Button
                 type="button"
                 variant="outline"
@@ -427,6 +559,29 @@ export function PeerManagerModal({
                 )}
                 <span>{copiedInvite ? copy.copiedInviteBtn : copy.copyInviteBtn}</span>
               </Button>
+              <div
+                role="group"
+                aria-label={copy.invitePermLabel}
+                className="inline-flex h-8 shrink-0 items-center rounded-[2px] border border-border bg-muted/40 p-0.5"
+              >
+                {[
+                  ["full", copy.permFull],
+                  ["readonly", copy.permReadonly],
+                ].map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setInvitePerm(val)}
+                    className={`h-full cursor-pointer rounded-[2px] px-2.5 text-[13px] font-medium transition-colors ${
+                      invitePerm === val
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {isTempTunnel && (
@@ -458,166 +613,6 @@ export function PeerManagerModal({
                 {joining ? copy.joiningBtn : copy.joinBtn}
               </Button>
             </form>
-          </section>
-
-          {/* 3. Paired Devices List */}
-          <section className="space-y-2 border-t border-border pt-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[14px] font-semibold text-foreground">
-                {copy.pairedTitle}
-              </span>
-              <span className="font-mono text-[13px] tabular-nums text-muted-foreground">
-                {peersList.length}
-              </span>
-            </div>
-
-            {peersList.length === 0 ? (
-              <div className="rounded-[2px] border border-dashed border-border bg-muted/20 px-3 py-3 text-[13px] text-muted-foreground">
-                {copy.pairedEmpty}
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {peersList.map((peer) => {
-                  const devId = peer.deviceId;
-                  const alias = peer.alias || peer.hostname || devId;
-                  const isOnline = Boolean(peer.online || peer.status === "online");
-                  const isDirect = peer.transportMode === "direct" || (peer.transportMode !== "relay" && Boolean(peer.directLan));
-                  const linkText = isDirect ? copy.linkDirect : copy.linkRelay;
-                  const perm = peer.permission === "readonly" ? "readonly" : "full";
-                  const isEditing = editingId === devId;
-
-                  return (
-                    <div
-                      key={devId}
-                      data-peer-row={devId}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-border bg-card px-3 py-2"
-                    >
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        {renderPlatformIcon(peer.platform)}
-                        {isEditing ? (
-                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                            <Input
-                              type="text"
-                              autoFocus
-                              data-peer-alias-input={devId}
-                              value={editingAlias}
-                              onChange={(e) => setEditingAlias(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  void commitAlias(peer);
-                                } else if (e.key === "Escape") {
-                                  e.preventDefault();
-                                  setEditingId("");
-                                }
-                              }}
-                              className="h-8 min-w-0 flex-1 rounded-[2px] text-[13px]"
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              data-peer-alias-save={devId}
-                              className="h-8 shrink-0 rounded-[2px] px-2.5 text-[13px]"
-                              onClick={() => void commitAlias(peer)}
-                            >
-                              {copy.saveBtn}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-8 shrink-0 rounded-[2px] px-2 text-[13px]"
-                              onClick={() => setEditingId("")}
-                            >
-                              {copy.cancelBtn}
-                            </Button>
-                          </div>
-                        ) : (
-                          <>
-                            <span className="truncate text-[13px] font-medium text-foreground">
-                              {alias}
-                            </span>
-                            <button
-                              type="button"
-                              data-peer-rename={devId}
-                              aria-label={copy.editAliasTitle}
-                              title={copy.editAliasTitle}
-                              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                              onClick={() => {
-                                setEditingId(devId);
-                                setEditingAlias(alias);
-                              }}
-                            >
-                              <Pencil size={13} strokeWidth={ICON_STROKE} />
-                            </button>
-                            <span
-                              data-peer-status={isOnline ? "online" : "reconnecting"}
-                              className="inline-flex shrink-0 items-center gap-1.5 text-[13px] text-muted-foreground"
-                            >
-                              <span
-                                className={`size-2 shrink-0 rounded-full ${
-                                  isOnline ? "bg-emerald-500" : "bg-amber-500"
-                                }`}
-                              />
-                              <span>{isOnline ? copy.statusOnline : copy.statusReconnecting}</span>
-                            </span>
-                            <span
-                              data-peer-link={isDirect ? "direct" : "relay"}
-                              className="inline-flex shrink-0 items-center rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 text-[13px] leading-none text-muted-foreground"
-                            >
-                              {linkText}
-                            </span>
-                          </>
-                        )}
-                      </div>
-
-                      {!isEditing && (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <div
-                            role="group"
-                            aria-label={copy.permLabel}
-                            className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5"
-                          >
-                            {[
-                              ["full", copy.permFull],
-                              ["readonly", copy.permReadonly],
-                            ].map(([val, label]) => (
-                              <button
-                                key={val}
-                                type="button"
-                                data-peer-perm={`${devId}:${val}`}
-                                disabled={busyId === devId}
-                                onClick={() => void handlePermissionSwitch(peer, val)}
-                                className={`h-full cursor-pointer rounded-[2px] px-2 text-[13px] font-medium transition-colors ${
-                                  perm === val
-                                    ? "bg-primary text-primary-foreground"
-                                    : "text-muted-foreground hover:text-foreground"
-                                }`}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            disabled={busyId === devId}
-                            data-peer-remove={devId}
-                            className="h-8 shrink-0 gap-1 rounded-[2px] px-2 text-[13px] text-muted-foreground hover:bg-destructive/12 hover:text-destructive"
-                            onClick={() => void handleRemove(peer)}
-                          >
-                            <Trash2 size={13} strokeWidth={ICON_STROKE} />
-                            <span>{copy.removeBtn}</span>
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </section>
         </div>
       </div>

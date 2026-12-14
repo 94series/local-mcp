@@ -4533,6 +4533,8 @@ async function doOpenDir(){
           return await this.runtime.updatePeer(payload || {});
         case "removePeer":
           return await this.runtime.removePeer(payload || {});
+        case "pingPeer":
+          return await this.runtime.pingPeer(payload || {});
         case "consumePendingProtocolUris":
           return this.protocolRouter ? this.protocolRouter.consumePending() : [];
         case "joinPeerUri": {

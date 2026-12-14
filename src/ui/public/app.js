@@ -9130,7 +9130,7 @@ function getSessionCountLabel() {
       ? state.stats.filteredTotal
       : visibleCount;
   const totalCount = state.stats?.totalCount !== undefined ? state.stats.totalCount : state.sessions.length;
-  return `${filteredTotal}/${totalCount}`;
+  return filteredTotal === totalCount ? String(totalCount) : `${filteredTotal}/${totalCount}`;
 }
 
 function getCreateProjectOptions() {
@@ -9751,7 +9751,7 @@ function renderFilterCombosMarkup() {
         >
           <span class="combo-trigger-text">
             <span>${esc(engTrig.label)}</span>
-            <span class="combo-trigger-count">${esc(engTrig.count)}</span>
+            ${state.engineFilters.length > 0 ? `<span class="combo-trigger-count">${esc(engTrig.count)}</span>` : ""}
           </span>
           <span class="combo-caret">${ICONS.chevronDown}</span>
         </button>
@@ -9778,7 +9778,7 @@ function renderFilterCombosMarkup() {
         >
           <span class="combo-trigger-text">
             <span>${esc(projTrig.label)}</span>
-            ${Number(projTrig.count) > 0 ? `<span class="combo-trigger-count">${esc(projTrig.count)}</span>` : ""}
+            ${state.projectFilters.length > 0 && Number(projTrig.count) > 0 ? `<span class="combo-trigger-count">${esc(projTrig.count)}</span>` : ""}
           </span>
           <span class="combo-caret">${ICONS.chevronDown}</span>
         </button>
@@ -9794,14 +9794,6 @@ function renderFilterCombosMarkup() {
             : ""
         }
       </div>
-
-      ${
-        state.capabilities?.agents
-          ? `<button type="button" class="btn btn-ghost btn-icon project-add-btn" data-action="open-project-modal" title="${esc(
-              UI_COPY.projectModal?.title || "Create Project"
-            )}" aria-label="${esc(UI_COPY.projectModal?.button || "New Project")}">${ICONS.plus}</button>`
-          : ""
-      }
     </div>
   `;
 }
@@ -11121,6 +11113,11 @@ function renderComposerActionButtonsMarkup(detail) {
 }
 
 function patchComposerSendButton() {
+  const modeEl = document.getElementById("composer-mode-region");
+  if (modeEl && state.activeDetail) {
+    const hasDraft = Boolean(String(state.draftBySession.get(state.activeDetail.id) || "").trim());
+    patchRegionHtmlIfChanged(modeEl, hasDraft ? renderComposerModeHintMarkup(state.activeDetail) : "");
+  }
   const group = document.getElementById("composer-action-group");
   if (group && state.activeDetail) {
     group.innerHTML = renderComposerActionButtonsMarkup(state.activeDetail);
@@ -11500,7 +11497,7 @@ function renderDetailPaneMarkup() {
         : "";
     composerHtml = `
       <div id="composer-queue-region">${renderQueueBannerMarkup(detail)}</div>
-      <div id="composer-mode-region">${renderComposerModeHintMarkup(detail)}</div>
+      <div id="composer-mode-region">${draft.trim() ? renderComposerModeHintMarkup(detail) : ""}</div>
       <div id="composer-secret-region">${renderComposerSecretBannerMarkup(detail)}</div>
       <form id="composer-form" class="composer-card">
         <div class="composer-drop-mask" aria-hidden="true">
@@ -13569,7 +13566,11 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
     patchRegionHtmlIfChanged(document.getElementById("permission-region"), renderPermissionBannerMarkup(state.activeDetail));
     patchRingWrapOnly();
     patchRegionHtmlIfChanged(document.getElementById("composer-queue-region"), renderQueueBannerMarkup(state.activeDetail));
-    patchRegionHtmlIfChanged(document.getElementById("composer-mode-region"), renderComposerModeHintMarkup(state.activeDetail));
+    const modeHasDraft = Boolean(String(state.draftBySession.get(state.activeDetail?.id) || "").trim());
+    patchRegionHtmlIfChanged(
+      document.getElementById("composer-mode-region"),
+      modeHasDraft ? renderComposerModeHintMarkup(state.activeDetail) : ""
+    );
     patchRegionHtmlIfChanged(document.getElementById("composer-secret-region"), renderComposerSecretBannerMarkup(state.activeDetail));
   }
   const modelBtnEl = document.querySelector('#composer-form [data-combo="composer-model"]');
@@ -14525,9 +14526,8 @@ function renderDeviceSwitcherMarkup() {
         aria-haspopup="listbox"
       >
         <span class="device-switcher-left">
-          <span class="device-switcher-icon">${renderPlatformSvgIcon(activeDev?.platform)}</span>
           <span class="status-dot ${activeOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
-          <span class="device-switcher-name">${esc(activeName)}</span>
+          <span class="device-switcher-name" title="${esc(activeName)}">${esc(activeName)}</span>
         </span>
         <span class="device-switcher-right">
           <span class="device-link-tag">${esc(activeLinkLabel)}</span>
@@ -14544,7 +14544,7 @@ function renderDeviceSwitcherMarkup() {
                     const devName = dev.alias || dev.name || dev.hostname || dev.deviceId;
                     const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
                     const linkLbl = getPeerLinkLabel(dev, pCopy);
-                    const statusLbl = isOnline ? pCopy.statusOnline || "Online" : pCopy.statusReconnecting || "Waiting";
+                    const rttMs = !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs) ? dev.rttMs : null;
                     return `
                       <button
                         type="button"
@@ -14555,12 +14555,19 @@ function renderDeviceSwitcherMarkup() {
                         data-device-id="${esc(dev.deviceId)}"
                       >
                         <span class="device-switcher-opt-main">
-                          <span class="device-switcher-icon">${renderPlatformSvgIcon(dev.platform)}</span>
                           <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
-                          <span class="device-switcher-name">${esc(devName)}</span>
+                          <span class="device-switcher-name" title="${esc(devName)}">${esc(devName)}</span>
                         </span>
                         <span class="device-switcher-opt-meta">
-                          <span class="device-switcher-status-txt">${esc(statusLbl)}</span>
+                          ${
+                            !isOnline
+                              ? `<span class="device-switcher-status-txt">${esc(pCopy.statusReconnecting || "Waiting")}</span>`
+                              : rttMs !== null
+                              ? `<span class="device-switcher-rtt">${esc(`${rttMs} ms`)}</span>`
+                              : !dev.isSelf
+                              ? `<span class="device-switcher-status-txt">${esc(pCopy.statusOnline || "Online")}</span>`
+                              : ""
+                          }
                           <span class="device-link-tag">${esc(linkLbl)}</span>
                           ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
                         </span>
@@ -14645,72 +14652,29 @@ function renderPeersModalMarkup() {
             })
             .join("")}
 
-          <div class="peer-section">
-            <div class="peer-section-head">
-              <span class="peer-section-title">${ICONS.radio}<span>${esc(pCopy.nearbyTitle || "Nearby LAN Devices")}</span></span>
-              <span class="device-switcher-status-txt"><span class="status-dot ${disc.active ? "is-online" : "is-reconnecting"}" style="display:inline-block;margin-right:5px;"></span>${esc(pCopy.nearbyScanning || "Discovering…")}</span>
-            </div>
-            ${
-              nearbyList.length === 0
-                ? `<div class="peer-empty-box">${esc(pCopy.nearbyEmpty || "Open Add Device on another LAN device")}</div>`
-                : nearbyList
-                    .map((dev) => {
-                      const devId = dev.deviceId || dev.hubId;
-                      const devName = dev.displayName || dev.hostname || devId;
-                      const paired = Boolean(dev.paired || pairedIdSet.has(devId));
-                      const sent = state.peersRequestedIds.has(devId);
-                      return `
-                        <div class="peer-device-row">
-                          <div class="peer-device-main">
-                            <span class="device-switcher-icon">${renderPlatformSvgIcon(dev.platform)}</span>
-                            <span class="peer-device-alias">${esc(devName)}</span>
-                          </div>
-                          <button type="button" class="btn btn-compact" data-action="peer-lan-request" data-device-id="${esc(devId)}" ${paired || sent ? "disabled" : ""}>${esc(
-                            paired ? pCopy.pairedBadge || "Paired" : sent ? pCopy.requestedBtn || "Requested" : pCopy.requestPairBtn || "Pair"
-                          )}</button>
-                        </div>
-                      `;
-                    })
-                    .join("")
-            }
-          </div>
-
-          <div class="peer-section">
-            <div class="peer-section-head">
-              <span class="peer-section-title">${ICONS.monitor}<span>${esc(pCopy.inviteTitle || "Cross-Network Pairing")}</span></span>
-              <div class="peer-perm-seg">
-                <button type="button" class="peer-perm-btn${state.peersInvitePerm !== "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="full">${esc(pCopy.permFull || "Full Control")}</button>
-                <button type="button" class="peer-perm-btn${state.peersInvitePerm === "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
-              </div>
-            </div>
-            <div>
-              <button type="button" class="btn" id="web-peer-copy-invite-btn" data-action="peer-copy-invite" ${state.peersCreatingInvite ? "disabled" : ""}>
-                ${state.peersCopiedInvite ? ICONS.check : ICONS.copy}
-                <span>${esc(state.peersCopiedInvite ? pCopy.copiedInviteBtn || "Copied" : pCopy.copyInviteBtn || "Copy Pairing Link")}</span>
-              </button>
-            </div>
-            ${state.peersIsTempTunnel ? `<p class="peer-temp-hint" id="web-peer-temp-hint">${esc(pCopy.tempDomainHint || "")}</p>` : ""}
-            <form id="web-peer-join-form" class="peer-join-row">
-              <input id="web-peer-join-input" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.peersJoinInput)}" placeholder="${esc(pCopy.joinPlaceholder || "Paste pairing link...")}" />
-              <button type="submit" class="btn btn-gold" ${state.peersJoining ? "disabled" : ""}>${esc(state.peersJoining ? pCopy.joiningBtn || "Joining…" : pCopy.joinBtn || "Join")}</button>
-            </form>
-          </div>
-
-          <div class="peer-section">
-            <div class="peer-section-head">
-              <span class="peer-section-title">${esc(pCopy.pairedTitle || "Linked Devices")}</span>
-              <span class="device-switcher-status-txt">${linkedPeers.length}</span>
-            </div>
-            ${
-              linkedPeers.length === 0
-                ? `<div class="peer-empty-box">${esc(pCopy.pairedEmpty || "No linked devices yet")}</div>`
-                : linkedPeers
+          ${
+            linkedPeers.length > 0
+              ? `<div class="peer-section">
+                  <div class="peer-section-head">
+                    <span class="peer-section-title">${esc(pCopy.pairedTitle || "Linked Devices")}</span>
+                    <span class="device-switcher-status-txt">${linkedPeers.length}</span>
+                  </div>
+                  ${linkedPeers
                     .map((peer) => {
                       const devId = peer.deviceId;
                       const alias = peer.alias || peer.name || peer.hostname || devId;
                       const isOnline = Boolean(peer.online || peer.status === "online");
                       const linkLbl = getPeerLinkLabel(peer, pCopy);
                       const isEditing = state.peersEditingId === devId;
+                      const rttMs = typeof peer.rttMs === "number" && Number.isFinite(peer.rttMs) ? peer.rttMs : null;
+                      const lossPct = typeof peer.packetLossPct === "number" && Number.isFinite(peer.packetLossPct) ? peer.packetLossPct : 0;
+                      const metaParts = [];
+                      if (isOnline) {
+                        metaParts.push(linkLbl);
+                        if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
+                        if (lossPct > 0) metaParts.push(`${lossPct.toFixed(1)}%`);
+                      }
+                      if (peer.osLabel) metaParts.push(peer.osLabel);
                       if (isEditing) {
                         return `
                           <form id="web-peer-alias-form" class="peer-device-row">
@@ -14723,27 +14687,85 @@ function renderPeersModalMarkup() {
                         `;
                       }
                       return `
-                        <div class="peer-device-row" data-web-peer-row="${esc(devId)}">
-                          <div class="peer-device-main">
-                            <span class="device-switcher-icon">${renderPlatformSvgIcon(peer.platform)}</span>
-                            <span class="peer-device-alias">${esc(alias)}</span>
-                            <button type="button" class="btn btn-icon btn-compact" data-action="peer-start-rename" data-device-id="${esc(devId)}" data-alias="${esc(alias)}" aria-label="${esc(pCopy.editAliasTitle || "Rename")}">${ICONS.pencil}</button>
-                            <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
-                            <span class="device-switcher-status-txt">${esc(isOnline ? pCopy.statusOnline || "Online" : pCopy.statusReconnecting || "Waiting")}</span>
-                            <span class="device-link-tag">${esc(linkLbl)}</span>
-                          </div>
-                          <div class="peer-device-actions">
-                            <div class="peer-perm-seg">
-                              <button type="button" class="peer-perm-btn${peer.permission !== "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="full">${esc(pCopy.permFull || "Full")}</button>
-                              <button type="button" class="peer-perm-btn${peer.permission === "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+                        <div class="peer-device-row is-card" data-web-peer-row="${esc(devId)}">
+                          <div class="peer-device-top">
+                            <div class="peer-device-main">
+                              <span class="peer-device-alias" title="${esc(alias)}">${esc(alias)}</span>
+                              <button type="button" class="btn btn-icon btn-compact" data-action="peer-start-rename" data-device-id="${esc(devId)}" data-alias="${esc(alias)}" title="${esc(pCopy.editAliasTitle || "Rename")}" aria-label="${esc(pCopy.editAliasTitle || "Rename")}">${ICONS.pencil}</button>
                             </div>
-                            <button type="button" class="btn btn-compact" data-action="peer-remove" data-device-id="${esc(devId)}">${esc(pCopy.removeBtn || "Remove")}</button>
+                            <div class="peer-device-actions">
+                              <span class="peer-status-inline">
+                                <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                                ${
+                                  isOnline
+                                    ? rttMs !== null
+                                      ? `<span class="peer-rtt-text">${esc(`${rttMs} ms`)}</span>`
+                                      : `<span class="device-switcher-status-txt">${esc(pCopy.statusOnline || "Online")}</span>`
+                                    : `<span class="device-switcher-status-txt">${esc(pCopy.statusReconnecting || "Waiting")}</span>`
+                                }
+                              </span>
+                              <div class="peer-perm-seg">
+                                <button type="button" class="peer-perm-btn${peer.permission !== "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="full">${esc(pCopy.permFull || "Full")}</button>
+                                <button type="button" class="peer-perm-btn${peer.permission === "readonly" ? " is-active" : ""}" data-action="peer-set-perm" data-device-id="${esc(devId)}" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+                              </div>
+                              <button type="button" class="btn btn-icon btn-compact peer-remove-icon-btn" data-action="peer-remove" data-device-id="${esc(devId)}" title="${esc(pCopy.removeBtn || "Remove")}" aria-label="${esc(pCopy.removeBtn || "Remove")}">${ICONS.trash}</button>
+                            </div>
                           </div>
+                          ${metaParts.length > 0 ? `<div class="peer-device-meta">${esc(metaParts.join(" · "))}</div>` : ""}
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>`
+              : ""
+          }
+
+          <div class="peer-section">
+            <div class="peer-section-head">
+              <span class="peer-section-title">${esc(pCopy.nearbyTitle || "Nearby LAN Devices")}</span>
+              <span class="device-switcher-status-txt"><span class="status-dot ${disc.active ? "is-online" : "is-reconnecting"}" style="display:inline-block;margin-right:5px;"></span>${esc(pCopy.nearbyScanning || "Discovering…")}</span>
+            </div>
+            ${
+              nearbyList.length > 0
+                ? nearbyList
+                    .map((dev) => {
+                      const devId = dev.deviceId || dev.hubId;
+                      const devName = dev.displayName || dev.hostname || devId;
+                      const paired = Boolean(dev.paired || pairedIdSet.has(devId));
+                      const sent = state.peersRequestedIds.has(devId);
+                      return `
+                        <div class="peer-device-row">
+                          <div class="peer-device-main">
+                            <span class="peer-device-alias" title="${esc(devName)}">${esc(devName)}</span>
+                          </div>
+                          <button type="button" class="btn btn-compact" data-action="peer-lan-request" data-device-id="${esc(devId)}" ${paired || sent ? "disabled" : ""}>${esc(
+                            paired ? pCopy.pairedBadge || "Paired" : sent ? pCopy.requestedBtn || "Requested" : pCopy.requestPairBtn || "Pair"
+                          )}</button>
                         </div>
                       `;
                     })
                     .join("")
+                : ""
             }
+          </div>
+
+          <div class="peer-section">
+            <span class="peer-section-title">${esc(pCopy.inviteTitle || "Cross-Network Pairing")}</span>
+            <div class="peer-section-head">
+              <button type="button" class="btn" id="web-peer-copy-invite-btn" data-action="peer-copy-invite" ${state.peersCreatingInvite ? "disabled" : ""}>
+                ${state.peersCopiedInvite ? ICONS.check : ICONS.copy}
+                <span>${esc(state.peersCopiedInvite ? pCopy.copiedInviteBtn || "Copied" : pCopy.copyInviteBtn || "Copy Pairing Link")}</span>
+              </button>
+              <div class="peer-perm-seg">
+                <button type="button" class="peer-perm-btn${state.peersInvitePerm !== "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="full">${esc(pCopy.permFull || "Full Control")}</button>
+                <button type="button" class="peer-perm-btn${state.peersInvitePerm === "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+              </div>
+            </div>
+            ${state.peersIsTempTunnel ? `<p class="peer-temp-hint" id="web-peer-temp-hint">${esc(pCopy.tempDomainHint || "")}</p>` : ""}
+            <form id="web-peer-join-form" class="peer-join-row">
+              <input id="web-peer-join-input" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.peersJoinInput)}" placeholder="${esc(pCopy.joinPlaceholder || "Paste pairing link...")}" />
+              <button type="submit" class="btn btn-gold" ${state.peersJoining ? "disabled" : ""}>${esc(state.peersJoining ? pCopy.joiningBtn || "Joining…" : pCopy.joinBtn || "Join")}</button>
+            </form>
           </div>
         </div>
       </div>
@@ -15305,7 +15327,13 @@ function render({ skipHistorySync = false } = {}) {
             <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
           </a>
           <span class="brand-code">// LocalMCP · ${esc(modeCode)}</span>
-          ${state.serverName ? `<span class="server-name"${state.deviceId ? ` title="${esc(state.deviceId)}"` : ""}>· ${esc(state.serverName)}</span>` : ""}
+          ${(() => {
+            const rawName = String(state.serverName || "").trim();
+            if (!rawName) return "";
+            const m = rawName.match(/^LocalMCP\s*\((.+)\)$/i);
+            const shortName = m ? m[1].trim() : rawName;
+            return `<span class="server-name"${state.deviceId ? ` title="${esc(state.deviceId)}"` : ""}>· ${esc(shortName)}</span>`;
+          })()}
           ${(() => {
             const upd = state.updateStatus;
             const info = upd?.updateInfo;

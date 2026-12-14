@@ -72,6 +72,7 @@ export function createServerWsConnection(
 
   try {
     socket.setNoDelay?.(true);
+    socket.setKeepAlive?.(true, 10_000);
   } catch {}
 
   const sendFrame = (opcode, payload) => {
@@ -95,7 +96,7 @@ export function createServerWsConnection(
     currentKeepaliveMs = Math.max(0, Number(nextMs) || 0);
     if (!closed && currentKeepaliveMs > 0) {
       pingTimer = setInterval(() => {
-        sendFrame(0x9, Buffer.from("ping"));
+        sendFrame(0x9, Buffer.from(String(Date.now()), "utf8"));
       }, currentKeepaliveMs);
       pingTimer.unref?.();
     }
