@@ -101,15 +101,31 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}, req = res?
   if (managedUiHeaders?.Vary && extraHeaders?.Vary && managedUiHeaders.Vary !== extraHeaders.Vary) {
     headers.Vary = mergeVaryHeader(managedUiHeaders.Vary, extraHeaders.Vary);
   }
-  if (req?.method !== "HEAD" && jsonBuf.length > GZIP_MIN_BYTES && /\bgzip\b/i.test(acceptEnc)) {
-    const gz = zlib.gzipSync(jsonBuf, { level: 6 });
-    const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
-    headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
-    headers["Content-Encoding"] = "gzip";
-    headers["Content-Length"] = String(gz.length);
-    res.writeHead(statusCode, headers);
-    res.end(gz);
-    return;
+  if (req?.method !== "HEAD" && jsonBuf.length > GZIP_MIN_BYTES) {
+    if (/\bbr\b/i.test(acceptEnc)) {
+      const br = zlib.brotliCompressSync(jsonBuf, {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+      });
+      if (br.length < jsonBuf.length) {
+        const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
+        headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
+        headers["Content-Encoding"] = "br";
+        headers["Content-Length"] = String(br.length);
+        res.writeHead(statusCode, headers);
+        res.end(br);
+        return;
+      }
+    }
+    if (/\bgzip\b/i.test(acceptEnc)) {
+      const gz = zlib.gzipSync(jsonBuf, { level: 6 });
+      const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
+      headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
+      headers["Content-Encoding"] = "gzip";
+      headers["Content-Length"] = String(gz.length);
+      res.writeHead(statusCode, headers);
+      res.end(gz);
+      return;
+    }
   }
   headers["Content-Length"] = String(jsonBuf.length);
   res.writeHead(statusCode, headers);
@@ -1895,6 +1911,7 @@ export function createUiRouter({
           serverName: config.state.serverName,
           deviceId: config.state.deviceId || "",
           version: config.state.version,
+          uiVersion: staticAssets.getVersion(),
           connectionMode: config.state.connectionMode,
           language: config.state.uiLanguage || "auto",
           isLoopback: auth.isDirectLoopback(req),

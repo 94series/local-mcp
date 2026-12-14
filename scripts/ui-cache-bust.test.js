@@ -129,7 +129,12 @@ test("index.html and /assets/version.json return versioned asset URLs, revalidat
 
     const html = await res.text();
     assert.ok(html.includes(`<meta name="lmcp-ui-version" content="${version}" />`));
-    assert.ok(html.includes(`src="/assets/theme-init.js?v=${version}"`));
+    assert.ok(
+      html.includes(`data-lmcp-asset="/assets/theme-init.js?v=${version}"`) ||
+        html.includes(`src="/assets/theme-init.js?v=${version}"`)
+    );
+    const cspHeader = res.headers.get("content-security-policy") || "";
+    assert.match(cspHeader, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/);
     assert.ok(html.includes(`href="/assets/styles.css?v=${version}"`));
     assert.ok(html.includes(`src="/assets/app.js?v=${version}"`));
     assert.ok(html.includes(`href="/assets/manifest.json?v=${version}"`));
@@ -275,4 +280,46 @@ test("modifying static assets or copy.js on disk immediately updates version has
   assert.notEqual(v3, v2);
   const copy3 = await (await fetch(`${origin}/assets/copy.js?v=${v3}`)).text();
   assert.ok(copy3.includes('__COPY_CACHE_MARKER__ = "v3-copy"'));
+});
+
+test("HAR load-speed hardening: inline theme-init + early-boot CSP hash, favicon 304 without content-length, and brotli bootstrap", async (t) => {
+  const { origin } = await startTempUiServer(t);
+  const htmlRes = await fetch(`${origin}/remote/chat`);
+  assert.equal(htmlRes.status, 200);
+  const csp = htmlRes.headers.get("content-security-policy") || "";
+  assert.match(csp, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/);
+  assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);
+  const html = await htmlRes.text();
+  assert.ok(html.includes("__lmcpEarlyBoot"), "inlined boot script must prefetch /api/ui/bootstrap");
+
+  const { handleFaviconRequest } = await import("../src/core/favicon.js");
+  const srv = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (!handleFaviconRequest(req, res, url, {})) {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => srv.close());
+  const favOrigin = `http://127.0.0.1:${srv.address().port}`;
+  const fav200 = await fetch(`${favOrigin}/favicon.ico`);
+  assert.equal(fav200.status, 200);
+  const favEtag = fav200.headers.get("etag");
+  assert.ok(favEtag);
+  const fav304 = await fetch(`${favOrigin}/favicon.ico`, { headers: { "if-none-match": favEtag } });
+  assert.equal(fav304.status, 304);
+  assert.equal(fav304.headers.get("content-length"), null, "304 favicon response must not carry content-length");
+
+  const { sendJson } = await import("../src/ui/api.js");
+  const brSrv = http.createServer((req, res) => {
+    sendJson(res, 200, { ok: true, payload: "x".repeat(4096) }, {}, req);
+  });
+  await new Promise((resolve) => brSrv.listen(0, "127.0.0.1", resolve));
+  t.after(() => brSrv.close());
+  const brOrigin = `http://127.0.0.1:${brSrv.address().port}`;
+  const brRes = await fetch(brOrigin, { headers: { "accept-encoding": "br, gzip" } });
+  assert.equal(brRes.status, 200);
+  assert.equal(brRes.headers.get("content-encoding"), "br");
+  const brData = await brRes.json();
+  assert.equal(brData.ok, true);
 });

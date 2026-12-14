@@ -4592,7 +4592,7 @@ async function bootstrap() {
 
 function scheduleInitialTopPrefetch() {
   clearTimeout(prefetchTimer);
-  prefetchTimer = setTimeout(async () => {
+  const runPrefetch = async () => {
     const visible = getFilteredSessions();
     const candidates = visible
       .filter((s) => s && s.id && s.id !== state.selectedId && !getDetailCache(s.id)?.session)
@@ -4601,7 +4601,16 @@ function scheduleInitialTopPrefetch() {
       if (state.selectedId && state.loadingDetailFor) break;
       await prefetchSessionDetail(item.id);
     }
-  }, 350);
+  };
+  prefetchTimer = setTimeout(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(() => {
+        void runPrefetch();
+      }, { timeout: 2500 });
+    } else {
+      void runPrefetch();
+    }
+  }, 2500);
 }
 
 function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = "" } = {}) {
@@ -4796,12 +4805,39 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     params.set("detailLimit", String(DEFAULT_DETAIL_LIMIT));
   }
 
-  const boot = await apiFetch(`/api/ui/bootstrap?${params.toString()}`);
+  const bootUrl = `/api/ui/bootstrap?${params.toString()}`;
+  let boot = null;
+  if (initial && typeof window !== "undefined" && window.__lmcpEarlyBoot) {
+    const early = window.__lmcpEarlyBoot;
+    window.__lmcpEarlyBoot = null;
+    if (
+      !isMobileContainerEnv() &&
+      early.url === bootUrl &&
+      Date.now() - Number(early.startedAt || 0) < 15000 &&
+      early.promise
+    ) {
+      try {
+        const res = await early.promise;
+        if (res.ok || res.status === 401) {
+          const data = await res.json().catch(() => ({}));
+          boot = { ok: res.ok && data?.ok !== false, status: res.status, data };
+        }
+      } catch {
+        boot = null;
+      }
+    }
+  }
+  if (!boot) {
+    boot = await apiFetch(bootUrl);
+  }
   if (boot.status === 401) {
     handleAuthExpired("bootstrap_401");
     return false;
   }
   if (!boot.ok || seq !== listLoadSeq) return false;
+  if (typeof boot.data?.uiVersion === "string" && boot.data.uiVersion) {
+    void checkUiVersionUpdate(boot.data.uiVersion);
+  }
 
   state.authenticated = true;
   state.serverName = boot.data.serverName || "";
@@ -7188,7 +7224,6 @@ function installUiVersionWatcher() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) void checkUiVersionUpdate();
   });
-  void checkUiVersionUpdate();
 }
 
 function bindVisibilitySyncEngine() {
