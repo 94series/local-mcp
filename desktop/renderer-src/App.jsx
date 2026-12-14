@@ -58,6 +58,9 @@ import {
 import {
   getUiCopy,
   isPlaceholderModelName,
+  localizeCommandOrSkillMeta,
+  localizePermDescription,
+  localizeToolMeta,
   pickLocalizedNotes,
   resolveAgentAvailabilityHint,
   resolveUiLocale,
@@ -425,7 +428,7 @@ function formatFreedBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatAuditEntry(rec, idx = 0, logsCopy, toolNames) {
+function formatAuditEntry(rec, idx = 0, logsCopy, uiCopyOrLocale) {
   if (!rec || typeof rec !== "object") return rec;
   if (rec.raw && String(rec.raw).trim().startsWith("{")) {
     try {
@@ -449,7 +452,8 @@ function formatAuditEntry(rec, idx = 0, logsCopy, toolNames) {
         if (isError) parts.push(logsCopy?.auditFailed || "调用失败");
         if (durationText) parts.push(durationText);
         if (authText) parts.push(authText);
-        const label = toolNames?.[obj.tool] || "";
+        const toolMeta = localizeToolMeta(obj.tool, uiCopyOrLocale);
+        const label = toolMeta.name || "";
         const head = label && label !== obj.tool ? `${label} [${obj.tool}]` : `[${obj.tool}]`;
         return {
           ...rec,
@@ -461,6 +465,7 @@ function formatAuditEntry(rec, idx = 0, logsCopy, toolNames) {
           auditMeta: {
             label: label || obj.tool,
             tool: obj.tool,
+            description: toolMeta.description || "",
             durationText,
             authText,
           },
@@ -471,19 +476,29 @@ function formatAuditEntry(rec, idx = 0, logsCopy, toolNames) {
   return rec;
 }
 
-function getPermDefs(platform, permsCopy) {
+function getPermDefs(platform, permsCopy, uiCopyOrLocale) {
   const p = permsCopy || {};
   const list = [
-    { key: "ALLOW_WRITES", code: "FS.WRITE", title: p.writes || "文件写入" },
-    { key: "ALLOW_SHELL", code: "SH.EXEC", title: p.shell || "命令执行" },
-    { key: "ALLOW_SCREENSHOT", code: "UI.SNAP", title: p.screenshot || "屏幕截图" },
-    { key: "ALLOW_OPEN", code: "OS.OPEN", title: p.open || "打开应用与链接" },
-    { key: "ALLOW_GUI", code: "UI.CTRL", title: p.gui || "后台桌面与键鼠控制" },
+    { key: "ALLOW_WRITES", code: "FS.WRITE", title: p.writes || "文件写入", desc: localizePermDescription("ALLOW_WRITES", uiCopyOrLocale) },
+    { key: "ALLOW_SHELL", code: "SH.EXEC", title: p.shell || "命令执行", desc: localizePermDescription("ALLOW_SHELL", uiCopyOrLocale) },
+    { key: "ALLOW_SCREENSHOT", code: "UI.SNAP", title: p.screenshot || "屏幕截图", desc: localizePermDescription("ALLOW_SCREENSHOT", uiCopyOrLocale) },
+    { key: "ALLOW_OPEN", code: "OS.OPEN", title: p.open || "打开应用与链接", desc: localizePermDescription("ALLOW_OPEN", uiCopyOrLocale) },
+    { key: "ALLOW_GUI", code: "UI.CTRL", title: p.gui || "后台桌面与键鼠控制", desc: localizePermDescription("ALLOW_GUI", uiCopyOrLocale) },
   ];
   if (platform === "darwin") {
-    list.push({ key: "ALLOW_APPLESCRIPT", code: "OS.ASCR", title: p.applescript || "AppleScript 自动化" });
+    list.push({
+      key: "ALLOW_APPLESCRIPT",
+      code: "OS.ASCR",
+      title: p.applescript || "AppleScript 自动化",
+      desc: localizePermDescription("ALLOW_APPLESCRIPT", uiCopyOrLocale),
+    });
   }
-  list.push({ key: "ALLOW_AGENTS", code: "AG.HUB", title: p.agents || "智能体调度与通知" });
+  list.push({
+    key: "ALLOW_AGENTS",
+    code: "AG.HUB",
+    title: p.agents || "智能体调度与通知",
+    desc: localizePermDescription("ALLOW_AGENTS", uiCopyOrLocale),
+  });
   return list;
 }
 
@@ -933,15 +948,27 @@ function LibraryPage({
   };
 
   const filteredSkills = useMemo(() => {
-    const base = activeScopeRow ? activeScopeRow.dirSkills || [] : library?.skills || [];
+    const base = (activeScopeRow ? activeScopeRow.dirSkills || [] : library?.skills || []).map((s) => {
+      const meta = localizeCommandOrSkillMeta(s.name, s.description || "", uiLocale);
+      return {
+        ...s,
+        displayLabel:
+          meta.localized && meta.label && meta.label.toLowerCase() !== String(s.name || "").toLowerCase()
+            ? meta.label
+            : "",
+        displayDescription: meta.description || s.description || "",
+      };
+    });
     const kw = skillQuery.trim().toLowerCase();
     if (!kw) return base;
     return base.filter(
       (s) =>
         String(s.name || "").toLowerCase().includes(kw) ||
-        String(s.description || "").toLowerCase().includes(kw)
+        String(s.description || "").toLowerCase().includes(kw) ||
+        String(s.displayLabel || "").toLowerCase().includes(kw) ||
+        String(s.displayDescription || "").toLowerCase().includes(kw)
     );
-  }, [activeScopeRow, library?.skills, skillQuery]);
+  }, [activeScopeRow, library?.skills, skillQuery, uiLocale]);
 
   const exposedCount = useMemo(
     () => filteredSkills.filter((s) => s.exposed !== false).length,
@@ -1673,9 +1700,13 @@ function LibraryPage({
                         className={`min-w-0 max-w-[460px] flex-1 truncate text-[13.5px] ${
                           isExposed ? "text-muted-foreground" : "text-muted-foreground/60"
                         }`}
-                        title={skill.description || ""}
+                        title={
+                          skill.displayLabel && skill.displayDescription
+                            ? `${skill.displayLabel} — ${skill.displayDescription}`
+                            : skill.displayDescription || ""
+                        }
                       >
-                        {skill.description || "—"}
+                        {skill.displayDescription || "—"}
                       </span>
                       <div className="flex shrink-0 items-center justify-end gap-1.5">
                         <Button
@@ -2618,11 +2649,7 @@ export default function App() {
         truncated: Boolean(res?.truncated),
         omittedCount: Number(res?.omittedCount ?? 0) || 0,
       });
-      setLogRecords(
-        src === "audit"
-          ? withStableIds.map((r, i) => formatAuditEntry(r, i, dCopy.logs, dCopy.toolNames))
-          : withStableIds
-      );
+      setLogRecords(withStableIds);
     } catch (err) {
       pushToast(err.message || String(err), true);
     }
@@ -2696,8 +2723,8 @@ export default function App() {
   }, [view]);
 
   const permDefs = useMemo(
-    () => getPermDefs(state?.platform || "win32", dCopy.perms),
-    [state?.platform, dCopy.perms]
+    () => getPermDefs(state?.platform || "win32", dCopy.perms, UI_COPY),
+    [state?.platform, dCopy.perms, UI_COPY]
   );
 
   const tunnelProviders = useMemo(
@@ -2709,25 +2736,35 @@ export default function App() {
     [dCopy.connect.providers]
   );
 
+  const localizedLogRecords = useMemo(
+    () =>
+      logSource === "audit"
+        ? logRecords.map((r, i) => formatAuditEntry(r, i, dCopy.logs, UI_COPY))
+        : logRecords,
+    [logRecords, logSource, dCopy.logs, UI_COPY]
+  );
+
   const filteredLogs = useMemo(() => {
     const kw = logKeyword.trim().toLowerCase();
     const records =
       logSource === "audit" && agentsOnly
-        ? logRecords.filter(
+        ? localizedLogRecords.filter(
             (r) =>
               r.tool?.startsWith("agent_") ||
               r.tool?.startsWith("ui_session_") ||
               /\[(?:agent_|ui_session_)/.test(r.message)
           )
-        : logRecords;
+        : localizedLogRecords;
     if (!kw) return records;
     return records.filter(
       (r) =>
         String(r.message || "").toLowerCase().includes(kw) ||
         String(r.tool || "").toLowerCase().includes(kw) ||
+        String(r.auditMeta?.label || "").toLowerCase().includes(kw) ||
+        String(r.auditMeta?.description || "").toLowerCase().includes(kw) ||
         String(r.level || "").toLowerCase().includes(kw)
     );
-  }, [logRecords, logKeyword, logSource, agentsOnly]);
+  }, [localizedLogRecords, logKeyword, logSource, agentsOnly]);
 
   const displayedLogs = useMemo(
     () => (logNewestFirst ? [...filteredLogs].reverse() : filteredLogs),
@@ -3508,33 +3545,39 @@ export default function App() {
                       </div>
                     </div>
                     <div className="mt-3 flex h-7 items-center justify-center">
-                      {recentSignal && (
-                        <button
-                          key={recentSignal.id}
-                          type="button"
-                          title={recentSignal.tool}
-                          onClick={() => {
-                            setLogSource("audit");
-                            setView("logs");
-                          }}
-                          className="hg-view-enter inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card px-3 py-1 text-[13px] text-foreground shadow-xs transition-colors hover:border-foreground/40"
-                        >
-                          <span
-                            className={`size-2 shrink-0 rounded-full ${
-                              recentSignal.kind === "error"
-                                ? "bg-destructive"
-                                : recentSignal.kind === "agent"
-                                ? "bg-[#6d4aff] dark:bg-[#a78bfa]"
-                                : recentSignal.kind === "write"
-                                ? "bg-[#d87012] dark:bg-[#fba648]"
-                                : "bg-[#109488] dark:bg-[#5eead4]"
-                            }`}
-                          />
-                          <span className="max-w-[180px] truncate font-medium">
-                            {dCopy.toolNames?.[recentSignal.tool] || recentSignal.tool}
-                          </span>
-                        </button>
-                      )}
+                      {recentSignal && (() => {
+                        const sigMeta = localizeToolMeta(recentSignal.tool, UI_COPY);
+                        const sigTip = sigMeta.description
+                          ? `${sigMeta.name} (${recentSignal.tool}) — ${sigMeta.description}`
+                          : recentSignal.tool;
+                        return (
+                          <button
+                            key={recentSignal.id}
+                            type="button"
+                            title={sigTip}
+                            onClick={() => {
+                              setLogSource("audit");
+                              setView("logs");
+                            }}
+                            className="hg-view-enter inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card px-3 py-1 text-[13px] text-foreground shadow-xs transition-colors hover:border-foreground/40"
+                          >
+                            <span
+                              className={`size-2 shrink-0 rounded-full ${
+                                recentSignal.kind === "error"
+                                  ? "bg-destructive"
+                                  : recentSignal.kind === "agent"
+                                  ? "bg-[#6d4aff] dark:bg-[#a78bfa]"
+                                  : recentSignal.kind === "write"
+                                  ? "bg-[#d87012] dark:bg-[#fba648]"
+                                  : "bg-[#109488] dark:bg-[#5eead4]"
+                              }`}
+                            />
+                            <span className="max-w-[180px] truncate font-medium">
+                              {sigMeta.name || recentSignal.tool}
+                            </span>
+                          </button>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -4123,7 +4166,10 @@ export default function App() {
 
                       <Separator className="mt-2" />
 
-                      <div className="flex h-9 shrink-0 items-center justify-between">
+                      <div
+                        className="flex h-9 shrink-0 items-center justify-between"
+                        title={localizePermDescription("ALLOW_WRITES", UI_COPY)}
+                      >
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.permWrites}</span>
                         <Switch
                           checked={Boolean(state.permissions.ALLOW_WRITES)}
@@ -4132,7 +4178,10 @@ export default function App() {
                       </div>
                       <Separator />
 
-                      <div className="flex h-9 shrink-0 items-center justify-between">
+                      <div
+                        className="flex h-9 shrink-0 items-center justify-between"
+                        title={localizePermDescription("ALLOW_SHELL", UI_COPY)}
+                      >
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.permShell}</span>
                         <Switch
                           checked={Boolean(state.permissions.ALLOW_SHELL)}
@@ -4141,7 +4190,10 @@ export default function App() {
                       </div>
                       <Separator />
 
-                      <div className="flex h-9 shrink-0 items-center justify-between">
+                      <div
+                        className="flex h-9 shrink-0 items-center justify-between"
+                        title={localizePermDescription("ALLOW_GUI", UI_COPY)}
+                      >
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.permScreenGui}</span>
                         <Switch
                           checked={Boolean(
@@ -4263,12 +4315,23 @@ export default function App() {
                   </div>
                   <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[2px] px-4">
                     {permDefs.map((d) => (
-                      <div key={d.key} className="flex h-12 items-center justify-between">
-                        <div className="flex items-baseline gap-3">
+                      <div
+                        key={d.key}
+                        className="flex min-h-14 items-center justify-between gap-4 py-2"
+                        title={d.desc || d.title}
+                      >
+                        <div className="flex min-w-0 flex-1 items-baseline gap-3">
                           <span className="w-[74px] shrink-0 font-mono text-[13px] text-muted-foreground">
                             {d.code}
                           </span>
-                          <span className="text-[14px] text-foreground">{d.title}</span>
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span className="text-[14px] text-foreground">{d.title}</span>
+                            {d.desc && (
+                              <span className="truncate text-[13px] text-muted-foreground">
+                                {d.desc}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <Switch
                           checked={Boolean(state.permissions[d.key])}
@@ -5064,6 +5127,11 @@ export default function App() {
                             <div
                               key={r.id}
                               className="grid grid-cols-[64px_38px_104px_156px_64px_minmax(0,1fr)] items-baseline gap-x-2.5 py-0.5 hover:bg-muted/35"
+                              title={
+                                r.auditMeta.description
+                                  ? `${r.auditMeta.label} (${r.auditMeta.tool}) — ${r.auditMeta.description}`
+                                  : r.auditMeta.tool
+                              }
                             >
                               <span className="font-mono text-muted-foreground tabular-nums">
                                 {r.time ? formatShortTime(r.time) : ""}
@@ -5077,12 +5145,19 @@ export default function App() {
                               >
                                 {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
                               </span>
-                              <span className="truncate font-sans text-foreground" title={r.auditMeta.label}>
+                              <span
+                                className="truncate font-sans text-foreground"
+                                title={
+                                  r.auditMeta.description
+                                    ? `${r.auditMeta.label} — ${r.auditMeta.description}`
+                                    : r.auditMeta.label
+                                }
+                              >
                                 {r.auditMeta.label}
                               </span>
                               <span
                                 className="truncate font-mono text-muted-foreground"
-                                title={r.auditMeta.tool}
+                                title={r.auditMeta.description || r.auditMeta.tool}
                               >
                                 [{r.auditMeta.tool}]
                               </span>

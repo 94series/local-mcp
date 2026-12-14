@@ -1922,6 +1922,15 @@ button {
   white-space: nowrap;
 }
 
+.tool-detail-desc {
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--border);
+  background: var(--elevated);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
 .tool-detail-pre {
   margin: 0;
   padding: 9px 11px;
@@ -3486,6 +3495,18 @@ html.dark .sh-bool {
   font-weight: 600;
 }
 
+.composer-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.composer-preset-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .composer-cap-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3493,8 +3514,8 @@ html.dark .sh-bool {
 }
 
 .composer-cap-btn {
-  min-height: 34px;
-  padding: 5px 9px;
+  min-height: 36px;
+  padding: 6px 9px;
   border-radius: 2px;
   border: 1px solid var(--border);
   background: var(--rail);
@@ -3502,8 +3523,10 @@ html.dark .sh-bool {
   font-size: 13px;
   font-weight: 500;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
   cursor: pointer;
   text-align: left;
   min-width: 0;
@@ -3518,11 +3541,47 @@ html.dark .sh-bool {
 .composer-cap-btn.is-active {
   background: var(--gold-soft);
   border-color: var(--gold);
+}
+
+.composer-cap-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.composer-cap-btn.is-active .composer-cap-head {
   font-weight: 600;
 }
 
-.composer-cap-btn > span {
+.composer-cap-head > span {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-cap-desc {
+  display: block;
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.combo-item-tag {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5030,9 +5089,28 @@ html:not(.dark) .wb-image-checker {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 0;
+  padding: 10px 0;
   border-bottom: 1px solid var(--border);
   font-size: 14.5px;
+}
+
+.perm-row-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perm-row-label {
+  font-size: 14px;
+  color: var(--fg);
+}
+
+.perm-row-desc {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
 .perm-row.is-lang-row {

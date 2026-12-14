@@ -36,11 +36,14 @@ import {
   formatQuotaResetLocalized,
   getUiCopy,
   isPlaceholderModelName,
+  localizeCommandOrSkillMeta,
+  localizePermDescription,
   localizePlanType,
   localizeQuotaBucketLabel,
   localizeQuotaGroupName,
   localizeQuotaWindowLabel,
   localizeRuntimeStatusText,
+  localizeToolMeta,
   resolveAgentAvailabilityHint,
   resolveTimelineEmptyHint,
   resolveUiLocale,
@@ -1506,11 +1509,11 @@ function getEngineQuickCapabilities(engine) {
   const w = wbCopy();
   const eng = String(engine || "").toLowerCase();
   const catalog = {
-    web_search: { id: "web_search", label: w.capWebSearch || "Web Search", icon: ICONS.globe },
-    image_gen: { id: "image_gen", label: w.capImageGen || "Image Gen", icon: ICONS.image },
-    code_review: { id: "code_review", label: w.capCodeReview || "Code Review", icon: ICONS.search },
-    plan_mode: { id: "plan_mode", label: w.capPlanMode || "Deep Plan", icon: ICONS.plan },
-    browser_task: { id: "browser_task", label: w.capBrowserTask || "Browser", icon: ICONS.layers },
+    web_search: { id: "web_search", label: w.capWebSearch || "Web Search", desc: w.capWebSearchDesc || "", icon: ICONS.globe },
+    image_gen: { id: "image_gen", label: w.capImageGen || "Image Gen", desc: w.capImageGenDesc || "", icon: ICONS.image },
+    code_review: { id: "code_review", label: w.capCodeReview || "Code Review", desc: w.capCodeReviewDesc || "", icon: ICONS.search },
+    plan_mode: { id: "plan_mode", label: w.capPlanMode || "Deep Plan", desc: w.capPlanModeDesc || "", icon: ICONS.plan },
+    browser_task: { id: "browser_task", label: w.capBrowserTask || "Browser", desc: w.capBrowserTaskDesc || "", icon: ICONS.layers },
   };
   const orderByEngine = {
     codex: ["web_search", "image_gen", "code_review", "plan_mode"],
@@ -1526,9 +1529,9 @@ function getEngineQuickCapabilities(engine) {
 function getWorkflowPresets() {
   const w = wbCopy();
   return [
-    { id: "handoff", slash: "/handoff", label: w.presetHandoff || "Handoff /handoff", icon: ICONS.arrowUp },
-    { id: "advisor", slash: "/advisor", label: w.presetAdvisor || "Advisor /advisor", icon: ICONS.search },
-    { id: "committee", slash: "/committee", label: w.presetCommittee || "Committee /committee", icon: ICONS.layers },
+    { id: "handoff", slash: "/handoff", label: w.presetHandoff || "Handoff /handoff", desc: w.presetHandoffDesc || "", icon: ICONS.arrowUp },
+    { id: "advisor", slash: "/advisor", label: w.presetAdvisor || "Advisor /advisor", desc: w.presetAdvisorDesc || "", icon: ICONS.search },
+    { id: "committee", slash: "/committee", label: w.presetCommittee || "Committee /committee", desc: w.presetCommitteeDesc || "", icon: ICONS.layers },
   ];
 }
 
@@ -8911,17 +8914,37 @@ function renderComboListMarkup(kind) {
     const pickedCaps = new Set(state.selectedCapabilitiesBySession.get(sid) || []);
     const pickedPresets = new Set(state.selectedPresetsBySession.get(sid) || []);
     const presets = getWorkflowPresets().filter(
-      (p) => !q || p.label.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.slash.toLowerCase().includes(q)
+      (p) =>
+        !q ||
+        p.label.toLowerCase().includes(q) ||
+        p.desc.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        p.slash.toLowerCase().includes(q)
     );
     const caps = getEngineQuickCapabilities(eng).filter(
-      (c) => !q || c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)
-    );
-    const skills = (state.skills || []).filter(
-      (s) =>
+      (c) =>
         !q ||
-        String(s.name || "").toLowerCase().includes(q) ||
-        String(s.description || "").toLowerCase().includes(q)
+        c.label.toLowerCase().includes(q) ||
+        c.desc.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q)
     );
+    const skills = (state.skills || [])
+      .map((s) => {
+        const meta = localizeCommandOrSkillMeta(s.name, s.description || "", UI_COPY);
+        return {
+          ...s,
+          localizedLabel: meta.localized && meta.label && meta.label.toLowerCase() !== String(s.name || "").toLowerCase() ? meta.label : "",
+          localizedDescription: meta.description || s.description || "",
+        };
+      })
+      .filter(
+        (s) =>
+          !q ||
+          String(s.name || "").toLowerCase().includes(q) ||
+          String(s.description || "").toLowerCase().includes(q) ||
+          String(s.localizedLabel || "").toLowerCase().includes(q) ||
+          String(s.localizedDescription || "").toLowerCase().includes(q)
+      );
     const w = wbCopy();
     const parts = [];
     if (presets.length > 0) {
@@ -8930,18 +8953,22 @@ function renderComboListMarkup(kind) {
           <div class="composer-section-head">
             <span class="composer-section-label">${esc(w.presetsTitle || "Workflow Presets")}</span>
           </div>
-          <div class="composer-cap-grid">
+          <div class="composer-preset-list">
             ${presets
               .map(
                 (p) => `
                   <button
                     type="button"
-                    class="composer-cap-btn${pickedPresets.has(p.id) ? " is-active" : ""}"
+                    class="combo-item composer-preset-item${pickedPresets.has(p.id) ? " is-active" : ""}"
                     data-action="toggle-preset-item"
                     data-preset="${esc(p.id)}"
+                    title="${esc(p.desc || p.label)}"
                   >
-                    ${p.icon}
-                    <span>${esc(p.label)}</span>
+                    <div class="combo-item-top">
+                      <span class="combo-item-name composer-preset-name">${p.icon}<span>${esc(p.label)}</span></span>
+                      ${pickedPresets.has(p.id) ? `<span class="combo-item-meta">${ICONS.check}</span>` : ""}
+                    </div>
+                    ${p.desc ? `<div class="combo-item-sub">${esc(p.desc)}</div>` : ""}
                   </button>
                 `
               )
@@ -8966,9 +8993,10 @@ function renderComboListMarkup(kind) {
                     class="composer-cap-btn${pickedCaps.has(c.id) ? " is-active" : ""}"
                     data-action="toggle-capability-item"
                     data-cap="${esc(c.id)}"
+                    title="${esc(c.desc || c.label)}"
                   >
-                    ${c.icon}
-                    <span>${esc(c.label)}</span>
+                    <span class="composer-cap-head">${c.icon}<span>${esc(c.label)}</span></span>
+                    ${c.desc ? `<span class="composer-cap-desc">${esc(c.desc)}</span>` : ""}
                   </button>
                 `
               )
@@ -8979,7 +9007,7 @@ function renderComboListMarkup(kind) {
     }
     const skillOverflowHtml =
       skills.length > 80
-        ? `<div class="combo-empty" style="padding:6px 10px;font-size:13px;">+${skills.length - 80} more (type to filter)</div>`
+        ? `<div class="combo-empty" style="padding:6px 10px;font-size:13px;">${esc((w.skillOverflowHint || "+{n} more (type to filter)").replace("{n}", String(skills.length - 80)))}</div>`
         : "";
     const skillRows =
       skills.length > 0
@@ -8987,12 +9015,16 @@ function renderComboListMarkup(kind) {
             .slice(0, 80)
             .map(
               (s) => `
-                <button type="button" class="combo-item${pickedSkills.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}">
+                <button type="button" class="combo-item${pickedSkills.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}" title="${esc(s.localizedDescription || s.name)}">
                   <div class="combo-item-top">
                     <span class="combo-item-name">${s.pinned ? "★ " : ""}/${esc(s.name)}</span>
-                    ${pickedSkills.has(s.name) ? `<span class="combo-item-meta">${ICONS.check}</span>` : ""}
+                    ${
+                      s.localizedLabel || pickedSkills.has(s.name)
+                        ? `<span class="combo-item-meta">${s.localizedLabel ? `<span class="combo-item-tag">${esc(s.localizedLabel)}</span>` : ""}${pickedSkills.has(s.name) ? ICONS.check : ""}</span>`
+                        : ""
+                    }
                   </div>
-                  ${s.description ? `<div class="combo-item-sub">${esc(s.description)}</div>` : ""}
+                  ${s.localizedDescription ? `<div class="combo-item-sub">${esc(s.localizedDescription)}</div>` : ""}
                 </button>
               `
             )
@@ -9427,6 +9459,7 @@ function renderProcessGroupMarkup(detailId, group, idx) {
     ICONS,
     toolVariantIcon,
     toolVerbLabel,
+    localizeToolMeta,
     formatDurationMs,
     engineLabel,
     userToggledGroups: state.userToggledGroups,
@@ -9648,7 +9681,7 @@ function renderTimelineMarkup(detail) {
       return "";
     }
     if (askCardHtml || errorBarHtml || detail.status === "running") {
-      const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
+      const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta });
       return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
     }
     const emptyHint = resolveTimelineEmptyHint(detail, {
@@ -9666,7 +9699,7 @@ function renderTimelineMarkup(detail) {
   const barInner = renderTimelineHistoryBarContent(detail);
   const barHtml = `<div class="timeline-history-bar" id="timeline-history-bar"${barInner ? "" : " hidden"}>${barInner}</div>`;
   const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
-  const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
+  const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta });
 
   return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
 }
@@ -10165,11 +10198,11 @@ function renderComposerChipsMarkup(detail) {
         .join("")}
       ${pickedPresets
         .map((presetId) => {
-          const pre = presetDefs.get(presetId) || { id: presetId, slash: `/${presetId}`, icon: ICONS.layers };
+          const pre = presetDefs.get(presetId) || { id: presetId, slash: `/${presetId}`, label: `/${presetId}`, desc: "", icon: ICONS.layers };
           return `
-            <span class="composer-chip is-preset">
+            <span class="composer-chip is-preset" title="${esc(pre.desc || pre.label || pre.slash)}">
               ${pre.icon}
-              <span>${esc(pre.slash)}</span>
+              <span>${esc(pre.label || pre.slash)}</span>
               <button type="button" class="composer-chip-remove" data-action="remove-preset-chip" data-preset="${esc(presetId)}" aria-label="Remove preset">${ICONS.close}</button>
             </span>
           `;
@@ -10177,9 +10210,9 @@ function renderComposerChipsMarkup(detail) {
         .join("")}
       ${pickedCaps
         .map((capId) => {
-          const cap = capDefs.get(capId) || { id: capId, label: capId, icon: ICONS.sparkles };
+          const cap = capDefs.get(capId) || { id: capId, label: capId, desc: "", icon: ICONS.sparkles };
           return `
-            <span class="composer-chip is-cap">
+            <span class="composer-chip is-cap" title="${esc(cap.desc || cap.label)}">
               ${cap.icon}
               <span>${esc(cap.label)}</span>
               <button type="button" class="composer-chip-remove" data-action="remove-capability-chip" data-cap="${esc(capId)}" aria-label="Remove capability">${ICONS.close}</button>
@@ -10188,14 +10221,19 @@ function renderComposerChipsMarkup(detail) {
         })
         .join("")}
       ${pickedSkills
-        .map(
-          (sk) => `
-            <span class="composer-chip">
+        .map((sk) => {
+          const rawSkill = (state.skills || []).find((item) => item.name === sk);
+          const meta = localizeCommandOrSkillMeta(sk, rawSkill?.description || "", UI_COPY);
+          const tip = meta.description
+            ? `${meta.localized && meta.label ? `${meta.label} — ` : ""}${meta.description}`
+            : `/${sk}`;
+          return `
+            <span class="composer-chip" title="${esc(tip)}">
               <span>/${esc(sk)}</span>
               <button type="button" class="composer-chip-remove" data-action="remove-skill-chip" data-skill="${esc(sk)}" aria-label="Remove skill">${ICONS.close}</button>
             </span>
-          `
-        )
+          `;
+        })
         .join("")}
     </div>
     ${
@@ -12714,7 +12752,7 @@ function syncTimelineErrorBar(inner, detail) {
 function syncTimelineRunningBar(inner, detail) {
   if (!inner) return false;
   const curBar = inner.querySelector(":scope > .timeline-running-bar");
-  const info = resolveRunningPhaseInfo(detail, { UI_COPY });
+  const info = resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta });
   if (!info) {
     if (curBar) {
       curBar.remove();
@@ -12723,28 +12761,33 @@ function syncTimelineRunningBar(inner, detail) {
     return false;
   }
   if (!curBar) {
-    inner.insertAdjacentHTML("beforeend", renderTimelineRunningBarMarkup(detail, { UI_COPY }));
+    inner.insertAdjacentHTML("beforeend", renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta }));
     return true;
   }
+  const toolDisplay = info.toolDisplayName || info.toolName;
   if (
     curBar.dataset.phase !== info.phase ||
     (curBar.dataset.tool || "") !== info.toolName ||
+    (curBar.dataset.toolDisplay || "") !== toolDisplay ||
     curBar.querySelector(".timeline-running-label")?.textContent !== info.label
   ) {
     curBar.dataset.phase = info.phase;
     curBar.dataset.tool = info.toolName;
+    curBar.dataset.toolDisplay = toolDisplay;
     const labelEl = curBar.querySelector(".timeline-running-label");
     if (labelEl) {
       labelEl.textContent = info.label;
     }
     const toolEl = curBar.querySelector(".timeline-running-tool");
-    if (info.toolName) {
+    if (toolDisplay) {
       if (toolEl) {
-        toolEl.textContent = info.toolName;
+        toolEl.textContent = toolDisplay;
+        toolEl.title = info.toolDescription || info.toolName;
       } else {
         const span = document.createElement("span");
         span.className = "timeline-running-tool";
-        span.textContent = info.toolName;
+        span.textContent = toolDisplay;
+        span.title = info.toolDescription || info.toolName;
         curBar.appendChild(span);
       }
     } else if (toolEl) {
@@ -13770,12 +13813,12 @@ function renderModalsMarkup() {
   if (state.showPermsModal) {
     const caps = state.capabilities || {};
     const rows = [
-      [UI_COPY.permsModal.writes, caps.writes],
-      [UI_COPY.permsModal.shell, caps.shell],
-      [UI_COPY.permsModal.screenshot, caps.screenshot],
-      [UI_COPY.permsModal.open, caps.open],
-      [UI_COPY.permsModal.gui, caps.gui],
-      [UI_COPY.permsModal.agents, caps.agents],
+      ["writes", UI_COPY.permsModal.writes, caps.writes],
+      ["shell", UI_COPY.permsModal.shell, caps.shell],
+      ["screenshot", UI_COPY.permsModal.screenshot, caps.screenshot],
+      ["open", UI_COPY.permsModal.open, caps.open],
+      ["gui", UI_COPY.permsModal.gui, caps.gui],
+      ["agents", UI_COPY.permsModal.agents, caps.agents],
     ];
     return `
       <div class="modal-backdrop" data-action="close-modals">
@@ -13798,16 +13841,20 @@ function renderModalsMarkup() {
                 ${renderThemeSegmented()}
               </div>
               ${rows
-                .map(
-                  ([label, on]) => `
-                    <div class="perm-row">
-                      <span>${esc(label)}</span>
+                .map(([key, label, on]) => {
+                  const desc = localizePermDescription(key, UI_COPY);
+                  return `
+                    <div class="perm-row" title="${esc(desc || label)}">
+                      <div class="perm-row-info">
+                        <span class="perm-row-label">${esc(label)}</span>
+                        ${desc ? `<span class="perm-row-desc">${esc(desc)}</span>` : ""}
+                      </div>
                       <span class="perm-state ${on ? "is-on" : "is-off"}">${esc(
                     on ? UI_COPY.permsModal.enabled : UI_COPY.permsModal.disabled
                   )}</span>
                     </div>
-                  `
-                )
+                  `;
+                })
                 .join("")}
             </div>
           </div>
@@ -16396,7 +16443,7 @@ document.addEventListener("input", async (e) => {
       state.comboQuery = "";
       if (!state.skillsLoaded) await ensureSkillsLoaded();
       render();
-    } else if (/^\/(?:handoff|advisor|committee|han|adv|com)/i.test(e.target.value) && !/\s/.test(e.target.value)) {
+    } else if (/^\/[a-z0-9_-]{1,32}$/i.test(e.target.value)) {
       state.comboQuery = e.target.value.slice(1);
       if (state.openCombo !== "skills") {
         state.openCombo = "skills";
