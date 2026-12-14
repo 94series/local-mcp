@@ -77,7 +77,9 @@ function computeRuntimeAbi(pkg, electronVersion, binVersions = null) {
 function computeMainProcessHash(appDir) {
   if (!appDir) return "";
   const h = crypto.createHash("sha256");
-  for (const rel of ["desktop/main.cjs", "desktop/preload.cjs", "desktop/hot-updater.cjs"]) {
+  const coreFiles = ["desktop/main.cjs", "desktop/preload.cjs", "desktop/hot-updater.cjs"];
+  const coreSet = new Set(coreFiles);
+  for (const rel of coreFiles) {
     const fp = path.join(appDir, rel);
     if (!fs.existsSync(fp)) return "";
     const norm = fs.readFileSync(fp, "utf8").replace(/\r\n/g, "\n");
@@ -85,7 +87,19 @@ function computeMainProcessHash(appDir) {
     h.update(norm);
     h.update("\n");
   }
-  for (const optRel of ["desktop/perf-profile.cjs", "desktop/runtime-manager.cjs", "desktop/device-icon.cjs", "desktop/mac-menu.cjs"]) {
+  const desktopDir = path.join(appDir, "desktop");
+  let extraDesktopFiles = [];
+  try {
+    extraDesktopFiles = fs
+      .readdirSync(desktopDir, { withFileTypes: true })
+      .filter((ent) => ent.isFile() && ent.name.endsWith(".cjs"))
+      .map((ent) => `desktop/${ent.name}`)
+      .filter((rel) => !coreSet.has(rel))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  } catch {
+    extraDesktopFiles = [];
+  }
+  for (const optRel of extraDesktopFiles) {
     const optFile = path.join(appDir, optRel);
     if (fs.existsSync(optFile)) {
       const norm = fs.readFileSync(optFile, "utf8").replace(/\r\n/g, "\n");

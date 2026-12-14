@@ -7,6 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyDesktopModuleGraph } from "./desktop-integrity.mjs";
 
 const require = createRequire(import.meta.url);
 const hotUpdater = require("../desktop/hot-updater.cjs");
@@ -959,6 +960,13 @@ export function verifyMsiInPlaceUpgradeOnCi(msiPath, expectedVersion) {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
   const installedAppDir = path.join(localAppData, "Programs", "LocalMCP", "resources", "app");
   verifyRendererDistIntegrity(installedAppDir, "msi-upgraded-install");
+  verifyDesktopModuleGraph(installedAppDir, {
+    checkBootGuard: true,
+    checkReleaseBuilders: false,
+    checkRendererDist: true,
+    throwOnError: true,
+    label: "msi-upgraded-install",
+  });
 }
 
 async function main() {
@@ -968,6 +976,13 @@ async function main() {
 
   if (opts.appDir) {
     verifyRendererDistIntegrity(opts.appDir, `${opts.platform}-packaged`);
+    verifyDesktopModuleGraph(opts.appDir, {
+      checkBootGuard: true,
+      checkReleaseBuilders: false,
+      checkRendererDist: true,
+      throwOnError: true,
+      label: `${opts.platform}-packaged`,
+    });
   }
   if (opts.exe && opts.appDir) {
     await verifyPackagedServerBoot({
