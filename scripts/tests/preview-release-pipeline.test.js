@@ -103,10 +103,23 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(previewWf, /--prerelease/);
   assert.doesNotMatch(previewWf, /gh release (?:create|edit)[^\n]*--latest/);
   assert.match(previewWf, /npx localmcp-cli@preview/);
+  assert.match(previewWf, /\btargets:/);
+  assert.match(previewWf, /\brun_android:/);
+  assert.match(previewWf, /\brun_win:/);
+  assert.match(previewWf, /\brun_mac:/);
+  assert.match(previewWf, /\brun_npm:/);
+  assert.match(previewWf, /needs\.prepare\.outputs\.run_android\s*==\s*'true'/);
+  assert.match(previewWf, /needs\.prepare\.outputs\.run_win\s*==\s*'true'/);
+  assert.match(previewWf, /needs\.prepare\.outputs\.run_mac\s*==\s*'true'/);
+  assert.match(previewWf, /needs\.prepare\.outputs\.run_npm\s*==\s*'true'/);
+  assert.match(previewWf, /always\(\) && inputs\.dry_run != true && needs\.prepare\.result == 'success'/);
+  assert.match(previewWf, /platformVersions/);
 
   assert.match(releaseWf, /branches:\s*\n\s*-\s*preview/);
   assert.match(releaseWf, /!\(startsWith\(github\.ref, 'refs\/tags\/v'\) && contains\(github\.ref_name, '-'\)\)/);
   assert.match(releaseWf, /uses:\s*\.\/\.github\/workflows\/preview-release\.yml/);
+  assert.match(releaseWf, /targets:\s*"all"/);
+  assert.match(releaseWf, /always\(\) && needs\.preview-pipeline\.result == 'success' && needs\.preview-pipeline\.outputs\.run_npm == 'true'/);
   assert.match(releaseWf, /npm run desktop:ui\s*\n\s*npm run ui:web/);
   assert.match(releaseWf, /id-token:\s*write/);
   assert.match(releaseWf, /npm publish "\$TGZ_PATH" --tag preview --provenance --access public/);

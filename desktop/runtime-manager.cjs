@@ -1563,7 +1563,12 @@ class RuntimeManager extends EventEmitter {
       let explicitUrgency = "";
 
       if (data?.version) {
-        latestVersion = String(data.version).replace(/^v/i, "").trim();
+        const platformKey = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "";
+        const perPlatformVer =
+          platformKey && data?.platformVersions && typeof data.platformVersions === "object"
+            ? String(data.platformVersions[platformKey] || "").trim()
+            : "";
+        latestVersion = (perPlatformVer || String(data.version)).replace(/^v/i, "").trim();
         killSwitch = Boolean(data.killSwitch || data.autoUpdateHalted);
         publishedAt = String(data.publishedAt || data.releasedAt || "").trim();
         explicitSummary = String(data.summary || "").trim();

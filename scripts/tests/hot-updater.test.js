@@ -3088,6 +3088,79 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
   assert.equal(manager.getSnapshot().settings.updateChannel, "stable");
 });
 
+test("RuntimeManager honors per-platform platformVersions in preview-version.json when partial targets are rebuilt", async (t) => {
+  const { readFileSync: readPkgSync } = await import("node:fs");
+  const baseVersion = JSON.parse(readPkgSync(path.join(root, "package.json"), "utf8")).version;
+  const dir = await temporary(t);
+  const previewAssetName = process.platform === "darwin" ? "LocalMCP-preview-mac-arm64.zip" : "LocalMCP-preview-win-x64.msi";
+  const currentPlatformKey = process.platform === "darwin" ? "mac" : "win";
+  const otherPlatformKey = process.platform === "darwin" ? "win" : "mac";
+  const fakeBuf = Buffer.from("LOCALMCP-PARTIAL-TARGET-BINARY");
+  const fakeSha = createHash("sha256").update(fakeBuf).digest("hex");
+
+  let currentPlatformVersion = baseVersion;
+  let origin = "";
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/preview-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "99.3.0-beta.3",
+          targets: ["android", otherPlatformKey],
+          platformVersions: {
+            [currentPlatformKey]: currentPlatformVersion,
+            [otherPlatformKey]: "99.3.0-beta.3",
+            android: "99.3.0-beta.3",
+            npm: "99.3.0-beta.2",
+          },
+          releasePage: `${origin}/releases/tag/preview`,
+          downloads: {
+            winSetup: `${origin}/LocalMCP-preview-win-x64.msi`,
+            macZip: `${origin}/LocalMCP-preview-mac-arm64.zip`,
+            checksums: `${origin}/SHA256SUMS-preview.txt`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/SHA256SUMS-preview.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${fakeSha}  ${previewAssetName}\n`);
+      return;
+    }
+    if (req.url === `/${previewAssetName}`) {
+      res.writeHead(200, { "content-length": String(fakeBuf.length) });
+      res.end(req.method === "HEAD" ? undefined : fakeBuf);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  origin = `http://127.0.0.1:${srv.address().port}`;
+
+  const manager = new RuntimeManager(root, {
+    dataDir: dir,
+    isBundled: true,
+    mode: "installed",
+    allowLoopbackPatchForTests: true,
+    updateSources: [`${origin}/stable-missing.json`],
+    previewUpdateSources: [`${origin}/preview-version.json`],
+  });
+  t.after(() => manager.dispose());
+
+  manager.saveSettings({ updateChannel: "preview" });
+  const untouched = await manager.checkForUpdates({ force: true });
+  assert.equal(untouched.hasUpdate, false);
+
+  currentPlatformVersion = "99.3.0-beta.3";
+  const bumped = await manager.checkForUpdates({ force: true });
+  assert.equal(bumped.hasUpdate, true);
+  assert.equal(bumped.latestVersion, "99.3.0-beta.3");
+  assert.equal(bumped.downloadUrl, `${origin}/${previewAssetName}`);
+});
+
 test("runStagedExecutableSmokeTest passes isolated APPDATA/LOCALAPPDATA and main.cjs --smoke-test survives missing appData profile", async (t) => {
   const { EventEmitter } = await import("node:events");
   const { PassThrough } = await import("node:stream");
@@ -3123,6 +3196,9 @@ test("runStagedExecutableSmokeTest passes isolated APPDATA/LOCALAPPDATA and main
         ? path.join(root, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron")
         : path.join(root, "node_modules", "electron", "dist", "electron");
   if (!existsSync(electronBin)) return;
+  if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    return;
+  }
 
   // Simulate legacy v0.2.10 runStagedExecutableSmokeTest (USERPROFILE overridden to empty dir WITHOUT APPDATA/AppData)
   const legacyHome = path.join(dir, "legacy-empty-home");

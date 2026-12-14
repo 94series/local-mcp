@@ -135,7 +135,10 @@
     3. **永久直链别名补齐（`sync-latest-aliases`）**：支持通过 `workflow_dispatch`（`aliases_only=true`）单独回填无版本号永久最新下载别名。
 - **SemVer 2.0 标准分阶段预发布规范（对外公测 / 大版本）**：
   - **版本演进与强制约束**：测试版严格按 `X.Y.Z-alpha.N -> X.Y.Z-beta.N -> X.Y.Z-rc.N -> X.Y.Z` 演进；预发布序号必须带点号正整数（`.1` / `.2`），禁用无点号拼接（如 `beta10`）；已发布版本号永不复用，单行修复亦递增 `.N+1`。
-  - **四端产物映射**：npm（`localmcp-cli`）写入对应预发布版本号并通过 `--tag preview`（绝不覆盖 `latest`）发布；Git 与 GitHub Releases 同步产出**不可变归档 Pre-release Tag**（如 `v0.3.0-alpha.1` / `v0.3.0-beta.1` / `v0.3.0-rc.1`）及**固定滚动入口指针** `preview`（含 `preview-version.json` 与 `SHA256SUMS-preview.txt`）；Android `versionName` 对齐 SemVer、`versionCode` 基于 `major*1000000 + minor*10000 + patch*200` 预留 99 个测试位（`0.3.0` 基数 `30000`：`alpha` `30001–30033`、`beta` `30034–30066`、`rc` `30067–30099`，`0.3.0` 正式版 `30100`）；桌面端更新通道（`正式版` / `预览版`）严格按 SemVer 2.0 判定 `alpha.N < beta.N < rc.N < X.Y.Z`。
+  - **四端产物映射与锁步按需预发布**：
+    - **全端锁步版本（Lockstep Versioning）**：npm CLI、Windows、macOS、Android 共享同一 SemVer 2.0 版本号（如 `v0.3.0-beta.N` / `v0.3.0`）；正式版（无预发布后缀）强制四端齐发（`all`）。
+    - **预发布按需单端筛选**：`preview-release.yml`（`workflow_dispatch` / `workflow_call`）提供 `targets` 参数（默认 `all`，支持 `android`、`win`、`mac`、`npm` 单选或逗号组合如 `win,mac`）；单端热修递增 `.N+1` 后仅构建对应端产物上传至 `v<ver>` 与滚动 `preview`，同时保留同通道其余端最新有效产物与 `preview-version.json`（含 `platformVersions`）/`SHA256SUMS-preview.txt` 不被误删。
+    - npm（`localmcp-cli`）写入对应预发布版本号并通过 `--tag preview`（绝不覆盖 `latest`）发布；Git 与 GitHub Releases 同步产出**不可变归档 Pre-release Tag**（如 `v0.3.0-alpha.1` / `v0.3.0-beta.1` / `v0.3.0-rc.1`）及**固定滚动入口指针** `preview`（含 `preview-version.json` 与 `SHA256SUMS-preview.txt`）；Android `versionName` 对齐 SemVer、`versionCode` 基于 `major*1000000 + minor*10000 + patch*200` 预留 99 个测试位（`0.3.0` 基数 `30000`：`alpha` `30001–30033`、`beta` `30034–30066`、`rc` `30067–30099`，`0.3.0` 正式版 `30100`）；桌面端更新通道（`正式版` / `预览版`）严格按 SemVer 2.0 判定 `alpha.N < beta.N < rc.N < X.Y.Z` 并优先匹配 `platformVersions`。
 - 本节阅读确认口令：`LOCALMCP_DOC_ACK` 包含 `release-gate-ack`
 
 ## 7. 外部协作、贡献引导与归属说明

@@ -609,12 +609,13 @@ jobs:
       version_base: "0.3.0"
       prerelease_stage: "beta"
       prerelease_version: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+      targets: "all"
       dry_run: false
     secrets: inherit
 
   publish-preview-npm:
     needs: [preview-pipeline]
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/preview' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-'))) }}
+    if: ${{ always() && needs.preview-pipeline.result == 'success' && needs.preview-pipeline.outputs.run_npm == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/preview' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-'))) }}
     name: Publish Verified CLI to npm (@preview)
     runs-on: ubuntu-latest
     timeout-minutes: 10

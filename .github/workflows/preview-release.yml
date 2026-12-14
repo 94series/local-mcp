@@ -15,8 +15,12 @@ on:
         description: "Optional explicit SemVer 2.0 phased prerelease (e.g. 0.3.0-alpha.1, 0.3.0-beta.1, 0.3.0-rc.1)"
         type: string
         default: ""
+      targets:
+        description: "Target platforms to build & publish (all, or comma-separated subset: android,win,mac,npm)"
+        type: string
+        default: "all"
       dry_run:
-        description: "Dry run only: build and verify all 4 platforms without publishing GitHub Pre-release"
+        description: "Dry run only: build and verify selected platforms without publishing GitHub Pre-release"
         type: boolean
         default: false
     outputs:
@@ -29,6 +33,21 @@ on:
       archive_tag:
         description: "Immutable archive tag (v<preview_version>)"
         value: ${{ jobs.prepare.outputs.archive_tag }}
+      targets:
+        description: "Normalized target platforms list (all or comma-separated subset)"
+        value: ${{ jobs.prepare.outputs.targets }}
+      run_android:
+        description: "Whether Android APK build is enabled"
+        value: ${{ jobs.prepare.outputs.run_android }}
+      run_win:
+        description: "Whether Windows build is enabled"
+        value: ${{ jobs.prepare.outputs.run_win }}
+      run_mac:
+        description: "Whether macOS build is enabled"
+        value: ${{ jobs.prepare.outputs.run_mac }}
+      run_npm:
+        description: "Whether npm CLI pack/publish is enabled"
+        value: ${{ jobs.prepare.outputs.run_npm }}
       short_sha:
         description: "Short commit SHA for this preview build"
         value: ${{ jobs.prepare.outputs.short_sha }}
@@ -53,8 +72,12 @@ on:
         description: "Optional explicit SemVer 2.0 phased prerelease (e.g. 0.3.0-alpha.1, 0.3.0-beta.1, 0.3.0-rc.1)"
         type: string
         default: ""
+      targets:
+        description: "Target platforms (all, android, win, mac, npm, or comma-separated e.g. android,win)"
+        type: string
+        default: "all"
       dry_run:
-        description: "Dry run only: build and verify all 4 platforms without publishing GitHub Pre-release or npm @preview"
+        description: "Dry run only: build and verify selected platforms without publishing GitHub Pre-release or npm @preview"
         type: boolean
         default: false
 
@@ -77,6 +100,11 @@ jobs:
       preview_version: ${{ steps.meta.outputs.preview_version }}
       prerelease_stage: ${{ steps.meta.outputs.prerelease_stage }}
       archive_tag: ${{ steps.meta.outputs.archive_tag }}
+      targets: ${{ steps.meta.outputs.targets }}
+      run_android: ${{ steps.meta.outputs.run_android }}
+      run_win: ${{ steps.meta.outputs.run_win }}
+      run_mac: ${{ steps.meta.outputs.run_mac }}
+      run_npm: ${{ steps.meta.outputs.run_npm }}
       android_version_code: ${{ steps.meta.outputs.android_version_code }}
       source_version: ${{ steps.meta.outputs.source_version }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
@@ -98,6 +126,7 @@ jobs:
           INPUT_VERSION_BASE: ${{ inputs.version_base }}
           INPUT_PRERELEASE_STAGE: ${{ inputs.prerelease_stage }}
           INPUT_PRERELEASE_VERSION: ${{ inputs.prerelease_version }}
+          INPUT_TARGETS: ${{ inputs.targets }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
@@ -109,6 +138,57 @@ jobs:
             echo "Version drift in repo source: package.json ($PKG_VER) != version.json ($VJ_VER)" >&2
             exit 1
           fi
+
+          # Validate and normalize target platform selection
+          TARGET_META="$(INPUT_TARGETS="${INPUT_TARGETS:-all}" node -e '
+            const raw = String(process.env.INPUT_TARGETS || "all").trim().toLowerCase();
+            const alias = {
+              android: "android",
+              apk: "android",
+              win: "win",
+              windows: "win",
+              mac: "mac",
+              macos: "mac",
+              darwin: "mac",
+              npm: "npm",
+              cli: "npm",
+            };
+            const order = ["android", "win", "mac", "npm"];
+            const selected = new Set();
+            if (!raw || raw === "all") {
+              order.forEach((t) => selected.add(t));
+            } else {
+              for (const tok of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+                if (tok === "all") {
+                  order.forEach((t) => selected.add(t));
+                  continue;
+                }
+                const norm = alias[tok];
+                if (!norm) {
+                  console.error(`Invalid targets token "${tok}": expected all, android, win, mac, npm`);
+                  process.exit(1);
+                }
+                selected.add(norm);
+              }
+            }
+            if (selected.size === 0) {
+              console.error("No target platforms selected");
+              process.exit(1);
+            }
+            const list = order.filter((t) => selected.has(t));
+            console.log(JSON.stringify({
+              targets: list.length === order.length ? "all" : list.join(","),
+              android: selected.has("android"),
+              win: selected.has("win"),
+              mac: selected.has("mac"),
+              npm: selected.has("npm"),
+            }));
+          ')"
+          NORM_TARGETS="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.targets);")"
+          RUN_ANDROID="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.android));")"
+          RUN_WIN="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.win));")"
+          RUN_MAC="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.mac));")"
+          RUN_NPM="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.npm));")"
 
           EXPLICIT_VER="${INPUT_PRERELEASE_VERSION#v}"
           BASE_VER="${INPUT_VERSION_BASE:-0.3.0}"
@@ -127,7 +207,7 @@ jobs:
                 echo "Refusing to reuse already-published tag v${PREVIEW_VER} (points to ${EXISTING_TAG_SHA}, current ${GITHUB_SHA}); increment .N+1 instead." >&2
                 exit 1
               fi
-              if npm view "localmcp-cli@${PREVIEW_VER}" version >/dev/null 2>&1; then
+              if [ "$RUN_NPM" = "true" ] && npm view "localmcp-cli@${PREVIEW_VER}" version >/dev/null 2>&1; then
                 echo "Refusing to reuse already-published npm version localmcp-cli@${PREVIEW_VER}; increment .N+1 instead." >&2
                 exit 1
               fi
@@ -174,15 +254,21 @@ jobs:
           echo "preview_version=${PREVIEW_VER}" >> "$GITHUB_OUTPUT"
           echo "prerelease_stage=${STAGE}" >> "$GITHUB_OUTPUT"
           echo "archive_tag=${ARCHIVE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "targets=${NORM_TARGETS}" >> "$GITHUB_OUTPUT"
+          echo "run_android=${RUN_ANDROID}" >> "$GITHUB_OUTPUT"
+          echo "run_win=${RUN_WIN}" >> "$GITHUB_OUTPUT"
+          echo "run_mac=${RUN_MAC}" >> "$GITHUB_OUTPUT"
+          echo "run_npm=${RUN_NPM}" >> "$GITHUB_OUTPUT"
           echo "android_version_code=${ANDROID_VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "source_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
 
-          echo "Phased Prerelease Version: ${PREVIEW_VER} (stage=${STAGE}, archiveTag=${ARCHIVE_TAG}, sourceStable=${PKG_VER}, androidCode=${ANDROID_VER_CODE}, sha=${SHORT_SHA})"
+          echo "Phased Prerelease Version: ${PREVIEW_VER} (stage=${STAGE}, targets=${NORM_TARGETS}, archiveTag=${ARCHIVE_TAG}, sourceStable=${PKG_VER}, androidCode=${ANDROID_VER_CODE}, sha=${SHORT_SHA})"
 
   build-android:
     needs: [prepare]
+    if: ${{ needs.prepare.outputs.run_android == 'true' }}
     name: Build & Verify Android Preview APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -345,6 +431,7 @@ jobs:
 
   pack-npm:
     needs: [prepare]
+    if: ${{ needs.prepare.outputs.run_npm == 'true' }}
     name: Pack & Verify npm CLI (@preview)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -413,6 +500,7 @@ jobs:
 
   build-windows:
     needs: [prepare]
+    if: ${{ needs.prepare.outputs.run_win == 'true' }}
     name: Build & E2E-Verify Windows x64 Preview (MSI & Portable)
     runs-on: windows-latest
     timeout-minutes: 35
@@ -524,6 +612,7 @@ jobs:
 
   build-macos:
     needs: [prepare]
+    if: ${{ needs.prepare.outputs.run_mac == 'true' }}
     name: Build & E2E-Verify macOS arm64 Preview (DMG & ZIP)
     runs-on: macos-latest
     timeout-minutes: 35
@@ -620,7 +709,7 @@ jobs:
 
   publish-preview:
     needs: [prepare, build-android, pack-npm, build-windows, build-macos]
-    if: ${{ inputs.dry_run != true }}
+    if: ${{ always() && inputs.dry_run != true && needs.prepare.result == 'success' && (needs.prepare.outputs.run_android != 'true' || needs.build-android.result == 'success') && (needs.prepare.outputs.run_npm != 'true' || needs.pack-npm.result == 'success') && (needs.prepare.outputs.run_win != 'true' || needs.build-windows.result == 'success') && (needs.prepare.outputs.run_mac != 'true' || needs.build-macos.result == 'success') }}
     name: Publish Archive Pre-release & Rolling Preview (GitHub Pre-release)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -638,10 +727,33 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Download verified preview artifacts
+      - name: Download verified Android preview artifact
+        if: ${{ needs.prepare.outputs.run_android == 'true' }}
         uses: actions/download-artifact@v4
         with:
-          path: verified-artifacts
+          name: preview-android
+          path: verified-artifacts/preview-android
+
+      - name: Download verified Windows preview artifact
+        if: ${{ needs.prepare.outputs.run_win == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-windows
+          path: verified-artifacts/preview-windows
+
+      - name: Download verified macOS preview artifact
+        if: ${{ needs.prepare.outputs.run_mac == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-macos
+          path: verified-artifacts/preview-macos
+
+      - name: Download verified npm preview artifact
+        if: ${{ needs.prepare.outputs.run_npm == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-npm
+          path: verified-artifacts/preview-npm
 
       - name: Publish immutable archive Pre-release (v<ver>) and update rolling preview pointer
         env:
@@ -649,6 +761,11 @@ jobs:
           PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
           PRERELEASE_STAGE: ${{ needs.prepare.outputs.prerelease_stage }}
           ARCHIVE_TAG: ${{ needs.prepare.outputs.archive_tag }}
+          TARGETS: ${{ needs.prepare.outputs.targets }}
+          RUN_ANDROID: ${{ needs.prepare.outputs.run_android }}
+          RUN_WIN: ${{ needs.prepare.outputs.run_win }}
+          RUN_MAC: ${{ needs.prepare.outputs.run_mac }}
+          RUN_NPM: ${{ needs.prepare.outputs.run_npm }}
           ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
@@ -668,66 +785,126 @@ jobs:
           ARCHIVE_DL_BASE="${REPO_URL}/releases/download/${ARCHIVE_TAG}"
           DL_BASE="${REPO_URL}/releases/download/preview"
 
-          # 1. Stage & verify immutable archive assets (v<MAJOR.MINOR.PATCH-(alpha|beta|rc).N>)
+          # Fetch existing rolling preview metadata/checksums so partial target releases never clobber untouched platforms
+          mkdir -p existing-preview
+          if gh release view preview >/dev/null 2>&1; then
+            gh release download preview -D existing-preview -p "preview-version.json" -p "SHA256SUMS-preview.txt" >/dev/null 2>&1 || true
+          fi
+
+          # 1. Stage & verify immutable archive assets for built targets only
           mkdir -p archive-assets
-          cp verified-artifacts/preview-android/LocalMCP-android-preview.apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
-          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64.msi"
-          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip"
-          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg"
-          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip"
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            cp verified-artifacts/preview-android/LocalMCP-android-preview.apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
+          fi
+          if [ "${RUN_WIN}" = "true" ]; then
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64.msi"
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip"
+          fi
+          if [ "${RUN_MAC}" = "true" ]; then
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg"
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip"
+          fi
 
-          (
-            cd archive-assets
-            sha256sum LocalMCP-* | sort -k2 > SHA256SUMS.txt
-            sha256sum -c SHA256SUMS.txt
-          )
-          cat archive-assets/SHA256SUMS.txt
+          if compgen -G "archive-assets/LocalMCP-*" >/dev/null; then
+            (
+              cd archive-assets
+              sha256sum LocalMCP-* | sort -k2 > SHA256SUMS.txt
+              sha256sum -c SHA256SUMS.txt
+            )
+            cat archive-assets/SHA256SUMS.txt
+          else
+            : > archive-assets/SHA256SUMS.txt
+          fi
 
-          node scripts/generate-android-version.mjs \
-            --channel preview \
-            --version-code "${ANDROID_VERSION_CODE}" \
-            --version-name "${PREVIEW_VERSION}" \
-            --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk" \
-            --apk-name "LocalMCP-${PREVIEW_VERSION}-android.apk" \
-            --download-url "${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk" \
-            --out "archive-assets/android-version.json"
-          node scripts/generate-android-version.mjs \
-            --verify \
-            --channel preview \
-            --manifest "archive-assets/android-version.json" \
-            --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            node scripts/generate-android-version.mjs \
+              --channel preview \
+              --version-code "${ANDROID_VERSION_CODE}" \
+              --version-name "${PREVIEW_VERSION}" \
+              --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk" \
+              --apk-name "LocalMCP-${PREVIEW_VERSION}-android.apk" \
+              --download-url "${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk" \
+              --out "archive-assets/android-version.json"
+            node scripts/generate-android-version.mjs \
+              --verify \
+              --channel preview \
+              --manifest "archive-assets/android-version.json" \
+              --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
+          fi
 
-          # 2. Stage & verify rolling preview fixed-entry assets
+          # 2. Stage & verify rolling preview fixed-entry assets (ONLY built targets; preserve existing assets on release)
           mkdir -p publish-assets
-          cp verified-artifacts/preview-android/LocalMCP-android-preview.apk publish-assets/
-          cp verified-artifacts/preview-android/android-version.json publish-assets/
-          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi publish-assets/
-          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip publish-assets/
-          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg publish-assets/
-          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip publish-assets/
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            cp verified-artifacts/preview-android/LocalMCP-android-preview.apk publish-assets/
+            cp verified-artifacts/preview-android/android-version.json publish-assets/
+          fi
+          if [ "${RUN_WIN}" = "true" ]; then
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi publish-assets/
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip publish-assets/
+          fi
+          if [ "${RUN_MAC}" = "true" ]; then
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg publish-assets/
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip publish-assets/
+          fi
 
-          cat \
-            verified-artifacts/preview-android/SHA256SUMS-android.txt \
-            verified-artifacts/preview-windows/SHA256SUMS-win.txt \
-            verified-artifacts/preview-macos/SHA256SUMS-mac.txt \
-            | sed '1s/^\xEF\xBB\xBF//' \
-            | tr -d '\r' \
-            | awk 'NF >= 2 && !seen[$2]++ { print $1 "  " $2 }' \
-            | sort -k2 > publish-assets/SHA256SUMS-preview.txt
+          node -e '
+            const fs = require("node:fs");
+            const map = new Map();
+            const parseFile = (fp) => {
+              if (!fs.existsSync(fp)) return;
+              const txt = fs.readFileSync(fp, "utf8").replace(/^\uFEFF/, "");
+              for (const line of txt.split(/\r?\n/)) {
+                const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+                if (m) map.set(m[2].trim(), m[1].toLowerCase());
+              }
+            };
+            parseFile("existing-preview/SHA256SUMS-preview.txt");
+            if (process.env.RUN_ANDROID === "true") {
+              map.delete("LocalMCP-android-preview.apk");
+              parseFile("verified-artifacts/preview-android/SHA256SUMS-android.txt");
+            }
+            if (process.env.RUN_WIN === "true") {
+              map.delete("LocalMCP-preview-win-x64.msi");
+              map.delete("LocalMCP-preview-win-x64-portable.zip");
+              parseFile("verified-artifacts/preview-windows/SHA256SUMS-win.txt");
+            }
+            if (process.env.RUN_MAC === "true") {
+              map.delete("LocalMCP-preview-mac-arm64.dmg");
+              map.delete("LocalMCP-preview-mac-arm64.zip");
+              parseFile("verified-artifacts/preview-macos/SHA256SUMS-mac.txt");
+            }
+            const lines = Array.from(map.entries())
+              .sort((a, b) => a[0].localeCompare(b[0]))
+              .map(([name, hash]) => `${hash}  ${name}`);
+            fs.writeFileSync("publish-assets/SHA256SUMS-preview.txt", lines.join("\n") + (lines.length ? "\n" : ""), "utf8");
+          '
           cat publish-assets/SHA256SUMS-preview.txt
 
-          (
-            cd publish-assets
-            sha256sum -c SHA256SUMS-preview.txt
-            for f in LocalMCP-*; do
-              grep -Eq "^[0-9a-f]{64}  ${f}$" SHA256SUMS-preview.txt || { echo "Missing checksum entry for $f" >&2; exit 1; }
-            done
-          )
-          node scripts/generate-android-version.mjs \
-            --verify \
-            --channel preview \
-            --manifest publish-assets/android-version.json \
-            --apk publish-assets/LocalMCP-android-preview.apk
+          if compgen -G "publish-assets/LocalMCP-*" >/dev/null; then
+            (
+              cd publish-assets
+              for f in LocalMCP-*; do
+                expected="$(grep -E "^[0-9a-f]{64}  ${f}$" SHA256SUMS-preview.txt | awk '{print $1}' || true)"
+                if [ -z "$expected" ]; then
+                  echo "Missing checksum entry for $f" >&2
+                  exit 1
+                fi
+                actual="$(sha256sum "$f" | awk '{print $1}')"
+                if [ "$actual" != "$expected" ]; then
+                  echo "Checksum mismatch for $f: expected $expected, got $actual" >&2
+                  exit 1
+                fi
+              done
+            )
+          fi
+
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            node scripts/generate-android-version.mjs \
+              --verify \
+              --channel preview \
+              --manifest publish-assets/android-version.json \
+              --apk publish-assets/LocalMCP-android-preview.apk
+          fi
 
           # 3. Push immutable archive tag (never overwrite a tag pointing to another commit)
           EXISTING_ARCHIVE_SHA="$(git rev-list -n 1 "refs/tags/${ARCHIVE_TAG}" 2>/dev/null || true)"
@@ -740,10 +917,15 @@ jobs:
             git push origin "refs/tags/${ARCHIVE_TAG}:refs/tags/${ARCHIVE_TAG}"
           fi
 
-          # 4. Generate preview-version.json pointing to immutable archive artifacts + dual checksum maps
+          # 4. Generate target-aware manifests: archive preview-version.json (built targets) & rolling preview-version.json (preserving untouched platforms)
           PREVIEW_VERSION="${PREVIEW_VERSION}" \
           PRERELEASE_STAGE="${PRERELEASE_STAGE}" \
           ARCHIVE_TAG="${ARCHIVE_TAG}" \
+          TARGETS="${TARGETS}" \
+          RUN_ANDROID="${RUN_ANDROID}" \
+          RUN_WIN="${RUN_WIN}" \
+          RUN_MAC="${RUN_MAC}" \
+          RUN_NPM="${RUN_NPM}" \
           SOURCE_VERSION="${SOURCE_VERSION}" \
           SHORT_SHA="${SHORT_SHA}" \
           GITHUB_SHA="${GITHUB_SHA}" \
@@ -752,74 +934,151 @@ jobs:
           ARCHIVE_DL_BASE="${ARCHIVE_DL_BASE}" \
           node -e '
             const fs = require("node:fs");
-            const sha256 = {};
-            for (const file of ["archive-assets/SHA256SUMS.txt", "publish-assets/SHA256SUMS-preview.txt"]) {
-              const shaText = fs.readFileSync(file, "utf8");
-              for (const rawLine of shaText.split(/\r?\n/)) {
+            const readShaMap = (fp, out = {}) => {
+              if (!fs.existsSync(fp)) return out;
+              for (const rawLine of fs.readFileSync(fp, "utf8").split(/\r?\n/)) {
                 const m = rawLine.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
-                if (m) sha256[m[2].trim()] = m[1].toLowerCase();
+                if (m) out[m[2].trim()] = m[1].toLowerCase();
               }
-            }
+              return out;
+            };
+            let prev = {};
+            try {
+              if (fs.existsSync("existing-preview/preview-version.json")) {
+                prev = JSON.parse(fs.readFileSync("existing-preview/preview-version.json", "utf8")) || {};
+              }
+            } catch {}
+
             const pv = process.env.PREVIEW_VERSION;
             const stage = process.env.PRERELEASE_STAGE;
             const archiveTag = process.env.ARCHIVE_TAG;
             const sv = process.env.SOURCE_VERSION;
             const sha = process.env.SHORT_SHA;
             const dl = process.env.ARCHIVE_DL_BASE;
-            const manifest = {
+            const runAndroid = process.env.RUN_ANDROID === "true";
+            const runWin = process.env.RUN_WIN === "true";
+            const runMac = process.env.RUN_MAC === "true";
+            const runNpm = process.env.RUN_NPM === "true";
+            const builtTargets = [];
+            if (runAndroid) builtTargets.push("android");
+            if (runWin) builtTargets.push("win");
+            if (runMac) builtTargets.push("mac");
+            if (runNpm) builtTargets.push("npm");
+
+            const archiveDownloads = {
+              checksums: `${dl}/SHA256SUMS.txt`,
+              sha256: readShaMap("archive-assets/SHA256SUMS.txt", {}),
+            };
+            if (runWin) {
+              archiveDownloads.winSetup = `${dl}/LocalMCP-${pv}-win-x64.msi`;
+              archiveDownloads.winPortable = `${dl}/LocalMCP-${pv}-win-x64-portable.zip`;
+            }
+            if (runMac) {
+              archiveDownloads.macDmg = `${dl}/LocalMCP-${pv}-mac-arm64.dmg`;
+              archiveDownloads.macZip = `${dl}/LocalMCP-${pv}-mac-arm64.zip`;
+            }
+            if (runAndroid) {
+              archiveDownloads.androidApk = `${dl}/LocalMCP-${pv}-android.apk`;
+            }
+            const archiveManifest = {
               channel: "preview",
               stage,
               version: pv,
               archiveTag,
+              targets: builtTargets,
               sourceVersion: sv,
               shortSha: sha,
               commitSha: process.env.GITHUB_SHA,
               publishedAt: new Date().toISOString(),
               buildTime: process.env.BUILD_TIME,
               releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
-              downloads: {
-                winSetup: `${dl}/LocalMCP-${pv}-win-x64.msi`,
-                winPortable: `${dl}/LocalMCP-${pv}-win-x64-portable.zip`,
-                macDmg: `${dl}/LocalMCP-${pv}-mac-arm64.dmg`,
-                macZip: `${dl}/LocalMCP-${pv}-mac-arm64.zip`,
-                androidApk: `${dl}/LocalMCP-${pv}-android.apk`,
-                checksums: `${dl}/SHA256SUMS.txt`,
-                sha256,
-              },
-              notes: [`Preview ${pv} (${sha})`],
+              downloads: archiveDownloads,
+              notes: [`Preview ${pv} (${sha}, targets: ${builtTargets.join(",")})`],
               notesI18n: {
-                zh: [`预览版 ${pv}（提交 ${sha}）`],
-                en: [`Preview ${pv} (commit ${sha})`],
-                ja: [`プレビュー版 ${pv}（コミット ${sha}）`],
+                zh: [`预览版 ${pv}（提交 ${sha}，构建端: ${builtTargets.join(",")}）`],
+                en: [`Preview ${pv} (commit ${sha}, targets: ${builtTargets.join(",")})`],
+                ja: [`プレビュー版 ${pv}（コミット ${sha}、対象: ${builtTargets.join(",")}）`],
               },
             };
-            const json = JSON.stringify(manifest, null, 2) + "\n";
-            fs.writeFileSync("archive-assets/preview-version.json", json, "utf8");
-            fs.writeFileSync("publish-assets/preview-version.json", json, "utf8");
+            fs.writeFileSync("archive-assets/preview-version.json", JSON.stringify(archiveManifest, null, 2) + "\n", "utf8");
+
+            const prevDl = (prev && prev.downloads) || {};
+            const prevPlatformVers = (prev && prev.platformVersions) || {};
+            const prevDefaultVer = prev?.version || pv;
+            const rollingShaMap = { ...(prevDl.sha256 || {}) };
+            readShaMap("archive-assets/SHA256SUMS.txt", rollingShaMap);
+            readShaMap("publish-assets/SHA256SUMS-preview.txt", rollingShaMap);
+
+            const rollingDownloads = {
+              ...(runWin
+                ? { winSetup: `${dl}/LocalMCP-${pv}-win-x64.msi`, winPortable: `${dl}/LocalMCP-${pv}-win-x64-portable.zip` }
+                : { ...(prevDl.winSetup ? { winSetup: prevDl.winSetup } : {}), ...(prevDl.winPortable ? { winPortable: prevDl.winPortable } : {}) }),
+              ...(runMac
+                ? { macDmg: `${dl}/LocalMCP-${pv}-mac-arm64.dmg`, macZip: `${dl}/LocalMCP-${pv}-mac-arm64.zip` }
+                : { ...(prevDl.macDmg ? { macDmg: prevDl.macDmg } : {}), ...(prevDl.macZip ? { macZip: prevDl.macZip } : {}) }),
+              ...(runAndroid
+                ? { androidApk: `${dl}/LocalMCP-${pv}-android.apk` }
+                : { ...(prevDl.androidApk ? { androidApk: prevDl.androidApk } : {}) }),
+              checksums: `${process.env.REPO_URL}/releases/download/preview/SHA256SUMS-preview.txt`,
+              sha256: rollingShaMap,
+            };
+            const rollingManifest = {
+              channel: "preview",
+              stage,
+              version: pv,
+              archiveTag,
+              targets: builtTargets,
+              platformVersions: {
+                win: runWin ? pv : (prevPlatformVers.win || prevDefaultVer),
+                mac: runMac ? pv : (prevPlatformVers.mac || prevDefaultVer),
+                android: runAndroid ? pv : (prevPlatformVers.android || prevDefaultVer),
+                npm: runNpm ? pv : (prevPlatformVers.npm || prevDefaultVer),
+              },
+              sourceVersion: sv,
+              shortSha: sha,
+              commitSha: process.env.GITHUB_SHA,
+              publishedAt: archiveManifest.publishedAt,
+              buildTime: process.env.BUILD_TIME,
+              releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
+              downloads: rollingDownloads,
+              notes: archiveManifest.notes,
+              notesI18n: archiveManifest.notesI18n,
+            };
+            fs.writeFileSync("publish-assets/preview-version.json", JSON.stringify(rollingManifest, null, 2) + "\n", "utf8");
           '
 
           # 5. Publish immutable archive GitHub Pre-release (v<ver>) BEFORE updating rolling preview pointer
           {
-            echo "> **SemVer 2.0 Phased Pre-release (\`${ARCHIVE_TAG}\`)** — Immutable archive build for the \`${PRERELEASE_STAGE}\` stage. Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`)."
+            echo "> **SemVer 2.0 Phased Pre-release (\`${ARCHIVE_TAG}\`)** — Immutable archive build for the \`${PRERELEASE_STAGE}\` stage (targets: \`${TARGETS}\`). Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`)."
             echo ""
             echo "### Build Metadata"
             echo ""
-            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`)"
-            echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
+            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`, targets: \`${TARGETS}\`)"
+            if [ "${RUN_ANDROID}" = "true" ]; then
+              echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
+            fi
             echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
             echo "- **Build Time**: \`${BUILD_TIME}\`"
             echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
             echo ""
-            echo "### Downloads (All 4 Platforms)"
+            echo "### Downloads (Built Targets)"
             echo ""
             echo "| Platform | Artifact / Command |"
             echo "| :--- | :--- |"
-            echo "| **Android** | [\`LocalMCP-${PREVIEW_VERSION}-android.apk\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk) ([manifest](${ARCHIVE_DL_BASE}/android-version.json)) |"
-            echo "| **Windows x64 (MSI)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64.msi\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64.msi) |"
-            echo "| **Windows x64 (Portable)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip) |"
-            echo "| **macOS Apple Silicon (DMG)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg) |"
-            echo "| **macOS Apple Silicon (ZIP)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip) |"
-            echo "| **Linux / CLI (npm \`@preview\`)** | \`npx localmcp-cli@${PREVIEW_VERSION}\` / \`npx localmcp-cli@preview\` |"
+            if [ "${RUN_ANDROID}" = "true" ]; then
+              echo "| **Android** | [\`LocalMCP-${PREVIEW_VERSION}-android.apk\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk) ([manifest](${ARCHIVE_DL_BASE}/android-version.json)) |"
+            fi
+            if [ "${RUN_WIN}" = "true" ]; then
+              echo "| **Windows x64 (MSI)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64.msi\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64.msi) |"
+              echo "| **Windows x64 (Portable)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip) |"
+            fi
+            if [ "${RUN_MAC}" = "true" ]; then
+              echo "| **macOS Apple Silicon (DMG)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg) |"
+              echo "| **macOS Apple Silicon (ZIP)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip) |"
+            fi
+            if [ "${RUN_NPM}" = "true" ]; then
+              echo "| **Linux / CLI (npm \`@preview\`)** | \`npx localmcp-cli@${PREVIEW_VERSION}\` / \`npx localmcp-cli@preview\` |"
+            fi
             echo "| **Checksums** | [\`SHA256SUMS.txt\`](${ARCHIVE_DL_BASE}/SHA256SUMS.txt) |"
             echo ""
             echo "<details>"
@@ -852,22 +1111,24 @@ jobs:
             exit 1
           fi
 
-          # 6. Move rolling preview tag & update rolling GitHub Pre-release pointer
+          # 6. Move rolling preview tag & update rolling GitHub Pre-release pointer (preserving unbuilt platform assets)
           git tag -f preview "${GITHUB_SHA}"
           git push origin --force "refs/tags/preview:refs/tags/preview"
 
           {
-            echo "> **Rolling Preview Channel** — Fixed entry pointer to the latest phased prerelease ([\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG})). Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`) downloads or stable auto-updates."
+            echo "> **Rolling Preview Channel** — Fixed entry pointer to the latest phased prerelease ([\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG}), targets: \`${TARGETS}\`). Untouched platforms retain their latest valid preview artifacts. Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`) downloads or stable auto-updates."
             echo ""
             echo "### Build Metadata"
             echo ""
-            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`, archive: [\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG}))"
-            echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
+            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`, targets: \`${TARGETS}\`, archive: [\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG}))"
+            if [ "${RUN_ANDROID}" = "true" ]; then
+              echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
+            fi
             echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
             echo "- **Build Time**: \`${BUILD_TIME}\`"
             echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
             echo ""
-            echo "### Downloads (All 4 Platforms)"
+            echo "### Downloads (Rolling Preview Entry)"
             echo ""
             echo "| Platform | Artifact / Command |"
             echo "| :--- | :--- |"
@@ -923,7 +1184,7 @@ jobs:
           fi
 
       - name: Publish verified CLI preview tarball to npm (manual workflow_dispatch only)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && needs.prepare.outputs.run_npm == 'true' }}
         env:
           PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
