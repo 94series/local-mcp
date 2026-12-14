@@ -1769,14 +1769,10 @@ function renderThemeToggleButton({ variant = "topbar" } = {}) {
   if (isMenu) {
     return `<button type="button" class="topbar-more-item" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" title="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}"><span class="topbar-more-item-main">${meta.icon}<span>${esc(meta.label)}</span></span>${renderThemeDotsMarkup(meta.cur)}</button>`;
   }
-  const cls = isAuth
-    ? "btn btn-ghost theme-toggle-btn"
-    : "btn btn-icon-mobile theme-toggle-btn desktop-topbar-action";
-  const labelHtml = isAuth
-    ? `<span>${esc(meta.label)}</span>`
-    : `<span class="btn-label-desktop">${esc(meta.label)}</span>`;
-  const dotsHtml = renderThemeDotsMarkup(meta.cur, isAuth ? "" : "btn-label-desktop");
-  return `<button type="button" class="${cls}" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" title="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}">${meta.icon}${labelHtml}${dotsHtml}</button>`;
+  if (isAuth) {
+    return `<button type="button" class="btn btn-ghost theme-toggle-btn" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" title="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}">${meta.icon}<span>${esc(meta.label)}</span>${renderThemeDotsMarkup(meta.cur)}</button>`;
+  }
+  return `<button type="button" class="btn btn-icon theme-toggle-btn desktop-topbar-action" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" data-tip="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}">${meta.icon}</button>`;
 }
 
 function renderThemeSegmented() {
@@ -9512,9 +9508,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         <div class="turn-foot">
           ${sendStatusHtml}
           ${rel ? `<span>${esc(rel)}</span>` : ""}
-          <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
+          <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(item.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
             ${ICONS.copy}
-            <span>${esc(UI_COPY.session.copyText)}</span>
           </button>
         </div>
       </article>
@@ -9538,9 +9533,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         !item.isStageReply
           ? `<div class="turn-foot">
               ${rel ? `<span>${esc(rel)}</span>` : ""}
-              <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
+              <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(item.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
                 ${ICONS.copy}
-                <span>${esc(UI_COPY.session.copyText)}</span>
               </button>
             </div>`
           : ""
@@ -10448,19 +10442,16 @@ function renderComposerStopButtonMarkup(detail) {
   const isStoppable = isRunning || detail.status === "waiting";
   const stopCap = resolveClientStopCapability(detail);
   if (stopCap.stopMode === "hard" && stopCap.canStop && isStoppable) {
-    const label = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort;
-    const title = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stop;
-    return `<button type="button" class="btn btn-danger composer-stop-btn" data-action="stop-session" data-stop-mode="hard" ${state.stopping ? "disabled" : ""} title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
+    const tip = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stop;
+    return `<button type="button" class="btn btn-icon btn-danger composer-stop-btn" data-action="stop-session" data-stop-mode="hard" ${state.stopping ? "disabled" : ""} data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICONS.stop}</button>`;
   }
   if (stopCap.stopMode === "queue_only" && Number(detail.queuedCount || 0) > 0) {
-    const label = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopQueueOnlyShort || UI_COPY.session.stopShort;
-    const title = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopQueueOnly || UI_COPY.session.stop;
-    return `<button type="button" class="btn btn-stop-queue composer-stop-btn" data-action="stop-session" data-stop-mode="queue_only" ${state.stopping ? "disabled" : ""} title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
+    const tip = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopQueueOnly || UI_COPY.session.stop;
+    return `<button type="button" class="btn btn-icon btn-stop-queue composer-stop-btn" data-action="stop-session" data-stop-mode="queue_only" ${state.stopping ? "disabled" : ""} data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICONS.stop}</button>`;
   }
   if (isRunning && stopCap.stopMode === "unsupported") {
-    const label = UI_COPY.session.stopUnsupportedShort || "No Stop";
-    const title = UI_COPY.session.stopUnsupported || "Remote stop is not supported on this engine";
-    return `<button type="button" class="btn btn-stop-unsupported composer-stop-btn" data-stop-mode="unsupported" disabled title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
+    const tip = UI_COPY.session.stopUnsupported || "Remote stop is not supported on this engine";
+    return `<button type="button" class="btn btn-icon btn-stop-unsupported composer-stop-btn" data-stop-mode="unsupported" disabled data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICONS.stop}</button>`;
   }
   return "";
 }
@@ -10771,29 +10762,28 @@ function renderRightFileLoadingSkeletonMarkup(target) {
 }
 
 function renderDetailHeaderInnerMarkup(detail) {
+  const wsTip = state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace";
   const rightBtnHtml = `
     <button
       type="button"
-      class="btn btn-icon-mobile edge-action-btn${state.rightPanelOpen ? " btn-gold" : ""}"
+      class="btn btn-icon edge-action-btn${state.rightPanelOpen ? " btn-gold" : ""}"
       data-action="toggle-right-panel"
-      title="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
-      aria-label="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
+      data-tip="${esc(wsTip)}"
+      aria-label="${esc(wsTip)}"
     >
       ${ICONS.panelRight}
-      <span class="btn-label-desktop">${esc(wbCopy().toolsBtn || "Workspace")}</span>
     </button>
   `;
 
   if (!detail) {
     return `
       <div class="detail-header-left">
-        <button type="button" class="btn tablet-drawer-btn" data-action="toggle-tablet-drawer">
+        <button type="button" class="btn btn-icon tablet-drawer-btn" data-action="toggle-tablet-drawer" data-tip="${esc(UI_COPY.nav.toggleSidebar)}" aria-label="${esc(UI_COPY.nav.toggleSidebar)}">
           ${ICONS.sidebar}
-          <span>${esc(UI_COPY.nav.toggleSidebar)}</span>
         </button>
         ${
           state.pcSidebarCollapsed
-            ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
+            ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
             : ""
         }
       </div>
@@ -10810,13 +10800,12 @@ function renderDetailHeaderInnerMarkup(detail) {
       <button type="button" class="btn btn-icon mobile-back-btn" data-action="back-list" aria-label="${esc(UI_COPY.nav.backToList)}">
         ${ICONS.back}
       </button>
-      <button type="button" class="btn tablet-drawer-btn" data-action="toggle-tablet-drawer">
+      <button type="button" class="btn btn-icon tablet-drawer-btn" data-action="toggle-tablet-drawer" data-tip="${esc(UI_COPY.nav.toggleSidebar)}" aria-label="${esc(UI_COPY.nav.toggleSidebar)}">
         ${ICONS.sidebar}
-        <span>${esc(UI_COPY.nav.toggleSidebar)}</span>
       </button>
       ${
         state.pcSidebarCollapsed
-          ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
+          ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
           : ""
       }
       <div class="detail-heading-wrap">
@@ -10825,16 +10814,16 @@ function renderDetailHeaderInnerMarkup(detail) {
             ? `
               <div class="detail-rename-box" data-action="noop-rename-box">
                 <input type="text" class="detail-rename-input" id="detail-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
-                <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
-                <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
+                <button type="button" class="session-rename-ok" data-action="commit-rename-session" data-tip="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
+                <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" data-tip="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
               </div>
             `
             : `
               <div class="detail-title-row">
                 <h2 class="detail-title" data-full-title="${esc(detail.title || UI_COPY.session.untitled)}" data-original-title="${esc(detail.originalTitle || "")}" data-rename-id="${esc(detail.id)}">${esc(detail.title || UI_COPY.session.untitled)}</h2>
                 <div class="detail-title-actions">
-                  <button type="button" class="detail-title-btn" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}" title="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>
-                  <button type="button" class="detail-title-btn" data-action="copy-session-title" data-id="${esc(detail.id)}" title="${esc(UI_COPY.session.copyTitle)}" aria-label="${esc(UI_COPY.session.copyTitle)}">${ICONS.copy}</button>
+                  <button type="button" class="detail-title-btn" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>
+                  <button type="button" class="detail-title-btn" data-action="copy-session-title" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.copyTitle)}" aria-label="${esc(UI_COPY.session.copyTitle)}">${ICONS.copy}</button>
                 </div>
               </div>
             `
@@ -10845,7 +10834,7 @@ function renderDetailHeaderInnerMarkup(detail) {
             <span class="status-dot"></span>
             <span>${esc(state.stopping && detail.id === state.activeDetail?.id ? wbCopy().stoppingShort || UI_COPY.session.stopping : statusLabel(detail.status))}</span>
           </span>
-          ${detail.cwd ? `<span class="detail-sub-cwd" title="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
+          ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
         </div>
       </div>
     </div>
@@ -10854,7 +10843,7 @@ function renderDetailHeaderInnerMarkup(detail) {
       ${renderOpenInAppButtonMarkup("mobile-only-btn detail-open-app-btn")}
       ${
         state.capabilities?.publicShare !== false
-          ? `<button type="button" class="btn btn-icon detail-share-btn" data-action="open-share-modal" data-id="${esc(detail.id)}" title="${esc(UI_COPY.share?.btn || "Share")}" aria-label="${esc(UI_COPY.share?.btn || "Share")}">${ICONS.share}</button>`
+          ? `<button type="button" class="btn btn-icon detail-share-btn" data-action="open-share-modal" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.share?.btn || "Share")}" aria-label="${esc(UI_COPY.share?.btn || "Share")}">${ICONS.share}</button>`
           : ""
       }
       ${stopBtnHtml}
@@ -14163,14 +14152,21 @@ function render({ skipHistorySync = false } = {}) {
             type="button"
             class="btn btn-icon pc-collapse-btn"
             data-action="toggle-pc-sidebar"
-            title="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
+            data-tip="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
+            aria-label="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
           >${ICONS.sidebar}</button>
-          <a class="brand-home-link" href="/" title="${esc(UI_COPY.nav.portalHome || "Service Portal")}" aria-label="${esc(UI_COPY.nav.portalHome || "Service Portal")}">
+          <a class="brand-home-link" href="/" data-tip="${esc(`${UI_COPY.brand.name} · ${UI_COPY.brand.cockpitTitle} (${UI_COPY.nav.portalHome || "Service Portal"})`)}" aria-label="${esc(UI_COPY.nav.portalHome || "Service Portal")}">
             <span class="brand-mark">${ICONS.terminal}</span>
-            <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
+            <span class="brand-title">${esc(UI_COPY.brand.name)}</span>
           </a>
-          <span class="brand-code">// LocalMCP · ${esc(modeCode)}</span>
-          ${state.serverName ? `<span class="server-name"${state.deviceId ? ` title="${esc(state.deviceId)}"` : ""}>· ${esc(state.serverName)}</span>` : ""}
+          <span class="brand-code" data-tip="${esc(`LocalMCP · ${modeCode}`)}">// ${esc(modeCode)}</span>
+          ${(() => {
+            const rawHost = String(state.serverName || "").trim();
+            if (!rawHost) return "";
+            const stripped = rawHost.replace(/^LocalMCP\s*\(([^)]+)\)$/i, "$1").trim() || rawHost;
+            const tip = state.deviceId ? `${rawHost} (${state.deviceId})` : rawHost;
+            return `<span class="server-name" data-tip="${esc(tip)}">· ${esc(stripped)}</span>`;
+          })()}
           ${(() => {
             const upd = state.updateStatus;
             const info = upd?.updateInfo;
@@ -14188,7 +14184,7 @@ function render({ skipHistorySync = false } = {}) {
                   )
                 : "",
             ].filter(Boolean);
-            return `<a class="brand-code" href="${esc(info?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest")}" target="_blank" rel="noopener noreferrer" title="${esc(tipParts.join("\n"))}" style="color:var(--gold,#dfb053);text-decoration:none;">· v${esc(info?.latestVersion || "")} (${esc(stLabel)})</a>`;
+            return `<a class="brand-code" href="${esc(info?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest")}" target="_blank" rel="noopener noreferrer" data-tip="${esc(tipParts.join(" · "))}" style="color:var(--gold,#dfb053);text-decoration:none;">· v${esc(info?.latestVersion || "")} (${esc(stLabel)})</a>`;
           })()}
           ${renderDesktopNetBadgeMarkup()}
         </div>
@@ -14204,20 +14200,17 @@ function render({ skipHistorySync = false } = {}) {
                 </button>`
               : ""
           }
-          <button type="button" class="btn btn-icon-mobile desktop-topbar-action" data-action="open-quota" title="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
+          <button type="button" class="btn btn-icon desktop-topbar-action" data-action="open-quota" data-tip="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
             ${ICONS.gauge}
-            <span class="btn-label-desktop">${esc(UI_COPY.session.quotaBtn || "Quota")}</span>
           </button>
-          <button type="button" class="btn btn-icon-mobile desktop-topbar-action" data-action="open-perms" title="${esc(UI_COPY.nav.permissions)}" aria-label="${esc(UI_COPY.nav.permissions)}">
+          <button type="button" class="btn btn-icon desktop-topbar-action" data-action="open-perms" data-tip="${esc(UI_COPY.nav.permissions)}" aria-label="${esc(UI_COPY.nav.permissions)}">
             ${ICONS.shield}
-            <span class="btn-label-desktop">${esc(UI_COPY.nav.permissions)}</span>
           </button>
           ${renderThemeToggleButton({ variant: "topbar" })}
           ${
             state.connectionMode !== "local"
-              ? `<button type="button" class="btn btn-icon-mobile edge-action-btn desktop-topbar-action" data-action="logout" title="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
+              ? `<button type="button" class="btn btn-icon edge-action-btn desktop-topbar-action" data-action="logout" data-tip="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
                   ${ICONS.logout}
-                  <span class="btn-label-desktop">${esc(UI_COPY.auth.logout)}</span>
                 </button>`
               : ""
           }
@@ -14282,14 +14275,16 @@ function render({ skipHistorySync = false } = {}) {
                 id="list-pause-btn"
                 class="pane-kicker-btn pane-kicker-icon-btn${state.listRefreshPaused ? " is-active" : ""}"
                 data-action="toggle-list-pause"
-                title="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
+                data-tip="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
                 aria-label="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
               >${state.listRefreshPaused ? ICONS.play : ICONS.pause}</button>
               <button
                 type="button"
-                class="pane-kicker-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
+                class="pane-kicker-btn pane-kicker-icon-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
                 data-action="toggle-batch-mode"
-              >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
+                data-tip="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
+                aria-label="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
+              >${state.batchMode ? ICONS.check : ICONS.checkSquare}</button>
             </div>
           </div>
           <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
@@ -17851,4 +17846,105 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function bindInstantTooltips() {
+  if (typeof window === "undefined" || window.__lmcpTooltipBound) return;
+  window.__lmcpTooltipBound = true;
+  const finePointer = typeof window.matchMedia === "function" ? window.matchMedia("(hover: hover) and (pointer: fine)") : null;
+  let tipEl = null;
+  let activeTarget = null;
+  let showTimer = null;
+
+  function ensureTipEl() {
+    if (tipEl && tipEl.isConnected) return tipEl;
+    tipEl = document.createElement("div");
+    tipEl.id = "lmcp-tooltip";
+    tipEl.className = "lmcp-tooltip";
+    tipEl.setAttribute("role", "tooltip");
+    document.body.appendChild(tipEl);
+    return tipEl;
+  }
+
+  function hideTip() {
+    if (showTimer) {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+    activeTarget = null;
+    if (tipEl) {
+      tipEl.classList.remove("is-visible");
+    }
+  }
+
+  function positionAndShow(target) {
+    if (!target || !target.isConnected) {
+      hideTip();
+      return;
+    }
+    const text = String(target.getAttribute("data-tip") || "").trim();
+    if (!text) {
+      hideTip();
+      return;
+    }
+    const el = ensureTipEl();
+    el.textContent = text;
+    el.classList.remove("is-visible");
+    el.style.left = "0px";
+    el.style.top = "0px";
+    const tr = target.getBoundingClientRect();
+    if (tr.width <= 0 || tr.height <= 0) return;
+    const tipRect = el.getBoundingClientRect();
+    const gap = 7;
+    let left = tr.left + (tr.width - tipRect.width) / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+    let top = tr.bottom + gap;
+    if (top + tipRect.height > window.innerHeight - 8) {
+      top = Math.max(8, tr.top - tipRect.height - gap);
+    }
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+    el.classList.add("is-visible");
+  }
+
+  function scheduleShow(target, delayMs = 110) {
+    if (!target) return;
+    const text = String(target.getAttribute("data-tip") || "").trim();
+    if (!text) return;
+    if (activeTarget === target && tipEl?.classList.contains("is-visible")) return;
+    if (showTimer) clearTimeout(showTimer);
+    activeTarget = target;
+    showTimer = setTimeout(() => {
+      showTimer = null;
+      if (activeTarget === target) positionAndShow(target);
+    }, delayMs);
+  }
+
+  document.addEventListener("pointerover", (e) => {
+    if (e.pointerType && e.pointerType !== "mouse" && e.pointerType !== "pen") return;
+    if (finePointer && !finePointer.matches) return;
+    const target = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+    if (!target) {
+      if (activeTarget) hideTip();
+      return;
+    }
+    scheduleShow(target, 110);
+  });
+
+  document.addEventListener("pointerout", (e) => {
+    if (!activeTarget) return;
+    const rel = e.relatedTarget instanceof Element ? e.relatedTarget.closest("[data-tip]") : null;
+    if (rel !== activeTarget) hideTip();
+  });
+
+  document.addEventListener("focusin", (e) => {
+    const target = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+    if (target && target.matches(":focus-visible")) scheduleShow(target, 80);
+  });
+  document.addEventListener("focusout", hideTip);
+  document.addEventListener("pointerdown", hideTip, true);
+  document.addEventListener("scroll", hideTip, true);
+  window.addEventListener("blur", hideTip);
+  window.addEventListener("resize", hideTip);
+}
+
+bindInstantTooltips();
 void bootstrap();

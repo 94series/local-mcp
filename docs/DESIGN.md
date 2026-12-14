@@ -93,7 +93,7 @@
 2. **设计令牌、标准组件与双端模数栅格检验**：
    - 核验色彩令牌（`ZENITH` / `ECLIPSE`）、Lucide 图标体系（`ICON_SIZE` / `ICON_STROKE`，含登录页矢量 `<Terminal />` 品牌图标）、全端字号（`>= 13px`）与几何切角圆角（`<= 3px`）严格对齐本文档第 2–3 节；
    - 桌面端核验全部交互控件复用标准 `<Button>` / `<Switch>` / `<Select>` 组件，右侧控件宽度严格对齐 `U = 64px` 整数倍模数（`32px` / `64px` / `128px` / `192px` / `256px` 内宽 / `262px` 外框）与统一 `px-4` 卡片内边距；
-   - 远程工作台核验 `styles.css` 与 `app.js` 严格采用 `--grid-unit: 64px`、`--btn-mod-w: 128px`、`--btn-icon-mod-w: 32px`、`--pane-resizer-w: 8px`、`--right-pane-default-w`、`ALIGNED_RIGHT_DEFAULT = 416`、`--btn-h: 32px` 与 5 档响应式 `--edge-x` 基准线。
+   - 远程工作台核验 `styles.css` 与 `app.js` 严格采用 `--grid-unit: 64px`、`--btn-mod-w: 128px`（唯一暖金主操作 `+ 新建会话` 与右区三签）、`--btn-icon-mod-w: 32px`（顶栏辅助键、会话顶栏 `分享`/`停止`/`工作区` 均收敛为纯图标并配 `data-tip` 即时悬浮提示）、`--pane-resizer-w: 8px`、`--right-pane-default-w`、`ALIGNED_RIGHT_DEFAULT = 416`、`--btn-h: 32px` 与 5 档响应式 `--edge-x` 基准线。
 3. **跨端门禁脚本、真实浏览器像素验收与读文档哨兵确认**：
    - 执行 `npm run check` 通过通用工程底线校验（`>= 13px` 字号、`<= 3px` 几何圆角、工具 Schema 闭合与体积预算）及 `[SOFT-CHECK]` 软提醒，并执行 `node --test scripts/ui-layout-gate.test.js` 在无头浏览器中实测全视口模数对齐与零溢出；涉及界面、三语文案或设计规范变更提交 `.githooks/pre-commit` 时，在 `LOCALMCP_DOC_ACK` 中携带本节确认口令即可放行。
 - 本节阅读确认口令：`LOCALMCP_DOC_ACK` 包含 `design-grid-ack`
