@@ -1436,7 +1436,11 @@ function resolveComposerModelState(detail) {
     : "";
   const effortShort = effectiveEffort ? effortDisplayLabel(effectiveEffort, { short: true }) : "";
   const labelAlreadyHasTier = Boolean(validImpliedEff && (!curEffort || curEffort === validImpliedEff) && /\((low|medium|high|xhigh|max|none)\)\s*$/i.test(activeModelLabel));
-  const triggerText = effortShort && !labelAlreadyHasTier ? `${activeModelLabel} · ${effortShort}` : activeModelLabel;
+  const cleanBaseLabel =
+    curEffort && validImpliedEff && curEffort !== validImpliedEff
+      ? activeModelLabel.replace(/\s*\((low|medium|high|xhigh|max|none)\)\s*$/i, "").trim() || activeModelLabel
+      : activeModelLabel;
+  const triggerText = effortShort && !labelAlreadyHasTier ? `${cleanBaseLabel} · ${effortShort}` : activeModelLabel;
   const hasModels = models.length > 0 || Boolean(catalogDefault) || Boolean(observedModel);
   return {
     eng,
@@ -8548,15 +8552,65 @@ function renderComboListMarkup(kind) {
       defaultSub && defaultSub !== baseDefaultLabel ? `${baseDefaultLabel} · ${defaultSub}` : baseDefaultLabel;
     const defaultTag = UI_COPY.session.quotaDefaultTag || "默认";
     const rawQuery = String(state.comboQuery || "").trim();
-    const allItems = [
-      {
-        id: "",
-        label: defaultLabel,
-        sub: defaultRaw && defaultRaw !== defaultSub ? defaultRaw : "",
-        badge: "",
-        isDefaultMatch: false,
-      },
-      ...models.map((m) => {
+    const stripAgTierId = (rawId) => String(rawId || "").trim().replace(/-tiered-/gi, "-").replace(/-(xhigh|high|medium|low)$/i, "");
+    const stripAgTierLabel = (rawLbl) => String(rawLbl || "").trim().replace(/\s*\((xhigh|high|medium|low)\)\s*$/i, "").trim();
+    const curValFamilyLow = engine === "antigravity" && curVal ? stripAgTierId(normalizeModelIdForCatalog(engine, curVal)).toLowerCase() : "";
+    const defaultFamilyLow = engine === "antigravity" && normalizedDefaultId ? stripAgTierId(normalizedDefaultId).toLowerCase() : "";
+
+    let mappedModels;
+    if (engine === "antigravity") {
+      const familyGroups = new Map();
+      for (const m of models) {
+        const normId = normalizeModelIdForCatalog(engine, m.id);
+        const famId = stripAgTierId(normId);
+        const famKey = famId.toLowerCase();
+        const pretty = modelDisplayLabel(engine, m.id);
+        const normItemLow = normId.toLowerCase();
+        const isEngineDefault = Boolean(
+          defaultRaw &&
+            (m.id === defaultRaw ||
+              (normalizedDefaultId && (m.id === normalizedDefaultId || normItemLow === normalizedDefaultLow)))
+        );
+        const isCurExact = Boolean(curVal && (curVal === m.id || normalizeModelIdForCatalog(engine, curVal).toLowerCase() === normItemLow));
+        const hasTierSuffix = normId.toLowerCase() !== famKey;
+        const existing = familyGroups.get(famKey);
+        if (!existing) {
+          familyGroups.set(famKey, {
+            id: m.id,
+            familyKey: famKey,
+            label: hasTierSuffix ? stripAgTierLabel(pretty) || pretty : pretty,
+            sub: hasTierSuffix ? (famId !== stripAgTierLabel(pretty) ? famId : "") : m.id !== pretty ? m.id : "",
+            badge: isEngineDefault ? defaultTag : "",
+            isDefaultMatch: isEngineDefault,
+            isActive: isCurExact || Boolean(curValFamilyLow && curValFamilyLow === famKey),
+            hasTierSuffix,
+            _priority: isCurExact ? 3 : isEngineDefault ? 2 : /-medium$/i.test(normId) ? 1 : 0,
+          });
+        } else {
+          const prio = isCurExact ? 3 : isEngineDefault ? 2 : /-medium$/i.test(normId) ? 1 : 0;
+          if (prio > existing._priority) {
+            existing.id = m.id;
+            existing._priority = prio;
+          }
+          if (isEngineDefault) {
+            existing.isDefaultMatch = true;
+            existing.badge = defaultTag;
+          }
+          if (isCurExact || (curValFamilyLow && curValFamilyLow === famKey)) {
+            existing.isActive = true;
+          }
+        }
+      }
+      if (defaultFamilyLow) {
+        const defGroup = familyGroups.get(defaultFamilyLow);
+        if (defGroup) {
+          defGroup.isDefaultMatch = true;
+          defGroup.badge = defaultTag;
+        }
+      }
+      mappedModels = Array.from(familyGroups.values());
+    } else {
+      mappedModels = models.map((m) => {
         const pretty = modelDisplayLabel(engine, m.id);
         const normItemLow = normalizeModelIdForCatalog(engine, m.id).toLowerCase();
         const isEngineDefault = Boolean(
@@ -8570,8 +8624,21 @@ function renderComboListMarkup(kind) {
           sub: m.id !== pretty ? m.id : "",
           badge: isEngineDefault ? defaultTag : "",
           isDefaultMatch: isEngineDefault,
+          isActive: curVal === m.id,
         };
-      }),
+      });
+    }
+
+    const allItems = [
+      {
+        id: "",
+        label: defaultLabel,
+        sub: defaultRaw && defaultRaw !== defaultSub ? defaultRaw : "",
+        badge: "",
+        isDefaultMatch: false,
+        isActive: curVal === "",
+      },
+      ...mappedModels,
     ].filter(
       (it) =>
         !q ||
@@ -8591,6 +8658,7 @@ function renderComboListMarkup(kind) {
         sub: rawQuery,
         badge: "",
         isDefaultMatch: false,
+        isActive: curVal === rawQuery,
       });
     }
     const loadingRow =
@@ -8605,12 +8673,12 @@ function renderComboListMarkup(kind) {
       allItems
         .map(
           (it) => `
-          <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}${!curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
+          <button type="button" class="combo-item${it.isActive ? " is-active" : ""}${!curVal && it.isDefaultMatch ? " is-default-match" : ""}" data-action="${actionName}" data-model="${esc(it.id)}"${it.isDefaultMatch ? ' data-default-model="true"' : ""}>
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
               ${
-                it.badge || curVal === it.id
-                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${curVal === it.id ? ICONS.check : ""}</span>`
+                it.badge || it.isActive
+                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${it.isActive ? ICONS.check : ""}</span>`
                   : ""
               }
             </div>
