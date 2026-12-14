@@ -31,6 +31,20 @@ const PKG_VERSION =
 
 function parseWindowsVersionParts(semverStr) {
   const clean = String(semverStr || "0.0.2").replace(/^v/i, "").trim();
+  const phased = clean.match(/^(\d+)\.(\d+)\.(\d+)-(alpha|beta|rc)\.([1-9]\d*)$/i);
+  if (phased) {
+    const major = Math.min(255, Number(phased[1]) || 0);
+    const minor = Math.min(255, Number(phased[2]) || 0);
+    const patch = Math.min(65535, Number(phased[3]) || 0);
+    const stage = phased[4].toLowerCase();
+    const seq = Number(phased[5]) || 1;
+    const stageBase = stage === "alpha" ? 1000 : stage === "beta" ? 2000 : 3000;
+    const build = Math.min(65535, stageBase + seq);
+    return {
+      numeric: `${major}.${minor}.${patch}.${build}`,
+      buildNumber: String(build),
+    };
+  }
   const match = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z0-9.-]*?(\d+))?/);
   if (!match) {
     return { numeric: "0.0.2.0", buildNumber: "" };

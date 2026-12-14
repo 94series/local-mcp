@@ -2971,15 +2971,25 @@ test("Windows PS 5.1 multi-arg updater relaunch across all 3 scripts, fast-searc
 
 test("updateChannel switches between stable and preview feeds, compares SemVer prereleases accurately, and parses rolling preview GitHub releases", async (t) => {
   const updateState = await import("../../src/core/update-state.cjs");
+  assert.equal(hotUpdater.compareSemver("0.3.0", "0.3.0-rc.1"), 1);
+  assert.equal(hotUpdater.compareSemver("0.3.0-rc.1", "0.3.0-beta.10"), 1);
+  assert.equal(hotUpdater.compareSemver("0.3.0-beta.10", "0.3.0-beta.2"), 1);
+  assert.equal(hotUpdater.compareSemver("0.3.0-beta.1", "0.3.0-alpha.2"), 1);
+  assert.equal(hotUpdater.compareSemver("0.3.0-alpha.2", "0.3.0-alpha.1"), 1);
+  assert.equal(hotUpdater.compareSemver("0.3.0-alpha.1", "0.2.10"), 1);
   assert.equal(hotUpdater.compareSemver("0.3.0", "0.3.0-preview.99"), 1);
   assert.equal(hotUpdater.compareSemver("0.3.0-preview.42", "0.3.0-preview.9"), 1);
   assert.equal(hotUpdater.compareSemver("0.3.0-preview.42", "0.3.0-preview.42"), 0);
-  assert.equal(hotUpdater.compareSemver("0.3.0-preview.1", "0.2.10"), 1);
-  assert.equal(updateState.compareSemver("0.3.0", "0.3.0-preview.42"), 1);
-  assert.equal(updateState.compareSemver("0.3.0-preview.12", "0.3.0-preview.2"), 1);
+  assert.equal(updateState.compareSemver("0.3.0", "0.3.0-rc.1"), 1);
+  assert.equal(updateState.compareSemver("0.3.0-rc.1", "0.3.0-beta.1"), 1);
+  assert.equal(updateState.compareSemver("0.3.0-beta.10", "0.3.0-beta.2"), 1);
+  assert.equal(updateState.compareSemver("0.3.0-beta.1", "0.3.0-alpha.1"), 1);
   assert.equal(updateState.normalizeUpdateChannel("", "0.2.10"), "stable");
+  assert.equal(updateState.normalizeUpdateChannel("", "0.3.0-alpha.1"), "preview");
+  assert.equal(updateState.normalizeUpdateChannel("", "0.3.0-beta.1"), "preview");
+  assert.equal(updateState.normalizeUpdateChannel("", "0.3.0-rc.1"), "preview");
   assert.equal(updateState.normalizeUpdateChannel("", "0.3.0-preview.12"), "preview");
-  assert.equal(updateState.normalizeUpdateChannel("stable", "0.3.0-preview.12"), "stable");
+  assert.equal(updateState.normalizeUpdateChannel("stable", "0.3.0-beta.1"), "stable");
   assert.equal(updateState.normalizeUpdateChannel("preview", "0.2.10"), "preview");
 
   const dir = await temporary(t);
@@ -3010,8 +3020,8 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
         JSON.stringify({
           tag_name: "preview",
           prerelease: true,
-          name: "LocalMCP Preview (99.3.0-preview.55)",
-          body: "- **Preview Version**: `99.3.0-preview.55`\n- **Commit SHA**: `edf5219`",
+          name: "LocalMCP Preview (99.3.0-beta.1)",
+          body: "- **Preview Version**: `99.3.0-beta.1`\n- **Commit SHA**: `edf5219`",
           html_url: `${origin}/releases/tag/preview`,
           assets: [
             {
@@ -3062,12 +3072,12 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
   const stableRes = await manager.checkForUpdates({ force: true });
   assert.equal(stableRes.hasUpdate, false);
 
-  // Switch to preview channel -> persists & immediately detects 99.3.0-preview.55 + SHA256SUMS-preview.txt
+  // Switch to preview channel -> persists & immediately detects 99.3.0-beta.1 + SHA256SUMS-preview.txt
   manager.saveSettings({ updateChannel: "preview" });
   assert.equal(manager.getSnapshot().settings.updateChannel, "preview");
   const previewRes = await manager.checkForUpdates({ force: true });
   assert.equal(previewRes.hasUpdate, true);
-  assert.equal(previewRes.latestVersion, "99.3.0-preview.55");
+  assert.equal(previewRes.latestVersion, "99.3.0-beta.1");
   assert.equal(previewRes.downloadUrl, `${origin}/${previewAssetName}`);
   assert.equal(previewRes.checksumsUrl, `${origin}/SHA256SUMS-preview.txt`);
 

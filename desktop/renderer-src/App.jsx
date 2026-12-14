@@ -6613,7 +6613,7 @@ export default function App() {
                             const activeChannel =
                               state.settings.updateChannel ||
                               state.updateChannel ||
-                              (/-preview\./i.test(String(state.version || "")) ? "preview" : "stable");
+                              (/-(?:alpha|beta|rc|preview)\./i.test(String(state.version || "")) ? "preview" : "stable");
                             return (
                               <Button
                                 key={opt.id}

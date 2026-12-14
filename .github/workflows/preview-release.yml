@@ -4,17 +4,31 @@ on:
   workflow_call:
     inputs:
       version_base:
-        description: "Preview SemVer base (e.g. 0.3.0 -> 0.3.0-preview.<run_number>)"
+        description: "Target SemVer base (e.g. 0.3.0 -> 0.3.0-beta.1)"
         type: string
         default: "0.3.0"
+      prerelease_stage:
+        description: "SemVer 2.0 prerelease stage when prerelease_version is omitted (alpha | beta | rc)"
+        type: string
+        default: "beta"
+      prerelease_version:
+        description: "Optional explicit SemVer 2.0 phased prerelease (e.g. 0.3.0-alpha.1, 0.3.0-beta.1, 0.3.0-rc.1)"
+        type: string
+        default: ""
       dry_run:
         description: "Dry run only: build and verify all 4 platforms without publishing GitHub Pre-release"
         type: boolean
         default: false
     outputs:
       preview_version:
-        description: "Synthesized dynamic preview SemVer"
+        description: "Resolved SemVer 2.0 phased prerelease version"
         value: ${{ jobs.prepare.outputs.preview_version }}
+      prerelease_stage:
+        description: "Resolved prerelease stage (alpha | beta | rc)"
+        value: ${{ jobs.prepare.outputs.prerelease_stage }}
+      archive_tag:
+        description: "Immutable archive tag (v<preview_version>)"
+        value: ${{ jobs.prepare.outputs.archive_tag }}
       short_sha:
         description: "Short commit SHA for this preview build"
         value: ${{ jobs.prepare.outputs.short_sha }}
@@ -24,9 +38,21 @@ on:
   workflow_dispatch:
     inputs:
       version_base:
-        description: "Preview SemVer base (e.g. 0.3.0 -> 0.3.0-preview.<run_number>)"
+        description: "Target SemVer base (e.g. 0.3.0 -> 0.3.0-beta.N)"
         type: string
         default: "0.3.0"
+      prerelease_stage:
+        description: "SemVer 2.0 prerelease stage when prerelease_version is omitted"
+        type: choice
+        default: "beta"
+        options:
+          - alpha
+          - beta
+          - rc
+      prerelease_version:
+        description: "Optional explicit SemVer 2.0 phased prerelease (e.g. 0.3.0-alpha.1, 0.3.0-beta.1, 0.3.0-rc.1)"
+        type: string
+        default: ""
       dry_run:
         description: "Dry run only: build and verify all 4 platforms without publishing GitHub Pre-release or npm @preview"
         type: boolean
@@ -45,10 +71,12 @@ env:
 
 jobs:
   prepare:
-    name: Prepare Dynamic Preview Version & Preflight
+    name: Prepare SemVer 2.0 Phased Prerelease & Preflight
     runs-on: ubuntu-latest
     outputs:
       preview_version: ${{ steps.meta.outputs.preview_version }}
+      prerelease_stage: ${{ steps.meta.outputs.prerelease_stage }}
+      archive_tag: ${{ steps.meta.outputs.archive_tag }}
       android_version_code: ${{ steps.meta.outputs.android_version_code }}
       source_version: ${{ steps.meta.outputs.source_version }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
@@ -56,18 +84,25 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      - name: Synthesize dynamic preview version without mutating repo source
+      - name: Resolve and validate SemVer 2.0 phased prerelease version without mutating repo source
         id: meta
         env:
           INPUT_VERSION_BASE: ${{ inputs.version_base }}
+          INPUT_PRERELEASE_STAGE: ${{ inputs.prerelease_stage }}
+          INPUT_PRERELEASE_VERSION: ${{ inputs.prerelease_version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          git fetch --tags --force >/dev/null 2>&1 || true
+
           PKG_VER="$(node -p "require('./package.json').version")"
           VJ_VER="$(node -p "require('./version.json').version")"
           if [ "$PKG_VER" != "$VJ_VER" ]; then
@@ -75,24 +110,76 @@ jobs:
             exit 1
           fi
 
+          EXPLICIT_VER="${INPUT_PRERELEASE_VERSION#v}"
           BASE_VER="${INPUT_VERSION_BASE:-0.3.0}"
-          if ! [[ "$BASE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid version_base '${BASE_VER}'; expected MAJOR.MINOR.PATCH" >&2
-            exit 1
+          STAGE="${INPUT_PRERELEASE_STAGE:-beta}"
+
+          if [ -n "$EXPLICIT_VER" ]; then
+            if ! [[ "$EXPLICIT_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+              echo "Invalid SemVer 2.0 phased prerelease '${INPUT_PRERELEASE_VERSION}': expected MAJOR.MINOR.PATCH-(alpha|beta|rc).N (dot-separated positive integer N, e.g. 0.3.0-beta.1)" >&2
+              exit 1
+            fi
+            PREVIEW_VER="$EXPLICIT_VER"
+            STAGE="${BASH_REMATCH[1]}"
+            if [ "${INPUT_DRY_RUN}" != "true" ]; then
+              EXISTING_TAG_SHA="$(git rev-list -n 1 "refs/tags/v${PREVIEW_VER}" 2>/dev/null || true)"
+              if [ -n "$EXISTING_TAG_SHA" ] && [ "$EXISTING_TAG_SHA" != "${GITHUB_SHA}" ]; then
+                echo "Refusing to reuse already-published tag v${PREVIEW_VER} (points to ${EXISTING_TAG_SHA}, current ${GITHUB_SHA}); increment .N+1 instead." >&2
+                exit 1
+              fi
+              if npm view "localmcp-cli@${PREVIEW_VER}" version >/dev/null 2>&1; then
+                echo "Refusing to reuse already-published npm version localmcp-cli@${PREVIEW_VER}; increment .N+1 instead." >&2
+                exit 1
+              fi
+            fi
+          else
+            if ! [[ "$BASE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid version_base '${BASE_VER}'; expected MAJOR.MINOR.PATCH" >&2
+              exit 1
+            fi
+            if ! [[ "$STAGE" =~ ^(alpha|beta|rc)$ ]]; then
+              echo "Invalid prerelease_stage '${STAGE}'; expected alpha, beta, or rc" >&2
+              exit 1
+            fi
+            NPM_VERSIONS_JSON="$(npm view localmcp-cli versions --json 2>/dev/null || echo '[]')"
+            GIT_TAGS="$(git tag -l "v${BASE_VER}-${STAGE}.*")"
+            NEXT_SEQ="$(
+              BASE_VER="${BASE_VER}" STAGE="${STAGE}" NPM_VERSIONS_JSON="${NPM_VERSIONS_JSON}" GIT_TAGS="${GIT_TAGS}" node -e '
+                const base = process.env.BASE_VER;
+                const stage = process.env.STAGE;
+                const re = new RegExp(`^v?${base.replace(/\./g, "\\.")}-${stage}\\.([1-9]\\d*)$`);
+                let maxSeq = 0;
+                const scan = (items) => {
+                  for (const item of items) {
+                    const m = String(item || "").trim().match(re);
+                    if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+                  }
+                };
+                scan(String(process.env.GIT_TAGS || "").split(/\r?\n/));
+                try {
+                  const parsed = JSON.parse(process.env.NPM_VERSIONS_JSON || "[]");
+                  scan(Array.isArray(parsed) ? parsed : [parsed]);
+                } catch {}
+                console.log(maxSeq + 1);
+              '
+            )"
+            PREVIEW_VER="${BASE_VER}-${STAGE}.${NEXT_SEQ}"
           fi
 
-          PREVIEW_VER="${BASE_VER}-preview.${GITHUB_RUN_NUMBER}"
-          ANDROID_VER_CODE="$((30000 + GITHUB_RUN_NUMBER))"
+          ANDROID_VER_CODE="$(node scripts/generate-android-version.mjs --compute-code "${PREVIEW_VER}")"
+          ARCHIVE_TAG="v${PREVIEW_VER}"
           SHORT_SHA="${GITHUB_SHA:0:7}"
           BUILD_TIME="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
 
           echo "preview_version=${PREVIEW_VER}" >> "$GITHUB_OUTPUT"
+          echo "prerelease_stage=${STAGE}" >> "$GITHUB_OUTPUT"
+          echo "archive_tag=${ARCHIVE_TAG}" >> "$GITHUB_OUTPUT"
           echo "android_version_code=${ANDROID_VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "source_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
 
-          echo "Preview Version: ${PREVIEW_VER} (source stable=${PKG_VER}, androidCode=${ANDROID_VER_CODE}, sha=${SHORT_SHA})"
+          echo "Phased Prerelease Version: ${PREVIEW_VER} (stage=${STAGE}, archiveTag=${ARCHIVE_TAG}, sourceStable=${PKG_VER}, androidCode=${ANDROID_VER_CODE}, sha=${SHORT_SHA})"
 
   build-android:
     needs: [prepare]
@@ -534,7 +621,7 @@ jobs:
   publish-preview:
     needs: [prepare, build-android, pack-npm, build-windows, build-macos]
     if: ${{ inputs.dry_run != true }}
-    name: Publish Rolling Preview (GitHub Pre-release)
+    name: Publish Archive Pre-release & Rolling Preview (GitHub Pre-release)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -543,6 +630,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -554,16 +643,61 @@ jobs:
         with:
           path: verified-artifacts
 
-      - name: Move preview tag, merge checksums & publish GitHub Pre-release
+      - name: Publish immutable archive Pre-release (v<ver>) and update rolling preview pointer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
+          PRERELEASE_STAGE: ${{ needs.prepare.outputs.prerelease_stage }}
+          ARCHIVE_TAG: ${{ needs.prepare.outputs.archive_tag }}
+          ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           SOURCE_VERSION: ${{ needs.prepare.outputs.source_version }}
         shell: bash
         run: |
           set -euo pipefail
+          git fetch --tags --force >/dev/null 2>&1 || true
+
+          if ! [[ "$PREVIEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+            echo "Refusing to publish non-phased prerelease version: ${PREVIEW_VERSION}" >&2
+            exit 1
+          fi
+
+          REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          RUN_URL="${REPO_URL}/actions/runs/${GITHUB_RUN_ID}"
+          ARCHIVE_DL_BASE="${REPO_URL}/releases/download/${ARCHIVE_TAG}"
+          DL_BASE="${REPO_URL}/releases/download/preview"
+
+          # 1. Stage & verify immutable archive assets (v<MAJOR.MINOR.PATCH-(alpha|beta|rc).N>)
+          mkdir -p archive-assets
+          cp verified-artifacts/preview-android/LocalMCP-android-preview.apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
+          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64.msi"
+          cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip"
+          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg"
+          cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip"
+
+          (
+            cd archive-assets
+            sha256sum LocalMCP-* | sort -k2 > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          cat archive-assets/SHA256SUMS.txt
+
+          node scripts/generate-android-version.mjs \
+            --channel preview \
+            --version-code "${ANDROID_VERSION_CODE}" \
+            --version-name "${PREVIEW_VERSION}" \
+            --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk" \
+            --apk-name "LocalMCP-${PREVIEW_VERSION}-android.apk" \
+            --download-url "${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk" \
+            --out "archive-assets/android-version.json"
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel preview \
+            --manifest "archive-assets/android-version.json" \
+            --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
+
+          # 2. Stage & verify rolling preview fixed-entry assets
           mkdir -p publish-assets
           cp verified-artifacts/preview-android/LocalMCP-android-preview.apk publish-assets/
           cp verified-artifacts/preview-android/android-version.json publish-assets/
@@ -595,67 +729,140 @@ jobs:
             --manifest publish-assets/android-version.json \
             --apk publish-assets/LocalMCP-android-preview.apk
 
-          # Move git tag preview unambiguously via explicit refs/tags/preview (branch preview also exists)
-          git tag -f preview "${GITHUB_SHA}"
-          git push origin --force "refs/tags/preview:refs/tags/preview"
+          # 3. Push immutable archive tag (never overwrite a tag pointing to another commit)
+          EXISTING_ARCHIVE_SHA="$(git rev-list -n 1 "refs/tags/${ARCHIVE_TAG}" 2>/dev/null || true)"
+          if [ -n "$EXISTING_ARCHIVE_SHA" ] && [ "$EXISTING_ARCHIVE_SHA" != "${GITHUB_SHA}" ]; then
+            echo "Refusing to overwrite immutable archive tag ${ARCHIVE_TAG} (${EXISTING_ARCHIVE_SHA} != ${GITHUB_SHA})" >&2
+            exit 1
+          fi
+          if [ -z "$EXISTING_ARCHIVE_SHA" ]; then
+            git tag "${ARCHIVE_TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${ARCHIVE_TAG}:refs/tags/${ARCHIVE_TAG}"
+          fi
 
-          REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
-          RUN_URL="${REPO_URL}/actions/runs/${GITHUB_RUN_ID}"
-          DL_BASE="${REPO_URL}/releases/download/preview"
-
+          # 4. Generate preview-version.json pointing to immutable archive artifacts + dual checksum maps
           PREVIEW_VERSION="${PREVIEW_VERSION}" \
+          PRERELEASE_STAGE="${PRERELEASE_STAGE}" \
+          ARCHIVE_TAG="${ARCHIVE_TAG}" \
           SOURCE_VERSION="${SOURCE_VERSION}" \
           SHORT_SHA="${SHORT_SHA}" \
           GITHUB_SHA="${GITHUB_SHA}" \
           BUILD_TIME="${BUILD_TIME}" \
           REPO_URL="${REPO_URL}" \
-          DL_BASE="${DL_BASE}" \
+          ARCHIVE_DL_BASE="${ARCHIVE_DL_BASE}" \
           node -e '
             const fs = require("node:fs");
-            const shaText = fs.readFileSync("publish-assets/SHA256SUMS-preview.txt", "utf8");
             const sha256 = {};
-            for (const rawLine of shaText.split(/\r?\n/)) {
-              const m = rawLine.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
-              if (m) sha256[m[2].trim()] = m[1].toLowerCase();
+            for (const file of ["archive-assets/SHA256SUMS.txt", "publish-assets/SHA256SUMS-preview.txt"]) {
+              const shaText = fs.readFileSync(file, "utf8");
+              for (const rawLine of shaText.split(/\r?\n/)) {
+                const m = rawLine.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+                if (m) sha256[m[2].trim()] = m[1].toLowerCase();
+              }
             }
             const pv = process.env.PREVIEW_VERSION;
+            const stage = process.env.PRERELEASE_STAGE;
+            const archiveTag = process.env.ARCHIVE_TAG;
             const sv = process.env.SOURCE_VERSION;
             const sha = process.env.SHORT_SHA;
-            const dl = process.env.DL_BASE;
+            const dl = process.env.ARCHIVE_DL_BASE;
             const manifest = {
               channel: "preview",
+              stage,
               version: pv,
+              archiveTag,
               sourceVersion: sv,
               shortSha: sha,
               commitSha: process.env.GITHUB_SHA,
               publishedAt: new Date().toISOString(),
               buildTime: process.env.BUILD_TIME,
-              releasePage: `${process.env.REPO_URL}/releases/tag/preview`,
+              releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
               downloads: {
-                winSetup: `${dl}/LocalMCP-preview-win-x64.msi`,
-                winPortable: `${dl}/LocalMCP-preview-win-x64-portable.zip`,
-                macDmg: `${dl}/LocalMCP-preview-mac-arm64.dmg`,
-                macZip: `${dl}/LocalMCP-preview-mac-arm64.zip`,
-                androidApk: `${dl}/LocalMCP-android-preview.apk`,
-                checksums: `${dl}/SHA256SUMS-preview.txt`,
+                winSetup: `${dl}/LocalMCP-${pv}-win-x64.msi`,
+                winPortable: `${dl}/LocalMCP-${pv}-win-x64-portable.zip`,
+                macDmg: `${dl}/LocalMCP-${pv}-mac-arm64.dmg`,
+                macZip: `${dl}/LocalMCP-${pv}-mac-arm64.zip`,
+                androidApk: `${dl}/LocalMCP-${pv}-android.apk`,
+                checksums: `${dl}/SHA256SUMS.txt`,
                 sha256,
               },
-              notes: [`Rolling preview build ${pv} (${sha})`],
+              notes: [`Preview ${pv} (${sha})`],
               notesI18n: {
-                zh: [`预览通道滚动构建 ${pv}（提交 ${sha}）`],
-                en: [`Rolling preview build ${pv} (commit ${sha})`],
-                ja: [`プレビューチャネルビルド ${pv}（コミット ${sha}）`],
+                zh: [`预览版 ${pv}（提交 ${sha}）`],
+                en: [`Preview ${pv} (commit ${sha})`],
+                ja: [`プレビュー版 ${pv}（コミット ${sha}）`],
               },
             };
-            fs.writeFileSync("publish-assets/preview-version.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
+            const json = JSON.stringify(manifest, null, 2) + "\n";
+            fs.writeFileSync("archive-assets/preview-version.json", json, "utf8");
+            fs.writeFileSync("publish-assets/preview-version.json", json, "utf8");
           '
 
+          # 5. Publish immutable archive GitHub Pre-release (v<ver>) BEFORE updating rolling preview pointer
           {
-            echo "> **Rolling Preview Channel** — Built automatically from the \`preview\` branch. Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`) downloads or stable auto-updates."
+            echo "> **SemVer 2.0 Phased Pre-release (\`${ARCHIVE_TAG}\`)** — Immutable archive build for the \`${PRERELEASE_STAGE}\` stage. Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`)."
             echo ""
             echo "### Build Metadata"
             echo ""
-            echo "- **Preview Version**: \`${PREVIEW_VERSION}\`"
+            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`)"
+            echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
+            echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
+            echo "- **Build Time**: \`${BUILD_TIME}\`"
+            echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
+            echo ""
+            echo "### Downloads (All 4 Platforms)"
+            echo ""
+            echo "| Platform | Artifact / Command |"
+            echo "| :--- | :--- |"
+            echo "| **Android** | [\`LocalMCP-${PREVIEW_VERSION}-android.apk\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk) ([manifest](${ARCHIVE_DL_BASE}/android-version.json)) |"
+            echo "| **Windows x64 (MSI)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64.msi\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64.msi) |"
+            echo "| **Windows x64 (Portable)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip) |"
+            echo "| **macOS Apple Silicon (DMG)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg) |"
+            echo "| **macOS Apple Silicon (ZIP)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip) |"
+            echo "| **Linux / CLI (npm \`@preview\`)** | \`npx localmcp-cli@${PREVIEW_VERSION}\` / \`npx localmcp-cli@preview\` |"
+            echo "| **Checksums** | [\`SHA256SUMS.txt\`](${ARCHIVE_DL_BASE}/SHA256SUMS.txt) |"
+            echo ""
+            echo "<details>"
+            echo "<summary><b>SHA-256 Checksums (SHA256SUMS.txt)</b></summary>"
+            echo ""
+            echo '```text'
+            cat archive-assets/SHA256SUMS.txt
+            echo '```'
+            echo "</details>"
+          } > archive-release-notes.md
+
+          if gh release view "${ARCHIVE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${ARCHIVE_TAG}" archive-assets/* --clobber
+            gh release edit "${ARCHIVE_TAG}" \
+              --title "LocalMCP ${ARCHIVE_TAG}" \
+              --notes-file archive-release-notes.md \
+              --prerelease \
+              --draft=false
+          else
+            gh release create "${ARCHIVE_TAG}" archive-assets/* \
+              --title "LocalMCP ${ARCHIVE_TAG}" \
+              --notes-file archive-release-notes.md \
+              --prerelease \
+              --target "${GITHUB_SHA}"
+          fi
+
+          ARCHIVE_IS_PRE="$(gh release view "${ARCHIVE_TAG}" --json isPrerelease --jq '.isPrerelease')"
+          if [ "$ARCHIVE_IS_PRE" != "true" ]; then
+            echo "Safety check failed: archive release ${ARCHIVE_TAG} must remain prerelease=true" >&2
+            exit 1
+          fi
+
+          # 6. Move rolling preview tag & update rolling GitHub Pre-release pointer
+          git tag -f preview "${GITHUB_SHA}"
+          git push origin --force "refs/tags/preview:refs/tags/preview"
+
+          {
+            echo "> **Rolling Preview Channel** — Fixed entry pointer to the latest phased prerelease ([\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG})). Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`) downloads or stable auto-updates."
+            echo ""
+            echo "### Build Metadata"
+            echo ""
+            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`, archive: [\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG}))"
+            echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
             echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
             echo "- **Build Time**: \`${BUILD_TIME}\`"
             echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
@@ -705,13 +912,13 @@ jobs:
 
           IS_PRE="$(gh release view preview --json isPrerelease --jq '.isPrerelease')"
           LATEST_TAG="$(gh release view --json tagName --jq '.tagName' 2>/dev/null || echo '')"
-          echo "Verified preview release: isPrerelease=${IS_PRE}, latestStableTag=${LATEST_TAG}"
+          echo "Verified preview releases: archive=${ARCHIVE_TAG} (isPrerelease=${ARCHIVE_IS_PRE}), rolling=preview (isPrerelease=${IS_PRE}), latestStableTag=${LATEST_TAG}"
           if [ "$IS_PRE" != "true" ]; then
             echo "Safety check failed: preview release must remain prerelease=true" >&2
             exit 1
           fi
-          if [ "$LATEST_TAG" = "preview" ]; then
-            echo "Safety check failed: preview release must never take over releases/latest" >&2
+          if [ "$LATEST_TAG" = "preview" ] || [ "$LATEST_TAG" = "${ARCHIVE_TAG}" ]; then
+            echo "Safety check failed: prerelease must never take over releases/latest (got ${LATEST_TAG})" >&2
             exit 1
           fi
 
@@ -727,13 +934,10 @@ jobs:
           test -f "$TGZ_PATH"
           TGZ_PATH="$(realpath "$TGZ_PATH")"
 
-          case "$PREVIEW_VERSION" in
-            *-preview.*) ;;
-            *)
-              echo "Refusing to publish non-preview version to npm @preview: ${PREVIEW_VERSION}" >&2
-              exit 1
-              ;;
-          esac
+          if ! [[ "$PREVIEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+            echo "Refusing to publish non-phased prerelease version to npm @preview: ${PREVIEW_VERSION}" >&2
+            exit 1
+          fi
 
           TAR_META="$(tar -xOf "$TGZ_PATH" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.name + '@' + d.version);")"
           if [ "$TAR_META" != "localmcp-cli@${PREVIEW_VERSION}" ]; then
@@ -755,8 +959,8 @@ jobs:
           PROPAGATED=0
           for attempt in 1 2 3 4 5 6; do
             DIST_TAGS="$(npm dist-tag ls localmcp-cli 2>/dev/null || true)"
-            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-preview\.'; then
-              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a preview version!" >&2
+            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-(alpha|beta|rc|preview)\.'; then
+              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a prerelease version!" >&2
               echo "$DIST_TAGS" >&2
               exit 1
             fi

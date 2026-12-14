@@ -13,12 +13,15 @@ import {
   ANDROID_UPDATE_CHANNELS,
   ANDROID_UPDATE_MAX_APK_BYTES,
   buildAndroidVersionManifest,
+  computeAndroidVersionCode,
+  computePrereleaseAndroidVersionCode,
   computeStableAndroidVersionCode,
   createAndroidUpdateProxy,
   fetchAllowlistedAsset,
   isAllowedGitHubReleaseUrl,
   normalizeAndroidUpdateChannel,
   validateAndroidVersionManifest,
+  validatePhasedPrereleaseSemver,
 } from "../../src/core/android-update-proxy.js";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";
@@ -218,13 +221,31 @@ test("SSRF allowlist strictly permits only ssesweb/local-mcp GitHub Releases and
   );
 });
 
-test("android-version.json generator, schema validator, stable versionCode math, and tamper verification", () => {
+test("android-version.json generator, schema validator, SemVer 2.0 phased & stable versionCode math, and tamper verification", () => {
   const c0210 = computeStableAndroidVersionCode("0.2.10");
   const c030 = computeStableAndroidVersionCode("0.3.0");
   const c031 = computeStableAndroidVersionCode("v0.3.1");
   const c100 = computeStableAndroidVersionCode("1.0.0");
-  assert.ok(c0210 < c030 && c030 < c031 && c031 < c100);
-  assert.ok(c030 > 30000 + 50000, "Stable 0.3.0 versionCode must supersede rolling 0.3.0-preview builds");
+  assert.equal(c030, 30100);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-alpha.1"), 30001);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-alpha.2"), 30002);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-beta.1"), 30034);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-beta.2"), 30035);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-rc.1"), 30067);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-rc.33"), 30099);
+  assert.equal(computeAndroidVersionCode("0.3.0-beta.1"), 30034);
+  assert.equal(computeAndroidVersionCode("0.3.0"), 30100);
+  assert.ok(
+    c0210 < computeAndroidVersionCode("0.3.0-alpha.1") &&
+      computeAndroidVersionCode("0.3.0-alpha.1") < computeAndroidVersionCode("0.3.0-beta.1") &&
+      computeAndroidVersionCode("0.3.0-beta.1") < computeAndroidVersionCode("0.3.0-rc.1") &&
+      computeAndroidVersionCode("0.3.0-rc.33") < c030 &&
+      c030 < c031 &&
+      c031 < c100
+  );
+  assert.throws(() => validatePhasedPrereleaseSemver("0.3.0-beta10"), /dot-separated/i);
+  assert.throws(() => validatePhasedPrereleaseSemver("0.3.0-beta.0"), /dot-separated/i);
+  assert.throws(() => validatePhasedPrereleaseSemver("0.3.0-preview.1"), /alpha\|beta\|rc/i);
 
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-manifest-gen-"));
   try {

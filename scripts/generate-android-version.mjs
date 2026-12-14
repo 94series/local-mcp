@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildAndroidVersionManifest,
+  computeAndroidVersionCode,
   computeStableAndroidVersionCode,
   hasApkZipMagic,
   validateAndroidVersionManifest,
@@ -92,6 +93,8 @@ if (isCli) {
   const args = parseArgs(process.argv.slice(2));
   if (args["compute-stable-code"]) {
     process.stdout.write(`${computeStableAndroidVersionCode(args["compute-stable-code"])}\n`);
+  } else if (args["compute-code"]) {
+    process.stdout.write(`${computeAndroidVersionCode(args["compute-code"])}\n`);
   } else if (args.verify && args.manifest && args.apk) {
     const manifest = verifyAndroidVersionManifestAgainstApk(args.manifest, args.apk, {
       expectedChannel: args.channel || "",

@@ -34,7 +34,7 @@ env:
 
 jobs:
   preflight:
-    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Verify Tag & Version Consistency
     runs-on: ubuntu-latest
     steps:
@@ -71,7 +71,7 @@ jobs:
 
   pack-npm:
     needs: [preflight]
-    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Pack & Verify npm CLI
     runs-on: ubuntu-latest
     steps:
@@ -114,7 +114,7 @@ jobs:
 
   build-windows:
     needs: [preflight]
-    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify Windows x64 (MSI & Portable)
     runs-on: windows-latest
     timeout-minutes: 35
@@ -227,7 +227,7 @@ jobs:
 
   build-macos:
     needs: [preflight]
-    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify macOS arm64 (DMG & ZIP)
     runs-on: macos-latest
     timeout-minutes: 35
@@ -321,7 +321,7 @@ jobs:
 
   build-android:
     needs: [preflight]
-    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & Verify Android Stable APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -474,7 +474,7 @@ jobs:
 
   publish-release:
     needs: [pack-npm, build-windows, build-macos, build-android]
-    if: ${{ github.ref != 'refs/heads/preview' && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
     name: Atomic Publish (GitHub Release + Merged Checksums + npm)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -599,20 +599,22 @@ jobs:
             --clobber
 
   preview-pipeline:
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/preview' }}
-    name: Preview Rolling Release (4 Platforms + GitHub Pre-release)
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/preview' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-'))) }}
+    name: Preview Phased Release (4 Platforms + Archive & Rolling GitHub Pre-release)
     permissions:
       contents: write
       id-token: write
     uses: ./.github/workflows/preview-release.yml
     with:
       version_base: "0.3.0"
+      prerelease_stage: "beta"
+      prerelease_version: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
       dry_run: false
     secrets: inherit
 
   publish-preview-npm:
     needs: [preview-pipeline]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/preview' }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/preview' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-'))) }}
     name: Publish Verified CLI to npm (@preview)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -642,13 +644,10 @@ jobs:
           test -f "$TGZ_PATH"
           TGZ_PATH="$(realpath "$TGZ_PATH")"
 
-          case "$PREVIEW_VERSION" in
-            *-preview.*) ;;
-            *)
-              echo "Refusing to publish non-preview version to npm @preview: ${PREVIEW_VERSION}" >&2
-              exit 1
-              ;;
-          esac
+          if ! [[ "$PREVIEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+            echo "Refusing to publish non-phased prerelease version to npm @preview: ${PREVIEW_VERSION}" >&2
+            exit 1
+          fi
 
           TAR_META="$(tar -xOf "$TGZ_PATH" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.name + '@' + d.version);")"
           if [ "$TAR_META" != "localmcp-cli@${PREVIEW_VERSION}" ]; then
@@ -670,8 +669,8 @@ jobs:
           PROPAGATED=0
           for attempt in 1 2 3 4 5 6; do
             DIST_TAGS="$(npm dist-tag ls localmcp-cli 2>/dev/null || true)"
-            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-preview\.'; then
-              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a preview version!" >&2
+            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-(alpha|beta|rc|preview)\.'; then
+              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a prerelease version!" >&2
               echo "$DIST_TAGS" >&2
               exit 1
             fi

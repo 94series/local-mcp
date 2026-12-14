@@ -36,19 +36,65 @@ export function normalizeAndroidUpdateChannel(raw, { defaultChannel = "preview" 
   return null;
 }
 
+export const PHASED_PRERELEASE_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)-(alpha|beta|rc)\.([1-9]\d*)$/;
+
+const ANDROID_STAGE_OFFSETS = Object.freeze({
+  alpha: 0,
+  beta: 33,
+  rc: 66,
+});
+
+export function validatePhasedPrereleaseSemver(rawVersion) {
+  const clean = String(rawVersion || "").trim().replace(/^v/i, "");
+  const m = clean.match(PHASED_PRERELEASE_SEMVER_RE);
+  if (!m) {
+    throw new Error(
+      `Invalid SemVer 2.0 phased prerelease "${rawVersion}": expected MAJOR.MINOR.PATCH-(alpha|beta|rc).N with dot-separated positive integer N`
+    );
+  }
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  const stage = m[4];
+  const seq = Number(m[5]);
+  if (major > 200 || minor > 99 || patch > 49) {
+    throw new Error(`SemVer out of Android versionCode bounds: "${rawVersion}"`);
+  }
+  if (seq < 1 || seq > 33) {
+    throw new Error(`Prerelease sequence out of Android slot bounds (1..33 per stage): "${rawVersion}"`);
+  }
+  return { version: clean, major, minor, patch, stage, seq };
+}
+
+function computeAndroidVersionBase(major, minor, patch) {
+  if (major > 200 || minor > 99 || patch > 49) {
+    throw new Error(`SemVer out of Android versionCode bounds: "${major}.${minor}.${patch}"`);
+  }
+  return major * 1_000_000 + minor * 10_000 + patch * 200;
+}
+
 export function computeStableAndroidVersionCode(rawVersion) {
   const clean = String(rawVersion || "").trim().replace(/^v/i, "");
   const m = clean.match(/^(\d+)\.(\d+)\.(\d+)$/);
   if (!m) {
     throw new Error(`Invalid stable SemVer for Android versionCode: "${rawVersion}"`);
   }
-  const major = Number(m[1]);
-  const minor = Number(m[2]);
-  const patch = Number(m[3]);
-  if (major > 200 || minor > 99 || patch > 99) {
-    throw new Error(`SemVer out of Android versionCode bounds: "${rawVersion}"`);
+  const base = computeAndroidVersionBase(Number(m[1]), Number(m[2]), Number(m[3]));
+  return base + 100;
+}
+
+export function computePrereleaseAndroidVersionCode(rawVersion) {
+  const { major, minor, patch, stage, seq } = validatePhasedPrereleaseSemver(rawVersion);
+  const base = computeAndroidVersionBase(major, minor, patch);
+  return base + ANDROID_STAGE_OFFSETS[stage] + seq;
+}
+
+export function computeAndroidVersionCode(rawVersion) {
+  const clean = String(rawVersion || "").trim().replace(/^v/i, "");
+  if (/^\d+\.\d+\.\d+$/.test(clean)) {
+    return computeStableAndroidVersionCode(clean);
   }
-  return major * 10_000_000 + minor * 100_000 + patch * 1_000 + 500;
+  return computePrereleaseAndroidVersionCode(clean);
 }
 
 export function isAllowedGitHubReleaseUrl(rawUrl, { isInitial = false } = {}) {

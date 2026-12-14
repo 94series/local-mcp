@@ -11,10 +11,26 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const { parseWindowsVersionParts } = require("../../desktop/build/build-release.cjs");
 const { buildBundledPackageManifest } = require("../../desktop/build/release-bins.cjs");
 
-test("parseWindowsVersionParts maps stable and preview SemVer into valid 4-part Windows numeric versions", () => {
+test("parseWindowsVersionParts maps stable and SemVer 2.0 phased prereleases into monotonic 4-part Windows numeric versions", () => {
   assert.deepEqual(parseWindowsVersionParts("0.2.10"), {
     numeric: "0.2.10.0",
     buildNumber: "",
+  });
+  assert.deepEqual(parseWindowsVersionParts("0.3.0-alpha.1"), {
+    numeric: "0.3.0.1001",
+    buildNumber: "1001",
+  });
+  assert.deepEqual(parseWindowsVersionParts("0.3.0-beta.1"), {
+    numeric: "0.3.0.2001",
+    buildNumber: "2001",
+  });
+  assert.deepEqual(parseWindowsVersionParts("0.3.0-beta.10"), {
+    numeric: "0.3.0.2010",
+    buildNumber: "2010",
+  });
+  assert.deepEqual(parseWindowsVersionParts("0.3.0-rc.2"), {
+    numeric: "0.3.0.3002",
+    buildNumber: "3002",
   });
   assert.deepEqual(parseWindowsVersionParts("0.3.0-preview.42"), {
     numeric: "0.3.0.42",
@@ -78,12 +94,18 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(previewWf, /SHA256SUMS-preview\.txt/);
   assert.match(previewWf, /preview-version\.json/);
   assert.match(previewWf, /npm run desktop:ui\s*\n\s*npm run ui:web\s*\n\s*npm run check/);
+  assert.match(previewWf, /prerelease_stage:/);
+  assert.match(previewWf, /prerelease_version:/);
+  assert.match(previewWf, /\^\[\s*0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+-\(alpha\|beta\|rc\)\\\.\[1-9\]\[0-9\]\*\$/);
+  assert.match(previewWf, /generate-android-version\.mjs --compute-code/);
+  assert.match(previewWf, /refs\/tags\/\$\{ARCHIVE_TAG\}:refs\/tags\/\$\{ARCHIVE_TAG\}/);
   assert.match(previewWf, /refs\/tags\/preview:refs\/tags\/preview/);
   assert.match(previewWf, /--prerelease/);
   assert.doesNotMatch(previewWf, /gh release (?:create|edit)[^\n]*--latest/);
   assert.match(previewWf, /npx localmcp-cli@preview/);
 
   assert.match(releaseWf, /branches:\s*\n\s*-\s*preview/);
+  assert.match(releaseWf, /!\(startsWith\(github\.ref, 'refs\/tags\/v'\) && contains\(github\.ref_name, '-'\)\)/);
   assert.match(releaseWf, /uses:\s*\.\/\.github\/workflows\/preview-release\.yml/);
   assert.match(releaseWf, /npm run desktop:ui\s*\n\s*npm run ui:web/);
   assert.match(releaseWf, /id-token:\s*write/);
