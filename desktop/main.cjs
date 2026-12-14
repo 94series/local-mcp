@@ -1226,6 +1226,12 @@ async function showBootRecoveryWindow({ stage = "bootError", error = null } = {}
   bootRecoveryWindowActive = true;
 
   const dataDir = resolveEarlyRecoveryDataDir();
+  try {
+    if (dataDir && app && typeof app.setPath === "function" && !app.isReady?.()) {
+      fs.mkdirSync(dataDir, { recursive: true });
+      app.setPath("userData", dataDir);
+    }
+  } catch {}
   const version = readEarlyRecoveryAppVersion();
   const locale = detectBootRecoveryLocale(dataDir);
   const classified = classifyBootFatalError(error, locale);

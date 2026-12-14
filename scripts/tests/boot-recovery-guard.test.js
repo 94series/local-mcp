@@ -389,7 +389,7 @@ test("real Electron opens zero-dep Recovery UI (not raw JS crash popup) when a l
       });
     });
 
-  const uiRun = await runElectron([], {
+  const uiRun = await runElectron([`--user-data-dir=${dataDir}`], {
     LOCAL_MCP_DATA_DIR: dataDir,
     LOCAL_MCP_RECOVERY_PROBE_FILE: probeFile,
   });
@@ -407,8 +407,11 @@ test("real Electron opens zero-dep Recovery UI (not raw JS crash popup) when a l
   assert.equal(existsSync(probe.logPath), true, "Expected boot-recovery.log to be written");
 
   // 2. --smoke-test on the same broken app must fail fast with MCP_DESKTOP_BOOT_FATAL instead of hanging
-  const smokeRun = await runElectron(["--smoke-test"], {
-    LOCAL_MCP_SMOKE_DATA_DIR: path.join(tmpDir, "smoke-data"),
+  const smokeDataDir = path.join(tmpDir, "smoke-data");
+  await mkdir(smokeDataDir, { recursive: true });
+  const smokeRun = await runElectron(["--smoke-test", `--user-data-dir=${smokeDataDir}`], {
+    LOCAL_MCP_SMOKE_DATA_DIR: smokeDataDir,
+    LOCAL_MCP_DATA_DIR: smokeDataDir,
   });
   assert.notEqual(smokeRun.code, 0, "Broken app --smoke-test must exit non-zero");
   assert.match(smokeRun.stderr, /MCP_DESKTOP_BOOT_FATAL:/);
