@@ -156,27 +156,52 @@ function restartInstalledDesktopApp(targetAppDir) {
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psStop],
       { stdio: "inherit", windowsHide: true }
     );
-    execFileSync(
-      "schtasks.exe",
-      [
-        "/Create",
-        "/TN",
-        taskName,
-        "/TR",
-        `cmd.exe /c start "" /NORMAL "${exePath}" --show-window --reconnect-once`,
-        "/SC",
-        "ONCE",
-        "/ST",
-        "23:59",
-        "/F",
-        "/IT",
-      ],
-      { stdio: "ignore", windowsHide: true }
-    );
+    const xmlEscape = (s) =>
+      String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const userDomain = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\` : "";
+    const currentUser = `${userDomain}${process.env.USERNAME || os.userInfo().username}`;
+    const taskXml = [
+      '<?xml version="1.0" encoding="UTF-16"?>',
+      '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+      "  <Principals>",
+      '    <Principal id="Author">',
+      `      <UserId>${xmlEscape(currentUser)}</UserId>`,
+      "      <LogonType>InteractiveToken</LogonType>",
+      "      <RunLevel>LeastPrivilege</RunLevel>",
+      "    </Principal>",
+      "  </Principals>",
+      "  <Settings>",
+      "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+      "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+      "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+      "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+      "    <Priority>5</Priority>",
+      "  </Settings>",
+      '  <Actions Context="Author">',
+      "    <Exec>",
+      `      <Command>${xmlEscape(exePath)}</Command>`,
+      "      <Arguments>--show-window --reconnect-once</Arguments>",
+      "    </Exec>",
+      "  </Actions>",
+      "</Task>",
+    ].join("\r\n");
+    const xmlPath = path.join(os.tmpdir(), `${taskName}.xml`);
+    fs.writeFileSync(xmlPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(taskXml, "utf16le")]));
     try {
+      execFileSync("schtasks.exe", ["/Create", "/TN", taskName, "/XML", xmlPath, "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
       execFileSync("schtasks.exe", ["/Run", "/TN", taskName], { stdio: "ignore", windowsHide: true });
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
     } finally {
+      try {
+        fs.rmSync(xmlPath, { force: true });
+      } catch {}
       try {
         execFileSync("schtasks.exe", ["/Delete", "/TN", taskName, "/F"], { stdio: "ignore", windowsHide: true });
       } catch {}
