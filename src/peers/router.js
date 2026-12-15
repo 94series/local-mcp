@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { isTrustedMobileOrigin } from "../core/auth.js";
 import { normalizeHttpOrigin } from "../core/remote-links.js";
 import { generatePeerToken, wsUrlToHttpOrigin } from "./store.js";
 
@@ -18,8 +19,8 @@ function peerCorsHeaders() {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, Accept, x-secret-key, x-peer-token, X-LocalMCP-Caller",
-    "Access-Control-Expose-Headers": "X-LocalMCP-Renewed-Token",
+      "Content-Type, Authorization, Accept, x-secret-key, x-peer-token, X-LocalMCP-Caller, X-LocalMCP-Client",
+    "Access-Control-Expose-Headers": "X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At",
     "Access-Control-Allow-Private-Network": "true",
   };
 }
@@ -77,10 +78,12 @@ function verifyUiSessionCookie(req, config) {
   return safeEqualStr(sig, expected);
 }
 
-function checkSameOriginMutation(req, config) {
+function checkSameOriginMutation(req, url, config, isBearerOwnerOk = false) {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return true;
   const origin = req.headers?.origin;
   if (!origin) return true;
+  if (isBearerOwnerOk) return true;
+  if (isTrustedMobileOrigin(origin) && !req.headers?.cookie) return true;
   try {
     const originHost = new URL(origin).host.toLowerCase();
     const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim().toLowerCase();
@@ -275,7 +278,9 @@ export function createPeersRouter({
       return true;
     }
 
-    if (!checkSameOriginMutation(req, config)) {
+    const hasBearerHeader = /^Bearer\s+\S+/i.test(String(req.headers?.authorization || "").trim());
+    const isBearerOwnerOk = hasBearerHeader && ownerAuthenticated(req, url);
+    if (!checkSameOriginMutation(req, url, config, isBearerOwnerOk)) {
       sendPeerJson(res, 403, { ok: false, error: "Invalid origin" });
       return true;
     }

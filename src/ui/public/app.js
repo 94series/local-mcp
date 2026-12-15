@@ -645,6 +645,8 @@ const state = {
   deviceId: "",
   hostDeviceId: "",
   activeDeviceId: "",
+  activeDeviceError: null,
+  activePeerPermission: "",
   peersDevices: [],
   peersSelf: null,
   peersLoaded: false,
@@ -1458,8 +1460,9 @@ function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
     params.set("cwd", baseDir);
     rawParams.set("cwd", baseDir);
   }
-  const previewPath = `/api/ui/workspace/file-raw?${params.toString()}`;
-  const rawPath = `/api/ui/workspace/file-raw?${rawParams.toString()}`;
+  const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
+  const previewPath = toPeerUrl(`/api/ui/workspace/file-raw?${params.toString()}`);
+  const rawPath = toPeerUrl(`/api/ui/workspace/file-raw?${rawParams.toString()}`);
   const deferSrc = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
   return {
     src: deferSrc ? previewPath : resolveApiUrl(previewPath),
@@ -2480,6 +2483,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
   canUpgrade() {
     return Boolean(
       liveWebRtcEnabled &&
+        !isRemoteDeviceSelected() &&
         state.routePref !== "relay_only" &&
         state.authenticated &&
         !document.hidden &&
@@ -2608,12 +2612,12 @@ function formatDowngradeSummary() {
 function scheduleWebRtcUpgrade(delayMs = 150) {
   clearTimeout(liveWebRtcUpgradeTimer);
   liveWebRtcUpgradeTimer = null;
-  if (!liveWebRtcEnabled || state.routePref === "relay_only" || !state.authenticated || document.hidden) return;
+  if (!liveWebRtcEnabled || isRemoteDeviceSelected() || state.routePref === "relay_only" || !state.authenticated || document.hidden) return;
   if (liveMode !== "ws" || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
   if (liveP2p.isActive()) return;
   liveWebRtcUpgradeTimer = setTimeout(() => {
     liveWebRtcUpgradeTimer = null;
-    if (!liveWebRtcEnabled || state.routePref === "relay_only" || !state.authenticated || document.hidden) return;
+    if (!liveWebRtcEnabled || isRemoteDeviceSelected() || state.routePref === "relay_only" || !state.authenticated || document.hidden) return;
     if (liveMode !== "ws" || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
     if (liveP2p.isActive()) return;
     void liveP2p.startUpgrade({ iceServers: liveWebRtcIceServers });
@@ -3644,6 +3648,31 @@ async function unifiedFetch(pathOrUrl, options = {}) {
   }
 }
 
+async function verifyAndHandleHub401(res, data, targetUrl, reason = "http_401") {
+  if (!state.authenticated && reason !== "bootstrap_401") return false;
+  const peerHeader = String(res?.headers?.get?.("x-localmcp-peer-device") || "").trim();
+  const errCode = String(data?.code || "").trim().toUpperCase();
+  if (peerHeader || errCode.startsWith("PEER_")) {
+    return false;
+  }
+  const isPeerTargeted = String(targetUrl || "").startsWith("/api/peers/") || isRemoteDeviceSelected();
+  if (isPeerTargeted) {
+    try {
+      const checkRes = await unifiedFetch("/api/ui/session-check", { method: "GET" });
+      if (checkRes.ok) {
+        const checkData = await checkRes.json().catch(() => null);
+        if (checkData?.authenticated) {
+          return false;
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+  handleAuthExpired(reason);
+  return true;
+}
+
 function handleAuthExpired(reason = "unauthorized") {
   clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
   state.authenticated = false;
@@ -3878,7 +3907,7 @@ async function apiFetch(url, options = {}) {
     }
   }
   if (res.status === 401 && state.authenticated) {
-    handleAuthExpired("http_401");
+    await verifyAndHandleHub401(res, data, targetUrl, "http_401");
   }
   return { status: res.status, ok: res.ok, etag, data };
 }
@@ -5905,6 +5934,7 @@ async function bootstrap() {
     win: window,
     getCopy: () => UI_COPY.protocolPair,
     onToast: pushToast,
+    fetchImpl: unifiedFetch,
     joinEndpoint: "/api/peers/join",
   });
 
@@ -6376,21 +6406,71 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     }
   }
   if (boot.status === 401) {
-    clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
-    handleAuthExpired("bootstrap_401");
+    const expired = await verifyAndHandleHub401(null, boot.data, toActiveDeviceUiUrl(bootUrl), "bootstrap_401");
+    if (!expired && seq === listLoadSeq && isRemoteDeviceSelected()) {
+      state.activeDeviceError = {
+        code: String(boot.data?.code || "PEER_AUTH_FAILED"),
+        message: String(boot.data?.error || ""),
+      };
+      const activePeerMeta = getActiveDeviceRecord();
+      if (activePeerMeta) {
+        state.serverName = activePeerMeta.alias || activePeerMeta.name || activePeerMeta.hostname || state.activeDeviceId;
+      }
+    }
     return false;
   }
-  if (!boot.ok || seq !== listLoadSeq) return false;
+  if (!boot.ok) {
+    if (seq === listLoadSeq && isRemoteDeviceSelected()) {
+      const errCode = String(boot.data?.code || "").trim() || (boot.status === 503 ? "PEER_OFFLINE" : "PEER_ERROR");
+      if (errCode === "PEER_OFFLINE" || errCode === "PEER_RECONNECTING" || errCode === "PEER_NO_ENDPOINT") {
+        const activeId = String(state.activeDeviceId || "").trim();
+        state.peersDevices = (state.peersDevices || []).map((d) =>
+          d.deviceId === activeId ? { ...d, online: false, status: "reconnecting" } : d
+        );
+      }
+      state.activeDeviceError = {
+        code: errCode,
+        message: String(boot.data?.error || ""),
+      };
+      const activePeerMeta = getActiveDeviceRecord();
+      if (activePeerMeta) {
+        state.serverName = activePeerMeta.alias || activePeerMeta.name || activePeerMeta.hostname || state.activeDeviceId;
+      }
+    }
+    return false;
+  }
+  if (seq !== listLoadSeq) return false;
   if (typeof boot.data?.uiVersion === "string" && boot.data.uiVersion) {
     void checkUiVersionUpdate(boot.data.uiVersion);
   }
 
   state.authenticated = true;
+  state.activeDeviceError = null;
+  state.activePeerPermission = String(boot.data?.peerPermission || "").trim();
   if (!isRemoteDeviceSelected()) {
-    state.hostDeviceId = boot.data.deviceId || state.hostDeviceId;
-    if (!state.activeDeviceId && state.hostDeviceId) {
-      state.activeDeviceId = state.hostDeviceId;
+    const prevHostId = String(state.hostDeviceId || "").trim();
+    const nextHostId = String(boot.data.deviceId || state.hostDeviceId || "").trim();
+    state.hostDeviceId = nextHostId;
+    if ((!state.activeDeviceId || (prevHostId && state.activeDeviceId === prevHostId)) && nextHostId) {
+      state.activeDeviceId = nextHostId;
     }
+    if (nextHostId && prevHostId && prevHostId !== nextHostId && Array.isArray(state.peersDevices)) {
+      state.peersDevices = state.peersDevices.map((d) =>
+        d.isSelf && d.deviceId === prevHostId ? { ...d, deviceId: nextHostId } : d
+      );
+    }
+  } else {
+    const activeId = String(state.activeDeviceId || "").trim();
+    state.peersDevices = (state.peersDevices || []).map((d) =>
+      d.deviceId === activeId
+        ? {
+            ...d,
+            online: true,
+            status: "online",
+            ...(state.activePeerPermission === "readonly" ? { permission: "readonly" } : {}),
+          }
+        : d
+    );
   }
   const activePeerMeta = getActiveDeviceRecord();
   state.serverName =
@@ -10308,7 +10388,16 @@ async function handleLiveServerMessage(msg) {
     return;
   }
   if (msg.type === "auth_revoked") {
-    handleAuthExpired("auth_revoked");
+    if (!isRemoteDeviceSelected()) {
+      handleAuthExpired("auth_revoked");
+    }
+    return;
+  }
+  if (
+    (msg.type === "peer_paired" || msg.type === "peer_updated" || msg.type === "peer_revoked" || msg.type === "peer_link_state") &&
+    !isRemoteDeviceSelected()
+  ) {
+    void refreshWebPeers({ silent: true, renderAfter: true });
     return;
   }
   if (msg.type === "session_delta") {
@@ -10724,7 +10813,7 @@ function connectWebSocket() {
       clearTimeout(livePingTimer);
       livePingTimer = null;
 
-      if (!openedThisAttempt && !wsEverOpened) {
+      if (!openedThisAttempt && !wsEverOpened && !isRemoteDeviceSelected()) {
         wsSupported = false;
         startSseFallback();
         return;
@@ -11916,6 +12005,20 @@ function renderSessionListMarkup() {
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0) {
     if (roomsHtml) return roomsHtml;
+    if (isRemoteDeviceSelected() && state.activeDeviceError) {
+      const dev = getActiveDeviceRecord();
+      const devName = dev?.alias || dev?.name || dev?.hostname || state.activeDeviceId || "";
+      const pCopy = wbCopy().peers || {};
+      const errMsg =
+        state.activeDeviceError.code === "PEER_AUTH_FAILED"
+          ? (pCopy.peerAuthFailedBanner || "\"{name}\" rejected hub forwarding credentials.").replace("{name}", devName)
+          : (pCopy.peerOfflineBanner || pCopy.reconnectingBanner || "\"{name}\" is currently offline.").replace("{name}", devName);
+      return `
+        <div class="empty-state">
+          <div class="empty-title">${esc(errMsg)}</div>
+        </div>
+      `;
+    }
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.emptyTitle)}</div>
@@ -14555,14 +14658,16 @@ let subagentReqSeq = 0;
 function resolveAttachmentUrls(att, cwd = "") {
   const pathVal = String(att?.path || "").trim();
   const explicitUrl = String(att?.url || "").trim();
+  const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
   if (explicitUrl) {
-    return { thumbSrc: explicitUrl, rawSrc: explicitUrl };
+    const resolvedExplicit = resolveApiUrl(toPeerUrl(explicitUrl));
+    return { thumbSrc: resolvedExplicit, rawSrc: resolvedExplicit };
   }
   if (!pathVal) return { thumbSrc: "", rawSrc: "" };
   const encPath = encodeURIComponent(pathVal);
   const encCwd = cwd ? `&cwd=${encodeURIComponent(cwd)}` : "";
-  const fallbackPreviewPath = `/api/ui/workspace/file-raw?path=${encPath}&mode=preview&w=1600${encCwd}`;
-  const fallbackRawPath = `/api/ui/workspace/file-raw?path=${encPath}&mode=raw${encCwd}`;
+  const fallbackPreviewPath = toPeerUrl(`/api/ui/workspace/file-raw?path=${encPath}&mode=preview&w=1600${encCwd}`);
+  const fallbackRawPath = toPeerUrl(`/api/ui/workspace/file-raw?path=${encPath}&mode=raw${encCwd}`);
   const built = buildMarkdownLocalImageUrl(pathVal, cwd);
   const builtSrc = typeof built === "string" ? built : String(built?.src || "").trim();
   const builtRawSrc = typeof built === "string" ? "" : String(built?.rawSrc || "").trim();
@@ -17188,8 +17293,10 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     if (!data?.ok) return false;
     const norm = normalizePeerDevicesPayload(data);
     if (norm.selfId) {
+      const prevHostId = String(state.hostDeviceId || "").trim();
+      const wasOnHost = !state.activeDeviceId || (prevHostId && state.activeDeviceId === prevHostId);
       state.hostDeviceId = norm.selfId;
-      if (!state.activeDeviceId) {
+      if (!state.activeDeviceId || wasOnHost) {
         state.activeDeviceId = norm.selfId;
       }
     }
@@ -17277,10 +17384,8 @@ async function loadWebPeersMgmtState({ renderAfter = true } = {}) {
 async function renewWebPeersDiscoveryLease() {
   if (!state.showPeersModal) return null;
   try {
-    const res = await fetch("/api/peers/discovery/lease", {
+    const res = await unifiedFetch("/api/peers/discovery/lease", {
       method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
     const data = await res.json().catch(() => null);
@@ -17313,10 +17418,8 @@ function stopWebPeersDiscoveryLoop({ sendStop = true } = {}) {
       nearby: [],
     };
     try {
-      void fetch("/api/peers/discovery/stop", {
+      void unifiedFetch("/api/peers/discovery/stop", {
         method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
         keepalive: true,
       });
@@ -17349,10 +17452,8 @@ async function copyWebPeerInvite() {
   state.peersCreatingInvite = true;
   render({ skipHistorySync: true });
   try {
-    const res = await fetch("/api/peers/invite", {
+    const res = await unifiedFetch("/api/peers/invite", {
       method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ permission: state.peersInvitePerm === "readonly" ? "readonly" : "full" }),
     });
     const data = await res.json().catch(() => null);
@@ -17385,10 +17486,8 @@ async function submitWebPeerJoin() {
   state.peersJoinInput = raw;
   render({ skipHistorySync: true });
   try {
-    const res = await fetch("/api/peers/join", {
+    const res = await unifiedFetch("/api/peers/join", {
       method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ uri: raw }),
     });
     const data = await res.json().catch(() => null);
@@ -17412,10 +17511,8 @@ async function submitWebPeerJoin() {
 async function requestWebLanPair(deviceId) {
   const pCopy = wbCopy().peers || {};
   try {
-    const res = await fetch("/api/peers/lan-request", {
+    const res = await unifiedFetch("/api/peers/lan-request", {
       method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ deviceId }),
     });
     const data = await res.json().catch(() => null);
@@ -17434,10 +17531,8 @@ async function requestWebLanPair(deviceId) {
 async function approveWebLanPair(requestId, approve) {
   const pCopy = wbCopy().peers || {};
   try {
-    const res = await fetch("/api/peers/lan-approve", {
+    const res = await unifiedFetch("/api/peers/lan-approve", {
       method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ requestId, approve: Boolean(approve), ...(approve ? {} : { reject: true }) }),
     });
     const data = await res.json().catch(() => null);
@@ -17464,10 +17559,8 @@ async function approveWebLanPair(requestId, approve) {
 async function updateWebPeer(deviceId, patch) {
   const pCopy = wbCopy().peers || {};
   try {
-    const res = await fetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
+    const res = await unifiedFetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
       method: "PATCH",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch || {}),
     });
     const data = await res.json().catch(() => null);
@@ -17505,9 +17598,8 @@ async function commitWebPeerRename() {
 async function removeWebPeer(deviceId) {
   const pCopy = wbCopy().peers || {};
   try {
-    const res = await fetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
+    const res = await unifiedFetch(`/api/peers/${encodeURIComponent(deviceId)}`, {
       method: "DELETE",
-      credentials: "same-origin",
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.ok) {
@@ -17530,14 +17622,95 @@ async function removeWebPeer(deviceId) {
   }
 }
 
+async function probeDirectNativeDeviceSwitch(deviceId) {
+  const bridge = getMobileBridge();
+  if (!bridge || typeof bridge.listDevicesJson !== "function" || typeof bridge.selectDevice !== "function") {
+    return false;
+  }
+  const cleanId = String(deviceId || "").trim();
+  if (!cleanId) return false;
+  let savedList = [];
+  try {
+    savedList = JSON.parse(String(bridge.listDevicesJson() || "[]")) || [];
+  } catch {
+    savedList = [];
+  }
+  const saved = Array.isArray(savedList) ? savedList.find((d) => String(d?.deviceId || "").trim() === cleanId) : null;
+  if (!saved) return false;
+  const savedToken = String(saved.token || saved.peerToken || "").trim();
+  if (!savedToken) return false;
+
+  const candidates = [];
+  const pushOrigin = (raw) => {
+    const norm = String(raw || "").trim().replace(/\/+$/, "");
+    if (norm && /^https?:\/\//i.test(norm) && !candidates.includes(norm)) candidates.push(norm);
+  };
+  for (const lan of Array.isArray(saved.lanCandidates) ? saved.lanCandidates : []) pushOrigin(lan);
+  pushOrigin(saved.origin);
+  pushOrigin(saved.publicUrl);
+  if (candidates.length === 0) return false;
+
+  const probeOrigin = async (origin) => {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 900) : null;
+    try {
+      const res = await fetch(`${origin}/api/ui/session-check`, {
+        method: "GET",
+        credentials: "omit",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${savedToken}`,
+          "X-LocalMCP-Client": "mobile-app",
+        },
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json().catch(() => null);
+      if (!data?.authenticated) throw new Error("unauthenticated");
+      return origin;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  try {
+    const bestOrigin = await Promise.any(candidates.map((orig) => probeOrigin(orig)));
+    if (!bestOrigin || !bridge.selectDevice(cleanId, bestOrigin)) return false;
+    bootedMobileOrigin = bestOrigin;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function switchActiveDevice(nextDeviceId) {
   const cleanId = String(nextDeviceId || "").trim();
   if (!cleanId) return;
   const curId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
   state.deviceSelectorOpen = false;
-  if (cleanId === curId && state.sessions.length > 0) {
-    patchDeviceSwitcherOnly();
+  if (state.mobileTab !== "messages") {
+    state.mobileTab = "messages";
+    state.meSubView = "";
+  }
+  if (cleanId === curId && (state.sessions.length > 0 || state.activeDeviceError)) {
+    render({ skipHistorySync: true });
     return;
+  }
+
+  const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
+  const currentNativeOrigin = getMobileApiBaseUrl();
+  if (
+    isEmbeddedAndroidShell() &&
+    cleanId !== state.hostDeviceId &&
+    (!targetMeta || targetMeta.isSelf !== true)
+  ) {
+    const switchedDirect = await probeDirectNativeDeviceSwitch(cleanId);
+    if (switchedDirect && getMobileApiBaseUrl() !== currentNativeOrigin) {
+      await resetWorkbenchForNativeOriginSwitch(cleanId);
+      const pCopy = wbCopy().peers || {};
+      pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", state.serverName || cleanId));
+      return;
+    }
   }
 
   stopLiveTransport();
@@ -17550,8 +17723,16 @@ async function switchActiveDevice(nextDeviceId) {
 
   state.activeDeviceId = cleanId;
   state.deviceId = cleanId;
+  state.activeDeviceError = null;
+  state.activePeerPermission = "";
   state.selectedId = "";
   state.activeDetail = null;
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
+  state.rooms = [];
+  state.botTemplates = [];
+  state.pendingQuestions = [];
+  state.pendingQuestionCount = 0;
   state.pendingRoute = null;
   state.mobileDetailOpen = false;
   state.enteredDetailFromList = false;
@@ -17593,8 +17774,7 @@ async function switchActiveDevice(nextDeviceId) {
   const targetSnapHit = targetSnap ? applyBootSnapshotToState(targetSnap, { routeDeviceId: cleanId }) : false;
   state.listLoading = !targetSnapHit;
 
-  const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
-  if (targetMeta && !state.serverName) {
+  if (targetMeta && !targetSnapHit) {
     state.serverName = targetMeta.alias || targetMeta.name || targetMeta.hostname || cleanId;
   }
   const nextPath = `/remote/chat/${encodeURIComponent(cleanId)}`;
@@ -17605,7 +17785,7 @@ async function switchActiveDevice(nextDeviceId) {
 
   const pCopy = wbCopy().peers || {};
   if (targetMeta) {
-    pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", state.serverName));
+    pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", state.serverName || targetMeta.alias || targetMeta.name || cleanId));
   }
 
   const loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
@@ -17614,10 +17794,13 @@ async function switchActiveDevice(nextDeviceId) {
     patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: Boolean(state.activeDetail), forceList: true });
     schedulePersistBootSnapshot({ immediate: true });
   } else {
+    patchDeviceSwitcherOnly();
     patchSessionListOnly({ force: true });
     patchLoadingBarsOnly();
   }
-  startLiveTransport();
+  if (!isRemoteDeviceSelected() || (!state.activeDeviceError && targetMeta?.online !== false)) {
+    startLiveTransport();
+  }
   if (state.rightPanelOpen) {
     void syncRightPanelForSession({ force: true, reloadFiles: true });
   }
@@ -17630,7 +17813,7 @@ function getPeerLinkLabel(dev, pCopy) {
 }
 
 function renderDeviceSwitcherMarkup() {
-  const multi = hasMultiDeviceSwitcher();
+  const multi = hasMultiDeviceSwitcher() || isRemoteDeviceSelected();
   if (!multi && !state.deviceSelectorOpen) return "";
   const pCopy = wbCopy().peers || {};
   const rawDevices = state.peersDevices || [];
@@ -17720,8 +17903,9 @@ function renderDeviceSwitcherMarkup() {
 
 function patchDeviceSwitcherOnly() {
   const slot = document.getElementById("device-switcher-slot");
-  if (!slot) return;
-  slot.innerHTML = renderDeviceSwitcherMarkup();
+  if (slot) slot.innerHTML = renderDeviceSwitcherMarkup();
+  const bannerSlot = document.getElementById("peer-status-banner-slot");
+  if (bannerSlot) bannerSlot.innerHTML = renderActivePeerBannerMarkup();
 }
 
 function renderActivePeerBannerMarkup() {
@@ -17729,13 +17913,30 @@ function renderActivePeerBannerMarkup() {
   const dev = getActiveDeviceRecord();
   const pCopy = wbCopy().peers || {};
   const devName = dev?.alias || dev?.name || dev?.hostname || state.activeDeviceId || "";
-  if (dev && !dev.isSelf && !dev.online) {
+  const errCode = String(state.activeDeviceError?.code || "");
+  if (errCode === "PEER_AUTH_FAILED") {
     return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
-      (pCopy.reconnectingBanner || "{name} is waiting to reconnect.").replace("{name}", devName)
+      (pCopy.peerAuthFailedBanner || "\"{name}\" rejected hub forwarding credentials; please re-pair on desktop.").replace("{name}", devName)
+    )}</div>`;
+  }
+  if (
+    errCode === "PEER_OFFLINE" ||
+    errCode === "PEER_RECONNECTING" ||
+    errCode === "PEER_NO_ENDPOINT" ||
+    errCode === "PEER_NOT_FOUND" ||
+    (dev && !dev.isSelf && !dev.online)
+  ) {
+    return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
+      (pCopy.peerOfflineBanner || pCopy.reconnectingBanner || "{name} is waiting to reconnect.").replace("{name}", devName)
     )}</div>`;
   }
   const caps = state.capabilities || {};
-  if (state.peersLoaded && caps.agents === false && caps.writes === false && caps.shell === false) {
+  const isReadonly =
+    state.activePeerPermission === "readonly" ||
+    (!state.activePeerPermission &&
+      ((dev && !dev.isSelf && dev.permission === "readonly") ||
+        (state.peersLoaded && caps.agents === false && caps.writes === false && caps.shell === false)));
+  if (isReadonly) {
     return `<div class="peer-status-banner is-readonly" role="status">${esc(
       pCopy.readonlyBanner || "Read-only access."
     )}</div>`;
@@ -18383,8 +18584,8 @@ function renderModalsMarkup() {
       { key: "never", label: sh.ttlNever || "Never" },
     ];
     const exportHref = active
-      ? resolveApiUrl(`/api/ui/shares/export?shareId=${encodeURIComponent(active.shareId)}`)
-      : resolveApiUrl(`/api/ui/shares/export?sessionId=${encodeURIComponent(sm.sessionId)}`);
+      ? resolveApiUrl(toActiveDeviceUiUrl(`/api/ui/shares/export?shareId=${encodeURIComponent(active.shareId)}`))
+      : resolveApiUrl(toActiveDeviceUiUrl(`/api/ui/shares/export?sessionId=${encodeURIComponent(sm.sessionId)}`));
 
     return `
       <div class="modal-backdrop" data-action="close-modals">
@@ -18705,7 +18906,7 @@ function render({ skipHistorySync = false } = {}) {
                 </div>
               </div>
               <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
-              ${renderActivePeerBannerMarkup()}
+              <div id="peer-status-banner-slot">${renderActivePeerBannerMarkup()}</div>
               <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
               <div class="filter-bar">
                 <div id="room-scope-slot">${renderRoomScopeBarMarkup({ scope: state.listScope, roomCount: state.rooms.length, copy: roomCopy(), icons: ICONS })}</div>

@@ -40,6 +40,17 @@ const HOP_BY_HOP_HEADERS = new Set([
   "host",
 ]);
 
+function sendGatewayJson(res, statusCode, payload, extraHeaders = {}) {
+  const managedCors = res?._lmcpUiCorsManaged ? res._lmcpUiHeaders || {} : null;
+  const headers = {
+    ...(managedCors ? managedCors : corsHeaders()),
+    "content-type": "application/json; charset=utf-8",
+    ...extraHeaders,
+  };
+  res.writeHead(statusCode, headers);
+  res.end(JSON.stringify(payload));
+}
+
 function safeEqualStr(a, b) {
   const left = Buffer.from(String(a ?? ""), "utf8");
   const right = Buffer.from(String(b ?? ""), "utf8");
@@ -756,7 +767,12 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
   async function proxyHttp(peer, { req, res, subPath, queryString = "", bodyBuffer = null, timeoutMs = DEFAULT_HTTP_PROXY_TIMEOUT_MS }) {
     const base = buildPeerEndpointBase(peer);
     if (!base) {
-      sendJson(res, 503, { ok: false, code: "PEER_NO_ENDPOINT", error: "Peer has no reachable HTTP endpoint." });
+      sendGatewayJson(res, 503, {
+        ok: false,
+        code: "PEER_NO_ENDPOINT",
+        deviceId: peer?.deviceId || "",
+        error: "Peer has no reachable HTTP endpoint.",
+      }, { "X-LocalMCP-Peer-Device": String(peer?.deviceId || "") });
       return true;
     }
     const targetUrl = new URL(`${base}/api/peers/inbound/ui${subPath}${queryString ? `?${queryString}` : ""}`);
@@ -794,10 +810,27 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
           timeout: timeoutMs,
         },
         (upRes) => {
+          if (upRes.statusCode === 401) {
+            upRes.resume();
+            sendGatewayJson(
+              res,
+              502,
+              {
+                ok: false,
+                code: "PEER_AUTH_FAILED",
+                deviceId: peer.deviceId || "",
+                error: "Target peer rejected hub forwarding credentials.",
+              },
+              { "X-LocalMCP-Peer-Device": String(peer.deviceId || "") }
+            );
+            done();
+            return;
+          }
           const resHeaders = {};
           for (const [k, v] of Object.entries(upRes.headers || {})) {
             const lk = k.toLowerCase();
             if (HOP_BY_HOP_HEADERS.has(lk) || lk === "set-cookie") continue;
+            if (res._lmcpUiCorsManaged && lk.startsWith("access-control-")) continue;
             if (v !== undefined) resHeaders[k] = v;
           }
           Object.assign(resHeaders, res._lmcpUiHeaders || {});
@@ -853,12 +886,12 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
       upReq.on("error", (err) => {
         untrack();
         if (!res.headersSent) {
-          sendJson(res, 503, {
+          sendGatewayJson(res, 503, {
             ok: false,
             code: "PEER_OFFLINE",
             deviceId: peer.deviceId || "",
             error: err?.message || "Failed to reach peer device.",
-          });
+          }, { "X-LocalMCP-Peer-Device": String(peer.deviceId || "") });
         } else if (!res.writableEnded) {
           res.end();
         }
@@ -2023,10 +2056,25 @@ export function createPeerMcpGateway({
             ? await t.sendRpc(peer.deviceId, rpcPayload, DEFAULT_HTTP_PROXY_TIMEOUT_MS)
             : await t.request(peer.deviceId, "ui/http", params, { timeoutMs: DEFAULT_HTTP_PROXY_TIMEOUT_MS });
         const result = rawRes?.result !== undefined ? rawRes.result : rawRes;
+        if (Number(result?.statusCode) === 401) {
+          sendGatewayJson(
+            ctx.res,
+            502,
+            {
+              ok: false,
+              code: "PEER_AUTH_FAILED",
+              deviceId: peer.deviceId || "",
+              error: "Target peer rejected hub forwarding credentials.",
+            },
+            { "X-LocalMCP-Peer-Device": String(peer.deviceId || "") }
+          );
+          return true;
+        }
         const outHeaders = {};
         for (const [k, v] of Object.entries(result?.headers || {})) {
           const lk = k.toLowerCase();
           if (HOP_BY_HOP_HEADERS.has(lk) || lk === "set-cookie" || lk === "content-encoding" || lk === "content-length") continue;
+          if (ctx.res._lmcpUiCorsManaged && lk.startsWith("access-control-")) continue;
           if (v !== undefined) outHeaders[k] = v;
         }
         Object.assign(outHeaders, ctx.res._lmcpUiHeaders || {});
@@ -2148,21 +2196,21 @@ export function createPeerMcpGateway({
     if (!target) return false;
 
     if (checkSameOriginPost && !checkSameOriginPost(req)) {
-      sendJson(res, 403, { ok: false, error: "Invalid origin" });
+      sendGatewayJson(res, 403, { ok: false, error: "Invalid origin" });
       return true;
     }
     if (isUiAuthenticated && !isUiAuthenticated(req, url)) {
-      sendJson(res, 401, { ok: false, error: "Unauthorized" });
+      sendGatewayJson(res, 401, { ok: false, error: "Unauthorized" });
       return true;
     }
 
     if (target.kind === "list_peers") {
       if (req.method !== "GET" && req.method !== "HEAD") {
-        sendJson(res, 405, { ok: false, error: "Method Not Allowed" });
+        sendGatewayJson(res, 405, { ok: false, error: "Method Not Allowed" });
         return true;
       }
       const peers = listPublicPeers();
-      sendJson(res, 200, {
+      sendGatewayJson(res, 200, {
         ok: true,
         self: getSelfDeviceInfo(),
         count: peers.length,
@@ -2182,7 +2230,7 @@ export function createPeerMcpGateway({
       return false;
     }
     if (resolution.kind === "ambiguous") {
-      sendJson(res, 409, {
+      sendGatewayJson(res, 409, {
         ok: false,
         code: "AMBIGUOUS_DEVICE",
         error: `Ambiguous target device '${target.deviceSpec}'.`,
@@ -2191,7 +2239,7 @@ export function createPeerMcpGateway({
       return true;
     }
     if (resolution.kind === "not_found") {
-      sendJson(res, 404, {
+      sendGatewayJson(res, 404, {
         ok: false,
         code: "PEER_NOT_FOUND",
         error: `Unknown target device '${target.deviceSpec}'.`,
@@ -2203,7 +2251,7 @@ export function createPeerMcpGateway({
     const peer = resolution.peer;
     if (!peer.online) {
       const offline = buildPeerOfflineResult({ peer, actionLabel: "access Remote Workbench API" }).structuredContent;
-      sendJson(res, 503, offline);
+      sendGatewayJson(res, 503, offline, { "X-LocalMCP-Peer-Device": String(peer.deviceId || "") });
       return true;
     }
 
@@ -2212,7 +2260,7 @@ export function createPeerMcpGateway({
       try {
         bodyBuffer = await readStreamWithLimit(req, MAX_HTTP_PROXY_BODY_BYTES);
       } catch (err) {
-        sendJson(res, err instanceof RangeError ? 413 : 400, { ok: false, error: err?.message || "Invalid request body" });
+        sendGatewayJson(res, err instanceof RangeError ? 413 : 400, { ok: false, error: err?.message || "Invalid request body" });
         return true;
       }
     }
