@@ -591,3 +591,171 @@ test("Playwright E2E: bilateral resizer magnetic snap, narrow sidebar graceful h
   assert.equal(errors.length, 0, `Browser console/page errors: ${JSON.stringify(errors)}`);
   await ctx.close();
 });
+
+test("Back-to-Tree reloads active session cwd instead of showing stale root entries", async (t) => {
+  const pw = loadPlaywrightNode();
+  if (!pw) {
+    t.skip("Playwright not installed in test environment");
+    return;
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-wb-back-tree-"));
+  const home = path.join(tmpRoot, "home");
+  const fakeRoot = path.join(tmpRoot, "fake-c-drive");
+  const projectRepo = path.join(tmpRoot, "creatorOS");
+  const runtimeMeta = path.join(tmpRoot, "runtime-meta");
+  const sidRoot = "11111111-2222-4333-8444-aaaaaaaaaaaa";
+  const sidProj = "22222222-3333-4444-8555-bbbbbbbbbbbb";
+
+  mkdirSync(path.join(fakeRoot, "Windows"), { recursive: true });
+  mkdirSync(path.join(fakeRoot, "Program Files"), { recursive: true });
+  mkdirSync(path.join(projectRepo, "src"), { recursive: true });
+  mkdirSync(runtimeMeta, { recursive: true });
+  const targetFile = path.join(projectRepo, "src", "public-index.css");
+  writeFileSync(targetFile, "body { color: #dfb053; }\n", "utf8");
+  writeFileSync(path.join(projectRepo, "README.md"), "# creatorOS\n", "utf8");
+
+  const makeSession = (sid, cwd, text) => {
+    const logs = path.join(home, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(
+      path.join(logs, "transcript.jsonl"),
+      [
+        JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: text, cwd }),
+        JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: `Working in ${cwd}` }),
+      ].join("\n") + "\n",
+      "utf8"
+    );
+  };
+  makeSession(sidRoot, fakeRoot, "Root session");
+  makeSession(sidProj, projectRepo, "CreatorOS session");
+
+  const secret = "wb-back-tree-secret-12345";
+  const config = createRuntimeConfig({
+    cwd: runtimeMeta,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: `${fakeRoot},${projectRepo}`,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      MCP_SERVER_NAME: "BackTreeHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: fakeRoot,
+    getAllowedRoots: () => [fakeRoot, projectRepo],
+    resolveAllowedCwd: async (p) => p || fakeRoot,
+    audit: async () => {},
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({
+            engine: "antigravity",
+            installed: true,
+            available: true,
+            running: true,
+            supportsPush: true,
+            foregroundPush: true,
+          }),
+        },
+      ],
+    ]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+
+  const browser = await pw.chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+  });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const eq = cookiePair.indexOf("=");
+  await ctx.addCookies([
+    {
+      name: cookiePair.slice(0, eq),
+      value: cookiePair.slice(eq + 1),
+      domain: "127.0.0.1",
+      path: "/",
+    },
+  ]);
+
+  const page = await ctx.newPage();
+  const rootUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${sidRoot}`;
+  const projUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${sidProj}`;
+
+  // 1. Open root session first so fakeRoot entries ("Windows", "Program Files") are loaded in filesEntries
+  await page.goto(rootUrl, { waitUntil: "domcontentloaded" });
+  await page.evaluate(() => {
+    localStorage.setItem("lmcp_ui_right_open", "1");
+    localStorage.setItem("lmcp_ui_right_tab", "files");
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector('.wb-file-row[data-name="Windows"]', { timeout: 10000 });
+
+  // 2. Seed saved openFilePath for creatorOS project, then switch to creatorOS session
+  await page.evaluate(
+    ({ projCwd, openPath }) => {
+      const key = projCwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const map = JSON.parse(localStorage.getItem("lmcp_ui_workspace_ctx_v1") || "{}");
+      map[key] = {
+        cwd: projCwd,
+        filesSub: "",
+        openFilePath: openPath,
+        openFileRelPath: "src/public-index.css",
+        fileViewMode: "source",
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem("lmcp_ui_workspace_ctx_v1", JSON.stringify(map));
+    },
+    { projCwd: projectRepo, openPath: targetFile }
+  );
+
+  // Navigate in-app by clicking the creatorOS session item (preserves in-memory state.filesEntries!)
+  const projSessionItem = page.locator(`.session-item[data-id="antigravity:${sidProj}"]`);
+  if ((await projSessionItem.count()) > 0) {
+    await projSessionItem.first().click();
+  } else {
+    await page.goto(projUrl, { waitUntil: "domcontentloaded" });
+  }
+  await page.waitForSelector('[data-action="files-back-list"]', { timeout: 10000 });
+
+  // 3. Click Back (<) from opened file -> MUST list creatorOS entries ("src", "README.md"), NEVER fakeRoot ("Windows")!
+  await page.click('[data-action="files-back-list"]');
+  await page.waitForSelector('.wb-file-row[data-name="README.md"]', { timeout: 10000 });
+  const visibleNames = await page.evaluate(() =>
+    Array.from(document.querySelectorAll(".wb-file-row")).map((el) => el.getAttribute("data-name"))
+  );
+  assert.ok(visibleNames.includes("README.md"), `Expected README.md in creatorOS tree, got ${JSON.stringify(visibleNames)}`);
+  assert.ok(visibleNames.includes("src"), `Expected src in creatorOS tree, got ${JSON.stringify(visibleNames)}`);
+  assert.ok(!visibleNames.includes("Windows"), `Stale root entry leaked into tree: ${JSON.stringify(visibleNames)}`);
+  assert.ok(!visibleNames.includes("Program Files"), `Stale root entry leaked into tree: ${JSON.stringify(visibleNames)}`);
+
+  await ctx.close();
+});

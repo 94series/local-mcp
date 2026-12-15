@@ -1543,10 +1543,14 @@ test("Option C: mesh.mjs skips dead desktop port, auto-starts headless CLI, fall
   await mkdir(path.join(fakeHome, ".local-mcp"), { recursive: true });
   await mkdir(path.join(fakeHome, "AppData", "Roaming", "local-mcp", ".mcp-artifacts"), { recursive: true });
 
-  // Write a stale quick-session.env pointing to a guaranteed-dead port
+  // Write a stale quick-session.env pointing to a guaranteed-dead ephemeral port
+  const deadProbe = createHttpServer();
+  await new Promise((resolve) => deadProbe.listen(0, "127.0.0.1", resolve));
+  const deadPort = deadProbe.address().port;
+  await new Promise((resolve) => deadProbe.close(resolve));
   await writeFile(
     path.join(fakeHome, "AppData", "Roaming", "local-mcp", ".mcp-artifacts", "quick-session.env"),
-    "PORT=59991\nCONNECTION_MODE=local\nMCP_PATH=/mcp\n",
+    `PORT=${deadPort}\nCONNECTION_MODE=local\nMCP_PATH=/mcp\n`,
     "utf8"
   );
 

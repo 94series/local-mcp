@@ -10742,6 +10742,94 @@ html:not(.dark) .wb-image-checker {
   opacity: 0.7;
 }
 
+.me-net-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 2px 2px 0;
+}
+
+.me-route-option-row {
+  align-items: flex-start;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.me-route-option-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.me-route-option-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+  line-height: 1.35;
+}
+
+.me-route-option-desc {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.me-net-diag-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+}
+
+.me-net-diag-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.me-net-diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.me-net-diag-row strong {
+  color: var(--fg);
+  font-weight: 600;
+  text-align: right;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.me-net-diag-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.me-net-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.me-net-diag-actions .btn {
+  flex: 1;
+  justify-content: center;
+}
+
 .desktop-rail-dot,
 .mobile-tab-dot {
   position: absolute;

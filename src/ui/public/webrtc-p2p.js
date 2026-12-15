@@ -149,6 +149,7 @@ export function resolveFinalRouteKind(serverRouteKind, browserPair, serverPair) 
 export function createBrowserWebRtcP2pClient({
   sendSignal,
   canUpgrade = () => true,
+  getRetryDelaysMs = null,
   onActivated = null,
   onRouteChanged = null,
   onDowngraded = null,
@@ -267,8 +268,11 @@ export function createBrowserWebRtcP2pClient({
 
   function scheduleQuietRetry() {
     clearRetryTimer();
-    if (retryAttempt >= RETRY_DELAYS_MS.length) return;
-    const waitMs = RETRY_DELAYS_MS[retryAttempt];
+    const delays =
+      typeof getRetryDelaysMs === "function" ? getRetryDelaysMs() : RETRY_DELAYS_MS;
+    const list = Array.isArray(delays) && delays.length > 0 ? delays : RETRY_DELAYS_MS;
+    if (retryAttempt >= list.length) return;
+    const waitMs = Math.max(250, Number(list[retryAttempt]) || RETRY_DELAYS_MS[0]);
     retryAttempt += 1;
     retryTimer = setTimeout(() => {
       retryTimer = null;

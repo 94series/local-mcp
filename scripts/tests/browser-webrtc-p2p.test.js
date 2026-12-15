@@ -1177,6 +1177,30 @@ with sync_playwright() as p:
     page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.p2pUpgradeCount >= 2", timeout=8000)
     reupgraded_proto = page.evaluate("""() => document.querySelector('.topbar-more-net-card [data-net-field="proto"]')?.textContent?.trim() || ''""")
     assert reupgraded_proto == "本机直连", f"Expected re-upgrade to 本机直连, got {reupgraded_proto}"
+
+    # Verify Network & Route sub-view in Me tab: lastDowngradeReason visible + relay_only cleanly drops P2P
+    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
+    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
+    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    page.wait_for_selector('[data-net-card="me-network"]', timeout=5000)
+    net_diag_before = page.evaluate("""() => ({
+      route: document.querySelector('[data-net-diag="route"]')?.textContent?.trim() || '',
+      downgrade: document.querySelector('[data-net-diag="downgrade"]')?.textContent?.trim() || '',
+      pref: localStorage.getItem('lmcp_ui_route_pref') || 'auto',
+    })""")
+    assert net_diag_before["route"] == "本机直连", f"Expected 本机直连 in Network subview, got {net_diag_before}"
+    assert net_diag_before["downgrade"] and net_diag_before["downgrade"] != "无", f"Expected recorded last downgrade reason, got {net_diag_before}"
+
+    # Switch to relay_only -> cleanly disconnects P2P and disables Reconnect P2P button
+    page.click('[data-action="me-set-route-pref"][data-route-pref="relay_only"]')
+    page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === false && window.__lmcpNetMetrics.routePref === 'relay_only'", timeout=5000)
+    relay_state = page.evaluate("""() => ({
+      stored: localStorage.getItem('lmcp_ui_route_pref'),
+      route: document.querySelector('[data-net-diag="route"]')?.textContent?.trim() || '',
+      reconnectDisabled: Boolean(document.querySelector('[data-action="force-reconnect-p2p"]')?.disabled),
+    })""")
+    assert relay_state["stored"] == "relay_only" and relay_state["route"] == "云端中转" and relay_state["reconnectDisabled"], f"Expected relay_only active: {relay_state}"
     ctx.close()
 
     # Part 2: Strict NAT / WebRTC blocked scenario -> silently stays on 云端中转 with ZERO errors or banners
@@ -1213,4 +1237,24 @@ with sync_playwright() as p:
   assert.equal(pyRes.status, 0, `Playwright WebRTC E2E failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   assert.match(pyRes.stdout, /PW_WEBRTC_E2E_OK /);
   console.log(`  [webrtc-e2e] ${pyRes.stdout.trim()}`);
+});
+
+test("Browser P2P client respects relay_only gate and custom retry backoff", async () => {
+  const { createBrowserWebRtcP2pClient } = await import("../../src/ui/public/webrtc-p2p.js");
+
+  let canUp = false;
+  let customDelaysCalled = false;
+  const client = createBrowserWebRtcP2pClient({
+    sendSignal: () => true,
+    canUpgrade: () => canUp,
+    getRetryDelaysMs: () => {
+      customDelaysCalled = true;
+      return [1500, 4000];
+    },
+  });
+  const started = await client.startUpgrade({ iceServers: [] });
+  assert.equal(started, false);
+  assert.equal(client.isActive(), false);
+  assert.equal(customDelaysCalled, false);
+  client.destroy();
 });

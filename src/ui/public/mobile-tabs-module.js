@@ -456,6 +456,8 @@ export function renderMobileMeTabMarkup({
   currentVersion = "",
   connectionMode = "",
   netTelemetryText = "",
+  routePref = "auto",
+  netDiag = null,
   automationHtml = "",
   permsLabel = "",
   quotaLabel = "",
@@ -551,6 +553,92 @@ export function renderMobileMeTabMarkup({
     `;
   }
 
+  if (sub === "network") {
+    const pref = routePref === "p2p_prefer" || routePref === "relay_only" ? routePref : "auto";
+    const diag = netDiag || {};
+    const routeOptions = [
+      {
+        id: "auto",
+        label: c.meRouteAutoLabel || "Auto (P2P / Local First)",
+        desc: c.meRouteAutoDesc || "Default mode; auto-upgrades to WebRTC P2P",
+      },
+      {
+        id: "p2p_prefer",
+        label: c.meRouteP2pPreferLabel || "Prefer P2P / Local Direct",
+        desc: c.meRouteP2pPreferDesc || "Faster P2P retry backoff with Cloud fallback toast",
+      },
+      {
+        id: "relay_only",
+        label: c.meRouteRelayOnlyLabel || "Cloud Relay Only",
+        desc: c.meRouteRelayOnlyDesc || "Disable WebRTC P2P for deterministic relay mode",
+      },
+    ];
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="network">
+        <div class="tg-settings-header">
+          <button type="button" class="tg-settings-back" data-action="me-subview-back" aria-label="${esc(c.meBackLabel || "Back")}">
+            ${backIcon}<span>${esc(c.meNetworkRow || "Network & Route")}</span>
+          </button>
+        </div>
+        <div class="me-net-section-title">${esc(c.meNetworkPrefTag || "Route Priority")}</div>
+        <div class="tg-settings-list">
+          ${routeOptions
+            .map(
+              (opt) => `
+                <button
+                  type="button"
+                  class="tg-settings-row me-route-option-row${pref === opt.id ? " is-selected" : ""}"
+                  data-action="me-set-route-pref"
+                  data-route-pref="${esc(opt.id)}"
+                >
+                  <span class="me-route-option-body">
+                    <span class="me-route-option-label">${esc(opt.label)}</span>
+                    <span class="me-route-option-desc">${esc(opt.desc)}</span>
+                  </span>
+                  <span class="tg-settings-row-val">${pref === opt.id ? icons.check || "✓" : ""}</span>
+                </button>
+              `
+            )
+            .join("")}
+        </div>
+        <div class="me-net-section-title">${esc(c.meNetworkDiagTag || "Live Route Diagnostics")}</div>
+        <div class="me-net-diag-card" data-net-card="me-network">
+          <div class="me-net-diag-rows">
+            <div class="me-net-diag-row">
+              <span>${esc(wbCopy.rttModeLabel || "Link Path")}</span>
+              <strong class="me-net-diag-route">
+                <span class="status-dot tone-${esc(diag.tone || "muted")}" data-net-diag="tone"></span>
+                <span data-net-diag="route">${esc(diag.routeLabel || wbCopy.netRouteRelay || "Cloud Relay")}</span>
+              </strong>
+            </div>
+            <div class="me-net-diag-row">
+              <span>${esc(wbCopy.rttLastLabel || "Ping RTT")}</span>
+              <strong data-net-diag="last">${esc(diag.lastText || wbCopy.rttPending || "--ms")}</strong>
+            </div>
+            <div class="me-net-diag-row">
+              <span>${esc(wbCopy.rttAvgLabel || "Avg RTT")}</span>
+              <strong data-net-diag="avg">${esc(diag.avgText || wbCopy.rttPending || "--ms")}</strong>
+            </div>
+            <div class="me-net-diag-row">
+              <span>${esc(wbCopy.rttLastDowngradeLabel || "Last Fallback")}</span>
+              <strong data-net-diag="downgrade">${esc(diag.downgradeText || wbCopy.rttDowngradeNone || "None")}</strong>
+            </div>
+          </div>
+          <div class="me-net-diag-actions">
+            <button type="button" class="btn btn-compact" data-action="probe-link-rtt" ${diag.probing ? "disabled" : ""}>
+              ${icons.activity || ""}
+              <span>${esc(diag.probing ? wbCopy.rttProbing || "Probing…" : wbCopy.netProbeNowBtn || wbCopy.rttTestBtn || "Probe Now")}</span>
+            </button>
+            <button type="button" class="btn btn-compact" data-action="force-reconnect-p2p" ${pref === "relay_only" ? "disabled" : ""}>
+              ${icons.refresh || ""}
+              <span>${esc(wbCopy.netReconnectP2pBtn || "Reconnect P2P")}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   const upd = updateStatus;
   const hasDesktopUpdate =
     Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
@@ -587,6 +675,13 @@ export function renderMobileMeTabMarkup({
           <span class="tg-settings-row-icon">${isAndroid ? icons.smartphone || "" : icons.laptop || ""}</span>
           <span class="tg-settings-row-label">${esc(c.meDevicesRow || "Devices")}</span>
           <span class="tg-settings-row-val">${esc(String(Math.max(1, Number(devicesCount || 1))))}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="network">
+          <span class="tg-settings-row-icon">${icons.radio || icons.activity || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meNetworkRow || "Network & Route")}</span>
+          <span class="tg-settings-row-val" data-net-summary="me-row">${esc(netTelemetryText || "")}</span>
           <span class="tg-settings-row-chev">${chev}</span>
         </button>
 

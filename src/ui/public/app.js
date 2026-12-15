@@ -668,6 +668,14 @@ const state = {
   transportState: "idle",
   transportMode: "ws",
   transportClientId: "",
+  routePref: (() => {
+    try {
+      const v = String(localStorage.getItem("lmcp_ui_route_pref") || "").trim();
+      return v === "p2p_prefer" || v === "relay_only" ? v : "auto";
+    } catch {
+      return "auto";
+    }
+  })(),
   netStats: {
     lastRttMs: null,
     avgRttMs: null,
@@ -685,6 +693,8 @@ const state = {
     p2pState: "idle",
     p2pUpgradeCount: 0,
     p2pDowngradeCount: 0,
+    lastDowngradeReason: "",
+    lastDowngradeAt: 0,
     p2pRpcCount: 0,
     p2pEventCount: 0,
     p2pPeerId: "",
@@ -793,6 +803,8 @@ const state = {
   filesSub: "",
   filesProjectKey: "",
   filesEntries: [],
+  filesEntriesCwd: "",
+  filesEntriesSub: "",
   filesLoading: false,
   filesRefreshingSilent: false,
   filesLastLoadedAt: 0,
@@ -2232,6 +2244,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
   canUpgrade() {
     return Boolean(
       liveWebRtcEnabled &&
+        state.routePref !== "relay_only" &&
         state.authenticated &&
         !document.hidden &&
         liveMode === "ws" &&
@@ -2239,6 +2252,9 @@ const liveP2p = createBrowserWebRtcP2pClient({
         liveWs.readyState === WebSocket.OPEN &&
         state.netStats.online !== false
     );
+  },
+  getRetryDelaysMs() {
+    return state.routePref === "p2p_prefer" ? [1500, 4000, 10000, 20000] : [4500, 12000, 28000];
   },
   onStateChange(info) {
     const ns = state.netStats;
@@ -2279,17 +2295,31 @@ const liveP2p = createBrowserWebRtcP2pClient({
     ns.p2pPair = pair || ns.p2pPair;
     patchNetworkStatusPill();
   },
-  onDowngraded() {
+  onDowngraded(info = {}) {
     const ns = state.netStats;
+    const reason = typeof info === "string" ? info : String(info?.reason || "closed");
     ns.p2pActive = false;
     ns.routeType = "relay";
     ns.linkRoute = "";
     ns.avgRttMs = null;
     ns.p2pDowngradeCount += 1;
+    ns.lastDowngradeReason = reason;
+    ns.lastDowngradeAt = Date.now();
     ns.p2pPeerId = "";
     ns.p2pPair = null;
     patchNetworkStatusPill();
     scheduleLiveHeartbeat();
+    if (
+      state.routePref === "p2p_prefer" &&
+      reason !== "route_pref_relay_only" &&
+      reason !== "destroyed" &&
+      reason !== "manual_reconnect"
+    ) {
+      const wb = wbCopy();
+      const reasonText = formatDowngradeReason(reason);
+      const tpl = wb.netDowngradeToast || "Switched to Cloud Relay · {reason}";
+      pushToast(tpl.replace("{reason}", reasonText));
+    }
   },
   onMessage(msg) {
     state.netStats.p2pEventCount += 1;
@@ -2297,15 +2327,55 @@ const liveP2p = createBrowserWebRtcP2pClient({
   },
 });
 
+function normalizeRoutePref(raw) {
+  const v = String(raw || "").trim();
+  return v === "p2p_prefer" || v === "relay_only" ? v : "auto";
+}
+
+function formatDowngradeReason(reason) {
+  const r = String(reason || "").trim();
+  if (!r) return "";
+  const wb = wbCopy();
+  const map = {
+    ping_timeout: wb.netReasonPingTimeout || "Ping timeout",
+    ping_send_failed: wb.netReasonPingTimeout || "Ping timeout",
+    ice_failed: wb.netReasonIceFailed || "ICE failed",
+    ice_disconnected: wb.netReasonIceDisconnected || "ICE disconnected",
+    ice_closed: wb.netReasonIceClosed || "ICE closed",
+    dc_closed: wb.netReasonDcClosed || "Channel closed",
+    dc_error: wb.netReasonDcError || "Channel error",
+    conn_failed: wb.netReasonConnFailed || "Connection failed",
+    conn_closed: wb.netReasonDcClosed || "Channel closed",
+    handshake_timeout: wb.netReasonHandshakeTimeout || "Handshake timeout",
+    verify_ping_timeout: wb.netReasonHandshakeTimeout || "Handshake timeout",
+    server_downgraded: wb.netReasonServerDowngraded || "Server fallback",
+    route_pref_relay_only: wb.netReasonRelayOnly || "Relay-only mode",
+    manual_reconnect: wb.netReasonManualReconnect || "Manual reconnect",
+  };
+  return map[r] || r;
+}
+
+function formatDowngradeSummary() {
+  const ns = state.netStats;
+  const wb = wbCopy();
+  if (!ns.lastDowngradeReason) return wb.rttDowngradeNone || "None";
+  const reasonText = formatDowngradeReason(ns.lastDowngradeReason);
+  if (ns.lastDowngradeAt > 0) {
+    const rel = formatRelativeTime(ns.lastDowngradeAt);
+    return rel ? `${reasonText} · ${rel}` : reasonText;
+  }
+  return reasonText;
+}
+
 function scheduleWebRtcUpgrade(delayMs = 150) {
   clearTimeout(liveWebRtcUpgradeTimer);
   liveWebRtcUpgradeTimer = null;
-  if (!liveWebRtcEnabled || !state.authenticated || document.hidden) return;
+  if (!liveWebRtcEnabled || state.routePref === "relay_only" || !state.authenticated || document.hidden) return;
   if (liveMode !== "ws" || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
   if (liveP2p.isActive()) return;
   liveWebRtcUpgradeTimer = setTimeout(() => {
     liveWebRtcUpgradeTimer = null;
-    if (!liveWebRtcEnabled || !state.authenticated || document.hidden) return;
+    if (!liveWebRtcEnabled || state.routePref === "relay_only" || !state.authenticated || document.hidden) return;
     if (liveMode !== "ws" || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
     if (liveP2p.isActive()) return;
     void liveP2p.startUpgrade({ iceServers: liveWebRtcIceServers });
@@ -2340,12 +2410,15 @@ function syncNetMetricsSnapshot() {
     });
     window.__lmcpNetMetrics = {
       mode: liveMode,
+      routePref: state.routePref,
       linkRoute,
       routeType: ns.p2pActive ? normalizeP2pRouteType(ns.routeType) : "relay",
       p2pActive: Boolean(ns.p2pActive),
       p2pState: ns.p2pState || "idle",
       p2pUpgradeCount: Number(ns.p2pUpgradeCount || 0),
       p2pDowngradeCount: Number(ns.p2pDowngradeCount || 0),
+      lastDowngradeReason: ns.lastDowngradeReason || "",
+      lastDowngradeAt: Number(ns.lastDowngradeAt || 0),
       p2pRpcCount: Number(ns.p2pRpcCount || 0),
       p2pEventCount: Number(ns.p2pEventCount || 0),
       p2pPeerId: ns.p2pPeerId || "",
@@ -2511,6 +2584,11 @@ function renderLinkRttPopoverMarkup(originKey = "") {
         <div class="rtt-popover-row"><span>${esc(wb.rttModeLabel || "Link Path")}</span><strong data-rtt-field="mode">${esc(view.protoLabel)}</strong></div>
         <div class="rtt-popover-row"><span>${esc(wb.rttLastLabel || "Ping RTT")}</span><strong data-rtt-field="last">${esc(view.lastText)}</strong></div>
         <div class="rtt-popover-row"><span>${esc(wb.rttAvgLabel || "Avg RTT")}</span><strong data-rtt-field="avg">${esc(view.avgText)}</strong></div>
+        ${
+          ns.lastDowngradeReason
+            ? `<div class="rtt-popover-row"><span>${esc(wb.rttLastDowngradeLabel || "Last Fallback")}</span><strong data-rtt-field="downgrade">${esc(formatDowngradeSummary())}</strong></div>`
+            : ""
+        }
       </div>
       <div class="rtt-popover-foot">
         <button type="button" class="btn btn-ghost btn-compact rtt-popover-probe-btn" data-action="probe-link-rtt" ${ns.probing ? "disabled" : ""}>
@@ -2624,6 +2702,8 @@ function patchNetworkStatusPill() {
     if (lastEl) lastEl.textContent = view.lastText;
     const avgEl = pop.querySelector('[data-rtt-field="avg"]');
     if (avgEl) avgEl.textContent = view.avgText;
+    const dgEl = pop.querySelector('[data-rtt-field="downgrade"]');
+    if (dgEl) dgEl.textContent = formatDowngradeSummary();
     const probeBtn = pop.querySelector('[data-action="probe-link-rtt"]');
     if (probeBtn) {
       probeBtn.disabled = Boolean(ns.probing);
@@ -2648,6 +2728,32 @@ function patchNetworkStatusPill() {
       probeBtn.disabled = Boolean(ns.probing);
       const labelSpan = probeBtn.querySelector("span");
       const nextBtnText = ns.probing ? wb.rttProbing || "Probing…" : wb.rttTestBtn || "Probe";
+      if (labelSpan && labelSpan.textContent !== nextBtnText) labelSpan.textContent = nextBtnText;
+    }
+  }
+
+  const meNetSummary = `${view.protoLabel || ""} · ${view.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "");
+  for (const el of document.querySelectorAll('[data-net-summary="me-row"]')) {
+    if (el.textContent !== meNetSummary) el.textContent = meNetSummary;
+  }
+
+  const meNetCard = document.querySelector('[data-net-card="me-network"]');
+  if (meNetCard) {
+    const toneEl = meNetCard.querySelector('[data-net-diag="tone"]');
+    if (toneEl) toneEl.className = `status-dot tone-${view.tone}`;
+    const routeEl = meNetCard.querySelector('[data-net-diag="route"]');
+    if (routeEl) routeEl.textContent = view.protoLabel;
+    const lastEl = meNetCard.querySelector('[data-net-diag="last"]');
+    if (lastEl) lastEl.textContent = view.lastText;
+    const avgEl = meNetCard.querySelector('[data-net-diag="avg"]');
+    if (avgEl) avgEl.textContent = view.avgText;
+    const dgEl = meNetCard.querySelector('[data-net-diag="downgrade"]');
+    if (dgEl) dgEl.textContent = formatDowngradeSummary();
+    const probeBtn = meNetCard.querySelector('[data-action="probe-link-rtt"]');
+    if (probeBtn) {
+      probeBtn.disabled = Boolean(ns.probing);
+      const labelSpan = probeBtn.querySelector("span");
+      const nextBtnText = ns.probing ? wb.rttProbing || "Probing…" : wb.netProbeNowBtn || wb.rttTestBtn || "Probe Now";
       if (labelSpan && labelSpan.textContent !== nextBtnText) labelSpan.textContent = nextBtnText;
     }
   }
@@ -2743,7 +2849,13 @@ async function runActiveLinkProbe() {
     if (!isLiveTransportOpen() && state.authenticated) {
       startLiveTransport();
     }
-    if (!liveP2p.isActive() && liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
+    if (
+      state.routePref !== "relay_only" &&
+      !liveP2p.isActive() &&
+      liveMode === "ws" &&
+      liveWs &&
+      liveWs.readyState === WebSocket.OPEN
+    ) {
       liveP2p.resetRetries();
       scheduleWebRtcUpgrade(50);
     }
@@ -6677,6 +6789,8 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
     state.filesCwd = "";
     state.filesSub = "";
     state.filesEntries = [];
+    state.filesEntriesCwd = "";
+    state.filesEntriesSub = "";
     state.filesLastLoadedAt = 0;
     state.filesError = wbCopy().filesNoCwd || "No workspace directory";
     resetWorkspaceFileActionStates();
@@ -6729,6 +6843,8 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
     state.filesCwd = nextCwd;
     state.filesSub = nextSub;
     state.filesEntries = nextEntries;
+    state.filesEntriesCwd = nextCwd;
+    state.filesEntriesSub = nextSub;
     state.filesError = "";
     state.filesLastLoadedAt = Date.now();
     if (state.filesSelectedPaths.size > 0) {
@@ -6752,6 +6868,8 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
     }
   } else {
     state.filesEntries = [];
+    state.filesEntriesCwd = "";
+    state.filesEntriesSub = "";
     state.filesError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
     state.filesLastLoadedAt = Date.now();
     patchRightPane();
@@ -7483,8 +7601,22 @@ async function openWorkspaceFile(
     state.rightPanelOpen = true;
     localStorage.setItem("lmcp_ui_right_open", "1");
     if (isTabletViewport()) state.tabletDrawerOpen = false;
-    if (!state.filesCwd) state.filesCwd = activeCwd;
-    if (!state.filesProjectKey) state.filesProjectKey = getActiveWorkspaceProjectContextKey();
+    const sessionCwd = getActiveWorkspaceCwd();
+    const nextProjKey = getActiveWorkspaceProjectContextKey();
+    const workspaceSwitched =
+      Boolean(sessionCwd && state.filesCwd && state.filesCwd !== sessionCwd) ||
+      Boolean(nextProjKey && state.filesProjectKey && state.filesProjectKey !== nextProjKey);
+    if (workspaceSwitched) {
+      state.filesCwd = sessionCwd || activeCwd;
+      state.filesSub = "";
+      state.filesProjectKey = nextProjKey;
+      state.filesEntries = [];
+      state.filesEntriesCwd = "";
+      state.filesEntriesSub = "";
+    } else {
+      if (!state.filesCwd) state.filesCwd = sessionCwd || activeCwd;
+      if (!state.filesProjectKey) state.filesProjectKey = nextProjKey;
+    }
     if (!wasOpen) {
       patchDrawerClassesOnly();
       if (!overlayMode && inlineSnap) {
@@ -8147,6 +8279,9 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
       persistActiveRightWorkspaceState({ projectKeyOverride: state.filesProjectKey });
     }
     state.filesProjectKey = projKey;
+    state.filesEntries = [];
+    state.filesEntriesCwd = "";
+    state.filesEntriesSub = "";
     const saved = projKey
       ? getStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey)
       : null;
@@ -10698,6 +10833,15 @@ function renderSessionListMarkup() {
         currentVersion: state.serverVersion || state.version || "",
         connectionMode: state.connectionMode || "",
         netTelemetryText: netView?.badgeText ? `${netView.protoLabel || ""} · ${netView.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "") : "",
+        routePref: state.routePref || "auto",
+        netDiag: {
+          routeLabel: netView?.protoLabel || "",
+          tone: netView?.tone || "muted",
+          lastText: netView?.lastText || "",
+          avgText: netView?.avgText || "",
+          downgradeText: formatDowngradeSummary(),
+          probing: Boolean(state.netStats.probing),
+        },
         automationHtml,
         permsLabel: UI_COPY.nav?.permissions || "",
         quotaLabel: UI_COPY.session?.quotaBtn || "",
@@ -15941,6 +16085,8 @@ async function switchActiveDevice(nextDeviceId) {
   state.filesCwd = "";
   state.filesSub = "";
   state.filesEntries = [];
+  state.filesEntriesCwd = "";
+  state.filesEntriesSub = "";
   state.openFile = null;
   state.openFileHighlight = null;
   state.fileEditing = false;
@@ -17616,7 +17762,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "me-open-subview") {
     const nextSub = String(actionEl.dataset.meSubview || "").trim();
-    if (!["policy", "language", "automation"].includes(nextSub)) return;
+    if (!["policy", "language", "automation", "network"].includes(nextSub)) return;
     state.meSubView = nextSub;
     patchSessionListOnly({ force: true });
     if (nextSub === "automation") {
@@ -17629,6 +17775,45 @@ document.addEventListener("click", async (e) => {
         patchSessionListOnly({ force: true });
       }
     }
+    return;
+  }
+
+  if (action === "me-set-route-pref") {
+    const nextPref = normalizeRoutePref(actionEl.dataset.routePref || "auto");
+    state.routePref = nextPref;
+    try {
+      localStorage.setItem("lmcp_ui_route_pref", nextPref);
+    } catch {}
+    if (nextPref === "relay_only") {
+      clearTimeout(liveWebRtcUpgradeTimer);
+      liveWebRtcUpgradeTimer = null;
+      liveP2p.resetRetries();
+      if (liveP2p.isActive() || liveP2p.getStatus().state === "connecting") {
+        liveP2p.downgrade("route_pref_relay_only", { notifyServer: true, scheduleRetry: false });
+      }
+    } else {
+      liveP2p.resetRetries();
+      if (!liveP2p.isActive() && liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
+        scheduleWebRtcUpgrade(50);
+      }
+    }
+    syncNetMetricsSnapshot();
+    patchNetworkStatusPill();
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "force-reconnect-p2p") {
+    if (state.routePref === "relay_only") return;
+    liveP2p.resetRetries();
+    if (liveP2p.isActive() || liveP2p.getStatus().state === "connecting") {
+      liveP2p.downgrade("manual_reconnect", { notifyServer: true, scheduleRetry: false });
+    }
+    if (liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
+      scheduleWebRtcUpgrade(50);
+    }
+    pushToast(wbCopy().netReconnectP2pToast || "Reconnecting P2P direct link…");
+    patchNetworkStatusPill();
     return;
   }
 
@@ -19267,12 +19452,21 @@ document.addEventListener("click", async (e) => {
         previewScrollLeft: 0,
       });
     }
-    if (state.filesEntries.length === 0 && !state.filesLoading) {
-      const targetCwd = state.filesCwd || getActiveWorkspaceCwd();
-      if (targetCwd) {
-        await loadWorkspaceFiles(targetCwd, state.filesSub || "");
-        return;
-      }
+    const sessionCwd = getActiveWorkspaceCwd();
+    const targetCwd = sessionCwd || state.filesCwd;
+    const cwdChanged = Boolean(sessionCwd && state.filesCwd && sessionCwd !== state.filesCwd);
+    const targetSub = cwdChanged ? "" : state.filesSub || "";
+    if (cwdChanged) {
+      state.filesCwd = targetCwd;
+      state.filesSub = "";
+    }
+    const entriesMatchTarget =
+      state.filesEntries.length > 0 &&
+      state.filesEntriesCwd === targetCwd &&
+      state.filesEntriesSub === targetSub;
+    if (targetCwd && (!entriesMatchTarget || state.filesError)) {
+      await loadWorkspaceFiles(targetCwd, targetSub);
+      return;
     }
     patchRightPane();
     return;
