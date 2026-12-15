@@ -838,6 +838,12 @@ class RuntimeManager extends EventEmitter {
         ? Math.max(0, Math.min(0.5, Number(options.reconnectJitterRatio)))
         : 0.2;
     this.reconnectWaitSec = 0;
+    this.errorRecoveryIntervalMs =
+      Number(options.errorRecoveryIntervalMs) > 0 ? Number(options.errorRecoveryIntervalMs) : 180000;
+    this.errorRecoveryTimer = null;
+    this.autoRecoverableError = false;
+    this.errorRecoveryAttempt = 0;
+    this._errorRecoveryInFlight = false;
     this.cfAutoProbeTimeoutMs =
       Number(options.cfAutoProbeTimeoutMs) > 0
         ? Number(options.cfAutoProbeTimeoutMs)
@@ -4755,6 +4761,9 @@ class RuntimeManager extends EventEmitter {
       }
     }
 
+    if (!options._autoRecover) {
+      this.clearErrorRecovery();
+    }
     this.stopTunnelWatchdog();
     this.reconnectAttempt = 0;
     this.reconnectWaitSec = 0;
@@ -4860,6 +4869,7 @@ class RuntimeManager extends EventEmitter {
         provider: this.isSessionLocalMode() ? "local" : this.activeProvider || "",
       });
       await this.notifyBackendReload(port, secret);
+      this.clearErrorRecovery();
       this.phase = "connected";
       this.phaseDetail = "";
       this.connectedAt = new Date().toISOString();
@@ -4901,6 +4911,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   async stopSession() {
+    this.clearErrorRecovery();
     if (
       this.phase === "idle" &&
       !this.backendChild &&
@@ -7376,6 +7387,10 @@ class RuntimeManager extends EventEmitter {
       const exhaustedTpl = connectCopy?.reconnectExhausted || "自动重连失败 ({max}/{max})";
       this.errorMessage = `${reason}（${exhaustedTpl.replace(/\{max\}/g, String(delays.length))}）`;
       void this.cleanupChildrenOnly();
+      if (!this.disposed && this.settings.connectionMode !== "local") {
+        this.autoRecoverableError = true;
+        this.scheduleErrorRecovery(reason);
+      }
       this.emitState();
       return;
     }
@@ -7431,6 +7446,79 @@ class RuntimeManager extends EventEmitter {
       }
     }, waitMs);
     this.reconnectTimer.unref?.();
+  }
+
+  clearErrorRecovery() {
+    if (this.errorRecoveryTimer) {
+      clearTimeout(this.errorRecoveryTimer);
+      this.errorRecoveryTimer = null;
+    }
+    this.autoRecoverableError = false;
+    this.errorRecoveryAttempt = 0;
+  }
+
+  scheduleErrorRecovery(reason = "") {
+    if (this.disposed || !this.autoRecoverableError || this.settings.connectionMode === "local") {
+      return;
+    }
+    if (this.errorRecoveryTimer) {
+      clearTimeout(this.errorRecoveryTimer);
+      this.errorRecoveryTimer = null;
+    }
+    const baseWaitMs = Math.max(10, Number(this.errorRecoveryIntervalMs) || 180000);
+    const jitterFactor =
+      this.reconnectJitterRatio > 0 ? 1 + (Math.random() * 2 - 1) * this.reconnectJitterRatio : 1;
+    const waitMs = Math.max(10, Math.round(baseWaitMs * jitterFactor));
+    const nextAttempt = (this.errorRecoveryAttempt || 0) + 1;
+    this.writeAppLog(
+      "warn",
+      `[Watchdog] Scheduling low-frequency auto-recovery #${nextAttempt} (base=${baseWaitMs}ms, wait=${waitMs}ms): ${reason || this.errorMessage || "tunnel_error"}`
+    );
+    this.errorRecoveryTimer = setTimeout(() => {
+      this.errorRecoveryTimer = null;
+      void this.triggerAutoRecoveryFromError("error_recovery_timer").catch((err) => {
+        this.writeAppLog("warn", `[Watchdog] Low-frequency auto-recovery error: ${err?.message || err}`);
+      });
+    }, waitMs);
+    this.errorRecoveryTimer.unref?.();
+  }
+
+  async triggerAutoRecoveryFromError(trigger = "error_recovery_timer") {
+    if (
+      this.disposed ||
+      this._errorRecoveryInFlight ||
+      !this.autoRecoverableError ||
+      this.phase !== "error" ||
+      this.settings.connectionMode === "local"
+    ) {
+      return { handled: false, phase: this.phase };
+    }
+    if (this.errorRecoveryTimer) {
+      clearTimeout(this.errorRecoveryTimer);
+      this.errorRecoveryTimer = null;
+    }
+    this._errorRecoveryInFlight = true;
+    this.errorRecoveryAttempt = (this.errorRecoveryAttempt || 0) + 1;
+    const attempt = this.errorRecoveryAttempt;
+    this.writeAppLog(
+      "info",
+      `[Watchdog] Auto-recovery attempt #${attempt} (${trigger}); restarting tunnel session`
+    );
+    try {
+      await this.startSession({ _autoRecover: true });
+      const recovered = this.phase === "connected";
+      if (!recovered && !this.disposed && this.autoRecoverableError && this.phase === "error") {
+        this.scheduleErrorRecovery(this.errorMessage || `auto_recovery_${trigger}_failed`);
+      }
+      return { handled: true, phase: this.phase, recovered, attempt };
+    } catch (err) {
+      if (!this.disposed && this.autoRecoverableError && this.phase === "error") {
+        this.scheduleErrorRecovery(err?.message || `auto_recovery_${trigger}_error`);
+      }
+      return { handled: true, phase: this.phase, recovered: false, attempt, error: err?.message || String(err) };
+    } finally {
+      this._errorRecoveryInFlight = false;
+    }
   }
 
   async spawnTunnlGgTunnel(gen, port) {
@@ -8676,6 +8764,11 @@ class RuntimeManager extends EventEmitter {
     if (this.phase === "connected") {
       const checkRes = await this.triggerTunnelHealthCheck(trigger);
       return { handled: true, phase: this.phase, checkRes };
+    }
+    if (this.phase === "error" && this.autoRecoverableError) {
+      this.writeAppLog("info", `[Watchdog] System ${trigger} detected recoverable error state; retrying session start immediately`);
+      const recoveryRes = await this.triggerAutoRecoveryFromError(trigger);
+      return { handled: true, phase: this.phase, recoveredFromError: true, recoveryRes };
     }
     if (trigger === "power_resume" && this.phase === "connecting" && this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -10311,6 +10404,7 @@ class RuntimeManager extends EventEmitter {
       } catch {}
     }
     this._downloadAbortController = null;
+    this.clearErrorRecovery();
     this.stopTunnelWatchdog();
     if (this.hotSwapTimer) {
       clearTimeout(this.hotSwapTimer);

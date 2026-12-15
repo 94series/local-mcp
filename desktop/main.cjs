@@ -3776,7 +3776,9 @@ async function doOpenDir(){
     const isConnected = this.runtime?.phase === "connected";
     const isWaitingReconnect =
       trigger === "power_resume" && this.runtime?.phase === "connecting" && Boolean(this.runtime?.reconnectTimer);
-    if (!isConnected && !isWaitingReconnect) return;
+    const isRecoverableError =
+      this.runtime?.phase === "error" && Boolean(this.runtime?.autoRecoverableError);
+    if (!isConnected && !isWaitingReconnect && !isRecoverableError) return;
     const now = Date.now();
     if (trigger === "unlock_screen") {
       if (this.powerResumeTimer || now - this.lastPowerCheckAtMs < 60000) {

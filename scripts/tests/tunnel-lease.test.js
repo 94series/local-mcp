@@ -2085,9 +2085,108 @@ test("Tunnel Watchdog: tiered policy, metrics parser, 3-strike recovery vs self-
     assert.equal(mgrJ.phase, "error");
     assert.equal(mgrJ.computeTrayLevel(), "error");
     assert.equal(mgrJ.reconnectAttempt, 0);
+    assert.equal(mgrJ.autoRecoverableError, true);
+    assert.ok(mgrJ.errorRecoveryTimer, "exhausting reconnect attempts must arm low-frequency errorRecoveryTimer");
+    mgrJ.clearErrorRecovery();
   } finally {
     Math.random = realRandom;
   }
+
+  // 6b. Low-frequency auto-recovery after exhaustion (router reboot recovery), wake self-healing, and stopSession cancellation
+  const dirR = await temporary(t);
+  const mgrR = new RuntimeManager(root, {
+    dataDir: dirR,
+    reconnectDelaysMs: [20, 40],
+    reconnectJitterRatio: 0,
+    errorRecoveryIntervalMs: 35,
+  });
+  t.after(() => mgrR.dispose());
+  mgrR.settings.connectionMode = "tunnel";
+  mgrR.settings.tunnelProvider = "cloudflare_auth";
+  mgrR.activeProvider = "cloudflare_auth";
+  mgrR.sessionPort = pubSrvB.port;
+  mgrR.sessionSecret = "secret-r";
+  mgrR.generation = 1;
+
+  let autoRecoverCalls = 0;
+  let shouldRecover = false;
+  mgrR.startSession = async (opts = {}) => {
+    assert.equal(opts._autoRecover, true);
+    autoRecoverCalls += 1;
+    if (shouldRecover) {
+      mgrR.clearErrorRecovery();
+      mgrR.phase = "connected";
+      mgrR.errorMessage = "";
+    } else {
+      mgrR.phase = "error";
+      mgrR.errorMessage = "router still offline";
+    }
+    return mgrR.getSnapshot();
+  };
+
+  // Exhaust reconnect -> arms low-frequency timer -> first attempt fails and reschedules -> second succeeds
+  mgrR.reconnectAttempt = 2;
+  mgrR.scheduleTunnelReconnect(1, "cloudflare_auth", "router reboot");
+  assert.equal(mgrR.phase, "error");
+  assert.equal(mgrR.autoRecoverableError, true);
+  await delay(65);
+  assert.ok(autoRecoverCalls >= 1, "low-frequency timer should trigger startSession");
+  assert.equal(mgrR.phase, "error");
+  assert.equal(mgrR.autoRecoverableError, true);
+  assert.ok(mgrR.errorRecoveryTimer, "failed auto-recovery must reschedule low-frequency timer");
+
+  shouldRecover = true;
+  await delay(65);
+  assert.equal(mgrR.phase, "connected");
+  assert.equal(mgrR.autoRecoverableError, false);
+  assert.equal(mgrR.errorRecoveryTimer, null);
+
+  // Wake / unlock_screen triggers immediate recovery from recoverable error without waiting for timer
+  const dirW = await temporary(t);
+  const mgrW = new RuntimeManager(root, {
+    dataDir: dirW,
+    reconnectDelaysMs: [20],
+    reconnectJitterRatio: 0,
+    errorRecoveryIntervalMs: 60000,
+  });
+  t.after(() => mgrW.dispose());
+  mgrW.settings.connectionMode = "tunnel";
+  mgrW.settings.tunnelProvider = "cloudflare_auth";
+  mgrW.activeProvider = "cloudflare_auth";
+  mgrW.sessionPort = pubSrvB.port;
+  mgrW.sessionSecret = "secret-w";
+  mgrW.generation = 1;
+  let wakeRecoverCalls = 0;
+  mgrW.startSession = async (opts = {}) => {
+    assert.equal(opts._autoRecover, true);
+    wakeRecoverCalls += 1;
+    mgrW.clearErrorRecovery();
+    mgrW.phase = "connected";
+    return mgrW.getSnapshot();
+  };
+  mgrW.reconnectAttempt = 1;
+  mgrW.scheduleTunnelReconnect(1, "cloudflare_auth", "overnight disconnect");
+  assert.equal(mgrW.phase, "error");
+  assert.equal(mgrW.autoRecoverableError, true);
+  const unlockRes = await mgrW.handlePowerResume("unlock_screen");
+  assert.equal(unlockRes.handled, true);
+  assert.equal(unlockRes.recoveredFromError, true);
+  assert.equal(wakeRecoverCalls, 1);
+  assert.equal(mgrW.phase, "connected");
+  assert.equal(mgrW.autoRecoverableError, false);
+
+  // Manual stopSession must cancel low-frequency recovery so wake never restarts a user-stopped session
+  mgrW.phase = "connecting";
+  mgrW.reconnectAttempt = 1;
+  mgrW.scheduleTunnelReconnect(1, "cloudflare_auth", "before manual stop");
+  assert.equal(mgrW.autoRecoverableError, true);
+  await mgrW.stopSession();
+  assert.equal(mgrW.phase, "idle");
+  assert.equal(mgrW.autoRecoverableError, false);
+  assert.equal(mgrW.errorRecoveryTimer, null);
+  const afterStopWake = await mgrW.handlePowerResume("power_resume");
+  assert.equal(afterStopWake.handled, false);
+  assert.equal(wakeRecoverCalls, 1);
 
   // 7. Verify desktop/main.cjs powerMonitor hooks, localhost_run ServerAliveCountMax, DESIGN.md tri-state UI, and copy.js zh/en/ja
   const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
@@ -2095,6 +2194,7 @@ test("Tunnel Watchdog: tiered policy, metrics parser, 3-strike recovery vs self-
   assert.match(mainSrc, /powerMonitor\.on\(["']resume["']/);
   assert.match(mainSrc, /powerMonitor\.on\(["']unlock-screen["']/);
   assert.match(mainSrc, /handlePowerResume/);
+  assert.match(mainSrc, /isRecoverableError/);
   assert.match(mainSrc, /cleanupPowerMonitorEvents/);
 
   const rmSrc = await readFile(path.join(root, "desktop", "runtime-manager.cjs"), "utf8");
