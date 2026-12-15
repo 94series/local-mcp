@@ -196,12 +196,13 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            val imeBottomPx = if (insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > sysBars.bottom) {
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > sysBars.bottom
+            val imeBottomPx = if (imeVisible) {
                 ime.bottom
             } else {
                 0
             }
-            val bottomPad = maxOf(sysBars.bottom, imeBottomPx)
+            val bottomPad = imeBottomPx
             if (
                 view.paddingLeft != sysBars.left ||
                 view.paddingTop != sysBars.top ||
@@ -213,7 +214,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             safeTopDp = 0
             safeLeftDp = 0
             safeRightDp = 0
-            safeBottomDp = 0
+            safeBottomDp = if (imeVisible) 0 else ceil(sysBars.bottom / density).toInt()
             imeBottomDp = ceil(imeBottomPx / density).toInt()
             injectSafeAreaCssVars()
             WindowInsetsCompat.CONSUMED

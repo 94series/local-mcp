@@ -18,6 +18,12 @@ import {
   collectMobileEndpointCandidates,
   selectMobileDeviceEndpoint,
 } from "../../src/ui/public/mobile-bridge.js";
+import {
+  clearBootSnapshot,
+  compactSessionDetailForSnapshot,
+  readBootSnapshotSync,
+  writeBootSnapshotSync,
+} from "../../src/ui/public/boot-snapshot.js";
 
 function resolvePythonPlaywrightBin() {
   const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
@@ -399,6 +405,103 @@ test("Mobile bridge collects and persists endpoint candidates cleanly", () => {
   }
 });
 
+test("boot-snapshot persists compact state per scope, compacts details safely, and handles quota limits", () => {
+  const storeMap = new Map();
+  let simulateQuotaUntilEvict = false;
+  const storage = {
+    get length() {
+      return storeMap.size;
+    },
+    key(idx) {
+      return Array.from(storeMap.keys())[idx] || null;
+    },
+    getItem(k) {
+      return storeMap.has(k) ? storeMap.get(k) : null;
+    },
+    setItem(k, v) {
+      if (simulateQuotaUntilEvict && String(v).length > 3800) {
+        const err = new Error("QuotaExceededError");
+        err.name = "QuotaExceededError";
+        throw err;
+      }
+      storeMap.set(k, String(v));
+    },
+    removeItem(k) {
+      storeMap.delete(k);
+    },
+  };
+
+  const hugeTurns = Array.from({ length: 40 }, (_, i) => ({
+    seq: i + 1,
+    kind: "assistant",
+    text: `turn-${i + 1}`,
+  }));
+  const detailCompacted = compactSessionDetailForSnapshot({
+    id: "codex:s-1",
+    version: "v-old-99",
+    timeline: hugeTurns,
+  });
+  assert.equal(detailCompacted._snapshotHydrated, true);
+  assert.equal(detailCompacted.version, "");
+  assert.equal(detailCompacted.timeline.length, 24);
+  assert.equal(detailCompacted.oldestSeq, 17);
+  assert.equal(detailCompacted.hasOlder, true);
+
+  const okWrite = writeBootSnapshotSync(
+    storage,
+    { activeDeviceId: "dev-host", hostDeviceId: "dev-host", origin: "http://127.0.0.1:8080" },
+    {
+      hostDeviceId: "dev-host",
+      activeDeviceId: "dev-host",
+      serverName: "Workstation",
+      sessions: [{ id: "codex:s-1", engine: "codex", title: "Cached Session" }],
+      rooms: [{ id: "room-1", title: "Dev Room" }],
+      detailEntries: [["codex:s-1", { session: { id: "codex:s-1", version: "v1", timeline: hugeTurns } }]],
+    }
+  );
+  assert.equal(okWrite, true);
+
+  const hostSnap = readBootSnapshotSync(storage, { origin: "http://127.0.0.1:8080" });
+  assert.equal(hostSnap.serverName, "Workstation");
+  assert.equal(hostSnap.sessions.length, 1);
+  assert.equal(hostSnap.details.length, 1);
+
+  // Remote device scope must NOT accidentally read the host's snapshot.
+  const remoteMiss = readBootSnapshotSync(storage, {
+    activeDeviceId: "dev-peer-2",
+    hostDeviceId: "dev-host",
+    origin: "http://127.0.0.1:8080",
+  });
+  assert.equal(remoteMiss, null);
+
+  // Simulate quota error so fallback shrinkage strips heavy detail payloads and still succeeds.
+  simulateQuotaUntilEvict = true;
+  const fallbackWrite = writeBootSnapshotSync(
+    storage,
+    { activeDeviceId: "dev-host", hostDeviceId: "dev-host", origin: "http://127.0.0.1:8080" },
+    {
+      hostDeviceId: "dev-host",
+      activeDeviceId: "dev-host",
+      serverName: "Workstation",
+      sessions: Array.from({ length: 30 }, (_, i) => ({
+        id: `codex:s-${i}`,
+        engine: "codex",
+        title: `Session ${i} ${"x".repeat(60)}`,
+      })),
+      detailEntries: [["codex:s-1", { session: { id: "codex:s-1", timeline: hugeTurns } }]],
+    }
+  );
+  assert.equal(fallbackWrite, true);
+  simulateQuotaUntilEvict = false;
+
+  clearBootSnapshot(storage, {
+    activeDeviceId: "dev-host",
+    hostDeviceId: "dev-host",
+    origin: "http://127.0.0.1:8080",
+  });
+  assert.equal(readBootSnapshotSync(storage, { origin: "http://127.0.0.1:8080" }), null);
+});
+
 test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback, send anti-lock idempotent retry, mobile endpoint racing & zero layout shift", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
@@ -494,6 +597,9 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
   let dropSendReplyOnce = false;
   let dropSendBeforeServer = false;
   let outageMode = false;
+  let bootDelayMs = 0;
+  let offlineApiMode = false;
+  let bootHits = 0;
   const openTunnelSockets = new Set();
   const openSseResponses = new Set();
 
@@ -507,11 +613,20 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
             seenClientMsgIds,
             blackholeWsTraffic,
             hangWsHandshake,
+            bootHits,
+            bootDelayMs,
+            offlineApiMode,
           })
         );
         return;
       }
       if (u.pathname === "/__ctrl/mode") {
+        if (u.searchParams.has("bootDelayMs")) {
+          bootDelayMs = Math.max(0, Number(u.searchParams.get("bootDelayMs") || 0) || 0);
+        }
+        if (u.searchParams.has("offlineApi")) {
+          offlineApiMode = u.searchParams.get("offlineApi") === "1";
+        }
         if (u.searchParams.has("blackholeWs")) {
           blackholeWsTraffic = u.searchParams.get("blackholeWs") === "1";
           if (blackholeWsTraffic) {
@@ -555,6 +670,16 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
       if (outageMode) {
         res.destroy();
         return;
+      }
+      if (offlineApiMode && u.pathname.startsWith("/api/")) {
+        res.destroy();
+        return;
+      }
+      if (bootDelayMs > 0 && (u.pathname === "/api/ui/bootstrap" || u.pathname === "/api/ui/peers")) {
+        if (u.pathname === "/api/ui/bootstrap") bootHits += 1;
+        await delay(bootDelayMs);
+      } else if (u.pathname === "/api/ui/bootstrap") {
+        bootHits += 1;
       }
       const chunks = [];
       for await (const ch of req) chunks.push(ch);
@@ -700,7 +825,7 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
   const deadLanOrigin = `http://127.0.0.1:${deadPort}`;
 
   const pyScript = `
-import json, sys, urllib.request
+import json, sys, time, urllib.parse, urllib.request
 from playwright.sync_api import sync_playwright
 
 proxy_origin = sys.argv[1]
@@ -933,6 +1058,104 @@ with sync_playwright() as p:
     }""")
     assert race_live["base"] == proxy_origin
     ctx_r.close()
+
+    # 4. Mobile 0ms optimistic shell & persistent snapshot SWR hydration under 2000ms weak network and offline
+    ctx_boot = browser.new_context(viewport={"width": 390, "height": 844})
+    page_b = ctx_boot.new_page()
+    page_b.on("pageerror", lambda e: errs.append(str(e)))
+
+    # 4a. Fresh cold boot (empty localStorage) under 1.6s delayed bootstrap & peers: shell + bottom nav mount before SWR completes!
+    get_json(f"{proxy_origin}/__ctrl/mode?bootDelayMs=1600&offlineApi=0")
+    t_fresh = time.monotonic()
+    page_b.goto(f"{proxy_origin}/remote/chat?secret-key={urllib.parse.quote(secret)}", wait_until="domcontentloaded")
+    page_b.wait_for_selector("#cockpit-shell #mobile-bottom-nav", timeout=900)
+    fresh_shell_ms = (time.monotonic() - t_fresh) * 1000.0
+    assert fresh_shell_ms < 1200, f"Fresh boot blocked on SWR bootstrap! Took {fresh_shell_ms:.1f}ms"
+    tab_count = page_b.locator("#mobile-bottom-nav [data-action='mobile-switch-tab']").count()
+    assert tab_count == 3, f"Expected 3 bottom nav tabs immediately on fresh boot, got {tab_count}"
+
+    # Wait for delayed SWR to populate real sessions & snapshot
+    page_b.wait_for_selector("#session-list-region .session-item", timeout=6000)
+    page_b.wait_for_function("() => Object.keys(localStorage).some((k) => k.startsWith('lmcp_boot_snap_v1::'))", timeout=3000)
+    # Open the session once so its detail is also saved in snapshot
+    page_b.locator("#session-list-region .session-item").first.click()
+    page_b.wait_for_selector("#timeline-region .turn-assistant, #timeline-region .turn-user", timeout=5000)
+    page_b.wait_for_timeout(450)  # let debounced snapshot write finish
+
+    # 4b. Warm cold boot under 2.0s delayed /api/ui/bootstrap: cached sessions appear immediately before SWR responds!
+    get_json(f"{proxy_origin}/__ctrl/mode?bootDelayMs=2000&offlineApi=0")
+    boot_hits_before = get_json(f"{proxy_origin}/__ctrl/state")["bootHits"]
+    t_warm = time.monotonic()
+    page_b.goto(f"{proxy_origin}/remote/chat", wait_until="domcontentloaded")
+    page_b.wait_for_selector("#cockpit-shell .session-item", timeout=900)
+    warm_paint_ms = (time.monotonic() - t_warm) * 1000.0
+    assert warm_paint_ms < 1200, f"Warm snapshot boot took too long ({warm_paint_ms:.1f}ms) instead of 0ms instant hydration"
+    # Verify bottom nav & cached session detail open works interactively BEFORE SWR finishes
+    page_b.locator("#mobile-bottom-nav [data-mobile-tab='contacts']").click()
+    page_b.wait_for_timeout(120)
+    page_b.locator("#mobile-bottom-nav [data-mobile-tab='messages']").click()
+    page_b.locator("#session-list-region .session-item").first.click()
+    page_b.wait_for_selector("#timeline-region .turn-assistant, #timeline-region .turn-user", timeout=900)
+    # Wait for background SWR /api/ui/bootstrap to reconcile
+    deadline_swr = time.monotonic() + 5.0
+    while time.monotonic() < deadline_swr and get_json(f"{proxy_origin}/__ctrl/state")["bootHits"] == boot_hits_before:
+        time.sleep(0.05)
+    page_b.wait_for_timeout(300)
+    assert page_b.locator("#timeline-region .turn-assistant, #timeline-region .turn-user").count() >= 1, "Detail timeline disappeared after SWR reconciliation"
+
+    # 4c. Complete offline cold boot (/api/** aborted): still mounts shell + cached sessions without kicking to blank/login
+    get_json(f"{proxy_origin}/__ctrl/mode?bootDelayMs=0&offlineApi=1")
+    page_b.goto(f"{proxy_origin}/remote/chat", wait_until="domcontentloaded")
+    page_b.wait_for_selector("#cockpit-shell .session-item", timeout=1500)
+    page_b.wait_for_timeout(500)
+    assert page_b.locator("#cockpit-shell #mobile-bottom-nav").count() == 1, "Offline cached boot dropped shell"
+    assert page_b.locator("#session-list-region .session-item").count() >= 1, "Offline cached boot lost sessions"
+    get_json(f"{proxy_origin}/__ctrl/mode?bootDelayMs=0&offlineApi=0")
+
+    # 4d. Mobile bottom nav 3-column symmetric geometry, safe-area inset extension, compact badge & bottom clearance across 390x844 and 412x915
+    for vw, vh in ((390, 844), (412, 915)):
+        page_b.set_viewport_size({"width": vw, "height": vh})
+        page_b.goto(f"{proxy_origin}/remote/chat", wait_until="domcontentloaded")
+        page_b.wait_for_selector("#mobile-bottom-nav [data-action='mobile-switch-tab']", timeout=3000)
+        page_b.evaluate("""() => {
+            document.documentElement.classList.add('is-native-insets');
+            document.documentElement.style.setProperty('--safe-bottom', '24px');
+        }""")
+        page_b.wait_for_timeout(80)
+        nav_geom = page_b.evaluate("""() => {
+            const nav = document.getElementById('mobile-bottom-nav');
+            const tabs = Array.from(nav.querySelectorAll('[data-action="mobile-switch-tab"]'));
+            const nr = nav.getBoundingClientRect();
+            const rects = tabs.map((el) => {
+                const r = el.getBoundingClientRect();
+                return { left: r.left, right: r.right, width: r.width, height: r.height, centerX: (r.left + r.right) / 2 };
+            });
+            const listEl = document.getElementById('session-list-region');
+            const padBottom = listEl ? parseFloat(getComputedStyle(listEl).paddingBottom || '0') : 0;
+            if (listEl) listEl.scrollTop = listEl.scrollHeight;
+            const lastItem = listEl ? listEl.querySelector('.session-item:last-of-type') : null;
+            const lastBottom = lastItem ? lastItem.getBoundingClientRect().bottom : 0;
+            return {
+                vw: window.innerWidth,
+                vh: window.innerHeight,
+                cols: getComputedStyle(nav).gridTemplateColumns,
+                navRect: { left: nr.left, right: nr.right, top: nr.top, bottom: nr.bottom, width: nr.width, height: nr.height },
+                tabs: rects,
+                listPadBottom: padBottom,
+                lastItemBottom: lastBottom,
+            };
+        }""")
+        assert len(nav_geom["tabs"]) == 3, f"Expected 3 bottom tabs at {vw}x{vh}, got {nav_geom}"
+        w0, w1, w2 = [t["width"] for t in nav_geom["tabs"]]
+        assert abs(w0 - w1) <= 1.0 and abs(w1 - w2) <= 1.0, f"Unequal 3-tab column widths at {vw}x{vh}: {[w0, w1, w2]}"
+        assert all(t["height"] >= 44 for t in nav_geom["tabs"]), f"Bottom tab height below 44px touch target: {nav_geom['tabs']}"
+        mid_center = nav_geom["tabs"][1]["centerX"]
+        assert abs(mid_center - vw / 2.0) <= 1.0, f"Middle tab off-center at {vw}x{vh}: center={mid_center}, expected={vw / 2.0}"
+        assert abs(nav_geom["navRect"]["bottom"] - vh) <= 1.0 and nav_geom["navRect"]["height"] >= 76, f"Bottom nav did not extend across safe-area bottom at {vw}x{vh}: {nav_geom['navRect']}"
+        assert nav_geom["listPadBottom"] >= 96, f"Session list bottom padding missing bottom-nav + safe-area clearance: {nav_geom}"
+        if nav_geom["lastItemBottom"] > 0:
+            assert nav_geom["lastItemBottom"] <= nav_geom["navRect"]["top"] + 1.0, f"Last session item clipped behind bottom nav: lastBottom={nav_geom['lastItemBottom']} vs navTop={nav_geom['navRect']['top']}"
+    ctx_boot.close()
 
     assert not errs, f"Unexpected page errors: {errs}"
     print("WEAK_NET_RESILIENCE_E2E_OK")

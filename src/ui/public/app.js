@@ -8,6 +8,11 @@ import {
   UPLOAD_CONCURRENCY,
 } from "/assets/composer-attachments.js";
 import {
+  clearBootSnapshot,
+  readBootSnapshotSync,
+  writeBootSnapshotSync,
+} from "/assets/boot-snapshot.js";
+import {
   collectMobileEndpointCandidates,
   exportBlobUrlToNative,
   isAndroidMobileShell,
@@ -944,7 +949,9 @@ const state = {
   toasts: [],
 };
 
+const MAX_ROOM_DETAIL_CACHE = 12;
 const detailCache = new Map();
+const roomDetailCache = new Map();
 const markdownHtmlCache = new Map();
 const inflightPrefetch = new Set();
 const inflightPrefetchPromises = new Map();
@@ -1043,6 +1050,192 @@ function putDetailCache(sessionId, patch = {}) {
     else break;
   }
   return next;
+}
+
+function getRoomDetailCache(roomId) {
+  if (!roomId || !roomDetailCache.has(roomId)) return null;
+  const entry = roomDetailCache.get(roomId);
+  roomDetailCache.delete(roomId);
+  roomDetailCache.set(roomId, entry);
+  return entry;
+}
+
+function putRoomDetailCache(roomId, detail) {
+  if (!roomId || !detail || !detail.room) return null;
+  roomDetailCache.delete(roomId);
+  roomDetailCache.set(roomId, detail);
+  while (roomDetailCache.size > MAX_ROOM_DETAIL_CACHE) {
+    const oldestKey = roomDetailCache.keys().next().value;
+    if (oldestKey) roomDetailCache.delete(oldestKey);
+    else break;
+  }
+  return detail;
+}
+
+let bootSnapshotWriteTimer = null;
+
+function collectBootSnapshotHints(overrideOrigin = "") {
+  const activeMobile = isEmbeddedAndroidShell() ? readActiveMobileDevice() : null;
+  const fallbackOrigin =
+    overrideOrigin ||
+    activeMobile?.origin ||
+    bootedMobileOrigin ||
+    (typeof window !== "undefined" ? window.location.origin : "");
+  return {
+    activeDeviceId: state.activeDeviceId || activeMobile?.deviceId || "",
+    deviceId: state.deviceId || activeMobile?.deviceId || "",
+    hostDeviceId: state.hostDeviceId || "",
+    origin: overrideOrigin || activeMobile?.origin || bootedMobileOrigin || "",
+    fallbackOrigin,
+  };
+}
+
+function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = false } = {}) {
+  if (!snap || typeof snap !== "object") return false;
+  if (!routeDeviceId && snap.hostDeviceId && !state.hostDeviceId) {
+    state.hostDeviceId = snap.hostDeviceId;
+  }
+  if (!routeDeviceId && !state.activeDeviceId && (snap.activeDeviceId || snap.hostDeviceId)) {
+    state.activeDeviceId = snap.activeDeviceId || snap.hostDeviceId;
+  }
+  if (!state.deviceId && (snap.deviceId || state.activeDeviceId)) {
+    state.deviceId = snap.deviceId || state.activeDeviceId || "";
+  }
+  if (snap.serverName) state.serverName = snap.serverName;
+  if (snap.connectionMode) state.connectionMode = snap.connectionMode;
+  if (typeof snap.isLoopback === "boolean") state.isLoopback = snap.isLoopback;
+  if (snap.serverLanguage) {
+    state.serverLanguage = snap.serverLanguage;
+    syncLanguage();
+  }
+  if (Array.isArray(snap.allowedRoots)) state.allowedRoots = snap.allowedRoots;
+  if (snap.capabilities && typeof snap.capabilities === "object") state.capabilities = snap.capabilities;
+  if (Array.isArray(snap.engines)) state.engines = snap.engines;
+  if (snap.modelsByEngine && typeof snap.modelsByEngine === "object") {
+    state.modelsByEngine = snap.modelsByEngine;
+  }
+  if (Array.isArray(snap.projects)) state.projects = snap.projects;
+  if (snap.stats && typeof snap.stats === "object") state.stats = snap.stats;
+  if (snap.hasMore !== undefined) state.hasMore = Boolean(snap.hasMore);
+  if (snap.nextOffset !== undefined) state.nextOffset = Number(snap.nextOffset || 0) || 0;
+  if (Array.isArray(snap.sessions)) state.sessions = snap.sessions;
+  if (Array.isArray(snap.rooms)) state.rooms = snap.rooms;
+  if (Array.isArray(snap.botTemplates)) state.botTemplates = snap.botTemplates;
+  if (Array.isArray(snap.pendingQuestions)) state.pendingQuestions = snap.pendingQuestions;
+  if (snap.pendingQuestionCount !== undefined) {
+    state.pendingQuestionCount = Number(snap.pendingQuestionCount || 0) || 0;
+  }
+  if (snap.globalPolicy) state.globalPolicy = snap.globalPolicy;
+  if (Array.isArray(snap.peersDevices) && snap.peersDevices.length > 0) {
+    state.peersDevices = snap.peersDevices;
+    state.peersLoaded = true;
+  }
+  if (snap.peersSelf && typeof snap.peersSelf === "object") {
+    state.peersSelf = snap.peersSelf;
+  }
+  if (!state.createCwd || !state.createEngine) {
+    resolveCreateModalDefaults();
+  }
+
+  if (Array.isArray(snap.details)) {
+    for (const det of snap.details) {
+      if (det?.id && !detailCache.has(det.id)) {
+        putDetailCache(det.id, { session: det });
+      }
+    }
+  }
+  if (Array.isArray(snap.roomDetails)) {
+    for (const rd of snap.roomDetails) {
+      if (rd?.room?.id && !roomDetailCache.has(rd.room.id)) {
+        putRoomDetailCache(rd.room.id, rd);
+      }
+    }
+  }
+
+  if (state.selectedId) {
+    const cachedDet = getDetailCache(state.selectedId)?.session;
+    if (cachedDet) {
+      state.activeDetail = reconcileOptimisticWithServer(state.selectedId, cachedDet);
+    }
+  } else if (!hasPendingRoute && !isPhoneViewport()) {
+    const visible = getFilteredSessions();
+    if (visible.length > 0) {
+      state.selectedId = visible[0].id;
+      const firstCached = getDetailCache(visible[0].id)?.session;
+      if (firstCached) {
+        state.activeDetail = reconcileOptimisticWithServer(visible[0].id, firstCached);
+      }
+    }
+  }
+  if (state.activeRoomId) {
+    const cachedRoom = getRoomDetailCache(state.activeRoomId);
+    if (cachedRoom) {
+      state.activeRoomDetail = cachedRoom;
+    }
+  }
+  return Boolean(
+    (snap.sessions && snap.sessions.length > 0) ||
+      (snap.rooms && snap.rooms.length > 0) ||
+      snap.serverName ||
+      snap.hostDeviceId
+  );
+}
+
+function persistBootSnapshotNow() {
+  if (!state.authenticated) return false;
+  const storage = getSafeLocalStorage();
+  if (!storage) return false;
+  if (
+    !state.serverName &&
+    !state.hostDeviceId &&
+    (!Array.isArray(state.sessions) || state.sessions.length === 0) &&
+    (!Array.isArray(state.rooms) || state.rooms.length === 0)
+  ) {
+    return false;
+  }
+  return writeBootSnapshotSync(storage, collectBootSnapshotHints(), {
+    hostDeviceId: state.hostDeviceId,
+    activeDeviceId: state.activeDeviceId,
+    deviceId: state.deviceId,
+    serverName: state.serverName,
+    connectionMode: state.connectionMode,
+    isLoopback: state.isLoopback,
+    serverLanguage: state.serverLanguage,
+    allowedRoots: state.allowedRoots,
+    capabilities: state.capabilities,
+    engines: state.engines,
+    modelsByEngine: state.modelsByEngine,
+    projects: state.projects,
+    stats: state.stats,
+    hasMore: state.hasMore,
+    nextOffset: state.nextOffset,
+    sessions: state.sessions,
+    rooms: state.rooms,
+    botTemplates: state.botTemplates,
+    pendingQuestions: state.pendingQuestions,
+    pendingQuestionCount: state.pendingQuestionCount,
+    globalPolicy: state.globalPolicy,
+    peersDevices: state.peersDevices,
+    peersSelf: state.peersSelf,
+    detailEntries: Array.from(detailCache.entries()),
+    roomDetailEntries: Array.from(roomDetailCache.entries()),
+  });
+}
+
+function schedulePersistBootSnapshot({ immediate = false } = {}) {
+  if (immediate) {
+    if (bootSnapshotWriteTimer) {
+      clearTimeout(bootSnapshotWriteTimer);
+      bootSnapshotWriteTimer = null;
+    }
+    persistBootSnapshotNow();
+    return;
+  }
+  if (bootSnapshotWriteTimer) return;
+  bootSnapshotWriteTimer = setTimeout(() => {
+    bootSnapshotWriteTimer = null;
+    persistBootSnapshotNow();
+  }, 250);
 }
 
 function getSessionReadingAnchor(sessionId) {
@@ -1938,6 +2131,7 @@ function applyTheme(theme, { persist = true } = {}) {
   root.classList.toggle("dark", dark);
   root.dataset.themeMode = mode;
   root.style.colorScheme = dark ? "dark" : "light";
+  root.style.backgroundColor = dark ? "#111110" : "#f5f4f1";
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
     metaTheme.setAttribute("content", dark ? "#111110" : "#f5f4f1");
@@ -3451,6 +3645,7 @@ async function unifiedFetch(pathOrUrl, options = {}) {
 }
 
 function handleAuthExpired(reason = "unauthorized") {
+  clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
   state.authenticated = false;
   stopLiveTransport();
   const bridge = getMobileBridge();
@@ -4243,6 +4438,7 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
   listLoadSeq += 1;
   detailLoadSeq += 1;
   detailCache.clear();
+  roomDetailCache.clear();
   markdownHtmlCache.clear();
   wkDisposeMedia(state.openFile);
   mobileRenewedTokenState = { baseUrl: "", bridgeRawToken: "", token: "", expiresAt: 0 };
@@ -4253,6 +4449,8 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
   state.peersDevices = [];
   state.selectedId = "";
   state.activeDetail = null;
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
   state.mobileDetailOpen = false;
   state.enteredDetailFromList = false;
   state.sessions = [];
@@ -4263,13 +4461,23 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
   state.quotaData = null;
   state.pagedSessions.clear();
   state.anchoredProjectOrder = [];
-  state.listLoading = true;
+  const nextSnap = readBootSnapshotSync(getSafeLocalStorage(), collectBootSnapshotHints(getMobileApiBaseUrl()));
+  const snapHit = nextSnap ? applyBootSnapshotToState(nextSnap, { routeDeviceId: cleanId }) : false;
+  state.listLoading = !snapHit;
+  state.authenticated = true;
+  state.booting = false;
   render({ skipHistorySync: true });
 
-  await refreshWebPeers({ silent: true, renderAfter: false });
-  await loadCockpitData({ initial: true });
+  void refreshWebPeers({ silent: true, renderAfter: true });
+  const loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
   state.listLoading = false;
-  render({ skipHistorySync: true });
+  if (loaded) {
+    patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: Boolean(state.activeDetail), forceList: true });
+    schedulePersistBootSnapshot({ immediate: true });
+  } else {
+    patchSessionListOnly({ force: true });
+    patchLoadingBarsOnly();
+  }
   startLiveTransport();
   if (state.rightPanelOpen) {
     void syncRightPanelForSession({ force: true, reloadFiles: true });
@@ -5700,19 +5908,14 @@ async function bootstrap() {
     joinEndpoint: "/api/peers/join",
   });
 
+  let activeMobileDevice = null;
   if (isEmbeddedAndroidShell()) {
-    const activeMobile = readActiveMobileDevice();
-    if (!activeMobile || !activeMobile.origin) {
+    activeMobileDevice = readActiveMobileDevice();
+    if (!activeMobileDevice || !activeMobileDevice.origin) {
       openMobileConnectScreen("no_device");
       return;
     }
-    bootedMobileOrigin = activeMobile.origin;
-    if (collectMobileEndpointCandidates(activeMobile).length >= 2) {
-      const raceRes = await probeAndSwitchMobileEndpoint({ reason: "boot", force: true });
-      if (raceRes?.origin) {
-        bootedMobileOrigin = raceRes.origin;
-      }
-    }
+    bootedMobileOrigin = activeMobileDevice.origin;
   }
 
   let initialNativeRoute = null;
@@ -5750,25 +5953,110 @@ async function bootstrap() {
   }
 
   const urlSecret = extractUrlSecret();
-  if (urlSecret) {
-    const loginRes = await apiFetch("/api/ui/login", {
-      method: "POST",
-      body: JSON.stringify({ key: urlSecret }),
-    });
-    if (!loginRes.ok) {
-      handleAuthExpired("login_failed");
-      return;
-    }
-  }
+  const bootSnap = !urlSecret
+    ? readBootSnapshotSync(getSafeLocalStorage(), collectBootSnapshotHints(bootedMobileOrigin))
+    : null;
+  const hydratedFromSnapshot = bootSnap
+    ? applyBootSnapshotToState(bootSnap, {
+        routeDeviceId,
+        hasPendingRoute: Boolean(state.pendingRoute?.engine && state.pendingRoute?.sessionId),
+      })
+    : false;
 
-  await refreshWebPeers({ silent: true, renderAfter: false });
-  const loaded = await loadCockpitData({ initial: true });
-  if (!loaded && !isRemoteDeviceSelected()) {
-    return;
+  // Synchronous 0ms optimistic shell mount (never block UI paint on network probes or bootstrap).
+  if (state.selectedId && state.mobileDetailOpen && !window.history?.state?.lmcpDetail) {
+    try {
+      window.history?.replaceState?.(
+        { lmcpDetail: state.selectedId, lmcpFromList: Boolean(state.enteredDetailFromList) },
+        "",
+        `${window.location.pathname}${window.location.search || ""}${window.location.hash || ""}`
+      );
+    } catch {}
+  } else {
+    canonicalizeChatBaseUrl();
   }
   state.authenticated = true;
   state.booting = false;
+  state.listLoading = !hydratedFromSnapshot;
   render();
+
+  if (document.documentElement.dataset.pagehideBound !== "1") {
+    document.documentElement.dataset.pagehideBound = "1";
+    window.addEventListener("pagehide", () => {
+      captureAndPersistActiveTimelineAnchor();
+      persistActiveRightWorkspaceState();
+      persistBootSnapshotNow();
+    });
+  }
+
+  let loginReadyPromise = Promise.resolve(true);
+  if (urlSecret) {
+    loginReadyPromise = (async () => {
+      try {
+        const loginRes = await apiFetch("/api/ui/login", {
+          method: "POST",
+          body: JSON.stringify({ key: urlSecret }),
+        });
+        if (!loginRes.ok && (loginRes.status === 401 || loginRes.status === 403)) {
+          handleAuthExpired("login_failed");
+          return false;
+        }
+        return Boolean(loginRes.ok);
+      } catch {
+        return true;
+      }
+    })();
+  }
+
+  const peersPromise = loginReadyPromise.then((ok) =>
+    ok ? refreshWebPeers({ silent: true, renderAfter: true }) : false
+  );
+  const endpointRacePromise =
+    isEmbeddedAndroidShell() && collectMobileEndpointCandidates(activeMobileDevice).length >= 2
+      ? probeAndSwitchMobileEndpoint({ reason: "boot", force: true })
+      : Promise.resolve(null);
+
+  const initialSwrPromise = (async () => {
+    const authReady = await loginReadyPromise;
+    if (!authReady || !state.authenticated) return false;
+    const loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
+    state.listLoading = false;
+    if (!state.authenticated) return false;
+    if (loaded) {
+      patchShellRegionsAfterSWR({
+        syncHeaderMeta: true,
+        timelineChanged: Boolean(state.activeDetail),
+        forceList: true,
+      });
+      schedulePersistBootSnapshot({ immediate: true });
+    } else {
+      patchSessionListOnly({ force: true });
+      patchLoadingBarsOnly();
+    }
+    return loaded;
+  })();
+
+  void endpointRacePromise.then(async (raceRes) => {
+    if (!state.authenticated) return;
+    if (raceRes?.origin && raceRes.origin !== bootedMobileOrigin) {
+      bootedMobileOrigin = raceRes.origin;
+      if (raceRes.switched) {
+        const reloadOk = await loadCockpitData({ initial: true, targetId: state.selectedId });
+        state.listLoading = false;
+        if (reloadOk && state.authenticated) {
+          patchShellRegionsAfterSWR({
+            syncHeaderMeta: true,
+            timelineChanged: Boolean(state.activeDetail),
+            forceList: true,
+          });
+          schedulePersistBootSnapshot({ immediate: true });
+        }
+        restartLiveTransport("boot_endpoint_switched");
+      }
+    }
+  });
+
+  startLiveTransport();
   if (state.rightPanelOpen) {
     void syncRightPanelForSession();
   } else {
@@ -5788,13 +6076,6 @@ async function bootstrap() {
     }
   }
   scheduleInitialTopPrefetch();
-  if (document.documentElement.dataset.pagehideBound !== "1") {
-    document.documentElement.dataset.pagehideBound = "1";
-    window.addEventListener("pagehide", () => {
-      captureAndPersistActiveTimelineAnchor();
-      persistActiveRightWorkspaceState();
-    });
-  }
   const fallbackState = consumeAppFallbackFlag(window.location.href);
   if (fallbackState.wasFallback) {
     preferNativeAppState = false;
@@ -5821,7 +6102,6 @@ async function bootstrap() {
       }
     }, 120);
   }
-  startLiveTransport();
   if (typeof window !== "undefined" && window.__lmcpPendingRemoteChatUrl) {
     const queuedTarget = window.__lmcpPendingRemoteChatUrl;
     window.__lmcpPendingRemoteChatUrl = null;
@@ -5838,6 +6118,7 @@ async function bootstrap() {
       protocolInterceptor?.promptJoin?.(joinRaw, { trigger: "web-join" });
     }
   } catch {}
+  await Promise.allSettled([initialSwrPromise, peersPromise]);
 }
 
 function scheduleInitialTopPrefetch() {
@@ -6040,6 +6321,7 @@ function mergeDetailPreservingPrefix(prev, incoming) {
 
 async function loadCockpitData({ initial = false, targetId = state.selectedId, keepExtra = false } = {}) {
   const seq = ++listLoadSeq;
+  const targetSelectionAtStart = String(targetId || "");
   const params = buildSessionListQueryParams();
   let requestedInlineDetailId = "";
   if (initial && state.pendingRoute?.engine && state.pendingRoute?.sessionId) {
@@ -6067,7 +6349,16 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
       early.promise
     ) {
       try {
-        const res = await early.promise;
+        let timer = null;
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            try { early.controller?.abort?.(); } catch {}
+            reject(new Error("Early boot timeout"));
+          }, 8000);
+        });
+        const res = await Promise.race([early.promise, timeoutPromise]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
         if (res.ok || res.status === 401) {
           const data = await res.json().catch(() => ({}));
           boot = { ok: res.ok && data?.ok !== false, status: res.status, data };
@@ -6078,9 +6369,14 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     }
   }
   if (!boot) {
-    boot = await apiFetch(bootUrl);
+    try {
+      boot = await apiFetch(bootUrl);
+    } catch {
+      return false;
+    }
   }
   if (boot.status === 401) {
+    clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
     handleAuthExpired("bootstrap_401");
     return false;
   }
@@ -6157,9 +6453,10 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     resolveCreateModalDefaults();
   }
 
-  let effectiveTargetId = targetId;
+  const userChangedSelectionInFlight = Boolean(state.selectedId && state.selectedId !== targetSelectionAtStart);
+  let effectiveTargetId = userChangedSelectionInFlight ? state.selectedId : targetId;
   let coldDeepLinkTarget = null;
-  if (initial && state.pendingRoute) {
+  if (initial && state.pendingRoute && !userChangedSelectionInFlight) {
     const routeRef = state.pendingRoute;
     state.pendingRoute = null;
     coldDeepLinkTarget = resolveColdDeepLinkTarget({
@@ -6175,6 +6472,8 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
       state.mobileDetailOpen = true;
       syncSessionUrl(coldDeepLinkTarget.urlSession, { replace: true });
     }
+  } else if (initial && state.pendingRoute && userChangedSelectionInFlight) {
+    state.pendingRoute = null;
   }
 
   if (initial && !effectiveTargetId && isPhoneViewport()) {
@@ -6220,6 +6519,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
       }
     }
   }
+  schedulePersistBootSnapshot();
   return true;
 }
 
@@ -6436,6 +6736,7 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     state.nextOffset = incoming.nextOffset;
     if (!skipPatch) patchSessionListOnly({ force: !background });
     if (!background) scheduleWarmTopVisibleSession();
+    schedulePersistBootSnapshot();
   } finally {
     clearTimeout(skelTimer);
     if (seq === listLoadSeq) {
@@ -6573,11 +6874,15 @@ async function fetchSessionDetail(sessionId, opts = {}) {
   detailAbort = ctl;
 
   const cachedEntry = getDetailCache(sessionId);
-  const knownVersion = forceFresh
-    ? ""
-    : (state.activeDetail?.id === sessionId ? state.activeDetail.version : "") ||
-      cachedEntry?.session?.version ||
-      "";
+  const cachedIsSnapshotOnly = Boolean(cachedEntry?.session?._snapshotHydrated);
+  const knownVersion =
+    forceFresh || cachedIsSnapshotOnly
+      ? ""
+      : (state.activeDetail?.id === sessionId && !state.activeDetail?._snapshotHydrated
+          ? state.activeDetail.version
+          : "") ||
+        cachedEntry?.session?.version ||
+        "";
 
   if (!silent && !cachedEntry?.session) {
     state.loadingDetailFor = sessionId;
@@ -6635,13 +6940,14 @@ async function fetchSessionDetail(sessionId, opts = {}) {
         state.activeDetail = merged;
         clearColdDeepLinkRetry();
       }
+      schedulePersistBootSnapshot();
       return { unchanged: false, session: merged };
     }
     const preserveDeepLinkSeed = Boolean(
       (typeof opts === "object" && opts.preserveDeepLinkSeed) ||
         (state.activeDetail?.id === sessionId && state.activeDetail?._coldDeepLinkPending)
     );
-    if (!preserveDeepLinkSeed && !state.sessions.some((s) => s.id === sessionId) && state.selectedId === sessionId) {
+    if (detail.status === 404 && !preserveDeepLinkSeed && !state.sessions.some((s) => s.id === sessionId) && state.selectedId === sessionId) {
       state.activeDetail = null;
     }
     return { unchanged: false };
@@ -10221,41 +10527,52 @@ function roomCopy() {
 }
 
 async function refreshRoomsList({ silent = false } = {}) {
-  const res = await apiFetch("/api/ui/rooms");
-  if (!res.ok) return;
-  if (Array.isArray(res.data?.rooms)) state.rooms = res.data.rooms;
-  if (Array.isArray(res.data?.templates)) state.botTemplates = res.data.templates;
-  const scopeSlot = document.getElementById("room-scope-slot");
-  if (scopeSlot) {
-    scopeSlot.innerHTML = renderRoomScopeBarMarkup({
-      scope: state.listScope,
-      roomCount: state.rooms.length,
-      copy: roomCopy(),
-      icons: ICONS,
-    });
-  }
-  patchSessionListOnly({ force: true });
-  if (!silent && state.roomModal === "templates") {
-    render();
-  }
+  try {
+    const res = await apiFetch("/api/ui/rooms");
+    if (!res.ok) return;
+    if (Array.isArray(res.data?.rooms)) state.rooms = res.data.rooms;
+    if (Array.isArray(res.data?.templates)) state.botTemplates = res.data.templates;
+    const scopeSlot = document.getElementById("room-scope-slot");
+    if (scopeSlot) {
+      scopeSlot.innerHTML = renderRoomScopeBarMarkup({
+        scope: state.listScope,
+        roomCount: state.rooms.length,
+        copy: roomCopy(),
+        icons: ICONS,
+      });
+    }
+    patchSessionListOnly({ force: true });
+    schedulePersistBootSnapshot();
+    if (!silent && state.roomModal === "templates") {
+      render();
+    }
+  } catch {}
 }
 
 async function loadRoomDetailById(roomId, { silent = false } = {}) {
   const cleanId = String(roomId || "").trim();
   if (!cleanId) return null;
-  const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(cleanId)}`);
+  let res = null;
+  try {
+    res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(cleanId)}`);
+  } catch {
+    if (!silent) pushToast("Room load failed", true);
+    return null;
+  }
   if (!res.ok) {
     if (!silent) pushToast(res.data?.error || "Room load failed", true);
     return null;
   }
+  const detailObj = {
+    room: res.data.room,
+    members: res.data.members || [],
+    messages: res.data.messages || [],
+    triggers: res.data.triggers || [],
+    activeChains: res.data.activeChains || [],
+  };
+  putRoomDetailCache(cleanId, detailObj);
   if (state.activeRoomId === cleanId) {
-    state.activeRoomDetail = {
-      room: res.data.room,
-      members: res.data.members || [],
-      messages: res.data.messages || [],
-      triggers: res.data.triggers || [],
-      activeChains: res.data.activeChains || [],
-    };
+    state.activeRoomDetail = detailObj;
     const idx = state.rooms.findIndex((r) => r.id === cleanId);
     if (idx >= 0 && res.data.room) state.rooms[idx] = res.data.room;
     else if (res.data.room) state.rooms.unshift(res.data.room);
@@ -10263,6 +10580,7 @@ async function loadRoomDetailById(roomId, { silent = false } = {}) {
     if (state.rightPanelOpen) patchRightPane();
     patchSessionListOnly({ force: true });
   }
+  schedulePersistBootSnapshot();
   return res.data;
 }
 
@@ -10283,6 +10601,13 @@ async function selectRoomById(roomId) {
   state.roomDeleteConfirmId = "";
   state.tabletDrawerOpen = false;
   state.mobileDetailOpen = true;
+  const cachedRoom = getRoomDetailCache(cleanId);
+  if (cachedRoom) {
+    state.activeRoomDetail = cachedRoom;
+    render();
+    await loadRoomDetailById(cleanId, { silent: true });
+    return;
+  }
   if (!state.activeRoomDetail || state.activeRoomDetail.room?.id !== cleanId) {
     const summary = state.rooms.find((r) => r.id === cleanId);
     state.activeRoomDetail = {
@@ -16334,6 +16659,68 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
   }
 }
 
+function patchShellRegionsAfterSWR({ syncHeaderMeta = true, timelineChanged = false, forceList = false } = {}) {
+  const shell = document.getElementById("cockpit-shell");
+  if (!shell) {
+    render({ skipHistorySync: true });
+    return;
+  }
+  if (syncHeaderMeta) {
+    const brandGroup = shell.querySelector(".topbar .brand-group");
+    if (brandGroup) {
+      const rawHost = String(state.serverName || "").trim();
+      let serverEl = brandGroup.querySelector(".server-name");
+      if (rawHost) {
+        const stripped = rawHost.replace(/^LocalMCP\s*\(([^)]+)\)$/i, "$1").trim() || rawHost;
+        const tip = state.deviceId ? `${rawHost} (${state.deviceId})` : rawHost;
+        if (!serverEl) {
+          serverEl = document.createElement("span");
+          serverEl.className = "server-name";
+          brandGroup.appendChild(serverEl);
+        }
+        serverEl.dataset.tip = tip;
+        const textVal = `· ${stripped}`;
+        if (serverEl.textContent !== textVal) serverEl.textContent = textVal;
+      } else if (serverEl) {
+        serverEl.remove();
+      }
+    }
+    const actionsEl = shell.querySelector(".topbar .topbar-actions");
+    if (actionsEl && state.capabilities?.agents && !actionsEl.querySelector(".desktop-only-create-btn")) {
+      const createBtn = document.createElement("button");
+      createBtn.type = "button";
+      createBtn.className = "btn btn-gold desktop-only-create-btn";
+      createBtn.dataset.action = "open-create";
+      createBtn.innerHTML = `${ICONS.plus}<span class="btn-label-desktop">${esc(UI_COPY.nav.newSession)}</span><span class="mobile-only-btn">${esc(UI_COPY.nav.newSessionShort)}</span>`;
+      const quickWrap = actionsEl.querySelector(".mobile-quick-add-wrap");
+      if (quickWrap) actionsEl.insertBefore(createBtn, quickWrap);
+      else actionsEl.prepend(createBtn);
+    }
+    const scopeSlot = document.getElementById("room-scope-slot");
+    if (scopeSlot) {
+      scopeSlot.innerHTML = renderRoomScopeBarMarkup({
+        scope: state.listScope,
+        roomCount: state.rooms.length,
+        copy: roomCopy(),
+        icons: ICONS,
+      });
+    }
+    patchDeviceSwitcherOnly();
+    patchMobileBottomNavOnly();
+  }
+  const detailPane = document.getElementById("detail-pane-region");
+  if (detailPane) {
+    const curTimelineSessionId = detailPane.querySelector(".timeline-inner")?.dataset.sessionId || "";
+    const needDetailReplace =
+      (state.activeDetail && curTimelineSessionId !== state.activeDetail.id) ||
+      (state.activeRoomDetail && !detailPane.querySelector("[data-room-timeline]"));
+    if (needDetailReplace) {
+      patchDetailPaneOnly({ skipHistorySync: true });
+    }
+  }
+  patchLiveRegions({ timelineChanged, forceList });
+}
+
 function renderCreateModelFieldsMarkup() {
   const eng = state.createEngine || "";
   if (!eng) return "";
@@ -16826,8 +17213,12 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
         render({ skipHistorySync: true });
       } else {
         patchDeviceSwitcherOnly();
+        if (state.mobileTab === "contacts") {
+          patchSessionListOnly({ force: true });
+        }
       }
     }
+    schedulePersistBootSnapshot();
     return true;
   } catch {
     if (!silent) pushToast(wbCopy().peers?.pairError || "Failed to load devices", true);
@@ -17195,10 +17586,15 @@ async function switchActiveDevice(nextDeviceId) {
   state.shellCompletions = null;
   state.createCwd = "";
   state.createEngine = "";
-  state.listLoading = true;
+  const targetSnap = readBootSnapshotSync(getSafeLocalStorage(), {
+    activeDeviceId: cleanId,
+    hostDeviceId: state.hostDeviceId,
+  });
+  const targetSnapHit = targetSnap ? applyBootSnapshotToState(targetSnap, { routeDeviceId: cleanId }) : false;
+  state.listLoading = !targetSnapHit;
 
   const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
-  if (targetMeta) {
+  if (targetMeta && !state.serverName) {
     state.serverName = targetMeta.alias || targetMeta.name || targetMeta.hostname || cleanId;
   }
   const nextPath = `/remote/chat/${encodeURIComponent(cleanId)}`;
@@ -17212,9 +17608,15 @@ async function switchActiveDevice(nextDeviceId) {
     pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", state.serverName));
   }
 
-  await loadCockpitData({ initial: true });
+  const loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
   state.listLoading = false;
-  render({ skipHistorySync: true });
+  if (loaded) {
+    patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: Boolean(state.activeDetail), forceList: true });
+    schedulePersistBootSnapshot({ immediate: true });
+  } else {
+    patchSessionListOnly({ force: true });
+    patchLoadingBarsOnly();
+  }
   startLiveTransport();
   if (state.rightPanelOpen) {
     void syncRightPanelForSession({ force: true, reloadFiles: true });
@@ -21027,10 +21429,12 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "logout") {
+    clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
     await apiFetch("/api/ui/logout", { method: "POST" });
     stopLiveTransport();
     abortOlderLoad();
     detailCache.clear();
+    roomDetailCache.clear();
     markdownHtmlCache.clear();
     state.optimisticMessagesBySession.clear();
     state.openedSessions.clear();

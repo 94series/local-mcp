@@ -161,8 +161,8 @@ html.dark {
 }
 
 html.is-native-insets {
-  --safe-area-top: 0px;
-  --safe-area-bottom: 0px;
+  --safe-area-top: var(--safe-top, 0px);
+  --safe-area-bottom: var(--safe-bottom, 0px);
 }
 
 *,
@@ -11044,7 +11044,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 /* =========================================================================
-   MOBILE 4-TAB BOTTOM NAV, 2-ROW SLIM HEADER, AVATAR CARDS & DURABLE ASK_USER
+   MOBILE 3-TAB BOTTOM NAV, 2-ROW SLIM HEADER, AVATAR CARDS & DURABLE ASK_USER
    ========================================================================= */
 
 .mobile-quick-add-wrap,
@@ -11687,12 +11687,17 @@ html:not(.dark) .wb-image-checker {
 .desktop-rail-dot,
 .mobile-tab-dot {
   position: absolute;
-  top: -1px;
-  right: -2px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  top: 0;
+  right: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
   background: var(--gold);
+  box-shadow: 0 0 0 1.5px var(--rail);
+}
+
+.desktop-left-rail .desktop-rail-dot {
+  box-shadow: 0 0 0 1.5px var(--elevated);
 }
 
 .detail-sub .desktop-only-rtt {
@@ -11746,19 +11751,21 @@ html:not(.dark) .wb-image-checker {
   }
 
   .cockpit-shell:not(.is-mobile-detail) .session-list {
-    padding-bottom: calc(64px + var(--safe-area-bottom));
+    padding-bottom: calc(76px + var(--safe-area-bottom));
+    scroll-padding-bottom: calc(76px + var(--safe-area-bottom));
   }
 
   .mobile-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
     z-index: 35;
     min-height: calc(54px + var(--safe-area-bottom));
-    padding: 4px 6px calc(4px + var(--safe-area-bottom));
+    padding: 4px 12px calc(6px + var(--safe-area-bottom));
     border-top: 1px solid var(--border);
     background: var(--rail);
   }
@@ -11779,8 +11786,9 @@ html:not(.dark) .wb-image-checker {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    padding: 4px 2px;
+    gap: 3px;
+    min-height: 44px;
+    padding: 4px 4px;
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
@@ -11800,8 +11808,15 @@ html:not(.dark) .wb-image-checker {
     height: 20px;
   }
 
+  .mobile-bottom-tab-icon svg {
+    width: 20px;
+    height: 20px;
+    stroke-width: 1.7;
+  }
+
   .mobile-bottom-tab-label {
     font-size: 13px;
+    font-weight: 500;
     line-height: 1.15;
     max-width: 100%;
     white-space: nowrap;

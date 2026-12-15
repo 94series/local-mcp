@@ -8,6 +8,7 @@
     root.classList.toggle("dark", isDark);
     root.dataset.themeMode = mode;
     root.style.colorScheme = isDark ? "dark" : "light";
+    root.style.backgroundColor = isDark ? "#111110" : "#f5f4f1";
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
       meta.setAttribute("content", isDark ? "#111110" : "#f5f4f1");
@@ -86,12 +87,22 @@
       bootParams.set("detailLimit", "15");
     }
     var bootUrl = "/api/ui/bootstrap?" + bootParams.toString();
+    var bootCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    if (bootCtrl) {
+      setTimeout(function () {
+        try {
+          bootCtrl.abort();
+        } catch {}
+      }, 8000);
+    }
     window.__lmcpEarlyBoot = {
       url: bootUrl,
       startedAt: Date.now(),
+      controller: bootCtrl,
       promise: fetch(bootUrl, {
         credentials: "same-origin",
         headers: { Accept: "application/json" },
+        signal: bootCtrl ? bootCtrl.signal : undefined,
       }),
     };
     var rightOpen = false;

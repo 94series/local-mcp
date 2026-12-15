@@ -164,7 +164,7 @@
       gap: 14px;
     }
     html.is-native-insets .main {
-      padding: 16px 14px 28px;
+      padding: 16px 14px calc(28px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px)));
     }
     .panel {
       background: var(--card);

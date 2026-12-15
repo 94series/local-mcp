@@ -217,6 +217,7 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
   assert.match(mainKt, /WindowInsetsCompat\.Type\.ime\(\)/);
   assert.match(mainKt, /insets\.isVisible\(WindowInsetsCompat\.Type\.ime\(\)\)/);
   assert.match(mainKt, /view\.setPadding\(sysBars\.left,\s*sysBars\.top,\s*sysBars\.right,\s*bottomPad\)/);
+  assert.match(mainKt, /safeBottomDp\s*=\s*if\s*\(imeVisible\)\s*0\s*else\s*ceil\(sysBars\.bottom\s*\/\s*density\)\.toInt\(\)/);
   assert.match(mainKt, /addOnLayoutChangeListener/);
   assert.match(mainKt, /requestApplyInsets\(rootContainer\)/);
   assert.match(mainKt, /WindowInsetsCompat\.CONSUMED/);
