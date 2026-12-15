@@ -154,4 +154,86 @@ test("buildPreviewChangelogNotes extracts categorized trilingual highlights and 
   const wf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "preview-release.yml"), "utf8");
   assert.ok(wf.includes("buildPreviewChangelogNotes"));
   assert.ok(wf.includes("preview-changelog.md"));
+  assert.ok(wf.includes("format-release-notes.mjs"));
+  assert.ok(wf.includes("--mode preview"));
+});
+
+test("buildPreviewReleaseNotesMarkdown renders language-neutral table without macOS ZIP and trilingual collapsible sections", async () => {
+  const { buildPreviewReleaseNotesMarkdown } = await import("../format-release-notes.mjs");
+  const sums = [
+    "526ef1ff465a342e29c32ee31120818eea8675b583b21329c8e05156becf0d9d  LocalMCP-android-preview.apk",
+    "d6404cbfc037159aecd2e5b3b7776483c9b5b3ee4790c8d96f09bbffbeb11e33  LocalMCP-preview-mac-arm64.dmg",
+    "1b73b41148227c1071c3fbb926d6dc2890f43f58769d5eae27a032585eaba07c  LocalMCP-preview-mac-arm64.zip",
+    "1c3069dd230ddfb116ac3b650ecb92be809486a9f5cf52453ea8a3c227727c0e  LocalMCP-preview-win-x64-portable.zip",
+    "2f6867464fc82159349fac60a9e03bb84314287771db487bac601ee72f0e8cf6  LocalMCP-preview-win-x64.msi",
+  ];
+  const commits = [
+    { sha: "ad191df", subject: "fix(ui): 根治后台轮询高频写盘与 WAL 暴涨问题" },
+    { sha: "c6ebce9", subject: "feat(mobile): 打通单中控一跳配对与全网设备透明转发" },
+  ];
+
+  const rollingMd = buildPreviewReleaseNotesMarkdown({
+    variant: "rolling",
+    tagName: "preview",
+    versionMeta: {
+      version: "0.3.0-beta.17",
+      stage: "beta",
+      archiveTag: "v0.3.0-beta.17",
+      targets: ["android", "win", "mac", "npm"],
+      sourceVersion: "0.2.10",
+      shortSha: "ad191df",
+      commitSha: "ad191df68b7d3659e20cf42d68ea16957f564ebe",
+      buildTime: "2026-12-15 15:18:53 UTC",
+    },
+    commits,
+    checksumLines: sums,
+    androidVersionCode: "30050",
+    runNumber: "98",
+    runUrl: "https://github.com/ssesweb/local-mcp/actions/runs/49574139661",
+  });
+
+  const beforeDetails = rollingMd.split("<details>")[0];
+  assert.ok(beforeDetails.includes("| **Android** | [**LocalMCP-android-preview.apk**]"));
+  assert.doesNotMatch(beforeDetails, /android-version\.json|manifest/i);
+  assert.ok(beforeDetails.includes("| **Windows x64 (MSI)** |"));
+  assert.ok(beforeDetails.includes("| **Windows x64 (Portable)** |"));
+  assert.ok(beforeDetails.includes("| **macOS Apple Silicon (DMG)** |"));
+  assert.ok(beforeDetails.includes("| **Linux / CLI (npm `@preview`)** |"));
+  assert.ok(beforeDetails.includes("| **Checksums** |"));
+  assert.doesNotMatch(beforeDetails, /macOS Apple Silicon \(ZIP\)|mac-arm64\.zip/i);
+
+  assert.ok(rollingMd.includes("<summary><b>English — Preview Notes & Changelog</b></summary>"));
+  assert.ok(rollingMd.includes("<summary><b>简体中文 — 预览版说明与更新内容</b></summary>"));
+  assert.ok(rollingMd.includes("<summary><b>日本語 — プレビュー版案内・更新内容</b></summary>"));
+  assert.ok(rollingMd.includes("滚动预览通道"));
+  assert.ok(rollingMd.includes("ローリングプレビューチャンネル"));
+  assert.ok(rollingMd.includes("**Fix(ui)**: 根治后台轮询高频写盘与 WAL 暴涨问题"));
+  assert.ok(rollingMd.includes("**修复(ui)**：根治后台轮询高频写盘与 WAL 暴涨问题"));
+  assert.ok(rollingMd.includes("**修正(ui)**：根治后台轮询高频写盘与 WAL 暴涨问题"));
+  assert.ok(rollingMd.includes("1b73b41148227c1071c3fbb926d6dc2890f43f58769d5eae27a032585eaba07c  LocalMCP-preview-mac-arm64.zip"));
+
+  const partialArchiveMd = buildPreviewReleaseNotesMarkdown({
+    variant: "archive",
+    tagName: "v0.3.0-beta.18",
+    versionMeta: {
+      version: "0.3.0-beta.18",
+      stage: "beta",
+      archiveTag: "v0.3.0-beta.18",
+      targets: ["win"],
+      sourceVersion: "0.2.10",
+      shortSha: "1234567",
+      notesI18n: {
+        en: ["[Fix] Fixed Windows installer edge case (1234567)"],
+        zh: ["[修复] 修复 Windows 安装包边界场景 (1234567)"],
+        ja: ["[修正] Windows インストーラーの境界ケースを修正 (1234567)"],
+      },
+    },
+    checksumLines: ["2f6867464fc82159349fac60a9e03bb84314287771db487bac601ee72f0e8cf6  LocalMCP-0.3.0-beta.18-win-x64.msi"],
+  });
+  const partialTable = partialArchiveMd.split("<details>")[0];
+  assert.ok(partialTable.includes("LocalMCP-0.3.0-beta.18-win-x64.msi"));
+  assert.doesNotMatch(partialTable, /mac-arm64|android\.apk|localmcp-cli/i);
+  assert.ok(partialArchiveMd.includes("**Fix**: Fixed Windows installer edge case"));
+  assert.ok(partialArchiveMd.includes("**修复**：修复 Windows 安装包边界场景"));
+  assert.ok(partialArchiveMd.includes("**修正**：Windows インストーラーの境界ケースを修正"));
 });

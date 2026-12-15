@@ -993,6 +993,7 @@ jobs:
               prevTag,
               repoUrl: process.env.REPO_URL,
             });
+            fs.writeFileSync("preview-commits.json", JSON.stringify(commits, null, 2) + "\n", "utf8");
             fs.writeFileSync("preview-changelog.md", changelog.markdown, "utf8");
 
             const archiveDownloads = {
@@ -1077,52 +1078,24 @@ jobs:
             fs.writeFileSync("publish-assets/preview-version.json", JSON.stringify(rollingManifest, null, 2) + "\n", "utf8");
           '
 
+          ANDROID_CODE_ARG=""
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            ANDROID_CODE_ARG="${ANDROID_VERSION_CODE}"
+          fi
+
           # 5. Publish immutable archive GitHub Pre-release (v<ver>) BEFORE updating rolling preview pointer
-          {
-            echo "> **SemVer 2.0 Phased Pre-release (\`${ARCHIVE_TAG}\`)** — Immutable archive build for the \`${PRERELEASE_STAGE}\` stage (targets: \`${TARGETS}\`). Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`)."
-            echo ""
-            echo "### Build Metadata"
-            echo ""
-            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`, targets: \`${TARGETS}\`)"
-            if [ "${RUN_ANDROID}" = "true" ]; then
-              echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
-            fi
-            echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
-            echo "- **Build Time**: \`${BUILD_TIME}\`"
-            echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
-            echo ""
-            echo "### What's Changed"
-            echo ""
-            cat preview-changelog.md
-            echo ""
-            echo "### Downloads (Built Targets)"
-            echo ""
-            echo "| Platform | Artifact / Command |"
-            echo "| :--- | :--- |"
-            if [ "${RUN_ANDROID}" = "true" ]; then
-              echo "| **Android** | [\`LocalMCP-${PREVIEW_VERSION}-android.apk\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk) ([manifest](${ARCHIVE_DL_BASE}/android-version.json)) |"
-            fi
-            if [ "${RUN_WIN}" = "true" ]; then
-              echo "| **Windows x64 (MSI)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64.msi\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64.msi) |"
-              echo "| **Windows x64 (Portable)** | [\`LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip) |"
-            fi
-            if [ "${RUN_MAC}" = "true" ]; then
-              echo "| **macOS Apple Silicon (DMG)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg) |"
-              echo "| **macOS Apple Silicon (ZIP)** | [\`LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip\`](${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip) |"
-            fi
-            if [ "${RUN_NPM}" = "true" ]; then
-              echo "| **Linux / CLI (npm \`@preview\`)** | \`npx localmcp-cli@${PREVIEW_VERSION}\` / \`npx localmcp-cli@preview\` |"
-            fi
-            echo "| **Checksums** | [\`SHA256SUMS.txt\`](${ARCHIVE_DL_BASE}/SHA256SUMS.txt) |"
-            echo ""
-            echo "<details>"
-            echo "<summary><b>SHA-256 Checksums (SHA256SUMS.txt)</b></summary>"
-            echo ""
-            echo '```text'
-            cat archive-assets/SHA256SUMS.txt
-            echo '```'
-            echo "</details>"
-          } > archive-release-notes.md
+          node scripts/format-release-notes.mjs \
+            --mode preview \
+            --variant archive \
+            --tag "${ARCHIVE_TAG}" \
+            --version-json "archive-assets/preview-version.json" \
+            --sums "archive-assets/SHA256SUMS.txt" \
+            --commits-file "preview-commits.json" \
+            --android-version-code "${ANDROID_CODE_ARG}" \
+            --run-number "${GITHUB_RUN_NUMBER}" \
+            --run-url "${RUN_URL}" \
+            --repo-url "${REPO_URL}" \
+            --out "archive-release-notes.md"
 
           if gh release view "${ARCHIVE_TAG}" >/dev/null 2>&1; then
             gh release upload "${ARCHIVE_TAG}" archive-assets/* --clobber
@@ -1149,50 +1122,24 @@ jobs:
           git tag -f preview "${GITHUB_SHA}"
           git push origin --force "refs/tags/preview:refs/tags/preview"
 
-          {
-            echo "> **Rolling Preview Channel** — Fixed entry pointer to the latest phased prerelease ([\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG}), targets: \`${TARGETS}\`). Untouched platforms retain their latest valid preview artifacts. Does **not** affect stable \`latest\` (\`v${SOURCE_VERSION}\`) downloads or stable auto-updates."
-            echo ""
-            echo "### Build Metadata"
-            echo ""
-            echo "- **Preview Version**: \`${PREVIEW_VERSION}\` (stage: \`${PRERELEASE_STAGE}\`, targets: \`${TARGETS}\`, archive: [\`${ARCHIVE_TAG}\`](${REPO_URL}/releases/tag/${ARCHIVE_TAG}))"
-            if [ "${RUN_ANDROID}" = "true" ]; then
-              echo "- **Android versionCode**: \`${ANDROID_VERSION_CODE}\`"
-            fi
-            echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
-            echo "- **Build Time**: \`${BUILD_TIME}\`"
-            echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
-            echo ""
-            echo "### What's Changed"
-            echo ""
-            cat preview-changelog.md
-            echo ""
-            echo "### Downloads (Rolling Preview Entry)"
-            echo ""
-            echo "| Platform | Artifact / Command |"
-            echo "| :--- | :--- |"
-            echo "| **Android** | [\`LocalMCP-android-preview.apk\`](${DL_BASE}/LocalMCP-android-preview.apk) ([manifest](${DL_BASE}/android-version.json)) |"
-            echo "| **Windows x64 (MSI)** | [\`LocalMCP-preview-win-x64.msi\`](${DL_BASE}/LocalMCP-preview-win-x64.msi) |"
-            echo "| **Windows x64 (Portable)** | [\`LocalMCP-preview-win-x64-portable.zip\`](${DL_BASE}/LocalMCP-preview-win-x64-portable.zip) |"
-            echo "| **macOS Apple Silicon (DMG)** | [\`LocalMCP-preview-mac-arm64.dmg\`](${DL_BASE}/LocalMCP-preview-mac-arm64.dmg) |"
-            echo "| **macOS Apple Silicon (ZIP)** | [\`LocalMCP-preview-mac-arm64.zip\`](${DL_BASE}/LocalMCP-preview-mac-arm64.zip) |"
-            echo "| **Linux / CLI (npm \`@preview\`)** | \`npx localmcp-cli@preview\` / \`npm i -g localmcp-cli@preview\` |"
-            echo "| **Checksums** | [\`SHA256SUMS-preview.txt\`](${DL_BASE}/SHA256SUMS-preview.txt) |"
-            echo ""
-            echo "### Linux / Cross-Platform CLI Quick Start"
-            echo ""
-            echo '```bash'
-            echo "npx localmcp-cli@preview --version"
-            echo "npm i -g localmcp-cli@preview"
-            echo '```'
-            echo ""
-            echo "<details>"
-            echo "<summary><b>SHA-256 Checksums (SHA256SUMS-preview.txt)</b></summary>"
-            echo ""
-            echo '```text'
-            cat publish-assets/SHA256SUMS-preview.txt
-            echo '```'
-            echo "</details>"
-          } > preview-release-notes.md
+          node scripts/format-release-notes.mjs \
+            --mode preview \
+            --variant rolling \
+            --tag "preview" \
+            --version-json "publish-assets/preview-version.json" \
+            --sums "publish-assets/SHA256SUMS-preview.txt" \
+            --commits-file "preview-commits.json" \
+            --android-version-code "${ANDROID_CODE_ARG}" \
+            --run-number "${GITHUB_RUN_NUMBER}" \
+            --run-url "${RUN_URL}" \
+            --repo-url "${REPO_URL}" \
+            --out "preview-release-notes.md"
+
+          grep -Fq "npx localmcp-cli@preview" preview-release-notes.md
+          if grep -Fq "macOS Apple Silicon (ZIP)" preview-release-notes.md || grep -Fq "macOS Apple Silicon (ZIP)" archive-release-notes.md; then
+            echo "Safety check failed: macOS Apple Silicon (ZIP) must stay hidden from human release download tables" >&2
+            exit 1
+          fi
 
           if gh release view preview >/dev/null 2>&1; then
             gh release upload preview publish-assets/* --clobber
