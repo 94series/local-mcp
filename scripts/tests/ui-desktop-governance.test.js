@@ -2686,7 +2686,8 @@ test("Desktop dual-row tunnel shelf full-page pagination, compound CF domain row
   assert.match(appSrc, /Math\.floor\(tIdx \/ TUNNEL_SHELF_VISIBLE\)/);
   assert.match(appSrc, /Math\.floor\(fIdx \/ TUNNEL_SHELF_VISIBLE\)/);
   assert.match(appSrc, /Math\.ceil\(shelfItems\.length \/ TUNNEL_SHELF_VISIBLE\)/);
-  assert.match(appSrc, /canPage\s*\?\s*"grid grid-cols-\[repeat\(3,minmax\(0,1fr\)\)_32px\]"\s*:\s*"grid grid-cols-3"/s);
+  assert.match(appSrc, /showPagerRail\s*\?\s*"grid grid-cols-\[repeat\(3,minmax\(0,1fr\)\)_32px\]"\s*:\s*"grid grid-cols-3"/s);
+  assert.match(appSrc, /disabled=\{!canPage\}[\s\S]*?cursor-not-allowed/);
   assert.match(appSrc, /data-shelf-empty=\{shelf\.key\}/);
 
   const cfRowMatch = appSrc.match(/data-cf-prefix-row="true"[\s\S]*?data-cf-switch-btn="true"/);
@@ -2711,7 +2712,7 @@ test("Desktop dual-row tunnel shelf full-page pagination, compound CF domain row
   assert.match(mainSrc, /this\.runtime\.on\("tunnel-conflict-downgrade"[\s\S]*?this\.sendInAppToast\(/);
 });
 
-test("Desktop Playwright trilingual (zh/en/ja) tunnel shelf pagination, zero fake arrow, and untruncated CF domain", async (t) => {
+test("Desktop Playwright trilingual (zh/en/ja) tunnel shelf pagination, aligned disabled pager rail, and untruncated CF domain", async (t) => {
   const distDir = path.join(root, "desktop", "renderer-dist");
   if (!existsSync(path.join(distDir, "index.html"))) {
     t.skip("desktop/renderer-dist is not built");
@@ -2929,8 +2930,13 @@ with sync_playwright() as p:
                     clippedTexts.push(el.textContent.trim());
                 }
             }
+            const tempRects = Array.from(tempShelf.querySelectorAll('[data-shelf-card]')).map(el => el.getBoundingClientRect());
             const fixedRects = Array.from(fixedShelf.querySelectorAll('[data-shelf-card]')).map(el => el.getBoundingClientRect());
-            const fixedGridFill = fixedRects.length === 3 ? (fixedRects[2].right - fixedRects[0].left) : 0;
+            const fixedPager = document.querySelector('[data-shelf-pager="fixed"]');
+            const fixedPagerRect = fixedPager ? fixedPager.getBoundingClientRect() : null;
+            const colAligned = tempRects.length === 3 && fixedRects.length === 3 && tempRects.every((r, i) => (
+                Math.abs(r.left - fixedRects[i].left) <= 1 && Math.abs(r.right - fixedRects[i].right) <= 1
+            ));
             return {
                 popW: popRect.width,
                 tempPageText: document.querySelector('[data-shelf-page-indicator="temp"]')?.textContent?.trim(),
@@ -2938,7 +2944,10 @@ with sync_playwright() as p:
                 tempEmpty: tempShelf.querySelectorAll('[data-shelf-empty]').length,
                 fixedCards,
                 fixedPagerCount: document.querySelectorAll('[data-shelf-pager="fixed"]').length,
-                fixedGridFill,
+                fixedPagerDisabled: Boolean(fixedPager?.disabled),
+                fixedPagerCursor: fixedPager ? getComputedStyle(fixedPager).cursor : "",
+                fixedPagerW: fixedPagerRect ? fixedPagerRect.width : 0,
+                colAligned,
                 clippedTexts,
             };
         }""")
@@ -2947,8 +2956,10 @@ with sync_playwright() as p:
         assert p1["tempCards"] == ["auto", "cloudflare_quick", "tunnl_gg"], f"{lang_code}: Temp page 1 cards mismatch: {p1}"
         assert p1["tempEmpty"] == 0, f"{lang_code}: Page 1 should have 0 empty slots: {p1}"
         assert p1["fixedCards"] == ["cloudflare_auth", "tailscale_funnel", "frp_custom"], f"{lang_code}: Fixed cards mismatch: {p1}"
-        assert p1["fixedPagerCount"] == 0, f"{lang_code}: Fixed row must NOT render fake pager arrow: {p1}"
-        assert p1["fixedGridFill"] >= 538, f"{lang_code}: Fixed 3 cards should fill full 544px row: {p1}"
+        assert p1["fixedPagerCount"] == 1 and p1["fixedPagerDisabled"], f"{lang_code}: Fixed row must render disabled pager rail for column alignment: {p1}"
+        assert p1["fixedPagerCursor"] == "not-allowed", f"{lang_code}: Fixed pager cursor should be not-allowed: {p1}"
+        assert abs(p1["fixedPagerW"] - 32) <= 1, f"{lang_code}: Fixed pager width != 32px: {p1}"
+        assert p1["colAligned"], f"{lang_code}: Temp and fixed 3-card columns must align: {p1}"
         assert len(p1["clippedTexts"]) == 0, f"{lang_code}: Truncated card text in 3-col shelf: {p1['clippedTexts']}"
 
         # 3. Click page next -> page 2/2 shows ONLY localhost_run + 2 empty grid slots (no repeated cards!)

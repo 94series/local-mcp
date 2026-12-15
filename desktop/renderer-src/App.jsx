@@ -4124,66 +4124,71 @@ export default function App() {
                               sideOffset={8}
                               className="w-[544px] overflow-hidden p-0"
                             >
-                              {[
-                                {
-                                  key: "temp",
-                                  label: dCopy.connect.tempShelfLabel,
-                                  ids: TEMP_TUNNEL_PROVIDER_IDS,
-                                  page: tempShelfPage,
-                                  setPage: setTempShelfPage,
-                                },
-                                {
-                                  key: "fixed",
-                                  label: dCopy.connect.fixedShelfLabel,
-                                  ids: FIXED_TUNNEL_PROVIDER_IDS,
-                                  page: fixedShelfPage,
-                                  setPage: setFixedShelfPage,
-                                },
-                              ].map((shelf, shelfIdx) => {
-                                const shelfItems = shelf.ids
-                                  .map((id) => tunnelProviders.find((item) => item.id === id))
-                                  .filter(Boolean);
-                                const pageCount = Math.max(1, Math.ceil(shelfItems.length / TUNNEL_SHELF_VISIBLE));
-                                const safePage = Math.max(0, Math.min(pageCount - 1, shelf.page));
-                                const startIdx = safePage * TUNNEL_SHELF_VISIBLE;
-                                const visibleItems = shelfItems.slice(
-                                  startIdx,
-                                  startIdx + TUNNEL_SHELF_VISIBLE
-                                );
-                                const emptySlots = Math.max(0, TUNNEL_SHELF_VISIBLE - visibleItems.length);
-                                const canPage = pageCount > 1;
-                                const isAtEnd = safePage >= pageCount - 1;
-                                const cyclePage = () => {
-                                  if (!canPage) return;
-                                  shelf.setPage((prev) => (prev >= pageCount - 1 ? 0 : prev + 1));
-                                };
-                                return (
-                                  <div
-                                    key={shelf.key}
-                                    data-tunnel-shelf={shelf.key}
-                                    className={shelfIdx > 0 ? "border-t border-border" : ""}
-                                  >
-                                    <div className="hg-hatch flex items-center justify-between border-b border-border px-3.5 py-1.5 text-[13px]">
-                                      <span className="font-mono font-medium text-muted-foreground">
-                                        {shelf.label}
-                                      </span>
-                                      {canPage && (
-                                        <span
-                                          data-shelf-page-indicator={shelf.key}
-                                          className="font-mono text-[13px] tabular-nums text-muted-foreground"
-                                        >
-                                          {safePage + 1}/{pageCount}
-                                        </span>
-                                      )}
-                                    </div>
+                              {(() => {
+                                const shelves = [
+                                  {
+                                    key: "temp",
+                                    label: dCopy.connect.tempShelfLabel,
+                                    ids: TEMP_TUNNEL_PROVIDER_IDS,
+                                    page: tempShelfPage,
+                                    setPage: setTempShelfPage,
+                                  },
+                                  {
+                                    key: "fixed",
+                                    label: dCopy.connect.fixedShelfLabel,
+                                    ids: FIXED_TUNNEL_PROVIDER_IDS,
+                                    page: fixedShelfPage,
+                                    setPage: setFixedShelfPage,
+                                  },
+                                ].map((shelf) => {
+                                  const shelfItems = shelf.ids
+                                    .map((id) => tunnelProviders.find((item) => item.id === id))
+                                    .filter(Boolean);
+                                  const pageCount = Math.max(1, Math.ceil(shelfItems.length / TUNNEL_SHELF_VISIBLE));
+                                  return { ...shelf, shelfItems, pageCount, canPage: pageCount > 1 };
+                                });
+                                const showPagerRail = shelves.some((s) => s.canPage);
+                                return shelves.map((shelf, shelfIdx) => {
+                                  const { shelfItems, pageCount, canPage } = shelf;
+                                  const safePage = Math.max(0, Math.min(pageCount - 1, shelf.page));
+                                  const startIdx = safePage * TUNNEL_SHELF_VISIBLE;
+                                  const visibleItems = shelfItems.slice(
+                                    startIdx,
+                                    startIdx + TUNNEL_SHELF_VISIBLE
+                                  );
+                                  const emptySlots = Math.max(0, TUNNEL_SHELF_VISIBLE - visibleItems.length);
+                                  const isAtEnd = safePage >= pageCount - 1;
+                                  const cyclePage = () => {
+                                    if (!canPage) return;
+                                    shelf.setPage((prev) => (prev >= pageCount - 1 ? 0 : prev + 1));
+                                  };
+                                  return (
                                     <div
-                                      className={
-                                        canPage
-                                          ? "grid grid-cols-[repeat(3,minmax(0,1fr))_32px]"
-                                          : "grid grid-cols-3"
-                                      }
-                                      onWheel={(e) => {
-                                        if (!canPage) return;
+                                      key={shelf.key}
+                                      data-tunnel-shelf={shelf.key}
+                                      className={shelfIdx > 0 ? "border-t border-border" : ""}
+                                    >
+                                      <div className="hg-hatch flex items-center justify-between border-b border-border px-3.5 py-1.5 text-[13px]">
+                                        <span className="font-mono font-medium text-muted-foreground">
+                                          {shelf.label}
+                                        </span>
+                                        {canPage && (
+                                          <span
+                                            data-shelf-page-indicator={shelf.key}
+                                            className="font-mono text-[13px] tabular-nums text-muted-foreground"
+                                          >
+                                            {safePage + 1}/{pageCount}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div
+                                        className={
+                                          showPagerRail
+                                            ? "grid grid-cols-[repeat(3,minmax(0,1fr))_32px]"
+                                            : "grid grid-cols-3"
+                                        }
+                                        onWheel={(e) => {
+                                          if (!canPage) return;
                                         const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
                                         if (Math.abs(delta) < 6) return;
                                         e.preventDefault();
@@ -4255,16 +4260,35 @@ export default function App() {
                                           className="hg-hatch border-l border-border bg-muted/10 opacity-45 pointer-events-none select-none"
                                         />
                                       ))}
-                                      {canPage && (
+                                      {showPagerRail && (
                                         <button
                                           type="button"
+                                          disabled={!canPage}
+                                          aria-disabled={!canPage}
                                           data-shelf-pager={shelf.key}
-                                          aria-label={isAtEnd ? dCopy.connect.shelfPrevPage : dCopy.connect.shelfNextPage}
-                                          title={isAtEnd ? dCopy.connect.shelfPrevPage : dCopy.connect.shelfNextPage}
-                                          onClick={cyclePage}
-                                          className="flex cursor-pointer flex-col items-center justify-center gap-1.5 border-l border-border bg-muted/25 text-muted-foreground transition-colors outline-none hover:bg-muted/70 hover:text-foreground"
+                                          data-shelf-pager-disabled={canPage ? "false" : "true"}
+                                          aria-label={
+                                            canPage
+                                              ? isAtEnd
+                                                ? dCopy.connect.shelfPrevPage
+                                                : dCopy.connect.shelfNextPage
+                                              : undefined
+                                          }
+                                          title={
+                                            canPage
+                                              ? isAtEnd
+                                                ? dCopy.connect.shelfPrevPage
+                                                : dCopy.connect.shelfNextPage
+                                              : undefined
+                                          }
+                                          onClick={canPage ? cyclePage : undefined}
+                                          className={`flex flex-col items-center justify-center gap-1.5 border-l border-border outline-none ${
+                                            canPage
+                                              ? "cursor-pointer bg-muted/25 text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+                                              : "cursor-not-allowed bg-muted/15 text-muted-foreground/35"
+                                          }`}
                                         >
-                                          {isAtEnd ? (
+                                          {canPage && isAtEnd ? (
                                             <ChevronLeft
                                               size={ICON_SIZE.sm}
                                               strokeWidth={ICON_STROKE}
@@ -4282,9 +4306,11 @@ export default function App() {
                                               <span
                                                 key={dotIdx}
                                                 className={`size-1 rounded-full ${
-                                                  dotIdx === safePage
-                                                    ? "bg-[#e0ac42] dark:bg-[#dfb053]"
-                                                    : "bg-muted-foreground/35"
+                                                  !canPage
+                                                    ? "bg-muted-foreground/30"
+                                                    : dotIdx === safePage
+                                                      ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                                                      : "bg-muted-foreground/35"
                                                 }`}
                                               />
                                             ))}
@@ -4294,7 +4320,8 @@ export default function App() {
                                     </div>
                                   </div>
                                 );
-                              })}
+                              });
+                            })()}
                             </PopoverContent>
                           </Popover>
                         )}
