@@ -20,6 +20,7 @@ import { computeWebSocketAccept } from "../../src/core/ws-server.js";
 import {
   buildPeerDeviceDescription,
   classifyToolPermission,
+  createHttpPeerTransportAdapter,
   createPeerMcpGateway,
   isUiRequestAllowedInReadonly,
   parseAgentTargetDevicePrefix,
@@ -1457,4 +1458,58 @@ test("dual isolated real server.js instances auto-connect via directional direct
     }),
     /WS upgrade failed: HTTP\/1\.1 (401|403)/
   );
+});
+
+test("HTTP peer transport adapter fails over idempotent readonly calls from dead primary endpoint to healthy fallback endpoint", async (t) => {
+  const deadSrv = createHttpServer();
+  await new Promise((r) => deadSrv.listen(0, "127.0.0.1", r));
+  const deadPort = deadSrv.address().port;
+  await new Promise((r) => deadSrv.close(r));
+
+  let fallbackHits = 0;
+  const fallbackSrv = createHttpServer(async (req, res) => {
+    if (req.url === "/api/peers/inbound/mcp" && req.method === "POST") {
+      fallbackHits += 1;
+      let raw = "";
+      for await (const chunk of req) raw += chunk.toString("utf8");
+      const parsed = JSON.parse(raw || "{}");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: parsed.id,
+          result: { ok: true, fallback: true, tool: parsed?.params?.name },
+        })
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => fallbackSrv.listen(0, "127.0.0.1", r));
+  const fallbackPort = fallbackSrv.address().port;
+  t.after(async () => {
+    await new Promise((r) => fallbackSrv.close(r));
+  });
+
+  const adapter = createHttpPeerTransportAdapter({ selfDeviceId: "win_self", defaultTimeoutMs: 2000 });
+  const peer = {
+    deviceId: "mac_fallback",
+    outboundToken: "lmcp_pt_test_fallback",
+    endpoints: {
+      publicHttpUrl: `http://127.0.0.1:${deadPort}`,
+      lanAddresses: [{ ip: "127.0.0.1", port: fallbackPort }],
+    },
+  };
+
+  const readRes = await adapter.callTool(peer, { name: "computer_status", arguments: {} });
+  assert.equal(readRes.ok, true);
+  assert.equal(readRes.fallback, true);
+  assert.equal(readRes.tool, "computer_status");
+  assert.equal(fallbackHits, 1);
+
+  await assert.rejects(
+    adapter.callTool(peer, { name: "run_command", arguments: { command: "echo hi" } }),
+    (err) => err && (err.code === "PEER_OFFLINE" || /fetch failed|ECONNREFUSED/i.test(err.message))
+  );
+  assert.equal(fallbackHits, 1, "Mutating tool must not blindly retry on alternate endpoint");
 });

@@ -529,7 +529,16 @@ function normalizeHttpEndpointUrl(rawVal) {
   }
 }
 
-function buildPeerEndpointBase(peer) {
+function listPeerEndpointBases(peer) {
+  const bases = [];
+  const seen = new Set();
+  const pushBase = (raw) => {
+    const normalized = normalizeHttpEndpointUrl(raw);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      bases.push(normalized);
+    }
+  };
   const directCandidates = [
     peer?.url,
     peer?.baseUrl,
@@ -540,8 +549,7 @@ function buildPeerEndpointBase(peer) {
     peer?.endpoints?.publicWsUrl,
   ];
   for (const item of directCandidates) {
-    const normalized = normalizeHttpEndpointUrl(item);
-    if (normalized) return normalized;
+    pushBase(item);
   }
   const lanList = Array.isArray(peer?.endpoints?.lanAddresses) ? peer.endpoints.lanAddresses : [];
   for (const entry of lanList) {
@@ -551,8 +559,7 @@ function buildPeerEndpointBase(peer) {
         : entry && entry.ip && Number(entry.port) > 0
           ? `${entry.ip}:${Number(entry.port)}`
           : "";
-    const normalized = normalizeHttpEndpointUrl(addrStr);
-    if (normalized) return normalized;
+    pushBase(addrStr);
   }
   const v6List = Array.isArray(peer?.endpoints?.ipv6Addresses) ? peer.endpoints.ipv6Addresses : [];
   for (const entry of v6List) {
@@ -562,10 +569,49 @@ function buildPeerEndpointBase(peer) {
         : entry && entry.ip && Number(entry.port) > 0
           ? `[${entry.ip.replace(/^\[|\]$/g, "")}]:${Number(entry.port)}`
           : "";
-    const normalized = normalizeHttpEndpointUrl(addrStr);
-    if (normalized) return normalized;
+    pushBase(addrStr);
   }
-  return "";
+  return bases;
+}
+
+function buildPeerEndpointBase(peer) {
+  return listPeerEndpointBases(peer)[0] || "";
+}
+
+function isIdempotentToolCall(toolName, args = {}) {
+  const clean = String(toolName || "").trim();
+  if (!clean) return false;
+  if (clean === "ping") return true;
+  return Boolean(classifyToolPermission(clean, args)?.allowedInReadonly);
+}
+
+function isTransientTransportError(err) {
+  if (!err) return false;
+  const code = String(err.code || err.cause?.code || "").toUpperCase();
+  if (
+    code === "PEER_OFFLINE" ||
+    code === "PEER_TIMEOUT" ||
+    code === "PEER_RECONNECTING" ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "ETIMEDOUT" ||
+    code === "EPIPE" ||
+    code === "UND_ERR_CONNECT_TIMEOUT" ||
+    code === "UND_ERR_SOCKET"
+  ) {
+    return true;
+  }
+  const status = Number(err.statusCode || 0);
+  if (status === 502 || status === 503 || status === 504) return true;
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    msg.includes("peer link closed") ||
+    msg.includes("failed to send rpc") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("econnrefused") ||
+    msg.includes("fetch failed")
+  );
 }
 
 function isLocalOrLanHttpUrl(rawUrl) {
@@ -618,13 +664,7 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
     return () => activeProxies.delete(fn);
   }
 
-  async function callTool(peer, { name, arguments: args, caller = null, timeoutMs = defaultTimeoutMs } = {}) {
-    const base = buildPeerEndpointBase(peer);
-    if (!base) {
-      const err = new Error(`No reachable endpoint configured for peer '${peer?.deviceId || ""}'.`);
-      err.code = "PEER_NO_ENDPOINT";
-      throw err;
-    }
+  async function callToolAtBase(base, peer, { name, arguments: args, caller = null, timeoutMs = defaultTimeoutMs } = {}) {
     const endpoint = `${base}/api/peers/inbound/mcp`;
     const body = JSON.stringify({
       jsonrpc: "2.0",
@@ -674,7 +714,12 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
         timeoutErr.code = "PEER_TIMEOUT";
         throw timeoutErr;
       }
-      if (err?.cause?.code === "ECONNREFUSED" || err?.cause?.code === "ECONNRESET" || err?.code === "ECONNREFUSED") {
+      if (
+        err?.cause?.code === "ECONNREFUSED" ||
+        err?.cause?.code === "ECONNRESET" ||
+        err?.cause?.code === "ETIMEDOUT" ||
+        err?.code === "ECONNREFUSED"
+      ) {
         const offErr = new Error(err.message || "Peer connection refused.");
         offErr.code = "PEER_OFFLINE";
         throw offErr;
@@ -683,6 +728,29 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function callTool(peer, { name, arguments: args, caller = null, timeoutMs = defaultTimeoutMs } = {}) {
+    const bases = listPeerEndpointBases(peer);
+    if (bases.length === 0) {
+      const err = new Error(`No reachable endpoint configured for peer '${peer?.deviceId || ""}'.`);
+      err.code = "PEER_NO_ENDPOINT";
+      throw err;
+    }
+    const allowFailoverRetry = bases.length > 1 && isIdempotentToolCall(name, args);
+    let lastErr = null;
+    const maxAttempts = allowFailoverRetry ? Math.min(bases.length, 3) : 1;
+    for (let i = 0; i < maxAttempts; i += 1) {
+      try {
+        return await callToolAtBase(bases[i], peer, { name, arguments: args, caller, timeoutMs });
+      } catch (err) {
+        lastErr = err;
+        if (!allowFailoverRetry || !isTransientTransportError(err) || i + 1 >= maxAttempts) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr;
   }
 
   async function proxyHttp(peer, { req, res, subPath, queryString = "", bodyBuffer = null, timeoutMs = DEFAULT_HTTP_PROXY_TIMEOUT_MS }) {
@@ -1502,17 +1570,28 @@ export function createPeerMcpGateway({
             offErr.code = live.status === "reconnecting" ? "PEER_RECONNECTING" : "PEER_OFFLINE";
             throw offErr;
           }
-          const rpcRes = await t.sendRpc(
-            peer.deviceId,
-            {
-              jsonrpc: "2.0",
-              id: `peer_${randomBytes(6).toString("hex")}`,
-              method: "tools/call",
-              params: { name, arguments: args, ...(caller ? { _meta: { caller } } : {}) },
-            },
-            timeoutMs
-          );
-          return rpcRes?.result !== undefined ? rpcRes.result : rpcRes;
+          const rpcPayload = {
+            jsonrpc: "2.0",
+            id: `peer_${randomBytes(6).toString("hex")}`,
+            method: "tools/call",
+            params: { name, arguments: args, ...(caller ? { _meta: { caller } } : {}) },
+          };
+          try {
+            const rpcRes = await t.sendRpc(peer.deviceId, rpcPayload, timeoutMs);
+            return rpcRes?.result !== undefined ? rpcRes.result : rpcRes;
+          } catch (err) {
+            if (isIdempotentToolCall(name, args) && isTransientTransportError(err)) {
+              const afterState = getTransportPeerState(peer.deviceId);
+              if (afterState?.connected) {
+                const retryRes = await t.sendRpc(peer.deviceId, { ...rpcPayload, id: `peer_${randomBytes(6).toString("hex")}` }, timeoutMs);
+                return retryRes?.result !== undefined ? retryRes.result : retryRes;
+              }
+              if (hasHttpFallback) {
+                return httpFallbackTransport.callTool(rawPeer, { name, arguments: args, caller, timeoutMs });
+              }
+            }
+            throw err;
+          }
         }
       }
       if (typeof t.request === "function") {

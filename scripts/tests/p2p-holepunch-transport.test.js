@@ -1067,3 +1067,255 @@ test("src/server.js exposes /api/peers/ws upgrade endpoint and drops unauthorize
   });
   assert.equal(ws.closed, true);
 });
+
+test("half-open zombie socket is detected by active heartbeat, proactively destroyed, and auto-reconnected", async (t) => {
+  const token = "lmcp_pt_zombie_heartbeat_" + "a".repeat(32);
+  const hubId = "mac_hb_hub";
+  const spokeId = "win_hb_spoke";
+
+  const hub = new PeerTransportManager({
+    localDeviceId: hubId,
+    directHost: "127.0.0.1",
+    directPort: 0,
+    udpPort: 0,
+    lanDiscoveryPort: 0,
+    enableIpv6: false,
+    enableUdpPunch: false,
+    enableLanDiscovery: false,
+    heartbeatIntervalMs: 0,
+    wsKeepaliveMs: 0,
+  });
+  const spoke = new PeerTransportManager({
+    localDeviceId: spokeId,
+    directHost: "127.0.0.1",
+    directPort: 0,
+    udpPort: 0,
+    lanDiscoveryPort: 0,
+    enableIpv6: false,
+    enableUdpPunch: false,
+    enableLanDiscovery: false,
+    heartbeatIntervalMs: 120,
+    heartbeatTimeoutMs: 220,
+    heartbeatMaxMissed: 2,
+    backoffScheduleMs: [60, 120, 250],
+    wsKeepaliveMs: 0,
+  });
+  t.after(async () => {
+    await spoke.close();
+    await hub.close();
+  });
+
+  const hubEp = await hub.start();
+  await spoke.start();
+
+  hub.onRpc(async () => ({ ok: true }));
+  hub.upsertPeer({ deviceId: spokeId, peerToken: token }, { autoConnect: false });
+  spoke.upsertPeer(
+    {
+      deviceId: hubId,
+      peerToken: token,
+      lanCandidates: [{ ip: "127.0.0.1", port: hubEp.directPort }],
+    },
+    { autoConnect: true }
+  );
+
+  await waitForCondition(() => spoke.getPeerLinkState(hubId).connected, {
+    timeoutMs: 3000,
+    message: "Initial LAN link did not connect",
+  });
+  const firstLink = spoke.peers.get(hubId).activeLink;
+  assert.ok(firstLink && !firstLink.closed);
+
+  let blackholePing = true;
+  const origHandle = hub._handlePeerParsedMessage.bind(hub);
+  hub._handlePeerParsedMessage = (peer, link, msg) => {
+    if (blackholePing && msg?.kind === "link_ping") {
+      return;
+    }
+    return origHandle(peer, link, msg);
+  };
+
+  let sawDisconnect = false;
+  spoke.onStateChange((id, st) => {
+    if (id === hubId && !st.connected) sawDisconnect = true;
+  });
+
+  await waitForCondition(() => firstLink.closed && sawDisconnect, {
+    timeoutMs: 2500,
+    message: "Expected active heartbeat to detect half-open zombie socket and close it",
+  });
+
+  blackholePing = false;
+  await waitForCondition(
+    () => {
+      const cur = spoke.peers.get(hubId)?.activeLink;
+      return Boolean(cur && !cur.closed && cur !== firstLink);
+    },
+    {
+      timeoutMs: 3000,
+      message: "Expected peer to automatically reconnect cleanly after zombie socket teardown",
+    }
+  );
+  const recovered = await spoke.sendRpc(hubId, { method: "ping" }, 2000);
+  assert.equal(recovered.ok, true);
+  assert.equal(spoke.getPeerLinkState(hubId).missedHeartbeats, 0);
+});
+
+test("single-flight connectPeer deduplicates concurrent calls before start and cleans up all timers on removePeer", async (t) => {
+  const token = "lmcp_pt_singleflight_" + "b".repeat(32);
+  const hubId = "mac_sf_hub";
+  const spokeId = "win_sf_spoke";
+
+  const hub = new PeerTransportManager({
+    localDeviceId: hubId,
+    directHost: "127.0.0.1",
+    directPort: 0,
+    udpPort: 0,
+    lanDiscoveryPort: 0,
+    enableIpv6: false,
+    enableUdpPunch: false,
+    enableLanDiscovery: false,
+    wsKeepaliveMs: 0,
+  });
+  const spoke = new PeerTransportManager({
+    localDeviceId: spokeId,
+    directHost: "127.0.0.1",
+    directPort: 0,
+    udpPort: 0,
+    lanDiscoveryPort: 0,
+    enableIpv6: false,
+    enableUdpPunch: false,
+    enableLanDiscovery: false,
+    heartbeatIntervalMs: 500,
+    directProbeIntervalMs: 500,
+    wsKeepaliveMs: 0,
+  });
+  t.after(async () => {
+    await spoke.close();
+    await hub.close();
+  });
+
+  const hubEp = await hub.start();
+  hub.upsertPeer({ deviceId: spokeId, peerToken: token }, { autoConnect: false });
+  spoke.upsertPeer(
+    {
+      deviceId: hubId,
+      peerToken: token,
+      lanCandidates: [{ ip: "127.0.0.1", port: hubEp.directPort }],
+    },
+    { autoConnect: false }
+  );
+
+  let dialCount = 0;
+  const origDial = spoke._dialPeerWs.bind(spoke);
+  spoke._dialPeerWs = async (...args) => {
+    dialCount += 1;
+    return origDial(...args);
+  };
+
+  const results = await Promise.all(Array.from({ length: 8 }, () => spoke.connectPeer(hubId)));
+  const uniqueLinks = new Set(results.filter(Boolean));
+  assert.equal(uniqueLinks.size, 1, "All concurrent connectPeer callers should share the single link");
+  assert.equal(dialCount, 1, "Single-flight connectPeer must dial only once");
+  assert.equal(spoke.activeWsSet.size, 1, "No duplicate sockets should be opened");
+
+  const peerEntry = spoke.peers.get(hubId);
+  assert.ok(peerEntry.heartbeatTimer, "Heartbeat timer should be active");
+  spoke.removePeer(hubId);
+  assert.equal(peerEntry.heartbeatTimer, null);
+  assert.equal(peerEntry.initialProbeTimer, null);
+  assert.equal(peerEntry.directProbeTimer, null);
+  assert.equal(peerEntry.reconnectTimer, null);
+  assert.equal(spoke.peers.has(hubId), false);
+});
+
+test("in-flight idempotent RPC seamlessly fails over from abruptly killed direct LAN link to healthy standby Relay", async (t) => {
+  const token = "lmcp_pt_failover_rpc_" + "c".repeat(32);
+  const hubId = "mac_fo_hub";
+  const spokeId = "win_fo_spoke";
+
+  const hub = new PeerTransportManager({
+    localDeviceId: hubId,
+    directHost: "127.0.0.1",
+    directPort: 0,
+    udpPort: 0,
+    lanDiscoveryPort: 0,
+    enableIpv6: false,
+    enableUdpPunch: false,
+    enableLanDiscovery: false,
+    wsKeepaliveMs: 0,
+  });
+  const spoke = new PeerTransportManager({
+    localDeviceId: spokeId,
+    directHost: "127.0.0.1",
+    directPort: 0,
+    udpPort: 0,
+    lanDiscoveryPort: 0,
+    enableIpv6: false,
+    enableUdpPunch: false,
+    enableLanDiscovery: false,
+    relayStandbyMode: "lowfreq",
+    lanHeadStartMs: 0,
+    wsKeepaliveMs: 0,
+  });
+
+  const relaySrv = createHttpServer((_req, res) => res.writeHead(404).end());
+  relaySrv.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    hub.handleUpgrade(req, socket, head, url, { defaultTier: "relay" });
+  });
+  await new Promise((r) => relaySrv.listen(0, "127.0.0.1", r));
+  const relayPort = relaySrv.address().port;
+
+  t.after(async () => {
+    await spoke.close();
+    await hub.close();
+    await new Promise((r) => relaySrv.close(r));
+  });
+
+  const hubEp = await hub.start();
+  await spoke.start();
+
+  const seenTiers = [];
+  hub.onRpc(async (payload, ctx) => {
+    seenTiers.push(ctx.tier);
+    if (ctx.tier === "lan") {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return { ok: true, viaTier: ctx.tier, method: payload.method };
+  });
+
+  hub.upsertPeer({ deviceId: spokeId, peerToken: token }, { autoConnect: false });
+  spoke.upsertPeer(
+    {
+      deviceId: hubId,
+      peerToken: token,
+      relayUrl: `ws://127.0.0.1:${relayPort}/api/peers/ws?tier=relay`,
+      lanCandidates: [{ ip: "127.0.0.1", port: hubEp.directPort }],
+    },
+    { autoConnect: true }
+  );
+
+  await waitForCondition(() => {
+    const p = spoke.peers.get(hubId);
+    return Boolean(p?.links.get("lan") && p?.links.get("relay") && p?.activeLink?.tier === "lan");
+  }, { timeoutMs: 4000, message: "Expected both LAN active and Relay standby links to be established" });
+
+  const lanLink = spoke.peers.get(hubId).links.get("lan");
+  const rpcPromise = spoke.sendRpc(
+    hubId,
+    { jsonrpc: "2.0", id: "fo-1", method: "tools/call", params: { name: "computer_status", arguments: {} } },
+    4000
+  );
+
+  // Abruptly destroy direct LAN socket while idempotent RPC is in-flight
+  await new Promise((r) => setTimeout(r, 40));
+  lanLink.destroy(1006, "lan_dropped");
+
+  const res = await rpcPromise;
+  assert.equal(res.ok, true);
+  assert.equal(res.viaTier, "relay");
+  assert.equal(spoke.getPeerLinkState(hubId).tier, "relay");
+  assert.equal(spoke.getPeerLinkState(hubId).connected, true);
+  assert.ok(seenTiers.includes("relay"));
+});

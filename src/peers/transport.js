@@ -39,6 +39,36 @@ export const DEFAULT_LAN_DISCOVERY_PORT = 41827;
 const WS_CLOSE_TIEBREAK = 4001;
 const WS_CLOSE_STANDBY_ONDEMAND = 4002;
 const WS_CLOSE_UNPAIRED = 4003;
+const WS_CLOSE_HEARTBEAT_TIMEOUT = 4008;
+
+const IDEMPOTENT_READ_TOOLS = new Set([
+  "ping",
+  "computer_status",
+  "localmcp_info",
+  "search_files",
+  "read_file",
+  "code_diagnostics",
+  "take_screenshot",
+  "desktop_inspect",
+  "agent_list",
+  "agent_result",
+  "calendar_list",
+]);
+
+export function isIdempotentPeerRpc(rpcPayload) {
+  if (!rpcPayload || typeof rpcPayload !== "object") return false;
+  const method = String(rpcPayload.method || "").trim();
+  if (method === "ping" || method === "tools/list") return true;
+  if (method === "ui/http") {
+    const httpMethod = String(rpcPayload.params?.method || "GET").trim().toUpperCase();
+    return httpMethod === "GET" || httpMethod === "HEAD";
+  }
+  if (method === "tools/call") {
+    const toolName = String(rpcPayload.params?.name || "").trim();
+    return IDEMPOTENT_READ_TOOLS.has(toolName);
+  }
+  return false;
+}
 
 const STREAM_FRAME_DATA = 0x01;
 const STREAM_FRAME_END = 0x02;
@@ -583,6 +613,12 @@ export class PeerTransportManager extends EventEmitter {
     this.authTimeoutMs = Math.max(200, Number(options.authTimeoutMs ?? 3000));
     this.wsKeepaliveMs = Math.max(0, Number(options.wsKeepaliveMs ?? 25_000));
     this.heartbeatIntervalMs = Math.max(0, Number(options.heartbeatIntervalMs ?? 0));
+    this.heartbeatTimeoutMs = Math.max(200, Number(options.heartbeatTimeoutMs ?? 3000) || 3000);
+    this.heartbeatMaxMissed = Math.max(1, Number(options.heartbeatMaxMissed ?? 3) || 3);
+    this.livenessTimeoutMs =
+      options.livenessTimeoutMs !== undefined ? Math.max(0, Number(options.livenessTimeoutMs) || 0) : 0;
+    this.directProbeIntervalMs =
+      options.directProbeIntervalMs !== undefined ? Math.max(0, Number(options.directProbeIntervalMs) || 0) : 30_000;
     this.relayStandbyKeepaliveMs = Math.max(5_000, Number(options.relayStandbyKeepaliveMs ?? 60_000));
     this.relayStandbyMode = options.relayStandbyMode === "ondemand" ? "ondemand" : "lowfreq";
     this.udpKeepaliveMs = Math.max(0, Number(options.udpKeepaliveMs ?? 15_000));
@@ -874,6 +910,8 @@ export class PeerTransportManager extends EventEmitter {
         rttWindow: [],
         pendingHeartbeats: new Map(),
         heartbeatTimer: null,
+        initialProbeTimer: null,
+        directProbeTimer: null,
         trafficWindow: [],
         rpcCount: 0,
         links: new Map(),
@@ -900,10 +938,17 @@ export class PeerTransportManager extends EventEmitter {
         ipv6AttemptedForSig: "",
         pendingIpv6PunchPort: 0,
         lanProbePromise: null,
+        relayProbePromise: null,
+        ipv6ProbePromise: null,
+        udpPunchPromise: null,
         stateSig: "",
       };
       this.peers.set(cfg.deviceId, peer);
     } else {
+      const prevRelay = peer.config.relayUrl || "";
+      const prevLanSig = (peer.remoteLanCandidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
+      const prevV6Sig = (peer.remoteIpv6Candidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
+      const prevUdpSig = (peer.remoteUdpEndpoints || []).map((c) => `${c.ip}:${c.port}`).join(",");
       peer.unpaired = false;
       peer.config = {
         ...peer.config,
@@ -919,6 +964,17 @@ export class PeerTransportManager extends EventEmitter {
       if (cfg.lanCandidates.length > 0) peer.remoteLanCandidates = cfg.lanCandidates.slice();
       if (cfg.ipv6Candidates.length > 0) peer.remoteIpv6Candidates = cfg.ipv6Candidates.slice();
       if (cfg.udpEndpoints.length > 0) peer.remoteUdpEndpoints = cfg.udpEndpoints.slice();
+      const nextLanSig = (peer.remoteLanCandidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
+      const nextV6Sig = (peer.remoteIpv6Candidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
+      const nextUdpSig = (peer.remoteUdpEndpoints || []).map((c) => `${c.ip}:${c.port}`).join(",");
+      const endpointsChanged =
+        (peer.config.relayUrl || "") !== prevRelay ||
+        nextLanSig !== prevLanSig ||
+        nextV6Sig !== prevV6Sig ||
+        nextUdpSig !== prevUdpSig;
+      if (endpointsChanged && !peer.activeLink && autoConnect && !this.closed) {
+        this._resetReconnectBackoff(peer);
+      }
     }
     if (autoConnect && !this.closed) {
       void this.ensureStarted().then(() => {
@@ -952,6 +1008,14 @@ export class PeerTransportManager extends EventEmitter {
       clearInterval(peer.heartbeatTimer);
       peer.heartbeatTimer = null;
     }
+    if (peer.initialProbeTimer) {
+      clearTimeout(peer.initialProbeTimer);
+      peer.initialProbeTimer = null;
+    }
+    if (peer.directProbeTimer) {
+      clearInterval(peer.directProbeTimer);
+      peer.directProbeTimer = null;
+    }
     for (const hb of peer.pendingHeartbeats.values()) {
       clearTimeout(hb.timer);
       hb.reject(new Error(`Peer ${cleanId} unpaired`));
@@ -971,7 +1035,10 @@ export class PeerTransportManager extends EventEmitter {
     }
     peer.streams.clear();
     for (const link of peer.links.values()) {
-      try { link.close(WS_CLOSE_UNPAIRED, "unpaired"); } catch {}
+      try {
+        if (typeof link.destroy === "function") link.destroy(WS_CLOSE_UNPAIRED, "unpaired");
+        else link.close(WS_CLOSE_UNPAIRED, "unpaired");
+      } catch {}
     }
     peer.links.clear();
     peer.activeLink = null;
@@ -1059,6 +1126,9 @@ export class PeerTransportManager extends EventEmitter {
       localAddress: active ? cleanIpAddr(active.localAddress) : "",
       connectedAt: active ? active.connectedAt || peer.lastConnectedAt || null : null,
       lastConnectedAt: peer.lastConnectedAt,
+      lastPongAt: active ? active.lastPongAt || null : null,
+      lastActivityAt: active ? active.lastActivityAt || null : null,
+      missedHeartbeats: active ? Number(active.missedHeartbeats || 0) : 0,
       packetLossPct,
       pingSent: Number(peer.pingSent || 0),
       pingAck: Number(peer.pingAck || 0),
@@ -1143,6 +1213,102 @@ export class PeerTransportManager extends EventEmitter {
     if (peer.rttWindow.length > 20) peer.rttWindow.shift();
   }
 
+  _resetReconnectBackoff(peer) {
+    if (!peer) return;
+    if (peer.reconnectTimer) {
+      clearTimeout(peer.reconnectTimer);
+      peer.reconnectTimer = null;
+    }
+    peer.reconnectAttempt = 0;
+    peer.nextRetryAt = null;
+    peer.nextRetryDelayMs = null;
+  }
+
+  _clearDirectProbeTimer(peer) {
+    if (peer?.directProbeTimer) {
+      clearInterval(peer.directProbeTimer);
+      peer.directProbeTimer = null;
+    }
+  }
+
+  _ensureDirectProbeTimer(peer) {
+    if (this.directProbeIntervalMs <= 0 || this.closed || peer.unpaired) return;
+    if (peer.directProbeTimer) return;
+    peer.directProbeTimer = setInterval(() => {
+      if (this.closed || peer.unpaired) {
+        this._clearDirectProbeTimer(peer);
+        return;
+      }
+      const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
+      if (!active || active.tier !== "relay") {
+        this._clearDirectProbeTimer(peer);
+        return;
+      }
+      if (!peer.links.get("lan")) {
+        if (peer.remoteLanCandidates.length > 0) {
+          void this._probeLanCandidates(peer);
+        }
+        if (this.enableLanDiscovery) {
+          this._sendLanDiscovery(peer);
+        }
+      }
+    }, this.directProbeIntervalMs);
+    peer.directProbeTimer.unref?.();
+  }
+
+  _terminateStaleLink(peer, link, reason = "heartbeat_timeout") {
+    if (!peer || !link || link.closed) return;
+    peer.lastError = reason;
+    try {
+      if (typeof link.destroy === "function") {
+        link.destroy(WS_CLOSE_HEARTBEAT_TIMEOUT, reason);
+      } else {
+        link.close(WS_CLOSE_HEARTBEAT_TIMEOUT, reason);
+      }
+    } catch {}
+    if (peer.links.get(link.tier) === link || peer.activeLink === link) {
+      this._onLinkClosed(peer, link, WS_CLOSE_HEARTBEAT_TIMEOUT, reason);
+    }
+  }
+
+  async _runHeartbeatCheck(peer, link) {
+    if (!peer || !link || link.closed || this.closed || peer.unpaired) return;
+    if (link._heartbeatInFlight) {
+      if (this.livenessTimeoutMs > 0) {
+        const lastSeen = Math.max(link.lastPongAt || 0, link.lastActivityAt || 0, link.connectedAt || 0);
+        if (Date.now() - lastSeen >= this.livenessTimeoutMs) {
+          this._terminateStaleLink(peer, link, "liveness_timeout");
+        }
+      }
+      return;
+    }
+    link._heartbeatInFlight = true;
+    const timeoutMs = Math.min(this.heartbeatTimeoutMs, Math.max(250, this.heartbeatIntervalMs));
+    try {
+      await this._measureLinkRtt(peer, link, { timeoutMs });
+      if (!link.closed) {
+        const now = Date.now();
+        link.missedHeartbeats = 0;
+        link.lastPongAt = now;
+        link.lastActivityAt = now;
+      }
+    } catch {
+      if (link.closed || this.closed || peer.unpaired) return;
+      link.missedHeartbeats = Number(link.missedHeartbeats || 0) + 1;
+      this._emitPeerState(peer);
+      const lastSeen = Math.max(link.lastPongAt || 0, link.lastActivityAt || 0, link.connectedAt || 0);
+      const silentMs = Date.now() - lastSeen;
+      if (
+        link.missedHeartbeats >= this.heartbeatMaxMissed ||
+        (this.livenessTimeoutMs > 0 && silentMs >= this.livenessTimeoutMs)
+      ) {
+        this._terminateStaleLink(peer, link, "heartbeat_timeout");
+      }
+    } finally {
+      link._heartbeatInFlight = false;
+    }
+  }
+
   _ensureHeartbeatTimer(peer) {
     if (this.heartbeatIntervalMs <= 0 || this.closed || peer.unpaired) return;
     if (peer.heartbeatTimer) return;
@@ -1154,7 +1320,7 @@ export class PeerTransportManager extends EventEmitter {
       }
       const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
       if (!active) return;
-      void this._measureLinkRtt(peer, active, { timeoutMs: Math.min(3000, this.heartbeatIntervalMs) }).catch(() => {});
+      void this._runHeartbeatCheck(peer, active);
     }, this.heartbeatIntervalMs);
     peer.heartbeatTimer.unref?.();
   }
@@ -1320,8 +1486,33 @@ export class PeerTransportManager extends EventEmitter {
         payload: rpcPayload,
         ts: Date.now(),
       };
-      peer.pendingRpcs.set(rpcId, { resolve, reject, timer, link: active, envelope, needsResend: false });
-      const sent = active.sendJson(envelope);
+      const entry = {
+        resolve,
+        reject,
+        timer,
+        link: active,
+        envelope,
+        needsResend: false,
+        idempotent: isIdempotentPeerRpc(rpcPayload),
+        retried: false,
+      };
+      peer.pendingRpcs.set(rpcId, entry);
+      let sent = active.sendJson(envelope);
+      if (!sent) {
+        if (peer.links.get(active.tier) === active) {
+          peer.links.delete(active.tier);
+        }
+        if (peer.activeLink === active) {
+          peer.activeLink = null;
+        }
+        this._recomputeActiveLink(peer);
+        const fallback = peer.activeLink && !peer.activeLink.closed && peer.activeLink !== active ? peer.activeLink : null;
+        if (fallback) {
+          entry.link = fallback;
+          entry.retried = true;
+          sent = fallback.sendJson(envelope);
+        }
+      }
       if (!sent) {
         clearTimeout(timer);
         peer.pendingRpcs.delete(rpcId);
@@ -1489,11 +1680,16 @@ export class PeerTransportManager extends EventEmitter {
     }, this.authTimeoutMs);
     authTimer.unref?.();
 
+    const wrappedNow = Date.now();
     const wrapped = {
       ws,
       tier: defaultTier,
       direction: "inbound",
-      connectedAt: Date.now(),
+      connectedAt: wrappedNow,
+      lastActivityAt: wrappedNow,
+      lastPongAt: wrappedNow,
+      missedHeartbeats: 0,
+      _heartbeatInFlight: false,
       remoteAddress: cleanIpAddr(rawSocket?.remoteAddress || ""),
       localAddress: cleanIpAddr(rawSocket?.localAddress || ""),
       rttMs: null,
@@ -1509,6 +1705,10 @@ export class PeerTransportManager extends EventEmitter {
         return ws.ping(String(lastPingSentAt));
       },
       close: (code = 1000, reason = "") => ws.close(code, reason),
+      destroy: (code = 1006, reason = "") => {
+        try { ws.close(code, reason); } catch {}
+        try { rawSocket?.destroy(); } catch {}
+      },
     };
 
     hooks.onText = (text) => {
@@ -1635,6 +1835,10 @@ export class PeerTransportManager extends EventEmitter {
     };
 
     hooks.onPong = (payload) => {
+      const pongNow = Date.now();
+      wrapped.lastActivityAt = pongNow;
+      wrapped.lastPongAt = pongNow;
+      wrapped.missedHeartbeats = 0;
       const raw = payload?.toString?.("utf8")?.trim() || "";
       const ts = /^\d{12,15}$/.test(raw) ? Number(raw) : 0;
       let rtt = null;
@@ -1805,11 +2009,16 @@ export class PeerTransportManager extends EventEmitter {
           settled = true;
           const rttMs = Math.max(1, Date.now() - sentAuthAt);
           this._ingestRemoteCandidates(peer, msg, remoteAddressHint || ws.socket?.remoteAddress || "");
+          const linkNow = Date.now();
           peerLink = {
             ws,
             tier,
             direction: "outbound",
-            connectedAt: Date.now(),
+            connectedAt: linkNow,
+            lastActivityAt: linkNow,
+            lastPongAt: linkNow,
+            missedHeartbeats: 0,
+            _heartbeatInFlight: false,
             remoteAddress: cleanIpAddr(remoteAddressHint || ws.socket?.remoteAddress || ""),
             localAddress: cleanIpAddr(ws.socket?.localAddress || ""),
             rttMs,
@@ -1825,6 +2034,10 @@ export class PeerTransportManager extends EventEmitter {
               return ws.ping(String(lastPingSentAt));
             },
             close: (code = 1000, reason = "") => ws.close(code, reason),
+            destroy: (code = 1006, reason = "") => {
+              try { ws.close(code, reason); } catch {}
+              try { ws.socket?.destroy(); } catch {}
+            },
           };
           peer.pingSent = Number(peer.pingSent || 0) + 1;
           peer.pingAck = Number(peer.pingAck || 0) + 1;
@@ -1837,11 +2050,19 @@ export class PeerTransportManager extends EventEmitter {
           failAuth("unexpected_binary_preauth");
           return;
         }
+        if (peerLink) {
+          peerLink.lastActivityAt = Date.now();
+          peerLink.missedHeartbeats = 0;
+        }
         this._handlePeerBinaryMessage(peer, buf);
       };
 
       hooks.onPong = (payload) => {
         if (!peerLink) return;
+        const pongNow = Date.now();
+        peerLink.lastActivityAt = pongNow;
+        peerLink.lastPongAt = pongNow;
+        peerLink.missedHeartbeats = 0;
         const raw = payload?.toString?.("utf8")?.trim() || "";
         const ts = /^\d{12,15}$/.test(raw) ? Number(raw) : 0;
         let rtt = null;
@@ -1921,6 +2142,14 @@ export class PeerTransportManager extends EventEmitter {
         port
       );
       if (next.length > 0) {
+        const cleanObserved = String(observedRemoteIp || "").trim().replace(/^::ffff:/i, "");
+        const hadObserved =
+          cleanObserved &&
+          net.isIPv4(cleanObserved) &&
+          peer.remoteLanCandidates.some((c) => c.ip === cleanObserved);
+        if (hadObserved && !next.some((c) => c.ip === cleanObserved && c.port === port)) {
+          next.push({ ip: cleanObserved, port });
+        }
         const prevSig = peer.remoteLanCandidates.map((c) => `${c.ip}:${c.port}`).join(",");
         const nextSig = next.map((c) => `${c.ip}:${c.port}`).join(",");
         if (prevSig !== nextSig) lanUpdated = true;
@@ -2005,12 +2234,17 @@ export class PeerTransportManager extends EventEmitter {
     this._recomputeActiveLink(peer);
     if (this.heartbeatIntervalMs > 0 && peer.activeLink === link) {
       this._ensureHeartbeatTimer(peer);
-      const probeTimer = setTimeout(() => {
+      if (peer.initialProbeTimer) {
+        clearTimeout(peer.initialProbeTimer);
+        peer.initialProbeTimer = null;
+      }
+      peer.initialProbeTimer = setTimeout(() => {
+        peer.initialProbeTimer = null;
         if (!this.closed && !peer.unpaired && !link.closed && peer.activeLink === link) {
-          void this._measureLinkRtt(peer, link, { timeoutMs: 2500 }).catch(() => {});
+          void this._runHeartbeatCheck(peer, link);
         }
       }, 250);
-      probeTimer.unref?.();
+      peer.initialProbeTimer.unref?.();
     }
     void this._triggerRendezvousUpgrades(peer, link);
   }
@@ -2069,6 +2303,14 @@ export class PeerTransportManager extends EventEmitter {
       } else if (bestLink.tier === "relay") {
         bestLink.setKeepaliveMs?.(this.wsKeepaliveMs);
       }
+
+      if (bestLink.tier === "relay") {
+        this._ensureDirectProbeTimer(peer);
+      } else {
+        this._clearDirectProbeTimer(peer);
+      }
+    } else {
+      this._clearDirectProbeTimer(peer);
     }
 
     this._emitPeerState(peer);
@@ -2111,6 +2353,13 @@ export class PeerTransportManager extends EventEmitter {
 
     if (peer.unpaired || this.closed) return;
 
+    for (const [hbSeq, hb] of Array.from(peer.pendingHeartbeats.entries())) {
+      if (hb.link !== link) continue;
+      clearTimeout(hb.timer);
+      peer.pendingHeartbeats.delete(hbSeq);
+      hb.reject(new Error(`Peer link closed (${reason || code || "disconnected"})`));
+    }
+
     if (link.tier === "lan" && !intentional) {
       this._sendLanDiscovery(peer);
     }
@@ -2128,10 +2377,36 @@ export class PeerTransportManager extends EventEmitter {
         continue;
       }
       if (!intentional) {
+        if (
+          pending.idempotent &&
+          !pending.retried &&
+          pending.envelope &&
+          peer.activeLink &&
+          !peer.activeLink.closed &&
+          peer.activeLink !== link
+        ) {
+          pending.retried = true;
+          pending.link = peer.activeLink;
+          pending.needsResend = false;
+          const resent = peer.activeLink.sendJson(pending.envelope);
+          if (resent) continue;
+        }
         clearTimeout(pending.timer);
         peer.pendingRpcs.delete(key);
         pending.reject(new Error(`Peer link closed (${reason || code || "disconnected"})`));
       }
+    }
+
+    if (!peer.activeLink) {
+      if (peer.heartbeatTimer) {
+        clearInterval(peer.heartbeatTimer);
+        peer.heartbeatTimer = null;
+      }
+      if (peer.initialProbeTimer) {
+        clearTimeout(peer.initialProbeTimer);
+        peer.initialProbeTimer = null;
+      }
+      this._clearDirectProbeTimer(peer);
     }
 
     if (!peer.activeLink && !intentional) {
@@ -2211,12 +2486,17 @@ export class PeerTransportManager extends EventEmitter {
     if (peer.activeLink && !peer.activeLink.closed && !force) return peer.activeLink;
     if (peer.connectPromise) return peer.connectPromise;
 
-    await this.ensureStarted();
-    if (peer.unpaired || this.closed) return null;
+    if (peer.reconnectTimer) {
+      clearTimeout(peer.reconnectTimer);
+      peer.reconnectTimer = null;
+    }
 
     peer.connecting = true;
     peer.connectPromise = (async () => {
       try {
+        await this.ensureStarted();
+        if (peer.unpaired || this.closed) return null;
+        if (peer.activeLink && !peer.activeLink.closed && !force) return peer.activeLink;
         const lanPromise = this._probeLanCandidates(peer);
 
         let relayPromise = Promise.resolve(null);
@@ -2337,22 +2617,31 @@ export class PeerTransportManager extends EventEmitter {
     if (peer.unpaired || this.closed || !peer.config.relayUrl) return null;
     const existing = peer.links.get("relay");
     if (existing && !existing.closed) return existing;
+    if (peer.relayProbePromise) return peer.relayProbePromise;
+
+    peer.relayProbePromise = (async () => {
+      try {
+        const targetUrl = new URL(peer.config.relayUrl);
+        if (!targetUrl.searchParams.has("tier")) {
+          targetUrl.searchParams.set("tier", "relay");
+        }
+        const link = await this._dialPeerWs(targetUrl.toString(), peer, {
+          tier: "relay",
+          timeoutMs: this.wsConnectTimeoutMs,
+          remoteAddressHint: targetUrl.hostname,
+        });
+        this._onLinkAuthenticated(peer, link);
+        return link;
+      } catch (err) {
+        peer.lastError = err?.message || "Relay connect failed";
+        return null;
+      }
+    })();
 
     try {
-      const targetUrl = new URL(peer.config.relayUrl);
-      if (!targetUrl.searchParams.has("tier")) {
-        targetUrl.searchParams.set("tier", "relay");
-      }
-      const link = await this._dialPeerWs(targetUrl.toString(), peer, {
-        tier: "relay",
-        timeoutMs: this.wsConnectTimeoutMs,
-        remoteAddressHint: targetUrl.hostname,
-      });
-      this._onLinkAuthenticated(peer, link);
-      return link;
-    } catch (err) {
-      peer.lastError = err?.message || "Relay connect failed";
-      return null;
+      return await peer.relayProbePromise;
+    } finally {
+      peer.relayProbePromise = null;
     }
   }
 
@@ -2361,9 +2650,20 @@ export class PeerTransportManager extends EventEmitter {
     if (peer.links.get("lan") && !peer.links.get("lan").closed) return null;
     const existing = peer.links.get("ipv6");
     if (existing && !existing.closed) return existing;
+    if (peer.ipv6ProbePromise) return peer.ipv6ProbePromise;
 
     const remoteList = peer.remoteIpv6Candidates;
     if (!remoteList || remoteList.length === 0) return null;
+
+    peer.ipv6ProbePromise = this._probeIpv6CandidatesImpl(peer, { punchPlan, remoteList });
+    try {
+      return await peer.ipv6ProbePromise;
+    } finally {
+      peer.ipv6ProbePromise = null;
+    }
+  }
+
+  async _probeIpv6CandidatesImpl(peer, { punchPlan = null, remoteList = [] } = {}) {
 
     const localSnap = this._getLocalCandidates();
     const localIp = localSnap.ipv6Addrs[0] || "";
@@ -2482,69 +2782,88 @@ export class PeerTransportManager extends EventEmitter {
     if (peer.links.get("lan") || peer.links.get("ipv6")) return null;
     const existing = peer.links.get("p2p_udp");
     if (existing && !existing.closed) return existing;
+    if (peer.udpPunchPromise) return peer.udpPunchPromise;
 
-    if (peer.udpChannel && !peer.udpChannel.closed) {
-      peer.udpChannel.close("restart_punch");
+    peer.udpPunchPromise = (async () => {
+      if (peer.udpChannel && !peer.udpChannel.closed) {
+        peer.udpChannel.close("restart_punch");
+      }
+
+      const sharedSecret = this._getPeerSharedSecret(peer);
+      if (!sharedSecret) return null;
+      const channel = new UdpPeerChannel({
+        socket: this.udpSocket,
+        router: this.udpRouter,
+        localDeviceId: this.localDeviceId,
+        remoteDeviceId: peer.deviceId,
+        peerToken: sharedSecret,
+        cipher: this.cipher,
+        keepaliveMs: this.udpKeepaliveMs,
+        deadTimeoutMs: this.udpDeadTimeoutMs,
+        onJson: (msg) => {
+          if (peerLink) this._handlePeerParsedMessage(peer, peerLink, msg);
+        },
+        onBinary: (buf) => {
+          if (peerLink) {
+            peerLink.lastActivityAt = Date.now();
+            peerLink.missedHeartbeats = 0;
+            this._handlePeerBinaryMessage(peer, buf);
+          }
+        },
+        onClose: (reason) => {
+          if (peerLink) this._onLinkClosed(peer, peerLink, 1006, reason);
+        },
+      });
+      peer.udpChannel = channel;
+
+      const udpNow = Date.now();
+      const peerLink = {
+        channel,
+        tier: "p2p_udp",
+        direction: "p2p",
+        connectedAt: udpNow,
+        lastActivityAt: udpNow,
+        lastPongAt: udpNow,
+        missedHeartbeats: 0,
+        _heartbeatInFlight: false,
+        get remoteAddress() {
+          return channel.remoteAddress || "";
+        },
+        get rttMs() {
+          return channel.rttMs;
+        },
+        get closed() {
+          return channel.closed;
+        },
+        sendJson: (obj) => channel.sendJson(obj),
+        sendBinary: (buf) => channel.sendBinary(buf),
+        ping: () => channel.ping(),
+        close: (_code, reason) => channel.close(reason || "closed"),
+        destroy: (_code, reason) => channel.close(reason || "closed"),
+      };
+
+      const res = await channel.punch({
+        endpoints,
+        startDelayMs,
+        timeoutMs: this.udpPunchTimeoutMs,
+        symmetricSuspected,
+      });
+
+      if (!res.ok) {
+        channel.close("punch_timeout");
+        if (peer.udpChannel === channel) peer.udpChannel = null;
+        return null;
+      }
+
+      this._onLinkAuthenticated(peer, peerLink);
+      return peerLink;
+    })();
+
+    try {
+      return await peer.udpPunchPromise;
+    } finally {
+      peer.udpPunchPromise = null;
     }
-
-    const sharedSecret = this._getPeerSharedSecret(peer);
-    if (!sharedSecret) return null;
-    const channel = new UdpPeerChannel({
-      socket: this.udpSocket,
-      router: this.udpRouter,
-      localDeviceId: this.localDeviceId,
-      remoteDeviceId: peer.deviceId,
-      peerToken: sharedSecret,
-      cipher: this.cipher,
-      keepaliveMs: this.udpKeepaliveMs,
-      deadTimeoutMs: this.udpDeadTimeoutMs,
-      onJson: (msg) => {
-        if (peerLink) this._handlePeerParsedMessage(peer, peerLink, msg);
-      },
-      onBinary: (buf) => {
-        if (peerLink) this._handlePeerBinaryMessage(peer, buf);
-      },
-      onClose: (reason) => {
-        if (peerLink) this._onLinkClosed(peer, peerLink, 1006, reason);
-      },
-    });
-    peer.udpChannel = channel;
-
-    const peerLink = {
-      channel,
-      tier: "p2p_udp",
-      direction: "p2p",
-      connectedAt: Date.now(),
-      get remoteAddress() {
-        return channel.remoteAddress || "";
-      },
-      get rttMs() {
-        return channel.rttMs;
-      },
-      get closed() {
-        return channel.closed;
-      },
-      sendJson: (obj) => channel.sendJson(obj),
-      sendBinary: (buf) => channel.sendBinary(buf),
-      ping: () => channel.ping(),
-      close: (_code, reason) => channel.close(reason || "closed"),
-    };
-
-    const res = await channel.punch({
-      endpoints,
-      startDelayMs,
-      timeoutMs: this.udpPunchTimeoutMs,
-      symmetricSuspected,
-    });
-
-    if (!res.ok) {
-      channel.close("punch_timeout");
-      if (peer.udpChannel === channel) peer.udpChannel = null;
-      return null;
-    }
-
-    this._onLinkAuthenticated(peer, peerLink);
-    return peerLink;
   }
 
   async _triggerRendezvousUpgrades(peer, viaLink) {
@@ -2705,6 +3024,9 @@ export class PeerTransportManager extends EventEmitter {
               port
             );
             peer.config.directPort = port;
+            if (!peer.activeLink) {
+              this._resetReconnectBackoff(peer);
+            }
             void this._probeLanCandidates(peer);
           }
           return;
@@ -2714,6 +3036,10 @@ export class PeerTransportManager extends EventEmitter {
   }
 
   _handlePeerJsonMessage(peer, link, text) {
+    if (link) {
+      link.lastActivityAt = Date.now();
+      link.missedHeartbeats = 0;
+    }
     this._recordTraffic(peer, Buffer.byteLength(String(text || ""), "utf8"));
     let msg;
     try {
@@ -2726,6 +3052,10 @@ export class PeerTransportManager extends EventEmitter {
 
   _handlePeerParsedMessage(peer, link, msg) {
     if (!msg || typeof msg !== "object") return;
+    if (link) {
+      link.lastActivityAt = Date.now();
+      link.missedHeartbeats = 0;
+    }
     const kind = msg.kind;
 
     if (kind === "link_ping") {
@@ -2734,6 +3064,10 @@ export class PeerTransportManager extends EventEmitter {
     }
 
     if (kind === "link_pong") {
+      if (link) {
+        link.lastPongAt = Date.now();
+        link.missedHeartbeats = 0;
+      }
       const pending = peer.pendingHeartbeats.get(msg.seq);
       if (pending) {
         clearTimeout(pending.timer);
