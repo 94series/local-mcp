@@ -173,14 +173,17 @@ test("workspace media preview transcodes PNG/JPG > 120KB to WebP with alpha, cac
   const smallPngBuf = await makeLargePngBuffer(48, 48);
   assert.ok(smallPngBuf.length <= PREVIEW_TRANSCODE_THRESHOLD_BYTES);
 
-  // Build a >120KB valid GIF89a header + padded comment/data block so size > 120KB triggers passthrough check
+  // Build a >512KB valid GIF89a header + padded comment/data block so size > threshold triggers passthrough check
   const gifHeader = Buffer.from("GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;", "latin1");
-  const largeGifBuf = Buffer.concat([gifHeader.subarray(0, gifHeader.length - 1), Buffer.alloc(130 * 1024, 0x00), Buffer.from(";")]);
+  const largeGifBuf = Buffer.concat([gifHeader.subarray(0, gifHeader.length - 1), Buffer.alloc(PREVIEW_TRANSCODE_THRESHOLD_BYTES + 10 * 1024, 0x00), Buffer.from(";")]);
   const svgContent = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><script>window.__xss=1</script><rect width="120" height="80" fill="#dfb053"/></svg>';
   const corruptPngBuf = Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    Buffer.alloc(140 * 1024, 0xab),
+    Buffer.alloc(PREVIEW_TRANSCODE_THRESHOLD_BYTES + 20 * 1024, 0xab),
   ]);
+  // Build a wide (>1600px) but lightweight (<=512KB) PNG screenshot that must bypass WASM transcoding completely
+  const wideSmallPngBuf = await makeLargePngBuffer(1920, 60);
+  assert.ok(wideSmallPngBuf.length > 120 * 1024 && wideSmallPngBuf.length <= PREVIEW_TRANSCODE_THRESHOLD_BYTES);
   const mediaBytes = Buffer.from(
     Array.from({ length: 4096 }, (_, i) => (i * 17 + 31) & 255)
   );
@@ -189,6 +192,7 @@ test("workspace media preview transcodes PNG/JPG > 120KB to WebP with alpha, cac
     largePng: path.join(allowedRoot, "alpha-large.png"),
     largeJpg: path.join(allowedRoot, "photo-large.jpg"),
     smallPng: path.join(allowedRoot, "tiny.png"),
+    wideSmallPng: path.join(allowedRoot, "wide-screenshot.png"),
     largeGif: path.join(allowedRoot, "anim.gif"),
     svg: path.join(allowedRoot, "diagram.svg"),
     corruptPng: path.join(allowedRoot, "broken.png"),
@@ -202,6 +206,7 @@ test("workspace media preview transcodes PNG/JPG > 120KB to WebP with alpha, cac
     writeFile(paths.largePng, largePngBuf),
     writeFile(paths.largeJpg, largeJpgBuf),
     writeFile(paths.smallPng, smallPngBuf),
+    writeFile(paths.wideSmallPng, wideSmallPngBuf),
     writeFile(paths.largeGif, largeGifBuf),
     writeFile(paths.svg, svgContent, "utf8"),
     writeFile(paths.corruptPng, corruptPngBuf),
@@ -329,7 +334,7 @@ test("workspace media preview transcodes PNG/JPG > 120KB to WebP with alpha, cac
   assert.equal(decodedJpgWebp.width, 1600);
   assert.equal(decodedJpgWebp.height, 1018);
 
-  // 4. GIF, SVG, and <=120KB PNG passthrough + SVG sandbox CSP
+  // 4. GIF, SVG, and <=512KB PNG (even wide >1600px) passthrough + SVG sandbox CSP
   const smallPrev = await fetch(
     `${origin}/api/ui/workspace/file-raw?path=${encodeURIComponent(paths.smallPng)}&mode=preview&w=1600`,
     { headers: { Cookie: cookie } }
@@ -338,6 +343,20 @@ test("workspace media preview transcodes PNG/JPG > 120KB to WebP with alpha, cac
   assert.equal(smallPrev.headers.get("content-type"), "image/png");
   assert.equal(smallPrev.headers.get("x-preview-format"), "png");
   assert.deepEqual(Buffer.from(await smallPrev.arrayBuffer()), smallPngBuf);
+
+  const wideSmallMeta = await (
+    await fetch(`${origin}/api/ui/workspace/file?path=${encodeURIComponent(paths.wideSmallPng)}`, {
+      headers: { Cookie: cookie },
+    })
+  ).json();
+  assert.equal(wideSmallMeta.kind, "image");
+  assert.equal(wideSmallMeta.willTranscodePreview, false);
+  const wideSmallPrev = await fetch(`${origin}${wideSmallMeta.previewUrl}`, { headers: { Cookie: cookie } });
+  assert.equal(wideSmallPrev.status, 200);
+  assert.equal(wideSmallPrev.headers.get("content-type"), "image/png");
+  assert.equal(wideSmallPrev.headers.get("x-preview-format"), "png");
+  assert.ok(wideSmallPrev.headers.get("etag"));
+  assert.deepEqual(Buffer.from(await wideSmallPrev.arrayBuffer()), wideSmallPngBuf);
 
   const gifPrev = await fetch(
     `${origin}/api/ui/workspace/file-raw?path=${encodeURIComponent(paths.largeGif)}&mode=preview&w=1600`,

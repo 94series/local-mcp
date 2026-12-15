@@ -3331,6 +3331,7 @@ export function createUiRouter({
         const useWindow = !wantFull && !skipWindowForVisual && (windowedFlag || hasExplicitRange);
 
         let knownTotalLines = null;
+        let prefetchedFullContent = null;
         if (useWindow) {
           const win = await readWorkspaceTextWindow(realPath, {
             fileSize: st.size,
@@ -3407,6 +3408,7 @@ export function createUiRouter({
             return true;
           }
           knownTotalLines = win.totalLines;
+          prefetchedFullContent = win.content;
         }
 
         if (!fullPreviewAllowed) {
@@ -3428,35 +3430,39 @@ export function createUiRouter({
           return true;
         }
 
-        const rawBuf = readFileSync(realPath);
-        if (rawBuf.includes(0x00)) {
-          sendJson(
-            res,
-            200,
-            {
-              ok: true,
-              kind: "download",
-              reason: "binary",
-              name,
-              path: realPath,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              downloadUrl,
-            },
-            SECURITY_HEADERS
-          );
-          return true;
-        }
-
         let content;
-        if (sniff.encoding === "gb18030") {
-          try {
-            content = new TextDecoder("gb18030").decode(rawBuf);
-          } catch {
+        if (prefetchedFullContent !== null) {
+          content = prefetchedFullContent;
+        } else {
+          const rawBuf = readFileSync(realPath);
+          if (rawBuf.includes(0x00)) {
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                kind: "download",
+                reason: "binary",
+                name,
+                path: realPath,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                downloadUrl,
+              },
+              SECURITY_HEADERS
+            );
+            return true;
+          }
+
+          if (sniff.encoding === "gb18030") {
+            try {
+              content = new TextDecoder("gb18030").decode(rawBuf);
+            } catch {
+              content = rawBuf.toString("utf8");
+            }
+          } else {
             content = rawBuf.toString("utf8");
           }
-        } else {
-          content = rawBuf.toString("utf8");
         }
         sendJson(
           res,

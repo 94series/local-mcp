@@ -32,7 +32,7 @@ export {
   VIDEO_MEDIA_MIME,
 };
 
-export const PREVIEW_TRANSCODE_THRESHOLD_BYTES = 120 * 1024;
+export const PREVIEW_TRANSCODE_THRESHOLD_BYTES = 512 * 1024;
 export const DEFAULT_PREVIEW_MAX_WIDTH = 1600;
 export const MIN_PREVIEW_MAX_WIDTH = 64;
 export const MAX_PREVIEW_MAX_WIDTH = 4096;
@@ -225,7 +225,7 @@ function enqueueTranscode(task) {
 }
 
 const WORKER_SCRIPT_URL = new URL("./media-transcode-worker.js", import.meta.url);
-const WORKER_IDLE_TTL_MS = 20_000;
+const WORKER_IDLE_TTL_MS = 300_000;
 let transcodeWorker = null;
 let transcodeWorkerIdleTimer = null;
 let transcodeWorkerSeq = 0;
@@ -1020,7 +1020,7 @@ export async function serveResolvedMediaFile(
     const hasVersionParam = url.searchParams.has("v");
     const cacheControl = hasVersionParam
       ? "private, max-age=3600, must-revalidate"
-      : "private, no-cache";
+      : "private, max-age=300, must-revalidate";
     const isHead = req.method === "HEAD";
 
     if (
@@ -1306,7 +1306,8 @@ function streamRawFile(
 }
 
 function pipeRangeStream(res, filePath, rangeOpts = undefined) {
-  const stream = rangeOpts ? createReadStream(filePath, rangeOpts) : createReadStream(filePath);
+  const streamOpts = rangeOpts ? { ...rangeOpts, highWaterMark: 256 * 1024 } : { highWaterMark: 256 * 1024 };
+  const stream = createReadStream(filePath, streamOpts);
   const cleanup = () => {
     if (!stream.destroyed) stream.destroy();
   };

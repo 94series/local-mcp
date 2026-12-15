@@ -104,23 +104,29 @@ export function initWorkspaceMediaPreview(file, { onUpdate } = {}) {
   disposeWorkspaceMediaState(null);
   if (!file) return;
   if (file.kind === "image") {
+    const mobileFetch = typeof globalThis.__lmcpMobileFetch === "function" ? globalThis.__lmcpMobileFetch : null;
+    const canDirectImg = Boolean(!mobileFetch && !file.willTranscodePreview && file.previewUrl);
     file.mediaState = {
       mode: "preview",
-      loading: true,
+      loading: !canDirectImg,
       error: "",
       previewBlobUrl: "",
       rawBlobUrl: "",
-      previewFormat: "",
-      previewSize: 0,
+      previewFormat: canDirectImg ? formatShortType(file.mime, file.name).toLowerCase() : "",
+      previewSize: canDirectImg ? Number(file.size || 0) : 0,
       originalSize: Number(file.size || 0),
       originalType: String(file.mime || ""),
       previewWidth: 0,
       previewHeight: 0,
       originalWidth: 0,
       originalHeight: 0,
-      cacheStatus: "",
+      cacheStatus: canDirectImg ? "DIRECT" : "",
     };
-    void fetchImageChannel(file, "preview", { onUpdate });
+    if (canDirectImg) {
+      onUpdate?.();
+    } else {
+      void fetchImageChannel(file, "preview", { onUpdate });
+    }
   } else if (file.kind === "video" || file.kind === "audio") {
     file.mediaState = {
       playbackError: false,
@@ -339,7 +345,7 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
       const imgSrc = activeSrc || (mode === "raw" ? rawUrl : previewUrl);
       stageHtml = `
         <div class="wb-image-checker">
-          <img src="${esc(imgSrc)}" alt="${esc(file.name)}" />
+          <img src="${esc(imgSrc)}" alt="${esc(file.name)}" decoding="async" />
         </div>
       `;
     }

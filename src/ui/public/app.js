@@ -1539,9 +1539,9 @@ function modelDisplayLabel(engine, modelId) {
 }
 
 function isQuotaOrRateLimitError(text) {
-  const s = String(text || "");
+  const s = String(text || "").trim();
   if (!s) return false;
-  return /\b429\b|rate.?limit|quota|exhausted|too many requests|insufficient_quota|overloaded|billing|credit|额度|配额|限流|超限/i.test(s);
+  return /\b429\b|rate.?limit|quota\s*(?:exceeded|exhausted|limit|reached)|insufficient_quota|too many requests|overloaded_error|(?:额度|配额)(?:不足|用完|耗尽|已满|超限)|触发限流|已达上限/i.test(s);
 }
 
 function stripLeadingHandoffShortcutUi(text) {
@@ -2522,7 +2522,10 @@ function renderLinkRttPopoverMarkup(originKey = "") {
   `;
 }
 
-function renderDesktopNetBadgeMarkup() {
+function renderDesktopNetBadgeMarkup({ stableTelemetry = false } = {}) {
+  if (stableTelemetry) {
+    return `<!--net-badge:${state.rttPopoverOpen ? state.rttPopoverOrigin : ""}-->`;
+  }
   const view = resolveNetworkTelemetryView();
   return `
     <div class="rtt-wrap desktop-only-rtt" data-rtt-origin="desktop">
@@ -2541,7 +2544,10 @@ function renderDesktopNetBadgeMarkup() {
   `;
 }
 
-function renderNetAlertPillMarkup(id, variantClass = "") {
+function renderNetAlertPillMarkup(id, variantClass = "", { stableTelemetry = false } = {}) {
+  if (stableTelemetry) {
+    return `<!--net-alert:${esc(id)}-->`;
+  }
   const view = resolveNetworkTelemetryView();
   const visible = view.alertActive;
   return `
@@ -5248,12 +5254,12 @@ async function bootstrap() {
   render();
   if (state.rightPanelOpen) {
     void syncRightPanelForSession();
-  } else if (!isPhoneViewport()) {
+  } else {
     const prewarmRightKit = () => { void ensureWorkspaceKit().catch(() => {}); };
     if (typeof window.requestIdleCallback === "function") {
-      window.requestIdleCallback(prewarmRightKit, { timeout: 2500 });
+      window.requestIdleCallback(prewarmRightKit, { timeout: 600 });
     } else {
-      setTimeout(prewarmRightKit, 1400);
+      setTimeout(prewarmRightKit, 600);
     }
   }
   if (!state.quotaData) {
@@ -7220,6 +7226,123 @@ function guessImageFilePath(filePath) {
   return /\.(png|jpe?g|webp|gif|bmp|ico|svg|avif)$/i.test(String(filePath || "").trim());
 }
 
+const WORKSPACE_FILE_CACHE_MAX = 32;
+const workspaceFileCache = new Map();
+
+function buildWorkspaceFileCacheKey(cwd, filePath, { line = 0, endLine = 0, full = false, maxLines = FILE_WINDOW_STEP_LINES } = {}) {
+  const deviceKey = String(state.activeDeviceId || "local");
+  return `${deviceKey}|${cwd || ""}|${filePath || ""}|${line > 0 ? line : 0}|${endLine > 0 ? endLine : 0}|${full ? 1 : 0}|${maxLines}`;
+}
+
+function getCachedWorkspaceFile(key) {
+  if (!key || !workspaceFileCache.has(key)) return null;
+  const entry = workspaceFileCache.get(key);
+  workspaceFileCache.delete(key);
+  workspaceFileCache.set(key, entry);
+  return entry;
+}
+
+function putCachedWorkspaceFile(key, data) {
+  if (!key || !data) return;
+  if (workspaceFileCache.has(key)) workspaceFileCache.delete(key);
+  workspaceFileCache.set(key, data);
+  while (workspaceFileCache.size > WORKSPACE_FILE_CACHE_MAX) {
+    const oldest = workspaceFileCache.keys().next().value;
+    if (!oldest) break;
+    workspaceFileCache.delete(oldest);
+  }
+}
+
+function invalidateWorkspaceFileCacheForPath(filePath) {
+  const target = String(filePath || "");
+  if (!target) return;
+  for (const key of workspaceFileCache.keys()) {
+    if (key.includes(`|${target}|`)) workspaceFileCache.delete(key);
+  }
+}
+
+function prewarmImageUrlIfKnown(normalizedPath, activeCwd) {
+  if (!normalizedPath || typeof globalThis.__lmcpMobileFetch === "function") return;
+  const entries = Array.isArray(state.filesEntries) ? state.filesEntries : [];
+  const matched = entries.find((e) => e && e.path === normalizedPath);
+  const encPath = encodeURIComponent(normalizedPath);
+  const versionPart = matched?.mtimeMs ? `&v=${Math.trunc(Number(matched.mtimeMs))}` : "";
+  const cwdPart = activeCwd ? `&cwd=${encodeURIComponent(activeCwd)}` : "";
+  const url = resolveApiUrl(
+    toActiveDeviceUiUrl(`/api/ui/workspace/file-raw?path=${encPath}${cwdPart}&mode=preview&w=1600${versionPart}`)
+  );
+  try {
+    const preImg = new Image();
+    preImg.decoding = "async";
+    preImg.src = url;
+  } catch {}
+}
+
+function applyOpenedWorkspaceFileData(
+  data,
+  {
+    wk,
+    filePath,
+    normalizedPath,
+    relPath,
+    activeCwd,
+    line,
+    endLine,
+    preferredMode,
+    preserveScroll,
+    startEditing,
+    projKey,
+  }
+) {
+  const isPartial = Boolean(data.partial);
+  const routeKind = wk.resolvePreviewRouteKind(data.name || filePath, data);
+  const derivedRel = relPath || deriveRelativeWorkspacePath(data.path, activeCwd) || data.name;
+  const defaultMode = !isPartial && line <= 0 && wk.isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
+  state.fileViewMode =
+    preferredMode === "source" || (preferredMode === "preview" && !isPartial && wk.isVisualPreviewRouteKind(routeKind))
+      ? preferredMode
+      : defaultMode;
+  let resolvedLine = line > 0 ? Math.floor(line) : 0;
+  let resolvedEndLine = endLine >= resolvedLine ? Math.floor(endLine) : resolvedLine;
+  if (resolvedLine > 0 && data.clamped && Number(data.endLine) > 0) {
+    resolvedLine = Math.min(resolvedLine, Number(data.endLine));
+    resolvedEndLine = Math.min(resolvedEndLine, Number(data.endLine));
+  }
+  state.openFileHighlight =
+    resolvedLine > 0 ? { line: resolvedLine, endLine: resolvedEndLine, scrollOnce: true } : null;
+  state.openFile = {
+    ...data,
+    ...(data.downloadUrl ? { downloadUrl: resolveApiUrl(toActiveDeviceUiUrl(data.downloadUrl)) } : {}),
+    ...(data.previewUrl ? { previewUrl: toActiveDeviceUiUrl(data.previewUrl) } : {}),
+    ...(data.rawUrl ? { rawUrl: toActiveDeviceUiUrl(data.rawUrl) } : {}),
+    ...(data.streamUrl ? { streamUrl: toActiveDeviceUiUrl(data.streamUrl) } : {}),
+    routeKind,
+    relPath: derivedRel,
+  };
+  state.fileDraft = data.kind === "text" && !isPartial ? String(data.content || "") : "";
+  if (startEditing && data.kind === "text" && data.editable && !isPartial) {
+    state.fileEditing = true;
+  }
+  if (projKey) {
+    state.filesProjectKey = projKey;
+    updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
+      cwd: activeCwd || state.filesCwd || "",
+      filesSub: state.filesSub || "",
+      openFilePath: state.openFile.path || normalizedPath,
+      openFileRelPath: derivedRel || "",
+      fileViewMode: state.fileViewMode,
+      ...(preserveScroll ? {} : { previewScrollTop: 0, previewScrollLeft: 0 }),
+    });
+  }
+  wk.initWorkspaceMediaPreview(state.openFile, {
+    onUpdate: () => {
+      if (state.openFile?.path === data.path) {
+        patchRightPane();
+      }
+    },
+  });
+}
+
 async function openWorkspaceFile(
   filePath,
   relPath = "",
@@ -7251,20 +7374,23 @@ async function openWorkspaceFile(
   const baseName = normalizedPath.split(/[\\/]/).filter(Boolean).pop() || normalizedPath;
   const activeCwd = cwdOverride || getActiveWorkspaceCwd();
   const displayRel = relPath || deriveRelativeWorkspacePath(normalizedPath, activeCwd) || baseName;
+  const isImageGuess = guessImageFilePath(baseName || normalizedPath);
+  const cacheKey = buildWorkspaceFileCacheKey(activeCwd, normalizedPath, {
+    line,
+    endLine,
+    full: Boolean(full || startEditing),
+    maxLines: Math.max(20, Math.floor(Number(maxLines) || FILE_WINDOW_STEP_LINES)),
+  });
+  const cachedData = !startEditing ? getCachedWorkspaceFile(cacheKey) : null;
+
+  if (isImageGuess) {
+    prewarmImageUrlIfKnown(normalizedPath, activeCwd);
+  }
 
   if (!preserveScroll) {
     state.pendingRightScroll = null;
   }
-  state.openFile = null;
-  state.openFileHighlight = null;
   state.fileSliceLoadingDir = "";
-  state.fileLoadingTarget = {
-    path: normalizedPath,
-    relPath: displayRel,
-    name: baseName,
-    isImage: guessImageFilePath(baseName || normalizedPath),
-  };
-  state.filesLoading = true;
   state.fileEditing = false;
   state.fileDraft = "";
 
@@ -7290,7 +7416,40 @@ async function openWorkspaceFile(
     }
   }
 
-  patchRightPane();
+  const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
+  let renderedFromCache = false;
+  if (cachedData && workspaceKitMod) {
+    state.fileLoadingTarget = null;
+    state.filesLoading = false;
+    applyOpenedWorkspaceFileData(cachedData, {
+      wk: workspaceKitMod,
+      filePath,
+      normalizedPath,
+      relPath,
+      activeCwd,
+      line,
+      endLine,
+      preferredMode,
+      preserveScroll,
+      startEditing: false,
+      projKey,
+    });
+    if (state.openFile?.kind !== "image") {
+      patchRightPane();
+    }
+    renderedFromCache = true;
+  } else {
+    state.openFile = null;
+    state.openFileHighlight = null;
+    state.fileLoadingTarget = {
+      path: normalizedPath,
+      relPath: displayRel,
+      name: baseName,
+      isImage: isImageGuess,
+    };
+    state.filesLoading = true;
+    patchRightPane();
+  }
 
   const params = new URLSearchParams({ path: normalizedPath });
   if (activeCwd) params.set("cwd", activeCwd);
@@ -7323,55 +7482,33 @@ async function openWorkspaceFile(
   state.fileLoadingTarget = null;
   state.filesLoading = false;
 
-  const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
   if (res.ok) {
-    const isPartial = Boolean(res.data.partial);
-    const routeKind = wk.resolvePreviewRouteKind(res.data.name || filePath, res.data);
-    const derivedRel = relPath || deriveRelativeWorkspacePath(res.data.path, activeCwd) || res.data.name;
-    const defaultMode = !isPartial && line <= 0 && wk.isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
-    state.fileViewMode =
-      preferredMode === "source" || (preferredMode === "preview" && !isPartial && wk.isVisualPreviewRouteKind(routeKind))
-        ? preferredMode
-        : defaultMode;
-    let resolvedLine = line > 0 ? Math.floor(line) : 0;
-    let resolvedEndLine = endLine >= resolvedLine ? Math.floor(endLine) : resolvedLine;
-    if (resolvedLine > 0 && res.data.clamped && Number(res.data.endLine) > 0) {
-      resolvedLine = Math.min(resolvedLine, Number(res.data.endLine));
-      resolvedEndLine = Math.min(resolvedEndLine, Number(res.data.endLine));
+    putCachedWorkspaceFile(cacheKey, res.data);
+    if (
+      renderedFromCache &&
+      cachedData &&
+      cachedData.kind === res.data.kind &&
+      cachedData.mtimeMs === res.data.mtimeMs &&
+      cachedData.size === res.data.size &&
+      cachedData.startLine === res.data.startLine &&
+      cachedData.endLine === res.data.endLine
+    ) {
+      return;
     }
-    state.openFileHighlight =
-      resolvedLine > 0 ? { line: resolvedLine, endLine: resolvedEndLine, scrollOnce: true } : null;
-    state.openFile = {
-      ...res.data,
-      ...(res.data.downloadUrl ? { downloadUrl: resolveApiUrl(toActiveDeviceUiUrl(res.data.downloadUrl)) } : {}),
-      ...(res.data.previewUrl ? { previewUrl: toActiveDeviceUiUrl(res.data.previewUrl) } : {}),
-      ...(res.data.rawUrl ? { rawUrl: toActiveDeviceUiUrl(res.data.rawUrl) } : {}),
-      routeKind,
-      relPath: derivedRel,
-    };
-    state.fileDraft = res.data.kind === "text" && !isPartial ? String(res.data.content || "") : "";
-    if (startEditing && res.data.kind === "text" && res.data.editable && !isPartial) {
-      state.fileEditing = true;
-    }
-    if (projKey) {
-      state.filesProjectKey = projKey;
-      updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
-        cwd: activeCwd || state.filesCwd || "",
-        filesSub: state.filesSub || "",
-        openFilePath: state.openFile.path || normalizedPath,
-        openFileRelPath: derivedRel || "",
-        fileViewMode: state.fileViewMode,
-        ...(preserveScroll ? {} : { previewScrollTop: 0, previewScrollLeft: 0 }),
-      });
-    }
-    wk.initWorkspaceMediaPreview(state.openFile, {
-      onUpdate: () => {
-        if (state.openFile?.path === res.data.path) {
-          patchRightPane();
-        }
-      },
+    applyOpenedWorkspaceFileData(res.data, {
+      wk,
+      filePath,
+      normalizedPath,
+      relPath,
+      activeCwd,
+      line,
+      endLine,
+      preferredMode,
+      preserveScroll,
+      startEditing,
+      projKey,
     });
-  } else {
+  } else if (!renderedFromCache) {
     if (projKey && silentOnError) {
       updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
         openFilePath: "",
@@ -7538,6 +7675,7 @@ async function saveOpenWorkspaceFile() {
     };
     state.fileEditing = false;
     state.filesLastLoadedAt = 0;
+    invalidateWorkspaceFileCacheForPath(state.openFile.path);
     pushToast(wbCopy().filesSavedToast || "Saved");
   } else {
     pushToast(res.data?.error || wbCopy().filesSaveFailed || "Save failed", true);
@@ -10793,9 +10931,15 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       itemsLen > 0 &&
       idx === itemsLen - 1
   );
+  const rawAssistantText = String(item.text || "").trim();
   const showAssistantQuotaRescue = Boolean(
     !item.isStageReply &&
-      isQuotaOrRateLimitError(item.text) &&
+      itemsLen > 0 &&
+      idx === itemsLen - 1 &&
+      rawAssistantText.length > 0 &&
+      rawAssistantText.length <= 420 &&
+      !rawAssistantText.includes("```") &&
+      isQuotaOrRateLimitError(rawAssistantText) &&
       getCrossEngineHandoffCandidates(state.activeDetail?.engine || "").length > 0
   );
   return `
@@ -12070,7 +12214,7 @@ function renderRightFileLoadingSkeletonMarkup(target) {
   `;
 }
 
-function renderDetailHeaderInnerMarkup(detail) {
+function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {}) {
   const wsTip = state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace";
   const rightBtnHtml = `
     <button
@@ -12183,12 +12327,12 @@ function renderDetailHeaderInnerMarkup(detail) {
             <span>${esc(state.stopping && detail.id === state.activeDetail?.id ? wbCopy().stoppingShort || UI_COPY.session.stopping : statusLabel(detail.status))}</span>
           </span>
           ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
-          ${renderDesktopNetBadgeMarkup()}
+          ${renderDesktopNetBadgeMarkup({ stableTelemetry })}
         </div>
       </div>
     </div>
     <div class="detail-header-actions">
-      ${renderNetAlertPillMarkup("detail-net-alert", "mobile-detail-net-alert")}
+      ${renderNetAlertPillMarkup("detail-net-alert", "mobile-detail-net-alert", { stableTelemetry })}
       ${renderOpenInAppButtonMarkup("mobile-only-btn detail-open-app-btn")}
       ${subagentsBtnHtml}
       ${
@@ -12205,6 +12349,10 @@ function renderDetailHeaderInnerMarkup(detail) {
       }
     </div>
   `;
+}
+
+function computeDetailHeaderSignature(detail) {
+  return hashTextFnv1a(renderDetailHeaderInnerMarkup(detail, { stableTelemetry: true }));
 }
 
 function renderDetailPaneMarkup() {
@@ -12259,7 +12407,7 @@ function renderDetailPaneMarkup() {
     const emptyHeaderHtml = renderDetailHeaderInnerMarkup(null);
     return `
       ${topProgressHtml}
-      <div class="detail-header" id="detail-header-region" data-header-sig="${esc(hashTextFnv1a(emptyHeaderHtml))}">
+      <div class="detail-header" id="detail-header-region" data-header-sig="${esc(computeDetailHeaderSignature(null))}">
         ${emptyHeaderHtml}
       </div>
       <div class="empty-state">
@@ -12361,7 +12509,7 @@ function renderDetailPaneMarkup() {
 
   return `
     ${topProgressHtml}
-    <div class="detail-header" id="detail-header-region" data-header-sig="${esc(hashTextFnv1a(headerHtml))}">
+    <div class="detail-header" id="detail-header-region" data-header-sig="${esc(computeDetailHeaderSignature(detail))}">
       ${headerHtml}
     </div>
     <div class="timeline-stage">
@@ -14865,11 +15013,12 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
     }
   }
   if (headerEl && state.activeDetail) {
-    const nextHeaderHtml = renderDetailHeaderInnerMarkup(state.activeDetail);
-    const nextHeaderSig = hashTextFnv1a(nextHeaderHtml);
+    const nextHeaderSig = computeDetailHeaderSignature(state.activeDetail);
     if (headerEl.dataset.headerSig !== nextHeaderSig) {
-      headerEl.innerHTML = nextHeaderHtml;
+      headerEl.innerHTML = renderDetailHeaderInnerMarkup(state.activeDetail);
       headerEl.dataset.headerSig = nextHeaderSig;
+    } else {
+      patchNetworkStatusPill();
     }
   }
 }
