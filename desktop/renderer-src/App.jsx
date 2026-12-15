@@ -3109,7 +3109,6 @@ export default function App() {
       : state.settings.tunnelProvider || "auto";
   const activeProviderMeta =
     tunnelProviders.find((p) => p.id === curProvider) || tunnelProviders[0];
-  const resolvedProviderMeta = tunnelProviders.find((p) => p.id === state.activeProvider);
 
   const tsStatus = state.tailscaleFunnel || {};
   const tsModalDownloading = tsDownloadModalOpen || Boolean(tsStatus.downloading);
@@ -3831,17 +3830,6 @@ export default function App() {
                         </span>
                       </div>
                       <div className="flex min-w-0 items-center gap-2">
-                        <span className="hidden min-[1180px]:inline min-w-0 max-w-[118px] truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                          [
-                          {state.phase === "connected" && resolvedProviderMeta
-                            ? curProvider === "auto"
-                              ? ` ${dCopy.connect.smartPrefix}${resolvedProviderMeta.name} `
-                              : ` ${resolvedProviderMeta.name} `
-                            : local
-                            ? ` ${UI_COPY.connection.localMode} `
-                            : ` ${UI_COPY.connection.tunnelMode} `}
-                          ]
-                        </span>
                         {(() => {
                           const linkedPeers = Array.isArray(peersState?.peers) ? peersState.peers : [];
                           const onlinePeers = linkedPeers.filter((p) => p?.online || p?.status === "online");
