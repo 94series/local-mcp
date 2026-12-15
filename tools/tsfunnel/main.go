@@ -91,6 +91,13 @@ func (e *eventEmitter) emitReady(publicURL string) {
 	})
 }
 
+func (e *eventEmitter) emitCertReady(fqdn string) {
+	e.emit(eventPayload{
+		Event: "cert_ready",
+		FQDN:  fqdn,
+	})
+}
+
 func (e *eventEmitter) emitError(code, msg string) {
 	e.emit(eventPayload{
 		Event:   "error",
@@ -410,6 +417,14 @@ func run(ctx context.Context, emitter *eventEmitter, hostname, stateDir string, 
 		}()
 
 		emitter.emitReady("https://" + finalFQDN)
+
+		go func(fqdn string) {
+			certCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			if _, _, certErr := lc.CertPair(certCtx, fqdn); certErr == nil {
+				emitter.emitCertReady(fqdn)
+			}
+		}(finalFQDN)
 
 		select {
 		case <-ctx.Done():

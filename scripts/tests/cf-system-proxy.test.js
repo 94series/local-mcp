@@ -734,3 +734,45 @@ if (path.basename(process.argv[1] || "") === "tunnel") {
   }
 });
 
+test("RuntimeManager Tailscale Funnel FakeIP detector and DoH public IPv4 fallback filter out 198.18.0.0/15", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "local-mcp-ts-doh-"));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  t.after(async () => {
+    await manager.dispose();
+  });
+
+  assert.equal(manager.isFakeIpAddress("198.18.2.178"), true);
+  assert.equal(manager.isFakeIpAddress("198.19.255.1"), true);
+  assert.equal(manager.isFakeIpAddress("208.111.34.11"), false);
+  assert.equal(manager.isFakeIpAddress("127.0.0.1"), false);
+
+  const seenUrls = [];
+  const ips = await manager.resolvePublicIpv4ViaDoH("node.tailae5ff7.ts.net", {
+    fetchFn: async (url) => {
+      seenUrls.push(String(url));
+      if (String(url).includes("cloudflare-dns.com")) {
+        return new Response(
+          JSON.stringify({ Answer: [{ type: 1, data: "198.18.2.178" }] }),
+          { status: 200, headers: { "content-type": "application/dns-json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          Answer: [
+            { type: 1, data: "198.18.9.9" },
+            { type: 1, data: "208.111.34.11" },
+            { type: 1, data: "208.111.35.209" },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/dns-json" } }
+      );
+    },
+  });
+  assert.equal(seenUrls.length, 2);
+  assert.deepEqual(ips, ["208.111.34.11", "208.111.35.209"]);
+});
+
+

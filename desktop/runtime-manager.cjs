@@ -3,9 +3,11 @@
 const { EventEmitter } = require("node:events");
 const { spawn, execFile } = require("node:child_process");
 const crypto = require("node:crypto");
+const dns = require("node:dns").promises;
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const http = require("node:http");
+const https = require("node:https");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
@@ -7078,6 +7080,89 @@ class RuntimeManager extends EventEmitter {
     return "cert_provisioning";
   }
 
+  isFakeIpAddress(ip) {
+    return /^198\.(?:18|19)\.\d{1,3}\.\d{1,3}$/.test(String(ip || "").trim());
+  }
+
+  async resolvePublicIpv4ViaDoH(hostname, { fetchFn = null, timeoutMs = 6000 } = {}) {
+    const cleanHost = String(hostname || "").trim().replace(/\.$/, "");
+    if (!cleanHost) return [];
+    const doFetch = typeof fetchFn === "function" ? fetchFn : fetch;
+    const endpoints = [
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(cleanHost)}&type=A`,
+      `https://dns.google/resolve?name=${encodeURIComponent(cleanHost)}&type=A`,
+    ];
+    for (const url of endpoints) {
+      try {
+        const resp = await doFetch(url, {
+          method: "GET",
+          headers: { accept: "application/dns-json" },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!resp || !resp.ok) continue;
+        const json = await resp.json().catch(() => null);
+        const ips = Array.from(
+          new Set(
+            (Array.isArray(json?.Answer) ? json.Answer : [])
+              .filter((a) => Number(a?.type) === 1 && typeof a?.data === "string")
+              .map((a) => a.data.trim())
+              .filter((ip) => net.isIPv4(ip) && !this.isFakeIpAddress(ip))
+          )
+        );
+        if (ips.length > 0) return ips;
+      } catch {}
+    }
+    return [];
+  }
+
+  probeHttpsViaDirectIp(ip, hostname, reqPath = "/health", { timeoutMs = 20000, signal = null } = {}) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason || new Error("aborted"));
+        return;
+      }
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        if (signal) {
+          try {
+            signal.removeEventListener("abort", onAbort);
+          } catch {}
+        }
+        fn(val);
+      };
+      const req = https.request(
+        {
+          host: ip,
+          port: 443,
+          path: reqPath,
+          method: "GET",
+          servername: hostname,
+          headers: { Host: hostname },
+          agent: false,
+          timeout: timeoutMs,
+        },
+        (res) => {
+          res.resume();
+          const status = Number(res.statusCode) || 0;
+          done(resolve, { ok: status >= 200 && status < 300, status });
+        }
+      );
+      const onAbort = () => {
+        req.destroy(signal?.reason || new Error("aborted"));
+      };
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      req.on("timeout", () => {
+        req.destroy(new Error(`direct IP ${ip} HTTPS probe timed out after ${timeoutMs}ms`));
+      });
+      req.on("error", (err) => done(reject, err));
+      req.end();
+    });
+  }
+
   async warmUpTailscaleFunnelPublicEndpoint(gen, origin, child, options = {}) {
     const interactiveGuide = options.interactiveGuide !== false;
     const pollMs = Math.max(10, Number(options.pollIntervalMs) || this.tsfunnelWarmupPollMs || 3000);
@@ -7085,19 +7170,79 @@ class RuntimeManager extends EventEmitter {
       pollMs,
       Number(options.warmupTimeoutMs) || this.tsfunnelWarmupTimeoutMs || 75000
     );
+    const probeTimeoutMs = Math.max(5000, Number(options.probeTimeoutMs) || 20000);
+    const systemProxy =
+      options.systemProxy !== undefined
+        ? options.systemProxy
+        : await detectSystemProxy({ env: process.env }).catch(() => null);
+    const proxyAwareFetch = createProxyAwareFetch({
+      getProxy: async () => systemProxy,
+      timeoutMs: probeTimeoutMs,
+    });
+    let cachedDohIps = [];
     const probeFn =
       typeof options.probeFn === "function"
         ? options.probeFn
         : typeof this.tsfunnelProbeFn === "function"
         ? this.tsfunnelProbeFn
         : async (targetUrl, { signal } = {}) => {
-            const resp = await fetch(targetUrl, {
-              method: "GET",
-              redirect: "manual",
-              signal,
-            });
-            await resp.body?.cancel?.().catch(() => {});
-            return { ok: resp.status >= 200 && resp.status < 300, status: resp.status };
+            const parsed = new URL(targetUrl);
+            const hostname = parsed.hostname;
+            const reqPath = `${parsed.pathname || "/health"}${parsed.search || ""}`;
+
+            // Detect TUN FakeIP (198.18.0.0/15) before attempting default DNS fetch so we bypass hijacked handshakes immediately.
+            let resolvedFakeIp = false;
+            try {
+              const lookedUp = await dns.lookup(hostname, { family: 4 });
+              if (lookedUp?.address && this.isFakeIpAddress(lookedUp.address)) {
+                resolvedFakeIp = true;
+              }
+            } catch {}
+
+            let primaryErr = null;
+            if (!resolvedFakeIp) {
+              try {
+                const resp = await proxyAwareFetch(targetUrl, {
+                  method: "GET",
+                  redirect: "manual",
+                  signal,
+                });
+                await resp.body?.cancel?.().catch(() => {});
+                if (resp.status >= 200 && resp.status < 300) {
+                  return { ok: true, status: resp.status };
+                }
+                primaryErr = new Error(`HTTP ${resp.status}`);
+              } catch (err) {
+                primaryErr = err;
+              }
+            }
+
+            if (cachedDohIps.length === 0) {
+              cachedDohIps = await this.resolvePublicIpv4ViaDoH(hostname, {
+                fetchFn: proxyAwareFetch,
+                timeoutMs: 6000,
+              });
+            }
+            if (cachedDohIps.length > 0) {
+              let lastDohErr = null;
+              for (const ip of cachedDohIps) {
+                try {
+                  const directRes = await this.probeHttpsViaDirectIp(ip, hostname, reqPath, {
+                    timeoutMs: probeTimeoutMs,
+                    signal,
+                  });
+                  if (directRes.ok) {
+                    return directRes;
+                  }
+                  lastDohErr = new Error(`HTTP ${directRes.status}`);
+                } catch (err) {
+                  lastDohErr = err;
+                }
+              }
+              if (lastDohErr) throw lastDohErr;
+            }
+            if (primaryErr) throw primaryErr;
+            throw new Error(`DNS lookup for ${hostname} returned FakeIP and DoH fallback had no public IPv4`);
           };
 
     const waitNextPollOrRecheck = (delayMs) =>
@@ -7142,7 +7287,7 @@ class RuntimeManager extends EventEmitter {
 
       try {
         const res = await probeFn(`${origin}/health`, {
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(probeTimeoutMs),
           attempt,
         });
         if (res && (res.ok || (Number(res.status) >= 200 && Number(res.status) < 300))) {
@@ -7259,6 +7404,7 @@ class RuntimeManager extends EventEmitter {
     this.phaseDetail = "正在连接 Tailscale 网络";
     this.emitState();
 
+    const systemProxy = await detectSystemProxy({ env: process.env }).catch(() => null);
     const spawned = await new Promise((resolve, reject) => {
       let settled = false;
       let child = null;
@@ -7288,7 +7434,9 @@ class RuntimeManager extends EventEmitter {
         "3s",
       ];
 
-      const tsEnv = buildCleanTunnelEnv();
+      const tsEnv = systemProxy
+        ? buildProxyTunnelEnv(buildCleanTunnelEnv(), systemProxy)
+        : buildCleanTunnelEnv();
       const tsAuthKey = String(this.settings?.tailscaleAuthKey || process.env.TS_AUTHKEY || "").trim();
       if (tsAuthKey) {
         tsEnv.TS_AUTHKEY = tsAuthKey;
@@ -7308,6 +7456,11 @@ class RuntimeManager extends EventEmitter {
 
       const handleEvent = (ev) => {
         if (!ev || typeof ev !== "object" || this.generation !== gen) return;
+        if (ev.event === "cert_ready") {
+          this.writeAppLog("info", `Tailscale Funnel certificate provisioned for ${ev.fqdn || hostname}`);
+          this._wakeTailscaleRecheckWaiters();
+          return;
+        }
         if (ev.event === "auth_url" && ev.url) {
           clearStartupTimer();
           if (!interactiveGuide) {
