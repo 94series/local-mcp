@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -2030,6 +2031,8 @@ export default function App() {
   const [wechatGroupVersion, setWechatGroupVersion] = useState(() => new Date().toISOString().slice(0, 10));
   const [wechatGroupExpired, setWechatGroupExpired] = useState(false);
   const [remoteQrOpen, setRemoteQrOpen] = useState(false);
+  const [remoteEndpointKey, setRemoteEndpointKey] = useState("public");
+  const [copiedEndpointKey, setCopiedEndpointKey] = useState("");
   const [agentsOnly, setAgentsOnly] = useState(false);
 
   const [restartingApp, setRestartingApp] = useState(false);
@@ -2963,15 +2966,118 @@ export default function App() {
     [state?.webUiUrlMasked, state?.webUiUrl]
   );
 
+  const remoteEndpoints = useMemo(() => {
+    const raw = state?.webUiEndpoints;
+    const isLocalMode = Boolean(state?.effectiveLocalMode ?? state?.settings?.connectionMode === "local");
+    const port = Number(state?.sessionPort) || 0;
+    const hashMatch = remoteChatUrl.match(/(#k=.*)$/);
+    const secretHash = !isLocalMode && hashMatch ? hashMatch[1] : "";
+    const maskedHash = secretHash ? "#k=••••••••" : "";
+    const hasPublicFallback = Boolean(
+      !isLocalMode &&
+        remoteChatUrl &&
+        !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(remoteChatUrl)
+    );
+    const localUrlFallback = port
+      ? `http://127.0.0.1:${port}/remote/chat${secretHash}`
+      : isLocalMode
+      ? remoteChatUrl
+      : "";
+    const localMaskedFallback = port
+      ? `http://127.0.0.1:${port}/remote/chat${maskedHash}`
+      : isLocalMode
+      ? remoteChatUrlMasked || remoteChatUrl
+      : "";
+
+    const pub = raw?.public
+      ? {
+          available: Boolean(raw.public.available && raw.public.url),
+          url: toRemoteChatUrl(raw.public.url),
+          maskedUrl: toRemoteChatUrl(raw.public.maskedUrl || raw.public.url),
+          reason: String(raw.public.reason || ""),
+        }
+      : hasPublicFallback
+      ? {
+          available: true,
+          url: remoteChatUrl,
+          maskedUrl: remoteChatUrlMasked || remoteChatUrl,
+          reason: "",
+        }
+      : { available: false, url: "", maskedUrl: "", reason: "tunnel_off" };
+
+    const lan = raw?.lan
+      ? {
+          available: Boolean(raw.lan.available && raw.lan.url),
+          url: toRemoteChatUrl(raw.lan.url),
+          maskedUrl: toRemoteChatUrl(raw.lan.maskedUrl || raw.lan.url),
+          reason: String(raw.lan.reason || "loopback_only"),
+        }
+      : { available: false, url: "", maskedUrl: "", reason: "loopback_only" };
+
+    const loc = raw?.local
+      ? {
+          available: Boolean(raw.local.available && raw.local.url),
+          url: toRemoteChatUrl(raw.local.url),
+          maskedUrl: toRemoteChatUrl(raw.local.maskedUrl || raw.local.url),
+          reason: String(raw.local.reason || ""),
+        }
+      : localUrlFallback
+      ? {
+          available: true,
+          url: localUrlFallback,
+          maskedUrl: localMaskedFallback || localUrlFallback,
+          reason: "",
+        }
+      : { available: false, url: "", maskedUrl: "", reason: "disconnected" };
+
+    return [
+      {
+        key: "public",
+        label: UI_COPY.remoteModal.endpointPublic || "公网",
+        ...pub,
+        disabledText: UI_COPY.remoteModal.tunnelOff || "未开启公网隧道",
+      },
+      {
+        key: "lan",
+        label: UI_COPY.remoteModal.endpointLan || "局域网",
+        ...lan,
+        disabledText:
+          lan.reason === "no_lan_ip"
+            ? UI_COPY.remoteModal.lanUnavailable || "未检测到局域网"
+            : UI_COPY.remoteModal.lanLoopbackOnly || "仅本机监听",
+      },
+      {
+        key: "local",
+        label: UI_COPY.remoteModal.endpointLocal || "本机",
+        ...loc,
+        disabledText: "",
+      },
+    ];
+  }, [
+    state?.webUiEndpoints,
+    state?.effectiveLocalMode,
+    state?.settings?.connectionMode,
+    state?.sessionPort,
+    remoteChatUrl,
+    remoteChatUrlMasked,
+    UI_COPY,
+  ]);
+
+  const activeRemoteEndpoint = useMemo(() => {
+    const picked = remoteEndpoints.find((item) => item.key === remoteEndpointKey && item.available);
+    if (picked) return picked;
+    return remoteEndpoints.find((item) => item.available) || null;
+  }, [remoteEndpoints, remoteEndpointKey]);
+
   const remoteQrDataUri = useMemo(() => {
-    if (!remoteQrOpen || !remoteChatUrl) return "";
+    if (!remoteQrOpen || !activeRemoteEndpoint?.url) return "";
     try {
-      const svg = renderQrSvg(remoteChatUrl, { size: 176 });
+      const svg = renderQrSvg(activeRemoteEndpoint.url, { size: 176 });
       return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
     } catch {
       return "";
     }
-  }, [remoteQrOpen, remoteChatUrl]);
+  }, [remoteQrOpen, activeRemoteEndpoint?.url]);
 
   const xQrDataUri = useMemo(() => {
     try {
@@ -4439,11 +4545,9 @@ export default function App() {
                               disabled={state.phase !== "connected"}
                               className="h-8 w-[128px] shrink-0 justify-center gap-1.5 px-1.5 font-medium"
                               onClick={() => {
-                                if (local && remoteChatUrl) {
-                                  void api.invoke("openExternalUrl", { url: remoteChatUrl });
-                                } else {
-                                  setRemoteQrOpen(true);
-                                }
+                                const defaultEp = remoteEndpoints.find((item) => item.available);
+                                if (defaultEp) setRemoteEndpointKey(defaultEp.key);
+                                setRemoteQrOpen(true);
                               }}
                             >
                               {local ? (
@@ -8046,7 +8150,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {remoteQrOpen && remoteChatUrl && (
+      {remoteQrOpen && activeRemoteEndpoint && (
         <div
           className="hg-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
           onClick={() => setRemoteQrOpen(false)}
@@ -8055,7 +8159,7 @@ export default function App() {
             role="dialog"
             aria-modal="true"
             aria-label={UI_COPY.remoteModal.title}
-            className="hg-modal-card w-full max-w-[560px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+            className="hg-modal-card w-full max-w-[600px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
             onClick={(e) => e.stopPropagation()}
           >
               <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
@@ -8078,8 +8182,8 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="flex items-center gap-5 p-5">
-                <div className="shrink-0 rounded-[3px] border border-border bg-white p-2 shadow-sm">
+              <div className="flex items-stretch gap-5 p-5">
+                <div className="flex shrink-0 items-center justify-center rounded-[3px] border border-border bg-white p-2 shadow-sm">
                   {remoteQrDataUri && (
                     <img
                       src={remoteQrDataUri}
@@ -8090,38 +8194,105 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="flex min-w-0 flex-1 flex-col gap-3">
-                  <p className="text-[14px] leading-relaxed text-muted-foreground">
-                    {local ? UI_COPY.remoteModal.hintLocal : UI_COPY.remoteModal.hintTunnel}
-                  </p>
-                  <div className="rounded-[3px] border border-border bg-muted/45 px-3 py-2 font-mono text-[13px] break-all text-foreground select-text">
-                    {remoteChatUrlMasked || remoteChatUrl}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="hg-accent-btn flex-1 font-semibold"
-                      onClick={async () => {
-                        await api.invoke("copyText", { text: remoteChatUrl });
-                        setCopiedUiFlag(true);
-                        pushToast(UI_COPY.remoteModal.copiedLink);
-                        setTimeout(() => setCopiedUiFlag(false), 1600);
-                      }}
-                    >
-                      {copiedUiFlag ? UI_COPY.remoteModal.copiedLink : UI_COPY.remoteModal.copyLink}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        api.invoke("openExternalUrl", { url: remoteChatUrl })
-                      }
-                    >
-                      {UI_COPY.remoteModal.openBrowser}
-                    </Button>
-                  </div>
+                <div
+                  className="flex min-w-0 flex-1 flex-col justify-between gap-2.5"
+                  role="radiogroup"
+                  aria-label={UI_COPY.remoteModal.title}
+                >
+                  {remoteEndpoints.map((ep) => {
+                    const isSelected = activeRemoteEndpoint.key === ep.key;
+                    const isDisabled = !ep.available;
+                    const isCopied = copiedEndpointKey === ep.key;
+                    return (
+                      <div
+                        key={ep.key}
+                        role="radio"
+                        tabIndex={isDisabled ? -1 : 0}
+                        aria-checked={isSelected}
+                        aria-disabled={isDisabled}
+                        data-workbench-endpoint={ep.key}
+                        onClick={() => {
+                          if (!isDisabled) {
+                            setRemoteEndpointKey(ep.key);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (!isDisabled && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            setRemoteEndpointKey(ep.key);
+                          }
+                        }}
+                        className={`flex min-h-[52px] flex-1 items-center gap-2.5 rounded-[3px] border px-2.5 transition-colors ${
+                          isSelected
+                            ? "border-[#e0ac42] bg-[#e0ac42]/10 dark:border-[#dfb053] dark:bg-[#dfb053]/12"
+                            : isDisabled
+                            ? "cursor-not-allowed border-border/60 bg-muted/20 opacity-60"
+                            : "cursor-pointer border-border bg-muted/35 hover:border-foreground/30 hover:bg-muted/60"
+                        }`}
+                      >
+                        <span
+                          className={`inline-flex h-[24px] min-w-[54px] shrink-0 items-center justify-center rounded-[2px] px-1.5 font-mono text-[13px] ${
+                            isSelected
+                              ? "bg-[#e0ac42] font-semibold text-[#16130d] dark:bg-[#dfb053] dark:text-[#16130d]"
+                              : "border border-border/70 bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {ep.label}
+                        </span>
+                        <span
+                          className={`min-w-0 flex-1 truncate font-mono text-[13px] ${
+                            isDisabled ? "text-muted-foreground" : "text-foreground"
+                          }`}
+                          title={isDisabled ? ep.disabledText : ep.maskedUrl}
+                        >
+                          {isDisabled ? ep.disabledText : ep.maskedUrl}
+                        </span>
+                        {!isDisabled && (
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              data-workbench-copy={ep.key}
+                              title={isCopied ? UI_COPY.remoteModal.copiedLink : UI_COPY.remoteModal.copyLink}
+                              aria-label={isCopied ? UI_COPY.remoteModal.copiedLink : UI_COPY.remoteModal.copyLink}
+                              className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-[2px] border transition-colors ${
+                                isCopied
+                                  ? "border-[#e0ac42] bg-[#e0ac42]/15 text-[#b58118] dark:border-[#dfb053] dark:bg-[#dfb053]/20 dark:text-[#dfb053]"
+                                  : "border-border/70 bg-background/80 text-muted-foreground hover:border-foreground/35 hover:bg-accent hover:text-foreground"
+                              }`}
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                await api.invoke("copyText", { text: ep.url });
+                                setCopiedEndpointKey(ep.key);
+                                pushToast(UI_COPY.remoteModal.copiedLink);
+                                setTimeout(() => {
+                                  setCopiedEndpointKey((prev) => (prev === ep.key ? "" : prev));
+                                }, 1600);
+                              }}
+                            >
+                              {isCopied ? (
+                                <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                              ) : (
+                                <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              data-workbench-open={ep.key}
+                              title={UI_COPY.remoteModal.openBrowser}
+                              aria-label={UI_COPY.remoteModal.openBrowser}
+                              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[2px] border border-border/70 bg-background/80 text-muted-foreground transition-colors hover:border-foreground/35 hover:bg-accent hover:text-foreground"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void api.invoke("openExternalUrl", { url: ep.url });
+                              }}
+                            >
+                              <ExternalLink size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
           </div>

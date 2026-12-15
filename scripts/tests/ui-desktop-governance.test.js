@@ -3576,3 +3576,62 @@ with sync_playwright() as p:
   }
   assert.match(pyRes.stdout, /DESKTOP_ZERO_LAYOUT_SHIFT_OK/);
 });
+
+test("Desktop Remote Workbench modal: LAN IPv4 proxy/WSL filtering & 3-endpoint trilingual labels", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const { pickPreferredLanIpv4 } = require(path.join(root, "desktop", "runtime-manager.cjs"));
+
+  assert.equal(typeof pickPreferredLanIpv4, "function");
+
+  // Clash TUN (198.18.0.1), WSL (vEthernet), Docker, Tailscale (100.64.x.x), VirtualBox (192.168.56.1), APIPA must all be ignored in favor of real Wi-Fi LAN IPv4
+  const mixedIfaces = {
+    Clash: [{ address: "198.18.0.1", family: "IPv4", internal: false }],
+    "vEthernet (WSL (Hyper-V firewall))": [{ address: "172.23.96.1", family: "IPv4", internal: false }],
+    "docker0": [{ address: "172.17.0.1", family: "IPv4", internal: false }],
+    Tailscale: [{ address: "100.64.0.9", family: "IPv4", internal: false }],
+    "VirtualBox Host-Only Network": [{ address: "192.168.56.1", family: "IPv4", internal: false }],
+    "Ethernet 2": [{ address: "169.254.12.34", family: "IPv4", internal: false }],
+    "Wi-Fi": [{ address: "192.168.1.25", family: "IPv4", internal: false }],
+  };
+  assert.deepEqual(pickPreferredLanIpv4(mixedIfaces), { ip: "192.168.1.25", iface: "Wi-Fi" });
+
+  // Subnet preference: 192.168.x.x > 10.x.x.x > 172.16-31.x.x
+  assert.deepEqual(
+    pickPreferredLanIpv4({
+      "en1": [{ address: "172.20.10.2", family: "IPv4", internal: false }],
+      "en0": [{ address: "10.0.0.18", family: "IPv4", internal: false }],
+    }),
+    { ip: "10.0.0.18", iface: "en0" }
+  );
+
+  // Only virtual/proxy interfaces -> null (never expose fake-IP or WSL address)
+  assert.equal(
+    pickPreferredLanIpv4({
+      Mihomo: [{ address: "198.18.0.1", family: "IPv4", internal: false }],
+      "vEthernet (WSL)": [{ address: "172.28.144.1", family: "IPv4", internal: false }],
+      "utun4": [{ address: "100.64.1.2", family: "IPv4", internal: false }],
+      "eth0": [{ address: "192.168.56.101", family: "IPv4", internal: false }],
+    }),
+    null
+  );
+
+  // Trilingual labels in src/ui/copy.js
+  const { getUiCopy } = await import("../../src/ui/copy.js");
+  assert.equal(getUiCopy("zh").remoteModal.endpointPublic, "公网");
+  assert.equal(getUiCopy("zh").remoteModal.endpointLan, "局域网");
+  assert.equal(getUiCopy("zh").remoteModal.endpointLocal, "本机");
+  assert.equal(getUiCopy("en").remoteModal.endpointPublic, "Public");
+  assert.equal(getUiCopy("en").remoteModal.endpointLan, "LAN");
+  assert.equal(getUiCopy("en").remoteModal.endpointLocal, "Local");
+  assert.equal(getUiCopy("ja").remoteModal.endpointPublic, "パブリック");
+  assert.equal(getUiCopy("ja").remoteModal.endpointLan, "LAN");
+  assert.equal(getUiCopy("ja").remoteModal.endpointLocal, "ローカル");
+
+  // Modal renders 3 selectable endpoint rows with inline Copy + ExternalLink buttons and no filler paragraph
+  const appSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.match(appSrc, /data-workbench-endpoint=\{ep\.key\}/);
+  assert.match(appSrc, /data-workbench-copy=\{ep\.key\}/);
+  assert.match(appSrc, /data-workbench-open=\{ep\.key\}/);
+  assert.doesNotMatch(appSrc, /UI_COPY\.remoteModal\.hintTunnel/);
+});

@@ -176,6 +176,44 @@ function hasActiveTunInterface(interfaces = os.networkInterfaces()) {
   return false;
 }
 
+const NON_LAN_INTERFACE_RE =
+  /vethernet|wsl|hyper-v|default switch|docker|podman|br-|virbr|veth|vmnet|vmware|virtualbox|vbox|wintun|clash|mihomo|sing-box|nekobox|flclash|tun\d*|tap\d*|utun|tailscale|zerotier|loopback|isatap|teredo|npcap/i;
+const PHYSICAL_LAN_INTERFACE_RE =
+  /^(?:wi-?fi|wlan|ethernet|en\d+|eth\d+|以太网|无线|本地连接)/i;
+
+function pickPreferredLanIpv4(interfaces = os.networkInterfaces()) {
+  const candidates = [];
+  for (const [ifaceName, entries] of Object.entries(interfaces || {})) {
+    if (!Array.isArray(entries) || entries.length === 0) continue;
+    const name = String(ifaceName || "").trim();
+    if (!name || NON_LAN_INTERFACE_RE.test(name)) continue;
+    const physicalBoost = PHYSICAL_LAN_INTERFACE_RE.test(name) ? 0 : 1;
+    for (const entry of entries) {
+      if (!entry || entry.internal) continue;
+      const fam = entry.family === 4 || entry.family === "IPv4" ? "IPv4" : "";
+      if (fam !== "IPv4") continue;
+      const ip = String(entry.address || "").trim();
+      const parts = ip.split(".").map(Number);
+      if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) continue;
+      const [a, b, c] = parts;
+      if (a === 0 || a === 127 || a >= 224) continue;
+      if (a === 169 && b === 254) continue;
+      if (a === 198 && (b === 18 || b === 19)) continue;
+      if (a === 100 && b >= 64 && b <= 127) continue;
+      if (a === 192 && b === 168 && c === 56) continue;
+      let subnetRank = -1;
+      if (a === 192 && b === 168) subnetRank = 0;
+      else if (a === 10) subnetRank = 1;
+      else if (a === 172 && b >= 16 && b <= 31) subnetRank = 2;
+      if (subnetRank < 0) continue;
+      candidates.push({ ip, iface: name, score: subnetRank * 10 + physicalBoost });
+    }
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((left, right) => left.score - right.score);
+  return { ip: candidates[0].ip, iface: candidates[0].iface };
+}
+
 function buildCleanTunnelEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
   for (const key of [
@@ -4370,6 +4408,72 @@ class RuntimeManager extends EventEmitter {
     return `${this.publicOrigin}/remote/chat#k=${key}`;
   }
 
+  getWebUiEndpoints() {
+    const connected = this.phase === "connected";
+    const localMode = this.isSessionLocalMode();
+    const port = Number(this.sessionPort) || 0;
+    const secret = String(this.sessionSecret || "");
+    const hash = !localMode && secret ? `#k=${encodeURIComponent(secret)}` : "";
+    const maskedHash = !localMode && secret ? "#k=••••••••" : "";
+    const hasPublic = Boolean(
+      connected &&
+        !localMode &&
+        this.publicOrigin &&
+        secret &&
+        !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(this.publicOrigin)
+    );
+    const lan = pickPreferredLanIpv4();
+    const bindHost = String(this.backendBindHost || "127.0.0.1").trim();
+    const lanBound = bindHost === "0.0.0.0" || bindHost === "::";
+    const hasLan = Boolean(connected && port > 0 && lan?.ip && lanBound);
+    const hasLocal = Boolean(connected && port > 0);
+    return {
+      public: hasPublic
+        ? {
+            available: true,
+            url: `${this.publicOrigin}/remote/chat${hash}`,
+            maskedUrl: `${this.publicOrigin}/remote/chat${maskedHash}`,
+            reason: "",
+          }
+        : {
+            available: false,
+            url: "",
+            maskedUrl: "",
+            reason: "tunnel_off",
+          },
+      lan: hasLan
+        ? {
+            available: true,
+            ip: lan.ip,
+            iface: lan.iface,
+            url: `http://${lan.ip}:${port}/remote/chat${hash}`,
+            maskedUrl: `http://${lan.ip}:${port}/remote/chat${maskedHash}`,
+            reason: "",
+          }
+        : {
+            available: false,
+            ip: lan?.ip || "",
+            iface: lan?.iface || "",
+            url: "",
+            maskedUrl: "",
+            reason: !lanBound ? "loopback_only" : "no_lan_ip",
+          },
+      local: hasLocal
+        ? {
+            available: true,
+            url: `http://127.0.0.1:${port}/remote/chat${hash}`,
+            maskedUrl: `http://127.0.0.1:${port}/remote/chat${maskedHash}`,
+            reason: "",
+          }
+        : {
+            available: false,
+            url: "",
+            maskedUrl: "",
+            reason: "disconnected",
+          },
+    };
+  }
+
   computeTrayLevel() {
     if (this.phase === "connected") {
       return (this.tunnelWatchdogConsecutiveFailures || 0) >= 2 ? "partial" : "healthy";
@@ -4475,6 +4579,7 @@ class RuntimeManager extends EventEmitter {
       connectorUrlMasked: this.getConnectorUrl({ masked: true }),
       webUiUrl: this.getWebUiUrl({ masked: false }),
       webUiUrlMasked: this.getWebUiUrl({ masked: true }),
+      webUiEndpoints: this.getWebUiEndpoints(),
       hasConnectorUrl: Boolean(this.phase === "connected" && this.publicOrigin && this.sessionSecret),
       pendingQuestionCount: Number(this.pendingQuestionCount || 0),
       roomCount: Number(this.roomCount || 0),
@@ -10444,6 +10549,7 @@ module.exports = {
   isExcludedStickyPort,
   normalizePreferredLocalPort,
   hasActiveTunInterface,
+  pickPreferredLanIpv4,
   buildCleanTunnelEnv,
   isTunnelTransportError,
   parseCloudflaredMetricsOrigin,
