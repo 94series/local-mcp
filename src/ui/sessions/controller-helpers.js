@@ -541,12 +541,17 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
 
   const hasAlivePid = Boolean(authTask.pid && isPidAlive(authTask.pid));
   const hasDeadPid = Boolean(authTask.pid && !isPidAlive(authTask.pid));
+  const rawUiStatus = mapTaskStatusToUi(authTask);
   const isLiveAcp = Boolean(agentHub.acpManager?.hasTask?.(authTask.taskId));
-  const isOrphanAcp = Boolean(authTask.transport === "acp" && agentHub.acpManager && !isLiveAcp);
+  const isOrphanAcp = Boolean(
+    (rawUiStatus === "running" || rawUiStatus === "waiting") &&
+      authTask.transport === "acp" &&
+      agentHub.acpManager &&
+      !isLiveAcp
+  );
   const taskCreatedMs = Date.parse(authTask.createdAt || authTask.lastUpdatedAt || "") || 0;
   const taskUpdatedMs = Date.parse(authTask.lastUpdatedAt || authTask.createdAt || "") || taskCreatedMs;
   const diskMtimeMs = Number(existing?.sourceMtimeMs || existing?.mtimeMs || 0);
-  const rawUiStatus = mapTaskStatusToUi(authTask);
 
   let effStatus = existing?.status || "ready";
   let showPendingPermission = false;

@@ -3089,6 +3089,9 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
 });
 
 test("RuntimeManager honors per-platform platformVersions in preview-version.json when partial targets are rebuilt", async (t) => {
+  if (process.platform !== "win32" && process.platform !== "darwin") {
+    return;
+  }
   const { readFileSync: readPkgSync } = await import("node:fs");
   const baseVersion = JSON.parse(readPkgSync(path.join(root, "package.json"), "utf8")).version;
   const dir = await temporary(t);

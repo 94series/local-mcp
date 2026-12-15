@@ -51,6 +51,10 @@ function pickSerializableEnv(env) {
   return out;
 }
 
+function normalizeKnownAcpSessionStatus(status) {
+  return status === "running" || status === "waiting" ? status : "ready";
+}
+
 export function createSnapshotStore({
   config,
   agentHub,
@@ -343,9 +347,9 @@ export function createSnapshotStore({
 
     const rawList = [
       ...engineBuckets.flatMap(([, list]) => list),
-      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
-        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
-      ),
+      ...(agentHub.acpManager?.listKnownSessions?.() || [])
+        .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
+        .map((s) => ({ ...s, status: normalizeKnownAcpSessionStatus(s.status) })),
     ];
 
     attachReplyCapabilities(rawList, probeMap, registered);
@@ -643,7 +647,7 @@ export function createSnapshotStore({
     const updated = [];
     for (const ks of knownAcpList) {
       if (!ks?.id) continue;
-      const ksStatus = ks.status === "running" || ks.status === "waiting" ? ks.status : "ready";
+      const ksStatus = normalizeKnownAcpSessionStatus(ks.status);
       const cur = byKey.get(ks.id);
       if (cur) {
         cur.status = ksStatus;
@@ -752,7 +756,7 @@ export function createSnapshotStore({
         attachReplyCapabilities(knownAcpList, probeMap, registered);
         for (const ks of knownAcpList) {
           if (!ks?.id) continue;
-          const ksStatus = ks.status === "running" || ks.status === "waiting" ? ks.status : "ready";
+          const ksStatus = normalizeKnownAcpSessionStatus(ks.status);
           const cur = byKey.get(ks.id);
           if (cur) {
             cur.status = ksStatus;
