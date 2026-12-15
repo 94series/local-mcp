@@ -1618,12 +1618,16 @@ function buildPsInstalledPostHelpers() {
     "    $zip.Dispose()",
     "  }",
     "}",
+    "$script:lastMoveError = ''",
     "function Move-DirectoryAtomicWithRetry([string]$srcPath, [string]$dstPath) {",
-    "  for ($r = 0; $r -lt 20; $r++) {",
+    "  $script:lastMoveError = ''",
+    "  for ($r = 0; $r -lt 24; $r++) {",
     "    try {",
     "      [System.IO.Directory]::Move($srcPath, $dstPath)",
     "      return $true",
     "    } catch {",
+    "      $script:lastMoveError = [string]$_.Exception.Message",
+    "      if ($r -eq 4 -or $r -eq 10) { Stop-LocalMcpProcessesInPrefix $srcPath }",
     "      Start-Sleep -Milliseconds 150",
     "    }",
     "  }",
@@ -1635,6 +1639,8 @@ function buildPsInstalledPostHelpers() {
 function buildWinCutoverOverlayPs() {
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
+    "$tempRoot = if ($env:TEMP -and $env:TEMP.Trim()) { $env:TEMP.Trim() } else { [System.IO.Path]::GetTempPath() }",
+    "if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) { try { Set-Location -LiteralPath $tempRoot } catch {}; try { [System.Environment]::CurrentDirectory = $tempRoot } catch {} }",
     "$lockFile = $env:__MCP_UPD_OVERLAY_LOCK",
     "$uiText = if ($env:__MCP_UPD_UI_TEXT) { $env:__MCP_UPD_UI_TEXT } else { 'LocalMCP · Updating...' }",
     "$theme = if ($env:__MCP_UPD_THEME -eq 'light') { 'light' } else { 'dark' }",
@@ -1723,6 +1729,7 @@ function buildWindowsSilentUpdateScript() {
     "$appData = Get-SafeEnvOrFolder $env:APPDATA 'ApplicationData'",
     "$localAppData = Get-SafeEnvOrFolder $env:LOCALAPPDATA 'LocalApplicationData'",
     "$tempRoot = if ($env:TEMP -and $env:TEMP.Trim()) { $env:TEMP.Trim() } else { [System.IO.Path]::GetTempPath() }",
+    "if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) { try { Set-Location -LiteralPath $tempRoot } catch {}; try { [System.Environment]::CurrentDirectory = $tempRoot } catch {} }",
     "$dataDir = if ($env:__MCP_UPD_DATA_DIR -and $env:__MCP_UPD_DATA_DIR.Trim()) { $env:__MCP_UPD_DATA_DIR.Trim() } elseif ($appData) { Join-Path $appData 'local-mcp' } else { '' }",
     "$logDir = if ($dataDir) { Join-Path $dataDir '.mcp-logs' } else { $tempRoot }",
     "New-Item -ItemType Directory -Force -Path $logDir | Out-Null",
@@ -1870,6 +1877,7 @@ function buildWindowsFastSwapScript() {
     "$appData = Get-SafeEnvOrFolder $env:APPDATA 'ApplicationData'",
     "$localAppData = Get-SafeEnvOrFolder $env:LOCALAPPDATA 'LocalApplicationData'",
     "$tempRoot = if ($env:TEMP -and $env:TEMP.Trim()) { $env:TEMP.Trim() } else { [System.IO.Path]::GetTempPath() }",
+    "if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) { try { Set-Location -LiteralPath $tempRoot } catch {}; try { [System.Environment]::CurrentDirectory = $tempRoot } catch {} }",
     "if (-not $dataDir) {",
     "  if ($mode -eq 'portable_zip' -and $installDir) { $dataDir = Join-Path $installDir 'data' }",
     "  elseif ($appData) { $dataDir = Join-Path $appData 'local-mcp' }",
@@ -1888,7 +1896,7 @@ function buildWindowsFastSwapScript() {
     "if (($env:__MCP_UPD_SILENT -ne '1') -and ($env:__MCP_UPD_SKIP_RELAUNCH -ne '1') -and $overlayScript -and (Test-Path -LiteralPath $overlayScript)) {",
     "  if ($overlayLock) { Set-Content -LiteralPath $overlayLock -Value '1' -Encoding ASCII -ErrorAction SilentlyContinue }",
     "  $overlayArgStr = (@('-NoLogo','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-STA','-File',$overlayScript) | ForEach-Object { Format-WinProcessArg $_ }) -join ' '",
-    "  $overlayProc = Start-Process -FilePath 'powershell.exe' -ArgumentList $overlayArgStr -PassThru -WindowStyle Hidden",
+    "  $overlayProc = Start-Process -FilePath 'powershell.exe' -ArgumentList $overlayArgStr -WorkingDirectory $tempRoot -PassThru -WindowStyle Hidden",
     "}",
     "Write-UpdLog \"[fast-swap] start mode=$mode pid=$targetPid ver=$targetVer staged=$stagedRoot installDir=$installDir\"",
     "for ($i = 0; $i -lt 120; $i++) {",
@@ -1967,7 +1975,7 @@ function buildWindowsFastSwapScript() {
     "      Remove-SafeReparseOrTree (Join-Path $stagedRoot 'data')",
     "      Remove-SafeReparseOrTree $lkgDir",
     "      $hasLkg = Move-DirectoryAtomicWithRetry $installDir $lkgDir",
-    "      if (-not $hasLkg) { throw \"Failed to move $installDir to $lkgDir\" }",
+    "      if (-not $hasLkg) { throw \"Failed to move $installDir to $lkgDir ($($script:lastMoveError))\" }",
     "      if (-not (Move-DirectoryAtomicWithRetry $stagedRoot $installDir)) {",
     "        [void](Move-DirectoryAtomicWithRetry $lkgDir $installDir)",
     "        throw \"Failed to rename $stagedRoot to $installDir\"",
@@ -2083,9 +2091,11 @@ function buildWindowsFastSwapScript() {
 }
 
 function spawnDetachedWindowsPsScript({ scriptPath, env = process.env, spawnFn = spawn }) {
+  const safeCwd = path.dirname(scriptPath) || os.tmpdir();
   const vbsPath = `${scriptPath}.vbs`;
   const vbsBody = [
     'Set sh = CreateObject("WScript.Shell")',
+    `On Error Resume Next : sh.CurrentDirectory = "${safeCwd.replace(/"/g, '""')}" : On Error GoTo 0`,
     'sh.Run "powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & WScript.Arguments(0) & """", 0, False',
   ].join("\r\n") + "\r\n";
   fs.writeFileSync(vbsPath, vbsBody, "ascii");
@@ -2093,6 +2103,7 @@ function spawnDetachedWindowsPsScript({ scriptPath, env = process.env, spawnFn =
   delete childEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
   delete childEnv.LOCAL_MCP_BUNDLED_APP_DIR;
   const child = spawnFn("wscript.exe", ["//B", "//NoLogo", vbsPath, scriptPath], {
+    cwd: safeCwd,
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -2222,6 +2233,7 @@ function buildWindowsPortableUpdateScript() {
     ...buildPsUpdaterSafetyHelpers(),
     ...buildPsInstalledPostHelpers(),
     "$tempRoot = if ($env:TEMP -and $env:TEMP.Trim()) { $env:TEMP.Trim() } else { [System.IO.Path]::GetTempPath() }",
+    "if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) { try { Set-Location -LiteralPath $tempRoot } catch {}; try { [System.Environment]::CurrentDirectory = $tempRoot } catch {} }",
     "$dataDir = if ($env:__MCP_UPD_DATA_DIR -and $env:__MCP_UPD_DATA_DIR.Trim()) { $env:__MCP_UPD_DATA_DIR.Trim() } elseif ($installDir) { Join-Path $installDir 'data' } else { '' }",
     "$logDir = if ($dataDir) { Join-Path $dataDir '.mcp-logs' } else { $tempRoot }",
     "New-Item -ItemType Directory -Force -Path $logDir | Out-Null",

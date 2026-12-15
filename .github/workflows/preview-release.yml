@@ -932,8 +932,10 @@ jobs:
           BUILD_TIME="${BUILD_TIME}" \
           REPO_URL="${REPO_URL}" \
           ARCHIVE_DL_BASE="${ARCHIVE_DL_BASE}" \
-          node -e '
-            const fs = require("node:fs");
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import fs from "node:fs";
+            import { buildPreviewChangelogNotes } from "./scripts/format-release-notes.mjs";
             const readShaMap = (fp, out = {}) => {
               if (!fs.existsSync(fp)) return out;
               for (const rawLine of fs.readFileSync(fp, "utf8").split(/\r?\n/)) {
@@ -965,6 +967,34 @@ jobs:
             if (runMac) builtTargets.push("mac");
             if (runNpm) builtTargets.push("npm");
 
+            let prevTag = "";
+            try {
+              prevTag = execFileSync("git", ["describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD^"], { encoding: "utf8" }).trim();
+            } catch {}
+            const logRange = prevTag ? `${prevTag}..HEAD` : "-n 12";
+            let commits = [];
+            try {
+              const args = prevTag
+                ? ["log", logRange, "--no-merges", "--pretty=format:%h%x1f%s", "-n", "20"]
+                : ["log", "--no-merges", "--pretty=format:%h%x1f%s", "-n", "12"];
+              const rawLog = execFileSync("git", args, { encoding: "utf8" }).trim();
+              commits = rawLog
+                ? rawLog.split(/\r?\n/).map((line) => {
+                    const [cSha, cSubj] = line.split("\x1f");
+                    return { sha: (cSha || "").trim(), subject: (cSubj || "").trim() };
+                  })
+                : [];
+            } catch {}
+            const changelog = buildPreviewChangelogNotes({
+              commits,
+              previewVersion: pv,
+              shortSha: sha,
+              builtTargets,
+              prevTag,
+              repoUrl: process.env.REPO_URL,
+            });
+            fs.writeFileSync("preview-changelog.md", changelog.markdown, "utf8");
+
             const archiveDownloads = {
               checksums: `${dl}/SHA256SUMS.txt`,
               sha256: readShaMap("archive-assets/SHA256SUMS.txt", {}),
@@ -993,12 +1023,10 @@ jobs:
               buildTime: process.env.BUILD_TIME,
               releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
               downloads: archiveDownloads,
-              notes: [`Preview ${pv} (${sha}, targets: ${builtTargets.join(",")})`],
-              notesI18n: {
-                zh: [`预览版 ${pv}（提交 ${sha}，构建端: ${builtTargets.join(",")}）`],
-                en: [`Preview ${pv} (commit ${sha}, targets: ${builtTargets.join(",")})`],
-                ja: [`プレビュー版 ${pv}（コミット ${sha}、対象: ${builtTargets.join(",")}）`],
-              },
+              summary: changelog.summary,
+              highlights: changelog.highlights,
+              notes: changelog.notes,
+              notesI18n: changelog.notesI18n,
             };
             fs.writeFileSync("archive-assets/preview-version.json", JSON.stringify(archiveManifest, null, 2) + "\n", "utf8");
 
@@ -1041,6 +1069,8 @@ jobs:
               buildTime: process.env.BUILD_TIME,
               releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
               downloads: rollingDownloads,
+              summary: archiveManifest.summary,
+              highlights: archiveManifest.highlights,
               notes: archiveManifest.notes,
               notesI18n: archiveManifest.notesI18n,
             };
@@ -1060,6 +1090,10 @@ jobs:
             echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
             echo "- **Build Time**: \`${BUILD_TIME}\`"
             echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
+            echo ""
+            echo "### What's Changed"
+            echo ""
+            cat preview-changelog.md
             echo ""
             echo "### Downloads (Built Targets)"
             echo ""
@@ -1127,6 +1161,10 @@ jobs:
             echo "- **Commit SHA**: [\`${SHORT_SHA}\`](${REPO_URL}/commit/${GITHUB_SHA}) (\`${GITHUB_SHA}\`)"
             echo "- **Build Time**: \`${BUILD_TIME}\`"
             echo "- **Workflow Run**: [Actions #${GITHUB_RUN_NUMBER}](${RUN_URL})"
+            echo ""
+            echo "### What's Changed"
+            echo ""
+            cat preview-changelog.md
             echo ""
             echo "### Downloads (Rolling Preview Entry)"
             echo ""

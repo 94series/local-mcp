@@ -110,6 +110,107 @@ export function buildReleaseNotesMarkdown({
   return lines.join("\n") + "\n";
 }
 
+const COMMIT_TYPE_LABELS = {
+  feat: { zh: "新增", en: "Feat", ja: "新機能" },
+  fix: { zh: "修复", en: "Fix", ja: "修正" },
+  perf: { zh: "性能", en: "Perf", ja: "高速化" },
+  refactor: { zh: "重构", en: "Refactor", ja: "改善" },
+  docs: { zh: "文档", en: "Docs", ja: "文書" },
+  chore: { zh: "维护", en: "Chore", ja: "保守" },
+  test: { zh: "测试", en: "Test", ja: "テスト" },
+  style: { zh: "样式", en: "Style", ja: "UI" },
+};
+
+/**
+ * Build rich trilingual preview changelog notes, summary, highlights, and markdown
+ * from git commits since the previous preview/stable tag.
+ */
+export function buildPreviewChangelogNotes({
+  commits = [],
+  previewVersion = "",
+  shortSha = "",
+  builtTargets = [],
+  prevTag = "",
+  repoUrl = "https://github.com/ssesweb/local-mcp",
+  maxItems = 6,
+} = {}) {
+  const cleanRepo = String(repoUrl || "https://github.com/ssesweb/local-mcp")
+    .replace(/^git\+/, "")
+    .replace(/\.git$/, "")
+    .replace(/\/+$/, "");
+  const pv = String(previewVersion || "").trim();
+  const sha = String(shortSha || "").trim();
+  const targetsStr = (Array.isArray(builtTargets) ? builtTargets : []).filter(Boolean).join(",");
+
+  const parsed = [];
+  const seenSubjects = new Set();
+  for (const raw of Array.isArray(commits) ? commits : []) {
+    const shaToken = typeof raw === "string" ? "" : String(raw?.sha || "").trim().slice(0, 7);
+    const subjectRaw = typeof raw === "string" ? raw : String(raw?.subject || "");
+    const subject = subjectRaw.trim();
+    if (!subject) continue;
+    const m = subject.match(/^(feat|fix|perf|refactor|docs|chore|test|style)(?:\(([^)]+)\))?:\s*(.+)$/i);
+    const type = m ? m[1].toLowerCase() : "other";
+    const scope = m && m[2] ? m[2].trim() : "";
+    const text = (m ? m[3] : subject).trim();
+    const dedupeKey = text.toLowerCase();
+    if (!text || seenSubjects.has(dedupeKey)) continue;
+    seenSubjects.add(dedupeKey);
+    const isNoise = type === "chore" && /^(?:merge|release|bump|sync)/i.test(scope || text);
+    parsed.push({ sha: shaToken, type, scope, text, isNoise });
+  }
+
+  const primary = parsed.filter((c) => !c.isNoise);
+  const chosen = (primary.length > 0 ? primary : parsed).slice(0, Math.max(1, Number(maxItems) || 6));
+
+  if (chosen.length === 0) {
+    const zhFallback = `预览版 ${pv}（提交 ${sha}${targetsStr ? `，构建端: ${targetsStr}` : ""}）`;
+    const enFallback = `Preview ${pv} (commit ${sha}${targetsStr ? `, targets: ${targetsStr}` : ""})`;
+    const jaFallback = `プレビュー版 ${pv}（コミット ${sha}${targetsStr ? `、対象: ${targetsStr}` : ""}）`;
+    return {
+      summary: zhFallback,
+      highlights: [zhFallback],
+      notes: [enFallback],
+      notesI18n: { zh: [zhFallback], en: [enFallback], ja: [jaFallback] },
+      markdown: `- ${enFallback}\n`,
+    };
+  }
+
+  const fmtLine = (c, lang) => {
+    const lbl = COMMIT_TYPE_LABELS[c.type]?.[lang];
+    const tag = lbl ? `[${lbl}] ` : "";
+    const suffix = c.sha ? ` (${c.sha})` : "";
+    return `${tag}${c.text}${suffix}`;
+  };
+
+  const zhNotes = chosen.map((c) => fmtLine(c, "zh"));
+  const enNotes = chosen.map((c) => fmtLine(c, "en"));
+  const jaNotes = chosen.map((c) => fmtLine(c, "ja"));
+
+  const zhSummary = prevTag
+    ? `较 ${prevTag} 共 ${chosen.length} 项更新（${sha}）`
+    : `预览版 ${pv} 共 ${chosen.length} 项更新（${sha}）`;
+
+  const mdLines = chosen.map((c) => {
+    const lbl = COMMIT_TYPE_LABELS[c.type]?.en || "Change";
+    const scopePart = c.scope ? `(${c.scope})` : "";
+    const shaLink = c.sha ? ` ([\`${c.sha}\`](${cleanRepo}/commit/${c.sha}))` : "";
+    return `- **${lbl}${scopePart}**: ${c.text}${shaLink}`;
+  });
+
+  return {
+    summary: zhSummary,
+    highlights: zhNotes.slice(0, 5),
+    notes: enNotes,
+    notesI18n: {
+      zh: zhNotes,
+      en: enNotes,
+      ja: jaNotes,
+    },
+    markdown: `${mdLines.join("\n")}\n`,
+  };
+}
+
 function parseArgs(argv) {
   const opts = {
     tag: "",

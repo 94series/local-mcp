@@ -3249,3 +3249,40 @@ test("runStagedExecutableSmokeTest passes isolated APPDATA/LOCALAPPDATA and main
     assert.match(smokeRes.stdout, /MCP_DESKTOP_SMOKE_OK:/);
   });
 });
+
+test("Windows fast-swap updater detaches CWD to tempDir so installDir is never self-locked during Directory.Move", async (t) => {
+  const dir = await temporary(t);
+  const installDir = path.join(dir, "Programs", "LocalMCP");
+  const stagedDir = path.join(dir, "Programs", ".LocalMCP-stage", "LocalMCP-portable");
+  const tmpDir = path.join(dir, "tmp-upd");
+  await mkdir(path.join(installDir, "resources", "app", "desktop"), { recursive: true });
+  await mkdir(path.join(stagedDir, "resources", "app", "desktop"), { recursive: true });
+  await mkdir(tmpDir, { recursive: true });
+  await writeFile(path.join(installDir, "LocalMCP.exe"), "old");
+  await writeFile(path.join(stagedDir, "LocalMCP.exe"), "new");
+  await writeFile(path.join(stagedDir, "resources", "app", "desktop", "main.cjs"), "// ok");
+
+  let capturedOpts = null;
+  const launched = hotUpdater.launchWindowsFastUpdater({
+    swapMode: "installed_zip",
+    installDir,
+    stagedRoot: stagedDir,
+    targetVersion: "0.3.0-beta.5",
+    tmpDir,
+    forceSilent: false,
+    spawnFn: (_exe, _args, opts) => {
+      capturedOpts = opts;
+      return { unref() {} };
+    },
+  });
+
+  assert.equal(path.resolve(capturedOpts.cwd), path.resolve(tmpDir));
+  const vbsSrc = await readFile(launched.vbsPath, "utf8");
+  assert.ok(vbsSrc.includes("sh.CurrentDirectory"), "VBS launcher must explicitly set sh.CurrentDirectory outside installDir");
+  const psSrc = await readFile(launched.scriptPath, "utf8");
+  assert.ok(psSrc.includes("Set-Location -LiteralPath $tempRoot"));
+  assert.ok(psSrc.includes("[System.Environment]::CurrentDirectory = $tempRoot"));
+  assert.ok(psSrc.includes("-WorkingDirectory $tempRoot"));
+  const overlaySrc = await readFile(launched.overlayScriptPath, "utf8");
+  assert.ok(overlaySrc.includes("[System.Environment]::CurrentDirectory = $tempRoot"));
+});

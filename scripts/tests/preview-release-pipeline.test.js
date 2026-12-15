@@ -129,3 +129,29 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.doesNotMatch(androidWf, /^  push:/m, "android-apk.yml should not duplicate push builds on preview");
   assert.match(androidWf, /^  pull_request:/m);
 });
+
+test("buildPreviewChangelogNotes extracts categorized trilingual highlights and preview-release.yml integrates it", async () => {
+  const { buildPreviewChangelogNotes } = await import("../format-release-notes.mjs");
+  const out = buildPreviewChangelogNotes({
+    commits: [
+      { sha: "adc5ca9", subject: "feat(ui): 补全用户多类型附件展示与会话内嵌子代理抽屉交互" },
+      { sha: "e14bd25", subject: "fix(sessions): 修复 POSIX 平台下 Windows 路径附件去重一致性" },
+      { sha: "9999999", subject: "chore(merge): 合入临时分支" },
+    ],
+    previewVersion: "0.3.0-beta.5",
+    shortSha: "e14bd25",
+    builtTargets: ["android", "win", "mac", "npm"],
+    prevTag: "v0.3.0-beta.4",
+  });
+  assert.equal(out.notesI18n.zh.length, 2);
+  assert.ok(out.notesI18n.zh[0].startsWith("[新增] "));
+  assert.ok(out.notesI18n.zh[1].startsWith("[修复] "));
+  assert.ok(out.notesI18n.en[0].startsWith("[Feat] "));
+  assert.ok(out.notesI18n.ja[0].startsWith("[新機能] "));
+  assert.notEqual(out.summary, out.highlights[0]);
+  assert.ok(out.markdown.includes("adc5ca9"));
+
+  const wf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "preview-release.yml"), "utf8");
+  assert.ok(wf.includes("buildPreviewChangelogNotes"));
+  assert.ok(wf.includes("preview-changelog.md"));
+});
