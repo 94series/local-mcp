@@ -18,6 +18,7 @@ import {
   buildSessionSummary,
   extractAttachmentsFromContentBlocks,
   extractAttachmentsFromTextMetadata,
+  extractQuotesFromTextMetadata,
   foldTimelineItems,
   loadJsonlSessionOptimized,
   mergeNormalizedAttachments,
@@ -25,6 +26,7 @@ import {
   readJsonLinesWindow,
   streamJsonLines,
   stripInjectedXml,
+  stripResolvedQuoteTokens,
   summarizeTitle,
   withSummaryCache,
 } from "./io-cache.js";
@@ -222,10 +224,18 @@ function processAntigravityLine(line, state) {
         extractAttachmentsFromTextMetadata(e.content)
       )
     : [];
-  if (!state.title && (userContent || subagentParentContent || userAttachments.length > 0 || (e.type === "GENERIC" && e.source === "USER"))) {
+  const userQuotes = isDirectUser ? extractQuotesFromTextMetadata(e.content) : [];
+  if (!state.title && (userContent || subagentParentContent || userAttachments.length > 0 || userQuotes.length > 0 || (e.type === "GENERIC" && e.source === "USER"))) {
     const titleSource = userContent || subagentParentContent || e.content || "";
     if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(titleSource);
-    state.title = summarizeTitle(titleSource, userAttachments.length > 0 ? userAttachments.map((a) => a.name).join(", ") : "");
+    const cleanedTitleSource = userQuotes.length > 0 ? stripResolvedQuoteTokens(stripInjectedXml(titleSource), userQuotes) : titleSource;
+    const titleFallback =
+      userAttachments.length > 0
+        ? userAttachments.map((a) => a.name).join(", ")
+        : userQuotes.length > 0
+        ? userQuotes[0].text
+        : "";
+    state.title = summarizeTitle(cleanedTitleSource, titleFallback);
   }
   if (e.model) state.model = String(e.model);
   const inTok = Number(e.input_tokens || 0) + Number(e.cache_read_tokens || 0);
@@ -235,14 +245,17 @@ function processAntigravityLine(line, state) {
     state.outputTokens = outTok;
     state.totalOutputTokens += outTok;
   }
-  if (userContent || subagentParentContent || userAttachments.length > 0 || e.type === "PLANNER_RESPONSE" || e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
+  if (userContent || subagentParentContent || userAttachments.length > 0 || userQuotes.length > 0 || e.type === "PLANNER_RESPONSE" || e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
     const rawPreviewSrc = userContent || subagentParentContent || e.content || "";
-    const c = stripInjectedXml(rawPreviewSrc)
+    const strippedPreview = stripInjectedXml(rawPreviewSrc);
+    const c = (userQuotes.length > 0 ? stripResolvedQuoteTokens(strippedPreview, userQuotes) : strippedPreview)
       .replace(/\*\*|__|`/g, "")
       .replace(/^#+\s*/gm, "");
     if (c) state.preview = c.replace(/\s+/g, " ").trim().slice(0, 140);
     else if (userAttachments.length > 0) {
       state.preview = userAttachments.map((a) => a.name).join(", ").slice(0, 140);
+    } else if (userQuotes.length > 0) {
+      state.preview = userQuotes[0].text.replace(/\s+/g, " ").trim().slice(0, 140);
     }
   }
 
@@ -317,11 +330,12 @@ function processAntigravityLine(line, state) {
   if (!state.needFull) return;
   if (isDirectUser || systemUserContent || subagentInbound) {
     const itemText = subagentInbound ? subagentParentContent : userContent;
-    if (itemText || userAttachments.length > 0) {
+    if (itemText || userAttachments.length > 0 || userQuotes.length > 0) {
       state.rawItems.push({
         kind: "user",
         text: itemText,
         ...(userAttachments.length > 0 ? { attachments: userAttachments } : {}),
+        ...(userQuotes.length > 0 ? { quotes: userQuotes } : {}),
         ...(subagentInbound ? { inboundCollab: subagentInbound } : {}),
         time,
       });

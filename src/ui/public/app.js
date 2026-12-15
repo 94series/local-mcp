@@ -252,6 +252,13 @@ const ICONS = {
   user: `<svg width="15" height="15" ${ICON_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
   share: `<svg width="15" height="15" ${ICON_ATTR}><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>`,
   externalLink: `<svg width="14" height="14" ${ICON_ATTR}><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>`,
+  presentation: `<svg width="14" height="14" ${ICON_ATTR}><path d="M2 3h20"></path><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"></path><path d="m7 21 5-5 5 5"></path></svg>`,
+  filePdf: `<svg width="14" height="14" ${ICON_ATTR}><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path><path d="M8 7h6"></path><path d="M8 11h8"></path></svg>`,
+  fileSpreadsheet: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M8 13h2"></path><path d="M14 13h2"></path><path d="M8 17h2"></path><path d="M14 17h2"></path></svg>`,
+  fileArchive: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M10 12v-1"></path><path d="M10 16v-1"></path><path d="M10 20v-1"></path></svg>`,
+  fileCode: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="m10 13-2 2 2 2"></path><path d="m14 17 2-2-2-2"></path></svg>`,
+  fileVideo: `<svg width="14" height="14" ${ICON_ATTR}><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M7 3v18"></path><path d="M3 7.5h4"></path><path d="M3 12h18"></path><path d="M3 16.5h4"></path><path d="M17 3v18"></path><path d="M17 7.5h4"></path><path d="M17 16.5h4"></path></svg>`,
+  fileAudio: `<svg width="14" height="14" ${ICON_ATTR}><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -11316,7 +11323,9 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       : "";
     const rawText = displayText;
     const attachments = Array.isArray(item.attachments) ? item.attachments : [];
+    const quotes = Array.isArray(item.quotes) ? item.quotes : [];
     const attachmentsHtml = renderUserTurnAttachmentsMarkup(attachments, state.activeDetail?.cwd || "");
+    const quotesHtml = renderUserTurnQuotesMarkup(quotes);
     const collapsible = shouldCollapseUserMessage(rawText);
     const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
     const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
@@ -11324,7 +11333,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const toggleLabel = isExpanded
       ? UI_COPY.session.collapseUserMessage || "Show less"
       : UI_COPY.session.expandUserMessage || "Show more";
-    const bubbleHtml = !rawText && attachments.length > 0
+    const bubbleHtml = !rawText && (attachments.length > 0 || quotes.length > 0)
       ? ""
       : collapsible
       ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}" data-user-msg-key="${esc(userMsgKey)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${esc(rawText)}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div></div>`
@@ -11334,6 +11343,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         ${inboundHtml}
         ${handoffTagHtml}
         ${attachmentsHtml}
+        ${quotesHtml}
         ${bubbleHtml}
         ${failedCardHtml}
         <div class="turn-foot">
@@ -13730,23 +13740,113 @@ function resolveAttachmentUrls(att, cwd = "") {
   return { thumbSrc, rawSrc };
 }
 
-function getAttachmentChipIconAndLabel(kind, wb) {
-  switch (kind) {
-    case "pdf":
-      return { icon: ICONS.fileText, label: wb.attachmentKindPdf || "PDF" };
-    case "video":
-      return { icon: ICONS.play, label: wb.attachmentKindVideo || "Video" };
-    case "audio":
-      return { icon: ICONS.radio, label: wb.attachmentKindAudio || "Audio" };
-    case "code":
-      return { icon: ICONS.fileText, label: wb.attachmentKindCode || "Code" };
-    case "archive":
-      return { icon: ICONS.layers, label: wb.attachmentKindArchive || "Archive" };
-    case "document":
-      return { icon: ICONS.fileText, label: wb.attachmentKindDoc || "Doc" };
-    default:
-      return { icon: ICONS.paperclip, label: wb.attachmentKindFile || "File" };
+function visualCharWidth(ch) {
+  const cp = ch.codePointAt(0) || 0;
+  return cp > 0x2e7f ? 2 : 1;
+}
+
+function visualStringWidth(str) {
+  let w = 0;
+  for (const ch of Array.from(String(str || ""))) w += visualCharWidth(ch);
+  return w;
+}
+
+function formatTruncatedAttachmentName(name, maxLen = 24) {
+  const raw = String(name || "").trim() || "file";
+  if (visualStringWidth(raw) <= maxLen) return raw;
+  const extMatch = raw.match(/(\.tar\.(?:gz|bz2|xz)|\.[a-zA-Z0-9]{1,8})$/);
+  const ext = extMatch && extMatch[1].length < raw.length ? extMatch[1] : "";
+  const stem = ext ? raw.slice(0, raw.length - ext.length) : raw;
+  const extWidth = visualStringWidth(ext);
+  const budget = maxLen - extWidth - 1;
+  if (budget <= 2) {
+    let head = "";
+    let w = 0;
+    const hardBudget = Math.max(2, maxLen - 1);
+    for (const ch of Array.from(raw)) {
+      const cw = visualCharWidth(ch);
+      if (w + cw > hardBudget) break;
+      head += ch;
+      w += cw;
+    }
+    return `${head}…`;
   }
+  const stemChars = Array.from(stem);
+  const targetTail = ext ? Math.max(4, Math.floor(budget * 0.28)) : Math.max(4, Math.floor(budget * 0.35));
+  let tail = "";
+  let tailW = 0;
+  let tailIdx = stemChars.length;
+  for (let i = stemChars.length - 1; i >= 0; i -= 1) {
+    const cw = visualCharWidth(stemChars[i]);
+    if (tailW + cw > targetTail) break;
+    tail = stemChars[i] + tail;
+    tailW += cw;
+    tailIdx = i;
+  }
+  const headBudget = Math.max(2, budget - tailW);
+  let head = "";
+  let headW = 0;
+  for (let i = 0; i < tailIdx; i += 1) {
+    const cw = visualCharWidth(stemChars[i]);
+    if (headW + cw > headBudget) break;
+    head += stemChars[i];
+    headW += cw;
+  }
+  return `${head}…${tail}${ext}`;
+}
+
+function extractAttachmentExt(nameOrPath) {
+  const clean = String(nameOrPath || "").split(/[?#]/)[0].trim();
+  const m = clean.match(/(\.tar\.(?:gz|bz2|xz)|\.[a-zA-Z0-9]{1,8})$/i);
+  return m ? m[1].toLowerCase() : "";
+}
+
+function getAttachmentChipIconAndLabel(kind, wb, nameOrPath = "") {
+  const ext = extractAttachmentExt(nameOrPath);
+  const extUpper = ext ? ext.replace(/^\./, "").toUpperCase() : "";
+  if (kind === "presentation" || /^\.(?:pptx?|key|odp)$/.test(ext)) {
+    return { icon: ICONS.presentation, label: "PPT", typeKey: "presentation" };
+  }
+  if (kind === "pdf" || ext === ".pdf") {
+    return { icon: ICONS.filePdf, label: "PDF", typeKey: "pdf" };
+  }
+  if (/^\.(?:docx?|rtf|odt)$/.test(ext) || (kind === "document" && !/^\.(?:xlsx?|csv|tsv|ods)$/.test(ext))) {
+    return { icon: ICONS.fileText, label: "DOC", typeKey: "doc" };
+  }
+  if (kind === "spreadsheet" || /^\.(?:xlsx?|csv|tsv|ods)$/.test(ext)) {
+    const label = ext === ".csv" ? "CSV" : ext === ".tsv" ? "TSV" : "XLS";
+    return { icon: ICONS.fileSpreadsheet, label, typeKey: "spreadsheet" };
+  }
+  if (kind === "archive" || /^\.(?:zip|rar|7z|tar|gz|tgz|bz2|xz|tar\.(?:gz|bz2|xz))$/.test(ext)) {
+    return { icon: ICONS.fileArchive, label: "ZIP", typeKey: "archive" };
+  }
+  if (kind === "video" || /^\.(?:mp4|mov|webm|mkv|avi|m4v|ogv)$/.test(ext)) {
+    const label = /^(?:MP4|MOV|WEBM|MKV|AVI|M4V|OGV)$/.test(extUpper) ? extUpper : (wb.attachmentKindVideo || "VIDEO");
+    return { icon: ICONS.fileVideo, label, typeKey: "video" };
+  }
+  if (kind === "audio" || /^\.(?:mp3|wav|m4a|ogg|flac|aac|opus)$/.test(ext)) {
+    const label = /^(?:MP3|WAV|M4A|OGG|FLAC|AAC|OPUS)$/.test(extUpper) ? extUpper : (wb.attachmentKindAudio || "AUDIO");
+    return { icon: ICONS.fileAudio, label, typeKey: "audio" };
+  }
+  if (kind === "code" || /^\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cpp|h|hpp|cs|rb|php|sh|bash|ps1|sql|json|jsonl|yaml|yml|toml|xml|html|htm|css|scss|md|txt|log|ini|env)$/.test(ext)) {
+    const label = extUpper && extUpper.length <= 5 ? extUpper : (wb.attachmentKindCode || "CODE");
+    return { icon: ICONS.fileCode, label, typeKey: "code" };
+  }
+  const fallbackLabel = extUpper && /^[A-Z0-9]{1,5}$/.test(extUpper) ? extUpper : (wb.attachmentKindFile || "FILE");
+  return { icon: ICONS.paperclip, label: fallbackLabel, typeKey: "file" };
+}
+
+function renderUserTurnQuotesMarkup(quotes) {
+  if (!Array.isArray(quotes) || quotes.length === 0) return "";
+  const cards = quotes
+    .map((q) => {
+      const text = String(q?.text || "").trim();
+      if (!text) return "";
+      return `<div class="turn-user-quote-card" title="${esc(text)}"><span class="turn-user-quote-icon" aria-hidden="true">${ICONS.quote}</span><div class="turn-user-quote-text">${esc(text)}</div></div>`;
+    })
+    .filter(Boolean)
+    .join("");
+  return cards ? `<div class="turn-user-quotes">${cards}</div>` : "";
 }
 
 function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
@@ -13775,8 +13875,11 @@ function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
     files.length > 0
       ? `<div class="turn-user-att-chips">${files
           .map((f) => {
-            const { icon, label } = getAttachmentChipIconAndLabel(f.kind, wb);
-            return `<button type="button" class="turn-user-att-chip" data-action="open-user-attachment" data-path="${esc(f.path || "")}" data-url="${esc(f.url || "")}" title="${esc(f.path || f.name || "")}">${icon}<span class="turn-user-att-name">${esc(f.name || "file")}</span><span class="turn-user-att-kind">${esc(label)}</span></button>`;
+            const rawName = f.name || "file";
+            const fullTip = f.path || rawName;
+            const displayName = formatTruncatedAttachmentName(rawName, 24);
+            const { icon, label, typeKey } = getAttachmentChipIconAndLabel(f.kind, wb, rawName || f.path || "");
+            return `<button type="button" class="turn-user-att-chip" data-action="open-user-attachment" data-att-type="${esc(typeKey)}" data-path="${esc(f.path || "")}" data-url="${esc(f.url || "")}" title="${esc(fullTip)}" data-tip="${esc(fullTip)}"><span class="turn-user-att-icon" aria-hidden="true">${icon}</span><span class="turn-user-att-name">${esc(displayName)}</span><span class="turn-user-att-kind">${esc(label)}</span></button>`;
           })
           .join("")}</div>`
       : "";

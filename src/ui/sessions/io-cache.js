@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 export const ACTIVE_MTIME_WINDOW_MS = 85_000;
 export const MAX_SESSIONS_PER_ENGINE = 500;
 export const DAY_MS = 86_400_000;
-export const TURNS_PARSER_VERSION = 7;
+export const TURNS_PARSER_VERSION = 8;
 export const DEFAULT_DETAIL_PAGE_LIMIT = 15;
 export const TAIL_FAST_PATH_MIN_BYTES = 512 * 1024;
 export const TAIL_LADDER_BYTES = Object.freeze([64 * 1024, 512 * 1024, 1536 * 1024]);
@@ -224,11 +224,13 @@ const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".
 const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v", ".ogv"]);
 const AUDIO_EXTS = new Set([".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".opus"]);
 const ARCHIVE_EXTS = new Set([".zip", ".tar", ".gz", ".tgz", ".7z", ".rar", ".bz2", ".xz"]);
-const DOC_EXTS = new Set([".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".odt"]);
+const PRESENTATION_EXTS = new Set([".ppt", ".pptx", ".key", ".odp"]);
+const SPREADSHEET_EXTS = new Set([".xls", ".xlsx", ".csv", ".tsv", ".ods"]);
+const DOC_EXTS = new Set([".doc", ".docx", ".rtf", ".odt"]);
 const CODE_EXTS = new Set([
   ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".java", ".c", ".cpp", ".h", ".hpp",
   ".cs", ".rb", ".php", ".sh", ".bash", ".ps1", ".sql", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml",
-  ".html", ".htm", ".css", ".scss", ".md", ".txt", ".csv", ".log", ".ini", ".env",
+  ".html", ".htm", ".css", ".scss", ".md", ".txt", ".log", ".ini", ".env",
 ]);
 
 /**
@@ -258,7 +260,9 @@ export function classifyUserAttachmentKind(mimeType = "", nameOrPath = "") {
   if (mime.startsWith("video/") || VIDEO_EXTS.has(ext)) return "video";
   if (mime.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";
   if (ARCHIVE_EXTS.has(ext) || /zip|tar|compressed|rar|7z/i.test(mime)) return "archive";
-  if (DOC_EXTS.has(ext) || /wordprocessingml|spreadsheetml|presentationml|msword/i.test(mime)) return "document";
+  if (PRESENTATION_EXTS.has(ext) || /presentationml|powerpoint/i.test(mime)) return "presentation";
+  if (SPREADSHEET_EXTS.has(ext) || /spreadsheetml|ms-excel|text\/csv|tab-separated/i.test(mime)) return "spreadsheet";
+  if (DOC_EXTS.has(ext) || /wordprocessingml|msword|rtf/i.test(mime)) return "document";
   if (mime.startsWith("text/") || mime === "application/json" || mime === "application/xml" || CODE_EXTS.has(ext)) return "code";
   return "file";
 }
@@ -315,7 +319,7 @@ export function normalizeUserAttachment(raw) {
   const mimeType = String(raw.mimeType || raw.mime_type || raw.mediaType || raw.media_type || raw.mime || "").trim();
   const name = String(raw.name || raw.filename || raw.fileName || "").trim() || deriveNameFromPathOrUrl(localPath, url);
   const size = Number(raw.size || raw.bytes || 0);
-  const kind = raw.kind && ["image", "pdf", "video", "audio", "code", "archive", "document", "file"].includes(raw.kind)
+  const kind = raw.kind && ["image", "pdf", "video", "audio", "code", "archive", "presentation", "spreadsheet", "document", "file"].includes(raw.kind)
     ? raw.kind
     : classifyUserAttachmentKind(mimeType, name || localPath || url);
   return {
@@ -391,6 +395,78 @@ export function extractAttachmentsFromTextMetadata(rawText) {
   }
 
   return mergeNormalizedAttachments(found);
+}
+
+/**
+ * Extract @[Quote] (or @[Label] is a [Text Block]:) quoted text blocks from <ADDITIONAL_METADATA>.
+ */
+export function extractQuotesFromTextMetadata(rawText) {
+  const text = String(rawText || "");
+  if (!text || !text.includes("<ADDITIONAL_METADATA>")) return [];
+  const quotes = [];
+  const seen = new Set();
+  const metaRegex = /<ADDITIONAL_METADATA>([\s\S]*?)<\/ADDITIONAL_METADATA>/gi;
+  let m;
+  while ((m = metaRegex.exec(text)) !== null) {
+    const lines = String(m[1] || "").split(/\r?\n/);
+    let cur = null;
+    const flush = () => {
+      if (!cur) return;
+      const body = cur.lines.join("\n").replace(/^\s*\n+|\n+\s*$/g, "").trim();
+      if (body) {
+        const key = `${cur.token}\0${body}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          quotes.push({ token: cur.token, label: cur.label, text: body });
+        }
+      }
+      cur = null;
+    };
+    for (const line of lines) {
+      const headerMatch = line.match(/^\s*@\[([^\]]+)\]\s+is\s+a\s+\[Text\s+Block\]:\s*(.*)$/i);
+      if (headerMatch) {
+        flush();
+        const label = String(headerMatch[1] || "Quote").trim() || "Quote";
+        const inlineRest = String(headerMatch[2] || "").trim();
+        cur = { token: `@[${label}]`, label, lines: inlineRest ? [inlineRest] : [] };
+        continue;
+      }
+      if (cur) {
+        const trimmed = line.trim();
+        if (
+          /^@\[[^\]]+\]\s+is\s+a\s+\[/i.test(trimmed) ||
+          /^(?:The\s+user\s+has\s+)?(?:uploaded|attached)\s+\d+/i.test(trimmed) ||
+          /^<\/?[A-Z_]+>/.test(trimmed)
+        ) {
+          flush();
+          continue;
+        }
+        cur.lines.push(line);
+      }
+    }
+    flush();
+  }
+  return quotes;
+}
+
+/**
+ * Strip resolved @[Quote] placeholder tokens from user message text once extracted into quote cards.
+ */
+export function stripResolvedQuoteTokens(rawText, quotes) {
+  let out = String(rawText || "");
+  if (!out || !Array.isArray(quotes) || quotes.length === 0) return out.trim();
+  for (const q of quotes) {
+    const token = String(q?.token || "").trim();
+    if (!token) continue;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`[ \\t]*${escaped}[ \\t]*`, "g"), " ");
+  }
+  return out
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/^\s*\n+|\n+\s*$/g, "")
+    .trim();
 }
 
 /**

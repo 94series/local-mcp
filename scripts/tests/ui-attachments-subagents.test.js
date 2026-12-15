@@ -15,6 +15,7 @@ import {
   classifyUserAttachmentKind,
   extractAttachmentsFromContentBlocks,
   extractAttachmentsFromTextMetadata,
+  extractQuotesFromTextMetadata,
   foldTimelineItems,
   mergeNormalizedAttachments,
   normalizeUserAttachment,
@@ -36,6 +37,10 @@ test("user attachment normalization covers all file categories and Antigravity U
   assert.equal(classifyUserAttachmentKind("video/mp4", "demo.mp4"), "video");
   assert.equal(classifyUserAttachmentKind("audio/mpeg", "voice.mp3"), "audio");
   assert.equal(classifyUserAttachmentKind("", "archive.tar.gz"), "archive");
+  assert.equal(classifyUserAttachmentKind("", "deck.pptx"), "presentation");
+  assert.equal(classifyUserAttachmentKind("", "keynote.key"), "presentation");
+  assert.equal(classifyUserAttachmentKind("", "sheet.xlsx"), "spreadsheet");
+  assert.equal(classifyUserAttachmentKind("", "export.csv"), "spreadsheet");
   assert.equal(classifyUserAttachmentKind("", "report.docx"), "document");
   assert.equal(classifyUserAttachmentKind("", "server.js"), "code");
   assert.equal(classifyUserAttachmentKind("application/octet-stream", "blob.bin"), "file");
@@ -371,6 +376,8 @@ test("trilingual copy and frontend attachment + subagent drawer UI contracts hol
   }
   const appJs = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
   assert.ok(appJs.includes("renderUserTurnAttachmentsMarkup"));
+  assert.ok(appJs.includes("formatTruncatedAttachmentName"));
+  assert.ok(appJs.includes("renderUserTurnQuotesMarkup"));
   assert.ok(appJs.includes("openSubagentInDrawer"));
   assert.ok(appJs.includes("detail-hierarchy-bar"));
   assert.ok(appJs.includes("promote-subagent-main"));
@@ -379,6 +386,9 @@ test("trilingual copy and frontend attachment + subagent drawer UI contracts hol
   const css = readFileSync(path.resolve("src/ui/public/styles.css"), "utf8");
   assert.ok(css.includes(".turn-user-att-gallery"));
   assert.ok(css.includes(".turn-user-att-chip"));
+  assert.ok(css.includes("object-fit: contain;"));
+  assert.ok(css.includes("aspect-ratio: 1 / 1;"));
+  assert.ok(css.includes(".turn-user-quote-card"));
   assert.ok(css.includes(".subagent-drawer-wrap"));
 });
 
@@ -416,4 +426,54 @@ test("resolveAttachmentUrls extracts valid string URLs from buildMarkdownLocalIm
     assert.ok(absRes.thumbSrc.includes("/api/ui/workspace/file-raw?"));
     assert.ok(!absRes.thumbSrc.includes("[object Object]"));
   }
+});
+
+test("Antigravity @[Quote] in ADDITIONAL_METADATA is extracted cleanly without leaking bare @[Quote]", () => {
+  const rawContent = [
+    "<USER_REQUEST>",
+    "@[Quote] 输入太长时候 自动展开",
+    "</USER_REQUEST>",
+    "<ADDITIONAL_METADATA>",
+    "@[Quote] is a [Text Block]:",
+    "输入框当前只有 3 行高度，",
+    "粘贴长提示词时看不到完整内容。",
+    "</ADDITIONAL_METADATA>",
+  ].join("\n");
+
+  const extracted = extractQuotesFromTextMetadata(rawContent);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].token, "@[Quote]");
+  assert.equal(extracted[0].text, "输入框当前只有 3 行高度，\n粘贴长提示词时看不到完整内容。");
+
+  const lines = [
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: rawContent,
+    }),
+    JSON.stringify({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "收到，已优化自动展开高度。",
+    }),
+  ];
+
+  const parsed = parseAntigravityEntries((onLine) => lines.forEach(onLine), {
+    id: "33333333-3333-4333-8333-333333333333",
+    logFile: "/fake/quote-transcript.jsonl",
+    mtimeMs: Date.now() - 120_000,
+    size: 512,
+    needFull: true,
+  });
+
+  const userTurn = parsed.timeline.find((t) => t.kind === "user");
+  assert.ok(userTurn);
+  assert.equal(userTurn.text, "输入太长时候 自动展开");
+  assert.ok(!userTurn.text.includes("@[Quote]"), "bare @[Quote] must not leak into user bubble text");
+  assert.equal(userTurn.quotes?.length, 1);
+  assert.equal(userTurn.quotes[0].text, "输入框当前只有 3 行高度，\n粘贴长提示词时看不到完整内容。");
+  assert.ok(!String(parsed.title || "").includes("@[Quote]"), "bare @[Quote] must not leak into session title");
 });

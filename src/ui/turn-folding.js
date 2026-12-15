@@ -147,10 +147,26 @@ export function foldTimelineItems(rawItems, opts = {}) {
     const isTurnActive = Boolean(isLastTurn && (sessionStatus === "running" || sessionStatus === "waiting"));
 
     if (turn.user) {
-      const cleanUserText = stripXml(turn.user.text || "");
+      let cleanUserText = stripXml(turn.user.text || "");
       const userAttachments =
         Array.isArray(turn.user.attachments) && turn.user.attachments.length > 0 ? turn.user.attachments : [];
-      if (cleanUserText || userAttachments.length > 0) {
+      const userQuotes =
+        Array.isArray(turn.user.quotes) && turn.user.quotes.length > 0 ? turn.user.quotes : [];
+      if (userQuotes.length > 0 && cleanUserText) {
+        for (const q of userQuotes) {
+          const token = String(q?.token || "").trim();
+          if (!token) continue;
+          const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          cleanUserText = cleanUserText.replace(new RegExp(`[ \\t]*${escaped}[ \\t]*`, "g"), " ");
+        }
+        cleanUserText = cleanUserText
+          .replace(/[ \t]+\n/g, "\n")
+          .replace(/\n[ \t]+/g, "\n")
+          .replace(/[ \t]{2,}/g, " ")
+          .replace(/^\s*\n+|\n+\s*$/g, "")
+          .trim();
+      }
+      if (cleanUserText || userAttachments.length > 0 || userQuotes.length > 0) {
         const parsedInbound = parseInboundCollabHeader(cleanUserText);
         const displayText = parsedInbound ? stripXml(parsedInbound.bodyText) || cleanUserText : cleanUserText;
         const inboundCollab = parsedInbound
@@ -165,12 +181,17 @@ export function foldTimelineItems(rawItems, opts = {}) {
             userAttachments.every(
               (a, idx) => prev.attachments[idx]?.path === a?.path && prev.attachments[idx]?.url === a?.url
             ));
-        if (!prev || prev.kind !== "user" || prev.text !== displayText || !sameAttachments) {
+        const sameQuotes =
+          (!prev?.quotes?.length && userQuotes.length === 0) ||
+          (prev?.quotes?.length === userQuotes.length &&
+            userQuotes.every((q, idx) => prev.quotes[idx]?.text === q?.text));
+        if (!prev || prev.kind !== "user" || prev.text !== displayText || !sameAttachments || !sameQuotes) {
           const userTruncated = displayText.length > 8000;
           folded.push({
             kind: "user",
             text: userTruncated ? displayText.slice(0, 8000) : displayText,
             ...(userAttachments.length > 0 ? { attachments: userAttachments } : {}),
+            ...(userQuotes.length > 0 ? { quotes: userQuotes } : {}),
             ...(userTruncated ? { truncated: true, originalChars: displayText.length } : {}),
             ...(inboundCollab ? { inboundCollab } : {}),
             time: turn.user.time || "",
