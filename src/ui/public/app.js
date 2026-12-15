@@ -577,7 +577,17 @@ function readJsonStorage(key, fallback) {
 
 function writeJsonStorage(key, value) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    if (localStorage.getItem(key) === serialized) return;
+    localStorage.setItem(key, serialized);
+  } catch {}
+}
+
+function setLocalStorageIfChanged(key, value) {
+  try {
+    const str = String(value);
+    if (localStorage.getItem(key) === str) return;
+    localStorage.setItem(key, str);
   } catch {}
 }
 
@@ -1237,7 +1247,7 @@ function schedulePersistBootSnapshot({ immediate = false } = {}) {
   bootSnapshotWriteTimer = setTimeout(() => {
     bootSnapshotWriteTimer = null;
     persistBootSnapshotNow();
-  }, 250);
+  }, 300);
 }
 
 function getSessionReadingAnchor(sessionId) {
@@ -2125,9 +2135,7 @@ function applyTheme(theme, { persist = true } = {}) {
   const mode = normalizeThemeMode(theme);
   state.theme = mode;
   if (persist) {
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, mode);
-    } catch {}
+    setLocalStorageIfChanged(THEME_STORAGE_KEY, mode);
   }
   const dark = resolveDarkFromMode(mode);
   const root = document.documentElement;
@@ -15973,10 +15981,10 @@ function bindPaneResizers() {
         window.removeEventListener("pointercancel", cleanup);
         window.removeEventListener("blur", cleanup);
         if (side === "left" && state.leftWidth !== null) {
-          localStorage.setItem(LEFT_W_STORAGE_KEY, String(state.leftWidth));
+          setLocalStorageIfChanged(LEFT_W_STORAGE_KEY, String(state.leftWidth));
         }
         if (side === "right" && state.rightWidth !== null) {
-          localStorage.setItem(RIGHT_W_STORAGE_KEY, String(state.rightWidth));
+          setLocalStorageIfChanged(RIGHT_W_STORAGE_KEY, String(state.rightWidth));
         }
       };
 

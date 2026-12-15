@@ -6,6 +6,19 @@ export const BOOT_SNAPSHOT_PREFIX = "lmcp_boot_snap_v1::";
 export const BOOT_SNAPSHOT_LAST_SCOPE_KEY = "lmcp_boot_last_scope_v1";
 export const BOOT_SNAPSHOT_SCHEMA_VERSION = 1;
 export const BOOT_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const BOOT_SNAPSHOT_REFRESH_AGE_MS = 6 * 60 * 60 * 1000;
+
+const PERSISTED_SNAPSHOT_MEMO = new WeakMap();
+
+function getStorageSnapshotMemo(storage) {
+  if (!storage || (typeof storage !== "object" && typeof storage !== "function")) return null;
+  let map = PERSISTED_SNAPSHOT_MEMO.get(storage);
+  if (!map) {
+    map = new Map();
+    PERSISTED_SNAPSHOT_MEMO.set(storage, map);
+  }
+  return map;
+}
 
 export const MAX_SNAPSHOT_SESSIONS = 40;
 export const MAX_SNAPSHOT_ROOMS = 30;
@@ -330,10 +343,56 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
     () => ({ ...basePayload, roomDetails: [], details: [], sessions: [] }),
   ];
 
+  const memoMap = getStorageSnapshotMemo(storage);
+  const fullContentJson = JSON.stringify({ ...basePayload, savedAt: 0 });
+  const nowMs = basePayload.savedAt;
+  const memoHit = memoMap?.get(primaryStorageKey);
+  if (
+    memoHit &&
+    memoHit.contentJson === fullContentJson &&
+    memoHit.aliasKey === aliasStorageKey &&
+    nowMs - memoHit.savedAt < BOOT_SNAPSHOT_REFRESH_AGE_MS
+  ) {
+    let stillPresent = true;
+    if (typeof storage.getItem === "function") {
+      try {
+        stillPresent =
+          Boolean(storage.getItem(primaryStorageKey)) &&
+          (!aliasStorageKey || Boolean(storage.getItem(aliasStorageKey)));
+      } catch {
+        stillPresent = false;
+      }
+    }
+    if (stillPresent) {
+      return true;
+    }
+  } else if (!memoHit && typeof storage.getItem === "function") {
+    try {
+      const existingRaw = storage.getItem(primaryStorageKey);
+      const existingParsed = parseSnapshotRecord(existingRaw, scopeKey, BOOT_SNAPSHOT_REFRESH_AGE_MS);
+      if (existingParsed) {
+        const existingContentJson = JSON.stringify({ ...existingParsed, savedAt: 0 });
+        if (existingContentJson === fullContentJson && (!aliasStorageKey || Boolean(storage.getItem(aliasStorageKey)))) {
+          memoMap?.set(primaryStorageKey, {
+            contentJson: existingContentJson,
+            aliasKey: aliasStorageKey,
+            savedAt: Number(existingParsed.savedAt) || nowMs,
+          });
+          return true;
+        }
+      }
+    } catch {}
+  }
+
   const preserve = new Set([primaryStorageKey, aliasStorageKey].filter(Boolean));
   for (let i = 0; i < variants.length; i += 1) {
     try {
-      const encoded = JSON.stringify(variants[i]());
+      const variantObj = variants[i]();
+      const variantContentJson = i === 0 ? fullContentJson : JSON.stringify({ ...variantObj, savedAt: 0 });
+      if (memoHit && i > 0 && memoHit.contentJson === variantContentJson && memoHit.aliasKey === aliasStorageKey && nowMs - memoHit.savedAt < BOOT_SNAPSHOT_REFRESH_AGE_MS) {
+        return true;
+      }
+      const encoded = JSON.stringify(variantObj);
       storage.setItem(primaryStorageKey, encoded);
       if (aliasStorageKey) {
         try {
@@ -351,6 +410,11 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
           })
         );
       } catch {}
+      memoMap?.set(primaryStorageKey, {
+        contentJson: variantContentJson,
+        aliasKey: aliasStorageKey,
+        savedAt: basePayload.savedAt,
+      });
       return true;
     } catch {
       if (i === 0) evictOldestSnapshots(storage, preserve, 4);
@@ -362,9 +426,12 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
 export function clearBootSnapshot(storage, hints = {}) {
   if (!storage || typeof storage.removeItem !== "function") return;
   try {
+    const memoMap = PERSISTED_SNAPSHOT_MEMO.get(storage);
     const candidates = buildSnapshotScopeCandidates(hints);
     for (const scopeKey of candidates) {
-      storage.removeItem(`${BOOT_SNAPSHOT_PREFIX}${scopeKey}`);
+      const fullKey = `${BOOT_SNAPSHOT_PREFIX}${scopeKey}`;
+      memoMap?.delete(fullKey);
+      storage.removeItem(fullKey);
     }
     const lastRaw = storage.getItem(BOOT_SNAPSHOT_LAST_SCOPE_KEY);
     if (lastRaw) {

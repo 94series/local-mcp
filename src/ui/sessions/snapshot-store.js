@@ -40,6 +40,7 @@ const PROJECTS_CACHE_TTL_MS = 60_000;
 const ECO_CACHE_TTL_MS = 60_000;
 const BG_SYNC_MIN_GAP_MS = 4_000;
 const PROBE_REUSE_BG_MS = 60_000;
+const WAL_CHECKPOINT_INTERVAL_MS = 10 * 60_000;
 const SNAPSHOT_WORKER_URL = new URL("./snapshot-worker.js", import.meta.url);
 
 function pickSerializableEnv(env) {
@@ -76,6 +77,7 @@ export function createSnapshotStore({
   let bgSyncPendingForceProjects = false;
   let lastBgSyncFinishedAt = 0;
   let lastProbesAt = 0;
+  let lastWalMaintenanceAt = 0;
 
   function resolveDisabledSpec() {
     const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
@@ -391,8 +393,35 @@ export function createSnapshotStore({
     }
 
     if (uiDb) {
-      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
       const prevFingerprints = uiDb.getSourceFingerprints();
+      // Preserve richer DB-cached metadata on lazy/partial scans before project annotation & diffing.
+      for (const s of sortedList) {
+        if (!s?.id) continue;
+        const prev = prevFingerprints.get(s.id);
+        if (!prev) continue;
+        const curSourceMtime = Number(s.sourceMtimeMs ?? s.mtimeMs) || 0;
+        const curSourceSize = Number(s.sourceSize ?? s._dshMeta?.size) || 0;
+        const sameSource =
+          Math.abs(curSourceMtime - prev.sourceMtimeMs) <= 0.5 &&
+          (curSourceSize === 0 || prev.sourceSize === 0 || curSourceSize === prev.sourceSize);
+        if (!sameSource) continue;
+        if ((!s.title || isFallbackSessionTitle(s.title)) && prev.title && !isFallbackSessionTitle(prev.title)) {
+          s.title = prev.title;
+        }
+        if (!s.preview && prev.preview) {
+          s.preview = prev.preview;
+        }
+        if (!s.cwd && prev.cwd) {
+          s.cwd = prev.cwd;
+        }
+        if (curSourceSize === 0 && prev.sourceSize > 0 && !s.sourceSize) {
+          s.sourceSize = prev.sourceSize;
+        }
+        if (!s.isSubagent && prev.isSubagent) {
+          s.isSubagent = true;
+        }
+      }
+      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
       const changedItems = [];
       const seenIds = new Set();
       for (const s of annotated) {
@@ -405,7 +434,8 @@ export function createSnapshotStore({
         if (
           !prev ||
           Math.abs(curSourceMtime - prev.sourceMtimeMs) > 0.5 ||
-          curSourceSize !== prev.sourceSize ||
+          (curSourceSize > 0 && prev.sourceSize > 0 && curSourceSize !== prev.sourceSize) ||
+          (curSourceSize > 0 && prev.sourceSize === 0) ||
           Math.abs(curMtime - prev.mtimeMs) > 0.5 ||
           String(s.status || "ready") !== String(prev.status || "ready") ||
           String(s.title || "") !== String(prev.title || "") ||
@@ -422,12 +452,22 @@ export function createSnapshotStore({
       for (const prevId of prevFingerprints.keys()) {
         if (!seenIds.has(prevId)) removedIds.push(prevId);
       }
-      const changed = changedItems.length > 0 || removedIds.length > 0;
+      let didDbWrite = false;
       if (changedItems.length > 0) {
-        uiDb.upsertSessions(changedItems, { pruneIds: false });
+        const written = uiDb.upsertSessions(changedItems, { pruneIds: false });
+        if (written > 0) didDbWrite = true;
       }
       if (removedIds.length > 0) {
-        uiDb.deleteSessions(removedIds);
+        const deleted = uiDb.deleteSessions(removedIds);
+        if (deleted > 0) didDbWrite = true;
+      }
+      const changed = didDbWrite;
+      if (didDbWrite && Date.now() - lastWalMaintenanceAt >= WAL_CHECKPOINT_INTERVAL_MS) {
+        lastWalMaintenanceAt = Date.now();
+        try {
+          uiDb.pruneCache?.();
+          uiDb.checkpoint?.({ mode: "TRUNCATE", onlyIfDirty: true });
+        } catch {}
       }
       for (let i = 0; i < sortedList.length; i += 1) {
         if (annotated[i]) {

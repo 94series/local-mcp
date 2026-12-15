@@ -52,8 +52,10 @@ function indexOneSession(session) {
   if (!engine || !sid) return { ok: false, skipped: true };
 
   const fp = resolveSourceFingerprint(homeDir, engine, sid, session);
-  const effMtime = Number(fp.mtimeMs || session.sourceMtimeMs || session.mtimeMs) || 0;
-  const effSize = Number(fp.size ?? session.sourceSize) || 0;
+  const sessionMtime = Number(session.sourceMtimeMs || session.mtimeMs) || 0;
+  const sessionSize = Number(session.sourceSize) || 0;
+  const effMtime = fp.isSqlite && sessionMtime > 0 ? sessionMtime : Number(fp.mtimeMs || sessionMtime) || 0;
+  const effSize = fp.isSqlite && sessionMtime > 0 ? sessionSize : Number(fp.size ?? sessionSize) || 0;
   const fpKey = `${effMtime}|${effSize}|${TURNS_PARSER_VERSION}`;
 
   if (skipFingerprints.get(cleanId) === fpKey) {
@@ -82,10 +84,10 @@ function indexOneSession(session) {
   const fullTimeline = Array.isArray(detailed?.timeline) ? detailed.timeline : [];
   const { timeline: slimTimeline } = stripTimelineStepPayloads(fullTimeline);
   const finalMtime = fp.isSqlite
-    ? Math.max(effMtime, Number(detailed?.sourceMtimeMs || detailed?.mtimeMs || 0))
+    ? (sessionMtime > 0 ? sessionMtime : Math.max(effMtime, Number(detailed?.sourceMtimeMs || detailed?.mtimeMs || 0)))
     : Number(detailed?.sourceMtimeMs || effMtime) || 0;
   const finalSize = fp.isSqlite
-    ? Number(fp.size || 0)
+    ? sessionSize
     : Number(detailed?.sourceSize ?? effSize) || 0;
   const nextTitle =
     detailed?.title && (!isFallbackSessionTitle(detailed.title) || !session.title)
@@ -93,7 +95,7 @@ function indexOneSession(session) {
       : session.title || detailed?.title || "";
 
   try {
-    uiDb.saveSessionTurns(cleanId, {
+    const wrote = uiDb.saveSessionTurns(cleanId, {
       sessionObj: session,
       turns: slimTimeline,
       sourceMtimeMs: finalMtime,
@@ -103,9 +105,10 @@ function indexOneSession(session) {
       title: nextTitle,
       preview: detailed?.preview || session.preview || "",
       status: detailed?.status || session.status || "",
+      syncSourceFingerprint: !fp.isSqlite && finalMtime > 0,
     });
     skipFingerprints.set(cleanId, `${finalMtime}|${finalSize}|${TURNS_PARSER_VERSION}`);
-    return { ok: true, skipped: false };
+    return { ok: Boolean(wrote), skipped: !wrote };
   } catch {
     skipFingerprints.set(cleanId, fpKey);
     return { ok: false, skipped: true };
