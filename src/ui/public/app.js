@@ -16999,7 +16999,7 @@ if (typeof window !== "undefined") {
 
 function renderModalsMarkup() {
   if (state.roomModal) {
-    return renderRoomModalsMarkup({ state, copy: roomCopy(), icons: ICONS, engineLabel });
+    return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel });
   }
   if (state.showAppInstallModal) {
     const wb = wbCopy();

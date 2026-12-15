@@ -37,13 +37,19 @@ function resolveMemberModelOptions(modelsByEngine, engine) {
   return Array.isArray(cat?.models) ? cat.models : [];
 }
 
+function stripDeviceWrapper(rawLabel) {
+  const text = String(rawLabel || "").trim();
+  const match = text.match(/^LocalMCP\s*[(\uFF08](.+)[)\uFF09]$/i);
+  return match && match[1].trim() ? match[1].trim() : text;
+}
+
 function buildOnlineDeviceEngineGroups(state, engineLabel = (e) => e) {
   const allEngines = Array.isArray(state?.engines) ? state.engines : [];
   const installedEngines = allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running));
   const rawDevices = Array.isArray(state?.peersDevices) ? state.peersDevices : [];
   const selfDevice = rawDevices.find((d) => d && d.isSelf) || null;
   const selfId = selfDevice?.deviceId || state?.hostDeviceId || state?.deviceId || "local";
-  const selfLabel = selfDevice?.alias || selfDevice?.name || state?.serverName || "LocalMCP";
+  const selfLabel = stripDeviceWrapper(selfDevice?.alias || selfDevice?.name || state?.serverName || "LocalMCP");
 
   const onlineDevices = [
     { deviceId: selfId, label: selfLabel, isSelf: true, engines: installedEngines },
@@ -55,7 +61,7 @@ function buildOnlineDeviceEngineGroups(state, engineLabel = (e) => e) {
           : installedEngines;
         return {
           deviceId: d.deviceId,
-          label: d.alias || d.name || d.hostname || d.deviceId,
+          label: stripDeviceWrapper(d.alias || d.name || d.hostname || d.deviceId),
           isSelf: false,
           engines: peerEngines,
         };
@@ -77,18 +83,23 @@ function buildOnlineDeviceEngineGroups(state, engineLabel = (e) => e) {
     .filter((dev) => dev.items.length > 0);
 }
 
-function renderMemberChecklistMarkup({ state, copy = {}, engineLabel = (e) => e, existingKeys = new Set() } = {}) {
+function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabel = (e) => e, existingKeys = new Set() } = {}) {
   const groups = buildOnlineDeviceEngineGroups(state, engineLabel);
   if (groups.length === 0) {
     return `<div class="combo-empty">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</div>`;
   }
+  const selfTag = wbCopy?.peers?.thisDeviceTag || copy.thisDeviceTag || "本机";
   return `
     <div class="room-picker-groups">
       ${groups
         .map(
           (g) => `
             <div class="room-picker-group">
-              <div class="room-picker-group-head">${esc(g.label)}</div>
+              <div class="room-picker-device-head">
+                <span class="status-dot is-online" aria-hidden="true"></span>
+                <span class="room-picker-device-name" title="${esc(g.label)}">${esc(g.label)}</span>
+                ${g.isSelf ? `<span class="room-picker-device-tag">${esc(selfTag)}</span>` : ""}
+              </div>
               <div class="room-picker-list">
                 ${g.items
                   .map((item) => {
@@ -105,7 +116,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, engineLabel = (e) => e,
                             data-engine="${esc(item.engine)}"
                             data-engine-name="${esc(item.engineName)}"
                           />
-                          <span class="room-picker-label">${esc(item.deviceLabel)} · <strong>${esc(item.engineName)}</strong></span>
+                          <span class="room-picker-label">${esc(item.engineName)}</span>
                         </label>
                         ${
                           item.models.length > 0
@@ -159,7 +170,7 @@ export function renderRoomRightPaneMarkup({
             const isMaster = m.id === room.masterMemberId || m.role === "master";
             const stClass = `status-${esc(m.status || "ready")}`;
             const engName = engineLabel(m.engine || "auto");
-            const devName = m.deviceLabel || m.deviceId || "Local";
+            const devName = stripDeviceWrapper(m.deviceLabel || m.deviceId || "Local");
             const modelText = m.model || copy.defaultModelOption || "Default model";
             const modelOpts = resolveMemberModelOptions(modelsByEngine, m.engine);
             const hasCurInOpts = !m.model || modelOpts.some((x) => (typeof x === "string" ? x : x.id || x.value) === m.model);
@@ -177,7 +188,11 @@ export function renderRoomRightPaneMarkup({
                     }
                   </span>
                 </div>
-                <div class="room-member-subline">${esc(`${devName} · ${engName} · ${modelText}`)}</div>
+                <div class="room-member-subline" title="${esc(`${engName} · ${devName} · ${modelText}`)}">
+                  <strong class="room-member-engine">${esc(engName)}</strong>
+                  <span class="room-member-sep" aria-hidden="true">·</span>
+                  <span class="room-member-device">${esc(devName)}</span>
+                </div>
                 <div class="room-node-row-bot room-member-actions">
                   ${
                     modelOpts.length > 0
@@ -349,7 +364,7 @@ export function renderRoomRightPaneMarkup({
   `;
 }
 
-export function renderRoomModalsMarkup({ state, copy = {}, icons = {}, engineLabel = (e) => e } = {}) {
+export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e } = {}) {
   const modal = state.roomModal;
   if (!modal) return "";
 
@@ -372,7 +387,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {}, engineLab
               </div>
               <div class="field-group">
                 <label class="field-label">${esc(copy.selectMembersLabel || "Select AI Members")}</label>
-                ${renderMemberChecklistMarkup({ state, copy, engineLabel })}
+                ${renderMemberChecklistMarkup({ state, copy, wbCopy, engineLabel })}
               </div>
             </div>
             <div class="modal-foot">
@@ -403,7 +418,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {}, engineLab
             <div class="modal-body">
               <div class="field-group">
                 <label class="field-label">${esc(copy.selectMembersLabel || "Select AI Members")}</label>
-                ${renderMemberChecklistMarkup({ state, copy, engineLabel, existingKeys })}
+                ${renderMemberChecklistMarkup({ state, copy, wbCopy, engineLabel, existingKeys })}
               </div>
             </div>
             <div class="modal-foot">
