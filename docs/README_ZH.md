@@ -50,7 +50,7 @@
 | Windows x64 | 绿色便携版（解压即用） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon | 安装镜像（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> 历史版本 / `SHA256SUMS.txt`：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS 未签名：`系统设置 > 隐私与安全性 > 仍要打开`
+> 历史版本 / `SHA256SUMS.txt`：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · 预览版（含 Android APK）：[preview tag](https://github.com/ssesweb/local-mcp/releases/tag/preview) · macOS 未签名：`系统设置 > 隐私与安全性 > 仍要打开`
 
 - **Agent 自动安装**：[AGENT_SETUP.md](AGENT_SETUP.md)（自动安装 > 启动 > FRP 配置）
 
