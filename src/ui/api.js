@@ -293,9 +293,14 @@ function clientIp(req) {
   return fwd || String(req.socket?.remoteAddress || "unknown");
 }
 
-function isSecureRequest(req, config) {
+function isSecureRequest(req, config, auth = null) {
+  if (req?.socket?.encrypted) return true;
   const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
   if (proto === "https") return true;
+  if (proto === "http") return false;
+  if (auth && typeof auth.isDirectLoopback === "function" && auth.isDirectLoopback(req)) {
+    return false;
+  }
   if (String(config.state.publicMcpUrl || "").startsWith("https://")) return true;
   return false;
 }
@@ -883,12 +888,12 @@ export function createUiRouter({
   }
 
   function buildSessionCookie(req, token) {
-    const secureAttr = isSecureRequest(req, config) ? "; Secure" : "";
+    const secureAttr = isSecureRequest(req, config, auth) ? "; Secure" : "";
     return `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${COOKIE_TTL_SECONDS}; SameSite=Lax${secureAttr}`;
   }
 
   function buildClearSessionCookie(req) {
-    const secureAttr = isSecureRequest(req, config) ? "; Secure" : "";
+    const secureAttr = isSecureRequest(req, config, auth) ? "; Secure" : "";
     return `${COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secureAttr}`;
   }
 

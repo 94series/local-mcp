@@ -222,6 +222,11 @@ test("UI session cookie uses SameSite=Lax, auto-upgrades on authenticated HTML G
   assert.match(setCookie, /;\s*Path=\//i);
   assert.match(setCookie, /;\s*SameSite=Lax\b/i);
   assert.doesNotMatch(setCookie, /;\s*SameSite=Strict\b/i);
+  assert.doesNotMatch(
+    setCookie,
+    /;\s*Secure\b/i,
+    "Direct plaintext loopback login must omit Secure attribute even when PUBLIC_MCP_URL is https://"
+  );
   const cookiePair = setCookie.split(";", 1)[0];
 
   const httpsLoginRes = await fetch(`${origin}/api/ui/login`, {
