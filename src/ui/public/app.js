@@ -4526,22 +4526,46 @@ function bindMobileViewportEngine() {
     }
   };
 
+  const ensureFocusedFieldVisibleInModal = (el) => {
+    if (!(el instanceof Element)) return;
+    const body = el.closest(".modal-body");
+    if (!body) return;
+    const bodyRect = body.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (!bodyRect.height || !elRect.height) return;
+    const pad = 10;
+    if (elRect.bottom > bodyRect.bottom - pad) {
+      body.scrollTop += Math.min(elRect.bottom - (bodyRect.bottom - pad), Math.max(0, elRect.top - (bodyRect.top + pad)));
+    } else if (elRect.top < bodyRect.top + pad) {
+      body.scrollTop -= (bodyRect.top + pad) - elRect.top;
+    }
+  };
+
   const updateViewportVars = () => {
     const usesVisualVp = isPhoneViewport() || mqShortLandscape.matches;
     if (usesVisualVp) {
       resetOuterScroll();
     }
+    const createPromptEl = document.getElementById("create-prompt");
     if (!usesVisualVp || (vv && vv.scale !== 1)) {
+      document.documentElement.classList.remove("is-mobile-keyboard-open");
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
+      if (createPromptEl) autoResizeFieldTextarea(createPromptEl);
       return;
     }
     const nativeInsets = document.documentElement.classList.contains("is-native-insets");
     const isInputFocused = Boolean(document.activeElement?.matches(inputSelector));
-    document.documentElement.classList.toggle("is-mobile-keyboard-open", Boolean(isInputFocused && isPhoneViewport()));
-    if (!isInputFocused) {
+    const nativeImeFlag = document.documentElement.dataset.nativeImeOpen;
+    const isKeyboardActive =
+      nativeInsets && (nativeImeFlag === "0" || nativeImeFlag === "1")
+        ? nativeImeFlag === "1"
+        : isInputFocused;
+    document.documentElement.classList.toggle("is-mobile-keyboard-open", Boolean(isKeyboardActive && isPhoneViewport()));
+    if (!isInputFocused && !isKeyboardActive) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
+      if (createPromptEl) autoResizeFieldTextarea(createPromptEl);
       if (state.stickyBottom && !isOverlayDrawerActive() && !state.drawerTimelineLock) {
         scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 80 });
       }
@@ -4551,6 +4575,8 @@ function bindMobileViewportEngine() {
     const effVtop = nativeInsets ? 0 : Math.max(0, Math.round(vv?.offsetTop ?? 0));
     document.documentElement.style.setProperty("--app-vh", `${effVh}px`);
     document.documentElement.style.setProperty("--app-vtop", `${effVtop}px`);
+    if (createPromptEl) autoResizeFieldTextarea(createPromptEl);
+    if (isInputFocused) ensureFocusedFieldVisibleInModal(document.activeElement);
     resetOuterScroll();
     if (state.stickyBottom && !isOverlayDrawerActive() && !state.drawerTimelineLock) {
       scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 120 });
@@ -4573,6 +4599,7 @@ function bindMobileViewportEngine() {
   vv?.addEventListener("resize", scheduleUpdate);
   vv?.addEventListener("scroll", scheduleUpdate);
   window.addEventListener("resize", scheduleUpdate);
+  window.addEventListener("localmcp:insets-changed", scheduleUpdate);
   window.addEventListener(
     "scroll",
     () => {
@@ -13249,6 +13276,28 @@ function autoResizeComposer(el) {
   }
 }
 
+function resolveFieldTextareaMaxHeight(el) {
+  if (!el) return 168;
+  try {
+    const mh = parseFloat(getComputedStyle(el).maxHeight);
+    if (Number.isFinite(mh) && mh > 0) return mh;
+  } catch {}
+  if (document.documentElement.classList.contains("is-mobile-keyboard-open") || mqShortLandscape.matches) {
+    return 116;
+  }
+  return isPhoneViewport() ? 160 : 168;
+}
+
+function autoResizeFieldTextarea(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  const cs = getComputedStyle(el);
+  const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  const cap = resolveFieldTextareaMaxHeight(el);
+  const next = Math.min(el.scrollHeight + borderY, cap);
+  el.style.height = `${next}px`;
+}
+
 function cancelStickyBottomSettle() {
   if (stickyBottomRaf1) {
     cancelAnimationFrame(stickyBottomRaf1);
@@ -15696,7 +15745,7 @@ function renderModalsMarkup() {
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.createModal.cancel)}">${ICONS.close}</button>
           </div>
-          <form id="create-session-form">
+          <form id="create-session-form" class="modal-form">
             <div class="modal-body">
               ${
                 launchable.length === 0
@@ -15767,7 +15816,7 @@ function renderModalsMarkup() {
                       <textarea
                         id="create-prompt"
                         class="field-textarea"
-                        rows="4"
+                        rows="3"
                         required
                         placeholder="${esc(UI_COPY.createModal.promptPlaceholder)}"
                       >${esc(state.createPrompt)}</textarea>
@@ -15803,7 +15852,7 @@ function renderModalsMarkup() {
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(pm.cancel || "Cancel")}">${ICONS.close}</button>
           </div>
-          <form id="create-project-form">
+          <form id="create-project-form" class="modal-form">
             <div class="modal-body">
               <div class="field-group">
                 <label class="field-label" for="project-name-input">${esc(pm.nameLabel || "Project Name or Path")}</label>
@@ -15865,7 +15914,7 @@ function renderModalsMarkup() {
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(wb.envSecretCancel || "Cancel")}">${ICONS.close}</button>
           </div>
-          <form id="env-secret-form">
+          <form id="env-secret-form" class="modal-form">
             <div class="modal-body">
               <div class="field-group">
                 <label class="field-label" for="env-secret-key-input">${esc(wb.envSecretKeyLabel || "Variable Name")}</label>
@@ -16692,6 +16741,8 @@ function render({ skipHistorySync = false } = {}) {
   bindSessionListSentinelObserver(sessListEl);
   const composerEl = document.getElementById("composer-input");
   if (composerEl) autoResizeComposer(composerEl);
+  const createPromptEl = document.getElementById("create-prompt");
+  if (createPromptEl) autoResizeFieldTextarea(createPromptEl);
   const tl = document.getElementById("timeline-region");
   if (tl && isOverlayDrawerActive() && state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.selectedId) {
     restoreTimelineToSnapshot(tl, state.drawerTimelineLock, { forceAnchor: true });
@@ -19601,6 +19652,7 @@ document.addEventListener("input", async (e) => {
     }
   } else if (e.target.id === "create-prompt") {
     state.createPrompt = e.target.value;
+    autoResizeFieldTextarea(e.target);
   } else if (e.target.id === "project-name-input") {
     state.projectNameInput = e.target.value;
   } else if (e.target.id === "env-secret-key-input") {

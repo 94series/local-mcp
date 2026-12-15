@@ -215,9 +215,14 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
   assert.match(mainKt, /enableEdgeToEdge\(\)/);
   assert.match(mainKt, /WindowInsetsCompat\.Type\.displayCutout\(\)/);
   assert.match(mainKt, /WindowInsetsCompat\.Type\.ime\(\)/);
+  assert.match(mainKt, /insets\.isVisible\(WindowInsetsCompat\.Type\.ime\(\)\)/);
   assert.match(mainKt, /view\.setPadding\(sysBars\.left,\s*sysBars\.top,\s*sysBars\.right,\s*bottomPad\)/);
+  assert.match(mainKt, /addOnLayoutChangeListener/);
+  assert.match(mainKt, /requestApplyInsets\(rootContainer\)/);
   assert.match(mainKt, /WindowInsetsCompat\.CONSUMED/);
   assert.match(mainKt, /is-native-insets/);
+  assert.match(mainKt, /nativeImeOpen/);
+  assert.match(mainKt, /localmcp:insets-changed/);
   assert.match(mainKt, /--safe-top/);
   assert.match(mainKt, /--safe-bottom/);
   assert.match(mainKt, /onShowFileChooser/);

@@ -192,15 +192,15 @@ function ensureFallbackStyles(doc) {
   const style = doc.createElement("style");
   style.id = FALLBACK_STYLE_ID;
   style.textContent = [
-    ".lmcp-proto-backdrop{position:fixed;inset:0;z-index:95;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;}",
-    ".lmcp-proto-card{width:100%;max-width:460px;background:var(--card,#191815);color:var(--fg,#f2efe9);border:1px solid var(--border-strong,rgba(242,239,233,0.22));border-top:2px solid var(--gold,#dfb053);border-radius:3px;box-shadow:0 16px 40px -16px rgba(0,0,0,0.72);overflow:hidden;font-family:var(--font-sans,system-ui,sans-serif);}",
-    ".lmcp-proto-head{padding:11px 16px;border-bottom:1px solid var(--border,rgba(242,239,233,0.11));display:flex;align-items:center;justify-content:space-between;gap:10px;}",
+    ".lmcp-proto-backdrop{position:fixed;top:var(--app-vtop,0px);left:0;right:0;bottom:auto;height:var(--app-vh,100dvh);z-index:95;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;}",
+    ".lmcp-proto-card{width:100%;max-width:460px;max-height:min(88dvh,calc(var(--app-vh,100dvh) - 32px));display:flex;flex-direction:column;background:var(--card,#191815);color:var(--fg,#f2efe9);border:1px solid var(--border-strong,rgba(242,239,233,0.22));border-top:2px solid var(--gold,#dfb053);border-radius:3px;box-shadow:0 16px 40px -16px rgba(0,0,0,0.72);overflow:hidden;font-family:var(--font-sans,system-ui,sans-serif);}",
+    ".lmcp-proto-head{padding:11px 16px;border-bottom:1px solid var(--border,rgba(242,239,233,0.11));display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;}",
     ".lmcp-proto-head-left{display:flex;align-items:center;gap:10px;min-width:0;}",
     ".lmcp-proto-tag{font-family:var(--font-mono,monospace);font-size:13px;font-weight:600;color:var(--muted,#9e988e);white-space:nowrap;}",
     ".lmcp-proto-title{margin:0;font-size:15.5px;font-weight:600;line-height:1.3;color:var(--fg,#f2efe9);}",
     ".lmcp-proto-close{appearance:none;width:28px;height:28px;border:1px solid var(--border,rgba(242,239,233,0.12));border-radius:2px;background:transparent;color:var(--muted,#9e988e);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;}",
     ".lmcp-proto-close:hover{color:var(--fg,#f2efe9);border-color:var(--gold,#dfb053);}",
-    ".lmcp-proto-body{padding:16px;display:flex;flex-direction:column;gap:12px;font-size:14px;}",
+    ".lmcp-proto-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px;font-size:14px;}",
     ".lmcp-proto-prompt-row{display:flex;align-items:flex-start;gap:10px;font-size:14px;line-height:1.5;}",
     ".lmcp-proto-icon{width:28px;height:28px;border-radius:2px;background:var(--gold-soft,rgba(223,176,83,0.16));color:var(--gold,#dfb053);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}",
     ".lmcp-proto-prompt{margin:2px 0 0;font-size:14px;font-weight:600;color:var(--fg,#f2efe9);}",
@@ -209,7 +209,7 @@ function ensureFallbackStyles(doc) {
     ".lmcp-proto-meta-k{color:var(--muted,#9e988e);flex-shrink:0;}",
     ".lmcp-proto-meta-v{font-family:var(--font-mono,monospace);color:var(--fg,#f2efe9);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}",
     ".lmcp-proto-err{padding:8px 10px;border-left:2px solid #e55353;background:rgba(229,83,83,0.12);color:#e55353;font-size:13px;border-radius:2px;}",
-    ".lmcp-proto-foot{padding:12px 16px;border-top:1px solid var(--border,rgba(242,239,233,0.11));display:flex;align-items:center;justify-content:flex-end;gap:8px;}",
+    ".lmcp-proto-foot{padding:12px 16px calc(12px + var(--safe-area-bottom,env(safe-area-inset-bottom,0px)));border-top:1px solid var(--border,rgba(242,239,233,0.11));display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-shrink:0;}",
     ".lmcp-proto-btn{appearance:none;height:32px;padding:0 14px;border-radius:2px;border:1px solid var(--border-strong,rgba(242,239,233,0.22));background:var(--elevated,#22201c);color:var(--fg,#f2efe9);font-size:13.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;}",
     ".lmcp-proto-btn:disabled{opacity:0.6;cursor:not-allowed;}",
     ".lmcp-proto-btn-gold{background:var(--gold,#dfb053);color:#16130d;border-color:rgba(22,21,19,0.16);}",
