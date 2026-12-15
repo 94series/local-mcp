@@ -383,6 +383,9 @@ test("trilingual copy and frontend attachment + subagent drawer UI contracts hol
   assert.ok(appJs.includes("promote-subagent-main"));
   assert.ok(appJs.includes("subagentAbort"));
 
+  assert.ok(appJs.includes('data-action="preview-user-image" data-path="${esc(img.path || "")}"'));
+  assert.ok(appJs.includes("if (!isDrawerRightViewport() && imgPath)"));
+
   const css = readFileSync(path.resolve("src/ui/public/styles.css"), "utf8");
   assert.ok(css.includes(".turn-user-att-gallery"));
   assert.ok(css.includes(".turn-user-att-chip"));
@@ -390,6 +393,8 @@ test("trilingual copy and frontend attachment + subagent drawer UI contracts hol
   assert.ok(css.includes("aspect-ratio: 1 / 1;"));
   assert.ok(css.includes(".turn-user-quote-card"));
   assert.ok(css.includes(".subagent-drawer-wrap"));
+  assert.ok(css.includes(".modal-card.lightbox-modal-card"));
+  assert.ok(css.includes("width: fit-content;"));
 });
 
 test("resolveAttachmentUrls extracts valid string URLs from buildMarkdownLocalImageUrl and never produces [object Object]", () => {

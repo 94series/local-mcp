@@ -9419,25 +9419,39 @@ html:not(.dark) .wb-image-checker {
   display: none;
 }
 
-.lightbox-modal-card {
-  max-width: min(92vw, 960px);
+.modal-backdrop.is-lightbox-backdrop {
+  align-items: center;
+  padding: 16px;
 }
 
-.lightbox-modal-body {
+.modal-card.lightbox-modal-card {
+  width: fit-content;
+  min-width: min(360px, 92vw);
+  max-width: 92vw;
+  max-height: 90vh;
+  border: 1px solid var(--border-strong);
+  border-top: 2px solid var(--gold);
+}
+
+.modal-body.lightbox-modal-body {
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 12px;
+  scrollbar-gutter: auto;
 }
 
-.lightbox-modal-body:last-child {
+.modal-body.lightbox-modal-body:last-child {
   padding-bottom: calc(12px + var(--safe-area-bottom));
 }
 
-.lightbox-img {
+.modal-card.lightbox-modal-card .lightbox-img {
   display: block;
-  max-width: 100%;
-  max-height: 74dvh;
+  max-width: calc(92vw - 32px);
+  max-height: calc(90vh - 72px);
+  width: auto;
+  height: auto;
   object-fit: contain;
   border-radius: 2px;
 }

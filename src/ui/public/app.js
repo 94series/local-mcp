@@ -13866,7 +13866,7 @@ function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
             const { thumbSrc, rawSrc } = resolveAttachmentUrls(img, cwd);
             if (!thumbSrc) return "";
             const alt = img.name || wb.attachmentKindImage || "Image";
-            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-src="${esc(rawSrc || thumbSrc)}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" src="${esc(thumbSrc)}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
+            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-path="${esc(img.path || "")}" data-src="${esc(rawSrc || thumbSrc)}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" src="${esc(thumbSrc)}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
           })
           .filter(Boolean)
           .join("")}</div>`
@@ -20550,6 +20550,11 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "preview-user-image") {
+    const imgPath = actionEl.dataset.path || "";
+    if (!isDrawerRightViewport() && imgPath) {
+      await openWorkspaceFile(imgPath, "", { openRightPanel: true });
+      return;
+    }
     const src = actionEl.dataset.src || "";
     const alt = actionEl.dataset.alt || "";
     if (src) {
