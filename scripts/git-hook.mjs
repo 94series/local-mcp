@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,8 +6,11 @@ import { fileURLToPath } from "node:url";
 export const DOC_ACK_ENV_VAR = "LOCALMCP_DOC_ACK";
 export const PRE_PUSH_STAMP_PREFIX = ".prepush-verified-";
 export const PRE_PUSH_STAMP_TTL_MS = 24 * 60 * 60 * 1000;
+export const MERGE_MASTER_FILE = ".merge-master.json";
+export const MERGE_QUEUE_FILE = ".merge-queue.json";
+export const SKIP_MERGE_NOTIFY_ENV = "LOCALMCP_SKIP_MERGE_NOTIFY";
 const ZERO_SHA = "0".repeat(40);
-const HOOK_NAMES = Object.freeze(["pre-commit", "commit-msg", "pre-push"]);
+const HOOK_NAMES = Object.freeze(["pre-commit", "commit-msg", "pre-push", "post-commit"]);
 const GIT_HOOK_REPO_ENV_RE =
   /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|SUPER_PREFIX|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|QUARANTINE_PATH|IMPLICIT_WORK_TREE)$/i;
 
@@ -902,6 +905,102 @@ export function checkPrePushGate({
   };
 }
 
+/**
+ * Lightweight post-commit hook: when `<git-common-dir>/.merge-master.json` is configured locally,
+ * records the commit into `.merge-queue.json` and fires a detached async notice to the workspace Merge Master.
+ */
+export function runPostCommitMergeNotify({ rootDir = REPO_ROOT, env = process.env, spawnFn = spawn } = {}) {
+  if (String(env?.[SKIP_MERGE_NOTIFY_ENV] || "") === "1") {
+    return { queued: false, skipped: "env" };
+  }
+  const gitCommonDir = resolveGitCommonDir(rootDir);
+  if (!gitCommonDir) {
+    return { queued: false, skipped: "no_git_common_dir" };
+  }
+  const masterPath = path.join(gitCommonDir, MERGE_MASTER_FILE);
+  if (!existsSync(masterPath)) {
+    return { queued: false, skipped: "no_merge_master" };
+  }
+  let masterCfg = null;
+  try {
+    masterCfg = JSON.parse(readFileSync(masterPath, "utf8"));
+  } catch {
+    return { queued: false, skipped: "invalid_config" };
+  }
+  const conversationId = String(masterCfg?.conversationId || "").trim();
+  const agentId = String(masterCfg?.agentId || "").trim();
+  if (!conversationId && !agentId) {
+    return { queued: false, skipped: "missing_target" };
+  }
+  const branch = gitOutput(rootDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const sha = gitOutput(rootDir, ["rev-parse", "--short", "HEAD"]);
+  const subject = gitOutput(rootDir, ["log", "-1", "--pretty=%s"]);
+  const ignoreBranches = Array.isArray(masterCfg?.ignoreBranches) ? masterCfg.ignoreBranches : ["preview"];
+  if (!branch || branch === "HEAD" || !sha || ignoreBranches.includes(branch)) {
+    return { queued: false, skipped: "ignored_branch" };
+  }
+  if (masterCfg?.skipMergeSubjects !== false && /^chore\(merge\):/i.test(subject)) {
+    return { queued: false, skipped: "merge_commit" };
+  }
+  const resolvedWorktree = path.resolve(rootDir);
+  const queuePath = path.join(gitCommonDir, MERGE_QUEUE_FILE);
+  let queue = [];
+  if (existsSync(queuePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(queuePath, "utf8"));
+      if (Array.isArray(parsed)) queue = parsed;
+    } catch {}
+  }
+  const entry = {
+    branch,
+    sha,
+    subject,
+    worktree: resolvedWorktree,
+    commonDir: gitCommonDir,
+    committedAt: new Date().toISOString(),
+    status: "queued",
+  };
+  queue = [...queue.filter((item) => item?.sha !== sha), entry].slice(-20);
+  try {
+    writeFileSync(queuePath, `${JSON.stringify(queue, null, 2)}\n`, "utf8");
+  } catch {}
+
+  const repoName = path.basename(path.dirname(gitCommonDir));
+  const body = `[工作区合并入队] ${repoName} | 分支: ${branch} | 提交: ${sha} (${subject}) | Worktree: ${resolvedWorktree}`;
+  const spawnOpts = {
+    cwd: resolvedWorktree,
+    env: buildSanitizedChildEnv(env),
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  };
+  let notified = false;
+  try {
+    const notifyScript = String(masterCfg?.notifyScript || "").trim();
+    const meshScript = String(masterCfg?.meshScript || "").trim();
+    if (conversationId && notifyScript && existsSync(notifyScript)) {
+      const ps = process.platform === "win32" ? "powershell" : "pwsh";
+      const child = spawnFn(
+        ps,
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", notifyScript, "send", conversationId, body, "-Title", "Workspace Merge Queue"],
+        spawnOpts
+      );
+      child?.unref?.();
+      notified = true;
+    } else if (agentId && meshScript && existsSync(meshScript)) {
+      const child = spawnFn(
+        process.execPath,
+        [meshScript, "notify", agentId, body, "--title", "Workspace Merge Queue"],
+        spawnOpts
+      );
+      child?.unref?.();
+      notified = true;
+    }
+  } catch {}
+
+  return { queued: true, branch, sha, subject, worktree: resolvedWorktree, queuePath, notified };
+}
+
 function readHookStdinText() {
   if (process.stdin.isTTY) return "";
   try {
@@ -960,7 +1059,11 @@ function runCli() {
     }
     return;
   }
-  console.error("Usage: node scripts/git-hook.mjs <setup|pre-commit|commit-msg|pre-push>");
+  if (mode === "post-commit") {
+    runPostCommitMergeNotify({ rootDir: REPO_ROOT, env: process.env });
+    return;
+  }
+  console.error("Usage: node scripts/git-hook.mjs <setup|pre-commit|commit-msg|pre-push|post-commit>");
   process.exit(1);
 }
 

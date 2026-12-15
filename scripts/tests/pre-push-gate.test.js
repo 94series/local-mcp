@@ -7,13 +7,17 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  MERGE_MASTER_FILE,
+  MERGE_QUEUE_FILE,
   PRE_PUSH_STAMP_PREFIX,
+  SKIP_MERGE_NOTIFY_ENV,
   checkPackageLockConsistency,
   ensureGitHooksConfigured,
   getPrePushStampPath,
   parsePrePushStdin,
   resolveGitCommonDir,
   resolveGitTreeSha,
+  runPostCommitMergeNotify,
 } from "../git-hook.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -225,6 +229,78 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   const delPush = git(wtDir, ["push", "origin", "--delete", "wt-same"]);
   assert.equal(delPush.status, 0);
   assert.equal(countRuns(), 3, "delete-only push should not re-run test suite");
+
+  git(workDir, ["worktree", "remove", "--force", wtDir]);
+});
+
+test("runPostCommitMergeNotify records shared worktree merge queue only when .merge-master.json exists", (t) => {
+  const root = makeTempDir(t, "lmcp-post-commit-");
+  const workDir = path.join(root, "repo");
+  const wtDir = path.join(root, "repo-wt-feat");
+  const dummyScript = path.join(root, "notify.ps1");
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(dummyScript, "Write-Output 'ok'\n", "utf8");
+  git(workDir, ["init", "-b", "main"]);
+  git(workDir, ["config", "user.name", "Test"]);
+  git(workDir, ["config", "user.email", "test@example.com"]);
+  writeFileSync(path.join(workDir, "README.md"), "# base\n", "utf8");
+  commitAll(workDir, "chore: init");
+
+  // Without .merge-master.json -> zero-overhead no-op
+  const noCfg = runPostCommitMergeNotify({ rootDir: workDir, env: {} });
+  assert.equal(noCfg.queued, false);
+  assert.equal(noCfg.skipped, "no_merge_master");
+
+  const commonDir = resolveGitCommonDir(workDir);
+  writeFileSync(
+    path.join(commonDir, MERGE_MASTER_FILE),
+    JSON.stringify({
+      conversationId: "master-uuid-1",
+      notifyScript: dummyScript,
+      ignoreBranches: ["preview"],
+    }),
+    "utf8"
+  );
+
+  // Skip env flag disables notification cleanly
+  const skippedEnv = runPostCommitMergeNotify({
+    rootDir: workDir,
+    env: { [SKIP_MERGE_NOTIFY_ENV]: "1" },
+  });
+  assert.equal(skippedEnv.skipped, "env");
+
+  // Worktree commit enqueues into shared .git/.merge-queue.json and fires detached notify
+  git(workDir, ["worktree", "add", "-b", "feat/demo", wtDir, "HEAD"]);
+  writeFileSync(path.join(wtDir, "feature.txt"), "hello\n", "utf8");
+  commitAll(wtDir, "feat(demo): add sample");
+
+  const spawned = [];
+  let unrefCalled = false;
+  const wtRes = runPostCommitMergeNotify({
+    rootDir: wtDir,
+    env: {},
+    spawnFn: (cmd, args, opts) => {
+      spawned.push({ cmd, args, opts });
+      return { unref: () => { unrefCalled = true; } };
+    },
+  });
+  assert.equal(wtRes.queued, true);
+  assert.equal(wtRes.branch, "feat/demo");
+  assert.equal(wtRes.notified, true);
+  assert.equal(unrefCalled, true);
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].opts.detached, true);
+  assert.ok(spawned[0].args.includes("master-uuid-1"));
+  const queue = JSON.parse(readFileSync(path.join(commonDir, MERGE_QUEUE_FILE), "utf8"));
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].branch, "feat/demo");
+  assert.equal(queue[0].worktree, path.resolve(wtDir));
+
+  // Preview branch is ignored
+  git(wtDir, ["checkout", "-b", "preview"]);
+  const prevRes = runPostCommitMergeNotify({ rootDir: wtDir, env: {} });
+  assert.equal(prevRes.queued, false);
+  assert.equal(prevRes.skipped, "ignored_branch");
 
   git(workDir, ["worktree", "remove", "--force", wtDir]);
 });
