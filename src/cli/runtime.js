@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import dotenv from "dotenv";
 import { TUNNEL_PROVIDERS, startTunnel } from "./tunnel.js";
 import { isQuickTunnelMode } from "../core/config.js";
+import { isLinuxDesktopEnabled } from "../tools/linux-desktop.js";
 import { renderQrTerminal } from "../ui/qr.js";
 
 const require = createRequire(import.meta.url);
@@ -24,6 +25,14 @@ const {
 
 export const home = path.join(os.homedir(), ".local-mcp");
 export const entry = fileURLToPath(new URL("../../bin/cli.js", import.meta.url));
+export function resolveCliDesktopCapabilities({ platform = process.platform, mode = "read", env = process.env } = {}) {
+  const enabled = platform === "linux" && mode === "full" && isLinuxDesktopEnabled(env) ? "1" : "0";
+  return {
+    ALLOW_GUI: enabled,
+    ALLOW_SCREENSHOT: enabled,
+    ALLOW_OPEN: enabled,
+  };
+}
 export function resolveCliHome(profile = "") {
   const slug = sanitizeProfileSlug(profile);
   return slug ? path.join(home, "profiles", slug) : home;
@@ -204,11 +213,12 @@ async function runServer(config, profileHome = home, instanceId = "cli", t = (en
   let isLocal = config.tunnel === "local";
   const key = config.secretKey || randomUUID();
   const full = config.mode === "full" ? "1" : "0";
+  const desktopCaps = resolveCliDesktopCapabilities({ platform: process.platform, mode: config.mode, env: process.env });
   Object.assign(process.env, { PORT: String(boundPort), CONNECTION_MODE: isLocal ? "local" : "tunnel", MCP_PATH: "/mcp",
     PUBLIC_MCP_URL: "", DOTENV_CONFIG_PATH: file("unused-" + key, profileHome), SECRET_KEY: key, LOCAL_CONTROL_ROOTS: config.root,
     LOCALMCP_INSTANCE_ID: instanceId, LOCAL_MCP_CLI_MANAGED: "1",
     ALLOW_WRITES: config.mode === "read" ? "0" : "1", ALLOW_SHELL: full, ALLOW_UNSAFE_SHELL: full,
-    ALLOW_AGENTS: full, ALLOW_APPLESCRIPT: "0", ALLOW_GUI: "0", ALLOW_SCREENSHOT: "0", ALLOW_OPEN: "0" });
+    ALLOW_AGENTS: full, ALLOW_APPLESCRIPT: "0", ...desktopCaps });
   process.env.LOCALMCP_RUNTIME_DIR = profileHome;
   process.chdir(config.root);
   const { httpServer, config: serverConfig } = await import("../server.js");

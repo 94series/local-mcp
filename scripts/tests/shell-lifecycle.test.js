@@ -920,3 +920,363 @@ test("Issue #17: repo-wide windowsHide:true gate, run_command .cmd/bat & Electro
   assert.equal(diagRes.isError, undefined);
   assert.equal(diagRes.structuredContent.path, await realpath(dir));
 });
+
+test("PR #23 Linux desktop adapter: env parsing, display env resolution, CLI caps, and screenshot routing", async (t) => {
+  const {
+    parseLinuxDesktopMode,
+    isLinuxDesktopEnabled,
+    useLinuxDesktop,
+    resolveLinuxDisplayEnv,
+    buildLinuxScreenshotCandidates,
+    captureLinuxScreenshot,
+    inspectLinuxDesktop,
+    actLinuxDesktop,
+  } = await import("../../src/tools/linux-desktop.js");
+  const { resolveCliDesktopCapabilities } = await import("../../src/cli/runtime.js");
+  const { createDesktopCuaTools } = await import("../../src/tools/desktop-cua.js");
+
+  assert.equal(parseLinuxDesktopMode({}), "");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_LINUX_DESKTOP: "0" }), "");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_LINUX_DESKTOP: "1" }), "auto");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_LINUX_DESKTOP: "true" }), "auto");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_LINUX_DESKTOP: "auto" }), "auto");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_LINUX_DESKTOP: "Hyprland" }), "hyprland");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_LINUX_DESKTOP: "X11" }), "x11");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_HYPRLAND_TOOLS: "1" }), "hyprland");
+  assert.equal(parseLinuxDesktopMode({ LOCALMCP_LINUX_DESKTOP: "0", LOCALMCP_HYPRLAND_TOOLS: "1" }), "");
+  assert.equal(isLinuxDesktopEnabled({ LOCALMCP_LINUX_DESKTOP: "x11" }), true);
+  assert.equal(useLinuxDesktop({ config: { state: { platform: "linux" } }, env: { LOCALMCP_LINUX_DESKTOP: "1" } }), true);
+  assert.equal(useLinuxDesktop({ config: { state: { platform: "win32" } }, env: { LOCALMCP_LINUX_DESKTOP: "1" } }), false);
+
+  // CLI capabilities default to "0" and opt-in only on linux + full mode
+  assert.deepEqual(resolveCliDesktopCapabilities({ platform: "linux", mode: "full", env: {} }), {
+    ALLOW_GUI: "0",
+    ALLOW_SCREENSHOT: "0",
+    ALLOW_OPEN: "0",
+  });
+  assert.deepEqual(
+    resolveCliDesktopCapabilities({ platform: "linux", mode: "read", env: { LOCALMCP_LINUX_DESKTOP: "1" } }),
+    { ALLOW_GUI: "0", ALLOW_SCREENSHOT: "0", ALLOW_OPEN: "0" }
+  );
+  assert.deepEqual(
+    resolveCliDesktopCapabilities({ platform: "linux", mode: "full", env: { LOCALMCP_LINUX_DESKTOP: "1" } }),
+    { ALLOW_GUI: "1", ALLOW_SCREENSHOT: "1", ALLOW_OPEN: "1" }
+  );
+  assert.deepEqual(
+    resolveCliDesktopCapabilities({ platform: "linux", mode: "full", env: { LOCALMCP_HYPRLAND_TOOLS: "1" } }),
+    { ALLOW_GUI: "1", ALLOW_SCREENSHOT: "1", ALLOW_OPEN: "1" }
+  );
+  assert.deepEqual(
+    resolveCliDesktopCapabilities({ platform: "win32", mode: "full", env: { LOCALMCP_LINUX_DESKTOP: "1" } }),
+    { ALLOW_GUI: "0", ALLOW_SCREENSHOT: "0", ALLOW_OPEN: "0" }
+  );
+
+  // resolveLinuxDisplayEnv fills missing keys only, strips trailing \r, never overrides existing keys
+  const resolvedEnv = await resolveLinuxDisplayEnv(
+    { DISPLAY: ":9", XDG_CURRENT_DESKTOP: "XFCE", SECRET_KEY: "should-strip" },
+    {
+      execFn: async (cmd, args) => {
+        assert.equal(cmd, "systemctl");
+        assert.deepEqual(args, ["--user", "show-environment"]);
+        return {
+          stdout: [
+            "DISPLAY=:0\r",
+            "XDG_RUNTIME_DIR=/run/user/1000\r",
+            "WAYLAND_DISPLAY=wayland-1\r",
+            "HYPRLAND_INSTANCE_SIGNATURE=sig-1\r",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\r",
+            "XDG_SESSION_TYPE=wayland\r",
+            "XDG_CURRENT_DESKTOP=Hyprland\r",
+            "IGNORED_VAR=abc\r",
+          ].join("\n"),
+        };
+      },
+    }
+  );
+  assert.equal(resolvedEnv.DISPLAY, ":9");
+  assert.equal(resolvedEnv.XDG_CURRENT_DESKTOP, "XFCE");
+  assert.equal(resolvedEnv.XDG_RUNTIME_DIR, "/run/user/1000");
+  assert.equal(resolvedEnv.WAYLAND_DISPLAY, "wayland-1");
+  assert.equal(resolvedEnv.HYPRLAND_INSTANCE_SIGNATURE, "sig-1");
+  assert.equal(resolvedEnv.DBUS_SESSION_BUS_ADDRESS, "unix:path=/run/user/1000/bus");
+  assert.equal(resolvedEnv.XDG_SESSION_TYPE, "wayland");
+  assert.equal(resolvedEnv.SECRET_KEY, undefined);
+  assert.equal(resolvedEnv.IGNORED_VAR, undefined);
+
+  // Screenshot routing per environment
+  assert.deepEqual(
+    buildLinuxScreenshotCandidates("/tmp/s.png", { HYPRLAND_INSTANCE_SIGNATURE: "sig", WAYLAND_DISPLAY: "wayland-1" }).map((c) => c.cmd),
+    ["grim"]
+  );
+  assert.deepEqual(
+    buildLinuxScreenshotCandidates("/tmp/s.png", { XDG_CURRENT_DESKTOP: "KDE", WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0" }).map((c) => c.cmd),
+    ["spectacle", "grim", "scrot", "maim", "import"]
+  );
+  assert.deepEqual(
+    buildLinuxScreenshotCandidates("/tmp/s.png", { XDG_CURRENT_DESKTOP: "GNOME", WAYLAND_DISPLAY: "wayland-0" }).map((c) => c.cmd),
+    ["gnome-screenshot", "grim"]
+  );
+  assert.deepEqual(
+    buildLinuxScreenshotCandidates("/tmp/s.png", { DISPLAY: ":99" }).map((c) => c.cmd),
+    ["scrot", "maim", "import"]
+  );
+
+  // Screenshot fallback + clear missing-tool error
+  const dir = await temporary(t);
+  const outPng = path.join(dir, "shot.png");
+  const called = [];
+  const capOk = await captureLinuxScreenshot(outPng, {
+    config: { state: { platform: "linux" } },
+    env: {
+      DISPLAY: ":99",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      WAYLAND_DISPLAY: "",
+      HYPRLAND_INSTANCE_SIGNATURE: "",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      XDG_SESSION_TYPE: "x11",
+      XDG_CURRENT_DESKTOP: "openbox",
+    },
+    verifyOutput: false,
+    execFn: async (cmd, args) => {
+      if (cmd === "systemctl") return { stdout: "" };
+      called.push([cmd, args]);
+      if (cmd === "scrot") {
+        const err = new Error("ENOENT");
+        err.code = "ENOENT";
+        throw err;
+      }
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(capOk.tool, "maim");
+  assert.deepEqual(called, [["scrot", [outPng]], ["maim", [outPng]]]);
+
+  await assert.rejects(
+    captureLinuxScreenshot(outPng, {
+      config: { state: { platform: "linux" } },
+      env: {
+        DISPLAY: ":99",
+        XDG_RUNTIME_DIR: "/tmp",
+        DBUS_SESSION_BUS_ADDRESS: "x",
+        XDG_SESSION_TYPE: "x11",
+        XDG_CURRENT_DESKTOP: "openbox",
+      },
+      execFn: async (cmd) => {
+        if (cmd === "systemctl") return { stdout: "" };
+        const err = new Error("missing");
+        err.code = "ENOENT";
+        throw err;
+      },
+    }),
+    /Missing Linux screenshot tool \(tried: scrot, maim, import\)/
+  );
+
+  // Hyprland & X11 & untested Wayland adapters via execFn
+  const hyprCalls = [];
+  const hyprEnv = {
+    LOCALMCP_LINUX_DESKTOP: "1",
+    WAYLAND_DISPLAY: "wayland-1",
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    HYPRLAND_INSTANCE_SIGNATURE: "sig-1",
+    DISPLAY: ":0",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/bus",
+    XDG_SESSION_TYPE: "wayland",
+    XDG_CURRENT_DESKTOP: "Hyprland",
+  };
+  const hyprExec = async (cmd, args) => {
+    hyprCalls.push([cmd, args]);
+    if (cmd === "hyprctl" && args[1] === "clients") {
+      return { stdout: JSON.stringify([{ address: "0x1a", class: "foot", title: "Foot" }]) };
+    }
+    if (cmd === "hyprctl" && args[1] === "activewindow") {
+      return { stdout: JSON.stringify({ address: "0x1a" }) };
+    }
+    if (cmd === "hyprctl" && args[1] === "monitors") {
+      return { stdout: JSON.stringify([{ id: 0, name: "HDMI-A-1" }]) };
+    }
+    return { stdout: "" };
+  };
+  const hyprWin = await inspectLinuxDesktop("window_state", { window_id: "0x1a" }, { env: hyprEnv, execFn: hyprExec });
+  assert.equal(hyprWin.structuredContent.window.window_id, "0x1a");
+  await assert.rejects(
+    actLinuxDesktop("type_text", { window_id: "0x2b", text: "hi" }, { env: hyprEnv, execFn: hyprExec }),
+    /not the currently focused window/
+  );
+  await actLinuxDesktop("type_text", { address: "0x1a", text: "-flag" }, { env: hyprEnv, execFn: hyprExec });
+  assert.deepEqual(hyprCalls.at(-1), ["wtype", ["--", "-flag"]]);
+  await actLinuxDesktop("press_key", { window_id: "0x1a", key: "Return" }, { env: hyprEnv, execFn: hyprExec });
+  assert.deepEqual(hyprCalls.at(-1), ["wtype", ["-k", "Return"]]);
+
+  // X11 adapter: hex/decimal equivalence, focus guard, flag-injection guard
+  const x11Calls = [];
+  let activeX11 = "4194307"; // 0x00400003
+  const x11Env = {
+    LOCALMCP_LINUX_DESKTOP: "1",
+    DISPLAY: ":99",
+    XDG_RUNTIME_DIR: "/tmp",
+    WAYLAND_DISPLAY: "",
+    HYPRLAND_INSTANCE_SIGNATURE: "",
+    DBUS_SESSION_BUS_ADDRESS: "x",
+    XDG_SESSION_TYPE: "x11",
+    XDG_CURRENT_DESKTOP: "openbox",
+  };
+  const x11Exec = async (cmd, args) => {
+    x11Calls.push([cmd, args]);
+    if (cmd === "wmctrl" && args[0] === "-lpGx") {
+      return {
+        stdout: [
+          "0x00400003  0 101  0    0    800  600  xterm.XTerm host1 Terminal A",
+          "0x00600007  0 102  100  100  640  480  gedit.Gedit host1 Notes",
+        ].join("\n"),
+      };
+    }
+    if (cmd === "wmctrl" && args[0] === "-d") return { stdout: "0  * DG: 1280x800  VP: 0,0  WA: 0,0 1280x800  Desktop 1\n" };
+    if (cmd === "wmctrl" && args[0] === "-m") return { stdout: "Name: Openbox\n" };
+    if (cmd === "xdotool" && args[0] === "getactivewindow") return { stdout: `${activeX11}\n` };
+    if (cmd === "xdotool" && args[0] === "getdisplaygeometry") return { stdout: "1280 800\n" };
+    if (cmd === "xdotool" && args[0] === "windowactivate") {
+      activeX11 = String(args[2]);
+      return { stdout: "" };
+    }
+    return { stdout: "" };
+  };
+  const x11Apps = await inspectLinuxDesktop("list_apps", {}, { env: x11Env, execFn: x11Exec });
+  assert.deepEqual(x11Apps.structuredContent.apps, ["XTerm", "Gedit"]);
+  const x11Perms = await inspectLinuxDesktop("check_permissions", {}, { env: x11Env, execFn: x11Exec });
+  assert.equal(x11Perms.structuredContent.x11, true);
+  assert.equal(x11Perms.structuredContent.focusedKeyboardInput, true);
+
+  await assert.rejects(
+    actLinuxDesktop("type_text", { window_id: "0x00600007", text: "blocked" }, { env: x11Env, execFn: x11Exec }),
+    /not the currently focused window/
+  );
+  await actLinuxDesktop("bring_to_front", { window_id: "0x00600007" }, { env: x11Env, execFn: x11Exec });
+  await actLinuxDesktop("type_text", { window_id: "0x00600007", text: "--help" }, { env: x11Env, execFn: x11Exec });
+  assert.deepEqual(x11Calls.at(-1), ["xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", "--help"]]);
+  await actLinuxDesktop("press_key", { window_id: "6291463", key: "Return" }, { env: x11Env, execFn: x11Exec });
+  assert.deepEqual(x11Calls.at(-1), ["xdotool", ["key", "--clearmodifiers", "--", "Return"]]);
+
+  // Untested GNOME/KDE Wayland cleanly declares windowInspection=false, focusedKeyboardInput=false
+  const gnomeWaylandEnv = {
+    LOCALMCP_LINUX_DESKTOP: "1",
+    WAYLAND_DISPLAY: "wayland-0",
+    DISPLAY: ":0",
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    HYPRLAND_INSTANCE_SIGNATURE: "",
+    DBUS_SESSION_BUS_ADDRESS: "x",
+    XDG_SESSION_TYPE: "wayland",
+    XDG_CURRENT_DESKTOP: "GNOME",
+  };
+  const gnomeTools = await inspectLinuxDesktop("list_tools", {}, { env: gnomeWaylandEnv, execFn: async () => ({ stdout: "" }) });
+  assert.equal(gnomeTools.structuredContent.backend, "wayland");
+  assert.deepEqual(gnomeTools.structuredContent.allowedActTools, []);
+  const gnomePerms = await inspectLinuxDesktop("check_permissions", {}, { env: gnomeWaylandEnv, execFn: async () => ({ stdout: "" }) });
+  assert.equal(gnomePerms.structuredContent.windowInspection, false);
+  assert.equal(gnomePerms.structuredContent.focusedKeyboardInput, false);
+  assert.equal(gnomePerms.structuredContent.screenshotSupported, true);
+  await assert.rejects(
+    actLinuxDesktop("type_text", { window_id: "0x1", text: "abc" }, { env: gnomeWaylandEnv, execFn: async () => ({ stdout: "" }) }),
+    /only Hyprland and X11 are currently supported/
+  );
+
+  // Verify createDesktopCuaTools respects config.state.platform === "linux" + legacy LOCALMCP_HYPRLAND_TOOLS=1
+  const oldLegacy = process.env.LOCALMCP_HYPRLAND_TOOLS;
+  const oldUnified = process.env.LOCALMCP_LINUX_DESKTOP;
+  delete process.env.LOCALMCP_LINUX_DESKTOP;
+  process.env.LOCALMCP_HYPRLAND_TOOLS = "1";
+  t.after(() => {
+    if (oldLegacy === undefined) delete process.env.LOCALMCP_HYPRLAND_TOOLS;
+    else process.env.LOCALMCP_HYPRLAND_TOOLS = oldLegacy;
+    if (oldUnified === undefined) delete process.env.LOCALMCP_LINUX_DESKTOP;
+    else process.env.LOCALMCP_LINUX_DESKTOP = oldUnified;
+  });
+  const fakeLinuxConfig = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: "test-key", ALLOW_GUI: "1", ALLOW_SCREENSHOT: "1" },
+  });
+  fakeLinuxConfig.state.platform = "linux";
+  const [inspectTool, actTool] = createDesktopCuaTools({ config: fakeLinuxConfig, auth: createAuthService({ config: fakeLinuxConfig }) });
+  const ctx = { authContext: { kind: "secret-key" } };
+  const listed = await inspectTool.handler({ action: "list_tools" }, ctx);
+  assert.equal(listed.structuredContent.backend, "hyprland");
+  assert.deepEqual(listed.structuredContent.allowedActTools, ["bring_to_front", "type_text", "press_key"]);
+  fakeLinuxConfig.state.allowGui = false;
+  await assert.rejects(actTool.handler({ tool: "bring_to_front", arguments: { address: "0x1" } }, ctx), /ALLOW_GUI is disabled/);
+
+  // Verify .env LOCALMCP_LINUX_DESKTOP=1 activates linuxDesktop without process.env + empty Hyprland text skips wtype + uppercase 0x1A normalizes
+  delete process.env.LOCALMCP_HYPRLAND_TOOLS;
+  const envFilePath = path.join(dir, ".env");
+  await writeFile(envFilePath, "SECRET_KEY=test-key\nALLOW_GUI=1\nLOCALMCP_LINUX_DESKTOP=1\n", "utf8");
+  const dotEnvConfig = createRuntimeConfig({ cwd: dir, env: {} });
+  dotEnvConfig.state.platform = "linux";
+  assert.equal(dotEnvConfig.state.linuxDesktop, "1");
+  const [dotInspect] = createDesktopCuaTools({ config: dotEnvConfig, auth: createAuthService({ config: dotEnvConfig }) });
+  const dotTools = await dotInspect.handler({ action: "list_tools" }, ctx);
+  assert.deepEqual(dotTools.structuredContent.allowedActTools, ["bring_to_front", "type_text", "press_key"]);
+
+  const { actLinuxDesktop: actDesktopFn } = await import("../../src/tools/linux-desktop.js");
+  const emptyHyprCalls = [];
+  await actDesktopFn(
+    "type_text",
+    { window_id: "0x1A", text: "" },
+    {
+      env: {
+        LOCALMCP_LINUX_DESKTOP: "1",
+        WAYLAND_DISPLAY: "wayland-1",
+        XDG_RUNTIME_DIR: "/run/user/1000",
+        HYPRLAND_INSTANCE_SIGNATURE: "sig",
+      },
+      execFn: async (cmd, args) => {
+        emptyHyprCalls.push([cmd, ...args]);
+        if (cmd === "hyprctl" && args[1] === "activewindow") return { stdout: '{"address":"0x1a"}' };
+        return { stdout: "" };
+      },
+    }
+  );
+  assert.equal(emptyHyprCalls.some((c) => c[0] === "wtype"), false);
+});
+
+test("Hyprland and X11 adapters integrate with real subprocess execution on Linux", { skip: process.platform !== "linux" }, async (t) => {
+  const { actLinuxDesktop, inspectLinuxDesktop } = await import("../../src/tools/linux-desktop.js");
+  const dir = await temporary(t);
+  const saved = {};
+  const values = {
+    LOCALMCP_LINUX_DESKTOP: "1",
+    PATH: dir + ":" + process.env.PATH,
+    WAYLAND_DISPLAY: "wayland-test",
+    XDG_RUNTIME_DIR: dir,
+    HYPRLAND_INSTANCE_SIGNATURE: "test",
+    XDG_SESSION_TYPE: "wayland",
+    XDG_CURRENT_DESKTOP: "Hyprland",
+    DISPLAY: ":99",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=" + dir + "/bus",
+  };
+  for (const [key, value] of Object.entries(values)) {
+    saved[key] = process.env[key];
+    process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  await writeFile(path.join(dir, "systemctl"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  await writeFile(
+    path.join(dir, "hyprctl"),
+    '#!/bin/sh\ncase "$2" in\nactivewindow) echo \'{"address":"0x1"}\';;\nclients) echo \'[{"address":"0x1","class":"test"}]\';;\n*) exit 1;;\nesac\n',
+    { mode: 0o700 }
+  );
+  await writeFile(
+    path.join(dir, "wtype"),
+    '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$XDG_RUNTIME_DIR/input.log"\n',
+    { mode: 0o700 }
+  );
+  const windows = await inspectLinuxDesktop("list_windows", {});
+  assert.equal(windows.structuredContent.windows.length, 1);
+  assert.equal(windows.structuredContent.windows[0].window_id, "0x1");
+  await assert.rejects(actLinuxDesktop("type_text", { address: "0x2", text: "test" }), /not the currently focused window/);
+  assert.equal(existsSync(path.join(dir, "input.log")), false);
+  await actLinuxDesktop("type_text", { address: "0x1", text: "-test" });
+  assert.equal(await readFile(path.join(dir, "input.log"), "utf8"), "--\n-test\n");
+});

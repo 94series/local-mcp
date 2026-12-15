@@ -294,6 +294,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     allowOpen: env.ALLOW_OPEN === "1",
     allowAppleScript: (env.ALLOW_APPLESCRIPT ?? (platform === "darwin" ? "1" : "0")) === "1",
     allowGui: env.ALLOW_GUI === "1",
+    linuxDesktop: String(env.LOCALMCP_LINUX_DESKTOP ?? "").trim(),
+    linuxHyprlandTools: String(env.LOCALMCP_HYPRLAND_TOOLS ?? "").trim(),
     allowAgents: (env.ALLOW_AGENTS ?? "1") === "1",
     allowPublicShare: (env.ALLOW_PUBLIC_SHARE ?? "1") === "1",
     controlPin: String(env.LOCAL_CONTROL_PIN ?? ""),
@@ -341,6 +343,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.allowOpen = pick("ALLOW_OPEN") === "1";
       state.allowAppleScript = (pick("ALLOW_APPLESCRIPT") ?? (platform === "darwin" ? "1" : "0")) === "1";
       state.allowGui = pick("ALLOW_GUI") === "1";
+      state.linuxDesktop = String(pick("LOCALMCP_LINUX_DESKTOP") ?? "").trim();
+      state.linuxHyprlandTools = String(pick("LOCALMCP_HYPRLAND_TOOLS") ?? "").trim();
       state.allowAgents = (pick("ALLOW_AGENTS") ?? "1") === "1";
       state.allowPublicShare = (pick("ALLOW_PUBLIC_SHARE") ?? "1") === "1";
       state.controlPin = String(pick("LOCAL_CONTROL_PIN") ?? "");

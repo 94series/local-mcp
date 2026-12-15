@@ -10,6 +10,7 @@ import { buildDefaultHints, discoverLocalSkills, loadGuideState } from "../core/
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta, truncateText } from "../core/protocol.js";
 import { buildRemoteWorkbenchLinks } from "../core/remote-links.js";
 import { resolveElectronNodeExecPath, shouldInjectElectronRunAsNode } from "../agents/process-utils.js";
+import { captureLinuxScreenshot, resolveLinuxDisplayEnv } from "./linux-desktop.js";
 import {
   buildMcpRuntimeInfo,
   consumeJustUpdatedForMcp,
@@ -1319,6 +1320,8 @@ $bitmap.Dispose()
             if (capRes.exitCode !== 0) {
               throw new Error(capRes.stderr.text || "Screenshot PowerShell script failed.");
             }
+          } else if (config.state.platform === "linux") {
+            await captureLinuxScreenshot(outFile, { config });
           } else {
             throw new Error(`Screenshot capture is not supported on ${config.state.platform}.`);
           }
@@ -1382,7 +1385,8 @@ $bitmap.Dispose()
             throw new Error(openRes.stderr.text || "Failed to open target.");
           }
         } else {
-          await execFileAsync("xdg-open", [resolvedTarget], { timeout: 10000, windowsHide: true });
+          const env = config.state.platform === "linux" ? await resolveLinuxDisplayEnv() : undefined;
+          await execFileAsync("xdg-open", [resolvedTarget], { timeout: 10000, windowsHide: true, ...(env ? { env } : {}) });
         }
         const payload = { ok: true, target: resolvedTarget, ...(background ? { background: true } : {}) };
         return okResult(JSON.stringify(payload), payload);

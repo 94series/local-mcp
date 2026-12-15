@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createMacQuarantineError, inspectMacAppQuarantine } from "../agents/providers/bin-resolve.js";
 import { childEnvironment } from "../core/config.js";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta } from "../core/protocol.js";
+import { actLinuxDesktop, inspectLinuxDesktop, useLinuxDesktop } from "./linux-desktop.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
@@ -298,7 +299,9 @@ export function createDesktopCuaTools({ config, auth }) {
     {
       name: "desktop_inspect",
       title: "Inspect desktop state",
-      description: "Inspect apps, windows, and accessibility UI trees in background without stealing focus.",
+      description: useLinuxDesktop({ config })
+        ? "Inspect Linux desktop windows and session state without stealing focus."
+        : "Inspect apps, windows, and accessibility UI trees in background without stealing focus.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -326,9 +329,12 @@ export function createDesktopCuaTools({ config, auth }) {
         const capName = config.state.allowGui ? "ALLOW_GUI" : "ALLOW_SCREENSHOT";
         const capEnabled = Boolean(config.state.allowGui || config.state.allowScreenshot);
         auth.requireCapability(capName, capEnabled, args.control_pin, authContext);
-        const client = getCuaClient();
         const action = String(args.action || "");
         const toolArgs = args.arguments && typeof args.arguments === "object" ? args.arguments : {};
+        if (useLinuxDesktop({ config })) {
+          return inspectLinuxDesktop(action, toolArgs, { config });
+        }
+        const client = getCuaClient();
 
         if (action === "list_tools") {
           const tools = await client.listTools();
@@ -367,7 +373,9 @@ export function createDesktopCuaTools({ config, auth }) {
     {
       name: "desktop_act",
       title: "Act on desktop app",
-      description: "Execute background UI action on desktop app without stealing focus (inspect target first).",
+      description: useLinuxDesktop({ config })
+        ? "Focus a Linux desktop window or send foreground keyboard input after inspecting list_tools."
+        : "Execute background UI action on desktop app without stealing focus (inspect target first).",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -383,6 +391,9 @@ export function createDesktopCuaTools({ config, auth }) {
       handler: async (args, { authContext }) => {
         auth.requireCapability("ALLOW_GUI", config.state.allowGui, args.control_pin, authContext);
         const toolName = String(args.tool || "").trim();
+        if (useLinuxDesktop({ config })) {
+          return actLinuxDesktop(toolName, args.arguments || {}, { config });
+        }
         if (!ALLOWED_ACT_TOOLS.has(toolName)) {
           throw new Error(
             `Tool "${toolName}" is not allowed in desktop_act. Allowed: ${Array.from(ALLOWED_ACT_TOOLS).join(", ")}`
