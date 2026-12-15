@@ -10527,53 +10527,127 @@ html:not(.dark) .wb-image-checker {
   gap: 6px;
 }
 
-.room-picker-groups {
+.room-picker-split {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: 320px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--rail);
+  overflow: hidden;
+  min-height: 220px;
+  max-height: 268px;
+}
+
+.room-picker-left {
+  width: 176px;
+  flex: 0 0 176px;
+  border-right: 1px solid var(--border);
   overflow-y: auto;
-}
-
-.room-picker-group {
+  padding: 8px 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  background: var(--panel);
 }
 
-.room-picker-device-head {
+.room-picker-section-head {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 4px 6px 2px;
+  letter-spacing: 0.02em;
+}
+
+.room-picker-dev-list + .room-picker-section-head {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.room-picker-dev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.room-picker-dev-btn {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
+  padding: 6px 8px;
+  border: 1px solid transparent;
   border-radius: 2px;
-  background: var(--rail);
+  background: transparent;
+  color: var(--fg);
   font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
   min-width: 0;
 }
 
-.room-picker-device-name {
+.room-picker-dev-btn:hover:not(:disabled) {
+  background: var(--card);
+  border-color: var(--border);
+}
+
+.room-picker-dev-btn.is-active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.room-picker-dev-btn.is-offline {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.room-picker-dev-name {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--fg);
+  font-size: 13px;
 }
 
-.room-picker-device-tag {
-  flex-shrink: 0;
-  padding: 0 6px;
+.room-picker-count-pill {
+  flex: 0 0 auto;
+  min-width: 20px;
+  padding: 0 5px;
+  height: 20px;
+  line-height: 20px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--gold);
+  color: var(--gold-ink);
+  border-radius: 2px;
+}
+
+.room-picker-offline-badge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  height: 20px;
+  line-height: 20px;
+  font-size: 13px;
+  color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 2px;
-  background: var(--card);
+}
+
+.room-picker-contacts-empty {
+  padding: 6px 8px;
   font-size: 13px;
-  font-weight: 500;
   color: var(--muted);
-  line-height: 1.3;
+}
+
+.room-picker-right {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 8px;
 }
 
 .room-picker-list {
@@ -10592,6 +10666,11 @@ html:not(.dark) .wb-image-checker {
   border-radius: 2px;
   background: var(--card);
   flex-wrap: nowrap;
+}
+
+.room-picker-row.is-checked {
+  border-color: var(--gold);
+  background: var(--gold-soft);
 }
 
 .room-picker-check {
@@ -10616,10 +10695,9 @@ html:not(.dark) .wb-image-checker {
 }
 
 .room-picker-model {
-  flex: 0 1 140px;
-  flex-shrink: 0;
-  min-width: 0;
-  max-width: 140px;
+  flex: 0 1 168px;
+  min-width: 128px;
+  max-width: 100%;
   height: 28px;
   padding: 0 6px;
   font-size: 13px;
@@ -10825,6 +10903,10 @@ html:not(.dark) .wb-image-checker {
   border-radius: 3px;
 }
 
+.room-modal-picker {
+  width: min(640px, calc(100vw - 24px));
+}
+
 .room-modal-wide {
   width: min(680px, calc(100vw - 24px));
   height: 620px;
@@ -10848,6 +10930,23 @@ html:not(.dark) .wb-image-checker {
   html.is-mobile-keyboard-open .modal-card.room-modal-card {
     max-height: 100%;
   }
+
+  .room-picker-split {
+    flex-direction: column;
+    max-height: none;
+  }
+
+  .room-picker-left {
+    width: 100%;
+    flex: 0 0 auto;
+    max-height: 140px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .room-picker-right {
+    max-height: 220px;
+  }
 }
 
 @media (max-height: 540px) {
@@ -10857,6 +10956,15 @@ html:not(.dark) .wb-image-checker {
 
   .modal-card.room-modal-wide {
     height: auto;
+  }
+
+  .room-picker-split {
+    min-height: 140px;
+    max-height: 188px;
+  }
+
+  .room-picker-right {
+    max-height: 184px;
   }
 }
 

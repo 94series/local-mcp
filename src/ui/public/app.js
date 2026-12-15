@@ -898,6 +898,10 @@ const state = {
   roomSending: false,
   roomKilling: false,
   roomModal: "",
+  roomPickerActiveDeviceId: "",
+  roomPickerSelected: new Map(),
+  roomPickerModels: new Map(),
+  roomPickerTitle: "",
   roomRenamingId: "",
   roomDeleteConfirmId: "",
   returnToRoomId: "",
@@ -3601,6 +3605,10 @@ function closeActiveModal({ patch = true } = {}) {
   state.showPeersModal = false;
   state.showAppInstallModal = false;
   state.roomModal = "";
+  state.roomPickerActiveDeviceId = "";
+  state.roomPickerSelected = new Map();
+  state.roomPickerModels = new Map();
+  state.roomPickerTitle = "";
   state.filesDeleteModal = null;
   state.lightboxImage = null;
   state.shareModal = null;
@@ -16252,7 +16260,13 @@ function normalizePeerDevicesPayload(data) {
     if (!item || typeof item !== "object") continue;
     const id = String(item.deviceId || item.hubId || "").trim();
     if (!id || (selfId && id === selfId) || list.some((d) => d.deviceId === id)) continue;
-    const isOnline = Boolean(item.online || item.status === "online");
+    const isOnline = Boolean(
+      item.online ||
+        item.status === "online" ||
+        item.connected ||
+        item.linkState === "connected" ||
+        item.linkState === "online"
+    );
     const transportMode =
       item.transportMode === "direct" || (item.transportMode !== "relay" && Boolean(item.directLan))
         ? "direct"
@@ -16310,7 +16324,7 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     }
 
     if (renderAfter && !state.booting) {
-      if (state.showPeersModal) {
+      if (state.showPeersModal || state.roomModal === "create-room" || state.roomModal === "add-member") {
         render({ skipHistorySync: true });
       } else {
         patchDeviceSwitcherOnly();
@@ -18648,14 +18662,36 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "room-open-create-modal") {
+    state.roomPickerActiveDeviceId = "";
+    state.roomPickerSelected = new Map();
+    state.roomPickerModels = new Map();
+    state.roomPickerTitle = "";
     state.roomModal = "create-room";
     render();
+    void refreshWebPeers({ silent: true, renderAfter: true });
     return;
   }
 
   if (action === "room-open-add-member-modal") {
+    state.roomPickerActiveDeviceId = "";
+    state.roomPickerSelected = new Map();
+    state.roomPickerModels = new Map();
+    state.roomPickerTitle = "";
     state.roomModal = "add-member";
     render();
+    void refreshWebPeers({ silent: true, renderAfter: true });
+    return;
+  }
+
+  if (action === "room-picker-select-device") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (devId && state.roomPickerActiveDeviceId !== devId) {
+      const leftScroll = document.querySelector(".room-picker-left")?.scrollTop || 0;
+      state.roomPickerActiveDeviceId = devId;
+      render({ skipHistorySync: true });
+      const nextLeft = document.querySelector(".room-picker-left");
+      if (nextLeft) nextLeft.scrollTop = leftScroll;
+    }
     return;
   }
 
@@ -21225,10 +21261,61 @@ document.addEventListener("change", async (e) => {
     } else {
       pushToast(res.data?.error || "Failed to update model", true);
     }
+  } else if (
+    e.target instanceof HTMLInputElement &&
+    e.target.name === "memberKey" &&
+    (state.roomModal === "create-room" || state.roomModal === "add-member")
+  ) {
+    const key = String(e.target.value || "").trim();
+    if (!key) return;
+    if (!(state.roomPickerSelected instanceof Map)) state.roomPickerSelected = new Map();
+    if (!(state.roomPickerModels instanceof Map)) state.roomPickerModels = new Map();
+    if (e.target.checked) {
+      const form = e.target.closest("form");
+      const modelSel = form
+        ? Array.from(form.querySelectorAll("select[data-member-model]")).find((s) => s.dataset.memberModel === key)
+        : null;
+      const model = String(modelSel?.value || state.roomPickerModels.get(key) || "").trim();
+      state.roomPickerSelected.set(key, {
+        key,
+        deviceId: e.target.dataset.deviceId || "",
+        deviceLabel: e.target.dataset.deviceLabel || "",
+        engine: e.target.dataset.engine || "auto",
+        engineName: e.target.dataset.engineName || engineLabel(e.target.dataset.engine || "auto"),
+        model,
+      });
+    } else {
+      state.roomPickerSelected.delete(key);
+    }
+    const leftScroll = document.querySelector(".room-picker-left")?.scrollTop || 0;
+    const rightScroll = document.querySelector(".room-picker-right")?.scrollTop || 0;
+    render({ skipHistorySync: true });
+    const nextLeft = document.querySelector(".room-picker-left");
+    const nextRight = document.querySelector(".room-picker-right");
+    if (nextLeft) nextLeft.scrollTop = leftScroll;
+    if (nextRight) nextRight.scrollTop = rightScroll;
+  } else if (
+    e.target instanceof HTMLSelectElement &&
+    e.target.dataset?.memberModel &&
+    (state.roomModal === "create-room" || state.roomModal === "add-member")
+  ) {
+    const key = String(e.target.dataset.memberModel || "").trim();
+    const model = String(e.target.value || "").trim();
+    if (!key) return;
+    if (!(state.roomPickerModels instanceof Map)) state.roomPickerModels = new Map();
+    state.roomPickerModels.set(key, model);
+    if (state.roomPickerSelected instanceof Map && state.roomPickerSelected.has(key)) {
+      const prev = state.roomPickerSelected.get(key);
+      state.roomPickerSelected.set(key, { ...prev, model });
+    }
   }
 });
 
 document.addEventListener("input", async (e) => {
+  if (e.target.id === "room-create-title") {
+    state.roomPickerTitle = e.target.value;
+    return;
+  }
   if (e.target instanceof HTMLInputElement && e.target.classList.contains("ask-freetext-input")) {
     const qid = String(e.target.dataset.questionId || "");
     if (qid) {
@@ -21884,23 +21971,36 @@ document.addEventListener("submit", async (e) => {
     e.preventDefault();
     const form = e.target;
     const fd = new FormData(form);
-    const allCheckboxes = Array.from(form.querySelectorAll('input[name="memberKey"]'));
-    const checkedBoxes = allCheckboxes.filter((el) => el.checked);
-    if (allCheckboxes.length > 0 && checkedBoxes.length === 0) {
+    const selectedFromDraft =
+      state.roomPickerSelected instanceof Map && state.roomPickerSelected.size > 0
+        ? Array.from(state.roomPickerSelected.values())
+        : [];
+    const checkedDomItems =
+      selectedFromDraft.length > 0
+        ? selectedFromDraft
+        : Array.from(form.querySelectorAll('input[name="memberKey"]:checked')).map((cb) => {
+            const key = cb.value;
+            const modelSel = Array.from(form.querySelectorAll("select[data-member-model]")).find(
+              (s) => s.dataset.memberModel === key
+            );
+            return {
+              key,
+              deviceId: cb.dataset.deviceId || "",
+              deviceLabel: cb.dataset.deviceLabel || "",
+              engine: cb.dataset.engine || "auto",
+              engineName: cb.dataset.engineName || engineLabel(cb.dataset.engine || "auto"),
+              model: String(modelSel?.value || "").trim(),
+            };
+          });
+    const hasAnyPickable = form.querySelectorAll('input[name="memberKey"]').length > 0;
+    if (hasAnyPickable && checkedDomItems.length === 0) {
       pushToast(roomCopy().selectMembersHint || "Please select at least 1 AI member", true);
       return;
     }
     const usedAliases = new Set();
-    const members = checkedBoxes.map((cb, idx) => {
-      const key = cb.value;
-      const deviceId = cb.dataset.deviceId || "";
-      const deviceLabel = cb.dataset.deviceLabel || "";
-      const engine = cb.dataset.engine || "auto";
-      const engineName = cb.dataset.engineName || engineLabel(engine);
-      const modelSel = Array.from(form.querySelectorAll("select[data-member-model]")).find(
-        (s) => s.dataset.memberModel === key
-      );
-      const model = String(modelSel?.value || "").trim();
+    const members = checkedDomItems.map((item, idx) => {
+      const engine = item.engine || "auto";
+      const engineName = item.engineName || engineLabel(engine);
       let alias = engine;
       let suffix = 2;
       while (usedAliases.has(alias.toLowerCase())) {
@@ -21908,17 +22008,17 @@ document.addEventListener("submit", async (e) => {
       }
       usedAliases.add(alias.toLowerCase());
       return {
-        deviceId,
-        deviceLabel,
+        deviceId: item.deviceId || "",
+        deviceLabel: item.deviceLabel || "",
         engine,
-        model,
+        model: String(item.model || "").trim(),
         alias,
         displayName: engineName,
         role: idx === 0 ? "master" : "worker",
         setAsMaster: idx === 0,
       };
     });
-    let title = String(fd.get("title") || "").trim();
+    let title = String(fd.get("title") || state.roomPickerTitle || "").trim();
     if (!title) {
       const names = members.map((m) => m.displayName || m.engine).filter(Boolean);
       title = names.length > 0 ? names.slice(0, 3).join(" + ") + (names.length > 3 ? " + ..." : "") : "New Group";
@@ -21929,6 +22029,10 @@ document.addEventListener("submit", async (e) => {
     });
     if (res.ok && res.data?.room) {
       state.roomModal = "";
+      state.roomPickerActiveDeviceId = "";
+      state.roomPickerSelected = new Map();
+      state.roomPickerModels = new Map();
+      state.roomPickerTitle = "";
       pushToast((roomCopy().roomCreatedToast || 'Room "{name}" created').replace("{name}", res.data.room.title));
       await refreshRoomsList({ silent: true });
       await selectRoomById(res.data.room.id);
@@ -21941,8 +22045,28 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "room-add-members-form" && state.activeRoomId) {
     e.preventDefault();
     const form = e.target;
-    const checkedBoxes = Array.from(form.querySelectorAll('input[name="memberKey"]:checked'));
-    if (checkedBoxes.length === 0) {
+    const selectedFromDraft =
+      state.roomPickerSelected instanceof Map && state.roomPickerSelected.size > 0
+        ? Array.from(state.roomPickerSelected.values())
+        : [];
+    const pickedItems =
+      selectedFromDraft.length > 0
+        ? selectedFromDraft
+        : Array.from(form.querySelectorAll('input[name="memberKey"]:checked')).map((cb) => {
+            const key = cb.value;
+            const modelSel = Array.from(form.querySelectorAll("select[data-member-model]")).find(
+              (s) => s.dataset.memberModel === key
+            );
+            return {
+              key,
+              deviceId: cb.dataset.deviceId || "",
+              deviceLabel: cb.dataset.deviceLabel || "",
+              engine: cb.dataset.engine || "auto",
+              engineName: cb.dataset.engineName || engineLabel(cb.dataset.engine || "auto"),
+              model: String(modelSel?.value || "").trim(),
+            };
+          });
+    if (pickedItems.length === 0) {
       pushToast(roomCopy().selectMembersHint || "Please select at least 1 AI member", true);
       return;
     }
@@ -21950,16 +22074,9 @@ document.addEventListener("submit", async (e) => {
       (state.activeRoomDetail?.members || []).map((m) => String(m.alias || "").toLowerCase())
     );
     let addedCount = 0;
-    for (const cb of checkedBoxes) {
-      const key = cb.value;
-      const deviceId = cb.dataset.deviceId || "";
-      const deviceLabel = cb.dataset.deviceLabel || "";
-      const engine = cb.dataset.engine || "auto";
-      const engineName = cb.dataset.engineName || engineLabel(engine);
-      const modelSel = Array.from(form.querySelectorAll("select[data-member-model]")).find(
-        (s) => s.dataset.memberModel === key
-      );
-      const model = String(modelSel?.value || "").trim();
+    for (const item of pickedItems) {
+      const engine = item.engine || "auto";
+      const engineName = item.engineName || engineLabel(engine);
       let alias = engine;
       let suffix = 2;
       while (existingAliases.has(alias.toLowerCase())) {
@@ -21970,10 +22087,10 @@ document.addEventListener("submit", async (e) => {
         method: "POST",
         body: JSON.stringify({
           mode: "bind",
-          deviceId,
-          deviceLabel,
+          deviceId: item.deviceId || "",
+          deviceLabel: item.deviceLabel || "",
           engine,
-          model,
+          model: String(item.model || "").trim(),
           alias,
           displayName: engineName,
           role: "worker",
@@ -21982,6 +22099,10 @@ document.addEventListener("submit", async (e) => {
       if (res.ok) addedCount += 1;
     }
     state.roomModal = "";
+    state.roomPickerActiveDeviceId = "";
+    state.roomPickerSelected = new Map();
+    state.roomPickerModels = new Map();
+    state.roomPickerTitle = "";
     if (addedCount > 0) {
       pushToast((roomCopy().memberAddedToast || "Added {n} member(s)").replace("{alias}", String(addedCount)));
       await loadRoomDetailById(state.activeRoomId);

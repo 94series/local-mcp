@@ -43,35 +43,67 @@ function stripDeviceWrapper(rawLabel) {
   return match && match[1].trim() ? match[1].trim() : text;
 }
 
-function buildOnlineDeviceEngineGroups(state, engineLabel = (e) => e) {
+const COMMON_FALLBACK_ENGINES = [
+  { engine: "codex", available: true },
+  { engine: "claude", available: true },
+  { engine: "antigravity", available: true },
+  { engine: "gemini", available: true },
+  { engine: "opencode", available: true },
+  { engine: "cursor", available: true },
+];
+
+function isPeerDeviceOnline(d) {
+  return Boolean(
+    d &&
+      (d.online ||
+        d.status === "online" ||
+        d.connected ||
+        d.linkState === "connected" ||
+        d.linkState === "online")
+  );
+}
+
+function normalizeDeviceEngines(rawEngines, fallbackEngines) {
+  if (Array.isArray(rawEngines) && rawEngines.length > 0) {
+    const normalized = rawEngines
+      .map((e) => {
+        if (typeof e === "string" && e.trim()) {
+          return { engine: e.trim(), available: true };
+        }
+        if (e && typeof e === "object" && e.engine) {
+          return e;
+        }
+        return null;
+      })
+      .filter(Boolean);
+    const available = normalized.filter((e) => Boolean(e.available || e.cliReady || e.running));
+    if (available.length > 0) return available;
+    if (normalized.length > 0) return normalized;
+  }
+  return fallbackEngines;
+}
+
+export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
   const allEngines = Array.isArray(state?.engines) ? state.engines : [];
   const installedEngines = allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running));
+  const fallbackEngines = installedEngines.length > 0 ? installedEngines : COMMON_FALLBACK_ENGINES;
   const rawDevices = Array.isArray(state?.peersDevices) ? state.peersDevices : [];
   const selfDevice = rawDevices.find((d) => d && d.isSelf) || null;
   const selfId = selfDevice?.deviceId || state?.hostDeviceId || state?.deviceId || "local";
   const selfLabel = stripDeviceWrapper(selfDevice?.alias || selfDevice?.name || state?.serverName || "LocalMCP");
 
-  const onlineDevices = [
-    { deviceId: selfId, label: selfLabel, isSelf: true, engines: installedEngines },
-    ...rawDevices
-      .filter((d) => d && !d.isSelf && Boolean(d.online || d.status === "online"))
-      .map((d) => {
-        const peerEngines = Array.isArray(d.engines)
-          ? d.engines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running))
-          : installedEngines;
-        return {
-          deviceId: d.deviceId,
-          label: stripDeviceWrapper(d.alias || d.name || d.hostname || d.deviceId),
-          isSelf: false,
-          engines: peerEngines,
-        };
-      }),
-  ];
+  const remotePeers = rawDevices.filter((d) => d && !d.isSelf && d.deviceId && d.deviceId !== selfId);
+  const onlinePeers = remotePeers.filter(isPeerDeviceOnline);
+  const offlinePeers = remotePeers.filter((d) => !isPeerDeviceOnline(d));
 
-  return onlineDevices
-    .map((dev) => ({
-      ...dev,
-      items: dev.engines.map((eng) => ({
+  const mapDevice = (dev, online) => {
+    const engs = online ? dev.engines : [];
+    return {
+      deviceId: dev.deviceId,
+      label: dev.label,
+      isSelf: Boolean(dev.isSelf),
+      online: Boolean(online),
+      items: engs.map((eng) => ({
         key: `${dev.deviceId}::${eng.engine}`,
         deviceId: dev.deviceId,
         deviceLabel: dev.label,
@@ -79,68 +111,154 @@ function buildOnlineDeviceEngineGroups(state, engineLabel = (e) => e) {
         engineName: engineLabel(eng.engine),
         models: resolveMemberModelOptions(state?.modelsByEngine, eng.engine),
       })),
-    }))
-    .filter((dev) => dev.items.length > 0);
+    };
+  };
+
+  const selfEntry = mapDevice(
+    {
+      deviceId: selfId,
+      label: selfLabel,
+      isSelf: true,
+      engines: installedEngines,
+    },
+    true
+  );
+
+  const onlinePeerEntries = onlinePeers.map((d) =>
+    mapDevice(
+      {
+        deviceId: d.deviceId,
+        label: stripDeviceWrapper(d.alias || d.name || d.hostname || d.deviceId),
+        isSelf: false,
+        engines: normalizeDeviceEngines(d.engines, fallbackEngines),
+      },
+      true
+    )
+  );
+
+  const offlinePeerEntries = offlinePeers.map((d) =>
+    mapDevice(
+      {
+        deviceId: d.deviceId,
+        label: stripDeviceWrapper(d.alias || d.name || d.hostname || d.deviceId),
+        isSelf: false,
+        engines: [],
+      },
+      false
+    )
+  );
+
+  return [selfEntry, ...onlinePeerEntries, ...offlinePeerEntries];
 }
 
 function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabel = (e) => e, existingKeys = new Set() } = {}) {
-  const groups = buildOnlineDeviceEngineGroups(state, engineLabel);
-  if (groups.length === 0) {
-    return `<div class="combo-empty">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</div>`;
+  const devices = buildRoomPickerDevices(state, engineLabel);
+  const onlineDevices = devices.filter((d) => d.online);
+  const selectedMap = state?.roomPickerSelected instanceof Map ? state.roomPickerSelected : new Map();
+  const modelsMap = state?.roomPickerModels instanceof Map ? state.roomPickerModels : new Map();
+
+  const requestedId = String(state?.roomPickerActiveDeviceId || "").trim();
+  const activeDevice =
+    onlineDevices.find((d) => d.deviceId === requestedId) ||
+    onlineDevices.find((d) => d.items.length > 0) ||
+    onlineDevices[0] ||
+    null;
+
+  const selectedCountByDevice = new Map();
+  for (const entry of selectedMap.values()) {
+    if (!entry?.deviceId) continue;
+    selectedCountByDevice.set(entry.deviceId, (selectedCountByDevice.get(entry.deviceId) || 0) + 1);
   }
-  const selfTag = wbCopy?.peers?.thisDeviceTag || copy.thisDeviceTag || "本机";
+
+  const selfBadge = copy.pickerLocalBadge || wbCopy?.peers?.thisDeviceTag || "Local";
+  const leftDevicesHtml = devices
+    .map((dev) => {
+      const displayName = dev.isSelf ? `${selfBadge} · ${dev.label}` : dev.label;
+      if (!dev.online) {
+        return `
+          <button type="button" class="room-picker-dev-btn is-offline" disabled title="${esc(dev.label)}">
+            <span class="status-dot"></span>
+            <span class="room-picker-dev-name">${esc(displayName)}</span>
+            <span class="room-picker-offline-badge">${esc(copy.pickerOfflineBadge || "Offline")}</span>
+          </button>
+        `;
+      }
+      const isActive = activeDevice && dev.deviceId === activeDevice.deviceId;
+      const count = selectedCountByDevice.get(dev.deviceId) || 0;
+      return `
+        <button
+          type="button"
+          class="room-picker-dev-btn${isActive ? " is-active" : ""}"
+          data-action="room-picker-select-device"
+          data-device-id="${esc(dev.deviceId)}"
+          title="${esc(dev.label)}"
+        >
+          <span class="status-dot is-online"></span>
+          <span class="room-picker-dev-name">${esc(displayName)}</span>
+          ${count > 0 ? `<span class="room-picker-count-pill">${count}</span>` : ""}
+        </button>
+      `;
+    })
+    .join("");
+
+  const rightItems = activeDevice ? activeDevice.items : [];
+  const rightHtml =
+    rightItems.length === 0
+      ? `<div class="combo-empty">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</div>`
+      : `
+        <div class="room-picker-list">
+          ${rightItems
+            .map((item) => {
+              const alreadyIn = existingKeys.has(item.key);
+              const isChecked = selectedMap.has(item.key);
+              const chosenModel = String(selectedMap.get(item.key)?.model ?? modelsMap.get(item.key) ?? "").trim();
+              return `
+                <div class="room-picker-row${alreadyIn ? " is-joined" : ""}${isChecked ? " is-checked" : ""}">
+                  <label class="room-picker-check">
+                    <input
+                      type="checkbox"
+                      name="memberKey"
+                      value="${esc(item.key)}"
+                      data-device-id="${esc(item.deviceId)}"
+                      data-device-label="${esc(item.deviceLabel)}"
+                      data-engine="${esc(item.engine)}"
+                      data-engine-name="${esc(item.engineName)}"
+                      ${isChecked ? "checked" : ""}
+                    />
+                    <span class="room-picker-label"><strong>${esc(item.engineName)}</strong></span>
+                  </label>
+                  ${
+                    item.models.length > 0
+                      ? `<select class="field-input room-picker-model" data-member-model="${esc(item.key)}" aria-label="${esc(copy.switchModelLabel || "Model")}">
+                          <option value=""${!chosenModel ? " selected" : ""}>${esc(copy.defaultModelOption || "Default model")}</option>
+                          ${item.models
+                            .map((mdl) => {
+                              const mid = typeof mdl === "string" ? mdl : mdl.id || mdl.value || "";
+                              const mlabel = typeof mdl === "string" ? mdl : mdl.label || mdl.name || mid;
+                              return mid ? `<option value="${esc(mid)}"${chosenModel === mid ? " selected" : ""}>${esc(mlabel)}</option>` : "";
+                            })
+                            .join("")}
+                        </select>`
+                      : ""
+                  }
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+
   return `
-    <div class="room-picker-groups">
-      ${groups
-        .map(
-          (g) => `
-            <div class="room-picker-group">
-              <div class="room-picker-device-head">
-                <span class="status-dot is-online" aria-hidden="true"></span>
-                <span class="room-picker-device-name" title="${esc(g.label)}">${esc(g.label)}</span>
-                ${g.isSelf ? `<span class="room-picker-device-tag">${esc(selfTag)}</span>` : ""}
-              </div>
-              <div class="room-picker-list">
-                ${g.items
-                  .map((item) => {
-                    const alreadyIn = existingKeys.has(item.key);
-                    return `
-                      <div class="room-picker-row${alreadyIn ? " is-joined" : ""}">
-                        <label class="room-picker-check">
-                          <input
-                            type="checkbox"
-                            name="memberKey"
-                            value="${esc(item.key)}"
-                            data-device-id="${esc(item.deviceId)}"
-                            data-device-label="${esc(item.deviceLabel)}"
-                            data-engine="${esc(item.engine)}"
-                            data-engine-name="${esc(item.engineName)}"
-                          />
-                          <span class="room-picker-label">${esc(item.engineName)}</span>
-                        </label>
-                        ${
-                          item.models.length > 0
-                            ? `<select class="field-input room-picker-model" data-member-model="${esc(item.key)}" aria-label="${esc(copy.switchModelLabel || "Model")}">
-                                <option value="">${esc(copy.defaultModelOption || "Default model")}</option>
-                                ${item.models
-                                  .map((mdl) => {
-                                    const mid = typeof mdl === "string" ? mdl : mdl.id || mdl.value || "";
-                                    const mlabel = typeof mdl === "string" ? mdl : mdl.label || mdl.name || mid;
-                                    return mid ? `<option value="${esc(mid)}">${esc(mlabel)}</option>` : "";
-                                  })
-                                  .join("")}
-                              </select>`
-                            : ""
-                        }
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            </div>
-          `
-        )
-        .join("")}
+    <div class="room-picker-split">
+      <div class="room-picker-left">
+        <div class="room-picker-section-head">${esc(copy.pickerDevicesHeading || "Devices")}</div>
+        <div class="room-picker-dev-list">${leftDevicesHtml}</div>
+        <div class="room-picker-section-head">${esc(copy.pickerContactsHeading || "Contacts")}</div>
+        <div class="room-picker-contacts-empty">${esc(copy.pickerNoContactsHint || "No external contacts")}</div>
+      </div>
+      <div class="room-picker-right">
+        ${rightHtml}
+      </div>
     </div>
   `;
 }
@@ -369,9 +487,17 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
   if (!modal) return "";
 
   if (modal === "create-room") {
+    const selectedCount = state.roomPickerSelected instanceof Map ? state.roomPickerSelected.size : 0;
+    const baseCreateBtn = copy.createBtn || "Create Group";
+    const createBtnText =
+      selectedCount > 0
+        ? (copy.pickerSelectedCount || "{btn} ({n} selected)")
+            .replace("{btn}", baseCreateBtn)
+            .replace("{n}", String(selectedCount))
+        : baseCreateBtn;
     return `
       <div class="modal-backdrop" data-action="close-modals">
-        <div class="modal-card room-modal-card" data-stop-prop="1" role="dialog" aria-modal="true">
+        <div class="modal-card room-modal-card room-modal-picker" data-stop-prop="1" role="dialog" aria-modal="true">
           <div class="modal-head hg-hatch">
             <div class="modal-head-left">
               <span class="modal-tag">[ ${esc(copy.createRoomTag || "GROUP // NEW")} ]</span>
@@ -383,7 +509,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
             <div class="modal-body">
               <div class="field-group">
                 <label class="field-label" for="room-create-title">${esc(copy.roomTitleLabel || "Group Name")}</label>
-                <input id="room-create-title" name="title" type="text" class="field-input" placeholder="${esc(copy.roomTitlePlaceholder || "Auto-named from members if blank")}" />
+                <input id="room-create-title" name="title" type="text" class="field-input" value="${esc(state.roomPickerTitle || "")}" placeholder="${esc(copy.roomTitlePlaceholder || "Auto-named from members if blank")}" />
               </div>
               <div class="field-group">
                 <label class="field-label">${esc(copy.selectMembersLabel || "Select AI Members")}</label>
@@ -392,7 +518,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>
-              <button type="submit" class="btn btn-gold">${esc(copy.createBtn || "Create Group")}</button>
+              <button type="submit" class="btn btn-gold">${esc(createBtnText)}</button>
             </div>
           </form>
         </div>
@@ -404,9 +530,17 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
     const existingKeys = new Set(
       (state.activeRoomDetail?.members || []).map((m) => `${m.deviceId || ""}::${m.engine || ""}`)
     );
+    const selectedCount = state.roomPickerSelected instanceof Map ? state.roomPickerSelected.size : 0;
+    const baseAddBtn = copy.addMemberConfirmBtn || "Add Selected";
+    const addBtnText =
+      selectedCount > 0
+        ? (copy.pickerSelectedCount || "{btn} ({n} selected)")
+            .replace("{btn}", baseAddBtn)
+            .replace("{n}", String(selectedCount))
+        : baseAddBtn;
     return `
       <div class="modal-backdrop" data-action="close-modals">
-        <div class="modal-card room-modal-card" data-stop-prop="1" role="dialog" aria-modal="true">
+        <div class="modal-card room-modal-card room-modal-picker" data-stop-prop="1" role="dialog" aria-modal="true">
           <div class="modal-head hg-hatch">
             <div class="modal-head-left">
               <span class="modal-tag">[ ${esc(copy.groupInfoTitle || "GROUP // ADD")} ]</span>
@@ -423,7 +557,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>
-              <button type="submit" class="btn btn-gold">${esc(copy.addMemberConfirmBtn || "Add Selected")}</button>
+              <button type="submit" class="btn btn-gold">${esc(addBtnText)}</button>
             </div>
           </form>
         </div>

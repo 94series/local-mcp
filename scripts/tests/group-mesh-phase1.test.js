@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { createAgentHub } from "../../src/agents/hub.js";
 import { createAuditLogger } from "../../src/core/audit.js";
@@ -1478,4 +1479,111 @@ with sync_playwright() as p:
   }
   assert.equal(pyRes.status, 0, `Group Mesh 7-viewport Playwright gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   assert.ok(String(pyRes.stdout || "").includes("GROUP_MESH_7VP_OK"));
+});
+
+test("Group Picker 2-column modal keeps online peers with engines: [] and preserves cross-device selections", async () => {
+  const modPath = path.join(process.cwd(), "src", "ui", "public", "room-side-module.js");
+  const mdPath = path.join(process.cwd(), "src", "ui", "public", "markdown.js");
+  const rawSrc = readFileSync(modPath, "utf8");
+  const patchedSrc = rawSrc.replace(
+    /from\s+["']\/assets\/markdown\.js["']/,
+    `from ${JSON.stringify(pathToFileURL(mdPath).href)}`
+  );
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(patchedSrc, "utf8").toString("base64")}`);
+
+  const baseState = {
+    roomModal: "create-room",
+    hostDeviceId: "dev-win",
+    serverName: "tongli",
+    engines: [
+      { engine: "codex", available: true },
+      { engine: "claude", available: true },
+      { engine: "antigravity", available: false },
+    ],
+    modelsByEngine: {
+      codex: { models: [{ id: "gpt-5.4", label: "GPT-5.4" }] },
+      claude: { models: [{ id: "claude-sonnet-4", label: "Claude Sonnet 4" }] },
+    },
+    peersDevices: [
+      { deviceId: "dev-win", alias: "tongli", isSelf: true, online: true, status: "online" },
+      {
+        deviceId: "dev-mac",
+        alias: "tonglideMacBook-Air.local",
+        isSelf: false,
+        online: true,
+        status: "online",
+        engines: [],
+      },
+      {
+        deviceId: "dev-offline",
+        alias: "old-linux-box",
+        isSelf: false,
+        online: false,
+        status: "reconnecting",
+      },
+    ],
+    roomPickerActiveDeviceId: "dev-mac",
+    roomPickerSelected: new Map([
+      [
+        "dev-win::codex",
+        {
+          key: "dev-win::codex",
+          deviceId: "dev-win",
+          deviceLabel: "tongli",
+          engine: "codex",
+          engineName: "Codex",
+          model: "gpt-5.4",
+        },
+      ],
+      [
+        "dev-mac::claude",
+        {
+          key: "dev-mac::claude",
+          deviceId: "dev-mac",
+          deviceLabel: "tonglideMacBook-Air.local",
+          engine: "claude",
+          engineName: "Claude",
+          model: "claude-sonnet-4",
+        },
+      ],
+    ]),
+    roomPickerModels: new Map([["dev-mac::claude", "claude-sonnet-4"]]),
+    roomPickerTitle: "Cross-Device Squad",
+  };
+
+  const devices = mod.buildRoomPickerDevices(baseState, (e) => e.toUpperCase());
+  assert.equal(devices.length, 3, "Expected self + online peer + offline peer");
+  assert.equal(devices[0].deviceId, "dev-win");
+  assert.equal(devices[0].online, true);
+  assert.equal(devices[1].deviceId, "dev-mac");
+  assert.equal(devices[1].online, true);
+  assert.equal(devices[1].items.length, 2, "Online peer with engines: [] must fall back to installed engines");
+  assert.equal(devices[2].deviceId, "dev-offline");
+  assert.equal(devices[2].online, false);
+  assert.equal(devices[2].items.length, 0);
+
+  const html = mod.renderRoomModalsMarkup({
+    state: baseState,
+    copy: {
+      createRoomTag: "GROUP // NEW",
+      createRoomTitle: "新建群聊",
+      pickerDevicesHeading: "设备",
+      pickerContactsHeading: "联系人",
+      pickerNoContactsHint: "暂无外部联系人",
+      pickerLocalBadge: "本机",
+      pickerOfflineBadge: "离线",
+      pickerSelectedCount: "{btn} (已选 {n})",
+      createBtn: "创建群聊",
+    },
+    engineLabel: (e) => e.toUpperCase(),
+  });
+
+  assert.ok(html.includes("room-modal-picker"), "Modal should use widened 2-column picker class");
+  assert.ok(html.includes("room-picker-split"), "Modal should render 2-column split layout");
+  assert.ok(html.includes("tonglideMacBook-Air.local"), "Online Mac peer must appear in left sidebar");
+  assert.ok(html.includes("old-linux-box") && html.includes("is-offline") && html.includes("离线"), "Offline peer must appear muted with offline badge");
+  assert.ok(html.includes("暂无外部联系人"), "Contacts placeholder section must appear in left sidebar");
+  assert.ok(html.includes("创建群聊 (已选 2)"), "Footer button must show cross-device selected count");
+  assert.ok(html.includes('value="dev-mac::claude"') && html.includes("checked"), "Active Mac device checkbox must reflect preserved selection");
+  assert.ok(!html.includes('value="dev-win::codex"'), "Right column must show ONLY the active device's AI engines");
 });
