@@ -29,6 +29,8 @@ import { createAuthService } from "../src/core/auth.js";
 import { createAuditLogger } from "../src/core/audit.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createUiRouter } from "../src/ui/api.js";
+import { createSessionController } from "../src/ui/sessions.js";
+import { TURNS_PARSER_VERSION } from "../src/ui/sessions/io-cache.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -1227,6 +1229,10 @@ test("AgentHub /ui sessions/send preserves transport='acp' across cold uiDb wait
   const detailAfter = await (await fetch(`${uiOrigin}/api/ui/sessions?detail=${detailKey}`)).json();
   assert.equal(detailAfter.session.status, "ready");
   assert.equal(detailAfter.session.pendingPermission, null);
+  const listAfter = await (await fetch(`${uiOrigin}/api/ui/sessions?force=1`)).json();
+  const listedSessionAfter = listAfter.sessions?.find((s) => s.id === `antigravity:${sessionId}`);
+  assert.equal(listedSessionAfter?.status, "ready");
+  assert.equal(hub.store.getTask(taskId).status, "completed");
 
   const followUpRes = await fetch(`${uiOrigin}/api/ui/sessions/send`, {
     method: "POST",
@@ -1330,4 +1336,101 @@ test("Paseo ACP catalog expansion covers 47+ agents with aliases, env propagatio
   assert.match(getAcpInstallHint("omp", "zh"), /@oh-my-pi\/pi-coding-agent/);
   assert.match(getAcpInstallHint("omp", "en"), /@oh-my-pi\/pi-coding-agent/);
   assert.match(getAcpInstallHint("omp", "ja"), /@oh-my-pi\/pi-coding-agent/);
+});
+
+test("createSessionController cold rescan & SQLite turn cache normalize completed ACP status to ready without orphan false-failure", async (t) => {
+  const dir = await makeTempWorkspace(t);
+  const workDir = path.join(dir, "proj");
+  const home = path.join(dir, "home");
+  await mkdir(workDir, { recursive: true });
+  await mkdir(home, { recursive: true });
+
+  const cfg = createRuntimeConfig({
+    cwd: workDir,
+    env: {
+      CONNECTION_MODE: "local",
+      ALLOW_AGENTS: "1",
+      LOCAL_CONTROL_ROOTS: workDir,
+    },
+  });
+
+  const hub = createAgentHub({
+    baseDir: cfg.state.artifactDir,
+    defaultCwd: workDir,
+    getAllowedRoots: () => [workDir],
+    homeDir: home,
+    config: cfg,
+  });
+  t.after(async () => {
+    await hub.close();
+  });
+
+  const sid = "acp-cold-race-1";
+  const sessionKey = `antigravity:${sid}`;
+  const task = hub.store.createTask({
+    targetAgent: "acp:antigravity",
+    engine: "antigravity",
+    transport: "acp",
+    sessionId: sid,
+    cwd: workDir,
+    prompt: "Check ACP terminal state",
+    status: "completed",
+    result: { summary: "Done", sessionId: sid, stopReason: "end_turn" },
+  });
+
+  hub.acpManager.listKnownSessions = () => [
+    {
+      id: sessionKey,
+      sessionId: sid,
+      engine: "antigravity",
+      title: "ACP done session",
+      cwd: workDir,
+      status: "idle",
+      transport: "acp",
+      acpSupported: true,
+      mtimeMs: Date.now(),
+    },
+  ];
+  hub.acpManager.hasTask = () => false;
+
+  const ctl = createSessionController({
+    config: cfg,
+    agentHub: hub,
+    homeDir: home,
+    dbPath: path.join(cfg.state.artifactDir, "ui-cache.sqlite"),
+    enableTurnIndexer: false,
+  });
+  t.after(() => ctl.close());
+
+  const listed = await ctl.listSessions({ force: true });
+  const item = listed.sessions.find((s) => s.id === sessionKey);
+  assert.equal(item?.status, "ready");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(hub.store.getTask(task.taskId).status, "completed");
+
+  const persisted = ctl.uiDb.getSession(sessionKey);
+  ctl.uiDb.upsertSessions(
+    [
+      {
+        ...persisted,
+        status: "waiting",
+        pendingPermission: { requestId: "stale-perm" },
+        activeTaskId: task.taskId,
+        totalTurns: 1,
+      },
+    ],
+    { pruneIds: false }
+  );
+  ctl.uiDb.saveSessionTurns(sessionKey, {
+    sessionObj: persisted,
+    turns: [{ id: "turn-1", kind: "user", text: "Check ACP terminal state", time: new Date().toISOString() }],
+    sourceMtimeMs: Number(persisted?.sourceMtimeMs || persisted?.mtimeMs || 0),
+    sourceSize: Number(persisted?.sourceSize || 0),
+    parserVer: TURNS_PARSER_VERSION,
+    status: "waiting",
+  });
+  const cachedDetail = await ctl.getSessionDetail(sessionKey);
+  assert.equal(cachedDetail.session?.status, "ready");
+  assert.equal(cachedDetail.session?.pendingPermission, null);
+  assert.equal(cachedDetail.session?.timeline?.length, 1);
 });

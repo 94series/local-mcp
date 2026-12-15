@@ -219,10 +219,18 @@ export function createDetailLoader({
       uiDb.hasValidTurns(cleanId, fp.mtimeMs, fp.size, TURNS_PARSER_VERSION)
     ) {
       const dbRow = uiDb.getSession(cleanId) || existing;
-      const mergedStatus = existing.status || dbRow.status;
-      const activeTaskObj = (existing.activeTaskId || dbRow.activeTaskId)
-        ? agentHub.store.getTask?.(existing.activeTaskId || dbRow.activeTaskId) || null
-        : null;
+      const activeTaskId = existing.activeTaskId || dbRow.activeTaskId || "";
+      const activeTaskObj = activeTaskId ? agentHub.store.getTask?.(activeTaskId) || null : null;
+      const acpTerminalReady = Boolean(
+        activeTaskObj?.transport === "acp" &&
+          (activeTaskObj.status === "completed" || activeTaskObj.status === "cancelled")
+      );
+      const rawCachedStatus = existing.status || dbRow.status;
+      const mergedStatus = acpTerminalReady
+        ? "ready"
+        : rawCachedStatus === "idle"
+          ? "ready"
+          : rawCachedStatus;
       const cachedStopCap = resolveSessionStopCapability({
         engine,
         status: mergedStatus,
@@ -250,8 +258,8 @@ export function createDetailLoader({
         ...existing,
         ...dbRow,
         status: mergedStatus,
-        activeTaskId: existing.activeTaskId || dbRow.activeTaskId,
-        pendingPermission: existing.pendingPermission ?? dbRow.pendingPermission ?? null,
+        activeTaskId,
+        pendingPermission: acpTerminalReady ? null : existing.pendingPermission ?? dbRow.pendingPermission ?? null,
         pendingQuestion: mergedStatus === "waiting" ? existing.pendingQuestion ?? dbRow.pendingQuestion ?? null : null,
         lastError: cachedLastError,
         lastErrorTaskId: cachedLastErrorTaskId,

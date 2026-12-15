@@ -393,6 +393,10 @@ test("real Electron opens zero-dep Recovery UI (not raw JS crash popup) when a l
     LOCAL_MCP_DATA_DIR: dataDir,
     LOCAL_MCP_RECOVERY_PROBE_FILE: probeFile,
   });
+  if (process.platform === "linux" && uiRun.code !== 0 && /setuid_sandbox_host|chrome-sandbox/i.test(uiRun.stderr)) {
+    t.skip("Linux Electron chrome-sandbox lacks SUID root permissions in this environment");
+    return;
+  }
   assert.equal(uiRun.code, 0, `Expected clean exit 0 from recovery probe, got ${uiRun.code}: ${uiRun.stderr}`);
   assert.equal(existsSync(probeFile), true, "Expected recovery UI probe JSON to be written");
   const probe = JSON.parse(await readFile(probeFile, "utf8"));

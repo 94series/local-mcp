@@ -243,12 +243,15 @@ async function terminateProcessTree(child) {
   await closed;
 }
 
-async function waitForJsonCondition(filePath, predicate, { timeoutMs = 20000, child = null, label = "state" } = {}) {
+async function waitForJsonCondition(filePath, predicate, { timeoutMs = 20000, child = null, label = "state", getDiagnostics = null } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastRaw = "";
   while (Date.now() < deadline) {
     if (child && child.exitCode !== null) {
-      throw new Error(`[${label}] Process exited early with code ${child.exitCode} while waiting for ${filePath}`);
+      const diag = typeof getDiagnostics === "function" ? getDiagnostics() : "";
+      throw new Error(
+        `[${label}] Process exited early with code ${child.exitCode} while waiting for ${filePath}${diag ? ` (${diag})` : ""}`
+      );
     }
     if (fs.existsSync(filePath)) {
       try {
@@ -261,7 +264,8 @@ async function waitForJsonCondition(filePath, predicate, { timeoutMs = 20000, ch
     }
     await new Promise((r) => setTimeout(r, 80));
   }
-  throw new Error(`[${label}] Timed out waiting for ${filePath}; last=${lastRaw || "<missing>"}`);
+  const diag = typeof getDiagnostics === "function" ? getDiagnostics() : "";
+  throw new Error(`[${label}] Timed out waiting for ${filePath}; last=${lastRaw || "<missing>"}${diag ? ` (${diag})` : ""}`);
 }
 
 export async function verifyPackagedHotRelaunchBootLifecycle({
@@ -294,6 +298,23 @@ export async function verifyPackagedHotRelaunchBootLifecycle({
     });
   };
 
+  const attachDiagnostics = (child) => {
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk) => {
+      if (stdout.length < 4096) stdout += String(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += String(chunk);
+    });
+    return () => {
+      const parts = [];
+      if (stderr.trim()) parts.push(`stderr=${stderr.trim()}`);
+      if (stdout.trim()) parts.push(`stdout=${stdout.trim()}`);
+      return parts.join("; ");
+    };
+  };
+
   try {
     // 1. Normal --hot-relaunch --silent via LOCAL_MCP_DATA_DIR transitions to healthy and never trips circuit
     const healthyPathA = hotUpdater.getBootHealthPath(dataDirHealthy);
@@ -302,12 +323,13 @@ export async function verifyPackagedHotRelaunchBootLifecycle({
       LOCAL_MCP_COORD_DIR: coordDir,
       LOCAL_MCP_BOOT_HEALTHY_MS: "700",
     });
+    const diagA = attachDiagnostics(procA);
     let stateA = null;
     try {
       stateA = await waitForJsonCondition(
         healthyPathA,
         (d) => d && d.healthy === true && d.consecutiveCrashes === 0 && d.circuitTripped === false,
-        { timeoutMs: 25000, child: procA, label: `${label}:healthy-env` }
+        { timeoutMs: 25000, child: procA, label: `${label}:healthy-env`, getDiagnostics: diagA }
       );
     } finally {
       await terminateProcessTree(procA);
@@ -341,12 +363,13 @@ export async function verifyPackagedHotRelaunchBootLifecycle({
         windowsHide: true,
       }
     );
+    const diagB = attachDiagnostics(procB);
     let stateB = null;
     try {
       stateB = await waitForJsonCondition(
         healthyPathA,
         (d) => d && d.healthy === true && Number(d.healthyAt) > Number(stateA.healthyAt) && d.consecutiveCrashes === 0,
-        { timeoutMs: 25000, child: procB, label: `${label}:healthy-cli-arg` }
+        { timeoutMs: 25000, child: procB, label: `${label}:healthy-cli-arg`, getDiagnostics: diagB }
       );
     } finally {
       await terminateProcessTree(procB);

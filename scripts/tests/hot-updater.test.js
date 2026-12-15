@@ -3090,6 +3090,7 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
 
 test("RuntimeManager honors per-platform platformVersions in preview-version.json when partial targets are rebuilt", async (t) => {
   if (process.platform !== "win32" && process.platform !== "darwin") {
+    t.skip("Desktop per-platform preview targets apply only on win32/darwin");
     return;
   }
   const { readFileSync: readPkgSync } = await import("node:fs");
@@ -3192,45 +3193,59 @@ test("runStagedExecutableSmokeTest passes isolated APPDATA/LOCALAPPDATA and main
   assert.equal(captured[0].env.LOCALAPPDATA, path.join(captured[0].env.HOME, "AppData", "Local"));
   assert.equal(captured[0].env.XDG_CONFIG_HOME, path.join(captured[0].env.HOME, ".config"));
 
-  const electronBin =
-    process.platform === "win32"
-      ? path.join(root, "node_modules", "electron", "dist", "electron.exe")
-      : process.platform === "darwin"
-        ? path.join(root, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron")
-        : path.join(root, "node_modules", "electron", "dist", "electron");
-  if (!existsSync(electronBin)) return;
-  if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-    return;
-  }
+  await t.test("real Electron --smoke-test survives missing appData profile", async (sub) => {
+    const electronBin =
+      process.platform === "win32"
+        ? path.join(root, "node_modules", "electron", "dist", "electron.exe")
+        : process.platform === "darwin"
+          ? path.join(root, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron")
+          : path.join(root, "node_modules", "electron", "dist", "electron");
+    if (!existsSync(electronBin)) {
+      sub.skip("Local dev Electron binary is not installed under node_modules/electron/dist");
+      return;
+    }
+    if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+      sub.skip("No X11/Wayland display available for headless Linux Electron --smoke-test");
+      return;
+    }
 
-  // Simulate legacy v0.2.10 runStagedExecutableSmokeTest (USERPROFILE overridden to empty dir WITHOUT APPDATA/AppData)
-  const legacyHome = path.join(dir, "legacy-empty-home");
-  const legacySmokeData = path.join(dir, "legacy-smoke-data");
-  await mkdir(legacyHome, { recursive: true });
-  await mkdir(legacySmokeData, { recursive: true });
-  const legacyEnv = {
-    ...process.env,
-    HOME: legacyHome,
-    USERPROFILE: legacyHome,
-    LOCAL_MCP_SMOKE_DATA_DIR: legacySmokeData,
-  };
-  delete legacyEnv.APPDATA;
-  delete legacyEnv.LOCALAPPDATA;
-  delete legacyEnv.ELECTRON_RUN_AS_NODE;
-  delete legacyEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-  delete legacyEnv.LOCAL_MCP_BUNDLED_APP_DIR;
+    // Simulate legacy v0.2.10 runStagedExecutableSmokeTest (USERPROFILE overridden to empty dir WITHOUT APPDATA/AppData)
+    const legacyHome = path.join(dir, "legacy-empty-home");
+    const legacySmokeData = path.join(dir, "legacy-smoke-data");
+    await mkdir(legacyHome, { recursive: true });
+    await mkdir(legacySmokeData, { recursive: true });
+    const legacyEnv = {
+      ...process.env,
+      HOME: legacyHome,
+      USERPROFILE: legacyHome,
+      LOCAL_MCP_SMOKE_DATA_DIR: legacySmokeData,
+    };
+    delete legacyEnv.APPDATA;
+    delete legacyEnv.LOCALAPPDATA;
+    delete legacyEnv.ELECTRON_RUN_AS_NODE;
+    delete legacyEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+    delete legacyEnv.LOCAL_MCP_BUNDLED_APP_DIR;
 
-  const { execFile: execFileCb } = await import("node:child_process");
-  const smokeRes = await new Promise((resolve) => {
-    execFileCb(electronBin, [path.join(root, "desktop", "main.cjs"), "--smoke-test"], {
-      cwd: root,
-      env: legacyEnv,
-      timeout: 25000,
-      windowsHide: true,
-    }, (error, stdout, stderr) => {
-      resolve({ code: error ? error.code ?? 1 : 0, stdout: String(stdout || ""), stderr: String(stderr || "") });
+    const { execFile: execFileCb } = await import("node:child_process");
+    const smokeRes = await new Promise((resolve) => {
+      execFileCb(electronBin, [path.join(root, "desktop", "main.cjs"), "--smoke-test"], {
+        cwd: root,
+        env: legacyEnv,
+        timeout: 25000,
+        windowsHide: true,
+      }, (error, stdout, stderr) => {
+        resolve({ code: error ? error.code ?? 1 : 0, stdout: String(stdout || ""), stderr: String(stderr || "") });
+      });
     });
+    if (
+      process.platform === "linux" &&
+      smokeRes.code !== 0 &&
+      /setuid_sandbox_host|chrome-sandbox/i.test(smokeRes.stderr)
+    ) {
+      sub.skip("Linux Electron chrome-sandbox lacks SUID root permissions in this environment");
+      return;
+    }
+    assert.equal(smokeRes.code, 0, `Expected Electron --smoke-test to survive blank USERPROFILE:\n${smokeRes.stderr}`);
+    assert.match(smokeRes.stdout, /MCP_DESKTOP_SMOKE_OK:/);
   });
-  assert.equal(smokeRes.code, 0, `Expected Electron --smoke-test to survive blank USERPROFILE:\n${smokeRes.stderr}`);
-  assert.match(smokeRes.stdout, /MCP_DESKTOP_SMOKE_OK:/);
 });
