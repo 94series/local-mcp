@@ -48,16 +48,25 @@ test("hot-updater safely cleans legacy hot-update junctions without harming targ
   assert.equal(hotUpdater.cleanupLegacyHotUpdateArtifacts(dataDir).cleaned, false);
 
   const tenMinAgo = Date.now() - 10 * 60 * 1000;
-  assert.equal(
-    hotUpdater.isSafeIdleWindow({ dataDir, startedAtMs: tenMinAgo, isWindowActive: true }).safe,
-    false
-  );
+  const activeWinCheck = hotUpdater.isSafeIdleWindow({ dataDir, startedAtMs: tenMinAgo, isWindowActive: true });
+  assert.equal(activeWinCheck.safe, false);
+  assert.equal(activeWinCheck.reason, "window_active");
   const offPeakNow = new Date(2026, 11, 5, 3, 30, 0);
+  const recentBlurCheck = hotUpdater.isSafeIdleWindow({
+    dataDir,
+    startedAtMs: offPeakNow.getTime() - 10 * 60 * 1000,
+    isWindowActive: false,
+    lastWindowActiveAtMs: offPeakNow.getTime() - 30 * 1000,
+    now: offPeakNow,
+  });
+  assert.equal(recentBlurCheck.safe, false);
+  assert.equal(recentBlurCheck.reason, "window_recently_active");
   assert.equal(
     hotUpdater.isSafeIdleWindow({
       dataDir,
       startedAtMs: offPeakNow.getTime() - 10 * 60 * 1000,
       isWindowActive: false,
+      lastWindowActiveAtMs: offPeakNow.getTime() - 3 * 60 * 1000,
       now: offPeakNow,
     }).safe,
     true

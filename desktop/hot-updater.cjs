@@ -817,6 +817,8 @@ function isSafeIdleWindow({
   dataDir,
   startedAtMs,
   isWindowActive,
+  lastWindowActiveAtMs = 0,
+  windowBlurGraceMs = 2 * 60 * 1000,
   now = new Date(),
   staleTaskMaxAgeMs = 6 * 60 * 60 * 1000,
 }) {
@@ -824,6 +826,9 @@ function isSafeIdleWindow({
     return { safe: false, reason: "window_active" };
   }
   const nowMs = now.getTime();
+  if (lastWindowActiveAtMs > 0 && nowMs - lastWindowActiveAtMs < windowBlurGraceMs) {
+    return { safe: false, reason: "window_recently_active" };
+  }
   if (nowMs - startedAtMs < 3 * 60 * 1000) {
     return { safe: false, reason: "recently_started" };
   }

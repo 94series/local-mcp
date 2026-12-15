@@ -3514,10 +3514,10 @@ export default function App() {
     <div className="flex h-full flex-col bg-background text-foreground">
       <div className="flex min-h-0 flex-1">
         <aside
-          className="hg-rail flex shrink-0 flex-col border-r border-border"
+          className="hg-rail flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-border"
           aria-label={dCopy.nav.ariaLabel}
         >
-          <div className="flex flex-col border-b border-border py-1.5">
+          <div className="hg-rail-nav flex min-h-0 flex-1 flex-col overflow-y-auto border-b border-border py-1.5">
             {primaryNavItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
@@ -3525,7 +3525,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  className={`relative flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
+                  className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
                     active
                       ? "text-background dark:text-foreground"
                       : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -3561,7 +3561,7 @@ export default function App() {
             })}
             <button
               type="button"
-              className="relative flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-[13px] font-medium text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
+              className="relative flex h-9 w-full shrink-0 cursor-pointer items-center justify-between gap-2 px-3 text-[13px] font-medium text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
               aria-expanded={showAdvancedNav ? "true" : "false"}
               data-action="toggle-advanced-nav"
               onClick={() => setAdvancedNavOpen((prev) => !prev)}
@@ -3584,7 +3584,7 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
-                    className={`relative flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
+                    className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
                       active
                         ? "text-background dark:text-foreground"
                         : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -3621,7 +3621,7 @@ export default function App() {
               })}
           </div>
 
-          <div className="mt-auto flex flex-col border-t border-border py-1.5">
+          <div className="mt-auto flex shrink-0 flex-col border-t border-border py-1.5">
             {(() => {
               const themeOrder = ["auto", "light", "dark"];
               const curTheme = themeOrder.includes(state.settings.theme) ? state.settings.theme : "auto";

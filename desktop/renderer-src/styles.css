@@ -290,6 +290,19 @@
   background: var(--rail-bg);
 }
 
+.hg-rail-nav {
+  scrollbar-width: thin;
+  scrollbar-gutter: auto;
+}
+
+.hg-rail-nav::-webkit-scrollbar {
+  width: 5px;
+}
+
+.hg-rail-nav::-webkit-scrollbar-thumb {
+  border-width: 1px;
+}
+
 .hg-connect-stage {
   gap: var(--hg-connect-gap);
   padding: 12px var(--hg-page-pad);

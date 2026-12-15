@@ -2110,6 +2110,7 @@ class McpDesktopApplication {
     this.bootHealthyMarked = false;
     this.disposedDone = false;
     this.startedAtMs = Date.now();
+    this.lastWindowActiveAtMs = 0;
     this.initialUpdatePollTimer = null;
     this.updatePollTimer = null;
     this.idleUpdateTimer = null;
@@ -3070,6 +3071,7 @@ class McpDesktopApplication {
     });
 
     win.on("focus", () => {
+      this.lastWindowActiveAtMs = Date.now();
       this.emitWindowActivity({ focused: true, visible: true });
       this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
       if (!IS_SMOKE_TEST && win.isVisible()) {
@@ -3078,10 +3080,12 @@ class McpDesktopApplication {
     });
 
     win.on("blur", () => {
+      this.lastWindowActiveAtMs = Date.now();
       this.emitWindowActivity({ focused: false, dragging: false });
     });
 
     win.on("show", () => {
+      this.lastWindowActiveAtMs = Date.now();
       this.emitWindowActivity({ visible: true, maximized: win.isMaximized() });
       this.syncAdaptiveZoom(win);
       this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
@@ -3099,6 +3103,7 @@ class McpDesktopApplication {
     });
 
     win.on("restore", () => {
+      this.lastWindowActiveAtMs = Date.now();
       this.emitWindowActivity({ visible: true, maximized: win.isMaximized(), dragging: false });
       this.syncAdaptiveZoom(win);
     });
@@ -3865,8 +3870,32 @@ async function doOpenDir(){
     }
   }
 
-  async launchPreparedFullUpdate({ prep = null, forceSilent = false } = {}) {
+  isMainWindowFocused() {
+    return Boolean(
+      this.win &&
+        !this.win.isDestroyed() &&
+        this.win.isVisible() &&
+        (this.win.isFocused() ||
+          Boolean(
+            this.win.webContents &&
+              !this.win.webContents.isDestroyed() &&
+              this.win.webContents.isFocused()
+          ))
+    );
+  }
+
+  async launchPreparedFullUpdate({ prep = null, forceSilent = false, deferIfWindowActive = false } = {}) {
     return await applyPreparedFullUpdateLocked(this, async (markUpdaterLaunched) => {
+      const checkActiveWindowDefer = (versionLabel = "") => {
+        if (!deferIfWindowActive || !this.isMainWindowFocused()) return null;
+        this.runtime.writeAppLog(
+          "info",
+          `Deferred auto-update restart${versionLabel ? ` for v${versionLabel}` : ""} while desktop window is actively focused`
+        );
+        return { ok: false, deferred: true, reason: "window_active" };
+      };
+      const earlyDefer = checkActiveWindowDefer(prep?.version || this.runtime.updateInfo?.latestVersion || "");
+      if (earlyDefer) return earlyDefer;
       const prepared = prep || (await this.runtime.downloadAndPrepareUpdate());
       if (prepared?.cancelled) {
         return { ok: false, cancelled: true };
@@ -3904,6 +3933,9 @@ async function doOpenDir(){
       const overlayText = String(cutoverTemplate).replace(/\{ver\}/g, targetVersion || this.runtime.appVersion || "");
       const themeMode = this.isEffectiveDark() ? "dark" : "light";
       const quitDelayMs = forceSilent ? 350 : 500;
+
+      const preApplyDefer = checkActiveWindowDefer(targetVersion);
+      if (preApplyDefer) return preApplyDefer;
 
       const prepareMarkers = () => {
         if (!forceSilent) {
@@ -3974,6 +4006,8 @@ async function doOpenDir(){
             stagedRoot = winStaged?.stagedRoot || "";
           }
         }
+        const postStageDefer = checkActiveWindowDefer(targetVersion);
+        if (postStageDefer) return postStageDefer;
         prepareMarkers();
         if (forceSilent) notifyUpdateStart();
         markUpdaterLaunched();
@@ -4204,13 +4238,12 @@ async function doOpenDir(){
         if (!upd?.readyToApply || upd.downloading || upd.verifying || upd.killSwitch || upd.rolloutAllowed === false) return;
         const circuit = isUpdateBlockedByCircuit(this.runtimePaths.dataDir, upd.latestVersion);
         if (circuit.blocked) return;
-        const isWindowActive = Boolean(
-          this.win && !this.win.isDestroyed() && this.win.isVisible() && this.win.isFocused()
-        );
+        const isWindowActive = this.isMainWindowFocused();
         const check = isSafeIdleWindow({
           dataDir: this.runtimePaths.dataDir,
           startedAtMs: this.startedAtMs,
           isWindowActive,
+          lastWindowActiveAtMs: this.lastWindowActiveAtMs,
         });
         if (check.safe) {
           const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
@@ -4218,7 +4251,10 @@ async function doOpenDir(){
             "info",
             `Auto-applying verified full update v${upd.latestVersion} during idle window`
           );
-          void this.launchPreparedFullUpdate({ forceSilent: !wasVisible }).catch((err) => {
+          void this.launchPreparedFullUpdate({
+            forceSilent: !wasVisible,
+            deferIfWindowActive: true,
+          }).catch((err) => {
             const msg = err?.message || String(err);
             recordUpdateApplyFailure(this.runtimePaths.dataDir, upd.latestVersion, msg);
             this.runtime.writeAppLog("error", `Auto full-update failed: ${msg}`);
