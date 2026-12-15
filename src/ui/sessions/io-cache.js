@@ -339,8 +339,10 @@ export function mergeNormalizedAttachments(...lists) {
     for (const item of list) {
       const norm = normalizeUserAttachment(item);
       if (!norm) continue;
+      const isWinPath =
+        process.platform === "win32" || /^[a-zA-Z]:[\\/]/.test(norm.path || "") || String(norm.path || "").startsWith("\\\\");
       const key = norm.path
-        ? (process.platform === "win32" ? norm.path.replace(/\\/g, "/").toLowerCase() : norm.path)
+        ? (isWinPath ? norm.path.replace(/\\/g, "/").toLowerCase() : norm.path)
         : norm.url;
       if (!key || seen.has(key)) continue;
       seen.add(key);
