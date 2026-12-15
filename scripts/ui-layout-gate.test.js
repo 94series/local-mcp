@@ -569,6 +569,8 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 1440, "height": 900})
     page.evaluate("() => { localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_right_open', '1'); }")
     page.goto(session_url, wait_until="networkidle")
+    page.wait_for_selector('[data-action="open-right-launcher"]', timeout=10000)
+    page.click('[data-action="open-right-launcher"]')
     page.wait_for_selector('[data-action="set-right-tab"][data-tab="shell"]', timeout=10000)
     page.click('[data-action="set-right-tab"][data-tab="shell"]')
     page.wait_for_selector('[data-action="shell-new"]', timeout=5000)
@@ -778,14 +780,21 @@ with sync_playwright() as p:
     page.reload(wait_until="networkidle")
     page.wait_for_selector('#right-pane-region .right-tab-btn', timeout=10000)
 
-    # 2a. Right-pane tabs (files <-> diff <-> shell) zero width/height shift
+    # 2a. Right-pane tabs (open diff & shell via + Launcher, then switch files <-> diff <-> shell with zero width/height shift)
+    for open_tab in ("diff", "shell"):
+        page.click('#right-pane-region [data-action="open-right-launcher"]')
+        page.wait_for_selector(f'#wb-launcher-list [data-action="set-right-tab"][data-tab="{open_tab}"]', timeout=5000)
+        page.click(f'#wb-launcher-list [data-action="set-right-tab"][data-tab="{open_tab}"]')
+        page.wait_for_timeout(40)
+    page.click('#right-pane-region .right-tabs [data-action="set-right-tab"][data-tab="files"]')
+    page.wait_for_timeout(40)
     right_0 = page.evaluate("""() => ({
         pane: document.getElementById('right-pane-region').getBoundingClientRect(),
         head: document.querySelector('#right-pane-region .right-pane-head').getBoundingClientRect(),
         tabs: Array.from(document.querySelectorAll('#right-pane-region .right-tab-btn')).map(b => b.getBoundingClientRect()),
     })""")
     for tab in ("diff", "shell", "files"):
-        page.click(f'#right-pane-region [data-action="set-right-tab"][data-tab="{tab}"]')
+        page.click(f'#right-pane-region .right-tabs [data-action="set-right-tab"][data-tab="{tab}"]')
         page.wait_for_timeout(60)
         right_cur = page.evaluate("""() => ({
             pane: document.getElementById('right-pane-region').getBoundingClientRect(),

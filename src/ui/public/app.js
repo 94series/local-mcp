@@ -574,6 +574,10 @@ function loadHiddenSessionSet() {
 const TOGGLED_GROUPS_STORAGE_KEY = "lmcp_ui_toggled_groups";
 
 function normalizeRightTab(raw) {
+  return raw === "diff" || raw === "shell" || raw === "subagents" || raw === "launcher" ? raw : "files";
+}
+
+function normalizePersistedRightTab(raw) {
   return raw === "diff" || raw === "shell" || raw === "subagents" ? raw : "files";
 }
 
@@ -746,7 +750,10 @@ const state = {
   leftWidth: readStoredWidth(LEFT_W_STORAGE_KEY),
   rightWidth: readStoredWidth(RIGHT_W_STORAGE_KEY),
   rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
-  rightTab: normalizeRightTab(localStorage.getItem("lmcp_ui_right_tab") || "files"),
+  rightTab: normalizePersistedRightTab(localStorage.getItem("lmcp_ui_right_tab") || "files"),
+  rightTabs: [],
+  activeRightTabId: "",
+  launcherQuery: "",
   openCombo: "",
   openComboFromPlus: false,
   comboQuery: "",
@@ -7041,6 +7048,14 @@ async function confirmWorkspaceDelete() {
     for (const p of deletedPaths) {
       state.filesSelectedPaths.delete(p);
     }
+    if (Array.isArray(state.rightTabs) && state.rightTabs.length > 0) {
+      state.rightTabs = state.rightTabs.filter((t) => {
+        if (t.kind !== "file" || !t.path) return true;
+        return !Array.from(deletedPaths).some(
+          (dp) => t.path === dp || t.path.startsWith(`${dp}/`) || t.path.startsWith(`${dp}\\`)
+        );
+      });
+    }
     if (state.openFile?.path) {
       const openPath = state.openFile.path;
       const openWasDeleted = Array.from(deletedPaths).some(
@@ -7051,6 +7066,7 @@ async function confirmWorkspaceDelete() {
         state.openFile = null;
         state.openFileHighlight = null;
         state.fileEditing = false;
+        ensureRightPanelTab("files", { activate: true });
         const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
         if (projKey) {
           updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
@@ -7317,14 +7333,120 @@ function syncCodeEditorScroll(textarea) {
   }
 }
 
+const MAX_RIGHT_FILE_TABS = 8;
+
+function rightPanelTabId(panel) {
+  return `panel:${normalizePersistedRightTab(panel)}`;
+}
+
+function rightFileTabId(filePath) {
+  return `file:${String(filePath || "")}`;
+}
+
+function ensureRightPanelTab(panel, { activate = true } = {}) {
+  const normalized = normalizePersistedRightTab(panel);
+  const id = rightPanelTabId(normalized);
+  if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
+  if (!state.rightTabs.some((t) => t.id === id)) {
+    state.rightTabs.push({ id, kind: "panel", panel: normalized });
+  }
+  if (activate) {
+    state.activeRightTabId = id;
+    state.rightTab = normalized;
+  }
+  return id;
+}
+
+function ensureRightFileTab({ path, relPath, name, cwd }, { activate = true } = {}) {
+  const cleanPath = String(path || "");
+  if (!cleanPath) return "";
+  if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
+  const id = rightFileTabId(cleanPath);
+  const baseName = name || cleanPath.split(/[\\/]/).filter(Boolean).pop() || cleanPath;
+  const cleanRel = relPath || baseName;
+  const existing = state.rightTabs.find((t) => t.id === id);
+  if (existing) {
+    existing.relPath = cleanRel;
+    existing.name = baseName;
+    if (cwd) existing.cwd = cwd;
+  } else {
+    state.rightTabs.push({
+      id,
+      kind: "file",
+      path: cleanPath,
+      relPath: cleanRel,
+      name: baseName,
+      cwd: cwd || "",
+    });
+    const fileTabs = state.rightTabs.filter((t) => t.kind === "file");
+    if (fileTabs.length > MAX_RIGHT_FILE_TABS) {
+      const victim = fileTabs.find((t) => t.id !== id && t.id !== state.activeRightTabId) || fileTabs[0];
+      if (victim) {
+        const vIdx = state.rightTabs.findIndex((t) => t.id === victim.id);
+        if (vIdx >= 0) state.rightTabs.splice(vIdx, 1);
+      }
+    }
+  }
+  if (activate) {
+    state.activeRightTabId = id;
+    state.rightTab = "files";
+  }
+  return id;
+}
+
+function syncRightTabsInvariant() {
+  if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
+  if (state.rightTab === "launcher") {
+    state.activeRightTabId = "";
+    return;
+  }
+  if (state.rightTab === "files") {
+    const activeTarget = state.openFile || state.fileLoadingTarget;
+    if (activeTarget?.path) {
+      ensureRightFileTab(
+        {
+          path: activeTarget.path,
+          relPath: activeTarget.relPath || activeTarget.name || "",
+          name: activeTarget.name || "",
+          cwd: state.filesCwd || getActiveWorkspaceCwd(),
+        },
+        { activate: true }
+      );
+      return;
+    }
+  }
+  ensureRightPanelTab(state.rightTab, { activate: true });
+}
+
+function renderFileBreadcrumbHtml(relPath, fileName, isDirty) {
+  const raw = String(relPath || fileName || "").replace(/\\/g, "/");
+  const segments = raw.split("/").filter(Boolean);
+  const base = segments.length > 0 ? segments.pop() : String(fileName || raw || "");
+  let ancestorText = "";
+  if (segments.length === 1 || segments.length === 2) {
+    ancestorText = `${segments.join(" › ")} › `;
+  } else if (segments.length > 2) {
+    ancestorText = `${segments[0]} › … › ${segments[segments.length - 1]} › `;
+  }
+  return (
+    (ancestorText ? `<span class="wb-crumb-ancestors">${esc(ancestorText)}</span>` : "") +
+    `<span class="wb-crumb-base">${esc(base)}</span>` +
+    `<span class="wb-crumb-dirty">${isDirty ? " *" : ""}</span>`
+  );
+}
+
 function syncCodeEditorDirtyCrumb() {
-  const crumbEl = document.querySelector(".wb-toolbar .wb-path-crumb");
-  if (!crumbEl || !state.openFile) return;
-  const baseName = state.openFile.relPath || state.openFile.name || "";
+  if (!state.openFile) return;
   const isDirty = state.fileEditing && state.fileDraft !== String(state.openFile.content || "");
-  const nextText = `${baseName}${isDirty ? " *" : ""}`;
-  if (crumbEl.textContent !== nextText) {
-    crumbEl.textContent = nextText;
+  const dirtyEl = document.querySelector(".wb-file-header .wb-crumb-dirty");
+  const nextDirty = isDirty ? " *" : "";
+  if (dirtyEl && dirtyEl.textContent !== nextDirty) {
+    dirtyEl.textContent = nextDirty;
+  }
+  const tabDirtyEl = document.querySelector(".right-tab-item.is-active .right-tab-dirty");
+  const nextTabDirty = isDirty ? "*" : "";
+  if (tabDirtyEl && tabDirtyEl.textContent !== nextTabDirty) {
+    tabDirtyEl.textContent = nextTabDirty;
   }
 }
 
@@ -7514,6 +7636,15 @@ function applyOpenedWorkspaceFileData(
     routeKind,
     relPath: derivedRel,
   };
+  ensureRightFileTab(
+    {
+      path: state.openFile.path || normalizedPath,
+      relPath: derivedRel,
+      name: state.openFile.name || "",
+      cwd: activeCwd || state.filesCwd || "",
+    },
+    { activate: true }
+  );
   state.fileDraft = data.kind === "text" && !isPartial ? String(data.content || "") : "";
   if (startEditing && data.kind === "text" && data.editable && !isPartial) {
     state.fileEditing = true;
@@ -7656,6 +7787,15 @@ async function openWorkspaceFile(
       name: baseName,
       isImage: isImageGuess,
     };
+    ensureRightFileTab(
+      {
+        path: normalizedPath,
+        relPath: displayRel,
+        name: baseName,
+        cwd: activeCwd || state.filesCwd || "",
+      },
+      { activate: true }
+    );
     state.filesLoading = true;
     patchRightPane();
   }
@@ -8277,6 +8417,7 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
     }
     if (state.filesProjectKey && state.filesProjectKey !== projKey) {
       persistActiveRightWorkspaceState({ projectKeyOverride: state.filesProjectKey });
+      state.rightTabs = (state.rightTabs || []).filter((t) => t.kind !== "file");
     }
     state.filesProjectKey = projKey;
     state.filesEntries = [];
@@ -12399,12 +12540,6 @@ function renderRightFileLoadingSkeletonMarkup(target) {
   const fullPath = target?.path || label;
   const bodyHtml = isImage
     ? `
-      <div class="wb-media-bar">
-        <span class="lmcp-skel" style="width:148px;height:14px;"></span>
-        <div class="wb-media-actions">
-          <span class="lmcp-skel" style="width:68px;height:26px;"></span>
-        </div>
-      </div>
       <div class="wb-image-wrap">
         <div class="skel-wb-media-stage" aria-busy="true">
           <div class="lmcp-skel skel-wb-media-box"></div>
@@ -12422,13 +12557,13 @@ function renderRightFileLoadingSkeletonMarkup(target) {
       </div>
     `;
   return `
-    <div class="wb-toolbar">
-      <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
+    <div class="wb-toolbar wb-file-header">
+      <div class="wb-file-header-left">
         <button type="button" class="btn btn-icon btn-compact" data-action="files-back-list" title="${esc(wb.backLabel || "Back")}" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>
-        <span class="wb-path-crumb" title="${esc(fullPath)}">${esc(label)}</span>
+        <span class="wb-path-crumb wb-file-crumb" data-tip="${esc(fullPath)}" title="${esc(fullPath)}">${renderFileBreadcrumbHtml(label, target?.name || "", false)}</span>
       </div>
-      <div class="wb-toolbar-actions">
-        <span class="lmcp-skel" style="width:52px;height:26px;"></span>
+      <div class="wb-toolbar-actions wb-file-header-actions">
+        <span class="lmcp-skel" style="width:52px;height:24px;"></span>
       </div>
     </div>
     ${bodyHtml}
@@ -12965,7 +13100,7 @@ function renderRightFilesMarkup() {
         }).markup;
       }
     } else if (isMediaView) {
-      bodyHtml = wk.renderWorkspaceMediaBody(f, { wb, icons: ICONS, formatBytes });
+      bodyHtml = wk.renderWorkspaceMediaBody(f, { wb, icons: ICONS, formatBytes, hideBar: true });
     } else {
       const hint =
         f.reason === "unsupported_media"
@@ -13001,24 +13136,37 @@ function renderRightFilesMarkup() {
         `
         : "";
 
+    const mediaMeta = isMediaView ? wk.getWorkspaceMediaHeaderMeta(f, { wb, formatBytes }) : null;
+    const downloadUrl = mediaMeta?.downloadUrl || f.downloadUrl || "";
+    const downloadLabel = mediaMeta?.downloadLabel || wb.filesDownload || "Download";
     const showReadOnlySubbar = f.kind === "text" && !state.capabilities?.writes && !sliceBarHtml;
 
     return `
-      <div class="wb-toolbar">
-        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
-          <button type="button" class="btn btn-icon btn-compact" data-action="files-back-list" title="${esc(wb.backLabel || "Back")}" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>
-          <span class="wb-path-crumb" title="${esc(f.path)}">${esc(f.relPath || f.name)}${isDirty ? " *" : ""}</span>
+      <div class="wb-toolbar wb-file-header">
+        <div class="wb-file-header-left">
+          <button type="button" class="btn btn-icon btn-compact" data-action="files-back-list" title="${esc(wb.backLabel || "Back")}" data-tip="${esc(wb.backLabel || "Back")}" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>
+          <span class="wb-path-crumb wb-file-crumb" data-tip="${esc(f.path)}" title="${esc(f.path)}">${renderFileBreadcrumbHtml(f.relPath || f.name, f.name, isDirty)}</span>
         </div>
-        <div class="wb-toolbar-actions">
+        <div class="wb-toolbar-actions wb-file-header-actions">
+          ${
+            mediaMeta?.compactBadge
+              ? `<span class="wb-file-meta-pill" data-tip="${esc(mediaMeta.fullSummary)}" title="${esc(mediaMeta.fullSummary)}">${esc(mediaMeta.compactBadge)}</span>`
+              : ""
+          }
+          ${
+            mediaMeta?.canToggleRaw
+              ? `<button type="button" class="btn btn-compact wb-file-raw-btn${mediaMeta.mode === "raw" ? " btn-gold" : ""}" data-action="file-toggle-raw" title="${esc(mediaMeta.toggleLabel)}" data-tip="${esc(mediaMeta.toggleLabel)}" ${mediaMeta.loading ? "disabled" : ""}>${esc(mediaMeta.mode === "raw" ? "WEBP" : "RAW")}</button>`
+              : ""
+          }
           ${modeSwitchHtml}
           ${
             state.activeDetail?.canReply && f.relPath
-              ? `<button type="button" class="btn btn-icon btn-compact" data-action="insert-file-ref" data-ref="${esc(f.relPath)}" title="${esc(wb.filesInsertRef || "Cite")}" aria-label="${esc(wb.filesInsertRef || "Cite")}">${ICONS.atSign}</button>`
+              ? `<button type="button" class="btn btn-icon btn-compact" data-action="insert-file-ref" data-ref="${esc(f.relPath)}" title="${esc(wb.filesInsertRef || "Cite")}" data-tip="${esc(wb.filesInsertRef || "Cite")}" aria-label="${esc(wb.filesInsertRef || "Cite")}">${ICONS.atSign}</button>`
               : ""
           }
           ${
             f.kind === "text" && !state.fileEditing && canTriggerEdit
-              ? `<button type="button" class="btn btn-compact" data-action="file-start-edit">${esc(wb.modeEdit || wb.filesEdit || "Edit")}</button>`
+              ? `<button type="button" class="btn btn-icon btn-compact" data-action="file-start-edit" title="${esc(wb.modeEdit || wb.filesEdit || "Edit")}" data-tip="${esc(wb.modeEdit || wb.filesEdit || "Edit")}" aria-label="${esc(wb.modeEdit || wb.filesEdit || "Edit")}">${ICONS.fileEdit}</button>`
               : ""
           }
           ${
@@ -13030,13 +13178,13 @@ function renderRightFilesMarkup() {
               : ""
           }
           ${
-            !isMediaView
-              ? `<a class="btn btn-icon btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" title="${esc(wb.filesDownload || "Download")}" aria-label="${esc(wb.filesDownload || "Download")}">${ICONS.download}</a>`
+            downloadUrl
+              ? `<a class="btn btn-icon btn-compact" href="${esc(downloadUrl)}" download="${esc(f.name)}" title="${esc(downloadLabel)}" data-tip="${esc(downloadLabel)}" aria-label="${esc(downloadLabel)}">${ICONS.download}</a>`
               : ""
           }
           ${
             state.capabilities?.writes
-              ? `<button type="button" class="btn btn-icon btn-compact" data-action="files-delete-open" title="${esc(wb.filesDelete || "Delete")}" aria-label="${esc(wb.filesDelete || "Delete")}">${ICONS.trash}</button>`
+              ? `<button type="button" class="btn btn-icon btn-compact" data-action="files-delete-open" title="${esc(wb.filesDelete || "Delete")}" data-tip="${esc(wb.filesDelete || "Delete")}" aria-label="${esc(wb.filesDelete || "Delete")}">${ICONS.trash}</button>`
               : ""
           }
         </div>
@@ -13656,6 +13804,19 @@ async function openSubagentInDrawer(subId = "") {
   }
 }
 
+function resolveSubagentChipLabel(sub) {
+  if (!sub) return "";
+  const explicit = String(sub.role || sub.agentLabel || sub.peerAgentLabel || "").trim();
+  if (explicit && explicit.length <= 28) return explicit;
+  const rawTitle = String(sub.title || "").replace(/\s+/g, " ").trim();
+  if (rawTitle) {
+    const firstClause = rawTitle.split(/[。！？!?\n；;]/)[0].trim() || rawTitle;
+    return firstClause.length > 22 ? `${firstClause.slice(0, 21)}…` : firstClause;
+  }
+  const sid = String(sub.sessionId || sub.id || "");
+  return sid.length > 12 ? sid.slice(0, 12) : sid;
+}
+
 function renderRightSubagentsMarkup() {
   const wb = wbCopy();
   const subs = resolveActiveDetailSubagents(state.activeDetail);
@@ -13669,10 +13830,12 @@ function renderRightSubagentsMarkup() {
         .map((sub) => {
           const stClass = `status-${esc(sub.status || "ready")}`;
           const activeClass = sub.id === activeId ? " is-active" : "";
+          const chipLabel = resolveSubagentChipLabel(sub);
+          const fullTip = sub.role && sub.title && sub.role !== sub.title ? `${sub.role} — ${sub.title}` : sub.title || chipLabel;
           return `
-            <button type="button" class="subagent-switcher-item${activeClass}" data-action="select-subagent-drawer" data-session-id="${esc(sub.id)}" title="${esc(sub.title || sub.id)}">
+            <button type="button" class="subagent-switcher-item${activeClass}" data-action="select-subagent-drawer" data-session-id="${esc(sub.id)}" title="${esc(fullTip)}">
               <span class="status-pill ${stClass}"><span class="status-dot"></span></span>
-              <span class="subagent-switcher-title">${esc(sub.title || sub.sessionId || sub.id)}</span>
+              <span class="subagent-switcher-title">${esc(chipLabel)}</span>
             </button>
           `;
         })
@@ -13683,6 +13846,7 @@ function renderRightSubagentsMarkup() {
   const selectedMeta = subs.find((s) => s.id === activeId) || subs[0];
   const st = subDetail?.status || selectedMeta?.status || "ready";
   const stClass = `status-${esc(st)}`;
+  const isSettledStatus = st !== "running" && st !== "busy" && st !== "streaming";
   const metaBarHtml = `
     <div class="subagent-drawer-meta">
       <div class="subagent-drawer-meta-left">
@@ -13690,7 +13854,7 @@ function renderRightSubagentsMarkup() {
         <span class="status-pill ${stClass}"><span class="status-dot"></span><span>${esc(statusLabel(st))}</span></span>
       </div>
       <div class="subagent-drawer-meta-actions">
-        <button type="button" class="btn btn-compact btn-ghost" data-action="refresh-subagent-drawer" data-tip="${esc(wb.filesRefresh || "Refresh")}" aria-label="${esc(wb.filesRefresh || "Refresh")}">${ICONS.refresh}</button>
+        <button type="button" class="btn btn-icon btn-compact btn-ghost" data-action="refresh-subagent-drawer" data-tip="${esc(wb.filesRefresh || "Refresh")}" aria-label="${esc(wb.filesRefresh || "Refresh")}">${ICONS.refresh}</button>
         <button type="button" class="btn btn-compact" data-action="promote-subagent-main" data-session-id="${esc(activeId)}">${ICONS.externalLink}<span>${esc(wb.subagentOpenMain || "Open main")}</span></button>
       </div>
     </div>
@@ -13706,26 +13870,17 @@ function renderRightSubagentsMarkup() {
       feedHtml = `<div class="wb-empty">${esc(UI_COPY.session?.empty || "Empty")}</div>`;
     } else {
       feedHtml = tl
-        .map((item) => {
+        .map((item, idx) => {
           if (!item) return "";
           if (item.kind === "process_group" || item.kind === "tool_group") {
-            const count = Number(item.count || item.stepCount || (item.steps || []).length || 0);
-            const summaryTxt = item.latestSummary?.text || "";
-            return `
-              <div class="subagent-drawer-turn">
-                <div class="subagent-drawer-turn-head">
-                  <span>${esc(`${count} ops`)}</span>
-                  <span>${esc(item.active ? statusLabel("running") : "")}</span>
-                </div>
-                ${summaryTxt ? `<div class="subagent-drawer-turn-body">${esc(summaryTxt)}</div>` : ""}
-              </div>
-            `;
+            const normalizedItem = isSettledStatus && item.active ? { ...item, active: false } : item;
+            return renderProcessGroupMarkup(`sub:${activeId}`, normalizedItem, idx);
           }
           const isUser = item.kind === "user";
           const roleLbl = isUser ? UI_COPY.session?.roleUser || "User" : UI_COPY.session?.roleAssistant || "Assistant";
           const bodyHtml = isUser
             ? `<div class="subagent-drawer-turn-body">${esc(item.text || "")}</div>`
-            : `<div class="subagent-drawer-turn-body md-body">${renderSafeMarkdown(item.text || "")}</div>`;
+            : `<div class="subagent-drawer-turn-body md-body">${renderMarkdown(item.text || "", { copyCodeLabel: UI_COPY.session?.copyCode || "Copy" })}</div>`;
           return `
             <div class="subagent-drawer-turn${isUser ? " is-user" : ""}">
               <div class="subagent-drawer-turn-head">
@@ -13740,12 +13895,19 @@ function renderRightSubagentsMarkup() {
         .join("");
     }
   }
-  const canReply = Boolean(subDetail?.canReply && state.capabilities?.agents);
-  const followupHtml = canReply
+  const isBrowserOrReadOnly =
+    !subDetail ||
+    !subDetail.canReply ||
+    !state.capabilities?.agents ||
+    Boolean(subDetail.readOnly) ||
+    String(subDetail.agentType || selectedMeta?.agentType || "").toLowerCase() === "browser";
+  const followupHtml = !isBrowserOrReadOnly
     ? `
       <div class="subagent-followup-bar">
-        <textarea id="subagent-followup-input" class="subagent-followup-input" rows="1" placeholder="${esc(wb.subagentFollowUpPlaceholder || "Follow up...")}" ${state.subagentSending ? "disabled" : ""}>${esc(state.subagentDraft || "")}</textarea>
-        <button type="button" class="btn btn-compact btn-gold" data-action="send-subagent-followup" data-session-id="${esc(activeId)}" ${state.subagentSending ? "disabled" : ""}>${esc(wb.subagentSendBtn || "Send")}</button>
+        <div class="subagent-followup-box">
+          <textarea id="subagent-followup-input" class="subagent-followup-input" rows="1" placeholder="${esc(wb.subagentFollowUpPlaceholder || "Follow up...")}" ${state.subagentSending ? "disabled" : ""}>${esc(state.subagentDraft || "")}</textarea>
+          <button type="button" class="btn btn-icon btn-gold subagent-followup-send" data-action="send-subagent-followup" data-session-id="${esc(activeId)}" title="${esc(wb.subagentSendBtn || "Send")}" aria-label="${esc(wb.subagentSendBtn || "Send")}" ${state.subagentSending ? "disabled" : ""}>${ICONS.arrowUp}</button>
+        </div>
       </div>
     `
     : "";
@@ -13755,6 +13917,157 @@ function renderRightSubagentsMarkup() {
       ${metaBarHtml}
       <div class="subagent-drawer-feed">${feedHtml}</div>
       ${followupHtml}
+    </div>
+  `;
+}
+
+function renderLauncherListInnerMarkup() {
+  const wb = wbCopy();
+  const q = String(state.launcherQuery || "").trim().toLowerCase();
+  const detailSubagents = resolveActiveDetailSubagents(state.activeDetail);
+  const panels = [
+    {
+      tab: "files",
+      icon: ICONS.folder,
+      label: wb.launcherOpenFiles || wb.tabFiles || "Files",
+      keywords: "files explorer tree 文件 管理 目录",
+    },
+    {
+      tab: "diff",
+      icon: ICONS.gitBranch,
+      label: wb.launcherOpenDiff || wb.tabDiff || "Git Changes",
+      keywords: "git diff changes 变更 差异",
+    },
+    {
+      tab: "shell",
+      icon: ICONS.terminal,
+      label: wb.launcherOpenShell || wb.tabShell || "Terminal",
+      keywords: "terminal shell console 终端 命令行",
+    },
+    ...(detailSubagents.length > 0
+      ? [
+          {
+            tab: "subagents",
+            icon: ICONS.users,
+            label: `${wb.launcherOpenSubagents || wb.tabSubagents || "Subagents"} (${detailSubagents.length})`,
+            keywords: "subagents agents 子代理 助手",
+          },
+        ]
+      : []),
+  ];
+
+  const matchedPanels = panels.filter(
+    (p) => !q || p.label.toLowerCase().includes(q) || p.keywords.includes(q) || p.tab.includes(q)
+  );
+
+  const openFileTabs = (state.rightTabs || []).filter((t) => t.kind === "file");
+  const matchedRecent = openFileTabs.filter(
+    (t) =>
+      !q ||
+      String(t.name || "").toLowerCase().includes(q) ||
+      String(t.relPath || "").toLowerCase().includes(q)
+  );
+
+  const recentPaths = new Set(openFileTabs.map((t) => t.path));
+  const workspaceFiles = (Array.isArray(state.filesEntries) ? state.filesEntries : [])
+    .filter((ent) => ent && ent.path && !recentPaths.has(ent.path))
+    .filter(
+      (ent) =>
+        !q ||
+        String(ent.name || "").toLowerCase().includes(q) ||
+        String(ent.relPath || "").toLowerCase().includes(q)
+    )
+    .slice(0, q ? 16 : 6);
+
+  const sections = [];
+
+  if (matchedPanels.length > 0) {
+    sections.push(`
+      <div class="wb-launcher-section">
+        <div class="wb-launcher-section-title">${esc(wb.launcherPanelsTitle || "Panels")}</div>
+        ${matchedPanels
+          .map(
+            (p) => `
+              <button type="button" class="wb-launcher-row" data-action="set-right-tab" data-tab="${esc(p.tab)}" data-from-launcher="1">
+                <span class="wb-launcher-row-icon">${p.icon}</span>
+                <span class="wb-launcher-row-label">${esc(p.label)}</span>
+              </button>
+            `
+          )
+          .join("")}
+      </div>
+    `);
+  }
+
+  if (matchedRecent.length > 0) {
+    sections.push(`
+      <div class="wb-launcher-section">
+        <div class="wb-launcher-section-title">${esc(wb.launcherRecentFiles || "Recent files")}</div>
+        ${matchedRecent
+          .map(
+            (t) => `
+              <button type="button" class="wb-launcher-row" data-action="launcher-open-file" data-path="${esc(t.path)}" data-rel="${esc(t.relPath || t.name)}" data-cwd="${esc(t.cwd || "")}" title="${esc(t.relPath || t.path)}">
+                <span class="wb-launcher-row-icon">${ICONS.fileRead}</span>
+                <span class="wb-launcher-row-label">${esc(t.name)}</span>
+                ${t.relPath && t.relPath !== t.name ? `<span class="wb-launcher-row-meta">${esc(t.relPath)}</span>` : ""}
+              </button>
+            `
+          )
+          .join("")}
+      </div>
+    `);
+  }
+
+  if (workspaceFiles.length > 0) {
+    sections.push(`
+      <div class="wb-launcher-section">
+        <div class="wb-launcher-section-title">${esc(wb.launcherMatchingFiles || "Workspace files")}</div>
+        ${workspaceFiles
+          .map((ent) => {
+            const isDir = ent.kind === "dir";
+            return `
+              <button type="button" class="wb-launcher-row" data-action="${isDir ? "launcher-open-dir" : "launcher-open-file"}" data-path="${esc(ent.path)}" data-rel="${esc(ent.relPath || ent.name)}" data-cwd="${esc(state.filesCwd || "")}" title="${esc(ent.relPath || ent.name)}">
+                <span class="wb-launcher-row-icon">${isDir ? ICONS.folder : wkEntryIcon(ent)}</span>
+                <span class="wb-launcher-row-label">${esc(ent.name)}</span>
+                ${ent.relPath && ent.relPath !== ent.name ? `<span class="wb-launcher-row-meta">${esc(ent.relPath)}</span>` : ""}
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    `);
+  }
+
+  if (sections.length === 0) {
+    return `<div class="wb-launcher-empty">${esc(wb.launcherNoMatches || "No matching results")}</div>`;
+  }
+  return sections.join("");
+}
+
+function renderRightLauncherMarkup() {
+  const wb = wbCopy();
+  return `
+    <div class="wb-launcher">
+      <div class="wb-launcher-search-wrap">
+        <span class="wb-launcher-search-icon" aria-hidden="true">${ICONS.search}</span>
+        <input
+          id="wb-launcher-search"
+          type="text"
+          class="wb-launcher-search-input"
+          value="${esc(state.launcherQuery || "")}"
+          placeholder="${esc(wb.launcherPlaceholder || "Search files or open panel...")}"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        ${
+          state.launcherQuery
+            ? `<button type="button" class="wb-launcher-clear-btn" data-action="launcher-clear-query" aria-label="${esc(wb.filesSelectClear || "Clear")}">${ICONS.close}</button>`
+            : ""
+        }
+      </div>
+      <div class="wb-launcher-list" id="wb-launcher-list">
+        ${renderLauncherListInnerMarkup()}
+      </div>
     </div>
   `;
 }
@@ -13769,42 +14082,71 @@ function renderRightPaneMarkup() {
       icons: ICONS,
     });
   }
+  syncRightTabsInvariant();
   const wb = wbCopy();
   const detailSubagents = resolveActiveDetailSubagents(state.activeDetail);
-  const showSubagentsTab = detailSubagents.length > 0 || state.rightTab === "subagents";
   const bodyHtml =
-    state.rightTab === "diff"
+    state.rightTab === "launcher"
+      ? renderRightLauncherMarkup()
+      : state.rightTab === "diff"
       ? renderRightDiffMarkup()
       : state.rightTab === "shell"
       ? renderRightShellMarkup()
       : state.rightTab === "subagents"
       ? renderRightSubagentsMarkup()
       : renderRightFilesMarkup();
+
+  const panelMeta = {
+    files: { icon: ICONS.folder, label: wb.tabFiles || "Files" },
+    diff: { icon: ICONS.gitBranch, label: wb.tabDiff || "Diff" },
+    shell: { icon: ICONS.terminal, label: wb.tabShell || "Shell" },
+    subagents: {
+      icon: ICONS.users,
+      label: `${wb.tabSubagents || "Subagents"}${detailSubagents.length > 0 ? ` (${detailSubagents.length})` : ""}`,
+    },
+  };
+
+  const tabsHtml = (state.rightTabs || [])
+    .map((tab) => {
+      const isActive = state.rightTab !== "launcher" && state.activeRightTabId === tab.id;
+      if (tab.kind === "panel") {
+        const meta = panelMeta[tab.panel] || panelMeta.files;
+        return `
+          <div class="right-tab-item${isActive ? " is-active" : ""}" data-tab-id="${esc(tab.id)}">
+            <button type="button" class="right-tab-btn${isActive ? " is-active" : ""}" data-action="set-right-tab" data-tab="${esc(tab.panel)}" data-tab-id="${esc(tab.id)}">
+              ${meta.icon}
+              <span class="right-tab-label">${esc(meta.label)}</span>
+            </button>
+            <button type="button" class="right-tab-close" data-action="right-tab-close" data-tab-id="${esc(tab.id)}" title="${esc(wb.closeTab || "Close tab")}" aria-label="${esc(wb.closeTab || "Close tab")} ${esc(meta.label)}">${ICONS.close}</button>
+          </div>
+        `;
+      }
+      const isDirty = Boolean(
+        isActive &&
+          state.openFile &&
+          state.openFile.path === tab.path &&
+          state.fileEditing &&
+          state.fileDraft !== String(state.openFile.content || "")
+      );
+      return `
+        <div class="right-tab-item is-file-tab${isActive ? " is-active" : ""}" data-tab-id="${esc(tab.id)}">
+          <button type="button" class="right-tab-btn${isActive ? " is-active" : ""}" data-action="right-tab-select-file" data-tab-id="${esc(tab.id)}" data-path="${esc(tab.path)}" data-rel="${esc(tab.relPath || tab.name)}" data-cwd="${esc(tab.cwd || "")}" title="${esc(tab.relPath || tab.name)}">
+            <span class="right-tab-label">${esc(tab.name)}</span>
+            <span class="right-tab-dirty" aria-hidden="true">${isDirty ? "*" : ""}</span>
+          </button>
+          <button type="button" class="right-tab-close" data-action="right-tab-close" data-tab-id="${esc(tab.id)}" title="${esc(wb.closeTab || "Close tab")}" aria-label="${esc(wb.closeTab || "Close tab")} ${esc(tab.name)}">${ICONS.close}</button>
+        </div>
+      `;
+    })
+    .join("");
+
   return `
     <div class="right-pane-head hg-hatch">
-      <div class="right-tabs" role="tablist">
-        <button type="button" class="right-tab-btn${state.rightTab === "files" ? " is-active" : ""}" data-action="set-right-tab" data-tab="files">
-          ${ICONS.folder}
-          <span>${esc(wb.tabFiles || "Files")}</span>
-        </button>
-        <button type="button" class="right-tab-btn${state.rightTab === "diff" ? " is-active" : ""}" data-action="set-right-tab" data-tab="diff">
-          ${ICONS.gitBranch}
-          <span>${esc(wb.tabDiff || "Diff")}</span>
-        </button>
-        <button type="button" class="right-tab-btn${state.rightTab === "shell" ? " is-active" : ""}" data-action="set-right-tab" data-tab="shell">
-          ${ICONS.terminal}
-          <span>${esc(wb.tabShell || "Shell")}</span>
-        </button>
-        ${
-          showSubagentsTab
-            ? `
-              <button type="button" class="right-tab-btn${state.rightTab === "subagents" ? " is-active" : ""}" data-action="set-right-tab" data-tab="subagents">
-                ${ICONS.users}
-                <span>${esc(wb.tabSubagents || "Subagents")}${detailSubagents.length > 0 ? ` (${detailSubagents.length})` : ""}</span>
-              </button>
-            `
-            : ""
-        }
+      <div class="right-tabs-bar">
+        <div class="right-tabs" role="tablist">
+          ${tabsHtml}
+        </div>
+        <button type="button" class="btn btn-icon btn-compact right-tab-add-btn${state.rightTab === "launcher" ? " is-active" : ""}" data-action="open-right-launcher" title="${esc(wb.launcherNewTab || "New tab")}" data-tip="${esc(wb.launcherNewTab || "New tab")}" aria-label="${esc(wb.launcherNewTab || "New tab")}">${ICONS.plus}</button>
       </div>
       <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
     </div>
@@ -13952,6 +14294,69 @@ function bindRightPanePostRender() {
       scrollEl.scrollTop = Math.max(0, Number(savedTabScroll.top || 0));
       scrollEl.scrollLeft = Math.max(0, Number(savedTabScroll.left || 0));
     }
+  }
+  const launcherInput = document.getElementById("wb-launcher-search");
+  if (launcherInput && launcherInput.dataset.launcherBound !== "1") {
+    launcherInput.dataset.launcherBound = "1";
+    launcherInput.addEventListener("input", () => {
+      state.launcherQuery = launcherInput.value;
+      const listEl = document.getElementById("wb-launcher-list");
+      if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
+      const wrap = launcherInput.closest(".wb-launcher-search-wrap");
+      const clearBtn = wrap?.querySelector(".wb-launcher-clear-btn");
+      if (state.launcherQuery && !clearBtn && wrap) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "wb-launcher-clear-btn";
+        btn.dataset.action = "launcher-clear-query";
+        btn.setAttribute("aria-label", wbCopy().filesSelectClear || "Clear");
+        btn.innerHTML = ICONS.close;
+        wrap.appendChild(btn);
+      } else if (!state.launcherQuery && clearBtn) {
+        clearBtn.remove();
+      }
+    });
+    launcherInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        const firstRow = document.querySelector("#wb-launcher-list .wb-launcher-row");
+        if (firstRow) {
+          ev.preventDefault();
+          firstRow.click();
+        }
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        if (state.launcherQuery) {
+          state.launcherQuery = "";
+          launcherInput.value = "";
+          const listEl = document.getElementById("wb-launcher-list");
+          if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
+          launcherInput.closest(".wb-launcher-search-wrap")?.querySelector(".wb-launcher-clear-btn")?.remove();
+        } else if (state.rightTabs.length > 0) {
+          const fallback = state.rightTabs[state.rightTabs.length - 1];
+          if (fallback.kind === "file") {
+            void openWorkspaceFile(fallback.path, fallback.relPath, { cwdOverride: fallback.cwd });
+          } else {
+            ensureRightPanelTab(fallback.panel, { activate: true });
+            patchRightPane();
+          }
+        }
+      }
+    });
+  }
+  const hScrollBars = document.querySelectorAll("#right-pane-region .right-tabs, #right-pane-region .subagent-switcher-list");
+  for (const bar of hScrollBars) {
+    if (bar.dataset.wheelBound === "1") continue;
+    bar.dataset.wheelBound = "1";
+    bar.addEventListener(
+      "wheel",
+      (ev) => {
+        if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX) && bar.scrollWidth > bar.clientWidth) {
+          ev.preventDefault();
+          bar.scrollLeft += ev.deltaY;
+        }
+      },
+      { passive: false }
+    );
   }
   const rightScrollEl = getRightPaneScrollEl(state.rightTab);
   if (rightScrollEl && rightScrollEl.dataset.ctxScrollBound !== "1" && state.rightTab !== "shell") {
@@ -18494,12 +18899,127 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "open-right-launcher") {
+    persistActiveRightTabScroll();
+    state.rightTab = "launcher";
+    state.activeRightTabId = "";
+    state.launcherQuery = "";
+    if (state.filesEntries.length === 0 && !state.filesLoading) {
+      const targetCwd = state.filesCwd || getActiveWorkspaceCwd();
+      if (targetCwd) {
+        void loadWorkspaceFiles(targetCwd, state.filesSub || "").then(() => {
+          if (state.rightTab === "launcher") {
+            const listEl = document.getElementById("wb-launcher-list");
+            if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
+          }
+        });
+      }
+    }
+    patchRightPane();
+    requestAnimationFrame(() => document.getElementById("wb-launcher-search")?.focus());
+    return;
+  }
+
+  if (action === "launcher-clear-query") {
+    state.launcherQuery = "";
+    const inp = document.getElementById("wb-launcher-search");
+    if (inp) {
+      inp.value = "";
+      inp.focus();
+    }
+    const listEl = document.getElementById("wb-launcher-list");
+    if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
+    actionEl.remove();
+    return;
+  }
+
+  if (action === "launcher-open-file" || action === "right-tab-select-file") {
+    const filePath = actionEl.dataset.path || "";
+    const rel = actionEl.dataset.rel || "";
+    const cwd = actionEl.dataset.cwd || "";
+    if (filePath) {
+      state.rightTab = "files";
+      localStorage.setItem("lmcp_ui_right_tab", "files");
+      await openWorkspaceFile(filePath, rel, { cwdOverride: cwd });
+    }
+    return;
+  }
+
+  if (action === "launcher-open-dir") {
+    const rel = actionEl.dataset.rel || "";
+    const targetCwd = actionEl.dataset.cwd || state.filesCwd || getActiveWorkspaceCwd();
+    cancelPendingWorkspaceFileLoad();
+    wkDisposeMedia(state.openFile);
+    state.openFile = null;
+    state.openFileHighlight = null;
+    state.fileEditing = false;
+    ensureRightPanelTab("files", { activate: true });
+    localStorage.setItem("lmcp_ui_right_tab", "files");
+    if (targetCwd) {
+      await loadWorkspaceFiles(targetCwd, rel);
+    } else {
+      patchRightPane();
+    }
+    return;
+  }
+
+  if (action === "right-tab-close") {
+    const tabId = actionEl.dataset.tabId || "";
+    const idx = (state.rightTabs || []).findIndex((t) => t.id === tabId);
+    if (idx < 0) return;
+    const closed = state.rightTabs[idx];
+    const wasActive = state.rightTab !== "launcher" && state.activeRightTabId === tabId;
+    state.rightTabs.splice(idx, 1);
+    if (closed.kind === "file" && state.openFile?.path === closed.path) {
+      cancelPendingWorkspaceFileLoad();
+      wkDisposeMedia(state.openFile);
+      state.openFile = null;
+      state.openFileHighlight = null;
+      state.fileEditing = false;
+    }
+    if (!wasActive) {
+      patchRightPane();
+      return;
+    }
+    if (state.rightTabs.length === 0) {
+      state.activeRightTabId = "";
+      state.rightTab = "launcher";
+      state.launcherQuery = "";
+      patchRightPane();
+      requestAnimationFrame(() => document.getElementById("wb-launcher-search")?.focus());
+      return;
+    }
+    const nextTab = state.rightTabs[Math.min(idx, state.rightTabs.length - 1)];
+    if (nextTab.kind === "file") {
+      state.activeRightTabId = nextTab.id;
+      state.rightTab = "files";
+      localStorage.setItem("lmcp_ui_right_tab", "files");
+      await openWorkspaceFile(nextTab.path, nextTab.relPath, { cwdOverride: nextTab.cwd });
+      return;
+    }
+    state.activeRightTabId = nextTab.id;
+    state.rightTab = nextTab.panel;
+    localStorage.setItem("lmcp_ui_right_tab", nextTab.panel);
+    patchRightPane();
+    await syncRightPanelForSession();
+    syncLiveSubscription();
+    if (nextTab.panel === "shell") focusShellTerminalInput();
+    return;
+  }
+
   if (action === "set-right-tab") {
-    const tab = normalizeRightTab(actionEl.dataset.tab || "files");
+    const tab = normalizePersistedRightTab(actionEl.dataset.tab || "files");
     if (state.rightTab !== tab) {
       persistActiveRightTabScroll();
     }
-    state.rightTab = tab;
+    if (tab === "files") {
+      cancelPendingWorkspaceFileLoad();
+      wkDisposeMedia(state.openFile);
+      state.openFile = null;
+      state.openFileHighlight = null;
+      state.fileEditing = false;
+    }
+    ensureRightPanelTab(tab, { activate: true });
     localStorage.setItem("lmcp_ui_right_tab", tab);
     patchRightPane();
     await syncRightPanelForSession();
@@ -19443,6 +19963,7 @@ document.addEventListener("click", async (e) => {
     state.openFileHighlight = null;
     state.pendingRightScroll = null;
     state.fileEditing = false;
+    ensureRightPanelTab("files", { activate: true });
     const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
     if (projKey) {
       updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {

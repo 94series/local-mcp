@@ -1,5 +1,6 @@
 export {
   disposeWorkspaceMediaState,
+  getWorkspaceMediaHeaderMeta,
   initWorkspaceMediaPreview,
   renderWorkspaceEntryIcon,
   renderWorkspaceMediaBody,

@@ -278,15 +278,12 @@ export function toggleImagePreviewChannel(file, { onUpdate } = {}) {
 }
 
 /**
- * Render the body and comparison toolbar for image, video, audio, or unsupported media files.
+ * Compute compact header metadata and controls for media previews (single-row IDE header).
  */
-export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
-  if (!file) return "";
+export function getWorkspaceMediaHeaderMeta(file, { wb, formatBytes }) {
+  if (!file) return null;
   const resolveUrl = typeof globalThis.__lmcpResolveApiUrl === "function" ? globalThis.__lmcpResolveApiUrl : (u) => u;
   const downloadUrl = resolveUrl(file.downloadUrl);
-  const streamUrl = resolveUrl(file.streamUrl);
-  const previewUrl = resolveUrl(file.previewUrl);
-  const rawUrl = resolveUrl(file.rawUrl);
 
   if (file.kind === "image") {
     const ms = file.mediaState || {};
@@ -298,24 +295,78 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
     const isWebpPreview = ms.previewFormat === "webp";
     const canToggleRaw = Boolean(file.rawUrl && (isWebpPreview || file.willTranscodePreview || mode === "raw"));
 
-    let summaryText = `${origFmt} · ${origSize}`;
+    let fullSummary = `${origFmt} · ${origSize}`;
+    let compactBadge = `${origFmt} · ${origSize}`;
     if (mode === "preview" && isWebpPreview && previewSize) {
-      summaryText = formatTemplate(
+      fullSummary = formatTemplate(
         wb.filesPreviewWebpLabel || "WebP {previewSize} · Original {origFmt} {origSize}",
         { previewSize, origFmt, origSize }
       );
       if (ms.previewWidth > 0 && ms.previewHeight > 0) {
-        summaryText += ` (${ms.previewWidth}x${ms.previewHeight})`;
+        fullSummary += ` (${ms.previewWidth}x${ms.previewHeight})`;
       }
+      compactBadge = `WEBP · ${previewSize}`;
     } else if (mode === "raw") {
-      summaryText = formatTemplate(wb.filesOriginalLabel || "Original {origFmt} {origSize}", {
+      fullSummary = formatTemplate(wb.filesOriginalLabel || "Original {origFmt} {origSize}", {
         origFmt,
         origSize,
       });
       if (ms.originalWidth > 0 && ms.originalHeight > 0) {
-        summaryText += ` (${ms.originalWidth}x${ms.originalHeight})`;
+        fullSummary += ` (${ms.originalWidth}x${ms.originalHeight})`;
       }
     }
+
+    return {
+      compactBadge,
+      fullSummary,
+      canToggleRaw,
+      mode,
+      loading: Boolean(ms.loading),
+      downloadUrl,
+      downloadLabel: wb.filesDownloadOriginal || wb.filesDownload || "Download Original",
+      toggleLabel:
+        mode === "raw"
+          ? wb.filesViewPreview || "WebP Preview"
+          : wb.filesViewOriginal || "View Original",
+    };
+  }
+
+  if (file.kind === "video" || file.kind === "audio") {
+    const extFmt = formatShortType(file.mime, file.name);
+    const sizeText = formatBytes(file.size || 0);
+    const badge = `${extFmt} · ${sizeText}`;
+    return {
+      compactBadge: badge,
+      fullSummary: badge,
+      canToggleRaw: false,
+      mode: "stream",
+      loading: false,
+      downloadUrl,
+      downloadLabel: wb.filesDownload || wb.filesDownloadOriginal || "Download File",
+      toggleLabel: "",
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Render the body and comparison toolbar for image, video, audio, or unsupported media files.
+ */
+export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar = false }) {
+  if (!file) return "";
+  const resolveUrl = typeof globalThis.__lmcpResolveApiUrl === "function" ? globalThis.__lmcpResolveApiUrl : (u) => u;
+  const downloadUrl = resolveUrl(file.downloadUrl);
+  const streamUrl = resolveUrl(file.streamUrl);
+  const previewUrl = resolveUrl(file.previewUrl);
+  const rawUrl = resolveUrl(file.rawUrl);
+
+  if (file.kind === "image") {
+    const ms = file.mediaState || {};
+    const mode = ms.mode === "raw" ? "raw" : "preview";
+    const meta = getWorkspaceMediaHeaderMeta(file, { wb, formatBytes });
+    const summaryText = meta?.fullSummary || "";
+    const canToggleRaw = Boolean(meta?.canToggleRaw);
 
     const activeSrc = mode === "raw" ? ms.rawBlobUrl : ms.previewBlobUrl;
     const loadingText =
@@ -353,7 +404,9 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
       `;
     }
 
-    return `
+    const mediaBarHtml = hideBar
+      ? ""
+      : `
       <div class="wb-media-bar" id="wb-media-bar">
         <span class="wb-media-stats">${esc(summaryText)}</span>
         <div class="wb-media-actions">
@@ -368,6 +421,10 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
           </a>
         </div>
       </div>
+    `;
+
+    return `
+      ${mediaBarHtml}
       <div class="wb-image-wrap" id="wb-media-stage">
         ${stageHtml}
       </div>
@@ -381,7 +438,9 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
     const downloadLabel = wb.filesDownload || wb.filesDownloadOriginal || "Download File";
 
     if (ms.playbackError) {
-      return `
+      const errBarHtml = hideBar
+        ? ""
+        : `
         <div class="wb-media-bar" id="wb-media-bar">
           <span class="wb-media-stats">${esc(`${extFmt} · ${sizeText}`)}</span>
           <div class="wb-media-actions">
@@ -391,6 +450,9 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
             </a>
           </div>
         </div>
+      `;
+      return `
+        ${errBarHtml}
         <div class="wb-scroll">
           <div class="wb-download-card">
             <div style="font-weight:600;word-break:break-all;">${esc(file.name)}</div>
@@ -442,7 +504,9 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
           </div>
         `;
 
-    return `
+    const mediaBarHtml = hideBar
+      ? ""
+      : `
       <div class="wb-media-bar" id="wb-media-bar">
         <span class="wb-media-stats">${esc(`${extFmt} · ${sizeText}`)}</span>
         <div class="wb-media-actions">
@@ -452,6 +516,10 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes }) {
           </a>
         </div>
       </div>
+    `;
+
+    return `
+      ${mediaBarHtml}
       ${playerHtml}
     `;
   }

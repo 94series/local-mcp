@@ -974,8 +974,10 @@ with sync_playwright() as p:
                     page.wait_for_function("() => document.body.innerText.includes('mac_only_file.ts')", timeout=10000)
                     assert "/workspace/files" in get_calls()["macUiHits"]
 
-                    # Open Shell tab -> should query Mac shell list
-                    page.click('[data-action="set-right-tab"][data-tab="shell"]', timeout=5000)
+                    # Open Shell tab via + Launcher -> should query Mac shell list
+                    page.click('#right-pane-region [data-action="open-right-launcher"]', timeout=5000)
+                    page.wait_for_selector('#wb-launcher-list [data-action="set-right-tab"][data-tab="shell"]', timeout=5000)
+                    page.click('#wb-launcher-list [data-action="set-right-tab"][data-tab="shell"]', timeout=5000)
                     page.wait_for_function("() => document.body.innerText.includes('mac-studio% uname')", timeout=10000)
                     assert "/shell/list" in get_calls()["macUiHits"]
 
