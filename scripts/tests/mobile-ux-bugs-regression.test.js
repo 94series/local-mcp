@@ -538,3 +538,318 @@ with sync_playwright() as p:
   assert.equal(pyRes.status, 0, `Mobile UX bugs E2E failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   assert.match(pyRes.stdout, /MOBILE_UX_BUGS_E2E_OK/);
 });
+
+test("Mobile Create-Session & Modal Footer Playwright E2E: 390x844 normal, 390x480 keyboard-compressed multiline textarea, and keyboard rebound", async (t) => {
+  const pyBin = resolvePythonPlaywrightBin();
+  if (!pyBin) {
+    t.skip("Python playwright package is unavailable in this environment");
+    return;
+  }
+
+  const tmpRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "lmcp-mobile-create-modal-")));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "demo-repo");
+  mkdirSync(repo, { recursive: true });
+
+  let createdCount = 0;
+  let lastCreatedPayload = null;
+  const secret = "mobile-create-modal-secret-2026";
+  const config = createRuntimeConfig({
+    cwd: repo,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: repo,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      MCP_SERVER_NAME: "MobileModalHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([
+      [
+        "codex",
+        {
+          probe: () => ({
+            engine: "codex",
+            installed: true,
+            available: true,
+            running: true,
+            supportsPush: true,
+            foregroundPush: false,
+            transport: "codex_cli",
+          }),
+          async getModelCatalog() {
+            return {
+              defaultModel: "gpt-5.4",
+              defaultEffort: "medium",
+              models: [
+                { id: "gpt-5.4", label: "GPT-5.4", efforts: ["low", "medium", "high"] },
+                { id: "gpt-5.4-mini", label: "GPT-5.4 Mini", efforts: ["low", "medium"] },
+              ],
+            };
+          },
+          async dispatch({ cwd, prompt, model, effort, taskId, store }) {
+            createdCount += 1;
+            const sid = `mobile-created-${createdCount}`;
+            lastCreatedPayload = { cwd, message: prompt, model, effort, sid };
+            setTimeout(() => {
+              store.updateTask(taskId, {
+                status: "completed",
+                statusMessage: "Completed",
+                result: { summary: `CREATED_OK: ${String(prompt || "").slice(0, 40)}`, sessionId: sid },
+                pid: null,
+              });
+            }, 60);
+            return { sessionId: sid, transport: "codex_cli", status: "working", initialOutput: "Created" };
+          },
+          async pushMessage({ cwd, message, model, effort, taskId, store }) {
+            createdCount += 1;
+            const sid = `mobile-created-${createdCount}`;
+            lastCreatedPayload = { cwd, message, model, effort, sid };
+            setTimeout(() => {
+              store.updateTask(taskId, {
+                status: "completed",
+                statusMessage: "Completed",
+                result: { summary: `CREATED_OK: ${message.slice(0, 40)}` },
+                pid: null,
+              });
+            }, 60);
+            return { delivered: true, transport: "codex_cli", sessionId: sid };
+          },
+        },
+      ],
+    ]),
+  });
+
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  srv.on("upgrade", (req, socket, head) => {
+    router.handleUpgrade(req, socket, head);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
+    } catch {}
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+
+  const pyScript = `
+import sys
+from playwright.sync_api import sync_playwright
+
+origin = sys.argv[1]
+cookie_pair = sys.argv[2]
+ck_name, ck_val = cookie_pair.split("=", 1)
+
+MULTILINE_PROMPT = "\\n".join([f"Line {i:02d}: Verify mobile create-session modal textarea scroll & sticky footer." for i in range(1, 13)])
+
+def assert_modal_footer_visible(page, vw, vh, label, form_selector="#create-session-form"):
+    diag = page.evaluate("""({vw, vh, formSel}) => {
+        const card = document.querySelector('.modal-card');
+        const head = card?.querySelector('.modal-head');
+        const form = document.querySelector(formSel);
+        const body = card?.querySelector('.modal-body');
+        const foot = card?.querySelector('.modal-foot');
+        const submitBtn = foot?.querySelector('button[type="submit"]');
+        const cancelBtn = foot?.querySelector('[data-action="close-modals"]');
+        const ta = document.getElementById('create-prompt');
+        const rCard = card ? card.getBoundingClientRect() : null;
+        const rHead = head ? head.getBoundingClientRect() : null;
+        const rForm = form ? form.getBoundingClientRect() : null;
+        const rBody = body ? body.getBoundingClientRect() : null;
+        const rFoot = foot ? foot.getBoundingClientRect() : null;
+        const rSub = submitBtn ? submitBtn.getBoundingClientRect() : null;
+        const rCan = cancelBtn ? cancelBtn.getBoundingClientRect() : null;
+        const rTa = ta ? ta.getBoundingClientRect() : null;
+        const hitSub = rSub ? document.elementFromPoint(rSub.left + rSub.width / 2, rSub.top + rSub.height / 2) : null;
+        const hitCan = rCan ? document.elementFromPoint(rCan.left + rCan.width / 2, rCan.top + rCan.height / 2) : null;
+        const taSt = ta ? getComputedStyle(ta) : null;
+        const bodySt = body ? getComputedStyle(body) : null;
+        return {
+            scrollY: window.scrollY,
+            overflowX: document.documentElement.scrollWidth - window.innerWidth,
+            card: rCard ? { top: rCard.top, bottom: rCard.bottom, height: rCard.height } : null,
+            head: rHead ? { top: rHead.top, bottom: rHead.bottom, height: rHead.height } : null,
+            form: rForm ? { top: rForm.top, bottom: rForm.bottom, height: rForm.height } : null,
+            body: rBody ? { top: rBody.top, bottom: rBody.bottom, height: rBody.height, overflowY: bodySt?.overflowY } : null,
+            foot: rFoot ? { top: rFoot.top, bottom: rFoot.bottom, height: rFoot.height, padBottom: parseFloat(getComputedStyle(foot).paddingBottom || '0') } : null,
+            sub: rSub ? { left: rSub.left, right: rSub.right, top: rSub.top, bottom: rSub.bottom, width: rSub.width, height: rSub.height } : null,
+            can: rCan ? { left: rCan.left, right: rCan.right, top: rCan.top, bottom: rCan.bottom, width: rCan.width, height: rCan.height } : null,
+            subClickable: Boolean(submitBtn && hitSub && (hitSub === submitBtn || submitBtn.contains(hitSub))),
+            canClickable: Boolean(cancelBtn && hitCan && (hitCan === cancelBtn || cancelBtn.contains(hitCan))),
+            ta: rTa ? {
+                top: rTa.top,
+                bottom: rTa.bottom,
+                height: rTa.height,
+                clientHeight: ta.clientHeight,
+                scrollHeight: ta.scrollHeight,
+                paddingTop: parseFloat(taSt?.paddingTop || '0'),
+                paddingBottom: parseFloat(taSt?.paddingBottom || '0'),
+                lineHeight: parseFloat(taSt?.lineHeight || '0'),
+                maxHeight: parseFloat(taSt?.maxHeight || '0'),
+                overflowY: taSt?.overflowY,
+            } : null,
+        };
+    }""", {"vw": vw, "vh": vh, "formSel": form_selector})
+
+    assert diag["scrollY"] == 0, f"{label}: outer scrollY != 0: {diag}"
+    assert diag["overflowX"] <= 1, f"{label}: horizontal overflow: {diag}"
+    assert diag["card"] and diag["head"] and diag["body"] and diag["foot"], f"{label}: missing modal segments: {diag}"
+    assert diag["card"]["top"] >= -0.5 and diag["card"]["bottom"] <= vh + 0.5, f"{label}: modal-card out of viewport {vw}x{vh}: {diag}"
+    assert diag["body"]["overflowY"] in ("auto", "scroll"), f"{label}: modal-body must scroll: {diag}"
+    assert diag["body"]["bottom"] <= diag["foot"]["top"] + 1, f"{label}: modal-body overlaps modal-foot: {diag}"
+    assert diag["foot"]["bottom"] <= vh + 0.5 and diag["foot"]["bottom"] <= diag["card"]["bottom"] + 0.5, f"{label}: modal-foot truncated out of viewport: {diag}"
+    assert diag["foot"]["padBottom"] >= 8, f"{label}: modal-foot missing bottom breathing room: {diag}"
+    assert diag["sub"] and diag["sub"]["top"] >= 0 and diag["sub"]["bottom"] <= vh + 0.5 and diag["sub"]["height"] >= 32, f"{label}: submit button truncated: {diag}"
+    assert diag["can"] and diag["can"]["top"] >= 0 and diag["can"]["bottom"] <= vh + 0.5 and diag["can"]["height"] >= 32, f"{label}: cancel button truncated: {diag}"
+    assert diag["subClickable"] and diag["canClickable"], f"{label}: footer buttons not hit-test clickable: {diag}"
+    return diag
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("NO_BROWSER")
+        sys.exit(0)
+
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    page.goto(origin + "/remote/chat", wait_until="networkidle")
+    page.evaluate("""() => {
+        localStorage.setItem('lmcp_ui_lang', 'zh');
+        document.documentElement.classList.add('is-native-insets');
+        document.documentElement.dataset.nativeImeOpen = '0';
+        document.documentElement.style.setProperty('--safe-top', '0px');
+        document.documentElement.style.setProperty('--safe-bottom', '0px');
+        document.documentElement.style.setProperty('--ime-bottom', '0px');
+    }""")
+
+    # 1. Normal portrait 390x844: open [ NEW // SESSION ] via mobile quick-add -> footer intact before & after multiline input
+    page.click('[data-action="toggle-mobile-quick-add"]')
+    page.wait_for_selector('.mobile-quick-add-popover [data-action="open-create"]', timeout=5000)
+    page.click('.mobile-quick-add-popover [data-action="open-create"]')
+    page.wait_for_selector('#create-session-form', timeout=5000)
+    d_open_844 = assert_modal_footer_visible(page, 390, 844, "create-open-390x844")
+    assert d_open_844["ta"]["paddingTop"] >= 9 and d_open_844["ta"]["lineHeight"] >= 22, f"Textarea padding/line-height too tight: {d_open_844['ta']}"
+
+    page.focus('#create-prompt')
+    page.fill('#create-prompt', 'Single line prompt')
+    page.wait_for_timeout(80)
+    d_single_844 = page.evaluate("() => { const ta = document.getElementById('create-prompt'); return { scrollTop: ta.scrollTop, clientH: ta.clientHeight, scrollH: ta.scrollHeight }; }")
+    assert d_single_844["scrollTop"] == 0 and d_single_844["scrollH"] <= d_single_844["clientH"] + 1, f"Single line textarea should not clip or scroll: {d_single_844}"
+
+    page.fill('#create-prompt', MULTILINE_PROMPT)
+    page.wait_for_timeout(120)
+    d_multi_844 = assert_modal_footer_visible(page, 390, 844, "create-multiline-390x844")
+    assert d_multi_844["ta"]["scrollHeight"] > d_multi_844["ta"]["clientHeight"], f"Multiline textarea should cap height & scroll internally: {d_multi_844['ta']}"
+    assert d_multi_844["ta"]["height"] <= d_multi_844["ta"]["maxHeight"] + 2, f"Textarea exceeded maxHeight cap: {d_multi_844['ta']}"
+
+    # 2. Simulate soft keyboard opening: viewport compressed to 390x480 + nativeImeOpen=1 -> footer STILL 100% visible & clickable
+    page.set_viewport_size({"width": 390, "height": 480})
+    page.evaluate("""() => {
+        document.documentElement.dataset.nativeImeOpen = '1';
+        document.documentElement.style.setProperty('--ime-bottom', '364px');
+        window.dispatchEvent(new CustomEvent('localmcp:insets-changed', { detail: { imeBottom: 364 } }));
+    }""")
+    page.focus('#create-prompt')
+    page.wait_for_timeout(280)
+    d_kbd_480 = assert_modal_footer_visible(page, 390, 480, "create-keyboard-390x480")
+    assert d_kbd_480["ta"]["height"] <= 120, f"Keyboard-compressed textarea should stay compact <=120px: {d_kbd_480['ta']}"
+    assert d_kbd_480["ta"]["scrollHeight"] > d_kbd_480["ta"]["clientHeight"], f"Compressed textarea should keep independent scroll: {d_kbd_480['ta']}"
+
+    # 3. Simulate keyboard dismissal while textarea remains focused -> viewport rebounds cleanly to 390x844
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("""() => {
+        document.documentElement.dataset.nativeImeOpen = '0';
+        document.documentElement.style.setProperty('--ime-bottom', '0px');
+        window.dispatchEvent(new CustomEvent('localmcp:insets-changed', { detail: { imeBottom: 0 } }));
+    }""")
+    page.wait_for_timeout(200)
+    rebound_state = page.evaluate("""() => ({
+        kbdClass: document.documentElement.classList.contains('is-mobile-keyboard-open'),
+        appVh: document.documentElement.style.getPropertyValue('--app-vh'),
+    })""")
+    assert not rebound_state["kbdClass"], f"is-mobile-keyboard-open should clear when IME closes: {rebound_state}"
+    assert_modal_footer_visible(page, 390, 844, "create-rebound-390x844")
+
+    # 4. Also verify nested Create Project modal (#create-project-form) under 390x480 compressed viewport
+    page.set_viewport_size({"width": 390, "height": 480})
+    page.click('[data-action="open-project-modal"]')
+    page.wait_for_selector('#create-project-form', timeout=5000)
+    page.focus('#project-name-input')
+    page.evaluate("""() => {
+        document.documentElement.dataset.nativeImeOpen = '1';
+        document.documentElement.style.setProperty('--ime-bottom', '364px');
+        window.dispatchEvent(new CustomEvent('localmcp:insets-changed', { detail: { imeBottom: 364 } }));
+    }""")
+    page.wait_for_timeout(220)
+    assert_modal_footer_visible(page, 390, 480, "create-project-keyboard-390x480", "#create-project-form")
+    page.click('.modal-foot [data-action="close-modals"]')
+    page.wait_for_timeout(120)
+
+    # 5. Re-open Create Session under 390x480, fill multiline prompt, and actually click submit -> session creates cleanly!
+    page.click('[data-action="toggle-mobile-quick-add"]')
+    page.wait_for_selector('.mobile-quick-add-popover [data-action="open-create"]', timeout=5000)
+    page.click('.mobile-quick-add-popover [data-action="open-create"]')
+    page.wait_for_selector('#create-session-form', timeout=5000)
+    page.focus('#create-prompt')
+    page.fill('#create-prompt', MULTILINE_PROMPT)
+    page.wait_for_timeout(240)
+    assert_modal_footer_visible(page, 390, 480, "create-submit-ready-390x480")
+    with page.expect_response(lambda r: "/api/ui/sessions/create" in r.url and r.request.method == "POST", timeout=5000) as create_resp:
+        page.click('#create-session-form button[type="submit"]')
+    assert create_resp.value.status == 200, f"Create session API returned {create_resp.value.status}"
+    page.wait_for_function("() => !document.getElementById('create-session-form')", timeout=5000)
+    page.wait_for_selector('#timeline-region .turn-user', timeout=5000)
+
+    assert not errors, f"Console/page errors: {errors}"
+    print("MOBILE_CREATE_MODAL_E2E_OK")
+    browser.close()
+`;
+
+  const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, origin, cookiePair], 95000);
+  if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
+    t.skip("No Chromium/Edge/Chrome browser binary available for Playwright");
+    return;
+  }
+  assert.equal(pyRes.status, 0, `Mobile Create-Session modal E2E failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
+  assert.match(pyRes.stdout, /MOBILE_CREATE_MODAL_E2E_OK/);
+  assert.equal(createdCount, 1);
+  assert.match(String(lastCreatedPayload?.message || ""), /Line 12:/);
+});

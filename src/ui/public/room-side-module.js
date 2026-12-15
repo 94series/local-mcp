@@ -182,19 +182,21 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {} } = {}) {
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals">${icons.close || "×"}</button>
           </div>
-          <form id="room-create-form" class="modal-body">
-            <div class="field-group">
-              <label class="field-label" for="room-create-title">${esc(copy.roomTitleLabel || "Room Name")}</label>
-              <input id="room-create-title" name="title" type="text" class="field-input" required placeholder="${esc(copy.roomTitlePlaceholder || "Release Squad")}" />
+          <form id="room-create-form" class="modal-form">
+            <div class="modal-body">
+              <div class="field-group">
+                <label class="field-label" for="room-create-title">${esc(copy.roomTitleLabel || "Room Name")}</label>
+                <input id="room-create-title" name="title" type="text" class="field-input" required placeholder="${esc(copy.roomTitlePlaceholder || "Release Squad")}" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="room-create-soft">${esc(copy.softLimitLabel || "Soft Arbitration Steps")}</label>
+                <input id="room-create-soft" name="chainSoftLimit" type="number" min="2" max="49" value="10" class="field-input" />
+              </div>
+              <label class="toggle-filter">
+                <input type="checkbox" name="orchestratorOnly" />
+                <span>${esc(copy.orchestratorOnlyLabel || "Orchestrator Only")}</span>
+              </label>
             </div>
-            <div class="field-group">
-              <label class="field-label" for="room-create-soft">${esc(copy.softLimitLabel || "Soft Arbitration Steps")}</label>
-              <input id="room-create-soft" name="chainSoftLimit" type="number" min="2" max="49" value="10" class="field-input" />
-            </div>
-            <label class="toggle-filter">
-              <input type="checkbox" name="orchestratorOnly" />
-              <span>${esc(copy.orchestratorOnlyLabel || "Orchestrator Only")}</span>
-            </label>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>
               <button type="submit" class="btn btn-gold">${esc(copy.createBtn || "Create Room")}</button>
@@ -266,7 +268,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {} } = {}) {
               </div>
               <div class="field-group">
                 <label class="field-label" for="tpl-policy">${esc(copy.templatePolicyLabel || "POLICY.md")}</label>
-                <textarea id="tpl-policy" name="policyMd" rows="2" class="field-input"></textarea>
+                <textarea id="tpl-policy" name="policyMd" rows="2" class="field-input field-textarea"></textarea>
               </div>
               <div class="room-form-grid">
                 <div class="field-group">
@@ -278,11 +280,11 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {} } = {}) {
                   <input id="tpl-role" name="rolePrompt" type="text" class="field-input" />
                 </div>
               </div>
-              <div class="modal-foot">
-                <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>
-                <button type="submit" class="btn btn-gold">${esc(copy.addTemplateBtn || "Save Template")}</button>
-              </div>
             </form>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>
+            <button type="submit" form="room-template-form" class="btn btn-gold">${esc(copy.addTemplateBtn || "Save Template")}</button>
           </div>
         </div>
       </div>
@@ -305,33 +307,35 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {} } = {}) {
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals">${icons.close || "×"}</button>
           </div>
-          <form id="room-bind-member-form" class="modal-body">
-            <div class="field-group">
-              <label class="field-label" for="bind-device">${esc(copy.deviceLabel || "Device")}</label>
-              <select id="bind-device" name="deviceId" class="field-input">
-                ${devices.map((d) => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join("")}
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="bind-session">${esc(copy.sessionLabel || "Live Session")}</label>
-              <select id="bind-session" name="sessionKey" class="field-input">
-                ${sessions
-                  .map((s) => `<option value="${esc(s.id)}">${esc(`[${s.engine}] ${(s.title || s.sessionId || s.id).slice(0, 48)}`)}</option>`)
-                  .join("")}
-              </select>
-            </div>
-            <div class="room-form-grid">
+          <form id="room-bind-member-form" class="modal-form">
+            <div class="modal-body">
               <div class="field-group">
-                <label class="field-label" for="bind-alias">${esc(copy.aliasLabel || "Node Alias")}</label>
-                <input id="bind-alias" name="alias" type="text" class="field-input" required placeholder="worker-1" />
+                <label class="field-label" for="bind-device">${esc(copy.deviceLabel || "Device")}</label>
+                <select id="bind-device" name="deviceId" class="field-input">
+                  ${devices.map((d) => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join("")}
+                </select>
               </div>
               <div class="field-group">
-                <label class="field-label" for="bind-role">${esc(copy.roleLabel || "Role")}</label>
-                <select id="bind-role" name="role" class="field-input">
-                  <option value="worker">${esc(copy.roleWorker || "Worker")}</option>
-                  <option value="master">${esc(copy.roleMaster || "Master")}</option>
-                  <option value="arbiter">${esc(copy.roleArbiter || "Arbiter")}</option>
+                <label class="field-label" for="bind-session">${esc(copy.sessionLabel || "Live Session")}</label>
+                <select id="bind-session" name="sessionKey" class="field-input">
+                  ${sessions
+                    .map((s) => `<option value="${esc(s.id)}">${esc(`[${s.engine}] ${(s.title || s.sessionId || s.id).slice(0, 48)}`)}</option>`)
+                    .join("")}
                 </select>
+              </div>
+              <div class="room-form-grid">
+                <div class="field-group">
+                  <label class="field-label" for="bind-alias">${esc(copy.aliasLabel || "Node Alias")}</label>
+                  <input id="bind-alias" name="alias" type="text" class="field-input" required placeholder="worker-1" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="bind-role">${esc(copy.roleLabel || "Role")}</label>
+                  <select id="bind-role" name="role" class="field-input">
+                    <option value="worker">${esc(copy.roleWorker || "Worker")}</option>
+                    <option value="master">${esc(copy.roleMaster || "Master")}</option>
+                    <option value="arbiter">${esc(copy.roleArbiter || "Arbiter")}</option>
+                  </select>
+                </div>
               </div>
             </div>
             <div class="modal-foot">
@@ -356,31 +360,33 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {} } = {}) {
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals">${icons.close || "×"}</button>
           </div>
-          <form id="room-tpl-member-form" class="modal-body">
-            <div class="field-group">
-              <label class="field-label" for="tpl-member-select">${esc(copy.selectTemplateLabel || "Template")}</label>
-              <select id="tpl-member-select" name="templateId" class="field-input" required>
-                ${templates.map((t) => `<option value="${esc(t.id)}">${esc(`${t.name} (${t.engine})`)}</option>`).join("")}
-              </select>
-            </div>
-            <div class="room-form-grid">
+          <form id="room-tpl-member-form" class="modal-form">
+            <div class="modal-body">
               <div class="field-group">
-                <label class="field-label" for="tpl-member-alias">${esc(copy.aliasLabel || "Node Alias")}</label>
-                <input id="tpl-member-alias" name="alias" type="text" class="field-input" placeholder="reviewer" />
-              </div>
-              <div class="field-group">
-                <label class="field-label" for="tpl-member-role">${esc(copy.roleLabel || "Role")}</label>
-                <select id="tpl-member-role" name="role" class="field-input">
-                  <option value="worker">${esc(copy.roleWorker || "Worker")}</option>
-                  <option value="master">${esc(copy.roleMaster || "Master")}</option>
-                  <option value="arbiter">${esc(copy.roleArbiter || "Arbiter")}</option>
+                <label class="field-label" for="tpl-member-select">${esc(copy.selectTemplateLabel || "Template")}</label>
+                <select id="tpl-member-select" name="templateId" class="field-input" required>
+                  ${templates.map((t) => `<option value="${esc(t.id)}">${esc(`${t.name} (${t.engine})`)}</option>`).join("")}
                 </select>
               </div>
+              <div class="room-form-grid">
+                <div class="field-group">
+                  <label class="field-label" for="tpl-member-alias">${esc(copy.aliasLabel || "Node Alias")}</label>
+                  <input id="tpl-member-alias" name="alias" type="text" class="field-input" placeholder="reviewer" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="tpl-member-role">${esc(copy.roleLabel || "Role")}</label>
+                  <select id="tpl-member-role" name="role" class="field-input">
+                    <option value="worker">${esc(copy.roleWorker || "Worker")}</option>
+                    <option value="master">${esc(copy.roleMaster || "Master")}</option>
+                    <option value="arbiter">${esc(copy.roleArbiter || "Arbiter")}</option>
+                  </select>
+                </div>
+              </div>
+              <label class="toggle-filter">
+                <input type="checkbox" name="instantiateNow" />
+                <span>${esc(copy.instantiateNowLabel || "Start Session Now")}</span>
+              </label>
             </div>
-            <label class="toggle-filter">
-              <input type="checkbox" name="instantiateNow" />
-              <span>${esc(copy.instantiateNowLabel || "Start Session Now")}</span>
-            </label>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>
               <button type="submit" class="btn btn-gold" ${templates.length === 0 ? "disabled" : ""}>${esc(copy.tplConfirmBtn || "Create Node")}</button>
@@ -402,28 +408,30 @@ export function renderRoomModalsMarkup({ state, copy = {}, icons = {} } = {}) {
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals">${icons.close || "×"}</button>
           </div>
-          <form id="room-trigger-form" class="modal-body">
-            <div class="field-group">
-              <label class="field-label" for="trg-name">${esc(copy.triggerNameLabel || "Rule Name")}</label>
-              <input id="trg-name" name="name" type="text" class="field-input" required />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="trg-type">${esc(copy.triggerTypeLabel || "Trigger Source")}</label>
-              <select id="trg-type" name="triggerType" class="field-input">
-                <option value="keyword_regex_slash">${esc(copy.typeKeyword || "Keyword/Slash")}</option>
-                <option value="mention_or_master">${esc(copy.typeMention || "@Mention")}</option>
-                <option value="task_lifecycle">${esc(copy.typeLifecycle || "Lifecycle")}</option>
-                <option value="schedule_probe">${esc(copy.typeSchedule || "Schedule Probe")}</option>
-                <option value="webhook">${esc(copy.typeWebhook || "Webhook")}</option>
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="trg-cond">${esc(copy.triggerConfigLabel || "Match Condition")}</label>
-              <input id="trg-cond" name="condition" type="text" class="field-input" placeholder="/deploy | keyword | git status -s | https://..." />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="trg-target">${esc(copy.triggerTargetLabel || "Target Alias")}</label>
-              <input id="trg-target" name="targetAlias" type="text" class="field-input" placeholder="master" />
+          <form id="room-trigger-form" class="modal-form">
+            <div class="modal-body">
+              <div class="field-group">
+                <label class="field-label" for="trg-name">${esc(copy.triggerNameLabel || "Rule Name")}</label>
+                <input id="trg-name" name="name" type="text" class="field-input" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="trg-type">${esc(copy.triggerTypeLabel || "Trigger Source")}</label>
+                <select id="trg-type" name="triggerType" class="field-input">
+                  <option value="keyword_regex_slash">${esc(copy.typeKeyword || "Keyword/Slash")}</option>
+                  <option value="mention_or_master">${esc(copy.typeMention || "@Mention")}</option>
+                  <option value="task_lifecycle">${esc(copy.typeLifecycle || "Lifecycle")}</option>
+                  <option value="schedule_probe">${esc(copy.typeSchedule || "Schedule Probe")}</option>
+                  <option value="webhook">${esc(copy.typeWebhook || "Webhook")}</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="trg-cond">${esc(copy.triggerConfigLabel || "Match Condition")}</label>
+                <input id="trg-cond" name="condition" type="text" class="field-input" placeholder="/deploy | keyword | git status -s | https://..." />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="trg-target">${esc(copy.triggerTargetLabel || "Target Alias")}</label>
+                <input id="trg-target" name="targetAlias" type="text" class="field-input" placeholder="master" />
+              </div>
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>

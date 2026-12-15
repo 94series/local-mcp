@@ -194,15 +194,35 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            val bottomPad = maxOf(sysBars.bottom, ime.bottom)
-            view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            val imeBottomPx = if (insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > sysBars.bottom) {
+                ime.bottom
+            } else {
+                0
+            }
+            val bottomPad = maxOf(sysBars.bottom, imeBottomPx)
+            if (
+                view.paddingLeft != sysBars.left ||
+                view.paddingTop != sysBars.top ||
+                view.paddingRight != sysBars.right ||
+                view.paddingBottom != bottomPad
+            ) {
+                view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            }
             safeTopDp = 0
             safeLeftDp = 0
             safeRightDp = 0
             safeBottomDp = 0
-            imeBottomDp = ceil(ime.bottom / density).toInt()
+            imeBottomDp = ceil(imeBottomPx / density).toInt()
             injectSafeAreaCssVars()
             WindowInsetsCompat.CONSUMED
+        }
+
+        webView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((bottom - top) != (oldBottom - oldTop) || (right - left) != (oldRight - oldLeft)) {
+                if (hasLoadedInitialPage) {
+                    injectSafeAreaCssVars()
+                }
+            }
         }
 
         registerBackStackHandler()
@@ -232,6 +252,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
     override fun onResume() {
         super.onResume()
+        if (::rootContainer.isInitialized) {
+            ViewCompat.requestApplyInsets(rootContainer)
+        }
         appUpdater.onActivityResumed(this)
         if (wasPaused && hasLoadedInitialPage) {
             wasPaused = false
@@ -514,17 +537,20 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     }
 
     private fun injectSafeAreaCssVars() {
+        val imeOpen = if (imeBottomDp > 0) "1" else "0"
         val js = """
             (function(){
               var r=document.documentElement;
               if(!r||!r.style)return;
               r.classList.add('is-native-insets');
+              r.dataset.nativeImeOpen='$imeOpen';
               r.style.setProperty('--safe-top','${safeTopDp}px');
               r.style.setProperty('--safe-bottom','${safeBottomDp}px');
               r.style.setProperty('--safe-left','${safeLeftDp}px');
               r.style.setProperty('--safe-right','${safeRightDp}px');
               r.style.setProperty('--ime-bottom','${imeBottomDp}px');
               if(window.scrollY!==0||window.scrollX!==0){try{window.scrollTo(0,0);}catch(e){}}
+              try{window.dispatchEvent(new CustomEvent('localmcp:insets-changed',{detail:{imeBottom:${imeBottomDp}}}));}catch(e){}
             })();
         """.trimIndent()
         webView.post {

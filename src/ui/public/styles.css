@@ -632,6 +632,19 @@ button {
   transition: border-color 110ms linear;
 }
 
+.field-textarea {
+  display: block;
+  box-sizing: border-box;
+  min-height: 88px;
+  max-height: 168px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  scroll-padding-block: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  resize: vertical;
+}
+
 .field-input:focus,
 .field-select:focus,
 .field-textarea:focus {
@@ -5197,7 +5210,8 @@ html:not(.dark) .wb-image-checker {
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
-  max-height: 88dvh;
+  max-height: min(88dvh, calc(var(--app-vh, 100dvh) - 32px));
+  overflow: hidden;
   overscroll-behavior: contain;
 }
 
@@ -5207,6 +5221,15 @@ html:not(.dark) .wb-image-checker {
 
 .perms-modal-card {
   height: 540px;
+}
+
+.modal-card > form,
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .modal-head {
@@ -5257,9 +5280,18 @@ html:not(.dark) .wb-image-checker {
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.modal-body:not(.lightbox-modal-body) > * {
+  flex-shrink: 0;
+}
+
+.modal-body:last-child {
+  padding-bottom: calc(16px + var(--safe-area-bottom));
 }
 
 .field-group {
@@ -5277,7 +5309,9 @@ html:not(.dark) .wb-image-checker {
 .modal-foot {
   padding: 12px 16px calc(12px + var(--safe-area-bottom));
   border-top: 1px solid var(--border);
+  background: var(--card);
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 10px;
   flex-shrink: 0;
@@ -6141,6 +6175,13 @@ html:not(.dark) .wb-image-checker {
     font-size: 16px;
   }
 
+  .field-textarea {
+    min-height: 88px;
+    max-height: min(160px, calc(var(--app-vh, 100dvh) * 0.28));
+    line-height: 24px;
+    resize: none;
+  }
+
   .wb-code-editor {
     --wb-code-font-size: 16px;
     --wb-code-line-height: 24px;
@@ -6282,16 +6323,32 @@ html:not(.dark) .wb-image-checker {
 
   /* Bottom-sheet modals on Phone for thumb reach */
   .modal-backdrop {
+    top: var(--app-vtop, 0px);
+    left: 0;
+    right: 0;
+    bottom: auto;
+    height: var(--app-vh, 100dvh);
     align-items: flex-end;
-    padding: 0;
+    padding: calc(12px + var(--safe-area-top)) 0 0;
   }
 
   .modal-card {
+    width: 100%;
     max-width: 100%;
-    max-height: 90dvh;
+    max-height: min(90dvh, 100%);
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
+  }
+
+  .create-modal-card,
+  .peer-modal-card,
+  .share-modal-card {
+    height: auto;
+  }
+
+  .perms-modal-card {
+    height: min(540px, 100%);
   }
 
   .modal-head-left {
@@ -6304,9 +6361,39 @@ html:not(.dark) .wb-image-checker {
     width: 100%;
   }
 
+  .modal-foot {
+    padding: 10px 16px calc(14px + var(--safe-area-bottom));
+  }
+
   .modal-foot .btn {
     height: 38px;
     padding: 0 14px;
+  }
+
+  html.is-mobile-keyboard-open .modal-backdrop {
+    padding-top: calc(8px + var(--safe-area-top));
+  }
+
+  html.is-mobile-keyboard-open .modal-card {
+    max-height: 100%;
+  }
+
+  html.is-mobile-keyboard-open .modal-head {
+    padding: 8px 16px;
+  }
+
+  html.is-mobile-keyboard-open .modal-body {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  html.is-mobile-keyboard-open .modal-foot {
+    padding: 8px 16px calc(10px + var(--safe-area-bottom));
+  }
+
+  html.is-mobile-keyboard-open .field-textarea {
+    min-height: 68px;
+    max-height: min(116px, calc(var(--app-vh, 100dvh) * 0.25));
   }
 
   .lang-seg-btn {
@@ -6371,19 +6458,51 @@ html:not(.dark) .wb-image-checker {
     padding: 0 8px;
   }
 
-  .modal-card {
-    max-height: 94dvh;
+  .modal-backdrop {
+    top: var(--app-vtop, 0px);
+    left: 0;
+    right: 0;
+    bottom: auto;
+    height: var(--app-vh, 100dvh);
+    padding: calc(8px + var(--safe-area-top)) 16px 8px;
   }
 
-  .modal-head,
-  .modal-foot {
+  .modal-card {
+    max-height: 100%;
+  }
+
+  .create-modal-card,
+  .perms-modal-card,
+  .quota-modal-card,
+  .peer-modal-card,
+  .share-modal-card,
+  .room-modal-wide {
+    height: auto;
+  }
+
+  .modal-head {
     padding-top: 8px;
     padding-bottom: 8px;
   }
 
+  .modal-foot {
+    padding-top: 8px;
+    padding-bottom: calc(8px + var(--safe-area-bottom));
+  }
+
   .modal-body {
-    padding: 12px 14px;
+    padding: 10px 14px;
     gap: 10px;
+  }
+
+  .modal-body:last-child {
+    padding-bottom: calc(10px + var(--safe-area-bottom));
+  }
+
+  .field-textarea {
+    min-height: 68px;
+    max-height: min(116px, calc(var(--app-vh, 100dvh) * 0.25));
+    resize: none;
   }
 }
 
@@ -6396,6 +6515,14 @@ html:not(.dark) .wb-image-checker {
 
   .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail) > .topbar {
     display: none !important;
+  }
+
+  .modal-backdrop {
+    padding: calc(8px + var(--safe-area-top)) 0 0;
+  }
+
+  .modal-foot {
+    padding: 8px 16px calc(10px + var(--safe-area-bottom));
   }
 }
 
@@ -7918,16 +8045,28 @@ html:not(.dark) .wb-image-checker {
     max-width: min(176px, 52vw);
   }
   .modal-backdrop.is-quota-backdrop {
+    top: var(--app-vtop, 0px);
+    left: 0;
+    right: 0;
+    bottom: auto;
+    height: var(--app-vh, 100dvh);
     align-items: flex-end;
-    padding: 0;
+    padding: calc(12px + var(--safe-area-top)) 0 0;
   }
   .modal-card.quota-modal-card {
     max-width: 100vw;
     width: 100%;
-    max-height: 86dvh;
+    height: auto;
+    max-height: min(86dvh, 100%);
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
+  }
+  html.is-mobile-keyboard-open .modal-backdrop.is-quota-backdrop {
+    padding-top: calc(8px + var(--safe-area-top));
+  }
+  html.is-mobile-keyboard-open .modal-card.quota-modal-card {
+    max-height: 100%;
   }
   .quota-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -8953,6 +9092,10 @@ html:not(.dark) .wb-image-checker {
   padding: 12px;
 }
 
+.lightbox-modal-body:last-child {
+  padding-bottom: calc(12px + var(--safe-area-bottom));
+}
+
 .lightbox-img {
   display: block;
   max-width: 100%;
@@ -9971,7 +10114,7 @@ html:not(.dark) .wb-image-checker {
 
 .room-modal-card {
   width: min(520px, calc(100vw - 24px));
-  max-height: calc(100dvh - 32px);
+  max-height: min(88dvh, calc(var(--app-vh, 100dvh) - 32px));
   overflow: hidden;
   border-radius: 3px;
 }
@@ -9979,6 +10122,36 @@ html:not(.dark) .wb-image-checker {
 .room-modal-wide {
   width: min(680px, calc(100vw - 24px));
   height: 620px;
+}
+
+@media (max-width: 639px) {
+  .modal-card.room-modal-card {
+    width: 100%;
+    max-width: 100%;
+    max-height: min(90dvh, 100%);
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+
+  .modal-card.room-modal-wide {
+    height: auto;
+  }
+
+  html.is-mobile-keyboard-open .modal-card.room-modal-card {
+    max-height: 100%;
+  }
+}
+
+@media (max-height: 540px) {
+  .modal-card.room-modal-card {
+    max-height: 100%;
+  }
+
+  .modal-card.room-modal-wide {
+    height: auto;
+  }
 }
 
 .room-form-grid {
