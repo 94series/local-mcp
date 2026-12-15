@@ -30,26 +30,6 @@ export function renderRoomScopeBarMarkup({ scope = "all", roomCount = 0, copy = 
           )
           .join("")}
       </div>
-      ${
-        scope === "groups"
-          ? `<div class="room-scope-actions">
-              <button
-                type="button"
-                class="btn btn-compact room-scope-act-btn"
-                data-action="room-open-create-modal"
-                title="${esc(c.createRoomTitle || "New Collab Room")}"
-                aria-label="${esc(c.createRoomTitle || "New Collab Room")}"
-              >${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
-              <button
-                type="button"
-                class="btn btn-ghost btn-compact room-scope-act-btn"
-                data-action="room-open-templates-modal"
-                title="${esc(c.templatesTitle || "Bot Templates")}"
-                aria-label="${esc(c.templatesTitle || "Bot Templates")}"
-              >${icons.layers || ""}<span>${esc(c.templatesBtn || "Templates")}</span></button>
-            </div>`
-          : `<div class="room-scope-actions is-placeholder" aria-hidden="true"></div>`
-      }
     </div>
   `;
 }
@@ -116,6 +96,7 @@ export function renderRoomsListSectionMarkup({
   icons = {},
 } = {}) {
   if (scope === "direct") return "";
+  const c = copy || {};
   const q = String(searchQuery || "").trim().toLowerCase();
   const filtered = (Array.isArray(rooms) ? rooms : []).filter((r) => {
     if (!q) return true;
@@ -123,13 +104,34 @@ export function renderRoomsListSectionMarkup({
     return hay.includes(q);
   });
 
+  const groupActionsHtml =
+    scope === "groups"
+      ? `<div class="room-scope-actions">
+          <button
+            type="button"
+            class="btn btn-compact room-scope-act-btn"
+            data-action="room-open-create-modal"
+            title="${esc(c.createRoomTitle || "New Collab Room")}"
+            aria-label="${esc(c.createRoomTitle || "New Collab Room")}"
+          >${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-compact room-scope-act-btn"
+            data-action="room-open-templates-modal"
+            title="${esc(c.templatesTitle || "Bot Templates")}"
+            aria-label="${esc(c.templatesTitle || "Bot Templates")}"
+          >${icons.layers || ""}<span>${esc(c.templatesBtn || "Templates")}</span></button>
+        </div>`
+      : "";
+
   if (scope === "groups" && filtered.length === 0) {
     return `
+      ${groupActionsHtml}
       <div class="empty-state room-empty-state">
-        <div class="empty-title">${esc(copy.emptyRoomsTitle || "No rooms yet")}</div>
+        <div class="empty-title">${esc(c.emptyRoomsTitle || "No rooms yet")}</div>
         <button type="button" class="btn btn-gold" style="margin-top:8px" data-action="room-open-create-modal">
           ${icons.plus || "+"}
-          <span>${esc(copy.createRoomTitle || "New Collab Room")}</span>
+          <span>${esc(c.createRoomTitle || "New Collab Room")}</span>
         </button>
       </div>
     `;
@@ -138,15 +140,16 @@ export function renderRoomsListSectionMarkup({
   if (filtered.length === 0) return "";
 
   return `
+    ${groupActionsHtml}
     <div class="room-list-section" data-room-section="1">
       ${
         scope === "all"
           ? `<div class="room-section-head">
-              <span class="room-section-tag">[ ${esc(copy.roomsSectionTag || "Collab Rooms")} · ${filtered.length} ]</span>
+              <span class="room-section-tag">[ ${esc(c.roomsSectionTag || "Collab Rooms")} · ${filtered.length} ]</span>
             </div>`
           : ""
       }
-      ${filtered.map((r) => renderRoomItemMarkup(r, { activeRoomId, formatRelativeTime, copy })).join("")}
+      ${filtered.map((r) => renderRoomItemMarkup(r, { activeRoomId, formatRelativeTime, copy: c })).join("")}
     </div>
   `;
 }

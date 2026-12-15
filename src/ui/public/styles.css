@@ -9674,10 +9674,8 @@ html:not(.dark) .wb-image-checker {
   gap: 6px;
 }
 
-.room-scope-actions.is-placeholder {
-  height: 32px;
-  visibility: hidden;
-  pointer-events: none;
+.session-list .room-scope-actions {
+  margin-bottom: 8px;
 }
 
 .room-scope-act-btn {
