@@ -61,7 +61,7 @@
 
 | 上游项目 | 许可证 | 参考内容说明 |
 | :--- | :--- | :--- |
-| **`getpaseo/paseo`** | `Apache-2.0` | ACP 智能体扩展注册表目录（40+ 标准 ACP CLI 参数与环境变量约定）、Codex/OpenCode/Pi 持久双向 RPC/SSE 交互模型及 `/handoff`、`/advisor`、`/committee` 协作预设规范 |
+| **`getpaseo/paseo`** | `Apache-2.0` | ACP 智能体扩展注册表目录参考（本仓库现已扩展至 50 款标准 ACP CLI、全量外壳层引擎 67+ 款）、Codex/OpenCode/Pi 持久双向 RPC/SSE 交互模型及 `/handoff`、`/advisor`、`/committee` 协作预设规范 |
 
 ---
 

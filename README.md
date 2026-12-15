@@ -112,7 +112,7 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 ## Core Capabilities
 
 ### Multi-Engine Cross-Session Orchestration
-Unifies discovery, scheduling, and collaboration across local AI coding sessions—including **Antigravity**, **Codex**, **Claude Code**, **ZCode**, **OpenCode**, **DSH**, and **WorkBuddy**—in a single control plane.
+Unifies discovery, scheduling, and collaboration across **67+** local outer-shell AI engines—including **Antigravity**, **Codex**, **Claude Code**, **ZCode**, **OpenCode**, **DSH**, **WorkBuddy**, **CodeBuddy**, **Cursor / Grok Build**, **MiniMax Design**, **Claw** derivative shells, and **50** standard ACP CLIs (plus dynamic heuristic discovery)—in a single control plane.
 - **Cross-Session Dispatch & Receipts**: Delegate tasks across engines and workspaces (`agent_dispatch`), track progress, and collect structured results (`agent_result` / `agent_notify`) without switching windows.
 - **Global Quota & Readiness**: Observe engine availability, auth status, and live quota usage across connected engines at a glance.
 

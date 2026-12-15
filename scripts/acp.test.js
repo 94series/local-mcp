@@ -1284,8 +1284,8 @@ test("AgentHub /ui sessions/send preserves transport='acp' across cold uiDb wait
   assert.equal(hub.store.getTask(busySendJson.task.taskId).status, "completed");
 });
 
-test("Paseo ACP catalog expansion covers 47+ agents with aliases, env propagation, and trilingual install hints", async (t) => {
-  assert.ok(ACP_AGENT_CATALOG.length >= 47, `Expected >=47 ACP agents, got ${ACP_AGENT_CATALOG.length}`);
+test("ACP catalog covers 50+ standard agents (part of 67+ outer-shell engines) with aliases, env propagation, and trilingual install hints", async (t) => {
+  assert.ok(ACP_AGENT_CATALOG.length >= 50, `Expected >=50 ACP agents, got ${ACP_AGENT_CATALOG.length}`);
   const aliasMap = getAcpAgentAliasMap();
   assert.equal(aliasMap.get("trae"), "traecli");
   assert.equal(aliasMap.get("droid"), "factory-droid");

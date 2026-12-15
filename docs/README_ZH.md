@@ -112,7 +112,7 @@
 ## 核心能力
 
 ### 多引擎跨会话编排
-统一纳管本机 **Antigravity**、**Codex**、**Claude Code**、**ZCode**、**OpenCode**、**DSH**、**WorkBuddy** 等多引擎会话，在同一控制面完成发现、调度与协作。
+统一纳管本机 **67+** 款外壳层 AI 引擎会话（覆盖 **Antigravity**、**Codex**、**Claude Code**、**ZCode**、**OpenCode**、**DSH**、**WorkBuddy**、**CodeBuddy**、**Cursor / Grok Build**、**MiniMax Design** 等宿主内嵌与 **Claw** 衍生壳及 **50** 款标准 ACP CLI，并支持启发式动态发现），在同一控制面完成发现、调度与协作。
 - **跨会话派活与结果回执**：通过 `agent_dispatch` 向不同引擎或工作区指派任务，并由 `agent_result` / `agent_notify` 回收结构化结果与状态通知。
 - **全局额度与可用性观测**：集中呈现各引擎的就绪状态、鉴权健康度与实时配额消耗，跨工具协同更从容。
 

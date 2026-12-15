@@ -25,7 +25,7 @@
 ### 1.1 代码模块职责
 
 - `src/server.js`、`src/tools/` 与 `src/core/`：无状态 MCP 服务端入口，按运行平台与权限动态暴露最多 30 个受控本地工具（涵盖系统状态与代码诊断、文件读写补丁与传输、Windows 原生 Everything IPC / macOS Spotlight `mdfind` 毫秒检索 `search_files`、受控终端执行、免 SSH 复用当前隧道的端口透出与反向预览 `expose_port`、信息自检统计与无损重载 `localmcp_info`、内置 Cua 无焦点桌面无障碍操控与键鼠兜底、跨会话多智能体协同 `agent_*`），支持权限与 `GUIDE.md` 热重载、最多 10 个常用技能置顶、多语种内置技能包（`localmcp-mesh`、`localmcp-calendar`）注入、审计日志轮转，以及同端口挂载的在线远程工作台路由（`/remote/chat` 与 `/api/ui/*`）。
-- `src/agents/`：本地多引擎智能体在线探测、可用性诊断（`availability.js`）、活会话与无头守护收件箱直推唤醒及异步任务回执中枢（覆盖 Antigravity、Codex、Claude Code、DSH、OpenCode、Gemini CLI、WorkBuddy、Cursor、Windsurf、ZCode）。
+- `src/agents/`：本地多引擎智能体在线探测、可用性诊断（`availability.js`）、活会话与无头守护收件箱直推唤醒及异步任务回执中枢（覆盖 67+ 外壳层引擎：核心原生引擎、50 款标准 ACP 目录、生态发现与 Claw 衍生壳、MiniMax Design 等宿主内嵌运行时及启发式动态发现）。
 - `src/ui/`：在线远程工作台与双端共用文案模块：
   - `src/ui/copy.js`：桌面端与网页端共用的唯一定稿多语言词条源（`zh` / `en` / `ja` 及 `auto` 系统语言解析与多语种更新说明匹配）。
   - `src/ui/qr.js`：纯算法零依赖二维码 SVG 与终端半块字符渲染器。

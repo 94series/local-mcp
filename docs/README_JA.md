@@ -112,7 +112,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 ## コア機能
 
 ### マルチエンジン・クロスセッション協調
-**Antigravity**、**Codex**、**Claude Code**、**ZCode**、**OpenCode**、**DSH**、**WorkBuddy** などローカルの多様な AI コーディングセッションを単一コントロールプレーンで統合検出・制御します。
+**Antigravity**、**Codex**、**Claude Code**、**ZCode**、**OpenCode**、**DSH**、**WorkBuddy**、**CodeBuddy**、**Cursor / Grok Build**、**MiniMax Design**（ホスト内蔵シェル）、**Claw** 派生シェルおよび **50** 種の標準 ACP CLI（＋動的ヒューリスティック検出）を含む **67+** のローカル AI エンジンセッションを単一コントロールプレーンで統合検出・制御します。
 - **セッション間のタスク指示と結果回収**：`agent_dispatch` で別エンジンやワークスペースへ作業を委譲し、`agent_result` / `agent_notify` で構造化された完了結果と通知を受け取れます。
 - **グローバルクォータ＆稼働監視**：各エンジンの利用可否、認証状態、リアルタイムのクォータ残量を一覧で把握できます。
 

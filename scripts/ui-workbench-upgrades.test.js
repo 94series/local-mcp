@@ -1771,7 +1771,7 @@ test("trilingual engines, availability hints, quota labels, reset countdowns, B-
   assert.equal(parsedClaude.usage?.model, "claude-opus-4-6");
 });
 
-test("Workflow presets (/handoff, /advisor, /committee), trilingual 47+ engine names, and composer integration contracts", async (t) => {
+test("Workflow presets (/handoff, /advisor, /committee), trilingual 67+ outer-shell engine names, and composer integration contracts", async (t) => {
   const { buildWorkflowPresetInstruction, parseSlashPresetCommand } = await import("../src/agents/workflow-presets.js");
 
   const pAdv = parseSlashPresetCommand('/advisor --profile "UI Work" /unslop inspect styles');
