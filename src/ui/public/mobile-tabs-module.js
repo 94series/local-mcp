@@ -240,7 +240,23 @@ export function renderMobileContactsTabMarkup({
   const devList = Array.isArray(devices) && devices.length > 0
     ? devices
     : [{ deviceId: activeDeviceId || "local", alias: serverName || "LocalMCP", isSelf: true, online: true }];
-  const availableEngines = (Array.isArray(engines) ? engines : []).filter((e) => e && e.engine);
+  const allEngines = (Array.isArray(engines) ? engines : []).filter((e) => e && e.engine);
+  const installedEngines = allEngines.filter((e) => Boolean(e.available || e.cliReady || e.running));
+  const uninstalledEngines = allEngines.filter((e) => !Boolean(e.available || e.cliReady || e.running));
+
+  const renderEngineRow = (eng, ready) => {
+    const name = engineLabel(eng.engine);
+    return `
+      <button type="button" class="mobile-contact-row${ready ? "" : " is-uninstalled"}" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
+        <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+        <span class="mobile-contact-body">
+          <span class="mobile-contact-title">${esc(name)}</span>
+          <span class="mobile-contact-meta">${esc(eng.engine)}</span>
+        </span>
+        <span class="btn btn-compact${ready ? " btn-gold" : ""}">${esc(c.startDirectBtn || "Chat")}</span>
+      </button>
+    `;
+  };
 
   return `
     <div class="mobile-tab-panel" data-tab-panel="contacts">
@@ -285,18 +301,20 @@ export function renderMobileContactsTabMarkup({
             rooms.length === 0
               ? `<div class="mobile-tab-empty">${esc(c.emptyRoomsTitle || "No rooms yet")}</div>`
               : rooms
-                  .map(
-                    (r) => `
+                  .map((r) => {
+                    const mCount = Number(r.memberCount || 0);
+                    const mText = (c.memberCountLabel || "{n} members").replace("{n}", String(mCount));
+                    return `
                       <button type="button" class="mobile-contact-row" data-action="room-select" data-room-id="${esc(r.id)}">
                         <span class="room-avatar-grid" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
                         <span class="mobile-contact-body">
                           <span class="mobile-contact-title">${esc(r.title || r.id)}</span>
-                          <span class="mobile-contact-meta">${esc(r.telemetryBadge || `[${r.deviceCount || 0} DEV · ${r.memberCount || 0} BOT]`)}</span>
+                          <span class="mobile-contact-meta">${esc(mText)}</span>
                         </span>
                         <span class="btn btn-ghost btn-compact">${esc(c.openRoomBtn || "Open")}</span>
                       </button>
-                    `
-                  )
+                    `;
+                  })
                   .join("")
           }
         </div>
@@ -304,26 +322,25 @@ export function renderMobileContactsTabMarkup({
 
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.contactsBotsTag || "Agent Engines")} · ${availableEngines.length} ]</span>
+          <span class="room-section-tag">[ ${esc(c.contactsBotsTag || "Agent Engines")} · ${installedEngines.length} ]</span>
         </div>
         <div class="mobile-tab-cards">
-          ${availableEngines
-            .map((eng) => {
-              const name = engineLabel(eng.engine);
-              const ready = Boolean(eng.available || eng.cliReady || eng.running);
-              return `
-                <button type="button" class="mobile-contact-row" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
-                  <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
-                  <span class="mobile-contact-body">
-                    <span class="mobile-contact-title">${esc(name)}</span>
-                    <span class="mobile-contact-meta">${esc(eng.engine)}</span>
-                  </span>
-                  <span class="btn btn-compact${ready ? " btn-gold" : ""}">${esc(c.startDirectBtn || "Chat")}</span>
-                </button>
-              `;
-            })
-            .join("")}
+          ${
+            installedEngines.length === 0
+              ? `<div class="mobile-tab-empty">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>`
+              : installedEngines.map((eng) => renderEngineRow(eng, true)).join("")
+          }
         </div>
+        ${
+          uninstalledEngines.length > 0
+            ? `<details class="contacts-uninstalled-details">
+                <summary class="contacts-uninstalled-summary">${esc((c.uninstalledEnginesLabel || "Not installed ({n})").replace("{n}", String(uninstalledEngines.length)))}</summary>
+                <div class="mobile-tab-cards contacts-uninstalled-list">
+                  ${uninstalledEngines.map((eng) => renderEngineRow(eng, false)).join("")}
+                </div>
+              </details>`
+            : ""
+        }
       </section>
 
       <section class="mobile-tab-section">

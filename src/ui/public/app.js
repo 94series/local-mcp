@@ -891,6 +891,8 @@ const state = {
   roomSending: false,
   roomKilling: false,
   roomModal: "",
+  roomRenamingId: "",
+  roomDeleteConfirmId: "",
   returnToRoomId: "",
   showCreateModal: false,
   creating: false,
@@ -9561,6 +9563,24 @@ async function handleLiveServerMessage(msg) {
     typeof msg.type === "string" &&
     (msg.type.startsWith("room_") || msg.type === "bot_templates_updated")
   ) {
+    if (msg.type === "room_deleted" || (msg.type === "room_updated" && msg.action === "deleted")) {
+      const delId = String(msg.roomId || "").trim();
+      if (delId) {
+        state.rooms = (state.rooms || []).filter((r) => r.id !== delId);
+        if (state.activeRoomId === delId) {
+          state.activeRoomId = "";
+          state.activeRoomDetail = null;
+          state.roomRenamingId = "";
+          state.roomDeleteConfirmId = "";
+          state.rightPanelOpen = false;
+          state.mobileDetailOpen = false;
+          render();
+          return;
+        }
+      }
+      void refreshRoomsList({ silent: true });
+      return;
+    }
     void refreshRoomsList({ silent: true });
     if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
       void loadRoomDetailById(state.activeRoomId, { silent: true });
@@ -9767,6 +9787,8 @@ async function selectRoomById(roomId) {
   state.returnToRoomId = "";
   state.roomMasterMenuOpen = false;
   state.roomMentionOpen = false;
+  state.roomRenamingId = "";
+  state.roomDeleteConfirmId = "";
   state.tabletDrawerOpen = false;
   state.mobileDetailOpen = true;
   if (!state.activeRoomDetail || state.activeRoomDetail.room?.id !== cleanId) {
@@ -14126,7 +14148,10 @@ function renderRightPaneMarkup() {
   if (state.activeRoomId && state.activeRoomDetail) {
     return renderRoomRightPaneMarkup({
       detail: state.activeRoomDetail,
-      roomTab: state.roomRightTab,
+      modelsByEngine: state.modelsByEngine,
+      renamingRoomId: state.roomRenamingId,
+      deleteConfirmRoomId: state.roomDeleteConfirmId,
+      engineLabel,
       copy: roomCopy(),
       wbCopy: wbCopy(),
       icons: ICONS,
@@ -16871,7 +16896,7 @@ if (typeof window !== "undefined") {
 
 function renderModalsMarkup() {
   if (state.roomModal) {
-    return renderRoomModalsMarkup({ state, copy: roomCopy(), icons: ICONS });
+    return renderRoomModalsMarkup({ state, copy: roomCopy(), icons: ICONS, engineLabel });
   }
   if (state.showAppInstallModal) {
     const wb = wbCopy();
@@ -18449,9 +18474,9 @@ document.addEventListener("click", async (e) => {
     const mid = actionEl.dataset.memberId || "";
     state.roomMasterMenuOpen = false;
     if (!rid || !mid) return;
-    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members/${encodeURIComponent(mid)}`, {
       method: "PATCH",
-      body: JSON.stringify({ masterMemberId: mid }),
+      body: JSON.stringify({ setMaster: true }),
     });
     if (res.ok) {
       await loadRoomDetailById(rid);
@@ -18522,6 +18547,72 @@ document.addEventListener("click", async (e) => {
   if (action === "room-open-create-modal") {
     state.roomModal = "create-room";
     render();
+    return;
+  }
+
+  if (action === "room-open-add-member-modal") {
+    state.roomModal = "add-member";
+    render();
+    return;
+  }
+
+  if (action === "room-start-rename") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid) return;
+    state.roomRenamingId = rid;
+    patchRightPane();
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("room-rename-input");
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    });
+    return;
+  }
+
+  if (action === "room-cancel-rename") {
+    state.roomRenamingId = "";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-delete-request") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid) return;
+    state.roomDeleteConfirmId = rid;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-delete-cancel") {
+    state.roomDeleteConfirmId = "";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-delete-confirm") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      state.rooms = (state.rooms || []).filter((r) => r.id !== rid);
+      if (state.activeRoomId === rid) {
+        state.activeRoomId = "";
+        state.activeRoomDetail = null;
+      }
+      state.roomRenamingId = "";
+      state.roomDeleteConfirmId = "";
+      state.rightPanelOpen = false;
+      state.mobileDetailOpen = false;
+      pushToast(roomCopy().roomDeletedToast || "Group deleted");
+      render();
+      void refreshRoomsList({ silent: true });
+    } else {
+      pushToast(res.data?.error || "Failed to delete group", true);
+    }
     return;
   }
 
@@ -21011,6 +21102,21 @@ document.addEventListener("change", async (e) => {
     state.projectGitInit = Boolean(e.target.checked);
   } else if (e.target.id === "share-allow-download" && state.shareModal) {
     state.shareModal.allowDownload = Boolean(e.target.checked);
+  } else if (e.target.dataset?.action === "room-change-member-model") {
+    const rid = e.target.dataset.roomId || state.activeRoomId;
+    const mid = e.target.dataset.memberId || "";
+    const model = String(e.target.value || "").trim();
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members/${encodeURIComponent(mid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ model }),
+    });
+    if (res.ok) {
+      pushToast(roomCopy().memberModelUpdatedToast || "Member model updated");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to update model", true);
+    }
   }
 });
 
@@ -21668,14 +21774,50 @@ document.addEventListener("submit", async (e) => {
 
   if (e.target.id === "room-create-form") {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    const title = String(fd.get("title") || "").trim();
-    const chainSoftLimit = Number(fd.get("chainSoftLimit") || 10) || 10;
-    const orchestratorOnly = fd.get("orchestratorOnly") === "on";
-    if (!title) return;
+    const form = e.target;
+    const fd = new FormData(form);
+    const allCheckboxes = Array.from(form.querySelectorAll('input[name="memberKey"]'));
+    const checkedBoxes = allCheckboxes.filter((el) => el.checked);
+    if (allCheckboxes.length > 0 && checkedBoxes.length === 0) {
+      pushToast(roomCopy().selectMembersHint || "Please select at least 1 AI member", true);
+      return;
+    }
+    const usedAliases = new Set();
+    const members = checkedBoxes.map((cb, idx) => {
+      const key = cb.value;
+      const deviceId = cb.dataset.deviceId || "";
+      const deviceLabel = cb.dataset.deviceLabel || "";
+      const engine = cb.dataset.engine || "auto";
+      const engineName = cb.dataset.engineName || engineLabel(engine);
+      const modelSel = Array.from(form.querySelectorAll("select[data-member-model]")).find(
+        (s) => s.dataset.memberModel === key
+      );
+      const model = String(modelSel?.value || "").trim();
+      let alias = engine;
+      let suffix = 2;
+      while (usedAliases.has(alias.toLowerCase())) {
+        alias = `${engine}-${suffix++}`;
+      }
+      usedAliases.add(alias.toLowerCase());
+      return {
+        deviceId,
+        deviceLabel,
+        engine,
+        model,
+        alias,
+        displayName: engineName,
+        role: idx === 0 ? "master" : "worker",
+        setAsMaster: idx === 0,
+      };
+    });
+    let title = String(fd.get("title") || "").trim();
+    if (!title) {
+      const names = members.map((m) => m.displayName || m.engine).filter(Boolean);
+      title = names.length > 0 ? names.slice(0, 3).join(" + ") + (names.length > 3 ? " + ..." : "") : "New Group";
+    }
     const res = await apiFetch("/api/ui/rooms", {
       method: "POST",
-      body: JSON.stringify({ title, chainSoftLimit, orchestratorOnly }),
+      body: JSON.stringify({ title, members }),
     });
     if (res.ok && res.data?.room) {
       state.roomModal = "";
@@ -21684,6 +21826,80 @@ document.addEventListener("submit", async (e) => {
       await selectRoomById(res.data.room.id);
     } else {
       pushToast(res.data?.error || "Failed to create room", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-add-members-form" && state.activeRoomId) {
+    e.preventDefault();
+    const form = e.target;
+    const checkedBoxes = Array.from(form.querySelectorAll('input[name="memberKey"]:checked'));
+    if (checkedBoxes.length === 0) {
+      pushToast(roomCopy().selectMembersHint || "Please select at least 1 AI member", true);
+      return;
+    }
+    const existingAliases = new Set(
+      (state.activeRoomDetail?.members || []).map((m) => String(m.alias || "").toLowerCase())
+    );
+    let addedCount = 0;
+    for (const cb of checkedBoxes) {
+      const key = cb.value;
+      const deviceId = cb.dataset.deviceId || "";
+      const deviceLabel = cb.dataset.deviceLabel || "";
+      const engine = cb.dataset.engine || "auto";
+      const engineName = cb.dataset.engineName || engineLabel(engine);
+      const modelSel = Array.from(form.querySelectorAll("select[data-member-model]")).find(
+        (s) => s.dataset.memberModel === key
+      );
+      const model = String(modelSel?.value || "").trim();
+      let alias = engine;
+      let suffix = 2;
+      while (existingAliases.has(alias.toLowerCase())) {
+        alias = `${engine}-${suffix++}`;
+      }
+      existingAliases.add(alias.toLowerCase());
+      const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
+        method: "POST",
+        body: JSON.stringify({
+          mode: "bind",
+          deviceId,
+          deviceLabel,
+          engine,
+          model,
+          alias,
+          displayName: engineName,
+          role: "worker",
+        }),
+      });
+      if (res.ok) addedCount += 1;
+    }
+    state.roomModal = "";
+    if (addedCount > 0) {
+      pushToast((roomCopy().memberAddedToast || "Added {n} member(s)").replace("{alias}", String(addedCount)));
+      await loadRoomDetailById(state.activeRoomId);
+      render();
+    } else {
+      pushToast("Failed to add members", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-rename-form") {
+    e.preventDefault();
+    const rid = e.target.dataset.roomId || state.activeRoomId;
+    const fd = new FormData(e.target);
+    const title = String(fd.get("title") || "").trim();
+    if (!rid || !title) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    });
+    if (res.ok) {
+      state.roomRenamingId = "";
+      pushToast(roomCopy().roomRenamedToast || "Group renamed");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to rename group", true);
     }
     return;
   }

@@ -41,13 +41,16 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
     : room.status === "tripped" || room.status === "killed"
     ? "error"
     : "ready";
-  const badge = room.telemetryBadge || `[${Number(room.deviceCount || 0)} DEV · ${Number(room.memberCount || 0)} BOT]`;
-  const masterLabel = room.masterAlias ? `@${room.masterAlias}` : copy.masterUnset || "Unset";
+  const memberCount = Number(room.memberCount || 0);
+  const memberText = (copy.memberCountLabel || "{n} members").replace("{n}", String(memberCount));
+  const masterLabel = room.masterAlias ? `@${room.masterAlias}` : "";
   const lastKind = room.lastMessage?.kind || "";
   const preview =
     lastKind === "dispatch" && room.lastMessage?.mentions?.length
       ? `${copy.dispatchedPrefix || "▽ Dispatched to"} ${room.lastMessage.mentions[0]}`
-      : room.lastMessage?.summary || `${copy.masterPrefix || "MASTER"}: ${masterLabel}`;
+      : room.lastMessage?.kind === "kill"
+      ? copy.systemTasksStopped || "All active tasks stopped"
+      : room.lastMessage?.summary || (masterLabel ? `${copy.roleMaster || "Admin"}: ${masterLabel}` : memberText);
 
   return `
     <div
@@ -62,21 +65,23 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
         <div class="list-card-main">
           <div class="session-item-top">
             <span class="session-engine-wrap">
-              <span class="room-fui-badge">${esc(badge)}</span>
-              ${room.orchestratorOnly ? '<span class="worktree-pill">ORCH</span>' : ""}
+              <span class="room-member-pill">${esc(memberText)}</span>
             </span>
             <span class="session-item-top-right">
-              <span class="status-pill status-${esc(st)}">
-                <span class="status-dot"></span>
-                <span>${esc(masterLabel)}</span>
-              </span>
+              ${
+                st === "running"
+                  ? `<span class="status-pill status-running"><span class="status-dot"></span><span>${esc(copy.telemetryLive || "Running")}</span></span>`
+                  : masterLabel
+                  ? `<span class="status-pill status-ready"><span class="status-dot"></span><span>${esc(masterLabel)}</span></span>`
+                  : ""
+              }
             </span>
           </div>
           <div class="session-title" data-full-title="${esc(room.title || room.id)}">${esc(room.title || room.id)}</div>
           <div class="session-preview">${esc(preview)}</div>
           <div class="session-meta-row">
             <span class="session-meta-left">
-              <span class="session-cwd">${esc(room.id)}</span>
+              <span class="session-cwd">${esc(memberText)}</span>
             </span>
             <span class="session-time">${esc(formatRelativeTime(room.updatedAt))}</span>
           </div>

@@ -171,8 +171,12 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
           return true;
         }
         if (req.method === "DELETE") {
-          const deleted = roomService.deleteRoom(roomId);
-          sendJson(res, deleted ? 200 : 404, { ok: deleted });
+          const deleted = await roomService.deleteRoom(roomId);
+          sendJson(
+            res,
+            deleted ? 200 : 404,
+            deleted ? { ok: true, deletedId: roomId } : { ok: false, error: "Room not found." }
+          );
           return true;
         }
       }

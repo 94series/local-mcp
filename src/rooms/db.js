@@ -419,6 +419,7 @@ export function createGroupMeshRepository(db) {
   const stmtGetChain = db.prepare("SELECT * FROM collab_chains WHERE chain_id = ?");
   const stmtListActiveChains = db.prepare("SELECT * FROM collab_chains WHERE room_id = ? AND status IN ('active', 'arbitrating') ORDER BY updated_at DESC");
   const stmtDeleteRoomChains = db.prepare("DELETE FROM collab_chains WHERE room_id = ?");
+  const stmtDeleteRoomQuestions = db.prepare("DELETE FROM pending_questions WHERE room_id = ?");
 
   function listTemplates() {
     return stmtListTemplates.all().map(rowToTemplate);
@@ -623,6 +624,7 @@ export function createGroupMeshRepository(db) {
       stmtDeleteRoomMsgs.run(id);
       stmtDeleteRoomTriggers.run(id);
       stmtDeleteRoomChains.run(id);
+      stmtDeleteRoomQuestions.run(id);
       const res = stmtDeleteRoom.run(id);
       db.exec("COMMIT");
       return Number(res?.changes || 0) > 0;

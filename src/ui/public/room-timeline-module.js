@@ -12,7 +12,6 @@ export function renderRoomHeaderMarkup({
   detail,
   rightPanelOpen = false,
   pcSidebarCollapsed = false,
-  masterMenuOpen = false,
   killing = false,
   copy = {},
   navCopy = {},
@@ -21,55 +20,13 @@ export function renderRoomHeaderMarkup({
 } = {}) {
   const room = detail?.room || {};
   const members = Array.isArray(detail?.members) ? detail.members : [];
-  const master =
-    members.find((m) => m.id === room.masterMemberId) ||
-    members.find((m) => m.role === "master") ||
-    members[0] ||
-    null;
-  const masterAlias = master?.alias || copy.masterUnset || "Unset";
-
-  const masterPopoverHtml = masterMenuOpen
-    ? `
-      <div class="combo-popover room-master-popover" data-combo-popover="room-master">
-        <div class="composer-popover-head">
-          <span class="composer-section-label">${esc(copy.masterMenuTitle || "Switch Room Master")}</span>
-          <button type="button" class="btn btn-icon btn-compact" data-action="room-toggle-master-menu" aria-label="${esc(wbCopy.closePopover || "Close")}">${icons.close || "×"}</button>
-        </div>
-        <div class="room-master-orch-row">
-          <span class="room-master-orch-label">${esc(copy.orchestratorOnlyLabel || "Orchestrator Only")}</span>
-          <button
-            type="button"
-            class="room-switch-btn${room.orchestratorOnly ? " is-on" : ""}"
-            data-action="room-toggle-orchestrator-only"
-            data-room-id="${esc(room.id)}"
-            aria-pressed="${room.orchestratorOnly ? "true" : "false"}"
-          ><span class="room-switch-knob"></span></button>
-        </div>
-        <div class="combo-list room-master-list">
-          ${
-            members.length === 0
-              ? `<div class="combo-empty">${esc(copy.emptyMembers || "No nodes bound")}</div>`
-              : members
-                  .map(
-                    (m) => `
-                      <button
-                        type="button"
-                        class="combo-item${m.id === master?.id ? " is-selected" : ""}"
-                        data-action="room-set-master"
-                        data-room-id="${esc(room.id)}"
-                        data-member-id="${esc(m.id)}"
-                      >
-                        <span class="combo-item-main">@${esc(m.alias)}</span>
-                        <span class="combo-item-meta">${esc(m.engine || "auto")} · ${esc(m.deviceLabel || "")}</span>
-                      </button>
-                    `
-                  )
-                  .join("")
-          }
-        </div>
-      </div>
-    `
-    : "";
+  const hasRunning =
+    members.some((m) => m.status === "running" || m.status === "waiting") ||
+    Boolean(room.activeChain) ||
+    room.status === "running" ||
+    room.status === "arbitrating";
+  const memberCountText = (copy.memberCountLabel || "{n} members").replace("{n}", String(members.length));
+  const infoLabel = copy.groupInfoTitle || copy.tabNodes || "Group Info";
 
   return `
     <div class="detail-header-left">
@@ -85,50 +42,45 @@ export function renderRoomHeaderMarkup({
           ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(navCopy.expandSidebar || "Expand")}">${icons.sidebar || ""}</button>`
           : ""
       }
-      <div class="detail-heading-wrap room-heading-wrap">
+      <button
+        type="button"
+        class="detail-heading-wrap room-heading-wrap room-header-trigger"
+        data-action="toggle-right-panel"
+        title="${esc(infoLabel)}"
+        aria-label="${esc(infoLabel)}"
+      >
         <div class="detail-title-row">
           <h2 class="detail-title">${esc(room.title || room.id)}</h2>
-          <span class="room-fui-badge">${esc(room.telemetryBadge || `[${room.deviceCount || 0} DEV · ${members.length} BOT]`)}</span>
         </div>
         <div class="detail-sub room-header-sub">
-          <div class="room-master-wrap">
-            <button
-              type="button"
-              class="room-master-capsule${masterMenuOpen ? " is-open" : ""}"
-              data-action="room-toggle-master-menu"
-              aria-expanded="${masterMenuOpen ? "true" : "false"}"
-            >
-              <span>[ ${esc(copy.masterPrefix || "MASTER")} // @${esc(masterAlias)} ▾ ]</span>
-            </button>
-            ${masterPopoverHtml}
-          </div>
+          <span class="room-header-members">${esc(memberCountText)}</span>
           ${
             room.activeChain
-              ? `<span class="room-chain-pill">${esc(`STEP ${room.activeChain.stepCount}/${room.activeChain.softLimit}`)}</span>`
+              ? `<span class="room-chain-pill">${esc(`${room.activeChain.stepCount}/${room.activeChain.softLimit}`)}</span>`
               : ""
           }
         </div>
-      </div>
+      </button>
     </div>
     <div class="detail-header-actions room-header-actions">
       <button
         type="button"
-        class="btn btn-icon room-kill-btn"
+        class="btn btn-icon room-kill-btn${hasRunning ? " is-active" : ""}"
         data-action="room-kill"
         data-room-id="${esc(room.id)}"
-        title="${esc(copy.killSwitchLabel || "Room Kill-Switch")}"
-        aria-label="${esc(copy.killSwitchLabel || "Room Kill-Switch")}"
+        title="${esc(copy.killSwitchLabel || "Stop active tasks")}"
+        aria-label="${esc(copy.killSwitchLabel || "Stop active tasks")}"
         ${killing ? "disabled" : ""}
       >${icons.stop || "■"}</button>
       <button
         type="button"
         class="btn btn-icon-mobile edge-action-btn${rightPanelOpen ? " btn-gold" : ""}"
         data-action="toggle-right-panel"
-        title="${esc(rightPanelOpen ? wbCopy.toolsClose || "Close" : copy.tabNodes || "Nodes")}"
-        aria-label="${esc(rightPanelOpen ? wbCopy.toolsClose || "Close" : copy.tabNodes || "Nodes")}"
+        title="${esc(rightPanelOpen ? wbCopy.toolsClose || "Close" : infoLabel)}"
+        aria-label="${esc(rightPanelOpen ? wbCopy.toolsClose || "Close" : infoLabel)}"
       >
         ${icons.panelRight || ""}
-        <span class="btn-label-desktop">${esc(copy.tabNodes || "Nodes & Roles")}</span>
+        <span class="btn-label-desktop">${esc(infoLabel)}</span>
       </button>
     </div>
   `;
@@ -191,16 +143,20 @@ export function renderRoomTimelineMarkup({
       }
 
       if (m.senderKind === "system" || m.senderKind === "trigger" || m.kind === "breaker" || m.kind === "kill") {
+        const rawText = String(m.content || m.summary || "").trim();
+        const isKill = m.kind === "kill" || /\[ROOM KILL-SWITCH\]/i.test(rawText);
+        const humanText = isKill
+          ? copy.systemTasksStopped || "All active tasks stopped"
+          : rawText.replace(/^\[[A-Z0-9_\- ]+\]\s*/i, "").trim() || rawText;
         const tone =
-          m.kind === "breaker" || m.kind === "kill" || m.status === "error" || m.status === "tripped"
+          m.kind === "breaker" || m.status === "error" || m.status === "tripped"
             ? "is-danger"
             : m.kind === "arbitration"
             ? "is-gold"
-            : "is-info";
+            : "is-quiet";
         return `
-          <div class="room-system-strip ${tone}" data-room-seq="${m.seq}">
-            <span class="room-system-badge">[ ${esc(m.senderAlias || m.kind.toUpperCase())} · #${m.seq} ]</span>
-            <span class="room-system-text">${esc(m.content || m.summary || "")}</span>
+          <div class="room-system-pill-row" data-room-seq="${m.seq}">
+            <span class="room-system-pill ${tone}">${esc(humanText)}</span>
           </div>
         `;
       }
@@ -355,7 +311,7 @@ export function renderRoomComposerMarkup({
         id="room-composer-input"
         class="composer-textarea"
         rows="2"
-        placeholder="${esc(copy.composerPlaceholder || "Message Master, or type @node /handoff ...")}"
+        placeholder="${esc(copy.composerPlaceholder || "Message group, or @mention an AI...")}"
       >${esc(draft)}</textarea>
       <div class="composer-bar">
         <button

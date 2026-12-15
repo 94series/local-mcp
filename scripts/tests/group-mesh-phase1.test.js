@@ -636,6 +636,78 @@ test("All 5 local zero-token declarative trigger sources and Room Kill-Switch", 
   assert.equal(roomService.getRoomDetail(room.id).room.status, "killed");
 });
 
+test("deleteRoom stops active tasks, cascades SQLite rows cleanly, emits room_deleted, and member model/setMaster updates work", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "localmcp-gmesh-delete-"));
+  const repoDir = path.join(dir, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  const db = openUiDb(path.join(dir, "rooms.sqlite"));
+  const config = createRuntimeConfig({
+    cwd: repoDir,
+    env: { SECRET_KEY: "gm-del-secret", LOCAL_CONTROL_ROOTS: repoDir, ALLOW_AGENTS: "1" },
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: repoDir,
+    getAllowedRoots: () => [repoDir],
+    resolveAllowedCwd: async (p) => p || repoDir,
+    providers: new Map([
+      ["codex", createMockAgentProvider("codex")],
+      ["claude", createMockAgentProvider("claude")],
+    ]),
+  });
+  const events = [];
+  const roomService = createRoomService({
+    db,
+    config,
+    agentHub: hub,
+    enableScheduleTimer: false,
+    onEvent: (ev) => events.push(ev),
+  });
+  t.after(() => {
+    roomService.close();
+    db.close?.();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const created = roomService.createRoom({
+    title: "Temp Squad",
+    members: [
+      { alias: "lead", engine: "codex", sessionId: "s-lead", role: "master" },
+      { alias: "helper", engine: "claude", sessionId: "s-helper", role: "worker" },
+    ],
+  });
+  const roomId = created.room.id;
+  const helper = created.members.find((m) => m.alias === "helper");
+  assert.ok(helper);
+
+  // Rename room via updateRoom
+  const renamed = roomService.updateRoom(roomId, { title: "Renamed Squad" });
+  assert.equal(renamed.room.title, "Renamed Squad");
+
+  // Update member model & promote to master via setMaster
+  const updatedMember = roomService.updateMember(roomId, helper.id, {
+    model: "claude-sonnet-4",
+    setMaster: true,
+  });
+  assert.equal(updatedMember.model, "claude-sonnet-4");
+  assert.equal(updatedMember.role, "master");
+  assert.equal(roomService.getRoomDetail(roomId).room.masterMemberId, helper.id);
+
+  // Trigger a message so messages & chains exist before deletion
+  await roomService.postHumanMessage(roomId, { content: "Start check before delete" });
+  assert.ok(roomService.getRoomDetail(roomId).messages.length >= 1);
+
+  const deleted = await roomService.deleteRoom(roomId);
+  assert.equal(deleted, true);
+  assert.equal(roomService.getRoomDetail(roomId), null);
+  assert.equal(roomService.listRooms().some((r) => r.id === roomId), false);
+  assert.equal(roomService.listTriggers(roomId).length, 0);
+  assert.ok(events.some((ev) => ev.type === "room_deleted" && ev.roomId === roomId));
+
+  // Deleting again returns false cleanly
+  assert.equal(await roomService.deleteRoom(roomId), false);
+});
+
 test("Tool descriptors stay strictly < 15800 bytes across win32/darwin/linux and localmcp-mesh injects room roster", () => {
   for (const platform of ["win32", "darwin", "linux"]) {
     const registry = createToolRegistry({
@@ -1232,7 +1304,7 @@ with sync_playwright() as p:
     page.click('.room-scope-btn[data-scope="groups"]')
     page.wait_for_selector(f'.room-list-item[data-room-id="{room_id}"]', timeout=5000)
     page.click(f'.room-list-item[data-room-id="{room_id}"]')
-    page.wait_for_selector('.room-master-capsule', timeout=5000)
+    page.wait_for_selector('.room-header-trigger', timeout=5000)
     page.wait_for_selector('.room-kill-btn', timeout=5000)
 
     # Verify 32x32 Kill-Switch geometry (wait for layout settle after async room detail patch)
@@ -1245,22 +1317,18 @@ with sync_playwright() as p:
     kill_box = page.locator('.room-kill-btn').bounding_box()
     assert kill_box and abs(kill_box["width"] - 32) <= 1 and abs(kill_box["height"] - 32) <= 1, f"Kill btn size mismatch: {kill_box}"
 
-    # Verify master hot-switch popover + orchestratorOnly toggle
-    page.click('.room-master-capsule')
-    page.wait_for_selector('.room-master-popover', timeout=3000)
-    inspect_floor(page, "room-master-popover-1440")
-    page.click('[data-action="room-toggle-orchestrator-only"]')
-    page.wait_for_timeout(150)
-    page.click('.room-master-capsule')
-
-    # Verify right-pane Nodes & Roles / Triggers tabs
-    page.wait_for_selector('[data-action="room-set-right-tab"][data-tab="triggers"]', timeout=5000)
-    page.click('[data-action="room-set-right-tab"][data-tab="triggers"]')
+    # Verify TG Group Info right pane: profile, members, collapsible Advanced Rules <details>, and Delete button
+    page.wait_for_selector('.room-info-profile', timeout=5000)
+    page.wait_for_selector('.room-node-card', timeout=5000)
+    page.wait_for_selector('#room-advanced-rules', timeout=5000)
+    assert page.evaluate("() => !document.querySelector('#room-advanced-rules').open"), "Advanced Rules should be collapsed by default"
+    page.click('#room-advanced-rules > summary')
     page.wait_for_selector('.room-trigger-card', timeout=5000)
     assert page.locator('.room-trigger-card').count() >= 2, "Expected 2 pre-seeded trigger cards"
+    page.click('[data-action="room-toggle-orchestrator-only"]')
+    page.wait_for_timeout(150)
     inspect_floor(page, "room-triggers-1440")
-    page.click('[data-action="room-set-right-tab"][data-tab="nodes"]')
-    page.wait_for_selector('.room-node-card', timeout=5000)
+    page.wait_for_selector('.room-delete-btn', timeout=5000)
 
     # Verify @ mention quick chip inserts into composer & send message
     page.click('.room-quick-chip[data-mention="@coder"]')
@@ -1286,7 +1354,7 @@ with sync_playwright() as p:
     assert "Codex" in divider_text, f"Expected Codex in handoff divider, got {divider_text!r}"
 
     page.click('[data-action="room-return-from-drilldown"]')
-    page.wait_for_selector('.room-master-capsule', timeout=8000)
+    page.wait_for_selector('.room-header-trigger', timeout=8000)
 
     # Desktop 1440x900 & 2560x1080 Left Vertical 3-Tab Navigation Rail verification (with 3-column live layout + Me drill-downs)
     for vw, vh in ((1440, 900), (2560, 1080)):

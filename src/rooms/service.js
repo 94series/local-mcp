@@ -231,9 +231,43 @@ export function createRoomService({
     return getRoomDetail(room.id);
   }
 
-  function deleteRoom(roomId) {
-    const ok = repo.deleteRoom(roomId);
-    if (ok) emit({ type: "room_updated", roomId, action: "deleted" });
+  async function deleteRoom(roomId) {
+    const id = String(roomId || "").trim();
+    if (!id) return false;
+    const room = repo.getRoom(id);
+    if (!room) return false;
+    const activeChains = repo.listActiveChains(room.id);
+    for (const ch of activeChains) {
+      repo.updateChain(ch.chainId, { status: "killed", lastVerdict: "DELETED" });
+    }
+    const members = repo.listMembers(room.id);
+    const self = getSelfDeviceInfo();
+    for (const m of members) {
+      const tid = m.currentTaskId;
+      if (tid) {
+        taskBindings.delete(tid);
+        const isRemote = Boolean(m.deviceId && m.deviceId !== self.deviceId && peerGateway);
+        try {
+          if (isRemote) {
+            await peerGateway.callTool(
+              "agent_result",
+              { device: m.deviceId, task_id: tid, action: "cancel", message: "Room deleted" },
+              { kind: "secret-key" }
+            );
+          } else if (agentHub?.getOrUpdateResult) {
+            await agentHub.getOrUpdateResult({ task_id: tid, action: "cancel", message: "Room deleted" });
+          }
+        } catch {}
+      }
+    }
+    for (const [tid, binding] of taskBindings.entries()) {
+      if (binding?.roomId === room.id) taskBindings.delete(tid);
+    }
+    const ok = repo.deleteRoom(room.id);
+    if (ok) {
+      emit({ type: "room_deleted", roomId: room.id });
+      emit({ type: "room_updated", roomId: room.id, action: "deleted" });
+    }
     return ok;
   }
 
@@ -383,7 +417,7 @@ export function createRoomService({
     const member = repo.getMember(memberId);
     if (!member || member.roomId !== room.id) return null;
     const updated = repo.updateMember(member.id, patch);
-    if (patch.role === "master" || patch.setAsMaster) {
+    if (patch.role === "master" || patch.setAsMaster || patch.setMaster) {
       updateRoom(room.id, { masterMemberId: member.id });
     } else {
       emit({ type: "room_updated", roomId: room.id, action: "member_updated", memberId: member.id });
