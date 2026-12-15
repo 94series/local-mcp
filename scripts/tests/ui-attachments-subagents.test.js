@@ -381,3 +381,39 @@ test("trilingual copy and frontend attachment + subagent drawer UI contracts hol
   assert.ok(css.includes(".turn-user-att-chip"));
   assert.ok(css.includes(".subagent-drawer-wrap"));
 });
+
+test("resolveAttachmentUrls extracts valid string URLs from buildMarkdownLocalImageUrl and never produces [object Object]", () => {
+  const appJs = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
+  const absMatch = appJs.match(/function isAbsoluteFsPath\(filePath\) \{[\s\S]*?\n\}/);
+  const buildMatch = appJs.match(/function buildMarkdownLocalImageUrl\(filePath, baseDir = ""\) \{[\s\S]*?\n\}/);
+  const resolveMatch = appJs.match(/function resolveAttachmentUrls\(att, cwd = ""\) \{[\s\S]*?\n\}/);
+  assert.ok(absMatch && buildMatch && resolveMatch, "attachment URL helpers must exist in app.js");
+
+  for (const deferMode of [false, true]) {
+    const resolveFn = new Function(
+      "isMobileContainerEnv",
+      "liveP2p",
+      "resolveApiUrl",
+      `${absMatch[0]}\n${buildMatch[0]}\n${resolveMatch[0]}\nreturn resolveAttachmentUrls;`
+    )(
+      () => deferMode,
+      { isActive: () => deferMode },
+      (p) => (p.startsWith("/") ? `https://demo.example${p}` : p)
+    );
+
+    const relRes = resolveFn({ path: "shots/demo.png", kind: "image" }, "C:/repo");
+    assert.equal(typeof relRes.thumbSrc, "string");
+    assert.equal(typeof relRes.rawSrc, "string");
+    assert.ok(relRes.thumbSrc.includes("/api/ui/workspace/file-raw?"));
+    assert.ok(relRes.thumbSrc.includes("mode=preview"));
+    assert.ok(relRes.rawSrc.includes("/api/ui/workspace/file-raw?"));
+    assert.ok(relRes.rawSrc.includes("mode=raw"));
+    assert.ok(!relRes.thumbSrc.includes("[object Object]"));
+    assert.ok(!relRes.rawSrc.includes("[object Object]"));
+
+    const absRes = resolveFn({ path: "C:/Users/demo/.user_uploaded/shot.png", kind: "image" }, "C:/repo");
+    assert.equal(typeof absRes.thumbSrc, "string");
+    assert.ok(absRes.thumbSrc.includes("/api/ui/workspace/file-raw?"));
+    assert.ok(!absRes.thumbSrc.includes("[object Object]"));
+  }
+});

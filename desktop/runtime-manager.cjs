@@ -3444,6 +3444,7 @@ class RuntimeManager extends EventEmitter {
       launchAtStartup: false,
       silentStartup: false,
       lightweightModeOnClose: true,
+      allowLanAccess: true,
       rotateKeyEachSession: false,
       allowPublicShare: seed.ALLOW_PUBLIC_SHARE !== undefined ? seed.ALLOW_PUBLIC_SHARE === "1" : true,
       persistedSecretKey: seed.SECRET_KEY?.trim() || this.generateShortSecret(),
@@ -3801,6 +3802,7 @@ class RuntimeManager extends EventEmitter {
       "launchAtStartup",
       "silentStartup",
       "lightweightModeOnClose",
+      "allowLanAccess",
       "rotateKeyEachSession",
       "allowPublicShare",
       "communityPromptDismissed",
@@ -4054,11 +4056,15 @@ class RuntimeManager extends EventEmitter {
     if (rest.allowPublicShare !== undefined) {
       rest.allowPublicShare = Boolean(rest.allowPublicShare);
     }
+    if (rest.allowLanAccess !== undefined) {
+      rest.allowLanAccess = Boolean(rest.allowLanAccess);
+    }
 
     const prevPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     const prevChannel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
     const prevAutoUpdate = this.settings.autoUpdate !== false;
     const prevNotifyAgent = this.settings.notifyAgentOnUpdate !== false;
+    const prevAllowLanAccess = this.settings.allowLanAccess !== false;
     this.settings = {
       ...this.settings,
       ...rest,
@@ -4067,6 +4073,7 @@ class RuntimeManager extends EventEmitter {
       allowedRoots: nextRoots,
     };
     this.writeSettingsAtomic(this.settings);
+    const nextAllowLanAccess = this.settings.allowLanAccess !== false;
     const nextPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     const nextChannel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
     const nextAutoUpdate = this.settings.autoUpdate !== false;
@@ -4110,6 +4117,13 @@ class RuntimeManager extends EventEmitter {
     }
 
     if (
+      prevAllowLanAccess !== nextAllowLanAccess &&
+      this.phase === "connected" &&
+      this.sessionPort &&
+      this.sessionSecret
+    ) {
+      void this.reloadBackendInPlace().catch(() => {});
+    } else if (
       (partial.customSecretKey !== undefined || partial.randomizeSecretKey) &&
       this.phase === "connected" &&
       this.sessionPort
@@ -4683,6 +4697,7 @@ class RuntimeManager extends EventEmitter {
         launchAtStartup: Boolean(this.settings.launchAtStartup),
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
+        allowLanAccess: this.settings.allowLanAccess !== false,
         rotateKeyEachSession: Boolean(this.settings.rotateKeyEachSession),
         allowPublicShare: this.settings.allowPublicShare !== false,
         onboardingDismissed: Boolean(this.settings.onboardingDismissed),
@@ -4795,6 +4810,10 @@ class RuntimeManager extends EventEmitter {
     return initialPort;
   }
 
+  getBackendBindHost() {
+    return this.settings.allowLanAccess !== false ? "0.0.0.0" : "127.0.0.1";
+  }
+
   writeSessionEnvFile(port, secret, options = {}) {
     const p = this.settings.permissions;
     const effectiveLocal = this.isSessionLocalMode();
@@ -4812,9 +4831,10 @@ class RuntimeManager extends EventEmitter {
       options.publicMcpUrl ??
         (!effectiveLocal && this.publicOrigin ? `${this.publicOrigin}/mcp` : "")
     ).trim();
+    const bindHost = this.getBackendBindHost();
     const lines = [
       `PORT=${port}`,
-      "HOST=127.0.0.1",
+      `HOST=${bindHost}`,
       "MCP_PATH=/mcp",
       "CONNECTION_MODE=" + (effectiveLocal ? "local" : this.settings.connectionMode),
       ...(this.instanceId ? [`LOCALMCP_INSTANCE_ID=${this.instanceId}`] : []),
@@ -5259,7 +5279,7 @@ class RuntimeManager extends EventEmitter {
       DOTENV_CONFIG_PATH: this.sessionEnvPath,
       MCP_GUIDE_FILE: this.guidePath,
       PORT: String(port),
-      HOST: "127.0.0.1",
+      HOST: this.getBackendBindHost(),
       MCP_PATH: "/mcp",
       CONNECTION_MODE: this.isSessionLocalMode() ? "local" : this.settings.connectionMode,
       ...(this.instanceId ? { LOCALMCP_INSTANCE_ID: this.instanceId } : {}),

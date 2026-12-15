@@ -5735,6 +5735,13 @@ export default function App() {
                           }
                         />
                       </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.allowLanAccessLabel}</span>
+                        <Switch
+                          checked={state.settings.allowLanAccess !== false}
+                          onCheckedChange={(checked) => updateSetting({ allowLanAccess: checked })}
+                        />
+                      </div>
                       {state.platform === "win32" && (
                         <div className="flex h-12 items-center justify-between gap-3">
                           <span className="text-[14px] text-foreground">{dCopy.settings.defaultShellLabel}</span>
@@ -7379,10 +7386,14 @@ export default function App() {
               )}
           </div>
 
-          <footer className="grid h-7 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-t border-border bg-card px-3.5 font-mono text-[13px] tabular-nums text-muted-foreground">
-            <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
-            <PerfHud resetHint={resolvedLang === "zh" ? "点击重置 1% Low 统计" : resolvedLang === "ja" ? "クリックで 1% Low をリセット" : "Click to reset 1% Low"} />
-            <span className="inline-flex min-w-0 items-center gap-1.5 justify-self-end whitespace-nowrap">
+          <footer className="flex h-7 shrink-0 items-center justify-between gap-3 overflow-hidden border-t border-border bg-card px-3.5 font-mono text-[13px] tabular-nums text-muted-foreground">
+            <div className="flex min-w-0 flex-1 items-center overflow-hidden">
+              <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
+            </div>
+            <div className="flex shrink-0 items-center justify-center">
+              <PerfHud resetHint={resolvedLang === "zh" ? "点击重置 1% Low 统计" : resolvedLang === "ja" ? "クリックで 1% Low をリセット" : "Click to reset 1% Low"} />
+            </div>
+            <span className="inline-flex min-w-0 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
               {(() => {
                 const badge = view !== "about" ? resolveFooterUpdateBadge(state.updateInfo, state.settings, dCopy.nav) : null;
                 if (!badge) return null;

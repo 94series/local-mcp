@@ -13697,9 +13697,15 @@ function resolveAttachmentUrls(att, cwd = "") {
   if (!pathVal) return { thumbSrc: "", rawSrc: "" };
   const encPath = encodeURIComponent(pathVal);
   const encCwd = cwd ? `&cwd=${encodeURIComponent(cwd)}` : "";
-  const preview = buildMarkdownLocalImageUrl(pathVal, cwd) || `/api/ui/workspace/file-raw?path=${encPath}&mode=preview&w=1600${encCwd}`;
-  const raw = `/api/ui/workspace/file-raw?path=${encPath}&mode=raw${encCwd}`;
-  return { thumbSrc: preview, rawSrc: raw };
+  const fallbackPreviewPath = `/api/ui/workspace/file-raw?path=${encPath}&mode=preview&w=1600${encCwd}`;
+  const fallbackRawPath = `/api/ui/workspace/file-raw?path=${encPath}&mode=raw${encCwd}`;
+  const built = buildMarkdownLocalImageUrl(pathVal, cwd);
+  const builtSrc = typeof built === "string" ? built : String(built?.src || "").trim();
+  const builtRawSrc = typeof built === "string" ? "" : String(built?.rawSrc || "").trim();
+  const resolveSafe = (p) => (typeof resolveApiUrl === "function" ? resolveApiUrl(p) : p);
+  const thumbSrc = builtSrc || resolveSafe(fallbackPreviewPath);
+  const rawSrc = builtRawSrc || resolveSafe(fallbackRawPath);
+  return { thumbSrc, rawSrc };
 }
 
 function getAttachmentChipIconAndLabel(kind, wb) {
