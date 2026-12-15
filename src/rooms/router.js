@@ -1,4 +1,21 @@
 export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) {
+  const roomMsgIdempotencyCache = new Map();
+  const ROOM_MSG_IDEMPOTENCY_WINDOW_MS = 5 * 60 * 1000;
+  const ROOM_MSG_IDEMPOTENCY_MAX = 256;
+
+  function pruneRoomIdempotency(nowMs = Date.now()) {
+    for (const [k, entry] of roomMsgIdempotencyCache.entries()) {
+      if (!entry || (!entry.pending && entry.expiresAt <= nowMs)) {
+        roomMsgIdempotencyCache.delete(k);
+      }
+    }
+    while (roomMsgIdempotencyCache.size > ROOM_MSG_IDEMPOTENCY_MAX) {
+      const oldestKey = roomMsgIdempotencyCache.keys().next().value;
+      if (!oldestKey) break;
+      roomMsgIdempotencyCache.delete(oldestKey);
+    }
+  }
+
   return async function handleRoomsRoute(req, res, url, { isAuthenticated = false } = {}) {
     const pathname = url.pathname;
 
@@ -235,6 +252,48 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
       if (messagesMatch && req.method === "POST") {
         const roomId = decodeURIComponent(messagesMatch[1]);
         const body = await readJsonBody(req);
+        const clientMsgId = String(body?.clientMsgId || "").trim().slice(0, 128);
+        if (clientMsgId) {
+          const tsNow = Date.now();
+          pruneRoomIdempotency(tsNow);
+          const dedupKey = `${roomId}::${clientMsgId}`;
+          const existing = roomMsgIdempotencyCache.get(dedupKey);
+          if (existing && (existing.pending || existing.expiresAt > tsNow)) {
+            existing.expiresAt = tsNow + ROOM_MSG_IDEMPOTENCY_WINDOW_MS;
+            if (existing.pending && existing.promise) {
+              const awaited = await existing.promise.catch(() => null);
+              if (awaited) {
+                existing.expiresAt = Date.now() + ROOM_MSG_IDEMPOTENCY_WINDOW_MS;
+                sendJson(res, 200, { ...awaited, deduplicated: true, detail: roomService.getRoomDetail(roomId) });
+                return true;
+              }
+            } else if (existing.result) {
+              sendJson(res, 200, { ...existing.result, deduplicated: true, detail: roomService.getRoomDetail(roomId) });
+              return true;
+            }
+          }
+          const msgPromise = roomService.postHumanMessage(roomId, body || {});
+          roomMsgIdempotencyCache.set(dedupKey, {
+            pending: true,
+            promise: msgPromise,
+            result: null,
+            expiresAt: tsNow + ROOM_MSG_IDEMPOTENCY_WINDOW_MS,
+          });
+          try {
+            const resObj = await msgPromise;
+            roomMsgIdempotencyCache.set(dedupKey, {
+              pending: false,
+              promise: null,
+              result: resObj,
+              expiresAt: Date.now() + ROOM_MSG_IDEMPOTENCY_WINDOW_MS,
+            });
+            sendJson(res, 200, { ...resObj, detail: roomService.getRoomDetail(roomId) });
+          } catch (err) {
+            roomMsgIdempotencyCache.delete(dedupKey);
+            throw err;
+          }
+          return true;
+        }
         const resObj = await roomService.postHumanMessage(roomId, body || {});
         sendJson(res, 200, { ...resObj, detail: roomService.getRoomDetail(roomId) });
         return true;

@@ -57,6 +57,55 @@ export function readActiveMobileDevice() {
   }
 }
 
+export function normalizeMobileEndpointOrigin(rawUrl) {
+  const raw = String(rawUrl || "").trim();
+  if (!raw || !/^https?:\/\/[^/\s]+/i.test(raw)) return "";
+  try {
+    const parsed = new URL(raw);
+    return parsed.origin.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+export function collectMobileEndpointCandidates(device = readActiveMobileDevice()) {
+  if (!device || typeof device !== "object") return [];
+  const seen = new Set();
+  const out = [];
+  const pushOrigin = (candidate) => {
+    const norm = normalizeMobileEndpointOrigin(candidate);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    out.push(norm);
+  };
+  pushOrigin(device.origin);
+  if (Array.isArray(device.lanCandidates)) {
+    for (const lan of device.lanCandidates) {
+      pushOrigin(lan);
+    }
+  }
+  pushOrigin(device.publicUrl);
+  return out;
+}
+
+export function selectMobileDeviceEndpoint(deviceId, preferredOrigin) {
+  const bridge = getNativeBridge();
+  if (!bridge) return false;
+  const cleanId = String(deviceId || "").trim();
+  const cleanOrigin = normalizeMobileEndpointOrigin(preferredOrigin);
+  if (!cleanOrigin) return false;
+  try {
+    if (typeof bridge.selectDevice === "function" && cleanId) {
+      return Boolean(bridge.selectDevice(cleanId, cleanOrigin));
+    }
+    if ("apiBaseUrl" in bridge) {
+      bridge.apiBaseUrl = cleanOrigin;
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function syncMobileTheme(mode, isDark) {
   const bridge = getNativeBridge();
   if (!bridge || typeof bridge.syncTheme !== "function") return;

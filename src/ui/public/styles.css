@@ -1346,6 +1346,7 @@ button {
 }
 
 .detail-header {
+  position: relative;
   height: var(--pane-head-h);
   min-height: var(--pane-head-h);
   padding: 0 var(--edge-x);
@@ -8960,7 +8961,11 @@ html:not(.dark) .wb-image-checker {
 
 .link-rtt-pill {
   height: 26px;
+  width: 192px;
+  min-width: 192px;
+  max-width: 192px;
   padding: 0 8px;
+  box-sizing: border-box;
   border-radius: 2px;
   border: 1px solid var(--border);
   background: transparent;
@@ -8972,11 +8977,21 @@ html:not(.dark) .wb-image-checker {
   line-height: 1;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
   flex-shrink: 0;
   transition: background-color 110ms linear, border-color 110ms linear, color 110ms linear, transform 90ms ease;
+}
+
+.link-rtt-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (hover: hover) {
@@ -9011,20 +9026,38 @@ html:not(.dark) .wb-image-checker {
 
 .net-alert-pill {
   display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  right: var(--edge-x, 12px);
+  width: 128px;
+  min-width: 128px;
+  max-width: 128px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 8px;
+  box-sizing: border-box;
   border-radius: 2px;
   border: 1px solid rgba(209, 56, 56, 0.55);
   background: var(--err-soft);
   color: var(--err);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   font-weight: 500;
   line-height: 1;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   white-space: nowrap;
-  flex-shrink: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 65;
+}
+
+.net-alert-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 959px) {
@@ -9249,6 +9282,10 @@ html:not(.dark) .wb-image-checker {
 .topbar-more-net-metrics strong {
   color: var(--fg);
   font-weight: 500;
+  display: inline-block;
+  min-width: 52px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .topbar-more-divider {
@@ -9405,7 +9442,7 @@ html:not(.dark) .wb-image-checker {
 
 @media (max-width: 767px) {
   .net-alert-pill {
-    height: 36px;
+    height: 28px;
     padding: 0 8px;
   }
 
@@ -11620,6 +11657,7 @@ html:not(.dark) .wb-image-checker {
 .me-net-diag-row strong {
   color: var(--fg);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   min-width: 0;
   overflow: hidden;
@@ -11663,6 +11701,9 @@ html:not(.dark) .wb-image-checker {
 
 .detail-sub .link-rtt-pill {
   height: 22px;
+  width: 192px;
+  min-width: 192px;
+  max-width: 192px;
   padding: 0 6px;
   font-size: 13px;
 }

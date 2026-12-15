@@ -8,12 +8,15 @@ import {
   UPLOAD_CONCURRENCY,
 } from "/assets/composer-attachments.js";
 import {
+  collectMobileEndpointCandidates,
   exportBlobUrlToNative,
   isAndroidMobileShell,
   isEmbeddedAndroidShell,
+  normalizeMobileEndpointOrigin,
   notifyMobileSystem,
   openMobileConnectScreen,
   readActiveMobileDevice,
+  selectMobileDeviceEndpoint,
   syncMobileTheme,
   triggerMobileHapticTick,
 } from "/assets/mobile-bridge.js";
@@ -811,7 +814,9 @@ const state = {
   subagentDraft: "",
   subagentSending: false,
   draftBySession: new Map(),
+  pendingClientMsgBySession: new Map(),
   sending: false,
+  sendingSessionId: "",
   stopping: false,
   filesCwd: "",
   filesSub: "",
@@ -895,7 +900,9 @@ const state = {
   policyDraft: null,
   allRoomsTriggers: new Map(),
   roomDraftById: new Map(),
+  pendingRoomClientMsgById: new Map(),
   roomSending: false,
+  roomSendingId: "",
   roomKilling: false,
   roomModal: "",
   roomPickerActiveDeviceId: "",
@@ -958,6 +965,10 @@ let liveHadConnectedOnce = false;
 let liveReconnectAttempts = 0;
 let liveReconnectTimer = null;
 let liveWatchdogTimer = null;
+let wsHandshakeTimer = null;
+let watchdogProbeInflight = false;
+let sendInflightSeq = 0;
+let roomSendInflightSeq = 0;
 let livePingTimer = null;
 let liveInitialPingTimer = null;
 let graceAlertTimer = null;
@@ -2231,6 +2242,14 @@ const WS_HEARTBEAT_VISIBLE_MS = 25_000;
 const WS_HEARTBEAT_HIDDEN_MS = 60_000;
 const P2P_HEARTBEAT_VISIBLE_MS = 10_000;
 const P2P_HEARTBEAT_HIDDEN_MS = 30_000;
+const WS_HANDSHAKE_TIMEOUT_MS = 5500;
+const ACTIVE_STREAM_SILENCE_MS = 6000;
+const ACTIVE_WATCHDOG_PING_MS = 2000;
+const WATCHDOG_INTERVAL_MS = 2000;
+const HTTP_PING_TIMEOUT_MS = 3500;
+const HTTP_READ_TIMEOUT_MS = 8000;
+const HTTP_WRITE_TIMEOUT_MS = 12_000;
+const HTTP_MEDIA_TIMEOUT_MS = 35_000;
 const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 3500, 5000];
 
 function normalizeP2pRouteType(rawKind) {
@@ -2371,6 +2390,8 @@ function formatDowngradeReason(reason) {
     conn_closed: wb.netReasonDcClosed || "Channel closed",
     handshake_timeout: wb.netReasonHandshakeTimeout || "Handshake timeout",
     verify_ping_timeout: wb.netReasonHandshakeTimeout || "Handshake timeout",
+    p2p_timeout: wb.netReasonPingTimeout || "Ping timeout",
+    p2p_loss_timeout: wb.netReasonPingTimeout || "Ping timeout",
     server_downgraded: wb.netReasonServerDowngraded || "Server fallback",
     route_pref_relay_only: wb.netReasonRelayOnly || "Relay-only mode",
     manual_reconnect: wb.netReasonManualReconnect || "Manual reconnect",
@@ -2782,7 +2803,7 @@ function patchNetworkStatusPill() {
   }
 }
 
-async function measureWsPing(timeoutMs = 3500, { record = true } = {}) {
+async function measureWsPing(timeoutMs = 3500, { record = true, severOnTimeout = false } = {}) {
   const ws = liveWs;
   if (!ws || ws.readyState !== WebSocket.OPEN) return null;
   const pingId = ++wsPingSeq;
@@ -2792,6 +2813,13 @@ async function measureWsPing(timeoutMs = 3500, { record = true } = {}) {
       pendingWsPings.delete(pingId);
       if (liveWs === ws && !document.hidden && ws.readyState === WebSocket.OPEN) {
         try {
+          if (severOnTimeout) {
+            ws.onopen = null;
+            ws.onmessage = null;
+            ws.onerror = null;
+            ws.onclose = null;
+            liveWs = null;
+          }
           ws.close(4000, "ping_timeout");
         } catch {}
       }
@@ -2808,10 +2836,15 @@ async function measureWsPing(timeoutMs = 3500, { record = true } = {}) {
   });
 }
 
-async function measureHttpPing({ record = true } = {}) {
+async function measureHttpPing({ timeoutMs = HTTP_PING_TIMEOUT_MS, record = true, bypassP2p = true } = {}) {
   const t0 = nowPerfMs();
   try {
-    const res = await apiFetch(`/api/ui/ping?t=${Date.now()}`, { trackRtt: false });
+    const res = await apiFetch(`/api/ui/ping?t=${Date.now()}`, {
+      trackRtt: false,
+      timeoutMs,
+      retries: 0,
+      bypassP2p,
+    });
     if (res.ok) {
       const rtt = Math.max(1, Math.round(nowPerfMs() - t0));
       if (record) recordNetworkRtt(rtt);
@@ -2832,7 +2865,7 @@ async function measurePreferredLinkPing(timeoutMs = 3500, { record = true } = {}
   if (liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
     return measureWsPing(timeoutMs, { record });
   }
-  return measureHttpPing({ record });
+  return measureHttpPing({ timeoutMs, record });
 }
 
 async function measureQuietBaselinePing() {
@@ -2954,6 +2987,9 @@ function renderPlatformSvgIcon(platform) {
 }
 
 let mobileRenewedTokenState = { baseUrl: "", bridgeRawToken: "", token: "", expiresAt: 0 };
+let mobileActiveOriginOverride = { deviceId: "", origin: "" };
+let mobileEndpointRacePromise = null;
+let lastMobileEndpointRaceAt = 0;
 
 function getMobileBridge() {
   if (typeof window === "undefined") return null;
@@ -2964,6 +3000,13 @@ function getMobileBridge() {
 function getMobileApiBaseUrl() {
   const bridge = getMobileBridge();
   if (!bridge) return "";
+  if (mobileActiveOriginOverride.origin) {
+    const dev = readActiveMobileDevice();
+    if (!dev || !dev.deviceId || !mobileActiveOriginOverride.deviceId || dev.deviceId === mobileActiveOriginOverride.deviceId) {
+      return mobileActiveOriginOverride.origin;
+    }
+    mobileActiveOriginOverride = { deviceId: "", origin: "" };
+  }
   let raw = "";
   try {
     raw = typeof bridge.getApiBaseUrl === "function" ? bridge.getApiBaseUrl() : bridge.apiBaseUrl;
@@ -3143,24 +3186,268 @@ function handleMobileTokenHeadersFromResponse(res, parsedJson = null) {
   notifyMobileTokenRenewed(renewedToken, expiresAt);
 }
 
+function isLanOrLocalOrigin(originUrl) {
+  try {
+    const host = new URL(originUrl).hostname;
+    return resolveNetworkLinkRoute({ hostname: host }) !== "relay";
+  } catch {
+    return false;
+  }
+}
+
+async function probeSingleMobileEndpoint(originUrl, headers, timeoutMs = 2200) {
+  const cleanOrigin = normalizeMobileEndpointOrigin(originUrl);
+  if (!cleanOrigin) return { origin: "", ok: false, rttMs: Infinity };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => {
+    try { ctl.abort(new Error("endpoint_probe_timeout")); } catch {}
+  }, timeoutMs);
+  const t0 = nowPerfMs();
+  try {
+    const res = await fetch(`${cleanOrigin}/api/ui/ping?t=${Date.now()}`, {
+      method: "GET",
+      credentials: "omit",
+      headers,
+      signal: ctl.signal,
+    });
+    if (res.ok) {
+      return {
+        origin: cleanOrigin,
+        ok: true,
+        rttMs: Math.max(1, Math.round(nowPerfMs() - t0)),
+        isLocalOrLan: isLanOrLocalOrigin(cleanOrigin),
+      };
+    }
+    return { origin: cleanOrigin, ok: false, status: res.status, rttMs: Infinity };
+  } catch {
+    return { origin: cleanOrigin, ok: false, rttMs: Infinity };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeAndSwitchMobileEndpoint({ reason = "auto", force = false } = {}) {
+  if (!isAndroidMobileShell()) return { switched: false, origin: getMobileApiBaseUrl() };
+  const dev = readActiveMobileDevice();
+  if (!dev || !dev.origin) return { switched: false, origin: getMobileApiBaseUrl() };
+  const candidates = collectMobileEndpointCandidates(dev);
+  const currentOrigin = getMobileApiBaseUrl() || normalizeMobileEndpointOrigin(dev.origin);
+  if (candidates.length < 2) return { switched: false, origin: currentOrigin };
+
+  const nowTs = Date.now();
+  if (!force && nowTs - lastMobileEndpointRaceAt < 1500) {
+    return { switched: false, origin: currentOrigin, throttled: true };
+  }
+  if (mobileEndpointRacePromise) return mobileEndpointRacePromise;
+
+  lastMobileEndpointRaceAt = nowTs;
+  mobileEndpointRacePromise = (async () => {
+    try {
+      const headers = buildUnifiedRequestHeaders({}, { includeJsonContentType: false });
+      const results = await new Promise((resolve) => {
+        const collected = [];
+        let settledCount = 0;
+        let finished = false;
+        let graceTimer = null;
+        const finishNow = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(graceTimer);
+          resolve(collected);
+        };
+        for (const cand of candidates) {
+          void probeSingleMobileEndpoint(cand, headers, 2200).then((res) => {
+            collected.push(res);
+            settledCount += 1;
+            if (settledCount >= candidates.length) {
+              finishNow();
+              return;
+            }
+            // Once at least one endpoint responds OK, allow a short 350ms window for faster LAN candidates.
+            if (res.ok && !graceTimer) {
+              graceTimer = setTimeout(finishNow, 350);
+            }
+          });
+        }
+      });
+
+      const okList = results.filter((r) => r.ok);
+      if (okList.length === 0) {
+        return { switched: false, origin: currentOrigin, reason, unreachable: true };
+      }
+      okList.sort((a, b) => {
+        const diff = a.rttMs - b.rttMs;
+        if (Math.abs(diff) <= 15 && a.isLocalOrLan !== b.isLocalOrLan) {
+          return a.isLocalOrLan ? -1 : 1;
+        }
+        return diff;
+      });
+      const best = okList[0];
+      const currentRes = okList.find((r) => r.origin === currentOrigin) || null;
+      const shouldSwitch = Boolean(
+        best.origin &&
+          best.origin !== currentOrigin &&
+          (!currentRes ||
+            best.rttMs + 25 < currentRes.rttMs ||
+            (best.isLocalOrLan && !currentRes.isLocalOrLan && best.rttMs <= currentRes.rttMs + 15))
+      );
+
+      if (!shouldSwitch) {
+        return { switched: false, origin: currentOrigin, bestRttMs: best.rttMs };
+      }
+
+      mobileActiveOriginOverride = { deviceId: dev.deviceId || "", origin: best.origin };
+      bootedMobileOrigin = best.origin;
+      selectMobileDeviceEndpoint(dev.deviceId, best.origin);
+      if (mobileRenewedTokenState.token) {
+        mobileRenewedTokenState.baseUrl = best.origin;
+      }
+      recordNetworkRtt(best.rttMs);
+      if (state.authenticated && !state.booting) {
+        liveReconnectAttempts = 0;
+        wsConsecutiveOpenFailures = 0;
+        wsSupported = true;
+        clearTimeout(liveReconnectTimer);
+        liveReconnectTimer = null;
+        liveP2p.resetRetries();
+        closeActiveSocketsOnly();
+        startLiveTransport();
+        void syncVisibleCockpitState({ reason: "endpoint_switch" });
+      }
+      return { switched: true, origin: best.origin, prevOrigin: currentOrigin, rttMs: best.rttMs };
+    } finally {
+      mobileEndpointRacePromise = null;
+    }
+  })();
+  return mobileEndpointRacePromise;
+}
+
+function resolveRequestTimeoutMs(pathOrUrl, options = {}) {
+  const explicit = options.timeoutMs;
+  if (explicit === 0 || explicit === false) return 0;
+  if (explicit !== undefined && explicit !== null && Number.isFinite(Number(explicit)) && Number(explicit) > 0) {
+    return Number(explicit);
+  }
+  const method = String(options.method || "GET").toUpperCase();
+  let pathname = String(pathOrUrl || "");
+  try {
+    pathname = new URL(resolveApiUrl(pathOrUrl), "http://127.0.0.1").pathname;
+  } catch {}
+  if (/^\/api\/(?:peers\/[^/]+\/)?ui\/ping$/i.test(pathname)) {
+    return HTTP_PING_TIMEOUT_MS;
+  }
+  if (
+    /^\/api\/(?:peers\/[^/]+\/)?ui\/attachments\/upload$/i.test(pathname) ||
+    /^\/api\/(?:peers\/[^/]+\/)?ui\/workspace\/file-raw$/i.test(pathname) ||
+    /^\/api\/(?:peers\/[^/]+\/)?ui\/media\//i.test(pathname) ||
+    pathname === "/api/mobile/update-apk"
+  ) {
+    return HTTP_MEDIA_TIMEOUT_MS;
+  }
+  return method === "GET" || method === "HEAD" ? HTTP_READ_TIMEOUT_MS : HTTP_WRITE_TIMEOUT_MS;
+}
+
+function isTransientNetworkError(err) {
+  if (!err) return false;
+  if (err.name === "TimeoutError" || err.code === "HTTP_TIMEOUT") return true;
+  if (err.name === "TypeError") return true;
+  const msg = String(err.message || "").toLowerCase();
+  return msg.includes("network") || msg.includes("failed to fetch") || msg.includes("timeout");
+}
+
 async function unifiedFetch(pathOrUrl, options = {}) {
-  const { skipDefaultJsonContentType = false, ...restOptions } = options || {};
-  const targetUrl = resolveApiUrl(pathOrUrl);
-  const apiOrigin = resolveApiOrigin();
-  const pageOrigin = typeof window !== "undefined" ? window.location?.origin || "" : "";
-  const isCrossOriginMobile = Boolean(getMobileApiBaseUrl() && apiOrigin && pageOrigin && apiOrigin !== pageOrigin);
-  const credentials = restOptions.credentials ?? (isCrossOriginMobile ? "omit" : "same-origin");
+  const { skipDefaultJsonContentType = false, timeoutMs: _rawTimeoutMs, retries: _rawRetries, bypassP2p: _bp, trackRtt: _tr, ...restOptions } =
+    options || {};
+  const callerSignal = restOptions.signal || null;
+  if (callerSignal?.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+
+  const method = String(restOptions.method || "GET").toUpperCase();
+  const isIdempotentRead = method === "GET" || method === "HEAD";
+  const maxRetries =
+    _rawRetries !== undefined && _rawRetries !== null
+      ? Math.max(0, Number(_rawRetries) || 0)
+      : isIdempotentRead
+      ? 1
+      : 0;
+  const effTimeoutMs = resolveRequestTimeoutMs(pathOrUrl, { ...restOptions, timeoutMs: _rawTimeoutMs });
   const includeJsonContentType = Boolean(
     restOptions.body && typeof restOptions.body === "string" && !skipDefaultJsonContentType
   );
-  const headers = buildUnifiedRequestHeaders(restOptions.headers, { includeJsonContentType });
-  const res = await fetch(targetUrl, {
-    ...restOptions,
-    credentials,
-    headers,
-  });
-  handleMobileTokenHeadersFromResponse(res);
-  return res;
+  const pageOrigin = typeof window !== "undefined" ? window.location?.origin || "" : "";
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (callerSignal?.aborted) {
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    const targetUrl = resolveApiUrl(pathOrUrl);
+    const apiOrigin = resolveApiOrigin();
+    const isCrossOriginMobile = Boolean(getMobileApiBaseUrl() && apiOrigin && pageOrigin && apiOrigin !== pageOrigin);
+    const credentials = restOptions.credentials ?? (isCrossOriginMobile ? "omit" : "same-origin");
+    const headers = buildUnifiedRequestHeaders(restOptions.headers, { includeJsonContentType });
+
+    const attemptCtl = new AbortController();
+    let timedOut = false;
+    let onCallerAbort = null;
+    if (callerSignal && typeof callerSignal.addEventListener === "function") {
+      onCallerAbort = () => {
+        try { attemptCtl.abort(callerSignal.reason); } catch {}
+      };
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+    const timer =
+      effTimeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            try { attemptCtl.abort(new Error(`Request timeout after ${effTimeoutMs}ms`)); } catch {}
+          }, effTimeoutMs)
+        : null;
+
+    try {
+      const res = await fetch(targetUrl, {
+        ...restOptions,
+        signal: attemptCtl.signal,
+        credentials,
+        headers,
+      });
+      handleMobileTokenHeadersFromResponse(res);
+      return res;
+    } catch (err) {
+      if (callerSignal?.aborted) {
+        const abortErr = new Error("Aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      const thrown = timedOut
+        ? Object.assign(new Error(`Request timeout after ${effTimeoutMs}ms`), {
+            name: "TimeoutError",
+            code: "HTTP_TIMEOUT",
+          })
+        : err;
+      if (attempt < maxRetries && isIdempotentRead && isTransientNetworkError(thrown)) {
+        const backoffMs = 160 + Math.floor(Math.random() * 140);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        if (callerSignal?.aborted) {
+          const abortErr = new Error("Aborted");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+        continue;
+      }
+      throw thrown;
+    } finally {
+      clearTimeout(timer);
+      if (callerSignal && onCallerAbort && typeof callerSignal.removeEventListener === "function") {
+        callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    }
+  }
 }
 
 function handleAuthExpired(reason = "unauthorized") {
@@ -3360,16 +3647,20 @@ async function apiFetch(url, options = {}) {
     }
   }
   let res;
+  const httpT0 = nowPerfMs();
   try {
     res = await unifiedFetch(targetUrl, options);
   } catch (err) {
     if (err?.name !== "AbortError") {
       recordNetworkFailure();
+      if (isEmbeddedAndroidShell() && !options.skipEndpointRace) {
+        void probeAndSwitchMobileEndpoint({ reason: "request_failed" });
+      }
     }
     throw err;
   }
   if (options.trackRtt === true) {
-    recordNetworkRtt(nowPerfMs() - t0);
+    recordNetworkRtt(nowPerfMs() - httpT0);
   } else {
     state.netStats.online = true;
     if (state.netStats.consecutiveFailures > 0) {
@@ -5416,6 +5707,12 @@ async function bootstrap() {
       return;
     }
     bootedMobileOrigin = activeMobile.origin;
+    if (collectMobileEndpointCandidates(activeMobile).length >= 2) {
+      const raceRes = await probeAndSwitchMobileEndpoint({ reason: "boot", force: true });
+      if (raceRes?.origin) {
+        bootedMobileOrigin = raceRes.origin;
+      }
+    }
   }
 
   let initialNativeRoute = null;
@@ -6611,6 +6908,10 @@ async function selectSessionById(id) {
     state.sessionListScrollTop = listEl.scrollTop || 0;
   }
   if (prevSelectedId && prevSelectedId !== id) {
+    if (state.sending && state.sendingSessionId && state.sendingSessionId !== id) {
+      state.sending = false;
+      state.sendingSessionId = "";
+    }
     if (detailAbort) {
       try { detailAbort.abort(); } catch {}
       detailAbort = null;
@@ -8578,7 +8879,14 @@ async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
     const prevDetailStatus = state.activeDetail?.status || "";
 
     const forceDetail =
-      reason === "resume" || reason === "sse_reconnect" || reason === "sse_watchdog" || reason === "delta_init";
+      reason === "resume" ||
+      reason === "app_resume" ||
+      reason === "poll" ||
+      reason === "sse_reconnect" ||
+      reason === "sse_watchdog" ||
+      reason === "ws_watchdog" ||
+      reason === "endpoint_switch" ||
+      reason === "delta_init";
     const listPromise = refreshSessionsSlice({ skipPatch: true, background: true });
     let detailChanged = false;
     if (state.selectedId) {
@@ -8773,7 +9081,13 @@ function bindVisibilitySyncEngine() {
       return;
     }
     if (!state.authenticated) return;
+    liveReconnectAttempts = 0;
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
     scheduleLiveHeartbeat();
+    if (isEmbeddedAndroidShell()) {
+      void probeAndSwitchMobileEndpoint({ reason: "visibility_resume" });
+    }
     if (!isLiveTransportOpen()) {
       startLiveTransport();
     } else {
@@ -8790,6 +9104,9 @@ function bindVisibilitySyncEngine() {
     if (now - lastFocusSyncAt < 2000) return;
     lastFocusSyncAt = now;
     if (!isLiveTransportOpen()) {
+      liveReconnectAttempts = 0;
+      clearTimeout(liveReconnectTimer);
+      liveReconnectTimer = null;
       startLiveTransport();
     }
     void syncVisibleCockpitState({ reason: "resume" });
@@ -8799,7 +9116,14 @@ function bindVisibilitySyncEngine() {
     state.netStats.consecutiveFailures = 0;
     if (!state.authenticated) return;
     liveReconnectAttempts = 0;
+    wsConsecutiveOpenFailures = 0;
+    wsSupported = true;
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
     liveP2p.resetRetries();
+    if (isEmbeddedAndroidShell()) {
+      void probeAndSwitchMobileEndpoint({ reason: "online", force: true });
+    }
     if (!isLiveTransportOpen()) {
       state.netStats.showOfflineAlert = false;
       patchNetworkStatusPill();
@@ -8825,15 +9149,60 @@ function bindVisibilitySyncEngine() {
     }
     patchNetworkStatusPill();
   });
+  window.addEventListener("localmcp:network-changed", (ev) => {
+    const detail = ev?.detail && typeof ev.detail === "object" ? ev.detail : {};
+    if (detail.online === false) {
+      state.netStats.online = false;
+      state.netStats.showOfflineAlert = true;
+      if (liveP2p.isActive()) {
+        liveP2p.downgrade("network_lost", { notifyServer: false, scheduleRetry: false });
+      }
+      patchNetworkStatusPill();
+      return;
+    }
+    state.netStats.online = true;
+    state.netStats.consecutiveFailures = 0;
+    if (!state.authenticated || state.booting) return;
+    liveReconnectAttempts = 0;
+    wsConsecutiveOpenFailures = 0;
+    wsSupported = true;
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
+    liveP2p.resetRetries();
+    if (detail.reason === "transport_changed") {
+      if (liveP2p.isActive()) {
+        liveP2p.downgrade("transport_changed", { notifyServer: false, scheduleRetry: true });
+      }
+      closeActiveSocketsOnly();
+      state.netStats.showOfflineAlert = false;
+      patchNetworkStatusPill();
+      startLiveTransport();
+    }
+    if (isEmbeddedAndroidShell()) {
+      void probeAndSwitchMobileEndpoint({ reason: detail.reason || "network_changed", force: true });
+    } else if (!isLiveTransportOpen()) {
+      state.netStats.showOfflineAlert = false;
+      patchNetworkStatusPill();
+      startLiveTransport();
+    }
+    if (!document.hidden) {
+      void syncVisibleCockpitState({ reason: "app_resume" });
+    }
+  });
   window.addEventListener("localmcp:app-resume", () => {
     if (!state.authenticated || state.booting) return;
     state.netStats.online = true;
     state.netStats.consecutiveFailures = 0;
     liveReconnectAttempts = 0;
+    wsConsecutiveOpenFailures = 0;
+    wsSupported = true;
     clearTimeout(liveReconnectTimer);
     liveReconnectTimer = null;
     liveP2p.resetRetries();
     scheduleLiveHeartbeat();
+    if (isEmbeddedAndroidShell()) {
+      void probeAndSwitchMobileEndpoint({ reason: "app_resume", force: true });
+    }
     if (!isLiveTransportOpen()) {
       state.netStats.showOfflineAlert = false;
       patchNetworkStatusPill();
@@ -8841,6 +9210,7 @@ function bindVisibilitySyncEngine() {
     } else {
       void measurePreferredLinkPing(2000, { record: false }).then((rtt) => {
         if (rtt === null && state.authenticated) {
+          closeActiveSocketsOnly();
           startLiveTransport();
         } else if (!liveP2p.isActive() && liveMode === "ws") {
           scheduleWebRtcUpgrade(250);
@@ -8855,8 +9225,18 @@ function bindVisibilitySyncEngine() {
     const netConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     netConn?.addEventListener?.("change", () => {
       if (!state.authenticated || state.netStats.online === false) return;
+      liveReconnectAttempts = 0;
+      wsConsecutiveOpenFailures = 0;
+      wsSupported = true;
+      clearTimeout(liveReconnectTimer);
+      liveReconnectTimer = null;
       liveP2p.resetRetries();
-      if (liveP2p.isActive()) {
+      if (isEmbeddedAndroidShell()) {
+        void probeAndSwitchMobileEndpoint({ reason: "connection_change", force: true });
+      }
+      if (!isLiveTransportOpen()) {
+        startLiveTransport();
+      } else if (liveP2p.isActive()) {
         void liveP2p.measurePing(1500);
       } else if (liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
         scheduleWebRtcUpgrade(700);
@@ -8930,6 +9310,7 @@ if (typeof window !== "undefined") {
   window.__lmcpMobileClient = {
     resolveApiUrl,
     resolveApiOrigin,
+    getMobileApiBaseUrl,
     buildUnifiedRequestHeaders,
     buildWsStreamUrl,
     buildWsProtocols,
@@ -8939,6 +9320,7 @@ if (typeof window !== "undefined") {
     sendWebRtcSignalHttp,
     getMobileAuthToken,
     notifyMobileTokenRenewed,
+    probeAndSwitchMobileEndpoint,
   };
 }
 
@@ -9097,13 +9479,13 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
   const normPrompt = normalizeOptimisticCompareText(cleanPrompt);
   const existingOpts = [...getSessionOptimisticMessages(sid)];
   let optId = "";
-  if (cleanPrompt) {
-    const tailOpt = existingOpts[existingOpts.length - 1];
-    if (tailOpt && tailOpt.status === "sending" && tailOpt.normText === normPrompt) {
-      optId = tailOpt.id;
-      if (sendData?.taskId) tailOpt.taskId = sendData.taskId;
-      if (rawPayload && !tailOpt.rawPayload) tailOpt.rawPayload = rawPayload;
-    } else {
+    if (cleanPrompt) {
+      const tailOpt = existingOpts[existingOpts.length - 1];
+      if (tailOpt && tailOpt.status === "sending" && tailOpt.normText === normPrompt) {
+        optId = tailOpt.id;
+        if (sendData?.taskId) tailOpt.taskId = sendData.taskId;
+        if (rawPayload) tailOpt.rawPayload = rawPayload;
+      } else {
       optId = `opt_${Date.now().toString(36)}_${nextOptimisticMsgSeq++}`;
       existingOpts.push({
         id: optId,
@@ -9356,7 +9738,9 @@ function scheduleLiveReconnect() {
   clearTimeout(liveReconnectTimer);
   if (!state.authenticated) return;
   const stepIdx = Math.min(liveReconnectAttempts, RECONNECT_BACKOFF_STEPS_MS.length - 1);
-  const delay = RECONNECT_BACKOFF_STEPS_MS[stepIdx];
+  const baseDelay = RECONNECT_BACKOFF_STEPS_MS[stepIdx];
+  const jitterRatio = 0.75 + Math.random() * 0.5;
+  const delay = Math.max(200, Math.round(baseDelay * jitterRatio));
   liveReconnectAttempts += 1;
   liveReconnectTimer = setTimeout(() => {
     liveReconnectTimer = null;
@@ -9365,24 +9749,113 @@ function scheduleLiveReconnect() {
   }, delay);
 }
 
+function severZombieTransportAndRecover(reason = "ws_watchdog") {
+  closeActiveSocketsOnly();
+  state.transportState = "reconnecting";
+  armNetworkGraceAlertTimer();
+  patchNetworkStatusPill();
+  liveReconnectAttempts = 0;
+  clearTimeout(liveReconnectTimer);
+  liveReconnectTimer = null;
+  if (isEmbeddedAndroidShell()) {
+    void probeAndSwitchMobileEndpoint({ reason });
+  }
+  startLiveTransport();
+  void syncVisibleCockpitState({ reason });
+}
+
 function startLiveWatchdog() {
   clearInterval(liveWatchdogTimer);
+  watchdogProbeInflight = false;
   liveWatchdogTimer = setInterval(() => {
-    if (!state.authenticated || document.hidden) return;
+    if (!state.authenticated || document.hidden || watchdogProbeInflight) return;
     const silentMs = Date.now() - liveLastMessageAt;
-    if (liveP2p.isActive() && silentMs > 25_000) {
-      void measurePreferredLinkPing(3500, { record: true });
-    } else if (liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN && silentMs > 30_000) {
-      void measureWsPing(3500);
-    } else if (liveMode === "sse" && liveSse && liveSse.readyState === 1 && silentMs > 32_000) {
-      void measureHttpPing().then((rtt) => {
-        if (rtt === null && liveMode === "sse") {
-          startSseFallback();
-          void syncVisibleCockpitState({ reason: "sse_watchdog" });
+    const hasActive = hasAnyActiveSession();
+    const pingTimeoutMs = hasActive ? ACTIVE_WATCHDOG_PING_MS : 3500;
+
+    if (hasActive && silentMs > ACTIVE_STREAM_SILENCE_MS) {
+      watchdogProbeInflight = true;
+      void (async () => {
+        try {
+          if (liveP2p.isActive()) {
+            const p2pPing = await liveP2p.measurePing(pingTimeoutMs);
+            if (p2pPing) {
+              liveLastMessageAt = Date.now();
+              return;
+            }
+            if (!isLiveTransportOpen()) {
+              severZombieTransportAndRecover("ws_watchdog");
+              return;
+            }
+          }
+          if (liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
+            const rtt = await measureWsPing(pingTimeoutMs, { record: true, severOnTimeout: true });
+            if (rtt !== null) {
+              liveLastMessageAt = Date.now();
+              return;
+            }
+            if (state.authenticated) {
+              severZombieTransportAndRecover("ws_watchdog");
+            }
+            return;
+          }
+          if (liveMode === "sse" && liveSse && liveSse.readyState === 1) {
+            const rtt = await measureHttpPing({ timeoutMs: pingTimeoutMs, record: true });
+            if (rtt !== null) {
+              liveLastMessageAt = Date.now();
+              return;
+            }
+            if (liveMode === "sse" && state.authenticated) {
+              closeActiveSocketsOnly();
+              startSseFallback();
+              void syncVisibleCockpitState({ reason: "sse_watchdog" });
+            }
+            return;
+          }
+          if (!isLiveTransportOpen()) {
+            void syncVisibleCockpitState({ reason: "poll" });
+            if (!liveReconnectTimer) {
+              startLiveTransport();
+            }
+          }
+        } finally {
+          watchdogProbeInflight = false;
         }
-      });
+      })();
+      return;
     }
-  }, 10_000);
+
+    if (liveP2p.isActive() && silentMs > 25_000) {
+      watchdogProbeInflight = true;
+      void liveP2p.measurePing(3500).finally(() => {
+        watchdogProbeInflight = false;
+      });
+    } else if (liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN && silentMs > 30_000) {
+      watchdogProbeInflight = true;
+      void measureWsPing(3500, { severOnTimeout: true })
+        .then((rtt) => {
+          if (rtt === null && state.authenticated) {
+            severZombieTransportAndRecover("ws_watchdog");
+          }
+        })
+        .finally(() => {
+          watchdogProbeInflight = false;
+        });
+    } else if (liveMode === "sse" && liveSse && liveSse.readyState === 1 && silentMs > 32_000) {
+      watchdogProbeInflight = true;
+      void measureHttpPing({ timeoutMs: 3500, record: true })
+        .then((rtt) => {
+          if (rtt === null && liveMode === "sse" && state.authenticated) {
+            closeActiveSocketsOnly();
+            startSseFallback();
+            void syncVisibleCockpitState({ reason: "sse_watchdog" });
+          }
+        })
+        .finally(() => {
+          watchdogProbeInflight = false;
+        });
+    }
+  }, WATCHDOG_INTERVAL_MS);
 }
 
 function syncLiveSubscription({ forceCatchup = false } = {}) {
@@ -9796,6 +10269,10 @@ async function loadRoomDetailById(roomId, { silent = false } = {}) {
 async function selectRoomById(roomId) {
   const cleanId = String(roomId || "").trim();
   if (!cleanId) return;
+  if (state.roomSending && state.roomSendingId && state.roomSendingId !== cleanId) {
+    state.roomSending = false;
+    state.roomSendingId = "";
+  }
   state.activeRoomId = cleanId;
   state.selectedId = "";
   state.activeDetail = null;
@@ -9844,6 +10321,8 @@ function insertRoomMentionToken(token) {
 }
 
 function closeActiveSocketsOnly() {
+  clearTimeout(wsHandshakeTimer);
+  wsHandshakeTimer = null;
   clearPendingWsPings();
   clearTimeout(liveWebRtcUpgradeTimer);
   liveWebRtcUpgradeTimer = null;
@@ -9901,8 +10380,57 @@ function connectWebSocket() {
       : new WebSocket(buildWsStreamUrl());
     liveWs = ws;
 
+    const handleWsDown = () => {
+      if (liveWs !== ws) return;
+      clearTimeout(wsHandshakeTimer);
+      wsHandshakeTimer = null;
+      liveWs = null;
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      } catch {}
+      clearTimeout(liveWebRtcUpgradeTimer);
+      liveWebRtcUpgradeTimer = null;
+      liveP2p.downgrade("ws_down", { notifyServer: false, scheduleRetry: false });
+      clearPendingWsPings();
+      clearTimeout(livePingTimer);
+      livePingTimer = null;
+
+      if (!openedThisAttempt && !wsEverOpened) {
+        wsSupported = false;
+        startSseFallback();
+        return;
+      }
+
+      if (!openedThisAttempt) {
+        wsConsecutiveOpenFailures += 1;
+        if (wsConsecutiveOpenFailures >= 2) {
+          startSseFallback();
+          return;
+        }
+      }
+
+      state.transportState = "reconnecting";
+      armNetworkGraceAlertTimer();
+      patchNetworkStatusPill();
+      scheduleAdaptiveBackupPoll();
+      scheduleLiveReconnect();
+    };
+
+    clearTimeout(wsHandshakeTimer);
+    wsHandshakeTimer = setTimeout(() => {
+      wsHandshakeTimer = null;
+      if (liveWs !== ws || openedThisAttempt) return;
+      handleWsDown();
+    }, WS_HANDSHAKE_TIMEOUT_MS);
+
     ws.onopen = () => {
       if (liveWs !== ws) return;
+      clearTimeout(wsHandshakeTimer);
+      wsHandshakeTimer = null;
       openedThisAttempt = true;
       wsEverOpened = true;
       wsConsecutiveOpenFailures = 0;
@@ -9936,43 +10464,14 @@ function connectWebSocket() {
       } catch {}
     };
 
-    const handleWsDown = () => {
-      if (liveWs !== ws) return;
-      liveWs = null;
-      clearTimeout(liveWebRtcUpgradeTimer);
-      liveWebRtcUpgradeTimer = null;
-      liveP2p.downgrade("ws_down", { notifyServer: false, scheduleRetry: false });
-      clearPendingWsPings();
-      clearTimeout(livePingTimer);
-      livePingTimer = null;
-
-      if (!openedThisAttempt && !wsEverOpened) {
-        wsSupported = false;
-        startSseFallback();
-        return;
-      }
-
-      if (!openedThisAttempt) {
-        wsConsecutiveOpenFailures += 1;
-        if (wsConsecutiveOpenFailures >= 3) {
-          startSseFallback();
-          return;
-        }
-      }
-
-      state.transportState = "reconnecting";
-      armNetworkGraceAlertTimer();
-      patchNetworkStatusPill();
-      scheduleAdaptiveBackupPoll();
-      scheduleLiveReconnect();
-    };
-
     ws.onerror = () => {
-      // Wait for onclose when handshake closes; if still CONNECTING/CLOSED, handleWsDown handles fallback/retry.
+      // Wait for onclose or handshake timeout when CONNECTING hangs; handleWsDown manages fallback/retry.
     };
     ws.onclose = handleWsDown;
     startLiveWatchdog();
   } catch {
+    clearTimeout(wsHandshakeTimer);
+    wsHandshakeTimer = null;
     if (!wsEverOpened) {
       wsSupported = false;
       startSseFallback();
@@ -10041,7 +10540,7 @@ function startSseFallback() {
         liveSse = null;
         clearTimeout(livePingTimer);
         livePingTimer = null;
-        if (!sseOpenedThisAttempt && wsEverOpened && wsSupported) {
+        if (!sseOpenedThisAttempt && wsEverOpened && wsSupported && wsConsecutiveOpenFailures < 2) {
           liveMode = "ws";
           state.transportMode = "ws";
           state.netStats.transportMode = "ws";
@@ -16293,9 +16792,8 @@ function normalizePeerDevicesPayload(data) {
 
 async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
   try {
-    const res = await fetch("/api/ui/peers", {
+    const res = await unifiedFetch("/api/ui/peers", {
       method: "GET",
-      credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
     if (!res.ok) return false;
@@ -16339,9 +16837,8 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
 
 async function loadWebPeersMgmtState({ renderAfter = true } = {}) {
   try {
-    const res = await fetch("/api/peers", {
+    const res = await unifiedFetch("/api/peers", {
       method: "GET",
-      credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
     if (!res.ok) return null;
@@ -20448,10 +20945,42 @@ document.addEventListener("click", async (e) => {
     const sid = state.activeDetail.id;
     const removed = removeOptimisticMessage(sid, optId);
     if (removed) {
+      const snap = removed.rawPayload?.restoreSnapshot || null;
       const restoreText = String(removed.rawPayload?.prompt || removed.text || "").trim();
       const existingDraft = String(state.draftBySession.get(sid) || "").trim();
       const mergedDraft = existingDraft ? `${restoreText}\n${existingDraft}` : restoreText;
       state.draftBySession.set(sid, mergedDraft);
+      if (snap) {
+        if (Array.isArray(snap.skills)) state.selectedSkillsBySession.set(sid, [...snap.skills]);
+        if (Array.isArray(snap.capabilities)) state.selectedCapabilitiesBySession.set(sid, [...snap.capabilities]);
+        if (Array.isArray(snap.presets)) state.selectedPresetsBySession.set(sid, [...snap.presets]);
+        if (Array.isArray(snap.attachments) && snap.attachments.length > 0) {
+          const curAtts = getSessionAttachments(sid);
+          const seenAtt = new Set(curAtts.map((a) => a.id).filter(Boolean));
+          state.attachmentsBySession.set(sid, [
+            ...curAtts,
+            ...snap.attachments.filter((a) => !a.id || !seenAtt.has(a.id)),
+          ]);
+        }
+        if (Array.isArray(snap.snippets) && snap.snippets.length > 0) {
+          const curSnips = getSessionSnippets(sid);
+          state.pastedSnippetsBySession.set(sid, [...curSnips, ...snap.snippets]);
+        }
+      }
+      if (removed.rawPayload?.clientMsgId) {
+        const nextSig = computeSendPayloadSig(
+          mergedDraft,
+          getSessionAttachments(sid),
+          getSessionSnippets(sid),
+          state.selectedSkillsBySession.get(sid) || [],
+          state.selectedCapabilitiesBySession.get(sid) || [],
+          state.selectedPresetsBySession.get(sid) || []
+        );
+        state.pendingClientMsgBySession.set(sid, {
+          clientMsgId: removed.rawPayload.clientMsgId,
+          sig: nextSig,
+        });
+      }
       state.activeDetail = reconcileOptimisticWithServer(sid, state.activeDetail);
       putDetailCache(sid, { session: state.activeDetail });
       const inp = document.getElementById("composer-input");
@@ -20460,6 +20989,7 @@ document.addEventListener("click", async (e) => {
         autoResizeComposer(inp);
         inp.focus();
       }
+      patchComposerAttachmentTray();
       patchLiveRegions({ timelineChanged: true });
       patchComposerSendButton();
     }
@@ -20642,18 +21172,26 @@ document.addEventListener("click", async (e) => {
     const targetId = actionEl.dataset.sessionId || state.subagentSelectedId || "";
     const prompt = String(state.subagentDraft || "").trim();
     if (!targetId || !prompt || state.subagentSending) return;
+    const clientMsgId = createClientMsgId();
     state.subagentSending = true;
     patchRightPane();
-    const res = await apiFetch("/api/ui/sessions/send", {
-      method: "POST",
-      body: JSON.stringify({ id: targetId, prompt }),
-    });
-    state.subagentSending = false;
+    let res = { ok: false, error: "" };
+    try {
+      res = await apiFetch("/api/ui/sessions/send", {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({ id: targetId, prompt, clientMsgId }),
+      });
+    } catch (err) {
+      res = { ok: false, error: err?.message || UI_COPY.session.sendFailed || "Send failed" };
+    } finally {
+      state.subagentSending = false;
+    }
     if (res.ok) {
       state.subagentDraft = "";
       await loadSubagentDrawerDetail(targetId, { silent: true });
     } else {
-      showToast(res.error || "Send failed", "error");
+      pushToast(res.data?.error || res.error || UI_COPY.session.sendFailed || "Send failed", true);
       patchRightPane();
     }
     return;
@@ -20839,22 +21377,34 @@ document.addEventListener("click", async (e) => {
           skipped: selectedOptionIds.length === 0 && !writeIn,
         };
       });
+      const mySeq = ++sendInflightSeq;
       state.sending = true;
+      state.sendingSessionId = sid;
       patchLiveRegions();
-      const res = await apiFetch("/api/ui/sessions/permission", {
-        method: "POST",
-        body: JSON.stringify({
-          id: sid,
-          taskId: pq.taskId || state.activeDetail.activeTaskId || "",
-          requestId: pq.requestId || "",
-          allow: true,
-          interactionType: "ask_question",
-          ...(pq.trajectoryId ? { trajectoryId: pq.trajectoryId } : {}),
-          ...(pq.stepIndex !== undefined ? { stepIndex: pq.stepIndex } : {}),
-          responses,
-        }),
-      });
-      state.sending = false;
+      let res = { ok: false, data: {} };
+      try {
+        res = await apiFetch("/api/ui/sessions/permission", {
+          method: "POST",
+          timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+          body: JSON.stringify({
+            id: sid,
+            taskId: pq.taskId || state.activeDetail.activeTaskId || "",
+            requestId: pq.requestId || "",
+            allow: true,
+            interactionType: "ask_question",
+            ...(pq.trajectoryId ? { trajectoryId: pq.trajectoryId } : {}),
+            ...(pq.stepIndex !== undefined ? { stepIndex: pq.stepIndex } : {}),
+            responses,
+          }),
+        });
+      } catch (err) {
+        res = { ok: false, data: { error: err?.message || UI_COPY.session.permissionFailed || "Failed to submit answer" } };
+      } finally {
+        if (sendInflightSeq === mySeq) {
+          state.sending = false;
+          state.sendingSessionId = "";
+        }
+      }
       if (res.ok) {
         state.selectedAskOptionsBySession.delete(sid);
         await loadCockpitData();
@@ -20876,11 +21426,18 @@ document.addEventListener("click", async (e) => {
     const sid = state.activeDetail.id;
     state.stopping = true;
     patchLiveRegions();
-    const res = await apiFetch("/api/ui/sessions/stop", {
-      method: "POST",
-      body: JSON.stringify({ id: sid }),
-    });
-    state.stopping = false;
+    let res = { ok: false, data: {} };
+    try {
+      res = await apiFetch("/api/ui/sessions/stop", {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({ id: sid }),
+      });
+    } catch (err) {
+      res = { ok: false, data: { error: err?.message || UI_COPY.session.stopFailed } };
+    } finally {
+      state.stopping = false;
+    }
     if (res.ok) {
       const data = res.data || {};
       const cleared = Number(data.clearedQueueCount || 0);
@@ -21642,6 +22199,41 @@ document.addEventListener(
   true
 );
 
+function createClientMsgId() {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `cmsg_${crypto.randomUUID()}`;
+    }
+  } catch {}
+  return `cmsg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function computeSendPayloadSig(prompt, atts, snips, skills, capabilities, presets) {
+  return JSON.stringify([
+    String(prompt || "").trim(),
+    (atts || []).map((a) => a?.id || a?.name || ""),
+    (snips || []).map((s) => `${s?.title || ""}:${String(s?.content || "").slice(0, 64)}`),
+    skills || [],
+    capabilities || [],
+    presets || [],
+  ]);
+}
+
+function markOptimisticMessageFailed(sid, optId, errMsg, rawPayload = null) {
+  if (!sid || !optId) return false;
+  const list = [...getSessionOptimisticMessages(sid)];
+  const idx = list.findIndex((it) => it && it.id === optId);
+  if (idx < 0) return false;
+  list[idx] = {
+    ...list[idx],
+    status: "failed",
+    errorMessage: errMsg || wbCopy().taskInterruptedFallback || UI_COPY.session.sendFailed || "Send failed",
+    ...(rawPayload ? { rawPayload } : {}),
+  };
+  setSessionOptimisticMessages(sid, list);
+  return true;
+}
+
 async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true, overrideExtras = null } = {}) {
   const detail = state.activeDetail;
   if (!detail || detail.id !== sid || state.sending) return false;
@@ -21693,6 +22285,14 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   const listIdx = state.sessions.findIndex((s) => s.id === sid);
   const prevListRow = listIdx >= 0 ? { ...state.sessions[listIdx] } : null;
 
+  const payloadSig = computeSendPayloadSig(prompt, atts, snips, skills, capabilities, presets);
+  const pendingClientEntry = state.pendingClientMsgBySession.get(sid);
+  const clientMsgId = String(
+    overrideExtras?.clientMsgId ||
+      (includeComposerExtras && pendingClientEntry?.sig === payloadSig ? pendingClientEntry.clientMsgId : "") ||
+      createClientMsgId()
+  ).trim();
+
   const isRunningOrWaiting = detail.status === "running" || detail.status === "waiting";
   const engMeta = (state.engines || []).find((e) => e.engine === eng);
   const likelyQueue = Boolean(
@@ -21703,7 +22303,10 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   );
   const optimisticText =
     prompt || (presets.length > 0 ? presets.map((p) => `/${p}`).join(" ") : atts.length > 0 || snips.length > 0 ? "[附件]" : "");
+  const fullRestoreAtts = overrideExtras?.restoreSnapshot?.attachments || atts;
+  const fullRestoreSnips = overrideExtras?.restoreSnapshot?.snippets || snips;
   const rawSendPayload = {
+    clientMsgId,
     prompt,
     skills: [...skills],
     capabilities: [...capabilities],
@@ -21712,11 +22315,20 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     effort,
     attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
     snippets: snips.map((s) => ({ title: s.title, content: s.content })),
+    restoreSnapshot: {
+      skills: [...skills],
+      capabilities: [...capabilities],
+      presets: [...presets],
+      attachments: [...fullRestoreAtts],
+      snippets: [...fullRestoreSnips],
+    },
   };
 
   const pendingHandoff = getPendingHandoffTarget(detail);
   if (pendingHandoff && pendingHandoff.engine && pendingHandoff.engine !== eng) {
+    const mySeq = ++sendInflightSeq;
     state.sending = true;
+    state.sendingSessionId = sid;
     state.stickyBottom = true;
     state.hasUnreadBelow = false;
     if (state.openCombo) dismissOpenComboInPlace();
@@ -21731,23 +22343,35 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       }
     }
     patchComposerSendButton();
-    const hRes = await apiFetch("/api/ui/sessions/handoff", {
-      method: "POST",
-      body: JSON.stringify({
-        fromSessionId: sid,
-        targetEngine: pendingHandoff.engine,
-        targetModel: pendingHandoff.model || "",
-        targetEffort: pendingHandoff.effort || "",
-        prompt,
-        skills,
-        capabilities,
-        presets,
-        attachments: rawSendPayload.attachments,
-        snippets: rawSendPayload.snippets,
-      }),
-    });
-    state.sending = false;
+    let hRes = { ok: false, data: {} };
+    try {
+      hRes = await apiFetch("/api/ui/sessions/handoff", {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({
+          fromSessionId: sid,
+          targetEngine: pendingHandoff.engine,
+          targetModel: pendingHandoff.model || "",
+          targetEffort: pendingHandoff.effort || "",
+          clientMsgId,
+          prompt,
+          skills,
+          capabilities,
+          presets,
+          attachments: rawSendPayload.attachments,
+          snippets: rawSendPayload.snippets,
+        }),
+      });
+    } catch (err) {
+      hRes = { ok: false, error: err?.message || UI_COPY.session.sendFailed || "Handoff failed", data: {} };
+    } finally {
+      if (sendInflightSeq === mySeq) {
+        state.sending = false;
+        state.sendingSessionId = "";
+      }
+    }
     if (hRes.ok) {
+      state.pendingClientMsgBySession.delete(sid);
       state.pendingHandoffTargetBySession.delete(sid);
       state.rawSegmentViewBySession.delete(sid);
       const ack = hRes.data || {};
@@ -21775,18 +22399,23 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     }
     if (includeComposerExtras) {
       state.draftBySession.set(sid, prevDraft);
-      const inp = document.getElementById("composer-input");
-      if (inp) {
-        inp.value = prevDraft;
-        autoResizeComposer(inp);
+      state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
+      if (state.selectedId === sid) {
+        const inp = document.getElementById("composer-input");
+        if (inp) {
+          inp.value = prevDraft;
+          autoResizeComposer(inp);
+        }
       }
     }
     patchComposerSendButton();
-    pushToast(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed", false);
+    pushToast(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed", true);
     return false;
   }
 
+  const mySeq = ++sendInflightSeq;
   state.sending = true;
+  state.sendingSessionId = sid;
   state.stickyBottom = true;
   state.hasUnreadBelow = false;
   persistSessionReadingAnchor(sid, { stickyBottom: true, anchorKey: "", anchorOffset: 0 });
@@ -21825,22 +22454,37 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   }
   patchComposerSendButton();
 
-  const res = await apiFetch("/api/ui/sessions/send", {
-    method: "POST",
-    body: JSON.stringify({
-      id: sid,
-      prompt,
-      skills,
-      capabilities,
-      presets,
-      model,
-      effort,
-      attachments: rawSendPayload.attachments,
-      snippets: rawSendPayload.snippets,
-    }),
-  });
-  state.sending = false;
+  let res = { ok: false, data: {} };
+  try {
+    res = await apiFetch("/api/ui/sessions/send", {
+      method: "POST",
+      timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+      body: JSON.stringify({
+        id: sid,
+        clientMsgId,
+        prompt,
+        skills,
+        capabilities,
+        presets,
+        model,
+        effort,
+        attachments: rawSendPayload.attachments,
+        snippets: rawSendPayload.snippets,
+      }),
+    });
+  } catch (err) {
+    res = { ok: false, data: { error: err?.message || UI_COPY.session.sendFailed || "Send failed" } };
+  } finally {
+    if (sendInflightSeq === mySeq) {
+      state.sending = false;
+      state.sendingSessionId = "";
+    }
+  }
+
   if (res.ok) {
+    state.pendingClientMsgBySession.delete(sid);
+    // Server acknowledged receipt: clear clientMsgId so any subsequent post-ACK task-failure retry runs as a new attempt.
+    delete rawSendPayload.clientMsgId;
     if (includeComposerExtras && prevAtts) {
       for (const a of prevAtts) {
         if (a?.localPreviewUrl) {
@@ -21887,39 +22531,44 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     return true;
   }
 
-  // Clean rollback on HTTP send rejection: remove optimistic pending item & restore composer draft
-  if (createdOptId) {
-    removeOptimisticMessage(sid, createdOptId);
-  }
+  const errMsg = String(res.data?.error || UI_COPY.session.sendFailed || "Send failed");
+  state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
+
   if (includeComposerExtras) {
+    if (createdOptId) {
+      removeOptimisticMessage(sid, createdOptId);
+    }
     state.draftBySession.set(sid, prevDraft);
     if (prevSkills) state.selectedSkillsBySession.set(sid, prevSkills);
     if (prevCaps) state.selectedCapabilitiesBySession.set(sid, prevCaps);
     if (prevPresets) state.selectedPresetsBySession.set(sid, prevPresets);
     if (prevAtts) state.attachmentsBySession.set(sid, prevAtts);
     if (prevSnips) state.pastedSnippetsBySession.set(sid, prevSnips);
-    const inp = document.getElementById("composer-input");
-    if (inp) {
-      inp.value = prevDraft;
-      autoResizeComposer(inp);
+    if (state.selectedId === sid) {
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        inp.value = prevDraft;
+        autoResizeComposer(inp);
+      }
+      patchComposerAttachmentTray();
     }
-    patchComposerAttachmentTray();
-  } else if (prompt) {
-    state.draftBySession.set(sid, prompt);
-    const inp = document.getElementById("composer-input");
-    if (inp) {
-      inp.value = prompt;
-      autoResizeComposer(inp);
+    if (state.activeDetail?.id === sid) {
+      state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
+      putDetailCache(sid, { session: state.activeDetail });
     }
-  }
-  if (state.activeDetail?.id === sid) {
-    state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
-    putDetailCache(sid, { session: state.activeDetail });
+  } else {
+    if (createdOptId) {
+      markOptimisticMessageFailed(sid, createdOptId, errMsg, rawSendPayload);
+    }
+    if (state.activeDetail?.id === sid) {
+      state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
+      putDetailCache(sid, { session: state.activeDetail });
+    }
   }
   if (prevListRow && listIdx >= 0 && state.sessions[listIdx]?.id === sid) {
     state.sessions[listIdx] = prevListRow;
   }
-  pushToast(res.data?.error || UI_COPY.session.sendFailed, true);
+  pushToast(errMsg, true);
   patchLiveRegions({ timelineChanged: true });
   patchComposerSendButton();
   return false;
@@ -21949,18 +22598,35 @@ document.addEventListener("submit", async (e) => {
     const rid = state.activeRoomId;
     const text = String(state.roomDraftById.get(rid) || "").trim();
     if (!text || state.roomSending) return;
+    const pendingRoomEntry = state.pendingRoomClientMsgById.get(rid);
+    const clientMsgId =
+      pendingRoomEntry && pendingRoomEntry.text === text ? pendingRoomEntry.clientMsgId : createClientMsgId();
+    const myRoomSeq = ++roomSendInflightSeq;
     state.roomSending = true;
+    state.roomSendingId = rid;
     state.roomMentionOpen = false;
     patchDetailPaneOnly();
-    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ content: text }),
-    });
-    state.roomSending = false;
+    let res = { ok: false, data: {} };
+    try {
+      res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/messages`, {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({ content: text, clientMsgId }),
+      });
+    } catch (err) {
+      res = { ok: false, data: { error: err?.message || "Failed to send room message" } };
+    } finally {
+      if (roomSendInflightSeq === myRoomSeq) {
+        state.roomSending = false;
+        state.roomSendingId = "";
+      }
+    }
     if (res.ok) {
+      state.pendingRoomClientMsgById.delete(rid);
       state.roomDraftById.set(rid, "");
       await loadRoomDetailById(rid);
     } else {
+      state.pendingRoomClientMsgById.set(rid, { clientMsgId, text });
       pushToast(res.data?.error || "Failed to send room message", true);
       patchDetailPaneOnly();
     }

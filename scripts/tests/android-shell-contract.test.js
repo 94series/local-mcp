@@ -235,6 +235,8 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
   assert.match(mainKt, /MediaStore\.Downloads/);
   assert.match(mainKt, /DownloadManager/);
   assert.match(mainKt, /ConnectivityManager\.NetworkCallback/);
+  assert.match(mainKt, /override fun onLost\(/);
+  assert.match(mainKt, /localmcp:network-changed/);
   assert.match(mainKt, /localmcp:app-resume/);
   assert.match(mainKt, /OnBackPressedCallback/);
   assert.match(mainKt, /__lmcpHandleNativeBack/);

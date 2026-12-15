@@ -67,7 +67,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var hasLoadedInitialPage = false
     private var wasPaused = false
     private var lastNetworkResumeDispatchMs = 0L
+    private var lastNetworkLostDispatchMs = 0L
     private var hasSeenInitialNetwork = false
+    private var lastKnownTransport = ""
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -558,25 +560,97 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         }
     }
 
+    private fun resolveNetworkTransportType(caps: NetworkCapabilities?): String {
+        if (caps == null) return "none"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            else -> "other"
+        }
+    }
+
     private fun registerNetworkResumeCallback() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         connectivityManager = cm
+        lastKnownTransport = resolveNetworkTransportType(cm.getNetworkCapabilities(cm.activeNetwork))
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                val nextTransport = resolveNetworkTransportType(cm.getNetworkCapabilities(network))
                 if (!hasSeenInitialNetwork) {
                     hasSeenInitialNetwork = true
+                    lastKnownTransport = nextTransport
                     return
                 }
-                scheduleNetworkResumeDispatch()
+                val prevTransport = lastKnownTransport
+                lastKnownTransport = nextTransport
+                val transportChanged = prevTransport.isNotEmpty() && nextTransport != prevTransport
+                dispatchNetworkChangedEvent(
+                    reason = if (transportChanged) "transport_changed" else "network_available",
+                    online = true,
+                    transport = nextTransport,
+                    prevTransport = prevTransport
+                )
+                scheduleNetworkResumeDispatch(
+                    if (transportChanged) "network_transport_changed" else "network_available",
+                    bypassDebounce = transportChanged
+                )
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    val nextTransport = resolveNetworkTransportType(networkCapabilities)
                     if (!hasSeenInitialNetwork) {
                         hasSeenInitialNetwork = true
+                        lastKnownTransport = nextTransport
                         return
                     }
-                    scheduleNetworkResumeDispatch()
+                    val prevTransport = lastKnownTransport
+                    lastKnownTransport = nextTransport
+                    val transportChanged = prevTransport.isNotEmpty() && nextTransport != prevTransport
+                    if (transportChanged) {
+                        dispatchNetworkChangedEvent(
+                            reason = "transport_changed",
+                            online = true,
+                            transport = nextTransport,
+                            prevTransport = prevTransport
+                        )
+                    }
+                    scheduleNetworkResumeDispatch(
+                        if (transportChanged) "network_transport_changed" else "network_available",
+                        bypassDebounce = transportChanged
+                    )
+                }
+            }
+
+            override fun onLost(network: Network) {
+                val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
+                val hasInternet = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                val nextTransport = if (hasInternet) resolveNetworkTransportType(activeCaps) else "none"
+                val prevTransport = lastKnownTransport
+                lastKnownTransport = nextTransport
+                if (!hasSeenInitialNetwork) {
+                    hasSeenInitialNetwork = true
+                }
+                val now = System.currentTimeMillis()
+                if (!hasInternet && now - lastNetworkLostDispatchMs < 250L) return
+                lastNetworkLostDispatchMs = now
+                if (hasInternet) {
+                    dispatchNetworkChangedEvent(
+                        reason = "transport_changed",
+                        online = true,
+                        transport = nextTransport,
+                        prevTransport = prevTransport
+                    )
+                    scheduleNetworkResumeDispatch("network_transport_changed", bypassDebounce = true)
+                } else {
+                    dispatchNetworkChangedEvent(
+                        reason = "network_lost",
+                        online = false,
+                        transport = "none",
+                        prevTransport = prevTransport
+                    )
                 }
             }
         }
@@ -600,12 +674,33 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         }
     }
 
-    private fun scheduleNetworkResumeDispatch() {
+    private fun scheduleNetworkResumeDispatch(reason: String = "network_available", bypassDebounce: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastNetworkResumeDispatchMs < 350L) return
+        if (!bypassDebounce && now - lastNetworkResumeDispatchMs < 350L) return
         lastNetworkResumeDispatchMs = now
         if (!hasLoadedInitialPage) return
-        webView.postDelayed({ dispatchAppResumeEvent("network_available") }, 250L)
+        val delayMs = if (bypassDebounce) 60L else 250L
+        webView.postDelayed({ dispatchAppResumeEvent(reason) }, delayMs)
+    }
+
+    private fun dispatchNetworkChangedEvent(
+        reason: String,
+        online: Boolean,
+        transport: String,
+        prevTransport: String = ""
+    ) {
+        if (!hasLoadedInitialPage) return
+        val detail = JSONObject().apply {
+            put("reason", reason)
+            put("online", online)
+            put("transport", transport)
+            put("prevTransport", prevTransport)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        val js = "window.dispatchEvent(new CustomEvent('localmcp:network-changed',{detail:$detail}));"
+        webView.post {
+            webView.evaluateJavascript(js, null)
+        }
     }
 
     private fun dispatchAppResumeEvent(reason: String) {
