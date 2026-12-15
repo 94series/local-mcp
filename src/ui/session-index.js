@@ -469,6 +469,7 @@ export function annotateSessionsWithProjects(sessions, projects = []) {
 function matchesSearchQuery(s, qLower) {
   if (!qLower) return true;
   return (
+    String(s.id || "").toLowerCase().includes(qLower) ||
     String(s.title || "").toLowerCase().includes(qLower) ||
     String(s.cwd || "").toLowerCase().includes(qLower) ||
     String(s.projectName || "").toLowerCase().includes(qLower) ||
@@ -505,9 +506,11 @@ export function paginateSessionsIndex(
     if (k && !projByKey.has(k)) projByKey.set(k, p);
   }
 
+  const qLower = String(q || "").trim().toLowerCase();
+  const topLevelOrSearch = qLower ? annotated : annotated.filter((s) => !s.isSubagent);
   const baseList = runningOnly
-    ? annotated.filter((s) => s.status === "running" || s.status === "waiting")
-    : annotated;
+    ? topLevelOrSearch.filter((s) => s.status === "running" || s.status === "waiting")
+    : topLevelOrSearch;
 
   // Exact engine counts across the FULL index (never capped at 24!)
   const engineCounts = { all: baseList.length };
@@ -518,7 +521,6 @@ export function paginateSessionsIndex(
   const engineSet = new Set(parseSessionFilterValues(engineFilters ?? engineFilter, { splitComma: true }));
   const afterEngine = engineSet.size > 0 ? baseList.filter((s) => engineSet.has(s.engine)) : baseList;
 
-  const qLower = String(q || "").trim().toLowerCase();
   const afterQuery = qLower ? afterEngine.filter((s) => matchesSearchQuery(s, qLower)) : afterEngine;
 
   // Build project group stats across ALL sessions matching current engine + runningOnly + q

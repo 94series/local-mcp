@@ -1270,6 +1270,8 @@ function extractCollabToolMeta(shortName, obj, rawText) {
     }
   }
 
+  const isSubagentDispatch =
+    key === "invokesubagent" || key === "spawnagent" || key === "subagent" || key === "subagentfork";
   const direction = actionKind === "inbox" ? "inbound" : "outbound";
   return {
     actionKind,
@@ -1282,6 +1284,7 @@ function extractCollabToolMeta(shortName, obj, rawText) {
     title: title.slice(0, 80),
     promptPreview: promptPreview.replace(/\s+/g, " ").slice(0, 140),
     subAction: String(obj?.action || obj?.tool || "").trim().toLowerCase(),
+    ...(isSubagentDispatch ? { isSubagentDispatch: true } : {}),
   };
 }
 
@@ -1306,7 +1309,11 @@ export function extractCollabHintsFromCall(toolName, rawArgs) {
     const targetRef = item.targetRef || item.sessionId || "";
     if (!targetRef || seen.has(targetRef)) continue;
     seen.add(targetRef);
-    hints.push({ targetRef, peerEngine: item.engine || "" });
+    hints.push({
+      targetRef,
+      peerEngine: item.engine || "",
+      ...(item.isSubagentDispatch ? { isSubagent: true } : {}),
+    });
   }
   return hints;
 }
@@ -1315,17 +1322,32 @@ export function extractCollabHintFromCall(toolName, rawArgs) {
   return extractCollabHintsFromCall(toolName, rawArgs)[0] || null;
 }
 
+function tryParseEmbeddedCollabJson(outputText) {
+  if (typeof outputText !== "string") return null;
+  const trimmed = outputText.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {}
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    } catch {}
+  }
+  const cidMatch = trimmed.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{6,})"/);
+  if (cidMatch) {
+    return { conversationId: cidMatch[1] };
+  }
+  return null;
+}
+
 function mergeCollabFromOutput(collab, rawObj, outputText) {
   if (!collab) return null;
-  let parsed = rawObj;
-  if (!parsed && typeof outputText === "string") {
-    const trimmed = outputText.trim();
-    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {}
-    }
-  }
+  const parsed = rawObj || tryParseEmbeddedCollabJson(outputText);
   if (!parsed || typeof parsed !== "object") return collab;
 
   const taskObj = parsed.task && typeof parsed.task === "object" ? parsed.task : parsed;

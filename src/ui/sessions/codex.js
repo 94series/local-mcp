@@ -18,9 +18,12 @@ import {
   DEFAULT_DETAIL_PAGE_LIMIT,
   MAX_SESSIONS_PER_ENGINE,
   buildSessionSummary,
+  extractAttachmentsFromContentBlocks,
+  extractAttachmentsFromTextMetadata,
   extractContentText,
   foldTimelineItems,
   loadJsonlSessionOptimized,
+  mergeNormalizedAttachments,
   normalizeToolStep,
   readByteSlice,
   streamJsonLines,
@@ -96,15 +99,26 @@ function processCodexLine(line, state) {
     if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
       const txt = extractContentText(p.content);
       const clean = stripInjectedXml(txt);
-      if (clean) {
+      const userAttachments =
+        p.role === "user"
+          ? mergeNormalizedAttachments(
+              extractAttachmentsFromContentBlocks(p.content),
+              extractAttachmentsFromContentBlocks(p.images || p.local_images),
+              extractAttachmentsFromTextMetadata(txt)
+            )
+          : [];
+      if (clean || userAttachments.length > 0) {
         state.lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
-        state.preview = clean.replace(/\s+/g, " ").slice(0, 140);
+        state.preview = (clean || userAttachments.map((a) => a.name).join(", ")).replace(/\s+/g, " ").slice(0, 140);
         if (p.role === "user" && !state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(clean);
-        if (!state.title && p.role === "user") state.title = summarizeTitle(clean);
+        if (!state.title && p.role === "user") {
+          state.title = summarizeTitle(clean, userAttachments.length > 0 ? userAttachments.map((a) => a.name).join(", ") : "");
+        }
         if (state.needFull) {
           state.rawItems.push({
             kind: p.role,
             text: clean,
+            ...(userAttachments.length > 0 ? { attachments: userAttachments } : {}),
             isStageReply: p.phase === "commentary",
             time,
           });

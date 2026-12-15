@@ -271,6 +271,19 @@ export function createDetailLoader({
         queuedItems: q,
       };
       attachReplyCapabilities([merged], snap.probeMap, snap.registered);
+      const hubCollab = snap.collabCtx?.collabSummaryBySession?.get(cleanId) || null;
+      if (hubCollab) {
+        merged.collabSummary = mergeCollabSummaries(hubCollab, merged.collabSummary);
+      }
+      const parentInfo = snap.collabCtx?.subagentParentByChild?.get(cleanId) || null;
+      if (parentInfo) {
+        merged.isSubagent = true;
+        merged.parentSessionId = parentInfo.parentId;
+        merged.parentTitle = parentInfo.parentTitle;
+        merged.parentEngine = parentInfo.parentEngine;
+      } else if (merged.inboundCollabHint?.isSubagent) {
+        merged.isSubagent = true;
+      }
       const curVer = buildDetailVersion(merged, dbRow.totalTurns || 0, fp.mtimeMs, fp.size);
       if (version && !before && version === curVer) {
         return { unchanged: true, version: curVer, id: cleanId, session: null };
@@ -381,11 +394,24 @@ export function createDetailLoader({
     const curVer = buildDetailVersion(merged, timelineForSlim.length, effMtime, effSize);
     stepDetailStore.saveSessionSteps(cleanId, curVer, detailsByStepId);
 
+    const hubCollab = snap.collabCtx?.collabSummaryBySession?.get(cleanId) || null;
     const hintCollab = extractCollabSummaryFromTimeline(slimTimeline);
     if (hintCollab) {
       discoveredCollabHints.set(cleanId, hintCollab);
-      merged.collabSummary = mergeCollabSummaries(merged.collabSummary, hintCollab);
+    }
+    const baseCollab = hubCollab ? mergeCollabSummaries(hubCollab, merged.collabSummary) : merged.collabSummary;
+    if (baseCollab || hintCollab) {
+      merged.collabSummary = mergeCollabSummaries(baseCollab, hintCollab);
       if (existing) existing.collabSummary = merged.collabSummary;
+    }
+    const parentInfo = snap.collabCtx?.subagentParentByChild?.get(cleanId) || null;
+    if (parentInfo) {
+      merged.isSubagent = true;
+      merged.parentSessionId = parentInfo.parentId;
+      merged.parentTitle = parentInfo.parentTitle;
+      merged.parentEngine = parentInfo.parentEngine;
+    } else if (merged.inboundCollabHint?.isSubagent) {
+      merged.isSubagent = true;
     }
 
     if (isPartialTail) {

@@ -59,6 +59,7 @@ import {
   createImagePreviewCache,
   handleWorkspaceMediaRequest,
   resolveWorkspaceMediaDescriptor,
+  resolveWorkspaceOrSessionMediaPath,
   serveResolvedMediaFile,
 } from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
@@ -3278,14 +3279,7 @@ export function createUiRouter({
           sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
           return true;
         }
-        const normalizedRawPath =
-          process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(rawPath) ? rawPath.slice(1) : rawPath;
-        let targetInput = normalizedRawPath;
-        if (rawCwd && !path.isAbsolute(normalizedRawPath)) {
-          const baseDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
-          targetInput = path.resolve(baseDir, normalizedRawPath);
-        }
-        const realPath = await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
+        const realPath = await resolveWorkspaceOrSessionMediaPath(config, rawPath, { cwd: rawCwd });
         const st = await stat(realPath);
         if (!st.isFile()) {
           sendJson(res, 400, { ok: false, error: "Target is not a file" }, SECURITY_HEADERS);

@@ -170,6 +170,7 @@ function rowToSession(row) {
     sourceMtimeMs: Number(row.source_mtime_ms) || 0,
     sourceSize: Number(row.source_size) || 0,
     totalTurns: Number(row.total_turns) || 0,
+    ...(row.is_subagent || meta.isSubagent ? { isSubagent: true } : {}),
     ...(usage ? { usage } : {}),
   };
   return item;
@@ -216,6 +217,7 @@ export function openUiDb(dbPath) {
       worktree_name TEXT NOT NULL DEFAULT '',
       is_worktree INTEGER NOT NULL DEFAULT 0,
       branch TEXT NOT NULL DEFAULT '',
+      is_subagent INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'ready',
       updated_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT '',
@@ -238,6 +240,14 @@ export function openUiDb(dbPath) {
     CREATE INDEX IF NOT EXISTS idx_sessions_project_mtime ON sessions(project_key, mtime_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_status_mtime ON sessions(status, mtime_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source_path);
+  `);
+
+  try {
+    db.exec("ALTER TABLE sessions ADD COLUMN is_subagent INTEGER NOT NULL DEFAULT 0");
+  } catch {}
+  db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_subagent ON sessions(is_subagent, mtime_ms DESC)");
+
+  db.exec(`
 
     CREATE TABLE IF NOT EXISTS session_turns (
       session_id TEXT NOT NULL,
@@ -345,11 +355,11 @@ export function openUiDb(dbPath) {
   const stmtUpsertSession = db.prepare(`
     INSERT INTO sessions (
       id, session_id, engine, title, preview, cwd, project_key, project_path, project_name,
-      worktree_name, is_worktree, branch, status, updated_at, created_at, mtime_ms,
+      worktree_name, is_worktree, branch, is_subagent, status, updated_at, created_at, mtime_ms,
       source_path, source_mtime_ms, source_size, usage_json, meta_json, indexed_at
     ) VALUES (
       @id, @session_id, @engine, @title, @preview, @cwd, @project_key, @project_path, @project_name,
-      @worktree_name, @is_worktree, @branch, @status, @updated_at, @created_at, @mtime_ms,
+      @worktree_name, @is_worktree, @branch, @is_subagent, @status, @updated_at, @created_at, @mtime_ms,
       @source_path, @source_mtime_ms, @source_size, @usage_json, @meta_json, @indexed_at
     )
     ON CONFLICT(id) DO UPDATE SET
@@ -364,6 +374,7 @@ export function openUiDb(dbPath) {
       worktree_name = excluded.worktree_name,
       is_worktree = excluded.is_worktree,
       branch = CASE WHEN excluded.branch != '' THEN excluded.branch ELSE sessions.branch END,
+      is_subagent = excluded.is_subagent,
       status = excluded.status,
       updated_at = excluded.updated_at,
       created_at = CASE WHEN excluded.created_at != '' THEN excluded.created_at ELSE sessions.created_at END,
@@ -435,6 +446,10 @@ export function openUiDb(dbPath) {
       ...(s._logTerminalDone ? { _logTerminalDone: true } : {}),
       ...(s._dshMeta ? { _dshMeta: s._dshMeta } : {}),
       ...(s.collabSummary ? { collabSummary: s.collabSummary } : {}),
+      ...(s.isSubagent ? { isSubagent: true } : {}),
+      ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+      ...(s.parentTitle ? { parentTitle: s.parentTitle } : {}),
+      ...(s.parentEngine ? { parentEngine: s.parentEngine } : {}),
       ...(s.inboundCollabHint ? { inboundCollabHint: s.inboundCollabHint } : {}),
       ...(Array.isArray(s.outboundCollabHints) && s.outboundCollabHints.length > 0
         ? { outboundCollabHints: s.outboundCollabHints }
@@ -478,6 +493,7 @@ export function openUiDb(dbPath) {
           worktree_name: worktreeName,
           is_worktree: s.isWorktree ? 1 : 0,
           branch: String(s.gitBranch || s.branch || ""),
+          is_subagent: s.isSubagent ? 1 : 0,
           status: String(s.status || "ready"),
           updated_at: String(s.updatedAt || (mtimeMs ? new Date(mtimeMs).toISOString() : "")),
           created_at: String(s.createdAt || ""),
@@ -560,9 +576,10 @@ export function openUiDb(dbPath) {
     if (closed) return new Map();
     const map = new Map();
     const rows = db
-      .prepare("SELECT id, source_path, source_mtime_ms, source_size, mtime_ms, status, title, preview, project_key, cwd FROM sessions")
+      .prepare("SELECT id, source_path, source_mtime_ms, source_size, mtime_ms, status, title, preview, project_key, cwd, is_subagent, meta_json FROM sessions")
       .all();
     for (const r of rows) {
+      const meta = safeJsonParse(r.meta_json, null);
       map.set(r.id, {
         sourcePath: r.source_path,
         sourceMtimeMs: Number(r.source_mtime_ms) || 0,
@@ -573,6 +590,8 @@ export function openUiDb(dbPath) {
         preview: r.preview || "",
         projectKey: r.project_key || "",
         cwd: r.cwd || "",
+        isSubagent: Boolean(r.is_subagent),
+        runningSubagentCount: Number(meta?.collabSummary?.runningSubagentCount || 0),
       });
     }
     return map;
@@ -623,6 +642,7 @@ export function openUiDb(dbPath) {
           worktree_name: String(s.worktreeName || ""),
           is_worktree: s.isWorktree ? 1 : 0,
           branch: String(s.gitBranch || s.branch || ""),
+          is_subagent: s.isSubagent ? 1 : 0,
           status: String(status || s.status || "ready"),
           updated_at: String(s.updatedAt || ""),
           created_at: String(s.createdAt || ""),
@@ -828,7 +848,7 @@ export function openUiDb(dbPath) {
 
     const { ftsExpr, shortTokens, allTokens } = buildFtsMatchExpression(qTrim);
     const likeHaystack =
-      "lower(title || ' ' || preview || ' ' || cwd || ' ' || project_name || ' ' || worktree_name || ' ' || engine)";
+      "lower(id || ' ' || title || ' ' || preview || ' ' || cwd || ' ' || project_name || ' ' || worktree_name || ' ' || engine)";
     const turnsSub = buildTurnsSubqueryWhere(qTrim);
     const turnsIdClause = turnsSub.clause
       ? `id IN (SELECT DISTINCT session_id FROM (${turnsSub.clause}))`
@@ -852,6 +872,13 @@ export function openUiDb(dbPath) {
       for (const st of shortTokens) {
         clauses.push(`${likeHaystack} LIKE ? ESCAPE '\\'`);
         params.push(`%${escapeLike(st)}%`);
+      }
+      if (/^[a-z0-9:_-]{4,}$/i.test(qTrim)) {
+        return combineWithTurns(
+          `((${clauses.join(" AND ")}) OR lower(id) LIKE ? ESCAPE '\\')`,
+          [...params, `%${escapeLike(qTrim.toLowerCase())}%`],
+          true
+        );
       }
       return combineWithTurns(clauses.join(" AND "), params, true);
     }
@@ -899,7 +926,9 @@ export function openUiDb(dbPath) {
       if (k && !projByKey.has(k)) projByKey.set(k, p);
     }
 
-    const baseWhere = runningOnly ? "status IN ('running', 'waiting')" : "1=1";
+    const hasQuery = Boolean(String(q || "").trim());
+    const subagentFilter = hasQuery ? "" : " AND COALESCE(is_subagent, 0) = 0";
+    const baseWhere = (runningOnly ? "status IN ('running', 'waiting')" : "1=1") + subagentFilter;
     const totalCountRow = db.prepare(`SELECT COUNT(*) AS cnt FROM sessions WHERE ${baseWhere}`).get();
     const totalCount = Number(totalCountRow?.cnt || 0);
 

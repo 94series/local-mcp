@@ -430,11 +430,22 @@ export function mergeCollabSummaries(hubSum, hintSum) {
     peers.push(p);
     if (peers.length >= 4) break;
   }
+  const subagents = Array.isArray(hubSum.subagents) && hubSum.subagents.length > 0
+    ? hubSum.subagents
+    : Array.isArray(hintSum.subagents)
+    ? hintSum.subagents
+    : undefined;
+  const subagentCount = Math.max(Number(hubSum.subagentCount || 0), Number(hintSum.subagentCount || 0));
+  const runningSubagentCount = Math.max(
+    Number(hubSum.runningSubagentCount || 0),
+    Number(hintSum.runningSubagentCount || 0)
+  );
   return {
     dispatchedCount: Math.max(Number(hubSum.dispatchedCount || 0), Number(hintSum.dispatchedCount || 0)),
-    runningCount: Math.max(Number(hubSum.runningCount || 0), Number(hintSum.runningCount || 0)),
+    runningCount: Math.max(Number(hubSum.runningCount || 0), Number(hintSum.runningCount || 0), runningSubagentCount),
     receivedCount: Math.max(Number(hubSum.receivedCount || 0), Number(hintSum.receivedCount || 0)),
     peers,
+    ...(subagents ? { subagents, subagentCount, runningSubagentCount } : {}),
   };
 }
 

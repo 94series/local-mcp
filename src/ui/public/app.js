@@ -574,7 +574,7 @@ function loadHiddenSessionSet() {
 const TOGGLED_GROUPS_STORAGE_KEY = "lmcp_ui_toggled_groups";
 
 function normalizeRightTab(raw) {
-  return raw === "diff" || raw === "shell" ? raw : "files";
+  return raw === "diff" || raw === "shell" || raw === "subagents" ? raw : "files";
 }
 
 function getSafeSessionStorage() {
@@ -780,6 +780,12 @@ const state = {
   stepDetailCache: new Map(), // `${sessionId}::${stepId}` -> { loading, error, data }
   expandedCodeBlocks: new Set(), // blockKey
   expandedUserMessages: new Set(), // userMsgKey
+  subagentSelectedId: "",
+  subagentDetail: null,
+  subagentLoading: false,
+  subagentError: "",
+  subagentDraft: "",
+  subagentSending: false,
   draftBySession: new Map(),
   sending: false,
   stopping: false,
@@ -6343,6 +6349,17 @@ async function selectSessionById(id) {
   abortOlderLoad();
   clearTimeout(detailSkeletonTimer);
   clearTimeout(postSendFallbackTimer);
+  subagentReqSeq += 1;
+  if (subagentAbort) {
+    try { subagentAbort.abort(); } catch {}
+    subagentAbort = null;
+  }
+  state.subagentSelectedId = "";
+  state.subagentDetail = null;
+  state.subagentLoading = false;
+  state.subagentError = "";
+  state.subagentDraft = "";
+  state.subagentSending = false;
   state.loadingDetailFor = "";
   state.showDetailSkeleton = "";
 
@@ -6481,6 +6498,7 @@ function getRightTabScrollKey(tab = state.rightTab) {
   const projKey =
     state.filesProjectKey || getActiveWorkspaceProjectContextKey() || state.diffCwd || getActiveWorkspaceCwd() || "default";
   if (tab === "shell") return `shell::${state.activeShellId || "default"}`;
+  if (tab === "subagents") return `subagents::${state.selectedId || ""}::${state.subagentSelectedId || ""}`;
   if (tab === "diff") return `${projKey}::diff::${state.diffCwd || getActiveWorkspaceCwd() || ""}`;
   return `${projKey}::files::${state.openFile?.path || state.filesSub || ""}`;
 }
@@ -6489,6 +6507,7 @@ function getRightPaneScrollEl(tab = state.rightTab) {
   const pane = document.getElementById("right-pane-region");
   if (!pane) return null;
   if (tab === "shell") return document.getElementById("shell-output-view");
+  if (tab === "subagents") return pane.querySelector(".subagent-drawer-feed");
   if (tab === "diff") return pane.querySelector(".wb-scroll");
   return pane.querySelector(".wb-file-preview, .wb-md-preview, .wb-csv-wrap, .wb-svg-wrap, .wb-image-wrap, .wb-media-stage, .wb-scroll");
 }
@@ -7938,6 +7957,21 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
   } else if (state.rightTab === "shell") {
     await loadShellList({ autoSelect: true });
     patchRightPane();
+  } else if (state.rightTab === "subagents") {
+    const subs = resolveActiveDetailSubagents(state.activeDetail);
+    const chosenId =
+      subs.some((c) => c.id === state.subagentSelectedId)
+        ? state.subagentSelectedId
+        : subs[0]?.id || "";
+    if (chosenId) {
+      await loadSubagentDrawerDetail(chosenId, { silent: Boolean(state.subagentDetail?.id === chosenId) });
+    } else {
+      state.subagentSelectedId = "";
+      state.subagentDetail = null;
+      state.subagentLoading = false;
+      state.subagentError = "";
+      patchRightPane();
+    }
   }
 }
 
@@ -10684,6 +10718,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       `
       : "";
     const rawText = displayText;
+    const attachments = Array.isArray(item.attachments) ? item.attachments : [];
+    const attachmentsHtml = renderUserTurnAttachmentsMarkup(attachments, state.activeDetail?.cwd || "");
     const collapsible = shouldCollapseUserMessage(rawText);
     const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
     const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
@@ -10691,21 +10727,26 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const toggleLabel = isExpanded
       ? UI_COPY.session.collapseUserMessage || "Show less"
       : UI_COPY.session.expandUserMessage || "Show more";
-    const bubbleHtml = collapsible
+    const bubbleHtml = !rawText && attachments.length > 0
+      ? ""
+      : collapsible
       ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}" data-user-msg-key="${esc(userMsgKey)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${esc(rawText)}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div></div>`
       : `<div class="turn-user-bubble">${esc(rawText)}</div>`;
     return `
       <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
         ${handoffTagHtml}
+        ${attachmentsHtml}
         ${bubbleHtml}
         ${failedCardHtml}
         <div class="turn-foot">
           ${sendStatusHtml}
           ${rel ? `<span>${esc(rel)}</span>` : ""}
-          <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(rawText)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
-            ${ICONS.copy}
-          </button>
+          ${
+            rawText
+              ? `<button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(rawText)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">${ICONS.copy}</button>`
+              : ""
+          }
         </div>
       </article>
     `;
@@ -12031,6 +12072,39 @@ function renderDetailHeaderInnerMarkup(detail) {
   const stClass = `status-${esc(detail.status || "ready")}`;
   const agentsAllowed = Boolean(state.capabilities?.agents);
   const stopBtnHtml = agentsAllowed ? renderComposerStopButtonMarkup(detail) : "";
+  const detailSubagents = resolveActiveDetailSubagents(detail);
+  const runningSubCount = detailSubagents.filter((c) => c.status === "running" || c.status === "waiting").length;
+  const wb = wbCopy();
+  const subagentsTip = String(wb.subagentsBtnCount || "Subagents ({n})").replace("{n}", String(detailSubagents.length));
+  const subagentsBtnHtml =
+    detailSubagents.length > 0
+      ? `
+        <button
+          type="button"
+          class="btn btn-compact detail-subagents-btn${state.rightPanelOpen && state.rightTab === "subagents" ? " btn-gold" : ""}${runningSubCount > 0 ? " has-running" : ""}"
+          data-action="open-subagents-drawer"
+          data-tip="${esc(subagentsTip)}"
+          aria-label="${esc(subagentsTip)}"
+        >
+          ${ICONS.users}
+          <span class="detail-subagents-label">${esc(wb.subagentsBtn || "Subagents")}</span>
+          <span class="detail-subagents-count">${esc(runningSubCount > 0 ? `${runningSubCount}/${detailSubagents.length}` : String(detailSubagents.length))}</span>
+        </button>
+      `
+      : "";
+  const hierarchyBarHtml =
+    detail.isSubagent && detail.parentSessionId
+      ? `
+        <div class="detail-hierarchy-bar">
+          <button type="button" class="detail-parent-link" data-action="jump-session" data-session-id="${esc(detail.parentSessionId)}" data-tip="${esc(wb.subagentBackParent || "Back to parent")}">
+            ${ICONS.back}
+            <span>${esc(detail.parentTitle || wb.subagentParentLabel || "Parent")}</span>
+          </button>
+          <span class="detail-hierarchy-sep" aria-hidden="true">/</span>
+          <span class="detail-hierarchy-cur">${esc(detail.title || detail.sessionId || "")}</span>
+        </div>
+      `
+      : "";
 
   return `
     <div class="detail-header-left">
@@ -12051,6 +12125,7 @@ function renderDetailHeaderInnerMarkup(detail) {
           : ""
       }
       <div class="detail-heading-wrap">
+        ${hierarchyBarHtml}
         ${
           state.editingSessionId === detail.id && state.editingSessionScope === "header"
             ? `
@@ -12083,6 +12158,7 @@ function renderDetailHeaderInnerMarkup(detail) {
     <div class="detail-header-actions">
       ${renderNetAlertPillMarkup("detail-net-alert", "mobile-detail-net-alert")}
       ${renderOpenInAppButtonMarkup("mobile-only-btn detail-open-app-btn")}
+      ${subagentsBtnHtml}
       ${
         state.capabilities?.publicShare !== false
           ? `<button type="button" class="btn btn-icon detail-share-btn" data-action="open-share-modal" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.share?.btn || "Share")}" aria-label="${esc(UI_COPY.share?.btn || "Share")}">${ICONS.share}</button>`
@@ -13016,6 +13092,272 @@ function renderRightShellMarkup() {
   `;
 }
 
+let subagentAbort = null;
+let subagentReqSeq = 0;
+
+function resolveAttachmentUrls(att, cwd = "") {
+  const pathVal = String(att?.path || "").trim();
+  const explicitUrl = String(att?.url || "").trim();
+  if (explicitUrl) {
+    return { thumbSrc: explicitUrl, rawSrc: explicitUrl };
+  }
+  if (!pathVal) return { thumbSrc: "", rawSrc: "" };
+  const encPath = encodeURIComponent(pathVal);
+  const encCwd = cwd ? `&cwd=${encodeURIComponent(cwd)}` : "";
+  const preview = buildMarkdownLocalImageUrl(pathVal, cwd) || `/api/ui/workspace/file-raw?path=${encPath}&mode=preview&w=1600${encCwd}`;
+  const raw = `/api/ui/workspace/file-raw?path=${encPath}&mode=raw${encCwd}`;
+  return { thumbSrc: preview, rawSrc: raw };
+}
+
+function getAttachmentChipIconAndLabel(kind, wb) {
+  switch (kind) {
+    case "pdf":
+      return { icon: ICONS.fileText, label: wb.attachmentKindPdf || "PDF" };
+    case "video":
+      return { icon: ICONS.play, label: wb.attachmentKindVideo || "Video" };
+    case "audio":
+      return { icon: ICONS.radio, label: wb.attachmentKindAudio || "Audio" };
+    case "code":
+      return { icon: ICONS.fileText, label: wb.attachmentKindCode || "Code" };
+    case "archive":
+      return { icon: ICONS.layers, label: wb.attachmentKindArchive || "Archive" };
+    case "document":
+      return { icon: ICONS.fileText, label: wb.attachmentKindDoc || "Doc" };
+    default:
+      return { icon: ICONS.paperclip, label: wb.attachmentKindFile || "File" };
+  }
+}
+
+function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
+  if (!Array.isArray(attachments) || attachments.length === 0) return "";
+  const wb = wbCopy();
+  const images = [];
+  const files = [];
+  for (const att of attachments) {
+    if (!att || (!att.path && !att.url)) continue;
+    if (att.kind === "image") images.push(att);
+    else files.push(att);
+  }
+  const galleryHtml =
+    images.length > 0
+      ? `<div class="turn-user-att-gallery">${images
+          .map((img) => {
+            const { thumbSrc, rawSrc } = resolveAttachmentUrls(img, cwd);
+            if (!thumbSrc) return "";
+            const alt = img.name || wb.attachmentKindImage || "Image";
+            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-src="${esc(rawSrc || thumbSrc)}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" src="${esc(thumbSrc)}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
+          })
+          .filter(Boolean)
+          .join("")}</div>`
+      : "";
+  const chipsHtml =
+    files.length > 0
+      ? `<div class="turn-user-att-chips">${files
+          .map((f) => {
+            const { icon, label } = getAttachmentChipIconAndLabel(f.kind, wb);
+            return `<button type="button" class="turn-user-att-chip" data-action="open-user-attachment" data-path="${esc(f.path || "")}" data-url="${esc(f.url || "")}" title="${esc(f.path || f.name || "")}">${icon}<span class="turn-user-att-name">${esc(f.name || "file")}</span><span class="turn-user-att-kind">${esc(label)}</span></button>`;
+          })
+          .join("")}</div>`
+      : "";
+  if (!galleryHtml && !chipsHtml) return "";
+  return `<div class="turn-user-attachments">${galleryHtml}${chipsHtml}</div>`;
+}
+
+function resolveActiveDetailSubagents(detail) {
+  if (!detail) return [];
+  const byId = new Map();
+  const fromSummary = Array.isArray(detail.collabSummary?.subagents) ? detail.collabSummary.subagents : [];
+  for (const s of fromSummary) {
+    if (!s?.id) continue;
+    byId.set(s.id, { ...s });
+  }
+  for (const item of Array.isArray(detail.timeline) ? detail.timeline : []) {
+    if (item?.kind !== "process_group" || !Array.isArray(item.steps)) continue;
+    for (const st of item.steps) {
+      if (st?.stepKind !== "collab" || !st.collab) continue;
+      const c = st.collab;
+      if (c.direction === "inbound") continue;
+      const peerId = String(c.peerId || (c.peerEngine && c.peerSessionId ? `${c.peerEngine}:${c.peerSessionId}` : "")).trim();
+      if (!peerId || peerId === detail.id) continue;
+      if (!byId.has(peerId)) {
+        byId.set(peerId, {
+          id: peerId,
+          sessionId: c.peerSessionId || peerId,
+          engine: c.peerEngine || detail.engine || "",
+          title: c.peerTitle || c.peerAgentLabel || peerId,
+          status: c.status === "ok" ? "ready" : c.status || "ready",
+          updatedAt: st.time || "",
+        });
+      }
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function isChildSubagentOfActive(targetId) {
+  if (!targetId) return false;
+  return resolveActiveDetailSubagents(state.activeDetail).some((s) => s.id === targetId);
+}
+
+async function loadSubagentDrawerDetail(subId, { silent = false } = {}) {
+  const cleanId = String(subId || "").trim();
+  if (!cleanId) return;
+  if (subagentAbort) {
+    try { subagentAbort.abort(); } catch {}
+  }
+  const seq = ++subagentReqSeq;
+  const ctrl = new AbortController();
+  subagentAbort = ctrl;
+  state.subagentSelectedId = cleanId;
+  if (!silent) {
+    state.subagentLoading = true;
+    state.subagentError = "";
+    patchRightPane();
+  }
+  try {
+    const res = await apiFetch(`/api/ui/sessions?detail=${encodeURIComponent(cleanId)}&limit=30`, {
+      signal: ctrl.signal,
+    });
+    if (seq !== subagentReqSeq || ctrl.signal.aborted) return;
+    if (res.ok && res.data?.session) {
+      state.subagentDetail = res.data.session;
+      state.subagentError = "";
+    } else if (!silent) {
+      state.subagentError = res.error || "Failed to load subagent";
+    }
+  } catch (err) {
+    if (ctrl.signal.aborted || err?.name === "AbortError") return;
+    if (!silent) state.subagentError = err?.message || "Failed to load subagent";
+  } finally {
+    if (seq === subagentReqSeq) {
+      state.subagentLoading = false;
+      if (state.rightPanelOpen && state.rightTab === "subagents") {
+        patchRightPane();
+      }
+    }
+  }
+}
+
+async function openSubagentInDrawer(subId = "") {
+  const subs = resolveActiveDetailSubagents(state.activeDetail);
+  const chosenId = subId || (subs.some((c) => c.id === state.subagentSelectedId) ? state.subagentSelectedId : subs[0]?.id || "");
+  if (!state.rightPanelOpen) {
+    state.rightPanelOpen = true;
+    localStorage.setItem("lmcp_ui_right_open", "1");
+    if (isTabletViewport()) state.tabletDrawerOpen = false;
+    patchDrawerClassesOnly();
+  }
+  state.rightTab = "subagents";
+  localStorage.setItem("lmcp_ui_right_tab", "subagents");
+  patchRightPane();
+  if (chosenId) {
+    await loadSubagentDrawerDetail(chosenId, { silent: Boolean(state.subagentDetail?.id === chosenId) });
+  }
+}
+
+function renderRightSubagentsMarkup() {
+  const wb = wbCopy();
+  const subs = resolveActiveDetailSubagents(state.activeDetail);
+  if (subs.length === 0) {
+    return `<div class="wb-empty">${esc(wb.subagentsEmpty || "No subagents in this session")}</div>`;
+  }
+  const activeId = subs.some((c) => c.id === state.subagentSelectedId) ? state.subagentSelectedId : subs[0].id;
+  const switcherHtml = `
+    <div class="subagent-switcher-list" role="tablist">
+      ${subs
+        .map((sub) => {
+          const stClass = `status-${esc(sub.status || "ready")}`;
+          const activeClass = sub.id === activeId ? " is-active" : "";
+          return `
+            <button type="button" class="subagent-switcher-item${activeClass}" data-action="select-subagent-drawer" data-session-id="${esc(sub.id)}" title="${esc(sub.title || sub.id)}">
+              <span class="status-pill ${stClass}"><span class="status-dot"></span></span>
+              <span class="subagent-switcher-title">${esc(sub.title || sub.sessionId || sub.id)}</span>
+            </button>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+  const subDetail = state.subagentDetail?.id === activeId ? state.subagentDetail : null;
+  const selectedMeta = subs.find((s) => s.id === activeId) || subs[0];
+  const st = subDetail?.status || selectedMeta?.status || "ready";
+  const stClass = `status-${esc(st)}`;
+  const metaBarHtml = `
+    <div class="subagent-drawer-meta">
+      <div class="subagent-drawer-meta-left">
+        <span>${esc(engineLabel(subDetail?.engine || selectedMeta?.engine || ""))}</span>
+        <span class="status-pill ${stClass}"><span class="status-dot"></span><span>${esc(statusLabel(st))}</span></span>
+      </div>
+      <div class="subagent-drawer-meta-actions">
+        <button type="button" class="btn btn-compact btn-ghost" data-action="refresh-subagent-drawer" data-tip="${esc(wb.filesRefresh || "Refresh")}" aria-label="${esc(wb.filesRefresh || "Refresh")}">${ICONS.refresh}</button>
+        <button type="button" class="btn btn-compact" data-action="promote-subagent-main" data-session-id="${esc(activeId)}">${ICONS.externalLink}<span>${esc(wb.subagentOpenMain || "Open main")}</span></button>
+      </div>
+    </div>
+  `;
+  let feedHtml = "";
+  if (state.subagentLoading && !subDetail) {
+    feedHtml = `<div class="wb-empty">${esc(wb.subagentLoading || "Loading subagent transcript...")}</div>`;
+  } else if (state.subagentError && !subDetail) {
+    feedHtml = `<div class="wb-empty">${esc(state.subagentError)}</div>`;
+  } else {
+    const tl = Array.isArray(subDetail?.timeline) ? subDetail.timeline : [];
+    if (tl.length === 0) {
+      feedHtml = `<div class="wb-empty">${esc(UI_COPY.session?.empty || "Empty")}</div>`;
+    } else {
+      feedHtml = tl
+        .map((item) => {
+          if (!item) return "";
+          if (item.kind === "process_group" || item.kind === "tool_group") {
+            const count = Number(item.count || item.stepCount || (item.steps || []).length || 0);
+            const summaryTxt = item.latestSummary?.text || "";
+            return `
+              <div class="subagent-drawer-turn">
+                <div class="subagent-drawer-turn-head">
+                  <span>${esc(`${count} ops`)}</span>
+                  <span>${esc(item.active ? statusLabel("running") : "")}</span>
+                </div>
+                ${summaryTxt ? `<div class="subagent-drawer-turn-body">${esc(summaryTxt)}</div>` : ""}
+              </div>
+            `;
+          }
+          const isUser = item.kind === "user";
+          const roleLbl = isUser ? UI_COPY.session?.roleUser || "User" : UI_COPY.session?.roleAssistant || "Assistant";
+          const bodyHtml = isUser
+            ? `<div class="subagent-drawer-turn-body">${esc(item.text || "")}</div>`
+            : `<div class="subagent-drawer-turn-body md-body">${renderSafeMarkdown(item.text || "")}</div>`;
+          return `
+            <div class="subagent-drawer-turn${isUser ? " is-user" : ""}">
+              <div class="subagent-drawer-turn-head">
+                <span>${esc(roleLbl)}</span>
+                <span>${esc(formatRelativeTime(item.time))}</span>
+              </div>
+              ${bodyHtml}
+            </div>
+          `;
+        })
+        .filter(Boolean)
+        .join("");
+    }
+  }
+  const canReply = Boolean(subDetail?.canReply && state.capabilities?.agents);
+  const followupHtml = canReply
+    ? `
+      <div class="subagent-followup-bar">
+        <textarea id="subagent-followup-input" class="subagent-followup-input" rows="1" placeholder="${esc(wb.subagentFollowUpPlaceholder || "Follow up...")}" ${state.subagentSending ? "disabled" : ""}>${esc(state.subagentDraft || "")}</textarea>
+        <button type="button" class="btn btn-compact btn-gold" data-action="send-subagent-followup" data-session-id="${esc(activeId)}" ${state.subagentSending ? "disabled" : ""}>${esc(wb.subagentSendBtn || "Send")}</button>
+      </div>
+    `
+    : "";
+  return `
+    <div class="subagent-drawer-wrap">
+      ${switcherHtml}
+      ${metaBarHtml}
+      <div class="subagent-drawer-feed">${feedHtml}</div>
+      ${followupHtml}
+    </div>
+  `;
+}
+
 function renderRightPaneMarkup() {
   if (state.activeRoomId && state.activeRoomDetail) {
     return renderRoomRightPaneMarkup({
@@ -13027,11 +13369,15 @@ function renderRightPaneMarkup() {
     });
   }
   const wb = wbCopy();
+  const detailSubagents = resolveActiveDetailSubagents(state.activeDetail);
+  const showSubagentsTab = detailSubagents.length > 0 || state.rightTab === "subagents";
   const bodyHtml =
     state.rightTab === "diff"
       ? renderRightDiffMarkup()
       : state.rightTab === "shell"
       ? renderRightShellMarkup()
+      : state.rightTab === "subagents"
+      ? renderRightSubagentsMarkup()
       : renderRightFilesMarkup();
   return `
     <div class="right-pane-head hg-hatch">
@@ -13048,6 +13394,16 @@ function renderRightPaneMarkup() {
           ${ICONS.terminal}
           <span>${esc(wb.tabShell || "Shell")}</span>
         </button>
+        ${
+          showSubagentsTab
+            ? `
+              <button type="button" class="right-tab-btn${state.rightTab === "subagents" ? " is-active" : ""}" data-action="set-right-tab" data-tab="subagents">
+                ${ICONS.users}
+                <span>${esc(wb.tabSubagents || "Subagents")}${detailSubagents.length > 0 ? ` (${detailSubagents.length})` : ""}</span>
+              </button>
+            `
+            : ""
+        }
       </div>
       <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
     </div>
@@ -16950,7 +17306,7 @@ document.addEventListener("click", async (e) => {
   }
   const previewImgEl =
     !clickTarget?.closest("[data-action], a") &&
-    clickTarget?.closest?.("img.md-img, img.composer-att-thumb, .wb-image-checker img");
+    clickTarget?.closest?.("img.md-img, img.composer-att-thumb, img.turn-user-att-thumb, .wb-image-checker img");
   if (
     previewImgEl instanceof HTMLImageElement &&
     previewImgEl.dataset.localFailed !== "1" &&
@@ -18982,8 +19338,84 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "preview-user-image") {
+    const src = actionEl.dataset.src || "";
+    const alt = actionEl.dataset.alt || "";
+    if (src) {
+      state.lightboxImage = { src, alt };
+      render();
+    }
+    return;
+  }
+
+  if (action === "open-user-attachment") {
+    const filePath = actionEl.dataset.path || "";
+    const fileUrl = actionEl.dataset.url || "";
+    if (filePath) {
+      await openWorkspaceFile(filePath, "", { openRightPanel: true });
+    } else if (fileUrl) {
+      window.open(fileUrl, "_blank", "noopener,noreferrer");
+    }
+    return;
+  }
+
+  if (action === "open-subagents-drawer") {
+    await openSubagentInDrawer();
+    return;
+  }
+
+  if (action === "select-subagent-drawer") {
+    const targetId = actionEl.dataset.sessionId || "";
+    if (targetId) {
+      state.subagentDraft = "";
+      await loadSubagentDrawerDetail(targetId);
+    }
+    return;
+  }
+
+  if (action === "refresh-subagent-drawer") {
+    if (state.subagentSelectedId) {
+      await loadSubagentDrawerDetail(state.subagentSelectedId);
+    }
+    return;
+  }
+
+  if (action === "promote-subagent-main") {
+    const targetId = actionEl.dataset.sessionId || state.subagentSelectedId || "";
+    if (targetId) await selectSessionById(targetId);
+    return;
+  }
+
+  if (action === "send-subagent-followup") {
+    const targetId = actionEl.dataset.sessionId || state.subagentSelectedId || "";
+    const prompt = String(state.subagentDraft || "").trim();
+    if (!targetId || !prompt || state.subagentSending) return;
+    state.subagentSending = true;
+    patchRightPane();
+    const res = await apiFetch("/api/ui/sessions/send", {
+      method: "POST",
+      body: JSON.stringify({ id: targetId, prompt }),
+    });
+    state.subagentSending = false;
+    if (res.ok) {
+      state.subagentDraft = "";
+      await loadSubagentDrawerDetail(targetId, { silent: true });
+    } else {
+      showToast(res.error || "Send failed", "error");
+      patchRightPane();
+    }
+    return;
+  }
+
   if (action === "jump-session") {
     const targetId = actionEl.dataset.sessionId || "";
+    const preferDrawer =
+      actionEl.dataset.subagentDrawer === "1" ||
+      (Boolean(actionEl.closest(".process-collab-strip")) && isChildSubagentOfActive(targetId));
+    if (targetId && preferDrawer) {
+      await openSubagentInDrawer(targetId);
+      return;
+    }
     if (targetId) await selectSessionById(targetId);
     return;
   }
@@ -19600,6 +20032,10 @@ document.addEventListener("input", async (e) => {
     }
     return;
   }
+  if (e.target.id === "subagent-followup-input") {
+    state.subagentDraft = e.target.value;
+    return;
+  }
   if (e.target.id === "composer-input" && state.activeDetail) {
     state.draftBySession.set(state.activeDetail.id, e.target.value);
     autoResizeComposer(e.target);
@@ -19816,6 +20252,16 @@ document.addEventListener("keydown", (e) => {
         return;
       }
     }
+  }
+  if (
+    e.target.id === "subagent-followup-input" &&
+    e.key === "Enter" &&
+    !e.shiftKey
+  ) {
+    e.preventDefault();
+    const btn = document.querySelector('[data-action="send-subagent-followup"]');
+    btn?.click();
+    return;
   }
   if (
     (e.target.id === "composer-input" || e.target.id === "room-composer-input") &&

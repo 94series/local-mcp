@@ -15,9 +15,12 @@ import {
   DEFAULT_DETAIL_PAGE_LIMIT,
   MAX_SESSIONS_PER_ENGINE,
   buildSessionSummary,
+  extractAttachmentsFromContentBlocks,
+  extractAttachmentsFromTextMetadata,
   extractContentText,
   foldTimelineItems,
   loadJsonlSessionOptimized,
+  mergeNormalizedAttachments,
   normalizeToolStep,
   readJsonLinesWindow,
   streamJsonLines,
@@ -111,14 +114,26 @@ function processClaudeLine(line, state, isTailOrFull = true) {
           (typeof c?.type === "string" && /(?:tool_result|call_output)$/i.test(c.type))
       );
     if (!isToolResultOnly) {
-      const txt = stripInjectedXml(extractContentText(content));
-      if (txt) {
+      const rawTxt = extractContentText(content);
+      const txt = stripInjectedXml(rawTxt);
+      const userAttachments = mergeNormalizedAttachments(
+        extractAttachmentsFromContentBlocks(content),
+        extractAttachmentsFromTextMetadata(rawTxt)
+      );
+      if (txt || userAttachments.length > 0) {
         state.lastTurnRole = "user";
         state.pendingAskCall = null;
         state.pendingPlanCall = null;
-        state.preview = txt.replace(/\s+/g, " ").slice(0, 140);
+        state.preview = (txt || userAttachments.map((a) => a.name).join(", ")).replace(/\s+/g, " ").slice(0, 140);
         if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(txt);
-        if (state.needFull) state.rawItems.push({ kind: "user", text: txt, time });
+        if (state.needFull) {
+          state.rawItems.push({
+            kind: "user",
+            text: txt,
+            ...(userAttachments.length > 0 ? { attachments: userAttachments } : {}),
+            time,
+          });
+        }
       }
     }
   } else if (obj.type === "assistant" && obj.message) {

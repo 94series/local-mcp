@@ -605,23 +605,17 @@ export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engin
 export function renderSessionCollabBadge(session, { UI_COPY }) {
   const sum = session?.collabSummary;
   if (!sum) return "";
-  const dispatched = Number(sum.dispatchedCount || 0);
-  const running = Number(sum.runningCount || 0);
-  const received = Number(sum.receivedCount || 0);
-  if (dispatched <= 0 && received <= 0) return "";
+  const running = Number(sum.runningSubagentCount ?? sum.runningCount ?? 0);
+  if (running <= 0) return "";
   const cCopy = UI_COPY?.session?.collab || {};
-  const peerNames = (sum.peers || []).map((p) => p.title || p.engine).filter(Boolean).join(", ");
-
-  if (running > 0) {
-    const label = String(cCopy.sidebarRunning || "{n} running").replace("{n}", String(running));
-    return `<span class="collab-sidebar-badge is-running" title="${esc(peerNames || label)}">↳ ${esc(label)}</span>`;
-  }
-  if (dispatched > 0) {
-    const label = String(cCopy.sidebarDispatched || "{n} collab").replace("{n}", String(dispatched));
-    return `<span class="collab-sidebar-badge" title="${esc(peerNames || label)}">↳ ${esc(label)}</span>`;
-  }
-  const label = cCopy.sidebarReceived || "Cross-session";
-  return `<span class="collab-sidebar-badge is-inbound" title="${esc(peerNames || label)}">⇄ ${esc(label)}</span>`;
+  const sourcePeers = Array.isArray(sum.subagents) && sum.subagents.length > 0 ? sum.subagents : sum.peers || [];
+  const runningPeers = sourcePeers.filter((p) => p?.status === "running" || p?.status === "waiting");
+  const peerNames = (runningPeers.length > 0 ? runningPeers : sourcePeers)
+    .map((p) => p?.title || p?.engine)
+    .filter(Boolean)
+    .join(", ");
+  const label = String(cCopy.sidebarRunning || "{n} running").replace("{n}", String(running));
+  return `<span class="collab-sidebar-badge is-running" title="${esc(peerNames || label)}">↳ ${esc(label)}</span>`;
 }
 
 function shortenRunningToolName(rawName) {

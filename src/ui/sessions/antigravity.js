@@ -16,8 +16,11 @@ import {
   MAX_SESSIONS_PER_ENGINE,
   SUMMARY_CACHE,
   buildSessionSummary,
+  extractAttachmentsFromContentBlocks,
+  extractAttachmentsFromTextMetadata,
   foldTimelineItems,
   loadJsonlSessionOptimized,
+  mergeNormalizedAttachments,
   normalizeToolStep,
   readJsonLinesWindow,
   streamJsonLines,
@@ -41,17 +44,28 @@ function isClosedAskStatus(val) {
   return /^(?:cancel(?:led|ed)?|error|failed)$/i.test(String(val || "").trim());
 }
 
-export function extractAntigravitySystemUserMessage(e) {
-  if (!e || e.source !== "SYSTEM" || e.type !== "SYSTEM_MESSAGE") return "";
+function extractAntigravitySystemMessageMeta(e) {
+  if (!e || e.source !== "SYSTEM" || e.type !== "SYSTEM_MESSAGE") return null;
   const raw = String(e.content || "");
-  if (!raw) return "";
+  if (!raw) return null;
   const innerMatch = raw.match(/<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/i);
   const body = innerMatch ? innerMatch[1] : raw;
   const msgMatch = body.match(/^\[Message\]\s+timestamp=[^\n]*?\bsender=([^\s\n]+)\s+priority=[^\s\n]+\s+content=([\s\S]*)$/m);
-  if (!msgMatch) return "";
-  const sender = String(msgMatch[1] || "").trim().toLowerCase();
-  if (sender !== "system") return "";
-  return String(msgMatch[2] || "").trim();
+  if (!msgMatch) return null;
+  const sender = String(msgMatch[1] || "").trim();
+  if (!sender) return null;
+  const content = String(msgMatch[2] || "").trim();
+  return {
+    sender,
+    isSystem: sender.toLowerCase() === "system",
+    isParentUuid: isUuid(sender),
+    content,
+  };
+}
+
+export function extractAntigravitySystemUserMessage(e) {
+  const meta = extractAntigravitySystemMessageMeta(e);
+  return meta && meta.isSystem ? meta.content : "";
 }
 
 const isRunningToken = (val) => /^(?:running|pending|in_progress)$/i.test(String(val || "").trim());
@@ -139,6 +153,17 @@ function collectAntigravityOutboundHints(entryTools, target) {
         target.outboundCollabHints.push(cHint);
       }
     }
+    const rawOut = String(tc?.output ?? tc?.result ?? "");
+    if (rawOut && rawOut.includes("conversationId")) {
+      const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
+      if (m && target.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS) {
+        const ref = `antigravity:${m[1]}`;
+        if (!seen.has(ref)) {
+          seen.add(ref);
+          target.outboundCollabHints.push({ targetRef: ref, peerEngine: "antigravity", isSubagent: true });
+        }
+      }
+    }
   }
 }
 
@@ -175,12 +200,32 @@ function processAntigravityLine(line, state) {
   state.last = e;
   const time = e.created_at || e.timestamp || "";
   const isDirectUser = e.source === "USER" || e.source === "USER_EXPLICIT" || e.type === "USER_INPUT";
-  const systemUserContent = isDirectUser ? "" : extractAntigravitySystemUserMessage(e);
+  const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(e);
+  const systemUserContent = sysMeta?.isSystem ? sysMeta.content : "";
+  const subagentParentContent = sysMeta?.isParentUuid ? sysMeta.content : "";
+  const subagentInbound = sysMeta?.isParentUuid
+    ? {
+        taskId: "",
+        fromRef: `antigravity:${sysMeta.sender}`,
+        replyTo: `antigravity:${sysMeta.sender}`,
+        isSubagent: true,
+        bodyText: stripInjectedXml(subagentParentContent),
+      }
+    : null;
+  if (subagentInbound && !state.inboundCollabHint) {
+    state.inboundCollabHint = subagentInbound;
+  }
   const userContent = isDirectUser ? String(e.content || "") : systemUserContent;
-  if (!state.title && (userContent || (e.type === "GENERIC" && e.source === "USER"))) {
-    const titleSource = userContent || e.content || "";
+  const userAttachments = isDirectUser
+    ? mergeNormalizedAttachments(
+        Array.isArray(e.media) ? e.media : [],
+        extractAttachmentsFromTextMetadata(e.content)
+      )
+    : [];
+  if (!state.title && (userContent || subagentParentContent || userAttachments.length > 0 || (e.type === "GENERIC" && e.source === "USER"))) {
+    const titleSource = userContent || subagentParentContent || e.content || "";
     if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(titleSource);
-    state.title = summarizeTitle(titleSource);
+    state.title = summarizeTitle(titleSource, userAttachments.length > 0 ? userAttachments.map((a) => a.name).join(", ") : "");
   }
   if (e.model) state.model = String(e.model);
   const inTok = Number(e.input_tokens || 0) + Number(e.cache_read_tokens || 0);
@@ -190,18 +235,22 @@ function processAntigravityLine(line, state) {
     state.outputTokens = outTok;
     state.totalOutputTokens += outTok;
   }
-  if (userContent || e.type === "PLANNER_RESPONSE" || e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
-    const c = stripInjectedXml(userContent || e.content || "")
+  if (userContent || subagentParentContent || userAttachments.length > 0 || e.type === "PLANNER_RESPONSE" || e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
+    const rawPreviewSrc = userContent || subagentParentContent || e.content || "";
+    const c = stripInjectedXml(rawPreviewSrc)
       .replace(/\*\*|__|`/g, "")
       .replace(/^#+\s*/gm, "");
     if (c) state.preview = c.replace(/\s+/g, " ").trim().slice(0, 140);
+    else if (userAttachments.length > 0) {
+      state.preview = userAttachments.map((a) => a.name).join(", ").slice(0, 140);
+    }
   }
 
   const isAskStepEntry = e.type === "CORTEX_STEP_TYPE_ASK_QUESTION";
   const entryTools = extractAntigravityEntryTools(e);
   collectAntigravityOutboundHints(entryTools, state);
 
-  if (isDirectUser || systemUserContent) {
+  if (isDirectUser || systemUserContent || subagentInbound) {
     if (state.pendingAskCall?.id) {
       state.pendingToolIds.delete(state.pendingAskCall.id);
     }
@@ -239,6 +288,17 @@ function processAntigravityLine(line, state) {
       state.pendingAskCall = null;
     }
   } else if (e.type === "TOOL_RESPONSE" || e.source === "TOOL") {
+    const rawOut = String(e.output ?? e.content ?? "");
+    if (rawOut && rawOut.includes("conversationId") && Array.isArray(state.outboundCollabHints) && state.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS) {
+      const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
+      if (m) {
+        const ref = `antigravity:${m[1]}`;
+        if (!state.seenOutRefs.has(ref)) {
+          state.seenOutRefs.add(ref);
+          state.outboundCollabHints.push({ targetRef: ref, peerEngine: "antigravity", isSubagent: true });
+        }
+      }
+    }
     const tcId = String(e.tool_call_id || "").trim();
     if (tcId) {
       if (isRunningToken(e.status)) {
@@ -255,9 +315,16 @@ function processAntigravityLine(line, state) {
   }
 
   if (!state.needFull) return;
-  if (isDirectUser || systemUserContent) {
-    if (userContent) {
-      state.rawItems.push({ kind: "user", text: userContent, time });
+  if (isDirectUser || systemUserContent || subagentInbound) {
+    const itemText = subagentInbound ? subagentParentContent : userContent;
+    if (itemText || userAttachments.length > 0) {
+      state.rawItems.push({
+        kind: "user",
+        text: itemText,
+        ...(userAttachments.length > 0 ? { attachments: userAttachments } : {}),
+        ...(subagentInbound ? { inboundCollab: subagentInbound } : {}),
+        time,
+      });
     }
   } else if (e.type === "PLANNER_RESPONSE" || isAskStepEntry || entryTools.length > 0) {
     if (e.thought || e.thinking) {
@@ -420,7 +487,17 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
       try {
         const obj = JSON.parse(line);
         const isDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
-        const sysUser = isDirectUser ? "" : extractAntigravitySystemUserMessage(obj);
+        const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(obj);
+        const sysUser = sysMeta?.isSystem || sysMeta?.isParentUuid ? sysMeta.content : "";
+        if (sysMeta?.isParentUuid && !state.inboundCollabHint) {
+          state.inboundCollabHint = {
+            taskId: "",
+            fromRef: `antigravity:${sysMeta.sender}`,
+            replyTo: `antigravity:${sysMeta.sender}`,
+            isSubagent: true,
+            bodyText: stripInjectedXml(sysMeta.content),
+          };
+        }
         if (!state.title && (isDirectUser || sysUser || (obj.type === "GENERIC" && obj.source === "USER"))) {
           const srcTxt = sysUser || obj.content || "";
           if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(srcTxt);
@@ -500,7 +577,17 @@ export function loadAntigravitySessionDetail(
         try {
           const obj = JSON.parse(line);
           const isDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
-          const sysUser = isDirectUser ? "" : extractAntigravitySystemUserMessage(obj);
+          const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(obj);
+          const sysUser = sysMeta?.isSystem || sysMeta?.isParentUuid ? sysMeta.content : "";
+          if (sysMeta?.isParentUuid && !headMeta.inboundCollabHint) {
+            headMeta.inboundCollabHint = {
+              taskId: "",
+              fromRef: `antigravity:${sysMeta.sender}`,
+              replyTo: `antigravity:${sysMeta.sender}`,
+              isSubagent: true,
+              bodyText: stripInjectedXml(sysMeta.content),
+            };
+          }
           if (!headMeta.title && (isDirectUser || sysUser || (obj.type === "GENERIC" && obj.source === "USER"))) {
             const srcTxt = sysUser || obj.content || "";
             if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(srcTxt);

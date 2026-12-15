@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 
+import { isUuid } from "../agents/providers/bin-resolve.js";
+import { isPathInside } from "../core/config.js";
 import {
   ALL_IMAGE_MIME,
   AUDIO_MEDIA_MIME,
@@ -857,6 +859,87 @@ export async function resolveWorkspaceMediaDescriptor({
 /**
  * Stream workspace file bytes, WebP preview, SVG sandboxed inline, or HTTP 206 Range media.
  */
+const BLOCKED_ATTACHMENT_BASENAMES = new Set([
+  ".env",
+  ".env.local",
+  ".env.production",
+  "auth.json",
+  "config.json",
+  "settings.json",
+  "secrets.json",
+]);
+
+/**
+ * Resolve a read-only workspace media path OR an explicitly trusted user-session upload directory
+ * (such as Antigravity brain .user_uploaded or LocalMCP attachments) without weakening root boundaries.
+ */
+export async function resolveWorkspaceOrSessionMediaPath(
+  config,
+  rawPath,
+  { cwd = "", homeDir = os.homedir() } = {}
+) {
+  const raw = String(rawPath || "").trim();
+  if (!raw) throw new Error("Missing path");
+  const normalizedRawPath =
+    process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(raw) ? raw.slice(1) : raw;
+  let targetInput = normalizedRawPath;
+  if (cwd && !path.isAbsolute(normalizedRawPath)) {
+    const baseDir = await config.resolveAllowedPath(cwd, { mustExist: true, accessMode: "read" });
+    targetInput = path.resolve(baseDir, normalizedRawPath);
+  }
+  try {
+    return await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
+  } catch (workspaceErr) {
+    if (!path.isAbsolute(targetInput)) throw workspaceErr;
+    const realTarget = await realpath(targetInput).catch(() => "");
+    if (!realTarget) throw workspaceErr;
+    const st = await stat(realTarget).catch(() => null);
+    if (!st || !st.isFile()) throw workspaceErr;
+
+    const base = path.basename(realTarget).toLowerCase();
+    if (
+      BLOCKED_ATTACHMENT_BASENAMES.has(base) ||
+      /\.(?:sqlite\d*|db|pem|key|p12|pfx)$/i.test(base)
+    ) {
+      throw workspaceErr;
+    }
+
+    const realHome = await realpath(homeDir).catch(() => path.resolve(homeDir));
+    const agBrainReal = await realpath(path.join(realHome, ".gemini", "antigravity", "brain")).catch(() => "");
+    if (agBrainReal && isPathInside(agBrainReal, realTarget)) {
+      const rel = path.relative(agBrainReal, realTarget);
+      const parts = rel.split(path.sep).filter(Boolean);
+      if (parts.length >= 3 && isUuid(parts[0]) && (parts[1] === ".user_uploaded" || parts[1] === "scratch")) {
+        return realTarget;
+      }
+      if (
+        parts.length >= 2 &&
+        isUuid(parts[0]) &&
+        !parts[1].startsWith(".") &&
+        !parts.some((seg) => seg === ".system_generated")
+      ) {
+        return realTarget;
+      }
+    }
+
+    const trustedAttachmentDirs = [
+      path.join(realHome, ".local-mcp", "attachments"),
+      path.join(realHome, ".dsh", "attachments"),
+      path.join(realHome, ".dsh", "uploads"),
+      path.join(realHome, ".codex", "attachments"),
+      path.join(realHome, ".codex", "uploads"),
+      path.join(realHome, ".codex", "images"),
+    ];
+    for (const dir of trustedAttachmentDirs) {
+      const realTrusted = await realpath(dir).catch(() => "");
+      if (realTrusted && isPathInside(realTrusted, realTarget)) {
+        return realTarget;
+      }
+    }
+    throw workspaceErr;
+  }
+}
+
 export async function handleWorkspaceMediaRequest(
   req,
   res,
@@ -870,14 +953,7 @@ export async function handleWorkspaceMediaRequest(
       sendJson(res, 400, { ok: false, error: "Missing path" }, securityHeaders);
       return true;
     }
-    const normalizedRawPath =
-      process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(rawPath) ? rawPath.slice(1) : rawPath;
-    let targetInput = normalizedRawPath;
-    if (rawCwd && !path.isAbsolute(normalizedRawPath)) {
-      const baseDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
-      targetInput = path.resolve(baseDir, normalizedRawPath);
-    }
-    const realPath = await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
+    const realPath = await resolveWorkspaceOrSessionMediaPath(config, rawPath, { cwd: rawCwd });
     return serveResolvedMediaFile(req, res, url, {
       realPath,
       displayName: path.basename(realPath),

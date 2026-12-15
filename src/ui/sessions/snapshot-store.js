@@ -312,6 +312,15 @@ export function createSnapshotStore({
       const hintCollab = discoveredCollabHints.get(s.id) || null;
       const mergedCollab = mergeCollabSummaries(hubCollab, hintCollab);
       if (mergedCollab) s.collabSummary = mergedCollab;
+      const parentInfo = collabCtx.subagentParentByChild?.get(s.id) || null;
+      if (parentInfo) {
+        s.isSubagent = true;
+        s.parentSessionId = parentInfo.parentId;
+        s.parentTitle = parentInfo.parentTitle;
+        s.parentEngine = parentInfo.parentEngine;
+      } else if (s.inboundCollabHint?.isSubagent) {
+        s.isSubagent = true;
+      }
     }
     return collabCtx;
   }
@@ -402,7 +411,9 @@ export function createSnapshotStore({
           String(s.title || "") !== String(prev.title || "") ||
           String(s.preview || "") !== String(prev.preview || "") ||
           String(s.projectKey || "") !== String(prev.projectKey || "") ||
-          String(s.cwd || "") !== String(prev.cwd || "")
+          String(s.cwd || "") !== String(prev.cwd || "") ||
+          Boolean(s.isSubagent) !== Boolean(prev.isSubagent) ||
+          Number(s.collabSummary?.runningSubagentCount || 0) !== Number(prev.runningSubagentCount || 0)
         ) {
           changedItems.push(s);
         }

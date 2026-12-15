@@ -148,16 +148,29 @@ export function foldTimelineItems(rawItems, opts = {}) {
 
     if (turn.user) {
       const cleanUserText = stripXml(turn.user.text || "");
-      if (cleanUserText) {
+      const userAttachments =
+        Array.isArray(turn.user.attachments) && turn.user.attachments.length > 0 ? turn.user.attachments : [];
+      if (cleanUserText || userAttachments.length > 0) {
         const parsedInbound = parseInboundCollabHeader(cleanUserText);
         const displayText = parsedInbound ? stripXml(parsedInbound.bodyText) || cleanUserText : cleanUserText;
-        const inboundCollab = parsedInbound ? resolveInboundCollab(parsedInbound, collabCtx) : null;
+        const inboundCollab = parsedInbound
+          ? resolveInboundCollab(parsedInbound, collabCtx)
+          : turn.user.inboundCollab
+          ? resolveInboundCollab(turn.user.inboundCollab, collabCtx)
+          : null;
         const prev = folded[folded.length - 1];
-        if (!prev || prev.kind !== "user" || prev.text !== displayText) {
+        const sameAttachments =
+          (!prev?.attachments?.length && userAttachments.length === 0) ||
+          (prev?.attachments?.length === userAttachments.length &&
+            userAttachments.every(
+              (a, idx) => prev.attachments[idx]?.path === a?.path && prev.attachments[idx]?.url === a?.url
+            ));
+        if (!prev || prev.kind !== "user" || prev.text !== displayText || !sameAttachments) {
           const userTruncated = displayText.length > 8000;
           folded.push({
             kind: "user",
             text: userTruncated ? displayText.slice(0, 8000) : displayText,
+            ...(userAttachments.length > 0 ? { attachments: userAttachments } : {}),
             ...(userTruncated ? { truncated: true, originalChars: displayText.length } : {}),
             ...(inboundCollab ? { inboundCollab } : {}),
             time: turn.user.time || "",

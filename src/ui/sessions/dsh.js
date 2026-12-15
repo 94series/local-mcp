@@ -11,8 +11,11 @@ import {
   DAY_MS,
   MAX_SESSIONS_PER_ENGINE,
   buildSessionSummary,
+  extractAttachmentsFromContentBlocks,
+  extractAttachmentsFromTextMetadata,
   extractContentText,
   foldTimelineItems,
+  mergeNormalizedAttachments,
   normalizeToolStep,
   streamBufferLines,
   stripInjectedXml,
@@ -118,10 +121,22 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
               if (DSH_IGNORED_USER_SOURCES.has(srcKind)) return;
               const txt = extractContentText(obj.data.content) || String(obj.data.content || "");
               const clean = stripInjectedXml(txt);
-              if (clean) {
-                if (!title) title = summarizeTitle(clean);
-                preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                if (needFull) rawItems.push({ kind: "user", text: clean, time: t });
+              const attachments = mergeNormalizedAttachments(
+                extractAttachmentsFromContentBlocks(obj.data.content),
+                extractAttachmentsFromContentBlocks(obj.data.attachments || obj.data.media),
+                extractAttachmentsFromTextMetadata(txt)
+              );
+              if (clean || attachments.length > 0) {
+                if (!title) title = summarizeTitle(clean || attachments.map((a) => a.name).join(", "));
+                preview = (clean || attachments.map((a) => a.name).join(", ")).replace(/\s+/g, " ").slice(0, 140);
+                if (needFull) {
+                  rawItems.push({
+                    kind: "user",
+                    text: clean,
+                    ...(attachments.length > 0 ? { attachments } : {}),
+                    time: t,
+                  });
+                }
               }
             } else if (obj.type === "assistant/message" && obj.data?.message) {
               sawAssistantMessage = true;
