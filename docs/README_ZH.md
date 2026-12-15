@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="https://localmcp.net">官方网站</a> · <a href="https://localmcp.net/llms.txt">AI 文档索引 (<code>llms.txt</code>)</a> · <a href="#下载">立即下载</a> · <a href="#核心能力">核心能力</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://skillhub.cn/skills/localmcp">SkillHub</a> · <a href="https://clawhub.ai/skills/localmcp">ClawHub</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
+  <a href="https://localmcp.net">官方网站</a> · <a href="https://localmcp.net/llms.txt">AI 文档索引 (<code>llms.txt</code>)</a> · <a href="https://localmcp.net/privacy">隐私政策</a> · <a href="#下载">立即下载</a> · <a href="#核心能力">核心能力</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://skillhub.cn/skills/localmcp">SkillHub</a> · <a href="https://clawhub.ai/skills/localmcp">ClawHub</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
 </p>
 
 </div>
@@ -209,6 +209,6 @@
 
 带 `secret-key` 的连接地址等同本机控制权限，仅限本人可信客户端使用。
 
-本项目采用 [Apache License 2.0](../LICENSE) 开源（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。根据协议第 4(d) 条，任何分发或衍生作品均需保留根目录 [NOTICE](../NOTICE) 署名文件；内置二进制与第三方依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目采用 [Apache License 2.0](../LICENSE) 开源（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。根据协议第 4(d) 条，任何分发或衍生作品均需保留根目录 [NOTICE](../NOTICE) 署名文件；内置二进制与第三方依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，官方隐私政策见 [localmcp.net/privacy](https://localmcp.net/privacy)。
 
 欢迎技术交流、企业集成合作与 **AI / Agent 工程方向全职团队机会**，可直接通过上方邮箱或微信联系作者。
