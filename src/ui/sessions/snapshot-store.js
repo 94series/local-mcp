@@ -517,6 +517,70 @@ export function createSnapshotStore({
     });
   }
 
+  let bgWorkerSeq = 0;
+  let bgWorkerPendingCtx = null;
+
+  function ensurePersistentBgWorker() {
+    if (bgWorker) return bgWorker;
+    const w = new Worker(SNAPSHOT_WORKER_URL, {
+      workerData: { persistent: true },
+    });
+    w.unref?.();
+    bgWorker = w;
+
+    const finishActiveSync = () => {
+      bgWorkerPendingCtx = null;
+      bgSyncRunning = false;
+      lastBgSyncFinishedAt = Date.now();
+      if (bgSyncPending && !isClosed()) {
+        const nextForceProjects = bgSyncPendingForceProjects;
+        bgSyncPending = false;
+        bgSyncPendingForceProjects = false;
+        scheduleBackgroundSync({ forceProjects: nextForceProjects });
+      }
+    };
+
+    w.on("message", (msg) => {
+      const ctx = bgWorkerPendingCtx;
+      if (!ctx || (msg?.seq && msg.seq !== ctx.seq)) return;
+      if (isClosed() || !msg || !msg.ok || !Array.isArray(msg.engineBuckets)) {
+        finishActiveSync();
+        return;
+      }
+      try {
+        if (Array.isArray(msg.ecoAgents)) {
+          ecoCache = { at: Date.now(), agents: msg.ecoAgents };
+        }
+        const { probes, probeMap } = resolveProbesForSync(ctx.disabledSet, { reuseCached: true });
+        const registered = agentHub.store.listRegistered({});
+        const res = commitScannedEngineBuckets({
+          engineBuckets: msg.engineBuckets,
+          disabledSig: ctx.disabledSig,
+          disabledSet: ctx.disabledSet,
+          probes,
+          probeMap,
+          registered,
+          projectsOverride: Array.isArray(msg.projectsRaw) ? msg.projectsRaw : null,
+          forceProjects: false,
+        });
+        if (res?.changedDuringSync) {
+          events.emit("change", { type: "sessions_updated", source: "background_sync", time: new Date().toISOString() });
+        }
+      } catch {
+      } finally {
+        finishActiveSync();
+      }
+    });
+
+    const handleWorkerDown = () => {
+      if (bgWorker === w) bgWorker = null;
+      if (bgWorkerPendingCtx) finishActiveSync();
+    };
+    w.on("error", handleWorkerDown);
+    w.on("exit", handleWorkerDown);
+    return w;
+  }
+
   function runBackgroundSyncWorker({ forceProjects = false } = {}) {
     if (isClosed() || !uiDb || bgSyncRunning) return;
     bgSyncRunning = true;
@@ -533,21 +597,22 @@ export function createSnapshotStore({
 
     let w = null;
     try {
-      w = new Worker(SNAPSHOT_WORKER_URL, {
-        workerData: {
-          homeDir,
-          env: pickSerializableEnv(agentHub?.env || process.env),
-          disabledList,
-          allowedRoots: roots,
-          registryDir: agentHub.store?.baseDir || "",
-          includeProjects: needProjects,
-          cachedEcoAgents,
-        },
+      w = ensurePersistentBgWorker();
+      const seq = ++bgWorkerSeq;
+      bgWorkerPendingCtx = { seq, disabledSig, disabledSet };
+      w.postMessage({
+        seq,
+        homeDir,
+        env: pickSerializableEnv(agentHub?.env || process.env),
+        disabledList,
+        allowedRoots: roots,
+        registryDir: agentHub.store?.baseDir || "",
+        includeProjects: needProjects,
+        cachedEcoAgents,
       });
-      w.unref?.();
-      bgWorker = w;
     } catch {
-      bgWorker = null;
+      if (bgWorker === w) bgWorker = null;
+      bgWorkerPendingCtx = null;
       bgSyncRunning = false;
       try {
         const res = scanDiskSessionsSnapshot({ forceProjects });
@@ -556,60 +621,7 @@ export function createSnapshotStore({
           events.emit("change", { type: "sessions_updated", source: "background_sync", time: new Date().toISOString() });
         }
       } catch {}
-      return;
     }
-
-    let handledMessage = false;
-    const finishWorker = () => {
-      if (bgWorker === w) bgWorker = null;
-      bgSyncRunning = false;
-      lastBgSyncFinishedAt = Date.now();
-      if (bgSyncPending && !isClosed()) {
-        const nextForceProjects = bgSyncPendingForceProjects;
-        bgSyncPending = false;
-        bgSyncPendingForceProjects = false;
-        scheduleBackgroundSync({ forceProjects: nextForceProjects });
-      }
-    };
-
-    w.once("message", (msg) => {
-      handledMessage = true;
-      if (isClosed() || !msg || !msg.ok || !Array.isArray(msg.engineBuckets)) {
-        finishWorker();
-        return;
-      }
-      try {
-        if (Array.isArray(msg.ecoAgents)) {
-          ecoCache = { at: Date.now(), agents: msg.ecoAgents };
-        }
-        const { probes, probeMap } = resolveProbesForSync(disabledSet, { reuseCached: true });
-        const registered = agentHub.store.listRegistered({});
-        const res = commitScannedEngineBuckets({
-          engineBuckets: msg.engineBuckets,
-          disabledSig,
-          disabledSet,
-          probes,
-          probeMap,
-          registered,
-          projectsOverride: Array.isArray(msg.projectsRaw) ? msg.projectsRaw : null,
-          forceProjects: false,
-        });
-        if (res?.changedDuringSync) {
-          events.emit("change", { type: "sessions_updated", source: "background_sync", time: new Date().toISOString() });
-        }
-      } catch {
-      } finally {
-        finishWorker();
-      }
-    });
-
-    w.once("error", () => {
-      if (!handledMessage) finishWorker();
-    });
-
-    w.once("exit", () => {
-      if (!handledMessage) finishWorker();
-    });
   }
 
   function scheduleBackgroundSync({ forceProjects = false, immediate = false } = {}) {

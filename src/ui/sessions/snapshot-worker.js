@@ -22,17 +22,16 @@ import { scanOpenCodeSessions } from "./opencode.js";
 import { scanWorkBuddySessions } from "./workbuddy.js";
 import { scanZCodeSessions } from "./zcode.js";
 
-const {
-  homeDir = "",
-  env = {},
-  disabledList = [],
-  allowedRoots = [],
-  registryDir = "",
-  includeProjects = false,
-  cachedEcoAgents = null,
-} = workerData || {};
-
-function runScan() {
+function runScan(req = {}) {
+  const {
+    homeDir = "",
+    env = {},
+    disabledList = [],
+    allowedRoots = [],
+    registryDir = "",
+    includeProjects = false,
+    cachedEcoAgents = null,
+  } = req || {};
   const effectiveEnv = { ...process.env, ...(env || {}) };
   const disabledSet = new Set(
     (Array.isArray(disabledList) ? disabledList : [])
@@ -99,11 +98,25 @@ function runScan() {
   };
 }
 
-try {
-  const result = runScan();
-  parentPort?.postMessage(result);
-} catch (err) {
+if (workerData?.persistent && parentPort) {
+  parentPort.on("message", (msg) => {
+    const seq = Number(msg?.seq) || 0;
+    try {
+      const result = runScan(msg);
+      parentPort.postMessage({ seq, ...result });
+    } catch (err) {
+      try {
+        parentPort.postMessage({ seq, ok: false, error: err?.message || String(err) });
+      } catch {}
+    }
+  });
+} else {
   try {
-    parentPort?.postMessage({ ok: false, error: err?.message || String(err) });
-  } catch {}
+    const result = runScan(workerData);
+    parentPort?.postMessage(result);
+  } catch (err) {
+    try {
+      parentPort?.postMessage({ ok: false, error: err?.message || String(err) });
+    } catch {}
+  }
 }

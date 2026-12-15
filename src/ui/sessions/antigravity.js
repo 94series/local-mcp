@@ -614,24 +614,84 @@ export function loadAntigravitySessionDetail(
   }
 }
 
+const ANTIGRAVITY_DIR_CACHE = new Map();
+
+function statQuiet(filePath) {
+  try {
+    return statSync(filePath, { throwIfNoEntry: false }) || null;
+  } catch {
+    return null;
+  }
+}
+
 export function scanAntigravitySessions(homeDir, detailTargetId = "") {
   const brainDir = path.join(homeDir, ".gemini", "antigravity", "brain");
   if (!existsSync(brainDir)) return [];
   let dirs = [];
   try {
-    dirs = readdirSync(brainDir)
-      .filter((name) => isUuid(name))
-      .map((name) => {
-        const full = path.join(brainDir, name);
+    const names = readdirSync(brainDir).filter((name) => isUuid(name));
+    let dirCache = ANTIGRAVITY_DIR_CACHE.get(brainDir);
+    if (!dirCache) {
+      dirCache = new Map();
+      if (ANTIGRAVITY_DIR_CACHE.size > 8) ANTIGRAVITY_DIR_CACHE.clear();
+      ANTIGRAVITY_DIR_CACHE.set(brainDir, dirCache);
+    }
+    const seen = new Set();
+    for (const name of names) {
+      seen.add(name);
+      const full = path.join(brainDir, name);
+      const cached = dirCache.get(name);
+      let logFile = "";
+      let mtimeMs = 0;
+      let size = 0;
+
+      if (cached && cached.logFile) {
+        const st = statQuiet(cached.logFile);
+        if (st) {
+          logFile = cached.logFile;
+          mtimeMs = st.mtimeMs;
+          size = st.size || 0;
+        }
+      } else if (cached && cached.logFile === "") {
+        const dirSt = statQuiet(full);
+        if (dirSt && dirSt.mtimeMs === cached.dirMtimeMs) {
+          continue;
+        }
+      }
+
+      if (!logFile) {
         const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
-        const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
-        const logFile = existsSync(logCompact) ? logCompact : existsSync(logFull) ? logFull : "";
-        const st = statSync(logFile || full);
-        return { id: name, full, logFile, mtimeMs: st.mtimeMs, size: st.size || 0 };
-      })
-      .filter((d) => d.logFile)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-      .slice(0, MAX_SESSIONS_PER_ENGINE);
+        let st = statQuiet(logCompact);
+        if (st) {
+          logFile = logCompact;
+          mtimeMs = st.mtimeMs;
+          size = st.size || 0;
+        } else {
+          const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
+          st = statQuiet(logFull);
+          if (st) {
+            logFile = logFull;
+            mtimeMs = st.mtimeMs;
+            size = st.size || 0;
+          }
+        }
+        if (logFile) {
+          dirCache.set(name, { logFile, dirMtimeMs: 0 });
+        } else {
+          const dirSt = statQuiet(full);
+          dirCache.set(name, { logFile: "", dirMtimeMs: dirSt ? dirSt.mtimeMs : 0 });
+          continue;
+        }
+      }
+
+      dirs.push({ id: name, full, logFile, mtimeMs, size });
+    }
+    if (dirCache.size > seen.size) {
+      for (const key of dirCache.keys()) {
+        if (!seen.has(key)) dirCache.delete(key);
+      }
+    }
+    dirs = dirs.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SESSIONS_PER_ENGINE);
   } catch {
     return [];
   }

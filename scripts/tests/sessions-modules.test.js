@@ -1148,6 +1148,136 @@ test("HTTP /api/ui/sessions and ?detail=... compress payloads > 2048 bytes with 
   const smallRes = await rawGet("/api/ui/session-check", { "Accept-Encoding": "gzip" });
   assert.equal(smallRes.status, 200);
   assert.equal(smallRes.headers["content-encoding"], undefined);
+
+  // 5. ETag / If-None-Match 304 Not Modified & sinceFingerprint fast-path on detail and list endpoints
+  const detailEtag = String(gzDetail.headers["etag"] || "");
+  assert.ok(detailEtag.startsWith('"') && detailEtag.endsWith('"'), `Expected ETag on detail response, got ${detailEtag}`);
+  const detail304 = await rawGet(`/api/ui/sessions?detail=${encodeURIComponent(`codex:${codexSid}`)}`, {
+    "If-None-Match": detailEtag,
+  });
+  assert.equal(detail304.status, 304);
+  assert.equal(detail304.body.length, 0);
+  assert.equal(detail304.headers["etag"], detailEtag);
+
+  const detailSinceRes = await rawGet(
+    `/api/ui/sessions?detail=${encodeURIComponent(`codex:${codexSid}`)}&sinceFingerprint=${encodeURIComponent(
+      parsedDetail.session.version
+    )}`,
+    { "Accept-Encoding": "identity" }
+  );
+  assert.equal(detailSinceRes.status, 200);
+  const detailSinceJson = JSON.parse(detailSinceRes.body.toString("utf8"));
+  assert.equal(detailSinceJson.ok, true);
+  assert.equal(detailSinceJson.unchanged, true);
+
+  const listEtag = String(gzList.headers["etag"] || "");
+  assert.ok(listEtag.startsWith('"list-'), `Expected ETag on list response, got ${listEtag}`);
+  const list304 = await rawGet("/api/ui/sessions?view=recent&limit=30", {
+    "If-None-Match": listEtag,
+  });
+  assert.equal(list304.status, 304);
+  assert.equal(list304.body.length, 0);
+  assert.equal(list304.headers["etag"], listEtag);
+});
+
+test("scanAntigravitySessions caches dir log paths across warm scans and skips blocking live RPC on prefetch/inactive sessions", async (t) => {
+  const { utimes } = await import("node:fs/promises");
+  const { createAgentHub } = await import("../../src/agents/hub.js");
+  const { createAuditLogger } = await import("../../src/core/audit.js");
+  const { createAuthService } = await import("../../src/core/auth.js");
+  const { createRuntimeConfig } = await import("../../src/core/config.js");
+  const { createUiRouter } = await import("../../src/ui/api.js");
+  const { scanAntigravitySessions } = await import("../../src/ui/sessions/antigravity.js");
+
+  const home = await makeTempDir(t);
+  const agSid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const logFile = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(logFile), { recursive: true });
+  await writeFile(
+    logFile,
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", content: "Old completed session" }),
+      JSON.stringify({ type: "ASSISTANT_RESPONSE", content: "Done." }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const oldDate = new Date(Date.now() - 10 * 60 * 1000);
+  await utimes(logFile, oldDate, oldDate);
+
+  const first = scanAntigravitySessions(home, "");
+  assert.equal(first.length, 1);
+  assert.equal(first[0].id, `antigravity:${agSid}`);
+  const second = scanAntigravitySessions(home, "");
+  assert.equal(second.length, 1);
+  assert.equal(second[0].sourceMtimeMs, first[0].sourceMtimeMs);
+
+  let liveCalls = 0;
+  const slowProvider = {
+    engine: "antigravity",
+    probe: () => ({ engine: "antigravity", available: true, binary: "antigravity", transport: "native" }),
+    getLiveInteraction: () =>
+      new Promise((resolve) => {
+        liveCalls += 1;
+        setTimeout(() => resolve({ waiting: false, running: false }), 400);
+      }),
+  };
+  const config = createRuntimeConfig({
+    cwd: home,
+    env: { SECRET_KEY: "ag-fast-secret", CONNECTION_MODE: "local", LOCAL_CONTROL_ROOTS: home, ALLOW_AGENTS: "1" },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: home,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (c) => c || home,
+    audit: async () => {},
+    providers: new Map([["antigravity", slowProvider]]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    void router.handle(req, res, new URL(req.url || "/", "http://127.0.0.1"));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(() => r()));
+  });
+
+  const port = srv.address().port;
+  const getJson = (reqPath) =>
+    new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path: reqPath, method: "GET" }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+
+  // Prime snapshot so controller knows session is old & completed
+  await getJson("/api/ui/sessions?view=recent&limit=10");
+
+  // Inactive old Antigravity session detail should NOT block on slow 400ms getLiveInteraction
+  const t0 = Date.now();
+  const res = await getJson(`/api/ui/sessions?detail=${encodeURIComponent(`antigravity:${agSid}`)}`);
+  const elapsed = Date.now() - t0;
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  assert.ok(elapsed < 200, `Expected inactive antigravity detail < 200ms without RPC block, got ${elapsed}ms`);
+
+  // Prefetch request must also return immediately without blocking on RPC
+  const t1 = Date.now();
+  const preRes = await getJson(`/api/ui/sessions?detail=${encodeURIComponent(`antigravity:${agSid}`)}&prefetch=1`);
+  const preElapsed = Date.now() - t1;
+  assert.equal(preRes.status, 200);
+  assert.ok(preElapsed < 200, `Expected prefetch antigravity detail < 200ms, got ${preElapsed}ms`);
+  assert.ok(liveCalls >= 1, "Background live interaction refresh should still be triggered asynchronously");
 });
 
 test("session-context-helpers persists reading anchors (LRU 30), restores viewport anchor without jumping, and isolates per-project workspace context", async () => {

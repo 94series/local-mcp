@@ -472,10 +472,32 @@ export function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = nul
   return loadLegacyJsonSessionDetail(storageRoot, sid, existingMeta, { collabCtx });
 }
 
+const OPENCODE_DB_SCAN_CACHE = new Map();
+
+function opencodeDbFileSig(dbPath, limit) {
+  let mainSig = "0:0";
+  let walSig = "0:0";
+  try {
+    const st = statSync(dbPath, { throwIfNoEntry: false });
+    if (st) mainSig = `${st.mtimeMs}:${st.size}`;
+  } catch {}
+  try {
+    const wst = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
+    if (wst) walSig = `${wst.mtimeMs}:${wst.size}`;
+  } catch {}
+  return `${mainSig}|${walSig}|${limit}`;
+}
+
 function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
   if (!loc?.hasDb || !loc.dbPath || !existsSync(loc.dbPath)) return [];
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync) return [];
+
+  const sig = opencodeDbFileSig(loc.dbPath, limit);
+  const cached = OPENCODE_DB_SCAN_CACHE.get(loc.dbPath);
+  if (cached && cached.sig === sig) {
+    return cached.items.map((item) => ({ ...item, location: loc }));
+  }
 
   let db = null;
   try {
@@ -511,7 +533,7 @@ function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
         )
         .all(limit);
     }
-    return rows
+    const items = rows
       .map((row) => {
         const sid = String(row.id || "").trim();
         if (!sid) return null;
@@ -534,6 +556,9 @@ function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
         };
       })
       .filter(Boolean);
+    if (OPENCODE_DB_SCAN_CACHE.size > 12) OPENCODE_DB_SCAN_CACHE.clear();
+    OPENCODE_DB_SCAN_CACHE.set(loc.dbPath, { sig, items });
+    return items;
   } catch {
     return [];
   } finally {
@@ -588,8 +613,24 @@ function scanLegacyJsonSessionsForLocation(loc) {
   return items;
 }
 
-export function scanOpenCodeSessions(homeDir, detailTargetId = "", { collabCtx = null, env = process.env } = {}) {
+const OPENCODE_LOCATIONS_CACHE = new Map();
+const OPENCODE_LOCATIONS_TTL_MS = 30_000;
+
+function discoverOpenCodeLocationsCached(homeDir, env) {
+  const key = `${homeDir}|${env?.XDG_DATA_HOME || ""}|${env?.XDG_CONFIG_HOME || ""}|${env?.OPENCODE_DATA_DIR || ""}`;
+  const now = Date.now();
+  const hit = OPENCODE_LOCATIONS_CACHE.get(key);
+  if (hit && now - hit.at < OPENCODE_LOCATIONS_TTL_MS) {
+    return hit.locations;
+  }
   const locations = discoverOpenCodeLocations({ home: homeDir, env });
+  if (OPENCODE_LOCATIONS_CACHE.size > 12) OPENCODE_LOCATIONS_CACHE.clear();
+  OPENCODE_LOCATIONS_CACHE.set(key, { at: now, locations });
+  return locations;
+}
+
+export function scanOpenCodeSessions(homeDir, detailTargetId = "", { collabCtx = null, env = process.env } = {}) {
+  const locations = discoverOpenCodeLocationsCached(homeDir, env);
   const bySid = new Map();
 
   for (const loc of locations) {

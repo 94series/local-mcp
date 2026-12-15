@@ -957,6 +957,9 @@ let lastFocusSyncAt = 0;
 let postSendFallbackTimer = null;
 let pendingSelectionDeltaDetail = null;
 let listLoadSeq = 0;
+let lastSessionsListQuery = "";
+let lastSessionsListEtag = "";
+let warmTopSessionTimer = null;
 let detailLoadSeq = 0;
 let detailAbort = null;
 let olderAbort = null;
@@ -3363,6 +3366,10 @@ async function apiFetch(url, options = {}) {
       }
     }
   }
+  const etag = res.headers?.get?.("etag") || "";
+  if (res.status === 304) {
+    return { status: 304, ok: true, notModified: true, etag, data: { ok: true, unchanged: true } };
+  }
   const data = await res.json().catch(() => ({}));
   handleMobileTokenHeadersFromResponse(res, data);
   if (res.ok && getMobileBridge() && typeof data?.token === "string" && data.token.trim()) {
@@ -3374,7 +3381,7 @@ async function apiFetch(url, options = {}) {
   if (res.status === 401 && state.authenticated) {
     handleAuthExpired("http_401");
   }
-  return { status: res.status, ok: res.ok, data };
+  return { status: res.status, ok: res.ok, etag, data };
 }
 
 function wbCopy() {
@@ -6079,8 +6086,20 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
   }
   try {
     const params = buildSessionListQueryParams();
-    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
+    const queryStr = params.toString();
+    const fetchOpts =
+      background && lastSessionsListEtag && queryStr === lastSessionsListQuery
+        ? { headers: { "If-None-Match": lastSessionsListEtag } }
+        : {};
+    const res = await apiFetch(`/api/ui/sessions?${queryStr}`, fetchOpts);
     if (!res.ok || seq !== listLoadSeq) return;
+    if (res.notModified) {
+      state.listLoading = false;
+      state.listFetching = false;
+      return;
+    }
+    lastSessionsListQuery = queryStr;
+    if (res.etag) lastSessionsListEtag = res.etag;
     state.listLoading = false;
     state.listFetching = false;
     const incoming = {
@@ -6102,6 +6121,7 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     state.hasMore = incoming.hasMore;
     state.nextOffset = incoming.nextOffset;
     if (!skipPatch) patchSessionListOnly({ force: !background });
+    if (!background) scheduleWarmTopVisibleSession();
   } finally {
     clearTimeout(skelTimer);
     if (seq === listLoadSeq) {
@@ -6110,6 +6130,20 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
       patchLoadingBarsOnly();
     }
   }
+}
+
+function scheduleWarmTopVisibleSession() {
+  clearTimeout(warmTopSessionTimer);
+  warmTopSessionTimer = setTimeout(() => {
+    warmTopSessionTimer = null;
+    if (activeForegroundDetailFetch || state.batchMode) return;
+    const candidate = (state.sessions || []).find(
+      (s) => s?.id && s.id !== state.selectedId && !getDetailCache(s.id)?.session
+    );
+    if (candidate?.id) {
+      void prefetchSessionDetail(candidate.id);
+    }
+  }, 350);
 }
 
 async function loadMoreRecentSessions() {
@@ -6193,9 +6227,12 @@ async function fetchSessionDetail(sessionId, opts = {}) {
 
   const inflightPrefetchPromise = !forceFresh ? inflightPrefetchPromises.get(sessionId) : null;
   if (inflightPrefetchPromise) {
+    if (detailAbort) {
+      try { detailAbort.abort(); } catch {}
+      detailAbort = null;
+    }
     if (!silent && !getDetailCache(sessionId)?.session) {
       state.loadingDetailFor = sessionId;
-      state.showDetailSkeleton = sessionId;
       patchLoadingBarsOnly();
     }
     try {
@@ -6257,16 +6294,18 @@ async function fetchSessionDetail(sessionId, opts = {}) {
       (typeof opts === "object" && opts.rawSegment) || state.rawSegmentViewBySession.has(sessionId)
     );
     if (wantRawSegment) qs.set("rawSegment", "1");
-    const detail = await apiFetch(`/api/ui/sessions?${qs.toString()}`, {
+    const fetchOpts = {
       signal: ctl.signal,
-    });
+      ...(knownVersion && !wantRawSegment ? { headers: { "If-None-Match": `"${knownVersion}"` } } : {}),
+    };
+    const detail = await apiFetch(`/api/ui/sessions?${qs.toString()}`, fetchOpts);
     if (ctl.signal.aborted || seq !== detailLoadSeq) return { aborted: true };
     clearTimeout(detailSkeletonTimer);
     if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
     if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
     patchLoadingBarsOnly();
 
-    if (detail.ok && detail.data?.unchanged) {
+    if (detail.ok && (detail.notModified || detail.data?.unchanged)) {
       const tl = document.getElementById("timeline-region");
       if (tl && state.selectedId === sessionId && tl.querySelector(".skel-timeline") && state.activeDetail) {
         patchTimelineIncremental(tl, state.activeDetail, { forceTimeline: true });
@@ -6320,9 +6359,12 @@ async function prefetchSessionDetail(sessionId) {
   prefetchCooldown.set(sessionId, Date.now());
   const promise = (async () => {
     try {
-      const res = await apiFetch(`/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&limit=${DEFAULT_DETAIL_LIMIT}`, {
-        signal: ctl.signal,
-      });
+      const res = await apiFetch(
+        `/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&limit=${DEFAULT_DETAIL_LIMIT}&prefetch=1`,
+        {
+          signal: ctl.signal,
+        }
+      );
       if (res.ok && res.data?.session && !getDetailCache(sessionId)?.session) {
         putDetailCache(sessionId, { session: res.data.session });
         return res.data.session;
@@ -6552,6 +6594,10 @@ async function selectSessionById(id) {
     state.sessionListScrollTop = listEl.scrollTop || 0;
   }
   if (prevSelectedId && prevSelectedId !== id) {
+    if (detailAbort) {
+      try { detailAbort.abort(); } catch {}
+      detailAbort = null;
+    }
     captureAndPersistActiveTimelineAnchor();
     persistActiveRightTabScroll();
     state.drawerTimelineLock = null;
@@ -6629,7 +6675,8 @@ async function selectSessionById(id) {
   };
   syncSessionUrl(optimisticSeed);
   state.loadingDetailFor = id;
-  state.showDetailSkeleton = id;
+  state.showDetailSkeleton =
+    (isPhoneViewport() || isTabletViewport()) && !inflightPrefetchPromises.has(id) ? id : "";
   if (!state.activeDetail || state.activeDetail.id !== id || (state.activeDetail.timeline || []).length === 0) {
     state.activeDetail = reconcileOptimisticWithServer(id, {
       ...optimisticSeed,
@@ -6638,9 +6685,6 @@ async function selectSessionById(id) {
   }
   patchDetailPaneOnly();
 
-  if (state.rightPanelOpen && summaryMatch) {
-    void syncRightPanelForSession();
-  }
   const res = await fetchSessionDetail(id);
   if (state.selectedId !== id) return;
   if (res?.aborted) {
@@ -18001,7 +18045,7 @@ document.addEventListener("pointerover", (e) => {
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
     void prefetchSessionDetail(id);
-  }, 90);
+  }, 120);
 });
 
 document.addEventListener("focusin", (e) => {
@@ -18013,7 +18057,7 @@ document.addEventListener("focusin", (e) => {
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
     void prefetchSessionDetail(id);
-  }, 90);
+  }, 120);
 });
 
 // Event delegation

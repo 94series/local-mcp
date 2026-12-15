@@ -473,6 +473,9 @@ export function createDetailLoader({
       };
     }
 
+    if (!includeStepDetails && version && !cursorBefore && version === curVer) {
+      return { unchanged: true, version: curVer, id: cleanId, session: null };
+    }
     const resolvedBefore =
       cursorBefore >= TAIL_SEQ_BASE
         ? resolveBeforeSeqFromTailAnchor(cleanId, cursorBefore, slimTimeline, limit)

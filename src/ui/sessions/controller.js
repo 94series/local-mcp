@@ -247,6 +247,25 @@ export function createSessionController({
     return promise;
   }
 
+  function shouldAwaitAntigravityInteraction(idOrSid) {
+    const raw = String(idOrSid || "").trim();
+    if (!raw || (raw.includes(":") && !raw.startsWith("antigravity:"))) return false;
+    const sid = extractAntigravitySid(raw);
+    if (!sid || isAcpBackedAntigravity(sid)) return false;
+    const existingLive = antigravityLiveCache.get(sid);
+    if (existingLive && Date.now() - existingLive.fetchedAt < ANTIGRAVITY_LIVE_TTL_MS) {
+      return false;
+    }
+    const snap = snapshotStore.getCachedSnapshot?.();
+    const meta = snap?.byKey?.get?.(`antigravity:${sid}`) || uiDb?.getSession?.(`antigravity:${sid}`) || null;
+    if (!meta) return true;
+    if (meta.status === "running" || meta.status === "waiting" || meta.pendingPermission || meta.pendingQuestion) {
+      return true;
+    }
+    const mtimeMs = Number(meta.sourceMtimeMs || meta.mtimeMs || 0);
+    return mtimeMs > 0 && Date.now() - mtimeMs < 120_000;
+  }
+
   const discoveredCollabHints = new Map();
   let draining = false;
   let closed = false;
@@ -1698,6 +1717,7 @@ export function createSessionController({
     searchSessions,
     getSessionDetail: loadMergedSessionDetail,
     refreshAntigravityInteraction,
+    shouldAwaitAntigravityInteraction,
     getAntigravityPermissionSettings,
     updateAntigravityPermissionSettings,
     getPermissionMode,

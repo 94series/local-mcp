@@ -111,9 +111,9 @@ const P2P_HTTP_FORWARD_HEADERS = new Set([
 ]);
 const UI_CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const UI_CORS_ALLOW_HEADERS =
-  "Content-Type, Authorization, Accept, X-LocalMCP-Client, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token";
+  "Content-Type, Authorization, Accept, If-None-Match, X-LocalMCP-Client, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token";
 const UI_CORS_EXPOSE_HEADERS =
-  "X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-LocalMCP-Apk-Sha256, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
+  "ETag, X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-LocalMCP-Apk-Sha256, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
@@ -172,6 +172,56 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}, req = res?
   headers["Content-Length"] = String(jsonBuf.length);
   res.writeHead(statusCode, headers);
   res.end(jsonBuf);
+}
+
+function normalizeEtagValue(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  return s.replace(/^W\//i, "").replace(/^"+|"+$/g, "");
+}
+
+function etagMatchesHeader(ifNoneMatchHeader, etag) {
+  const target = normalizeEtagValue(etag);
+  if (!target || !ifNoneMatchHeader) return false;
+  const raw = String(ifNoneMatchHeader).trim();
+  if (raw === "*") return true;
+  for (const part of raw.split(",")) {
+    if (normalizeEtagValue(part) === target) return true;
+  }
+  return false;
+}
+
+function sendNotModified(res, etag, extraHeaders = {}) {
+  const managedUiHeaders = res?._lmcpUiCorsManaged ? res._lmcpUiHeaders || {} : null;
+  const headers = {
+    ...(managedUiHeaders ? managedUiHeaders : corsHeaders()),
+    ...extraHeaders,
+    ETag: etag,
+    "Cache-Control": "no-cache",
+  };
+  res.writeHead(304, headers);
+  res.end();
+}
+
+function computeSessionsListEtag(listing) {
+  const sessions = Array.isArray(listing?.sessions) ? listing.sessions : [];
+  const engines = Array.isArray(listing?.engines) ? listing.engines : [];
+  let h = 2166136261;
+  const mix = (str) => {
+    const s = String(str || "");
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  };
+  mix(`${listing?.totalMatching || 0}|${listing?.offset || 0}|${listing?.hasMore ? 1 : 0}|${listing?.stats?.totalCount || 0}|${sessions.length}`);
+  for (const s of sessions) {
+    mix(`|${s.id}:${s.status}:${Math.round(Number(s.mtimeMs) || 0)}:${s.queuedCount || 0}:${s.title || ""}:${s.preview || ""}`);
+  }
+  for (const e of engines) {
+    mix(`|${e.engine}:${e.available ? 1 : 0}:${e.running ? 1 : 0}`);
+  }
+  return `"list-${(h >>> 0).toString(36)}-${sessions.length}"`;
 }
 
 function formatEnvSecretValue(value) {
@@ -2830,6 +2880,7 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/sessions") {
+      const ifNoneMatch = String(req.headers["if-none-match"] || "").trim();
       const detailId = String(url.searchParams.get("detail") || "").trim();
       if (detailId) {
         const stepId = String(url.searchParams.get("step") || "").trim();
@@ -2845,21 +2896,41 @@ export function createUiRouter({
         const before = Number(url.searchParams.get("before") || 0) || 0;
         const rawLimit = Number(url.searchParams.get("limit") || 0);
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : DEFAULT_DETAIL_PAGE_LIMIT;
-        const version = String(url.searchParams.get("version") || "");
+        const queryVersion = String(url.searchParams.get("version") || url.searchParams.get("sinceFingerprint") || "").trim();
+        const version = queryVersion || (!before && ifNoneMatch ? normalizeEtagValue(ifNoneMatch.split(",")[0]) : "");
         const includeStepDetails = url.searchParams.get("includeStepDetails") === "1";
         const rawSegment = url.searchParams.get("rawSegment") === "1";
-        if (detailId.startsWith("antigravity:") && typeof sessionCtl.refreshAntigravityInteraction === "function") {
+        const isPrefetch = url.searchParams.get("prefetch") === "1";
+        if (
+          !isPrefetch &&
+          detailId.startsWith("antigravity:") &&
+          typeof sessionCtl.refreshAntigravityInteraction === "function" &&
+          (typeof sessionCtl.shouldAwaitAntigravityInteraction !== "function" ||
+            sessionCtl.shouldAwaitAntigravityInteraction(detailId))
+        ) {
           await Promise.race([
             sessionCtl.refreshAntigravityInteraction(detailId),
-            new Promise((resolve) => setTimeout(resolve, 800)),
+            new Promise((resolve) => setTimeout(resolve, 250)),
           ]).catch(() => {});
         }
         const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails, rawSegment });
-        sendJson(res, 200, { ok: true, ...detail }, SECURITY_HEADERS);
+        const detailVer = String(detail?.version || detail?.session?.version || "").trim();
+        const etag = detailVer ? `"${detailVer}"` : "";
+        if (ifNoneMatch && !before && !includeStepDetails && (detail?.unchanged || (etag && etagMatchesHeader(ifNoneMatch, etag)))) {
+          sendNotModified(res, etag || ifNoneMatch, SECURITY_HEADERS);
+          return true;
+        }
+        const respHeaders = etag ? { ...SECURITY_HEADERS, ETag: etag, "Cache-Control": "no-cache" } : SECURITY_HEADERS;
+        sendJson(res, 200, { ok: true, ...detail }, respHeaders);
         return true;
       }
       const listing = sessionCtl.listSessions(buildSessionListQuery(url.searchParams));
-      sendJson(res, 200, { ok: true, ...listing }, SECURITY_HEADERS);
+      const listEtag = computeSessionsListEtag(listing);
+      if (ifNoneMatch && etagMatchesHeader(ifNoneMatch, listEtag)) {
+        sendNotModified(res, listEtag, SECURITY_HEADERS);
+        return true;
+      }
+      sendJson(res, 200, { ok: true, ...listing }, { ...SECURITY_HEADERS, ETag: listEtag, "Cache-Control": "no-cache" });
       return true;
     }
 
