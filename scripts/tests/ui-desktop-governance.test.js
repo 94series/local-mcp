@@ -3335,15 +3335,24 @@ with sync_playwright() as p:
         body_txt = page.evaluate("() => document.body.innerText.slice(0, 500)")
         raise AssertionError(f".hg-connect-panel missing; errors={errors}; body={body_txt!r}") from exc
 
-    # 1. Left Nav Rail: zero button/aside jump across all 10 tabs and update-dot state change
+    # 1. Left Nav Rail: collapsible Advanced group + zero button/aside jump across all tabs and update-dot state change
+    adv_toggle = page.locator('aside button[data-action="toggle-advanced-nav"]')
+    assert adv_toggle.count() == 1, "Expected collapsible Advanced nav toggle in aside"
+    assert adv_toggle.get_attribute("aria-expanded") == "false", "Advanced nav group should default to collapsed"
+    collapsed_count = page.locator("aside button").count()
+    assert collapsed_count == 5, f"Expected 5 nav rail buttons when collapsed, got {collapsed_count}"
+    adv_toggle.click()
+    page.wait_for_timeout(60)
+    assert adv_toggle.get_attribute("aria-expanded") == "true", "Advanced nav group should expand on click"
+
     nav_snap0 = page.evaluate("""() => {
         const aside = document.querySelector('aside');
         const btns = Array.from(aside.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
         return { aside: aside.getBoundingClientRect(), btns };
     }""")
     nav_count = len(nav_snap0["btns"])
-    assert nav_count >= 10, f"Expected 10 nav rail buttons, got {nav_count}"
-    for idx in list(range(1, nav_count)) + [0]:
+    assert nav_count >= 11, f"Expected >=11 nav rail buttons when expanded, got {nav_count}"
+    for idx in list(range(2, nav_count)) + [0]:
         page.locator("aside button").nth(idx).click()
         page.wait_for_timeout(40)
         nav_cur = page.evaluate("""() => {
@@ -3409,7 +3418,7 @@ with sync_playwright() as p:
         assert_box_same(conn_base["guide"], cur["guide"], f"desktop-connect-guide-anchor-{label}", ("y", "height"))
 
     # 3. 06 Skills scope pills zero shift
-    page.locator("aside button").nth(5).click()
+    page.locator('aside button:has-text("06")').first.click()
     page.wait_for_selector("section button.font-mono", timeout=5000)
     page.wait_for_timeout(180)
     scope_rects_0 = page.evaluate("""() => Array.from(document.querySelectorAll('section button.font-mono')).map(b => b.getBoundingClientRect())""")
@@ -3422,7 +3431,7 @@ with sync_playwright() as p:
             assert_box_same(scope_rects_0[k], scope_rects_cur[k], f"desktop-skills-scope-tab-{k}-on-{s_idx}")
 
     # 4. 08 Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot
-    page.locator("aside button").nth(7).click()
+    page.locator('aside button:has-text("08")').first.click()
     page.wait_for_selector('section input[type="search"]', timeout=5000)
     page.wait_for_timeout(180)
     search_0 = page.locator('section input[type="search"]').bounding_box()

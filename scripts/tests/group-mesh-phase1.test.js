@@ -1179,7 +1179,7 @@ with sync_playwright() as p:
             const overflow = document.documentElement.scrollWidth - window.innerWidth;
             const smallFonts = [];
             const badRadii = [];
-            const circularClasses = ['status-dot', 'theme-dot', 'tool-sep', 'composer-mode-dot', 'composer-plus-dot', 'project-running-dot', 'timeline-running-dot', 'ask-card-dot', 'toast-dot'];
+            const circularClasses = ['status-dot', 'theme-dot', 'tool-sep', 'composer-mode-dot', 'composer-plus-dot', 'project-running-dot', 'timeline-running-dot', 'ask-card-dot', 'toast-dot', 'desktop-rail-dot', 'mobile-tab-dot'];
             for (const el of document.querySelectorAll('*')) {
                 const st = getComputedStyle(el);
                 if (st.display === 'none' || st.visibility === 'hidden') continue;
@@ -1288,7 +1288,7 @@ with sync_playwright() as p:
     page.click('[data-action="room-return-from-drilldown"]')
     page.wait_for_selector('.room-master-capsule', timeout=8000)
 
-    # Desktop 1440x900 & 2560x1080 Left Vertical 4-Tab Navigation Rail verification (with 3-column live layout)
+    # Desktop 1440x900 & 2560x1080 Left Vertical 3-Tab Navigation Rail verification (with 3-column live layout + Me drill-downs)
     for vw, vh in ((1440, 900), (2560, 1080)):
         page.set_viewport_size({"width": vw, "height": vh})
         page.wait_for_timeout(120)
@@ -1302,18 +1302,24 @@ with sync_playwright() as p:
                 detailVisible: Boolean(document.getElementById('detail-pane-region')?.getBoundingClientRect().width > 300),
             };
         }""")
-        assert rail_diag["railVisible"] and rail_diag["railTabs"] == 4 and rail_diag["bottomHidden"] and rail_diag["detailVisible"], (
-            f"Desktop {vw}x{vh} left 4-tab rail + 3-column check failed: {rail_diag}"
+        assert rail_diag["railVisible"] and rail_diag["railTabs"] == 3 and rail_diag["bottomHidden"] and rail_diag["detailVisible"], (
+            f"Desktop {vw}x{vh} left 3-tab rail + 3-column check failed: {rail_diag}"
         )
-        page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="automation"]')
-        page.wait_for_selector('[data-tab-panel="automation"] .ask-durable-card', timeout=4000)
-        inspect_floor(page, f"desktop-rail-automation-{vw}x{vh}")
         page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="contacts"]')
         page.wait_for_selector('[data-tab-panel="contacts"]', timeout=4000)
         inspect_floor(page, f"desktop-rail-contacts-{vw}x{vh}")
         page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="me"]')
-        page.wait_for_selector('[data-tab-panel="me"] #me-policy-md-input', timeout=4000)
+        page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]', timeout=4000)
         inspect_floor(page, f"desktop-rail-me-{vw}x{vh}")
+        page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]')
+        page.wait_for_selector('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-card', timeout=4000)
+        inspect_floor(page, f"desktop-rail-me-automation-{vw}x{vh}")
+        page.click('[data-action="me-subview-back"]')
+        page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=4000)
+        page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
+        page.wait_for_selector('[data-tab-panel="me"] #me-policy-md-input', timeout=4000)
+        inspect_floor(page, f"desktop-rail-me-policy-{vw}x{vh}")
+        page.click('[data-action="me-subview-back"]')
         page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="messages"]')
         page.wait_for_timeout(100)
 
@@ -1343,8 +1349,8 @@ with sync_playwright() as p:
         quickAddVisible: getComputedStyle(document.querySelector('.mobile-quick-add-wrap')).display !== 'none',
         pathBefore: window.location.pathname,
     })""")
-    assert mobile_diag["bottomNavVisible"] and mobile_diag["desktopRailHidden"] and mobile_diag["tabCount"] == 4, (
-        f"Expected 4-tab bottom nav (and hidden desktop rail) on 375px: {mobile_diag}"
+    assert mobile_diag["bottomNavVisible"] and mobile_diag["desktopRailHidden"] and mobile_diag["tabCount"] == 3, (
+        f"Expected 3-tab bottom nav (and hidden desktop rail) on 375px: {mobile_diag}"
     )
     assert mobile_diag["kickerHidden"] and mobile_diag["scopeHidden"] and mobile_diag["quickAddVisible"], (
         f"Expected slim 2-row header on 375px: {mobile_diag}"
@@ -1356,30 +1362,37 @@ with sync_playwright() as p:
     assert "/remote/chat" in page.url, f"brand-home-link must stay on /remote/chat, navigated to {page.url}"
     assert page.locator('#cockpit-shell').is_visible(), "cockpit-shell must remain visible (no black screen)"
 
-    # Switch across all 4 mobile tabs (contacts -> automation -> answer ask_user -> me -> messages)
+    # Switch across all 3 mobile tabs (contacts -> me -> automation drill-down & answer ask_user -> policy drill-down -> messages)
     page.click('.mobile-bottom-tab[data-mobile-tab="contacts"]')
     page.wait_for_selector('[data-tab-panel="contacts"]', timeout=4000)
     inspect_floor(page, "mobile-tab-contacts-375")
 
-    page.click('.mobile-bottom-tab[data-mobile-tab="automation"]')
-    page.wait_for_selector('[data-tab-panel="automation"] .ask-durable-card.is-pending', timeout=5000)
-    inspect_floor(page, "mobile-tab-automation-375")
-    page.click('[data-tab-panel="automation"] .ask-durable-opt-btn >> nth=0')
-    page.wait_for_selector('[data-tab-panel="automation"] .ask-durable-opt-btn.is-selected', timeout=3000)
-    page.click('[data-tab-panel="automation"] [data-action="ask-submit"]')
+    page.click('.mobile-bottom-tab[data-mobile-tab="me"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]', timeout=4000)
+    inspect_floor(page, "mobile-tab-me-375")
+
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]')
+    page.wait_for_selector('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-card.is-pending', timeout=5000)
+    inspect_floor(page, "mobile-tab-me-automation-375")
+    page.click('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-opt-btn >> nth=0')
+    page.wait_for_selector('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-opt-btn.is-selected', timeout=3000)
+    page.click('[data-tab-panel="me"][data-me-subview="automation"] [data-action="ask-submit"]')
     try:
-        page.wait_for_selector('[data-tab-panel="automation"] .ask-durable-card.is-settled', timeout=5000)
+        page.wait_for_selector('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-card.is-settled', timeout=5000)
     except Exception as exc:
         diag = page.evaluate("""() => ({
-            cards: Array.from(document.querySelectorAll('[data-tab-panel="automation"] .ask-durable-card')).map(c => ({ cls: c.className, qid: c.dataset.questionId })),
+            cards: Array.from(document.querySelectorAll('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-card')).map(c => ({ cls: c.className, qid: c.dataset.questionId })),
             toasts: Array.from(document.querySelectorAll('.toast, .toast-item')).map(t => t.textContent.trim()),
-            selectedCount: document.querySelectorAll('[data-tab-panel="automation"] .ask-durable-opt-btn.is-selected').length,
+            selectedCount: document.querySelectorAll('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-opt-btn.is-selected').length,
         })""")
         raise AssertionError(f"ask-submit did not settle card: {diag}; errors={errors}; http_errors={http_errors}") from exc
 
-    page.click('.mobile-bottom-tab[data-mobile-tab="me"]')
+    page.click('[data-action="me-subview-back"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=4000)
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
     page.wait_for_selector('[data-tab-panel="me"] #me-policy-md-input', timeout=4000)
-    inspect_floor(page, "mobile-tab-me-375")
+    inspect_floor(page, "mobile-tab-me-policy-375")
+    page.click('[data-action="me-subview-back"]')
 
     page.click('.mobile-bottom-tab[data-mobile-tab="messages"]')
     page.wait_for_timeout(100)

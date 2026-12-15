@@ -10599,6 +10599,172 @@ html:not(.dark) .wb-image-checker {
   color: var(--gold-ink);
 }
 
+.tg-settings-panel {
+  gap: 10px;
+}
+
+.tg-settings-header {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tg-settings-back {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tg-settings-back:hover {
+  background: var(--elevated);
+}
+
+.tg-me-profile {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+}
+
+.tg-settings-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.tg-settings-row {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  text-decoration: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color 110ms linear;
+}
+
+.tg-settings-row + .tg-settings-row {
+  border-top: 1px solid var(--border);
+}
+
+.tg-settings-row:hover {
+  background: var(--elevated);
+}
+
+.tg-settings-row.is-selected {
+  background: var(--gold-soft);
+}
+
+.tg-settings-row.is-danger {
+  color: var(--danger, #e05252);
+}
+
+.tg-settings-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.tg-settings-row.is-danger .tg-settings-row-icon {
+  color: var(--danger, #e05252);
+}
+
+.tg-settings-row-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.tg-settings-row-val {
+  flex-shrink: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.tg-settings-row-val.is-gold {
+  color: var(--gold);
+  font-weight: 600;
+}
+
+.tg-settings-row-badge {
+  flex-shrink: 0;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--gold);
+  color: var(--gold-ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tg-settings-row-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.desktop-rail-dot,
+.mobile-tab-dot {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--gold);
+}
+
+.detail-sub .desktop-only-rtt {
+  margin-left: 4px;
+}
+
+.detail-sub .link-rtt-pill {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+
 @media (max-width: 639px) {
   /* Slim mobile list header from 5 stacked toolbars down to 2 clean rows */
   .desktop-only-create-btn,

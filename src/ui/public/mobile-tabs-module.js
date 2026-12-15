@@ -146,6 +146,7 @@ export function renderMobileQuickAddPopoverMarkup({
 export function renderDesktopLeftRailMarkup({
   activeTab = "messages",
   pendingQuestionCount = 0,
+  hasUpdateAvailable = false,
   copy = {},
   icons = {},
 } = {}) {
@@ -154,8 +155,7 @@ export function renderDesktopLeftRailMarkup({
   const items = [
     { id: "messages", label: c.tabMessages || "Chats", icon: icons.messageSquare || icons.terminal || "" },
     { id: "contacts", label: c.tabContacts || "Contacts", icon: icons.users || icons.layers || "" },
-    { id: "automation", label: c.tabAutomation || "Automation", icon: icons.zap || icons.sliders || "", badge: badgeNum },
-    { id: "me", label: c.tabMe || "Me", icon: icons.user || icons.shield || "" },
+    { id: "me", label: c.tabMe || "Me", icon: icons.user || icons.shield || "", badge: badgeNum, dot: Boolean(hasUpdateAvailable) && badgeNum === 0 },
   ];
   return `
     <nav id="desktop-left-rail" class="desktop-left-rail" role="tablist" aria-orientation="vertical" aria-label="Primary">
@@ -174,7 +174,7 @@ export function renderDesktopLeftRailMarkup({
             >
               <span class="desktop-rail-icon">
                 ${item.icon}
-                ${item.badge > 0 ? `<span class="desktop-rail-badge">${item.badge > 99 ? "99+" : item.badge}</span>` : ""}
+                ${item.badge > 0 ? `<span class="desktop-rail-badge">${item.badge > 99 ? "99+" : item.badge}</span>` : item.dot ? `<span class="desktop-rail-dot" aria-hidden="true"></span>` : ""}
               </span>
               <span class="desktop-rail-label">${esc(item.label)}</span>
             </button>
@@ -188,6 +188,7 @@ export function renderDesktopLeftRailMarkup({
 export function renderMobileBottomNavMarkup({
   activeTab = "messages",
   pendingQuestionCount = 0,
+  hasUpdateAvailable = false,
   copy = {},
   icons = {},
 } = {}) {
@@ -196,8 +197,7 @@ export function renderMobileBottomNavMarkup({
   const items = [
     { id: "messages", label: c.tabMessages || "Chats", icon: icons.messageSquare || icons.terminal || "" },
     { id: "contacts", label: c.tabContacts || "Contacts", icon: icons.users || icons.layers || "" },
-    { id: "automation", label: c.tabAutomation || "Automation", icon: icons.zap || icons.sliders || "", badge: badgeNum },
-    { id: "me", label: c.tabMe || "Me", icon: icons.user || icons.shield || "" },
+    { id: "me", label: c.tabMe || "Me", icon: icons.user || icons.shield || "", badge: badgeNum, dot: Boolean(hasUpdateAvailable) && badgeNum === 0 },
   ];
   return `
     <nav id="mobile-bottom-nav" class="mobile-bottom-nav" role="tablist" aria-label="Primary">
@@ -214,7 +214,7 @@ export function renderMobileBottomNavMarkup({
             >
               <span class="mobile-bottom-tab-icon">
                 ${item.icon}
-                ${item.badge > 0 ? `<span class="mobile-tab-badge">${item.badge > 99 ? "99+" : item.badge}</span>` : ""}
+                ${item.badge > 0 ? `<span class="mobile-tab-badge">${item.badge > 99 ? "99+" : item.badge}</span>` : item.dot ? `<span class="mobile-tab-dot" aria-hidden="true"></span>` : ""}
               </span>
               <span class="mobile-bottom-tab-label">${esc(item.label)}</span>
             </button>
@@ -449,6 +449,17 @@ export function renderMobileMeTabMarkup({
   appUpdateSlotHtml = "",
   themeMode = "auto",
   langPref = "auto",
+  meSubView = "",
+  devicesCount = 1,
+  pendingQuestionCount = 0,
+  updateStatus = null,
+  currentVersion = "",
+  connectionMode = "",
+  netTelemetryText = "",
+  automationHtml = "",
+  permsLabel = "",
+  quotaLabel = "",
+  logoutLabel = "",
   copy = {},
   wbCopy = {},
   icons = {},
@@ -457,39 +468,22 @@ export function renderMobileMeTabMarkup({
   const effPolicy = policyDraft || policy || { policyMd: "", policyAckToken: "", defaultRestrictedSandbox: false };
   const langs = [
     { id: "auto", label: wbCopy.langAuto || "Auto" },
-    { id: "zh", label: "中文" },
-    { id: "en", label: "EN" },
+    { id: "zh", label: "简体中文" },
+    { id: "en", label: "English" },
     { id: "ja", label: "日本語" },
   ];
+  const curLangObj = langs.find((l) => l.id === langPref) || langs[0];
+  const chev = icons.chevronRight || "";
+  const backIcon = icons.back || "";
+  const sub = String(meSubView || "");
 
-  return `
-    <div class="mobile-tab-panel" data-tab-panel="me">
-      <section class="mobile-tab-section">
-        <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.meDeviceTag || "This Device")} ]</span>
-        </div>
-        <div class="me-identity-card">
-          <div class="me-identity-top">
-            <span class="mobile-contact-avatar is-gold">${esc(String(serverName || "LM").slice(0, 2).toUpperCase())}</span>
-            <div class="mobile-contact-body">
-              <div class="mobile-contact-title">${esc(serverName || "LocalMCP")}</div>
-              ${deviceId ? `<div class="mobile-contact-meta">${esc(deviceId)}</div>` : ""}
-            </div>
-          </div>
-          <div class="me-identity-actions">
-            ${
-              isAndroid
-                ? `<button type="button" class="btn btn-gold" data-action="me-open-connect">${icons.smartphone || ""}<span>${esc(c.meSwitchDeviceBtn || "Switch / Scan PC")}</span></button>`
-                : `<button type="button" class="btn btn-gold" data-action="open-peers-modal">${icons.laptop || ""}<span>${esc(c.meSwitchDeviceBtn || "Switch / Scan PC")}</span></button>`
-            }
-          </div>
-        </div>
-      </section>
-
-      <section class="mobile-tab-section">
-        <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.mePolicyTag || "Global POLICY.md")} ]</span>
-          <span class="room-fui-badge">${esc(effPolicy.defaultRestrictedSandbox ? c.meRestrictedSandboxTag || "Read-only Sandbox" : c.meFullCapabilityTag || "POLICY_ACK Full")}</span>
+  if (sub === "policy") {
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="policy">
+        <div class="tg-settings-header">
+          <button type="button" class="tg-settings-back" data-action="me-subview-back" aria-label="${esc(c.meBackLabel || "Back")}">
+            ${backIcon}<span>${esc(c.mePolicyTag || "Global POLICY.md")}</span>
+          </button>
         </div>
         <div class="me-policy-card">
           <div class="me-policy-token-row">
@@ -500,7 +494,7 @@ export function renderMobileMeTabMarkup({
           <textarea
             id="me-policy-md-input"
             class="me-policy-textarea"
-            rows="4"
+            rows="7"
             spellcheck="false"
           >${esc(effPolicy.policyMd || "")}</textarea>
           <div class="me-policy-foot">
@@ -511,45 +505,159 @@ export function renderMobileMeTabMarkup({
             <button type="button" class="btn btn-gold btn-compact" data-action="me-save-policy">${esc(c.mePolicySaveBtn || "Save Policy")}</button>
           </div>
         </div>
-      </section>
+      </div>
+    `;
+  }
 
-      <section class="mobile-tab-section">
-        <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.meAppearanceTag || "Appearance")} & ${esc(c.meLanguageTag || "Language")} ]</span>
+  if (sub === "language") {
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="language">
+        <div class="tg-settings-header">
+          <button type="button" class="tg-settings-back" data-action="me-subview-back" aria-label="${esc(c.meBackLabel || "Back")}">
+            ${backIcon}<span>${esc(c.meLanguageTag || "Language")}</span>
+          </button>
         </div>
-        <div class="me-prefs-card">
-          <div class="me-pref-row">
-            <span>${esc(c.meAppearanceTag || "Appearance")}</span>
-            <button type="button" class="btn btn-compact" data-action="toggle-theme">${esc(themeMode.toUpperCase())}</button>
-          </div>
-          <div class="me-pref-row">
-            <span>${esc(c.meLanguageTag || "Language")}</span>
-            <div class="me-lang-seg">
-              ${langs
-                .map(
-                  (l) => `
-                    <button
-                      type="button"
-                      class="me-lang-btn${langPref === l.id ? " is-active" : ""}"
-                      data-action="me-set-lang"
-                      data-lang="${esc(l.id)}"
-                    >${esc(l.label)}</button>
-                  `
-                )
-                .join("")}
-            </div>
+        <div class="tg-settings-list">
+          ${langs
+            .map(
+              (l) => `
+                <button
+                  type="button"
+                  class="tg-settings-row${langPref === l.id ? " is-selected" : ""}"
+                  data-action="me-set-lang"
+                  data-lang="${esc(l.id)}"
+                >
+                  <span class="tg-settings-row-label">${esc(l.label)}</span>
+                  <span class="tg-settings-row-val">${langPref === l.id ? icons.check || "✓" : ""}</span>
+                </button>
+              `
+            )
+            .join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  if (sub === "automation") {
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="automation">
+        <div class="tg-settings-header">
+          <button type="button" class="tg-settings-back" data-action="me-subview-back" aria-label="${esc(c.meBackLabel || "Back")}">
+            ${backIcon}<span>${esc(c.meAutomationRow || c.tabAutomation || "Automation")}</span>
+          </button>
+        </div>
+        ${automationHtml || ""}
+      </div>
+    `;
+  }
+
+  const upd = updateStatus;
+  const hasDesktopUpdate =
+    Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
+  const updateValueText = hasDesktopUpdate
+    ? `v${upd?.updateInfo?.latestVersion || ""}`
+    : currentVersion
+      ? `v${currentVersion}`
+      : c.meUpToDate || "Up to date";
+  const updateHref = upd?.updateInfo?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest";
+  const policyStatusShort = effPolicy.defaultRestrictedSandbox
+    ? c.meRestrictedSandboxTag || "Sandbox"
+    : c.meFullCapabilityTag || "POLICY_ACK";
+  const themeLabel = String(themeMode || "auto").toUpperCase();
+  const pendingNum = Number(pendingQuestionCount || 0);
+
+  return `
+    <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me">
+      <div class="tg-me-profile">
+        <div class="me-identity-top">
+          <span class="mobile-contact-avatar is-gold">${esc(String(serverName || "LM").slice(0, 2).toUpperCase())}</span>
+          <div class="mobile-contact-body">
+            <div class="mobile-contact-title">${esc(serverName || "LocalMCP")}</div>
+            <div class="mobile-contact-meta">${esc(netTelemetryText || deviceId || "")}</div>
           </div>
         </div>
-      </section>
+      </div>
+
+      <div class="tg-settings-list">
+        <button
+          type="button"
+          class="tg-settings-row"
+          data-action="${isAndroid ? "me-open-connect" : "open-peers-modal"}"
+        >
+          <span class="tg-settings-row-icon">${isAndroid ? icons.smartphone || "" : icons.laptop || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meDevicesRow || "Devices")}</span>
+          <span class="tg-settings-row-val">${esc(String(Math.max(1, Number(devicesCount || 1))))}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        <button type="button" class="tg-settings-row" data-action="open-perms">
+          <span class="tg-settings-row-icon">${icons.shield || ""}</span>
+          <span class="tg-settings-row-label">${esc(permsLabel || c.mePermsRow || "Permissions")}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="policy">
+          <span class="tg-settings-row-icon">${icons.fileText || icons.shield || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.mePolicyTag || "Global POLICY.md")}</span>
+          <span class="tg-settings-row-val">${esc(policyStatusShort)}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        <button type="button" class="tg-settings-row" data-action="open-quota">
+          <span class="tg-settings-row-icon">${icons.gauge || ""}</span>
+          <span class="tg-settings-row-label">${esc(quotaLabel || c.meQuotaRow || "Quota")}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="automation">
+          <span class="tg-settings-row-icon">${icons.zap || icons.sliders || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meAutomationRow || c.tabAutomation || "Automation")}</span>
+          ${pendingNum > 0 ? `<span class="tg-settings-row-badge">${pendingNum > 99 ? "99+" : pendingNum}</span>` : ""}
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+      </div>
+
+      <div class="tg-settings-list">
+        <button type="button" class="tg-settings-row" data-action="toggle-theme">
+          <span class="tg-settings-row-icon">${themeMode === "light" ? icons.sun || "" : icons.moon || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meAppearanceTag || "Appearance")}</span>
+          <span class="tg-settings-row-val">${esc(themeLabel)}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="language">
+          <span class="tg-settings-row-icon">${icons.globe || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meLanguageTag || "Language")}</span>
+          <span class="tg-settings-row-val">${esc(curLangObj.label)}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        ${
+          !isAndroid
+            ? `<a class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">
+                <span class="tg-settings-row-icon">${icons.download || ""}</span>
+                <span class="tg-settings-row-label">${esc(c.meVersionRow || c.meUpdateTag || "Updates")}</span>
+                <span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>
+                <span class="tg-settings-row-chev">${chev}</span>
+              </a>`
+            : ""
+        }
+      </div>
 
       ${
         isAndroid && appUpdateSlotHtml
-          ? `<section class="mobile-tab-section">
-              <div class="mobile-tab-sec-head">
-                <span class="room-section-tag">[ ${esc(c.meUpdateTag || "App Updates")} ]</span>
-              </div>
-              <div class="me-update-card">${appUpdateSlotHtml}</div>
-            </section>`
+          ? `<div class="me-update-card">${appUpdateSlotHtml}</div>`
+          : ""
+      }
+
+      ${
+        connectionMode !== "local"
+          ? `<div class="tg-settings-list">
+              <button type="button" class="tg-settings-row is-danger" data-action="logout">
+                <span class="tg-settings-row-icon">${icons.logout || ""}</span>
+                <span class="tg-settings-row-label">${esc(logoutLabel || "Log out")}</span>
+              </button>
+            </div>`
           : ""
       }
     </div>

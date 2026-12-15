@@ -256,7 +256,7 @@ with sync_playwright() as p:
             const overflow = document.documentElement.scrollWidth - window.innerWidth;
             const smallFonts = [];
             const badRadii = [];
-            const circularClasses = ['status-dot', 'theme-dot', 'tool-sep', 'composer-mode-dot', 'composer-plus-dot', 'project-running-dot', 'timeline-running-dot', 'ask-card-dot', 'toast-dot'];
+            const circularClasses = ['status-dot', 'theme-dot', 'tool-sep', 'composer-mode-dot', 'composer-plus-dot', 'project-running-dot', 'timeline-running-dot', 'ask-card-dot', 'toast-dot', 'desktop-rail-dot', 'mobile-tab-dot'];
             for (const el of document.querySelectorAll('*')) {
                 const st = getComputedStyle(el);
                 if (st.display === 'none' || st.visibility === 'hidden') continue;
@@ -376,10 +376,6 @@ with sync_playwright() as p:
                 };
                 return {
                     newBtn: grab('.topbar-actions [data-action="open-create"]'),
-                    quotaBtn: grab('.topbar-actions [data-action="open-quota"]'),
-                    permsBtn: grab('.topbar-actions [data-action="open-perms"]'),
-                    themeBtn: grab('.topbar-actions [data-action="toggle-theme"]'),
-                    logoutBtn: grab('.topbar-actions [data-action="logout"]'),
                     shareBtn: grab('.detail-header-actions [data-action="open-share-modal"]'),
                     stopBtn: grab('.detail-header-actions [data-action="stop-session"]'),
                     wsBtn: grab('.detail-header-actions [data-action="toggle-right-panel"]'),
@@ -394,8 +390,7 @@ with sync_playwright() as p:
                 if k != "newBtn":
                     assert b["tip"] and b["aria"], f"{lang} {vw}x{vh} {k} icon button missing data-tip/aria-label"
 
-            # Collapse right drawer and assert right-edge vertical icon-column alignment:
-            # Workspace under Logout, Stop under Theme, Share under Permissions
+            # Collapse right drawer and verify clean right-edge geometry
             close_sel = '.detail-header-actions [data-action="toggle-right-panel"]' if vw >= 1280 else '#right-pane-region [data-action="toggle-right-panel"]'
             page.click(close_sel)
             page.wait_for_timeout(180)
@@ -407,24 +402,13 @@ with sync_playwright() as p:
                     return { left: r.left, right: r.right };
                 };
                 return {
-                    permsBtn: grab('.topbar-actions [data-action="open-perms"]'),
-                    themeBtn: grab('.topbar-actions [data-action="toggle-theme"]'),
-                    logoutBtn: grab('.topbar-actions [data-action="logout"]'),
-                    shareBtn: grab('.detail-header-actions [data-action="open-share-modal"]'),
-                    stopBtn: grab('.detail-header-actions [data-action="stop-session"]'),
+                    newBtn: grab('.topbar-actions [data-action="open-create"]'),
                     wsBtn: grab('.detail-header-actions [data-action="toggle-right-panel"]'),
                 };
             }""")
-            for prop in ("left", "right"):
-                assert abs(btns_closed["wsBtn"][prop] - btns_closed["logoutBtn"][prop]) <= 1, (
-                    f"{lang} {vw}x{vh} closed ws vs logout {prop}: {btns_closed['wsBtn'][prop]} vs {btns_closed['logoutBtn'][prop]}"
-                )
-                assert abs(btns_closed["stopBtn"][prop] - btns_closed["themeBtn"][prop]) <= 1, (
-                    f"{lang} {vw}x{vh} closed stop vs theme {prop}: {btns_closed['stopBtn'][prop]} vs {btns_closed['themeBtn'][prop]}"
-                )
-                assert abs(btns_closed["shareBtn"][prop] - btns_closed["permsBtn"][prop]) <= 1, (
-                    f"{lang} {vw}x{vh} closed share vs perms {prop}: {btns_closed['shareBtn'][prop]} vs {btns_closed['permsBtn'][prop]}"
-                )
+            assert abs(btns_closed["wsBtn"]["right"] - btns_closed["newBtn"]["right"]) <= 2, (
+                f"{lang} {vw}x{vh} closed ws vs newBtn right: {btns_closed['wsBtn']['right']} vs {btns_closed['newBtn']['right']}"
+            )
 
             if lang == "zh" and vw == 1440:
                 page.hover('.detail-header-actions [data-action="toggle-right-panel"]')
@@ -460,12 +444,23 @@ with sync_playwright() as p:
     inspect_common(page, "rtt-popover-1440x900")
     page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
 
-    for act in ("open-create", "open-quota", "open-perms"):
-        page.click(f'.topbar-actions [data-action="{act}"]')
+    page.click('.topbar-actions [data-action="open-create"]')
+    page.wait_for_selector(".modal-card", timeout=5000)
+    inspect_common(page, "modal-open-create-1440x900")
+    page.click('.modal-head [data-action="close-modals"]')
+    page.wait_for_timeout(80)
+
+    page.click('#desktop-left-rail [data-mobile-tab="me"]')
+    page.wait_for_selector('.tg-settings-panel', timeout=5000)
+    inspect_common(page, "tg-settings-me-1440x900")
+    for act in ("open-quota", "open-perms"):
+        page.click(f'.tg-settings-panel [data-action="{act}"]')
         page.wait_for_selector(".modal-card", timeout=5000)
         inspect_common(page, f"modal-{act}-1440x900")
         page.click('.modal-head [data-action="close-modals"]')
         page.wait_for_timeout(80)
+    page.click('#desktop-left-rail [data-mobile-tab="messages"]')
+    page.wait_for_timeout(80)
 
     page.set_viewport_size({"width": 375, "height": 812})
     page.goto(session_url, wait_until="networkidle")
@@ -802,13 +797,13 @@ with sync_playwright() as p:
         for idx in range(len(right_0["tabs"])):
             assert_box_same(right_0["tabs"][idx], right_cur["tabs"][idx], f"web-right-tab-{idx}-on-{tab}")
 
-    # 2b. Desktop 4-tab Left Rail zero shift
+    # 2b. Desktop 3-tab Left Rail zero shift
     rail_0 = page.evaluate("""() => ({
         rail: document.getElementById('desktop-left-rail').getBoundingClientRect(),
         detail: document.getElementById('detail-pane-region').getBoundingClientRect(),
         tabs: Array.from(document.querySelectorAll('#desktop-left-rail .desktop-rail-tab')).map(b => b.getBoundingClientRect()),
     })""")
-    for mtab in ("contacts", "automation", "me", "messages"):
+    for mtab in ("contacts", "me", "messages"):
         page.click(f'#desktop-left-rail .desktop-rail-tab[data-mobile-tab="{mtab}"]')
         page.wait_for_timeout(60)
         rail_cur = page.evaluate("""() => ({
@@ -869,8 +864,10 @@ with sync_playwright() as p:
         assert_box_same(cm_0, cm_1, "web-create-modal-combo-toggle")
     page.click('.modal-head [data-action="close-modals"]')
 
-    # 2f. Perms modal locked height & lang/theme segmented tabs zero jump
-    page.click('.topbar-actions [data-action="open-perms"]')
+    # 2f. Perms modal locked height & lang/theme segmented tabs zero jump (launched from Me settings panel)
+    page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="me"]')
+    page.wait_for_selector('.tg-settings-row[data-action="open-perms"]', timeout=5000)
+    page.click('.tg-settings-row[data-action="open-perms"]')
     page.wait_for_selector('.perms-modal-card', timeout=5000)
     pm_0 = page.locator('.perms-modal-card').bounding_box()
     lseg_0 = page.locator('.lang-seg').first.bounding_box()
@@ -895,8 +892,9 @@ with sync_playwright() as p:
             assert_box_same(tseg_0, tseg_th, f"web-perms-theme-seg-on-{th}")
     page.click('.modal-head [data-action="close-modals"]')
 
-    # 2g. Quota modal locked height & Refresh button width
-    page.click('.topbar-actions [data-action="open-quota"]')
+    # 2g. Quota modal locked height & Refresh button width (launched from Me settings panel)
+    page.wait_for_selector('.tg-settings-row[data-action="open-quota"]', timeout=5000)
+    page.click('.tg-settings-row[data-action="open-quota"]')
     page.wait_for_selector('.quota-modal-card .quota-refresh-btn', timeout=5000)
     qm_0 = page.locator('.quota-modal-card').bounding_box()
     qb_0 = page.locator('.quota-refresh-btn').bounding_box()
@@ -908,8 +906,10 @@ with sync_playwright() as p:
     assert_box_same(qb_0, qb_cur, "web-quota-refresh-btn", ("width", "height"))
     page.wait_for_timeout(200)
     page.click('.modal-head [data-action="close-modals"]')
+    page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="messages"]')
+    page.wait_for_timeout(60)
 
-    # 3. Mobile 375x812: 4-tab bottom nav zero shift, topbar menu Probe width locked, bottom-sheet modals zero shift
+    # 3. Mobile 375x812: 3-tab bottom nav zero shift, topbar menu Probe width locked, bottom-sheet modals zero shift
     page.set_viewport_size({"width": 375, "height": 812})
     page.wait_for_timeout(150)
     if page.evaluate("() => document.getElementById('cockpit-body')?.classList.contains('right-panel-open')"):
@@ -924,7 +924,7 @@ with sync_playwright() as p:
         tabs: Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.getBoundingClientRect()),
         shell: document.getElementById('cockpit-shell').getBoundingClientRect(),
     })""")
-    for mtab in ("contacts", "automation", "me", "messages"):
+    for mtab in ("contacts", "me", "messages"):
         page.click(f'#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="{mtab}"]')
         page.wait_for_timeout(60)
         overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")

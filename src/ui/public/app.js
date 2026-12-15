@@ -842,9 +842,17 @@ const state = {
   mobileTab: (() => {
     try {
       const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
-      if (["messages", "contacts", "automation", "me"].includes(qTab)) return qTab;
+      if (qTab === "automation") return "me";
+      if (["messages", "contacts", "me"].includes(qTab)) return qTab;
     } catch {}
     return "messages";
+  })(),
+  meSubView: (() => {
+    try {
+      const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
+      if (qTab === "automation") return "automation";
+    } catch {}
+    return "";
   })(),
   highlightedQuestionId: (() => {
     try {
@@ -9079,7 +9087,7 @@ async function refreshPendingQuestions({ silent = false } = {}) {
     res.data?.pendingCount ?? state.pendingQuestions.filter((q) => q.status === "pending").length
   );
   patchMobileBottomNavOnly();
-  if (state.mobileTab === "automation") {
+  if (state.mobileTab === "me" && state.meSubView === "automation") {
     patchSessionListOnly({ force: true });
   }
   if (state.activeRoomId && state.activeRoomDetail) {
@@ -9098,9 +9106,17 @@ async function loadAllRoomTriggersForAutomation() {
       state.allRoomsTriggers.set(r.id, res.data.triggers);
     }
   }
-  if (state.mobileTab === "automation") {
+  if (state.mobileTab === "me" && state.meSubView === "automation") {
     patchSessionListOnly({ force: true });
   }
+}
+
+function hasAnyUpdateAvailable() {
+  const upd = state.updateStatus;
+  if (upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart")) {
+    return true;
+  }
+  return Boolean(isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable());
 }
 
 function patchMobileBottomNavOnly() {
@@ -9109,6 +9125,7 @@ function patchMobileBottomNavOnly() {
     const html = renderMobileBottomNavMarkup({
       activeTab: state.mobileTab,
       pendingQuestionCount: state.pendingQuestionCount,
+      hasUpdateAvailable: hasAnyUpdateAvailable(),
       copy: roomCopy(),
       icons: ICONS,
     });
@@ -9123,6 +9140,7 @@ function patchMobileBottomNavOnly() {
     const html = renderDesktopLeftRailMarkup({
       activeTab: state.mobileTab,
       pendingQuestionCount: state.pendingQuestionCount,
+      hasUpdateAvailable: hasAnyUpdateAvailable(),
       copy: roomCopy(),
       icons: ICONS,
     });
@@ -10434,19 +10452,21 @@ function renderSessionListMarkup() {
         icons: ICONS,
       });
     }
-    if (state.mobileTab === "automation") {
-      return renderMobileAutomationTabMarkup({
-        questions: state.pendingQuestions || [],
-        questionDrafts: state.questionDrafts,
-        rooms: state.rooms || [],
-        triggersByRoom: state.allRoomsTriggers,
-        highlightedQuestionId: state.highlightedQuestionId || "",
-        copy: roomCopy(),
-        icons: ICONS,
-        formatRelativeTime,
-      });
-    }
     if (state.mobileTab === "me") {
+      const netView = resolveNetworkTelemetryView();
+      const automationHtml =
+        state.meSubView === "automation"
+          ? renderMobileAutomationTabMarkup({
+              questions: state.pendingQuestions || [],
+              questionDrafts: state.questionDrafts,
+              rooms: state.rooms || [],
+              triggersByRoom: state.allRoomsTriggers,
+              highlightedQuestionId: state.highlightedQuestionId || "",
+              copy: roomCopy(),
+              icons: ICONS,
+              formatRelativeTime,
+            })
+          : "";
       return renderMobileMeTabMarkup({
         serverName: state.serverName || "LocalMCP",
         deviceId: state.deviceId || "",
@@ -10456,6 +10476,17 @@ function renderSessionListMarkup() {
         appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup() : "",
         themeMode: state.themeMode || "auto",
         langPref: localStorage.getItem("lmcp_ui_lang") || "auto",
+        meSubView: state.meSubView || "",
+        devicesCount: Math.max(1, (state.peersDevices || []).length),
+        pendingQuestionCount: state.pendingQuestionCount || 0,
+        updateStatus: state.updateStatus || null,
+        currentVersion: state.serverVersion || state.version || "",
+        connectionMode: state.connectionMode || "",
+        netTelemetryText: netView?.badgeText ? `${netView.protoLabel || ""} · ${netView.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "") : "",
+        automationHtml,
+        permsLabel: UI_COPY.nav?.permissions || "",
+        quotaLabel: UI_COPY.session?.quotaBtn || "",
+        logoutLabel: UI_COPY.auth?.logout || "",
         copy: roomCopy(),
         wbCopy: wbCopy(),
         icons: ICONS,
@@ -12152,6 +12183,7 @@ function renderDetailHeaderInnerMarkup(detail) {
             <span>${esc(state.stopping && detail.id === state.activeDetail?.id ? wbCopy().stoppingShort || UI_COPY.session.stopping : statusLabel(detail.status))}</span>
           </span>
           ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
+          ${renderDesktopNetBadgeMarkup()}
         </div>
       </div>
     </div>
@@ -16683,26 +16715,6 @@ function render({ skipHistorySync = false } = {}) {
             const tip = state.deviceId ? `${rawHost} (${state.deviceId})` : rawHost;
             return `<span class="server-name" data-tip="${esc(tip)}">· ${esc(stripped)}</span>`;
           })()}
-          ${(() => {
-            const upd = state.updateStatus;
-            const info = upd?.updateInfo;
-            if (!upd || upd.policy === "disabled") return "";
-            if (upd.state !== "available" && upd.state !== "ready_to_restart") return "";
-            const stLabel = UI_COPY.desktop?.about?.stateLabels?.[upd.state] || upd.state;
-            const tipParts = [
-              `v${info?.latestVersion || ""}`,
-              info?.summary || "",
-              ...(Array.isArray(info?.highlights) ? info.highlights.slice(0, 3) : []),
-              upd.activeTaskCount > 0
-                ? (UI_COPY.session?.activeTasksHint || "({count} active tasks)").replace(
-                    "{count}",
-                    String(upd.activeTaskCount)
-                  )
-                : "",
-            ].filter(Boolean);
-            return `<a class="brand-code" href="${esc(info?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest")}" target="_blank" rel="noopener noreferrer" data-tip="${esc(tipParts.join(" · "))}" style="color:var(--gold,#dfb053);text-decoration:none;">· v${esc(info?.latestVersion || "")} (${esc(stLabel)})</a>`;
-          })()}
-          ${renderDesktopNetBadgeMarkup()}
         </div>
         <div class="topbar-actions">
           ${renderNetAlertPillMarkup("topbar-net-alert", "topbar-net-alert")}
@@ -16733,20 +16745,6 @@ function render({ skipHistorySync = false } = {}) {
               icons: ICONS,
             })}
           </div>
-          <button type="button" class="btn btn-icon desktop-topbar-action" data-action="open-quota" data-tip="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
-            ${ICONS.gauge}
-          </button>
-          <button type="button" class="btn btn-icon desktop-topbar-action" data-action="open-perms" data-tip="${esc(UI_COPY.nav.permissions)}" aria-label="${esc(UI_COPY.nav.permissions)}">
-            ${ICONS.shield}
-          </button>
-          ${renderThemeToggleButton({ variant: "topbar" })}
-          ${
-            state.connectionMode !== "local"
-              ? `<button type="button" class="btn btn-icon edge-action-btn desktop-topbar-action" data-action="logout" data-tip="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
-                  ${ICONS.logout}
-                </button>`
-              : ""
-          }
           <div class="topbar-menu-wrap" data-combo-root="topbar-more">
             <button
               type="button"
@@ -16812,6 +16810,7 @@ function render({ skipHistorySync = false } = {}) {
             ${renderDesktopLeftRailMarkup({
               activeTab: state.mobileTab,
               pendingQuestionCount: state.pendingQuestionCount,
+              hasUpdateAvailable: hasAnyUpdateAvailable(),
               copy: roomCopy(),
               icons: ICONS,
             })}
@@ -16952,6 +16951,7 @@ function render({ skipHistorySync = false } = {}) {
       ${renderMobileBottomNavMarkup({
         activeTab: state.mobileTab,
         pendingQuestionCount: state.pendingQuestionCount,
+        hasUpdateAvailable: hasAnyUpdateAvailable(),
         copy: roomCopy(),
         icons: ICONS,
       })}
@@ -17365,15 +17365,17 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "mobile-switch-tab") {
-    const nextTab = String(actionEl.dataset.mobileTab || "messages");
-    if (!["messages", "contacts", "automation", "me"].includes(nextTab)) return;
+    const rawTab = String(actionEl.dataset.mobileTab || "messages");
+    if (!["messages", "contacts", "automation", "me"].includes(rawTab)) return;
+    const nextTab = rawTab === "automation" ? "me" : rawTab;
     state.mobileTab = nextTab;
+    state.meSubView = rawTab === "automation" ? "automation" : "";
     state.mobileQuickAddOpen = false;
     if (isPhoneViewport() && state.mobileDetailOpen) {
       enterBackToListState({ useRender: false });
     }
     render();
-    if (nextTab === "automation") {
+    if (rawTab === "automation") {
       void refreshPendingQuestions({ silent: true });
       void loadAllRoomTriggersForAutomation();
     } else if (nextTab === "me" && !state.globalPolicy) {
@@ -17383,6 +17385,30 @@ document.addEventListener("click", async (e) => {
         patchSessionListOnly({ force: true });
       }
     }
+    return;
+  }
+
+  if (action === "me-open-subview") {
+    const nextSub = String(actionEl.dataset.meSubview || "").trim();
+    if (!["policy", "language", "automation"].includes(nextSub)) return;
+    state.meSubView = nextSub;
+    patchSessionListOnly({ force: true });
+    if (nextSub === "automation") {
+      void refreshPendingQuestions({ silent: true });
+      void loadAllRoomTriggersForAutomation();
+    } else if (nextSub === "policy" && !state.globalPolicy) {
+      const pRes = await apiFetch("/api/ui/policy");
+      if (pRes.ok && pRes.data?.policy) {
+        state.globalPolicy = pRes.data.policy;
+        patchSessionListOnly({ force: true });
+      }
+    }
+    return;
+  }
+
+  if (action === "me-subview-back") {
+    state.meSubView = "";
+    patchSessionListOnly({ force: true });
     return;
   }
 
@@ -17453,7 +17479,7 @@ document.addEventListener("click", async (e) => {
       if (!had) cur.selected.add(opt);
     }
     state.questionDrafts.set(qid, cur);
-    if (state.mobileTab === "automation") {
+    if (state.mobileTab === "me" && state.meSubView === "automation") {
       patchSessionListOnly({ force: true });
     }
     if (state.activeRoomId) {

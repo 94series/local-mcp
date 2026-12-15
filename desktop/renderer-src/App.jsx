@@ -1821,6 +1821,7 @@ function LibraryPage({
 export default function App() {
   const [state, setState] = useState(null);
   const [view, setView] = useState("connect");
+  const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
   const [skillScopeJump, setSkillScopeJump] = useState("");
   const [isDark, setIsDark] = useState(false);
   const [guideText, setGuideText] = useState("");
@@ -3382,8 +3383,10 @@ export default function App() {
       ? state.errorMessage || dCopy.connect.hintError
       : dCopy.connect.hintIdle;
 
-  const navItems = [
+  const primaryNavItems = [
     { id: "connect", code: "01", label: dCopy.nav.connect, icon: Power },
+  ];
+  const advancedNavItems = [
     { id: "perms", code: "02", label: dCopy.nav.perms, icon: Shield },
     { id: "dirs", code: "03", label: dCopy.nav.dirs, icon: Folder },
     { id: "agents", code: "04", label: dCopy.nav.agents, icon: Workflow },
@@ -3392,6 +3395,9 @@ export default function App() {
     { id: "packs", code: "07", label: dCopy.nav.packs, icon: Layers },
     { id: "logs", code: "08", label: dCopy.nav.logs, icon: Terminal },
   ];
+  const isAdvancedViewActive = advancedNavItems.some((it) => it.id === view);
+  const showAdvancedNav = advancedNavOpen || isAdvancedViewActive;
+  const advancedGroupLabel = langPref === "en" ? "Advanced" : langPref === "ja" ? "詳細設定" : "高级配置";
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
 
@@ -3407,7 +3413,7 @@ export default function App() {
           aria-label={dCopy.nav.ariaLabel}
         >
           <div className="flex flex-col border-b border-border py-1.5">
-            {navItems.map((item) => {
+            {primaryNavItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
               return (
@@ -3421,7 +3427,6 @@ export default function App() {
                   }`}
                   aria-current={active ? "page" : undefined}
                   onClick={() => {
-                    if (item.id === "skills") setSkillScopeJump("");
                     setView(item.id);
                   }}
                 >
@@ -3449,6 +3454,66 @@ export default function App() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              className="relative flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-[13px] font-medium text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
+              aria-expanded={showAdvancedNav ? "true" : "false"}
+              data-action="toggle-advanced-nav"
+              onClick={() => setAdvancedNavOpen((prev) => !prev)}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <SlidersHorizontal size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                <span className="truncate">{advancedGroupLabel}</span>
+              </span>
+              {showAdvancedNav ? (
+                <ChevronDown size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 opacity-75" />
+              ) : (
+                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 opacity-75" />
+              )}
+            </button>
+            {showAdvancedNav &&
+              advancedNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`relative flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
+                      active
+                        ? "text-background dark:text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    }`}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => {
+                      if (item.id === "skills") setSkillScopeJump("");
+                      setView(item.id);
+                    }}
+                  >
+                    {active && (
+                      <span
+                        className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
+                        aria-hidden="true"
+                      >
+                        <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+                      </span>
+                    )}
+                    <span
+                      className={`relative z-10 w-5 shrink-0 text-left font-mono text-[13px] tabular-nums ${
+                        active ? "text-[#e0ac42] dark:text-[#dfb053]" : "opacity-65"
+                      }`}
+                    >
+                      {item.code}
+                    </span>
+                    <Icon
+                      size={ICON_SIZE.md}
+                      strokeWidth={ICON_STROKE}
+                      className={`relative z-10 ${ICON_CLS.md}`}
+                    />
+                    <span className="relative z-10 truncate">{item.label}</span>
+                  </button>
+                );
+              })}
           </div>
 
           <div className="mt-auto flex flex-col border-t border-border py-1.5">
@@ -3759,14 +3824,14 @@ export default function App() {
 
                   <div className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
                     <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-[var(--hg-connect-pad-x)]">
-                      <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+                      <div className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
                         <span className="shrink-0 font-mono text-[13px] text-muted-foreground">01 //</span>
-                        <span className="truncate text-[14px] font-semibold text-foreground">
+                        <span className="text-[14px] font-semibold text-foreground">
                           {state.phase === "connected" ? dCopy.connect.panelReady : dCopy.connect.panelMethod}
                         </span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="hidden min-[1120px]:inline max-w-[140px] truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="hidden min-[1180px]:inline min-w-0 max-w-[118px] truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
                           [
                           {state.phase === "connected" && resolvedProviderMeta
                             ? curProvider === "auto"

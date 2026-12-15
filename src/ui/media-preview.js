@@ -913,6 +913,15 @@ export async function resolveWorkspaceOrSessionMediaPath(
         return realTarget;
       }
       if (
+        parts.length >= 5 &&
+        isUuid(parts[0]) &&
+        parts[1] === ".system_generated" &&
+        parts[2] === "logs" &&
+        parts[3] === "media"
+      ) {
+        return realTarget;
+      }
+      if (
         parts.length >= 2 &&
         isUuid(parts[0]) &&
         !parts[1].startsWith(".") &&

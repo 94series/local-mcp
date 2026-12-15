@@ -135,17 +135,20 @@ test("resolveWorkspaceOrSessionMediaPath allows trusted session .user_uploaded o
   const uuid = "22222222-2222-4222-8222-222222222222";
   const uploadedDir = path.join(homeDir, ".gemini", "antigravity", "brain", uuid, ".user_uploaded");
   const sysLogsDir = path.join(homeDir, ".gemini", "antigravity", "brain", uuid, ".system_generated", "logs");
+  const sysLogsMediaDir = path.join(sysLogsDir, "media");
   const sshDir = path.join(homeDir, ".ssh");
   mkdirSync(wsDir, { recursive: true });
   mkdirSync(uploadedDir, { recursive: true });
-  mkdirSync(sysLogsDir, { recursive: true });
+  mkdirSync(sysLogsMediaDir, { recursive: true });
   mkdirSync(sshDir, { recursive: true });
 
   const uploadedImg = path.join(uploadedDir, "preview.png");
+  const stepMediaImg = path.join(sysLogsMediaDir, "step_924_media_0.jpg");
   const secretEnv = path.join(uploadedDir, ".env");
   const transcriptFile = path.join(sysLogsDir, "transcript.jsonl");
   const sshKey = path.join(sshDir, "id_rsa");
   writeFileSync(uploadedImg, "png-bytes");
+  writeFileSync(stepMediaImg, "jpg-bytes");
   writeFileSync(secretEnv, "SECRET=1");
   writeFileSync(transcriptFile, "{}");
   writeFileSync(sshKey, "PRIVATE KEY");
@@ -157,6 +160,8 @@ test("resolveWorkspaceOrSessionMediaPath allows trusted session .user_uploaded o
 
   const resolved = await resolveWorkspaceOrSessionMediaPath(config, uploadedImg, { homeDir });
   assert.equal(resolved, realpathSync.native(uploadedImg));
+  const resolvedStepMedia = await resolveWorkspaceOrSessionMediaPath(config, stepMediaImg, { homeDir });
+  assert.equal(resolvedStepMedia, realpathSync.native(stepMediaImg));
 
   await assert.rejects(() => resolveWorkspaceOrSessionMediaPath(config, secretEnv, { homeDir }));
   await assert.rejects(() => resolveWorkspaceOrSessionMediaPath(config, transcriptFile, { homeDir }));
