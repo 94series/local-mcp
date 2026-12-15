@@ -225,6 +225,15 @@ export class WebRtcDataChannelPeer {
     return this.sendText(JSON.stringify(obj));
   }
 
+  getBufferedBytes() {
+    return this.sctp ? this.sctp.getBufferedBytes() : 0;
+  }
+
+  waitForDrain(lowWaterBytes = 32768, timeoutMs = 4000) {
+    if (!this.isOpen() || !this.sctp) return Promise.resolve(false);
+    return this.sctp.waitForDrain(lowWaterBytes, timeoutMs);
+  }
+
   getPairSummary() {
     const info = this.ice?.getSelectedPairInfo() || this.pairInfo;
     if (!info) {

@@ -130,9 +130,12 @@ export class SctpAssociation {
     this.inflight = new Map();
     this.pendingQueue = [];
     this.reassemblyByStream = new Map();
+    this.recvSeqByStream = new Map();
+    this.orderedPendingByStream = new Map();
     this.rtoTimer = null;
     this.rtoMs = 250;
     this.rtoRetries = 0;
+    this._drainWaiters = [];
   }
 
   initiate() {
@@ -228,6 +231,46 @@ export class SctpAssociation {
     let sum = 0;
     for (const item of this.inflight.values()) sum += item.bytes;
     return sum;
+  }
+
+  getBufferedBytes() {
+    let sum = this._inflightBytes();
+    for (let i = 0; i < this.pendingQueue.length; i += 1) {
+      sum += this.pendingQueue[i].bytes;
+    }
+    return sum;
+  }
+
+  _notifyDrainWaiters() {
+    if (this._drainWaiters.length === 0) return;
+    const buffered = this.getBufferedBytes();
+    for (let i = this._drainWaiters.length - 1; i >= 0; i -= 1) {
+      const waiter = this._drainWaiters[i];
+      if (this.closed || buffered <= waiter.lowWaterBytes) {
+        this._drainWaiters.splice(i, 1);
+        clearTimeout(waiter.timer);
+        waiter.resolve(!this.closed);
+      }
+    }
+  }
+
+  waitForDrain(lowWaterBytes = 32768, timeoutMs = 4000) {
+    if (this.closed || this.state !== "established") return Promise.resolve(false);
+    if (this.getBufferedBytes() <= lowWaterBytes) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const entry = {
+        lowWaterBytes,
+        resolve,
+        timer: null,
+      };
+      entry.timer = setTimeout(() => {
+        const idx = this._drainWaiters.indexOf(entry);
+        if (idx >= 0) this._drainWaiters.splice(idx, 1);
+        resolve(!this.closed);
+      }, Math.max(20, Number(timeoutMs) || 4000));
+      entry.timer.unref?.();
+      this._drainWaiters.push(entry);
+    });
   }
 
   _flushSendQueue() {
@@ -449,9 +492,10 @@ export class SctpAssociation {
 
     const isBegin = (flags & 0x02) !== 0;
     const isEnd = (flags & 0x01) !== 0;
+    const isUnordered = (flags & 0x04) !== 0;
 
     if (isBegin && isEnd) {
-      this._deliverUserMessage(streamId, ppid, userData);
+      this._deliverStreamMessage(streamId, streamSeq, isUnordered, ppid, userData);
       return;
     }
 
@@ -467,6 +511,7 @@ export class SctpAssociation {
     bucket.chunksByTsn.set(tsn, {
       tsn,
       streamSeq,
+      isUnordered,
       ppid,
       isBegin,
       isEnd,
@@ -508,7 +553,52 @@ export class SctpAssociation {
         if (bucket.chunksByTsn.size === 0) {
           this.reassemblyByStream.delete(streamId);
         }
-        this._deliverUserMessage(streamId, startEntry.ppid, Buffer.concat(parts));
+        this._deliverStreamMessage(
+          streamId,
+          startEntry.streamSeq,
+          Boolean(startEntry.isUnordered),
+          startEntry.ppid,
+          Buffer.concat(parts)
+        );
+      }
+    }
+  }
+
+  _deliverStreamMessage(streamId, streamSeq, isUnordered, ppid, payload) {
+    if (isUnordered) {
+      this._deliverUserMessage(streamId, ppid, payload);
+      return;
+    }
+    let expected = this.recvSeqByStream.get(streamId) ?? 0;
+    const seq = streamSeq & 0xffff;
+    if (seq === expected) {
+      expected = (expected + 1) & 0xffff;
+      this.recvSeqByStream.set(streamId, expected);
+      this._deliverUserMessage(streamId, ppid, payload);
+      const pending = this.orderedPendingByStream.get(streamId);
+      if (pending && pending.size > 0) {
+        while (!this.closed && pending.has(expected)) {
+          const next = pending.get(expected);
+          pending.delete(expected);
+          expected = (expected + 1) & 0xffff;
+          this.recvSeqByStream.set(streamId, expected);
+          this._deliverUserMessage(streamId, next.ppid, next.payload);
+        }
+        if (pending.size === 0) {
+          this.orderedPendingByStream.delete(streamId);
+        }
+      }
+      return;
+    }
+    const diff = (seq - expected) & 0xffff;
+    if (diff > 0 && diff < 0x8000) {
+      let pending = this.orderedPendingByStream.get(streamId);
+      if (!pending) {
+        pending = new Map();
+        this.orderedPendingByStream.set(streamId, pending);
+      }
+      if (pending.size < 256) {
+        pending.set(seq, { ppid, payload: Buffer.from(payload) });
       }
     }
   }
@@ -626,6 +716,7 @@ export class SctpAssociation {
       this.rtoRetries = 0;
     }
     this._flushSendQueue();
+    this._notifyDrainWaiters();
   }
 
   close(reason = "closed") {
@@ -648,7 +739,10 @@ export class SctpAssociation {
     this.inflight.clear();
     this.pendingQueue = [];
     this.reassemblyByStream.clear();
+    this.recvSeqByStream.clear();
+    this.orderedPendingByStream.clear();
     this.receivedOutOfOrder.clear();
+    this._notifyDrainWaiters();
     this.onClose?.(reason);
   }
 }

@@ -4,6 +4,7 @@ import { createReadStream, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
@@ -88,6 +89,26 @@ const WS_SUBPROTOCOL_UI = "lmcp-ui-v1";
 const WS_SUBPROTOCOL_BEARER_PREFIX = "lmcp-bearer.";
 const WS_TICKET_TTL_MS = 60 * 1000;
 const MAX_WS_TICKETS = 256;
+const MAX_P2P_HTTP_BODY_BYTES = 8 * 1024 * 1024;
+const P2P_HTTP_CHUNK_RAW_BYTES = 12 * 1024;
+const P2P_HTTP_HIGH_WATER_BYTES = 24 * 1024;
+const P2P_HTTP_LOW_WATER_BYTES = 12 * 1024;
+const MAX_CONCURRENT_P2P_HTTP_PER_PEER = 6;
+const P2P_HTTP_FORWARD_HEADERS = new Set([
+  "content-type",
+  "x-original-size",
+  "x-original-type",
+  "x-preview-format",
+  "x-preview-size",
+  "x-preview-width",
+  "x-preview-height",
+  "x-original-width",
+  "x-original-height",
+  "x-cache-status",
+  "etag",
+  "cache-control",
+  "content-disposition",
+]);
 const UI_CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const UI_CORS_ALLOW_HEADERS =
   "Content-Type, Authorization, Accept, X-LocalMCP-Client, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token";
@@ -1341,6 +1362,11 @@ export function createUiRouter({
       return;
     }
 
+    if (msg.type === "p2p_http_req" && via === "p2p" && peer) {
+      void handleP2pHttpRequest(peer, msg);
+      return;
+    }
+
     if (msg.type === "rpc") {
       const reqId = msg.reqId ?? null;
       const method = String(msg.method || "").trim();
@@ -1353,6 +1379,232 @@ export function createUiRouter({
           data: rpcRes.data,
         });
       });
+    }
+  }
+
+  function parseAllowedP2pHttpPath(rawPath) {
+    const str = String(rawPath || "").trim();
+    if (!str || !str.startsWith("/") || str.startsWith("//") || /[\r\n]/.test(str)) {
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = new URL(str, "http://127.0.0.1");
+    } catch {
+      return null;
+    }
+    if (parsed.origin !== "http://127.0.0.1") return null;
+    const p = parsed.pathname;
+    if (
+      p === "/api/ui/workspace/file" ||
+      p === "/api/ui/workspace/file-raw" ||
+      p.startsWith("/api/ui/media/")
+    ) {
+      return parsed;
+    }
+    return null;
+  }
+
+  function createInternalHttpCaptureResponse(maxBytes = MAX_P2P_HTTP_BODY_BYTES) {
+    let statusCode = 200;
+    const headers = Object.create(null);
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+    let resolveDone;
+    let rejectDone;
+    const done = new Promise((resolve, reject) => {
+      resolveDone = resolve;
+      rejectDone = reject;
+    });
+    done.catch(() => {});
+
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      rejectDone(err);
+    };
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      resolveDone({
+        status: statusCode,
+        headers,
+        body: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes),
+      });
+    };
+
+    const res = new Writable({
+      write(chunk, encoding, callback) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding || "utf8");
+        if (totalBytes + buf.length > maxBytes) {
+          const err = new Error("Payload exceeds P2P inline limit");
+          err.code = "P2P_TOO_LARGE";
+          err.status = 413;
+          res.tooLarge = true;
+          finishReject(err);
+          callback(err);
+          return;
+        }
+        if (buf.length > 0) {
+          chunks.push(buf);
+          totalBytes += buf.length;
+        }
+        callback();
+      },
+    });
+    res.statusCode = 200;
+    res.headersSent = false;
+    res.tooLarge = false;
+    res._lmcpUiHeaders = {};
+    res.setHeader = (name, value) => {
+      if (!name) return;
+      headers[String(name).toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value ?? "");
+    };
+    res.getHeader = (name) => headers[String(name || "").toLowerCase()];
+    res.removeHeader = (name) => {
+      delete headers[String(name || "").toLowerCase()];
+    };
+    res.writeHead = (code, reasonOrHeaders, maybeHeaders) => {
+      statusCode = Number(code) || 200;
+      res.statusCode = statusCode;
+      res.headersSent = true;
+      const hdrObj =
+        reasonOrHeaders && typeof reasonOrHeaders === "object"
+          ? reasonOrHeaders
+          : maybeHeaders && typeof maybeHeaders === "object"
+            ? maybeHeaders
+            : null;
+      if (hdrObj) {
+        for (const [k, v] of Object.entries(hdrObj)) {
+          if (v !== undefined) res.setHeader(k, v);
+        }
+      }
+      const cl = Number(headers["content-length"] || 0);
+      if (Number.isFinite(cl) && cl > maxBytes) {
+        const err = new Error("Payload exceeds P2P inline limit");
+        err.code = "P2P_TOO_LARGE";
+        err.status = 413;
+        res.tooLarge = true;
+        finishReject(err);
+      }
+      return res;
+    };
+    res.on("finish", finishResolve);
+    res.on("error", (err) => finishReject(err));
+    res.done = done;
+    return res;
+  }
+
+  async function handleP2pHttpRequest(peer, msg) {
+    const reqId = String(msg?.id || "").trim();
+    if (!reqId || !peer || !peer.isOpen()) return;
+    const parsed = parseAllowedP2pHttpPath(msg?.path);
+    if (!parsed) {
+      peer.sendJson({
+        type: "p2p_http_err",
+        id: reqId,
+        status: 403,
+        code: "P2P_PATH_FORBIDDEN",
+        error: "Path not allowed over P2P DataChannel",
+      });
+      return;
+    }
+
+    const activeCount = Number(peer._activeP2pHttpCount || 0);
+    if (activeCount >= MAX_CONCURRENT_P2P_HTTP_PER_PEER) {
+      peer.sendJson({
+        type: "p2p_http_err",
+        id: reqId,
+        status: 429,
+        code: "P2P_BUSY",
+        error: "Too many concurrent P2P transfers",
+      });
+      return;
+    }
+    peer._activeP2pHttpCount = activeCount + 1;
+
+    try {
+      const syntheticReq = {
+        method: "GET",
+        url: `${parsed.pathname}${parsed.search}`,
+        headers: {
+          host: "127.0.0.1",
+        },
+        socket: { remoteAddress: "127.0.0.1" },
+        connection: { remoteAddress: "127.0.0.1" },
+      };
+      const captureRes = createInternalHttpCaptureResponse(MAX_P2P_HTTP_BODY_BYTES);
+      const handled = await handle(syntheticReq, captureRes, parsed, {
+        peerContext: null,
+        internalP2pAuth: true,
+      });
+      if (!handled && !captureRes.writableEnded && !captureRes.tooLarge && !captureRes.destroyed) {
+        sendJson(captureRes, 404, { ok: false, error: "Not found" }, SECURITY_HEADERS);
+      }
+      const result = await captureRes.done;
+      if (!peer.isOpen()) return;
+
+      const forwardedHeaders = {};
+      for (const [k, v] of Object.entries(result.headers || {})) {
+        if (P2P_HTTP_FORWARD_HEADERS.has(k)) {
+          forwardedHeaders[k] = v;
+        }
+      }
+      const contentType = String(forwardedHeaders["content-type"] || "application/octet-stream");
+      const bodyBuf = result.body || Buffer.alloc(0);
+
+      if (
+        !peer.sendJson({
+          type: "p2p_http_head",
+          id: reqId,
+          status: result.status,
+          contentType,
+          headers: forwardedHeaders,
+          totalBytes: bodyBuf.length,
+        })
+      ) {
+        return;
+      }
+
+      let seq = 0;
+      for (let offset = 0; offset < bodyBuf.length; offset += P2P_HTTP_CHUNK_RAW_BYTES) {
+        if (!peer.isOpen()) return;
+        if (peer.getBufferedBytes() > P2P_HTTP_HIGH_WATER_BYTES) {
+          const okDrain = await peer.waitForDrain(P2P_HTTP_LOW_WATER_BYTES, 4000);
+          if (!okDrain || !peer.isOpen()) return;
+        }
+        const slice = bodyBuf.subarray(offset, Math.min(bodyBuf.length, offset + P2P_HTTP_CHUNK_RAW_BYTES));
+        const sent = peer.sendJson({
+          type: "p2p_http_chunk",
+          id: reqId,
+          seq,
+          data: slice.toString("base64"),
+        });
+        if (!sent) return;
+        seq += 1;
+      }
+
+      if (peer.isOpen()) {
+        peer.sendJson({
+          type: "p2p_http_end",
+          id: reqId,
+          totalChunks: seq,
+          totalBytes: bodyBuf.length,
+        });
+      }
+    } catch (err) {
+      if (peer.isOpen()) {
+        peer.sendJson({
+          type: "p2p_http_err",
+          id: reqId,
+          status: Number(err?.status) || 500,
+          code: String(err?.code || "P2P_HTTP_ERROR"),
+          error: String(err?.message || "P2P HTTP transfer failed"),
+        });
+      }
+    } finally {
+      peer._activeP2pHttpCount = Math.max(0, Number(peer._activeP2pHttpCount || 1) - 1);
     }
   }
 
@@ -1731,7 +1983,7 @@ export function createUiRouter({
     });
   }
 
-  async function handle(req, res, url, { peerContext = null } = {}) {
+  async function handle(req, res, url, { peerContext = null, internalP2pAuth = false } = {}) {
     if (res && !res.req) {
       try { res.req = req; } catch {}
     }
@@ -2257,7 +2509,11 @@ export function createUiRouter({
     }
 
     // All endpoints below require authenticated UI session
-    const isOwner = peerContext ? false : Boolean(authState.authenticated && authState.session?.kind !== "peer");
+    const isOwner = internalP2pAuth
+      ? true
+      : peerContext
+        ? false
+        : Boolean(authState.authenticated && authState.session?.kind !== "peer");
     const peerAuth =
       peerContext ||
       (isOwner

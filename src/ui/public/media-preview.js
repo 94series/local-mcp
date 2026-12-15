@@ -104,8 +104,9 @@ export function initWorkspaceMediaPreview(file, { onUpdate } = {}) {
   disposeWorkspaceMediaState(null);
   if (!file) return;
   if (file.kind === "image") {
+    const p2pFetch = typeof globalThis.__lmcpP2pFetch === "function" ? globalThis.__lmcpP2pFetch : null;
     const mobileFetch = typeof globalThis.__lmcpMobileFetch === "function" ? globalThis.__lmcpMobileFetch : null;
-    const canDirectImg = Boolean(!mobileFetch && !file.willTranscodePreview && file.previewUrl);
+    const canDirectImg = Boolean(!p2pFetch && !mobileFetch && !file.willTranscodePreview && file.previewUrl);
     file.mediaState = {
       mode: "preview",
       loading: !canDirectImg,
@@ -195,9 +196,11 @@ export async function fetchImageChannel(file, mode, { onUpdate } = {}) {
   onUpdate?.();
 
   try {
+    const p2pFetch = typeof globalThis.__lmcpP2pFetch === "function" ? globalThis.__lmcpP2pFetch : null;
     const mobileFetch = typeof globalThis.__lmcpMobileFetch === "function" ? globalThis.__lmcpMobileFetch : null;
-    const res = mobileFetch
-      ? await mobileFetch(targetUrl, { signal: ctrl.signal })
+    const fetchImpl = p2pFetch || mobileFetch;
+    const res = fetchImpl
+      ? await fetchImpl(targetUrl, { signal: ctrl.signal })
       : await fetch(targetUrl, {
           credentials: "same-origin",
           signal: ctrl.signal,

@@ -1221,7 +1221,7 @@ function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
   }
   const previewPath = `/api/ui/workspace/file-raw?${params.toString()}`;
   const rawPath = `/api/ui/workspace/file-raw?${rawParams.toString()}`;
-  const deferSrc = isMobileContainerEnv();
+  const deferSrc = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
   return {
     src: deferSrc ? previewPath : resolveApiUrl(previewPath),
     rawSrc: deferSrc ? rawPath : resolveApiUrl(rawPath),
@@ -1266,7 +1266,7 @@ function hydrateLocalMarkdownImages(container) {
     }
     let promise = localMdImgInFlight.get(deferredSrc);
     if (!promise) {
-      promise = unifiedFetch(deferredSrc)
+      promise = p2pMediaFetch(deferredSrc)
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const blob = await res.blob();
@@ -3049,7 +3049,57 @@ async function sendWebRtcSignalHttp(payload) {
   });
 }
 
+function resolveP2pHttpPath(url, { allowWorkspaceFile = false, allowMedia = false, options = {} } = {}) {
+  if (!liveP2p.isActive() || options.bypassP2p === true || options.signal?.aborted) return "";
+  const method = String(options.method || "GET").toUpperCase();
+  if (method !== "GET") return "";
+  const apiOrigin = resolveApiOrigin();
+  let parsed;
+  try {
+    parsed = new URL(resolveApiUrl(url), apiOrigin || window.location.origin);
+  } catch {
+    return "";
+  }
+  if (apiOrigin && parsed.origin !== apiOrigin) return "";
+  const p = parsed.pathname;
+  if (allowWorkspaceFile && p === "/api/ui/workspace/file") {
+    return `${p}${parsed.search}`;
+  }
+  if (allowMedia && (p === "/api/ui/workspace/file-raw" || p.startsWith("/api/ui/media/"))) {
+    return `${p}${parsed.search}`;
+  }
+  return "";
+}
+
+async function p2pMediaFetch(pathOrUrl, options = {}) {
+  const p2pPath = resolveP2pHttpPath(pathOrUrl, { allowMedia: true, options });
+  if (p2pPath) {
+    try {
+      const p2pRes = await liveP2p.fetchViaP2p(p2pPath, {
+        timeoutMs: 8000,
+        responseType: "blob",
+        signal: options.signal || null,
+      });
+      state.netStats.p2pRpcCount += 1;
+      syncNetMetricsSnapshot();
+      const hdrs = new Headers(p2pRes.headers || {});
+      return {
+        ok: Boolean(p2pRes.ok),
+        status: Number(p2pRes.status || 200),
+        headers: hdrs,
+        blob: async () => p2pRes.blob,
+        p2p: true,
+      };
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      // Transparent fallback to HTTP fetch if P2P fails, times out, or exceeds inline cap.
+    }
+  }
+  return unifiedFetch(pathOrUrl, options);
+}
+
 globalThis.__lmcpMobileFetch = unifiedFetch;
+globalThis.__lmcpP2pFetch = p2pMediaFetch;
 globalThis.__lmcpResolveApiUrl = resolveApiUrl;
 
 function resolveP2pRpcRequest(url, options = {}) {
@@ -3145,6 +3195,33 @@ async function apiFetch(url, options = {}) {
       return { status: rpcRes.status, ok: rpcRes.ok, data: rpcRes.data ?? {} };
     } catch {
       // Transparent 0ms fallback to HTTP fetch if P2P closes or times out mid-flight.
+    }
+  }
+  const p2pFilePath = resolveP2pHttpPath(targetUrl, { allowWorkspaceFile: true, options });
+  if (p2pFilePath) {
+    try {
+      const p2pRes = await liveP2p.fetchViaP2p(p2pFilePath, {
+        timeoutMs: 4000,
+        responseType: "json",
+        signal: options.signal || null,
+      });
+      state.netStats.p2pRpcCount += 1;
+      syncNetMetricsSnapshot();
+      if (options.trackRtt === true) {
+        recordNetworkRtt(nowPerfMs() - t0);
+      } else {
+        state.netStats.online = true;
+        if (state.netStats.consecutiveFailures > 0) {
+          state.netStats.consecutiveFailures = 0;
+          if (isLiveTransportOpen()) {
+            clearNetworkGraceAlert({ patch: true });
+          }
+        }
+      }
+      return { status: p2pRes.status, ok: p2pRes.ok, data: p2pRes.data ?? {} };
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      // Transparent fallback to HTTP fetch if P2P closes or times out mid-flight.
     }
   }
   let res;
@@ -7262,7 +7339,7 @@ function invalidateWorkspaceFileCacheForPath(filePath) {
 }
 
 function prewarmImageUrlIfKnown(normalizedPath, activeCwd) {
-  if (!normalizedPath || typeof globalThis.__lmcpMobileFetch === "function") return;
+  if (!normalizedPath || typeof globalThis.__lmcpMobileFetch === "function" || liveP2p.isActive()) return;
   const entries = Array.isArray(state.filesEntries) ? state.filesEntries : [];
   const matched = entries.find((e) => e && e.path === normalizedPath);
   const encPath = encodeURIComponent(normalizedPath);
