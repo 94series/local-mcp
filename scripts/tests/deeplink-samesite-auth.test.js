@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -82,7 +82,15 @@ function runPythonAsync(bin, args, timeoutMs = 90000) {
   });
 }
 
-async function startTestUiServer(t, { secret = "deeplink-samesite-secret-2026", publicMcpUrl = "" } = {}) {
+async function startTestUiServer(
+  t,
+  {
+    secret = "deeplink-samesite-secret-2026",
+    publicMcpUrl = "",
+    allowAgents = false,
+    forceRemoteAddress = "",
+  } = {}
+) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "lmcp-deeplink-samesite-"));
   const home = path.join(dir, "home");
   const workspace = path.join(dir, "workspace");
@@ -96,6 +104,7 @@ async function startTestUiServer(t, { secret = "deeplink-samesite-secret-2026", 
       CONNECTION_MODE: "tunnel",
       MCP_SERVER_NAME: "DeepLink-Test-Host",
       LOCAL_CONTROL_ROOTS: workspace,
+      ...(allowAgents ? { ALLOW_AGENTS: "1" } : {}),
       ...(publicMcpUrl ? { PUBLIC_MCP_URL: publicMcpUrl } : {}),
     },
   });
@@ -124,6 +133,12 @@ async function startTestUiServer(t, { secret = "deeplink-samesite-secret-2026", 
   });
 
   const srv = http.createServer(async (req, res) => {
+    if (forceRemoteAddress && req.socket) {
+      Object.defineProperty(req.socket, "remoteAddress", {
+        value: forceRemoteAddress,
+        configurable: true,
+      });
+    }
     const url = new URL(req.url || "/", "http://127.0.0.1");
     const handled = await uiRouter.handle(req, res, url);
     if (!handled) res.writeHead(404).end("Not Found");
@@ -782,4 +797,149 @@ test("Network link-route resolver replaces WebSocket/SSE jargon with accurate tr
     assert.equal(wb.netProtoShortWs, undefined);
     assert.equal(wb.netProtoShortSse, undefined);
   }
+});
+
+function rawHttpJsonRequest(port, reqPath, { method = "POST", headers = {}, body = "" } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: reqPath,
+        method,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (d) => chunks.push(d));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let data = null;
+          try {
+            data = JSON.parse(text);
+          } catch {}
+          resolve({ status: res.statusCode || 0, headers: res.headers, text, data });
+        });
+      }
+    );
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test("Plaintext LAN HTTP /api/ui/login omits Secure attribute even when PUBLIC_MCP_URL is https://, while public host or x-forwarded-proto: https keeps Secure", async (t) => {
+  const publicMcpUrl = "https://mcp-demo.localmcp.net/mcp";
+  const { port, secret } = await startTestUiServer(t, {
+    publicMcpUrl,
+    allowAgents: true,
+    forceRemoteAddress: "192.168.18.42",
+  });
+  const payload = JSON.stringify({ key: secret });
+
+  // 1. Direct LAN IP over plaintext HTTP (no x-forwarded-proto, non-loopback remoteAddress) -> MUST omit ; Secure
+  const lanRes = await rawHttpJsonRequest(port, "/api/ui/login", {
+    method: "POST",
+    headers: {
+      host: "192.168.18.6:24892",
+      origin: "http://192.168.18.6:24892",
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(payload)),
+    },
+    body: payload,
+  });
+  assert.equal(lanRes.status, 200);
+  const lanCookie = Array.isArray(lanRes.headers["set-cookie"])
+    ? lanRes.headers["set-cookie"].join("; ")
+    : String(lanRes.headers["set-cookie"] || "");
+  assert.match(lanCookie, /^lmcp_ui_sess=/);
+  assert.match(lanCookie, /;\s*SameSite=Lax\b/i);
+  assert.doesNotMatch(
+    lanCookie,
+    /;\s*Secure\b/i,
+    "Plaintext LAN HTTP login must omit Secure attribute even when PUBLIC_MCP_URL is https://"
+  );
+
+  // Verify the issued LAN cookie works immediately on GET /api/ui/bootstrap and returns capabilities.agents === true
+  const lanCookiePair = lanCookie.split(";", 1)[0];
+  const bootRes = await rawHttpJsonRequest(port, "/api/ui/bootstrap", {
+    method: "GET",
+    headers: {
+      host: "192.168.18.6:24892",
+      cookie: lanCookiePair,
+    },
+  });
+  assert.equal(bootRes.status, 200);
+  assert.equal(bootRes.data?.ok, true);
+  assert.equal(bootRes.data?.serverName, "DeepLink-Test-Host");
+  assert.equal(bootRes.data?.capabilities?.agents, true);
+
+  // 2. Request arriving with Host matching PUBLIC_MCP_URL (no x-forwarded-proto) -> MUST keep ; Secure
+  const publicHostRes = await rawHttpJsonRequest(port, "/api/ui/login", {
+    method: "POST",
+    headers: {
+      host: "mcp-demo.localmcp.net",
+      origin: "https://mcp-demo.localmcp.net",
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(payload)),
+    },
+    body: payload,
+  });
+  assert.equal(publicHostRes.status, 200);
+  const publicHostCookie = Array.isArray(publicHostRes.headers["set-cookie"])
+    ? publicHostRes.headers["set-cookie"].join("; ")
+    : String(publicHostRes.headers["set-cookie"] || "");
+  assert.match(publicHostCookie, /;\s*Secure\b/i);
+
+  // 3. Request arriving with x-forwarded-proto: https -> MUST keep ; Secure
+  const fwdHttpsRes = await rawHttpJsonRequest(port, "/api/ui/login", {
+    method: "POST",
+    headers: {
+      host: "192.168.18.6:24892",
+      origin: "https://mcp-demo.localmcp.net",
+      "x-forwarded-host": "mcp-demo.localmcp.net",
+      "x-forwarded-proto": "https",
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(payload)),
+    },
+    body: payload,
+  });
+  assert.equal(fwdHttpsRes.status, 200);
+  const fwdHttpsCookie = Array.isArray(fwdHttpsRes.headers["set-cookie"])
+    ? fwdHttpsRes.headers["set-cookie"].join("; ")
+    : String(fwdHttpsRes.headers["set-cookie"] || "");
+  assert.match(fwdHttpsCookie, /;\s*Secure\b/i);
+});
+
+test("Workbench app.js decouples bootstrap metadata seq from listLoadSeq and re-syncs composer/topbar on capability changes", () => {
+  const appSrc = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
+  assert.match(appSrc, /let cockpitBootSeq = 0;/, "loadCockpitData must track its own cockpitBootSeq");
+  assert.match(
+    appSrc,
+    /const bootSeq = \+\+cockpitBootSeq;\s*const seq = \+\+listLoadSeq;/,
+    "loadCockpitData must increment cockpitBootSeq independently of refreshSessionsSlice listLoadSeq"
+  );
+  assert.match(
+    appSrc,
+    /if \(bootSeq !== cockpitBootSeq \|\| String\(state\.activeDeviceId \|\| ""\) !== deviceAtStart\) return false;/,
+    "Concurrent refreshSessionsSlice must not discard /api/ui/bootstrap serverName and capabilities"
+  );
+  assert.match(
+    appSrc,
+    /data-composer-mode=/,
+    "Composer region must track mounted capability mode"
+  );
+  assert.match(
+    appSrc,
+    /if \(mountedMode !== expectedMode\)/,
+    "patchLiveRegions must re-render #composer-region when capabilities.agents or canReply transitions"
+  );
+  assert.match(
+    appSrc,
+    /else if \(!state\.capabilities\?\.agents && existingCreateBtn\) \{\s*existingCreateBtn\.remove\(\);/,
+    "patchShellRegionsAfterSWR must keep topbar create button synchronized with capabilities.agents"
+  );
 });

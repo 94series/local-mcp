@@ -203,7 +203,7 @@ function sendNotModified(res, etag, extraHeaders = {}) {
   res.end();
 }
 
-function computeSessionsListEtag(listing) {
+function computeSessionsListEtag(listing, capabilities = null, serverName = "") {
   const sessions = Array.isArray(listing?.sessions) ? listing.sessions : [];
   const engines = Array.isArray(listing?.engines) ? listing.engines : [];
   let h = 2166136261;
@@ -215,6 +215,9 @@ function computeSessionsListEtag(listing) {
     }
   };
   mix(`${listing?.totalMatching || 0}|${listing?.offset || 0}|${listing?.hasMore ? 1 : 0}|${listing?.stats?.totalCount || 0}|${sessions.length}`);
+  if (serverName || capabilities) {
+    mix(`|meta:${serverName || ""}:${capabilities?.agents ? 1 : 0}:${capabilities?.writes ? 1 : 0}:${capabilities?.shell ? 1 : 0}:${capabilities?.gui ? 1 : 0}`);
+  }
   for (const s of sessions) {
     mix(`|${s.id}:${s.status}:${Math.round(Number(s.mtimeMs) || 0)}:${s.queuedCount || 0}:${s.title || ""}:${s.preview || ""}`);
   }
@@ -369,10 +372,32 @@ function isSecureRequest(req, config, auth = null) {
   const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
   if (proto === "https") return true;
   if (proto === "http") return false;
+  const cfVisitorRaw = String(req.headers["cf-visitor"] || "").trim();
+  if (cfVisitorRaw) {
+    try {
+      const scheme = String(JSON.parse(cfVisitorRaw)?.scheme || "").trim().toLowerCase();
+      if (scheme === "https") return true;
+      if (scheme === "http") return false;
+    } catch {}
+  }
   if (auth && typeof auth.isDirectLoopback === "function" && auth.isDirectLoopback(req)) {
     return false;
   }
-  if (String(config.state.publicMcpUrl || "").startsWith("https://")) return true;
+  const publicUrlRaw = String(config?.state?.publicMcpUrl || "").trim();
+  if (publicUrlRaw.startsWith("https://")) {
+    const hasProxyHeaders = Boolean(
+      req.headers["cf-connecting-ip"] ||
+        cfVisitorRaw ||
+        req.headers["x-forwarded-for"] ||
+        req.headers["x-forwarded-host"]
+    );
+    if (hasProxyHeaders) return true;
+    try {
+      const publicHost = new URL(publicUrlRaw).host.toLowerCase();
+      const reqHost = String(req.headers.host || "").split(",")[0].trim().toLowerCase();
+      if (publicHost && reqHost && reqHost === publicHost) return true;
+    } catch {}
+  }
   return false;
 }
 
@@ -2965,12 +2990,22 @@ export function createUiRouter({
         return true;
       }
       const listing = sessionCtl.listSessions(buildSessionListQuery(url.searchParams));
-      const listEtag = computeSessionsListEtag(listing);
+      const listEtag = computeSessionsListEtag(listing, effectiveCapabilities, config.state.serverName);
       if (ifNoneMatch && etagMatchesHeader(ifNoneMatch, listEtag)) {
         sendNotModified(res, listEtag, SECURITY_HEADERS);
         return true;
       }
-      sendJson(res, 200, { ok: true, ...listing }, { ...SECURITY_HEADERS, ETag: listEtag, "Cache-Control": "no-cache" });
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          serverName: config.state.serverName,
+          capabilities: effectiveCapabilities,
+          ...listing,
+        },
+        { ...SECURITY_HEADERS, ETag: listEtag, "Cache-Control": "no-cache" }
+      );
       return true;
     }
 

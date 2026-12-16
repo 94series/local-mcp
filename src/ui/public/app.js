@@ -999,6 +999,7 @@ let sseClientId = "";
 let lastFocusSyncAt = 0;
 let postSendFallbackTimer = null;
 let pendingSelectionDeltaDetail = null;
+let cockpitBootSeq = 0;
 let listLoadSeq = 0;
 let lastSessionsListQuery = "";
 let lastSessionsListEtag = "";
@@ -4544,6 +4545,7 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
   const cleanId = String(nextDeviceId || "").trim();
   stopLiveTransport();
   abortOlderLoad();
+  cockpitBootSeq += 1;
   listLoadSeq += 1;
   detailLoadSeq += 1;
   detailCache.clear();
@@ -6166,7 +6168,9 @@ async function bootstrap() {
     }
   });
 
-  startLiveTransport();
+  void loginReadyPromise.then((ok) => {
+    if (ok && state.authenticated) startLiveTransport();
+  });
   if (state.rightPanelOpen) {
     void syncRightPanelForSession();
   } else {
@@ -6431,7 +6435,9 @@ function mergeDetailPreservingPrefix(prev, incoming) {
 }
 
 async function loadCockpitData({ initial = false, targetId = state.selectedId, keepExtra = false } = {}) {
+  const bootSeq = ++cockpitBootSeq;
   const seq = ++listLoadSeq;
+  const deviceAtStart = String(state.activeDeviceId || "");
   const targetSelectionAtStart = String(targetId || "");
   const params = buildSessionListQueryParams();
   let requestedInlineDetailId = "";
@@ -6488,7 +6494,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
   if (boot.status === 401) {
     const expired = await verifyAndHandleHub401(null, boot.data, toActiveDeviceUiUrl(bootUrl), "bootstrap_401");
-    if (!expired && seq === listLoadSeq && isRemoteDeviceSelected()) {
+    if (!expired && bootSeq === cockpitBootSeq && String(state.activeDeviceId || "") === deviceAtStart && isRemoteDeviceSelected()) {
       state.activeDeviceError = {
         code: String(boot.data?.code || "PEER_AUTH_FAILED"),
         message: String(boot.data?.error || ""),
@@ -6501,7 +6507,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     return false;
   }
   if (!boot.ok) {
-    if (seq === listLoadSeq && isRemoteDeviceSelected()) {
+    if (bootSeq === cockpitBootSeq && String(state.activeDeviceId || "") === deviceAtStart && isRemoteDeviceSelected()) {
       const errCode = String(boot.data?.code || "").trim() || (boot.status === 503 ? "PEER_OFFLINE" : "PEER_ERROR");
       if (errCode === "PEER_OFFLINE" || errCode === "PEER_RECONNECTING" || errCode === "PEER_NO_ENDPOINT") {
         const activeId = String(state.activeDeviceId || "").trim();
@@ -6520,7 +6526,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     }
     return false;
   }
-  if (seq !== listLoadSeq) return false;
+  if (bootSeq !== cockpitBootSeq || String(state.activeDeviceId || "") !== deviceAtStart) return false;
   if (typeof boot.data?.uiVersion === "string" && boot.data.uiVersion) {
     void checkUiVersionUpdate(boot.data.uiVersion);
   }
@@ -6601,14 +6607,16 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   if (initial && state.mobileTab === "automation") {
     void loadAllRoomTriggersForAutomation();
   }
-  state.stats = boot.data.stats || null;
-  state.hasMore = Boolean(boot.data.hasMore);
-  state.nextOffset = Number(boot.data.nextOffset ?? (boot.data.sessions || []).length);
+  if (seq === listLoadSeq || state.sessions.length === 0) {
+    state.stats = boot.data.stats || null;
+    state.hasMore = Boolean(boot.data.hasMore);
+    state.nextOffset = Number(boot.data.nextOffset ?? (boot.data.sessions || []).length);
 
-  const incoming = boot.data.sessions || [];
-  state.sessions = keepExtra && state.sessions.length > incoming.length
-    ? mergeSessionRecords(state.sessions, incoming, { prepend: true })
-    : incoming;
+    const incoming = boot.data.sessions || [];
+    state.sessions = keepExtra && state.sessions.length > incoming.length
+      ? mergeSessionRecords(state.sessions, incoming, { prepend: true })
+      : incoming;
+  }
 
   if (!state.createCwd || !state.createEngine) {
     resolveCreateModalDefaults();
@@ -6877,6 +6885,19 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     if (res.etag) lastSessionsListEtag = res.etag;
     state.listLoading = false;
     state.listFetching = false;
+    let metaChanged = false;
+    if (res.data?.capabilities && typeof res.data.capabilities === "object") {
+      const prevAgents = Boolean(state.capabilities?.agents);
+      const nextAgents = Boolean(res.data.capabilities.agents);
+      state.capabilities = res.data.capabilities;
+      if (prevAgents !== nextAgents) metaChanged = true;
+    }
+    if (!isRemoteDeviceSelected() && typeof res.data?.serverName === "string" && res.data.serverName) {
+      if (state.serverName !== res.data.serverName) {
+        state.serverName = res.data.serverName;
+        metaChanged = true;
+      }
+    }
     const incoming = {
       sessions: res.data.sessions || [],
       projects: Array.isArray(res.data.projects) ? res.data.projects : null,
@@ -6887,6 +6908,9 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     if (background && isLeftListRefreshFrozen()) {
       state.pendingListSnapshot = incoming;
       state.pendingListPatch = true;
+      if (metaChanged) {
+        patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: false, forceList: false });
+      }
       return;
     }
     state.pendingListSnapshot = null;
@@ -6895,7 +6919,11 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     if (incoming.stats) state.stats = incoming.stats;
     state.hasMore = incoming.hasMore;
     state.nextOffset = incoming.nextOffset;
-    if (!skipPatch) patchSessionListOnly({ force: !background });
+    if (metaChanged) {
+      patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: false, forceList: !skipPatch && !background });
+    } else if (!skipPatch) {
+      patchSessionListOnly({ force: !background });
+    }
     if (!background) scheduleWarmTopVisibleSession();
     schedulePersistBootSnapshot();
   } finally {
@@ -13869,6 +13897,34 @@ function renderDetailPaneMarkup() {
     `;
   }
 
+  const { mode: composerMode, html: composerHtml } = renderSessionComposerState(detail);
+
+  const permissionHtml = renderPermissionAndAskBannerMarkup(detail);
+  const headerHtml = renderDetailHeaderInnerMarkup(detail);
+
+  return `
+    ${topProgressHtml}
+    <div class="detail-header" id="detail-header-region" data-header-sig="${esc(computeDetailHeaderSignature(detail))}">
+      ${headerHtml}
+    </div>
+    <div class="timeline-stage">
+      <div class="timeline-scroll" id="timeline-region" data-rendered-sig="${esc(computeTimelineSignature(detail))}" data-turns-sig="${esc(computeTurnsSignature(detail))}">
+        ${renderTimelineMarkup(detail)}
+      </div>
+      <button type="button" id="scroll-bottom-pill" class="scroll-bottom-btn${state.hasUnreadBelow ? " has-unread" : ""}" data-action="scroll-bottom" ${state.stickyBottom ? "hidden" : ""}>
+        <span class="scroll-bottom-dot" aria-hidden="true"></span>
+        ${ICONS.arrowDown}
+        <span>${esc(UI_COPY.nav.scrollToBottom)}</span>
+      </button>
+    </div>
+    <div id="permission-region">${permissionHtml}</div>
+    <div class="composer-wrap" id="composer-region" data-composer-mode="${esc(composerMode)}">
+      ${composerHtml}
+    </div>
+  `;
+}
+
+function renderSessionComposerState(detail) {
   const draft = state.draftBySession.get(detail.id) || "";
   const agentsAllowed = Boolean(state.capabilities?.agents);
   const pickedSkills = state.selectedSkillsBySession.get(detail.id) || [];
@@ -13880,33 +13936,41 @@ function renderDetailPaneMarkup() {
     getSessionAttachments(detail.id).length +
     getSessionSnippets(detail.id).length;
 
-  let composerHtml = "";
   if (!agentsAllowed) {
-    composerHtml = `<div class="readonly-bar">${esc(UI_COPY.session.agentsDisabledHint)}</div>`;
-  } else if (!detail.canReply) {
-    composerHtml = `<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${renderComposerStopButtonMarkup(detail)}</div>`;
-  } else {
-    const placeholder = resolveComposerPlaceholder(detail);
-    const chipsHtml = renderComposerChipsMarkup(detail);
-    const plusOpen = state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills";
-    const skillsPopoverHtml =
-      state.openCombo === "skills"
-        ? `<div class="combo-popover composer-popover skill-popover" data-combo-popover="skills">
-            <div class="composer-popover-head">
-              ${
-                state.openComboFromPlus
-                  ? `<button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="plus-back-menu" aria-label="${esc(wbCopy().backLabel || "Back")}">${ICONS.back}</button>`
-                  : ""
-              }
-              <div class="combo-search-wrap">
-                <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().skillSearchPlaceholder || "Search capabilities & skills...")}" autocomplete="off" />
-              </div>
-              <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+    return {
+      mode: "agents-disabled",
+      html: `<div class="readonly-bar">${esc(UI_COPY.session.agentsDisabledHint)}</div>`,
+    };
+  }
+  if (!detail.canReply) {
+    return {
+      mode: "readonly",
+      html: `<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${renderComposerStopButtonMarkup(detail)}</div>`,
+    };
+  }
+  const placeholder = resolveComposerPlaceholder(detail);
+  const chipsHtml = renderComposerChipsMarkup(detail);
+  const plusOpen = state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills";
+  const skillsPopoverHtml =
+    state.openCombo === "skills"
+      ? `<div class="combo-popover composer-popover skill-popover" data-combo-popover="skills">
+          <div class="composer-popover-head">
+            ${
+              state.openComboFromPlus
+                ? `<button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="plus-back-menu" aria-label="${esc(wbCopy().backLabel || "Back")}">${ICONS.back}</button>`
+                : ""
+            }
+            <div class="combo-search-wrap">
+              <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().skillSearchPlaceholder || "Search capabilities & skills...")}" autocomplete="off" />
             </div>
-            <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
-          </div>`
-        : "";
-    composerHtml = `
+            <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+          </div>
+          <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
+        </div>`
+      : "";
+  return {
+    mode: "editable",
+    html: `
       <div id="composer-queue-region">${renderQueueBannerMarkup(detail)}</div>
       <div id="composer-mode-region">${draft.trim() ? renderComposerModeHintMarkup(detail) : ""}</div>
       <div id="composer-secret-region">${renderComposerSecretBannerMarkup(detail)}</div>
@@ -13949,32 +14013,8 @@ function renderDetailPaneMarkup() {
           </div>
         </div>
       </form>
-    `;
-  }
-
-  const permissionHtml = renderPermissionAndAskBannerMarkup(detail);
-  const headerHtml = renderDetailHeaderInnerMarkup(detail);
-
-  return `
-    ${topProgressHtml}
-    <div class="detail-header" id="detail-header-region" data-header-sig="${esc(computeDetailHeaderSignature(detail))}">
-      ${headerHtml}
-    </div>
-    <div class="timeline-stage">
-      <div class="timeline-scroll" id="timeline-region" data-rendered-sig="${esc(computeTimelineSignature(detail))}" data-turns-sig="${esc(computeTurnsSignature(detail))}">
-        ${renderTimelineMarkup(detail)}
-      </div>
-      <button type="button" id="scroll-bottom-pill" class="scroll-bottom-btn${state.hasUnreadBelow ? " has-unread" : ""}" data-action="scroll-bottom" ${state.stickyBottom ? "hidden" : ""}>
-        <span class="scroll-bottom-dot" aria-hidden="true"></span>
-        ${ICONS.arrowDown}
-        <span>${esc(UI_COPY.nav.scrollToBottom)}</span>
-      </button>
-    </div>
-    <div id="permission-region">${permissionHtml}</div>
-    <div class="composer-wrap" id="composer-region">
-      ${composerHtml}
-    </div>
-  `;
+    `,
+  };
 }
 
 function renderPermissionAndAskBannerMarkup(detail) {
@@ -16818,7 +16858,25 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
       }
     }
   }
-  if (state.activeDetail?.canReply && !state.sending) {
+  if (state.activeDetail) {
+    const composerRegion = document.getElementById("composer-region");
+    if (composerRegion && !composerRegion.classList.contains("room-composer-wrap")) {
+      const expectedMode = !state.capabilities?.agents
+        ? "agents-disabled"
+        : !state.activeDetail.canReply
+        ? "readonly"
+        : "editable";
+      const mountedMode =
+        composerRegion.dataset.composerMode ||
+        (composerRegion.querySelector("#composer-form") ? "editable" : "readonly");
+      if (mountedMode !== expectedMode) {
+        const nextComposer = renderSessionComposerState(state.activeDetail);
+        composerRegion.innerHTML = nextComposer.html;
+        composerRegion.dataset.composerMode = nextComposer.mode;
+      }
+    }
+  }
+  if (state.activeDetail?.canReply && state.capabilities?.agents && !state.sending) {
     const inp = document.getElementById("composer-input");
     if (inp) {
       const nextPh = resolveComposerPlaceholder(state.activeDetail);
@@ -16873,15 +16931,20 @@ function patchShellRegionsAfterSWR({ syncHeaderMeta = true, timelineChanged = fa
       }
     }
     const actionsEl = shell.querySelector(".topbar .topbar-actions");
-    if (actionsEl && state.capabilities?.agents && !actionsEl.querySelector(".desktop-only-create-btn")) {
-      const createBtn = document.createElement("button");
-      createBtn.type = "button";
-      createBtn.className = "btn btn-gold desktop-only-create-btn";
-      createBtn.dataset.action = "open-create";
-      createBtn.innerHTML = `${ICONS.plus}<span class="btn-label-desktop">${esc(UI_COPY.nav.newSession)}</span><span class="mobile-only-btn">${esc(UI_COPY.nav.newSessionShort)}</span>`;
-      const quickWrap = actionsEl.querySelector(".mobile-quick-add-wrap");
-      if (quickWrap) actionsEl.insertBefore(createBtn, quickWrap);
-      else actionsEl.prepend(createBtn);
+    if (actionsEl) {
+      const existingCreateBtn = actionsEl.querySelector(".desktop-only-create-btn");
+      if (state.capabilities?.agents && !existingCreateBtn) {
+        const createBtn = document.createElement("button");
+        createBtn.type = "button";
+        createBtn.className = "btn btn-gold desktop-only-create-btn";
+        createBtn.dataset.action = "open-create";
+        createBtn.innerHTML = `${ICONS.plus}<span class="btn-label-desktop">${esc(UI_COPY.nav.newSession)}</span><span class="mobile-only-btn">${esc(UI_COPY.nav.newSessionShort)}</span>`;
+        const quickWrap = actionsEl.querySelector(".mobile-quick-add-wrap");
+        if (quickWrap) actionsEl.insertBefore(createBtn, quickWrap);
+        else actionsEl.prepend(createBtn);
+      } else if (!state.capabilities?.agents && existingCreateBtn) {
+        existingCreateBtn.remove();
+      }
     }
     const scopeSlot = document.getElementById("room-scope-slot");
     if (scopeSlot) {
@@ -17797,6 +17860,7 @@ async function switchActiveDevice(nextDeviceId) {
 
   stopLiveTransport();
   abortOlderLoad();
+  cockpitBootSeq += 1;
   listLoadSeq += 1;
   detailLoadSeq += 1;
   detailCache.clear();
