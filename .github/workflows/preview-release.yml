@@ -907,6 +907,7 @@ jobs:
                 if (key === "LocalMCP-app-manifest.json" || /-app\.zip$/i.test(key)) map.delete(key);
               }
               parseFile("verified-artifacts/preview-windows/SHA256SUMS-win.txt");
+              map.delete(`LocalMCP-${process.env.PREVIEW_VERSION}-app.zip`);
             }
             if (process.env.RUN_MAC === "true") {
               map.delete("LocalMCP-preview-mac-arm64.dmg");

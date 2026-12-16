@@ -164,6 +164,7 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(previewWf, /archiveDownloads\.appManifest/);
   assert.match(previewWf, /appDeltaZip: `\$\{dl\}\/LocalMCP-\$\{pv\}-app\.zip`/);
   assert.match(previewWf, /appManifest: `\$\{dl\}\/LocalMCP-app-manifest\.json`/);
+  assert.match(previewWf, /map\.delete\(`LocalMCP-\$\{process\.env\.PREVIEW_VERSION\}-app\.zip`\)/);
 
   assert.match(releaseWf, /branches:\s*\n\s*-\s*preview/);
   assert.match(releaseWf, /!\(startsWith\(github\.ref, 'refs\/tags\/v'\) && contains\(github\.ref_name, '-'\)\)/);

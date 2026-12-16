@@ -623,7 +623,7 @@ function installReproducibleProdDependencies({ rootDir, destDir } = {}) {
     fs.rmSync(destModules, { recursive: true, force: true });
     fs.cpSync(srcModules, destModules, { recursive: true });
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 }
 
