@@ -1280,3 +1280,159 @@ test("Hyprland and X11 adapters integrate with real subprocess execution on Linu
   await actLinuxDesktop("type_text", { address: "0x1", text: "-test" });
   assert.equal(await readFile(path.join(dir, "input.log"), "utf8"), "--\n-test\n");
 });
+
+test("desktop_cua: idle timeout, describe alias, Qt/large window compat, focusFirst, screenshot recovery, and paced run_steps", async () => {
+  const {
+    createDesktopCuaTools,
+    detectWindowProfile,
+    resolveCuaIdleTimeoutMs,
+    resolveInspectToolAlias,
+    disposeCuaClient,
+  } = await import("../../src/tools/desktop-cua.js");
+
+  disposeCuaClient();
+  assert.equal(resolveCuaIdleTimeoutMs(undefined, {}), 180_000);
+  assert.equal(resolveCuaIdleTimeoutMs(undefined, { LOCAL_MCP_CUA_IDLE_MS: "240000" }), 240_000);
+  assert.equal(resolveCuaIdleTimeoutMs(1000, {}), 180_000);
+  assert.equal(resolveCuaIdleTimeoutMs(9_999_999, {}), 1_800_000);
+  assert.equal(resolveInspectToolAlias("window_state"), "get_window_state");
+  assert.equal(resolveInspectToolAlias("desktop_state"), "get_desktop_state");
+  assert.equal(resolveInspectToolAlias("scroll"), "scroll");
+
+  // Generic Qt detection via UIA tree markers even for unknown app names
+  const qtProfile = detectWindowProfile({
+    app_name: "UnknownTool.exe",
+    tree_markdown: "- [1] List [id=chat_message_list.qt_scrollarea_viewport]",
+    total_element_count: 42,
+  });
+  assert.equal(qtProfile.qtOrCustomScroll, true);
+  assert.equal(qtProfile.framework, "qt_or_custom");
+  assert.equal(qtProfile.largeWindow, false);
+
+  const largeProfile = detectWindowProfile({
+    app_name: "CustomBrowser.exe",
+    total_element_count: 250,
+    truncated: true,
+  });
+  assert.equal(largeProfile.largeWindow, true);
+
+  const calls = [];
+  let failClickOnce = true;
+  const mockClient = {
+    async listTools() {
+      return [
+        { name: "get_window_state", description: "Walk UIA tree", inputSchema: { type: "object", required: ["pid", "window_id"] } },
+        { name: "scroll", description: "Scroll window", inputSchema: { type: "object", required: ["direction"] } },
+      ];
+    },
+    async callTool(name, args) {
+      calls.push({ name, args });
+      if (name === "get_window_state" && args.include_accessibility_tree === false && args.display_only === true) {
+        return { structuredContent: { ok: true, capture_id: "cap_recover" }, content: [{ type: "text", text: "{\"ok\":true}" }] };
+      }
+      if (name === "get_window_state") {
+        const payload = {
+          app_name: "AnyQtApp.exe",
+          pid: args.pid,
+          window_id: args.window_id,
+          total_element_count: 160,
+          truncated: true,
+          tree_markdown: "- [1] Group [id=main.qt_scrollarea_viewport]",
+        };
+        return { structuredContent: payload, content: [{ type: "text", text: JSON.stringify(payload) }] };
+      }
+      if (name === "click" && failClickOnce) {
+        failClickOnce = false;
+        const errPayload = { code: "screenshot_context_missing", reason: "no_screenshot", pid: args.pid, window_id: args.window_id };
+        return { isError: true, structuredContent: errPayload, content: [{ type: "text", text: JSON.stringify(errPayload) }] };
+      }
+      if (name === "scroll" && !args.delivery_mode) {
+        const payload = { effect: "unverifiable", summary: "Sent via WM_VSCROLL" };
+        return { structuredContent: payload, content: [{ type: "text", text: JSON.stringify(payload) }] };
+      }
+      const okPayload = { ok: true, tool: name, summary: `ran ${name}` };
+      return { structuredContent: okPayload, content: [{ type: "text", text: JSON.stringify(okPayload) }] };
+    },
+  };
+
+  const waits = [];
+  const tools = createDesktopCuaTools({
+    config: { state: { allowGui: true, allowScreenshot: true, platform: "win32" } },
+    auth: { requireCapability() {} },
+    getClient: () => mockClient,
+    sleepFn: async (ms) => {
+      waits.push(ms);
+    },
+  });
+  const inspectTool = tools.find((item) => item.name === "desktop_inspect");
+  const actTool = tools.find((item) => item.name === "desktop_act");
+
+  // 1. describe resolves window_state alias to get_window_state
+  const desc = await inspectTool.handler({ action: "describe", arguments: { tool: "window_state" } }, { authContext: {} });
+  assert.equal(desc.structuredContent.name, "get_window_state");
+  assert.equal(desc.structuredContent.alias, "window_state");
+
+  // 2. window_state attaches Qt + largeWindow compat hints
+  const state = await inspectTool.handler(
+    { action: "window_state", arguments: { pid: 9001, window_id: 777 } },
+    { authContext: {} }
+  );
+  assert.equal(state.structuredContent._localmcpCompat.qtOrCustomScroll, true);
+  assert.equal(state.structuredContent._localmcpCompat.largeWindow, true);
+  assert.match(state.structuredContent._localmcpCompat.scrollHint, /focusFirst:true/);
+
+  // 3. unverifiable background scroll on remembered Qt window surfaces compat suggestion
+  const bgScroll = await actTool.handler(
+    { tool: "scroll", arguments: { pid: 9001, window_id: 777, direction: "up", amount: 3 } },
+    { authContext: {} }
+  );
+  assert.equal(bgScroll.structuredContent._localmcpCompat.qtOrCustomScroll, true);
+
+  // 4. focusFirst invokes bring_to_front and strips focusFirst; screenshot_context_missing auto-recovers once
+  calls.length = 0;
+  const recoveredClick = await actTool.handler(
+    { tool: "click", arguments: { pid: 9001, window_id: 777, session: "s1", x: 100, y: 200, focusFirst: true } },
+    { authContext: {} }
+  );
+  assert.equal(recoveredClick.structuredContent.ok, true);
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ["bring_to_front", "click", "get_window_state", "click"]
+  );
+  assert.equal("focusFirst" in calls[1].args, false);
+  assert.equal(calls[2].args.include_accessibility_tree, false);
+  assert.equal(calls[2].args.display_only, true);
+
+  // 5. paced run_steps supports focusFirst, delay_ms / wait_ms, and final observe
+  calls.length = 0;
+  waits.length = 0;
+  const paced = await actTool.handler(
+    {
+      tool: "run_steps",
+      arguments: {
+        pid: 9001,
+        window_id: 777,
+        session: "s1",
+        focusFirst: true,
+        delay_ms: 400,
+        steps: [
+          { press_key: { key: "PageUp", delivery_mode: "foreground" } },
+          { press_key: { key: "PageUp", delivery_mode: "foreground" }, wait_ms: 650 },
+          { press_key: { key: "PageUp", delivery_mode: "foreground" } },
+        ],
+        observe: { include_screenshot: false },
+      },
+    },
+    { authContext: {} }
+  );
+  assert.equal(paced.structuredContent.ok, true);
+  assert.equal(paced.structuredContent.paced, true);
+  assert.equal(paced.structuredContent.executed, 3);
+  assert.deepEqual(waits, [400, 650]);
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ["bring_to_front", "press_key", "press_key", "press_key", "get_window_state"]
+  );
+  assert.equal(paced.structuredContent.observation.ok, true);
+  disposeCuaClient();
+});
