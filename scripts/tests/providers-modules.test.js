@@ -46,6 +46,8 @@ import {
   readTranscriptTail,
 } from "../../src/agents/providers/antigravity-transcript.js";
 import { createCodexAdapter, parseCodexLine } from "../../src/agents/providers/codex.js";
+import { ensureCodexThreadDesktopVisible, lookupCodexThreadMetadata } from "../../src/agents/providers/codex-rpc.js";
+import { ensureCodexProjectRegistered } from "../../src/agents/projects.js";
 import { checkClaudeErrorText, parseClaudeLine } from "../../src/agents/providers/claude.js";
 import { parseGeminiLine } from "../../src/agents/providers/gemini.js";
 import { createOpenCodeAdapter, parseOpenCodeLine } from "../../src/agents/providers/opencode.js";
@@ -1628,4 +1630,350 @@ test("Pi persistent --mode rpc provider, extension UI confirmation, session scan
   const savedReply = JSON.parse(readFileSync(uiReplyPath, "utf8"));
   assert.equal(savedReply.steered.length, 1);
   assert.match(savedReply.steered[0], /Focus on tests/);
+});
+
+test("Codex Desktop native sync aligns bundled exe, app-server desktop identity, threadSource, thread/name/set, and threadSource fallback", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { readFileSync, realpathSync } = await import("node:fs");
+  const dir = await makeTempDir(t);
+  const codexHome = path.join(dir, ".codex");
+  const projDir = path.join(dir, "proj-desktop");
+  await mkdir(codexHome, { recursive: true });
+  await mkdir(projDir, { recursive: true });
+  const realProjDir = realpathSync.native?.(projDir) || realpathSync(projDir);
+
+  // 1. findBundledAppExecutable("codex") finds WindowsApps OpenAI.Codex_* app/ChatGPT.exe on win32
+  const progFiles = path.join(dir, "ProgramFiles");
+  const chatGptExe = path.join(progFiles, "WindowsApps", "OpenAI.Codex_26.1209.5187.0_x64__test", "app", "ChatGPT.exe");
+  await mkdir(path.dirname(chatGptExe), { recursive: true });
+  await writeFile(chatGptExe, "", "utf8");
+  assert.equal(
+    findBundledAppExecutable("codex", { platform: "win32", home: dir, env: { ProgramFiles: progFiles, LOCALAPPDATA: path.join(dir, "LocalApp") } }),
+    chatGptExe
+  );
+
+  // 2. app-server receives CODEX_INTERNAL_ORIGINATOR_OVERRIDE=Codex Desktop, codex_desktop clientInfo, threadSource=user, thread/name/set
+  const tracePath = path.join(dir, "rpc-trace.json");
+  const mockServerJs = path.join(dir, "mock-codex-desktop-server.mjs");
+  await writeFile(
+    mockServerJs,
+    [
+      "import { writeFileSync } from 'node:fs';",
+      "import readline from 'node:readline';",
+      `const tracePath = ${JSON.stringify(tracePath)};`,
+      "const trace = { originatorEnv: process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE || '', requests: [] };",
+      "let rejectedThreadSourceOnce = false;",
+      "const save = () => writeFileSync(tracePath, JSON.stringify(trace), 'utf8');",
+      "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
+      "rl.on('line', (line) => {",
+      "  const trimmed = line.trim();",
+      "  if (!trimmed) return;",
+      "  const msg = JSON.parse(trimmed);",
+      "  if (!msg.method) return;",
+      "  trace.requests.push({ method: msg.method, params: msg.params });",
+      "  save();",
+      "  if (msg.method === 'initialize') {",
+      `    process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'Codex Desktop/0.177.4', codexHome: ${JSON.stringify(codexHome)} } }) + '\\n');`,
+      "  } else if (msg.method === 'thread/start') {",
+      "    if (process.env.REJECT_THREAD_SOURCE === '1' && msg.params?.threadSource && !rejectedThreadSourceOnce) {",
+      "      rejectedThreadSourceOnce = true;",
+      "      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: 'unknown field `threadSource`' } }) + '\\n');",
+      "      return;",
+      "    }",
+      `    process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: 'thr_desktop_01', cwd: msg.params.cwd, path: ${JSON.stringify(path.join(codexHome, 'sessions', 'r1.jsonl'))} } } }) + '\\n');`,
+      "  } else if (msg.method === 'thread/name/set') {",
+      "    process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');",
+      "  } else if (msg.method === 'turn/start') {",
+      "    process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: 'turn_d_1' } } }) + '\\n');",
+      "    setTimeout(() => {",
+      "      process.stdout.write(JSON.stringify({ method: 'item/agentMessage/delta', params: { threadId: msg.params.threadId, turnId: 'turn_d_1', delta: 'Desktop OK' } }) + '\\n');",
+      "      process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'turn_d_1', status: 'completed' } } }) + '\\n');",
+      "    }, 15);",
+      "  }",
+      "});",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const codex = createCodexAdapter({
+    findBin: () => mockServerJs,
+    homeDir: dir,
+    env: { CODEX_HOME: codexHome, OPENAI_API_KEY: "sk-test-desktop" },
+    appServer: true,
+    spawnAppServer: ({ cwd, env }) =>
+      spawn(process.execPath, [mockServerJs], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }),
+  });
+  t.after(async () => {
+    await codex.close();
+  });
+
+  const store = createMemoryStore();
+  store.createTask("t_desk_1", {});
+  const launched = await codex.dispatch({
+    prompt: "Create desktop native session",
+    cwd: projDir,
+    title: "Native Desktop Sync Check",
+    taskId: "t_desk_1",
+    store,
+  });
+  assert.equal(launched.transport, "codex_app_server");
+  assert.equal(launched.sessionId, "thr_desktop_01");
+  assert.equal(launched.foregroundVisible, false);
+
+  const trace = JSON.parse(readFileSync(tracePath, "utf8"));
+  assert.equal(trace.originatorEnv, "Codex Desktop");
+  const initReq = trace.requests.find((r) => r.method === "initialize");
+  assert.equal(initReq.params.clientInfo.name, "codex_desktop");
+  assert.equal(initReq.params.clientInfo.title, "Codex Desktop");
+  const startReq = trace.requests.find((r) => r.method === "thread/start");
+  assert.equal(startReq.params.threadSource, "user");
+  assert.equal(startReq.params.cwd, realProjDir);
+  const nameReq = trace.requests.find((r) => r.method === "thread/name/set");
+  assert.equal(nameReq.params.threadId, "thr_desktop_01");
+  assert.equal(nameReq.params.name, "Native Desktop Sync Check");
+  await codex.close();
+
+  // 3. Backward compatibility: retries thread/start without threadSource when older server rejects -32602
+  const codexCompat = createCodexAdapter({
+    findBin: () => mockServerJs,
+    homeDir: dir,
+    env: { CODEX_HOME: codexHome, OPENAI_API_KEY: "sk-test-desktop", REJECT_THREAD_SOURCE: "1" },
+    appServer: true,
+    spawnAppServer: ({ cwd, env }) =>
+      spawn(process.execPath, [mockServerJs], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }),
+  });
+  t.after(async () => {
+    await codexCompat.close();
+  });
+  store.createTask("t_desk_compat", {});
+  const compatRes = await codexCompat.dispatch({
+    prompt: "Older server compat",
+    cwd: projDir,
+    taskId: "t_desk_compat",
+    store,
+  });
+  assert.equal(compatRes.sessionId, "thr_desktop_01");
+  const traceCompat = JSON.parse(readFileSync(tracePath, "utf8"));
+  const startReqs = traceCompat.requests.filter((r) => r.method === "thread/start");
+  assert.equal(startReqs.length, 2);
+  assert.equal(startReqs[0].params.threadSource, "user");
+  assert.equal("threadSource" in startReqs[1].params, false);
+  await codexCompat.close();
+});
+
+test("Codex resume preserves original cwd from state_5.sqlite and promotes exec rollout+sqlite threads for Desktop visibility", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { readFileSync, realpathSync } = await import("node:fs");
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const dir = await makeTempDir(t);
+  const codexHome = path.join(dir, ".codex");
+  const origProject = path.join(dir, "real-project");
+  const worktreeDir = path.join(dir, "real-project-wt-feature");
+  const sessionsDayDir = path.join(codexHome, "sessions", "2026", "12", "16");
+  await mkdir(sessionsDayDir, { recursive: true });
+  await mkdir(path.join(origProject, ".git"), { recursive: true });
+  await mkdir(worktreeDir, { recursive: true });
+  const realOrigProject = realpathSync.native?.(origProject) || realpathSync(origProject);
+  await writeFile(path.join(worktreeDir, ".git"), `gitdir: ${path.join(realOrigProject, ".git", "worktrees", "feature")}\n`, "utf8");
+  await writeFile(path.join(codexHome, ".codex-global-state.json"), JSON.stringify({ "local-projects": {}, "project-order": [], "electron-saved-workspace-roots": [] }), "utf8");
+  await writeFile(path.join(codexHome, "config.toml"), "", "utf8");
+
+  const execThreadId = "01a20000-0000-7000-8000-000000000001";
+  const cliThreadId = "01a20000-0000-7000-8000-000000000002";
+  const execRolloutPath = path.join(sessionsDayDir, `rollout-2026-12-16T10-00-00-${execThreadId}.jsonl`);
+  await writeFile(
+    execRolloutPath,
+    [
+      JSON.stringify({ timestamp: "2026-12-16T10:00:00Z", type: "session_meta", payload: { id: execThreadId, cwd: origProject, originator: "codex_exec", source: "exec" } }),
+      JSON.stringify({ timestamp: "2026-12-16T10:00:01Z", type: "event_msg", payload: { type: "user_message", message: "hello" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const sqlitePath = path.join(codexHome, "state_5.sqlite");
+  const db = new DatabaseSync(sqlitePath);
+  db.exec(`
+    CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      rollout_path TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      cwd TEXT NOT NULL,
+      title TEXT NOT NULL,
+      originator TEXT NOT NULL,
+      thread_source TEXT
+    );
+    CREATE TABLE projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      metadata TEXT NOT NULL DEFAULT '{}',
+      position INTEGER NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+    CREATE TABLE project_roots (
+      project_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (project_id, position)
+    );
+  `);
+  db.prepare("INSERT INTO threads (id, rollout_path, created_at, updated_at, source, cwd, title, originator, thread_source) VALUES (?, ?, 1, 1, 'exec', ?, 'Exec hidden', 'codex_exec', NULL)")
+    .run(execThreadId, `\\\\?\\${execRolloutPath}`, `\\\\?\\${realOrigProject}`);
+  db.prepare("INSERT INTO threads (id, rollout_path, created_at, updated_at, source, cwd, title, originator, thread_source) VALUES (?, ?, 1, 1, 'cli', ?, 'CLI visible', 'codex_cli_rs', 'user')")
+    .run(cliThreadId, execRolloutPath, realOrigProject);
+  db.close();
+
+  // Edge case: missing sqlite & non-exec cli thread untouched
+  assert.equal(lookupCodexThreadMetadata("missing", path.join(dir, "nope")), null);
+  const cliRes = ensureCodexThreadDesktopVisible({ threadId: cliThreadId, homeDir: dir, env: { CODEX_HOME: codexHome } });
+  assert.equal(cliRes.updated, false);
+
+  // Git worktree registration trusts both worktree + canonical repo and registers canonical project in state_5.sqlite
+  const regWt = ensureCodexProjectRegistered(worktreeDir, dir, { env: { CODEX_HOME: codexHome } });
+  assert.equal(regWt.updated, true);
+  assert.equal(regWt.sqliteUpdated, true);
+  const dbCheckProj = new DatabaseSync(sqlitePath, { readOnly: true });
+  const projRoots = dbCheckProj.prepare("SELECT path FROM project_roots").all();
+  dbCheckProj.close();
+  assert.deepEqual(projRoots.map((r) => r.path), [realOrigProject]);
+  const tomlAfter = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  assert.ok(tomlAfter.includes(path.basename(worktreeDir)));
+  assert.ok(tomlAfter.includes(path.basename(origProject)));
+
+  // Resume without passing cwd: must promote exec row + rollout BEFORE thread/resume AND pass origProject cwd
+  const tracePath = path.join(dir, "resume-trace.json");
+  const mockResumeJs = path.join(dir, "mock-resume.mjs");
+  await writeFile(
+    mockResumeJs,
+    [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "import readline from 'node:readline';",
+      `const tracePath = ${JSON.stringify(tracePath)};`,
+      `const rolloutPath = ${JSON.stringify(execRolloutPath)};`,
+      "const trace = { requests: [], rolloutFirstLineAtResume: '' };",
+      "const save = () => writeFileSync(tracePath, JSON.stringify(trace), 'utf8');",
+      "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
+      "rl.on('line', (line) => {",
+      "  const t = line.trim(); if (!t) return;",
+      "  const msg = JSON.parse(t);",
+      "  if (!msg.method) return;",
+      "  trace.requests.push({ method: msg.method, params: msg.params });",
+      "  if (msg.method === 'thread/resume') {",
+      "    trace.rolloutFirstLineAtResume = readFileSync(rolloutPath, 'utf8').split('\\n')[0];",
+      "  }",
+      "  save();",
+      "  if (msg.method === 'initialize') {",
+      `    process.stdout.write(JSON.stringify({ id: msg.id, result: { codexHome: ${JSON.stringify(codexHome)} } }) + '\\n');`,
+      "  } else if (msg.method === 'thread/resume') {",
+      "    process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: msg.params.threadId, cwd: msg.params.cwd } } }) + '\\n');",
+      "  } else if (msg.method === 'turn/start') {",
+      "    process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: 'turn_r_1' } } }) + '\\n');",
+      "    setTimeout(() => {",
+      "      process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'turn_r_1', status: 'completed' } } }) + '\\n');",
+      "    }, 15);",
+      "  }",
+      "});",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const codex = createCodexAdapter({
+    findBin: () => mockResumeJs,
+    homeDir: dir,
+    env: { CODEX_HOME: codexHome, OPENAI_API_KEY: "sk-test-resume" },
+    appServer: true,
+    spawnAppServer: ({ cwd, env }) =>
+      spawn(process.execPath, [mockResumeJs], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }),
+  });
+  t.after(async () => {
+    await codex.close();
+  });
+
+  assert.equal(codex.resolveSessionCwd(execThreadId), realOrigProject);
+  const store = createMemoryStore();
+  store.createTask("t_res_1", {});
+  await codex.pushMessage({
+    targetId: execThreadId,
+    message: "Continue in Desktop",
+    cwd: "",
+    taskId: "t_res_1",
+    store,
+  });
+
+  const trace = JSON.parse(readFileSync(tracePath, "utf8"));
+  const resumeReq = trace.requests.find((r) => r.method === "thread/resume");
+  const turnReq = trace.requests.find((r) => r.method === "turn/start");
+  assert.equal(resumeReq.params.cwd, realOrigProject);
+  assert.equal(turnReq.params.cwd, realOrigProject);
+
+  const promotedMetaLine = JSON.parse(trace.rolloutFirstLineAtResume);
+  assert.equal(promotedMetaLine.payload.source, "vscode");
+  assert.equal(promotedMetaLine.payload.originator, "Codex Desktop");
+  assert.match(readFileSync(execRolloutPath, "utf8"), /"type":"user_message"/);
+
+  const dbAfter = new DatabaseSync(sqlitePath, { readOnly: true });
+  const rowAfter = dbAfter.prepare("SELECT source, originator, thread_source FROM threads WHERE id = ?").get(execThreadId);
+  dbAfter.close();
+  assert.equal(rowAfter.source, "vscode");
+  assert.equal(rowAfter.originator, "Codex Desktop");
+  assert.equal(rowAfter.thread_source, "user");
+  await codex.close();
+});
+
+test("Codex adapter handles minimal threads schema cleanly and refreshProbe avoids poisoning transient --help failures", async (t) => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const dir = await makeTempDir(t);
+  const codexHome = path.join(dir, ".codex");
+  await mkdir(codexHome, { recursive: true });
+  const dbPath = path.join(codexHome, "state_5.sqlite");
+  const db = new DatabaseSync(dbPath);
+  db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, cwd TEXT);");
+  db.prepare("INSERT INTO threads (id, source, cwd) VALUES ('thr_min', 'exec', ?)").run(dir);
+  db.close();
+
+  const res = ensureCodexThreadDesktopVisible({ threadId: "thr_min", homeDir: dir, env: { CODEX_HOME: codexHome } });
+  assert.equal(res.sqliteUpdated, true);
+  const dbRead = new DatabaseSync(dbPath, { readOnly: true });
+  assert.equal(dbRead.prepare("SELECT source FROM threads WHERE id = 'thr_min'").get().source, "vscode");
+  dbRead.close();
+
+  // Transient --help failure must not permanently cache appServerSupported=false; next refreshProbe recovers
+  const pathDir = path.join(dir, "path-bin");
+  await mkdir(pathDir, { recursive: true });
+  const counterFile = path.join(dir, "help-attempts.txt");
+  const probeJs = path.join(dir, "probe-codex.mjs");
+  await writeFile(
+    probeJs,
+    [
+      "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
+      `const cf = ${JSON.stringify(counterFile)};`,
+      "const count = existsSync(cf) ? Number(readFileSync(cf, 'utf8') || '0') + 1 : 1;",
+      "writeFileSync(cf, String(count), 'utf8');",
+      "if (count === 1) { process.stderr.write('transient error'); process.exit(1); }",
+      "process.stdout.write('codex app-server stdio json-rpc\\n');",
+    ].join("\n"),
+    "utf8"
+  );
+  if (process.platform === "win32") {
+    await writeFile(path.join(pathDir, "codex.cmd"), `@echo off\r\n"${process.execPath}" "${probeJs}" %*\r\n`, "utf8");
+  } else {
+    const { chmodSync } = await import("node:fs");
+    const shPath = path.join(pathDir, "codex");
+    await writeFile(shPath, `#!/usr/bin/env sh\nexec "${process.execPath}" "${probeJs}" "$@"\n`, "utf8");
+    chmodSync(shPath, 0o755);
+  }
+  const codex = createCodexAdapter({
+    homeDir: dir,
+    env: { PATH: pathDir, Path: pathDir, CODEX_HOME: codexHome, OPENAI_API_KEY: "sk-test-probe" },
+  });
+  t.after(async () => {
+    await codex.close();
+  });
+  await codex.refreshProbe();
+  assert.equal(codex.probe().appServerSupported, false);
+  await codex.refreshProbe();
+  assert.equal(codex.probe().appServerSupported, true);
+  assert.equal(codex.probe().transport, "codex_app_server");
 });

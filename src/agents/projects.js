@@ -1121,11 +1121,90 @@ function atomicWriteJsonFile(filePath, data) {
   renameSync(tmp, filePath);
 }
 
+function ensureCodexSqliteProject(sqlitePath, targetPath) {
+  if (!sqlitePath || !targetPath || !existsSync(sqlitePath)) {
+    return { updated: false, alreadyPresent: false, projectId: "" };
+  }
+  const sqlite = getSqliteSync();
+  if (!sqlite?.DatabaseSync) {
+    return { updated: false, alreadyPresent: false, projectId: "" };
+  }
+  const cleanTarget = stripExtendedPathPrefix(targetPath) || targetPath;
+  const targetKey = normalizeProjectPathKey(cleanTarget);
+  if (!targetKey) {
+    return { updated: false, alreadyPresent: false, projectId: "" };
+  }
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(sqlitePath);
+    db.exec("PRAGMA busy_timeout = 1500");
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('projects', 'project_roots')")
+      .all()
+      .map((r) => r.name);
+    if (!tables.includes("projects") || !tables.includes("project_roots")) {
+      return { updated: false, alreadyPresent: false, projectId: "" };
+    }
+    const projCols = new Set(db.prepare("PRAGMA table_info(projects)").all().map((c) => c.name));
+    const rootCols = new Set(db.prepare("PRAGMA table_info(project_roots)").all().map((c) => c.name));
+    if (
+      !projCols.has("id") ||
+      !projCols.has("name") ||
+      !projCols.has("position") ||
+      !projCols.has("created_at_ms") ||
+      !projCols.has("updated_at_ms") ||
+      !rootCols.has("project_id") ||
+      !rootCols.has("position") ||
+      !rootCols.has("path")
+    ) {
+      return { updated: false, alreadyPresent: false, projectId: "" };
+    }
+    const roots = db.prepare("SELECT project_id, path FROM project_roots").all();
+    for (const row of roots) {
+      const cleanRoot = stripExtendedPathPrefix(row.path || "");
+      if (cleanRoot && normalizeProjectPathKey(cleanRoot) === targetKey) {
+        return { updated: false, alreadyPresent: true, projectId: String(row.project_id || "") };
+      }
+    }
+    const newId = randomUUID();
+    const nowMs = Date.now();
+    const projName = path.basename(cleanTarget) || cleanTarget;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const posRow = db.prepare("SELECT COALESCE(MAX(position), -1) + 1 AS nextPos FROM projects").get();
+      const nextPos = Number.isFinite(Number(posRow?.nextPos)) ? Number(posRow.nextPos) : 0;
+      if (projCols.has("metadata")) {
+        db.prepare(
+          "INSERT INTO projects (id, name, metadata, position, created_at_ms, updated_at_ms) VALUES (?, ?, '{}', ?, ?, ?)"
+        ).run(newId, projName, nextPos, nowMs, nowMs);
+      } else {
+        db.prepare(
+          "INSERT INTO projects (id, name, position, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?)"
+        ).run(newId, projName, nextPos, nowMs, nowMs);
+      }
+      db.prepare("INSERT INTO project_roots (project_id, position, path) VALUES (?, 0, ?)").run(newId, cleanTarget);
+      db.exec("COMMIT");
+      return { updated: true, alreadyPresent: false, projectId: newId };
+    } catch (innerErr) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw innerErr;
+    }
+  } catch {
+    return { updated: false, alreadyPresent: false, projectId: "" };
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
+
 /**
- * Safely register a project directory in ~/.codex/.codex-global-state.json and ~/.codex/config.toml if present.
+ * Safely register a project directory in ~/.codex/.codex-global-state.json, ~/.codex/config.toml,
+ * and ~/.codex/state_5.sqlite (projects/project_roots) if present.
  */
 export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir(), { env = process.env } = {}) {
-  const resolved = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
+  const resolvedRaw = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
+  const resolved = stripExtendedPathPrefix(resolvedRaw) || resolvedRaw;
   if (!resolved) return { updated: false, reason: "empty_path" };
   const rawCodexHome = String(env?.CODEX_HOME || "").trim();
   const codexDir = rawCodexHome
@@ -1137,11 +1216,24 @@ export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir(),
     : path.join(homeDir, ".codex");
   const statePath = path.join(codexDir, ".codex-global-state.json");
   const configTomlPath = path.join(codexDir, "config.toml");
+  const sqlitePath = path.join(codexDir, "state_5.sqlite");
   const hasState = existsSync(statePath);
   const hasConfig = existsSync(configTomlPath);
-  if (!hasState && !hasConfig) return { updated: false, reason: "state_missing" };
+  const hasSqlite = existsSync(sqlitePath);
+  if (!hasState && !hasConfig && !hasSqlite) return { updated: false, reason: "state_missing" };
 
   const targetKey = normalizeProjectPathKey(resolved);
+  let canonicalPath = "";
+  try {
+    const canon = resolveCanonicalGitProject(resolved);
+    if (canon?.isWorktree && canon.canonicalPath && normalizeProjectPathKey(canon.canonicalPath) !== targetKey) {
+      canonicalPath = stripExtendedPathPrefix(canon.canonicalPath) || canon.canonicalPath;
+    }
+  } catch {}
+  const sidebarTarget = canonicalPath || resolved;
+  const sidebarKey = normalizeProjectPathKey(sidebarTarget);
+  const trustTargets = canonicalPath ? [resolved, canonicalPath] : [resolved];
+
   let stateUpdated = false;
   let stateAlready = false;
   let existingId = "";
@@ -1154,7 +1246,10 @@ export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir(),
         const localProjects = raw["local-projects"] && typeof raw["local-projects"] === "object" ? raw["local-projects"] : {};
         for (const [id, entry] of Object.entries(localProjects)) {
           const roots = Array.isArray(entry?.rootPaths) ? entry.rootPaths : [];
-          if (roots.some((r) => normalizeProjectPathKey(r) === targetKey)) {
+          if (roots.some((r) => {
+            const k = normalizeProjectPathKey(r);
+            return k === sidebarKey || k === targetKey;
+          })) {
             existingId = id;
             break;
           }
@@ -1164,8 +1259,8 @@ export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir(),
           const now = Date.now();
           raw["local-projects"][existingId] = {
             id: existingId,
-            name: path.basename(resolved),
-            rootPaths: [resolved],
+            name: path.basename(sidebarTarget),
+            rootPaths: [sidebarTarget],
             createdAt: now,
             updatedAt: now,
           };
@@ -1195,40 +1290,56 @@ export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir(),
   let configAlready = false;
   if (hasConfig) {
     try {
-      const text = readFileSync(configTomlPath, "utf8");
+      let text = readFileSync(configTomlPath, "utf8");
       const knownKeys = [];
       for (const match of text.matchAll(/^\[projects\.(?:"([^"]+)"|'([^']+)')\]/gm)) {
         const rawPath = (match[1] || match[2] || "").replace(/\\\\/g, "\\").trim();
         if (rawPath) knownKeys.push(normalizeProjectPathKey(rawPath));
       }
-      if (knownKeys.includes(targetKey)) {
+      const missingTargets = trustTargets.filter((t) => {
+        const k = normalizeProjectPathKey(t);
+        return k && !knownKeys.includes(k);
+      });
+      if (missingTargets.length === 0) {
         configAlready = true;
       } else {
-        const escaped = resolved.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        const sep = text.length > 0 && !text.endsWith("\n") ? "\n\n" : text.length > 0 ? "\n" : "";
-        const nextText = `${text}${sep}[projects."${escaped}"]\ntrust_level = "trusted"\n`;
+        for (const t of missingTargets) {
+          const k = normalizeProjectPathKey(t);
+          if (knownKeys.includes(k)) continue;
+          knownKeys.push(k);
+          const escaped = t.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const sep = text.length > 0 && !text.endsWith("\n") ? "\n\n" : text.length > 0 ? "\n" : "";
+          text = `${text}${sep}[projects."${escaped}"]\ntrust_level = "trusted"\n`;
+        }
         const tmp = `${configTomlPath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
-        writeFileSync(tmp, nextText, "utf8");
+        writeFileSync(tmp, text, "utf8");
         renameSync(tmp, configTomlPath);
         configUpdated = true;
       }
     } catch {}
   }
 
-  if (stateUpdated || configUpdated) {
+  const sqliteRes = hasSqlite ? ensureCodexSqliteProject(sqlitePath, sidebarTarget) : { updated: false, alreadyPresent: false, projectId: "" };
+  const sqliteUpdated = sqliteRes.updated;
+  const sqliteAlready = sqliteRes.alreadyPresent;
+
+  if (stateUpdated || configUpdated || sqliteUpdated) {
     return {
       updated: true,
       stateUpdated,
       configUpdated,
+      sqliteUpdated,
       ...(existingId ? { projectId: existingId } : {}),
+      ...(sqliteRes.projectId ? { sqliteProjectId: sqliteRes.projectId } : {}),
       path: resolved,
     };
   }
-  if (stateAlready || configAlready) {
+  if (stateAlready || configAlready || sqliteAlready) {
     return {
       updated: false,
       alreadyPresent: true,
       ...(existingId ? { projectId: existingId } : {}),
+      ...(sqliteRes.projectId ? { sqliteProjectId: sqliteRes.projectId } : {}),
       path: resolved,
     };
   }

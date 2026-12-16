@@ -29,7 +29,7 @@ import {
   formatCuaDispatchResult,
   spawnAsyncCli,
 } from "./cli-runner.js";
-import { createCodexAppServerPool } from "./codex-rpc.js";
+import { createCodexAppServerPool, lookupCodexThreadMetadata } from "./codex-rpc.js";
 
 export function parseCodexLine(line, state) {
   try {
@@ -92,19 +92,24 @@ export function createCodexAdapter({
   const detectAppServerSupport = async (bin) => {
     if (appServerOption === true || typeof spawnAppServer === "function") return true;
     if (appServerOption === false || hasLegacyOverrides || !bin) return false;
+    if (path.isAbsolute(bin) && !existsSync(bin)) return false;
     if (cachedAppServerBin === bin) return cachedAppServerSupport;
     let supported = false;
+    let ranCleanly = false;
     try {
       const { stdout, stderr } = await runExecCli(bin, ["app-server", "--help"], {
-        timeoutMs: 2500,
+        timeoutMs: 6000,
         env: effectiveEnv,
       });
+      ranCleanly = true;
       supported = /app-server|stdio|json-rpc/i.test(`${stdout}\n${stderr}`);
     } catch {
       supported = false;
     }
-    cachedAppServerBin = bin;
-    cachedAppServerSupport = supported;
+    if (supported || ranCleanly) {
+      cachedAppServerBin = bin;
+      cachedAppServerSupport = supported;
+    }
     return supported;
   };
 
@@ -150,6 +155,14 @@ export function createCodexAdapter({
     },
     async refreshProbe(opts) {
       await winState.refresh(opts);
+      if (appServerOption !== false && !hasLegacyOverrides) {
+        const bin = findBin();
+        if (bin) await detectAppServerSupport(bin).catch(() => {});
+      }
+    },
+    resolveSessionCwd(sessionId) {
+      const meta = lookupCodexThreadMetadata(sessionId, effectiveHome, { env: effectiveEnv });
+      return meta?.cwd || "";
     },
     probe() {
       const binRes = resolveCodexBin();
@@ -273,6 +286,7 @@ export function createCodexAdapter({
             bin,
             prompt,
             cwd: resolvedCwd || cwd,
+            title,
             model: effectiveModel,
             effort: effectiveEffort,
             ...(mode ? { approvalPolicy: mode } : {}),
@@ -280,7 +294,12 @@ export function createCodexAdapter({
             store,
           });
         } catch (err) {
-          if (profile === "rpc" || appServerOption === true || typeof spawnAppServer === "function") {
+          if (
+            profile === "rpc" ||
+            appServerOption === true ||
+            typeof spawnAppServer === "function" ||
+            codexRpc.hasInitializedClient(bin)
+          ) {
             throw err;
           }
         }
@@ -309,11 +328,12 @@ export function createCodexAdapter({
     },
     async steer({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", taskId, store } = {}) {
       const cleanSid = String(targetId || "").trim();
+      const resolvedSteerCwd = cwd ? resolveCwdPath(cwd) : "";
       if (cleanSid && codexRpc.hasActiveSession(cleanSid)) {
         return await codexRpc.steerTurn({
           bin: findBin(),
           prompt: message,
-          cwd: cwd || effectiveHome,
+          cwd: resolvedSteerCwd,
           threadId: cleanSid,
           taskId,
           store,
@@ -358,6 +378,8 @@ export function createCodexAdapter({
       });
       if (guard.cuaResult) return guard.cuaResult;
 
+      const resolvedPushCwd = cwd ? resolveCwdPath(cwd) : "";
+      if (resolvedPushCwd) ensureCodexProjectRegistered(resolvedPushCwd, effectiveHome, { env: effectiveEnv });
       const wantRpc =
         profile === "rpc" ||
         appServerOption === true ||
@@ -368,8 +390,9 @@ export function createCodexAdapter({
           return await codexRpc.runTurn({
             bin,
             prompt: message,
-            cwd: cwd || effectiveHome,
+            cwd: resolvedPushCwd,
             threadId: targetId,
+            title,
             model,
             effort,
             ...(mode ? { approvalPolicy: mode } : {}),
@@ -378,7 +401,12 @@ export function createCodexAdapter({
             store,
           });
         } catch (err) {
-          if (profile === "rpc" || appServerOption === true || typeof spawnAppServer === "function") {
+          if (
+            profile === "rpc" ||
+            appServerOption === true ||
+            typeof spawnAppServer === "function" ||
+            codexRpc.hasInitializedClient(bin)
+          ) {
             throw err;
           }
         }
