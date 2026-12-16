@@ -136,13 +136,16 @@ export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "")
   }
 
   if (!waitingStep || waitingIndex < 0) {
-    const isRunning = /RUNNING|IN_PROGRESS/i.test(runStatus);
+    const isWaiting = /WAITING/i.test(runStatus);
+    const isRunning = !isWaiting && /RUNNING|IN_PROGRESS/i.test(runStatus);
+    const isIdle = !isWaiting && !isRunning && /IDLE|COMPLETED|DONE/i.test(runStatus);
     return {
       sessionId: String(sessionId || "").trim(),
       trajectoryId,
       runStatus,
       running: isRunning,
-      waiting: false,
+      waiting: isWaiting,
+      idle: isIdle,
       stepIndex: -1,
       pendingPermission: null,
       pendingQuestion: null,

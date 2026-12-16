@@ -2,6 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { readAntigravityNativeMetaMap, readAntigravityWorkspaceMap } from "../../agents/projects.js";
+import { findActiveAntigravityHub } from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
 import {
@@ -233,6 +234,7 @@ function createAntigravityState({
     toolMap: new Map(),
     toolNameById: new Map(),
     pendingToolIds: new Set(),
+    openToolCount: 0,
     pendingAskCall: null,
     outboundCollabHints: initialOutHints,
     seenOutRefs: new Set(initialOutHints.map((h) => h?.targetRef).filter(Boolean)),
@@ -321,22 +323,31 @@ function processAntigravityLine(line, state) {
       state.pendingToolIds.delete(state.pendingAskCall.id);
     }
     state.pendingAskCall = null;
+    state.openToolCount = 0;
   } else if (e.type === "TASK_COMPLETE") {
     state.pendingToolIds.clear();
+    state.openToolCount = 0;
     state.pendingAskCall = null;
   } else if (e.type === "PLANNER_RESPONSE" || isAskStepEntry) {
+    if (entryTools.length === 0 && e.status === "DONE") {
+      state.openToolCount = 0;
+    }
     for (const tc of entryTools) {
       const tcId = String(tc?.id || tc?.call_id || tc?.tool_call_id || "").trim();
+      const tcStat = String(tc?.status || "").trim().toUpperCase();
+      const tcClosed =
+        tcStat === "DONE" || tcStat === "COMPLETED" || tcStat === "ERROR" || tcStat === "CANCELLED" || tcStat === "CANCELED";
       if (tcId) {
         if (tc?.name || tc?.tool_name) {
           state.toolNameById.set(tcId, String(tc.name || tc.tool_name));
         }
-        const tcStat = String(tc?.status || "").trim().toUpperCase();
-        if (tcStat === "DONE" || tcStat === "COMPLETED" || tcStat === "ERROR" || tcStat === "CANCELLED" || tcStat === "CANCELED") {
+        if (tcClosed) {
           state.pendingToolIds.delete(tcId);
         } else {
           state.pendingToolIds.add(tcId);
         }
+      } else if (!tcClosed) {
+        state.openToolCount += 1;
       }
     }
     const askTc = [...entryTools]
@@ -355,6 +366,18 @@ function processAntigravityLine(line, state) {
         state.pendingToolIds.delete(state.pendingAskCall.id);
       }
       state.pendingAskCall = null;
+    }
+  } else if (e.type === "GENERIC" && e.source !== "USER") {
+    if (!isRunningToken(e.status) && !isWaitingToken(e.status)) {
+      if (state.pendingAskCall) {
+        if (state.pendingAskCall.id) {
+          state.pendingToolIds.delete(state.pendingAskCall.id);
+        }
+        state.pendingAskCall = null;
+      }
+      if (state.openToolCount > 0) {
+        state.openToolCount -= 1;
+      }
     }
   } else if (e.type === "TOOL_RESPONSE" || e.source === "TOOL") {
     const tcId = String(e.tool_call_id || e.call_id || "").trim();
@@ -385,8 +408,13 @@ function processAntigravityLine(line, state) {
           state.pendingAskCall = null;
         }
       }
-    } else if (state.pendingAskCall && !state.pendingAskCall.id && (!e.name || isAskQuestionToolCall({ name: e.name }))) {
-      state.pendingAskCall = null;
+    } else {
+      if (!isRunningToken(e.status) && state.openToolCount > 0) {
+        state.openToolCount -= 1;
+      }
+      if (state.pendingAskCall && !state.pendingAskCall.id && (!e.name || isAskQuestionToolCall({ name: e.name }))) {
+        state.pendingAskCall = null;
+      }
     }
   }
 
@@ -449,6 +477,7 @@ function resolveAntigravityStatus(state, mtimeMs) {
   const lastToolCalls = Array.isArray(last?.tool_calls) ? last.tool_calls : [];
   const hasRunningToolStep = Boolean(
     state.pendingToolIds.size > 0 ||
+      state.openToolCount > 0 ||
       isRunningToken(last?.status) ||
       lastToolCalls.some((tc) => isRunningToken(tc?.status))
   );
@@ -487,11 +516,73 @@ function resolveAntigravityStatus(state, mtimeMs) {
       }
     } else if (hasWaitingToolStep && ageMs < 86_400_000) {
       status = "waiting";
-    } else if (ageMs < ACTIVE_MTIME_WINDOW_MS && (!agTerminalDone || hasRunningToolStep)) {
+    } else if (ageMs < (hasRunningToolStep ? 180_000 : ACTIVE_MTIME_WINDOW_MS) && (!agTerminalDone || hasRunningToolStep)) {
       status = "running";
     }
   }
   return { status, agTerminalDone, pendingQuestion };
+}
+
+function applyAntigravityNativeStatus(summary, nativeMeta, daemonAlive) {
+  if (!summary || !daemonAlive || !nativeMeta) return summary;
+  const rawSt = String(nativeMeta.status || "").trim();
+  if (!rawSt) return summary;
+  const isWaiting = /WAITING/i.test(rawSt);
+  const isRunning = !isWaiting && /RUNNING|IN_PROGRESS/i.test(rawSt);
+  const isIdle = !isWaiting && !isRunning && /IDLE|COMPLETED|DONE/i.test(rawSt);
+  const nextMtime = Math.max(Number(summary.mtimeMs) || 0, Number(nativeMeta.updatedAtMs) || 0);
+  if (isWaiting) {
+    return {
+      ...summary,
+      status: "waiting",
+      canStop: true,
+      _liveAuthoritative: true,
+      _logTerminalDone: false,
+      ...(nextMtime > (Number(summary.mtimeMs) || 0)
+        ? { mtimeMs: nextMtime, updatedAt: new Date(nextMtime).toISOString() }
+        : {}),
+    };
+  }
+  if (isRunning) {
+    if (summary.status === "waiting" && (summary.pendingQuestion || summary.pendingPermission)) {
+      return {
+        ...summary,
+        canStop: true,
+        _liveAuthoritative: true,
+        _logTerminalDone: false,
+      };
+    }
+    const next = {
+      ...summary,
+      status: "running",
+      canStop: true,
+      _liveAuthoritative: true,
+      _logTerminalDone: false,
+      ...(nextMtime > (Number(summary.mtimeMs) || 0)
+        ? { mtimeMs: nextMtime, updatedAt: new Date(nextMtime).toISOString() }
+        : {}),
+    };
+    delete next.pendingQuestion;
+    delete next.pendingPermission;
+    return next;
+  }
+  if (isIdle) {
+    const srcMtime = Number(summary.sourceMtimeMs || summary.mtimeMs || 0);
+    const nativeUpd = Number(nativeMeta.updatedAtMs || 0);
+    if (nativeUpd === 0 || nativeUpd >= srcMtime - 2000) {
+      const next = {
+        ...summary,
+        status: "ready",
+        canStop: false,
+        _logTerminalDone: true,
+        _liveAuthoritative: true,
+      };
+      delete next.pendingQuestion;
+      delete next.pendingPermission;
+      return next;
+    }
+  }
+  return summary;
 }
 
 function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
@@ -648,8 +739,8 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
   return finalizeAntigravityState(state, { mtimeMs: resolvedMtime, size: resolvedSize });
 }
 
-function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = null, nativeMeta = null } = {}) {
-  return withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
+function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = null, nativeMeta = null, daemonAlive = false } = {}) {
+  const parsed = withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
     if (needFull) {
       return parseAntigravityEntries((onLine) => streamJsonLines(d.logFile, onLine), {
         wsInfo,
@@ -677,6 +768,7 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = nu
       nativeMeta,
     });
   });
+  return applyAntigravityNativeStatus(parsed, nativeMeta, daemonAlive);
 }
 
 export function loadAntigravitySessionDetail(
@@ -699,12 +791,13 @@ export function loadAntigravitySessionDetail(
   if (!logFile) return null;
   try {
     const nativeMeta = readAntigravityNativeMetaMap(homeDir).get(sessionId) || null;
+    const daemonAlive = Boolean(findActiveAntigravityHub(path.join(homeDir, ".gemini", "antigravity", "daemon")));
     const wsInfo = existingMeta?.cwd
       ? { cwd: existingMeta.cwd, projectName: existingMeta.projectName || path.basename(existingMeta.cwd) }
       : nativeMeta?.cwd
       ? { cwd: nativeMeta.cwd, projectName: nativeMeta.projectName || path.basename(nativeMeta.cwd) }
       : readAntigravityWorkspaceMap(homeDir).get(sessionId);
-    return loadJsonlSessionOptimized({
+    const loaded = loadJsonlSessionOptimized({
       cacheKey: `ag:${logFile}`,
       filePath: logFile,
       tailOnly,
@@ -755,6 +848,7 @@ export function loadAntigravitySessionDetail(
       finalizeSession: (state, { st, foldedTimeline }) =>
         finalizeAntigravityState(state, { mtimeMs: st.mtimeMs, size: st.size, foldedTimeline }),
     });
+    return applyAntigravityNativeStatus(loaded, nativeMeta, daemonAlive);
   } catch {
     return null;
   }
@@ -844,13 +938,15 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
 
   const wsMap = readAntigravityWorkspaceMap(homeDir);
   const nativeMap = readAntigravityNativeMetaMap(homeDir);
+  const daemonAlive = Boolean(findActiveAntigravityHub(path.join(homeDir, ".gemini", "antigravity", "daemon")));
   return dirs.map((d, idx) => {
     const nativeMeta = nativeMap.get(d.id) || null;
     const wsInfo =
       wsMap.get(d.id) ||
       (nativeMeta?.cwd ? { cwd: nativeMeta.cwd, projectName: nativeMeta.projectName } : undefined);
     const needFull = detailTargetId === `antigravity:${d.id}`;
-    if (!needFull && idx >= 48) {
+    const isNativeActive = Boolean(daemonAlive && nativeMeta?.status && /RUNNING|IN_PROGRESS|WAITING/i.test(nativeMeta.status));
+    if (!needFull && !isNativeActive && idx >= 48) {
       const hit = SUMMARY_CACHE.get(`ag:${d.logFile}`);
       if (hit && hit.mtimeMs === d.mtimeMs) {
         const cached = { ...hit.summary };
@@ -870,7 +966,7 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
             cached.title = summarizeTitle(nativeMeta.title);
           }
         }
-        return cached;
+        return applyAntigravityNativeStatus(cached, nativeMeta, daemonAlive);
       }
       const resolvedCwd = wsInfo?.cwd || "";
       const nativeTitle =
@@ -886,24 +982,28 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
               ...(nativeMeta.parentConversationId ? { parentSessionId: `antigravity:${nativeMeta.parentConversationId}` } : {}),
             }
         : undefined;
-      return buildSessionSummary({
-        engine: "antigravity",
-        sessionId: d.id,
-        title: nativeTitle || (wsInfo?.projectName ? `${wsInfo.projectName} · ${d.id.slice(0, 8)}` : `会话 ${d.id.slice(0, 8)}`),
-        cwd: resolvedCwd,
-        projectName: wsInfo?.projectName,
-        status: "ready",
-        mtimeMs: d.mtimeMs,
-        sourcePath: d.logFile,
-        sourceMtimeMs: d.mtimeMs,
-        sourceSize: d.size,
-        preview: "",
-        canReply: true,
-        canStop: false,
-        extra: lazyExtra,
-      });
+      return applyAntigravityNativeStatus(
+        buildSessionSummary({
+          engine: "antigravity",
+          sessionId: d.id,
+          title: nativeTitle || (wsInfo?.projectName ? `${wsInfo.projectName} · ${d.id.slice(0, 8)}` : `会话 ${d.id.slice(0, 8)}`),
+          cwd: resolvedCwd,
+          projectName: wsInfo?.projectName,
+          status: "ready",
+          mtimeMs: d.mtimeMs,
+          sourcePath: d.logFile,
+          sourceMtimeMs: d.mtimeMs,
+          sourceSize: d.size,
+          preview: "",
+          canReply: true,
+          canStop: false,
+          extra: lazyExtra,
+        }),
+        nativeMeta,
+        daemonAlive
+      );
     }
-    return parseSingleAntigravityDir(d, wsInfo, needFull, { nativeMeta });
+    return parseSingleAntigravityDir(d, wsInfo, needFull, { nativeMeta, daemonAlive });
   });
 }
 

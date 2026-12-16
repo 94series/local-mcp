@@ -546,6 +546,8 @@ export function createCodexAppServerPool({
         sessionId: run.threadId,
         kind: isUserInput ? "input" : "approval",
         questions: rawQuestions,
+        pendingPermission: pendingQuestion ? null : pendingPerm,
+        pendingQuestion,
         resolve: (resolution) => {
           pendingApprovals.delete(run.taskId);
           const allow = Boolean(resolution?.allow);
@@ -976,6 +978,37 @@ export function createCodexAppServerPool({
     return { status: "idle", busy: false, waiting: false };
   }
 
+  function listActiveSessions() {
+    const out = new Map();
+    for (const run of activeRunsByThreadId.values()) {
+      if (!run || run.settled || !run.threadId) continue;
+      out.set(run.threadId, {
+        sessionId: run.threadId,
+        taskId: run.taskId,
+        turnId: run.turnId || "",
+        status: "running",
+        running: true,
+        waiting: false,
+        pendingPermission: null,
+        pendingQuestion: null,
+      });
+    }
+    for (const item of pendingApprovals.values()) {
+      if (!item?.sessionId) continue;
+      out.set(item.sessionId, {
+        sessionId: item.sessionId,
+        taskId: item.taskId,
+        turnId: activeRunsByThreadId.get(item.sessionId)?.turnId || "",
+        status: "waiting",
+        running: false,
+        waiting: true,
+        pendingPermission: item.pendingPermission || null,
+        pendingQuestion: item.pendingQuestion || null,
+      });
+    }
+    return out;
+  }
+
   function respondToPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow = false, cancelled = false, responses = null } = {}) {
     let pending = taskId ? pendingApprovals.get(taskId) : null;
     if (!pending && (sessionId || requestId)) {
@@ -1044,6 +1077,7 @@ export function createCodexAppServerPool({
     },
     hasActiveSession,
     getSessionStatus,
+    listActiveSessions,
     close,
   };
 }

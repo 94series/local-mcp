@@ -784,6 +784,7 @@ const state = {
   engineFilter: "all",
   projectFilter: "all",
   runningOnly: false,
+  statusFilter: "",
   searchQuery: "",
   batchMode: false,
   selectedBatchIds: new Set(),
@@ -2530,6 +2531,13 @@ function engineLabel(engine) {
 
 function statusLabel(status) {
   return UI_COPY.status[status] || UI_COPY.status.ready;
+}
+
+function sessionStatusLabel(session) {
+  if (session?.status === "waiting" && session?.pendingQuestion) {
+    return UI_COPY.status.waitingQuestion || UI_COPY.status.waiting;
+  }
+  return statusLabel(session?.status);
 }
 
 function toolVariantIcon(variant) {
@@ -6426,7 +6434,11 @@ function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = 
   for (const proj of effProjects) {
     if (proj && proj !== "all") params.append("project", proj);
   }
-  if (state.runningOnly) params.set("running", "1");
+  if (state.statusFilter) {
+    params.set("status", state.statusFilter);
+  } else if (state.runningOnly) {
+    params.set("running", "1");
+  }
   if (state.searchQuery.trim()) params.set("q", state.searchQuery.trim());
   if (offset > 0) params.set("offset", String(offset));
   if (limit > 0) {
@@ -6780,6 +6792,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     state.sessions = keepExtra && state.sessions.length > incoming.length
       ? mergeSessionRecords(state.sessions, incoming, { prepend: true })
       : incoming;
+    syncActiveDetailStatusFromList(state.sessions);
   }
 
   if (!state.createCwd || !state.createEngine) {
@@ -7083,6 +7096,7 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     }
     state.pendingListSnapshot = null;
     state.sessions = incoming.sessions;
+    syncActiveDetailStatusFromList(state.sessions);
     if (incoming.projects) state.projects = incoming.projects;
     if (incoming.stats) state.stats = incoming.stats;
     state.hasMore = incoming.hasMore;
@@ -7092,6 +7106,7 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     } else if (!skipPatch) {
       patchSessionListOnly({ force: !background });
     }
+    patchMobileActiveReturnSlot();
     if (!background) scheduleWarmTopVisibleSession();
     schedulePersistBootSnapshot();
   } finally {
@@ -10344,11 +10359,13 @@ function applySessionDelta(delta) {
             : {}),
           queuedCount: updated.queuedCount,
           pendingPermission: updated.pendingPermission,
+          pendingQuestion: updated.status === "waiting" ? updated.pendingQuestion ?? null : null,
         };
         patchSessionListOnly();
       }
     }
   }
+  patchMobileActiveReturnSlot();
 
   patchLiveRegions({ timelineChanged: true, incremental: true });
   if (prevStatus !== updated.status) {
@@ -10361,6 +10378,7 @@ function applySessionDelta(delta) {
         const approvalText =
           updated.pendingPermission?.title ||
           updated.pendingPermission?.command ||
+          updated.pendingQuestion?.questions?.[0]?.question ||
           updated.pendingQuestion?.question ||
           "Agent task waiting for approval";
         notifyMobileSystem({
@@ -11449,7 +11467,20 @@ function getFilteredSessions({ includeHidden = false, archivedMode = "" } = {}) 
   const matched = state.sessions.filter((s) => {
     if (!includeHidden && state.hiddenSessionIds.has(s.id)) return false;
     if (Boolean(s.archived) !== wantArchived) return false;
-    if (!wantArchived && state.runningOnly && s.status !== "running") return false;
+    if (!wantArchived) {
+      if (state.statusFilter) {
+        const st = String(s.status || "ready");
+        if (state.statusFilter === "active") {
+          if (st !== "running" && st !== "waiting") return false;
+        } else if (state.statusFilter === "ready") {
+          if (st === "running" || st === "waiting" || st === "error") return false;
+        } else if (st !== state.statusFilter) {
+          return false;
+        }
+      } else if (state.runningOnly && s.status !== "running" && s.status !== "waiting") {
+        return false;
+      }
+    }
     if (engSet && !engSet.has(s.engine)) return false;
     if (projList && !projList.some((pf) => matchSessionProjectFilter(s, pf))) return false;
     if (qTokens.length === 0) return true;
@@ -11484,6 +11515,89 @@ function getEngineCounts() {
     counts[s.engine] = (counts[s.engine] || 0) + 1;
   }
   return counts;
+}
+
+function syncActiveDetailStatusFromList(sessions) {
+  if (!state.activeDetail || !Array.isArray(sessions) || sessions.length === 0) return;
+  const hit = sessions.find((s) => s && s.id === state.activeDetail.id);
+  if (!hit) return;
+  if (
+    hit.status &&
+    hit.status !== state.activeDetail.status
+  ) {
+    state.activeDetail = {
+      ...state.activeDetail,
+      status: hit.status,
+      canStop: hit.canStop !== undefined ? Boolean(hit.canStop) : state.activeDetail.canStop,
+      pendingPermission: hit.status === "waiting" ? hit.pendingPermission ?? state.activeDetail.pendingPermission ?? null : null,
+      pendingQuestion: hit.status === "waiting" ? hit.pendingQuestion ?? state.activeDetail.pendingQuestion ?? null : null,
+    };
+  }
+}
+
+function getStatusCounts() {
+  if (state.stats?.statusCounts && state.hiddenSessionIds.size === 0 && !state.showArchived) {
+    return state.stats.statusCounts;
+  }
+  const counts = { all: 0, running: 0, waiting: 0, active: 0, ready: 0, error: 0 };
+  for (const s of state.sessions || []) {
+    if (!s || state.hiddenSessionIds.has(s.id) || Boolean(s.archived)) continue;
+    counts.all += 1;
+    const st = String(s.status || "ready");
+    if (st === "running") {
+      counts.running += 1;
+      counts.active += 1;
+    } else if (st === "waiting") {
+      counts.waiting += 1;
+      counts.active += 1;
+    } else if (st === "error") {
+      counts.error += 1;
+    } else {
+      counts.ready += 1;
+    }
+  }
+  return counts;
+}
+
+function renderStatusSummaryBarMarkup() {
+  const sc = getStatusCounts();
+  if (!sc || (sc.all || 0) <= 0) return "";
+  const activeKey = state.statusFilter || (state.runningOnly ? "active" : "");
+  const chips = [
+    {
+      key: "running",
+      cls: "status-running",
+      label: UI_COPY.status.running,
+      count: Number(sc.running || 0),
+    },
+    {
+      key: "waiting",
+      cls: "status-waiting",
+      label: UI_COPY.status.waitingQuestion || UI_COPY.status.waiting,
+      count: Number(sc.waiting || 0),
+    },
+    {
+      key: "ready",
+      cls: "status-ready",
+      label: UI_COPY.status.completed || UI_COPY.status.ready,
+      count: Number(sc.ready || 0),
+    },
+  ];
+  if (Number(sc.error || 0) > 0 || activeKey === "error") {
+    chips.push({
+      key: "error",
+      cls: "status-error",
+      label: UI_COPY.status.error,
+      count: Number(sc.error || 0),
+    });
+  }
+  return chips
+    .map((c) => {
+      const isSelected = activeKey === c.key;
+      const hasCount = c.count > 0;
+      return `<button type="button" class="status-summary-chip ${c.cls}${isSelected ? " is-active" : ""}${hasCount ? " has-count" : ""}" data-action="toggle-status-filter" data-status="${esc(c.key)}" aria-pressed="${isSelected ? "true" : "false"}"><span class="status-dot"></span><span>${esc(c.label)}</span><span class="status-summary-num">${c.count}</span></button>`;
+    })
+    .join("");
 }
 
 function getSessionCountLabel() {
@@ -12283,9 +12397,9 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
                   ? `<button type="button" class="session-inline-action-btn${menuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.moreActions || "More actions")}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">${ICONS.moreHorizontal}</button>`
                   : ""
               }
-              <span class="status-pill ${stClass}">
+              <span class="status-pill ${stClass}${s.status === "waiting" && s.pendingQuestion ? " is-question" : ""}">
                 <span class="status-dot"></span>
-                <span>${esc(statusLabel(s.status))}${esc(queueBadge)}</span>
+                <span>${esc(sessionStatusLabel(s))}${esc(queueBadge)}</span>
               </span>
             </span>
           </div>
@@ -12483,7 +12597,7 @@ function renderSessionListMarkup() {
     }
 
     const hasSubFilter =
-      !isAllEnginesSelected() || state.runningOnly || state.hiddenSessionIds.size > 0 || archivedCount > 0 || pinnedItems.length > 0;
+      !isAllEnginesSelected() || state.runningOnly || Boolean(state.statusFilter) || state.hiddenSessionIds.size > 0 || archivedCount > 0 || pinnedItems.length > 0;
     const filteredGroups = state.stats.projectGroups.filter((g) => {
       if (g.totalCount <= 0) return false;
       if (hasSubFilter) return (byGroup.get(g.key) || []).length > 0;
@@ -12525,7 +12639,10 @@ function renderSessionListMarkup() {
         const defaultCap = g.isUngrouped ? 20 : 12;
         const projCap = Math.max(defaultCap, Number(state.projectItemWindow?.get(g.key) || defaultCap));
         const visibleItems = items.slice(0, projCap);
-        const defaultOpen = visibleItems.length > 0 || g.runningCount > 0;
+        const grpRunningCount = Number(g.runningCount || 0);
+        const grpWaitingCount = Number(g.waitingCount || 0);
+        const grpActiveCount = g.activeCount !== undefined ? Number(g.activeCount || 0) : grpRunningCount + grpWaitingCount;
+        const defaultOpen = visibleItems.length > 0 || grpActiveCount > 0;
         const isOpen = state.expandedProjects.has(g.key) ? Boolean(state.expandedProjects.get(g.key)) : defaultOpen;
         const label = g.isUngrouped ? wbCopy().ungroupedProject || "Other Sessions" : g.name || shortPath(g.path);
         const remaining = hasSubFilter
@@ -12533,6 +12650,18 @@ function renderSessionListMarkup() {
           : Math.max(0, Math.max(g.totalCount || 0, items.length) - visibleItems.length);
         const isLoading = state.loadingProjectKey === g.key;
         const remTpl = (wbCopy().remainingCount || "{n} more").replace("{n}", String(remaining));
+        const grpBadgesHtml =
+          grpWaitingCount > 0 || grpRunningCount > 0
+            ? `<span class="project-status-badges">${
+                grpWaitingCount > 0
+                  ? `<span class="project-status-badge status-waiting" title="${esc(`${UI_COPY.status.waitingQuestion || UI_COPY.status.waiting} ${grpWaitingCount}`)}"><span class="status-dot"></span><span>${grpWaitingCount}</span></span>`
+                  : ""
+              }${
+                grpRunningCount > 0
+                  ? `<span class="project-status-badge status-running" title="${esc(`${UI_COPY.status.running} ${grpRunningCount}`)}"><span class="project-running-dot"></span><span>${grpRunningCount}</span></span>`
+                  : ""
+              }</span>`
+            : "";
 
         return `
           <section class="project-section${isOpen ? " is-open" : ""}" data-project-section-key="${esc(g.key)}">
@@ -12546,7 +12675,7 @@ function renderSessionListMarkup() {
               >
                 <span class="project-section-chevron">${ICONS.chevronRight}</span>
                 <span class="project-section-name">${esc(label)}</span>
-                ${g.runningCount > 0 ? `<span class="project-running-dot" title="${esc(UI_COPY.status.running)}"></span>` : ""}
+                ${grpBadgesHtml}
                 <span class="project-section-count">${hasSubFilter ? items.length : g.totalCount}</span>
               </button>
               ${
@@ -14162,7 +14291,7 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
           <span>${esc(engineLabel(detail.engine))}</span>
           <span class="status-pill ${stClass}">
             <span class="status-dot"></span>
-            <span>${esc(state.stopping && detail.id === state.activeDetail?.id ? wbCopy().stoppingShort || UI_COPY.session.stopping : statusLabel(detail.status))}</span>
+            <span>${esc(state.stopping && detail.id === state.activeDetail?.id ? wbCopy().stoppingShort || UI_COPY.session.stopping : sessionStatusLabel(detail))}</span>
           </span>
           ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
           ${renderDesktopNetBadgeMarkup({ stableTelemetry })}
@@ -16610,13 +16739,15 @@ function tryPatchSessionListInPlace(listEl, nextHtml) {
     if (cCnt && nCnt && cCnt.textContent !== nCnt.textContent) {
       cCnt.textContent = nCnt.textContent;
     }
-    const cDot = cs.querySelector(".project-running-dot");
-    const nDot = ns.querySelector(".project-running-dot");
+    const cBadges = cs.querySelector(".project-status-badges");
+    const nBadges = ns.querySelector(".project-status-badges");
     const toggleBtn = cs.querySelector(".project-section-toggle");
-    if (nDot && !cDot && toggleBtn && cCnt) {
-      toggleBtn.insertBefore(nDot.cloneNode(true), cCnt);
-    } else if (!nDot && cDot) {
-      cDot.remove();
+    if (nBadges && cBadges) {
+      if (cBadges.innerHTML !== nBadges.innerHTML) cBadges.innerHTML = nBadges.innerHTML;
+    } else if (nBadges && !cBadges && toggleBtn && cCnt) {
+      toggleBtn.insertBefore(nBadges.cloneNode(true), cCnt);
+    } else if (!nBadges && cBadges) {
+      cBadges.remove();
     }
     const cMore = cs.querySelector(".session-more-btn");
     const nMore = ns.querySelector(".session-more-btn");
@@ -16697,6 +16828,14 @@ function patchSessionListOnly({ force = false } = {}) {
   if (countEl) {
     const nextCount = getSessionCountLabel();
     if (countEl.textContent !== nextCount) countEl.textContent = nextCount;
+  }
+  const statusBarEl = document.getElementById("status-summary-bar");
+  if (statusBarEl) {
+    const nextSummaryHtml = renderStatusSummaryBarMarkup();
+    if (statusBarEl.innerHTML !== nextSummaryHtml) {
+      statusBarEl.innerHTML = nextSummaryHtml;
+      statusBarEl.hidden = !nextSummaryHtml;
+    }
   }
   const batchEl = document.getElementById("batch-bar-region");
   if (batchEl && state.batchMode) {
@@ -19362,7 +19501,11 @@ function render({ skipHistorySync = false } = {}) {
 
   const wb = wbCopy();
   const activeFilterCount =
-    state.engineFilters.length + state.projectFilters.length + (state.batchMode ? 1 : 0) + (state.hiddenSessionIds.size > 0 ? 1 : 0);
+    state.engineFilters.length +
+    state.projectFilters.length +
+    (state.statusFilter ? 1 : 0) +
+    (state.batchMode ? 1 : 0) +
+    (state.hiddenSessionIds.size > 0 ? 1 : 0);
 
   root.innerHTML = `
     <div id="cockpit-shell" class="cockpit-shell${state.mobileDetailOpen ? " is-mobile-detail" : ""}">
@@ -19557,6 +19700,10 @@ function render({ skipHistorySync = false } = {}) {
                     >${esc(wbCopy().viewByRecent || "Recent")}</button>
                   </div>
                 </div>
+                ${(() => {
+                  const summaryHtml = renderStatusSummaryBarMarkup();
+                  return `<div class="status-summary-bar" id="status-summary-bar"${summaryHtml ? "" : " hidden"}>${summaryHtml}</div>`;
+                })()}
               </div>
               <div class="session-list" id="session-list-region">
                 ${renderSessionListMarkup()}
@@ -19999,8 +20146,32 @@ document.addEventListener("click", async (e) => {
 
   if (action === "toggle-running-only-mobile") {
     state.runningOnly = Boolean(actionEl.checked);
+    state.statusFilter = "";
     localStorage.setItem("lmcp_ui_running_only", state.runningOnly ? "1" : "0");
-    patchSessionListOnly({ force: true });
+    state.visibleRecentLimit = 40;
+    state.visibleProjectGroupLimit = 20;
+    resetProjectOrderAnchor();
+    render();
+    void refreshSessionsSlice().then(() => {
+      patchSessionListOnly({ force: true });
+      bindSessionListSentinelObserver(document.getElementById("session-list-region"));
+    });
+    return;
+  }
+
+  if (action === "toggle-status-filter") {
+    const targetStatus = String(actionEl.dataset.status || "").trim().toLowerCase();
+    state.statusFilter = state.statusFilter === targetStatus ? "" : targetStatus;
+    state.runningOnly = false;
+    localStorage.setItem("lmcp_ui_running_only", "0");
+    state.visibleRecentLimit = 40;
+    state.visibleProjectGroupLimit = 20;
+    resetProjectOrderAnchor();
+    render();
+    void refreshSessionsSlice().then(() => {
+      patchSessionListOnly({ force: true });
+      bindSessionListSentinelObserver(document.getElementById("session-list-region"));
+    });
     return;
   }
 
@@ -23142,6 +23313,7 @@ document.addEventListener("change", async (e) => {
     e.target.value = "";
   } else if (e.target.id === "running-only-toggle") {
     state.runningOnly = Boolean(e.target.checked);
+    state.statusFilter = "";
     state.visibleRecentLimit = 40;
     state.visibleProjectGroupLimit = 20;
     resetProjectOrderAnchor();

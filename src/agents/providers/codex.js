@@ -455,8 +455,22 @@ export function createCodexAdapter({
         pid: child.pid || null,
       };
     },
+    getLiveStatuses() {
+      return codexRpc.listActiveSessions();
+    },
     async inspect(task) {
-      if (task?.transport === "codex_app_server" || codexRpc.hasActiveTask(task?.taskId)) {
+      if (codexRpc.hasActiveTask(task?.taskId)) {
+        const live = task?.sessionId ? codexRpc.getSessionStatus(task.sessionId) : null;
+        if (live?.waiting) {
+          return {
+            status: "input_required",
+            statusMessage: task?.statusMessage || "Codex app-server waiting for user confirmation",
+            ...(task?.inputRequests ? { inputRequests: task.inputRequests } : {}),
+          };
+        }
+        return null;
+      }
+      if (task?.transport === "codex_app_server") {
         return null;
       }
       return await baseInspector(task);

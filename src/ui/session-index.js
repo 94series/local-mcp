@@ -527,6 +527,7 @@ export function paginateSessionsIndex(
     engineFilter = "",
     engineFilters = null,
     runningOnly = false,
+    statusFilter = "",
     projectFilter = "",
     projectFilters = null,
     q = "",
@@ -567,9 +568,20 @@ export function paginateSessionsIndex(
     return Boolean(cur && !cur.isSubagent);
   };
   const topLevelOrSearch = qLower ? annotated : annotated.filter((s) => !isFoldedSubagent(s));
-  const baseList = runningOnly
-    ? topLevelOrSearch.filter((s) => s.status === "running" || s.status === "waiting")
-    : topLevelOrSearch;
+  const cleanStatusFilter = ["running", "waiting", "ready", "error", "active"].includes(
+    String(statusFilter || "").trim().toLowerCase()
+  )
+    ? String(statusFilter || "").trim().toLowerCase()
+    : runningOnly
+    ? "active"
+    : "";
+  const matchesStatus = (s) => {
+    const st = String(s?.status || "ready");
+    if (!cleanStatusFilter) return true;
+    if (cleanStatusFilter === "active") return st === "running" || st === "waiting";
+    return st === cleanStatusFilter;
+  };
+  const baseList = cleanStatusFilter ? topLevelOrSearch.filter(matchesStatus) : topLevelOrSearch;
 
   // Exact engine counts across the FULL index (never capped at 24!)
   const engineCounts = { all: baseList.length };
@@ -577,12 +589,38 @@ export function paginateSessionsIndex(
     engineCounts[s.engine] = (engineCounts[s.engine] || 0) + 1;
   }
 
+  const engineStatusCounts = {};
+  for (const s of topLevelOrSearch) {
+    const eng = String(s.engine || "");
+    if (!eng) continue;
+    let bucket = engineStatusCounts[eng];
+    if (!bucket) {
+      bucket = { all: 0, running: 0, waiting: 0, active: 0, ready: 0, error: 0 };
+      engineStatusCounts[eng] = bucket;
+    }
+    const st = String(s.status || "ready");
+    bucket.all += 1;
+    if (st === "running") {
+      bucket.running += 1;
+      bucket.active += 1;
+    } else if (st === "waiting") {
+      bucket.waiting += 1;
+      bucket.active += 1;
+    } else if (st === "error") {
+      bucket.error += 1;
+    } else {
+      bucket.ready += 1;
+    }
+  }
+
   const engineSet = new Set(parseSessionFilterValues(engineFilters ?? engineFilter, { splitComma: true }));
   const afterEngine = engineSet.size > 0 ? baseList.filter((s) => engineSet.has(s.engine)) : baseList;
+  const afterEngineScope = engineSet.size > 0 ? topLevelOrSearch.filter((s) => engineSet.has(s.engine)) : topLevelOrSearch;
 
   const afterQuery = qLower ? afterEngine.filter((s) => matchesSearchQuery(s, qLower)) : afterEngine;
+  const afterQueryScope = qLower ? afterEngineScope.filter((s) => matchesSearchQuery(s, qLower)) : afterEngineScope;
 
-  // Build project group stats across ALL sessions matching current engine + runningOnly + q
+  // Build project group stats across ALL sessions matching current engine + status + q
   const recentCutoffMs = nowMs - Math.max(1, Number(recentDays) || 7) * DAY_MS;
   const groupMap = new Map();
   for (const s of afterQuery) {
@@ -600,30 +638,45 @@ export function paginateSessionsIndex(
         totalCount: 0,
         recentCount: 0,
         runningCount: 0,
+        waitingCount: 0,
+        activeCount: 0,
+        readyCount: 0,
+        errorCount: 0,
         lastActiveMs: 0,
         items: [],
       };
       groupMap.set(key, g);
     }
     const ts = Number(s.mtimeMs) || Date.parse(s.updatedAt || 0) || 0;
+    const st = String(s.status || "ready");
     g.totalCount += 1;
     if (ts >= recentCutoffMs) g.recentCount += 1;
-    if (s.status === "running" || s.status === "waiting") g.runningCount += 1;
+    if (st === "running") {
+      g.runningCount += 1;
+      g.activeCount += 1;
+    } else if (st === "waiting") {
+      g.waitingCount += 1;
+      g.activeCount += 1;
+    } else if (st === "error") {
+      g.errorCount += 1;
+    } else {
+      g.readyCount += 1;
+    }
     if (ts > g.lastActiveMs) g.lastActiveMs = ts;
     g.items.push(s);
   }
 
   const sortedGroups = Array.from(groupMap.values()).sort((a, b) => {
     if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
-    if ((a.runningCount > 0) !== (b.runningCount > 0)) return a.runningCount > 0 ? -1 : 1;
+    if ((a.activeCount > 0) !== (b.activeCount > 0)) return a.activeCount > 0 ? -1 : 1;
     if (b.lastActiveMs !== a.lastActiveMs) return b.lastActiveMs - a.lastActiveMs;
     return b.totalCount - a.totalCount;
   });
 
   // Apply explicit projectFilter(s) if set (supports single or multi-select)
   const projList = parseSessionFilterValues(projectFilters ?? projectFilter, { splitComma: false });
-  let matching = afterQuery;
-  if (projList.length > 0) {
+  const filterByProjectList = (list) => {
+    if (projList.length === 0) return list;
     const matchers = projList.map((rawProj) => {
       if (rawProj === "__ungrouped__") return { ungrouped: true };
       return {
@@ -632,7 +685,7 @@ export function paginateSessionsIndex(
         lowerFilter: rawProj.toLowerCase(),
       };
     });
-    matching = afterQuery.filter((s) =>
+    return list.filter((s) =>
       matchers.some((m) => {
         if (m.ungrouped) return !s.projectKey;
         if (s.projectKey && s.projectKey === m.targetKey) return true;
@@ -641,6 +694,24 @@ export function paginateSessionsIndex(
         return Boolean(bn && bn.toLowerCase() === m.lowerFilter);
       })
     );
+  };
+  const matching = filterByProjectList(afterQuery);
+  const statusScopeList = filterByProjectList(afterQueryScope);
+  const statusCounts = { all: 0, running: 0, waiting: 0, active: 0, ready: 0, error: 0 };
+  for (const s of statusScopeList) {
+    const st = String(s.status || "ready");
+    statusCounts.all += 1;
+    if (st === "running") {
+      statusCounts.running += 1;
+      statusCounts.active += 1;
+    } else if (st === "waiting") {
+      statusCounts.waiting += 1;
+      statusCounts.active += 1;
+    } else if (st === "error") {
+      statusCounts.error += 1;
+    } else {
+      statusCounts.ready += 1;
+    }
   }
 
   const safeOffset = Math.max(0, Number(offset) || 0);
@@ -715,6 +786,10 @@ export function paginateSessionsIndex(
       recentCount: g.recentCount,
       loadedCount,
       runningCount: g.runningCount,
+      waitingCount: g.waitingCount,
+      activeCount: g.activeCount,
+      readyCount: g.readyCount,
+      errorCount: g.errorCount,
       hasMore: loadedCount < g.totalCount,
       lastActiveAt: g.lastActiveMs ? new Date(g.lastActiveMs).toISOString() : "",
     };
@@ -730,6 +805,8 @@ export function paginateSessionsIndex(
       totalCount: baseList.length,
       filteredTotal: matching.length,
       engineCounts,
+      statusCounts,
+      engineStatusCounts,
       projectGroups,
       recentDays: Math.max(1, Number(recentDays) || 7),
       perProject: Math.max(1, Number(perProject) || 5),

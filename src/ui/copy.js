@@ -775,7 +775,9 @@ const ZH_COPY = Object.freeze({
   status: {
     running: "运行中",
     waiting: "等待确认",
+    waitingQuestion: "待询问",
     ready: "已就绪",
+    completed: "已完成",
     error: "异常中断",
   },
   time: {
@@ -2712,7 +2714,9 @@ const EN_COPY = Object.freeze({
   status: {
     running: "Running",
     waiting: "Waiting",
+    waitingQuestion: "Needs Input",
     ready: "Ready",
+    completed: "Done",
     error: "Interrupted",
   },
   time: {
@@ -4649,7 +4653,9 @@ const JA_COPY = Object.freeze({
   status: {
     running: "実行中",
     waiting: "確認待ち",
+    waitingQuestion: "回答待ち",
     ready: "待機中",
+    completed: "完了",
     error: "異常終了",
   },
   time: {

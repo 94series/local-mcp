@@ -251,11 +251,15 @@ export function createSessionController({
     ["codex", "on-request"],
     ["gemini", "default"],
   ]);
-  // Map<sessionId, { fetchedAt, waiting, running, trajectoryId, stepIndex, pendingPermission, pendingQuestion, sig }>
+  // Map<sessionId, { fetchedAt, waiting, running, idle, trajectoryId, stepIndex, pendingPermission, pendingQuestion, sig }>
   const antigravityLiveCache = new Map();
   const antigravityLiveInflight = new Map();
   const ANTIGRAVITY_LIVE_TTL_MS = 1500;
   const ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS = 30_000;
+  let antigravityAllLiveCache = null; // { fetchedAt, bySessionId: Map<sid, entry> }
+  let antigravityAllLiveInflight = null;
+  const ANTIGRAVITY_ALL_LIVE_TTL_MS = 2000;
+  const ANTIGRAVITY_ALL_LIVE_MAX_AGE_MS = 25_000;
 
   function extractAntigravitySid(idOrSid) {
     const clean = String(idOrSid || "").trim();
@@ -276,42 +280,200 @@ export function createSessionController({
     return Boolean(sid && agentHub?.acpManager?.hasSession?.(sid));
   }
 
+  function buildAntigravityLiveEntry(res, fetchedAt = Date.now()) {
+    const waiting = Boolean(res?.waiting);
+    const running = !waiting && Boolean(res?.running);
+    const idle = !waiting && !running && (Boolean(res?.idle) || /IDLE|COMPLETED|DONE/i.test(String(res?.runStatus || "")));
+    const permId = res?.pendingPermission?.requestId || "";
+    const qId = res?.pendingQuestion?.requestId || res?.pendingQuestion?.stepId || "";
+    const sig = `${waiting ? 1 : 0}:${running ? 1 : 0}:${idle ? 1 : 0}:${permId}:${qId}`;
+    return {
+      fetchedAt,
+      waiting,
+      running,
+      idle,
+      runStatus: String(res?.runStatus || ""),
+      trajectoryId: String(res?.trajectoryId || ""),
+      stepIndex: Number.isInteger(res?.stepIndex) ? res.stepIndex : -1,
+      pendingPermission: res?.pendingPermission || null,
+      pendingQuestion: res?.pendingQuestion || null,
+      sig,
+    };
+  }
+
+  function resolveAntigravityLiveRecord(sid) {
+    const now = Date.now();
+    const direct = antigravityLiveCache.get(sid);
+    const directValid = direct && now - direct.fetchedAt <= ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS ? direct : null;
+    const batchEntry =
+      antigravityAllLiveCache && now - antigravityAllLiveCache.fetchedAt <= ANTIGRAVITY_ALL_LIVE_MAX_AGE_MS
+        ? antigravityAllLiveCache.bySessionId.get(sid) || null
+        : null;
+    if (directValid && batchEntry) {
+      return directValid.fetchedAt >= batchEntry.fetchedAt ? directValid : batchEntry;
+    }
+    return directValid || batchEntry || null;
+  }
+
   function applyAntigravityLiveOverlay(session) {
-    if (!session || session.engine !== "antigravity" || !session.sessionId) return session;
-    if (isAcpBackedAntigravity(session)) return session;
-    const live = antigravityLiveCache.get(session.sessionId);
-    if (!live || Date.now() - live.fetchedAt > ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS) {
+    if (!session || !session.sessionId) return session;
+    if (session.engine === "codex") {
+      const codexProvider = agentHub?.providers?.get?.("codex");
+      const liveMap = typeof codexProvider?.getLiveStatuses === "function" ? codexProvider.getLiveStatuses() : null;
+      const liveCodex = liveMap?.get?.(session.sessionId);
+      if (!liveCodex) return session;
+      if (liveCodex.waiting) {
+        return {
+          ...session,
+          status: "waiting",
+          canStop: true,
+          _liveAuthoritative: true,
+          pendingPermission: liveCodex.pendingPermission ?? (liveCodex.pendingQuestion ? null : session.pendingPermission ?? null),
+          pendingQuestion: liveCodex.pendingQuestion ?? session.pendingQuestion ?? null,
+        };
+      }
+      if (liveCodex.running) {
+        return {
+          ...session,
+          status: "running",
+          canStop: true,
+          _liveAuthoritative: true,
+          pendingPermission: null,
+          pendingQuestion: null,
+        };
+      }
       return session;
     }
+    if (session.engine !== "antigravity") return session;
+    if (isAcpBackedAntigravity(session)) return session;
+    const live = resolveAntigravityLiveRecord(session.sessionId);
+    if (!live) return session;
     const baseVersion = session.version ? `${session.version}|ag:${live.sig}` : undefined;
     if (live.waiting) {
       return {
         ...session,
         status: "waiting",
         canStop: true,
-        pendingPermission: live.pendingPermission || session.pendingPermission || null,
+        _liveAuthoritative: true,
+        pendingPermission: live.pendingPermission || (live.pendingQuestion ? null : session.pendingPermission || null),
         pendingQuestion: live.pendingQuestion || session.pendingQuestion || null,
         ...(baseVersion ? { version: baseVersion } : {}),
       };
     }
     const clearedPerm = session.pendingPermission?.engine === "antigravity" ? null : session.pendingPermission ?? null;
     const clearedQuestion = session.pendingQuestion?.engine === "antigravity" ? null : session.pendingQuestion ?? null;
-    if (live.running && session.status !== "running") {
+    if (live.running) {
       return {
         ...session,
         status: "running",
         canStop: true,
-        pendingPermission: clearedPerm,
+        _liveAuthoritative: true,
+        pendingPermission: null,
         pendingQuestion: null,
         ...(baseVersion ? { version: baseVersion } : {}),
       };
     }
+    if (live.idle && (session.status === "running" || session.status === "waiting")) {
+      const sessionFreshMs = Number(session.sourceMtimeMs || session.mtimeMs || 0);
+      if (live.fetchedAt >= sessionFreshMs - 1500) {
+        return {
+          ...session,
+          status: "ready",
+          canStop: false,
+          _liveAuthoritative: true,
+          pendingPermission: null,
+          pendingQuestion: null,
+          ...(baseVersion ? { version: baseVersion } : {}),
+        };
+      }
+    }
     return {
       ...session,
-      pendingPermission: clearedPerm,
+      pendingPermission: session.status === "waiting" ? clearedPerm : null,
       pendingQuestion: session.status === "waiting" ? clearedQuestion : null,
       ...(baseVersion ? { version: baseVersion } : {}),
     };
+  }
+
+  function applyLiveStatusesToMap(byKey) {
+    if (!byKey || typeof byKey.entries !== "function") return [];
+    const touched = [];
+    for (const [id, session] of byKey.entries()) {
+      if (!session || (session.engine !== "antigravity" && session.engine !== "codex")) continue;
+      const next = applyAntigravityLiveOverlay(session);
+      if (next === session) continue;
+      const changed =
+        next.status !== session.status ||
+        Boolean(next.canStop) !== Boolean(session.canStop) ||
+        Boolean(next.pendingQuestion) !== Boolean(session.pendingQuestion) ||
+        Boolean(next.pendingPermission) !== Boolean(session.pendingPermission) ||
+        String(next.pendingQuestion?.requestId || next.pendingQuestion?.stepId || "") !==
+          String(session.pendingQuestion?.requestId || session.pendingQuestion?.stepId || "") ||
+        String(next.pendingPermission?.requestId || "") !== String(session.pendingPermission?.requestId || "");
+      if (changed) {
+        byKey.set(id, next);
+        touched.push(next);
+      }
+    }
+    return touched;
+  }
+
+  async function refreshAntigravityAllLiveStatuses({ force = false } = {}) {
+    if (closed) return null;
+    const provider = agentHub?.providers?.get?.("antigravity");
+    if (!provider || typeof provider.getAllLiveStatuses !== "function") return null;
+    const now = Date.now();
+    if (!force && antigravityAllLiveCache && now - antigravityAllLiveCache.fetchedAt < ANTIGRAVITY_ALL_LIVE_TTL_MS) {
+      return antigravityAllLiveCache;
+    }
+    if (antigravityAllLiveInflight) {
+      return antigravityAllLiveInflight;
+    }
+    const promise = Promise.resolve()
+      .then(() => provider.getAllLiveStatuses({ maxDetailProbes: 12 }))
+      .then((res) => {
+        if (!res || !(res.bySessionId instanceof Map)) return antigravityAllLiveCache;
+        const fetchedAt = Number(res.fetchedAt) || Date.now();
+        const prevMap = antigravityAllLiveCache?.bySessionId || null;
+        const nextMap = new Map();
+        let anyChanged = false;
+        for (const [sid, raw] of res.bySessionId.entries()) {
+          const entry = buildAntigravityLiveEntry(raw, fetchedAt);
+          nextMap.set(sid, entry);
+          const prev = prevMap?.get(sid);
+          if (!prev || prev.sig !== entry.sig) anyChanged = true;
+        }
+        if (prevMap && prevMap.size !== nextMap.size) anyChanged = true;
+        antigravityAllLiveCache = { fetchedAt, bySessionId: nextMap };
+        const patched = snapshotStore.applyLiveOverlayNow?.() || false;
+        if (anyChanged || patched) {
+          events.emit("change", { type: "session_live_interaction", source: "antigravity_batch", time: new Date().toISOString() });
+        }
+        return antigravityAllLiveCache;
+      })
+      .catch(() => antigravityAllLiveCache)
+      .finally(() => {
+        antigravityAllLiveInflight = null;
+      });
+    antigravityAllLiveInflight = promise;
+    return promise;
+  }
+
+  async function ensureFreshLiveStatuses({ maxWaitMs = 150, force = false } = {}) {
+    if (closed) return;
+    const now = Date.now();
+    const isFresh =
+      !force && antigravityAllLiveCache && now - antigravityAllLiveCache.fetchedAt < ANTIGRAVITY_ALL_LIVE_TTL_MS;
+    if (isFresh) return;
+    const p = refreshAntigravityAllLiveStatuses({ force });
+    if (!p || maxWaitMs <= 0) return;
+    await Promise.race([
+      p.catch(() => null),
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, maxWaitMs);
+        t.unref?.();
+      }),
+    ]);
   }
 
   async function refreshAntigravityInteraction(idOrSid, { force = false } = {}) {
@@ -334,28 +496,15 @@ export function createSessionController({
     const promise = Promise.resolve()
       .then(() => provider.getLiveInteraction(sid))
       .then((res) => {
-        const waiting = Boolean(res?.waiting);
-        const running = Boolean(res?.running);
-        const permId = res?.pendingPermission?.requestId || "";
-        const qId = res?.pendingQuestion?.requestId || "";
-        const sig = `${waiting ? 1 : 0}:${running ? 1 : 0}:${permId}:${qId}`;
-        const next = {
-          fetchedAt: Date.now(),
-          waiting,
-          running,
-          trajectoryId: String(res?.trajectoryId || ""),
-          stepIndex: Number.isInteger(res?.stepIndex) ? res.stepIndex : -1,
-          pendingPermission: res?.pendingPermission || null,
-          pendingQuestion: res?.pendingQuestion || null,
-          sig,
-        };
+        const next = buildAntigravityLiveEntry(res, Date.now());
         const prevSig = existing?.sig || "";
         antigravityLiveCache.set(sid, next);
         if (antigravityLiveCache.size > 64) {
           const oldestKey = antigravityLiveCache.keys().next().value;
           if (oldestKey) antigravityLiveCache.delete(oldestKey);
         }
-        if (prevSig !== sig) {
+        snapshotStore.applyLiveOverlayNow?.();
+        if (prevSig !== next.sig) {
           emitChange({ type: "session_live_interaction", sessionId: `antigravity:${sid}` });
         }
         return next;
@@ -454,6 +603,7 @@ export function createSessionController({
     discoveredCollabHints,
     events,
     scheduleTaskInspectReconcile,
+    applyLiveStatusOverlay: applyLiveStatusesToMap,
     isClosed: () => closed,
   });
 
@@ -493,6 +643,7 @@ export function createSessionController({
     engineFilter = "",
     engineFilters = null,
     runningOnly = false,
+    statusFilter = "",
     projectFilter = "",
     projectFilters = null,
     q = "",
@@ -506,6 +657,8 @@ export function createSessionController({
     force = false,
   } = {}) {
     const snap = snapshotStore.getSnapshot({ force });
+    snapshotStore.applyLiveOverlayNow?.();
+    void refreshAntigravityAllLiveStatuses({ force: false });
     const projectsRaw = snapshotStore.getCachedProjects(snap.sortedList, { force });
     turnIndexer.schedule();
 
@@ -515,6 +668,7 @@ export function createSessionController({
             engineFilter,
             engineFilters,
             runningOnly,
+            statusFilter,
             projectFilter,
             projectFilters,
             q,
@@ -529,6 +683,7 @@ export function createSessionController({
             engineFilter,
             engineFilters,
             runningOnly,
+            statusFilter,
             projectFilter,
             projectFilters,
             q,
@@ -558,7 +713,7 @@ export function createSessionController({
               ? { remoteStopSupported: live.remoteStopSupported }
               : {}),
             activeTaskId: live.activeTaskId || s.activeTaskId,
-            pendingPermission: live.pendingPermission ?? s.pendingPermission ?? null,
+            pendingPermission: (live.status || s.status) === "waiting" ? live.pendingPermission ?? s.pendingPermission ?? null : null,
             pendingQuestion: (live.status || s.status) === "waiting" ? live.pendingQuestion ?? s.pendingQuestion ?? null : null,
           }
         : {
@@ -2093,7 +2248,12 @@ export function createSessionController({
     readHandoffSnapshot: (ref) => readHandoffSnapshot(ref, { handoffDir }),
     turnIndexer,
     getTurnIndexStats: turnIndexer.getStats,
-    hasActiveSessions: snapshotStore.hasActiveSessions,
+    hasActiveSessions: () => {
+      void refreshAntigravityAllLiveStatuses({ force: false });
+      return snapshotStore.hasActiveSessions();
+    },
+    ensureFreshLiveStatuses,
+    refreshAntigravityAllLiveStatuses,
     listSessions: (opts) => collectAll(opts),
     searchSessions,
     getSessionDetail: loadMergedSessionDetail,

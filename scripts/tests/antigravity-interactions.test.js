@@ -528,3 +528,115 @@ test("Issue #46(d): Antigravity 2.0 registers project config JSON and filters sy
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("createAntigravityAdapter.getAllLiveStatuses classifies RUNNING, WAITING askQuestion, and IDLE accurately", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ag-all-live-"));
+  const daemonDir = path.join(tmpHome, ".gemini", "antigravity", "daemon");
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(daemonDir, "hub_test.json"),
+    JSON.stringify({ pid: process.pid, httpPort: 51999, csrfToken: "tok" })
+  );
+
+  const runningSid = "11111111-2222-4333-8444-555555555551";
+  const waitingSid = "11111111-2222-4333-8444-555555555552";
+  const idleSid = "11111111-2222-4333-8444-555555555553";
+  const rpcCalls = [];
+
+  try {
+    const adapter = createAntigravityAdapter({
+      homeDir: tmpHome,
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(String(init?.body || "{}"));
+        const method = String(url || "").split("/").pop() || "";
+        rpcCalls.push({ method, body });
+        if (method === "GetAllCascadeTrajectories") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                trajectorySummaries: {
+                  [runningSid]: {
+                    trajectoryId: "traj-run",
+                    status: "CASCADE_RUN_STATUS_RUNNING",
+                    lastModifiedTime: "2026-12-16T15:30:00Z",
+                  },
+                  [waitingSid]: {
+                    trajectoryId: "traj-wait",
+                    status: "CASCADE_RUN_STATUS_RUNNING",
+                    lastModifiedTime: "2026-12-16T15:31:00Z",
+                  },
+                  [idleSid]: {
+                    trajectoryId: "traj-idle",
+                    status: "CASCADE_RUN_STATUS_IDLE",
+                    lastModifiedTime: "2026-12-16T15:20:00Z",
+                  },
+                },
+              }),
+          };
+        }
+        if (method === "GetCascadeTrajectory" && body?.cascadeId === waitingSid) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                status: "CASCADE_RUN_STATUS_RUNNING",
+                trajectory: {
+                  trajectoryId: "traj-wait",
+                  steps: [
+                    {
+                      type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+                      status: "CORTEX_STEP_STATUS_WAITING",
+                      metadata: { createdAt: "2026-12-16T15:31:00Z" },
+                      requestedInteraction: {
+                        askQuestion: {
+                          questions: [{ question: "Confirm deployment?", options: [{ id: "yes", text: "Yes" }] }],
+                        },
+                      },
+                    },
+                  ],
+                },
+              }),
+          };
+        }
+        if (method === "GetCascadeTrajectory" && body?.cascadeId === runningSid) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                status: "CASCADE_RUN_STATUS_RUNNING",
+                trajectory: {
+                  trajectoryId: "traj-run",
+                  steps: [{ type: "CORTEX_STEP_TYPE_GENERIC", status: "CORTEX_STEP_STATUS_RUNNING" }],
+                },
+              }),
+          };
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+    });
+
+    const live = await adapter.getAllLiveStatuses({ maxDetailProbes: 8 });
+    assert.ok(live && live.bySessionId instanceof Map);
+    const runRec = live.bySessionId.get(runningSid);
+    const waitRec = live.bySessionId.get(waitingSid);
+    const idleRec = live.bySessionId.get(idleSid);
+    assert.equal(runRec?.running, true);
+    assert.equal(runRec?.waiting, false);
+    assert.equal(waitRec?.waiting, true);
+    assert.equal(waitRec?.running, false);
+    assert.equal(waitRec?.pendingQuestion?.questions?.[0]?.question, "Confirm deployment?");
+    assert.equal(idleRec?.idle, true);
+    assert.equal(idleRec?.running, false);
+    assert.equal(idleRec?.waiting, false);
+    assert.equal(
+      rpcCalls.some((c) => c.method === "GetCascadeTrajectory" && c.body?.cascadeId === idleSid),
+      false
+    );
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

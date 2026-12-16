@@ -56,6 +56,12 @@ function normalizeKnownAcpSessionStatus(status) {
   return status === "running" || status === "waiting" ? status : "ready";
 }
 
+function sessionStatusSortRank(status) {
+  if (status === "waiting") return 0;
+  if (status === "running") return 1;
+  return 2;
+}
+
 export function createSnapshotStore({
   config,
   agentHub,
@@ -65,6 +71,7 @@ export function createSnapshotStore({
   discoveredCollabHints,
   events,
   scheduleTaskInspectReconcile,
+  applyLiveStatusOverlay = null,
   isClosed,
 }) {
   let snapshotCache = null;
@@ -185,6 +192,7 @@ export function createSnapshotStore({
         stopMode,
         remoteStopSupported,
         pendingPermission,
+        pendingQuestion,
         taskUpdatedMs,
         lastError,
         lastErrorTaskId,
@@ -195,13 +203,14 @@ export function createSnapshotStore({
         existing.activeTaskId = authTask.taskId;
         if (authTask.transport) existing.transport = authTask.transport;
         existing.status = effStatus;
-        existing.pendingPermission = pendingPermission;
+        existing.pendingQuestion = effStatus === "waiting" ? pendingQuestion ?? existing.pendingQuestion ?? null : null;
+        existing.pendingPermission =
+          effStatus === "waiting"
+            ? pendingPermission ?? (existing.pendingQuestion ? null : existing.pendingPermission ?? null)
+            : null;
         existing.lastError = effStatus === "error" ? lastError : "";
         existing.lastErrorTaskId = effStatus === "error" ? lastErrorTaskId : "";
         existing.lastErrorAt = effStatus === "error" ? lastErrorAt : "";
-        if (effStatus !== "waiting") {
-          existing.pendingQuestion = null;
-        }
         existing.canStop = canStop;
         existing.stopMode = stopMode;
         existing.remoteStopSupported = remoteStopSupported;
@@ -244,7 +253,8 @@ export function createSnapshotStore({
           updatedAt: new Date(ts).toISOString(),
           mtimeMs: ts,
           preview: outPreview,
-          pendingPermission,
+          pendingPermission: effStatus === "waiting" ? pendingPermission : null,
+          pendingQuestion: effStatus === "waiting" ? pendingQuestion : null,
           lastError: effStatus === "error" ? lastError : "",
           lastErrorTaskId: effStatus === "error" ? lastErrorTaskId : "",
           lastErrorAt: effStatus === "error" ? lastErrorAt : "",
@@ -265,11 +275,14 @@ export function createSnapshotStore({
       const qCount = (followUpQueues.get(id) || []).length;
       session.queuedCount = qCount;
       if (!grouped.has(id)) {
-        if (session.status === "running" || session.status === "waiting") {
+        if ((session.status === "running" || session.status === "waiting") && !session._liveAuthoritative) {
           const ageMs = nowMs - (Number(session.sourceMtimeMs || session.mtimeMs || 0) || 0);
           const maxWin =
             session.engine === "workbuddy" ? 15 * 60_000 : session.status === "waiting" ? DAY_MS : ACTIVE_MTIME_WINDOW_MS;
-          if (ageMs >= maxWin || session._logTerminalDone) {
+          const terminalOverride = Boolean(
+            session._logTerminalDone && !(session.status === "waiting" && (session.pendingQuestion || session.pendingPermission))
+          );
+          if (ageMs >= maxWin || terminalOverride) {
             session.status = "ready";
             session.pendingPermission = null;
             session.pendingQuestion = null;
@@ -377,14 +390,20 @@ export function createSnapshotStore({
     }
 
     applyTasksOverlay(byKey, probeMap);
+    if (typeof applyLiveStatusOverlay === "function") {
+      try {
+        applyLiveStatusOverlay(byKey);
+      } catch {}
+    }
     pruneEmptyVirtualShells(byKey);
 
     const sortedList = Array.from(byKey.values())
       .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
       .filter((s) => hasSessionDiskBacking(s) || isActiveTaskStatus(s.status))
       .sort((a, b) => {
-        if (a.status === "running" && b.status !== "running") return -1;
-        if (b.status === "running" && a.status !== "running") return 1;
+        const ra = sessionStatusSortRank(a.status);
+        const rb = sessionStatusSortRank(b.status);
+        if (ra !== rb) return ra - rb;
         return (b.mtimeMs || 0) - (a.mtimeMs || 0);
       });
 
@@ -749,16 +768,21 @@ export function createSnapshotStore({
           snapshotCache.registered || []
         );
         const taskTouched = applyTasksOverlay(snapshotCache.byKey, snapshotCache.probeMap);
+        const liveTouched =
+          typeof applyLiveStatusOverlay === "function"
+            ? applyLiveStatusOverlay(snapshotCache.byKey) || []
+            : [];
         const touchedMap = new Map();
-        for (const item of [...acpTouched, ...taskTouched]) {
+        for (const item of [...acpTouched, ...taskTouched, ...liveTouched]) {
           if (item?.id) touchedMap.set(item.id, item);
         }
         const touched = Array.from(touchedMap.values());
         const pruned = pruneEmptyVirtualShells(snapshotCache.byKey);
         if (touched.length > 0 || pruned.length > 0) {
           const sortedList = Array.from(snapshotCache.byKey.values()).sort((a, b) => {
-            if (a.status === "running" && b.status !== "running") return -1;
-            if (b.status === "running" && a.status !== "running") return 1;
+            const ra = sessionStatusSortRank(a.status);
+            const rb = sessionStatusSortRank(b.status);
+            if (ra !== rb) return ra - rb;
             return (b.mtimeMs || 0) - (a.mtimeMs || 0);
           });
           snapshotCache.sortedList = sortedList;
@@ -776,6 +800,27 @@ export function createSnapshotStore({
       return;
     }
     snapshotCache = null;
+  }
+
+  function applyLiveOverlayNow() {
+    if (!snapshotCache || !snapshotCache.byKey || typeof applyLiveStatusOverlay !== "function") return false;
+    try {
+      const touched = applyLiveStatusOverlay(snapshotCache.byKey) || [];
+      if (touched.length === 0) return false;
+      snapshotCache.sortedList = Array.from(snapshotCache.byKey.values()).sort((a, b) => {
+        const ra = sessionStatusSortRank(a.status);
+        const rb = sessionStatusSortRank(b.status);
+        if (ra !== rb) return ra - rb;
+        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      });
+      if (uiDb) {
+        const projs = projectsCache?.projects || [];
+        uiDb.upsertSessions(annotateSessionsWithProjects(touched, projs), { pruneIds: false });
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function getSnapshot({ force = false } = {}) {
@@ -915,6 +960,7 @@ export function createSnapshotStore({
 
   return {
     invalidateSnapshot,
+    applyLiveOverlayNow,
     getCachedProjects,
     getSnapshot,
     getCachedSnapshot,

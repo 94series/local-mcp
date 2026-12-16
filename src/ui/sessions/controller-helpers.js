@@ -619,7 +619,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
     if (!authTask.interruptedTaskIds?.includes?.(older.taskId) && older.status === "input_required") continue;
     const olderAlive = Boolean((older.pid && isPidAlive(older.pid)) || agentHub.acpManager?.hasTask?.(older.taskId));
     if (!olderAlive) {
-      const newerDone = authTask.status === "completed";
+      const newerDone = authTask.status === "completed" && !authTask.result?.steered;
       if (newerDone) {
         scheduleTaskInspectReconcile(older, {
           markDone: true,
@@ -694,7 +694,10 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
         ((nowMs - taskUpdatedMs > 10 * 60_000 && !probe?.desktopRunning && Boolean(existing)) ||
           (Boolean(existing) && quietSinceMs > 30 * 60_000));
 
-      if (completedOnDisk) {
+      if (existing?._liveAuthoritative && existing?.status === "waiting") {
+        effStatus = "waiting";
+        showPendingPermission = true;
+      } else if (completedOnDisk) {
         effStatus = "ready";
         scheduleTaskInspectReconcile(authTask, {
           markDone: true,
@@ -729,13 +732,13 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
         effStatus = existing?.status || "ready";
       }
     } else {
-      const newerDiskWait = Boolean(
+      const newerDiskActive = Boolean(
         authTask.transport !== "acp" &&
-          existing?.status === "waiting" &&
-          existing?.sourcePath &&
-          diskMtimeMs > taskUpdatedMs + 1000
+          existing &&
+          (existing.status === "waiting" || (existing.status === "running" && !existing._logTerminalDone)) &&
+          (existing._liveAuthoritative || (existing.sourcePath && diskMtimeMs > taskUpdatedMs + 1000))
       );
-      effStatus = newerDiskWait ? "waiting" : "ready";
+      effStatus = newerDiskActive ? existing.status : "ready";
     }
   }
 
@@ -757,7 +760,12 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       }
     : null;
   const pendingQuestion = showPendingPermission
-    ? authTask.inputRequests?.codex_question || authTask.inputRequests?.antigravity_question || null
+    ? authTask.inputRequests?.codex_question ||
+      authTask.inputRequests?.antigravity_question ||
+      existing?.pendingQuestion ||
+      null
+    : effStatus === "waiting"
+    ? existing?.pendingQuestion || null
     : null;
   const pendingPermission = showPendingPermission
     ? (pendingQuestion
@@ -766,7 +774,10 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
           authTask.inputRequests?.antigravity_permission ||
           normalizedDshPerm ||
           acpTimeline?.pendingPermission ||
+          existing?.pendingPermission ||
           null)
+    : effStatus === "waiting" && !pendingQuestion
+    ? existing?.pendingPermission || null
     : null;
 
   const stopCap = resolveSessionStopCapability({

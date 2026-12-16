@@ -214,12 +214,21 @@ function computeSessionsListEtag(listing, capabilities = null, serverName = "") 
       h = Math.imul(h, 16777619);
     }
   };
-  mix(`${listing?.totalMatching || 0}|${listing?.offset || 0}|${listing?.hasMore ? 1 : 0}|${listing?.stats?.totalCount || 0}|${sessions.length}`);
+  const sc = listing?.stats?.statusCounts;
+  mix(
+    `${listing?.totalMatching || 0}|${listing?.offset || 0}|${listing?.hasMore ? 1 : 0}|${listing?.stats?.totalCount || 0}|${sessions.length}|sc:${sc?.running || 0}:${sc?.waiting || 0}:${sc?.ready || 0}:${sc?.error || 0}`
+  );
   if (serverName || capabilities) {
     mix(`|meta:${serverName || ""}:${capabilities?.agents ? 1 : 0}:${capabilities?.writes ? 1 : 0}:${capabilities?.shell ? 1 : 0}:${capabilities?.gui ? 1 : 0}`);
   }
   for (const s of sessions) {
-    mix(`|${s.id}:${s.status}:${Math.round(Number(s.mtimeMs) || 0)}:${s.queuedCount || 0}:${s.title || ""}:${s.preview || ""}`);
+    mix(
+      `|${s.id}:${s.status}:${s.pendingQuestion ? 1 : 0}:${s.pendingPermission ? 1 : 0}:${Math.round(Number(s.mtimeMs) || 0)}:${s.queuedCount || 0}:${s.title || ""}:${s.preview || ""}`
+    );
+  }
+  const projGroups = Array.isArray(listing?.stats?.projectGroups) ? listing.stats.projectGroups : [];
+  for (const g of projGroups) {
+    mix(`|g:${g.key}:${g.totalCount || 0}:${g.runningCount || 0}:${g.waitingCount || 0}`);
   }
   for (const e of engines) {
     mix(`|${e.engine}:${e.available ? 1 : 0}:${e.running ? 1 : 0}`);
@@ -508,6 +517,7 @@ function buildSessionListQuery(searchParams) {
     engineFilter: engineFilters[0] || "all",
     engineFilters,
     runningOnly: searchParams.get("running") === "1",
+    statusFilter: String(searchParams.get("status") || "").trim().toLowerCase(),
     projectFilter: projectFilters[0] || "all",
     projectFilters,
     q: searchParams.get("q") || "",
@@ -2839,6 +2849,7 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/bootstrap") {
+      await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 150 });
       const listQuery = buildSessionListQuery(url.searchParams);
       const listing = sessionCtl.listSessions({ ...listQuery, detailId: "" });
       const updateStatus = getUnifiedUpdateStatus({ config, agentHub });
@@ -2990,6 +3001,7 @@ export function createUiRouter({
         sendJson(res, 200, { ok: true, ...detail }, respHeaders);
         return true;
       }
+      await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 150 });
       const listing = sessionCtl.listSessions(buildSessionListQuery(url.searchParams));
       const listEtag = computeSessionsListEtag(listing, effectiveCapabilities, config.state.serverName);
       if (ifNoneMatch && etagMatchesHeader(ifNoneMatch, listEtag)) {

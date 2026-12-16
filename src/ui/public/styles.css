@@ -7236,12 +7236,94 @@ html:not(.dark) .wb-image-checker {
   white-space: nowrap;
 }
 
+.project-status-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.project-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
 .project-running-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--ok);
+  background: var(--gold);
   flex-shrink: 0;
+}
+
+.status-summary-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-top: 2px;
+}
+
+.status-summary-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.status-summary-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 110ms linear, background-color 110ms linear, color 110ms linear;
+}
+
+.status-summary-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.status-summary-chip.has-count.status-running {
+  color: var(--gold);
+}
+
+.status-summary-chip.has-count.status-waiting {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+}
+
+.status-summary-chip.has-count.status-error {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 48%, var(--border));
+}
+
+.status-summary-chip.is-active {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--fg);
+}
+
+.status-summary-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 
 .project-section-count {

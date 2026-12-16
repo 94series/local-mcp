@@ -665,9 +665,9 @@ export function extractAskQuestionsPayload(rawArgs, { sanitize = defaultSanitize
       const options = normalizeAskOptionsList(q.options, sanitize);
       const multiSelect = Boolean(q.is_multi_select ?? q.multiSelect ?? q.multi_select);
       const allowFreeform = q.allow_freeform !== false;
-      if (question || options.length > 0) {
+      if (question || header || options.length > 0) {
         questions.push({
-          header,
+          header: question ? header : "",
           question: question || header,
           multiSelect,
           allowFreeform,

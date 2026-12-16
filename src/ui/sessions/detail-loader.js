@@ -137,7 +137,7 @@ export function createDetailLoader({
             ? {
                 status: effStatus,
                 activeTaskId: task.taskId,
-                pendingPermission: cal.pendingPermission,
+                pendingPermission: effStatus === "waiting" ? cal.pendingPermission ?? null : null,
                 pendingQuestion: effStatus === "waiting" ? cal.pendingQuestion ?? existing.pendingQuestion ?? null : null,
                 lastError: effStatus === "error" ? cal.lastError || "" : "",
                 lastErrorTaskId: effStatus === "error" ? cal.lastErrorTaskId || "" : "",
@@ -290,7 +290,10 @@ export function createDetailLoader({
         ...dbRow,
         status: mergedStatus,
         activeTaskId,
-        pendingPermission: acpTerminalReady ? null : existing.pendingPermission ?? dbRow.pendingPermission ?? null,
+        pendingPermission:
+          acpTerminalReady || mergedStatus !== "waiting"
+            ? null
+            : existing.pendingPermission ?? dbRow.pendingPermission ?? null,
         pendingQuestion: mergedStatus === "waiting" ? existing.pendingQuestion ?? dbRow.pendingQuestion ?? null : null,
         lastError: cachedLastError,
         lastErrorTaskId: cachedLastErrorTaskId,
@@ -372,7 +375,8 @@ export function createDetailLoader({
           usage: detailed.usage || existing.usage,
           activeTaskId: existing.activeTaskId || detailed.activeTaskId,
           transport: existing.transport || detailed.transport,
-          pendingPermission: existing.pendingPermission ?? detailed.pendingPermission ?? null,
+          pendingPermission:
+            detailed.status === "waiting" ? existing.pendingPermission ?? detailed.pendingPermission ?? null : null,
           pendingQuestion: detailed.status === "waiting" ? detailed.pendingQuestion ?? existing.pendingQuestion ?? null : null,
           canStop: Boolean(detailed.canStop || (detailed.status === "running" && existing.canStop)),
         }
@@ -387,7 +391,8 @@ export function createDetailLoader({
       if (resolvedCal) {
         merged.status = resolvedCal.effStatus;
         merged.activeTaskId = resolvedCal.authTask.taskId;
-        merged.pendingPermission = resolvedCal.pendingPermission ?? merged.pendingPermission ?? null;
+        merged.pendingPermission =
+          resolvedCal.effStatus === "waiting" ? resolvedCal.pendingPermission ?? merged.pendingPermission ?? null : null;
         merged.lastError = resolvedCal.effStatus === "error" ? resolvedCal.lastError || "" : "";
         merged.lastErrorTaskId = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorTaskId || "" : "";
         merged.lastErrorAt = resolvedCal.effStatus === "error" ? resolvedCal.lastErrorAt || "" : "";
