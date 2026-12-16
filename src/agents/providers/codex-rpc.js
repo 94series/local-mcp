@@ -10,7 +10,7 @@ import { sanitizeSensitiveText } from "../store.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
 
-const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
+const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 const INIT_TIMEOUT_MS = 12_000;
 const DESKTOP_ORIGINATOR = "Codex Desktop";
 
@@ -271,6 +271,7 @@ export function createCodexAppServerPool({
   onApprovalRequired = null,
 } = {}) {
   const clients = new Map();
+  const pendingClients = new Map();
   const activeRunsByTaskId = new Map();
   const activeRunsByThreadId = new Map();
   const pendingApprovals = new Map();
@@ -602,75 +603,120 @@ export function createCodexAppServerPool({
       clearIdleTimer(existing);
       return existing;
     }
+    const inflight = pendingClients.get(key);
+    if (inflight) {
+      const warmed = await inflight;
+      if (warmed && !warmed.closed && warmed.initialized) {
+        clearIdleTimer(warmed);
+        return warmed;
+      }
+    }
     if (existing) {
       clients.delete(key);
       await existing.rpc.close().catch(() => {});
     }
 
-    const entry = {
-      key,
-      bin: key,
-      closed: false,
-      initialized: false,
-      initResult: null,
-      idleTimer: null,
-      rpc: null,
-    };
+    const initPromise = (async () => {
+      const entry = {
+        key,
+        bin: key,
+        closed: false,
+        initialized: false,
+        supportsThreadSource: true,
+        initResult: null,
+        idleTimer: null,
+        rpc: null,
+      };
 
-    const spawnWrapped =
-      typeof spawnAppServer === "function"
-        ? ({ args, cwd: spawnCwd, env: spawnEnv }) => spawnAppServer({ bin: key, args, cwd: spawnCwd, env: spawnEnv })
-        : null;
+      const spawnWrapped =
+        typeof spawnAppServer === "function"
+          ? ({ args, cwd: spawnCwd, env: spawnEnv }) => spawnAppServer({ bin: key, args, cwd: spawnCwd, env: spawnEnv })
+          : null;
 
-    const rpcEnv = { ...env };
-    if (!String(rpcEnv.CODEX_INTERNAL_ORIGINATOR_OVERRIDE || "").trim()) {
-      rpcEnv.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = DESKTOP_ORIGINATOR;
-    }
+      const rpcEnv = { ...env };
+      if (!String(rpcEnv.CODEX_INTERNAL_ORIGINATOR_OVERRIDE || "").trim()) {
+        rpcEnv.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = DESKTOP_ORIGINATOR;
+      }
 
-    entry.rpc = createJsonlRpcProcess({
-      bin: key,
-      args: ["app-server"],
-      cwd: cwd || homeDir,
-      env: rpcEnv,
-      spawnImpl: spawnWrapped,
-      diagnosticName: "Codex app-server",
-      defaultTimeoutMs: INIT_TIMEOUT_MS,
-      onNotification: (method, params) => handleNotification(entry, method, params),
-      onRequest: (method, params, rpcId) => handleServerRequest(entry, method, params, rpcId),
-      onExit: ({ error }) => {
+      entry.rpc = createJsonlRpcProcess({
+        bin: key,
+        args: ["app-server"],
+        cwd: cwd || homeDir,
+        env: rpcEnv,
+        spawnImpl: spawnWrapped,
+        diagnosticName: "Codex app-server",
+        defaultTimeoutMs: INIT_TIMEOUT_MS,
+        onNotification: (method, params) => handleNotification(entry, method, params),
+        onRequest: (method, params, rpcId) => handleServerRequest(entry, method, params, rpcId),
+        onExit: ({ error }) => {
+          entry.closed = true;
+          if (clients.get(key) === entry) clients.delete(key);
+          for (const run of Array.from(activeRunsByTaskId.values())) {
+            if (run.entry === entry && !run.settled) {
+              finishRun(run, {
+                status: "failed",
+                statusMessage: error?.message || "Codex app-server exited",
+                error: { code: -32000, message: error?.message || "Codex app-server exited" },
+              });
+            }
+          }
+          for (const [taskId, pending] of pendingApprovals.entries()) {
+            if (pending.sessionId && activeRunsByThreadId.get(pending.sessionId)?.entry === entry) {
+              pendingApprovals.delete(taskId);
+              pending.resolve({ allow: false, cancelled: true });
+            }
+          }
+        },
+      });
+
+      try {
+        const initResult = await entry.rpc.request(
+          "initialize",
+          {
+            clientInfo: { name: "codex_desktop", title: DESKTOP_ORIGINATOR, version: "1.0.0" },
+            capabilities: { experimentalApi: true },
+          },
+          INIT_TIMEOUT_MS
+        );
+        entry.initResult = initResult && typeof initResult === "object" ? initResult : {};
+        entry.rpc.notify("initialized", {});
+        entry.initialized = true;
+        if (closing) {
+          await entry.rpc.close("Pool closed").catch(() => {});
+          throw new Error("Codex app-server pool is closed.");
+        }
+        clients.set(key, entry);
+        return entry;
+      } catch (err) {
         entry.closed = true;
-        if (clients.get(key) === entry) clients.delete(key);
-        for (const run of Array.from(activeRunsByTaskId.values())) {
-          if (run.entry === entry && !run.settled) {
-            finishRun(run, {
-              status: "failed",
-              statusMessage: error?.message || "Codex app-server exited",
-              error: { code: -32000, message: error?.message || "Codex app-server exited" },
-            });
-          }
+        await entry.rpc.close("Initialize failed").catch(() => {});
+        throw err;
+      } finally {
+        if (pendingClients.get(key) === initPromise) {
+          pendingClients.delete(key);
         }
-        for (const [taskId, pending] of pendingApprovals.entries()) {
-          if (pending.sessionId && activeRunsByThreadId.get(pending.sessionId)?.entry === entry) {
-            pendingApprovals.delete(taskId);
-            pending.resolve({ allow: false, cancelled: true });
-          }
-        }
-      },
-    });
+      }
+    })();
 
-    const initResult = await entry.rpc.request(
-      "initialize",
-      {
-        clientInfo: { name: "codex_desktop", title: DESKTOP_ORIGINATOR, version: "1.0.0" },
-        capabilities: { experimentalApi: true },
-      },
-      INIT_TIMEOUT_MS
-    );
-    entry.initResult = initResult && typeof initResult === "object" ? initResult : {};
-    entry.rpc.notify("initialized", {});
-    entry.initialized = true;
-    clients.set(key, entry);
-    return entry;
+    pendingClients.set(key, initPromise);
+    return await initPromise;
+  }
+
+  async function prewarm({ bin, cwd = "" } = {}) {
+    if (closing || !bin) return { ok: false, warmed: false };
+    const key = String(bin || "codex");
+    const existing = clients.get(key);
+    if (existing && !existing.closed && existing.initialized) {
+      touchIdleTimer(existing);
+      return { ok: true, warmed: true, alreadyWarm: true };
+    }
+    try {
+      const entry = await acquireClient({ bin, cwd: cwd || homeDir });
+      touchIdleTimer(entry);
+      return { ok: true, warmed: true, alreadyWarm: false };
+    } catch {
+      return { ok: false, warmed: false };
+    }
   }
 
   async function runTurn({
@@ -732,18 +778,23 @@ export function createCodexAppServerPool({
         approvalPolicy: cleanApprovalPolicy,
       };
       let started;
-      try {
-        started = await entry.rpc.request("thread/start", {
-          ...baseStartParams,
-          threadSource: "user",
-        });
-      } catch (startErr) {
-        const msg = String(startErr?.message || "");
-        if (/threadSource|unknown field|invalid params|-32602/i.test(msg)) {
-          started = await entry.rpc.request("thread/start", baseStartParams);
-        } else {
-          throw startErr;
+      if (entry.supportsThreadSource !== false) {
+        try {
+          started = await entry.rpc.request("thread/start", {
+            ...baseStartParams,
+            threadSource: "user",
+          });
+        } catch (startErr) {
+          const msg = String(startErr?.message || "");
+          if (/threadSource|unknown field|invalid params|-32602/i.test(msg)) {
+            entry.supportsThreadSource = false;
+            started = await entry.rpc.request("thread/start", baseStartParams);
+          } else {
+            throw startErr;
+          }
         }
+      } else {
+        started = await entry.rpc.request("thread/start", baseStartParams);
       }
       resolvedThreadId = String(started?.thread?.id || "").trim();
       if (!resolvedThreadId) {
@@ -753,9 +804,8 @@ export function createCodexAppServerPool({
         entry.initResult?.codexHome || started?.thread?.path || started?.thread?.cliVersion
       );
       if (supportsThreadNameSet && cleanTitle && !/^untitled$/i.test(cleanTitle)) {
-        try {
-          await entry.rpc.request("thread/name/set", { threadId: resolvedThreadId, name: cleanTitle }, 2000);
-        } catch {}
+        // Send thread/name/set over the same FIFO stdin pipe without blocking turn/start.
+        void entry.rpc.request("thread/name/set", { threadId: resolvedThreadId, name: cleanTitle }, 2000).catch(() => {});
       }
     }
 
@@ -1024,12 +1074,14 @@ export function createCodexAppServerPool({
     }
     const entries = Array.from(clients.values());
     clients.clear();
+    pendingClients.clear();
     for (const e of entries) clearIdleTimer(e);
     await Promise.allSettled(entries.map((e) => e.rpc.close("Pool closed")));
   }
 
   return {
     setApprovalHandler,
+    prewarm,
     runTurn,
     steerTurn,
     respondToPermission,

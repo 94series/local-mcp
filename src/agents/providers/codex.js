@@ -154,12 +154,37 @@ export function createCodexAdapter({
     respondToPermission(opts) {
       return codexRpc.respondToPermission(opts);
     },
-    async refreshProbe(opts) {
-      await winState.refresh(opts);
-      if (appServerOption !== false && (!hasLegacyOverrides || forceProbeAppServer)) {
-        const bin = findBin();
-        if (bin) await detectAppServerSupport(bin).catch(() => {});
+    async refreshProbe(opts = {}) {
+      const bin = findBin();
+      const skipWindowScan = Boolean(
+        opts?.fast &&
+          !opts?.force &&
+          bin &&
+          inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn
+      );
+      const jobs = [];
+      if (!skipWindowScan) {
+        jobs.push(winState.refresh(opts));
       }
+      if (appServerOption !== false && (!hasLegacyOverrides || forceProbeAppServer) && bin) {
+        jobs.push(detectAppServerSupport(bin).catch(() => {}));
+      }
+      if (jobs.length > 0) {
+        await Promise.all(jobs);
+      }
+    },
+    async prewarm({ cwd = "" } = {}) {
+      const bin = findBin();
+      if (!bin) return { ok: false, warmed: false };
+      const cliAuthed = Boolean(inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
+      if (!cliAuthed) return { ok: false, warmed: false };
+      const wantRpc =
+        appServerOption === true ||
+        typeof spawnAppServer === "function" ||
+        (await detectAppServerSupport(bin));
+      if (!wantRpc) return { ok: false, warmed: false };
+      const resolvedCwd = cwd ? resolveCwdPath(cwd) : "";
+      return await codexRpc.prewarm({ bin, cwd: resolvedCwd || effectiveHome });
     },
     resolveSessionCwd(sessionId) {
       const meta = lookupCodexThreadMetadata(sessionId, effectiveHome, { env: effectiveEnv });

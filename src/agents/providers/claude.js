@@ -170,7 +170,13 @@ export function createClaudeAdapter({
   return {
     name: "claude",
     supportsPush: true,
-    async refreshProbe(opts) {
+    async refreshProbe(opts = {}) {
+      if (opts?.fast && !opts?.force) {
+        const bin = findBin();
+        if (bin && checkAuth(bin).loggedIn) {
+          return;
+        }
+      }
       await winState.refresh(opts);
     },
     resolveSessionCwd(sessionId) {

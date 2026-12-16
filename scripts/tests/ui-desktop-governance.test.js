@@ -3799,7 +3799,13 @@ with sync_playwright() as p:
     # 6. QuickGuideModal: modal outer box, stage aspect ratio box, and footer Next/Done button stay locked
     page.click('[data-quick-guide-trigger="true"]')
     page.wait_for_selector('.hg-modal-card .hg-accent-btn', timeout=5000)
-    page.wait_for_timeout(220)
+    page.wait_for_function("""() => {
+        const card = document.querySelector('.hg-modal-card');
+        if (!card) return false;
+        const anims = typeof card.getAnimations === 'function' ? card.getAnimations({ subtree: true }) : [];
+        return anims.every(a => a.playState !== 'running');
+    }""", timeout=5000)
+    page.wait_for_timeout(80)
     qg_0 = page.evaluate("""() => {
         const card = document.querySelector('.hg-modal-card');
         const nextBtn = card?.querySelector('.hg-accent-btn');

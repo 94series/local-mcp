@@ -8145,7 +8145,8 @@ html:not(.dark) .wb-image-checker {
     animation: none;
     background: var(--elevated);
   }
-  .spin-glyph {
+  .spin-glyph,
+  .handoff-divider-tag.is-spinning svg {
     animation: none;
   }
 }
@@ -12743,11 +12744,32 @@ html.dark [data-member-tone="5"] {
   background: var(--gold-soft);
 }
 
+.handoff-divider-btn.is-optimistic {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--fg);
+  cursor: default;
+  opacity: 0.94;
+}
+
+.handoff-divider-btn.is-optimistic:hover {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+
 .handoff-divider-tag {
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--gold);
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+
+.handoff-divider-tag.is-spinning svg {
+  width: 13px;
+  height: 13px;
+  animation: lmcp-spin 0.9s linear infinite;
 }
 
 .handoff-raw-banner {
@@ -12777,6 +12799,12 @@ html.dark [data-member-tone="5"] {
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.3;
+}
+
+.turn-handoff-tag.is-pending {
+  border-color: var(--gold);
+  color: var(--fg);
+  background: var(--gold-soft);
 }
 
 .composer-cross-engine-section {

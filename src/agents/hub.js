@@ -2909,7 +2909,11 @@ export class AgentHub {
       const sessionSpec = { engine: resolvedSpec.engine, sessionId: resolvedSpec.sessionId };
       const provider = this.providers.get(sessionSpec.engine);
       if (typeof provider?.refreshProbe === "function") {
-        await provider.refreshProbe().catch(() => {});
+        const preProbe = provider.probe?.();
+        const fastProbe = Boolean(
+          preProbe?.available && preProbe?.cliReady && preProbe?.transport && preProbe.transport !== "cua_ui"
+        );
+        await provider.refreshProbe(fastProbe ? { fast: true } : undefined).catch(() => {});
       }
       const latestProbe = provider?.probe();
       const acpInfo = detectAcpAgent(sessionSpec.engine, { home: this.homeDir, env: this.env });
@@ -3097,7 +3101,11 @@ export class AgentHub {
       }
       const provider = this.providers.get(resolvedEngine);
       if (typeof provider.refreshProbe === "function") {
-        await provider.refreshProbe().catch(() => {});
+        const preProbe = provider.probe?.();
+        const fastProbe = Boolean(
+          preProbe?.available && preProbe?.cliReady && preProbe?.transport && preProbe.transport !== "cua_ui"
+        );
+        await provider.refreshProbe(fastProbe ? { fast: true } : undefined).catch(() => {});
       }
       const latestProbe = provider.probe();
       const acpInfo = detectAcpAgent(resolvedEngine, { home: this.homeDir, env: this.env });
@@ -4231,6 +4239,20 @@ export class AgentHub {
       },
       resolvedFromAgent
     );
+  }
+  async prewarmEngine(engine, { cwd = "" } = {}) {
+    const cleanEngine = normalizeEngineName(engine);
+    if (!cleanEngine) return { ok: false, warmed: false };
+    const provider = this.providers.get(cleanEngine);
+    if (!provider || typeof provider.prewarm !== "function") {
+      return { ok: true, warmed: false, engine: cleanEngine };
+    }
+    try {
+      const res = await provider.prewarm({ cwd: cwd || this.defaultCwd || "" });
+      return { ok: true, engine: cleanEngine, ...(res && typeof res === "object" ? res : {}) };
+    } catch {
+      return { ok: false, warmed: false, engine: cleanEngine };
+    }
   }
 }
 

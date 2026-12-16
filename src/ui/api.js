@@ -2934,6 +2934,25 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/ui/engines/prewarm") {
+      try {
+        if (!config.getCapabilities().agents) {
+          sendJson(res, 200, { ok: true, queued: false }, SECURITY_HEADERS);
+          return true;
+        }
+        const body = await readJsonBody(req, 16 * 1024);
+        const engine = String(body?.engine || "").trim().toLowerCase();
+        const cwd = String(body?.cwd || "").trim();
+        if (engine && typeof sessionCtl.prewarmEngine === "function") {
+          void Promise.resolve(sessionCtl.prewarmEngine({ engine, cwd })).catch(() => {});
+        }
+        sendJson(res, 200, { ok: true, queued: Boolean(engine) }, SECURITY_HEADERS);
+      } catch {
+        sendJson(res, 200, { ok: true, queued: false }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/quota") {
       try {
         const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
@@ -3193,8 +3212,52 @@ export function createUiRouter({
     }
 
     if (req.method === "POST" && pathname === "/api/ui/sessions/handoff") {
+      let dedupKey = "";
+      let resolveInflightDedup = null;
       try {
         const body = await readJsonBody(req, 512 * 1024);
+        const fromSessionId = String(body.fromSessionId || body.id || "").trim();
+        const clientMsgId = String(body.clientMsgId || "").trim().slice(0, 128);
+        if (clientMsgId) {
+          const tsNow = now();
+          pruneSendIdempotencyCache(tsNow);
+          dedupKey = `handoff::${fromSessionId}::${clientMsgId}`;
+          const existing = sendIdempotencyCache.get(dedupKey);
+          if (existing && (existing.pending || existing.expiresAt > tsNow)) {
+            existing.expiresAt = tsNow + SEND_IDEMPOTENCY_WINDOW_MS;
+            if (existing.pending && existing.promise) {
+              const awaited = await existing.promise;
+              if (awaited && awaited.ok !== false) {
+                existing.expiresAt = now() + SEND_IDEMPOTENCY_WINDOW_MS;
+                sendJson(
+                  res,
+                  awaited.statusCode || 200,
+                  { ...(awaited.result || {}), deduplicated: true },
+                  SECURITY_HEADERS
+                );
+                return true;
+              }
+            } else if (existing.result) {
+              sendJson(
+                res,
+                existing.statusCode || 200,
+                { ...existing.result, deduplicated: true },
+                SECURITY_HEADERS
+              );
+              return true;
+            }
+          }
+          const inflightPromise = new Promise((resolveFn) => {
+            resolveInflightDedup = resolveFn;
+          });
+          sendIdempotencyCache.set(dedupKey, {
+            pending: true,
+            promise: inflightPromise,
+            result: null,
+            statusCode: 200,
+            expiresAt: tsNow + SEND_IDEMPOTENCY_WINDOW_MS,
+          });
+        }
         const verifiedAttachments = await attachmentStore.resolveAttachments(body.attachments);
         const prompt = buildEnhancedPrompt({
           prompt: body.prompt,
@@ -3206,19 +3269,31 @@ export function createUiRouter({
           snippets: body.snippets,
         });
         const result = await sessionCtl.handoffSession({
-          fromSessionId: String(body.fromSessionId || body.id || ""),
+          fromSessionId,
           targetEngine: String(body.targetEngine || body.engine || ""),
           targetModel: body.targetModel || body.model ? String(body.targetModel || body.model).trim() : "",
           targetEffort: body.targetEffort || body.effort ? String(body.targetEffort || body.effort).trim() : "",
           mode: body.mode ? String(body.mode).trim() : "",
           prompt,
         });
+        if (dedupKey) {
+          sendIdempotencyCache.set(dedupKey, {
+            pending: false,
+            promise: null,
+            result,
+            statusCode: 200,
+            expiresAt: now() + SEND_IDEMPOTENCY_WINDOW_MS,
+          });
+          resolveInflightDedup?.({ ok: true, statusCode: 200, result });
+        }
         sendJson(res, 200, result, SECURITY_HEADERS);
         broadcastLiveEvent({
           type: "session_chain_updated",
           chainId: result.chain?.chainId || "",
+          prevSessionKey: result.link?.prevSessionKey || fromSessionId,
           nextSessionKey: result.nextSessionKey || "",
           handoffId: result.handoff?.handoffId || "",
+          shortId: result.handoff?.shortId || "",
         });
         void Promise.resolve(
           audit.record({
@@ -3230,6 +3305,10 @@ export function createUiRouter({
           })
         ).catch(() => {});
       } catch (err) {
+        if (dedupKey) {
+          sendIdempotencyCache.delete(dedupKey);
+          resolveInflightDedup?.({ ok: false, statusCode: 400, result: null });
+        }
         sendJson(res, 400, { ok: false, error: err.message || "跨引擎交接失败" }, SECURITY_HEADERS);
       }
       return true;

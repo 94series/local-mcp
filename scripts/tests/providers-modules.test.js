@@ -2048,3 +2048,89 @@ test("Issue #46(b)+(d): codex-rpc forwards command/file/reasoning/tool events to
   assert.match(out, /\[thinking\] Checking build logs/);
   assert.match(out, /\[tool\] search_files/);
 });
+
+test("Codex RPC prewarm coalesces concurrent acquireClient, caches threadSource rejection, and fast refreshProbe skips CUA scan", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const dir = await makeTempDir(t);
+  let spawnCount = 0;
+  let threadStartCalls = [];
+  let cuaListCalls = 0;
+
+  const codex = createCodexAdapter({
+    homeDir: dir,
+    findBin: () => "/fake/codex",
+    env: { CODEX_HOME: path.join(dir, ".codex"), OPENAI_API_KEY: "sk-test-prewarm" },
+    appServer: true,
+    cuaClient: {
+      async callTool(name) {
+        if (name === "list_windows") cuaListCalls += 1;
+        return { content: [{ type: "text", text: "[]" }] };
+      },
+    },
+    spawnAppServer: () => {
+      spawnCount += 1;
+      const child = new EventEmitter();
+      child.pid = 51000 + spawnCount;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), {
+        writable: true,
+        write(raw) {
+          for (const line of String(raw).split(/\r?\n/).filter(Boolean)) {
+            const req = JSON.parse(line);
+            if (req.method === "initialize") {
+              // Simulate slow init so prewarm + dispatch overlap in-flight
+              setTimeout(() => {
+                child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { ok: true } })}\n`));
+              }, 80);
+            } else if (req.method === "thread/start") {
+              threadStartCalls.push(req.params || {});
+              if (req.params?.threadSource) {
+                child.stdout.emit(
+                  "data",
+                  Buffer.from(`${JSON.stringify({ id: req.id, error: { code: -32602, message: "unknown field threadSource" } })}\n`)
+                );
+              } else {
+                const tid = `thr-prewarm-${threadStartCalls.length}`;
+                child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { thread: { id: tid } } })}\n`));
+              }
+            } else if (req.method === "turn/start") {
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { turn: { id: "turn-pw-1" } } })}\n`));
+              child.stdout.emit(
+                "data",
+                Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: req.params.threadId, turn: { id: "turn-pw-1", status: "completed" } } })}\n`)
+              );
+            }
+          }
+        },
+      });
+      child.kill = () => {};
+      return child;
+    },
+  });
+  t.after(async () => {
+    await codex.close();
+  });
+
+  // 1. Fast refreshProbe skips desktop CUA window scan when CLI is authed
+  await codex.refreshProbe({ fast: true });
+  assert.equal(cuaListCalls, 0, "fast refreshProbe must skip slow CUA list_windows when CLI is authed");
+
+  // 2. Concurrent prewarm + dispatch share a SINGLE spawned app-server process
+  const store = createMemoryStore();
+  store.createTask("t_pw_1", {});
+  const prewarmPromise = codex.prewarm({ cwd: dir });
+  const dispatchPromise = codex.dispatch({ prompt: "First warm turn", cwd: dir, taskId: "t_pw_1", store });
+  const [pwRes, d1] = await Promise.all([prewarmPromise, dispatchPromise]);
+  assert.equal(pwRes.ok, true);
+  assert.equal(d1.transport, "codex_app_server");
+  assert.equal(spawnCount, 1, "concurrent prewarm + dispatch must coalesce into 1 app-server process");
+  assert.equal(threadStartCalls.length, 2, "first thread/start retries once without threadSource");
+
+  // 3. Second dispatch skips threadSource immediately using cached entry.supportsThreadSource=false
+  store.createTask("t_pw_2", {});
+  await codex.dispatch({ prompt: "Second warm turn", cwd: dir, taskId: "t_pw_2", store });
+  assert.equal(spawnCount, 1);
+  assert.equal(threadStartCalls.length, 3, "cached supportsThreadSource=false avoids redundant rejected thread/start");
+  assert.equal("threadSource" in threadStartCalls[2], false);
+});

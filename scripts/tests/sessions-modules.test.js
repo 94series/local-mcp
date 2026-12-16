@@ -2776,4 +2776,88 @@ test("Issue #46(c): isOptimisticConfirmedByServer deduplicates user bubble when 
     { seq: 12, kind: "user", text: "请帮我排查线上报错", time: new Date(now - 300_000).toISOString() },
   ];
   assert.equal(isOptimisticConfirmedByServer(opt, staleHistory, "ready"), false);
+
+  // Merged handoff chain timeline: old segment turns (seq 1..10) -> handoff_divider -> new segment seq=1 user turn
+  const hofOpt = {
+    text: "你能针对上面的内容给我一些建议吗？",
+    normText: "你能针对上面的内容给我一些建议吗？",
+    baseLastSeq: 10,
+    createdAtMs: now,
+    afterHandoffDivider: true,
+    handoffShortId: "5ef22843",
+  };
+  const mergedChain = [
+    { seq: 1, kind: "user", text: "旧问题" },
+    { seq: 10, kind: "assistant", text: "旧回复" },
+    { seq: "hdiv:1", kind: "handoff_divider", shortId: "5ef22843" },
+    { seq: 1, kind: "user", text: "你能针对上面的内容给我一些建议吗？", handoffShortId: "5ef22843" },
+  ];
+  assert.equal(isOptimisticConfirmedByServer(hofOpt, mergedChain, "running"), true);
+});
+
+test("detail-loader live task fallback renders prompt & output when fresh Codex rollout file only has session_meta", async (t) => {
+  const { createSessionController } = sessionsEntry;
+  const home = await makeTempDir(t);
+  const sid = "fresh-rollout-meta-only-1";
+  const rolloutDir = path.join(home, ".codex", "sessions", "2026", "12", "16");
+  await mkdir(rolloutDir, { recursive: true });
+  const rolloutFile = path.join(rolloutDir, `rollout-2026-12-16T23-24-57-${sid}.jsonl`);
+  // Disk file exists with size > 0, but only metadata/task_started and 0 visible turns yet
+  await writeFile(
+    rolloutFile,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: home, originator: "Codex Desktop" } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_started" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const cfg = createRuntimeConfig({
+    cwd: home,
+    env: { SECRET_KEY: "test-secret-rollout", LOCALMCP_ALLOWED_ROOTS: home },
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(home, "hub"),
+    defaultCwd: home,
+    homeDir: home,
+    providers: new Map(),
+  });
+  const task = hub.store.createTask({
+    engine: "codex",
+    mode: "dispatch",
+    prompt: "↪ @handoff/5ef22843\n给我一些优化建议",
+    cwd: home,
+    sessionId: sid,
+    status: "working",
+    pid: process.pid,
+    transport: "codex_app_server",
+  });
+  hub.store.appendTaskOutput(task.taskId, "正在分析上下文...\n");
+
+  const dbPath = path.join(home, "ui-cache.sqlite");
+  const ctl = createSessionController({ config: cfg, agentHub: hub, homeDir: home, dbPath });
+  t.after(async () => {
+    ctl.close?.();
+    await hub.close?.();
+  });
+
+  const beforeFlush = ctl.getSessionDetail(`codex:${sid}`);
+  assert.equal(beforeFlush.unchanged, false);
+  assert.ok(beforeFlush.session.timeline.some((it) => it.kind === "user" && String(it.text || "").includes("给我一些优化建议")));
+  assert.ok(beforeFlush.session.timeline.some((it) => it.kind === "assistant" && String(it.text || "").includes("正在分析上下文")));
+
+  // Once Codex flushes real turns to rollout JSONL, detail-loader seamlessly switches to disk turns without stale SQLite cache
+  await writeFile(
+    rolloutFile,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: home, originator: "Codex Desktop" } }),
+      JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "↪ @handoff/5ef22843\n给我一些优化建议" }] } }),
+      JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "这是落盘后的正式建议。" }] } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  hub.store.updateTask(task.taskId, { status: "completed" });
+  const afterFlush = ctl.getSessionDetail(`codex:${sid}`, { version: beforeFlush.session.version });
+  assert.equal(afterFlush.unchanged, false);
+  assert.ok(afterFlush.session.timeline.some((it) => it.kind === "assistant" && String(it.text || "").includes("这是落盘后的正式建议")));
 });

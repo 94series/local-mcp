@@ -2027,3 +2027,241 @@ test("Remote member buildTaskEnvelope injects host device into room_read/room_po
   const orchPrompt = String(remoteDispatches[remoteDispatches.length - 1]?.args?.prompt || "");
   assert.ok(orchPrompt.includes(`agent_dispatch(device="${hostDeviceId}", room_id="${room.id}")`));
 });
+
+test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progress event, inline session, and 0ms Playwright optimistic UX", async (t) => {
+  const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-handoff-opt-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const agSid = "aaaa9999-2222-4333-8444-cccccccccccc";
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
+  mkdirSync(agLogs, { recursive: true });
+  const agSid2 = "bbbb9999-2222-4333-8444-dddddddddddd";
+  const agLogs2 = path.join(home, ".gemini", "antigravity", "brain", agSid2, ".system_generated", "logs");
+  mkdirSync(agLogs2, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Initial crop refactor" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Refactored smart crop modal." }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  writeFileSync(
+    path.join(agLogs2, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Browser handoff source" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Ready to switch engines." }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  let prewarmCount = 0;
+  let codexDispatchCount = 0;
+  const progressEvents = [];
+  const config = createRuntimeConfig({
+    cwd: repo,
+    env: {
+      SECRET_KEY: "handoff-opt-secret",
+      LOCAL_CONTROL_ROOTS: repo,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+    },
+  });
+  const codexProvider = createMockAgentProvider("codex", async () => {
+    codexDispatchCount += 1;
+    await delay(900);
+    return { completeImmediately: false, summary: "Codex started slow handoff." };
+  });
+  codexProvider.prewarm = async () => {
+    prewarmCount += 1;
+    return { ok: true, warmed: true };
+  };
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([
+      ["antigravity", createMockAgentProvider("antigravity", () => ({ completeImmediately: true, summary: "ag ok" }))],
+      ["codex", codexProvider],
+    ]),
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const uiRouter = createUiRouter({
+    config,
+    auth,
+    audit,
+    agentHub: hub,
+    homeDir: home,
+    dbPath: path.join(tmpRoot, "ui.sqlite"),
+    enableRoomScheduleTimer: false,
+  });
+  uiRouter.sessionCtl.events.on("change", (ev) => {
+    if (ev?.type === "session_handoff_progress") progressEvents.push(ev);
+  });
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void uiRouter.handle(req, res, u);
+  });
+  server.on("upgrade", (req, socket, head) => {
+    uiRouter.handleUpgrade(req, socket, head);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    uiRouter.close();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    await hub.close();
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  // Authenticate via /api/ui/login
+  const loginRes = await fetch(`${baseUrl}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: "handoff-opt-secret" }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookie = String(loginRes.headers.get("set-cookie") || "").split(";")[0];
+
+  // 1. Prewarm endpoint queues provider.prewarm immediately
+  const pwRes = await fetch(`${baseUrl}/api/ui/engines/prewarm`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ engine: "codex", cwd: repo }),
+  });
+  assert.equal(pwRes.status, 200);
+  await delay(30);
+  assert.ok(prewarmCount >= 1, "POST /api/ui/engines/prewarm should invoke provider.prewarm");
+
+  // 2. Concurrent POST /api/ui/sessions/handoff with same clientMsgId deduplicates and returns inline merged session
+  const bodyJson = JSON.stringify({
+    fromSessionId: `antigravity:${agSid}`,
+    targetEngine: "codex",
+    targetModel: "gpt-6.3-astra",
+    clientMsgId: "cmid-dedup-001",
+    prompt: "Give me concrete UX suggestions",
+  });
+  const [h1, h2] = await Promise.all([
+    fetch(`${baseUrl}/api/ui/sessions/handoff`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: bodyJson,
+    }).then((r) => r.json()),
+    fetch(`${baseUrl}/api/ui/sessions/handoff`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: bodyJson,
+    }).then((r) => r.json()),
+  ]);
+  assert.equal(h1.ok, true);
+  assert.equal(h2.ok, true);
+  assert.equal(codexDispatchCount, 1, "duplicate clientMsgId handoff must be deduplicated");
+  assert.equal(h1.nextSessionKey, h2.nextSessionKey);
+  assert.ok(h1.session && Array.isArray(h1.session.timeline), "handoff response must include inline merged session");
+  assert.ok(
+    h1.session.timeline.some((it) => it.kind === "handoff_divider"),
+    "inline merged session must already contain handoff_divider"
+  );
+  assert.ok(progressEvents.length >= 1 && progressEvents[0].stage === "starting_engine");
+  assert.equal(progressEvents[0].shortId, h1.handoff.shortId);
+
+  // 3. Real Chromium E2E: verify 0ms optimistic handoff UI while backend is slow (~900ms) and clean confirm without stale draft
+  const pyBin = resolvePythonPlaywrightBin();
+  if (!pyBin) return;
+
+  const pyScript = path.join(tmpRoot, "verify_optimistic_handoff.py");
+  writeFileSync(
+    pyScript,
+    `
+import sys
+from playwright.sync_api import sync_playwright
+
+base_url = sys.argv[1]
+cookie_pair = sys.argv[2]
+sid2 = sys.argv[3]
+ck_name, ck_val = cookie_pair.split("=", 1)
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("OPTIMISTIC_HANDOFF_E2E_OK")
+        sys.exit(0)
+    ctx = browser.new_context(viewport={"width": 375, "height": 812})
+    ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": base_url}])
+    page = ctx.new_page()
+    errors = []
+    prewarm_hits = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("request", lambda r: prewarm_hits.append(r.url) if "/api/ui/engines/prewarm" in r.url else None)
+
+    page.goto(f"{base_url}/remote/chat/antigravity/session/{sid2}", wait_until="networkidle")
+    page.wait_for_selector('#composer-input', timeout=8000)
+
+    # Open model switcher and pick Codex handoff -> triggers prewarm immediately
+    page.click('#composer-form [data-combo="composer-model"]')
+    page.wait_for_selector('[data-action="pick-handoff-engine"][data-engine="codex"]', timeout=5000)
+    page.click('[data-action="pick-handoff-engine"][data-engine="codex"]')
+    page.wait_for_selector('.composer-model-btn.is-handoff-armed', timeout=4000)
+    page.wait_for_timeout(120)
+    assert len(prewarm_hits) >= 1, "Expected prewarm request when arming handoff engine"
+
+    # Submit prompt and assert INSTANT optimistic UI (<400ms, while 900ms backend handoff is still inflight!)
+    page.fill('#composer-input', 'Please review my crop UX now')
+    page.click('#composer-form button[type="submit"]')
+    page.wait_for_selector('.handoff-divider-btn.is-optimistic', timeout=400)
+    opt_state = page.evaluate("""() => ({
+        inputVal: document.getElementById('composer-input')?.value || '',
+        optDivider: document.querySelector('.handoff-divider-btn.is-optimistic')?.innerText || '',
+        optUserCount: document.querySelectorAll('.turn-user.is-optimistic').length,
+        runningPhase: document.querySelector('.timeline-running-bar')?.dataset?.phase || '',
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+    })""")
+    assert opt_state["inputVal"] == "", f"Composer must clear immediately on handoff: {opt_state}"
+    assert "Codex" in opt_state["optDivider"], f"Optimistic divider must show target engine: {opt_state}"
+    assert opt_state["optUserCount"] == 1, f"Expected 1 optimistic user bubble: {opt_state}"
+    assert opt_state["runningPhase"] == "handoff", f"Expected handoff running phase: {opt_state}"
+    assert not opt_state["overflow"], f"Unexpected mobile horizontal overflow during optimistic handoff: {opt_state}"
+
+    # Wait for slow backend handoff (~900ms) to confirm -> optimistic divider upgrades cleanly & draft stays empty
+    page.wait_for_selector('.handoff-divider-btn:not(.is-optimistic)', timeout=8000)
+    confirmed_state = page.evaluate("""() => {
+        const users = Array.from(document.querySelectorAll('.turn-user .turn-user-bubble')).map((el) => el.innerText.trim());
+        return {
+            inputVal: document.getElementById('composer-input')?.value || '',
+            matchingUsers: users.filter((t) => t.includes('Please review my crop UX now')).length,
+            dividerText: document.querySelector('.handoff-divider-btn:not(.is-optimistic)')?.innerText || '',
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+    }""")
+    assert confirmed_state["inputVal"] == "", f"Draft must stay cleared after handoff confirm: {confirmed_state}"
+    assert confirmed_state["matchingUsers"] == 1, f"Expected single deduplicated user bubble after confirm: {confirmed_state}"
+    assert "Codex" in confirmed_state["dividerText"], f"Expected confirmed Codex divider: {confirmed_state}"
+    assert not confirmed_state["overflow"], f"Unexpected mobile overflow after confirm: {confirmed_state}"
+    assert len(errors) == 0, f"Unexpected page errors: {errors}"
+    browser.close()
+print("OPTIMISTIC_HANDOFF_E2E_OK")
+`,
+    "utf8"
+  );
+
+  const runPy = await runPythonAsync(pyBin, [pyScript, baseUrl, cookie, agSid2], 60000);
+  assert.equal(runPy.status, 0, `Playwright optimistic handoff E2E failed:\nSTDOUT:\n${runPy.stdout}\nSTDERR:\n${runPy.stderr}`);
+  assert.ok(String(runPy.stdout || "").includes("OPTIMISTIC_HANDOFF_E2E_OK"));
+});

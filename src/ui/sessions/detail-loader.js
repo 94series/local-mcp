@@ -185,7 +185,8 @@ export function createDetailLoader({
         ) {
           const out = agentHub.store.readTaskOutput(task.taskId, { cursor: null, maxChars: 8000 });
           const items = [];
-          if (task.prompt) items.push({ kind: "user", text: task.prompt, time: task.createdAt });
+          const livePrompt = task.prompt || agentHub.store.getTaskPrompt?.(task.taskId) || "";
+          if (livePrompt) items.push({ kind: "user", text: livePrompt, time: task.createdAt });
           const rawOut = sanitizeTaskTimelineOutput(out?.text || out?.chunk || task.result?.summary || "");
           const headTruncated = Boolean(rawOut && out?.truncated && Number(out?.cursor || 0) > 0);
           const outText = headTruncated ? `... (earlier output omitted; showing latest)\n\n${rawOut}` : rawOut;
@@ -415,19 +416,58 @@ export function createDetailLoader({
     merged.stopMode = finalStopCap.stopMode;
     merged.remoteStopSupported = finalStopCap.remoteStopSupported;
 
-    const fullTimeline = Array.isArray(merged.timeline) ? merged.timeline : [];
+    let fullTimeline = Array.isArray(merged.timeline) ? merged.timeline : [];
+    const isStreamingActive = merged.status === "running" || merged.status === "waiting";
+    let usedLiveTaskFallback = false;
+    let liveFallbackMtimeMs = 0;
+    let liveFallbackSize = 0;
+    if (fullTimeline.length === 0 && isStreamingActive) {
+      const fallbackTask =
+        resolvedCal?.authTask || (merged.activeTaskId ? agentHub.store.getTask?.(merged.activeTaskId) : null);
+      if (fallbackTask) {
+        const out = agentHub.store.readTaskOutput(fallbackTask.taskId, { cursor: null, maxChars: 8000 });
+        const fallbackItems = [];
+        const fallbackPrompt = fallbackTask.prompt || agentHub.store.getTaskPrompt?.(fallbackTask.taskId) || "";
+        if (fallbackPrompt) {
+          fallbackItems.push({ kind: "user", text: fallbackPrompt, time: fallbackTask.createdAt });
+        }
+        const rawOut = sanitizeTaskTimelineOutput(out?.text || out?.chunk || fallbackTask.result?.summary || "");
+        const headTruncated = Boolean(rawOut && out?.truncated && Number(out?.cursor || 0) > 0);
+        const outText = headTruncated ? `... (earlier output omitted; showing latest)\n\n${rawOut}` : rawOut;
+        if (outText) {
+          fallbackItems.push({ kind: "assistant", text: outText, time: fallbackTask.lastUpdatedAt || "" });
+        }
+        if (fallbackItems.length > 0) {
+          fullTimeline = foldTimelineItems(fallbackItems, {
+            maxItems: 0,
+            sessionStatus: merged.status,
+            cwd: fallbackTask.cwd || merged.cwd || "",
+            collabCtx,
+            currentSessionId: cleanId,
+          });
+          usedLiveTaskFallback = true;
+          liveFallbackMtimeMs = Math.max(
+            Date.parse(fallbackTask.lastUpdatedAt || "") || 0,
+            Number(out?.mtimeMs || 0)
+          );
+          liveFallbackSize = Number(out?.totalChars || 0) || outText.length || fullTimeline.length;
+        }
+      }
+    }
     const effLimit = Math.max(1, Math.min(200, Number(limit) || DEFAULT_DETAIL_PAGE_LIMIT));
     const timelineForSlim = isPartialTail ? fullTimeline.slice(-effLimit) : fullTimeline;
     const { timeline: slimTimeline, detailsByStepId } = stripTimelineStepPayloads(timelineForSlim);
-    const isStreamingActive = merged.status === "running" || merged.status === "waiting";
     const effMtime = fp.isSqlite
-      ? (Number(existing?.sourceMtimeMs || merged.sourceMtimeMs) > 0
-          ? Number(existing?.sourceMtimeMs || merged.sourceMtimeMs)
-          : Math.max(Number(fp.mtimeMs || 0), Number(merged.mtimeMs || 0)))
-      : Number(merged.sourceMtimeMs || fp.mtimeMs || merged.mtimeMs) || 0;
+      ? Math.max(
+          Number(existing?.sourceMtimeMs || merged.sourceMtimeMs) > 0
+            ? Number(existing?.sourceMtimeMs || merged.sourceMtimeMs)
+            : Math.max(Number(fp.mtimeMs || 0), Number(merged.mtimeMs || 0)),
+          liveFallbackMtimeMs
+        )
+      : Math.max(Number(merged.sourceMtimeMs || fp.mtimeMs || merged.mtimeMs) || 0, liveFallbackMtimeMs);
     const effSize = fp.isSqlite
-      ? Number(existing?.sourceSize ?? merged.sourceSize ?? 0) || 0
-      : Number(merged.sourceSize ?? fp.size) || 0;
+      ? Math.max(Number(existing?.sourceSize ?? merged.sourceSize ?? 0) || 0, liveFallbackSize)
+      : Math.max(Number(merged.sourceSize ?? fp.size) || 0, liveFallbackSize);
     const curVer = buildDetailVersion(merged, timelineForSlim.length, effMtime, effSize);
     stepDetailStore.saveSessionSteps(cleanId, curVer, detailsByStepId, {
       coalesceMs: isStreamingActive ? ACTIVE_SQLITE_WRITE_COALESCE_MS : 0,
@@ -480,7 +520,7 @@ export function createDetailLoader({
       };
     }
 
-    if (uiDb) {
+    if (uiDb && !usedLiveTaskFallback) {
       const nowMs = Date.now();
       const lastFlushAt = lastActiveTurnsFlushAt.get(cleanId) || 0;
       const shouldSkipStreamingWrite = isStreamingActive && nowMs - lastFlushAt < ACTIVE_SQLITE_WRITE_COALESCE_MS;
