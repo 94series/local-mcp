@@ -6086,6 +6086,24 @@ export default function App() {
                           onCheckedChange={(checked) => updateSetting({ allowLanAccess: checked })}
                         />
                       </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">
+                          {dCopy.settings.agyOfficialAcpOnlyLabel}
+                        </span>
+                        <Switch
+                          checked={Boolean(state.settings.antigravityOfficialAcpOnly)}
+                          onCheckedChange={async (checked) => {
+                            const ok = await updateSetting({ antigravityOfficialAcpOnly: checked });
+                            if (ok) {
+                              pushToast(
+                                checked
+                                  ? dCopy.settings.agyOfficialAcpOnlyOnToast
+                                  : dCopy.settings.agyOfficialAcpOnlyOffToast
+                              );
+                            }
+                          }}
+                        />
+                      </div>
                       {state.platform === "win32" && (
                         <div className="flex h-12 items-center justify-between gap-3">
                           <span className="text-[14px] text-foreground">{dCopy.settings.defaultShellLabel}</span>

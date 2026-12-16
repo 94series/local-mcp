@@ -187,6 +187,17 @@ export function normalizeRunningSendMode(raw) {
   return String(raw || "").trim().toLowerCase() === "queue" ? "queue" : "steer";
 }
 
+export function isAntigravityOfficialAcpOnly(env = process.env, config = null) {
+  if (config && typeof config === "object") {
+    const cfgState = config.state || config;
+    if (typeof cfgState.antigravityOfficialAcpOnly === "boolean") {
+      return cfgState.antigravityOfficialAcpOnly;
+    }
+  }
+  const raw = String(env?.LOCALMCP_AGY_OFFICIAL_ACP_ONLY ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
 export function isQuickTunnelMode(rawMode) {
   const mode = String(rawMode ?? "").trim().toLowerCase();
   return mode === "cloudflare" || mode === "cloudflare_quick" || mode === "tunnl_gg" || mode === "localhost_run";
@@ -318,6 +329,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     linuxHyprlandTools: String(env.LOCALMCP_HYPRLAND_TOOLS ?? "").trim(),
     allowAgents: (env.ALLOW_AGENTS ?? "1") === "1",
     allowPublicShare: (env.ALLOW_PUBLIC_SHARE ?? "1") === "1",
+    antigravityOfficialAcpOnly: isAntigravityOfficialAcpOnly(env),
     controlPin: String(env.LOCAL_CONTROL_PIN ?? ""),
     requireOAuthApprovalPin: env.OAUTH_REQUIRE_APPROVAL_PIN === "1",
     oauthTokenTtlSeconds: Number(env.OAUTH_TOKEN_TTL_SECONDS ?? 2592000),
@@ -367,6 +379,9 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.linuxHyprlandTools = String(pick("LOCALMCP_HYPRLAND_TOOLS") ?? "").trim();
       state.allowAgents = (pick("ALLOW_AGENTS") ?? "1") === "1";
       state.allowPublicShare = (pick("ALLOW_PUBLIC_SHARE") ?? "1") === "1";
+      state.antigravityOfficialAcpOnly = isAntigravityOfficialAcpOnly({
+        LOCALMCP_AGY_OFFICIAL_ACP_ONLY: pick("LOCALMCP_AGY_OFFICIAL_ACP_ONLY"),
+      });
       state.controlPin = String(pick("LOCAL_CONTROL_PIN") ?? "");
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();

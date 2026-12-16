@@ -390,6 +390,7 @@ export class AgentHub {
       providers ||
       createDefaultProviders({
         env: effectiveEnv,
+        config,
         homeDir: this.homeDir,
         acpManager: this.acpManager,
         onApprovalRequired: handleProviderApproval,
@@ -430,6 +431,8 @@ export class AgentHub {
       quotaService ||
       createQuotaService({
         homeDir: this.homeDir,
+        env: effectiveEnv,
+        getEnv: () => this._getEffectiveEnv(),
         getProbes: () => this.probeEngines(),
       });
     this.reconcileStaleTasks({ atStartup: true });
@@ -474,11 +477,15 @@ export class AgentHub {
   }
 
   _getEffectiveEnv() {
+    const base = { ...(this.env || process.env) };
     const cfgEnv = this.config?.state?.defaultModelEnv;
-    if (cfgEnv && typeof cfgEnv === "object" && Object.keys(cfgEnv).length > 0) {
-      return { ...(this.env || {}), ...cfgEnv };
+    if (cfgEnv && typeof cfgEnv === "object") {
+      Object.assign(base, cfgEnv);
     }
-    return this.env || process.env;
+    if (typeof this.config?.state?.antigravityOfficialAcpOnly === "boolean") {
+      base.LOCALMCP_AGY_OFFICIAL_ACP_ONLY = this.config.state.antigravityOfficialAcpOnly ? "1" : "0";
+    }
+    return base;
   }
 
   async close() {

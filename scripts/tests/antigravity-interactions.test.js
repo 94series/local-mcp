@@ -10,7 +10,12 @@ import {
   normalizeAntigravityPresetFromEnum,
   resolveAntigravityPresetToEnum,
 } from "../../src/agents/providers/antigravity-interactions.js";
-import { createAntigravityAdapter } from "../../src/agents/providers/antigravity.js";
+import {
+  createAntigravityAdapter,
+  extractAntigravityPlanModelFromMetadata,
+} from "../../src/agents/providers/antigravity.js";
+import { getEngineModelCatalog } from "../../src/agents/model-catalog.js";
+import { collectAntigravityQuota } from "../../src/ui/engine-quota.js";
 
 test("antigravity permission preset enum mapping round-trips", () => {
   assert.equal(normalizeAntigravityPresetFromEnum("AGENT_PERMISSION_PRESET_REQUEST_REVIEW"), "request_review");
@@ -524,6 +529,351 @@ test("Issue #46(d): Antigravity 2.0 registers project config JSON and filters sy
     const userTurns = (parsed.timeline || []).filter((it) => it.kind === "user");
     assert.equal(userTurns.length, 1);
     assert.equal(userTurns[0].text, "Real user prompt");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity 2.0 pushMessage & steer extract staticConfig.builtinAgent.model when cascadeConfig is null and send user bubble via ConnectRPC", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ag-v2-user-bubble-"));
+  const daemonDir = path.join(tmpHome, ".gemini", "antigravity", "daemon");
+  const brainDir = path.join(tmpHome, ".gemini", "antigravity", "brain");
+  const agSid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.mkdirSync(path.join(brainDir, agSid), { recursive: true });
+  fs.writeFileSync(
+    path.join(daemonDir, "hub_v2.json"),
+    JSON.stringify({ httpPort: 54399, csrfToken: "csrf-v2", pid: process.pid })
+  );
+
+  // Unit-check metadata extractor directly for AG 2.0 (cascadeConfig=null) and legacy formats.
+  const ag2Meta = {
+    response: {
+      conversationMetadata: {
+        metadata: {
+          staticConfig: {
+            cascadeConfig: null,
+            builtinAgent: { model: "MODEL_PLACEHOLDER_M535" },
+          },
+        },
+      },
+    },
+  };
+  assert.equal(extractAntigravityPlanModelFromMetadata(ag2Meta), "MODEL_PLACEHOLDER_M535");
+  assert.equal(
+    extractAntigravityPlanModelFromMetadata({
+      response: {
+        conversationMetadata: {
+          metadata: {
+            staticConfig: {
+              cascadeConfig: { plannerConfig: { planModel: "MODEL_PLACEHOLDER_M530" } },
+            },
+          },
+        },
+      },
+    }),
+    "MODEL_PLACEHOLDER_M530"
+  );
+
+  let rejectConnectSend = false;
+  const rpcCalls = [];
+  const apiCalls = [];
+
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(String(init?.body || "{}"));
+    const method = url.split("/").pop();
+    rpcCalls.push({ method, body });
+    if (method === "GetCascadeTrajectory") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            status: "CASCADE_RUN_STATUS_RUNNING",
+            trajectory: { trajectoryId: "traj-v2", steps: [] },
+          }),
+      };
+    }
+    if (method === "SendUserCascadeMessage") {
+      if (rejectConnectSend) {
+        return { ok: false, status: 503, text: async () => "unavailable" };
+      }
+      return { ok: true, status: 200, text: async () => "{}" };
+    }
+    return { ok: false, status: 404, text: async () => "" };
+  };
+
+  try {
+    const adapter = createAntigravityAdapter({
+      homeDir: tmpHome,
+      brainDir,
+      findLsExe: () => "language_server.exe",
+      findAgyCli: () => "",
+      fetchImpl,
+      resolveLiveHubCatalog: false,
+      execAgentApi: async (_bin, args) => {
+        apiCalls.push(args);
+        assert.ok(!args.includes("--as-user"), "must never pass --as-user");
+        if (args[1] === "get-conversation-metadata") {
+          return { stdout: JSON.stringify(ag2Meta), stderr: "" };
+        }
+        return { stdout: "ok", stderr: "" };
+      },
+    });
+
+    // 1. Default pushMessage (asUser !== false) extracts AG 2.0 builtinAgent.model and calls SendUserCascadeMessage
+    const pushed = await adapter.pushMessage({
+      targetId: agSid,
+      message: "Hello visible user bubble",
+      title: "User Prompt",
+    });
+    assert.equal(pushed.delivered, true);
+    assert.equal(pushed.transport, "agentapi_connectrpc");
+    assert.equal(pushed.asUser, true);
+    assert.equal(pushed.foregroundVisible, true);
+    const sendCall = rpcCalls.find((c) => c.method === "SendUserCascadeMessage");
+    assert.ok(sendCall);
+    assert.equal(sendCall.body.cascadeId, agSid);
+    assert.equal(sendCall.body.items[0].text, "Hello visible user bubble");
+    assert.equal(sendCall.body.cascadeConfig.plannerConfig.planModel, "MODEL_PLACEHOLDER_M535");
+
+    // 2. steer also extracts AG 2.0 builtinAgent.model
+    rpcCalls.length = 0;
+    const steered = await adapter.steer({ targetId: agSid, message: "Adjust plan" });
+    assert.equal(steered.steered, true);
+    assert.equal(steered.transport, "agentapi_connectrpc");
+    const steerSend = rpcCalls.find((c) => c.method === "SendUserCascadeMessage");
+    assert.equal(steerSend?.body?.cascadeConfig?.plannerConfig?.planModel, "MODEL_PLACEHOLDER_M535");
+
+    // 3. asUser: false skips SendUserCascadeMessage and calls plain agentapi send-message directly
+    rpcCalls.length = 0;
+    apiCalls.length = 0;
+    const asAgent = await adapter.pushMessage({
+      targetId: agSid,
+      message: "Internal agent notice",
+      asUser: false,
+    });
+    assert.equal(asAgent.delivered, true);
+    assert.equal(asAgent.transport, "agentapi");
+    assert.equal(asAgent.asUser, false);
+    assert.equal(rpcCalls.length, 0);
+    assert.equal(apiCalls.length, 1);
+    assert.equal(apiCalls[0][1], "send-message");
+    assert.ok(!apiCalls[0].includes("--as-user"));
+
+    // 4. ConnectRPC failure degrades smoothly to plain agentapi send-message (no --as-user)
+    rejectConnectSend = true;
+    apiCalls.length = 0;
+    const degraded = await adapter.pushMessage({
+      targetId: agSid,
+      message: "Fallback after RPC failure",
+    });
+    assert.equal(degraded.delivered, true);
+    assert.equal(degraded.transport, "agentapi");
+    assert.ok(apiCalls.some((a) => a[1] === "send-message" && !a.includes("--as-user")));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("Official agy CLI is preferred for model catalog & quota probing, with hub_*.json fallback and Pure Official ACP Mode isolation", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ag-official-first-"));
+  const daemonDir = path.join(tmpHome, ".gemini", "antigravity", "daemon");
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(daemonDir, "hub_live.json"),
+    JSON.stringify({ httpPort: 54401, csrfToken: "csrf-live", pid: process.pid })
+  );
+
+  try {
+    // --- A. Model catalog: agy models preferred over hub_*.json ---
+    let hubFetchCalls = 0;
+    let agyModelsCalls = 0;
+    const mockFetchHubModels = async () => {
+      hubFetchCalls += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          clientModelConfigs: [
+            { label: "Gemini Hub Fallback (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M599" } },
+          ],
+        }),
+      };
+    };
+
+    const cliFirstCatalog = await getEngineModelCatalog({
+      homeDir: tmpHome,
+      force: true,
+      findAgyBin: () => "mock-agy-cli-1",
+      fetchImpl: mockFetchHubModels,
+      execFileFn: async (_bin, args, opts) => {
+        agyModelsCalls += 1;
+        assert.deepEqual(args, ["models"]);
+        assert.equal(opts.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+        return { stdout: "gemini-4-neon-high\tGemini 4 Neon (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n" };
+      },
+    });
+    assert.equal(agyModelsCalls, 1);
+    assert.equal(hubFetchCalls, 0, "hub_*.json / ConnectRPC must not be called when agy models succeeds");
+    assert.ok(cliFirstCatalog.antigravity.models.some((m) => m.id === "gemini-4-neon-high"));
+
+    // --- B. Model catalog fallback to hub_*.json when agy CLI fails ---
+    const fallbackCatalog = await getEngineModelCatalog({
+      homeDir: tmpHome,
+      force: true,
+      findAgyBin: () => "mock-agy-cli-fail",
+      fetchImpl: mockFetchHubModels,
+      execFileFn: async () => {
+        throw new Error("agy models failed");
+      },
+    });
+    assert.ok(hubFetchCalls >= 1, "should fall back to hub_*.json ConnectRPC when agy CLI fails");
+    assert.ok(fallbackCatalog.antigravity.models.length >= 1);
+
+    // --- C. Model catalog in Pure Official ACP Mode: zero hub_*.json / ConnectRPC even if agy CLI fails ---
+    hubFetchCalls = 0;
+    const acpOnlyCatalog = await getEngineModelCatalog({
+      homeDir: tmpHome,
+      env: { ...process.env, LOCALMCP_AGY_OFFICIAL_ACP_ONLY: "1" },
+      force: true,
+      findAgyBin: () => "mock-agy-cli-fail-acp",
+      fetchImpl: mockFetchHubModels,
+      execFileFn: async () => {
+        throw new Error("agy models unavailable");
+      },
+    });
+    assert.equal(hubFetchCalls, 0, "Pure Official ACP Mode must never call hub ConnectRPC");
+    assert.equal(acpOnlyCatalog.antigravity.models.length, 0);
+
+    // --- D. Quota probing: agy usage --json preferred over hub_*.json ---
+    let quotaHubCalls = 0;
+    let quotaCliCalls = 0;
+    const mockFetchHubQuota = async () => {
+      quotaHubCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            userStatus: {
+              planStatus: { planInfo: { planName: "Pro" } },
+              cascadeModelConfigData: {
+                clientModelConfigs: [
+                  { label: "Gemini 4 Neon", quotaInfo: { remainingFraction: 0.5, resetTime: "2026-12-20T00:00:00Z" } },
+                ],
+              },
+            },
+          }),
+      };
+    };
+
+    const cliQuota = await collectAntigravityQuota({
+      homeDir: tmpHome,
+      agProbe: { hasAgyCli: true, executable: "mock-agy-quota" },
+      fetchFn: mockFetchHubQuota,
+      execFileFn: async (_bin, args, opts) => {
+        quotaCliCalls += 1;
+        assert.deepEqual(args, ["usage", "--json"]);
+        assert.equal(opts.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+        return {
+          stdout: JSON.stringify({
+            command: {
+              data: {
+                groups: [
+                  {
+                    name: "Gemini Models",
+                    buckets: [{ id: "gemini-5h", name: "Five Hour", window: "5h", remaining_fraction: 0.85 }],
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      },
+    });
+    assert.equal(quotaCliCalls, 1);
+    assert.equal(quotaHubCalls, 0, "hub_*.json / ConnectRPC must not be called when agy usage --json succeeds");
+    assert.equal(cliQuota.quotaStatus, "ok");
+    assert.equal(cliQuota.groups[0].buckets[0].remainingPercent, 85);
+
+    // --- E. Quota fallback to hub_*.json when agy usage --json fails ---
+    const hubFallbackQuota = await collectAntigravityQuota({
+      homeDir: tmpHome,
+      agProbe: { hasAgyCli: true, executable: "mock-agy-quota-fail" },
+      fetchFn: mockFetchHubQuota,
+      execFileFn: async () => {
+        throw new Error("agy usage timeout");
+      },
+    });
+    assert.ok(quotaHubCalls >= 1, "should fall back to hub quota when agy usage fails");
+    assert.equal(hubFallbackQuota.quotaStatus, "ok");
+    assert.equal(hubFallbackQuota.groups[0].buckets[0].remainingPercent, 50);
+
+    // --- F. Quota in Pure Official ACP Mode: zero hub_*.json / ConnectRPC ---
+    quotaHubCalls = 0;
+    const acpOnlyQuota = await collectAntigravityQuota({
+      homeDir: tmpHome,
+      env: { ...process.env, LOCALMCP_AGY_OFFICIAL_ACP_ONLY: "1" },
+      agProbe: { hasAgyCli: true, executable: "mock-agy-quota-fail-acp" },
+      fetchFn: mockFetchHubQuota,
+      execFileFn: async () => {
+        throw new Error("agy usage failed");
+      },
+    });
+    assert.equal(quotaHubCalls, 0, "Pure Official ACP Mode must never call hub quota ConnectRPC");
+    assert.equal(acpOnlyQuota.quotaStatus, "unavailable");
+
+    // --- G. Antigravity adapter in Pure Official ACP Mode: zero hub reads, zero ConnectRPC, zero agentapi ---
+    let hubReadCount = 0;
+    let rpcCallCount = 0;
+    let agentApiCallCount = 0;
+    const spawned = [];
+    const acpAdapter = createAntigravityAdapter({
+      homeDir: tmpHome,
+      env: { ...process.env, LOCALMCP_AGY_OFFICIAL_ACP_ONLY: "1" },
+      findLsExe: () => "language_server.exe",
+      findAgyCli: () => "agy.exe",
+      findActiveHub: () => {
+        hubReadCount += 1;
+        return { pid: process.pid, httpPort: 54401, csrfToken: "csrf-live" };
+      },
+      fetchImpl: async () => {
+        rpcCallCount += 1;
+        throw new Error("must not call ConnectRPC");
+      },
+      execAgentApi: async () => {
+        agentApiCallCount += 1;
+        throw new Error("must not call agentapi");
+      },
+      spawnCli: (opts) => {
+        spawned.push(opts);
+        return { pid: 99999 };
+      },
+    });
+
+    const probed = acpAdapter.probe();
+    assert.equal(probed.transport, "acp");
+    assert.equal(probed.available, true);
+    assert.equal(probed.foregroundPush, false);
+    assert.equal(hubReadCount, 0);
+
+    const steerRes = await acpAdapter.steer({
+      targetId: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+      message: "steer test",
+    });
+    assert.equal(steerRes.supported, false);
+    assert.equal(steerRes.reason, "antigravity_official_acp_only");
+
+    const pushRes = await acpAdapter.pushMessage({
+      targetId: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+      message: "acp follow-up",
+    });
+    assert.equal(pushRes.delivered, true);
+    assert.equal(pushRes.transport, "agy_cli");
+    assert.equal(spawned.length, 1);
+    assert.equal(hubReadCount, 0);
+    assert.equal(rpcCallCount, 0);
+    assert.equal(agentApiCallCount, 0);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

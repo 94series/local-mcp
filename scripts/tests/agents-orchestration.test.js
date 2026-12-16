@@ -193,13 +193,13 @@ test("Antigravity existing-session push prefers agentapi, redacts CSRF, and fall
   assert.equal(first.task.remoteStopSupported, false);
   assert.equal(agentApiCalls.length, 1);
   assert.equal(spawnCalls.length, 0);
-  assert.deepEqual(agentApiCalls[0].args.slice(0, 5), [
+  assert.deepEqual(agentApiCalls[0].args.slice(0, 4), [
     "agentapi",
     "send-message",
     "--title=Cross-session check",
-    "--as-user",
     sessionId,
   ]);
+  assert.ok(!agentApiCalls[0].args.includes("--as-user"));
   assert.equal(agentApiCalls[0].env.ANTIGRAVITY_LS_ADDRESS, "127.0.0.1:54321");
   assert.equal(agentApiCalls[0].env.ANTIGRAVITY_CSRF_TOKEN, "secret-csrf-xyz");
   assert.equal(agentApiCalls[0].env.ANTIGRAVITY_CONVERSATION_ID, undefined);
@@ -362,13 +362,12 @@ test("Antigravity existing-session baseline prevents stale old-reply completion 
   assert.equal(poll3.task.result.summary, "Deployed cleanly.");
 });
 
-test("Antigravity dispatch prefers foreground agentapi, supports --as-user downgrade and explicit headless agy CLI", async t => {
+test("Antigravity dispatch prefers foreground agentapi without futile --as-user and supports explicit headless agy CLI", async t => {
   const dir = await temporary(t);
   const newSessionId = randomUUID();
   const existingSessionId = randomUUID();
   const apiCalls = [];
   const spawnCalls = [];
-  let rejectAsUser = false;
 
   const adapter = createAntigravityAdapter({
     findLsExe: () => "language_server_mock",
@@ -377,9 +376,7 @@ test("Antigravity dispatch prefers foreground agentapi, supports --as-user downg
     brainDir: path.join(dir, "brain"),
     execAgentApi: async (_file, args) => {
       apiCalls.push(args);
-      if (rejectAsUser && args.includes("--as-user")) {
-        throw new Error("unknown flag: --as-user");
-      }
+      assert.ok(!args.includes("--as-user"), "external agentapi must never pass sidecar-only --as-user");
       if (args[1] === "new-conversation") {
         return { stdout: `Created conversation ${newSessionId}`, stderr: "" };
       }
@@ -425,23 +422,21 @@ test("Antigravity dispatch prefers foreground agentapi, supports --as-user downg
   assert.equal(headlessCreated.foregroundVisible, false);
   assert.equal(spawnCalls.length, 1);
 
-  // 3. Old language_server rejecting --as-user degrades gracefully to plain send-message.
-  rejectAsUser = true;
-  const downgraded = await hub.notifyOrInbox({
+  // 3. Fallback agentapi send-message calls directly without --as-user in a single call.
+  const beforeCount = apiCalls.length;
+  const directFollowUp = await hub.notifyOrInbox({
     action: "send",
     to_agent: existingSessionId,
-    message: "follow-up with fallback",
+    message: "follow-up without sidecar flag",
     title: "Follow-up",
   });
-  assert.equal(downgraded.delivery, "push");
-  assert.equal(downgraded.transport, "agentapi");
-  assert.equal(downgraded.foregroundVisible, true);
-  const lastTwo = apiCalls.slice(-2);
-  assert.ok(lastTwo[0].includes("--as-user"));
-  assert.ok(!lastTwo[1].includes("--as-user"));
+  assert.equal(directFollowUp.delivery, "push");
+  assert.equal(directFollowUp.transport, "agentapi");
+  assert.equal(directFollowUp.foregroundVisible, true);
+  assert.equal(apiCalls.length - beforeCount, 1);
+  assert.ok(!apiCalls[apiCalls.length - 1].includes("--as-user"));
 
-  // 4. Explicit as_user: false skips --as-user immediately.
-  rejectAsUser = false;
+  // 4. Explicit as_user: false also sends plain agentapi send-message without --as-user.
   const cardOnly = await hub.notifyOrInbox({
     action: "send",
     to_agent: existingSessionId,

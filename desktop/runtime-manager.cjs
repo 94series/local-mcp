@@ -3701,6 +3701,7 @@ class RuntimeManager extends EventEmitter {
       allowLanAccess: true,
       rotateKeyEachSession: false,
       allowPublicShare: seed.ALLOW_PUBLIC_SHARE !== undefined ? seed.ALLOW_PUBLIC_SHARE === "1" : true,
+      antigravityOfficialAcpOnly: seed.LOCALMCP_AGY_OFFICIAL_ACP_ONLY === "1",
       persistedSecretKey: seed.SECRET_KEY?.trim() || this.generateShortSecret(),
       launchCount: 0,
       everConnected: false,
@@ -4059,6 +4060,7 @@ class RuntimeManager extends EventEmitter {
       "allowLanAccess",
       "rotateKeyEachSession",
       "allowPublicShare",
+      "antigravityOfficialAcpOnly",
       "communityPromptDismissed",
       "onboardingDismissed",
       "copySecurityAcked",
@@ -4310,6 +4312,9 @@ class RuntimeManager extends EventEmitter {
     if (rest.allowPublicShare !== undefined) {
       rest.allowPublicShare = Boolean(rest.allowPublicShare);
     }
+    if (rest.antigravityOfficialAcpOnly !== undefined) {
+      rest.antigravityOfficialAcpOnly = Boolean(rest.antigravityOfficialAcpOnly);
+    }
     if (rest.allowLanAccess !== undefined) {
       rest.allowLanAccess = Boolean(rest.allowLanAccess);
     }
@@ -4394,7 +4399,8 @@ class RuntimeManager extends EventEmitter {
         partial.disabledSessionEngines !== undefined ||
         partial.guideSourceMode !== undefined ||
         partial.guideSourceFile !== undefined ||
-        partial.allowPublicShare !== undefined) &&
+        partial.allowPublicShare !== undefined ||
+        partial.antigravityOfficialAcpOnly !== undefined) &&
       this.phase === "connected" &&
       this.sessionPort &&
       this.sessionSecret
@@ -4963,6 +4969,7 @@ class RuntimeManager extends EventEmitter {
         allowLanAccess: this.settings.allowLanAccess !== false,
         rotateKeyEachSession: Boolean(this.settings.rotateKeyEachSession),
         allowPublicShare: this.settings.allowPublicShare !== false,
+        antigravityOfficialAcpOnly: Boolean(this.settings.antigravityOfficialAcpOnly),
         onboardingDismissed: Boolean(this.settings.onboardingDismissed),
         copySecurityAcked: Boolean(this.settings.copySecurityAcked),
         trayLightweightNotified: Boolean(this.settings.trayLightweightNotified),
@@ -5125,6 +5132,7 @@ class RuntimeManager extends EventEmitter {
       `ALLOW_APPLESCRIPT=${p.ALLOW_APPLESCRIPT ? "1" : "0"}`,
       `ALLOW_AGENTS=${p.ALLOW_AGENTS !== false ? "1" : "0"}`,
       `ALLOW_PUBLIC_SHARE=${this.settings.allowPublicShare !== false ? "1" : "0"}`,
+      `LOCALMCP_AGY_OFFICIAL_ACP_ONLY=${this.settings.antigravityOfficialAcpOnly ? "1" : "0"}`,
       ...(this.binDir ? [`LOCAL_MCP_BIN_DIR=${this.binDir}`] : []),
       "",
     ];
@@ -5568,6 +5576,7 @@ class RuntimeManager extends EventEmitter {
       ALLOW_APPLESCRIPT: this.settings.permissions.ALLOW_APPLESCRIPT ? "1" : "0",
       ALLOW_AGENTS: this.settings.permissions.ALLOW_AGENTS !== false ? "1" : "0",
       ALLOW_PUBLIC_SHARE: this.settings.allowPublicShare !== false ? "1" : "0",
+      LOCALMCP_AGY_OFFICIAL_ACP_ONLY: this.settings.antigravityOfficialAcpOnly ? "1" : "0",
       FORCE_COLOR: "0",
     };
     if (useElectronAsNode) {

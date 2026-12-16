@@ -2306,7 +2306,7 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(hubOnly.groups[1].name, "Claude and GPT models");
   assert.equal(hubOnly.groups[1].buckets[0].remainingPercent, 90);
 
-  // 2. With agy CLI installed and succeeding, keeps weekly/5h dual windows and attaches planType from GetUserStatus
+  // 2. With agy CLI installed and succeeding, prefers official agy usage --json (weekly/5h dual windows) without hitting hub ConnectRPC
   const fakeAgy = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
   await writeFile(fakeAgy, "", "utf8");
   const combined = await collectAntigravityQuota({
@@ -2333,7 +2333,6 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
     }),
   });
   assert.equal(combined.quotaStatus, "ok");
-  assert.equal(combined.planType, "Pro");
   assert.equal(combined.groups[0].buckets.length, 2);
   assert.equal(combined.groups[0].buckets[0].window, "weekly");
   assert.equal(combined.groups[0].buckets[1].window, "5h");

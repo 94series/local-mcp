@@ -1806,11 +1806,15 @@ export function createSessionController({
   }
 
   function getEffectiveCatalogEnv() {
+    const base = { ...(env || {}) };
     const cfgEnv = config?.state?.defaultModelEnv;
-    if (cfgEnv && typeof cfgEnv === "object" && Object.keys(cfgEnv).length > 0) {
-      return { ...(env || {}), ...cfgEnv };
+    if (cfgEnv && typeof cfgEnv === "object") {
+      Object.assign(base, cfgEnv);
     }
-    return env;
+    if (typeof config?.state?.antigravityOfficialAcpOnly === "boolean") {
+      base.LOCALMCP_AGY_OFFICIAL_ACP_ONLY = config.state.antigravityOfficialAcpOnly ? "1" : "0";
+    }
+    return base;
   }
 
   function getModelsCatalogSync() {

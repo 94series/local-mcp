@@ -1212,17 +1212,17 @@ test("Antigravity live Hub catalog populates all available models, skips hanging
   const cat = await getEngineModelCatalog({
     homeDir: tmpRoot,
     probes: [{ engine: "antigravity", transport: "agentapi", available: true, installed: true, hasAgyCli: true }],
-    findAgyBin: () => path.join(tmpRoot, "hanging-agy"),
+    findAgyBin: () => path.join(tmpRoot, "failing-agy"),
     execFileFn: async () => {
       agyCliInvoked += 1;
-      throw new Error("should not run hanging agy models when hub already returned models");
+      throw new Error("agy CLI unavailable; fall back to Antigravity Hub");
     },
     hub: fakeHub,
     fetchImpl: fakeFetch,
     force: true,
   });
 
-  assert.equal(agyCliInvoked, 0, "Must skip spawning agy CLI when Antigravity Hub already returned live models");
+  assert.equal(agyCliInvoked, 1, "Must try official agy CLI first and fall back to Antigravity Hub on failure");
   assert.equal(cat.antigravity.modelsIncomplete, false);
   assert.equal(cat.antigravity.defaultModel, "gemini-4-neon-xhigh");
   assert.equal(cat.antigravity.defaultEffort, "xhigh");
