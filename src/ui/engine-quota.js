@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { sanitizeSensitiveText } from "../agents/store.js";
 import { discoverOpenCodeLocations } from "../agents/embedded-runtimes.js";
 import { findActiveAntigravityHub, resolveAntigravityDaemonDir } from "../agents/providers/antigravity-transcript.js";
-import { buildSilentCliEnv } from "../core/config.js";
+import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
 import { isPlaceholderModelName } from "./copy.js";
 import { listAllCodexRolloutFiles } from "./session-index.js";
 
@@ -2070,11 +2070,18 @@ function parseAntigravityModelConfigs(rawConfigs) {
   return groups;
 }
 
+const AGY_USAGE_CACHE_TTL_MS = 60_000;
+const AGY_USAGE_FAILURE_COOLDOWN_MS = 15_000;
+const agyUsageCache = new Map();
+
 export async function collectAntigravityHubQuota({
   homeDir = os.homedir(),
   fetchFn = globalThis.fetch,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  env = process.env,
+  officialAcpOnly = false,
 } = {}) {
+  if (officialAcpOnly || isAntigravityOfficialAcpOnly(env)) return null;
   const hub = findActiveAntigravityHub(resolveAntigravityDaemonDir(homeDir));
   if (!hub || typeof fetchFn !== "function") return null;
   const headers = {
@@ -2142,28 +2149,21 @@ export async function collectAntigravityQuota({
   timeoutMs = DEFAULT_ENGINE_QUOTA_TIMEOUT_MS,
   execFileFn = execFileAsync,
   fetchFn = globalThis.fetch,
+  force = false,
 } = {}) {
+  const officialAcpOnly = isAntigravityOfficialAcpOnly(env);
   const agyBin = resolveAgyBinary(agProbe, homeDir, env);
-  const hasHub = Boolean(findActiveAntigravityHub(resolveAntigravityDaemonDir(homeDir)));
+  const useCliCache = execFileFn === execFileAsync;
 
-  if (!agyBin && !hasHub) {
-    return { quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable", groups: [], error: "" };
-  }
-
-  const hubPromise = hasHub
-    ? collectAntigravityHubQuota({
-        homeDir,
-        fetchFn,
-        timeoutMs: Math.min(2500, Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS)),
-      }).catch(() => null)
-    : Promise.resolve(null);
-
-  const cliBudgetMs = hasHub
-    ? Math.max(200, (Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS) - 180)
-    : Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS;
-
-  const cliPromise = agyBin
-    ? runWithTimeout(
+  let cliRes = null;
+  if (agyBin) {
+    const now = Date.now();
+    const cached = useCliCache ? agyUsageCache.get(agyBin) : null;
+    if (!force && cached && now - cached.at < (cached.ok ? AGY_USAGE_CACHE_TTL_MS : AGY_USAGE_FAILURE_COOLDOWN_MS)) {
+      cliRes = cached.value;
+    } else {
+      const cliBudgetMs = Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS);
+      cliRes = await runWithTimeout(
         () =>
           execFileFn(agyBin, ["usage", "--json"], {
             encoding: "utf8",
@@ -2216,19 +2216,47 @@ export async function collectAntigravityQuota({
             error: sanitizeQuotaText(err?.message || "agy usage failed", 160),
           };
         }
-      })
-    : Promise.resolve(null);
+      });
+      if (useCliCache) {
+        const ok = cliRes?.quotaStatus === "ok" && cliRes.groups.length > 0;
+        agyUsageCache.set(agyBin, { at: now, ok, value: cliRes });
+      }
+    }
+    if (cliRes?.quotaStatus === "ok" && cliRes.groups.length > 0) {
+      return {
+        quotaStatus: "ok",
+        groups: cliRes.groups,
+        error: "",
+      };
+    }
+  }
 
-  const [hubRes, cliRes] = await Promise.all([hubPromise, cliPromise]);
-
-  if (cliRes?.quotaStatus === "ok" && cliRes.groups.length > 0) {
+  if (officialAcpOnly) {
+    if (cliRes) return cliRes;
     return {
-      quotaStatus: "ok",
-      ...(hubRes?.planType ? { planType: hubRes.planType } : {}),
-      groups: cliRes.groups,
+      quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
+      groups: [],
       error: "",
     };
   }
+
+  const hasHub = Boolean(findActiveAntigravityHub(resolveAntigravityDaemonDir(homeDir)));
+  if (!hasHub) {
+    if (cliRes) return cliRes;
+    return {
+      quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
+      groups: [],
+      error: "",
+    };
+  }
+
+  const hubRes = await collectAntigravityHubQuota({
+    homeDir,
+    fetchFn,
+    env,
+    timeoutMs: Math.min(2500, Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS)),
+  }).catch(() => null);
+
   if (hubRes?.quotaStatus === "ok" && hubRes.groups.length > 0) {
     return {
       quotaStatus: "ok",
@@ -3534,6 +3562,7 @@ export function formatCompactEngineQuota(item, { probe = null, generatedAt = "" 
 export function createQuotaService({
   homeDir = os.homedir(),
   env = process.env,
+  getEnv = null,
   fetchFn = globalThis.fetch,
   execFileFn = execFileAsync,
   getProbes = () => [],
@@ -3571,6 +3600,7 @@ export function createQuotaService({
   }
 
   async function collectSnapshot() {
+    const currentEnv = typeof getEnv === "function" ? getEnv() : env;
     const probesRaw = probesProvider() || [];
     const probeMap = new Map(probesRaw.map((p) => [p.engine, p]));
     const usageSummaryMap = usageSummaryProvider ? new Map(usageSummaryProvider()) : new Map();
@@ -3597,7 +3627,7 @@ export function createQuotaService({
               collectAntigravityQuota({
                 agProbe,
                 homeDir,
-                env,
+                env: currentEnv,
                 timeoutMs: perEngineTimeoutMs,
                 execFileFn,
                 fetchFn,

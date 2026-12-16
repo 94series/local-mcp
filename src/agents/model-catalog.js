@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { buildSilentCliEnv } from "../core/config.js";
+import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
 import { discoverOpenCodeLocations, resolveUserPath } from "./embedded-runtimes.js";
 import { isPidAlive } from "./process-utils.js";
 import { findExecutable } from "./providers/bin-resolve.js";
@@ -927,8 +927,11 @@ export function parseAntigravityHubCatalogPayload(raw) {
 
 export async function fetchAgyHubModelConfigsCached(
   homeDir,
-  { force = false, timeoutMs = 1500, hub: hubOverride = null, fetchImpl = null } = {}
+  { force = false, timeoutMs = 1500, hub: hubOverride = null, fetchImpl = null, env = process.env, officialAcpOnly = false } = {}
 ) {
+  if (officialAcpOnly || isAntigravityOfficialAcpOnly(env)) {
+    return null;
+  }
   const cacheKey = String(homeDir || os.homedir());
   const now = Date.now();
   const cached = agyHubConfigsCache.get(cacheKey);
@@ -1043,10 +1046,10 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfig
     addUniqueModel(models, seen, m);
   };
   const hubModels = Array.isArray(hubConfigs?.models) ? hubConfigs.models : [];
-  for (const m of hubModels) {
+  for (const m of agyCliModels) {
     pushAgModel(m);
   }
-  for (const m of agyCliModels) {
+  for (const m of hubModels) {
     pushAgModel(m);
   }
   const sortedModels = sortAntigravityModels(models, hubConfigs?.familyEfforts || null);
@@ -1670,28 +1673,40 @@ function mergeAcpSessionOptions(catalogByEngine, acpManager) {
   }
 }
 
-function resolveLocalAgyBin(homeDir, agyProbe) {
+function resolveLocalAgyBin(homeDir, agyProbe, env = process.env, allowUnprobedDiscovery = false) {
+  if (agyProbe?.hasAgyCli === false) {
+    return "";
+  }
   if (agyProbe?.hasAgyCli && /agy/i.test(agyProbe?.executable || "")) {
     return agyProbe.executable;
   }
-  if (agyProbe?.hasAgyCli) {
+  if (agyProbe?.hasAgyCli || allowUnprobedDiscovery) {
+    const envBin = String(env?.AGY_BIN || "").trim();
+    if (envBin && existsSync(envBin)) return envBin;
+    const localAppData =
+      homeDir === os.homedir()
+        ? env?.LOCALAPPDATA || process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local")
+        : path.join(homeDir, "AppData", "Local");
     const localAgy =
       process.platform === "win32"
-        ? path.join(process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"), "agy", "bin", "agy.exe")
+        ? path.join(localAppData, "agy", "bin", "agy.exe")
         : path.join(homeDir, ".local", "bin", "agy");
     if (existsSync(localAgy)) return localAgy;
-    const found = findExecutable(["agy"], [process.env.AGY_BIN || ""]);
-    if (found) return found;
+    if (agyProbe?.hasAgyCli || allowUnprobedDiscovery) {
+      const found = findExecutable(["agy"], [envBin]);
+      if (found) return found;
+    }
   }
   return "";
 }
 
 export function getEngineModelCatalogSync({ homeDir = os.homedir(), env = process.env, probes = [], acpManager = null, agyBin: agyBinOverride = "" } = {}) {
+  const officialAcpOnly = isAntigravityOfficialAcpOnly(env);
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
-  const agyBin = agyBinOverride || resolveLocalAgyBin(homeDir, agyProbe);
+  const agyBin = agyBinOverride || resolveLocalAgyBin(homeDir, agyProbe, env, officialAcpOnly);
   const cachedAgyModels = agyBin ? agyModelsCache.get(agyBin)?.models || [] : [];
-  const cachedHubConfigs = agyHubConfigsCache.get(String(homeDir || os.homedir()))?.data || null;
+  const cachedHubConfigs = officialAcpOnly ? null : agyHubConfigsCache.get(String(homeDir || os.homedir()))?.data || null;
 
   const catalog = {
     codex: discoverCodexCatalog(homeDir, env),
@@ -1822,21 +1837,27 @@ export async function getEngineModelCatalog({
   hub = null,
   fetchImpl = null,
 } = {}) {
+  const officialAcpOnly = isAntigravityOfficialAcpOnly(env);
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
   let agyBin = typeof findAgyBin === "function" ? findAgyBin() : "";
   if (!agyBin) {
-    agyBin = resolveLocalAgyBin(homeDir, agyProbe);
+    const allowUnprobedDiscovery = officialAcpOnly || (!agyProbe && !hub && !fetchImpl);
+    agyBin = resolveLocalAgyBin(homeDir, agyProbe, env, allowUnprobedDiscovery);
   }
 
-  const hubConfigs = await fetchAgyHubModelConfigsCached(homeDir, {
-    force,
-    ...(hub ? { hub } : {}),
-    ...(fetchImpl ? { fetchImpl } : {}),
-  });
-  const hasHubModels = Array.isArray(hubConfigs?.models) && hubConfigs.models.length > 0;
-  if (agyBin && !hasHubModels) {
-    await fetchAgyModelsCached(agyBin, { force, env, execFileFn });
+  let cliModels = [];
+  if (agyBin) {
+    cliModels = await fetchAgyModelsCached(agyBin, { force, env, execFileFn });
+  }
+  const hasCliModels = Array.isArray(cliModels) && cliModels.length > 0;
+  if (!officialAcpOnly && !hasCliModels) {
+    await fetchAgyHubModelConfigsCached(homeDir, {
+      force,
+      env,
+      ...(hub ? { hub } : {}),
+      ...(fetchImpl ? { fetchImpl } : {}),
+    });
   }
 
   return getEngineModelCatalogSync({ homeDir, env, probes, acpManager, agyBin });
