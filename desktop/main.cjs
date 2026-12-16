@@ -2445,7 +2445,7 @@ class McpDesktopApplication {
       isSmokeTest: IS_SMOKE_TEST,
       isMultiInstance: Boolean(MULTI_INSTANCE_ARGS.explicitMulti),
     });
-    if (IS_DEV_REPO) {
+    if (!IS_SMOKE_TEST) {
       this.watchRendererFiles();
     }
     try {
@@ -2897,7 +2897,7 @@ class McpDesktopApplication {
         contextIsolation: true,
         nodeIntegration: false,
         spellcheck: false,
-        webgl: false,
+        webgl: true,
         enableWebSQL: false,
         backgroundThrottling: true,
         v8CacheOptions: "bypassHeatCheck",

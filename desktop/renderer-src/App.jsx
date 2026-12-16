@@ -58,6 +58,7 @@ import {
 } from "../../src/ui/public/protocol-paste.js";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
+import { StageOpticalBackdrop } from "./components/StageOpticalBackdrop.jsx";
 import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
 import {
   clearAllViewCaches,
@@ -359,53 +360,70 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
     };
 
     let perfPaused = document.documentElement.classList.contains("perf-paused");
+    let perfUnfocused = document.documentElement.classList.contains("perf-unfocused");
 
     const start = () => {
       if (active && rafId) return;
-      if (document.hidden || perfPaused) return;
+      if (document.hidden || perfPaused || perfUnfocused) return;
       active = true;
       lastFrameTs = 0;
       rafId = requestAnimationFrame(tick);
     };
 
-    const stop = () => {
+    const stop = (keepEcoDot = false) => {
       active = false;
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
       lastFrameTs = 0;
-      renderIdle();
+      if (!keepEcoDot) renderIdle();
     };
 
-    const onFocus = () => {
-      if (!document.hidden && !perfPaused) start();
-    };
-    const onBlur = () => {
-      stop();
-    };
     const onVisibility = () => {
-      if (document.hidden || perfPaused) stop();
+      if (document.hidden || perfPaused) stop(false);
+      else if (perfUnfocused) stop(true);
       else start();
     };
     const onPerfPause = (e) => {
-      perfPaused = Boolean(e?.detail?.paused);
-      if (perfPaused) stop();
-      else start();
+      const nextPaused = Boolean(e?.detail?.paused);
+      const nextUnfocused = Boolean(e?.detail?.unfocused);
+      const resumingFocused = !nextPaused && !nextUnfocused && (perfPaused || perfUnfocused);
+      perfPaused = nextPaused;
+      perfUnfocused = nextUnfocused;
+      if (perfPaused) {
+        stop(false);
+      } else if (perfUnfocused) {
+        stop(true);
+        if (dotRef.current) dotRef.current.dataset.level = "eco";
+      } else {
+        if (resumingFocused) resetSamples();
+        start();
+      }
+    };
+    const onOpticalFps = (e) => {
+      if (!perfUnfocused || perfPaused || document.hidden) return;
+      const d = e?.detail;
+      if (!d || typeof d.fps !== "number") return;
+      if (textRef.current) {
+        textRef.current.textContent = `${d.fps} FPS · ECO · ${Number(d.ms || 33.3).toFixed(1)}ms`;
+      }
+      if (dotRef.current) {
+        dotRef.current.dataset.level = "eco";
+      }
     };
 
-    if (!document.hidden && !perfPaused) start();
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onBlur);
+    if (!document.hidden && !perfPaused && !perfUnfocused) start();
+    else if (perfUnfocused && dotRef.current) dotRef.current.dataset.level = "eco";
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("localmcp:perf-pause", onPerfPause);
+    window.addEventListener("localmcp:optical-fps", onOpticalFps);
     return () => {
       stop();
       resetFnRef.current = null;
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("localmcp:perf-pause", onPerfPause);
+      window.removeEventListener("localmcp:optical-fps", onOpticalFps);
     };
   }, []);
 
@@ -2195,6 +2213,7 @@ export default function App() {
   const crosshairXRef = useRef(null);
   const crosshairYRef = useRef(null);
   const coreFrameRef = useRef(null);
+  const connectPanelRef = useRef(null);
   const gimbalRef = useRef(null);
   const caliperRef = useRef(null);
   const vernierRef = useRef(null);
@@ -2204,6 +2223,9 @@ export default function App() {
   const signalRingRef = useRef(null);
   const perfPausedRef = useRef(false);
   const perfLiteRef = useRef(false);
+  const viewRef = useRef(view);
+  const applyPauseRef = useRef(null);
+  viewRef.current = view;
   const lastSignalKickRef = useRef(0);
   const [recentSignal, setRecentSignal] = useState(null);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -2232,24 +2254,30 @@ export default function App() {
     let winVisible = typeof document !== "undefined" ? !document.hidden : true;
     let winDragging = false;
     let lastPaused = null;
+    let lastUnfocused = null;
     let lastVisible = null;
 
     const applyPause = () => {
       const visible = winVisible && !document.hidden;
-      const paused = !winFocused || !visible || winDragging;
-      perfPausedRef.current = paused;
+      const isConnect = viewRef.current === "connect";
+      const unfocused = visible && !winFocused && !winDragging && isConnect;
+      const paused = !visible || winDragging || (!winFocused && !isConnect);
+      perfPausedRef.current = paused || unfocused;
       document.documentElement.classList.toggle("perf-paused", paused);
+      document.documentElement.classList.toggle("perf-unfocused", unfocused);
       document.documentElement.classList.toggle("perf-hidden", !visible);
-      if (paused !== lastPaused || visible !== lastVisible) {
+      if (paused !== lastPaused || unfocused !== lastUnfocused || visible !== lastVisible) {
         lastPaused = paused;
+        lastUnfocused = unfocused;
         lastVisible = visible;
         window.dispatchEvent(
           new CustomEvent("localmcp:perf-pause", {
-            detail: { paused, visible, focused: winFocused, dragging: winDragging },
+            detail: { paused, unfocused, visible, focused: winFocused, dragging: winDragging, isConnect },
           })
         );
       }
     };
+    applyPauseRef.current = applyPause;
 
     const onFocus = () => {
       winFocused = true;
@@ -2279,12 +2307,17 @@ export default function App() {
     window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      applyPauseRef.current = null;
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       offActivity?.();
     };
   }, []);
+
+  useEffect(() => {
+    applyPauseRef.current?.();
+  }, [view]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -2339,6 +2372,19 @@ export default function App() {
 
     let curDeg = -45;
     let targetDeg = -45;
+    let orbitSpeed = 0;
+    let orbitIntervalMs = 0;
+    let lastOrbitDrawMs = 0;
+    const reducedMotionMq =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let isHardPaused = document.documentElement.classList.contains("perf-paused") || document.hidden;
+    let isUnfocusedOrbit = document.documentElement.classList.contains("perf-unfocused") && !isHardPaused;
+    if (isUnfocusedOrbit) {
+      orbitSpeed = 18;
+      orbitIntervalMs = 30;
+    }
 
     let frameHovered = false;
     let discHovered = false;
@@ -2417,13 +2463,46 @@ export default function App() {
 
     const step = (now) => {
       rafId = 0;
-      if (perfPausedRef.current || perfLiteRef.current) {
+      if (isHardPaused || perfLiteRef.current) {
         lastFrameTs = 0;
+        return;
+      }
+
+      const orbitWanted = isUnfocusedOrbit && !reducedMotionMq?.matches;
+      if (orbitWanted) {
+        const rawDt = lastFrameTs > 0 ? Math.min(0.1, Math.max(0.001, (now - lastFrameTs) / 1000)) : 1 / 60;
+        orbitIntervalMs += (30 - orbitIntervalMs) * (1 - Math.exp(-2.1 * rawDt));
+        if (lastOrbitDrawMs > 0 && now - lastOrbitDrawMs < orbitIntervalMs) {
+          lastFrameTs = now;
+          rafId = requestAnimationFrame(step);
+          return;
+        }
+        const orbitDt = lastOrbitDrawMs > 0 ? Math.min(0.1, Math.max(0.001, (now - lastOrbitDrawMs) / 1000)) : rawDt;
+        lastOrbitDrawMs = now;
+        lastFrameTs = now;
+        orbitSpeed += (18 - orbitSpeed) * (1 - Math.exp(-3.0 * orbitDt));
+        curDeg += orbitSpeed * orbitDt;
+        targetDeg = curDeg;
+        if (gimbalRef.current) {
+          gimbalRef.current.style.transform = `rotate(${curDeg.toFixed(2)}deg)`;
+        }
+        rafId = requestAnimationFrame(step);
         return;
       }
 
       const dt = lastFrameTs > 0 ? Math.min(0.05, Math.max(0.001, (now - lastFrameTs) / 1000)) : 1 / 60;
       lastFrameTs = now;
+      orbitIntervalMs = 0;
+      lastOrbitDrawMs = 0;
+
+      if (orbitSpeed > 0.05) {
+        orbitSpeed *= Math.exp(-8.5 * dt);
+        if (!pointerInside) {
+          curDeg += orbitSpeed * dt;
+          targetDeg = curDeg;
+        }
+        if (orbitSpeed <= 0.05) orbitSpeed = 0;
+      }
 
       const alphaPos = 1 - Math.exp(-28 * dt);
       const alphaAngle = 1 - Math.exp(-16 * dt);
@@ -2442,6 +2521,7 @@ export default function App() {
       curPress += (targetPress - curPress) * alphaPress;
 
       const settled =
+        orbitSpeed === 0 &&
         Math.abs(targetX - curX) < 0.05 &&
         Math.abs(targetY - curY) < 0.05 &&
         Math.abs(targetDeg - curDeg) < 0.02 &&
@@ -2474,7 +2554,7 @@ export default function App() {
     };
 
     const ensureLoop = () => {
-      if (!rafId && !perfPausedRef.current && !perfLiteRef.current) {
+      if (!rafId && !isHardPaused && !perfLiteRef.current) {
         rafId = requestAnimationFrame(step);
       }
     };
@@ -2565,12 +2645,12 @@ export default function App() {
     };
 
     const onPerfPause = (e) => {
-      if (e?.detail?.paused) {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-        lastFrameTs = 0;
+      const nextPaused = Boolean(e?.detail?.paused);
+      const nextUnfocused = Boolean(e?.detail?.unfocused) && !nextPaused;
+      const enteringOrbit = nextUnfocused && !isUnfocusedOrbit;
+      isHardPaused = nextPaused;
+      isUnfocusedOrbit = nextUnfocused;
+      if (isHardPaused || isUnfocusedOrbit) {
         pointerInside = false;
         frameHovered = false;
         discHovered = false;
@@ -2583,7 +2663,31 @@ export default function App() {
         coreFrameRef.current?.classList.remove("is-dial-hovered");
         applyVisuals();
       }
+      if (isHardPaused) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        lastFrameTs = 0;
+        lastOrbitDrawMs = 0;
+        orbitSpeed = 0;
+        orbitIntervalMs = 0;
+      } else if (isUnfocusedOrbit) {
+        if (enteringOrbit) {
+          lastFrameTs = 0;
+          lastOrbitDrawMs = 0;
+          orbitIntervalMs = 0;
+          targetDeg = curDeg;
+        }
+        ensureLoop();
+      } else if (orbitSpeed > 0) {
+        ensureLoop();
+      }
     };
+
+    if (isUnfocusedOrbit && !reducedMotionMq?.matches) {
+      ensureLoop();
+    }
 
     el.addEventListener("mousemove", onMove, { passive: true });
     el.addEventListener("mouseleave", onLeave, { passive: true });
@@ -2891,26 +2995,36 @@ export default function App() {
           toolName
         );
       const kind = isErr ? "error" : isAgent ? "agent" : isWrite ? "write" : "read";
+      const signalColor =
+        kind === "error"
+          ? "#e55353"
+          : kind === "agent"
+          ? "#a78bfa"
+          : kind === "write"
+          ? "#fba648"
+          : "#3fb984";
       const now = performance.now();
-      if (now - lastSignalKickRef.current >= 420 && !perfPausedRef.current && !perfLiteRef.current) {
+      if (now - lastSignalKickRef.current >= 260 && !perfLiteRef.current) {
         lastSignalKickRef.current = now;
+        // Dispatch GPU optical wave through the fluted-glass backdrop even on side-monitor unfocused windows
+        window.dispatchEvent(
+          new CustomEvent("localmcp:optical-pulse", {
+            detail: { kind, color: signalColor, tool: toolName },
+          })
+        );
+        const frameEl = coreFrameRef.current;
+        if (frameEl) {
+          frameEl.style.setProperty("--hg-signal-color", signalColor);
+        }
         const ringEl = signalRingRef.current;
-        if (ringEl) {
-          const color =
-            kind === "error"
-              ? "#e55353"
-              : kind === "agent"
-              ? "#a78bfa"
-              : kind === "write"
-              ? "#fba648"
-              : "#3fb984";
-          ringEl.style.setProperty("--hg-signal-color", color);
+        if (ringEl && !perfPausedRef.current) {
+          ringEl.style.setProperty("--hg-signal-color", signalColor);
           ringEl.classList.remove("is-firing");
           void ringEl.offsetWidth;
           ringEl.classList.add("is-firing");
         }
       }
-      setRecentSignal({ tool: toolName, kind, id: Date.now() });
+      setRecentSignal({ tool: toolName, kind, color: signalColor, id: Date.now() });
       if (recentSignalTimerRef.current) clearTimeout(recentSignalTimerRef.current);
       recentSignalTimerRef.current = setTimeout(() => {
         setRecentSignal(null);
@@ -3608,6 +3722,8 @@ export default function App() {
   const isWatchdogSyncing = state.phase === "connected" && watchdogFailures >= 2;
   const isSyncingState =
     isWatchdogSyncing || state.phase === "connecting" || state.phase === "disconnecting";
+  const showOptics = !liteEffective;
+  const isConnectView = view === "connect";
 
   const coreFrameClass =
     isSyncingState
@@ -3682,8 +3798,23 @@ export default function App() {
     .filter((l) => l.trim()).length;
 
   return (
-    <div className="flex h-full flex-col bg-background text-foreground">
-      <div className="flex min-h-0 flex-1">
+    <div
+      className={cn(
+        "relative flex h-full flex-col bg-background text-foreground",
+        showOptics && "is-shell-optical"
+      )}
+    >
+      {showOptics && (
+        <StageOpticalBackdrop
+          dialRef={coreFrameRef}
+          panelRef={connectPanelRef}
+          isDark={isDark}
+          connected={state.phase === "connected"}
+          subtle={!isConnectView}
+          energy={isSyncingState ? 1 : state.phase === "connected" ? 0.72 : 0.36}
+        />
+      )}
+      <div className="relative z-10 flex min-h-0 flex-1">
         <aside
           className="hg-rail flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-border"
           aria-label={dCopy.nav.ariaLabel}
@@ -3903,7 +4034,11 @@ export default function App() {
 
         <main
           ref={stageRef}
-          className="hg-stage relative flex min-w-0 flex-1 flex-col overflow-hidden"
+          className={cn(
+            "hg-stage relative flex min-w-0 flex-1 flex-col overflow-hidden",
+            showOptics && "is-optical-stage",
+            showOptics && isConnectView && "is-connect-optical"
+          )}
         >
           <span ref={crosshairXRef} className="hg-crosshair-x" aria-hidden="true" />
           <span ref={crosshairYRef} className="hg-crosshair-y" aria-hidden="true" />
@@ -3915,7 +4050,11 @@ export default function App() {
                 className="hg-view-enter hg-connect-stage relative z-10 flex h-full min-h-0 items-center justify-center"
               >
                   <div className="flex flex-col items-center">
-                    <div ref={coreFrameRef} className={coreFrameClass}>
+                    <div
+                      ref={coreFrameRef}
+                      className={cn(coreFrameClass, recentSignal && "is-signal-live")}
+                      data-signal-kind={recentSignal?.kind || undefined}
+                    >
                       <span className="hg-ripple-stage" aria-hidden="true">
                         <span className="hg-ripple-ring" />
                         <span className="hg-ripple-ring" />
@@ -4076,7 +4215,7 @@ export default function App() {
                               setLogSource("audit");
                               setView("logs");
                             }}
-                            className="hg-view-enter inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card px-3 py-1 text-[13px] text-foreground shadow-xs transition-colors hover:border-foreground/40"
+                            className="hg-signal-badge hg-view-enter inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card px-3 py-1 text-[13px] text-foreground shadow-xs transition-colors hover:border-foreground/40"
                           >
                             <span
                               className={`size-2 shrink-0 rounded-full ${
@@ -4098,7 +4237,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
+                  <div ref={connectPanelRef} className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
                     <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-[var(--hg-connect-pad-x)]">
                       <div className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
                         <span className="shrink-0 font-mono text-[13px] text-muted-foreground">01 //</span>
