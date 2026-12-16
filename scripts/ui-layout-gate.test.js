@@ -471,9 +471,10 @@ with sync_playwright() as p:
     assert page.evaluate("() => !document.getElementById('rtt-popover') && document.getElementById('timeline-region') === window.__tlBeforeRttToggle"), "Closing RTT popover must remove it in place without replacing #timeline-region"
 
     page.click('.topbar-actions [data-action="open-create"]')
-    page.wait_for_selector(".modal-card", timeout=5000)
-    inspect_common(page, "modal-open-create-1440x900")
-    page.click('.modal-head [data-action="close-modals"]')
+    page.wait_for_selector(".draft-session-stage", timeout=5000)
+    page.wait_for_selector('#composer-form [data-combo="draft-engine"]', timeout=5000)
+    inspect_common(page, "draft-open-create-1440x900")
+    page.click('.session-item[data-action="select-session"]')
     page.wait_for_timeout(80)
 
     page.click('#desktop-left-rail [data-mobile-tab="me"]')
@@ -492,10 +493,8 @@ with sync_playwright() as p:
     page.goto(session_url, wait_until="networkidle")
     page.wait_for_selector('#detail-header-region [data-action="open-create"]', timeout=10000)
     page.click('#detail-header-region [data-action="open-create"]')
-    page.wait_for_selector(".modal-card", timeout=5000)
-    inspect_common(page, "modal-open-create-375x812")
-    page.click('.modal-head [data-action="close-modals"]')
-    page.wait_for_timeout(80)
+    page.wait_for_selector(".draft-session-stage", timeout=5000)
+    inspect_common(page, "draft-open-create-375x812")
     page.click('#detail-header-region [data-action="back-list"]')
     mob_list_state = page.evaluate("""() => {
         const brand = document.querySelector('.brand-title');
@@ -894,16 +893,25 @@ with sync_playwright() as p:
     page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
     assert page.evaluate("() => !document.getElementById('rtt-popover') && document.getElementById('timeline-region') === window.__tlBeforeRttShift"), "RTT popover close must not replace #timeline-region"
 
-    # 2e. Create modal locked box across engine/model combobox switches
+    # 2e. Inline draft session composer locked box across bottom engine/model combobox switches
     page.click('.topbar-actions [data-action="open-create"]')
-    page.wait_for_selector('.create-modal-card', timeout=5000)
-    cm_0 = page.locator('.create-modal-card').bounding_box()
-    if page.locator('[data-combo="create-model"]').count() > 0:
-        page.click('[data-combo="create-model"]')
+    page.wait_for_selector('.draft-session-stage', timeout=5000)
+    cm_0 = page.locator('#composer-form').bounding_box()
+    if page.locator('[data-combo="draft-engine"]').count() > 0:
+        page.click('[data-combo="draft-engine"]')
         page.wait_for_timeout(60)
-        cm_1 = page.locator('.create-modal-card').bounding_box()
-        assert_box_same(cm_0, cm_1, "web-create-modal-combo-toggle")
-    page.click('.modal-head [data-action="close-modals"]')
+        cm_1 = page.locator('#composer-form').bounding_box()
+        assert_box_same(cm_0, cm_1, "web-draft-composer-engine-toggle")
+        page.click('[data-combo="draft-engine"]')
+        page.wait_for_timeout(40)
+    if page.locator('[data-combo="composer-model"]').count() > 0:
+        page.click('[data-combo="composer-model"]')
+        page.wait_for_timeout(60)
+        cm_2 = page.locator('#composer-form').bounding_box()
+        assert_box_same(cm_0, cm_2, "web-draft-composer-model-toggle")
+        page.click('[data-combo="composer-model"]')
+        page.wait_for_timeout(40)
+    page.click('.session-item[data-action="select-session"]')
 
     # 2f. Perms modal locked height & lang/theme segmented tabs zero jump (launched from Me settings panel)
     page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="me"]')

@@ -760,40 +760,61 @@ with sync_playwright() as p:
         document.documentElement.style.setProperty('--ime-bottom', '0px');
     }""")
 
-    # 1. Normal portrait 390x844: open [ NEW // SESSION ] via mobile quick-add -> footer intact before & after multiline input
+    def assert_draft_composer_visible(page, vw, vh, label):
+        diag = page.evaluate("""({ vw, vh }) => {
+            const form = document.getElementById('composer-form');
+            const ta = document.getElementById('composer-input');
+            const sendBtn = form?.querySelector('button[type="submit"]');
+            const engBtn = form?.querySelector('[data-combo="draft-engine"]');
+            const rForm = form?.getBoundingClientRect();
+            const rTa = ta?.getBoundingClientRect();
+            const rSend = sendBtn?.getBoundingClientRect();
+            const hitSend = rSend ? document.elementFromPoint(rSend.left + rSend.width / 2, rSend.top + rSend.height / 2) : null;
+            return {
+                scrollY: window.scrollY,
+                overflowX: document.documentElement.scrollWidth - window.innerWidth,
+                form: rForm ? { top: rForm.top, bottom: rForm.bottom, height: rForm.height } : null,
+                ta: rTa ? { top: rTa.top, bottom: rTa.bottom, height: rTa.height, clientHeight: ta.clientHeight, scrollHeight: ta.scrollHeight } : null,
+                send: rSend ? { top: rSend.top, bottom: rSend.bottom, height: rSend.height } : null,
+                sendClickable: Boolean(sendBtn && hitSend && (hitSend === sendBtn || sendBtn.contains(hitSend))),
+                hasEngineBtn: Boolean(engBtn),
+            };
+        }""", {"vw": vw, "vh": vh})
+        assert diag["scrollY"] == 0, f"{label}: outer scrollY != 0: {diag}"
+        assert diag["overflowX"] <= 1, f"{label}: horizontal overflow: {diag}"
+        assert diag["form"] and diag["ta"] and diag["send"], f"{label}: missing draft composer parts: {diag}"
+        assert diag["hasEngineBtn"], f"{label}: missing bottom draft-engine picker: {diag}"
+        assert diag["form"]["bottom"] <= vh + 1, f"{label}: draft composer clipped out of viewport {vw}x{vh}: {diag}"
+        assert diag["send"]["top"] >= 0 and diag["send"]["bottom"] <= vh + 1, f"{label}: send btn out of viewport: {diag}"
+        assert diag["sendClickable"], f"{label}: send btn not hit-test clickable: {diag}"
+        return diag
+
+    # 1. Normal portrait 390x844: open inline Draft New Session via mobile quick-add -> enters chat view directly (no modal!)
     page.click('[data-action="toggle-mobile-quick-add"]')
     page.wait_for_selector('.mobile-quick-add-popover [data-action="open-create"]', timeout=5000)
     page.click('.mobile-quick-add-popover [data-action="open-create"]')
-    page.wait_for_selector('#create-session-form', timeout=5000)
-    d_open_844 = assert_modal_footer_visible(page, 390, 844, "create-open-390x844")
-    assert d_open_844["ta"]["paddingTop"] >= 9 and d_open_844["ta"]["lineHeight"] >= 22, f"Textarea padding/line-height too tight: {d_open_844['ta']}"
+    page.wait_for_selector('.draft-session-stage', timeout=5000)
+    page.wait_for_selector('#composer-input', timeout=5000)
+    assert page.locator('#create-session-form').count() == 0, "open-create must enter inline draft chat instead of modal"
+    assert_draft_composer_visible(page, 390, 844, "draft-open-390x844")
 
-    page.focus('#create-prompt')
-    page.fill('#create-prompt', 'Single line prompt')
-    page.wait_for_timeout(80)
-    d_single_844 = page.evaluate("() => { const ta = document.getElementById('create-prompt'); return { scrollTop: ta.scrollTop, clientH: ta.clientHeight, scrollH: ta.scrollHeight }; }")
-    assert d_single_844["scrollTop"] == 0 and d_single_844["scrollH"] <= d_single_844["clientH"] + 1, f"Single line textarea should not clip or scroll: {d_single_844}"
-
-    page.fill('#create-prompt', MULTILINE_PROMPT)
+    page.focus('#composer-input')
+    page.fill('#composer-input', MULTILINE_PROMPT)
     page.wait_for_timeout(120)
-    d_multi_844 = assert_modal_footer_visible(page, 390, 844, "create-multiline-390x844")
-    assert d_multi_844["ta"]["scrollHeight"] > d_multi_844["ta"]["clientHeight"], f"Multiline textarea should cap height & scroll internally: {d_multi_844['ta']}"
-    assert d_multi_844["ta"]["height"] <= d_multi_844["ta"]["maxHeight"] + 2, f"Textarea exceeded maxHeight cap: {d_multi_844['ta']}"
+    assert_draft_composer_visible(page, 390, 844, "draft-multiline-390x844")
 
-    # 2. Simulate soft keyboard opening: viewport compressed to 390x480 + nativeImeOpen=1 -> footer STILL 100% visible & clickable
+    # 2. Simulate soft keyboard opening: viewport compressed to 390x480 + nativeImeOpen=1 -> draft composer & send stay clickable
     page.set_viewport_size({"width": 390, "height": 480})
     page.evaluate("""() => {
         document.documentElement.dataset.nativeImeOpen = '1';
         document.documentElement.style.setProperty('--ime-bottom', '364px');
         window.dispatchEvent(new CustomEvent('localmcp:insets-changed', { detail: { imeBottom: 364 } }));
     }""")
-    page.focus('#create-prompt')
-    page.wait_for_timeout(280)
-    d_kbd_480 = assert_modal_footer_visible(page, 390, 480, "create-keyboard-390x480")
-    assert d_kbd_480["ta"]["height"] <= 120, f"Keyboard-compressed textarea should stay compact <=120px: {d_kbd_480['ta']}"
-    assert d_kbd_480["ta"]["scrollHeight"] > d_kbd_480["ta"]["clientHeight"], f"Compressed textarea should keep independent scroll: {d_kbd_480['ta']}"
+    page.focus('#composer-input')
+    page.wait_for_timeout(240)
+    assert_draft_composer_visible(page, 390, 480, "draft-keyboard-390x480")
 
-    # 3. Simulate keyboard dismissal while textarea remains focused -> viewport rebounds cleanly to 390x844
+    # 3. Simulate keyboard dismissal -> viewport rebounds cleanly to 390x844
     page.set_viewport_size({"width": 390, "height": 844})
     page.evaluate("""() => {
         document.documentElement.dataset.nativeImeOpen = '0';
@@ -806,9 +827,11 @@ with sync_playwright() as p:
         appVh: document.documentElement.style.getPropertyValue('--app-vh'),
     })""")
     assert not rebound_state["kbdClass"], f"is-mobile-keyboard-open should clear when IME closes: {rebound_state}"
-    assert_modal_footer_visible(page, 390, 844, "create-rebound-390x844")
+    assert_draft_composer_visible(page, 390, 844, "draft-rebound-390x844")
 
-    # 4. Also verify nested Create Project modal (#create-project-form) under 390x480 compressed viewport
+    # 4. Also verify nested Create Project modal (#create-project-form) opened from draft project selector under 390x480 IME
+    page.click('[data-combo="draft-project"]')
+    page.wait_for_selector('[data-action="open-project-modal"]', timeout=5000)
     page.set_viewport_size({"width": 390, "height": 480})
     page.click('[data-action="open-project-modal"]')
     page.wait_for_selector('#create-project-form', timeout=5000)
@@ -823,19 +846,15 @@ with sync_playwright() as p:
     page.click('.modal-foot [data-action="close-modals"]')
     page.wait_for_timeout(120)
 
-    # 5. Re-open Create Session under 390x480, fill multiline prompt, and actually click submit -> session creates cleanly!
-    page.click('[data-action="toggle-mobile-quick-add"]')
-    page.wait_for_selector('.mobile-quick-add-popover [data-action="open-create"]', timeout=5000)
-    page.click('.mobile-quick-add-popover [data-action="open-create"]')
-    page.wait_for_selector('#create-session-form', timeout=5000)
-    page.focus('#create-prompt')
-    page.fill('#create-prompt', MULTILINE_PROMPT)
-    page.wait_for_timeout(240)
-    assert_modal_footer_visible(page, 390, 480, "create-submit-ready-390x480")
+    # 5. Submit draft session under 390x480 -> fires POST /api/ui/sessions/create and transitions to real timeline!
+    page.focus('#composer-input')
+    page.fill('#composer-input', MULTILINE_PROMPT)
+    page.wait_for_timeout(180)
+    assert_draft_composer_visible(page, 390, 480, "draft-submit-ready-390x480")
     with page.expect_response(lambda r: "/api/ui/sessions/create" in r.url and r.request.method == "POST", timeout=5000) as create_resp:
-        page.click('#create-session-form button[type="submit"]')
+        page.click('#composer-form button[type="submit"]')
     assert create_resp.value.status == 200, f"Create session API returned {create_resp.value.status}"
-    page.wait_for_function("() => !document.getElementById('create-session-form')", timeout=5000)
+    page.wait_for_function("() => !document.querySelector('.draft-session-stage')", timeout=5000)
     page.wait_for_selector('#timeline-region .turn-user', timeout=5000)
 
     assert not errors, f"Console/page errors: {errors}"

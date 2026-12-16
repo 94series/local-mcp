@@ -545,8 +545,8 @@ with sync_playwright() as p:
     page.wait_for_timeout(50)
     assert page.evaluate("() => document.getElementById('cockpit-body').classList.contains('right-panel-open')")
 
-    # Open modal over right panel (or create modal triggered cleanly)
-    page.locator('#detail-header-region [data-action="open-create"]').evaluate('el => el.click()')
+    # Open modal over right panel (share modal triggered cleanly over right drawer)
+    page.locator('#detail-header-region [data-action="open-share-modal"]').evaluate('el => el.click()')
     page.wait_for_selector('.modal-card', timeout=5000)
     page.wait_for_timeout(50)
 

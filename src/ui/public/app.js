@@ -16,18 +16,29 @@ import {
   collectMobileEndpointCandidates,
   consumePendingMobileRoute,
   consumePendingMobileSessionId,
+  consumePendingNativeDrop,
   exportBlobUrlToNative,
+  hasMobileClipboardText,
   isAndroidMobileShell,
   isEmbeddedAndroidShell,
   normalizeMobileEndpointOrigin,
   notifyMobileSystem,
   openMobileConnectScreen,
   readActiveMobileDevice,
+  readMobileClipboardText,
   savePendingMobileRoute,
   selectMobileDeviceEndpoint,
   syncMobileTheme,
   triggerMobileHapticTick,
+  writeMobileClipboardText,
 } from "/assets/mobile-bridge.js";
+import { createSelectionToolbarController } from "/assets/selection-toolbar.js";
+import {
+  buildDropIntakePreview,
+  createDropIntakeController,
+  renderDropTargetModalMarkup,
+  revokeDropIntakePreviews,
+} from "/assets/drop-intake.js";
 import {
   getUserMessageCollapseKey,
   shouldCollapseUserMessage,
@@ -277,6 +288,9 @@ const ICONS = {
   archiveRestore: `<svg width="13" height="13" ${ICON_ATTR}><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h2"></path><path d="M20 8v11a2 2 0 0 1-2 2h-2"></path><path d="m9 15 3-3 3 3"></path><path d="M12 12v9"></path></svg>`,
   link: `<svg width="13" height="13" ${ICON_ATTR}><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>`,
   hash: `<svg width="13" height="13" ${ICON_ATTR}><line x1="4" x2="20" y1="9" y2="9"></line><line x1="4" x2="20" y1="15" y2="15"></line><line x1="10" x2="8" y1="3" y2="21"></line><line x1="16" x2="14" y1="3" y2="21"></line></svg>`,
+  scissors: `<svg width="13" height="13" ${ICON_ATTR}><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" x2="8.12" y1="4" y2="15.88"></line><line x1="14.47" x2="20" y1="14.48" y2="20"></line><line x1="8.12" x2="12" y1="8.12" y2="12"></line></svg>`,
+  clipboardPaste: `<svg width="13" height="13" ${ICON_ATTR}><path d="M15 2H9a1 1 0 0 0-1 1v2c0 .6.4 1 1 1h6c.6 0 1-.4 1-1V3c0-.6-.4-1-1-1Z"></path><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2M16 4h2a2 2 0 0 1 2 2v2M11 14h10"></path><path d="m17 10 4 4-4 4"></path></svg>`,
+  selectAll: `<svg width="13" height="13" ${ICON_ATTR}><path d="M5 3a2 2 0 0 0-2 2"></path><path d="M19 3a2 2 0 0 1 2 2"></path><path d="M21 19a2 2 0 0 1-2 2"></path><path d="M5 21a2 2 0 0 1-2-2"></path><path d="M9 3h1"></path><path d="M9 21h1"></path><path d="M14 3h1"></path><path d="M14 21h1"></path><path d="M3 9v1"></path><path d="M21 9v1"></path><path d="M3 14v1"></path><path d="M21 14v1"></path><line x1="7" x2="15" y1="8" y2="8"></line><line x1="7" x2="17" y1="12" y2="12"></line><line x1="7" x2="13" y1="16" y2="16"></line></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -965,6 +979,8 @@ const state = {
   createModel: "",
   createEffort: "",
   createPrompt: "",
+  pendingDropIntake: null,
+  dropTargetSearch: "",
   showProjectModal: false,
   creatingProject: false,
   projectNameInput: "",
@@ -2131,7 +2147,7 @@ function resolveComposerPopoverLayout({
 function positionComposerPopovers() {
   const card = document.getElementById("composer-form");
   const pop = card?.querySelector(
-    '[data-combo-popover="composer-model"], [data-combo-popover="composer-ag-perm"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
+    '[data-combo-popover="composer-model"], [data-combo-popover="composer-ag-perm"], [data-combo-popover="draft-engine"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
   );
   if (card && pop) {
     const vw = document.documentElement.clientWidth || window.innerWidth || 390;
@@ -2149,7 +2165,11 @@ function positionComposerPopovers() {
         : `[data-action="toggle-combo"][data-combo="${kind}"]`;
     const trigger = card.querySelector(triggerSel);
     const triggerRect = trigger ? trigger.getBoundingClientRect() : null;
-    const alignRight = kind === "composer-model" || kind === "composer-ag-perm" || Boolean(trigger?.closest(".composer-bar-right"));
+    const alignRight =
+      kind === "composer-model" ||
+      kind === "composer-ag-perm" ||
+      kind === "draft-engine" ||
+      Boolean(trigger?.closest(".composer-bar-right"));
     const layout = resolveComposerPopoverLayout({
       vw,
       cardRect,
@@ -2170,6 +2190,21 @@ function positionComposerPopovers() {
       pop.style.right = "auto";
       pop.style.left = `${layout.left}px`;
     }
+  }
+  const draftProjPop = document.querySelector('[data-combo-popover="draft-project"]');
+  if (draftProjPop) {
+    const trigger = document.querySelector('[data-action="toggle-combo"][data-combo="draft-project"]');
+    const vw = document.documentElement.clientWidth || window.innerWidth || 390;
+    const vh = document.documentElement.clientHeight || window.innerHeight || 844;
+    const SAFE = 8;
+    const tr = trigger?.getBoundingClientRect();
+    const top = Math.max(SAFE, Math.min(vh - 180, (tr ? tr.bottom : 56) + 6));
+    const popW = Math.min(340, Math.max(240, vw - SAFE * 2));
+    const left = Math.max(SAFE, Math.min(vw - popW - SAFE, tr ? tr.left : SAFE));
+    draftProjPop.style.top = `${Math.round(top)}px`;
+    draftProjPop.style.left = `${Math.round(left)}px`;
+    draftProjPop.style.width = `${Math.round(popW)}px`;
+    draftProjPop.style.maxHeight = `${Math.max(160, Math.min(360, vh - top - SAFE))}px`;
   }
   positionRingPopover();
   positionRttPopover();
@@ -2504,9 +2539,114 @@ function pushToast(message, isError = false, opts = {}) {
   return id;
 }
 
+const DRAFT_SESSION_ID = "__draft_new__";
+
+function isDraftSessionId(id) {
+  return String(id || "") === DRAFT_SESSION_ID;
+}
+
+function isDraftSessionDetail(detail) {
+  return Boolean(detail && (detail.isDraft || detail.id === DRAFT_SESSION_ID));
+}
+
+function clearPendingDropIntake() {
+  if (state.pendingDropIntake) {
+    revokeDropIntakePreviews(state.pendingDropIntake);
+    state.pendingDropIntake = null;
+  }
+  state.dropTargetSearch = "";
+}
+
+function buildDraftSessionDetail() {
+  const launchable = (state.engines || []).filter((e) => e.available);
+  const chosenEngine = state.createEngine || launchable[0]?.engine || state.engines[0]?.engine || "codex";
+  const chosenCwd = state.createCwd || "";
+  const projName = chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "";
+  return {
+    id: DRAFT_SESSION_ID,
+    isDraft: true,
+    engine: chosenEngine,
+    cwd: chosenCwd,
+    projectPath: chosenCwd,
+    projectName: projName,
+    title: wbCopy().draftSessionTitle || UI_COPY.createModal?.title || "New Conversation",
+    status: "draft",
+    canReply: launchable.length > 0,
+    canStop: false,
+    timeline: [],
+  };
+}
+
+function syncDraftActiveDetail() {
+  if (!isDraftSessionId(state.selectedId)) return;
+  state.activeDetail = buildDraftSessionDetail();
+}
+
+function enterDraftNewSession({ projectPath = "", engine = "", initialText = "", initialFiles = null } = {}) {
+  resolveCreateModalDefaults(projectPath || "");
+  if (engine) {
+    const launchable = (state.engines || []).filter((e) => e.available);
+    if (launchable.some((e) => e.engine === engine) || state.engines.some((e) => e.engine === engine)) {
+      state.createEngine = engine;
+      syncCreateModelSelection(engine, { resetFromSaved: true });
+    }
+  }
+  state.openCombo = "";
+  state.openComboFromPlus = false;
+  state.comboQuery = "";
+  state.showCreateModal = false;
+  state.showProjectModal = false;
+  state.showPermsModal = false;
+  state.showQuotaModal = false;
+  clearPendingDropIntake();
+  closeEnvSecretModalState();
+  state.tabletDrawerOpen = false;
+  if (state.rightPanelOpen && isDrawerRightViewport()) {
+    state.rightPanelOpen = false;
+    localStorage.setItem("lmcp_ui_right_open", "0");
+  }
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
+  state.returnToRoomId = "";
+  state.selectedId = DRAFT_SESSION_ID;
+  state.activeDetail = buildDraftSessionDetail();
+  state.stickyBottom = true;
+  state.hasUnreadBelow = false;
+  state.mobileDetailOpen = true;
+  state.mobileTab = "messages";
+  state.mobileQuickAddOpen = false;
+
+  const cleanInitText = String(initialText || "").trim();
+  if (cleanInitText) {
+    const prev = state.draftBySession.get(DRAFT_SESSION_ID) || "";
+    const sep = prev && !prev.endsWith("\n") ? "\n\n" : "";
+    state.draftBySession.set(DRAFT_SESSION_ID, `${prev}${sep}${cleanInitText}`);
+  }
+
+  render();
+  requestAnimationFrame(() => {
+    const inp = document.getElementById("composer-input");
+    if (inp) {
+      autoResizeComposer(inp);
+      try {
+        inp.focus({ preventScroll: true });
+      } catch {
+        try { inp.focus(); } catch {}
+      }
+      inp.selectionStart = inp.selectionEnd = inp.value.length;
+    }
+  });
+  void refreshModelsCatalog({ refresh: false });
+  if (Array.isArray(initialFiles) && initialFiles.length > 0) {
+    void handleComposerFiles(initialFiles, DRAFT_SESSION_ID);
+  }
+}
+
 async function copyPlainText(text) {
   const str = String(text || "");
   if (!str) return false;
+  const nativeCopied = writeMobileClipboardText(str);
+  if (nativeCopied === true) return true;
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(str);
@@ -2526,6 +2666,19 @@ async function copyPlainText(text) {
   } catch {
     return false;
   }
+}
+
+async function readPlainTextFromClipboard() {
+  const nativeText = readMobileClipboardText();
+  if (nativeText !== null) return nativeText;
+  try {
+    if (navigator.clipboard?.readText) {
+      return String((await navigator.clipboard.readText()) || "");
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function formatRelativeTime(iso) {
@@ -4248,7 +4401,7 @@ function buildSessionUrl(session) {
 }
 
 function syncSessionUrl(session, { replace = false } = {}) {
-  if (!session) return;
+  if (!session || isDraftSessionDetail(session)) return;
   const targetPath = buildSessionUrl(session);
   if (!replace) {
     if (window.history.state?.lmcpList || (isPhoneViewport() && !state.enteredDetailFromList)) {
@@ -4274,6 +4427,7 @@ function isMobileOrTabletLayerViewport() {
 function hasAnyOpenModal() {
   return Boolean(
     state.showCreateModal ||
+      state.pendingDropIntake ||
       state.showProjectModal ||
       state.showPermsModal ||
       state.showQuotaModal ||
@@ -4372,6 +4526,7 @@ function closeActiveModal({ patch = true } = {}) {
   if (!hasAnyOpenModal()) return false;
   const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
+  clearPendingDropIntake();
   state.showProjectModal = false;
   state.showPermsModal = false;
   state.showQuotaModal = false;
@@ -4433,6 +4588,10 @@ function getActiveReturnSession() {
   }
   const sid = String(state.selectedId || "").trim();
   if (!sid || state.hiddenSessionIds.has(sid)) return null;
+  if (isDraftSessionId(sid)) {
+    if (!hasComposerPayload(sid)) return null;
+    return state.activeDetail && state.activeDetail.id === sid ? state.activeDetail : buildDraftSessionDetail();
+  }
   if (state.activeDetail && state.activeDetail.id === sid) return state.activeDetail;
   return state.sessions.find((s) => s.id === sid) || null;
 }
@@ -6221,6 +6380,7 @@ async function bootstrap() {
   bindOverlayWheelContainment();
   bindMobileSwipeGestureEngine();
   bindSelectionQuoteEngine();
+  bindGlobalDropIntakeEngine();
   bindVisibilitySyncEngine();
   installUiVersionWatcher();
   const protocolInterceptor = installProtocolPasteInterceptor({
@@ -6908,30 +7068,34 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
 
   if (effectiveTargetId) {
-    const savedAnchor = getSessionReadingAnchor(effectiveTargetId);
-    state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
-    const inlined = coldDeepLinkTarget?.initialDetail || boot.data?.initialDetail || null;
-    if (inlined && inlined.id === effectiveTargetId) {
-      const prev =
-        state.activeDetail?.id === effectiveTargetId
-          ? state.activeDetail
-          : getDetailCache(effectiveTargetId)?.session || null;
-      const merged = mergeDetailPreservingPrefix(prev, inlined);
-      putDetailCache(effectiveTargetId, { session: merged });
-      if (state.selectedId === effectiveTargetId) {
-        state.activeDetail = merged;
-      }
-      clearColdDeepLinkRetry();
+    if (isDraftSessionId(effectiveTargetId)) {
+      syncDraftActiveDetail();
     } else {
-      if (coldDeepLinkTarget && (!state.activeDetail || state.activeDetail.id !== effectiveTargetId)) {
-        state.activeDetail = getDetailCache(effectiveTargetId)?.session || coldDeepLinkTarget.seedSession;
-      }
-      await fetchSessionDetail(effectiveTargetId, {
-        silent: keepExtra,
-        preserveDeepLinkSeed: Boolean(coldDeepLinkTarget),
-      });
-      if (state.selectedId === effectiveTargetId && state.activeDetail?._coldDeepLinkPending) {
-        scheduleColdDeepLinkRetry(effectiveTargetId);
+      const savedAnchor = getSessionReadingAnchor(effectiveTargetId);
+      state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
+      const inlined = coldDeepLinkTarget?.initialDetail || boot.data?.initialDetail || null;
+      if (inlined && inlined.id === effectiveTargetId) {
+        const prev =
+          state.activeDetail?.id === effectiveTargetId
+            ? state.activeDetail
+            : getDetailCache(effectiveTargetId)?.session || null;
+        const merged = mergeDetailPreservingPrefix(prev, inlined);
+        putDetailCache(effectiveTargetId, { session: merged });
+        if (state.selectedId === effectiveTargetId) {
+          state.activeDetail = merged;
+        }
+        clearColdDeepLinkRetry();
+      } else {
+        if (coldDeepLinkTarget && (!state.activeDetail || state.activeDetail.id !== effectiveTargetId)) {
+          state.activeDetail = getDetailCache(effectiveTargetId)?.session || coldDeepLinkTarget.seedSession;
+        }
+        await fetchSessionDetail(effectiveTargetId, {
+          silent: keepExtra,
+          preserveDeepLinkSeed: Boolean(coldDeepLinkTarget),
+        });
+        if (state.selectedId === effectiveTargetId && state.activeDetail?._coldDeepLinkPending) {
+          scheduleColdDeepLinkRetry(effectiveTargetId);
+        }
       }
     }
   }
@@ -7259,7 +7423,7 @@ async function fetchSessionDetail(sessionId, opts = {}) {
   const silent = typeof opts === "object" ? Boolean(opts.silent) : false;
   const forceFresh = typeof opts === "object" ? Boolean(opts.forceFresh) : false;
   const limit = typeof opts === "object" && opts.limit > 0 ? opts.limit : DEFAULT_DETAIL_LIMIT;
-  if (!sessionId) return { unchanged: false };
+  if (!sessionId || isDraftSessionId(sessionId)) return { unchanged: true };
 
   // Never let a silent background poll abort an active user-initiated foreground session load.
   if (silent && !forceFresh && activeForegroundDetailFetch && activeForegroundDetailFetch.sessionId === sessionId) {
@@ -8266,10 +8430,13 @@ function hasComposerPayload(sid) {
 function clearSessionComposerExtras(sid) {
   if (!sid) return;
   const atts = state.attachmentsBySession.get(sid) || [];
-  for (const a of atts) {
-    if (a?.localPreviewUrl) {
-      try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
-    }
+  const previewUrls = atts.map((a) => a?.localPreviewUrl).filter(Boolean);
+  if (previewUrls.length > 0 && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+    setTimeout(() => {
+      for (const u of previewUrls) {
+        try { URL.revokeObjectURL(u); } catch {}
+      }
+    }, 1500);
   }
   state.attachmentsBySession.delete(sid);
   state.pastedSnippetsBySession.delete(sid);
@@ -9639,7 +9806,7 @@ async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
       reason === "delta_init";
     const listPromise = refreshSessionsSlice({ skipPatch: true, background: true });
     let detailChanged = false;
-    if (state.selectedId) {
+    if (state.selectedId && !isDraftSessionId(state.selectedId)) {
       const detailRes = await fetchSessionDetail(state.selectedId, { silent: true, forceFresh: forceDetail });
       detailChanged = Boolean(detailRes && !detailRes.unchanged && !detailRes.aborted);
     }
@@ -11822,7 +11989,7 @@ function renderComboListMarkup(kind) {
       .join("");
   }
 
-  if (kind === "create-engine") {
+  if (kind === "create-engine" || kind === "draft-engine") {
     const launchable = (state.engines || []).filter((e) => e.available);
     const items = launchable.filter(
       (e) => !q || engineLabel(e.engine).toLowerCase().includes(q) || e.engine.toLowerCase().includes(q)
@@ -11844,7 +12011,7 @@ function renderComboListMarkup(kind) {
       .join("");
   }
 
-  if (kind === "create-project") {
+  if (kind === "create-project" || kind === "draft-project") {
     const items = getCreateProjectOptions().filter(
       (it) =>
         !q ||
@@ -13161,6 +13328,44 @@ function buildAskCardMarkupForDetail(detail) {
 }
 
 function renderTimelineMarkup(detail) {
+  if (isDraftSessionDetail(detail)) {
+    const wb = wbCopy();
+    const launchable = (state.engines || []).filter((e) => e.available);
+    if (launchable.length === 0) {
+      const hints = (state.engines || []).filter((e) => e.issue && e.nextStep);
+      const issueLabels = UI_COPY.createModal?.issueLabels || {};
+      const hintsHtml = hints
+        .map(
+          (e) => `
+            <div class="engine-hint-card">
+              <div class="engine-hint-head">
+                <strong>${esc(engineLabel(e.engine))}</strong>
+                <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
+              </div>
+              <div class="engine-hint-body">${esc(resolveAgentAvailabilityHint(e, UI_COPY))}</div>
+            </div>
+          `
+        )
+        .join("");
+      return `
+        <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
+          <div class="draft-session-empty">
+            <div class="auth-error">${esc(UI_COPY.createModal?.noEngineAvailable || "No available AI engine")}</div>
+            ${hintsHtml ? `<div class="engine-hint-stack">${hintsHtml}</div>` : ""}
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
+        <div class="draft-session-empty">
+          <div class="draft-session-mark" aria-hidden="true">${ICONS.terminal}</div>
+          <div class="draft-session-title">${esc(wb.draftSessionTitle || UI_COPY.createModal?.title || "New Conversation")}</div>
+          <div class="draft-session-hint">${esc(wb.draftSessionHint || "Pick engine & model below, attach or drop images, then send to start")}</div>
+        </div>
+      </div>
+    `;
+  }
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   const askCardHtml = buildAskCardMarkupForDetail(detail);
   const errorBarHtml = renderTimelineErrorBarMarkup(detail);
@@ -14105,6 +14310,58 @@ function renderComposerEffortSegmentedMarkup(detail) {
   `;
 }
 
+function renderDraftEnginePopoverMarkup(detail) {
+  if (!isDraftSessionDetail(detail) || state.openCombo !== "draft-engine") return "";
+  return `
+    <div class="combo-popover composer-popover" data-combo-popover="draft-engine">
+      <div class="composer-popover-head">
+        <div class="combo-search-wrap">
+          <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().selectEnginePlaceholder || wbCopy().engineSearchPlaceholder || "Search engine...")}" autocomplete="off" />
+        </div>
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("draft-engine")}</div>
+    </div>
+  `;
+}
+
+function renderDraftEngineSelectorMarkup(detail) {
+  if (!isDraftSessionDetail(detail)) return "";
+  const eng = detail.engine || state.createEngine || "";
+  if (!eng) return "";
+  const wb = wbCopy();
+  return `
+    <button
+      type="button"
+      class="composer-tool-btn composer-engine-btn${state.openCombo === "draft-engine" ? " is-active" : ""}"
+      data-action="toggle-combo"
+      data-combo="draft-engine"
+      title="${esc(wb.draftEngineLabel || "Select engine")}: ${esc(engineLabel(eng))}"
+    >
+      ${ICONS.agent}
+      <span class="composer-engine-btn-text">${esc(engineLabel(eng))}</span>
+      <span class="composer-btn-caret">${ICONS.chevronDown}</span>
+    </button>
+  `;
+}
+
+function renderDraftProjectPopoverMarkup(detail) {
+  if (!isDraftSessionDetail(detail) || state.openCombo !== "draft-project") return "";
+  const wb = wbCopy();
+  return `
+    <div class="combo-popover draft-project-popover" data-combo-popover="draft-project">
+      <div class="composer-popover-head">
+        <div class="combo-search-wrap">
+          <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wb.projectSearchPlaceholder || "Search project or path...")}" autocomplete="off" />
+        </div>
+        <button type="button" class="btn btn-ghost btn-compact" data-action="open-project-modal">${esc(wb.draftNewProjectShort || UI_COPY.createModal?.newProjectBtn || "+ New Project")}</button>
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wb.closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("draft-project")}</div>
+    </div>
+  `;
+}
+
 function renderComposerModelPopoverMarkup(detail) {
   if (state.openCombo !== "composer-model" || !detail?.engine) return "";
   const ms = resolveComposerModelState(detail);
@@ -14304,6 +14561,53 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
             ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
             : ""
         }
+      </div>
+      <div class="detail-header-actions">${rightBtnHtml}</div>
+    `;
+  }
+
+  if (isDraftSessionDetail(detail)) {
+    const wb = wbCopy();
+    const projOpts = getCreateProjectOptions();
+    const curProjOpt = projOpts.find((p) => p.path === state.createCwd);
+    const curProjLabel = curProjOpt
+      ? curProjOpt.name
+      : state.createCwd
+      ? shortPath(state.createCwd)
+      : wb.draftProjectLabel || UI_COPY.createModal?.cwdLabel || "Workspace";
+    return `
+      <div class="detail-header-left">
+        <button type="button" class="btn btn-icon mobile-back-btn" data-action="back-list" aria-label="${esc(UI_COPY.nav.backToList)}">
+          ${ICONS.back}
+        </button>
+        <button type="button" class="btn btn-icon tablet-drawer-btn" data-action="toggle-tablet-drawer" data-tip="${esc(UI_COPY.nav.toggleSidebar)}" aria-label="${esc(UI_COPY.nav.toggleSidebar)}">
+          ${ICONS.sidebar}
+        </button>
+        ${
+          state.pcSidebarCollapsed
+            ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
+            : ""
+        }
+        <div class="detail-heading-wrap draft-heading-wrap">
+          <div class="detail-title-row">
+            <h2 class="detail-title">${esc(wb.draftSessionTitle || UI_COPY.createModal?.title || "New Conversation")}</h2>
+          </div>
+          <div class="detail-sub draft-header-sub">
+            <div class="draft-project-wrap" data-combo-root="draft-project">
+              <button
+                type="button"
+                class="draft-project-trigger${state.openCombo === "draft-project" ? " is-open" : ""}"
+                data-action="toggle-combo"
+                data-combo="draft-project"
+                title="${esc(state.createCwd || curProjLabel)}"
+              >
+                ${ICONS.folder}
+                <span class="draft-project-label">${esc(curProjLabel)}</span>
+                <span class="composer-btn-caret">${ICONS.chevronDown}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="detail-header-actions">${rightBtnHtml}</div>
     `;
@@ -14573,6 +14877,7 @@ function renderDetailPaneMarkup() {
     <div class="detail-header" id="detail-header-region" data-header-sig="${esc(computeDetailHeaderSignature(detail))}">
       ${headerHtml}
     </div>
+    ${renderDraftProjectPopoverMarkup(detail)}
     <div class="timeline-stage">
       <div class="timeline-scroll" id="timeline-region" data-rendered-sig="${esc(computeTimelineSignature(detail))}" data-turns-sig="${esc(computeTurnsSignature(detail))}">
         ${renderTimelineMarkup(detail)}
@@ -14649,6 +14954,7 @@ function renderSessionComposerState(detail) {
         ${renderComposerPlusPopoverMarkup(detail)}
         ${renderComposerMentionPopoverMarkup()}
         ${skillsPopoverHtml}
+        ${renderDraftEnginePopoverMarkup(detail)}
         ${renderComposerModelPopoverMarkup(detail)}
         ${renderComposerAgPermPopoverMarkup(detail)}
         ${chipsHtml}
@@ -14672,8 +14978,9 @@ function renderSessionComposerState(detail) {
           </button>
           <div class="composer-bar-spacer"></div>
           <div class="composer-bar-right">
-            ${renderComposerRingWrapMarkup(detail)}
+            ${isDraftSessionDetail(detail) ? "" : renderComposerRingWrapMarkup(detail)}
             ${renderComposerAgPermSelectorMarkup(detail)}
+            ${renderDraftEngineSelectorMarkup(detail)}
             ${renderComposerModelSelectorsMarkup(detail)}
             <div class="composer-action-group" id="composer-action-group">${renderComposerActionButtonsMarkup(detail)}</div>
           </div>
@@ -16808,58 +17115,139 @@ function bindPaneResizers() {
   }
 }
 
+let selectionToolbarCtl = null;
+let dropIntakeCtl = null;
+
 function hideQuotePill() {
   state.quoteText = "";
-  const pill = document.getElementById("quote-float-btn");
-  if (pill) pill.hidden = true;
+  selectionToolbarCtl?.hide();
 }
 
-function updateQuotePillFromSelection() {
-  const pill = document.getElementById("quote-float-btn");
-  const tl = document.getElementById("timeline-region");
-  if (!pill || !tl || !state.activeDetail?.canReply || !state.capabilities?.agents) {
-    hideQuotePill();
-    return;
+function appendToRoomDraft(snippet) {
+  const roomId = state.activeRoomId;
+  if (!roomId) return;
+  const prev = state.roomDraftById.get(roomId) || "";
+  const sep = prev && !prev.endsWith("\n") ? "\n\n" : "";
+  const next = `${prev}${sep}${snippet}`;
+  state.roomDraftById.set(roomId, next);
+  const input = document.getElementById("room-composer-input");
+  if (input) {
+    input.value = next;
+    autoResizeComposer(input);
+    try {
+      input.focus({ preventScroll: true });
+    } catch {
+      try { input.focus(); } catch {}
+    }
+    input.selectionStart = input.selectionEnd = next.length;
   }
-  const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-    hideQuotePill();
-    return;
-  }
-  const text = String(sel.toString() || "").trim();
-  if (text.length < 2) {
-    hideQuotePill();
-    return;
-  }
-  const range = sel.getRangeAt(0);
-  const common = range.commonAncestorContainer;
-  const hostEl = common.nodeType === 1 ? common : common.parentElement;
-  if (!hostEl || !tl.contains(hostEl) || hostEl.closest("button, input, textarea")) {
-    hideQuotePill();
-    return;
-  }
-  const rect = range.getBoundingClientRect();
-  if (!rect || (rect.width === 0 && rect.height === 0)) {
-    hideQuotePill();
-    return;
-  }
-  state.quoteText = text.slice(0, 1200);
-  pill.hidden = false;
-  const halfW = Math.max(72, Math.ceil((pill.offsetWidth || 120) / 2) + 10);
-  const minTop = isPhoneViewport() ? 58 : 108;
-  const left = Math.max(halfW, Math.min(window.innerWidth - halfW, rect.left + rect.width / 2));
-  const top = Math.max(minTop, rect.top - 8);
-  pill.style.left = `${Math.round(left)}px`;
-  pill.style.top = `${Math.round(top)}px`;
 }
 
 function bindSelectionQuoteEngine() {
-  const schedule = () => {
-    clearTimeout(quoteDebounceTimer);
-    quoteDebounceTimer = setTimeout(updateQuotePillFromSelection, 90);
-  };
-  document.addEventListener("mouseup", schedule);
-  document.addEventListener("selectionchange", schedule);
+  if (selectionToolbarCtl) return;
+  const isTouchLike = () =>
+    Boolean(
+      isAndroidMobileShell() ||
+        isPhoneViewport() ||
+        (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches)
+    );
+  selectionToolbarCtl = createSelectionToolbarController({
+    getCopy: () => ({
+      ...(wbCopy() || {}),
+      copiedText: UI_COPY.session?.copiedText || "Copied",
+    }),
+    getIcons: () => ICONS,
+    esc,
+    isTouchLike,
+    isAndroidShell: isAndroidMobileShell,
+    canQuoteChat: () => Boolean(state.capabilities?.agents && (state.activeDetail?.canReply || state.activeRoomId)),
+    canAskMainChat: () => Boolean(state.capabilities?.agents && (state.activeDetail?.canReply || state.activeRoomId)),
+    getOpenFileMeta: () => {
+      const f = state.openFile;
+      if (!f) return null;
+      const lang = workspaceKitMod?.resolveLanguageFromPath?.(f.relPath || f.name || f.path, f.content || "") || "";
+      return {
+        relPath: f.relPath || f.name || "",
+        name: f.name || "",
+        startLine: Number(f.startLine || 1),
+        lang,
+      };
+    },
+    copyText: copyPlainText,
+    hasNativeClipboard: hasMobileClipboardText,
+    readClipboardText: readPlainTextFromClipboard,
+    onQuoteChat: (snippet) => {
+      if (state.activeRoomId) {
+        appendToRoomDraft(snippet);
+      } else {
+        appendToComposerDraft(snippet);
+      }
+      pushToast(wbCopy().quotedToast || "Quoted");
+    },
+    onAskFromSidebar: (snippet) => {
+      if (state.rightPanelOpen && isDrawerRightViewport()) {
+        closeActiveDrawer({ patch: true });
+      }
+      if (state.activeRoomId) {
+        appendToRoomDraft(snippet);
+      } else {
+        appendToComposerDraft(snippet);
+      }
+      pushToast(wbCopy().selAskToast || wbCopy().quotedToast || "Added to composer");
+    },
+    onToast: (msg, isError) => pushToast(msg, Boolean(isError)),
+    onHaptic: triggerMobileHapticTick,
+  });
+  selectionToolbarCtl.bind();
+}
+
+function deliverDroppedContentToActiveTarget({ files = [], texts = [] } = {}) {
+  const joinedText = texts.join("\n\n");
+  if (state.activeRoomId && files.length === 0 && joinedText) {
+    appendToRoomDraft(joinedText);
+    return;
+  }
+  const sid = state.activeDetail?.id || "";
+  if (!sid || !state.activeDetail?.canReply) return;
+  if (joinedText) {
+    appendToComposerDraft(joinedText);
+  }
+  if (files.length > 0) {
+    void handleComposerFiles(files, sid);
+  }
+}
+
+function bindGlobalDropIntakeEngine() {
+  if (dropIntakeCtl) return;
+  dropIntakeCtl = createDropIntakeController({
+    getRouteContext: () => ({
+      isPhone: isPhoneViewport(),
+      mobileDetailOpen: Boolean(state.mobileDetailOpen),
+      rightPanelOpen: Boolean(state.rightPanelOpen),
+      activeDetail: state.activeDetail,
+      activeRoomId: state.activeRoomId,
+      canAgents: Boolean(state.capabilities?.agents),
+    }),
+    getCopy: () => wbCopy(),
+    consumeNativeDrop: consumePendingNativeDrop,
+    onSkippedLarge: () => {
+      pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
+    },
+    onDeliverDirect: (payload) => {
+      triggerMobileHapticTick();
+      deliverDroppedContentToActiveTarget(payload);
+    },
+    onRequestPicker: ({ files = [], texts = [] } = {}) => {
+      triggerMobileHapticTick();
+      clearPendingDropIntake();
+      state.pendingDropIntake = buildDropIntakePreview(files, texts);
+      state.dropTargetSearch = "";
+      state.openCombo = "";
+      state.comboQuery = "";
+      render();
+    },
+  });
+  dropIntakeCtl.bind();
 }
 
 function appendToComposerDraft(snippet) {
@@ -19015,6 +19403,22 @@ function renderModalsMarkup() {
     `;
   }
 
+  if (state.pendingDropIntake) {
+    return renderDropTargetModalMarkup({
+      intake: state.pendingDropIntake,
+      sessions: state.sessions,
+      searchQuery: state.dropTargetSearch,
+      engineLabel,
+      shortPath,
+      copy: {
+        ...(wbCopy() || {}),
+        untitled: UI_COPY.session?.untitled || "Untitled",
+      },
+      icons: ICONS,
+      esc,
+    });
+  }
+
   if (state.showCreateModal) {
     const launchable = state.engines.filter((e) => e.available);
     const allEngineHints = state.engines.filter((e) => e.issue && e.nextStep);
@@ -19935,10 +20339,13 @@ function render({ skipHistorySync = false } = {}) {
       })}
       ${renderMobileAppHandoffBarMarkup()}
     </div>
-    <button type="button" id="quote-float-btn" class="quote-float-btn" data-action="quote-selection" hidden>
-      ${ICONS.quote}
-      <span>${esc(wbCopy().quoteAppend || "Quote")}</span>
-    </button>
+    <div id="selection-float-bar" class="selection-float-bar" role="toolbar" hidden></div>
+    <div id="global-drop-overlay" class="global-drop-overlay" hidden aria-hidden="true">
+      <div class="global-drop-frame">
+        ${ICONS.upload}
+        <span class="global-drop-label" data-drop-overlay-label>${esc(wbCopy().dropHereHint || "Drop anywhere to add to conversation")}</span>
+      </div>
+    </div>
     ${renderModalsMarkup()}
   `;
 
@@ -20219,13 +20626,8 @@ function dismissOpenComboInPlace({ skipHistorySync = false } = {}) {
   if (!skipHistorySync) mobileHistory.scheduleSync();
 }
 
-// Prevent collapsing text selection before quote pill click fires
+// Prevent mobile first-tap focus scroll bounce on composer
 document.addEventListener("mousedown", (e) => {
-  const target = e.target instanceof Element ? e.target : null;
-  if (target?.closest("#quote-float-btn")) {
-    e.preventDefault();
-    return;
-  }
   if (
     isPhoneViewport() &&
     e.button === 0 &&
@@ -20500,16 +20902,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "contacts-start-engine") {
     const eng = String(actionEl.dataset.engine || "").trim();
-    state.createEngine = eng || state.createEngine || "auto";
-    syncCreateModelSelection(state.createEngine, { resetFromSaved: true });
-    state.openCombo = "";
-    state.comboQuery = "";
-    state.showCreateModal = true;
-    render();
-    const cat = resolveEngineCatalog(state.createEngine);
-    if (!cat || !Array.isArray(cat.models) || cat.models.length === 0 || cat.modelsIncomplete) {
-      void refreshModelsCatalog({ refresh: false });
-    }
+    enterDraftNewSession({ engine: eng || "" });
     return;
   }
 
@@ -21903,6 +22296,7 @@ document.addEventListener("click", async (e) => {
   if (action === "pick-create-engine") {
     state.createEngine = actionEl.dataset.engine || state.createEngine;
     syncCreateModelSelection(state.createEngine, { resetFromSaved: true });
+    syncDraftActiveDetail();
     state.openCombo = "";
     state.comboQuery = "";
     render();
@@ -21920,6 +22314,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "pick-create-cwd") {
     state.createCwd = actionEl.dataset.path || state.createCwd;
+    syncDraftActiveDetail();
     state.openCombo = "";
     state.comboQuery = "";
     render();
@@ -21985,6 +22380,10 @@ document.addEventListener("click", async (e) => {
     if (curEff && !efforts.includes(curEff)) {
       setSavedEffortPref(eng, "");
     }
+    if (isDraftSessionDetail(state.activeDetail)) {
+      state.createModel = nextModel;
+      state.createEffort = getSavedEffortPref(eng);
+    }
     state.openCombo = "";
     state.comboQuery = "";
     render();
@@ -21995,6 +22394,25 @@ document.addEventListener("click", async (e) => {
     const sid = state.activeDetail.id;
     const nextEng = String(actionEl.dataset.engine || "").trim().toLowerCase();
     const nextModel = String(actionEl.dataset.model || "").trim();
+    if (isDraftSessionDetail(state.activeDetail)) {
+      if (nextEng) {
+        state.createEngine = nextEng;
+        syncCreateModelSelection(nextEng, { resetFromSaved: true });
+        if (nextModel) {
+          state.createModel = nextModel;
+          setSavedModelPref(nextEng, nextModel);
+        }
+        syncDraftActiveDetail();
+      }
+      state.openCombo = "";
+      state.comboQuery = "";
+      render();
+      const cat = resolveEngineCatalog(state.createEngine);
+      if (!cat || !Array.isArray(cat.models) || cat.models.length === 0 || cat.modelsIncomplete) {
+        void refreshModelsCatalog({ refresh: false });
+      }
+      return;
+    }
     if (nextEng && nextEng !== String(state.activeDetail.engine || "").toLowerCase()) {
       state.pendingHandoffTargetBySession.set(sid, {
         engine: nextEng,
@@ -23343,18 +23761,41 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "open-create") {
-    resolveCreateModalDefaults(actionEl.dataset.projectPath || "");
-    state.openCombo = "";
-    state.comboQuery = "";
-    state.showCreateModal = true;
-    state.showProjectModal = false;
-    state.showPermsModal = false;
-    state.showQuotaModal = false;
-    closeEnvSecretModalState();
-    state.tabletDrawerOpen = false;
+  if (action === "drop-cancel") {
+    clearPendingDropIntake();
     render();
-    void refreshModelsCatalog({ refresh: false });
+    return;
+  }
+
+  if (action === "drop-pick-new-session") {
+    const intake = state.pendingDropIntake;
+    const files = intake ? [...intake.files] : [];
+    const text = intake ? String(intake.combinedText || "") : "";
+    clearPendingDropIntake();
+    enterDraftNewSession({ initialText: text, initialFiles: files });
+    return;
+  }
+
+  if (action === "drop-pick-session") {
+    const targetId = String(actionEl.dataset.id || "").trim();
+    const intake = state.pendingDropIntake;
+    const files = intake ? [...intake.files] : [];
+    const text = intake ? String(intake.combinedText || "") : "";
+    clearPendingDropIntake();
+    if (!targetId) {
+      render();
+      return;
+    }
+    await selectSessionById(targetId);
+    if (state.activeDetail?.id === targetId && state.activeDetail?.canReply) {
+      if (text) appendToComposerDraft(text);
+      if (files.length > 0) void handleComposerFiles(files, targetId);
+    }
+    return;
+  }
+
+  if (action === "open-create") {
+    enterDraftNewSession({ projectPath: actionEl.dataset.projectPath || "" });
     return;
   }
 
@@ -23790,6 +24231,27 @@ document.addEventListener("input", async (e) => {
       render();
       await loadMentionFiles(getActiveWorkspaceCwd(), "");
     }
+  } else if (e.target.id === "drop-target-search") {
+    state.dropTargetSearch = e.target.value;
+    const listEl = document.getElementById("drop-target-list");
+    if (listEl && state.pendingDropIntake) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = renderDropTargetModalMarkup({
+        intake: state.pendingDropIntake,
+        sessions: state.sessions,
+        searchQuery: state.dropTargetSearch,
+        engineLabel,
+        shortPath,
+        copy: {
+          ...(wbCopy() || {}),
+          untitled: UI_COPY.session?.untitled || "Untitled",
+        },
+        icons: ICONS,
+        esc,
+      });
+      const nextList = tmp.querySelector("#drop-target-list");
+      if (nextList) listEl.innerHTML = nextList.innerHTML;
+    }
   } else if (e.target.id === "combo-search-input") {
     state.comboQuery = e.target.value;
     const listEl = document.getElementById("combo-list-region");
@@ -24089,6 +24551,140 @@ function markOptimisticMessageFailed(sid, optId, errMsg, rawPayload = null) {
   return true;
 }
 
+async function submitDraftNewSession(
+  prompt,
+  { atts = [], snips = [], skills = [], capabilities = [], presets = [], model = "", effort = "" } = {}
+) {
+  if (state.creating || state.sending) return false;
+  const chosenEngine = state.createEngine || state.activeDetail?.engine || "codex";
+  const chosenCwd = state.createCwd || state.activeDetail?.cwd || "";
+  const chosenModel = String(model || getSavedModelPref(chosenEngine) || "").trim();
+  const effOpts = resolveEffortOptionsForEngine(
+    chosenEngine,
+    chosenModel || resolveEngineCatalog(chosenEngine)?.defaultModel || ""
+  );
+  const resolvedEffort = effort && effOpts.includes(effort) ? effort : "";
+  setSavedModelPref(chosenEngine, chosenModel);
+  setSavedEffortPref(chosenEngine, resolvedEffort);
+
+  const prevSessions = state.sessions;
+  const tempId = `optimistic:${Date.now()}`;
+  const titleSeed = prompt || atts[0]?.name || presets.map((p) => `/${p}`).join(" ") || UI_COPY.session.untitled;
+  const optimisticAtts = atts.map((a) => ({
+    id: a.id || "",
+    name: a.name || "attachment",
+    mimeType: a.mimeType || "application/octet-stream",
+    size: Number(a.size || 0),
+    kind: a.kind || (String(a.mimeType || "").startsWith("image/") ? "image" : "file"),
+    previewUrl: a.previewUrl || a.localPreviewUrl || "",
+    url: a.url || a.previewUrl || "",
+    path: a.path || "",
+  }));
+  const optimisticSess = {
+    id: tempId,
+    engine: chosenEngine,
+    cwd: chosenCwd,
+    projectPath: chosenCwd,
+    projectName: chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "",
+    title: String(titleSeed).slice(0, 60),
+    preview: String(titleSeed).slice(0, 140),
+    status: "running",
+    canReply: true,
+    canStop: false,
+    updatedAt: new Date().toISOString(),
+    timeline: [
+      {
+        kind: "user",
+        seq: 1,
+        text: prompt,
+        attachments: optimisticAtts,
+        time: new Date().toISOString(),
+        _optimistic: true,
+      },
+    ],
+  };
+
+  state.creating = true;
+  state.openCombo = "";
+  state.openComboFromPlus = false;
+  state.comboQuery = "";
+  state.sessions = [optimisticSess, ...prevSessions];
+  state.selectedId = tempId;
+  state.activeDetail = optimisticSess;
+  state.stickyBottom = true;
+  state.mobileDetailOpen = true;
+  state.tabletDrawerOpen = false;
+  render();
+
+  let res;
+  try {
+    res = await apiFetch("/api/ui/sessions/create", {
+      method: "POST",
+      timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+      body: JSON.stringify({
+        engine: chosenEngine,
+        cwd: chosenCwd,
+        newSession: true,
+        model: chosenModel,
+        effort: resolvedEffort,
+        prompt,
+        skills: [...skills],
+        capabilities: [...capabilities],
+        presets: [...presets],
+        attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
+        snippets: snips.map((s) => ({ title: s.title, content: s.content })),
+      }),
+    });
+  } catch (err) {
+    res = { ok: false, data: { error: err?.message || UI_COPY.session.createFailed } };
+  }
+  state.creating = false;
+
+  if (res.ok) {
+    state.draftBySession.delete(DRAFT_SESSION_ID);
+    state.selectedSkillsBySession.delete(DRAFT_SESSION_ID);
+    state.selectedCapabilitiesBySession.delete(DRAFT_SESSION_ID);
+    state.selectedPresetsBySession.delete(DRAFT_SESSION_ID);
+    clearSessionComposerExtras(DRAFT_SESSION_ID);
+    if (res.data?.sessionKey) {
+      const nextKey = res.data.sessionKey;
+      const stillOnTemp = state.selectedId === tempId;
+      state.sessions = state.sessions.map((s) => (s.id === tempId ? { ...s, id: nextKey } : s));
+      if (stillOnTemp) {
+        state.selectedId = nextKey;
+        state.stickyBottom = true;
+        persistSessionReadingAnchor(nextKey, { stickyBottom: true, anchorKey: "", anchorOffset: 0 });
+        if (state.activeDetail?.id === tempId) {
+          state.activeDetail = { ...state.activeDetail, id: nextKey };
+        }
+        syncSessionUrl(
+          { id: nextKey, engine: chosenEngine, sessionId: nextKey.split(":").slice(1).join(":") },
+          { replace: true }
+        );
+        const dRes = await fetchSessionDetail(nextKey, { silent: true });
+        if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === nextKey) {
+          patchLiveRegions({ timelineChanged: true });
+        }
+      }
+      void refreshSessionsSlice({ background: true });
+      return true;
+    }
+    state.sessions = state.sessions.filter((s) => s.id !== tempId);
+    await loadCockpitData({ targetId: "" });
+    if (state.activeDetail) syncSessionUrl(state.activeDetail);
+    render();
+    return true;
+  }
+
+  state.sessions = prevSessions;
+  state.selectedId = DRAFT_SESSION_ID;
+  state.activeDetail = buildDraftSessionDetail();
+  state.mobileDetailOpen = true;
+  pushToast(res.data?.error || UI_COPY.session.createFailed, true);
+  render();
+  return false;
+}
+
 async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true, overrideExtras = null } = {}) {
   const detail = state.activeDetail;
   if (!detail || detail.id !== sid || state.sending) return false;
@@ -24128,6 +24724,9 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   const effOpts = resolveEffortOptionsForEngine(eng, model || detail?.usage?.model || resolveEngineCatalog(eng)?.defaultModel || "");
   const rawEffort = overrideExtras?.effort !== undefined ? overrideExtras.effort : getSavedEffortPref(eng);
   const effort = rawEffort && effOpts.includes(rawEffort) ? rawEffort : "";
+  if (isDraftSessionId(sid)) {
+    return submitDraftNewSession(prompt, { atts, snips, skills, capabilities, presets, model, effort });
+  }
 
   const prevDraft = state.draftBySession.get(sid) || "";
   const prevSkills = includeComposerExtras ? [...skills] : null;
@@ -24839,6 +25438,7 @@ document.addEventListener("submit", async (e) => {
         state.projectFilters = [createdPath];
         syncLegacyFilterMirrors();
         state.createCwd = createdPath;
+        syncDraftActiveDetail();
       }
       const pm = UI_COPY.projectModal || {};
       const msg = String(pm.createdToast || "Project ready: {name} ({n} tools synced)")
@@ -25117,43 +25717,7 @@ document.addEventListener("paste", (e) => {
   }
 });
 
-document.addEventListener("dragenter", (e) => {
-  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
-  if (!card || !e.dataTransfer?.types?.includes("Files")) return;
-  e.preventDefault();
-  composerDragDepth += 1;
-  card.classList.add("is-drag-over");
-});
-
-document.addEventListener("dragover", (e) => {
-  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
-  if (!card || !e.dataTransfer?.types?.includes("Files")) return;
-  e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-  card.classList.add("is-drag-over");
-});
-
-document.addEventListener("dragleave", (e) => {
-  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
-  if (!card) return;
-  const rel = e.relatedTarget instanceof Element ? e.relatedTarget : null;
-  if (rel && card.contains(rel)) return;
-  composerDragDepth = Math.max(0, composerDragDepth - 1);
-  if (composerDragDepth === 0) {
-    card.classList.remove("is-drag-over");
-  }
-});
-
-document.addEventListener("drop", (e) => {
-  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
-  composerDragDepth = 0;
-  document.getElementById("composer-form")?.classList.remove("is-drag-over");
-  if (!card || !state.activeDetail?.canReply || !state.capabilities?.agents) return;
-  const files = e.dataTransfer?.files;
-  if (!files || files.length === 0) return;
-  e.preventDefault();
-  void handleComposerFiles(files, state.activeDetail.id);
-});
+// Global drag-and-drop is handled by dropIntakeCtl (src/ui/public/drop-intake.js).
 
 // ---- Session Title Hover Tooltip & Inline Rename ----
 let titleTooltipEl = null;

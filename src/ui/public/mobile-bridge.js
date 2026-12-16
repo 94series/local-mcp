@@ -227,3 +227,46 @@ export async function exportBlobUrlToNative(
     return false;
   }
 }
+
+export function writeMobileClipboardText(text) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.writeClipboardText !== "function") return null;
+  try {
+    return Boolean(bridge.writeClipboardText(String(text ?? "")));
+  } catch {
+    return false;
+  }
+}
+
+export function hasMobileClipboardText() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.hasClipboardText !== "function") return null;
+  try {
+    return Boolean(bridge.hasClipboardText());
+  } catch {
+    return false;
+  }
+}
+
+export function readMobileClipboardText() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.readClipboardText !== "function") return null;
+  try {
+    return String(bridge.readClipboardText() || "");
+  } catch {
+    return "";
+  }
+}
+
+export function consumePendingNativeDrop() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.consumePendingNativeDropJson !== "function") return null;
+  try {
+    const raw = String(bridge.consumePendingNativeDropJson() || "").trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
