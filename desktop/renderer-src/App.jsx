@@ -85,7 +85,9 @@ import {
   localizeCommandOrSkillMeta,
   localizePermDescription,
   localizeToolMeta,
+  pickLocalizedHighlights,
   pickLocalizedNotes,
+  pickLocalizedSummary,
   resolveAgentAvailabilityHint,
   resolveUiLocale,
 } from "../../src/ui/copy.js";
@@ -3792,6 +3794,8 @@ export default function App() {
   const advancedGroupLabel = langPref === "en" ? "Advanced" : langPref === "ja" ? "詳細設定" : "高级配置";
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
+  const localizedUpdateSummary = pickLocalizedSummary(state.updateInfo, langPref);
+  const localizedUpdateHighlights = pickLocalizedHighlights(state.updateInfo, langPref, "", 3);
 
   const guideRuleCount = guideText
     .split(/\r?\n/)
@@ -5364,7 +5368,7 @@ export default function App() {
                                       <Button
                                         type="button"
                                         size="xs"
-                                        className="h-full w-full px-1.5"
+                                        className="h-full w-full overflow-hidden px-1"
                                         variant={srcMode === "auto" ? "default" : "ghost"}
                                         onClick={() => void applySource("auto")}
                                       >
@@ -5373,7 +5377,7 @@ export default function App() {
                                       <Button
                                         type="button"
                                         size="xs"
-                                        className="h-full w-full px-1.5"
+                                        className="h-full w-full overflow-hidden px-1"
                                         variant={srcMode === "none" ? "default" : "ghost"}
                                         onClick={() => void applySource("none")}
                                       >
@@ -7162,7 +7166,7 @@ export default function App() {
                                 type="button"
                                 variant={activePolicy === opt.id ? "default" : "ghost"}
                                 size="xs"
-                                className="h-full w-full whitespace-nowrap px-1.5"
+                                className="h-full w-full overflow-hidden whitespace-nowrap px-1"
                                 onClick={() => {
                                   void updateSetting({ updatePolicy: opt.id });
                                   pushToast(dCopy.about.policyUpdatedToast.replace("{policy}", opt.label));
@@ -7239,14 +7243,15 @@ export default function App() {
                         <div className="py-3">
                           {(() => {
                             const receipt = state.updateInfo?.justUpdated || state.justUpdated;
+                            const receiptSummary = pickLocalizedSummary(receipt, langPref);
+                            const receiptHighlights = pickLocalizedHighlights(receipt, langPref, "", 3);
                             return (
                               <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
                                 <div className="mb-1 font-mono text-[13px] font-semibold text-foreground">
                                   {dCopy.about.justUpdatedTitle.replace("{ver}", receipt.version)}
                                 </div>
-                                {receipt.summary && <div>{receipt.summary}</div>}
-                                {Array.isArray(receipt.highlights) &&
-                                  receipt.highlights.map((item, idx) => <div key={idx}>- {item}</div>)}
+                                {receiptSummary && <div>{receiptSummary}</div>}
+                                {receiptHighlights.map((item, idx) => <div key={idx}>- {item}</div>)}
                               </div>
                             );
                           })()}
@@ -7259,15 +7264,16 @@ export default function App() {
                           </div>
                         </div>
                       )}
-                      {state.updateInfo?.hasUpdate && localizedNotes.length > 0 && (
+                      {state.updateInfo?.hasUpdate &&
+                        (localizedUpdateHighlights.length > 0 || localizedNotes.length > 0) && (
                           <div className="py-3">
                             <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
                               <div className="mb-1 font-mono text-[13px] text-foreground/85">
                                 v{state.updateInfo.latestVersion}
-                                {state.updateInfo.summary ? ` · ${state.updateInfo.summary}` : ""}
+                                {localizedUpdateSummary ? ` · ${localizedUpdateSummary}` : ""}
                               </div>
-                              {(state.updateInfo?.highlights?.length > 0
-                                ? state.updateInfo.highlights
+                              {(localizedUpdateHighlights.length > 0
+                                ? localizedUpdateHighlights
                                 : localizedNotes.slice(0, 3)
                               ).map((line, i) => (
                                 <div key={i}>- {line}</div>
@@ -7322,7 +7328,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="w-full gap-1 px-1.5 text-muted-foreground hover:text-foreground"
+                            className="w-full gap-0.5 overflow-hidden px-1 text-muted-foreground hover:text-foreground"
                             title={link.title}
                             onClick={() => api.invoke("openExternalUrl", { url: link.url })}
                           >

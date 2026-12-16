@@ -450,6 +450,24 @@ function extractFirstSentence(text, maxChars = MAX_SUMMARY_CHARS) {
   return truncateClean(clean, maxChars);
 }
 
+function localizePreviewSummaryText(rawSummary, bucket) {
+  const text = String(rawSummary || "").trim();
+  if (!text || bucket === "zh") return text;
+  const sinceMatch = text.match(/^较\s+(\S+)\s+共\s+(\d+)\s+项更新[（(]([^）)]+)[）)]$/);
+  if (sinceMatch) {
+    const [, prevTag, count, sha] = sinceMatch;
+    if (bucket === "ja") return `${prevTag} から ${count} 件の更新（${sha}）`;
+    return `${count} changes since ${prevTag} (${sha})`;
+  }
+  const previewMatch = text.match(/^预览版\s+(\S+)\s+共\s+(\d+)\s+项更新[（(]([^）)]+)[）)]$/);
+  if (previewMatch) {
+    const [, pv, count, sha] = previewMatch;
+    if (bucket === "ja") return `プレビュー版 ${pv}：${count} 件の更新（${sha}）`;
+    return `Preview ${pv}: ${count} changes (${sha})`;
+  }
+  return text;
+}
+
 /**
  * Extract a concise 1-sentence summary, up to 3 highlights, and urgency from manifest or GitHub release body.
  */
@@ -459,6 +477,7 @@ function extractReleaseDigest({
   notes = [],
   notesI18n = {},
   summary = "",
+  summaryI18n = {},
   highlights = [],
   urgency = "",
   publishedAt = "",
@@ -479,12 +498,22 @@ function extractReleaseDigest({
     }
   }
 
+  const mergedSummaryI18n = {};
+  if (summaryI18n && typeof summaryI18n === "object") {
+    for (const lang of ["zh", "en", "ja"]) {
+      const val = cleanMarkdownText(summaryI18n[lang]);
+      if (val) mergedSummaryI18n[lang] = truncateClean(val, MAX_SUMMARY_CHARS);
+    }
+  }
+
   const bucket = resolveLangBucket(uiLanguage);
   const rawCandidates = [];
-  if (Array.isArray(highlights) && highlights.length > 0) {
-    rawCandidates.push(...highlights);
-  } else if (mergedI18n[bucket]?.length) {
+  if (mergedI18n[bucket]?.length) {
     rawCandidates.push(...mergedI18n[bucket]);
+  } else if (bucket !== "zh" && mergedI18n.en?.length) {
+    rawCandidates.push(...mergedI18n.en);
+  } else if (Array.isArray(highlights) && highlights.length > 0) {
+    rawCandidates.push(...highlights);
   } else if (Array.isArray(notes) && notes.length > 0) {
     rawCandidates.push(...notes);
   } else if (mergedI18n.zh?.length) {
@@ -507,9 +536,12 @@ function extractReleaseDigest({
     if (dedupedHighlights.length >= MAX_HIGHLIGHTS) break;
   }
 
-  const explicitSummary = cleanMarkdownText(summary);
-  const derivedSummary = explicitSummary
-    ? truncateClean(explicitSummary, MAX_SUMMARY_CHARS)
+  const localizedExplicitSummary =
+    mergedSummaryI18n[bucket] ||
+    (bucket !== "zh" && mergedSummaryI18n.en ? mergedSummaryI18n.en : "") ||
+    localizePreviewSummaryText(cleanMarkdownText(summary), bucket);
+  const derivedSummary = localizedExplicitSummary
+    ? truncateClean(localizedExplicitSummary, MAX_SUMMARY_CHARS)
     : dedupedHighlights.length > 0
     ? extractFirstSentence(dedupedHighlights[0], MAX_SUMMARY_CHARS)
     : cleanMarkdownText(releaseTitle)
@@ -519,7 +551,7 @@ function extractReleaseDigest({
   const normalizedUrgency = String(urgency || "").trim().toLowerCase();
   const signalText = [
     releaseTitle,
-    explicitSummary,
+    localizedExplicitSummary,
     ...dedupedHighlights,
     ...(Array.isArray(notes) ? notes : []),
     rawBody,
@@ -540,6 +572,7 @@ function extractReleaseDigest({
 
   return {
     summary: derivedSummary,
+    summaryI18n: mergedSummaryI18n,
     highlights: dedupedHighlights,
     urgency: resolvedUrgency,
     publishedAt: cleanPublishedAt,
@@ -764,6 +797,7 @@ function buildUnifiedUpdateState({
     notes: mergedRaw.notes,
     notesI18n: mergedRaw.notesI18n,
     summary: hasUpdate || mergedRaw.summary ? mergedRaw.summary : "",
+    summaryI18n: hasUpdate || mergedRaw.summaryI18n ? mergedRaw.summaryI18n : {},
     highlights: hasUpdate || Array.isArray(mergedRaw.highlights) ? mergedRaw.highlights : [],
     urgency: mergedRaw.urgency,
     publishedAt: mergedRaw.publishedAt || mergedRaw.releasedAt || "",
@@ -812,6 +846,7 @@ function buildUnifiedUpdateState({
     updateType,
     requiresRestart,
     summary: hasUpdate ? digest.summary : "",
+    summaryI18n: hasUpdate ? digest.summaryI18n : {},
     highlights: hasUpdate ? digest.highlights : [],
     urgency: hasUpdate ? digest.urgency : "normal",
     publishedAt: digest.publishedAt,

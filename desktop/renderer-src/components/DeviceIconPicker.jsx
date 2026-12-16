@@ -130,7 +130,7 @@ export function DeviceIconPicker({ lang = "auto" }) {
           variant={isCustom ? "default" : "ghost"}
           size="xs"
           disabled={busy}
-          className="h-full w-full px-1.5"
+          className="col-start-7 h-full w-full overflow-hidden px-1"
           onClick={handleUpload}
         >
           {t.customBtn}

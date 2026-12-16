@@ -1178,7 +1178,7 @@
 }
 
 .hg-modal-card {
-  animation: hg-modal-in 200ms var(--ease-expo);
+  animation: hg-modal-in 150ms var(--ease-expo);
 }
 
 .hg-toast-item {

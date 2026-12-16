@@ -1076,6 +1076,14 @@ class RuntimeManager extends EventEmitter {
           }
         }
       }
+      const summaryI18n = {};
+      if (cached.summaryI18n && typeof cached.summaryI18n === "object") {
+        for (const k of ["zh", "en", "ja"]) {
+          if (typeof cached.summaryI18n[k] === "string" && cached.summaryI18n[k].trim()) {
+            summaryI18n[k] = cached.summaryI18n[k].trim();
+          }
+        }
+      }
       const unified = buildUnifiedUpdateState({
         raw: {
           ...cached,
@@ -1087,6 +1095,7 @@ class RuntimeManager extends EventEmitter {
           expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
           notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
           notesI18n,
+          summaryI18n,
           checking: false,
           downloading: false,
           verifying: false,
@@ -1111,6 +1120,7 @@ class RuntimeManager extends EventEmitter {
         expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
         notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
         notesI18n,
+        summaryI18n,
         releasePage: String(cached.releasePage || cached.releaseUrl || this.updateInfo.releasePage),
         releaseUrl: String(cached.releaseUrl || cached.releasePage || this.updateInfo.releaseUrl),
         publishedAt: String(cached.publishedAt || ""),
@@ -1180,6 +1190,7 @@ class RuntimeManager extends EventEmitter {
         updateType: unified.updateInfo.updateType,
         requiresRestart: unified.updateInfo.requiresRestart,
         summary: unified.updateInfo.summary,
+        summaryI18n: this.updateInfo.summaryI18n || {},
         highlights: unified.updateInfo.highlights,
         urgency: unified.updateInfo.urgency,
         publishedAt: String(this.updateInfo.publishedAt || ""),
@@ -1676,6 +1687,7 @@ class RuntimeManager extends EventEmitter {
       let releaseTitle = "";
       let rawBody = "";
       let explicitSummary = "";
+      let explicitSummaryI18n = {};
       let explicitHighlights = [];
       let explicitUrgency = "";
 
@@ -1689,6 +1701,13 @@ class RuntimeManager extends EventEmitter {
         killSwitch = Boolean(data.killSwitch || data.autoUpdateHalted);
         publishedAt = String(data.publishedAt || data.releasedAt || "").trim();
         explicitSummary = String(data.summary || "").trim();
+        if (data.summaryI18n && typeof data.summaryI18n === "object") {
+          for (const k of ["zh", "en", "ja"]) {
+            if (typeof data.summaryI18n[k] === "string" && data.summaryI18n[k].trim()) {
+              explicitSummaryI18n[k] = data.summaryI18n[k].trim();
+            }
+          }
+        }
         explicitHighlights = Array.isArray(data.highlights) ? data.highlights.map(String) : [];
         explicitUrgency = String(data.urgency || "").trim();
         if (data.rolloutPercent !== undefined && data.rolloutPercent !== null && data.rolloutPercent !== "") {
@@ -1781,6 +1800,7 @@ class RuntimeManager extends EventEmitter {
         releaseTitle,
         rawBody,
         summary: explicitSummary,
+        summaryI18n: explicitSummaryI18n,
         highlights: explicitHighlights,
         urgency: explicitUrgency,
         downloadUrl,
@@ -1974,6 +1994,7 @@ class RuntimeManager extends EventEmitter {
           releaseTitle: cand.releaseTitle || prev.releaseTitle || "",
           rawBody: cand.rawBody || prev.rawBody || "",
           summary: cand.summary || prev.summary || "",
+          summaryI18n: Object.keys(cand.summaryI18n || {}).length ? cand.summaryI18n : prev.summaryI18n || {},
           highlights: cand.highlights?.length ? cand.highlights : prev.highlights || [],
           urgency: cand.urgency || prev.urgency || "",
           killSwitch: Boolean(prev.killSwitch || cand.killSwitch),
@@ -2105,6 +2126,7 @@ class RuntimeManager extends EventEmitter {
           notes: best.notes || [],
           notesI18n: best.notesI18n || {},
           summary: best.summary || "",
+          summaryI18n: best.summaryI18n || {},
           highlights: best.highlights || [],
           urgency: best.urgency || "",
           publishedAt: best.publishedAt || "",
@@ -2126,6 +2148,7 @@ class RuntimeManager extends EventEmitter {
           updateType: updateMode === "hot" ? "hot" : "full",
           requiresRestart: Boolean(hasUpdate),
           summary: hasUpdate ? digest.summary : "",
+          summaryI18n: hasUpdate ? digest.summaryI18n : {},
           highlights: hasUpdate ? digest.highlights : [],
           urgency: hasUpdate ? digest.urgency : "normal",
           publishedAt: digest.publishedAt,

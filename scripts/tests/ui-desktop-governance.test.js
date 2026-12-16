@@ -3807,3 +3807,64 @@ test("RuntimeManager.getWebUiEndpoints reflects allowLanAccess and keeps backend
   assert.equal(restored.lan.reason, "");
   assert.equal(restored.lan.url, "http://192.168.1.25:34567/remote/chat#k=sec-lan-test");
 });
+
+test("trilingual modular 64px controls stay unclipped and release notes/summary localize dynamically across zh/en/ja", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const { extractReleaseDigest } = require("../../src/core/update-state.cjs");
+  const { getUiCopy, pickLocalizedSummary, pickLocalizedHighlights } = await import("../../src/ui/copy.js");
+
+  // 1. Modular 64px short control labels stay concise in EN/JA
+  const enDesktop = getUiCopy("en").desktop;
+  const jaDesktop = getUiCopy("ja").desktop;
+  assert.equal(enDesktop.about.policyNotifyOnly, "Notify");
+  assert.equal(enDesktop.about.policyDisabled, "Off");
+  assert.equal(enDesktop.guide.sourceAutoBtn, "Auto");
+  assert.equal(jaDesktop.guide.sourceNoneBtn, "なし");
+
+  const pickerSrc = await readFile(path.join(root, "desktop", "renderer-src", "components", "DeviceIconPicker.jsx"), "utf8");
+  assert.match(pickerSrc, /col-start-7/, "DeviceIconPicker Custom button must stay pinned to the 64px 7th column");
+
+  // 2. Preview manifest with legacy Chinese summary + trilingual notesI18n localizes cleanly in EN & JA
+  const legacyPreviewInfo = {
+    latestVersion: "0.3.0-beta.18",
+    summary: "较 v0.3.0-beta.17 共 6 项更新（bb6ed03）",
+    highlights: ["[修复] 中文亮点 (bb6ed03)"],
+    notesI18n: {
+      zh: ["[修复] 中文亮点 (bb6ed03)"],
+      en: ["[Fix] English highlight (bb6ed03)"],
+      ja: ["[修正] 日本語ハイライト (bb6ed03)"],
+    },
+  };
+  assert.equal(pickLocalizedSummary(legacyPreviewInfo, "zh"), "较 v0.3.0-beta.17 共 6 项更新（bb6ed03）");
+  assert.equal(pickLocalizedSummary(legacyPreviewInfo, "en"), "6 changes since v0.3.0-beta.17 (bb6ed03)");
+  assert.equal(pickLocalizedSummary(legacyPreviewInfo, "ja"), "v0.3.0-beta.17 から 6 件の更新（bb6ed03）");
+  assert.deepEqual(pickLocalizedHighlights(legacyPreviewInfo, "en"), ["[Fix] English highlight (bb6ed03)"]);
+  assert.deepEqual(pickLocalizedHighlights(legacyPreviewInfo, "ja"), ["[修正] 日本語ハイライト (bb6ed03)"]);
+
+  // 3. Explicit summaryI18n wins over fallback summary and extractReleaseDigest prefers notesI18n[locale] over raw highlights
+  const explicitInfo = {
+    ...legacyPreviewInfo,
+    summaryI18n: {
+      zh: "中文摘要",
+      en: "English summary",
+      ja: "日本語サマリー",
+    },
+  };
+  assert.equal(pickLocalizedSummary(explicitInfo, "en"), "English summary");
+  assert.equal(pickLocalizedSummary(explicitInfo, "ja"), "日本語サマリー");
+
+  const enDigest = extractReleaseDigest({
+    summary: legacyPreviewInfo.summary,
+    highlights: legacyPreviewInfo.highlights,
+    notesI18n: legacyPreviewInfo.notesI18n,
+    uiLanguage: "en",
+  });
+  assert.equal(enDigest.summary, "6 changes since v0.3.0-beta.17 (bb6ed03)");
+  assert.deepEqual(enDigest.highlights, ["[Fix] English highlight (bb6ed03)"]);
+
+  // 4. preview-release.yml persists summaryI18n in both archive and rolling preview-version.json
+  const wfSrc = await readFile(path.join(root, ".github", "workflows", "preview-release.yml"), "utf8");
+  assert.match(wfSrc, /summaryI18n:\s*changelog\.summaryI18n/);
+  assert.match(wfSrc, /summaryI18n:\s*archiveManifest\.summaryI18n/);
+});

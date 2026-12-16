@@ -4017,7 +4017,7 @@ const EN_COPY = Object.freeze({
       sourceResetAutoBtn: "Reset Default",
       sourceMissingToggle: "Not Created ({n})",
       sourceMissingTag: "Not Created",
-      sourceAutoBtn: "Auto Latest",
+      sourceAutoBtn: "Auto",
       sourceNoneBtn: "None",
       sourcePickBtn: "Browse",
       sourceOpenBtn: "Open",
@@ -4100,8 +4100,8 @@ const EN_COPY = Object.freeze({
       channelUpdatedToast: "Update channel set to: {channel}",
       policyLabel: "Update Policy",
       policyAuto: "Auto & Restart",
-      policyNotifyOnly: "Notify Only",
-      policyDisabled: "Disabled",
+      policyNotifyOnly: "Notify",
+      policyDisabled: "Off",
       policyAutoDesc: "Auto-download & verify silently; restart on idle or confirm",
       policyNotifyOnlyDesc: "Check and notify once per release; apply manually",
       policyDisabledDesc: "Completely off: no checks, downloads, UI badges, or agent notices",
@@ -5937,7 +5937,7 @@ const JA_COPY = Object.freeze({
       sourceMissingToggle: "未作成 ({n})",
       sourceMissingTag: "未作成",
       sourceAutoBtn: "自動最新",
-      sourceNoneBtn: "使用しない",
+      sourceNoneBtn: "なし",
       sourcePickBtn: "ファイル選択",
       sourceOpenBtn: "開く",
       sourceEmpty: "ローカルの AGENTS.md / CLAUDE.md / GEMINI.md が見つかりません",
@@ -6457,6 +6457,56 @@ export function pickLocalizedNotes(updateInfo, pref = "auto", systemLocale = "")
     if (Array.isArray(map.zh) && map.zh.length > 0) return map.zh;
   }
   return Array.isArray(updateInfo.notes) ? updateInfo.notes : [];
+}
+
+function localizeLegacyPreviewSummary(rawSummary, code) {
+  const text = String(rawSummary || "").trim();
+  if (!text || code === "zh") return text;
+  const sinceMatch = text.match(/^较\s+(\S+)\s+共\s+(\d+)\s+项更新[（(]([^）)]+)[）)]$/);
+  if (sinceMatch) {
+    const [, prevTag, count, sha] = sinceMatch;
+    if (code === "ja") return `${prevTag} から ${count} 件の更新（${sha}）`;
+    return `${count} changes since ${prevTag} (${sha})`;
+  }
+  const previewMatch = text.match(/^预览版\s+(\S+)\s+共\s+(\d+)\s+项更新[（(]([^）)]+)[）)]$/);
+  if (previewMatch) {
+    const [, pv, count, sha] = previewMatch;
+    if (code === "ja") return `プレビュー版 ${pv}：${count} 件の更新（${sha}）`;
+    return `Preview ${pv}: ${count} changes (${sha})`;
+  }
+  return text;
+}
+
+export function pickLocalizedSummary(updateInfo, pref = "auto", systemLocale = "") {
+  if (!updateInfo || typeof updateInfo !== "object") return "";
+  const code = resolveUiLocale(pref, systemLocale);
+  const map = updateInfo.summaryI18n;
+  if (map && typeof map === "object") {
+    if (typeof map[code] === "string" && map[code].trim()) return map[code].trim();
+    if (code !== "zh" && typeof map.en === "string" && map.en.trim()) return map.en.trim();
+    if (typeof map.zh === "string" && map.zh.trim()) {
+      return localizeLegacyPreviewSummary(map.zh, code);
+    }
+  }
+  return localizeLegacyPreviewSummary(updateInfo.summary, code);
+}
+
+export function pickLocalizedHighlights(updateInfo, pref = "auto", systemLocale = "", limit = 3) {
+  if (!updateInfo || typeof updateInfo !== "object") return [];
+  const cap = Math.max(1, Number(limit) || 3);
+  const map = updateInfo.notesI18n;
+  const hasLocalizedMap =
+    map &&
+    typeof map === "object" &&
+    ["zh", "en", "ja"].some((k) => Array.isArray(map[k]) && map[k].length > 0);
+  if (hasLocalizedMap) {
+    const picked = pickLocalizedNotes(updateInfo, pref, systemLocale);
+    if (picked.length > 0) return picked.slice(0, cap);
+  }
+  if (Array.isArray(updateInfo.highlights) && updateInfo.highlights.length > 0) {
+    return updateInfo.highlights.slice(0, cap);
+  }
+  return pickLocalizedNotes(updateInfo, pref, systemLocale).slice(0, cap);
 }
 
 export function detectSystemLocale() {
