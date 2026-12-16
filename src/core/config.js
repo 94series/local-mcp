@@ -183,6 +183,10 @@ export function isPathInside(root, target) {
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
+export function normalizeRunningSendMode(raw) {
+  return String(raw || "").trim().toLowerCase() === "queue" ? "queue" : "steer";
+}
+
 export function isQuickTunnelMode(rawMode) {
   const mode = String(rawMode ?? "").trim().toLowerCase();
   return mode === "cloudflare" || mode === "cloudflare_quick" || mode === "tunnl_gg" || mode === "localhost_run";
@@ -299,6 +303,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
     uiLanguage: String(env.UI_LANGUAGE || "auto").trim().toLowerCase() || "auto",
     defaultShell: normalizeDefaultShell(env.DEFAULT_SHELL),
+    runningSendMode: normalizeRunningSendMode(env.RUNNING_SEND_MODE || "steer"),
     guideSourceMode: String(env.GUIDE_SOURCE_MODE || "").trim().toLowerCase(),
     guideSourceFile: expandHome(String(env.GUIDE_SOURCE_FILE || "").trim()),
     allowedRoots: parseRoots(env.LOCAL_CONTROL_ROOTS),
@@ -387,6 +392,9 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
       state.uiLanguage = String(pick("UI_LANGUAGE") || "auto").trim().toLowerCase() || "auto";
       state.defaultShell = normalizeDefaultShell(pick("DEFAULT_SHELL"));
+      if (pick("RUNNING_SEND_MODE") !== undefined) {
+        state.runningSendMode = normalizeRunningSendMode(pick("RUNNING_SEND_MODE"));
+      }
       state.guideSourceMode = String(pick("GUIDE_SOURCE_MODE") || "").trim().toLowerCase();
       state.guideSourceFile = expandHome(String(pick("GUIDE_SOURCE_FILE") || "").trim());
 

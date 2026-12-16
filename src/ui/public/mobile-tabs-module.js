@@ -466,6 +466,7 @@ export function renderMobileMeTabMarkup({
   appUpdateSlotHtml = "",
   themeMode = "auto",
   langPref = "auto",
+  runningSendMode = "steer",
   meSubView = "",
   devicesCount = 1,
   pendingQuestionCount = 0,
@@ -743,6 +744,15 @@ export function renderMobileMeTabMarkup({
           <span class="tg-settings-row-val">${esc(curLangObj.label)}</span>
           <span class="tg-settings-row-chev">${chev}</span>
         </button>
+
+        <div class="tg-settings-row is-control-row">
+          <span class="tg-settings-row-icon">${icons.zap || icons.sliders || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meRunningSendTag || "While Running")}</span>
+          <div class="lang-seg me-send-mode-seg" role="group" aria-label="${esc(c.meRunningSendTag || "While Running")}">
+            <button type="button" class="lang-seg-btn${runningSendMode !== "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="steer">${esc(c.meRunningSendSteer || "Live Steer")}</button>
+            <button type="button" class="lang-seg-btn${runningSendMode === "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="queue">${esc(c.meRunningSendQueue || "Queue")}</button>
+          </div>
+        </div>
 
         ${
           !isAndroid

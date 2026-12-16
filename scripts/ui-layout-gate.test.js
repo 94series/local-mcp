@@ -1021,3 +1021,251 @@ with sync_playwright() as p:
   assert.equal(pyRes.status, 0, `Web/Mobile zero-layout-shift Playwright gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   assert.ok(String(pyRes.stdout || "").includes("WEB_MOBILE_ZERO_LAYOUT_SHIFT_OK"));
 });
+
+test("Running send mode (steer vs queue) and queue-banner Steer Now UI pass Playwright E2E and narrow-screen layout gate", async (t) => {
+  const pyBin = resolvePythonPlaywrightBin();
+  if (!pyBin) {
+    t.skip("Python playwright package is unavailable in this environment");
+    return;
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ui-steer-gate-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const agSid = "ffff1111-2222-4333-8444-aaaaaaaaaaaa";
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
+  mkdirSync(agLogs, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Run long build" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        content: "Executing read_file...",
+        tool_calls: [{ id: "tc_run_1", name: "read_file", status: "RUNNING", args: { Path: "README.md" } }],
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const secret = "steer-gate-secret-2026";
+  const steeredPrompts = [];
+  const config = createRuntimeConfig({
+    cwd: repo,
+    homeDir: home,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: repo,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      MCP_SERVER_NAME: "SteerGateHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({
+            engine: "antigravity",
+            installed: true,
+            available: true,
+            running: true,
+            supportsPush: true,
+            foregroundPush: true,
+            queueSupported: true,
+            steerSupported: true,
+            transport: "agentapi",
+          }),
+          getLiveInteraction: async () => ({
+            sessionId: agSid,
+            trajectoryId: "traj-steer-gate",
+            runStatus: "CASCADE_RUN_STATUS_RUNNING",
+            running: true,
+            waiting: false,
+            stepIndex: -1,
+            pendingPermission: null,
+            pendingQuestion: null,
+          }),
+          getSessionStatus: async () => ({ status: "busy", busy: true, waiting: false }),
+          steer: async ({ message }) => {
+            steeredPrompts.push(message);
+            return { delivered: true, steered: true, steerStrategy: "agentapi_inject", transport: "agentapi" };
+          },
+          pushMessage: async ({ message }) => ({ delivered: true, transport: "agentapi", message }),
+        },
+      ],
+    ]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  srv.on("upgrade", (req, socket, head) => {
+    router.handleUpgrade(req, socket, head);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const sessionUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${agSid}`;
+
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+  assert.ok(cookiePair.includes("="));
+
+  const pyScript = `
+import sys
+from playwright.sync_api import sync_playwright
+
+origin = sys.argv[1]
+session_url = sys.argv[2]
+cookie_pair = sys.argv[3]
+ck_name, ck_val = cookie_pair.split("=", 1)
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("NO_BROWSER")
+        sys.exit(0)
+
+    def inspect_layout(page, label):
+        res = page.evaluate("""() => {
+            const overflow = document.documentElement.scrollWidth - window.innerWidth;
+            const smallFonts = [];
+            for (const el of document.querySelectorAll('*')) {
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const hasDirectText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.trim().length > 0);
+                if (hasDirectText) {
+                    const fs = parseFloat(st.fontSize);
+                    if (fs < 12.9) smallFonts.push([el.tagName, el.className, fs, el.textContent.trim().slice(0, 30)]);
+                }
+            }
+            return { overflow, smallFonts };
+        }""")
+        assert res["overflow"] <= 1, f"{label}: overflow={res['overflow']}"
+        assert len(res["smallFonts"]) == 0, f"{label}: sub-13px fonts={res['smallFonts'][:5]}"
+
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    page.goto(session_url, wait_until="networkidle")
+    page.evaluate("() => localStorage.setItem('lmcp_ui_lang', 'zh')")
+    page.reload(wait_until="networkidle")
+    page.wait_for_selector('#composer-input', timeout=10000)
+
+    # 1. Default mode is steer -> live placeholder + mode hint + live send WITHOUT queue banner
+    ph1 = page.get_attribute('#composer-input', 'placeholder') or ''
+    assert '实时追加引导' in ph1, f"Expected steer placeholder, got {ph1!r}"
+    page.fill('#composer-input', 'Live steer check')
+    hint1 = page.locator('.composer-mode-hint').inner_text()
+    assert '实时追加引导' in hint1, f"Expected steer mode hint, got {hint1!r}"
+    page.click('.composer-send-btn')
+    page.wait_for_function("() => Array.from(document.querySelectorAll('#timeline-region .turn-user')).some(el => el.textContent.includes('Live steer check'))", timeout=5000)
+    assert page.locator('.queue-banner').count() == 0, "Steer send must NOT fall into queue banner"
+
+    # 2. Switch runningSendMode to 'queue' via Mobile Me panel segmented control
+    page.click('#detail-header-region [data-action="back-list"]')
+    page.wait_for_selector('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]', timeout=5000)
+    page.click('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]')
+    page.wait_for_selector('.me-send-mode-seg [data-action="set-running-send-mode"][data-mode="queue"]', timeout=5000)
+    for vw in (320, 390):
+        page.set_viewport_size({"width": vw, "height": 844})
+        page.wait_for_timeout(40)
+        inspect_layout(page, f"me-tab-send-mode-{vw}")
+    page.click('.me-send-mode-seg [data-action="set-running-send-mode"][data-mode="queue"]')
+    page.wait_for_timeout(120)
+
+    # 3. Back to running Antigravity session: now placeholder shows queue, sending creates .queue-banner with BOTH Steer Now + Clear Queue
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(session_url, wait_until="networkidle")
+    page.wait_for_selector('#composer-input', timeout=10000)
+    ph2 = page.get_attribute('#composer-input', 'placeholder') or ''
+    assert '自动发送' in ph2 or '排队' in ph2, f"Expected queue placeholder, got {ph2!r}"
+    page.fill('#composer-input', 'Queued item to steer')
+    page.click('.composer-send-btn')
+    page.wait_for_selector('.queue-banner .queue-banner-steer', timeout=5000)
+    assert page.locator('.queue-banner .queue-banner-clear').count() == 1
+
+    # Check 3-locale narrow screen (320px, 390px) & desktop (1440px) layout on dual-button .queue-banner
+    for lcode in ('zh', 'en', 'ja'):
+        page.evaluate("(l) => localStorage.setItem('lmcp_ui_lang', l)", lcode)
+        page.reload(wait_until="networkidle")
+        page.wait_for_selector('.queue-banner .queue-banner-steer', timeout=10000)
+        for vw, vh in ((320, 640), (390, 844), (1440, 900)):
+            page.set_viewport_size({"width": vw, "height": vh})
+            page.wait_for_timeout(40)
+            inspect_layout(page, f"queue-banner-{lcode}-{vw}x{vh}")
+            btns = page.evaluate("""() => {
+                const grab = (sel) => {
+                    const el = document.querySelector(sel);
+                    if (!el) return null;
+                    const r = el.getBoundingClientRect();
+                    return { w: r.width, h: r.height, clipped: el.scrollWidth > el.clientWidth + 1 };
+                };
+                return {
+                    steer: grab('.queue-banner .queue-banner-steer'),
+                    clear: grab('.queue-banner .queue-banner-clear'),
+                };
+            }""")
+            assert btns["steer"] and btns["clear"], f"{lcode} {vw}: missing queue banner buttons"
+            assert not btns["steer"]["clipped"] and not btns["clear"]["clipped"], f"{lcode} {vw}: clipped {btns}"
+
+    # 4. Click 'Steer Now' -> atomically pops queued item, steers live, removes .queue-banner
+    page.click('.queue-banner .queue-banner-steer')
+    page.wait_for_function("() => document.querySelectorAll('.queue-banner').length === 0", timeout=5000)
+    page.wait_for_function("() => Array.from(document.querySelectorAll('#timeline-region .turn-user')).some(el => el.textContent.includes('Queued item to steer'))", timeout=5000)
+
+    assert len(errors) == 0, f"Steer/queue gate browser errors: {errors}"
+    browser.close()
+    print("PLAYWRIGHT_STEER_QUEUE_GATE_OK")
+`;
+
+  const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, origin, sessionUrl, cookiePair], 90000);
+  if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
+    t.skip("Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
+    return;
+  }
+  assert.equal(pyRes.status, 0, `Playwright steer/queue gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
+  assert.ok(String(pyRes.stdout || "").includes("PLAYWRIGHT_STEER_QUEUE_GATE_OK"));
+  assert.ok(steeredPrompts.includes("Live steer check"), `Expected live steer call, got ${JSON.stringify(steeredPrompts)}`);
+  assert.ok(steeredPrompts.includes("Queued item to steer"), `Expected queue-to-steer call, got ${JSON.stringify(steeredPrompts)}`);
+});
+

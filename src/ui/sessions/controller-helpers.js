@@ -7,6 +7,7 @@ import {
 } from "../../agents/providers/antigravity.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { isPidAlive } from "../../agents/process-utils.js";
+import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
 import { buildFastDshIndexEntries } from "../session-index.js";
 import { loadAccioSessionDetail } from "./accio.js";
@@ -288,10 +289,16 @@ export function resolveSessionStopCapability({
 export function formatEngineViews(probes) {
   return probes.map((p) => {
     const stopCap = resolveEngineStopCapability(p);
+    const controlCaps = resolveSessionControlCapabilities({ engine: p.engine, probe: p });
+    const steerSupported =
+      typeof p.steerSupported === "boolean" ? p.steerSupported : controlCaps.steerSupported;
+    const interruptSupported =
+      typeof p.interruptSupported === "boolean" ? p.interruptSupported : controlCaps.interruptSupported;
     return {
       engine: p.engine,
       installed: Boolean(p.installed),
       available: Boolean(p.available),
+      running: Boolean(p.running),
       cliInstalled: Boolean(p.cliInstalled),
       cliReady: Boolean(p.cliReady),
       desktopInstalled: Boolean(p.desktopInstalled),
@@ -300,6 +307,9 @@ export function formatEngineViews(probes) {
       supportsPush: Boolean(p.supportsPush),
       foregroundPush: Boolean(p.foregroundPush),
       queueSupported: Boolean(p.queueSupported),
+      steerSupported: Boolean(steerSupported),
+      steerStrategy: controlCaps.steerStrategy,
+      interruptSupported: Boolean(interruptSupported),
       bundledBin: Boolean(p.bundledBin),
       ...(p.hostId ? { hostId: p.hostId } : {}),
       ...(p.hostLabel ? { hostLabel: p.hostLabel } : {}),
@@ -381,23 +391,48 @@ export function attachReplyCapabilities(items, probeMap, registered) {
       item.acpSupported = true;
       item.foregroundPush = false;
       item.queueSupported = true;
+      item.steerSupported = false;
     } else if (item.engine === "zcode" || item.engine === "claude") {
       if (item.inboxArmed) {
         item.canReply = true;
         item.foregroundPush = true;
         item.queueSupported = true;
+        item.steerSupported = true;
         item.transport = `${item.engine}_inbox`;
       } else if (p?.available && p?.supportsPush) {
         item.canReply = true;
-        item.foregroundPush = Boolean(p.windowDetected);
-        item.queueSupported = false;
-        item.transport = p.windowDetected ? "cua_ui" : p.bundledBin ? `${item.engine}_cli` : "inbox";
+        if (item.engine === "claude" && p.streamRpcSupported) {
+          item.foregroundPush = Boolean(p.foregroundPush);
+          item.queueSupported = Boolean(p.queueSupported);
+          item.steerSupported = true;
+          item.transport = p.transport || "claude_stream_json";
+        } else if (item.engine === "zcode" && p.appServerSupported) {
+          item.foregroundPush = Boolean(p.foregroundPush);
+          item.queueSupported = Boolean(p.queueSupported);
+          item.steerSupported = true;
+          item.transport = p.transport || "zcode_app_server";
+        } else {
+          item.foregroundPush = Boolean(p.windowDetected);
+          item.queueSupported = false;
+          item.transport = p.windowDetected ? "cua_ui" : p.bundledBin ? `${item.engine}_cli` : "inbox";
+          item.steerSupported = Boolean(
+            typeof p.steerSupported === "boolean"
+              ? p.steerSupported
+              : item.transport === "cua_ui" || (!p.cliReady && p.windowDetected)
+          );
+        }
       }
     } else if (p?.available && p?.supportsPush) {
       item.canReply = true;
       item.foregroundPush = Boolean(p.foregroundPush);
       item.queueSupported = Boolean(p.queueSupported);
       item.transport = p.transport || "";
+      const caps = resolveSessionControlCapabilities({
+        engine: item.engine,
+        probe: p,
+        transport: item.transport,
+      });
+      item.steerSupported = Boolean(typeof p.steerSupported === "boolean" ? p.steerSupported : caps.steerSupported);
     } else if (item.engine === "dsh") {
       const reg = registered.find(
         (r) => r.engine === "dsh" && (!item.cwd || !r.workspace || path.resolve(r.workspace) === path.resolve(item.cwd))
@@ -405,10 +440,12 @@ export function attachReplyCapabilities(items, probeMap, registered) {
       if (reg) {
         item.canReply = true;
         item.registeredAgentId = reg.agentId;
+        item.steerSupported = Boolean(p?.steerSupported ?? p?.transport === "dsh_http");
       }
     } else if (item.engine === "antigravity" && p?.acpSupported) {
       item.canReply = true;
       item.acpSupported = true;
+      item.steerSupported = false;
     }
   }
 }
@@ -640,13 +677,28 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
   } else if (rawUiStatus === "error") {
     effStatus = nowMs - taskUpdatedMs < 300_000 ? "error" : existing?.status || "ready";
   } else {
-    const newerDiskWait = Boolean(
-      authTask.transport !== "acp" &&
-        existing?.status === "waiting" &&
-        existing?.sourcePath &&
-        diskMtimeMs > taskUpdatedMs + 1000
+    const isCompletedSteerOnly = Boolean(
+      authTask.status === "completed" && authTask.result?.steered
     );
-    effStatus = newerDiskWait ? "waiting" : "ready";
+    if (isCompletedSteerOnly) {
+      if (existing?.status === "waiting") {
+        effStatus = "waiting";
+      } else if (existing?._logTerminalDone && existing?.status === "ready") {
+        effStatus = "ready";
+      } else if (existing?.status === "running" || (nowMs - taskUpdatedMs < 30_000 && !existing?._logTerminalDone)) {
+        effStatus = "running";
+      } else {
+        effStatus = existing?.status || "ready";
+      }
+    } else {
+      const newerDiskWait = Boolean(
+        authTask.transport !== "acp" &&
+          existing?.status === "waiting" &&
+          existing?.sourcePath &&
+          diskMtimeMs > taskUpdatedMs + 1000
+      );
+      effStatus = newerDiskWait ? "waiting" : "ready";
+    }
   }
 
   const acpTimeline = authTask.transport === "acp" ? agentHub.acpManager?.readTaskTimeline?.(authTask.taskId) : null;

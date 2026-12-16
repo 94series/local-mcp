@@ -685,11 +685,15 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
   assert.match(cssSrc, /\.composer-send-btn\.is-stop\s*\{/);
   assert.match(cssSrc, /\.composer-mode-hint\s*\{/);
 
+  const segMatch = appSrc.match(
+    /function normalizeRunningSendMode\(raw\)[\s\S]*?function shouldLiveSteerRunning\([\s\S]*?\n\}/
+  );
+  assert.ok(segMatch, "Expected running send mode helpers in app.js");
   const fnMatch = appSrc.match(
     /function resolveComposerPlaceholder\(detail\)[\s\S]*?function patchComposerSendButton/
   );
   assert.ok(fnMatch, "Expected composer action helpers in app.js");
-  const helperCode = fnMatch[0].replace(/function patchComposerSendButton$/, "");
+  const helperCode = `${segMatch[0]}\n${fnMatch[0].replace(/function patchComposerSendButton$/, "")}`;
   const loadComposerHelpers = new Function(
     "state",
     "UI_COPY",
@@ -707,6 +711,9 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   const state = {
+    runningSendMode: "steer",
+    steeringQueue: false,
+    engines: [],
     stopping: false,
     sending: false,
     draftBySession: new Map(),
@@ -733,7 +740,7 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
   );
 
   // 1. Running session with empty composer shows ONLY red stop button in single slot
-  const agDetail = { id: "antigravity:1", engine: "antigravity", status: "running", canStop: true, canReply: true };
+  const agDetail = { id: "antigravity:1", engine: "antigravity", status: "running", canStop: true, canReply: true, steerSupported: true };
   const agEmptyActions = h.renderComposerActionButtonsMarkup(agDetail);
   assert.match(agEmptyActions, /data-action="stop-session"/);
   assert.match(agEmptyActions, /class="btn btn-icon composer-send-btn is-stop"/);
@@ -746,13 +753,14 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
   assert.match(agWithDraft, /type="submit"[^>]*composer-send-btn/);
   assert.doesNotMatch(agWithDraft, /data-action="stop-session"/);
 
-  // 3. Running CLI session (e.g. codex/dsh): empty -> red stop; with attachment -> gold queue send
+  // 3. Running non-steerable session (e.g. codex_cli): empty -> red stop; with attachment -> gold queue send
   const codexDetail = {
     id: "codex:1",
     engine: "codex",
     status: "running",
     canStop: true,
     canReply: true,
+    steerSupported: false,
     queuedItems: [{ prompt: "First queued prompt" }, { prompt: "Second queued prompt" }],
   };
   const codexEmpty = h.renderComposerActionButtonsMarkup(codexDetail);

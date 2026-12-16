@@ -2986,7 +2986,8 @@ html.dark .sh-bool {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   font-size: 13px;
 }
 
@@ -2995,7 +2996,7 @@ html.dark .sh-bool {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   flex-wrap: wrap;
 }
 
@@ -3026,7 +3027,7 @@ html.dark .sh-bool {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 180px;
+  flex: 1 1 140px;
   overflow: hidden;
 }
 
@@ -3052,8 +3053,18 @@ html.dark .sh-bool {
   flex-shrink: 0;
 }
 
+.queue-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.queue-banner-steer,
 .queue-banner-clear {
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .composer-mode-hint {
@@ -11714,6 +11725,21 @@ html:not(.dark) .wb-image-checker {
 
 .tg-settings-row:hover {
   background: var(--elevated);
+}
+
+.tg-settings-row.is-control-row {
+  cursor: default;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.tg-settings-row.is-control-row:hover {
+  background: transparent;
+}
+
+.me-send-mode-seg {
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .tg-settings-row.is-selected {
