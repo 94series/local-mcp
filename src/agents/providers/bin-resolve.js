@@ -242,9 +242,10 @@ export function findBundledZCodeCandidates({
     ]);
   }
   if (platform === "darwin") {
+    const macAppsDir = env.LOCALMCP_MACOS_APPS_DIR || "/Applications";
     return rankExistingZCodeCandidates([
       path.join(home, ".zcode", "cli-shim", "entry.cjs"),
-      "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+      path.join(macAppsDir, "ZCode.app", "Contents", "Resources", "glm", "zcode.cjs"),
     ]);
   }
   return [path.join(home, ".zcode", "cli-shim", "entry.cjs")];
@@ -260,7 +261,8 @@ export function findBundledDshCandidates({
     return [path.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd")];
   }
   if (platform === "darwin") {
-    return ["/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"];
+    const macAppsDir = env.LOCALMCP_MACOS_APPS_DIR || "/Applications";
+    return [path.join(macAppsDir, "DeepSeek Harness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh")];
   }
   return [];
 }

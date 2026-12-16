@@ -1942,6 +1942,7 @@ test("MCP availability hints (issue + nextStep) cover all issue categories for z
     LOCALAPPDATA: path.join(dir, "empty-localappdata"),
     APPDATA: path.join(dir, "empty-appdata"),
     ProgramFiles: path.join(dir, "empty-progfiles"),
+    LOCALMCP_MACOS_APPS_DIR: path.join(dir, "empty-applications"),
     LOCALMCP_DISABLE_EVERYTHING_PROBE: "1",
   };
 
@@ -2783,6 +2784,7 @@ test("Auth availability prechecks: ZCode v2/runner-home/cli priority, consistent
     LOCALAPPDATA: path.join(dir, "empty-localappdata"),
     APPDATA: path.join(dir, "empty-appdata"),
     ProgramFiles: path.join(dir, "empty-progfiles"),
+    LOCALMCP_MACOS_APPS_DIR: path.join(dir, "empty-applications"),
     LOCALMCP_DISABLE_EVERYTHING_PROBE: "1",
   };
 
