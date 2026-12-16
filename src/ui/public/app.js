@@ -2084,6 +2084,7 @@ function positionComposerPopovers() {
     }
   }
   positionRingPopover();
+  positionRttPopover();
 }
 
 function positionRingPopover() {
@@ -2115,6 +2116,40 @@ function positionRingPopover() {
   const maxLeft = Math.max(boundLeft, boundRight - targetW);
   const clampedLeft = Math.max(boundLeft, Math.min(desiredLeft, maxLeft));
   pop.style.left = `${Math.round(clampedLeft - wrapRect.left)}px`;
+}
+
+function positionRttPopover() {
+  const pop = document.getElementById("rtt-popover");
+  const wrap = pop?.closest(".rtt-wrap");
+  if (!wrap || !pop) return;
+  const vw = document.documentElement.clientWidth || window.innerWidth || 1024;
+  const vh = document.documentElement.clientHeight || window.innerHeight || 768;
+  const SAFE = 8;
+  const wrapRect = wrap.getBoundingClientRect();
+  const detailPane = wrap.closest(".detail-pane");
+  const paneRect = detailPane ? detailPane.getBoundingClientRect() : null;
+  const hasPane = Boolean(paneRect && paneRect.width > 40);
+  const vpLeft = SAFE;
+  const vpRight = Math.max(SAFE, vw - SAFE);
+  const rawLeft = hasPane ? Math.max(vpLeft, Math.ceil(paneRect.left) + SAFE) : vpLeft;
+  const rawRight = hasPane ? Math.min(vpRight, Math.floor(paneRect.right) - SAFE) : vpRight;
+  const boundLeft = Math.min(rawLeft, vpRight);
+  const boundRight = Math.max(boundLeft, rawRight);
+  const availW = Math.max(180, boundRight - boundLeft);
+  const targetW = Math.min(256, availW);
+  pop.style.right = "auto";
+  pop.style.maxWidth = `${availW}px`;
+  if (availW < 256) {
+    pop.style.width = `${targetW}px`;
+  } else {
+    pop.style.width = "";
+  }
+  const desiredLeft = wrapRect.left;
+  const maxLeft = Math.max(boundLeft, boundRight - targetW);
+  const clampedLeft = Math.max(boundLeft, Math.min(desiredLeft, maxLeft));
+  pop.style.left = `${Math.round(clampedLeft - wrapRect.left)}px`;
+  const maxAvailH = Math.max(120, Math.floor(vh - wrapRect.bottom - 14));
+  pop.style.maxHeight = `${maxAvailH}px`;
 }
 
 function resolveDarkFromMode(mode = state.theme) {
@@ -2855,6 +2890,7 @@ function renderDesktopNetBadgeMarkup({ stableTelemetry = false } = {}) {
     return `<!--net-badge:${state.rttPopoverOpen ? state.rttPopoverOrigin : ""}-->`;
   }
   const view = resolveNetworkTelemetryView();
+  const isPopoverOpen = Boolean(state.rttPopoverOpen && (!state.rttPopoverOrigin || state.rttPopoverOrigin === "desktop"));
   return `
     <div class="rtt-wrap desktop-only-rtt" data-rtt-origin="desktop">
       <button
@@ -2863,6 +2899,7 @@ function renderDesktopNetBadgeMarkup({ stableTelemetry = false } = {}) {
         data-action="toggle-rtt-popover"
         title="${esc(view.title)}"
         aria-label="${esc(view.title)}: ${esc(view.badgeText)}"
+        aria-expanded="${isPopoverOpen ? "true" : "false"}"
       >
         <span class="status-dot"></span>
         <span class="link-rtt-text">${esc(view.badgeText)}</span>
@@ -2870,6 +2907,41 @@ function renderDesktopNetBadgeMarkup({ stableTelemetry = false } = {}) {
       ${renderLinkRttPopoverMarkup("desktop")}
     </div>
   `;
+}
+
+function syncDetailHeaderSignatureAttr() {
+  const headerEl = document.getElementById("detail-header-region");
+  if (headerEl && state.activeDetail) {
+    headerEl.dataset.headerSig = computeDetailHeaderSignature(state.activeDetail);
+  }
+}
+
+function patchRttPopoverOnly({ skipHistorySync = false } = {}) {
+  const wraps = Array.from(document.querySelectorAll(".rtt-wrap[data-rtt-origin]"));
+  if (wraps.length === 0) return false;
+  for (const pop of document.querySelectorAll("#rtt-popover")) {
+    pop.remove();
+  }
+  for (const wrap of wraps) {
+    const originKey = wrap.dataset.rttOrigin || "desktop";
+    const isOpenHere = Boolean(state.rttPopoverOpen && (!state.rttPopoverOrigin || state.rttPopoverOrigin === originKey));
+    const triggerBtn = wrap.querySelector('[data-action="toggle-rtt-popover"]');
+    if (triggerBtn) {
+      triggerBtn.setAttribute("aria-expanded", isOpenHere ? "true" : "false");
+    }
+    if (isOpenHere) {
+      const markup = renderLinkRttPopoverMarkup(originKey);
+      if (markup) {
+        wrap.insertAdjacentHTML("beforeend", markup);
+      }
+    }
+  }
+  if (state.rttPopoverOpen) {
+    positionRttPopover();
+  }
+  syncDetailHeaderSignatureAttr();
+  if (!skipHistorySync) mobileHistory.scheduleSync();
+  return true;
 }
 
 function renderNetAlertPillMarkup(id, variantClass = "", { stableTelemetry = false } = {}) {
@@ -4100,7 +4172,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
     state.rttPopoverOpen = false;
     state.rttPopoverOrigin = "";
     if (patch) {
-      for (const pop of document.querySelectorAll("#rtt-popover")) pop.remove();
+      patchRttPopoverOnly({ skipHistorySync: true });
     }
   }
   if (state.deviceSelectorOpen) {
@@ -15916,7 +15988,7 @@ function bindPaneResizers() {
         localStorage.removeItem(RIGHT_W_STORAGE_KEY);
       }
       applyEffectivePaneWidths();
-      if (state.openCombo || state.ringPopoverOpen) positionComposerPopovers();
+      if (state.openCombo || state.ringPopoverOpen || state.rttPopoverOpen) positionComposerPopovers();
     });
 
     handle.addEventListener("pointerdown", (e) => {
@@ -15967,7 +16039,7 @@ function bindPaneResizers() {
         } else {
           hidePaneSnapGuide();
         }
-        if (state.openCombo || state.ringPopoverOpen) positionComposerPopovers();
+        if (state.openCombo || state.ringPopoverOpen || state.rttPopoverOpen) positionComposerPopovers();
       };
 
       const cleanup = (ev) => {
@@ -16767,6 +16839,7 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
     if (headerEl.dataset.headerSig !== nextHeaderSig) {
       headerEl.innerHTML = renderDetailHeaderInnerMarkup(state.activeDetail);
       headerEl.dataset.headerSig = nextHeaderSig;
+      if (state.rttPopoverOpen) positionRttPopover();
     } else {
       patchNetworkStatusPill();
     }
@@ -18712,6 +18785,91 @@ function renderToasts() {
   stack.innerHTML = items.join("");
 }
 
+function renderTopbarMorePopoverMarkup() {
+  if (!state.mobileTopMenuOpen) return "";
+  const wb = wbCopy();
+  return `<div class="combo-popover topbar-more-popover" role="menu">
+    ${
+      isAndroidExternalBrowser()
+        ? `<a class="topbar-more-item" href="${esc(buildOpenInAppLaunchUrl(window.location.href))}" data-action="open-in-app">
+            <span class="topbar-more-item-main">${ICONS.smartphone}<span>${esc(wb.openInAppContinue || wb.openInApp || "Continue in App")}</span></span>
+          </a>
+          <button type="button" class="topbar-more-item" data-action="toggle-prefer-native-app">
+            <span class="topbar-more-item-main">${ICONS.target}<span>${esc(wb.openInAppAutoLabel || "Auto-open App")}</span></span>
+            <span class="topbar-more-item-meta">${esc(preferNativeAppState ? wb.openInAppAutoOn || "On" : wb.openInAppAutoOff || "Off")}</span>
+          </button>
+          <div class="topbar-more-divider"></div>`
+        : ""
+    }
+    <button type="button" class="topbar-more-item" data-action="open-quota">
+      <span class="topbar-more-item-main">${ICONS.gauge}<span>${esc(UI_COPY.session.quotaBtn || "Quota")}</span></span>
+    </button>
+    <button type="button" class="topbar-more-item" data-action="open-perms">
+      <span class="topbar-more-item-main">${ICONS.shield}<span>${esc(UI_COPY.nav.permissions)}</span></span>
+    </button>
+    ${
+      isEmbeddedAndroidShell()
+        ? `<button type="button" class="topbar-more-item" data-action="open-mobile-connect">
+            <span class="topbar-more-item-main">${ICONS.laptop}<span>${esc(wb.peers?.manageBtn || "Devices")}</span></span>
+          </button>
+          <div id="topbar-more-update-slot">${renderMobileMoreUpdateItemsMarkup()}</div>`
+        : ""
+    }
+    ${renderThemeToggleButton({ variant: "menu" })}
+    <div class="topbar-more-divider"></div>
+    ${renderMobileMoreNetCardMarkup()}
+    ${
+      state.connectionMode !== "local"
+        ? `<div class="topbar-more-divider"></div>
+          <button type="button" class="topbar-more-item is-danger" data-action="logout">
+            <span class="topbar-more-item-main">${ICONS.logout}<span>${esc(UI_COPY.auth.logout)}</span></span>
+          </button>`
+        : ""
+    }
+  </div>`;
+}
+
+function patchTopbarMenuOnly({ skipHistorySync = false } = {}) {
+  const wrap = document.querySelector('[data-combo-root="topbar-more"]');
+  if (!wrap) return false;
+  for (const el of wrap.querySelectorAll(".topbar-more-popover")) el.remove();
+  const btn = wrap.querySelector('[data-action="toggle-topbar-menu"]');
+  if (btn) {
+    btn.classList.toggle("is-open", Boolean(state.mobileTopMenuOpen));
+    btn.setAttribute("aria-expanded", state.mobileTopMenuOpen ? "true" : "false");
+  }
+  if (state.mobileTopMenuOpen) {
+    wrap.insertAdjacentHTML("beforeend", renderTopbarMorePopoverMarkup());
+  }
+  if (!skipHistorySync) mobileHistory.scheduleSync();
+  return true;
+}
+
+function patchMobileQuickAddOnly({ skipHistorySync = false } = {}) {
+  const wrap = document.querySelector('[data-combo-root="mobile-quick-add"]');
+  if (!wrap) return false;
+  for (const el of wrap.querySelectorAll(".mobile-quick-add-popover")) el.remove();
+  const btn = wrap.querySelector('[data-action="toggle-mobile-quick-add"]');
+  if (btn) {
+    btn.classList.toggle("is-open", Boolean(state.mobileQuickAddOpen));
+    btn.setAttribute("aria-expanded", state.mobileQuickAddOpen ? "true" : "false");
+  }
+  if (state.mobileQuickAddOpen) {
+    wrap.insertAdjacentHTML(
+      "beforeend",
+      renderMobileQuickAddPopoverMarkup({
+        open: true,
+        isAndroid: isEmbeddedAndroidShell(),
+        batchMode: state.batchMode,
+        copy: roomCopy(),
+        icons: ICONS,
+      })
+    );
+  }
+  if (!skipHistorySync) mobileHistory.scheduleSync();
+  return true;
+}
+
 function render({ skipHistorySync = false } = {}) {
   const root = document.getElementById("app");
   if (!root) return;
@@ -18832,49 +18990,7 @@ function render({ skipHistorySync = false } = {}) {
               aria-label="${esc(wb.moreMenuLabel || "More")}"
               aria-expanded="${state.mobileTopMenuOpen ? "true" : "false"}"
             >${ICONS.moreHorizontal}</button>
-            ${
-              state.mobileTopMenuOpen
-                ? `<div class="combo-popover topbar-more-popover" role="menu">
-                    ${
-                      isAndroidExternalBrowser()
-                        ? `<a class="topbar-more-item" href="${esc(buildOpenInAppLaunchUrl(window.location.href))}" data-action="open-in-app">
-                            <span class="topbar-more-item-main">${ICONS.smartphone}<span>${esc(wb.openInAppContinue || wb.openInApp || "Continue in App")}</span></span>
-                          </a>
-                          <button type="button" class="topbar-more-item" data-action="toggle-prefer-native-app">
-                            <span class="topbar-more-item-main">${ICONS.target}<span>${esc(wb.openInAppAutoLabel || "Auto-open App")}</span></span>
-                            <span class="topbar-more-item-meta">${esc(preferNativeAppState ? wb.openInAppAutoOn || "On" : wb.openInAppAutoOff || "Off")}</span>
-                          </button>
-                          <div class="topbar-more-divider"></div>`
-                        : ""
-                    }
-                    <button type="button" class="topbar-more-item" data-action="open-quota">
-                      <span class="topbar-more-item-main">${ICONS.gauge}<span>${esc(UI_COPY.session.quotaBtn || "Quota")}</span></span>
-                    </button>
-                    <button type="button" class="topbar-more-item" data-action="open-perms">
-                      <span class="topbar-more-item-main">${ICONS.shield}<span>${esc(UI_COPY.nav.permissions)}</span></span>
-                    </button>
-                    ${
-                      isEmbeddedAndroidShell()
-                        ? `<button type="button" class="topbar-more-item" data-action="open-mobile-connect">
-                            <span class="topbar-more-item-main">${ICONS.laptop}<span>${esc(wb.peers?.manageBtn || "Devices")}</span></span>
-                          </button>
-                          <div id="topbar-more-update-slot">${renderMobileMoreUpdateItemsMarkup()}</div>`
-                        : ""
-                    }
-                    ${renderThemeToggleButton({ variant: "menu" })}
-                    <div class="topbar-more-divider"></div>
-                    ${renderMobileMoreNetCardMarkup()}
-                    ${
-                      state.connectionMode !== "local"
-                        ? `<div class="topbar-more-divider"></div>
-                          <button type="button" class="topbar-more-item is-danger" data-action="logout">
-                            <span class="topbar-more-item-main">${ICONS.logout}<span>${esc(UI_COPY.auth.logout)}</span></span>
-                          </button>`
-                        : ""
-                    }
-                  </div>`
-                : ""
-            }
+            ${renderTopbarMorePopoverMarkup()}
           </div>
         </div>
       </header>
@@ -19191,7 +19307,7 @@ function render({ skipHistorySync = false } = {}) {
   }
   hydrateLocalMarkdownImages(tl);
   bindRightPanePostRender();
-  if (state.openCombo || state.ringPopoverOpen) {
+  if (state.openCombo || state.ringPopoverOpen || state.rttPopoverOpen) {
     if (state.openCombo && !isPhoneViewport()) {
       document.getElementById("combo-search-input")?.focus();
     }
@@ -19379,8 +19495,10 @@ document.addEventListener("click", async (e) => {
   if (state.rttPopoverOpen && !clickTarget?.closest(".rtt-wrap")) {
     state.rttPopoverOpen = false;
     state.rttPopoverOrigin = "";
-    for (const pop of document.querySelectorAll("#rtt-popover")) pop.remove();
-    mobileHistory.scheduleSync();
+    if (!patchRttPopoverOnly()) {
+      for (const pop of document.querySelectorAll("#rtt-popover")) pop.remove();
+      mobileHistory.scheduleSync();
+    }
   }
   const previewImgEl =
     !clickTarget?.closest("[data-action], a") &&
@@ -19431,7 +19549,8 @@ document.addEventListener("click", async (e) => {
   if (action === "toggle-mobile-quick-add") {
     state.mobileQuickAddOpen = !state.mobileQuickAddOpen;
     state.mobileTopMenuOpen = false;
-    render();
+    patchTopbarMenuOnly({ skipHistorySync: true });
+    if (!patchMobileQuickAddOnly()) render();
     return;
   }
 
@@ -20097,6 +20216,7 @@ document.addEventListener("click", async (e) => {
   if (state.rttPopoverOpen && action !== "toggle-rtt-popover" && action !== "probe-link-rtt") {
     state.rttPopoverOpen = false;
     state.rttPopoverOrigin = "";
+    patchRttPopoverOnly({ skipHistorySync: true });
   }
 
   if (action === "download-android-apk") {
@@ -20153,7 +20273,9 @@ document.addEventListener("click", async (e) => {
 
   if (action === "toggle-topbar-menu") {
     state.mobileTopMenuOpen = !state.mobileTopMenuOpen;
-    render();
+    state.mobileQuickAddOpen = false;
+    patchMobileQuickAddOnly({ skipHistorySync: true });
+    if (!patchTopbarMenuOnly()) render();
     if (
       state.mobileTopMenuOpen &&
       isLiveTransportOpen() &&
@@ -20175,7 +20297,7 @@ document.addEventListener("click", async (e) => {
       state.rttPopoverOpen = true;
       state.rttPopoverOrigin = originKey;
     }
-    render();
+    if (!patchRttPopoverOnly()) render();
     if (state.rttPopoverOpen && !state.netStats.probing && Date.now() - Number(state.netStats.lastMeasuredAt || 0) > 4000) {
       void runActiveLinkProbe();
     }

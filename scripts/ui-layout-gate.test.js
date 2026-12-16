@@ -439,10 +439,36 @@ with sync_playwright() as p:
     }""")
     assert desk_net["badgeVisible"] and desk_net["badgeText"].startswith("["), f"1440x900 desktop bracket net badge expected: {desk_net}"
     assert desk_net["alertVisible"] == 0, f"1440x900 should have 0 alert pills when online: {desk_net}"
+    page.evaluate("() => { window.__tlBeforeRttToggle = document.getElementById('timeline-region'); }")
     page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
     page.wait_for_selector('#rtt-popover', timeout=3000)
+    rtt_vis = page.evaluate("""() => {
+        const pop = document.getElementById('rtt-popover');
+        const btn = pop?.querySelector('.rtt-popover-probe-btn');
+        const pane = document.getElementById('detail-pane-region');
+        const sub = document.querySelector('.detail-sub');
+        const pr = pop.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        const paneR = pane ? pane.getBoundingClientRect() : { left: 0, right: window.innerWidth };
+        const hitPop = document.elementFromPoint(pr.left + pr.width / 2, pr.top + pr.height / 2);
+        const hitBtn = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2);
+        const tailTurns = Array.from(document.querySelectorAll('#timeline-region .turn-user, #timeline-region .turn-assistant')).slice(-2);
+        return {
+            tlPreserved: document.getElementById('timeline-region') === window.__tlBeforeRttToggle,
+            subOverflow: sub ? getComputedStyle(sub).overflow : '',
+            hitPopInside: Boolean(hitPop && pop.contains(hitPop)),
+            hitBtnInside: Boolean(hitBtn && pop.contains(hitBtn)),
+            inPaneAndViewport: pr.left >= Math.max(0, paneR.left) - 1 && pr.right <= Math.min(window.innerWidth, paneR.right) + 1 && pr.top >= 0 && pr.bottom <= window.innerHeight,
+            tailTurnsVisible: tailTurns.every(el => getComputedStyle(el).contentVisibility === 'visible'),
+        };
+    }""")
+    assert rtt_vis["tlPreserved"], f"Toggling RTT popover must patch in place without replacing #timeline-region: {rtt_vis}"
+    assert rtt_vis["hitPopInside"] and rtt_vis["hitBtnInside"], f"RTT popover must not be clipped by .detail-sub/.detail-pane: {rtt_vis}"
+    assert rtt_vis["inPaneAndViewport"], f"RTT popover must stay within detail pane and viewport: {rtt_vis}"
+    assert rtt_vis["tailTurnsVisible"], f"Tail timeline turns must stay content-visibility:visible even with trailing bars: {rtt_vis}"
     inspect_common(page, "rtt-popover-1440x900")
     page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
+    assert page.evaluate("() => !document.getElementById('rtt-popover') && document.getElementById('timeline-region') === window.__tlBeforeRttToggle"), "Closing RTT popover must remove it in place without replacing #timeline-region"
 
     page.click('.topbar-actions [data-action="open-create"]')
     page.wait_for_selector(".modal-card", timeout=5000)
@@ -844,23 +870,37 @@ with sync_playwright() as p:
         for idx in range(len(scope_0["btns"])):
             assert_box_same(scope_0["btns"][idx], scope_cur["btns"][idx], f"web-scope-btn-{idx}-on-{sc}")
 
-    # 2d. RTT popover & Probe button locked width
+    # 2d. RTT popover & Probe button locked width + zero timeline teardown + real hit-test visibility
+    page.evaluate("() => { window.__tlBeforeRttShift = document.getElementById('timeline-region'); }")
     page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
     page.wait_for_selector('#rtt-popover .rtt-popover-probe-btn', timeout=3000)
-    rtt_0 = page.evaluate("""() => ({
-        pop: document.getElementById('rtt-popover').getBoundingClientRect(),
-        btn: document.querySelector('#rtt-popover .rtt-popover-probe-btn').getBoundingClientRect(),
-    })""")
+    rtt_0 = page.evaluate("""() => {
+        const pop = document.getElementById('rtt-popover');
+        const btn = pop.querySelector('.rtt-popover-probe-btn');
+        const br = btn.getBoundingClientRect();
+        const hitBtn = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2);
+        return {
+            pop: pop.getBoundingClientRect(),
+            btn: br,
+            tlPreserved: document.getElementById('timeline-region') === window.__tlBeforeRttShift,
+            hitBtnInside: Boolean(hitBtn && pop.contains(hitBtn)),
+        };
+    }""")
+    assert rtt_0["tlPreserved"], "RTT popover open must not replace #timeline-region"
+    assert rtt_0["hitBtnInside"], "RTT popover probe button must be unclipped and hit-testable"
     page.click('#rtt-popover .rtt-popover-probe-btn')
     page.wait_for_timeout(30)
     rtt_during = page.evaluate("""() => ({
         pop: document.getElementById('rtt-popover').getBoundingClientRect(),
         btn: document.querySelector('#rtt-popover .rtt-popover-probe-btn').getBoundingClientRect(),
+        tlPreserved: document.getElementById('timeline-region') === window.__tlBeforeRttShift,
     })""")
+    assert rtt_during["tlPreserved"], "RTT probe must not replace #timeline-region"
     assert_box_same(rtt_0["pop"], rtt_during["pop"], "web-rtt-popover-probe-during", ("width",))
     assert_box_same(rtt_0["btn"], rtt_during["btn"], "web-rtt-probe-btn-during", ("width", "height"))
     page.wait_for_timeout(220)
     page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
+    assert page.evaluate("() => !document.getElementById('rtt-popover') && document.getElementById('timeline-region') === window.__tlBeforeRttShift"), "RTT popover close must not replace #timeline-region"
 
     # 2e. Create modal locked box across engine/model combobox switches
     page.click('.topbar-actions [data-action="open-create"]')
