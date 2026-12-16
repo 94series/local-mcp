@@ -1756,3 +1756,90 @@ test("Grok Build / Cursor scanner, detail loader, deeplink routing, and Glass Ag
   assert.equal(ctlDetail.session?.id, `cursor:${bcId}`);
   assert.equal(ctlDetail.session?.timeline?.length, 2);
 });
+
+test("running non-ACP Codex session prefers structured disk rollout timeline over concatenated raw task stdout", async (t) => {
+  const { createRuntimeConfig } = await import("../../src/core/config.js");
+  const { createAgentHub } = await import("../../src/agents/hub.js");
+  const dir = await mkdtemp(path.join(os.tmpdir(), "localmcp-codex-live-"));
+
+  const fakeHome = path.join(dir, "home");
+  const fakeProj = path.join(dir, "proj");
+  const sid = "01a27d13-56e5-78b1-87a3-7757b9e4b50f";
+  const rolloutDir = path.join(fakeHome, ".codex", "sessions", "2026", "12", "16");
+  await mkdir(rolloutDir, { recursive: true });
+  await mkdir(fakeProj, { recursive: true });
+  const rolloutPath = path.join(rolloutDir, `rollout-2026-12-16T12-19-14-${sid}.jsonl`);
+  const lines = [
+    JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: fakeProj, timestamp: "2026-12-16T04:19:14.000Z" } }),
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-16T04:19:15.000Z",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "请优化桌面端 Shader 并构建验图" }] },
+    }),
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-16T04:19:18.000Z",
+      payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "我会先对照官网 Shader 和当前源码。" }] },
+    }),
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-16T04:19:19.000Z",
+      payload: { type: "custom_tool_call", call_id: "call_1", name: "exec", input: "{\"cmd\":\"npm run desktop:ui\"}" },
+    }),
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-16T04:19:21.000Z",
+      payload: { type: "custom_tool_call_output", call_id: "call_1", output: "built in 500ms" },
+    }),
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-16T04:19:22.000Z",
+      payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "构建已通过，准备验图。" }] },
+    }),
+  ];
+  await writeFile(rolloutPath, `${lines.join("\n")}\n`, "utf8");
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: fakeProj,
+    homeDir: fakeHome,
+    providers: new Map(),
+  });
+  const liveTask = hub.store.createTask({
+    engine: "codex",
+    mode: "continue",
+    cwd: fakeProj,
+    prompt: "",
+    sessionId: sid,
+    status: "running",
+    pid: process.pid,
+  });
+  hub.store.appendTaskOutput(liveTask.taskId, "我会先对照官网 Shader 和当前源码。构建已通过，准备验图。");
+
+  const cfg = createRuntimeConfig({ cwd: fakeProj, env: { SECRET_KEY: "test-secret" } });
+  const ctl = sessionsEntry.createSessionController({
+    config: cfg,
+    agentHub: hub,
+    homeDir: fakeHome,
+    dbPath: path.join(dir, "ui-cache.sqlite"),
+    enableTurnIndexer: false,
+  });
+  t.after(async () => {
+    ctl.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  await ctl.listSessions({ force: true });
+  const detailRes = ctl.getSessionDetail(`codex:${sid}`);
+  const sess = detailRes.session;
+  assert.ok(sess, "session detail should load");
+  assert.equal(sess.status, "running");
+  assert.equal(sess.activeTaskId, liveTask.taskId);
+  assert.ok(Array.isArray(sess.timeline) && sess.timeline.length >= 2, "should return structured rollout timeline, not 1 concatenated stdout blob");
+  assert.equal(sess.timeline[0].kind, "user");
+  assert.match(sess.timeline[0].text, /优化桌面端 Shader/);
+  const pg = sess.timeline.find((it) => it.kind === "process_group");
+  assert.ok(pg, "should include structured process_group with tool calls and stage replies");
+  assert.ok(pg.steps.some((st) => st.stepKind === "tool"), "process_group should preserve tool call step");
+  assert.ok(pg.steps.filter((st) => st.stepKind === "commentary").length === 2, "commentary stages should remain separate, not glued");
+});

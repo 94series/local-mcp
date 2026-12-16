@@ -165,8 +165,11 @@ export function createDetailLoader({
             });
           }
         }
+        const liveFp = resolveSourceFingerprint(homeDir, engine, sid, existing, { env: agentHub?.env });
+        const hasDiskTranscript = Boolean(liveFp?.sourcePath && Number(liveFp.size || 0) > 0);
         if (
           (!liveTimeline || liveTimeline.length === 0) &&
+          !hasDiskTranscript &&
           (mergedLive.status === "running" || mergedLive.status === "waiting")
         ) {
           const out = agentHub.store.readTaskOutput(task.taskId, { cursor: null, maxChars: 8000 });
