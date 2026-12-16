@@ -8,6 +8,69 @@ function formatDurationCompact(ms) {
   return `${(n / 1000).toFixed(1)}s`;
 }
 
+function stripDeviceWrapper(rawLabel) {
+  const text = String(rawLabel || "").trim();
+  const match = text.match(/^LocalMCP\s*[(\uFF08](.+)[)\uFF09]$/i);
+  return match && match[1].trim() ? match[1].trim() : text;
+}
+
+function formatDeviceBadge(deviceId, rawLabel) {
+  const short = stripDeviceWrapper(rawLabel);
+  const id = String(deviceId || "").toLowerCase();
+  const lower = short.toLowerCase();
+  if (id.startsWith("mac_") || lower === "mac" || lower.includes("mac")) {
+    return short && !/^mac$/i.test(short) ? `Mac · ${short}` : "Mac";
+  }
+  if (id.startsWith("win_") || lower.includes("win")) {
+    return short && !/^win(?:dows)?$/i.test(short) ? `Win · ${short}` : "Win";
+  }
+  if (id.startsWith("linux_") || id.startsWith("lnx_")) {
+    return short ? `Linux · ${short}` : "Linux";
+  }
+  return short || "";
+}
+
+function resolveMemberToneIndex(memberId, alias, members) {
+  const list = Array.isArray(members) ? members : [];
+  const idx = list.findIndex((x) => (memberId && x.id === memberId) || (alias && x.alias === alias));
+  if (idx >= 0) return idx % 6;
+  const seed = String(memberId || alias || "bot");
+  let h = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return h % 6;
+}
+
+function resolveAvatarMonogram({ member, deviceId, deviceLabel, alias, members }) {
+  const list = Array.isArray(members) ? members : [];
+  const distinctDevices = new Set(list.map((x) => String(x?.deviceId || "")).filter(Boolean));
+  const id = String(deviceId || member?.deviceId || "").toLowerCase();
+  const shortDev = stripDeviceWrapper(deviceLabel || member?.deviceLabel || "");
+  if (distinctDevices.size > 1) {
+    const sameDevCount = list.filter((x) => String(x?.deviceId || "").toLowerCase() === id).length;
+    if (sameDevCount <= 1) {
+      if (id.startsWith("mac_") || /^mac/i.test(shortDev)) return "MAC";
+      if (id.startsWith("win_") || /^win/i.test(shortDev)) return "WIN";
+      if (id.startsWith("linux_") || id.startsWith("lnx_")) return "LNX";
+      if (shortDev) return shortDev.replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, "").slice(0, 3).toUpperCase() || "DEV";
+    }
+  }
+  const cleanAlias = String(alias || "B").trim();
+  const numMatch = cleanAlias.match(/^(.)[^0-9]*([0-9]+)$/);
+  if (numMatch) {
+    return `${numMatch[1].toUpperCase()}${numMatch[2]}`.slice(0, 3);
+  }
+  return cleanAlias.slice(0, 2).toUpperCase();
+}
+
+function formatCwdBasename(cwd) {
+  const raw = String(cwd || "").trim().replace(/[\\/]+$/, "");
+  if (!raw) return "";
+  const parts = raw.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || raw;
+}
+
 export function renderRoomHeaderMarkup({
   detail,
   rightPanelOpen = false,
@@ -161,11 +224,15 @@ export function renderRoomTimelineMarkup({
         `;
       }
 
-      const member = memberById.get(m.senderId) || null;
+      const member = memberById.get(m.senderId) || members.find((x) => x.alias === m.senderAlias) || null;
       const drillSessionKey = m.senderSessionKey || m.telemetry?.sessionKey || member?.sessionKey || "";
       const drillDeviceId = m.senderDeviceId || member?.deviceId || "";
       const engine = m.senderEngine || m.telemetry?.engine || member?.engine || "agent";
       const deviceLabel = m.telemetry?.deviceLabel || member?.deviceLabel || "";
+      const deviceBadge = formatDeviceBadge(drillDeviceId, deviceLabel);
+      const isMaster = Boolean(member && (member.id === room.masterMemberId || member.role === "master"));
+      const memberCwdName = formatCwdBasename(member?.cwd || "");
+      const toneIdx = resolveMemberToneIndex(member?.id || m.senderId, m.senderAlias, members);
       const toolCount = Number(m.telemetry?.toolCount || 0);
       const durText = formatDurationCompact(m.telemetry?.durationMs);
       const stDotClass = m.status === "error" ? "status-error" : m.status === "running" ? "status-running" : "status-ready";
@@ -175,11 +242,17 @@ export function renderRoomTimelineMarkup({
           : m.status === "running"
           ? copy.telemetryLive || "Running"
           : copy.telemetryDone || "Done";
-      const avatarInitial = String(m.senderAlias || "B").slice(0, 2).toUpperCase();
+      const avatarInitial = resolveAvatarMonogram({
+        member,
+        deviceId: drillDeviceId,
+        deviceLabel,
+        alias: m.senderAlias,
+        members,
+      });
       const canDrill = Boolean(drillSessionKey);
 
       return `
-        <article class="turn-item turn-assistant room-msg-agent" data-room-seq="${m.seq}">
+        <article class="turn-item turn-assistant room-msg-agent" data-room-seq="${m.seq}" data-member-tone="${toneIdx}">
           <div class="room-agent-head">
             <button
               type="button"
@@ -189,21 +262,26 @@ export function renderRoomTimelineMarkup({
             >${esc(avatarInitial)}</button>
             <div class="room-agent-meta">
               <span class="room-agent-alias">@${esc(m.senderAlias || "bot")}</span>
-              <span class="room-anchor-tag">${esc(m.anchorUri || `#${m.seq}`)}</span>
+              ${deviceBadge ? `<span class="room-device-pill" title="${esc(deviceLabel || drillDeviceId)}">${esc(deviceBadge)}</span>` : ""}
+              ${isMaster ? `<span class="room-role-badge is-master">${esc(copy.roleMaster || "主控")}</span>` : ""}
+              ${memberCwdName ? `<span class="room-cwd-pill" title="${esc(member?.cwd || "")}">${esc(memberCwdName)}</span>` : ""}
+            </div>
+            <div class="room-agent-meta-right">
+              <span class="room-anchor-tag" title="${esc(m.anchorUri || `#${m.seq}`)}">#${esc(String(m.seq))}</span>
               <span class="room-msg-time">${esc(formatRelativeTime(m.createdAt))}</span>
             </div>
           </div>
+          <div class="md-body room-agent-body">${renderMarkdown(m.content || "")}</div>
           <button
             type="button"
             class="room-telemetry-strip ${stDotClass}${canDrill ? " is-clickable" : ""}"
             ${canDrill ? `data-action="room-drilldown-session" data-session-key="${esc(drillSessionKey)}" data-device-id="${esc(drillDeviceId)}"` : "disabled"}
           >
             <span class="status-dot"></span>
-            <span class="room-telemetry-engine">${esc(engine)}${deviceLabel ? ` · ${esc(deviceLabel)}` : ""}</span>
+            <span class="room-telemetry-engine">${esc(engine)}${deviceBadge ? ` · ${esc(deviceBadge)}` : ""}</span>
             <span class="room-telemetry-stat">${esc(stLabel)}${toolCount > 0 ? ` · ${esc((copy.telemetryTools || "{n} tools").replace("{n}", String(toolCount)))}` : ""}${durText ? ` · ${esc(durText)}` : ""}</span>
             ${canDrill ? `<span class="room-telemetry-link">${esc(copy.drilldownBtn || "Open Chat")} →</span>` : ""}
           </button>
-          <div class="md-body room-agent-body">${renderMarkdown(m.content || "")}</div>
         </article>
       `;
     })
@@ -212,14 +290,17 @@ export function renderRoomTimelineMarkup({
   const liveBarsHtml = runningMembers
     .map((m) => {
       const canDrill = Boolean(m.sessionKey);
+      const toneIdx = resolveMemberToneIndex(m.id, m.alias, members);
+      const deviceBadge = formatDeviceBadge(m.deviceId, m.deviceLabel);
       return `
         <button
           type="button"
           class="room-telemetry-strip status-running room-live-bar${canDrill ? " is-clickable" : ""}"
+          data-member-tone="${toneIdx}"
           ${canDrill ? `data-action="room-drilldown-session" data-session-key="${esc(m.sessionKey)}" data-device-id="${esc(m.deviceId || "")}"` : "disabled"}
         >
           <span class="status-dot"></span>
-          <span class="room-telemetry-engine">@${esc(m.alias)} · ${esc(m.engine || "auto")}</span>
+          <span class="room-telemetry-engine">@${esc(m.alias)}${deviceBadge ? ` · ${esc(deviceBadge)}` : ""} · ${esc(m.engine || "auto")}</span>
           <span class="room-telemetry-stat">${esc(copy.telemetryLive || "Running")}</span>
           ${canDrill ? `<span class="room-telemetry-link">${esc(copy.drilldownBtn || "Open Chat")} →</span>` : ""}
         </button>
@@ -286,8 +367,13 @@ export function renderRoomComposerMarkup({
   const room = detail?.room || {};
   const members = Array.isArray(detail?.members) ? detail.members : [];
   const chips = [
-    { token: "@master", label: copy.mentionMaster || "@master" },
-    ...members.map((m) => ({ token: `@${m.alias}`, label: `@${m.alias}` })),
+    { token: "@master", label: copy.mentionMaster || "@master", tone: -1, badge: "" },
+    ...members.map((m) => ({
+      token: `@${m.alias}`,
+      label: `@${m.alias}`,
+      tone: resolveMemberToneIndex(m.id, m.alias, members),
+      badge: formatDeviceBadge(m.deviceId, m.deviceLabel),
+    })),
   ];
 
   return `
@@ -297,10 +383,11 @@ export function renderRoomComposerMarkup({
           (ch) => `
             <button
               type="button"
-              class="room-quick-chip"
+              class="room-quick-chip${ch.tone >= 0 ? " has-member-tone" : ""}"
+              ${ch.tone >= 0 ? `data-member-tone="${ch.tone}"` : ""}
               data-action="room-insert-mention"
               data-mention="${esc(ch.token)}"
-            >${esc(ch.label)}</button>
+            >${ch.tone >= 0 ? `<span class="room-chip-dot" aria-hidden="true"></span>` : ""}<span>${esc(ch.label)}</span>${ch.badge ? `<span class="room-chip-dev">${esc(ch.badge)}</span>` : ""}</button>
           `
         )
         .join("")}
