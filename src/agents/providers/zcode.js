@@ -188,6 +188,7 @@ export function createZCodeAdapter({
         cliReady,
         desktopInstalled,
         desktopRunning: windowDetected,
+        desktopExecutable: desktopExe || "",
         supportsPush: available,
         foregroundPush: Boolean(inboxArmed || windowDetected),
         queueSupported: Boolean(inboxArmed),

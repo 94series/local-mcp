@@ -235,6 +235,7 @@ export function createCodexAdapter({
         cliReady,
         desktopInstalled,
         desktopRunning: windowDetected,
+        desktopExecutable: desktopExe || "",
         supportsPush: available,
         foregroundPush: Boolean((cliReady && (appServerReady || queueReady)) || windowDetected),
         queueSupported: Boolean(cliReady && (appServerReady || queueReady)),

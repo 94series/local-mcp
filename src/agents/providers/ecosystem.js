@@ -215,6 +215,7 @@ export function createEcosystemAppAdapter({
         cliReady: Boolean(cliExe && acpSupported),
         desktopInstalled,
         desktopRunning: windowDetected,
+        desktopExecutable: desktopExe || "",
         gatewayRunning: hasGateway,
         available,
         supportsPush: Boolean(acpSupported || windowDetected),

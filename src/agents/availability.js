@@ -1606,6 +1606,7 @@ export function applyAvailabilityToProbe(baseProbe, availability) {
       baseProbe?.desktopRunning !== undefined
         ? Boolean(baseProbe.desktopRunning)
         : Boolean(baseProbe?.windowDetected || baseProbe?.running),
+    desktopExecutable: String(baseProbe?.desktopExecutable || ""),
     issue: availability?.issue ?? null,
     nextStep: availability?.nextStep || "",
   };
@@ -1616,14 +1617,23 @@ export function applyAvailabilityToProbe(baseProbe, availability) {
     merged.queueSupported = false;
   }
   merged.activationMode = resolveActivationMode(merged, merged.issue);
+  merged.desktopLaunchable = Boolean(merged.desktopExecutable || merged.desktopInstalled);
+  merged.canLaunch = Boolean(
+    !merged.available &&
+      merged.installed &&
+      merged.desktopLaunchable &&
+      (merged.issue === ISSUE_CODES.NOT_RUNNING ||
+        merged.activationMode === ACTIVATION_MODES.NEEDS_DESKTOP_OPEN ||
+        Boolean(merged.desktopExecutable))
+  );
   return merged;
 }
 
 function buildDesktopOpenHint(engine, extraHint = "") {
   const label = DESKTOP_OPEN_LABELS[String(engine || "").toLowerCase()] || engine;
   return extraHint
-    ? `${label} 桌面版已安装但未运行，请手动打开 ${label} 桌面版（${extraHint}）。`
-    : `${label} 桌面版已安装但未运行，请手动打开 ${label} 桌面版以启用界面调度。`;
+    ? `${label} 桌面版已安装但未运行，可在工作台一键启动或手动打开 ${label} 桌面版（${extraHint}）。`
+    : `${label} 桌面版已安装但未运行，可在工作台一键启动或手动打开 ${label} 桌面版以启用界面调度。`;
 }
 
 function buildNotOnPathHint(engine, bin, hostLabel = "") {
@@ -1841,7 +1851,10 @@ export function evaluateEngineAvailability(
     return { issue: null, nextStep: "" };
   }
 
-  if (probe.transport === "acp") {
+  if (
+    probe.transport === "acp" ||
+    (!probe.desktopInstalled && !probe.cliInstalled && !probe.executable && !probe.running && !probe.windowDetected)
+  ) {
     return {
       issue: ISSUE_CODES.NOT_INSTALLED,
       nextStep:

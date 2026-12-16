@@ -341,6 +341,17 @@ export function formatEngineViews(probes) {
       cliReady: Boolean(p.cliReady),
       desktopInstalled: Boolean(p.desktopInstalled),
       desktopRunning: Boolean(p.desktopRunning),
+      desktopLaunchable: Boolean(p.desktopLaunchable || p.desktopExecutable || p.desktopInstalled),
+      remoteLaunched: Boolean(p.remoteLaunched),
+      canStopDesktop: Boolean(p.desktopRunning && (p.remoteLaunched || p.transport === "cua_ui")),
+      canLaunch: Boolean(
+        p.canLaunch !== undefined
+          ? p.canLaunch
+          : !p.available &&
+              p.installed &&
+              Boolean(p.desktopExecutable || p.desktopInstalled) &&
+              (p.issue === "not_running" || p.activationMode === "needs_desktop_open")
+      ),
       activationMode: p.activationMode || (p.available ? "cli_ready" : "not_installed"),
       supportsPush: Boolean(p.supportsPush),
       foregroundPush: Boolean(p.foregroundPush),

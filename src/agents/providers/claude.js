@@ -222,6 +222,7 @@ export function createClaudeAdapter({
         cliReady,
         desktopInstalled,
         desktopRunning: windowDetected,
+        desktopExecutable: desktopExe || "",
         supportsPush: available,
         foregroundPush: inboxArmed || windowDetected,
         queueSupported: inboxArmed || Boolean(cliReady && streamRpcReady),

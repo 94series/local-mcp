@@ -233,6 +233,10 @@ export function renderMobileContactsTabMarkup({
   activeDeviceId = "",
   serverName = "",
   engineLabel = (e) => e,
+  launchingEngines = null,
+  stoppingEngines = null,
+  canDispatchAgents = true,
+  agentIdleStopMinutes = 0,
   copy = {},
   icons = {},
 } = {}) {
@@ -241,22 +245,112 @@ export function renderMobileContactsTabMarkup({
     ? devices
     : [{ deviceId: activeDeviceId || "local", alias: serverName || "LocalMCP", isSelf: true, online: true }];
   const allEngines = (Array.isArray(engines) ? engines : []).filter((e) => e && e.engine);
-  const installedEngines = allEngines.filter((e) => Boolean(e.available || e.cliReady || e.running));
-  const uninstalledEngines = allEngines.filter((e) => !Boolean(e.available || e.cliReady || e.running));
+  const launchingSet = launchingEngines instanceof Set ? launchingEngines : new Set();
+  const stoppingSet = stoppingEngines instanceof Set ? stoppingEngines : new Set();
+  const isEngineReady = (e) => Boolean(e.available || e.cliReady || e.running);
+  const isEngineStoppedInstalled = (e) =>
+    !isEngineReady(e) &&
+    Boolean(
+      e.canLaunch ||
+        (e.installed && (e.desktopInstalled || e.issue === "not_running" || e.activationMode === "needs_desktop_open"))
+    );
+  const readyEngines = allEngines.filter(isEngineReady);
+  const stoppedEngines = allEngines.filter(isEngineStoppedInstalled);
+  const uninstalledEngines = allEngines.filter((e) => !isEngineReady(e) && !isEngineStoppedInstalled(e));
+  const idleMinutes = Number(agentIdleStopMinutes || 0) || 0;
+  const formatIdleLabel = (m) => (m >= 60 && m % 60 === 0 ? `${m / 60}h` : `${m}m`);
 
-  const renderEngineRow = (eng, ready) => {
+  const renderReadyEngineRow = (eng) => {
+    const name = engineLabel(eng.engine);
+    const isStopping = stoppingSet.has(eng.engine);
+    const showStop = Boolean(canDispatchAgents && (eng.canStopDesktop || eng.remoteLaunched));
+    const metaText = eng.remoteLaunched
+      ? idleMinutes > 0
+        ? (c.remoteLaunchedIdleMeta || "Remotely started · Auto-stop {m}").replace("{m}", formatIdleLabel(idleMinutes))
+        : c.remoteLaunchedMeta || "Remotely started"
+      : eng.engine;
+    if (showStop) {
+      return `
+        <div class="mobile-contact-row is-split">
+          <button type="button" class="mobile-contact-main-btn" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
+            <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+            <span class="mobile-contact-body">
+              <span class="mobile-contact-title">${esc(name)}</span>
+              <span class="mobile-contact-meta">${esc(metaText)}</span>
+            </span>
+          </button>
+          <span class="mobile-contact-actions">
+            <button
+              type="button"
+              class="btn btn-compact mobile-contact-stop-btn"
+              data-action="stop-engine"
+              data-engine="${esc(eng.engine)}"
+              title="${esc(c.stopEngineTitle || "Stop")}"
+              aria-label="${esc(c.stopEngineTitle || "Stop")} ${esc(name)}"
+              ${isStopping ? "disabled" : ""}
+            >${esc(isStopping ? c.stoppingEngineBtn || "Stopping..." : c.stopEngineBtn || "Stop")}</button>
+            <button type="button" class="btn btn-compact btn-gold" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">${esc(c.startDirectBtn || "Chat")}</button>
+          </span>
+        </div>
+      `;
+    }
+    return `
+      <button type="button" class="mobile-contact-row" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
+        <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+        <span class="mobile-contact-body">
+          <span class="mobile-contact-title">${esc(name)}</span>
+          <span class="mobile-contact-meta">${esc(metaText)}</span>
+        </span>
+        <span class="btn btn-compact btn-gold">${esc(c.startDirectBtn || "Chat")}</span>
+      </button>
+    `;
+  };
+
+  const renderStoppedEngineRow = (eng) => {
+    const name = engineLabel(eng.engine);
+    const isLaunching = launchingSet.has(eng.engine);
+    const launchAllowed = Boolean(canDispatchAgents && eng.canLaunch !== false);
+    const btnText = isLaunching
+      ? c.launchingEngineBtn || "Starting..."
+      : c.launchEngineBtn || "Launch";
+    const metaText = isLaunching
+      ? c.launchingEngineBtn || "Starting..."
+      : c.installedNotRunningTag || "Installed · Stopped";
+    return `
+      <button
+        type="button"
+        class="mobile-contact-row is-stopped${isLaunching ? " is-launching" : ""}"
+        data-action="${launchAllowed ? "launch-engine" : "contacts-start-engine"}"
+        data-engine="${esc(eng.engine)}"
+        ${isLaunching ? "disabled" : ""}
+      >
+        <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+        <span class="mobile-contact-body">
+          <span class="mobile-contact-title">${esc(name)}</span>
+          <span class="mobile-contact-meta mobile-contact-status-line">
+            <span class="status-dot ${isLaunching ? "status-running" : "status-waiting"}" aria-hidden="true"></span>
+            <span>${esc(metaText)}</span>
+          </span>
+        </span>
+        <span class="btn btn-compact${launchAllowed ? " btn-gold" : ""}">${isLaunching ? `<span class="spin-glyph">${icons.loader || ""}</span>` : icons.play || ""}<span>${esc(btnText)}</span></span>
+      </button>
+    `;
+  };
+
+  const renderUninstalledEngineRow = (eng) => {
     const name = engineLabel(eng.engine);
     return `
-      <button type="button" class="mobile-contact-row${ready ? "" : " is-uninstalled"}" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
+      <button type="button" class="mobile-contact-row is-uninstalled" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
         <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
         <span class="mobile-contact-body">
           <span class="mobile-contact-title">${esc(name)}</span>
           <span class="mobile-contact-meta">${esc(eng.engine)}</span>
         </span>
-        <span class="btn btn-compact${ready ? " btn-gold" : ""}">${esc(c.startDirectBtn || "Chat")}</span>
+        <span class="btn btn-compact">${esc(c.startDirectBtn || "Chat")}</span>
       </button>
     `;
   };
+  const activeEngineCount = readyEngines.length + stoppedEngines.length;
 
   return `
     <div class="mobile-tab-panel" data-tab-panel="contacts">
@@ -322,13 +416,13 @@ export function renderMobileContactsTabMarkup({
 
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.contactsBotsTag || "Agent Engines")} · ${installedEngines.length} ]</span>
+          <span class="room-section-tag">[ ${esc(c.contactsBotsTag || "Agent Engines")} · ${activeEngineCount} ]</span>
         </div>
         <div class="mobile-tab-cards">
           ${
-            installedEngines.length === 0
+            activeEngineCount === 0
               ? `<div class="mobile-tab-empty">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>`
-              : installedEngines.map((eng) => renderEngineRow(eng, true)).join("")
+              : `${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
           }
         </div>
         ${
@@ -336,7 +430,7 @@ export function renderMobileContactsTabMarkup({
             ? `<details class="contacts-uninstalled-details">
                 <summary class="contacts-uninstalled-summary">${esc((c.uninstalledEnginesLabel || "Not installed ({n})").replace("{n}", String(uninstalledEngines.length)))}</summary>
                 <div class="mobile-tab-cards contacts-uninstalled-list">
-                  ${uninstalledEngines.map((eng) => renderEngineRow(eng, false)).join("")}
+                  ${uninstalledEngines.map((eng) => renderUninstalledEngineRow(eng)).join("")}
                 </div>
               </details>`
             : ""
@@ -471,6 +565,7 @@ export function renderMobileMeTabMarkup({
   themeDisplayLabel = "",
   langPref = "auto",
   runningSendMode = "steer",
+  agentIdleStopMinutes = 0,
   meSubView = "",
   devicesCount = 1,
   pendingQuestionCount = 0,
@@ -776,6 +871,24 @@ export function renderMobileMeTabMarkup({
           <div class="lang-seg me-send-mode-seg" role="group" aria-label="${esc(c.meRunningSendTag || "While Running")}">
             <button type="button" class="lang-seg-btn${runningSendMode !== "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="steer">${esc(c.meRunningSendSteer || "Live Steer")}</button>
             <button type="button" class="lang-seg-btn${runningSendMode === "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="queue">${esc(c.meRunningSendQueue || "Queue")}</button>
+          </div>
+        </div>
+
+        <div class="tg-settings-row is-control-row">
+          <span class="tg-settings-row-icon">${icons.clock || icons.sliders || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meIdleStopTag || "Idle Auto-Stop")}</span>
+          <div class="lang-seg me-send-mode-seg me-idle-stop-seg" role="group" aria-label="${esc(c.meIdleStopTag || "Idle Auto-Stop")}">
+            ${[
+              [0, c.meIdleStopOff || "Off"],
+              [30, c.meIdleStop30m || "30m"],
+              [60, c.meIdleStop60m || "1h"],
+              [120, c.meIdleStop120m || "2h"],
+            ]
+              .map(
+                ([mins, lbl]) =>
+                  `<button type="button" class="lang-seg-btn${Number(agentIdleStopMinutes || 0) === mins ? " is-active" : ""}" data-action="set-agent-idle-stop" data-minutes="${mins}">${esc(lbl)}</button>`
+              )
+              .join("")}
           </div>
         </div>
 

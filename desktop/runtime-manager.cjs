@@ -10452,6 +10452,31 @@ class RuntimeManager extends EventEmitter {
     return await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
   }
 
+  async launchAgentEngine(engine, { homedir = os.homedir() } = {}) {
+    const clean = String(engine || "").trim().toLowerCase();
+    if (!clean) throw new Error("Missing engine id.");
+    const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
+    const { launchAgentEngine } = await this.importAppModule("src", "agents", "launch.js");
+    const providers = createDefaultProviders({ homeDir: homedir });
+    const provider = providers.get(clean) || null;
+    const res = await launchAgentEngine({
+      engine: clean,
+      provider,
+      homeDir: homedir,
+      waitReadyMs: 4500,
+    });
+    this.invalidateDiscoverToolsCache({ includeAgentProbes: true });
+    const library = await this.discoverLocalTools({ autoSync: false, homedir, force: true });
+    return {
+      ok: true,
+      engine: res.engine || clean,
+      launched: Boolean(res.launched),
+      alreadyRunning: Boolean(res.alreadyRunning),
+      ready: Boolean(res.ready),
+      library,
+    };
+  }
+
   async setSkillExposed(name, exposed, { homedir = os.homedir() } = {}) {
     const clean = String(name || "").trim();
     if (!clean) throw new Error("Missing skill name.");
@@ -10805,6 +10830,7 @@ class RuntimeManager extends EventEmitter {
         agentIssue: agentRecord?.issue || null,
         agentNextStep: agentRecord?.nextStep || "",
         agentActivationMode: agentRecord?.activationMode || (acpSupported ? "acp" : ""),
+        canLaunch: Boolean(agentRecord?.canLaunch),
         ...(hostId ? { hostId } : {}),
         ...(hostLabel ? { hostLabel } : {}),
         ...(embeddedHosts.length > 0 ? { embeddedHosts } : {}),

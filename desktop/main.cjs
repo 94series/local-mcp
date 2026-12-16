@@ -4532,6 +4532,8 @@ async function doOpenDir(){
           return await this.runtime.setSkillPackEnabled(payload?.id, Boolean(payload?.enabled));
         case "setSessionEngineEnabled":
           return await this.runtime.setSessionEngineEnabled(payload?.engine, Boolean(payload?.enabled));
+        case "launchAgentEngine":
+          return await this.runtime.launchAgentEngine(payload?.engine);
         case "setSkillExposed":
           return await this.runtime.setSkillExposed(payload?.name, Boolean(payload?.exposed));
         case "setSkillsExposedBatch":

@@ -646,6 +646,7 @@ function LibraryPage({
   const [skillQuery, setSkillQuery] = useState("");
   const [selectedScope, setSelectedScope] = useState(initialScope || "");
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
+  const [launchingEngine, setLaunchingEngine] = useState("");
   const mutationSeqRef = useRef(0);
   const quotaSeqRef = useRef(0);
   const quotaDataRef = useRef(quotaData);
@@ -785,6 +786,26 @@ function LibraryPage({
       setError(err.message || String(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleLaunchAgent(row) {
+    if (!row?.engine || launchingEngine) return;
+    setLaunchingEngine(row.engine);
+    setError("");
+    const displayName = resolveCatalogLabel(row) || row.label || row.engine;
+    try {
+      const res = await api.invoke("launchAgentEngine", { engine: row.engine });
+      if (res?.library) commitLibrary(res.library);
+      const tpl = res?.ready
+        ? libCopy.launchAgentReadyToast || "{engine} started"
+        : libCopy.launchAgentStartedToast || "Starting {engine}...";
+      pushToast?.(tpl.replace("{engine}", displayName));
+    } catch (err) {
+      const fallback = (libCopy.launchAgentFailedToast || "Failed to launch {engine}").replace("{engine}", displayName);
+      pushToast?.(err?.message || fallback, "error");
+    } finally {
+      setLaunchingEngine("");
     }
   }
 
@@ -1265,23 +1286,45 @@ function LibraryPage({
                       )}
                     </div>
 
-                    <span
-                      className={`shrink-0 truncate whitespace-nowrap text-right font-mono text-[13.5px] tabular-nums ${
-                        isRunning
-                          ? "font-semibold text-[#b8821e] dark:text-[#dfb053]"
-                          : !row.installedProgram
-                          ? "text-muted-foreground"
-                          : "text-foreground"
-                      }`}
-                      title={
-                        resolveAgentAvailabilityHint(row, uiLocale) ||
-                        row.acpCommand ||
-                        hostSuffix ||
-                        ""
-                      }
+                    <div
+                      className="flex min-w-0 items-center justify-end gap-1.5"
+                      onClick={(e) => {
+                        if (row.canLaunch) e.stopPropagation();
+                      }}
                     >
-                      {row.skillDir ? `${countText} / ${statusText}` : statusText}
-                    </span>
+                      {row.status === "session" && row.canLaunch ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={Boolean(launchingEngine)}
+                          title={resolveAgentAvailabilityHint(row, uiLocale) || ""}
+                          onClick={() => handleLaunchAgent(row)}
+                        >
+                          {launchingEngine === row.engine
+                            ? libCopy.launchingAgentBtn || "启动中"
+                            : libCopy.launchAgentBtn || "启动"}
+                        </Button>
+                      ) : (
+                        <span
+                          className={`shrink-0 truncate whitespace-nowrap text-right font-mono text-[13.5px] tabular-nums ${
+                            isRunning
+                              ? "font-semibold text-[#b8821e] dark:text-[#dfb053]"
+                              : !row.installedProgram
+                              ? "text-muted-foreground"
+                              : "text-foreground"
+                          }`}
+                          title={
+                            resolveAgentAvailabilityHint(row, uiLocale) ||
+                            row.acpCommand ||
+                            hostSuffix ||
+                            ""
+                          }
+                        >
+                          {row.skillDir ? `${countText} / ${statusText}` : statusText}
+                        </span>
+                      )}
+                    </div>
 
                     <div
                       className="flex justify-end"

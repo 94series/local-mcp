@@ -104,6 +104,7 @@ export function createWorkBuddyAdapter({
         cliReady,
         desktopInstalled,
         desktopRunning: windowDetected,
+        desktopExecutable: desktopExe || "",
         supportsPush: available,
         foregroundPush: windowDetected,
         queueSupported: false,

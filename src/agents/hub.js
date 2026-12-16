@@ -15,6 +15,7 @@ import {
   evaluateEngineAvailability,
   findExecutableOnPath,
 } from "./availability.js";
+import { launchAgentEngine, normalizeAgentIdleStopMinutes, stopAgentEngine } from "./launch.js";
 import { detectAcpAgent, enrichProbeWithAcp, getAcpAgentAliasMap } from "./acp-registry.js";
 import { AcpTaskManager, parsePermissionReplyMessage } from "./acp-runner.js";
 import {
@@ -424,6 +425,12 @@ export class AgentHub {
       this._handleStoreTaskUpdate(prev, task);
     });
     this._probeCache = { at: 0, value: null };
+    this._launchInFlight = new Map();
+    this._launchTimers = new Set();
+    this._remoteLaunched = new Map();
+    this._idleAutoStopMinutes = 0;
+    this._idleSweepTimer = null;
+    this._engineLastActivityResolver = null;
     this._sessionIndex = new Map();
     this.roomService = null;
     this.quotaWaitMs = quotaWaitMs;
@@ -491,6 +498,14 @@ export class AgentHub {
   async close() {
     this._closing = true;
     this._stopMonitorTimer();
+    if (this._idleSweepTimer) {
+      clearInterval(this._idleSweepTimer);
+      this._idleSweepTimer = null;
+    }
+    for (const t of this._launchTimers) {
+      clearTimeout(t);
+    }
+    this._launchTimers.clear();
     this._unsubStoreOutput?.();
     this._unsubTaskUpdate?.();
     this.quotaService?.close?.();
@@ -1053,6 +1068,7 @@ export class AgentHub {
 
   _handleStoreTaskUpdate(prev, task) {
     if (!task?.taskId) return;
+    if (task.engine) this.touchEngineActivity(task.engine);
     const prevStatus = prev?.status || "";
     const qKey = getTaskQueueKey(task);
     if (task.status === "input_required") {
@@ -1749,6 +1765,15 @@ export class AgentHub {
         const caps = resolveSessionControlCapabilities({ engine: enriched.engine, probe: enriched });
         if (typeof enriched.steerSupported !== "boolean") enriched.steerSupported = caps.steerSupported;
         if (typeof enriched.interruptSupported !== "boolean") enriched.interruptSupported = caps.interruptSupported;
+        const launchRec = this._remoteLaunched.get(enriched.engine);
+        if (launchRec) {
+          if (enriched.desktopRunning || enriched.windowDetected || enriched.available || Date.now() - launchRec.launchedAt < 60_000) {
+            enriched.remoteLaunched = true;
+            enriched.remoteLaunchedAt = launchRec.launchedAt;
+          } else {
+            this._remoteLaunched.delete(enriched.engine);
+          }
+        }
       }
     }
     this._probeCache = { at: now, value: out };
@@ -4261,6 +4286,211 @@ export class AgentHub {
     } catch {
       return { ok: false, warmed: false, engine: cleanEngine };
     }
+  }
+
+  async launchEngine(engine, { cwd = "", waitReadyMs = 7000, pollIntervalMs = 500, ...launchOverrides } = {}) {
+    const cleanEngine = normalizeEngineName(engine);
+    if (!cleanEngine) {
+      throw createStructuredError("Missing target engine.", { issue: "not_installed" });
+    }
+    const existing = this._launchInFlight.get(cleanEngine);
+    if (existing) {
+      return await existing;
+    }
+    const provider = this.providers.get(cleanEngine) || null;
+    if (!provider) {
+      const availability = evaluateEngineAvailability({ engine: cleanEngine, installed: false, available: false });
+      throw createStructuredError(`Engine '${cleanEngine}' is not installed on this machine.`, {
+        engine: cleanEngine,
+        issue: availability.issue || "not_installed",
+        nextStep: availability.nextStep || "",
+      });
+    }
+    const runPromise = (async () => {
+      const res = await launchAgentEngine({
+        engine: cleanEngine,
+        provider,
+        homeDir: this.homeDir,
+        env: this._getEffectiveEnv(),
+        cwd: String(cwd || "").trim(),
+        waitReadyMs,
+        pollIntervalMs,
+        ...launchOverrides,
+        registerTimer: (timer) => {
+          if (this._closing) {
+            clearTimeout(timer);
+            return;
+          }
+          this._launchTimers.add(timer);
+        },
+        onStatusChange: (ev) => {
+          if (this._closing) return;
+          this._probeCache = { at: 0, value: null };
+          this.emitChange(ev || { type: "engine_status_changed", engine: cleanEngine, ready: true });
+        },
+      });
+      const nowMs = Date.now();
+      if (res.launched) {
+        this._remoteLaunched.set(cleanEngine, {
+          engine: cleanEngine,
+          pid: res.pid || null,
+          targetPath: res.targetPath || "",
+          targetLabel: res.targetLabel || "",
+          launchedAt: nowMs,
+          lastActivityAt: nowMs,
+        });
+        this._ensureIdleSweepTimer();
+      } else if (res.alreadyRunning) {
+        this.touchEngineActivity(cleanEngine, nowMs);
+      }
+      this._probeCache = { at: 0, value: null };
+      this.emitChange({
+        type: "engine_launched",
+        engine: cleanEngine,
+        launched: Boolean(res.launched),
+        alreadyRunning: Boolean(res.alreadyRunning),
+        ready: Boolean(res.ready),
+      });
+      return res;
+    })();
+    this._launchInFlight.set(cleanEngine, runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      if (this._launchInFlight.get(cleanEngine) === runPromise) {
+        this._launchInFlight.delete(cleanEngine);
+      }
+    }
+  }
+
+  touchEngineActivity(engine, atMs = Date.now()) {
+    const cleanEngine = normalizeEngineName(engine);
+    if (!cleanEngine) return;
+    const rec = this._remoteLaunched.get(cleanEngine);
+    if (rec && atMs > rec.lastActivityAt) {
+      rec.lastActivityAt = atMs;
+    }
+  }
+
+  setEngineActivityResolver(fn) {
+    this._engineLastActivityResolver = typeof fn === "function" ? fn : null;
+  }
+
+  getIdleAutoStopMinutes() {
+    return this._idleAutoStopMinutes;
+  }
+
+  setIdleAutoStopMinutes(minutes) {
+    this._idleAutoStopMinutes = normalizeAgentIdleStopMinutes(minutes, 0);
+    this._ensureIdleSweepTimer();
+    return this._idleAutoStopMinutes;
+  }
+
+  _ensureIdleSweepTimer() {
+    if (this._closing) return;
+    if (this._idleAutoStopMinutes <= 0 || this._remoteLaunched.size === 0) {
+      if (this._idleSweepTimer) {
+        clearInterval(this._idleSweepTimer);
+        this._idleSweepTimer = null;
+      }
+      return;
+    }
+    if (this._idleSweepTimer) return;
+    this._idleSweepTimer = setInterval(() => {
+      void this.sweepIdleLaunchedEngines().catch(() => {});
+    }, 60_000);
+    this._idleSweepTimer.unref?.();
+  }
+
+  _hasActiveTasksForEngine(cleanEngine) {
+    try {
+      const tasks = this.store.listTasks({ limit: 200 }) || [];
+      return tasks.some(
+        (t) =>
+          t &&
+          normalizeEngineName(t.engine) === cleanEngine &&
+          (t.status === "working" || t.status === "queued" || t.status === "input_required")
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async stopEngine(engine, { reason = "manual", waitStopMs = 4000, pollIntervalMs = 400, ...stopOverrides } = {}) {
+    const cleanEngine = normalizeEngineName(engine);
+    if (!cleanEngine) {
+      throw createStructuredError("Missing target engine.", { issue: "not_installed" });
+    }
+    if (this._hasActiveTasksForEngine(cleanEngine)) {
+      throw createStructuredError(`Engine '${cleanEngine}' still has active running tasks.`, {
+        engine: cleanEngine,
+        issue: "busy",
+      });
+    }
+    const provider = this.providers.get(cleanEngine) || null;
+    if (!provider) {
+      throw createStructuredError(`Engine '${cleanEngine}' is not installed on this machine.`, {
+        engine: cleanEngine,
+        issue: "not_installed",
+      });
+    }
+    const launchRecord = this._remoteLaunched.get(cleanEngine) || null;
+    const res = await stopAgentEngine({
+      engine: cleanEngine,
+      provider,
+      launchRecord,
+      homeDir: this.homeDir,
+      env: this._getEffectiveEnv(),
+      waitStopMs,
+      pollIntervalMs,
+      ...stopOverrides,
+    });
+    if (res.stopped || res.alreadyStopped || res.requested) {
+      this._remoteLaunched.delete(cleanEngine);
+      this._ensureIdleSweepTimer();
+    }
+    this._probeCache = { at: 0, value: null };
+    this.emitChange({
+      type: "engine_stopped",
+      engine: cleanEngine,
+      reason,
+      stopped: Boolean(res.stopped || res.alreadyStopped),
+    });
+    return { ...res, reason };
+  }
+
+  async sweepIdleLaunchedEngines({ nowMs = Date.now(), ...stopOverrides } = {}) {
+    if (this._closing || this._idleAutoStopMinutes <= 0 || this._remoteLaunched.size === 0) {
+      return { checked: 0, stopped: [] };
+    }
+    const idleLimitMs = this._idleAutoStopMinutes * 60_000;
+    const entries = Array.from(this._remoteLaunched.values());
+    const stoppedEngines = [];
+    for (const rec of entries) {
+      const eng = rec.engine;
+      if (this._hasActiveTasksForEngine(eng)) {
+        rec.lastActivityAt = Math.max(rec.lastActivityAt, nowMs);
+        continue;
+      }
+      let effectiveLastMs = rec.lastActivityAt || rec.launchedAt || 0;
+      if (typeof this._engineLastActivityResolver === "function") {
+        try {
+          const diskLastMs = Number(this._engineLastActivityResolver(eng) || 0);
+          if (diskLastMs > effectiveLastMs) {
+            effectiveLastMs = diskLastMs;
+            rec.lastActivityAt = diskLastMs;
+          }
+        } catch {}
+      }
+      if (nowMs - effectiveLastMs < idleLimitMs) continue;
+      try {
+        const res = await this.stopEngine(eng, { reason: "idle_timeout", ...stopOverrides });
+        if (res.stopped || res.alreadyStopped || res.requested) {
+          stoppedEngines.push(eng);
+        }
+      } catch {}
+    }
+    return { checked: entries.length, stopped: stoppedEngines };
   }
 }
 

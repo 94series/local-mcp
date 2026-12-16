@@ -231,7 +231,9 @@ function computeSessionsListEtag(listing, capabilities = null, serverName = "") 
     mix(`|g:${g.key}:${g.totalCount || 0}:${g.runningCount || 0}:${g.waitingCount || 0}`);
   }
   for (const e of engines) {
-    mix(`|${e.engine}:${e.available ? 1 : 0}:${e.running ? 1 : 0}`);
+    mix(
+      `|${e.engine}:${e.available ? 1 : 0}:${e.running ? 1 : 0}:${e.canLaunch ? 1 : 0}:${e.remoteLaunched ? 1 : 0}:${e.canStopDesktop ? 1 : 0}:${e.issue || ""}`
+    );
   }
   return `"list-${(h >>> 0).toString(36)}-${sessions.length}"`;
 }
@@ -2876,6 +2878,7 @@ export function createUiRouter({
           connectionMode: config.state.connectionMode,
           language: config.state.uiLanguage || "auto",
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
+          agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
           isLoopback: auth.isDirectLoopback(req),
           allowedRoots: config.state.allowedRoots,
           capabilities: effectiveCapabilities,
@@ -2960,6 +2963,105 @@ export function createUiRouter({
         sendJson(res, 200, { ok: true, queued: Boolean(engine) }, SECURITY_HEADERS);
       } catch {
         sendJson(res, 200, { ok: true, queued: false }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/engines/launch") {
+      try {
+        if (!config.getCapabilities().agents) {
+          sendJson(
+            res,
+            403,
+            { ok: false, error: "Agent dispatch is disabled in LocalMCP permissions." },
+            SECURITY_HEADERS
+          );
+          return true;
+        }
+        const body = await readJsonBody(req, 16 * 1024);
+        const engine = String(body?.engine || "").trim().toLowerCase();
+        const cwd = String(body?.cwd || "").trim();
+        const rawWait = Number(body?.waitReadyMs);
+        const waitReadyMs = Number.isFinite(rawWait) ? Math.max(0, Math.min(rawWait, 15000)) : 7000;
+        if (!engine) {
+          sendJson(res, 400, { ok: false, error: "engine is required" }, SECURITY_HEADERS);
+          return true;
+        }
+        if (typeof sessionCtl.launchEngine !== "function") {
+          sendJson(res, 501, { ok: false, error: "Engine launch is not supported on this host." }, SECURITY_HEADERS);
+          return true;
+        }
+        const result = await sessionCtl.launchEngine({ engine, cwd, waitReadyMs });
+        await audit.record({
+          tool: "ui_engine_launch",
+          engine: result.engine || engine,
+          launched: Boolean(result.launched),
+          ready: Boolean(result.ready),
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            error: err?.message || "启动失败",
+            ...(err?.issue ? { issue: err.issue } : {}),
+            ...(err?.engine ? { engine: err.engine } : {}),
+            ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
+          },
+          SECURITY_HEADERS
+        );
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/engines/stop") {
+      try {
+        if (!config.getCapabilities().agents) {
+          sendJson(
+            res,
+            403,
+            { ok: false, error: "Agent dispatch is disabled in LocalMCP permissions." },
+            SECURITY_HEADERS
+          );
+          return true;
+        }
+        const body = await readJsonBody(req, 16 * 1024);
+        const engine = String(body?.engine || "").trim().toLowerCase();
+        const rawWait = Number(body?.waitStopMs);
+        const waitStopMs = Number.isFinite(rawWait) ? Math.max(0, Math.min(rawWait, 12000)) : 4000;
+        if (!engine) {
+          sendJson(res, 400, { ok: false, error: "engine is required" }, SECURITY_HEADERS);
+          return true;
+        }
+        if (typeof sessionCtl.stopEngine !== "function") {
+          sendJson(res, 501, { ok: false, error: "Engine stop is not supported on this host." }, SECURITY_HEADERS);
+          return true;
+        }
+        const result = await sessionCtl.stopEngine({ engine, waitStopMs });
+        await audit.record({
+          tool: "ui_engine_stop",
+          engine: result.engine || engine,
+          stopped: Boolean(result.stopped || result.alreadyStopped),
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            error: err?.message || "关闭失败",
+            ...(err?.issue ? { issue: err.issue } : {}),
+            ...(err?.engine ? { engine: err.engine } : {}),
+          },
+          SECURITY_HEADERS
+        );
       }
       return true;
     }
@@ -3207,7 +3309,18 @@ export function createUiRouter({
         await audit.record({ tool: "ui_session_create", engine: body.engine || "auto", ok: true, authKind: "ui-session" });
         sendJson(res, 200, created, SECURITY_HEADERS);
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err.message || "创建失败" }, SECURITY_HEADERS);
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            error: err.message || "创建失败",
+            ...(err?.issue ? { issue: err.issue } : {}),
+            ...(err?.engine ? { engine: err.engine } : {}),
+            ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
+          },
+          SECURITY_HEADERS
+        );
       }
       return true;
     }
@@ -3458,7 +3571,18 @@ export function createUiRouter({
           sendIdempotencyCache.delete(dedupKey);
           rejectInflightDedup?.(err);
         }
-        sendJson(res, 400, { ok: false, error: err.message || "发送失败" }, SECURITY_HEADERS);
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            error: err.message || "发送失败",
+            ...(err?.issue ? { issue: err.issue } : {}),
+            ...(err?.engine ? { engine: err.engine } : {}),
+            ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
+          },
+          SECURITY_HEADERS
+        );
       }
       return true;
     }
@@ -3567,6 +3691,7 @@ export function createUiRouter({
         {
           ok: true,
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
+          agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
         },
         SECURITY_HEADERS
       );
@@ -3576,10 +3701,26 @@ export function createUiRouter({
     if ((req.method === "POST" || req.method === "PUT") && pathname === "/api/ui/preferences") {
       try {
         const body = await readJsonBody(req);
-        const result = sessionCtl.setRunningSendMode(body.runningSendMode);
+        let result = {
+          ok: true,
+          runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
+          agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
+        };
+        if (body.runningSendMode !== undefined) {
+          sessionCtl.setRunningSendMode(body.runningSendMode);
+        }
+        if (body.agentIdleStopMinutes !== undefined && typeof sessionCtl.setAgentIdleStopMinutes === "function") {
+          sessionCtl.setAgentIdleStopMinutes(body.agentIdleStopMinutes);
+        }
+        result = {
+          ok: true,
+          runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
+          agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
+        };
         await audit.record({
           tool: "ui_preferences_update",
           runningSendMode: result.runningSendMode,
+          agentIdleStopMinutes: result.agentIdleStopMinutes,
           ok: true,
           authKind: "ui-session",
         });
