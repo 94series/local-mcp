@@ -565,8 +565,9 @@ function isWindowsPowerShellActive(platform, shellInfo) {
 }
 
 function buildWindowsPowerShellRules(locale, shellVersion) {
+  const docLocale = locale === "zh" || locale === "zh-Hant" ? "zh" : locale === "ja" ? "ja" : "en";
   const ver = shellVersion || "PowerShell";
-  if (locale === "en") {
+  if (docLocale === "en") {
     return [
       `Active shell is ${ver}; run_shell auto-runs UTF-8 .ps1, no cmd /c or nested powershell -Command.`,
       "Use single-quoted @'...'@ piped to node - / python - or temp files for multiline/quoted code.",
@@ -574,7 +575,7 @@ function buildWindowsPowerShellRules(locale, shellVersion) {
       "Read powershell-windows Skill on demand for complex scripts or troubleshooting.",
     ];
   }
-  if (locale === "ja") {
+  if (docLocale === "ja") {
     return [
       `現在 ${ver} で稼働中（UTF-8 .ps1 自動実行）。cmd /c や powershell -Command の入れ子不要。`,
       "複数行・引用符付きコードは @'...'@ を node - / python - へパイプするか一時ファイルを使用。",
@@ -590,8 +591,15 @@ function buildWindowsPowerShellRules(locale, shellVersion) {
   ];
 }
 
+function resolveInstructionLocale(localePref = "auto") {
+  const code = resolveRuntimeLocale(localePref);
+  if (code === "zh" || code === "zh-Hant") return "zh";
+  if (code === "ja") return "ja";
+  return "en";
+}
+
 export function buildDefaultHints(platform = process.platform, localePref = "auto", shellInfo = null) {
-  const locale = resolveRuntimeLocale(localePref);
+  const locale = resolveInstructionLocale(localePref);
   const editHint =
     locale === "en"
       ? "Prefer edit_file or apply_patch over full-file write_file overwrites; use search_files for indexed lookup (skips worktrees/node_modules/build/caches by default; pass filterDirs: false to disable) and read_file offset/limit for large files."
@@ -863,7 +871,7 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
     lines.push("", `User guide (${guide.path}): empty.`);
   }
 
-  const instrLocale = resolveRuntimeLocale(config.state.uiLanguage || "auto");
+  const instrLocale = resolveInstructionLocale(config.state.uiLanguage || "auto");
   const sessionPreviewHint =
     instrLocale === "en"
       ? "When agent_dispatch / agent_result returns a key-free sessionUrl (or build one from localmcp_info / agent_list sessionUrlTemplate + { engine, sessionId }), share it so the user can open Remote Workbench live."

@@ -75,6 +75,7 @@ import {
   localizeQuotaWindowLabel,
   localizeRuntimeStatusText,
   localizeToolMeta,
+  normalizeUiLocale,
   resolveAgentAvailabilityHint,
   resolveTimelineEmptyHint,
   resolveUiLocale,
@@ -2525,7 +2526,8 @@ function renderAgentIdleStopSegmented() {
 }
 
 function activeLangPref() {
-  return state.langPref || state.serverLanguage || "auto";
+  const raw = state.langPref || state.serverLanguage || "auto";
+  return normalizeUiLocale(raw, "auto") || "auto";
 }
 
 function syncLanguage() {
@@ -2537,22 +2539,31 @@ function syncLanguage() {
   if (state.uiUpdatePending) renderToasts();
 }
 
+const COCKPIT_LANG_ITEMS = [
+  ["zh", "简体中文"],
+  ["zh-Hant", "繁體中文"],
+  ["en", "English"],
+  ["ja", "日本語"],
+  ["es", "Español"],
+  ["ko", "한국어"],
+  ["fr", "Français"],
+  ["de", "Deutsch"],
+  ["pt", "Português"],
+];
+
 function renderLangSegmented() {
   const cur = activeLangPref();
-  const items = [
-    ["auto", UI_COPY.lang.auto],
-    ["zh", UI_COPY.lang.zh],
-    ["en", "EN"],
-    ["ja", UI_COPY.lang.ja],
-  ];
+  const opts = [
+    `<option value="auto"${cur === "auto" ? " selected" : ""}>${esc(UI_COPY.lang.auto)}</option>`,
+    ...COCKPIT_LANG_ITEMS.map(
+      ([id, label]) => `<option value="${esc(id)}"${cur === id ? " selected" : ""}>${esc(label)}</option>`
+    ),
+  ].join("");
   return `
-    <div class="lang-seg" role="group" aria-label="${esc(UI_COPY.lang.label)}">
-      ${items
-        .map(
-          ([id, label]) =>
-            `<button type="button" class="lang-seg-btn${cur === id ? " is-active" : ""}" data-action="set-lang" data-lang="${id}">${esc(label)}</button>`
-        )
-        .join("")}
+    <div class="lang-seg is-select-wrap">
+      <span class="lang-seg-icon" aria-hidden="true">${ICONS.globe}</span>
+      <select class="lang-select" data-action="set-lang-select" aria-label="${esc(UI_COPY.lang.label)}">${opts}</select>
+      <span class="lang-seg-chev" aria-hidden="true">${ICONS.chevronDown}</span>
     </div>
   `;
 }
@@ -13594,7 +13605,7 @@ function renderSessionListMarkup() {
         appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup({ variant: "me" }) : "",
         themeMode: state.theme || "auto",
         themeDisplayLabel: themeMeta?.label || "",
-        langPref: localStorage.getItem("lmcp_ui_lang") || "auto",
+        langPref: normalizeUiLocale(localStorage.getItem("lmcp_ui_lang") || "auto", "auto") || "auto",
         runningSendMode: normalizeRunningSendMode(state.runningSendMode),
         agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
         meSubView: state.meSubView || "",
@@ -22074,11 +22085,12 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "me-set-lang") {
-    const nextLang = String(actionEl.dataset.lang || "auto");
+    const nextLang = normalizeUiLocale(String(actionEl.dataset.lang || "auto"), "auto") || "auto";
+    state.langPref = nextLang;
     try {
       localStorage.setItem("lmcp_ui_lang", nextLang);
     } catch {}
-    UI_COPY = getUiCopy(nextLang);
+    syncLanguage();
     render();
     return;
   }
@@ -22753,9 +22765,11 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "set-lang") {
-    const next = actionEl.dataset.lang || "auto";
+    const next = normalizeUiLocale(actionEl.dataset.lang || "auto", "auto") || "auto";
     state.langPref = next;
-    localStorage.setItem("lmcp_ui_lang", next);
+    try {
+      localStorage.setItem("lmcp_ui_lang", next);
+    } catch {}
     syncLanguage();
     render();
     return;
@@ -25253,6 +25267,14 @@ document.addEventListener("change", async (e) => {
     state.projectGitInit = Boolean(e.target.checked);
   } else if (e.target.id === "share-allow-download" && state.shareModal) {
     state.shareModal.allowDownload = Boolean(e.target.checked);
+  } else if (e.target.dataset?.action === "set-lang-select") {
+    const next = normalizeUiLocale(e.target.value || "auto", "auto") || "auto";
+    state.langPref = next;
+    try {
+      localStorage.setItem("lmcp_ui_lang", next);
+    } catch {}
+    syncLanguage();
+    render();
   } else if (e.target.dataset?.action === "room-change-member-model") {
     const rid = e.target.dataset.roomId || state.activeRoomId;
     const mid = e.target.dataset.memberId || "";

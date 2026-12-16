@@ -1,4 +1,4 @@
-import { htmlEscape } from "../core/auth-page.js";
+import { htmlEscape, normalizeSsrLang } from "../core/auth-page.js";
 
 const SHARE_SHELL_I18N = {
   zh: {
@@ -34,13 +34,77 @@ const SHARE_SHELL_I18N = {
     notFoundDesc: "このリンクは期限切れ、取り消し済み、または無効です。",
     readonlyNote: "LocalMCP 閲覧専用ページです。ホスト端末の操作はできません。",
   },
+  "zh-Hant": {
+    pageTitle: "唯讀分享 · LocalMCP",
+    loading: "正在載入唯讀工作階段...",
+    disabledKicker: "403 // SHARE DISABLED",
+    disabledHeading: "公開分享已關閉",
+    disabledDesc: "該裝置已在桌面端關閉「公開唯讀分享」總開關，目前分享連結已暫停存取。",
+    notFoundKicker: "404 // SHARE UNAVAILABLE",
+    notFoundHeading: "分享連結不可用",
+    notFoundDesc: "該分享連結可能已過期、已被撤銷，或位址不正確。",
+    readonlyNote: "LocalMCP 唯讀分享頁面，無法控制來源裝置。",
+  },
+  es: {
+    pageTitle: "Sesión compartida · LocalMCP",
+    loading: "Cargando sesión de solo lectura...",
+    disabledKicker: "403 // SHARE DISABLED",
+    disabledHeading: "Uso compartido desactivado",
+    disabledDesc: "El equipo host desactivó el uso compartido público de solo lectura. Los enlaces no están disponibles.",
+    notFoundKicker: "404 // SHARE UNAVAILABLE",
+    notFoundHeading: "Enlace no disponible",
+    notFoundDesc: "Este enlace puede haber caducado, haber sido revocado o no ser válido.",
+    readonlyNote: "Vista compartida de solo lectura de LocalMCP. Sin control del host.",
+  },
+  ko: {
+    pageTitle: "공유 세션 · LocalMCP",
+    loading: "읽기 전용 세션 불러오는 중...",
+    disabledKicker: "403 // SHARE DISABLED",
+    disabledHeading: "공개 공유가 비활성화됨",
+    disabledDesc: "호스트 기기에서 공개 읽기 전용 공유 스위치를 껐습니다. 현재 공유 링크에 접근할 수 없습니다.",
+    notFoundKicker: "404 // SHARE UNAVAILABLE",
+    notFoundHeading: "공유 링크를 사용할 수 없음",
+    notFoundDesc: "이 공유 링크가 만료되었거나 취소되었거나 잘못된 주소입니다.",
+    readonlyNote: "LocalMCP 읽기 전용 공유 화면입니다. 호스트 기기를 제어할 수 없습니다.",
+  },
+  fr: {
+    pageTitle: "Session partagée · LocalMCP",
+    loading: "Chargement de la session en lecture seule...",
+    disabledKicker: "403 // SHARE DISABLED",
+    disabledHeading: "Partage public désactivé",
+    disabledDesc: "L'appareil hôte a désactivé le partage public en lecture seule. Les liens sont suspendus.",
+    notFoundKicker: "404 // SHARE UNAVAILABLE",
+    notFoundHeading: "Lien indisponible",
+    notFoundDesc: "Ce lien a peut-être expiré, été révoqué ou est invalide.",
+    readonlyNote: "Vue partagée en lecture seule LocalMCP. Contrôle de l'hôte désactivé.",
+  },
+  de: {
+    pageTitle: "Geteilte Sitzung · LocalMCP",
+    loading: "Schreibgeschützte Sitzung wird geladen...",
+    disabledKicker: "403 // SHARE DISABLED",
+    disabledHeading: "Öffentliches Teilen deaktiviert",
+    disabledDesc: "Das Hostgerät hat die öffentliche schreibgeschützte Freigabe deaktiviert. Freigabelinks sind gesperrt.",
+    notFoundKicker: "404 // SHARE UNAVAILABLE",
+    notFoundHeading: "Freigabelink nicht verfügbar",
+    notFoundDesc: "Dieser Link ist abgelaufen, widerrufen oder ungültig.",
+    readonlyNote: "Schreibgeschützte LocalMCP-Ansicht. Keine Host-Steuerung.",
+  },
+  pt: {
+    pageTitle: "Sessão compartilhada · LocalMCP",
+    loading: "Carregando sessão somente leitura...",
+    disabledKicker: "403 // SHARE DISABLED",
+    disabledHeading: "Compartilhamento desativado",
+    disabledDesc: "O dispositivo host desativou o compartilhamento público somente leitura. Os links estão suspensos.",
+    notFoundKicker: "404 // SHARE UNAVAILABLE",
+    notFoundHeading: "Link indisponível",
+    notFoundDesc: "Este link pode ter expirado, sido revogado ou ser inválido.",
+    readonlyNote: "Visualização somente leitura do LocalMCP. Sem controle do host.",
+  },
 };
 
 function resolveLang(lang) {
-  const clean = String(lang || "zh").trim().toLowerCase();
-  if (clean.startsWith("en")) return "en";
-  if (clean.startsWith("ja")) return "ja";
-  return "zh";
+  const hit = normalizeSsrLang(lang, "zh");
+  return SHARE_SHELL_I18N[hit] ? hit : "zh";
 }
 
 function assetWithVersion(assetPath, version) {

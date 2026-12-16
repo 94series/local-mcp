@@ -86,9 +86,16 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   const { getUiCopy, pickLocalizedNotes, resolveUiLocale } = await import("../../src/ui/copy.js");
 
   assert.equal(resolveUiLocale("auto", "zh-CN"), "zh");
+  assert.equal(resolveUiLocale("auto", "zh-HK"), "zh-Hant");
+  assert.equal(resolveUiLocale("auto", "zh-Hant-TW"), "zh-Hant");
   assert.equal(resolveUiLocale("auto", "ja-JP"), "ja");
   assert.equal(resolveUiLocale("auto", "en-US"), "en");
-  assert.equal(resolveUiLocale("auto", "fr-FR"), "en");
+  assert.equal(resolveUiLocale("auto", "fr-FR"), "fr");
+  assert.equal(resolveUiLocale("auto", "es-419"), "es");
+  assert.equal(resolveUiLocale("auto", "de-DE"), "de");
+  assert.equal(resolveUiLocale("auto", "ko-KR"), "ko");
+  assert.equal(resolveUiLocale("auto", "pt-BR"), "pt");
+  assert.equal(resolveUiLocale("auto", "ru-RU"), "en");
   assert.equal(resolveUiLocale("ja", "zh-CN"), "ja");
 
   assert.equal(getUiCopy("zh").desktop.nav.settings, "通用设置");
@@ -1873,7 +1880,8 @@ test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes,
   assert.ok(uiHtml.includes('id="js-reveal-btn"'));
   assert.ok(uiHtml.includes("function extractKey("));
   assert.ok(uiHtml.includes('id="js-theme-btn"'));
-  assert.ok(uiHtml.includes('data-lang="auto"'));
+  assert.ok(uiHtml.includes('id="js-lang-select"'));
+  assert.ok(uiHtml.includes('value="auto"'));
   assert.ok(uiHtml.includes("DevBox-01"));
   assert.ok(uiHtml.includes("/api/ui/login"));
   assert.ok(uiHtml.includes("ZENITH"));

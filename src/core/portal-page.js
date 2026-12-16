@@ -1,4 +1,4 @@
-import { htmlEscape } from "./auth-page.js";
+import { htmlEscape, normalizeSsrLang, renderSsrLangSelectHtml } from "./auth-page.js";
 
 const PORTAL_I18N = {
   zh: {
@@ -115,6 +115,234 @@ const PORTAL_I18N = {
     themeDarkHint: "曜黒 · 暗 (ECLIPSE)",
     themeSwitchTip: "外観: {current}（クリックで{next}へ切替）",
   },
+  "zh-Hant": {
+    pageTitle: "LocalMCP · 服務入口",
+    brand: "LocalMCP",
+    portalTitle: "服務索引",
+    nodeTag: "HOST // ONLINE",
+    statusOnline: "LINK ACTIVE",
+    modeLocal: "僅本機",
+    modeTunnel: "公網通道",
+    deviceAliasLabel: "裝置別名",
+    platformLabel: "系統平台",
+    deviceIdLabel: "裝置 ID",
+    channelLabel: "接入通道",
+    copyId: "複製 ID",
+    copiedId: "已複製",
+    sectionTag: "SERVICES // WORKBENCH",
+    sectionTitle: "遠端服務入口",
+    remoteChatTag: "01 // REMOTE CHAT",
+    remoteChatStatus: "READY",
+    remoteChatTitle: "Remote Chat",
+    remoteChatDesc: "遠端對話工作台：多智能體工作階段、工作區檔案、Git 變更與保活終端",
+    remoteChatCaps: "Agents · Files · Diff · Shell",
+    remoteChatCta: "進入工作台",
+    extSlotTag: "02 // EXTENSIBLE",
+    extSlotTitle: "預留擴展位",
+    extSlotDesc: "面向後續遠端模組與多裝置切換預留網格槽位",
+    logout: "登出",
+    loggingOut: "登出中...",
+    langAuto: "自動",
+    themeAuto: "自動",
+    themeLight: "極晝·淺",
+    themeDark: "曜黑·暗",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "自動（跟隨系統）",
+    themeLightHint: "極晝 · 淺 (ZENITH)",
+    themeDarkHint: "曜黑 · 暗 (ECLIPSE)",
+    themeSwitchTip: "外觀：{current}，點擊切換至{next}",
+  },
+  es: {
+    pageTitle: "LocalMCP · Portal",
+    brand: "LocalMCP",
+    portalTitle: "Portal",
+    nodeTag: "HOST // ONLINE",
+    statusOnline: "LINK ACTIVE",
+    modeLocal: "Solo local",
+    modeTunnel: "Túnel público",
+    deviceAliasLabel: "Host",
+    platformLabel: "Plataforma",
+    deviceIdLabel: "ID de dispositivo",
+    channelLabel: "Canal",
+    copyId: "Copiar ID",
+    copiedId: "Copiado",
+    sectionTag: "SERVICES // WORKBENCH",
+    sectionTitle: "Servicios remotos",
+    remoteChatTag: "01 // REMOTE CHAT",
+    remoteChatStatus: "READY",
+    remoteChatTitle: "Remote Chat",
+    remoteChatDesc: "Taller de chat con IA: sesiones multiagente, archivos, diff y terminal",
+    remoteChatCaps: "Agents · Files · Diff · Shell",
+    remoteChatCta: "Abrir taller",
+    extSlotTag: "02 // EXTENSIBLE",
+    extSlotTitle: "Espacio reservado",
+    extSlotDesc: "Espacio reservado para futuros módulos remotos y conmutación entre equipos",
+    logout: "Salir",
+    loggingOut: "Saliendo...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Cenit",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Cenit · Claro",
+    themeDarkHint: "Eclipse · Oscuro",
+    themeSwitchTip: "Tema: {current}, clic para cambiar a {next}",
+  },
+  ko: {
+    pageTitle: "LocalMCP · 서비스 포털",
+    brand: "LocalMCP",
+    portalTitle: "포털",
+    nodeTag: "HOST // ONLINE",
+    statusOnline: "LINK ACTIVE",
+    modeLocal: "로컬 전용",
+    modeTunnel: "공개 터널",
+    deviceAliasLabel: "호스트",
+    platformLabel: "플랫폼",
+    deviceIdLabel: "기기 ID",
+    channelLabel: "채널",
+    copyId: "ID 복사",
+    copiedId: "복사됨",
+    sectionTag: "SERVICES // WORKBENCH",
+    sectionTitle: "원격 서비스",
+    remoteChatTag: "01 // REMOTE CHAT",
+    remoteChatStatus: "READY",
+    remoteChatTitle: "Remote Chat",
+    remoteChatDesc: "원격 AI 워크벤치: 멀티 에이전트 세션, 작업 파일, Diff 및 터미널",
+    remoteChatCaps: "Agents · Files · Diff · Shell",
+    remoteChatCta: "워크벤치 열기",
+    extSlotTag: "02 // EXTENSIBLE",
+    extSlotTitle: "예약 슬롯",
+    extSlotDesc: "향후 원격 모듈 및 다중 기기 전환을 위한 예약 슬롯",
+    logout: "로그아웃",
+    loggingOut: "종료 중...",
+    langAuto: "자동",
+    themeAuto: "자동",
+    themeLight: "제니스",
+    themeDark: "이클립스",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "자동 (시스템)",
+    themeLightHint: "제니스 · 라이트",
+    themeDarkHint: "이클립스 · 다크",
+    themeSwitchTip: "테마: {current}, 클릭하여 {next} 전환",
+  },
+  fr: {
+    pageTitle: "LocalMCP · Portail",
+    brand: "LocalMCP",
+    portalTitle: "Portail",
+    nodeTag: "HOST // ONLINE",
+    statusOnline: "LINK ACTIVE",
+    modeLocal: "Local uniquement",
+    modeTunnel: "Tunnel public",
+    deviceAliasLabel: "Hôte",
+    platformLabel: "Plateforme",
+    deviceIdLabel: "ID appareil",
+    channelLabel: "Canal",
+    copyId: "Copier ID",
+    copiedId: "Copié",
+    sectionTag: "SERVICES // WORKBENCH",
+    sectionTitle: "Services distants",
+    remoteChatTag: "01 // REMOTE CHAT",
+    remoteChatStatus: "READY",
+    remoteChatTitle: "Remote Chat",
+    remoteChatDesc: "Cockpit IA distant : sessions multi-agents, fichiers, diff et terminal",
+    remoteChatCaps: "Agents · Files · Diff · Shell",
+    remoteChatCta: "Ouvrir Cockpit",
+    extSlotTag: "02 // EXTENSIBLE",
+    extSlotTitle: "Emplacement réservé",
+    extSlotDesc: "Emplacement réservé aux futurs modules distants et au basculement multi-appareils",
+    logout: "Déconnexion",
+    loggingOut: "Déconnexion...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zénith",
+    themeDark: "Éclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Système)",
+    themeLightHint: "Zénith · Clair",
+    themeDarkHint: "Éclipse · Sombre",
+    themeSwitchTip: "Thème : {current}, clic pour passer à {next}",
+  },
+  de: {
+    pageTitle: "LocalMCP · Portal",
+    brand: "LocalMCP",
+    portalTitle: "Portal",
+    nodeTag: "HOST // ONLINE",
+    statusOnline: "LINK ACTIVE",
+    modeLocal: "Nur lokal",
+    modeTunnel: "Öffentlicher Tunnel",
+    deviceAliasLabel: "Host",
+    platformLabel: "Plattform",
+    deviceIdLabel: "Geräte-ID",
+    channelLabel: "Kanal",
+    copyId: "ID kopieren",
+    copiedId: "Kopiert",
+    sectionTag: "SERVICES // WORKBENCH",
+    sectionTitle: "Remote-Dienste",
+    remoteChatTag: "01 // REMOTE CHAT",
+    remoteChatStatus: "READY",
+    remoteChatTitle: "Remote Chat",
+    remoteChatDesc: "Remote-KI-Cockpit: Multi-Agent-Sitzungen, Dateien, Diff und Terminal",
+    remoteChatCaps: "Agents · Files · Diff · Shell",
+    remoteChatCta: "Cockpit öffnen",
+    extSlotTag: "02 // EXTENSIBLE",
+    extSlotTitle: "Reservierter Slot",
+    extSlotDesc: "Gridspeicher für künftige Remote-Module und Gerätewechsel",
+    logout: "Abmelden",
+    loggingOut: "Abmelden...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zenit",
+    themeDark: "Eklipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (System)",
+    themeLightHint: "Zenit · Hell",
+    themeDarkHint: "Eklipse · Dunkel",
+    themeSwitchTip: "Design: {current}, klicken für {next}",
+  },
+  pt: {
+    pageTitle: "LocalMCP · Portal",
+    brand: "LocalMCP",
+    portalTitle: "Portal",
+    nodeTag: "HOST // ONLINE",
+    statusOnline: "LINK ACTIVE",
+    modeLocal: "Somente local",
+    modeTunnel: "Túnel público",
+    deviceAliasLabel: "Host",
+    platformLabel: "Plataforma",
+    deviceIdLabel: "ID do dispositivo",
+    channelLabel: "Canal",
+    copyId: "Copiar ID",
+    copiedId: "Copiado",
+    sectionTag: "SERVICES // WORKBENCH",
+    sectionTitle: "Serviços remotos",
+    remoteChatTag: "01 // REMOTE CHAT",
+    remoteChatStatus: "READY",
+    remoteChatTitle: "Remote Chat",
+    remoteChatDesc: "Cockpit de IA remoto: sessões multiagente, arquivos, diff e terminal",
+    remoteChatCaps: "Agents · Files · Diff · Shell",
+    remoteChatCta: "Abrir Cockpit",
+    extSlotTag: "02 // EXTENSIBLE",
+    extSlotTitle: "Espaço reservado",
+    extSlotDesc: "Espaço reservado para futuros módulos remotos e alternância entre dispositivos",
+    logout: "Sair",
+    loggingOut: "Saindo...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zênite",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Zênite · Claro",
+    themeDarkHint: "Eclipse · Escuro",
+    themeSwitchTip: "Tema: {current}, clique para mudar para {next}",
+  },
 };
 
 function formatPlatformDisplay(platform) {
@@ -135,10 +363,12 @@ export function renderPortalPageHtml({
   connectionMode = "tunnel",
   assetVersion = "",
 } = {}) {
-  const resolvedLang = PORTAL_I18N[lang] ? lang : "zh";
+  const normIn = normalizeSsrLang(lang, "");
+  const resolvedLang = PORTAL_I18N[lang] ? lang : (PORTAL_I18N[normIn] ? normIn : "zh");
   const t = PORTAL_I18N[resolvedLang];
-  const normalizedPref = ["auto", "zh", "en", "ja"].includes(String(langPref || "").toLowerCase())
-    ? String(langPref || "").toLowerCase()
+  const prefNorm = normalizeSsrLang(langPref, "auto");
+  const normalizedPref = ["auto", "zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"].includes(prefNorm)
+    ? prefNorm
     : "auto";
   const isLocal = connectionMode === "local";
   const platformText = formatPlatformDisplay(platform);
@@ -340,8 +570,9 @@ export function renderPortalPageHtml({
       justify-content: flex-end;
     }
     .lang-seg {
-      display: inline-grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      position: relative;
+      display: inline-flex;
+      align-items: center;
       width: calc(var(--grid-unit) * 4);
       height: var(--btn-h);
       border: 1px solid var(--border);
@@ -349,26 +580,43 @@ export function renderPortalPageHtml({
       overflow: hidden;
       background: var(--elevated);
       flex-shrink: 0;
+      transition: border-color 140ms ease;
     }
-    .lang-opt {
-      appearance: none;
-      border: 0;
-      height: 100%;
-      background: transparent;
-      color: var(--muted);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      line-height: 1;
-      padding: 0 4px;
+    .lang-seg:hover,
+    .lang-seg:focus-within { border-color: var(--gold); }
+    .lang-seg-icon,
+    .lang-seg-chev {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      pointer-events: none;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background-color 140ms ease, color 140ms ease;
+      color: var(--muted);
     }
-    .lang-opt + .lang-opt { border-left: 1px solid var(--border); }
-    .lang-opt[aria-checked="true"] {
+    .lang-seg-icon { left: 9px; }
+    .lang-seg-chev { right: 9px; }
+    .lang-seg-icon svg, .lang-seg-chev svg { width: 14px; height: 14px; }
+    .lang-select {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.2;
+      padding: 0 28px 0 30px;
+      cursor: pointer;
+      outline: none;
+      text-overflow: ellipsis;
+    }
+    .lang-select option {
       background: var(--card);
       color: var(--fg);
     }
@@ -376,7 +624,7 @@ export function renderPortalPageHtml({
       appearance: none;
       width: var(--btn-mod-w);
       height: var(--btn-h);
-      padding: 0 8px;
+      padding: 0 7px;
       border: 1px solid var(--border);
       border-radius: 2px;
       background: var(--elevated);
@@ -388,11 +636,16 @@ export function renderPortalPageHtml({
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 5px;
       white-space: nowrap;
       flex-shrink: 0;
       cursor: pointer;
       transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .ctl-btn span:not(.theme-dots) {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .ctl-btn:hover { border-color: var(--gold); }
     .ctl-btn:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -712,12 +965,7 @@ export function renderPortalPageHtml({
         <span class="brand-code" id="js-theme-code">// ${htmlEscape(t.themeLightCode)}</span>
       </div>
       <div class="topbar-actions">
-        <div class="lang-seg" role="radiogroup" aria-label="Language">
-          <button type="button" class="lang-opt" role="radio" data-lang="auto" aria-checked="${normalizedPref === "auto" ? "true" : "false"}"><span id="js-lang-auto">${htmlEscape(t.langAuto)}</span></button>
-          <button type="button" class="lang-opt" role="radio" data-lang="zh" aria-checked="${normalizedPref === "zh" ? "true" : "false"}">中文</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="en" aria-checked="${normalizedPref === "en" ? "true" : "false"}">EN</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="ja" aria-checked="${normalizedPref === "ja" ? "true" : "false"}">日本語</button>
-        </div>
+        ${renderSsrLangSelectHtml({ includeAuto: true, autoLabel: t.langAuto, selected: normalizedPref, isTri: false })}
         <button type="button" class="ctl-btn" id="js-theme-btn" data-theme-mode="auto" title="${htmlEscape(t.themeAutoHint)}" aria-label="${htmlEscape(t.themeAutoHint)}">
           <span id="js-theme-icon" aria-hidden="true"></span>
           <span id="js-theme-label">${htmlEscape(t.themeAuto)}</span>
@@ -835,12 +1083,29 @@ export function renderPortalPageHtml({
         }
       } catch (_) {}
 
+      function normLang(raw) {
+        var s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+        if (!s) return "";
+        if (s === "auto") return "auto";
+        if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.indexOf("zh-hant") === 0) return "zh-Hant";
+        if (s.indexOf("zh") === 0) return "zh";
+        if (s.indexOf("ja") === 0) return "ja";
+        if (s.indexOf("es") === 0) return "es";
+        if (s.indexOf("ko") === 0) return "ko";
+        if (s.indexOf("fr") === 0) return "fr";
+        if (s.indexOf("de") === 0) return "de";
+        if (s.indexOf("pt") === 0) return "pt";
+        if (s.indexOf("en") === 0) return "en";
+        return "";
+      }
+
       function detectNavigatorLang() {
-        if (typeof navigator !== "undefined" && navigator.language) {
-          var nav = String(navigator.language).toLowerCase();
-          if (nav.indexOf("zh") === 0) return "zh";
-          if (nav.indexOf("ja") === 0) return "ja";
-          if (nav.indexOf("en") === 0) return "en";
+        var list = typeof navigator !== "undefined"
+          ? (Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : (navigator.language ? [navigator.language] : []))
+          : [];
+        for (var i = 0; i < list.length; i++) {
+          var hit = normLang(list[i]);
+          if (hit && hit !== "auto") return hit;
         }
         return "";
       }
@@ -907,7 +1172,7 @@ export function renderPortalPageHtml({
       }
 
       function applyLang(nextPref) {
-        var pref = String(nextPref || "").toLowerCase();
+        var pref = normLang(nextPref);
         if (pref === "auto") {
           META.langPref = "auto";
           var detected = detectNavigatorLang();
@@ -922,7 +1187,7 @@ export function renderPortalPageHtml({
         document.title = d.pageTitle;
         setText("js-brand-name", d.brand);
         setText("js-portal-title", d.portalTitle);
-        setText("js-lang-auto", d.langAuto);
+        setText("js-lang-opt-auto", d.langAuto);
         setText("js-logout-label", d.logout);
         setText("js-alias-label", d.deviceAliasLabel);
         setText("js-platform-label", d.platformLabel);
@@ -935,24 +1200,22 @@ export function renderPortalPageHtml({
         setText("js-rc-cta", d.remoteChatCta);
         setText("js-slot-title", d.extSlotTitle);
 
-        var btns = document.querySelectorAll(".lang-opt");
-        for (var i = 0; i < btns.length; i++) {
-          btns[i].setAttribute("aria-checked", btns[i].getAttribute("data-lang") === META.langPref ? "true" : "false");
-        }
+        var langSelect = document.getElementById("js-lang-select");
+        if (langSelect) langSelect.value = META.langPref;
         syncThemeUi();
       }
 
-      var btns = document.querySelectorAll(".lang-opt");
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].addEventListener("click", function () {
-          var val = this.getAttribute("data-lang");
+      var langSelect = document.getElementById("js-lang-select");
+      if (langSelect) {
+        langSelect.addEventListener("change", function () {
+          var val = normLang(this.value) || "auto";
           try { localStorage.setItem("lmcp_ui_lang", val); } catch (_) {}
           applyLang(val);
         });
       }
 
       var storedLang = "";
-      try { storedLang = localStorage.getItem("lmcp_ui_lang") || ""; } catch (_) {}
+      try { storedLang = normLang(localStorage.getItem("lmcp_ui_lang") || ""); } catch (_) {}
       if (!META.hasExplicitLang && storedLang && (storedLang === "auto" || I18N[storedLang])) {
         applyLang(storedLang);
       } else if (!META.hasExplicitLang && META.langPref === "auto") {
@@ -981,7 +1244,7 @@ export function renderPortalPageHtml({
           currentThemeMode = readThemeMode();
           syncThemeUi();
         } else if (ev.key === "lmcp_ui_lang") {
-          applyLang(ev.newValue || META.langPref || "auto");
+          applyLang(normLang(ev.newValue || "") || META.langPref || "auto");
         }
       });
 

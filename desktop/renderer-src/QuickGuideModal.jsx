@@ -77,7 +77,11 @@ export function QuickGuideModal({
   const [mirrorIdxByKey, setMirrorIdxByKey] = useState({});
   const [loadedByKey, setLoadedByKey] = useState({});
 
-  const lang = ["zh", "en", "ja"].includes(resolvedLang) ? resolvedLang : "en";
+  const lang = ["zh", "en", "ja"].includes(resolvedLang)
+    ? resolvedLang
+    : resolvedLang === "zh-Hant"
+    ? "zh"
+    : "en";
   const stepId = TUTORIAL_STEP_IDS[activeIdx] || "connect";
   const isLastStep = activeIdx >= TUTORIAL_STEP_IDS.length - 1;
   const mediaKey = `${stepId}-${lang}`;

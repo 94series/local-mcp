@@ -80,7 +80,7 @@ export function readCachedUpdateState(artifactDir, currentVersion = "") {
   const isNewer = Boolean(rawLatest && cur && compareSemver(rawLatest, cur) > 0);
   const notesI18n = {};
   if (raw.notesI18n && typeof raw.notesI18n === "object") {
-    for (const k of ["zh", "en", "ja"]) {
+    for (const k of ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"]) {
       if (Array.isArray(raw.notesI18n[k]) && raw.notesI18n[k].length > 0) {
         notesI18n[k] = raw.notesI18n[k].map(String);
       }
@@ -443,7 +443,7 @@ export async function checkRemoteVersion(
         explicitHighlights = Array.isArray(data.highlights) ? data.highlights.map(String) : [];
         explicitUrgency = String(data.urgency || "").trim();
         if (data.notesI18n && typeof data.notesI18n === "object") {
-          for (const k of ["zh", "en", "ja"]) {
+          for (const k of ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"]) {
             if (Array.isArray(data.notesI18n[k]) && data.notesI18n[k].length > 0) {
               notesI18n[k] = data.notesI18n[k].map(String);
             }

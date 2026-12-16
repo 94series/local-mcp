@@ -782,17 +782,23 @@ export function getAcpInstallHint(engineOrDef, locale = "zh") {
   const npmPkg = Array.isArray(def.npmPackages) && def.npmPackages[0] ? def.npmPackages[0] : "";
   const link = def.installLink || "";
   const cmdHint = npmPkg ? `npm install -g ${npmPkg}` : def.binNames?.[0] ? `${def.binNames[0]}` : "";
-  const lang = String(locale || "zh").slice(0, 2).toLowerCase();
-  if (lang === "en") {
-    const suffix = npmPkg ? `: ${cmdHint}` : "";
-    return `Install ${label} CLI${suffix}${link ? ` (${link})` : ""} and rescan.`;
+  const rawLocale = String(locale || "zh").trim().toLowerCase().replace(/_/g, "-");
+  const isZhTw = rawLocale === "zh-tw" || rawLocale === "zh-hk" || rawLocale === "zh-mo" || rawLocale.startsWith("zh-hant");
+  const isZh = !isZhTw && rawLocale.startsWith("zh");
+  if (isZhTw) {
+    const suffix = npmPkg ? `：${cmdHint}` : "";
+    return `請先安裝 ${label}${suffix}${link ? `（參考 ${link}）` : ""}後重試，再重新整理狀態。`;
   }
-  if (lang === "ja") {
+  if (isZh) {
+    const suffix = npmPkg ? `：${cmdHint}` : "";
+    return `请先安装 ${label}${suffix}${link ? `（参考 ${link}）` : ""}后重试，再刷新状态。`;
+  }
+  if (rawLocale.startsWith("ja")) {
     const suffix = npmPkg ? `（${cmdHint}）` : "";
     return `${label} をインストール${suffix}${link ? `（${link}）` : ""}して再スキャンしてください。`;
   }
-  const suffix = npmPkg ? `：${cmdHint}` : "";
-  return `请先安装 ${label}${suffix}${link ? `（参考 ${link}）` : ""}后重试，再刷新状态。`;
+  const suffix = npmPkg ? `: ${cmdHint}` : "";
+  return `Install ${label} CLI${suffix}${link ? ` (${link})` : ""} and rescan.`;
 }
 
 function findNpmPackageBinEntry(pkgNames = [], { env = process.env, home = os.homedir(), platform = PLATFORM } = {}) {

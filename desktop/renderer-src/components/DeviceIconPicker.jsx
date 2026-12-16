@@ -38,14 +38,92 @@ const COPY = {
       cloud: "クラウド",
     },
   },
+  "zh-Hant": {
+    label: "裝置圖示",
+    customBtn: "自訂",
+    presets: {
+      default: "預設",
+      windows: "Win",
+      mac: "Mac",
+      linux: "Linux",
+      server: "伺服器",
+      cloud: "雲端",
+    },
+  },
+  es: {
+    label: "Icono de equipo",
+    customBtn: "Propio",
+    presets: {
+      default: "Predef.",
+      windows: "Win",
+      mac: "Mac",
+      linux: "Linux",
+      server: "Servidor",
+      cloud: "Nube",
+    },
+  },
+  ko: {
+    label: "기기 아이콘",
+    customBtn: "커스텀",
+    presets: {
+      default: "기본값",
+      windows: "Win",
+      mac: "Mac",
+      linux: "Linux",
+      server: "서버",
+      cloud: "클라우드",
+    },
+  },
+  fr: {
+    label: "Icône d'appareil",
+    customBtn: "Perso",
+    presets: {
+      default: "Défaut",
+      windows: "Win",
+      mac: "Mac",
+      linux: "Linux",
+      server: "Serveur",
+      cloud: "Cloud",
+    },
+  },
+  de: {
+    label: "Gerätesymbol",
+    customBtn: "Eigen",
+    presets: {
+      default: "Standard",
+      windows: "Win",
+      mac: "Mac",
+      linux: "Linux",
+      server: "Server",
+      cloud: "Cloud",
+    },
+  },
+  pt: {
+    label: "Ícone do dispositivo",
+    customBtn: "Próprio",
+    presets: {
+      default: "Padrão",
+      windows: "Win",
+      mac: "Mac",
+      linux: "Linux",
+      server: "Servidor",
+      cloud: "Nuvem",
+    },
+  },
 };
 
 function resolveLang(langPref) {
-  const raw = String(langPref || "auto").trim().toLowerCase();
-  const check = raw === "auto" ? String(navigator?.language || "zh").toLowerCase() : raw;
+  const raw = String(langPref || "auto").trim().toLowerCase().replace(/_/g, "-");
+  const check = raw === "auto" ? String(navigator?.language || "zh").trim().toLowerCase().replace(/_/g, "-") : raw;
+  if (check.startsWith("zh-hant") || /^zh-(?:tw|hk|mo)(?:-|$)/.test(check)) return "zh-Hant";
+  if (check.startsWith("zh")) return "zh";
   if (check.startsWith("ja")) return "ja";
-  if (check.startsWith("en")) return "en";
-  return "zh";
+  if (check.startsWith("es")) return "es";
+  if (check.startsWith("ko")) return "ko";
+  if (check.startsWith("fr")) return "fr";
+  if (check.startsWith("de")) return "de";
+  if (check.startsWith("pt")) return "pt";
+  return "en";
 }
 
 export function DeviceIconPicker({ lang = "auto" }) {
