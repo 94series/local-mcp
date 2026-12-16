@@ -711,13 +711,15 @@ with sync_playwright() as p:
     assert page2.evaluate("() => window.location.pathname") == deep_path
     assert "is-mobile-detail" in (page2.locator("#cockpit-shell").get_attribute("class") or "")
 
-    # Return to mobile list view, open ... menu on relayed session -> shows 云端中转 before WebRTC upgrade or 本机直连/局域网直连/P2P 直连 once real P2P DataChannel upgrades (never WebSocket/WebRTC/SSE)
+    # Return to mobile list view, open Me -> Network on relayed session -> shows 云端中转 before WebRTC upgrade or 本机直连/局域网直连/P2P 直连 once real P2P DataChannel upgrades (never WebSocket/WebRTC/SSE)
     page2.click('.mobile-back-btn')
-    page2.wait_for_selector('.topbar-actions [data-action="toggle-topbar-menu"]', state="visible", timeout=3000)
-    page2.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page2.wait_for_selector('.topbar-more-net-card [data-net-field="proto"]', timeout=3000)
+    page2.wait_for_selector('#mobile-bottom-nav [data-mobile-tab="me"]', state="visible", timeout=3000)
+    page2.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page2.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
+    page2.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    page2.wait_for_selector('[data-net-card="me-network"] [data-net-diag="route"]', timeout=3000)
     relay_state = page2.evaluate("""() => ({
-        label: (document.querySelector('.topbar-more-net-card [data-net-field="proto"]')?.textContent || '').trim(),
+        label: (document.querySelector('[data-net-card="me-network"] [data-net-diag="route"]')?.textContent || '').trim(),
         p2pActive: Boolean(window.__lmcpNetMetrics?.p2pActive),
     })""")
     relay_label = relay_state["label"]

@@ -711,6 +711,7 @@ const state = {
   sessionListScrollTop: 0,
   mobileFilterExpanded: false,
   mobileTopMenuOpen: false,
+  detailMoreMenuOpen: false,
   rttPopoverOpen: false,
   rttPopoverOrigin: "",
   transportState: "idle",
@@ -1536,6 +1537,14 @@ function markLocalMdImageFailed(img) {
   const localPath = img.dataset.localPath || "";
   const altText = img.getAttribute("alt") || "";
   const fileName = shortPath(localPath) || localPath || altText || "image";
+  if (img.classList.contains("turn-user-att-thumb")) {
+    const btn = img.closest(".turn-user-att-img-btn");
+    if (btn) {
+      btn.classList.add("is-broken");
+      btn.innerHTML = `<span class="turn-user-att-broken">${ICONS.fileRead || ""}<span>${esc(formatTruncatedAttachmentName(fileName, 16))}</span></span>`;
+      return;
+    }
+  }
   const fallback = document.createElement("div");
   fallback.className = "md-img-fallback";
   const labelHtml = altText ? `<span class="md-img-fallback-alt">${esc(altText)}</span>` : "";
@@ -1551,12 +1560,57 @@ function markLocalMdImageFailed(img) {
   }
 }
 
+function storeLocalImageBlobCache(key, blobUrl) {
+  if (!key || !blobUrl) return;
+  localMdImgBlobCache.set(key, blobUrl);
+  while (localMdImgBlobCache.size > LOCAL_MD_IMG_BLOB_CACHE_MAX) {
+    const oldestKey = localMdImgBlobCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldestUrl = localMdImgBlobCache.get(oldestKey);
+    localMdImgBlobCache.delete(oldestKey);
+    try {
+      URL.revokeObjectURL(oldestUrl);
+    } catch {}
+  }
+}
+
+function fetchHydratedImageBlobUrl(srcUrl) {
+  const cleanSrc = String(srcUrl || "").trim();
+  if (!cleanSrc) return Promise.reject(new Error("Empty image source"));
+  if (/^(?:blob:|data:)/i.test(cleanSrc)) return Promise.resolve(cleanSrc);
+  const cachedBlob = localMdImgBlobCache.get(cleanSrc);
+  if (cachedBlob) {
+    localMdImgBlobCache.delete(cleanSrc);
+    localMdImgBlobCache.set(cleanSrc, cachedBlob);
+    return Promise.resolve(cachedBlob);
+  }
+  let promise = localMdImgInFlight.get(cleanSrc);
+  if (!promise) {
+    promise = p2pMediaFetch(cleanSrc)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        storeLocalImageBlobCache(cleanSrc, blobUrl);
+        return blobUrl;
+      })
+      .finally(() => {
+        localMdImgInFlight.delete(cleanSrc);
+      });
+    localMdImgInFlight.set(cleanSrc, promise);
+  }
+  return promise;
+}
+
 function hydrateLocalMarkdownImages(container) {
   if (!container || typeof container.querySelectorAll !== "function") return;
-  const imgs = container.querySelectorAll('img.md-img[data-local-image="1"]');
+  const imgs = container.querySelectorAll(
+    'img.md-img[data-local-image="1"], img.turn-user-att-thumb[data-local-image="1"], img.composer-att-thumb[data-local-image="1"]'
+  );
   for (const img of imgs) {
     if (!(img instanceof HTMLImageElement)) continue;
     const deferredSrc = img.dataset.localSrc || "";
+    const fallbackSrc = img.dataset.fallbackSrc || "";
     if (!deferredSrc || img.getAttribute("src")) continue;
     const cachedBlob = localMdImgBlobCache.get(deferredSrc);
     if (cachedBlob) {
@@ -1565,31 +1619,13 @@ function hydrateLocalMarkdownImages(container) {
       img.src = cachedBlob;
       continue;
     }
-    let promise = localMdImgInFlight.get(deferredSrc);
-    if (!promise) {
-      promise = p2pMediaFetch(deferredSrc)
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const blob = await res.blob();
-          const blobUrl = URL.createObjectURL(blob);
-          localMdImgBlobCache.set(deferredSrc, blobUrl);
-          while (localMdImgBlobCache.size > LOCAL_MD_IMG_BLOB_CACHE_MAX) {
-            const oldestKey = localMdImgBlobCache.keys().next().value;
-            if (!oldestKey) break;
-            const oldestUrl = localMdImgBlobCache.get(oldestKey);
-            localMdImgBlobCache.delete(oldestKey);
-            try {
-              URL.revokeObjectURL(oldestUrl);
-            } catch {}
-          }
-          return blobUrl;
-        })
-        .finally(() => {
-          localMdImgInFlight.delete(deferredSrc);
-        });
-      localMdImgInFlight.set(deferredSrc, promise);
-    }
-    void promise
+    void fetchHydratedImageBlobUrl(deferredSrc)
+      .catch((err) => {
+        if (fallbackSrc && fallbackSrc !== deferredSrc) {
+          return fetchHydratedImageBlobUrl(fallbackSrc);
+        }
+        throw err;
+      })
       .then((blobUrl) => {
         if (img.isConnected && img.dataset.localFailed !== "1") {
           img.src = blobUrl;
@@ -3150,8 +3186,11 @@ function patchNetworkStatusPill() {
   }
 
   const meNetSummary = `${view.protoLabel || ""} · ${view.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "");
-  for (const el of document.querySelectorAll('[data-net-summary="me-row"]')) {
+  for (const el of document.querySelectorAll('[data-net-summary="me-row"], [data-net-summary="me-profile"]')) {
     if (el.textContent !== meNetSummary) el.textContent = meNetSummary;
+  }
+  for (const dot of document.querySelectorAll('[data-net-profile="tone"]')) {
+    dot.className = `status-dot tone-${view.tone}`;
   }
 
   const meNetCard = document.querySelector('[data-net-card="me-network"]');
@@ -4248,6 +4287,7 @@ function hasAnyOpenModal() {
 function hasAnyOpenMenu() {
   return Boolean(
     state.mobileTopMenuOpen ||
+      state.detailMoreMenuOpen ||
       state.rttPopoverOpen ||
       state.ringPopoverOpen ||
       state.openCombo ||
@@ -4282,6 +4322,20 @@ function closeAllTransientMenus({ patch = true } = {}) {
       const menuEl = staleTopMenuEl || document.querySelector(".topbar-more-popover");
       if (menuEl) menuEl.remove();
       const menuBtn = document.querySelector('[data-action="toggle-topbar-menu"]');
+      if (menuBtn) {
+        menuBtn.classList.remove("is-open");
+        menuBtn.setAttribute("aria-expanded", "false");
+      }
+    }
+  }
+  const staleDetailMoreEl = patch ? document.querySelector(".mobile-detail-more-popover") : null;
+  if (state.detailMoreMenuOpen || staleDetailMoreEl) {
+    changed = true;
+    state.detailMoreMenuOpen = false;
+    if (patch) {
+      const menuEl = staleDetailMoreEl || document.querySelector(".mobile-detail-more-popover");
+      if (menuEl) menuEl.remove();
+      const menuBtn = document.querySelector('[data-action="toggle-detail-more-menu"]');
       if (menuBtn) {
         menuBtn.classList.remove("is-open");
         menuBtn.setAttribute("aria-expanded", "false");
@@ -5041,7 +5095,7 @@ function renderMobileAppUpdateBannerMarkup() {
   `;
 }
 
-function renderMobileMoreUpdateItemsMarkup() {
+function renderMobileMoreUpdateItemsMarkup({ variant = "popover" } = {}) {
   if (!isEmbeddedAndroidShell()) return "";
   const wb = wbCopy();
   const upd = nativeAppUpdateState || readInitialNativeAppUpdateState() || {};
@@ -5076,6 +5130,23 @@ function renderMobileMoreUpdateItemsMarkup() {
   const channelLabel =
     channel === "stable" ? wb.appUpdateChannelStable || "Stable" : wb.appUpdateChannelPreview || "Preview";
 
+  if (variant === "me") {
+    return `
+      <button type="button" class="tg-settings-row${isAvailable ? " is-highlight" : ""}" data-action="${actionName}"${isBusy ? " disabled" : ""}>
+        <span class="tg-settings-row-icon">${ICONS.download}</span>
+        <span class="tg-settings-row-label">${esc(mainLabel)}</span>
+        ${metaLabel ? `<span class="tg-settings-row-val${isAvailable ? " is-gold" : ""}">${esc(metaLabel)}</span>` : ""}
+        <span class="tg-settings-row-chev">${ICONS.chevronRight || ""}</span>
+      </button>
+      <button type="button" class="tg-settings-row" data-action="toggle-app-update-channel"${isBusy ? " disabled" : ""}>
+        <span class="tg-settings-row-icon">${ICONS.gitBranch}</span>
+        <span class="tg-settings-row-label">${esc(wb.appUpdateChannelLabel || "Update Channel")}</span>
+        <span class="tg-settings-row-val">${esc(channelLabel)}</span>
+        <span class="tg-settings-row-chev">${ICONS.chevronRight || ""}</span>
+      </button>
+    `;
+  }
+
   return `
     <button type="button" class="topbar-more-item${isAvailable ? " is-update-ready" : ""}" data-action="${actionName}"${isBusy ? " disabled" : ""}>
       <span class="topbar-more-item-main">${ICONS.download}<span>${esc(mainLabel)}</span></span>
@@ -5096,12 +5167,17 @@ function patchMobileAppUpdateSlot() {
   }
   const moreSlot = document.getElementById("topbar-more-update-slot");
   if (moreSlot) {
-    moreSlot.innerHTML = renderMobileMoreUpdateItemsMarkup();
+    moreSlot.innerHTML = renderMobileMoreUpdateItemsMarkup({ variant: "popover" });
+  }
+  const meSlot = document.getElementById("me-app-update-slot");
+  if (meSlot) {
+    meSlot.innerHTML = renderMobileMoreUpdateItemsMarkup({ variant: "me" });
   }
   const moreBtn = document.querySelector(".topbar-more-btn");
   if (moreBtn) {
     moreBtn.classList.toggle("has-update-dot", Boolean(isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable()));
   }
+  patchMobileBottomNavOnly();
 }
 
 function applyNativeAppUpdateState(rawInput) {
@@ -8294,13 +8370,21 @@ async function handleComposerFiles(fileList, sid) {
         throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
       }
       const nextAtt = { ...data.attachment };
-      if (nextAtt.previewUrl) nextAtt.previewUrl = toActiveDeviceUiUrl(nextAtt.previewUrl);
+      const rawServerPreviewUrl = nextAtt.previewUrl ? toActiveDeviceUiUrl(nextAtt.previewUrl) : "";
+      if (nextAtt.previewUrl) nextAtt.previewUrl = rawServerPreviewUrl;
       if (nextAtt.url) nextAtt.url = toActiveDeviceUiUrl(nextAtt.url);
+      let cacheOwnedPreviewUrl = false;
+      if (localPreviewUrl && rawServerPreviewUrl) {
+        storeLocalImageBlobCache(rawServerPreviewUrl, localPreviewUrl);
+        cacheOwnedPreviewUrl = true;
+      }
       updateJobItem(localId, (item) => ({
         ...item,
         ...nextAtt,
+        serverPreviewUrl: rawServerPreviewUrl,
         localPreviewUrl,
-        previewUrl: localPreviewUrl || nextAtt.previewUrl,
+        cacheOwnedPreviewUrl,
+        previewUrl: localPreviewUrl || rawServerPreviewUrl,
         uploading: false,
       }));
     } catch (err) {
@@ -10039,6 +10123,8 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
       const withinResetWindow =
         !isResetLiveSeq || !turnTs || !opt.createdAtMs || turnTs >= opt.createdAtMs - 30_000;
       const normTurn = normalizeOptimisticCompareText(turn.text);
+      const hasOptAtts = Array.isArray(opt.attachments) && opt.attachments.length > 0;
+      const hasTurnAtts = Array.isArray(turn.attachments) && turn.attachments.length > 0;
       if (
         withinResetWindow &&
         normOpt &&
@@ -10047,6 +10133,9 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
           normTurn.includes(normOpt) ||
           (normOpt.length >= 16 && normOpt.includes(normTurn)))
       ) {
+        return true;
+      }
+      if (withinResetWindow && !normOpt && hasOptAtts && hasTurnAtts) {
         return true;
       }
       if (turnTs > 0 && opt.createdAtMs > 0 && turnTs >= opt.createdAtMs - 15_000) {
@@ -10118,6 +10207,7 @@ function reconcileOptimisticWithServer(sid, detail) {
   const optTurns = remaining.map((opt) => ({
     kind: "user",
     text: opt.text,
+    ...(Array.isArray(opt.attachments) && opt.attachments.length > 0 ? { attachments: opt.attachments } : {}),
     seq: `opt:${opt.id}`,
     time: opt.createdAtIso,
     _optimistic: true,
@@ -10130,6 +10220,26 @@ function reconcileOptimisticWithServer(sid, detail) {
     timeline: [...rawServerTimeline, ...optTurns],
     totalTurns: Math.max(Number(detail.totalTurns || 0), rawServerTimeline.length + optTurns.length),
   };
+}
+
+function buildOptimisticAttachmentsSnapshot(rawPayload) {
+  const src = Array.isArray(rawPayload?.restoreSnapshot?.attachments) ? rawPayload.restoreSnapshot.attachments : [];
+  return src
+    .map((a) => {
+      if (!a) return null;
+      const serverUrl = a.id ? `/api/ui/attachments/file?id=${encodeURIComponent(a.id)}` : "";
+      const url = a.serverPreviewUrl || serverUrl || a.url || a.previewUrl || "";
+      const pathVal = String(a.path || "").trim();
+      if (!url && !pathVal) return null;
+      return {
+        kind: a.kind || (String(a.mimeType || "").startsWith("image/") ? "image" : "file"),
+        name: a.name || "attachment",
+        mimeType: a.mimeType || "",
+        ...(pathVal ? { path: pathVal } : {}),
+        ...(url ? { url } : {}),
+      };
+    })
+    .filter(Boolean);
 }
 
 function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayload = null) {
@@ -10156,20 +10266,24 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
   const lastRealSeq = prevRealTimeline.reduce((acc, it) => (Number(it?.seq) > acc ? Number(it.seq) : acc), 0);
   const cleanPrompt = String(promptText || "").trim();
   const normPrompt = normalizeOptimisticCompareText(cleanPrompt);
+  const optAttachments = buildOptimisticAttachmentsSnapshot(rawPayload);
   const existingOpts = [...getSessionOptimisticMessages(sid)];
   let optId = "";
-    if (cleanPrompt) {
-      const tailOpt = existingOpts[existingOpts.length - 1];
-      if (tailOpt && tailOpt.status === "sending" && tailOpt.normText === normPrompt) {
-        optId = tailOpt.id;
-        if (sendData?.taskId) tailOpt.taskId = sendData.taskId;
-        if (rawPayload) tailOpt.rawPayload = rawPayload;
-      } else {
+  if (cleanPrompt || optAttachments.length > 0) {
+    const tailOpt = existingOpts[existingOpts.length - 1];
+    const sameAttCount = (tailOpt?.attachments?.length || 0) === optAttachments.length;
+    if (tailOpt && tailOpt.status === "sending" && tailOpt.normText === normPrompt && sameAttCount) {
+      optId = tailOpt.id;
+      if (sendData?.taskId) tailOpt.taskId = sendData.taskId;
+      if (rawPayload) tailOpt.rawPayload = rawPayload;
+      if (optAttachments.length > 0) tailOpt.attachments = optAttachments;
+    } else {
       optId = `opt_${Date.now().toString(36)}_${nextOptimisticMsgSeq++}`;
       existingOpts.push({
         id: optId,
         text: cleanPrompt,
         normText: normPrompt,
+        attachments: optAttachments,
         baseLastSeq: lastRealSeq,
         createdAtMs: Date.now(),
         createdAtIso: new Date().toISOString(),
@@ -12365,14 +12479,19 @@ function renderSessionListMarkup() {
               formatRelativeTime,
             })
           : "";
+      const themeMeta = getThemeMeta(state.theme);
       return renderMobileMeTabMarkup({
         serverName: state.serverName || "LocalMCP",
         deviceId: state.deviceId || "",
         policy: state.globalPolicy,
         policyDraft: state.policyDraft,
         isAndroid: isEmbeddedAndroidShell(),
-        appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup() : "",
-        themeMode: state.themeMode || "auto",
+        isAndroidExternalBrowser: isAndroidExternalBrowser(),
+        openInAppUrl: isAndroidExternalBrowser() ? buildOpenInAppLaunchUrl(window.location.href) : "",
+        preferNativeApp: preferNativeAppState,
+        appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup({ variant: "me" }) : "",
+        themeMode: state.theme || "auto",
+        themeDisplayLabel: themeMeta?.label || "",
         langPref: localStorage.getItem("lmcp_ui_lang") || "auto",
         runningSendMode: normalizeRunningSendMode(state.runningSendMode),
         meSubView: state.meSubView || "",
@@ -12382,6 +12501,7 @@ function renderSessionListMarkup() {
         currentVersion: state.serverVersion || state.version || "",
         connectionMode: state.connectionMode || "",
         netTelemetryText: netView?.badgeText ? `${netView.protoLabel || ""} · ${netView.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "") : "",
+        netTone: netView?.tone || "muted",
         routePref: state.routePref || "auto",
         netDiag: {
           routeLabel: netView?.protoLabel || "",
@@ -14185,8 +14305,62 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
           ? `<button type="button" class="btn btn-icon mobile-only-btn" data-action="open-create" aria-label="${esc(UI_COPY.nav.newSession)}">${ICONS.plus}</button>`
           : ""
       }
+      <div class="mobile-detail-more-wrap" data-combo-root="detail-more">
+        <button
+          type="button"
+          class="btn btn-icon mobile-detail-more-btn${state.detailMoreMenuOpen ? " is-open" : ""}"
+          data-action="toggle-detail-more-menu"
+          aria-label="${esc(wb.moreMenuLabel || "More")}"
+          aria-expanded="${state.detailMoreMenuOpen ? "true" : "false"}"
+        >${ICONS.moreHorizontal}</button>
+        ${renderDetailMorePopoverMarkup(detail)}
+      </div>
     </div>
   `;
+}
+
+function renderDetailMorePopoverMarkup(detail) {
+  if (!state.detailMoreMenuOpen || !detail) return "";
+  const canStop = Boolean(state.capabilities?.agents && (detail.status === "running" || detail.status === "waiting") && detail.canStop);
+  return `<div class="combo-popover mobile-detail-more-popover" role="menu">
+    <button type="button" class="topbar-more-item" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}">
+      <span class="topbar-more-item-main">${ICONS.fileEdit}<span>${esc(UI_COPY.session.rename || "Rename")}</span></span>
+    </button>
+    <button type="button" class="topbar-more-item" data-action="copy-session-title" data-id="${esc(detail.id)}">
+      <span class="topbar-more-item-main">${ICONS.copy}<span>${esc(UI_COPY.session.copyTitle || "Copy title")}</span></span>
+    </button>
+    ${
+      state.capabilities?.publicShare !== false
+        ? `<button type="button" class="topbar-more-item" data-action="open-share-modal" data-id="${esc(detail.id)}">
+            <span class="topbar-more-item-main">${ICONS.share}<span>${esc(UI_COPY.share?.btn || "Share")}</span></span>
+          </button>`
+        : ""
+    }
+    ${
+      canStop
+        ? `<div class="topbar-more-divider"></div>
+          <button type="button" class="topbar-more-item is-danger" data-action="stop-session">
+            <span class="topbar-more-item-main">${ICONS.stop}<span>${esc(UI_COPY.session.stop || "Stop")}</span></span>
+          </button>`
+        : ""
+    }
+  </div>`;
+}
+
+function patchDetailMoreMenuOnly({ skipHistorySync = false } = {}) {
+  const wrap = document.querySelector('[data-combo-root="detail-more"]');
+  if (!wrap) return false;
+  for (const el of wrap.querySelectorAll(".mobile-detail-more-popover")) el.remove();
+  const btn = wrap.querySelector('[data-action="toggle-detail-more-menu"]');
+  if (btn) {
+    btn.classList.toggle("is-open", Boolean(state.detailMoreMenuOpen));
+    btn.setAttribute("aria-expanded", state.detailMoreMenuOpen ? "true" : "false");
+  }
+  if (state.detailMoreMenuOpen && state.activeDetail) {
+    wrap.insertAdjacentHTML("beforeend", renderDetailMorePopoverMarkup(state.activeDetail));
+  }
+  if (!skipHistorySync) mobileHistory.scheduleSync();
+  return true;
 }
 
 function computeDetailHeaderSignature(detail) {
@@ -15142,22 +15316,48 @@ function resolveAttachmentUrls(att, cwd = "") {
   const pathVal = String(att?.path || "").trim();
   const explicitUrl = String(att?.url || "").trim();
   const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
-  if (explicitUrl) {
-    const resolvedExplicit = resolveApiUrl(toPeerUrl(explicitUrl));
-    return { thumbSrc: resolvedExplicit, rawSrc: resolvedExplicit };
-  }
-  if (!pathVal) return { thumbSrc: "", rawSrc: "" };
-  const encPath = encodeURIComponent(pathVal);
-  const encCwd = cwd ? `&cwd=${encodeURIComponent(cwd)}` : "";
-  const fallbackPreviewPath = toPeerUrl(`/api/ui/workspace/file-raw?path=${encPath}&mode=preview&w=1600${encCwd}`);
-  const fallbackRawPath = toPeerUrl(`/api/ui/workspace/file-raw?path=${encPath}&mode=raw${encCwd}`);
-  const built = buildMarkdownLocalImageUrl(pathVal, cwd);
-  const builtSrc = typeof built === "string" ? built : String(built?.src || "").trim();
-  const builtRawSrc = typeof built === "string" ? "" : String(built?.rawSrc || "").trim();
   const resolveSafe = (p) => (typeof resolveApiUrl === "function" ? resolveApiUrl(p) : p);
-  const thumbSrc = builtSrc || resolveSafe(fallbackPreviewPath);
-  const rawSrc = builtRawSrc || resolveSafe(fallbackRawPath);
-  return { thumbSrc, rawSrc };
+  const deferAuth = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
+
+  let pathPreview = "";
+  let pathRaw = "";
+  if (pathVal) {
+    const built = buildMarkdownLocalImageUrl(pathVal, cwd);
+    const encPath = encodeURIComponent(pathVal);
+    const encCwd = cwd ? `&cwd=${encodeURIComponent(cwd)}` : "";
+    const fallbackPreviewPath = toPeerUrl(`/api/ui/workspace/file-raw?path=${encPath}&mode=preview&w=1600${encCwd}`);
+    const fallbackRawPath = toPeerUrl(`/api/ui/workspace/file-raw?path=${encPath}&mode=raw${encCwd}`);
+    pathPreview =
+      (typeof built === "string" ? built : String(built?.src || "").trim()) ||
+      (deferAuth ? fallbackPreviewPath : resolveSafe(fallbackPreviewPath));
+    pathRaw =
+      (typeof built === "string" ? "" : String(built?.rawSrc || "").trim()) ||
+      (deferAuth ? fallbackRawPath : resolveSafe(fallbackRawPath));
+  }
+
+  if (explicitUrl) {
+    if (/^(?:blob:|data:)/i.test(explicitUrl)) {
+      return { thumbSrc: explicitUrl, rawSrc: explicitUrl, fallbackThumbSrc: pathPreview, fallbackRawSrc: pathRaw, deferSrc: false };
+    }
+    const peerExplicit = toPeerUrl(explicitUrl);
+    const resolvedExplicit = deferAuth ? peerExplicit : resolveSafe(peerExplicit);
+    return {
+      thumbSrc: resolvedExplicit,
+      rawSrc: resolvedExplicit,
+      fallbackThumbSrc: pathPreview,
+      fallbackRawSrc: pathRaw,
+      deferSrc: deferAuth,
+    };
+  }
+
+  if (!pathVal) return { thumbSrc: "", rawSrc: "", fallbackThumbSrc: "", fallbackRawSrc: "", deferSrc: false };
+  return {
+    thumbSrc: pathPreview,
+    rawSrc: pathRaw || pathPreview,
+    fallbackThumbSrc: "",
+    fallbackRawSrc: "",
+    deferSrc: deferAuth,
+  };
 }
 
 function visualCharWidth(ch) {
@@ -15281,12 +15481,16 @@ function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
   }
   const galleryHtml =
     images.length > 0
-      ? `<div class="turn-user-att-gallery">${images
+      ? `<div class="turn-user-att-gallery${images.length === 1 ? " is-single" : ""}">${images
           .map((img) => {
-            const { thumbSrc, rawSrc } = resolveAttachmentUrls(img, cwd);
+            const { thumbSrc, rawSrc, fallbackThumbSrc, deferSrc } = resolveAttachmentUrls(img, cwd);
             if (!thumbSrc) return "";
             const alt = img.name || wb.attachmentKindImage || "Image";
-            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-path="${esc(img.path || "")}" data-src="${esc(rawSrc || thumbSrc)}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" src="${esc(thumbSrc)}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
+            const cachedBlob = deferSrc ? localMdImgBlobCache.get(thumbSrc) || (fallbackThumbSrc ? localMdImgBlobCache.get(fallbackThumbSrc) : "") || "" : "";
+            const imgSrcAttr = deferSrc
+              ? `${cachedBlob ? `src="${esc(cachedBlob)}" ` : ""}data-local-image="1" data-local-src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}`
+              : `src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}`;
+            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-path="${esc(img.path || "")}" data-src="${esc(rawSrc || thumbSrc)}" data-fallback-src="${esc(fallbackThumbSrc || "")}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" ${imgSrcAttr} data-local-path="${esc(img.path || "")}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
           })
           .filter(Boolean)
           .join("")}</div>`
@@ -19365,7 +19569,7 @@ function render({ skipHistorySync = false } = {}) {
     state.engineFilters.length + state.projectFilters.length + (state.batchMode ? 1 : 0) + (state.hiddenSessionIds.size > 0 ? 1 : 0);
 
   root.innerHTML = `
-    <div id="cockpit-shell" class="cockpit-shell${state.mobileDetailOpen ? " is-mobile-detail" : ""}">
+    <div id="cockpit-shell" class="cockpit-shell${state.mobileDetailOpen ? " is-mobile-detail" : ""}" data-mobile-tab="${esc(state.mobileTab || "messages")}">
       <header class="topbar">
         <div class="brand-group">
           <button
@@ -19928,6 +20132,10 @@ document.addEventListener("click", async (e) => {
     }
     mobileHistory.scheduleSync();
   }
+  if (state.detailMoreMenuOpen && !clickTarget?.closest('[data-combo-root="detail-more"]')) {
+    state.detailMoreMenuOpen = false;
+    patchDetailMoreMenuOnly();
+  }
   if (state.rttPopoverOpen && !clickTarget?.closest(".rtt-wrap")) {
     state.rttPopoverOpen = false;
     state.rttPopoverOrigin = "";
@@ -19979,6 +20187,10 @@ document.addEventListener("click", async (e) => {
   if (state.mobileTopMenuOpen && action !== "toggle-topbar-menu" && action !== "probe-link-rtt") {
     state.mobileTopMenuOpen = false;
   }
+  if (state.detailMoreMenuOpen && action !== "toggle-detail-more-menu") {
+    state.detailMoreMenuOpen = false;
+    patchDetailMoreMenuOnly({ skipHistorySync: true });
+  }
   if (state.deviceSelectorOpen && action !== "toggle-device-switcher") {
     state.deviceSelectorOpen = false;
   }
@@ -19987,6 +20199,12 @@ document.addEventListener("click", async (e) => {
   }
   if (state.roomMasterMenuOpen && !action.startsWith("room-")) {
     state.roomMasterMenuOpen = false;
+  }
+
+  if (action === "toggle-detail-more-menu") {
+    state.detailMoreMenuOpen = !state.detailMoreMenuOpen;
+    if (!patchDetailMoreMenuOnly()) render();
+    return;
   }
 
   if (action === "toggle-mobile-quick-add") {
@@ -22413,11 +22631,30 @@ document.addEventListener("click", async (e) => {
       await openWorkspaceFile(imgPath, "", { openRightPanel: true });
       return;
     }
-    const src = actionEl.dataset.src || "";
+    const innerImg = actionEl.querySelector("img.turn-user-att-thumb");
+    const hydratedSrc =
+      innerImg instanceof HTMLImageElement && innerImg.dataset.localFailed !== "1"
+        ? innerImg.currentSrc || innerImg.getAttribute("src") || ""
+        : "";
+    const rawSrc = actionEl.dataset.src || "";
+    const fallbackSrc = actionEl.dataset.fallbackSrc || "";
     const alt = actionEl.dataset.alt || "";
-    if (src) {
-      state.lightboxImage = { src, alt };
+    const needsAuthFetch = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
+    const initialSrc = needsAuthFetch ? hydratedSrc : rawSrc || hydratedSrc;
+    if (initialSrc) {
+      state.lightboxImage = { src: initialSrc, alt };
       render();
+      return;
+    }
+    if (rawSrc) {
+      try {
+        const blobUrl = await fetchHydratedImageBlobUrl(rawSrc).catch((err) => {
+          if (fallbackSrc && fallbackSrc !== rawSrc) return fetchHydratedImageBlobUrl(fallbackSrc);
+          throw err;
+        });
+        state.lightboxImage = { src: blobUrl, alt };
+        render();
+      } catch {}
     }
     return;
   }
@@ -23594,8 +23831,15 @@ document.addEventListener(
   "error",
   (ev) => {
     const target = ev.target;
-    if (target instanceof HTMLImageElement && target.dataset.localImage === "1") {
-      markLocalMdImageFailed(target);
+    if (target instanceof HTMLImageElement) {
+      if (target.dataset.fallbackSrc && target.dataset.fallbackTried !== "1") {
+        target.dataset.fallbackTried = "1";
+        target.src = target.dataset.fallbackSrc;
+        return;
+      }
+      if (target.dataset.localImage === "1" || target.classList.contains("turn-user-att-thumb")) {
+        markLocalMdImageFailed(target);
+      }
     }
   },
   true
@@ -23712,7 +23956,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   );
   const requestDeliveryMode = willSteer ? "steer" : explicitQueue ? "queue" : "";
   const optimisticText =
-    prompt || (presets.length > 0 ? presets.map((p) => `/${p}`).join(" ") : atts.length > 0 || snips.length > 0 ? "[附件]" : "");
+    prompt || (presets.length > 0 ? presets.map((p) => `/${p}`).join(" ") : atts.length > 0 ? "" : snips.length > 0 ? "[片段]" : "");
   const fullRestoreAtts = overrideExtras?.restoreSnapshot?.attachments || atts;
   const fullRestoreSnips = overrideExtras?.restoreSnapshot?.snippets || snips;
   const rawSendPayload = {
@@ -23901,7 +24145,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     delete rawSendPayload.clientMsgId;
     if (includeComposerExtras && prevAtts) {
       for (const a of prevAtts) {
-        if (a?.localPreviewUrl) {
+        if (a?.localPreviewUrl && !a?.cacheOwnedPreviewUrl) {
           try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
         }
       }

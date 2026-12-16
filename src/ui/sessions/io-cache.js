@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 export const ACTIVE_MTIME_WINDOW_MS = 85_000;
 export const MAX_SESSIONS_PER_ENGINE = 500;
 export const DAY_MS = 86_400_000;
-export const TURNS_PARSER_VERSION = 9;
+export const TURNS_PARSER_VERSION = 10;
 export const DEFAULT_DETAIL_PAGE_LIMIT = 15;
 export const TAIL_FAST_PATH_MIN_BYTES = 512 * 1024;
 export const TAIL_LADDER_BYTES = Object.freeze([64 * 1024, 512 * 1024, 1536 * 1024]);
@@ -163,6 +163,98 @@ export function readJsonLinesWindow(filePath, { headBytes = 32768, tailBytes = 9
   };
 }
 
+function parseAttachedFilesBlocks(rawText) {
+  const text = String(rawText || "");
+  if (!text || !text.includes("[ATTACHED FILES]")) {
+    return { attachments: [], cleanedText: text };
+  }
+  const lines = text.split(/\r?\n/);
+  const attachments = [];
+  const keptLines = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    if (lines[i].trim() !== "[ATTACHED FILES]") {
+      keptLines.push(lines[i]);
+      i += 1;
+      continue;
+    }
+
+    let j = i + 1;
+    let sawHeader = false;
+    if (j < lines.length && /^Inspect or read the following attached files\/images\b/i.test(lines[j].trim())) {
+      sawHeader = true;
+      j += 1;
+    }
+
+    const blockItems = [];
+    while (j < lines.length) {
+      const curLine = lines[j];
+      const trimmed = curLine.trim();
+      if (!trimmed) break;
+      if (!trimmed.startsWith("- ")) break;
+
+      let body = trimmed.slice(2).trim();
+      let relPath = "";
+      const relMatch = body.match(/\s+\[([^\]]+)\]\s*$/);
+      if (relMatch) {
+        relPath = relMatch[1].trim();
+        body = body.slice(0, relMatch.index).trim();
+      }
+
+      let mimeType = "";
+      const metaMatch = body.match(/\s+\(([^()]+)\)\s*$/);
+      if (metaMatch) {
+        const firstToken = String(metaMatch[1] || "").split(",")[0].trim().toLowerCase();
+        if (firstToken.includes("/")) {
+          mimeType = firstToken;
+        }
+        body = body.slice(0, metaMatch.index).trim();
+      }
+
+      let absPath = "";
+      if (j + 1 < lines.length) {
+        const nextLine = lines[j + 1];
+        const nextTrim = nextLine.trim();
+        if (/^[ \t]+/.test(nextLine) && nextTrim && !nextTrim.startsWith("- ")) {
+          absPath = nextTrim.replace(/^["'`]+|["'`]+$/g, "");
+          j += 1;
+        }
+      }
+
+      const resolvedPath = absPath || relPath || (/^(?:[a-zA-Z]:[\\/]|\/(?!\/)|\\\\|file:\/\/)/.test(body) ? body : "");
+      if (resolvedPath) {
+        const idMatch = `${absPath}\n${relPath}`.match(/(?:^|[\\/])(att_[a-f0-9]{16})-/i);
+        const attId = idMatch ? idMatch[1] : "";
+        blockItems.push({
+          name: body || "",
+          mimeType,
+          path: resolvedPath,
+          ...(attId ? { url: `/api/ui/attachments/file?id=${encodeURIComponent(attId)}` } : {}),
+        });
+      }
+      j += 1;
+    }
+
+    if (sawHeader || blockItems.length > 0) {
+      attachments.push(...blockItems);
+      while (j < lines.length && !lines[j].trim()) {
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+
+    keptLines.push(lines[i]);
+    i += 1;
+  }
+
+  return {
+    attachments,
+    cleanedText: keptLines.join("\n").replace(/^\s*\n+|\n+\s*$/g, ""),
+  };
+}
+
 export function stripInjectedXml(raw) {
   let text = String(raw || "");
   text = text.replace(
@@ -174,6 +266,7 @@ export function stripInjectedXml(raw) {
   text = text.replace(/^Time sampled while preparing turn \d+[^\n]*(?:\nBrowser time zone[^\n]*)?(?:\nElapsed since[^\n]*)?\s*/i, "");
   const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
   if (reqMatch) text = reqMatch[1];
+  text = parseAttachedFilesBlocks(text).cleanedText;
   return sanitizeSensitiveText(text).trim();
 }
 
@@ -390,6 +483,11 @@ export function extractAttachmentsFromTextMetadata(rawText) {
     }
   }
 
+  const attachedBlock = parseAttachedFilesBlocks(text);
+  if (attachedBlock.attachments.length > 0) {
+    found.push(...attachedBlock.attachments);
+  }
+
   const localUrlRegex = /\/api\/ui\/attachments\/file\?id=att_[a-f0-9]{16}(?:&[^)\s"'<>]*)?/g;
   while ((m = localUrlRegex.exec(text)) !== null) {
     found.push(m[0]);
@@ -534,6 +632,8 @@ export function foldTimelineItems(rawItems, opts = {}) {
   return foldTimelineItemsBase(rawItems, {
     ...optObj,
     stripInjectedXml,
+    extractAttachments: extractAttachmentsFromTextMetadata,
+    mergeAttachments: mergeNormalizedAttachments,
     sanitize: sanitizeSensitiveText,
   });
 }

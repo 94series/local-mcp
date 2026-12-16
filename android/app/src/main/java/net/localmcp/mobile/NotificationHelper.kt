@@ -57,7 +57,8 @@ class NotificationHelper(private val context: Context) {
             NotificationCompat.PRIORITY_DEFAULT
         }
         val notif = NotificationCompat.Builder(context, CHANNEL_AGENT_TASKS)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_localmcp)
+            .setColor(0xFFDFB053.toInt())
             .setContentTitle(title.ifBlank { context.getString(R.string.app_name) })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

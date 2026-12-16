@@ -513,44 +513,36 @@ with sync_playwright() as p:
     assert not mob_list_state["brandClipped"], f"375x812 brand-title clipped: {mob_list_state}"
     assert mob_list_state["drawerHidden"], f"375x812 filter drawer should be collapsed by default: {mob_list_state}"
     assert mob_list_state["visibleRttPills"] == 0, f"375x812 topbar must show zero permanent RTT/weak-net pills when online: {mob_list_state}"
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page.wait_for_selector('.topbar-more-popover .topbar-more-net-card', timeout=3000)
-    inspect_common(page, "topbar-menu-net-card-375x812")
-    menu_audit = page.evaluate("""() => {
-        const pop = document.querySelector('.topbar-more-popover');
-        const card = pop?.querySelector('.topbar-more-net-card');
-        const quotaBtn = pop?.querySelector('[data-action="open-quota"]');
-        const permsBtn = pop?.querySelector('[data-action="open-perms"]');
-        const themeBtn = pop?.querySelector('[data-action="toggle-theme"]');
-        const logoutBtn = pop?.querySelector('[data-action="logout"]');
+    assert not page.locator('.topbar-actions [data-action="toggle-topbar-menu"]').is_visible(), "375x812 topbar must hide redundant ... menu (consolidated into Me tab)"
+    page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector('[data-tab-panel="me"]', timeout=3000)
+    assert not page.locator('.mobile-quick-add-wrap').is_visible(), "375x812 Me tab must hide quick-add + button in topbar"
+    inspect_common(page, "me-tab-375x812")
+    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
+    inspect_common(page, "me-network-card-375x812")
+    net_audit = page.evaluate("""() => {
+        const card = document.querySelector('[data-net-card="me-network"]');
         const probeBtn = card?.querySelector('[data-action="probe-link-rtt"]');
-        const protoEl = card?.querySelector('[data-net-field="proto"]');
-        const follows = (a, b) => Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
-        const probeBg = probeBtn ? getComputedStyle(probeBtn).backgroundColor : '';
+        const routeEl = card?.querySelector('[data-net-diag="route"]');
         return {
             hasGoldProbe: Boolean(probeBtn && probeBtn.classList.contains('btn-gold')),
-            probeBg,
-            orderOk: follows(quotaBtn, card) && follows(permsBtn, card) && follows(themeBtn, card) && (!logoutBtn || follows(card, logoutBtn)),
-            protoClipped: protoEl ? protoEl.scrollWidth > protoEl.clientWidth + 1 : true,
+            routeClipped: routeEl ? routeEl.scrollWidth > routeEl.clientWidth + 1 : true,
             cardClipped: card ? card.scrollWidth > card.clientWidth + 1 : true,
-            popClipped: pop ? pop.scrollWidth > pop.clientWidth + 1 : true,
         };
     }""")
-    assert not menu_audit["hasGoldProbe"], f"375x812 probe button must not use bright gold primary class: {menu_audit}"
-    assert menu_audit["probeBg"] in ("rgba(0, 0, 0, 0)", "transparent"), f"375x812 probe button should have quiet transparent fill: {menu_audit}"
-    assert menu_audit["orderOk"], f"375x812 telemetry strip must sit below regular actions and above logout: {menu_audit}"
-    assert not menu_audit["protoClipped"] and not menu_audit["cardClipped"] and not menu_audit["popClipped"], f"375x812 ... menu clipped: {menu_audit}"
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page.wait_for_timeout(40)
+    assert not net_audit["hasGoldProbe"], f"375x812 probe button must not use bright gold primary class: {net_audit}"
+    assert not net_audit["routeClipped"] and not net_audit["cardClipped"], f"375x812 network card clipped: {net_audit}"
+    page.click('[data-action="me-subview-back"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="open-quota"]', timeout=3000)
     for act in ("open-quota", "open-perms"):
-        page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-        page.wait_for_selector('.topbar-more-popover', timeout=3000)
-        inspect_common(page, f"topbar-menu-{act}-375x812")
-        page.click(f'.topbar-more-popover [data-action="{act}"]')
+        page.click(f'[data-tab-panel="me"] [data-action="{act}"]')
         page.wait_for_selector(".modal-card", timeout=5000)
         inspect_common(page, f"modal-{act}-375x812")
         page.click('.modal-head [data-action="close-modals"]')
         page.wait_for_timeout(80)
+    page.click('#mobile-bottom-nav [data-mobile-tab="messages"]')
+    page.wait_for_timeout(60)
 
     # 4. Tablet / landscape-short / mobile viewports across 3 locales (desktop badge strictly hidden <960px)
     for lang in ("zh", "en", "ja"):
@@ -988,17 +980,21 @@ with sync_playwright() as p:
         for idx in range(len(mob_0["tabs"])):
             assert_box_same(mob_0["tabs"][idx], mob_cur["tabs"][idx], f"mobile-bottom-tab-{idx}-on-{mtab}")
 
-    # Mobile More Menu Probe button fixed width
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page.wait_for_selector('.topbar-more-popover .topbar-more-probe-btn', timeout=3000)
-    mprobe_0 = page.locator('.topbar-more-popover .topbar-more-probe-btn').bounding_box()
-    page.click('.topbar-more-popover .topbar-more-probe-btn')
+    # Mobile Me -> Network Probe button fixed width + Me -> Perms bottom sheet zero shift
+    page.click('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]')
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
+    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    page.wait_for_selector('[data-net-card="me-network"] [data-action="probe-link-rtt"]', timeout=3000)
+    mprobe_0 = page.locator('[data-net-card="me-network"] [data-action="probe-link-rtt"]').bounding_box()
+    page.click('[data-net-card="me-network"] [data-action="probe-link-rtt"]')
     page.wait_for_timeout(30)
-    mprobe_1 = page.locator('.topbar-more-popover .topbar-more-probe-btn').bounding_box()
-    assert_box_same(mprobe_0, mprobe_1, "mobile-topbar-more-probe-btn", ("width", "height"))
+    mprobe_1 = page.locator('[data-net-card="me-network"] [data-action="probe-link-rtt"]').bounding_box()
+    assert_box_same(mprobe_0, mprobe_1, "mobile-me-network-probe-btn", ("width", "height"))
 
     # Mobile Perms Modal bottom sheet lang switch zero height/width jump
-    page.click('.topbar-more-popover [data-action="open-perms"]')
+    page.click('[data-action="me-subview-back"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="open-perms"]', timeout=3000)
+    page.click('[data-tab-panel="me"] [data-action="open-perms"]')
     page.wait_for_selector('.perms-modal-card', timeout=5000)
     mpm_0 = page.locator('.perms-modal-card').bounding_box()
     for lcode in ("en", "ja", "zh"):

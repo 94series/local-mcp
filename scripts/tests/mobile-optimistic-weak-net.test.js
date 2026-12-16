@@ -451,59 +451,49 @@ with sync_playwright() as p:
     assert retap_metrics["syncMs"] < 30, f"Cached re-tap sync transition took {retap_metrics['syncMs']}ms (expected <30ms)"
     assert retap_metrics["elapsedMs"] < 350, f"Cached re-tap paint took {retap_metrics['elapsedMs']}ms (expected <350ms vs 550ms RTT)"
 
-    # 4. Return to list, open ... menu diagnostic card and run manual active 3-sample probe, then test optimistic view switch
+    # 4. Return to list, open Me -> Network diagnostic card and run manual active 3-sample probe, then test optimistic view switch
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_timeout(40)
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page.wait_for_selector('.topbar-more-popover .topbar-more-net-card', timeout=3000)
-    pop_bounds = page.evaluate("""() => {
-        const pops = document.querySelectorAll('.topbar-more-popover');
-        const pop = pops[0];
-        const card = pop?.querySelector('.topbar-more-net-card');
-        const protoEl = card?.querySelector('.topbar-more-net-proto');
-        const protoLabelEl = card?.querySelector('[data-net-field="proto"]');
+    page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
+    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
+    net_bounds = page.evaluate("""() => {
+        const card = document.querySelector('[data-net-card="me-network"]');
+        const protoLabelEl = card?.querySelector('[data-net-diag="route"]');
         const probeBtn = card?.querySelector('[data-action="probe-link-rtt"]');
-        const quotaBtn = pop?.querySelector('[data-action="open-quota"]');
-        const themeBtn = pop?.querySelector('[data-action="toggle-theme"]');
-        const logoutBtn = pop?.querySelector('[data-action="logout"]');
-        const follows = (a, b) => Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
-        const r = pop?.getBoundingClientRect();
+        const r = card?.getBoundingClientRect();
         return {
-            count: pops.length,
             hasCard: Boolean(card),
             hasGoldProbe: Boolean(probeBtn && probeBtn.classList.contains('btn-gold')),
-            orderOk: follows(quotaBtn, card) && follows(themeBtn, card) && (!logoutBtn || follows(card, logoutBtn)),
             protoText: protoLabelEl?.textContent?.trim() || '',
-            lastText: card?.querySelector('[data-net-field="last"]')?.textContent?.trim() || '',
-            avgText: card?.querySelector('[data-net-field="avg"]')?.textContent?.trim() || '',
-            protoClipped: protoEl ? protoEl.scrollWidth > protoEl.clientWidth + 1 : true,
+            lastText: card?.querySelector('[data-net-diag="last"]')?.textContent?.trim() || '',
+            avgText: card?.querySelector('[data-net-diag="avg"]')?.textContent?.trim() || '',
             labelClipped: protoLabelEl ? protoLabelEl.scrollWidth > protoLabelEl.clientWidth + 1 : true,
             cardClipped: card ? card.scrollWidth > card.clientWidth + 1 : true,
-            popClipped: pop ? pop.scrollWidth > pop.clientWidth + 1 : true,
             left: r?.left ?? -1,
             right: r?.right ?? 9999,
             vw: window.innerWidth,
         };
     }""")
-    assert pop_bounds["count"] == 1 and pop_bounds["hasCard"], f"Expected single ... menu with net card, got {pop_bounds}"
-    assert not pop_bounds["hasGoldProbe"] and pop_bounds["orderOk"], f"Menu hierarchy/quiet CTA violation: {pop_bounds}"
-    assert pop_bounds["protoText"] == "本机直连", f"Expected full concise ZH label, got {pop_bounds}"
-    assert not (pop_bounds["protoClipped"] or pop_bounds["labelClipped"] or pop_bounds["cardClipped"] or pop_bounds["popClipped"]), f"Menu clipped: {pop_bounds}"
-    assert 0 <= pop_bounds["left"] and pop_bounds["right"] <= pop_bounds["vw"], f"More menu out of bounds: {pop_bounds}"
-    page.wait_for_selector('.topbar-more-net-card [data-action="probe-link-rtt"]:not([disabled])', timeout=4000)
-    page.click('.topbar-more-net-card [data-action="probe-link-rtt"]')
-    # Menu must remain open during and after active probe; RTT reflects fast WS link (<200ms) despite 550ms list API delay
+    assert net_bounds["hasCard"] and not net_bounds["hasGoldProbe"], f"Expected clean Me network card, got {net_bounds}"
+    assert net_bounds["protoText"] == "本机直连", f"Expected full concise ZH label, got {net_bounds}"
+    assert not (net_bounds["labelClipped"] or net_bounds["cardClipped"]), f"Me network card clipped: {net_bounds}"
+    assert 0 <= net_bounds["left"] and net_bounds["right"] <= net_bounds["vw"], f"Me network card out of bounds: {net_bounds}"
+    page.wait_for_selector('[data-net-card="me-network"] [data-action="probe-link-rtt"]:not([disabled])', timeout=4000)
+    page.click('[data-net-card="me-network"] [data-action="probe-link-rtt"]')
     page.wait_for_function("""() => {
-        const card = document.querySelector('.topbar-more-net-card');
+        const card = document.querySelector('[data-net-card="me-network"]');
         if (!card) return false;
         const btn = card.querySelector('[data-action="probe-link-rtt"]');
-        const last = card.querySelector('[data-net-field="last"]')?.textContent || '';
+        const last = card.querySelector('[data-net-diag="last"]')?.textContent || '';
         return Boolean(btn && !btn.disabled && last.endsWith('ms') && !last.startsWith('--'));
     }""", timeout=6000)
-    probed_last = page.evaluate("""() => document.querySelector('.topbar-more-net-card [data-net-field="last"]')?.textContent?.trim() || ''""")
+    probed_last = page.evaluate("""() => document.querySelector('[data-net-card="me-network"] [data-net-diag="last"]')?.textContent?.trim() || ''""")
     probed_ms = int(probed_last[:-2]) if probed_last.endswith("ms") else 9999
     assert probed_ms < 200, f"Expected true WS link RTT <200ms unaffected by 550ms list API, got {probed_last}"
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
+    page.click('#mobile-bottom-nav [data-mobile-tab="messages"]')
+    page.wait_for_selector('.session-item', timeout=3000)
 
     view_switch = page.evaluate("""() => {
         return new Promise((resolve) => {

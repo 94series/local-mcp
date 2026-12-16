@@ -620,7 +620,7 @@ with sync_playwright() as p:
     assert "弱网" not in mob_calm["topText"] and "ms" not in mob_calm["topText"], f"Unexpected latency text in topbar: {mob_calm}"
     assert mob_calm["overflow"] <= 1, f"Mobile overflow: {mob_calm}"
 
-    # Verify ... menu subordinate hierarchy, quiet outline probe button, zero clipping & clean RTT at 390px and 320px across zh/en/ja
+    # Verify Me -> Network diagnostic card has quiet probe button, zero clipping & clean RTT at 390px and 320px across zh/en/ja
     expected_proto = {"zh": "本机直连", "en": "Local Direct", "ja": "ローカル直結"}
     for vw, vh in ((390, 844), (320, 568)):
         page_m.set_viewport_size({"width": vw, "height": vh})
@@ -629,46 +629,36 @@ with sync_playwright() as p:
             page_m.goto(f"{origin}/remote/chat", wait_until="domcontentloaded")
             page_m.wait_for_selector(".session-item", timeout=12000)
             page_m.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.state === 'open' && window.__lmcpNetMetrics.lastRttMs !== null", timeout=6000)
-            page_m.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-            page_m.wait_for_selector('.topbar-more-net-card', timeout=3000)
+            page_m.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+            page_m.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
+            page_m.click('[data-action="me-open-subview"][data-me-subview="network"]')
+            page_m.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
             card_info = page_m.evaluate("""() => {
-                const pop = document.querySelector('.topbar-more-popover');
-                const c = pop?.querySelector('.topbar-more-net-card');
-                const protoWrap = c?.querySelector('.topbar-more-net-proto');
-                const protoEl = c?.querySelector('[data-net-field="proto"]');
+                const c = document.querySelector('[data-net-card="me-network"]');
+                const protoEl = c?.querySelector('[data-net-diag="route"]');
                 const probeBtn = c?.querySelector('[data-action="probe-link-rtt"]');
-                const quotaBtn = pop?.querySelector('[data-action="open-quota"]');
-                const permsBtn = pop?.querySelector('[data-action="open-perms"]');
-                const themeBtn = pop?.querySelector('[data-action="toggle-theme"]');
-                const logoutBtn = pop?.querySelector('[data-action="logout"]');
-                const follows = (a, b) => Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
-                const pr = pop?.getBoundingClientRect();
+                const r = c?.getBoundingClientRect();
                 return {
                     proto: protoEl?.textContent?.trim() || '',
-                    last: c?.querySelector('[data-net-field="last"]')?.textContent?.trim() || '',
-                    avg: c?.querySelector('[data-net-field="avg"]')?.textContent?.trim() || '',
+                    last: c?.querySelector('[data-net-diag="last"]')?.textContent?.trim() || '',
+                    avg: c?.querySelector('[data-net-diag="avg"]')?.textContent?.trim() || '',
                     lastMs: window.__lmcpNetMetrics?.lastRttMs ?? null,
                     avgMs: window.__lmcpNetMetrics?.avgRttMs ?? null,
                     hasGold: Boolean(probeBtn && probeBtn.classList.contains('btn-gold')),
-                    probeBg: probeBtn ? getComputedStyle(probeBtn).backgroundColor : '',
-                    orderOk: follows(quotaBtn, c) && follows(permsBtn, c) && follows(themeBtn, c) && follows(c, logoutBtn),
-                    protoClipped: protoWrap ? protoWrap.scrollWidth > protoWrap.clientWidth + 1 : true,
                     labelClipped: protoEl ? protoEl.scrollWidth > protoEl.clientWidth + 1 : true,
                     btnClipped: probeBtn ? probeBtn.scrollWidth > probeBtn.clientWidth + 1 : true,
                     cardClipped: c ? c.scrollWidth > c.clientWidth + 1 : true,
-                    popClipped: pop ? pop.scrollWidth > pop.clientWidth + 1 : true,
-                    popLeft: pr?.left ?? -1,
-                    popRight: pr?.right ?? 9999,
+                    cardLeft: r?.left ?? -1,
+                    cardRight: r?.right ?? 9999,
                     vw: window.innerWidth,
                 };
             }""")
             assert card_info["proto"] == expected_proto[lang], f"{lang} {vw}x{vh} proto mismatch: {card_info}"
-            assert not card_info["hasGold"] and card_info["probeBg"] in ("rgba(0, 0, 0, 0)", "transparent"), f"{lang} {vw}x{vh} probe style: {card_info}"
-            assert card_info["orderOk"], f"{lang} {vw}x{vh} menu order mismatch: {card_info}"
-            assert not (card_info["protoClipped"] or card_info["labelClipped"] or card_info["btnClipped"] or card_info["cardClipped"] or card_info["popClipped"]), f"{lang} {vw}x{vh} clipped: {card_info}"
-            assert 0 <= card_info["popLeft"] and card_info["popRight"] <= card_info["vw"], f"{lang} {vw}x{vh} out of bounds: {card_info}"
+            assert not card_info["hasGold"], f"{lang} {vw}x{vh} probe style: {card_info}"
+            assert not (card_info["labelClipped"] or card_info["btnClipped"] or card_info["cardClipped"]), f"{lang} {vw}x{vh} clipped: {card_info}"
+            assert 0 <= card_info["cardLeft"] and card_info["cardRight"] <= card_info["vw"], f"{lang} {vw}x{vh} out of bounds: {card_info}"
             assert card_info["last"].endswith("ms") and card_info["lastMs"] < 250 and card_info["avgMs"] < 250, f"{lang} {vw}x{vh} cold-start RTT polluted by 1800ms API: {card_info}"
-            page_m.click('.topbar-actions [data-action="toggle-topbar-menu"]')
+            page_m.click('#mobile-bottom-nav [data-mobile-tab="messages"]')
 
     page_m.set_viewport_size({"width": 390, "height": 844})
     page_m.evaluate("() => localStorage.setItem('lmcp_ui_lang', 'zh')")

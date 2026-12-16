@@ -129,6 +129,41 @@ test("user attachment normalization covers all file categories and Antigravity U
   ]);
   assert.equal(rawFolded.length, 1);
   assert.equal(rawFolded[0].attachments?.[0]?.kind, "video");
+
+  // LocalMCP injected [ATTACHED FILES] block must parse back into structured image attachments and strip raw boilerplate
+  const injectedImageOnly = [
+    "[ATTACHED FILES]",
+    "Inspect or read the following attached files/images using read_file at their exact paths:",
+    "- mmexport1797418889650.jpg (image/jpeg, 88.9 KB) [.local-mcp-uploads/att_9add5f2f3e4dbd91-mmexport1797418889650.jpg]",
+    "  C:\\Users\\demo\\repo\\.local-mcp-uploads\\att_9add5f2f3e4dbd91-mmexport1797418889650.jpg",
+    "- Screenshot_2026_1216_230418.webp (image/webp, 29.2 KB) [.local-mcp-uploads/att_804f455cb401f362-Screenshot_2026_1216_230418.webp]",
+    "  C:\\Users\\demo\\repo\\.local-mcp-uploads\\att_804f455cb401f362-Screenshot_2026_1216_230418.webp",
+  ].join("\n");
+  const injectedWithText = `${injectedImageOnly}\n\n手机端上传显示的图也有问题。`;
+
+  const parsedAttached = extractAttachmentsFromTextMetadata(injectedWithText);
+  assert.equal(parsedAttached.length, 2);
+  assert.equal(parsedAttached[0].kind, "image");
+  assert.equal(parsedAttached[0].name, "mmexport1797418889650.jpg");
+  assert.equal(parsedAttached[0].url, "/api/ui/attachments/file?id=att_9add5f2f3e4dbd91");
+  assert.equal(parsedAttached[1].kind, "image");
+  assert.equal(parsedAttached[1].url, "/api/ui/attachments/file?id=att_804f455cb401f362");
+
+  const foldedInjected = foldTimelineItems([
+    { kind: "user", text: injectedImageOnly, time: "2026-12-16T15:05:14.000Z" },
+    { kind: "assistant", text: "收到图片。", time: "2026-12-16T15:05:20.000Z" },
+    { kind: "user", text: injectedWithText, time: "2026-12-16T15:05:37.000Z" },
+    { kind: "assistant", text: "好的。", time: "2026-12-16T15:05:40.000Z" },
+    { kind: "user", text: "请顺便检查 [ATTACHED FILES] 文本说明不要被误删", time: "2026-12-16T15:06:00.000Z" },
+  ]);
+  const uTurns = foldedInjected.filter((x) => x.kind === "user");
+  assert.equal(uTurns.length, 3);
+  assert.equal(uTurns[0].text, "");
+  assert.equal(uTurns[0].attachments?.length, 2);
+  assert.equal(uTurns[1].text, "手机端上传显示的图也有问题。");
+  assert.equal(uTurns[1].attachments?.length, 2);
+  assert.equal(uTurns[2].text, "请顺便检查 [ATTACHED FILES] 文本说明不要被误删");
+  assert.equal(uTurns[2].attachments, undefined);
 });
 
 test("resolveWorkspaceOrSessionMediaPath allows trusted session .user_uploaded only and blocks secrets", async (t) => {

@@ -296,6 +296,20 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
   const notifKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/NotificationHelper.kt");
   assert.match(notifKt, /NotificationChannel/);
   assert.match(notifKt, /localmcp_agent_tasks/);
+  assert.match(notifKt, /R\.drawable\.ic_stat_localmcp/);
+
+  const launcherBg = readRepoFile("android/app/src/main/res/drawable/ic_launcher_background.xml");
+  assert.match(launcherBg, /#DFB053/i);
+  assert.match(launcherBg, /<gradient\b/);
+  const launcherFg = readRepoFile("android/app/src/main/res/drawable/ic_launcher_foreground.xml");
+  assert.doesNotMatch(launcherFg, /M26,26h56v56h-56z/);
+  assert.match(launcherFg, /#16130D/i);
+  const launcherMono = readRepoFile("android/app/src/main/res/drawable/ic_launcher_monochrome.xml");
+  assert.match(launcherMono, /M36,39L50,53L36,67/);
+  const statIcon = readRepoFile("android/app/src/main/res/drawable/ic_stat_localmcp.xml");
+  assert.match(statIcon, /#FFFFFF/i);
+  const adaptiveXml = readRepoFile("android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml");
+  assert.match(adaptiveXml, /ic_launcher_monochrome/);
 
   const connectHtml = readRepoFile("android/shell-src/connect.html");
   assert.doesNotMatch(connectHtml, /font-size\s*:\s*(?:[0-9]|1[0-2])(?:\.[0-9]+)?px/i);

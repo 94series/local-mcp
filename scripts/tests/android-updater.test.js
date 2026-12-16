@@ -536,6 +536,7 @@ test("Trilingual workbench copy, connect.html, and remote chat update banner sat
   assert.match(appSrc, /window\.__lmcpOnAppUpdateState\s*=/);
   assert.match(appSrc, /id="mobile-app-update-slot"/);
   assert.match(appSrc, /id="topbar-more-update-slot"/);
+  assert.match(appSrc, /getElementById\("me-app-update-slot"\)/);
   assert.match(appSrc, /data-action="start-app-update"/);
   assert.match(appSrc, /action === "check-app-update"/);
   assert.match(appSrc, /data-action="dismiss-app-update"/);
@@ -720,17 +721,19 @@ with sync_playwright() as p:
     assert ["dismissAppUpdate"] in calls
     assert ["setUpdateChannel", "stable"] in calls
 
-    # 2. Verify /remote/chat on real embedded origin + More menu + zero typing interruption
+    # 2. Verify /remote/chat on real embedded origin + Me tab updates (topbar ... menu consolidated into Me on phone) + zero typing interruption
     page.goto("https://appassets.androidplatform.net/remote/chat", wait_until="domcontentloaded")
-    page.wait_for_selector(".topbar-more-btn", timeout=15000)
+    page.wait_for_selector("#mobile-bottom-nav", timeout=15000)
+    assert not page.locator(".topbar-more-btn").is_visible(), "Phone topbar must hide redundant ... menu"
 
-    page.click(".topbar-more-btn")
-    page.wait_for_selector("#topbar-more-update-slot", timeout=5000)
-    more_text = page.locator("#topbar-more-update-slot").inner_text()
-    assert "检查更新" in more_text or "Check for Updates" in more_text, f"Missing check item: {more_text}"
-    assert "更新通道" in more_text or "Update Channel" in more_text, f"Missing channel item: {more_text}"
-    page.click("[data-action='toggle-app-update-channel']")
-    assert not page.locator(".topbar-more-popover").is_visible()
+    page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector("#me-app-update-slot", timeout=5000)
+    assert not page.locator(".mobile-quick-add-wrap").is_visible(), "Me tab topbar must hide quick-add +"
+    me_upd_text = page.locator("#me-app-update-slot").inner_text()
+    assert "检查更新" in me_upd_text or "Check for Updates" in me_upd_text, f"Missing check item: {me_upd_text}"
+    assert "更新通道" in me_upd_text or "Update Channel" in me_upd_text, f"Missing channel item: {me_upd_text}"
+    page.click('#me-app-update-slot [data-action="toggle-app-update-channel"]')
+    page.wait_for_timeout(80)
 
     page.evaluate("""() => {
       const inp = document.createElement("textarea");

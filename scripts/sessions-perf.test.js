@@ -2055,7 +2055,7 @@ test("mesh.mjs multi-target collab parsing, antigravity outboundCollabHints, tur
   const { createRuntimeConfig } = await import("../src/core/config.js");
   const { createSessionController } = await import("../src/ui/sessions.js");
 
-  assert.equal(TURNS_PARSER_VERSION, 9);
+  assert.equal(TURNS_PARSER_VERSION, 10);
 
   // 1. Chained PowerShell / Antigravity JSON-encoded mesh.mjs send commands + list ignore
   const chainedRaw = JSON.stringify(

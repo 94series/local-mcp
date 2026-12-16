@@ -1114,22 +1114,25 @@ with sync_playwright() as p:
     # Wait for background WebRTC DataChannel upgrade to complete and pass first-frame ping/pong
     page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.lastRttMs !== null", timeout=10000)
 
-    # Verify ... menu displays human-readable 本机直连 (zero WebSocket/WebRTC jargon) + real ms latency
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page.wait_for_selector('.topbar-more-net-card', timeout=3000)
+    # Verify Me -> Network displays human-readable 本机直连 (zero WebSocket/WebRTC jargon) + real ms latency
+    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
+    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
     lan_card = page.evaluate("""() => {
-      const c = document.querySelector('.topbar-more-net-card');
+      const c = document.querySelector('[data-net-card="me-network"]');
       return {
-        proto: c?.querySelector('[data-net-field="proto"]')?.textContent?.trim() || '',
-        last: c?.querySelector('[data-net-field="last"]')?.textContent?.trim() || '',
+        proto: c?.querySelector('[data-net-diag="route"]')?.textContent?.trim() || '',
+        last: c?.querySelector('[data-net-diag="last"]')?.textContent?.trim() || '',
         metrics: window.__lmcpNetMetrics,
       };
     }""")
     assert lan_card["proto"] == "本机直连", f"Expected 本机直连, got {lan_card}"
     assert lan_card["last"].endswith("ms") and lan_card["metrics"]["lastRttMs"] < 150, f"Unexpected local RTT: {lan_card}"
 
-    # Click session and verify P2P RPC + P2P live session_delta work end-to-end
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
+    # Switch back to messages, click session and verify P2P RPC + P2P live session_delta work end-to-end
+    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"] >> visible=true').first.click()
+    page.wait_for_selector(f'.session-item[data-id="{sid}"]', timeout=5000)
     page.click(f'.session-item[data-id="{sid}"]')
     page.wait_for_selector("#timeline-region", timeout=6000)
     get_json(f"{ctrl}/append-delta?tag=PW_P2P_DIRECT_DELTA")
@@ -1137,22 +1140,24 @@ with sync_playwright() as p:
     m_p2p = page.evaluate("() => window.__lmcpNetMetrics")
     assert m_p2p["p2pActive"] is True and m_p2p["p2pEventCount"] >= 1 and m_p2p["p2pRpcCount"] >= 1, f"Expected live event & RPC over P2P: {m_p2p}"
 
-    # Return to session list, trigger active link probe over P2P and verify it stays LAN Direct
+    # Return to session list, open Me -> Network, trigger active link probe over P2P and verify it stays LAN Direct
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_timeout(40)
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page.wait_for_selector('.topbar-more-net-card [data-action="probe-link-rtt"]:not([disabled])', timeout=3000)
-    page.click('.topbar-more-net-card [data-action="probe-link-rtt"]')
-    page.wait_for_function("""() => { const b = document.querySelector('.topbar-more-net-card [data-action="probe-link-rtt"]'); return Boolean(b && !b.disabled); }""", timeout=5000)
+    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
+    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    page.wait_for_selector('[data-net-card="me-network"] [data-action="probe-link-rtt"]:not([disabled])', timeout=3000)
+    page.click('[data-net-card="me-network"] [data-action="probe-link-rtt"]')
+    page.wait_for_function("""() => { const b = document.querySelector('[data-net-card="me-network"] [data-action="probe-link-rtt"]'); return Boolean(b && !b.disabled); }""", timeout=5000)
 
     # Simulate sudden mobile network drop killing P2P DataChannel -> 0ms seamless downgrade to 云端中转 without alert or WS drop!
     ws_before = m_p2p["wsOpenCount"]
     get_json(f"{ctrl}/drop-p2p")
     page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === false && window.__lmcpNetMetrics.routeType === 'relay'", timeout=4000)
     downgraded = page.evaluate("""() => {
-      const c = document.querySelector('.topbar-more-net-card');
+      const c = document.querySelector('[data-net-card="me-network"]');
       return {
-        proto: c?.querySelector('[data-net-field="proto"]')?.textContent?.trim() || '',
+        proto: c?.querySelector('[data-net-diag="route"]')?.textContent?.trim() || '',
         metrics: window.__lmcpNetMetrics,
         alertCount: Array.from(document.querySelectorAll('.net-alert-pill')).filter(el => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0).length,
       };
@@ -1162,28 +1167,26 @@ with sync_playwright() as p:
     assert downgraded["metrics"]["wsOpenCount"] == ws_before, f"Hot-standby WS must stay open without reconnecting: {downgraded}"
 
     # Verify live delta IMMEDIATELY arrives over hot-standby WS after P2P dropped (0 lost events)
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
+    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"] >> visible=true').first.click()
+    page.wait_for_selector(f'.session-item[data-id="{sid}"]', timeout=5000)
     page.click(f'.session-item[data-id="{sid}"]')
     page.wait_for_selector("#timeline-region", timeout=6000)
     get_json(f"{ctrl}/append-delta?tag=PW_AFTER_DROP_WS_FALLBACK")
     page.wait_for_function("() => (document.getElementById('timeline-region')?.textContent || '').includes('PW_AFTER_DROP_WS_FALLBACK')", timeout=5000)
 
-    # Return to list & click Probe -> silently re-upgrades to 本机直连!
+    # Return to list & open Me -> Network -> click Probe -> silently re-upgrades to 本机直连!
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_timeout(40)
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
-    page.wait_for_selector('.topbar-more-net-card [data-action="probe-link-rtt"]:not([disabled])', timeout=3000)
-    page.click('.topbar-more-net-card [data-action="probe-link-rtt"]')
-    page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.p2pUpgradeCount >= 2", timeout=8000)
-    reupgraded_proto = page.evaluate("""() => document.querySelector('.topbar-more-net-card [data-net-field="proto"]')?.textContent?.trim() || ''""")
-    assert reupgraded_proto == "本机直连", f"Expected re-upgrade to 本机直连, got {reupgraded_proto}"
-
-    # Verify Network & Route sub-view in Me tab: lastDowngradeReason visible + relay_only cleanly drops P2P
-    page.click('.topbar-actions [data-action="toggle-topbar-menu"]')
     page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
     page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
     page.click('[data-action="me-open-subview"][data-me-subview="network"]')
-    page.wait_for_selector('[data-net-card="me-network"]', timeout=5000)
+    page.wait_for_selector('[data-net-card="me-network"] [data-action="probe-link-rtt"]:not([disabled])', timeout=3000)
+    page.click('[data-net-card="me-network"] [data-action="probe-link-rtt"]')
+    page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.p2pUpgradeCount >= 2", timeout=8000)
+    reupgraded_proto = page.evaluate("""() => document.querySelector('[data-net-card="me-network"] [data-net-diag="route"]')?.textContent?.trim() || ''""")
+    assert reupgraded_proto == "本机直连", f"Expected re-upgrade to 本机直连, got {reupgraded_proto}"
+
+    # Verify Network & Route sub-view in Me tab: lastDowngradeReason visible + relay_only cleanly drops P2P
     net_diag_before = page.evaluate("""() => ({
       route: document.querySelector('[data-net-diag="route"]')?.textContent?.trim() || '',
       downgrade: document.querySelector('[data-net-diag="downgrade"]')?.textContent?.trim() || '',

@@ -6325,6 +6325,7 @@ html:not(.dark) .wb-image-checker {
 }
 
 .topbar-menu-wrap,
+.mobile-detail-more-wrap,
 .mobile-filter-toggle-btn,
 .mobile-filter-drawer-actions,
 .toggle-filter-label-mobile {
@@ -6475,9 +6476,9 @@ html:not(.dark) .wb-image-checker {
   }
 
   .topbar {
-    min-height: calc(46px + var(--safe-area-top));
+    min-height: calc(48px + var(--safe-area-top));
     padding: var(--safe-area-top) var(--edge-x) 0;
-    gap: 6px;
+    gap: 8px;
   }
 
   /* When inside a conversation on Phone, hide global topbar so chat header docks flush to top */
@@ -6628,19 +6629,44 @@ html:not(.dark) .wb-image-checker {
   .detail-header {
     position: relative;
     z-index: 15;
-    min-height: calc(var(--pane-head-h) + var(--safe-area-top));
+    min-height: calc(50px + var(--safe-area-top));
     height: auto;
     padding: calc(4px + var(--safe-area-top)) var(--edge-x) 4px;
     gap: 6px;
-    overflow: hidden;
+    overflow: visible;
   }
 
   .detail-header-left {
     gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .detail-title-actions {
+    display: none;
   }
 
   .detail-header-actions {
-    gap: 5px;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .detail-header-actions .detail-share-btn,
+  .detail-header-actions [data-action="stop-session"] {
+    display: none;
+  }
+
+  .mobile-detail-more-wrap {
+    display: inline-flex;
+    position: relative;
+  }
+
+  .mobile-detail-more-popover {
+    right: 0;
+    left: auto;
+    top: calc(100% + 6px);
+    min-width: 184px;
+    z-index: 95;
   }
 
   .detail-header-actions .btn {
@@ -6690,6 +6716,21 @@ html:not(.dark) .wb-image-checker {
   .detail-header-actions .btn-icon-mobile {
     width: 36px;
     padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .detail-header-actions .btn-icon.btn-gold {
+    border-color: var(--gold);
+    background: var(--gold-soft);
+    color: var(--gold);
+  }
+
+  .detail-header-actions .btn-icon.is-open,
+  .detail-header-actions .btn-icon:active {
+    background: var(--elevated);
+    color: var(--fg);
   }
 
   .mobile-back-btn {
@@ -6697,6 +6738,13 @@ html:not(.dark) .wb-image-checker {
     height: 36px;
     padding: 0;
     flex-shrink: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--fg);
+  }
+
+  .mobile-back-btn:active {
+    background: var(--elevated);
   }
 
   .detail-title {
@@ -9238,9 +9286,10 @@ html:not(.dark) .wb-image-checker {
   height: 28px;
   padding: 0 8px;
   box-sizing: border-box;
-  border-radius: 2px;
+  border-radius: 3px;
   border: 1px solid rgba(209, 56, 56, 0.55);
-  background: var(--err-soft);
+  background: var(--card);
+  box-shadow: var(--shadow-modal);
   color: var(--err);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -11896,11 +11945,29 @@ html.dark [data-member-tone="5"] {
 }
 
 .tg-me-profile {
-  padding: 12px;
+  padding: 14px;
   border: 1px solid var(--border);
   border-radius: 3px;
   background: var(--card);
 }
+
+.me-profile-net-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.me-profile-net-meta .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.me-profile-net-meta .status-dot.tone-ok { background: var(--ok); }
+.me-profile-net-meta .status-dot.tone-gold { background: var(--gold); }
+.me-profile-net-meta .status-dot.tone-err { background: var(--err); }
 
 .tg-settings-list {
   display: flex;
@@ -11911,18 +11978,27 @@ html.dark [data-member-tone="5"] {
   overflow: hidden;
 }
 
+.me-app-update-slot {
+  display: flex;
+  flex-direction: column;
+}
+
+.me-app-update-slot:not(:empty) {
+  border-top: 1px solid var(--border);
+}
+
 .tg-settings-row {
   appearance: none;
   width: 100%;
-  min-height: 44px;
-  padding: 8px 12px;
+  min-height: 46px;
+  padding: 10px 14px;
   border: 0;
   background: transparent;
   color: var(--fg);
   text-decoration: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   font-size: 13.5px;
   text-align: left;
   cursor: pointer;
@@ -11936,6 +12012,11 @@ html.dark [data-member-tone="5"] {
 
 .tg-settings-row:hover {
   background: var(--elevated);
+}
+
+.tg-settings-row.is-highlight .tg-settings-row-icon,
+.tg-settings-row.is-highlight .tg-settings-row-label {
+  color: var(--gold);
 }
 
 .tg-settings-row.is-control-row {
@@ -12142,13 +12223,24 @@ html.dark [data-member-tone="5"] {
   font-size: 13px;
 }
 
+.me-net-diag-actions .me-net-probe-btn {
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 639px) {
-  /* Slim mobile list header from 5 stacked toolbars down to 2 clean rows */
+  /* Slim mobile list header from 5 stacked toolbars down to 2 clean rows; topbar ... menu consolidated into bottom Me tab */
   .desktop-only-create-btn,
+  .topbar-menu-wrap,
+  .cockpit-shell[data-mobile-tab="me"] .mobile-quick-add-wrap,
   .session-pane .pane-kicker,
   .session-pane .room-scope-strip,
   .session-pane .filter-subrow {
     display: none !important;
+  }
+
+  .mobile-detail-more-wrap {
+    display: inline-flex;
+    position: relative;
   }
 
   .session-pane.is-mobile-non-messages-tab .filter-bar,
@@ -12159,6 +12251,19 @@ html.dark [data-member-tone="5"] {
   .mobile-quick-add-wrap {
     display: inline-flex;
     position: relative;
+  }
+
+  .topbar .mobile-quick-add-btn {
+    border-color: transparent;
+    background: transparent;
+    color: var(--gold);
+  }
+
+  .topbar .mobile-quick-add-btn.is-open,
+  .topbar .mobile-quick-add-btn:active {
+    background: var(--gold-soft);
+    border-color: var(--gold);
+    color: var(--gold);
   }
 
   .mobile-quick-add-popover {
@@ -13118,10 +13223,10 @@ html.dark [data-member-tone="5"] {
 }
 
 .turn-user-att-img-btn {
-  width: 96px;
-  height: 96px;
+  width: 104px;
+  height: 104px;
   aspect-ratio: 1 / 1;
-  padding: 2px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 3px;
   background: var(--elevated);
@@ -13134,16 +13239,58 @@ html.dark [data-member-tone="5"] {
   transition: border-color 120ms ease;
 }
 
+.turn-user-att-gallery.is-single .turn-user-att-img-btn {
+  width: auto;
+  height: auto;
+  aspect-ratio: auto;
+  min-width: 72px;
+  min-height: 72px;
+  max-width: min(228px, 68vw);
+  max-height: 228px;
+}
+
 .turn-user-att-img-btn:hover {
   border-color: var(--gold);
+}
+
+.turn-user-att-img-btn.is-broken {
+  width: auto;
+  height: auto;
+  aspect-ratio: auto;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  cursor: default;
+}
+
+.turn-user-att-broken {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .turn-user-att-thumb {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   background: transparent;
+}
+
+.turn-user-att-gallery.is-single .turn-user-att-thumb {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 226px;
+  object-fit: contain;
+}
+
+.turn-user-att-thumb[data-local-image="1"]:not([src]) {
+  min-width: 104px;
+  min-height: 104px;
+  background: var(--elevated);
 }
 
 .turn-user-att-chips {

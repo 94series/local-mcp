@@ -94,6 +94,8 @@ export function foldTimelineItems(rawItems, opts = {}) {
   const collabCtx = typeof opts === "object" && opts ? opts.collabCtx || null : null;
   const currentSessionId = typeof opts === "object" && opts ? opts.currentSessionId || "" : "";
   const stripXml = typeof opts === "object" && typeof opts?.stripInjectedXml === "function" ? opts.stripInjectedXml : defaultStripXml;
+  const extractAttachments = typeof opts === "object" && typeof opts?.extractAttachments === "function" ? opts.extractAttachments : null;
+  const mergeAttachments = typeof opts === "object" && typeof opts?.mergeAttachments === "function" ? opts.mergeAttachments : null;
   const sanitize = typeof opts === "object" && typeof opts?.sanitize === "function" ? opts.sanitize : defaultSanitize;
 
   // Partition raw items into turns bounded by user messages
@@ -147,9 +149,17 @@ export function foldTimelineItems(rawItems, opts = {}) {
     const isTurnActive = Boolean(isLastTurn && (sessionStatus === "running" || sessionStatus === "waiting"));
 
     if (turn.user) {
-      let cleanUserText = stripXml(turn.user.text || "");
-      const userAttachments =
+      const rawUserText = String(turn.user.text || "");
+      const extractedTextAtts = extractAttachments && rawUserText ? extractAttachments(rawUserText) : [];
+      let cleanUserText = stripXml(rawUserText);
+      const baseAttachments =
         Array.isArray(turn.user.attachments) && turn.user.attachments.length > 0 ? turn.user.attachments : [];
+      const userAttachments =
+        extractedTextAtts.length > 0
+          ? mergeAttachments
+            ? mergeAttachments(baseAttachments, extractedTextAtts)
+            : [...baseAttachments, ...extractedTextAtts]
+          : baseAttachments;
       const userQuotes =
         Array.isArray(turn.user.quotes) && turn.user.quotes.length > 0 ? turn.user.quotes : [];
       if (userQuotes.length > 0 && cleanUserText) {

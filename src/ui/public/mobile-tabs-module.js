@@ -463,8 +463,12 @@ export function renderMobileMeTabMarkup({
   policy = null,
   policyDraft = null,
   isAndroid = false,
+  isAndroidExternalBrowser = false,
+  openInAppUrl = "",
+  preferNativeApp = false,
   appUpdateSlotHtml = "",
   themeMode = "auto",
+  themeDisplayLabel = "",
   langPref = "auto",
   runningSendMode = "steer",
   meSubView = "",
@@ -474,6 +478,7 @@ export function renderMobileMeTabMarkup({
   currentVersion = "",
   connectionMode = "",
   netTelemetryText = "",
+  netTone = "muted",
   routePref = "auto",
   netDiag = null,
   automationHtml = "",
@@ -598,27 +603,6 @@ export function renderMobileMeTabMarkup({
             ${backIcon}<span>${esc(c.meNetworkRow || "Network & Route")}</span>
           </button>
         </div>
-        <div class="me-net-section-title">${esc(c.meNetworkPrefTag || "Route Priority")}</div>
-        <div class="tg-settings-list">
-          ${routeOptions
-            .map(
-              (opt) => `
-                <button
-                  type="button"
-                  class="tg-settings-row me-route-option-row${pref === opt.id ? " is-selected" : ""}"
-                  data-action="me-set-route-pref"
-                  data-route-pref="${esc(opt.id)}"
-                >
-                  <span class="me-route-option-body">
-                    <span class="me-route-option-label">${esc(opt.label)}</span>
-                    <span class="me-route-option-desc">${esc(opt.desc)}</span>
-                  </span>
-                  <span class="tg-settings-row-val">${pref === opt.id ? icons.check || "✓" : ""}</span>
-                </button>
-              `
-            )
-            .join("")}
-        </div>
         <div class="me-net-section-title">${esc(c.meNetworkDiagTag || "Live Route Diagnostics")}</div>
         <div class="me-net-diag-card" data-net-card="me-network">
           <div class="me-net-diag-rows">
@@ -643,7 +627,7 @@ export function renderMobileMeTabMarkup({
             </div>
           </div>
           <div class="me-net-diag-actions">
-            <button type="button" class="btn btn-compact" data-action="probe-link-rtt" ${diag.probing ? "disabled" : ""}>
+            <button type="button" class="btn btn-compact me-net-probe-btn" data-action="probe-link-rtt" ${diag.probing ? "disabled" : ""}>
               ${icons.activity || ""}
               <span>${esc(diag.probing ? wbCopy.rttProbing || "Probing…" : wbCopy.netProbeNowBtn || wbCopy.rttTestBtn || "Probe Now")}</span>
             </button>
@@ -652,6 +636,27 @@ export function renderMobileMeTabMarkup({
               <span>${esc(wbCopy.netReconnectP2pBtn || "Reconnect P2P")}</span>
             </button>
           </div>
+        </div>
+        <div class="me-net-section-title">${esc(c.meNetworkPrefTag || "Route Priority")}</div>
+        <div class="tg-settings-list">
+          ${routeOptions
+            .map(
+              (opt) => `
+                <button
+                  type="button"
+                  class="tg-settings-row me-route-option-row${pref === opt.id ? " is-selected" : ""}"
+                  data-action="me-set-route-pref"
+                  data-route-pref="${esc(opt.id)}"
+                >
+                  <span class="me-route-option-body">
+                    <span class="me-route-option-label">${esc(opt.label)}</span>
+                    <span class="me-route-option-desc">${esc(opt.desc)}</span>
+                  </span>
+                  <span class="tg-settings-row-val">${pref === opt.id ? icons.check || "✓" : ""}</span>
+                </button>
+              `
+            )
+            .join("")}
         </div>
       </div>
     `;
@@ -669,20 +674,40 @@ export function renderMobileMeTabMarkup({
   const policyStatusShort = effPolicy.defaultRestrictedSandbox
     ? c.meRestrictedSandboxTag || "Sandbox"
     : c.meFullCapabilityTag || "POLICY_ACK";
-  const themeLabel = String(themeMode || "auto").toUpperCase();
+  const themeLabel = themeDisplayLabel || String(themeMode || "auto").toUpperCase();
   const pendingNum = Number(pendingQuestionCount || 0);
+  const externalAppGroupHtml =
+    isAndroidExternalBrowser && openInAppUrl
+      ? `<div class="tg-settings-list">
+          <a class="tg-settings-row" href="${esc(openInAppUrl)}" data-action="open-in-app">
+            <span class="tg-settings-row-icon">${icons.smartphone || ""}</span>
+            <span class="tg-settings-row-label">${esc(wbCopy.openInAppContinue || wbCopy.openInApp || "Continue in App")}</span>
+            <span class="tg-settings-row-chev">${chev}</span>
+          </a>
+          <button type="button" class="tg-settings-row" data-action="toggle-prefer-native-app">
+            <span class="tg-settings-row-icon">${icons.target || ""}</span>
+            <span class="tg-settings-row-label">${esc(wbCopy.openInAppAutoLabel || "Auto-open App")}</span>
+            <span class="tg-settings-row-val">${esc(preferNativeApp ? wbCopy.openInAppAutoOn || "On" : wbCopy.openInAppAutoOff || "Off")}</span>
+          </button>
+        </div>`
+      : "";
 
   return `
     <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me">
       <div class="tg-me-profile">
         <div class="me-identity-top">
-          <span class="mobile-contact-avatar is-gold">${esc(String(serverName || "LM").slice(0, 2).toUpperCase())}</span>
+          <span class="mobile-contact-avatar is-gold">${icons.terminal || esc(String(serverName || "LM").slice(0, 2).toUpperCase())}</span>
           <div class="mobile-contact-body">
             <div class="mobile-contact-title">${esc(serverName || "LocalMCP")}</div>
-            <div class="mobile-contact-meta">${esc(netTelemetryText || deviceId || "")}</div>
+            <div class="mobile-contact-meta me-profile-net-meta">
+              <span class="status-dot tone-${esc(netTone || "muted")}" data-net-profile="tone" aria-hidden="true"></span>
+              <span data-net-summary="me-profile">${esc(netTelemetryText || deviceId || "")}</span>
+            </div>
           </div>
         </div>
       </div>
+
+      ${externalAppGroupHtml}
 
       <div class="tg-settings-list">
         <button
@@ -755,22 +780,16 @@ export function renderMobileMeTabMarkup({
         </div>
 
         ${
-          !isAndroid
-            ? `<a class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">
+          isAndroid
+            ? `<div id="me-app-update-slot" class="me-app-update-slot">${appUpdateSlotHtml || ""}</div>`
+            : `<a class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">
                 <span class="tg-settings-row-icon">${icons.download || ""}</span>
                 <span class="tg-settings-row-label">${esc(c.meVersionRow || c.meUpdateTag || "Updates")}</span>
                 <span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>
                 <span class="tg-settings-row-chev">${chev}</span>
               </a>`
-            : ""
         }
       </div>
-
-      ${
-        isAndroid && appUpdateSlotHtml
-          ? `<div class="me-update-card">${appUpdateSlotHtml}</div>`
-          : ""
-      }
 
       ${
         connectionMode !== "local"
