@@ -724,9 +724,9 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
         for (const { agent, project } of cloudAgents) {
           const sid = String(agent.bcId || "").trim();
           if (!sid) continue;
+          if (agent.isArchived === true) continue;
           const searchHit = searchIndex.get(sid) || null;
           const turns = searchHit?.body ? parseConversationSearchBody(searchHit.body, { source: searchHit.source }) : [];
-          if (agent.isArchived && turns.length === 0) continue;
 
           const updatedMs =
             Number(agent.lastMessageActivityAtMs) ||
@@ -780,6 +780,7 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
 
       // 1b. Local Composer sessions from composerHeaders (Cursor 3.x / Grok Build)
       const composerHeaderIds = new Set();
+      const excludedComposerIds = new Set();
       if (tables.has("composerHeaders")) {
         let rows = [];
         try {
@@ -798,9 +799,15 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
         for (const row of rows) {
           const sid = String(row.composerId || "").trim();
           if (!sid) continue;
-          const headObj = safeJsonParse(row.value, {}) || {};
-          if (row.isSubagent || isDraftOrEmptyComposerId(sid, headObj)) continue;
           composerHeaderIds.add(sid);
+          const headObj = safeJsonParse(row.value, {}) || {};
+          const isArchived = Boolean(row.isArchived || headObj.isArchived);
+          const isSubagent = Boolean(row.isSubagent || headObj.isSubagent);
+          const isDraftOrEmpty = isDraftOrEmptyComposerId(sid, { ...headObj, isSubagent: false });
+          if (isArchived || isDraftOrEmpty) {
+            excludedComposerIds.add(sid);
+            continue;
+          }
 
           const searchHit = searchIndex.get(sid) || null;
           let composerData = null;
@@ -814,6 +821,17 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
             } catch {}
           }
 
+          const parentComposerId = String(
+            headObj.parentComposerId ||
+              headObj.subagentInfo?.parentComposerId ||
+              composerData?.parentComposerId ||
+              ""
+          ).trim();
+          if (isSubagent && !parentComposerId) {
+            excludedComposerIds.add(sid);
+            continue;
+          }
+
           const hasKvMessages = Boolean(
             (Array.isArray(composerData?.fullConversationHeadersOnly) && composerData.fullConversationHeadersOnly.length > 0) ||
               (Array.isArray(composerData?.conversation) && composerData.conversation.length > 0)
@@ -821,8 +839,14 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
           const searchBody = String(searchHit?.body || "").trim();
           const rawTitle = String(headObj.name || composerData?.name || searchHit?.title || "").trim();
           // Skip blank ephemeral tabs with no conversation content
-          if (!hasKvMessages && !searchBody && !rawTitle) continue;
-          if (headObj.isEphemeral && !hasKvMessages && !searchBody) continue;
+          if (!hasKvMessages && !searchBody && !rawTitle) {
+            excludedComposerIds.add(sid);
+            continue;
+          }
+          if (headObj.isEphemeral && !hasKvMessages && !searchBody) {
+            excludedComposerIds.add(sid);
+            continue;
+          }
 
           const wsId = String(row.workspaceId || headObj.workspaceIdentifier?.id || "").trim();
           const cwd = wsMap.get(wsId) || "";
@@ -857,6 +881,14 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
             extra: {
               source: "cursor_sqlite",
               sessionKind: "local_composer",
+              ...(headObj.unifiedMode ? { unifiedMode: String(headObj.unifiedMode) } : {}),
+              ...(isSubagent
+                ? {
+                    isSubagent: true,
+                    parentSessionId: `cursor:${parentComposerId}`,
+                    parentEngine: "cursor",
+                  }
+                : {}),
               ...(status === "ready" ? { _logTerminalDone: true } : {}),
               _cursorMeta: {
                 globalDbPath: dbPath,
@@ -879,10 +911,10 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
         } catch {}
         for (const row of kvRows) {
           const sid = String(row.key || "").slice("composerData:".length).trim();
-          if (!sid || composerHeaderIds.has(sid) || bySid.has(sid)) continue;
+          if (!sid || composerHeaderIds.has(sid) || excludedComposerIds.has(sid) || bySid.has(sid)) continue;
           const raw = typeof row.value === "string" ? row.value : Buffer.from(row.value || "").toString("utf8");
           const data = safeJsonParse(raw, null);
-          if (!data || typeof data !== "object" || isDraftOrEmptyComposerId(sid, data)) continue;
+          if (!data || typeof data !== "object" || data.isArchived === true || isDraftOrEmptyComposerId(sid, data)) continue;
           const hasMessages = Boolean(
             (Array.isArray(data.fullConversationHeadersOnly) && data.fullConversationHeadersOnly.length > 0) ||
               (Array.isArray(data.conversation) && data.conversation.length > 0)
@@ -965,9 +997,40 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
     }
   }
 
+  // Track excluded ids across DBs for step 2 & 3
+  const globalExcludedIds = new Set();
+  for (const dbPath of storage.globalDbPaths) {
+    const db = openReadOnlySqlite(dbPath);
+    if (!db) continue;
+    try {
+      const tables = getSqliteTables(db);
+      if (tables.has("composerHeaders")) {
+        const exRows = db
+          .prepare("SELECT composerId, isArchived, isSubagent, value FROM composerHeaders")
+          .all();
+        for (const r of exRows) {
+          const sid = String(r.composerId || "").trim();
+          if (!sid || bySid.has(sid)) continue;
+          const headObj = safeJsonParse(r.value, {}) || {};
+          if (r.isArchived || headObj.isArchived || r.isSubagent || headObj.isSubagent || isDraftOrEmptyComposerId(sid, headObj)) {
+            globalExcludedIds.add(sid);
+          }
+        }
+      }
+      if (tables.has("ItemTable")) {
+        for (const { agent } of readCloudAgentsFromStateDb(db)) {
+          const sid = String(agent?.bcId || "").trim();
+          if (sid && agent?.isArchived === true) globalExcludedIds.add(sid);
+        }
+      }
+    } catch {} finally {
+      try { db.close(); } catch {}
+    }
+  }
+
   // 2. Include any remaining conversations from conversation-search.db (cloud-cache or local with actual content)
   for (const [sid, hit] of searchIndex.entries()) {
-    if (bySid.has(sid)) continue;
+    if (bySid.has(sid) || globalExcludedIds.has(sid) || hit.isArchived) continue;
     const isCloud = hit.source === "cloud-cache" || isCursorCloudAgentId(sid);
     const hasContent = Boolean(hit.title || hit.body.trim());
     if (!hasContent) continue;
@@ -1004,6 +1067,7 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
 
   // 3. Scan ~/.cursor/projects/*/agent-transcripts/*.{jsonl,txt} when present
   for (const t of scanTranscriptFiles(storage.cursorDotDir, platform)) {
+    if (globalExcludedIds.has(t.sid)) continue;
     if (bySid.has(t.sid)) {
       const prev = bySid.get(t.sid);
       prev.extra._cursorMeta.transcriptPath = t.filePath;
@@ -1067,6 +1131,7 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
 export function scanCursorSessionIds(homeDir, maxItems = 200, { env = process.env, platform = process.platform } = {}) {
   const limit = Math.max(1, Math.min(Number(maxItems) || 200, 500));
   return scanCursorSessions(homeDir, "", { env, platform })
+    .filter((s) => !s.isSubagent)
     .slice(0, limit)
     .map((s) => ({
       engine: "cursor",

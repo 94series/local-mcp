@@ -18,6 +18,14 @@ function extractOpenCodeModel(model) {
   return providerID && modelID ? { providerID, modelID } : undefined;
 }
 
+export function buildOpenCodeAuthHeaders(env = process.env) {
+  const password = String(env?.OPENCODE_SERVER_PASSWORD || "").trim();
+  if (!password) return {};
+  const username = String(env?.OPENCODE_SERVER_USERNAME || "opencode").trim() || "opencode";
+  const token = Buffer.from(`${username}:${password}`, "utf8").toString("base64");
+  return { authorization: `Basic ${token}` };
+}
+
 /**
  * Manage a persistent `opencode serve` process, SSE `/event` stream consumer,
  * async prompt dispatch, and bidirectional `/permission/:id/reply` resolution.
@@ -234,7 +242,7 @@ export function createOpenCodeRpcRuntime({
     try {
       res = await runFetch(`${cleanUrl}/event`, {
         method: "GET",
-        headers: { accept: "text/event-stream" },
+        headers: { accept: "text/event-stream", ...buildOpenCodeAuthHeaders(env) },
         signal: controller.signal,
       });
     } catch {
@@ -410,6 +418,7 @@ export function createOpenCodeRpcRuntime({
     const headers = {
       "content-type": "application/json",
       accept: "application/json",
+      ...buildOpenCodeAuthHeaders(env),
       ...(cwd ? { "x-opencode-directory": cwd } : {}),
     };
 
@@ -613,7 +622,11 @@ export function createOpenCodeRpcRuntime({
         const dirQuery = cwd ? `?directory=${encodeURIComponent(cwd)}` : "";
         const res = await runFetch(`${cleanUrl}/session/status${dirQuery}`, {
           method: "GET",
-          headers: { accept: "application/json", ...(cwd ? { "x-opencode-directory": cwd } : {}) },
+          headers: {
+            accept: "application/json",
+            ...buildOpenCodeAuthHeaders(env),
+            ...(cwd ? { "x-opencode-directory": cwd } : {}),
+          },
           signal: controller.signal,
         });
         if (res?.ok) {
@@ -650,7 +663,7 @@ export function createOpenCodeRpcRuntime({
     const reply = allow ? "once" : "reject";
     let res = await runFetch(`${pending.baseUrl}/permission/${encodeURIComponent(pending.requestId)}/reply${dirQuery}`, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
+      headers: { "content-type": "application/json", accept: "application/json", ...buildOpenCodeAuthHeaders(env) },
       body: JSON.stringify({ reply }),
     });
     if (res.status === 404 || res.status === 405) {
@@ -658,7 +671,7 @@ export function createOpenCodeRpcRuntime({
         `${pending.baseUrl}/session/${encodeURIComponent(pending.sessionId)}/permissions/${encodeURIComponent(pending.requestId)}${dirQuery}`,
         {
           method: "POST",
-          headers: { "content-type": "application/json", accept: "application/json" },
+          headers: { "content-type": "application/json", accept: "application/json", ...buildOpenCodeAuthHeaders(env) },
           body: JSON.stringify({ response: reply }),
         }
       );
@@ -699,6 +712,7 @@ export function createOpenCodeRpcRuntime({
         method: "POST",
         headers: {
           accept: "application/json",
+          ...buildOpenCodeAuthHeaders(env),
           ...(effectiveCwd ? { "x-opencode-directory": effectiveCwd } : {}),
         },
       }).catch(() => null);

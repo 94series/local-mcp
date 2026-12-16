@@ -377,20 +377,36 @@ export function readZCodeProjectIndexMap(homeDir = os.homedir()) {
   let db = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    const rows = db
-      .prepare(
-        "SELECT task_id, workspace_path, root_path, title, updated_at FROM tasks WHERE deleted = 0 ORDER BY updated_at DESC LIMIT 600"
-      )
-      .all();
+    let rows = [];
+    try {
+      rows = db
+        .prepare(
+          "SELECT task_id, workspace_path, root_path, title, updated_at, archived, deleted, cli_deleted FROM tasks ORDER BY updated_at DESC LIMIT 800"
+        )
+        .all();
+    } catch {
+      rows = db
+        .prepare(
+          "SELECT task_id, workspace_path, root_path, title, updated_at, 0 AS archived, deleted, 0 AS cli_deleted FROM tasks ORDER BY updated_at DESC LIMIT 800"
+        )
+        .all();
+    }
     for (const row of rows) {
       const sid = String(row.task_id || "").trim();
       if (!sid) continue;
       const ws = String(row.workspace_path || row.root_path || "").trim();
-      if (!ws || /[\\/]draft-[a-f0-9-]+$/i.test(ws)) continue;
+      const hidden = Boolean(Number(row.archived) || Number(row.deleted) || Number(row.cli_deleted));
+      if (!ws || /[\\/]draft-[a-f0-9-]+$/i.test(ws)) {
+        if (hidden) {
+          map.set(sid, { cwd: "", title: String(row.title || "").trim(), updatedAtMs: Number(row.updated_at) || 0, hidden: true });
+        }
+        continue;
+      }
       map.set(sid, {
         cwd: ws,
         title: String(row.title || "").trim(),
         updatedAtMs: Number(row.updated_at) || 0,
+        hidden,
       });
     }
     if (zcodeProjectIndexCache.size > 12) zcodeProjectIndexCache.clear();
@@ -403,6 +419,46 @@ export function readZCodeProjectIndexMap(homeDir = os.homedir()) {
     }
   }
   return map;
+}
+
+function readZCodeRegisteredProjectRoots(homeDir = os.homedir()) {
+  const entries = [];
+  const dbPath = path.join(homeDir, ".zcode", "v2", "tasks-index.sqlite");
+  const sqlite = getSqliteSync();
+  if (!sqlite?.DatabaseSync || !existsSync(dbPath)) return entries;
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare(
+        `SELECT r.root_path, p.updated_at, p.created_at
+         FROM project_roots r
+         JOIN projects p ON p.project_id = r.project_id
+         WHERE COALESCE(p.deleted, 0) = 0`
+      )
+      .all();
+    for (const row of rows) {
+      const rp = String(row?.root_path || "").trim();
+      if (!rp || /[\\/]draft-[a-f0-9-]+$/i.test(rp)) continue;
+      entries.push({ path: rp, updatedAtMs: Number(row.updated_at || row.created_at || 0) });
+    }
+  } catch {
+    // Optional schema.
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+  return entries;
+}
+
+/**
+ * Encode a local directory path into Claude Code's ~/.claude/projects/<slug> directory name.
+ */
+export function encodeClaudeProjectDirName(dirPath) {
+  const clean = String(dirPath || "").trim();
+  if (!clean) return "";
+  return clean.replace(/[^a-zA-Z0-9-]/g, "-");
 }
 
 function readCodexProjectEntries(homeDir) {
@@ -471,6 +527,15 @@ function readClaudeProjectEntries(homeDir) {
       for (const projDirName of readdirSync(projectsDir)) {
         const fullProj = path.join(projectsDir, projDirName);
         if (!safeStatDir(fullProj)) continue;
+        const idxFile = path.join(fullProj, "sessions-index.json");
+        if (existsSync(idxFile)) {
+          try {
+            const idxDoc = JSON.parse(readFileSync(idxFile, "utf8"));
+            if (typeof idxDoc?.originalPath === "string" && idxDoc.originalPath.trim()) {
+              entries.push({ path: idxDoc.originalPath.trim(), updatedAtMs: 0, isSession: false });
+            }
+          } catch {}
+        }
         const jsonlFiles = readdirSync(fullProj)
           .filter((f) => f.endsWith(".jsonl"))
           .map((f) => {
@@ -488,13 +553,19 @@ function readClaudeProjectEntries(homeDir) {
           let fd = -1;
           try {
             fd = openSync(fullFile, "r");
-            const buf = Buffer.alloc(4096);
+            const buf = Buffer.alloc(16384);
             const n = readSync(fd, buf, 0, buf.length, 0);
-            const firstLine = buf.subarray(0, n).toString("utf8").split(/\r?\n/, 1)[0];
-            if (!firstLine) continue;
-            const parsed = JSON.parse(firstLine);
-            if (parsed?.cwd) {
-              entries.push({ path: String(parsed.cwd), updatedAtMs: mtimeMs, isSession: true });
+            const headLines = buf.subarray(0, n).toString("utf8").split(/\r?\n/);
+            for (const line of headLines) {
+              if (!line.trim()) continue;
+              try {
+                const parsed = JSON.parse(line);
+                const cwd = parsed?.cwd || parsed?.attachment?.snapshot?.workingDirectory || "";
+                if (cwd) {
+                  entries.push({ path: String(cwd), updatedAtMs: mtimeMs, isSession: true });
+                  break;
+                }
+              } catch {}
             }
           } catch {} finally {
             if (fd >= 0) {
@@ -536,28 +607,74 @@ function readWorkBuddyProjectEntries(homeDir) {
   const entries = [];
   const dbPath = path.join(homeDir, ".workbuddy", "workbuddy.db");
   const sqlite = getSqliteSync();
-  if (!sqlite?.DatabaseSync || !existsSync(dbPath)) return entries;
-  let db = null;
-  try {
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    for (const row of db.prepare("SELECT path, last_opened_at FROM workspaces ORDER BY last_opened_at DESC LIMIT 100").all()) {
-      if (row.path) {
-        entries.push({ path: String(row.path), updatedAtMs: Number(row.last_opened_at) || 0, isSession: false });
+  if (sqlite?.DatabaseSync && existsSync(dbPath)) {
+    let db = null;
+    try {
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      for (const row of db.prepare("SELECT path, last_opened_at FROM workspaces ORDER BY last_opened_at DESC LIMIT 100").all()) {
+        if (row.path) {
+          entries.push({ path: String(row.path), updatedAtMs: Number(row.last_opened_at) || 0, isSession: false });
+        }
+      }
+      for (const row of db
+        .prepare("SELECT cwd, updated_at FROM sessions WHERE deleted_at IS NULL AND cwd != '' ORDER BY updated_at DESC LIMIT 100")
+        .all()) {
+        if (row.cwd) {
+          entries.push({ path: String(row.cwd), updatedAtMs: Number(row.updated_at) || 0, isSession: true });
+        }
+      }
+    } catch {
+      // Ignore optional schema mismatch.
+    } finally {
+      if (db) {
+        try { db.close(); } catch {}
       }
     }
-    for (const row of db
-      .prepare("SELECT cwd, updated_at FROM sessions WHERE deleted_at IS NULL AND cwd != '' ORDER BY updated_at DESC LIMIT 100")
-      .all()) {
-      if (row.cwd) {
-        entries.push({ path: String(row.cwd), updatedAtMs: Number(row.updated_at) || 0, isSession: true });
+  }
+  for (const rootName of [".workbuddy", ".codebuddy"]) {
+    const projectsDir = path.join(homeDir, rootName, "projects");
+    if (!existsSync(projectsDir)) continue;
+    try {
+      for (const projSlug of readdirSync(projectsDir)) {
+        const fullProj = path.join(projectsDir, projSlug);
+        if (!safeStatDir(fullProj)) continue;
+        const jsonlFiles = readdirSync(fullProj)
+          .filter((f) => f.endsWith(".jsonl"))
+          .map((f) => {
+            const fullFile = path.join(fullProj, f);
+            try {
+              return { fullFile, mtimeMs: statSync(fullFile).mtimeMs };
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.mtimeMs - a.mtimeMs)
+          .slice(0, 3);
+        for (const { fullFile, mtimeMs } of jsonlFiles) {
+          let fd = -1;
+          try {
+            fd = openSync(fullFile, "r");
+            const buf = Buffer.alloc(16384);
+            const n = readSync(fd, buf, 0, buf.length, 0);
+            for (const line of buf.subarray(0, n).toString("utf8").split(/\r?\n/)) {
+              if (!line.trim()) continue;
+              try {
+                const parsed = JSON.parse(line);
+                if (parsed?.cwd) {
+                  entries.push({ path: String(parsed.cwd), updatedAtMs: mtimeMs, isSession: true });
+                  break;
+                }
+              } catch {}
+            }
+          } catch {} finally {
+            if (fd >= 0) {
+              try { closeSync(fd); } catch {}
+            }
+          }
+        }
       }
-    }
-  } catch {
-    // Ignore optional schema mismatch.
-  } finally {
-    if (db) {
-      try { db.close(); } catch {}
-    }
+    } catch {}
   }
   return entries;
 }
@@ -892,9 +1009,12 @@ export function discoverAgentProjects({
     });
   }
   for (const [sid, info] of readZCodeProjectIndexMap(homeDir).entries()) {
-    if (sid) {
+    if (sid && info.cwd && !info.hidden) {
       addRecord(info.cwd, { engine: "zcode", source: "zcode_sqlite", updatedAtMs: info.updatedAtMs, sessionCountDelta: 1 });
     }
+  }
+  for (const item of readZCodeRegisteredProjectRoots(homeDir)) {
+    addRecord(item.path, { engine: "zcode", source: "zcode_project_root", updatedAtMs: item.updatedAtMs });
   }
   for (const item of readWorkBuddyProjectEntries(homeDir)) {
     addRecord(item.path, {

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { sanitizeSensitiveText } from "../../agents/store.js";
@@ -29,7 +29,44 @@ import {
   withSummaryCache,
 } from "./io-cache.js";
 
+function readClaudeSidecarCustomTitle(filePath) {
+  if (!filePath) return "";
+  const baseDir = filePath.slice(0, -".jsonl".length);
+  const titleFile = path.join(baseDir, "custom-title.json");
+  if (!existsSync(titleFile)) return "";
+  try {
+    const parsed = JSON.parse(readFileSync(titleFile, "utf8"));
+    return typeof parsed?.customTitle === "string" ? parsed.customTitle.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function readClaudeSessionsIndex(projDir) {
+  const map = new Map();
+  const idxFile = path.join(projDir, "sessions-index.json");
+  if (!existsSync(idxFile)) return map;
+  try {
+    const doc = JSON.parse(readFileSync(idxFile, "utf8"));
+    const defaultCwd = typeof doc?.originalPath === "string" ? doc.originalPath.trim() : "";
+    const entries = Array.isArray(doc?.entries) ? doc.entries : [];
+    for (const ent of entries) {
+      const sid = String(ent?.sessionId || "").trim();
+      if (!sid) continue;
+      map.set(sid, {
+        customTitle: typeof ent.customTitle === "string" ? ent.customTitle.trim() : "",
+        summary: typeof ent.summary === "string" ? ent.summary.trim() : "",
+        firstPrompt: typeof ent.firstPrompt === "string" ? ent.firstPrompt.trim() : "",
+        cwd: String(ent.projectPath || defaultCwd || "").trim(),
+        isSidechain: Boolean(ent.isSidechain),
+      });
+    }
+  } catch {}
+  return map;
+}
+
 function createClaudeState({ filePath, sessionId, needFull = false, collabCtx = null, headMeta = null, existingMeta = null } = {}) {
+  const sidecarTitle = !headMeta?.customTitle ? readClaudeSidecarCustomTitle(filePath) : "";
   return {
     filePath,
     sessionId,
@@ -37,9 +74,14 @@ function createClaudeState({ filePath, sessionId, needFull = false, collabCtx = 
     collabCtx,
     existingMeta,
     cwd: headMeta?.cwd || existingMeta?.cwd || "",
-    customTitle: headMeta?.customTitle || "",
+    customTitle: headMeta?.customTitle || sidecarTitle || "",
+    summaryTitle: headMeta?.summaryTitle || "",
     firstPrompt: headMeta?.firstPrompt || "",
+    sawFirstRealUser: Boolean(headMeta?.sawFirstRealUser),
     inboundCollabHint: headMeta?.inboundCollabHint || null,
+    isSidechain: Boolean(headMeta?.isSidechain || existingMeta?.isSubagent),
+    parentSessionId: headMeta?.parentSessionId || existingMeta?.parentSessionId || "",
+    agentId: headMeta?.agentId || "",
     preview: "",
     lastTurnRole: "",
     model: "",
@@ -54,22 +96,60 @@ function createClaudeState({ filePath, sessionId, needFull = false, collabCtx = 
   };
 }
 
+function extractClaudeRecordCwd(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  if (typeof obj.cwd === "string" && obj.cwd.trim()) return obj.cwd.trim();
+  const snapCwd = obj.attachment?.snapshot?.workingDirectory;
+  if (typeof snapCwd === "string" && snapCwd.trim()) return snapCwd.trim();
+  return "";
+}
+
 function processClaudeLine(line, state, isTailOrFull = true) {
   if (!line) return;
   let obj;
   try { obj = JSON.parse(line); } catch { return; }
-  if (!state.cwd && obj.cwd) state.cwd = String(obj.cwd);
+  const recCwd = extractClaudeRecordCwd(obj);
+  if (!state.cwd && recCwd) state.cwd = recCwd;
+  if (obj.isSidechain === true) state.isSidechain = true;
+  if (!state.agentId && typeof obj.agentId === "string" && obj.agentId.trim()) {
+    state.agentId = obj.agentId.trim();
+  }
+  if (state.isSidechain && !state.parentSessionId && typeof obj.sessionId === "string") {
+    const refSid = obj.sessionId.trim();
+    if (refSid && refSid !== state.sessionId) {
+      state.parentSessionId = `claude:${refSid}`;
+    }
+  }
   if (obj.type === "custom-title" && obj.customTitle) state.customTitle = String(obj.customTitle);
-  if (!state.firstPrompt && obj.type === "user" && obj.message?.content) {
-    const txt = extractContentText(obj.message.content);
-    if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(txt);
-    const clean = summarizeTitle(txt);
-    if (clean) state.firstPrompt = clean;
+  if (obj.type === "summary" && obj.summary && !state.summaryTitle) state.summaryTitle = String(obj.summary);
+  if (obj.type === "user" && obj.message?.content && obj.isMeta !== true) {
+    const rawUserTxt = extractContentText(obj.message.content);
+    const isToolRes =
+      Array.isArray(obj.message.content) &&
+      obj.message.content.length > 0 &&
+      obj.message.content.every(
+        (c) =>
+          c?.type === "tool_result" ||
+          c?.type === "server_tool_result" ||
+          c?.type === "mcp_tool_result" ||
+          (typeof c?.type === "string" && /(?:tool_result|call_output)$/i.test(c.type))
+      );
+    if (!isToolRes && !state.sawFirstRealUser) {
+      state.sawFirstRealUser = true;
+      if (!state.isSidechain && !state.inboundCollabHint) {
+        state.inboundCollabHint = parseInboundCollabHeader(rawUserTxt);
+      }
+      if (!state.firstPrompt) {
+        const clean = summarizeTitle(rawUserTxt);
+        if (clean) state.firstPrompt = clean;
+      }
+    }
   }
   if (!isTailOrFull) return;
 
   const time = obj.timestamp || "";
   if (obj.type === "user" && obj.message) {
+    if (obj.isMeta === true) return;
     const content = obj.message.content;
     if (Array.isArray(content)) {
       for (const c of content) {
@@ -125,7 +205,12 @@ function processClaudeLine(line, state, isTailOrFull = true) {
         state.pendingAskCall = null;
         state.pendingPlanCall = null;
         state.preview = (txt || userAttachments.map((a) => a.name).join(", ")).replace(/\s+/g, " ").slice(0, 140);
-        if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(txt);
+        if (!state.sawFirstRealUser) {
+          state.sawFirstRealUser = true;
+          if (!state.isSidechain && !state.inboundCollabHint) {
+            state.inboundCollabHint = parseInboundCollabHeader(txt);
+          }
+        }
         if (state.needFull) {
           state.rawItems.push({
             kind: "user",
@@ -270,6 +355,7 @@ function finalizeClaudeState(state, { mtimeMs, size = 0, foldedTimeline } = {}) 
   const title =
     summarizeTitle(state.customTitle) ||
     state.firstPrompt ||
+    summarizeTitle(state.summaryTitle) ||
     state.existingMeta?.title ||
     (state.cwd ? `${path.basename(state.cwd)} · ${state.sessionId.slice(0, 8)}` : `Claude ${state.sessionId.slice(0, 8)}`);
 
@@ -317,15 +403,18 @@ function finalizeClaudeState(state, { mtimeMs, size = 0, foldedTimeline } = {}) 
       ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(pendingPermission ? { pendingPermission } : {}),
       ...(claudeTerminalDone ? { _logTerminalDone: true } : {}),
-      ...(state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
+      ...(state.isSidechain ? { isSubagent: true } : {}),
+      ...(state.parentSessionId ? { parentSessionId: state.parentSessionId, parentEngine: "claude" } : {}),
+      ...(state.agentId ? { agentId: state.agentId } : {}),
+      ...(!state.isSidechain && state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
       ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),
     },
   });
 }
 
-export function parseSingleClaudeJsonl(f, { sessionId, needFull = false, collabCtx = null } = {}) {
+export function parseSingleClaudeJsonl(f, { sessionId, needFull = false, collabCtx = null, headMeta = null } = {}) {
   return withSummaryCache(`claude:${f.full}`, f.mtimeMs, needFull, () => {
-    const state = createClaudeState({ filePath: f.full, sessionId, needFull, collabCtx });
+    const state = createClaudeState({ filePath: f.full, sessionId, needFull, collabCtx, headMeta });
     let resolvedMtime = Number(f.mtimeMs) || 0;
     let resolvedSize = Number(f.size) || 0;
 
@@ -348,6 +437,57 @@ export function parseSingleClaudeJsonl(f, { sessionId, needFull = false, collabC
   });
 }
 
+function locateClaudeSessionFile(homeDir, sessionId) {
+  const projectsRoot = path.join(homeDir, ".claude", "projects");
+  if (!existsSync(projectsRoot)) return { filePath: "", parentSessionId: "" };
+  try {
+    for (const proj of readdirSync(projectsRoot)) {
+      const projDir = path.join(projectsRoot, proj);
+      const direct = path.join(projDir, `${sessionId}.jsonl`);
+      if (existsSync(direct)) {
+        return { filePath: direct, parentSessionId: "", projDir };
+      }
+      let entries = [];
+      try {
+        entries = readdirSync(projDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const subCand = path.join(projDir, ent.name, "subagents", `${sessionId}.jsonl`);
+        if (existsSync(subCand)) {
+          return { filePath: subCand, parentSessionId: `claude:${ent.name}`, projDir };
+        }
+      }
+    }
+  } catch {}
+  return { filePath: "", parentSessionId: "" };
+}
+
+export function findClaudeSessionCwd(homeDir, sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!homeDir || !sid) return "";
+  const located = locateClaudeSessionFile(homeDir, sid);
+  if (!located.filePath) return "";
+  try {
+    const win = readJsonLinesWindow(located.filePath, { headBytes: 65536, tailBytes: 0 });
+    for (const line of win.headLines) {
+      if (!line.trim()) continue;
+      try {
+        const obj = JSON.parse(line);
+        const cwd = extractClaudeRecordCwd(obj);
+        if (cwd) return cwd;
+      } catch {}
+    }
+  } catch {}
+  if (located.projDir) {
+    const idxEntry = readClaudeSessionsIndex(located.projDir).get(sid);
+    if (idxEntry?.cwd) return idxEntry.cwd;
+  }
+  return "";
+}
+
 export function loadClaudeSessionDetail(
   homeDir,
   sessionId,
@@ -355,23 +495,18 @@ export function loadClaudeSessionDetail(
   { collabCtx = null, tailOnly = false, tailLimit = DEFAULT_DETAIL_PAGE_LIMIT, allowIncremental = true } = {}
 ) {
   let filePath = existingMeta?.sourcePath || "";
+  let inferredParentSid = existingMeta?.parentSessionId || "";
   if (filePath && !existsSync(filePath)) filePath = "";
   if (!filePath) {
-    const projectsRoot = path.join(homeDir, ".claude", "projects");
-    if (existsSync(projectsRoot)) {
-      try {
-        for (const proj of readdirSync(projectsRoot)) {
-          const candidate = path.join(projectsRoot, proj, `${sessionId}.jsonl`);
-          if (existsSync(candidate)) {
-            filePath = candidate;
-            break;
-          }
-        }
-      } catch {}
+    const located = locateClaudeSessionFile(homeDir, sessionId);
+    filePath = located.filePath;
+    if (!inferredParentSid && located.parentSessionId) {
+      inferredParentSid = located.parentSessionId;
     }
   }
   if (!filePath) return null;
   try {
+    const sidecarTitle = readClaudeSidecarCustomTitle(filePath);
     const base = loadJsonlSessionOptimized({
       cacheKey: `claude:${filePath}`,
       filePath,
@@ -381,21 +516,45 @@ export function loadClaudeSessionDetail(
       headBytes: 65536,
       createHeadMeta: () => ({
         cwd: existingMeta?.cwd || "",
-        customTitle: "",
+        customTitle: sidecarTitle || "",
+        summaryTitle: "",
         firstPrompt: "",
+        sawFirstRealUser: false,
         inboundCollabHint: null,
+        isSidechain: Boolean(inferredParentSid || existingMeta?.isSubagent),
+        parentSessionId: inferredParentSid || "",
+        agentId: "",
         done: false,
       }),
       extractHeadLine: (line, headMeta) => {
         try {
           const obj = JSON.parse(line);
-          if (!headMeta.cwd && obj.cwd) headMeta.cwd = String(obj.cwd);
+          const recCwd = extractClaudeRecordCwd(obj);
+          if (!headMeta.cwd && recCwd) headMeta.cwd = recCwd;
+          if (obj.isSidechain === true) headMeta.isSidechain = true;
+          if (!headMeta.agentId && typeof obj.agentId === "string" && obj.agentId.trim()) {
+            headMeta.agentId = obj.agentId.trim();
+          }
+          if (headMeta.isSidechain && !headMeta.parentSessionId && typeof obj.sessionId === "string") {
+            const refSid = obj.sessionId.trim();
+            if (refSid && refSid !== sessionId) headMeta.parentSessionId = `claude:${refSid}`;
+          }
           if (obj.type === "custom-title" && obj.customTitle) headMeta.customTitle = String(obj.customTitle);
-          if (!headMeta.firstPrompt && obj.type === "user" && obj.message?.content) {
-            const txt = extractContentText(obj.message.content);
-            if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(txt);
-            const clean = summarizeTitle(txt);
-            if (clean) headMeta.firstPrompt = clean;
+          if (obj.type === "summary" && obj.summary && !headMeta.summaryTitle) headMeta.summaryTitle = String(obj.summary);
+          if (obj.type === "user" && obj.message?.content && obj.isMeta !== true) {
+            const isToolRes =
+              Array.isArray(obj.message.content) &&
+              obj.message.content.length > 0 &&
+              obj.message.content.every((c) => /tool_result|call_output/i.test(String(c?.type || "")));
+            if (!isToolRes && !headMeta.sawFirstRealUser) {
+              headMeta.sawFirstRealUser = true;
+              const txt = extractContentText(obj.message.content);
+              if (!headMeta.isSidechain && !headMeta.inboundCollabHint) {
+                headMeta.inboundCollabHint = parseInboundCollabHeader(txt);
+              }
+              const clean = summarizeTitle(txt);
+              if (clean) headMeta.firstPrompt = clean;
+            }
           }
           if (headMeta.cwd && (headMeta.customTitle || headMeta.firstPrompt)) headMeta.done = true;
         } catch {}
@@ -436,13 +595,62 @@ export function scanClaudeSessions(homeDir, detailTargetId = "", { collabCtx = n
       let st;
       try { st = statSync(pDir); } catch { continue; }
       if (!st.isDirectory()) continue;
+      const idxMap = readClaudeSessionsIndex(pDir);
       for (const f of readdirSync(pDir)) {
-        if (!f.endsWith(".jsonl")) continue;
         const full = path.join(pDir, f);
-        try {
-          const fst = statSync(full);
-          if (fst.size > 0) candidates.push({ full, name: f, mtimeMs: fst.mtimeMs, size: fst.size });
-        } catch {}
+        if (f.endsWith(".jsonl")) {
+          const sid = f.replace(/\.jsonl$/i, "");
+          const idxEntry = idxMap.get(sid);
+          try {
+            const fst = statSync(full);
+            if (fst.size > 0) {
+              candidates.push({
+                full,
+                name: f,
+                sessionId: sid,
+                mtimeMs: fst.mtimeMs,
+                size: fst.size,
+                headMeta: idxEntry
+                  ? {
+                      cwd: idxEntry.cwd,
+                      customTitle: idxEntry.customTitle,
+                      summaryTitle: idxEntry.summary,
+                      isSidechain: idxEntry.isSidechain,
+                    }
+                  : null,
+              });
+            }
+          } catch {}
+        } else {
+          let subDirSt;
+          try { subDirSt = statSync(full); } catch { continue; }
+          if (!subDirSt.isDirectory() || f === "memory") continue;
+          const subagentsDir = path.join(full, "subagents");
+          if (!existsSync(subagentsDir)) continue;
+          try {
+            for (const sf of readdirSync(subagentsDir)) {
+              if (!sf.endsWith(".jsonl")) continue;
+              const subFull = path.join(subagentsDir, sf);
+              const subSid = sf.replace(/\.jsonl$/i, "");
+              try {
+                const fst = statSync(subFull);
+                if (fst.size > 0) {
+                  candidates.push({
+                    full: subFull,
+                    name: sf,
+                    sessionId: subSid,
+                    mtimeMs: fst.mtimeMs,
+                    size: fst.size,
+                    headMeta: {
+                      isSidechain: true,
+                      parentSessionId: `claude:${f}`,
+                    },
+                  });
+                }
+              } catch {}
+            }
+          } catch {}
+        }
       }
     }
   } catch {
@@ -452,11 +660,16 @@ export function scanClaudeSessions(homeDir, detailTargetId = "", { collabCtx = n
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const claudeInboxRoot = path.join(homeDir, ".local-mcp", "mesh-inbox", "claude");
   return candidates.slice(0, MAX_SESSIONS_PER_ENGINE).map((f) => {
-    const sessionId = f.name.replace(/\.jsonl$/i, "");
+    const sessionId = f.sessionId || f.name.replace(/\.jsonl$/i, "");
     const fullId = `claude:${sessionId}`;
     const needFull = detailTargetId === fullId;
     const armed = readArmedEngineSession("claude", sessionId, { inboxRoot: claudeInboxRoot });
-    const base = parseSingleClaudeJsonl(f, { sessionId, needFull, collabCtx: needFull ? collabCtx : null });
+    const base = parseSingleClaudeJsonl(f, {
+      sessionId,
+      needFull,
+      collabCtx: needFull ? collabCtx : null,
+      headMeta: f.headMeta || null,
+    });
     return {
       ...base,
       inboxArmed: Boolean(armed),

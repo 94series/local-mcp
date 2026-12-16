@@ -26,12 +26,27 @@ import {
 } from "../../src/ui/sessions/io-cache.js";
 import { loadAntigravitySessionDetail, scanAntigravitySessions } from "../../src/ui/sessions/antigravity.js";
 import { loadCodexSessionDetail, scanCodexSessions } from "../../src/ui/sessions/codex.js";
-import { loadClaudeSessionDetail, scanClaudeSessions } from "../../src/ui/sessions/claude.js";
-import { loadOpenCodeSessionDetail, scanOpenCodeSessions } from "../../src/ui/sessions/opencode.js";
+import { loadClaudeSessionDetail, scanClaudeSessions, findClaudeSessionCwd } from "../../src/ui/sessions/claude.js";
+import { loadOpenCodeSessionDetail, scanOpenCodeSessionIds, scanOpenCodeSessions } from "../../src/ui/sessions/opencode.js";
 import { loadGeminiSessionDetail, scanGeminiSessions } from "../../src/ui/sessions/gemini.js";
-import { scanWorkBuddySessions } from "../../src/ui/sessions/workbuddy.js";
-import { loadZCodeSessionDetail, scanZCodeSessions } from "../../src/ui/sessions/zcode.js";
-import { loadDshSessionDetail, scanDshSessions } from "../../src/ui/sessions/dsh.js";
+import {
+  findWorkBuddySessionCwd,
+  loadWorkBuddySessionDetail,
+  scanWorkBuddySessionIds,
+  scanWorkBuddySessions,
+} from "../../src/ui/sessions/workbuddy.js";
+import { loadZCodeSessionDetail, scanZCodeSessionIds, scanZCodeSessions } from "../../src/ui/sessions/zcode.js";
+import { loadDshSessionDetail, scanDshSessionIds, scanDshSessions } from "../../src/ui/sessions/dsh.js";
+import {
+  discoverAgentProjects,
+  encodeClaudeProjectDirName,
+} from "../../src/agents/projects.js";
+import { createClaudeAdapter } from "../../src/agents/providers/claude.js";
+import { createDshAdapter } from "../../src/agents/providers/dsh.js";
+import { createOpenCodeAdapter } from "../../src/agents/providers/opencode.js";
+import { buildOpenCodeAuthHeaders } from "../../src/agents/providers/opencode-rpc.js";
+import { createWorkBuddyAdapter } from "../../src/agents/providers/workbuddy.js";
+import { syncZCodeTasksIndex } from "../../src/agents/providers/zcode-app-server.js";
 import {
   buildCursorDeepLink,
   isCursorCloudAgentId,
@@ -1842,4 +1857,426 @@ test("running non-ACP Codex session prefers structured disk rollout timeline ove
   assert.ok(pg, "should include structured process_group with tool calls and stage replies");
   assert.ok(pg.steps.some((st) => st.stepKind === "tool"), "process_group should preserve tool call step");
   assert.ok(pg.steps.filter((st) => st.stepKind === "commentary").length === 2, "commentary stages should remain separate, not glued");
+});
+
+test("OpenCode scanner handles native parent_id subagents, archived JSON, and live HTTP directory/auth propagation", async (t) => {
+  clearSummaryCache();
+  const home = await makeTempDir(t);
+  const sqlite = getSqliteSync();
+  assert.ok(sqlite?.DatabaseSync);
+
+  const ocDataDir = path.join(home, ".local", "share", "opencode");
+  await mkdir(ocDataDir, { recursive: true });
+  const dbPath = path.join(ocDataDir, "opencode.db");
+  const now = Date.now();
+  const rawRepoDir = path.join(home, "repo-oc");
+  await mkdir(rawRepoDir, { recursive: true });
+  const repoDir = await realpath(rawRepoDir);
+  const forwardSlashDir = repoDir.replace(/\\/g, "/");
+
+  const db = new sqlite.DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT NOT NULL, vcs TEXT, name TEXT, time_created INTEGER, time_updated INTEGER, sandboxes TEXT);
+    CREATE TABLE session (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, slug TEXT NOT NULL,
+      directory TEXT NOT NULL, path TEXT, title TEXT NOT NULL, version TEXT NOT NULL,
+      model TEXT, tokens_input INTEGER DEFAULT 0, tokens_cache_read INTEGER DEFAULT 0,
+      time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, time_archived INTEGER
+    );
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+  `);
+  db.prepare("INSERT INTO project VALUES ('p1', ?, 'git', 'repo-oc', ?, ?, '[]')").run(forwardSlashDir, now, now);
+  db.prepare("INSERT INTO session VALUES ('ses_parent', 'p1', NULL, 's1', ?, '', 'Main OC Session', '1.19.6', 'openai/gpt-5', 10, 0, ?, ?, NULL)").run(forwardSlashDir, now - 1000, now - 1000);
+  db.prepare("INSERT INTO session VALUES ('ses_child', 'p1', 'ses_parent', 's2', ?, '', 'Subagent OC Task', '1.19.6', 'openai/gpt-5', 5, 0, ?, ?, NULL)").run(forwardSlashDir, now - 500, now - 500);
+  db.prepare("INSERT INTO session VALUES ('ses_arch', 'p1', NULL, 's3', ?, '', 'Archived OC', '1.19.6', NULL, 0, 0, ?, ?, 1)").run(forwardSlashDir, now - 2000, now - 2000);
+  db.prepare("INSERT INTO message VALUES ('m1', 'ses_child', ?, ?, ?)").run(now, now, JSON.stringify({ role: "user", time: { created: now } }));
+  db.prepare("INSERT INTO part VALUES ('pt1', 'm1', 'ses_child', ?, ?, ?)").run(now, now, JSON.stringify({ type: "text", text: "Subagent work" }));
+  db.close();
+
+  const legacySessDir = path.join(ocDataDir, "storage", "session", "proj1");
+  await mkdir(legacySessDir, { recursive: true });
+  await writeFile(
+    path.join(legacySessDir, "ses_legacy_arch.json"),
+    JSON.stringify({ id: "ses_legacy_arch", title: "Old", directory: repoDir, time: { updated: now, archived: now } }),
+    "utf8"
+  );
+
+  const list = scanOpenCodeSessions(home, "", { env: {} });
+  assert.equal(list.length, 2, "must include parent and subagent, exclude archived SQLite & legacy JSON");
+  const parent = list.find((s) => s.sessionId === "ses_parent");
+  const child = list.find((s) => s.sessionId === "ses_child");
+  assert.ok(parent && !parent.isSubagent);
+  assert.equal(parent.cwd, repoDir, "Windows forward-slash path normalized cleanly");
+  assert.ok(child && child.isSubagent === true);
+  assert.equal(child.parentSessionId, "opencode:ses_parent");
+  assert.equal(child.parentEngine, "opencode");
+
+  const childDetail = loadOpenCodeSessionDetail(home, "ses_child", child, { env: {} });
+  assert.equal(childDetail.isSubagent, true);
+  assert.equal(childDetail.parentSessionId, "opencode:ses_parent");
+
+  const topIds = scanOpenCodeSessionIds(home, 50, { env: {} });
+  assert.deepEqual(topIds.map((x) => x.sessionId), ["ses_parent"]);
+
+  const authHdr = buildOpenCodeAuthHeaders({ OPENCODE_SERVER_USERNAME: "alice", OPENCODE_SERVER_PASSWORD: "secret" });
+  assert.equal(authHdr.authorization, `Basic ${Buffer.from("alice:secret").toString("base64")}`);
+
+  const requests = [];
+  const adapter = createOpenCodeAdapter({
+    findBin: () => "opencode",
+    homeDir: home,
+    env: { OPENCODE_SERVER_PASSWORD: "secret" },
+    probeServer: async () => "http://127.0.0.1:4096",
+    fetchImpl: async (url, init = {}) => {
+      requests.push({ url, headers: init.headers || {}, body: init.body || "" });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+  await adapter.steer({ targetId: "ses_parent", message: "follow up" });
+  const steerReq = requests.find((r) => r.url.includes("/prompt_async"));
+  assert.ok(steerReq, "steer must hit /prompt_async");
+  assert.ok(steerReq.url.includes(`directory=${encodeURIComponent(repoDir)}`), "steer must propagate sessCtx cwd");
+  assert.equal(steerReq.headers["x-opencode-directory"], repoDir);
+  assert.equal(steerReq.headers.authorization, `Basic ${Buffer.from("opencode:secret").toString("base64")}`);
+
+  const cliCalls = [];
+  const cliAdapter = createOpenCodeAdapter({
+    findBin: () => "opencode",
+    homeDir: home,
+    env: {},
+    probeServer: async () => "",
+    spawnCli: (opts) => {
+      cliCalls.push(opts);
+      return { pid: 1234 };
+    },
+  });
+  await cliAdapter.dispatch({ prompt: "hello oc", cwd: repoDir, title: "My OC Title" });
+  assert.ok(cliCalls[0].args.includes("--dir"));
+  assert.ok(cliCalls[0].args.includes("--title"));
+});
+
+test("ZCode scanner preserves native parent_id subagents, filters tasks-index archived/deleted, and normalizes workspace_key", async (t) => {
+  clearSummaryCache();
+  const home = await makeTempDir(t);
+  const sqlite = getSqliteSync();
+  assert.ok(sqlite?.DatabaseSync);
+
+  const rawRepoDir = path.join(home, "ZRepo");
+  await mkdir(rawRepoDir, { recursive: true });
+  const repoDir = await realpath(rawRepoDir);
+  await mkdir(path.join(home, ".zcode", "cli", "db"), { recursive: true });
+  await mkdir(path.join(home, ".zcode", "v2"), { recursive: true });
+
+  const now = Date.now();
+  const cliDb = new sqlite.DatabaseSync(path.join(home, ".zcode", "cli", "db", "db.sqlite"));
+  cliDb.exec(`
+    CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_deleted INTEGER, time_archived INTEGER, last_outcome TEXT);
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, sequence INTEGER, data TEXT);
+    CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, sequence INTEGER, data TEXT);
+  `);
+  cliDb.prepare("INSERT INTO session VALUES ('zc_main', NULL, ?, 'Main ZCode', ?, ?, NULL, NULL, 'done')").run(repoDir, now - 1000, now - 1000);
+  cliDb.prepare("INSERT INTO session VALUES ('zc_sub', 'zc_main', ?, 'Sub ZCode', ?, ?, NULL, NULL, 'done')").run(repoDir, now - 500, now - 500);
+  cliDb.prepare("INSERT INTO session VALUES ('zc_arch_idx', NULL, ?, 'Archived in Tasks', ?, ?, NULL, NULL, 'done')").run(repoDir, now - 200, now - 200);
+  cliDb.close();
+
+  const tasksDb = new sqlite.DatabaseSync(path.join(home, ".zcode", "v2", "tasks-index.sqlite"));
+  tasksDb.exec(`
+    CREATE TABLE projects (project_id TEXT PRIMARY KEY, host_id TEXT, name TEXT, deleted INTEGER DEFAULT 0, created_at INTEGER, updated_at INTEGER);
+    CREATE TABLE project_roots (project_id TEXT NOT NULL, root_path TEXT NOT NULL, position INTEGER, is_primary INTEGER, PRIMARY KEY(project_id, root_path));
+    CREATE TABLE tasks (
+      workspace_key TEXT NOT NULL, workspace_path TEXT NOT NULL, task_id TEXT NOT NULL,
+      title TEXT, task_status TEXT, provider TEXT, mode TEXT, model TEXT,
+      created_at INTEGER, updated_at INTEGER, last_unread_at INTEGER,
+      pinned INTEGER, archived INTEGER, deleted INTEGER, title_overridden INTEGER,
+      meta_json TEXT, searchable_text TEXT, host_id TEXT, root_path TEXT, project_id TEXT,
+      cli_title TEXT, handoff_pending INTEGER, cli_title_source TEXT,
+      cli_created_at INTEGER, cli_updated_at INTEGER, cli_last_outcome TEXT, cli_deleted INTEGER,
+      PRIMARY KEY (workspace_key, task_id)
+    );
+  `);
+  const extraRoot = path.join(home, "ZEmptyProject");
+  await mkdir(extraRoot, { recursive: true });
+  tasksDb.prepare("INSERT INTO projects VALUES ('proj-z1', 'local', 'ZRepo', 0, ?, ?)").run(now, now);
+  tasksDb.prepare("INSERT INTO project_roots VALUES ('proj-z1', ?, 0, 1)").run(repoDir);
+  tasksDb.prepare("INSERT INTO projects VALUES ('proj-z2', 'local', 'ZEmptyProject', 0, ?, ?)").run(now, now);
+  tasksDb.prepare("INSERT INTO project_roots VALUES ('proj-z2', ?, 0, 1)").run(extraRoot);
+  tasksDb.prepare("INSERT INTO tasks (workspace_key, workspace_path, task_id, title, updated_at, archived, deleted, cli_deleted, root_path, project_id) VALUES (?, ?, 'zc_arch_idx', 'Archived in Tasks', ?, 1, 0, 0, ?, 'proj-z1')").run(repoDir, repoDir, now, repoDir);
+  tasksDb.close();
+
+  const zList = scanZCodeSessions(home, "", { inboxRoot: "" });
+  assert.equal(zList.length, 2, "must filter tasks-index archived session while keeping main + subagent");
+  const zSub = zList.find((s) => s.sessionId === "zc_sub");
+  assert.equal(zSub?.isSubagent, true);
+  assert.equal(zSub?.parentSessionId, "zcode:zc_main");
+  assert.equal(zSub?.parentEngine, "zcode");
+
+  const zDetail = loadZCodeSessionDetail(home, "zc_sub", null, { inboxRoot: "" });
+  assert.equal(zDetail?.isSubagent, true);
+  assert.equal(zDetail?.parentSessionId, "zcode:zc_main");
+
+  const zIds = scanZCodeSessionIds(home, 50);
+  assert.deepEqual(zIds.map((x) => x.sessionId), ["zc_main"]);
+
+  const variantPath = process.platform === "win32" ? repoDir.toLowerCase() : repoDir;
+  const syncRes = syncZCodeTasksIndex({
+    homeDir: home,
+    sessionId: "zc_new",
+    workspacePath: variantPath,
+    prompt: "new task",
+  });
+  assert.equal(syncRes.ok, true);
+  const verifyDb = new sqlite.DatabaseSync(path.join(home, ".zcode", "v2", "tasks-index.sqlite"), { readOnly: true });
+  const inserted = verifyDb.prepare("SELECT workspace_key, project_id FROM tasks WHERE task_id = 'zc_new'").get();
+  verifyDb.close();
+  assert.equal(inserted.project_id, "proj-z1");
+  assert.equal(inserted.workspace_key, repoDir);
+
+  const discovered = discoverAgentProjects({ homeDir: home, registered: [] });
+  assert.ok(discovered.some((p) => path.basename(p.path) === "ZEmptyProject"));
+});
+
+test("DSH scanner handles native delegation subagents, archivedSessionIds, and provider cwd routing", async (t) => {
+  if (typeof zlib.zstdCompressSync !== "function") return;
+  clearSummaryCache();
+  const home = await makeTempDir(t);
+  const wsDir = path.join(home, ".dsh", "sessions", "--repo--");
+  const storagesDir = path.join(home, ".dsh", "storages");
+  const projCacheDir = path.join(storagesDir, "session_projcache", "sessions");
+  await mkdir(wsDir, { recursive: true });
+  await mkdir(projCacheDir, { recursive: true });
+  const repoDir = path.join(home, "dsh-repo");
+  await mkdir(repoDir, { recursive: true });
+
+  await writeFile(
+    path.join(storagesDir, "workspace.json"),
+    JSON.stringify({
+      version: 2,
+      global: { initialized: true, workspaceIds: [], archivedSessionIds: ["session-arch-1"], pinnedSessionIds: [] },
+      tables: { workspaces: {} },
+    }),
+    "utf8"
+  );
+
+  const writeZstdSession = async (sid, lines) => {
+    const dir = path.join(wsDir, sid);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, "session.v4.jsonl.zstd"),
+      zlib.zstdCompressSync(Buffer.from(lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8"))
+    );
+  };
+
+  const now = Date.now();
+  await writeZstdSession("session-main-1", [
+    { type: "session", version: 4, id: "session-main-1", createdAt: now - 2000, cwd: repoDir, delegationDepth: 0 },
+    { type: "user/message", time: now - 1500, data: { content: "Main prompt" } },
+  ]);
+  await writeZstdSession("7e61c6a3-2f41-43b6-81ee-820b19a9840c", [
+    { type: "session", version: 4, id: "7e61c6a3-2f41-43b6-81ee-820b19a9840c", createdAt: now - 1000, cwd: repoDir, parentSession: "session-main-1", origin: "subagent", delegationDepth: 1 },
+    { type: "subagent/descriptor", seq: 0, time: now - 900, data: { label: "Inspect DSH schema" } },
+    { type: "assistant/message", time: now - 500, data: { message: { content: [{ type: "text", text: "Done" }] } } },
+  ]);
+  await writeZstdSession("session-arch-1", [
+    { type: "session", version: 4, id: "session-arch-1", createdAt: now - 3000, cwd: repoDir, delegationDepth: 0 },
+    { type: "user/message", time: now - 2500, data: { content: "Old archived" } },
+  ]);
+  await writeFile(
+    path.join(projCacheDir, "session-main-1.json"),
+    JSON.stringify({ version: 7, record: { identity: { cwd: repoDir }, rows: {} } }),
+    "utf8"
+  );
+
+  const dshList = scanDshSessions(home);
+  assert.equal(dshList.length, 2, "must exclude archivedSessionIds");
+  const dshSub = dshList.find((s) => s.sessionId === "7e61c6a3-2f41-43b6-81ee-820b19a9840c");
+  assert.equal(dshSub?.isSubagent, true);
+  assert.equal(dshSub?.parentSessionId, "dsh:session-main-1");
+  assert.equal(dshSub?.title, "Inspect DSH schema");
+
+  const dshDetail = loadDshSessionDetail(home, "7e61c6a3-2f41-43b6-81ee-820b19a9840c", dshSub);
+  assert.equal(dshDetail?.isSubagent, true);
+  assert.equal(dshDetail?.parentSessionId, "dsh:session-main-1");
+
+  const dshIds = scanDshSessionIds(home, 50);
+  assert.ok(!dshIds.some((x) => x.sessionId === "session-arch-1"));
+
+  const dshAdapter = createDshAdapter({
+    homeDir: home,
+    dshHome: path.join(home, ".dsh"),
+    findBin: () => "dsh",
+    probeServer: async () => null,
+  });
+  assert.equal(dshAdapter.resolveSessionCwd("session-main-1"), repoDir);
+});
+
+test("Claude scanner isolates native isSidechain/subagents, prevents mid-chat inboundCollabHint mislabeling, and reads sidecar custom-title", async (t) => {
+  clearSummaryCache();
+  const home = await makeTempDir(t);
+  const repoDir = path.join(home, "ClaudeRepo");
+  await mkdir(repoDir, { recursive: true });
+  const projDir = path.join(home, ".claude", "projects", encodeClaudeProjectDirName(repoDir));
+  await mkdir(path.join(projDir, "main-uuid-1", "subagents"), { recursive: true });
+
+  assert.equal(
+    encodeClaudeProjectDirName("C:\\Users\\quietphoenix\\Downloads\\效果\\视频创意"),
+    "C--Users-quietphoenix-Downloads--------"
+  );
+
+  await writeFile(
+    path.join(projDir, "main-uuid-1", "custom-title.json"),
+    JSON.stringify({ customTitle: "Sidecar Main Title" }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(projDir, "main-uuid-1.jsonl"),
+    [
+      JSON.stringify({ type: "attachment", attachment: { type: "environment", snapshot: { workingDirectory: repoDir } } }),
+      JSON.stringify({ type: "user", isMeta: true, message: { role: "user", content: "<local-command-caveat>ignore</local-command-caveat>" } }),
+      JSON.stringify({ type: "user", isSidechain: false, message: { role: "user", content: "Normal human opening prompt" } }),
+      JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Working on it" }] } }),
+      JSON.stringify({ type: "user", isSidechain: false, message: { role: "user", content: "[from: codex:peer-1] Quoted log snippet later in chat" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    path.join(projDir, "main-uuid-1", "subagents", "agent-a1b2.jsonl"),
+    [
+      JSON.stringify({ type: "user", isSidechain: true, agentId: "a1b2", sessionId: "main-uuid-1", cwd: repoDir, message: { role: "user", content: "[Task t1 from: main-uuid-1] Subagent task" } }),
+      JSON.stringify({ type: "assistant", isSidechain: true, agentId: "a1b2", sessionId: "main-uuid-1", message: { role: "assistant", content: [{ type: "text", text: "Subagent finished" }] } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const list = scanClaudeSessions(home);
+  assert.equal(list.length, 2);
+  const main = list.find((s) => s.sessionId === "main-uuid-1");
+  const sub = list.find((s) => s.sessionId === "agent-a1b2");
+  assert.equal(main?.title, "Sidecar Main Title");
+  assert.equal(main?.cwd, repoDir);
+  assert.equal(main?.inboundCollabHint, undefined, "must not mislabel mid-chat bracket snippet as inboundCollabHint");
+  assert.equal(sub?.isSubagent, true);
+  assert.equal(sub?.parentSessionId, "claude:main-uuid-1");
+  assert.equal(sub?.inboundCollabHint, undefined, "native sidechain must not be mislabeled as peer inboundCollabHint");
+
+  const subDetail = loadClaudeSessionDetail(home, "agent-a1b2", null);
+  assert.equal(subDetail?.isSubagent, true);
+  assert.equal(subDetail?.parentSessionId, "claude:main-uuid-1");
+  assert.equal(findClaudeSessionCwd(home, "main-uuid-1"), repoDir);
+
+  const claudeAdapter = createClaudeAdapter({ findBin: () => "claude", homeDir: home });
+  assert.equal(claudeAdapter.resolveSessionCwd("main-uuid-1"), repoDir);
+});
+
+test("WorkBuddy/CodeBuddy scanner merges SQLite and .codebuddy/.workbuddy JSONL transcripts with visibility filtering", async (t) => {
+  clearSummaryCache();
+  const home = await makeTempDir(t);
+  const sqlite = getSqliteSync();
+  assert.ok(sqlite?.DatabaseSync);
+
+  const repoDir = path.join(home, "WBRepo");
+  await mkdir(repoDir, { recursive: true });
+  await mkdir(path.join(home, ".workbuddy"), { recursive: true });
+  const wbDb = new sqlite.DatabaseSync(path.join(home, ".workbuddy", "workbuddy.db"));
+  wbDb.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, title TEXT, custom_title TEXT, status TEXT, visibility TEXT, updated_at INTEGER, created_at INTEGER, deleted_at INTEGER)");
+  const now = Date.now();
+  wbDb.prepare("INSERT INTO sessions VALUES ('wb-pub', ?, 'WB Public', NULL, 'completed', NULL, ?, ?, NULL)").run(repoDir, now - 1000, now - 1000);
+  wbDb.prepare("INSERT INTO sessions VALUES ('wb-priv', ?, 'WB Private', NULL, 'completed', 'PRIVATE', ?, ?, NULL)").run(repoDir, now - 500, now - 500);
+  wbDb.close();
+
+  const cbProj = path.join(home, ".codebuddy", "projects", "wb-repo");
+  await mkdir(path.join(cbProj, "cb-sess-1", "subagents"), { recursive: true });
+  await writeFile(
+    path.join(cbProj, "cb-sess-1.jsonl"),
+    [
+      JSON.stringify({ type: "message", role: "user", cwd: repoDir, timestamp: now - 300, content: [{ type: "input_text", text: "Inspect repo" }] }),
+      JSON.stringify({ type: "reasoning", timestamp: now - 250, providerData: { model: "glm-5.3" }, rawContent: [{ type: "reasoning_text", text: "Checking files" }] }),
+      JSON.stringify({ type: "function_call", timestamp: now - 200, name: "Bash", callId: "c1", arguments: { command: "ls" } }),
+      JSON.stringify({ type: "function_call_result", timestamp: now - 150, name: "Bash", callId: "c1", status: "completed", output: { type: "text", text: "ok" } }),
+      JSON.stringify({ type: "message", role: "assistant", timestamp: now - 100, content: [{ type: "output_text", text: "Repo looks good" }] }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    path.join(cbProj, "cb-sess-1", "subagents", "cb-sub-1.jsonl"),
+    JSON.stringify({ type: "message", role: "user", cwd: repoDir, timestamp: now - 50, content: [{ type: "input_text", text: "Sub check" }] }) + "\n",
+    "utf8"
+  );
+
+  const list = scanWorkBuddySessions(home);
+  assert.equal(list.length, 3, "must exclude PRIVATE row, include wb-pub + cb-sess-1 + cb-sub-1");
+  assert.ok(!list.some((s) => s.sessionId === "wb-priv"));
+  const cbMain = list.find((s) => s.sessionId === "cb-sess-1");
+  const cbSub = list.find((s) => s.sessionId === "cb-sub-1");
+  assert.equal(cbMain?.cwd, repoDir);
+  assert.equal(cbSub?.isSubagent, true);
+  assert.equal(cbSub?.parentSessionId, "workbuddy:cb-sess-1");
+
+  const detail = loadWorkBuddySessionDetail(home, "cb-sess-1", cbMain);
+  assert.ok(detail.timeline.some((x) => x.kind === "user" && x.text === "Inspect repo"));
+  assert.ok(detail.timeline.some((x) => x.kind === "assistant" && x.text === "Repo looks good"));
+  assert.equal(findWorkBuddySessionCwd(home, "cb-sess-1"), repoDir);
+
+  const wbIds = scanWorkBuddySessionIds(home, 50);
+  assert.equal(wbIds.length, 2, "must exclude PRIVATE and subagent from top-level ID list");
+
+  const wbAdapter = createWorkBuddyAdapter({ findBin: () => "codebuddy", homeDir: home });
+  assert.equal(wbAdapter.resolveSessionCwd("cb-sess-1"), repoDir);
+});
+
+test("Cursor scanner blocks subagent/draft/archived leaks across cursorDiskKV, conversation-search.db, and transcripts", async (t) => {
+  clearSummaryCache();
+  const dir = await makeTempDir(t);
+  const sqlite = getSqliteSync();
+  assert.ok(sqlite?.DatabaseSync);
+
+  const fakeHome = path.join(dir, "home");
+  const fakeAppData = path.join(dir, "appdata");
+  const userBase =
+    process.platform === "win32"
+      ? path.join(fakeAppData, "Cursor")
+      : process.platform === "darwin"
+      ? path.join(fakeHome, "Library", "Application Support", "Cursor")
+      : path.join(fakeHome, ".config", "Cursor");
+  const gsDir = path.join(userBase, "User", "globalStorage");
+  await mkdir(gsDir, { recursive: true });
+  const now = Date.now();
+
+  const stateDb = new sqlite.DatabaseSync(path.join(gsDir, "state.vscdb"));
+  stateDb.exec(`
+    CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+    CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+    CREATE TABLE composerHeaders (
+      composerId TEXT PRIMARY KEY, workspaceId TEXT, createdAt INTEGER, lastUpdatedAt INTEGER,
+      isArchived INTEGER, isSubagent INTEGER, recency INTEGER, value TEXT
+    );
+  `);
+  stateDb.prepare("INSERT INTO composerHeaders VALUES ('comp-main', 'empty-window', ?, ?, 0, 0, ?, ?)").run(now, now, now, JSON.stringify({ composerId: "comp-main", name: "Main Composer" }));
+  stateDb.prepare("INSERT INTO cursorDiskKV VALUES ('composerData:comp-main', ?)").run(JSON.stringify({ composerId: "comp-main", name: "Main Composer", conversation: [{ type: 1, text: "hi" }] }));
+  stateDb.prepare("INSERT INTO composerHeaders VALUES ('comp-archived', 'empty-window', ?, ?, 1, 0, ?, ?)").run(now, now, now, JSON.stringify({ composerId: "comp-archived", name: "Old Archived" }));
+  stateDb.prepare("INSERT INTO cursorDiskKV VALUES ('composerData:comp-archived', ?)").run(JSON.stringify({ composerId: "comp-archived", name: "Old Archived", conversation: [{ type: 1, text: "old" }] }));
+  stateDb.prepare("INSERT INTO composerHeaders VALUES ('comp-orphan-sub', 'empty-window', ?, ?, 0, 1, ?, ?)").run(now, now, now, JSON.stringify({ composerId: "comp-orphan-sub", name: "Orphan Sub", isSubagent: true }));
+  stateDb.prepare("INSERT INTO cursorDiskKV VALUES ('composerData:comp-orphan-sub', ?)").run(JSON.stringify({ composerId: "comp-orphan-sub", name: "Orphan Sub", conversation: [{ type: 1, text: "sub" }] }));
+  stateDb.prepare("INSERT INTO composerHeaders VALUES ('comp-linked-sub', 'empty-window', ?, ?, 0, 1, ?, ?)").run(now, now, now, JSON.stringify({ composerId: "comp-linked-sub", name: "Linked Sub", isSubagent: true, parentComposerId: "comp-main" }));
+  stateDb.prepare("INSERT INTO cursorDiskKV VALUES ('composerData:comp-linked-sub', ?)").run(JSON.stringify({ composerId: "comp-linked-sub", name: "Linked Sub", conversation: [{ type: 1, text: "linked" }] }));
+  stateDb.close();
+
+  const searchDb = new sqlite.DatabaseSync(path.join(gsDir, "conversation-search.db"));
+  searchDb.exec("CREATE TABLE conversations (fts_rowid INTEGER PRIMARY KEY, source TEXT, scope TEXT, id TEXT, title TEXT, branches TEXT, updated_at INTEGER, is_archived INTEGER)");
+  searchDb.exec("CREATE TABLE conversation_fts_content (id INTEGER PRIMARY KEY, c0 TEXT, c1 TEXT, c2 TEXT)");
+  searchDb.prepare("INSERT INTO conversations VALUES (1, 'local', 's', 'comp-archived', 'Old Archived', '', ?, 0)").run(now);
+  searchDb.prepare("INSERT INTO conversation_fts_content VALUES (1, 'Old Archived', 'user:\nold', '')").run();
+  searchDb.prepare("INSERT INTO conversations VALUES (2, 'local', 's', 'comp-search-arch', 'Search Archived', '', ?, 1)").run(now);
+  searchDb.prepare("INSERT INTO conversation_fts_content VALUES (2, 'Search Archived', 'user:\nhidden', '')").run();
+  searchDb.close();
+
+  const testEnv = { ...process.env, APPDATA: fakeAppData, XDG_CONFIG_HOME: path.join(fakeHome, ".config") };
+  const scanned = scanCursorSessions(fakeHome, "", { env: testEnv });
+  assert.equal(scanned.length, 2, "must include comp-main and comp-linked-sub, block archived & orphan subagent leaks");
+  const linked = scanned.find((s) => s.sessionId === "comp-linked-sub");
+  assert.equal(linked?.isSubagent, true);
+  assert.equal(linked?.parentSessionId, "cursor:comp-main");
+
+  const ids = scanCursorSessionIds(fakeHome, 50, { env: testEnv });
+  assert.deepEqual(ids.map((x) => x.sessionId), ["comp-main"]);
 });

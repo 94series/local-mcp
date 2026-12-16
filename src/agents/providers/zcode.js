@@ -442,7 +442,7 @@ export function createZCodeAdapter({
 
       const desktopExe = typeof findBinOverride === "function" ? "" : findBundledAppExecutable("zcode", { home: effectiveHome, env: effectiveEnv });
       const sessionMeta = targetId ? lookupZCodeSessionMeta(effectiveHome, targetId) : null;
-      const effectiveCwd = sessionMeta?.workspacePath || cwd || "";
+      const effectiveCwd = resolveCwdPath(sessionMeta?.workspacePath || cwd || "") || sessionMeta?.workspacePath || cwd || "";
       const useAppServer = typeof spawnCliOverride !== "function" && supportsZCodeAppServer(bin);
       const cliRuntime = prepareZCodeCliRuntime({
         bin,
