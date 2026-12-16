@@ -63,6 +63,9 @@ function normalizeOpenCodeDirectory(directory, projectWorktree = "", rawPath = "
     if (!clean) continue;
     if (PLATFORM === "win32" && (clean === "/" || clean === "global")) continue;
     if (clean === "global") continue;
+    if (PLATFORM === "win32" && /^[a-zA-Z]:\//.test(clean)) {
+      return path.normalize(clean);
+    }
     return clean;
   }
   return "";
@@ -116,11 +119,35 @@ function findLocationForDbPath(homeDir, dbPath, env) {
   );
 }
 
+function readLegacySessionMeta(storageRoot, sessionId) {
+  const sessionRoot = storageRoot ? path.join(storageRoot, "session") : "";
+  if (!sessionRoot || !existsSync(sessionRoot)) return null;
+  try {
+    for (const proj of readdirSync(sessionRoot)) {
+      const candidate = path.join(sessionRoot, proj, `${sessionId}.json`);
+      if (!existsSync(candidate)) continue;
+      const parsed = parseJsonSafe(readFileSync(candidate, "utf8"));
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {}
+  return null;
+}
+
 function loadLegacyJsonSessionDetail(storageRoot, sessionId, existingMeta = null, { collabCtx = null } = {}) {
   const msgDir = path.join(storageRoot, "message", sessionId);
-  const cwd = existingMeta?.cwd || "";
-  const title = existingMeta?.title || `OpenCode ${sessionId.slice(0, 8)}`;
-  const mtimeMs = existingMeta?.mtimeMs || 0;
+  const legacySession = readLegacySessionMeta(storageRoot, sessionId);
+  const cwd = existingMeta?.cwd || normalizeOpenCodeDirectory(legacySession?.directory);
+  const title = summarizeTitle(
+    existingMeta?.title || legacySession?.title || "",
+    `OpenCode ${sessionId.slice(0, 8)}`
+  );
+  const parentId = String(
+    legacySession?.parentID ||
+      legacySession?.parentId ||
+      legacySession?.parent_id ||
+      String(existingMeta?.parentSessionId || "").replace(/^opencode:/i, "")
+  ).trim();
+  const mtimeMs = Number(legacySession?.time?.updated) || existingMeta?.mtimeMs || 0;
   let preview = "";
   let model = parseOpenCodeModelName(existingMeta?.usage?.model || "");
   let contextTokens = Number(existingMeta?.usage?.contextTokens || 0);
@@ -221,6 +248,9 @@ function loadLegacyJsonSessionDetail(storageRoot, sessionId, existingMeta = null
     sourceMtimeMs: mtimeMs,
     preview: preview || existingMeta?.preview || "",
     ...(usage ? { usage } : {}),
+    ...(parentId
+      ? { isSubagent: true, parentSessionId: `opencode:${parentId}`, parentEngine: "opencode" }
+      : {}),
     ...(parseWarnings > 0 ? { parseWarnings } : {}),
     canReply: false,
     canStop: false,
@@ -238,7 +268,7 @@ function queryDbSessionRow(db, sessionId) {
   try {
     return db
       .prepare(
-        `SELECT s.id, s.project_id, s.directory, s.path, s.title, s.model,
+        `SELECT s.id, s.project_id, s.parent_id, s.directory, s.path, s.title, s.model,
                 s.time_created, s.time_updated, s.tokens_input, s.tokens_cache_read,
                 p.worktree AS project_worktree
          FROM session s
@@ -251,7 +281,7 @@ function queryDbSessionRow(db, sessionId) {
     try {
       return db
         .prepare(
-          `SELECT id, project_id, directory, path, title, model,
+          `SELECT id, project_id, parent_id, directory, path, title, model,
                   time_created, time_updated, tokens_input, tokens_cache_read
            FROM session
            WHERE id = ?
@@ -259,7 +289,19 @@ function queryDbSessionRow(db, sessionId) {
         )
         .get(sessionId);
     } catch {
-      return null;
+      try {
+        return db
+          .prepare(
+            `SELECT id, project_id, directory, path, title, model,
+                    time_created, time_updated, tokens_input, tokens_cache_read
+             FROM session
+             WHERE id = ?
+             LIMIT 1`
+          )
+          .get(sessionId);
+      } catch {
+        return null;
+      }
     }
   }
 }
@@ -399,6 +441,9 @@ function loadSqliteSessionDetail(dbPath, location, sessionId, existingMeta = nul
 
     const hostId = existingMeta?.hostId || location?.hostId || "";
     const hostLabel = existingMeta?.hostLabel || location?.hostLabel || "";
+    const parentId = String(
+      sessionRow?.parent_id || String(existingMeta?.parentSessionId || "").replace(/^opencode:/i, "")
+    ).trim();
     const usage =
       model || contextTokens > 0
         ? { ...(model ? { model } : {}), ...(contextTokens > 0 ? { contextTokens } : {}) }
@@ -414,6 +459,9 @@ function loadSqliteSessionDetail(dbPath, location, sessionId, existingMeta = nul
       ...(cwd ? { projectName: path.basename(cwd) } : {}),
       ...(hostId ? { hostId } : {}),
       ...(hostLabel ? { hostLabel } : {}),
+      ...(parentId
+        ? { isSubagent: true, parentSessionId: `opencode:${parentId}`, parentEngine: "opencode" }
+        : {}),
       status: existingMeta?.status || "ready",
       updatedAt: mtimeMs ? new Date(mtimeMs).toISOString() : new Date().toISOString(),
       mtimeMs,
@@ -510,7 +558,7 @@ function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
     try {
       rows = db
         .prepare(
-          `SELECT s.id, s.project_id, s.directory, s.path, s.title, s.model,
+          `SELECT s.id, s.project_id, s.parent_id, s.directory, s.path, s.title, s.model,
                   s.time_created, s.time_updated, s.tokens_input, s.tokens_cache_read,
                   p.worktree AS project_worktree,
                   (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id) AS msg_count
@@ -522,16 +570,29 @@ function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
         )
         .all(limit);
     } catch {
-      rows = db
-        .prepare(
-          `SELECT id, project_id, directory, path, title, model,
-                  time_created, time_updated, tokens_input, tokens_cache_read
-           FROM session
-           WHERE time_archived IS NULL OR time_archived = 0
-           ORDER BY COALESCE(time_updated, time_created, 0) DESC
-           LIMIT ?`
-        )
-        .all(limit);
+      try {
+        rows = db
+          .prepare(
+            `SELECT id, project_id, parent_id, directory, path, title, model,
+                    time_created, time_updated, tokens_input, tokens_cache_read
+             FROM session
+             WHERE time_archived IS NULL OR time_archived = 0
+             ORDER BY COALESCE(time_updated, time_created, 0) DESC
+             LIMIT ?`
+          )
+          .all(limit);
+      } catch {
+        rows = db
+          .prepare(
+            `SELECT id, project_id, directory, path, title, model,
+                    time_created, time_updated, tokens_input, tokens_cache_read
+             FROM session
+             WHERE time_archived IS NULL OR time_archived = 0
+             ORDER BY COALESCE(time_updated, time_created, 0) DESC
+             LIMIT ?`
+          )
+          .all(limit);
+      }
     }
     const items = rows
       .map((row) => {
@@ -540,8 +601,10 @@ function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
         const mtimeMs = Number(row.time_updated) || Number(row.time_created) || dbMtimeMs || Date.now();
         const model = parseOpenCodeModelName(row.model);
         const contextTokens = Number(row.tokens_input || 0) + Number(row.tokens_cache_read || 0);
+        const parentId = String(row.parent_id || "").trim();
         return {
           sid,
+          parentId,
           kind: "sqlite",
           dbPath: loc.dbPath,
           storageRoot: loc.storageDir,
@@ -591,9 +654,12 @@ function scanLegacyJsonSessionsForLocation(loc) {
         try {
           const fst = statSync(full);
           const data = JSON.parse(readFileSync(full, "utf8"));
+          if (Number(data?.time?.archived) > 0) continue;
           const sid = String(data.id || f.replace(/\.json$/i, ""));
+          const parentId = String(data.parentID || data.parentId || data.parent_id || "").trim();
           items.push({
             sid,
+            parentId,
             kind: "json",
             dbPath: "",
             storageRoot,
@@ -674,6 +740,13 @@ export function scanOpenCodeSessions(homeDir, detailTargetId = "", { collabCtx =
         preview: "",
         canReply: false,
         canStop: false,
+        extra: item.parentId
+          ? {
+              isSubagent: true,
+              parentSessionId: `opencode:${item.parentId}`,
+              parentEngine: "opencode",
+            }
+          : undefined,
       });
       if (loc.hostId) base.hostId = loc.hostId;
       if (loc.hostLabel) base.hostLabel = loc.hostLabel;
@@ -713,6 +786,7 @@ export function scanOpenCodeSessionIds(homeDir, maxItems, { env = process.env } 
   }
 
   return Array.from(bySid.values())
+    .filter((item) => !item.parentId)
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, limit)
     .map((item) => ({

@@ -26,6 +26,17 @@ function isHiddenZCodeMessage(m) {
   );
 }
 
+function normalizeZCodeCwd(rawDir, idxMeta) {
+  let clean = String(rawDir || "").trim();
+  if (!clean || /[\\/]draft-[a-f0-9-]+$/i.test(clean)) {
+    clean = String(idxMeta?.cwd || clean).trim();
+  }
+  if (process.platform === "win32" && /^[a-zA-Z]:\//.test(clean)) {
+    clean = path.normalize(clean);
+  }
+  return clean;
+}
+
 function buildZCodeSessionRecord({
   row,
   idx = 0,
@@ -42,8 +53,8 @@ function buildZCodeSessionRecord({
   const sid = String(row.id || "").trim();
   const fullId = `zcode:${sid}`;
   const idxMeta = zcodeIdx.get(sid);
-  const rawDir = String(row.directory || "").trim();
-  const cwd = rawDir && !/[\\/]draft-[a-f0-9-]+$/i.test(rawDir) ? rawDir : idxMeta?.cwd || rawDir;
+  const cwd = normalizeZCodeCwd(row.directory, idxMeta);
+  const parentId = String(row.parent_id || "").trim();
   const updatedMs = Number(row.time_updated) || Number(row.time_created) || now;
 
   const base = withSummaryCache(`zcode:${dbPath}:${sid}`, updatedMs, needFull, () => {
@@ -176,7 +187,12 @@ function buildZCodeSessionRecord({
       canReply: false,
       canStop: false,
       timeline,
-      extra: zcodeTerminalDone ? { _logTerminalDone: true } : undefined,
+      extra: {
+        ...(zcodeTerminalDone ? { _logTerminalDone: true } : {}),
+        ...(parentId
+          ? { isSubagent: true, parentSessionId: `zcode:${parentId}`, parentEngine: "zcode" }
+          : {}),
+      },
     });
   });
 
@@ -200,7 +216,7 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot, col
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     const rows = db
       .prepare(
-        "SELECT id, directory, title, time_created, time_updated, last_outcome FROM session WHERE parent_id IS NULL AND time_deleted IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT ?"
+        "SELECT id, parent_id, directory, title, time_created, time_updated, last_outcome FROM session WHERE time_deleted IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT ?"
       )
       .all(MAX_SESSIONS_PER_ENGINE);
 
@@ -216,21 +232,23 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot, col
 
     const zcodeIdx = readZCodeProjectIndexMap(homeDir);
     const now = Date.now();
-    return rows.map((row, idx) =>
-      buildZCodeSessionRecord({
-        row,
-        idx,
-        needFull: detailTargetId === `zcode:${String(row.id || "").trim()}`,
-        dbPath,
-        previewStmt,
-        msgsStmt,
-        partsStmt,
-        zcodeIdx,
-        effectiveInboxRoot,
-        collabCtx,
-        now,
-      })
-    );
+    return rows
+      .filter((row) => !zcodeIdx.get(String(row.id || "").trim())?.hidden)
+      .map((row, idx) =>
+        buildZCodeSessionRecord({
+          row,
+          idx,
+          needFull: detailTargetId === `zcode:${String(row.id || "").trim()}`,
+          dbPath,
+          previewStmt,
+          msgsStmt,
+          partsStmt,
+          zcodeIdx,
+          effectiveInboxRoot,
+          collabCtx,
+          now,
+        })
+      );
   } catch (err) {
     console.error(`[ZCode] Failed to scan ${dbPath}:`, err instanceof Error ? err.message : String(err));
     return [];
@@ -250,7 +268,7 @@ export function loadZCodeSessionDetail(homeDir, sessionId, existingMeta = null, 
     try {
       db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
       const row = db
-        .prepare("SELECT id, directory, title, time_created, time_updated, last_outcome FROM session WHERE id = ?")
+        .prepare("SELECT id, parent_id, directory, title, time_created, time_updated, last_outcome FROM session WHERE id = ?")
         .get(cleanId);
       if (row) {
         const effectiveInboxRoot = inboxRoot !== undefined ? inboxRoot : path.join(homeDir, ".zcode", "mesh-inbox");
@@ -289,6 +307,7 @@ export function scanZCodeSessionIds(homeDir, maxItems) {
     let db = null;
     try {
       db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      const zcodeIdx = readZCodeProjectIndexMap(homeDir);
       const rows = db
         .prepare(
           "SELECT id, time_updated, time_created FROM session WHERE parent_id IS NULL AND time_deleted IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT ?"
@@ -296,7 +315,7 @@ export function scanZCodeSessionIds(homeDir, maxItems) {
         .all(maxItems);
       for (const row of rows) {
         const sid = String(row.id || "").trim();
-        if (!sid) continue;
+        if (!sid || zcodeIdx.get(sid)?.hidden) continue;
         const ts = Number(row.time_updated) || Number(row.time_created) || Date.now();
         out.push({ engine: "zcode", sessionId: sid, updatedAt: new Date(ts).toISOString() });
       }

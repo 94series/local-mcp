@@ -10,6 +10,7 @@ import {
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { ensureClaudeProjectRegistered } from "../projects.js";
+import { findClaudeSessionCwd } from "../../ui/sessions/claude.js";
 import {
   deliverEngineInboxMessage,
   listArmedEngineSessions,
@@ -171,6 +172,9 @@ export function createClaudeAdapter({
     supportsPush: true,
     async refreshProbe(opts) {
       await winState.refresh(opts);
+    },
+    resolveSessionCwd(sessionId) {
+      return findClaudeSessionCwd(effectiveHome, sessionId);
     },
     probe() {
       const binRes = resolveClaudeBin();
@@ -421,6 +425,10 @@ export function createClaudeAdapter({
 
       const bin = findBin();
       const cliAuthed = Boolean(bin && checkAuth(bin).loggedIn);
+      const effectiveCwd =
+        resolveCwdPath(cwd) ||
+        resolveCwdPath(targetId ? findClaudeSessionCwd(effectiveHome, targetId) : "") ||
+        cwd;
       if (foreground || !bin || !cliAuthed || !targetId) {
         await winState.refresh();
         if (winState.get().detected && (foreground || !bin || !cliAuthed || !targetId)) {
@@ -428,7 +436,7 @@ export function createClaudeAdapter({
             engine: "claude",
             message,
             title,
-            cwd,
+            cwd: effectiveCwd,
             mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
             cuaClient,
           });
@@ -446,6 +454,7 @@ export function createClaudeAdapter({
         allowCuaFallback: true,
       });
       if (guard.cuaResult) return guard.cuaResult;
+      if (effectiveCwd) ensureClaudeProjectRegistered(effectiveCwd, effectiveHome);
 
       const wantStreamRpc =
         profile === "rpc" ||
@@ -458,7 +467,7 @@ export function createClaudeAdapter({
           return await claudeRpc.runTurn({
             bin,
             prompt: message,
-            cwd,
+            cwd: effectiveCwd,
             sessionId: targetId,
             model,
             effort,
@@ -482,7 +491,7 @@ export function createClaudeAdapter({
         ? String(mode).trim()
         : "";
       if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
+      const child = runSpawnCli({ bin, args, cwd: effectiveCwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
         delivered: true,
         transport: "claude_cli",

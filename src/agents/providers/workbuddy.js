@@ -9,6 +9,7 @@ import {
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { findWorkBuddySessionCwd } from "../../ui/sessions/workbuddy.js";
 import {
   createBinResolver,
   findBundledAppExecutable,
@@ -68,6 +69,9 @@ export function createWorkBuddyAdapter({
     async refreshProbe(opts) {
       await winState.refresh(opts);
     },
+    resolveSessionCwd(sessionId) {
+      return findWorkBuddySessionCwd(effectiveHome, sessionId);
+    },
     probe() {
       const binRes = resolveWorkBuddyBin();
       const bin = binRes.path;
@@ -75,7 +79,9 @@ export function createWorkBuddyAdapter({
         typeof findBinOverride === "function"
           ? ""
           : findBundledAppExecutable("workbuddy", { home: effectiveHome, env: effectiveEnv });
-      const dataDir = path.join(effectiveHome, ".workbuddy");
+      const wbDataDir = path.join(effectiveHome, ".workbuddy");
+      const cbDataDir = path.join(effectiveHome, ".codebuddy");
+      const dataDir = existsSync(wbDataDir) ? wbDataDir : existsSync(cbDataDir) ? cbDataDir : "";
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const wbAuth = bin ? inspectWorkBuddyAuth({ home: effectiveHome, env: effectiveEnv }) : undefined;
@@ -110,7 +116,7 @@ export function createWorkBuddyAdapter({
           ? "WorkBuddy Desktop window open (CUA foreground push ready)"
           : "Open WorkBuddy window or install codebuddy CLI",
         executable: bin || desktopExe || "",
-        dataDir: existsSync(dataDir) ? dataDir : "",
+        dataDir,
         detail:
           transport === "cua_ui"
             ? "WorkBuddy Desktop window ready (CUA UI)"
@@ -182,6 +188,10 @@ export function createWorkBuddyAdapter({
     },
     async pushMessage({ targetId = "", message, title = "", cwd, model, deliveryMode = "auto", foreground = false, taskId, store }) {
       const bin = findBin();
+      const effectiveCwd =
+        resolveCwdPath(cwd) ||
+        resolveCwdPath(targetId ? findWorkBuddySessionCwd(effectiveHome, targetId) : "") ||
+        cwd;
       if (foreground || !bin || !targetId) {
         await winState.refresh();
         if (winState.get().detected && (foreground || !bin || !targetId)) {
@@ -189,7 +199,7 @@ export function createWorkBuddyAdapter({
             engine: "workbuddy",
             message,
             title,
-            cwd,
+            cwd: effectiveCwd,
             mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
             cuaClient,
           });
@@ -210,7 +220,7 @@ export function createWorkBuddyAdapter({
       const args = ["-p", "--resume", targetId, "--output-format", "stream-json"];
       if (model) args.push("--model", model);
       args.push(message);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodeBuddyLine });
+      const child = runSpawnCli({ bin, args, cwd: effectiveCwd, taskId, store, parseLine: parseCodeBuddyLine });
       return {
         delivered: true,
         transport: "codebuddy_cli",

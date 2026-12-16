@@ -3,6 +3,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 
 import {
   applyAvailabilityToProbe,
@@ -12,13 +13,18 @@ import {
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { isPidAlive, killProcessTree } from "../process-utils.js";
-import { findMatchingDshWorkspaceId } from "../projects.js";
+import {
+  ensureDshProjectRegistered,
+  findMatchingDshWorkspaceId,
+  normalizeProjectPathKey,
+} from "../projects.js";
 import {
   PLATFORM,
   createBinResolver,
   findBundledAppExecutable,
   findBundledDshCandidates,
   guardMacAppQuarantine,
+  resolveCwdPath,
 } from "./bin-resolve.js";
 import { appendTaskLogEvent } from "../task-log.js";
 import {
@@ -171,6 +177,37 @@ export function findDshSessionCanonicalId(targetId, dshHome, liveItems = []) {
     // Ignore filesystem scan errors.
   }
   return clean;
+}
+
+function resolveDshSessionCwd(sessionId, dshHome) {
+  const canonical = findDshSessionCanonicalId(sessionId, dshHome, []);
+  if (!canonical) return "";
+  const root = resolveDshHome(dshHome);
+  const cacheRoot = path.join(root, "storages", "session_projcache", "sessions");
+  for (const name of [`${canonical}.json`, `${String(sessionId || "").trim()}.json`]) {
+    if (!name || name === ".json") continue;
+    const cacheFile = path.join(cacheRoot, name);
+    if (!existsSync(cacheFile)) continue;
+    try {
+      const meta = JSON.parse(readFileSync(cacheFile, "utf8"));
+      const cwd = String(meta?.record?.identity?.cwd || "").trim();
+      if (cwd) return cwd.replace(/^\\\\\?\\/, "");
+    } catch {}
+  }
+  const sessRoot = path.join(root, "sessions");
+  if (!existsSync(sessRoot) || typeof zlib.zstdDecompressSync !== "function") return "";
+  try {
+    for (const wsSlug of readdirSync(sessRoot)) {
+      const zf = path.join(sessRoot, wsSlug, canonical, "session.v4.jsonl.zstd");
+      if (!existsSync(zf)) continue;
+      const raw = zlib.zstdDecompressSync(readFileSync(zf), { maxOutputLength: 8 * 1024 * 1024 }).toString("utf8");
+      const firstLine = raw.split(/\r?\n/, 1)[0];
+      if (!firstLine) continue;
+      const obj = JSON.parse(firstLine);
+      if (obj?.cwd) return String(obj.cwd).replace(/^\\\\\?\\/, "");
+    }
+  } catch {}
+  return "";
 }
 
 export async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8000 } = {}) {
@@ -385,7 +422,7 @@ export function createDshAdapter({
     if (Array.isArray(serverUrlsOverride)) {
       candidates.push(...serverUrlsOverride.filter(Boolean));
     } else {
-      const envUrl = String(process.env.DSH_WEB_URL || process.env.DSH_SERVER_URL || "").trim();
+      const envUrl = String(effectiveEnv.DSH_WEB_URL || effectiveEnv.DSH_SERVER_URL || "").trim();
       if (envUrl) candidates.push(envUrl);
       candidates.push(...discoverDshLoopbackUrls());
     }
@@ -416,6 +453,9 @@ export function createDshAdapter({
     supportsPush: true,
     async refreshProbe(opts) {
       await Promise.all([probeDshServer({ force: true }), winState.refresh(opts)]);
+    },
+    resolveSessionCwd(sessionId) {
+      return resolveDshSessionCwd(sessionId, resolvedDshHome);
     },
     probe() {
       const binRes = resolveDshBin();
@@ -502,7 +542,7 @@ export function createDshAdapter({
       return ws.workspaceId ? { ok: true, alreadyPresent: ws.alreadyPresent, updated: ws.updated, workspaceId: ws.workspaceId } : null;
     },
     async dispatch({ prompt, cwd, model = "", title = "", foreground = false, taskId, store }) {
-      const targetCwd = cwd ? path.resolve(cwd) : "";
+      const targetCwd = resolveCwdPath(cwd);
       const { model: cleanModel } = resolveEngineDispatchDefaults("dsh", {
         model,
         homeDir: effectiveHome,
@@ -565,6 +605,9 @@ export function createDshAdapter({
       }
       if (!bin) throw new Error("DSH CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "dsh", bin, checkQuarantine, allowCuaFallback: false });
+      if (targetCwd && typeof spawnCliOverride !== "function") {
+        ensureDshProjectRegistered(targetCwd, { homeDir: effectiveHome });
+      }
       const args = [
         "--profile",
         "headless",
@@ -607,7 +650,7 @@ export function createDshAdapter({
       return { supported: false, reason: "dsh_http_server_offline" };
     },
     async pushMessage({ targetId = "", message, title = "", cwd, model = "", deliveryMode = "auto", foreground = false, taskId, store }) {
-      const targetCwd = cwd ? path.resolve(cwd) : "";
+      const targetCwd = resolveCwdPath(cwd);
       const cleanModel = String(model || "").trim();
       const server = await probeDshServer();
       if (server) {
@@ -616,7 +659,15 @@ export function createDshAdapter({
           const liveItems = Array.isArray(listRes?.items) ? listRes.items : [];
           let sessionId = targetId ? findDshSessionCanonicalId(targetId, resolvedDshHome, liveItems) : "";
           if (!sessionId) {
-            const recent = liveItems.find((item) => item?.sessionId && !item?.blank) || liveItems[0];
+            const targetKey = targetCwd ? normalizeProjectPathKey(targetCwd) : "";
+            const recent = targetKey
+              ? liveItems.find(
+                  (item) =>
+                    item?.sessionId &&
+                    !item?.blank &&
+                    normalizeProjectPathKey(item?.cwd || item?.workspacePath || "") === targetKey
+                )
+              : liveItems.find((item) => item?.sessionId && !item?.blank) || liveItems[0];
             if (recent?.sessionId) {
               sessionId = String(recent.sessionId);
             } else {
@@ -751,6 +802,7 @@ export function createDshAdapter({
       });
       if (guard.cuaResult) return guard.cuaResult;
       const canonicalId = findDshSessionCanonicalId(targetId, resolvedDshHome, []);
+      const effectiveCwd = targetCwd || resolveCwdPath(resolveDshSessionCwd(canonicalId, resolvedDshHome)) || cwd;
       const args = [
         "--profile",
         "headless",
@@ -760,7 +812,7 @@ export function createDshAdapter({
         "--json",
         message,
       ];
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseDshLine });
+      const child = runSpawnCli({ bin, args, cwd: effectiveCwd, taskId, store, parseLine: parseDshLine });
       return {
         delivered: true,
         transport: "dsh_cli",

@@ -6,6 +6,7 @@ import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-ca
 import { ensureClaudeProjectRegistered } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
 import { createTaskDiskLogger } from "../task-log.js";
+import { resolveCwdPath } from "./bin-resolve.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
@@ -304,7 +305,7 @@ export function createClaudeStreamPool({
     taskId = "",
     store = null,
   } = {}) {
-    const cleanCwd = cwd ? path.resolve(cwd) : homeDir;
+    const cleanCwd = cwd ? resolveCwdPath(cwd) || path.resolve(cwd) : homeDir;
     if (cleanCwd) ensureClaudeProjectRegistered(cleanCwd, homeDir);
     const cleanSid = String(sessionId || "").trim();
     const defaults = cleanSid

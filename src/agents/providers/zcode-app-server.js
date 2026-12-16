@@ -1010,8 +1010,23 @@ export function syncZCodeTasksIndex({
       return { ok: true, action: "updated" };
     }
 
-    const effectiveWsPath = String(workspacePath || workspaceKey || homeDir).trim();
-    const effectiveWsKey = String(workspaceKey || effectiveWsPath).trim();
+    const rawWsPath = String(workspacePath || workspaceKey || homeDir).trim();
+    let effectiveWsPath = rawWsPath;
+    try {
+      effectiveWsPath = existsSync(rawWsPath)
+        ? realpathSync.native?.(rawWsPath) || realpathSync(rawWsPath)
+        : path.resolve(rawWsPath);
+    } catch {
+      effectiveWsPath = path.resolve(rawWsPath);
+    }
+    let effectiveWsKey = String(workspaceKey || effectiveWsPath).trim();
+    if (workspaceKey) {
+      try {
+        if (existsSync(workspaceKey)) {
+          effectiveWsKey = realpathSync.native?.(workspaceKey) || realpathSync(workspaceKey);
+        }
+      } catch {}
+    }
     const effectiveTitle = summarizeTaskTitle(title, prompt);
     const effectiveMode = String(mode || "build").trim() || "build";
 
@@ -1033,15 +1048,34 @@ export function syncZCodeTasksIndex({
         }
       }
       if (!projectId && PLATFORM === "win32") {
-        const normSet = new Set(wsCandidates.map((c) => c.toLowerCase()));
+        const normSet = new Set(wsCandidates.map((c) => c.replace(/[\\/]+$/, "").toLowerCase()));
         const rows = db.prepare("SELECT project_id, root_path FROM project_roots").all();
         for (const r of rows) {
           const rp = String(r?.root_path || "").trim();
           if (!rp) continue;
           const nativeRp = existsSync(rp) ? realpathSync.native?.(rp) || rp : rp;
-          if (normSet.has(rp.toLowerCase()) || normSet.has(nativeRp.toLowerCase())) {
+          if (
+            normSet.has(rp.replace(/[\\/]+$/, "").toLowerCase()) ||
+            normSet.has(nativeRp.replace(/[\\/]+$/, "").toLowerCase())
+          ) {
             projectId = String(r.project_id);
+            effectiveWsPath = nativeRp;
+            if (!workspaceKey) effectiveWsKey = nativeRp;
             break;
+          }
+        }
+        if (!workspaceKey) {
+          const existingWsRows = db
+            .prepare("SELECT DISTINCT workspace_key, workspace_path FROM tasks WHERE deleted = 0 LIMIT 200")
+            .all();
+          for (const wr of existingWsRows) {
+            const wk = String(wr?.workspace_key || "").trim();
+            const wp = String(wr?.workspace_path || "").trim();
+            if (wp && normSet.has(wp.replace(/[\\/]+$/, "").toLowerCase()) && wk) {
+              effectiveWsKey = wk;
+              effectiveWsPath = wp;
+              break;
+            }
           }
         }
       }
