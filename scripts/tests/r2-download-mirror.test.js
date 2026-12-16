@@ -328,12 +328,13 @@ test("DesktopRuntimeManager falls back from failed mirror to GitHub with seamles
   const splitAt = 24 * 1024;
   const seenHeaders = [];
 
+  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.9-mac-arm64.zip" : "LocalMCP-9.9.9-win-x64.msi";
   const mirrorServer = http.createServer((req, res) => {
     if (req.method === "HEAD") {
       res.writeHead(200, { "content-length": String(payload.length), etag: '"r2-etag-1"' });
       return res.end();
     }
-    if (req.url === "/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi") {
+    if (req.url === `/releases/download/v9.9.9/${assetName}`) {
       // Stream partial bytes then abruptly sever connection so client must fail over to fallback origin
       res.writeHead(200, {
         "content-type": "application/octet-stream",
@@ -358,9 +359,9 @@ test("DesktopRuntimeManager falls back from failed mirror to GitHub with seamles
     }
     if (req.url === "/releases/download/v9.9.9/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      return res.end(`${sha}  LocalMCP-9.9.9-win-x64.msi\n`);
+      return res.end(`${sha}  ${assetName}\n`);
     }
-    if (req.url === "/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi") {
+    if (req.url === `/releases/download/v9.9.9/${assetName}`) {
       seenHeaders.push({ range: req.headers.range || "", ifRange: req.headers["if-range"] || "" });
       const m = /^bytes=(\d+)-$/.exec(String(req.headers.range || ""));
       if (m) {
@@ -394,8 +395,8 @@ test("DesktopRuntimeManager falls back from failed mirror to GitHub with seamles
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  const mirrorUrl = `http://127.0.0.1:${mirrorServer.address().port}/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi`;
-  const fallbackUrl = `http://127.0.0.1:${fallbackServer.address().port}/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi`;
+  const mirrorUrl = `http://127.0.0.1:${mirrorServer.address().port}/releases/download/v9.9.9/${assetName}`;
+  const fallbackUrl = `http://127.0.0.1:${fallbackServer.address().port}/releases/download/v9.9.9/${assetName}`;
   const fallbackSumsUrl = `http://127.0.0.1:${fallbackServer.address().port}/releases/download/v9.9.9/SHA256SUMS.txt`;
 
   const manager = new RuntimeManager(REPO_ROOT, {
@@ -591,10 +592,11 @@ test("rankReleaseDownloadCandidates and RuntimeManager automatically pick the fa
     res.end(payload);
   });
 
+  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.10-mac-arm64.zip" : "LocalMCP-9.9.10-win-x64.msi";
   const fastServer = http.createServer((req, res) => {
     if (req.url === "/releases/download/v9.9.10/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      return res.end(`${sha}  LocalMCP-9.9.10-win-x64.msi\n`);
+      return res.end(`${sha}  ${assetName}\n`);
     }
     if (req.method === "HEAD") {
       res.writeHead(200, { "content-length": String(payload.length) });
@@ -616,8 +618,8 @@ test("rankReleaseDownloadCandidates and RuntimeManager automatically pick the fa
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  const slowUrl = `http://127.0.0.1:${slowServer.address().port}/releases/download/v9.9.10/LocalMCP-9.9.10-win-x64.msi`;
-  const fastUrl = `http://127.0.0.1:${fastServer.address().port}/releases/download/v9.9.10/LocalMCP-9.9.10-win-x64.msi`;
+  const slowUrl = `http://127.0.0.1:${slowServer.address().port}/releases/download/v9.9.10/${assetName}`;
+  const fastUrl = `http://127.0.0.1:${fastServer.address().port}/releases/download/v9.9.10/${assetName}`;
   const sumsUrl = `http://127.0.0.1:${fastServer.address().port}/releases/download/v9.9.10/SHA256SUMS.txt`;
 
   const ranked = await rankReleaseDownloadCandidates([slowUrl, fastUrl], { timeoutMs: 2000, graceMs: 120 });
@@ -687,6 +689,7 @@ test("RuntimeManager fails over from throttled slow-drip source to fast fallback
     });
   });
 
+  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.11-mac-arm64.zip" : "LocalMCP-9.9.11-win-x64.msi";
   const fastFallbackServer = http.createServer((req, res) => {
     if (req.method === "HEAD") {
       setTimeout(() => {
@@ -697,7 +700,7 @@ test("RuntimeManager fails over from throttled slow-drip source to fast fallback
     }
     if (req.url === "/releases/download/v9.9.11/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      return res.end(`${sha}  LocalMCP-9.9.11-win-x64.msi\n`);
+      return res.end(`${sha}  ${assetName}\n`);
     }
     fastRangeSeen = String(req.headers.range || "");
     const m = /^bytes=(\d+)-$/.exec(fastRangeSeen);
@@ -727,8 +730,8 @@ test("RuntimeManager fails over from throttled slow-drip source to fast fallback
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  const throttledUrl = `http://127.0.0.1:${throttledServer.address().port}/releases/download/v9.9.11/LocalMCP-9.9.11-win-x64.msi`;
-  const fastUrl = `http://127.0.0.1:${fastFallbackServer.address().port}/releases/download/v9.9.11/LocalMCP-9.9.11-win-x64.msi`;
+  const throttledUrl = `http://127.0.0.1:${throttledServer.address().port}/releases/download/v9.9.11/${assetName}`;
+  const fastUrl = `http://127.0.0.1:${fastFallbackServer.address().port}/releases/download/v9.9.11/${assetName}`;
   const sumsUrl = `http://127.0.0.1:${fastFallbackServer.address().port}/releases/download/v9.9.11/SHA256SUMS.txt`;
 
   const manager = new RuntimeManager(REPO_ROOT, {

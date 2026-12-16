@@ -1961,7 +1961,7 @@ test("Codex adapter handles minimal threads schema cleanly and refreshProbe avoi
   } else {
     const { chmodSync } = await import("node:fs");
     const shPath = path.join(pathDir, "codex");
-    await writeFile(shPath, `#!/usr/bin/env sh\nexec "${process.execPath}" "${probeJs}" "$@"\n`, "utf8");
+    await writeFile(shPath, `#!/bin/sh\nexec "${process.execPath}" "${probeJs}" "$@"\n`, "utf8");
     chmodSync(shPath, 0o755);
   }
   const codex = createCodexAdapter({
