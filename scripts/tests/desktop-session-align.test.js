@@ -6,9 +6,10 @@ import test from "node:test";
 
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { buildSessionCollaborationContext } from "../../src/ui/collab-nodes.js";
-import { paginateSessionsIndex } from "../../src/ui/session-index.js";
+import { buildFastDshIndexEntries, paginateSessionsIndex } from "../../src/ui/session-index.js";
 import { createSessionController } from "../../src/ui/sessions.js";
 import { parseAntigravityEntries, scanAntigravitySessions } from "../../src/ui/sessions/antigravity.js";
+import { loadFullParsedDetailByEngine } from "../../src/ui/sessions/controller-helpers.js";
 import { clearSummaryCache, TURNS_PARSER_VERSION } from "../../src/ui/sessions/io-cache.js";
 import { openUiDb } from "../../src/ui/ui-db.js";
 
@@ -393,4 +394,77 @@ test("Dirty ui-cache.sqlite auto-heals mislabeled top-level cycles/orphans on up
   } finally {
     db.close();
   }
+});
+
+test("controller-helpers routes workbuddy detail loading and buildFastDshIndexEntries filters archived & marks subagents", (t) => {
+  const tmpRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "lmcp-shared-align-")));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }));
+
+  // 1. WorkBuddy JSONL detail routing via loadFullParsedDetailByEngine
+  const wbProjDir = path.join(tmpRoot, ".codebuddy", "projects", "demo-proj");
+  mkdirSync(wbProjDir, { recursive: true });
+  const wbSid = "wb-jsonl-route-1";
+  const wbFile = path.join(wbProjDir, `${wbSid}.jsonl`);
+  writeFileSync(
+    wbFile,
+    [
+      JSON.stringify({ type: "session_meta", cwd: path.join(tmpRoot, "repo") }),
+      JSON.stringify({ type: "message", role: "user", content: [{ type: "input_text", text: "Check CodeBuddy detail route" }] }),
+      JSON.stringify({ type: "message", role: "assistant", content: [{ type: "output_text", text: "Routed to WorkBuddy parser." }] }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const wbDetail = loadFullParsedDetailByEngine(tmpRoot, "workbuddy", wbSid, { sourcePath: wbFile });
+  assert.ok(wbDetail, "loadFullParsedDetailByEngine should load workbuddy JSONL detail");
+  assert.equal(wbDetail.timeline?.length, 2);
+
+  // 2. DSH fast index filters workspace.json global.archivedSessionIds & reads projcache subagent identity
+  const dshRoot = path.join(tmpRoot, ".dsh");
+  const dshWsDir = path.join(dshRoot, "sessions", "ws1");
+  const dshStorages = path.join(dshRoot, "storages");
+  const dshCacheDir = path.join(dshStorages, "session_projcache", "sessions");
+  mkdirSync(dshCacheDir, { recursive: true });
+
+  const sArch = "session-11111111-1111-4111-8111-111111111111";
+  const sSub = "session-22222222-2222-4222-8222-222222222222";
+  const sTop = "session-33333333-3333-4333-8333-333333333333";
+  for (const sid of [sArch, sSub, sTop]) {
+    const dir = path.join(dshWsDir, sid);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "session.v4.jsonl.zstd"), Buffer.from("stub"));
+  }
+  writeFileSync(
+    path.join(dshStorages, "workspace.json"),
+    JSON.stringify({ global: { archivedSessionIds: [sArch] } }),
+    "utf8"
+  );
+  writeFileSync(
+    path.join(dshCacheDir, `${sSub}.json`),
+    JSON.stringify({
+      record: {
+        identity: { cwd: path.join(tmpRoot, "repo") },
+        rows: { subagent: { ver: 2, seq: 1, val: { identity: { label: "DSH Delegated Subtask" } } } },
+      },
+    }),
+    "utf8"
+  );
+  writeFileSync(
+    path.join(dshCacheDir, `${sTop}.json`),
+    JSON.stringify({
+      record: {
+        identity: { cwd: path.join(tmpRoot, "repo") },
+        rows: { title: { ver: 1, seq: 1, val: { title: "DSH Top Session" } } },
+      },
+    }),
+    "utf8"
+  );
+
+  const fastEntries = buildFastDshIndexEntries(tmpRoot, { force: true });
+  assert.equal(fastEntries.some((x) => x.sessionId === sArch), false);
+  const subEntry = fastEntries.find((x) => x.sessionId === sSub);
+  assert.equal(subEntry?.isSubagent, true);
+  assert.equal(subEntry?.title, "DSH Delegated Subtask");
+  const topEntry = fastEntries.find((x) => x.sessionId === sTop);
+  assert.equal(Boolean(topEntry?.isSubagent), false);
+  assert.equal(topEntry?.title, "DSH Top Session");
 });

@@ -258,13 +258,17 @@ function readDshProjCacheFile(cacheFile) {
     const pendingQuestions = Array.isArray(rows?.userQuestions?.val?.pending)
       ? rows.userQuestions.val.pending.length > 0
       : Boolean(rows?.userQuestions?.val?.hasPending);
+    const subagentIdentity = rows?.subagent?.val?.identity || null;
+    const isSubagent = Boolean(subagentIdentity);
+    const effTitle = title || summarizeQuickTitle(subagentIdentity?.label || "", "");
 
     const summary = {
       cwd,
       openTurn,
-      title,
+      title: effTitle,
       preview,
       waiting: pendingApproval || pendingQuestions,
+      isSubagent,
       hasCache: true,
     };
     if (dshProjCacheMemo.size > 2500) dshProjCacheMemo.clear();
@@ -337,6 +341,22 @@ export function buildFastDshIndexEntries(homeDir, { limit = 800, eagerCacheLimit
     dshIndexCache.set(homeDir, { at: now, limit, entries: [] });
     return [];
   }
+  const archivedIds = new Set();
+  const wsPath = path.join(homeDir, ".dsh", "storages", "workspace.json");
+  if (existsSync(wsPath)) {
+    try {
+      const wsData = JSON.parse(readFileSync(wsPath, "utf8"));
+      if (Array.isArray(wsData?.global?.archivedSessionIds)) {
+        for (const aid of wsData.global.archivedSessionIds) {
+          const cleanAid = String(aid || "").trim();
+          if (cleanAid) archivedIds.add(cleanAid);
+        }
+      }
+    } catch {}
+  }
+  const activeCandidates = archivedIds.size > 0
+    ? candidates.filter((c) => !archivedIds.has(c.sessionId))
+    : candidates;
   const cacheRoot = path.join(homeDir, ".dsh", "storages", "session_projcache", "sessions");
   let cacheFilesSet = null;
   if (existsSync(cacheRoot)) {
@@ -345,7 +365,7 @@ export function buildFastDshIndexEntries(homeDir, { limit = 800, eagerCacheLimit
     } catch {}
   }
 
-  const entries = candidates.map((c, idx) => {
+  const entries = activeCandidates.map((c, idx) => {
     const cacheName = cacheFilesSet?.has(`${c.sessionId}.json`)
       ? `${c.sessionId}.json`
       : cacheFilesSet?.has(`${c.dirName}.json`)
@@ -382,6 +402,7 @@ export function buildFastDshIndexEntries(homeDir, { limit = 800, eagerCacheLimit
       updatedAt: new Date(c.mtimeMs).toISOString(),
       mtimeMs: c.mtimeMs,
       preview: meta.preview || "",
+      ...(meta.isSubagent ? { isSubagent: true } : {}),
       canReply: false,
       canStop: status === "running",
       _dshMeta: {
@@ -409,6 +430,7 @@ export function buildFastDshIndexEntries(homeDir, { limit = 800, eagerCacheLimit
           if (summary.cwd) entry.projectName = path.basename(summary.cwd);
           if (summary.title) entry.title = summary.title;
           if (summary.preview) entry.preview = summary.preview;
+          if (summary.isSubagent) entry.isSubagent = true;
           entry._dshMeta.hydrated = true;
         }
       }

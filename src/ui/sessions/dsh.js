@@ -367,7 +367,8 @@ export function scanDshSessions(homeDir, detailTargetId = "", { collabCtx = null
     if (archivedIds.has(entry.sessionId)) continue;
     const needFull = detailTargetId === entry.id;
     const missingCache = !entry._dshMeta?.hasCache;
-    if (needFull || (missingCache && idx < 16)) {
+    const needSubagentParent = Boolean(entry.isSubagent && !entry.parentSessionId);
+    if (needFull || needSubagentParent || (missingCache && idx < 16)) {
       const parsed = parseSingleDshZstd(
         homeDir,
         {

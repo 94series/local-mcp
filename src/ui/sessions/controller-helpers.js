@@ -31,6 +31,7 @@ import { loadHermesSessionDetail } from "./hermes.js";
 import { MAX_SESSIONS_PER_ENGINE, normalizeToolStep } from "./io-cache.js";
 import { loadOpenClawSessionDetail } from "./openclaw.js";
 import { loadOpenCodeSessionDetail } from "./opencode.js";
+import { loadWorkBuddySessionDetail } from "./workbuddy.js";
 import { loadZCodeSessionDetail } from "./zcode.js";
 
 import { isFallbackSessionTitle } from "../ui-db.js";
@@ -838,6 +839,7 @@ export function loadFullParsedDetailByEngine(
   if (engine === "claude") return loadClaudeSessionDetail(homeDir, sid, existing, { collabCtx, tailOnly, tailLimit, allowIncremental });
   if (engine === "opencode") return loadOpenCodeSessionDetail(homeDir, sid, existing, { collabCtx, env });
   if (engine === "zcode") return loadZCodeSessionDetail(homeDir, sid, existing, { collabCtx });
+  if (engine === "workbuddy") return loadWorkBuddySessionDetail(homeDir, sid, existing, { collabCtx });
   if (engine === "cursor") return loadCursorSessionDetail(homeDir, sid, existing, { collabCtx, env });
   if (engine === "gemini") return loadGeminiSessionDetail(homeDir, sid, existing);
   if (engine === "accio") return loadAccioSessionDetail(homeDir, sid, existing);
