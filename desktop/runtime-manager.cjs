@@ -1361,6 +1361,9 @@ class RuntimeManager extends EventEmitter {
     }
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(bundledDir, "package.json"), "utf8"));
+      if (!electronVer && pkg?.localmcpRuntime?.electronVersion) {
+        electronVer = String(pkg.localmcpRuntime.electronVersion).replace(/^[^\d]*/, "");
+      }
       if (!electronVer && pkg?.devDependencies?.electron) {
         electronVer = String(pkg.devDependencies.electron).replace(/^[^\d]*/, "");
       }

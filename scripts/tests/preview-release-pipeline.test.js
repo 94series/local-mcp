@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -46,11 +47,53 @@ test("buildBundledPackageManifest honors versionOverride without mutating reposi
   const repoPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   const { prodPkg } = buildBundledPackageManifest({
     rootDir: REPO_ROOT,
+    electronVersion: "45.6.0",
     versionOverride: "0.3.0-preview.99",
   });
   assert.equal(prodPkg.version, "0.3.0-preview.99");
+  assert.equal(prodPkg.localmcpRuntime.electronVersion, "45.6.0");
+  assert.equal(prodPkg.localmcpRuntime.electronMajor, "45");
   const repoPkgAfter = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   assert.equal(repoPkgAfter.version, repoPkg.version);
+});
+
+test("buildBundledPackageManifest fails closed without installed electron and rejects range versions", () => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "localmcp-electron-version-"));
+  try {
+    writeFileSync(
+      path.join(tmpRoot, "package.json"),
+      JSON.stringify({
+        name: "local-mcp",
+        version: "0.2.11",
+        license: "Apache-2.0",
+        dependencies: { dotenv: "^16.5.0" },
+        devDependencies: { electron: "^45.5.0" },
+      }),
+      "utf8"
+    );
+    assert.throws(
+      () => buildBundledPackageManifest({ rootDir: tmpRoot }),
+      /Cannot resolve exact packaged Electron version/
+    );
+    assert.throws(
+      () => buildBundledPackageManifest({ rootDir: tmpRoot, electronVersion: "^45.5.0" }),
+      /Invalid exact Electron version/
+    );
+    const explicit = buildBundledPackageManifest({ rootDir: tmpRoot, electronVersion: "45.6.1" });
+    assert.equal(explicit.electronVersion, "45.6.1");
+    assert.equal(explicit.prodPkg.localmcpRuntime.electronVersion, "45.6.1");
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("version.json downloads expose app-delta and manifest URLs alongside full releases", () => {
+  const repoPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  const vj = JSON.parse(readFileSync(path.join(REPO_ROOT, "version.json"), "utf8"));
+  const ver = String(repoPkg.version || "").trim();
+  const base = `https://github.com/ssesweb/local-mcp/releases/download/v${ver}`;
+  assert.equal(vj.downloads.appDeltaZip, `${base}/LocalMCP-${ver}-app.zip`);
+  assert.equal(vj.downloads.appManifest, `${base}/LocalMCP-app-manifest.json`);
 });
 
 test("scripts/pack-npm.js applies LOCALMCP_BUILD_VERSION only in temporary CLI package directory", () => {
@@ -114,6 +157,14 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(previewWf, /needs\.prepare\.outputs\.run_npm\s*==\s*'true'/);
   assert.match(previewWf, /always\(\) && inputs\.dry_run != true && needs\.prepare\.result == 'success'/);
   assert.match(previewWf, /platformVersions/);
+  assert.match(previewWf, /node scripts\/pack-app-delta\.mjs --app-dir/);
+  assert.match(previewWf, /LocalMCP-\$\{PREVIEW_VERSION\}-app\.zip/);
+  assert.match(previewWf, /LocalMCP-app-manifest\.json/);
+  assert.match(previewWf, /archiveDownloads\.appDeltaZip/);
+  assert.match(previewWf, /archiveDownloads\.appManifest/);
+  assert.match(previewWf, /appDeltaZip: `\$\{dl\}\/LocalMCP-\$\{pv\}-app\.zip`/);
+  assert.match(previewWf, /appManifest: `\$\{dl\}\/LocalMCP-app-manifest\.json`/);
+  assert.match(previewWf, /map\.delete\(`LocalMCP-\$\{process\.env\.PREVIEW_VERSION\}-app\.zip`\)/);
 
   assert.match(releaseWf, /branches:\s*\n\s*-\s*preview/);
   assert.match(releaseWf, /!\(startsWith\(github\.ref, 'refs\/tags\/v'\) && contains\(github\.ref_name, '-'\)\)/);

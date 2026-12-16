@@ -9,6 +9,7 @@ const {
   ensureCloudflaredBinary,
   ensureCuaDriverBinaries,
   ensureReleaseTsfunnelBinary,
+  installReproducibleProdDependencies,
 } = require("./release-bins.cjs");
 const { createMacDmgBackgroundPng, createMacDmgInstallHelperHtml } = require("./dmg-guide-gen.cjs");
 
@@ -117,12 +118,8 @@ async function main() {
       }
     }
 
-    console.log("[mac-release] Installing minimal production dependencies...");
-    execSync("npm install --omit=dev --ignore-scripts --no-audit --no-fund", {
-      cwd: stageDir,
-      stdio: "inherit",
-      windowsHide: true,
-    });
+    console.log("[mac-release] Installing minimal production dependencies via npm ci...");
+    installReproducibleProdDependencies({ rootDir: ROOT_DIR, destDir: stageDir });
     const pruned = pruneNodeModules(path.join(stageDir, "node_modules"));
     console.log(`[mac-release] Pruned ${pruned.removedFiles} non-runtime files and ${pruned.removedDirs} dirs from node_modules.`);
 

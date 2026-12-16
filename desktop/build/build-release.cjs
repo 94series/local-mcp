@@ -13,6 +13,7 @@ const {
   ensureCuaDriverBinaries,
   ensureEverythingBinary,
   ensureReleaseTsfunnelBinary,
+  installReproducibleProdDependencies,
   resolveWindowsOpenSsh,
 } = require("./release-bins.cjs");
 
@@ -489,12 +490,8 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
   });
   fs.cpSync(path.join(ROOT_DIR, "src"), path.join(appResDir, "src"), { recursive: true });
 
-  console.log(`[release] Installing minimal production dependencies into ${appResDir}...`);
-  execSync("npm install --omit=dev --prefer-offline --ignore-scripts --no-audit --no-fund", {
-    cwd: appResDir,
-    stdio: "inherit",
-    windowsHide: true,
-  });
+  console.log(`[release] Installing minimal production dependencies into ${appResDir} via npm ci...`);
+  installReproducibleProdDependencies({ rootDir: ROOT_DIR, destDir: appResDir });
   const pruned = pruneNodeModules(path.join(appResDir, "node_modules"));
   console.log(`[release] Pruned ${pruned.removedFiles} non-runtime files and ${pruned.removedDirs} dirs from node_modules.`);
 

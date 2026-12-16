@@ -2493,13 +2493,119 @@ test("10x Windows O(1) swap, App-Layer ABI delta, pre-staging, and foreground vs
     assert.equal(prepHot.updateMode, "hot");
     assert.ok(prepHot.stagedAppDirPath);
 
-    servedAbi = "abi-e99-b4-mismatched";
+    servedAbi = "abi-e99-b5-mismatched";
     const fullCheck = await deltaMgr.checkForUpdates({ silent: true });
     assert.equal(fullCheck.updateMode, "full");
     assert.equal(fullCheck.expectedBytes, fullPayload.length);
   } finally {
     await deltaMgr.dispose();
   }
+});
+
+test("computeRuntimeAbi b5 hashes exact Electron version and bin versions while ignoring direct dependency versions", () => {
+  const binsA = { cloudflared: "2026.11.2", everything: "1.4.1.1032" };
+  const binsB = { cloudflared: "2026.11.2", everything: "1.4.2.1000" };
+  const basePkg = { dependencies: { dotenv: "^16.5.0", zod: "^3.25.76" } };
+  const changedDepsPkg = { dependencies: { dotenv: "^17.0.0", zod: "^4.0.0" } };
+  const abi = hotUpdater.computeRuntimeAbi(basePkg, "45.6.0", binsA);
+  assert.match(abi, /^abi-e45-b5-[0-9a-f]{16}$/);
+  assert.equal(hotUpdater.computeRuntimeAbi(changedDepsPkg, "45.6.0", binsA), abi);
+  const patchBumped = hotUpdater.computeRuntimeAbi(basePkg, "45.6.1", binsA);
+  assert.match(patchBumped, /^abi-e45-b5-[0-9a-f]{16}$/);
+  assert.notEqual(patchBumped, abi);
+  const majorBumped = hotUpdater.computeRuntimeAbi(basePkg, "46.0.0", binsA);
+  assert.match(majorBumped, /^abi-e46-b5-/);
+  assert.notEqual(majorBumped, abi);
+  const binsBumped = hotUpdater.computeRuntimeAbi(basePkg, "45.6.0", binsB);
+  assert.notEqual(binsBumped, abi);
+});
+
+test("preview version.json with appDeltaZip + appManifest probes updateMode=hot without GitHub Release API", async (t) => {
+  const dir = await temporary(t);
+  const zipPayload = buildRawTestZipBuffer([
+    { name: "package.json", data: JSON.stringify({ name: "local-mcp", version: "99.4.0-beta.1" }) },
+    { name: "desktop/main.cjs", data: "// main" },
+    { name: "desktop/hot-updater.cjs", data: "// hu" },
+    { name: "src/server.js", data: "// srv" },
+  ]);
+  const deltaSha = createHash("sha256").update(zipPayload).digest("hex");
+  const fullPayload = Buffer.from("MZ" + "p".repeat(512));
+  const fullSha = createHash("sha256").update(fullPayload).digest("hex");
+  const previewVer = "99.4.0-beta.1";
+  let servedAbi = "";
+  let srvOrigin = "";
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/preview-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          channel: "preview",
+          version: previewVer,
+          archiveTag: `v${previewVer}`,
+          platformVersions: { win: previewVer, mac: previewVer, android: previewVer, npm: previewVer },
+          notes: ["Preview app-layer delta release"],
+          releasePage: `${srvOrigin}/releases/tag/preview`,
+          downloads: {
+            winPortable: `${srvOrigin}/LocalMCP-preview-win-x64-portable.zip`,
+            winSetup: `${srvOrigin}/LocalMCP-preview-win-x64.msi`,
+            macZip: `${srvOrigin}/LocalMCP-preview-mac-arm64.zip`,
+            appDeltaZip: `${srvOrigin}/LocalMCP-${previewVer}-app.zip`,
+            appManifest: `${srvOrigin}/LocalMCP-app-manifest.json`,
+            checksums: `${srvOrigin}/SHA256SUMS-preview.txt`,
+          },
+        })
+      );
+    }
+    if (req.url === "/LocalMCP-app-manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          version: previewVer,
+          runtimeAbi: servedAbi,
+          sha256: deltaSha,
+          size: zipPayload.length,
+        })
+      );
+    }
+    if (req.url === "/SHA256SUMS-preview.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      return res.end(
+        `${deltaSha}  LocalMCP-${previewVer}-app.zip\n${fullSha}  LocalMCP-preview-win-x64-portable.zip\n`
+      );
+    }
+    if (req.url === `/LocalMCP-${previewVer}-app.zip`) {
+      if (req.method === "HEAD") return res.writeHead(200, { "content-length": String(zipPayload.length) }).end();
+      return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(zipPayload.length) }).end(zipPayload);
+    }
+    if (req.url && req.url.startsWith("/LocalMCP-")) {
+      if (req.method === "HEAD") return res.writeHead(200, { "content-length": String(fullPayload.length) }).end();
+      return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fullPayload.length) }).end(fullPayload);
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+  srvOrigin = `http://127.0.0.1:${srv.address().port}`;
+
+  const mgr = new RuntimeManager(root, {
+    dataDir: path.join(dir, "preview-delta-rt"),
+    isBundled: true,
+    mode: "installed",
+    allowLoopbackPatchForTests: true,
+    updateSources: [`${srvOrigin}/preview-version.json`],
+    previewUpdateSources: [`${srvOrigin}/preview-version.json`],
+  });
+  t.after(() => mgr.dispose());
+  mgr.saveSettings({ updateChannel: "preview" });
+  servedAbi = mgr.getRuntimeAbi();
+
+  const check = await mgr.checkForUpdates({ force: true, silent: true });
+  assert.equal(check.hasUpdate, true);
+  assert.equal(check.latestVersion, previewVer);
+  assert.equal(check.updateMode, "hot");
+  assert.equal(check.expectedBytes, zipPayload.length);
+  assert.equal(check.appDeltaUrl, `${srvOrigin}/LocalMCP-${previewVer}-app.zip`);
+  assert.equal(check.appManifestUrl, `${srvOrigin}/LocalMCP-app-manifest.json`);
 });
 
 test("one-shot post-update backfill digest and zero-nag 7-day ambient pulse", async (t) => {

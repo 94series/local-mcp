@@ -88,13 +88,15 @@ function readPackagedBinVersions(pkg = null, appDir = "") {
   return null;
 }
 
+// b5 ABI semantics: app-delta archives always ship node_modules, so direct dependency versions do
+// not affect the runtime ABI. Hash only the exact Electron version plus the resources/bin versions
+// (a patch/major Electron bump or a bundled binary bump must invalidate hot updates). The `pkg`
+// argument is retained for backward-compatible call sites and as the bin-version fallback source.
 function computeRuntimeAbi(pkg, electronVersion, binVersions = null) {
-  const electronMajor = String(electronVersion || "")
+  const electronExact = String(electronVersion || "")
     .replace(/^[^\d]*/, "")
-    .split(".")[0] || "0";
-  const deps = Object.entries((pkg && pkg.dependencies) || {})
-    .filter(([k]) => k !== "cloudflared")
-    .sort(([a], [b]) => a.localeCompare(b));
+    .trim();
+  const electronMajor = electronExact.split(".")[0] || "0";
   const resolvedBins =
     binVersions && typeof binVersions === "object" && !Array.isArray(binVersions)
       ? Object.keys(binVersions)
@@ -104,10 +106,12 @@ function computeRuntimeAbi(pkg, electronVersion, binVersions = null) {
             return acc;
           }, {})
       : readPackagedBinVersions(pkg);
-  const hashPayload =
-    resolvedBins && Object.keys(resolvedBins).length > 0 ? { deps, bins: resolvedBins } : deps;
+  const hashPayload = {
+    electron: electronExact || "0.0.0",
+    ...(resolvedBins && Object.keys(resolvedBins).length > 0 ? { bins: resolvedBins } : {}),
+  };
   const digest = crypto.createHash("sha256").update(JSON.stringify(hashPayload)).digest("hex").slice(0, 16);
-  return `abi-e${electronMajor}-b4-${digest}`;
+  return `abi-e${electronMajor}-b5-${digest}`;
 }
 
 function computeMainProcessHash(appDir) {

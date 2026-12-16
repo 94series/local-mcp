@@ -1,8 +1,9 @@
 "use strict";
 
-const { execFileSync } = require("node:child_process");
+const { execFileSync, execSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { FRP_VERSION, resolveFrpcBinary } = require("../frp-helper.cjs");
 const {
@@ -563,21 +564,67 @@ function getPackagedBinVersions() {
   };
 }
 
+const EXACT_ELECTRON_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
 /**
- * Resolve packaged Electron major version from installed electron package or root devDependencies.
+ * Resolve the exact installed Electron version from node_modules/electron/package.json (fail-closed).
+ * Never falls back to devDependencies ranges such as "^45.5.0", so packaged runtimeAbi always
+ * matches the client's process.versions.electron.
  */
 function resolvePackagedElectronVersion(rootDir) {
+  const elPkgPath = path.join(rootDir, "node_modules", "electron", "package.json");
+  let elPkg = null;
   try {
-    const elPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "node_modules", "electron", "package.json"), "utf8"));
-    if (elPkg?.version) return String(elPkg.version).replace(/^[^\d]*/, "");
-  } catch {}
+    elPkg = JSON.parse(fs.readFileSync(elPkgPath, "utf8"));
+  } catch {
+    elPkg = null;
+  }
+  const exact = String(elPkg?.version || "").trim().replace(/^[^\d]*/, "");
+  if (!EXACT_ELECTRON_VERSION_RE.test(exact)) {
+    throw new Error(
+      `Cannot resolve exact packaged Electron version from ${elPkgPath}; install dependencies first (npm ci) or pass electronVersion explicitly.`
+    );
+  }
+  return exact;
+}
+
+/**
+ * Install production dependencies reproducibly from the repository lockfile into destDir/node_modules.
+ * npm ci runs in a temporary directory holding copies of the root package.json + package-lock.json,
+ * then only node_modules is copied into the app layer so no temporary lockfile is packaged.
+ */
+function installReproducibleProdDependencies({ rootDir, destDir } = {}) {
+  if (!rootDir || !destDir) {
+    throw new Error("installReproducibleProdDependencies requires rootDir and destDir.");
+  }
+  const rootPkgPath = path.join(rootDir, "package.json");
+  const lockPath = path.join(rootDir, "package-lock.json");
+  if (!fs.existsSync(rootPkgPath)) {
+    throw new Error(`Missing package.json at ${rootPkgPath}; cannot install production dependencies.`);
+  }
+  if (!fs.existsSync(lockPath)) {
+    throw new Error(`Missing package-lock.json at ${lockPath}; cannot install reproducible production dependencies.`);
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-prod-deps-"));
   try {
-    const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
-    if (rootPkg?.devDependencies?.electron) {
-      return String(rootPkg.devDependencies.electron).replace(/^[^\d]*/, "");
+    fs.copyFileSync(rootPkgPath, path.join(tmpDir, "package.json"));
+    fs.copyFileSync(lockPath, path.join(tmpDir, "package-lock.json"));
+    execSync("npm ci --omit=dev --ignore-scripts --no-audit --no-fund", {
+      cwd: tmpDir,
+      stdio: "inherit",
+      windowsHide: true,
+    });
+    const srcModules = path.join(tmpDir, "node_modules");
+    if (!fs.existsSync(srcModules)) {
+      throw new Error("npm ci did not produce node_modules in temporary directory.");
     }
-  } catch {}
-  return "0";
+    const destModules = path.join(destDir, "node_modules");
+    fs.rmSync(destModules, { recursive: true, force: true });
+    fs.cpSync(srcModules, destModules, { recursive: true });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  }
 }
 
 /**
@@ -585,7 +632,12 @@ function resolvePackagedElectronVersion(rootDir) {
  */
 function buildBundledPackageManifest({ rootDir, productName = "LocalMCP", electronVersion = "", versionOverride = "" } = {}) {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
-  const resolvedElectron = String(electronVersion || resolvePackagedElectronVersion(rootDir) || "0").replace(/^[^\d]*/, "");
+  const rawElectron = String(electronVersion || "").trim();
+  if (rawElectron && !EXACT_ELECTRON_VERSION_RE.test(rawElectron.replace(/^v/i, ""))) {
+    throw new Error(`Invalid exact Electron version for packaged manifest: "${rawElectron}"`);
+  }
+  const explicitElectron = rawElectron.replace(/^[^\d]*/, "");
+  const resolvedElectron = explicitElectron || resolvePackagedElectronVersion(rootDir);
   const electronMajor = resolvedElectron.split(".")[0] || "0";
   const resolvedVersion = String(versionOverride || process.env.LOCALMCP_BUILD_VERSION || rootPkg.version || "0.0.2").trim() || "0.0.2";
   const prodPkg = {
@@ -597,6 +649,7 @@ function buildBundledPackageManifest({ rootDir, productName = "LocalMCP", electr
     main: "desktop/main.cjs",
     dependencies: { ...rootPkg.dependencies },
     localmcpRuntime: {
+      electronVersion: resolvedElectron,
       electronMajor,
       bins: getPackagedBinVersions(),
     },
@@ -625,6 +678,7 @@ module.exports = {
   TSFUNNEL_VERSION,
   getPackagedBinVersions,
   resolvePackagedElectronVersion,
+  installReproducibleProdDependencies,
   buildBundledPackageManifest,
   copyPackagedMetaFiles,
   ensureCloudflaredBinary,
