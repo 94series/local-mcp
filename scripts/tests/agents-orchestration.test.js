@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
@@ -564,7 +564,9 @@ test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters rep
   const ocPushLive = await opencode.pushMessage({ targetId: "ses_live_01", message: "hello live opencode", cwd: dir });
   assert.equal(ocPushLive.transport, "opencode_http");
   assert.equal(ocPushLive.foregroundVisible, true);
-  assert.equal(fetchCalls[0].url, "http://127.0.0.1:4096/session/ses_live_01/message");
+  const ocLiveUrl = new URL(fetchCalls[0].url);
+  assert.equal(`${ocLiveUrl.origin}${ocLiveUrl.pathname}`, "http://127.0.0.1:4096/session/ses_live_01/message");
+  assert.equal(ocLiveUrl.searchParams.get("directory"), realpathSync.native?.(dir) || dir);
 
   opencodeOnline = false;
   await opencode.refreshProbe();
@@ -573,7 +575,16 @@ test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters rep
   const ocPushCli = await opencode.pushMessage({ targetId: "ses_live_01", message: "fallback cli", cwd: dir });
   assert.equal(ocPushCli.transport, "opencode_cli");
   assert.equal(ocPushCli.foregroundVisible, false);
-  assert.deepEqual(spawnCalls[0].args, ["run", "--session", "ses_live_01", "--format", "json", "fallback cli"]);
+  assert.deepEqual(spawnCalls[0].args, [
+    "run",
+    "--session",
+    "ses_live_01",
+    "--format",
+    "json",
+    "--dir",
+    realpathSync.native?.(dir) || dir,
+    "fallback cli",
+  ]);
 
   const dsh = createDshAdapter({
     findBin: () => "dsh.cmd",
@@ -1124,8 +1135,9 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
       return reply({ items: createdSessions });
     }
     if (method === "workspace/create") {
-      assert.equal(args.request.path, wsDir);
-      return reply({ workspace: { workspaceId: "ws-001", path: wsDir }, created: true });
+      const canonicalWs = realpathSync.native?.(wsDir) || wsDir;
+      assert.equal(args.request.path, canonicalWs);
+      return reply({ workspace: { workspaceId: "ws-001", path: canonicalWs }, created: true });
     }
     if (method === "session/create") {
       assert.equal(args.request.workspaceId, "ws-001");
@@ -1308,7 +1320,7 @@ test("ZCode adapter routes accurately between L2 CLI and L3 CUA and scanZCodeSes
   const cliPush = await zcode.pushMessage({ targetId: "sess_test_1", message: "resume zcode cli", cwd: dir });
   assert.equal(cliPush.transport, "zcode_cli");
   assert.equal(cliPush.foregroundVisible, false);
-  assert.deepEqual(spawnCalls[0].args, ["--output-format", "stream-json", "--resume", "sess_test_1", "--cwd", dir, "-p", "resume zcode cli"]);
+  assert.deepEqual(spawnCalls[0].args, ["--output-format", "stream-json", "--resume", "sess_test_1", "--cwd", realpathSync.native?.(dir) || dir, "-p", "resume zcode cli"]);
 
   zcodeWindowOpen = false;
   await zcode.refreshProbe({ force: true });
