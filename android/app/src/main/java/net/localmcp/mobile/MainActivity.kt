@@ -401,12 +401,12 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     if (pendingRouteJson.isNotEmpty() && currentUrl.contains("/remote/chat")) {
                         val routePayload = pendingRouteJson
                         pendingRouteJson = ""
-                        dispatchJsCall("window.__lmcpOpenRemoteChatUrl", routePayload)
+                        dispatchPendingRouteToWebView(routePayload)
                     }
                     if (pendingSessionId.isNotEmpty() && currentUrl.contains("/remote/chat")) {
                         val sid = pendingSessionId
                         pendingSessionId = ""
-                        dispatchJsCall("window.__lmcpOpenSessionById", sid)
+                        dispatchPendingSessionToWebView(sid)
                     }
                     dispatchJsCall("window.__lmcpOnAppUpdateState", appUpdater.getStateJson())
                 }
@@ -748,7 +748,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             if (fromNewIntent) {
                 if ((webView.url ?: "").contains("/remote/chat")) {
                     pendingSessionId = ""
-                    dispatchJsCall("window.__lmcpOpenSessionById", sessionId)
+                    dispatchPendingSessionToWebView(sessionId)
                 } else {
                     webView.loadUrl(WORKBENCH_URL)
                 }
@@ -768,6 +768,11 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         val parsed = DeepLinkRouter.parse(rawUri)
         if (parsed.kind == ParsedChatDeepLink.Kind.REMOTE_CHAT) {
             val matched = deviceStore.findDevice(parsed.deviceId, parsed.origin)
+                ?: if (parsed.deviceId.isBlank() && parsed.origin.isBlank() && parsed.hasSession()) {
+                    deviceStore.getActiveDevice()
+                } else {
+                    null
+                }
             if (matched != null) {
                 val targetOrigin = parsed.origin.ifBlank { matched.origin }
                 val updated = if (parsed.token.isNotBlank()) {
@@ -844,7 +849,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         runOnUiThread {
             if ((webView.url ?: "").contains("/remote/chat")) {
                 pendingRouteJson = ""
-                dispatchJsCall("window.__lmcpOpenRemoteChatUrl", routeJson)
+                dispatchPendingRouteToWebView(routeJson)
             } else {
                 pendingRouteJson = routeJson
                 webView.loadUrl(embeddedTargetUrl)
@@ -875,6 +880,22 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             if (!granted) {
                 notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    private fun dispatchPendingRouteToWebView(routeJson: String) {
+        val quoted = JSONObject.quote(routeJson)
+        val js = "(function(){if(typeof window.__lmcpOpenRemoteChatUrl==='function'){window.__lmcpOpenRemoteChatUrl($quoted);}else{window.__lmcpPendingRemoteChatUrl=$quoted;}})();"
+        webView.post {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
+    private fun dispatchPendingSessionToWebView(sessionId: String) {
+        val quoted = JSONObject.quote(sessionId)
+        val js = "(function(){if(typeof window.__lmcpOpenSessionById==='function'){window.__lmcpOpenSessionById($quoted);}else{window.__lmcpPendingSessionId=$quoted;}})();"
+        webView.post {
+            webView.evaluateJavascript(js, null)
         }
     }
 

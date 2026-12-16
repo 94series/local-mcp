@@ -164,6 +164,43 @@ export function notifyMobileAuthExpired() {
   return openMobileConnectScreen("auth_expired");
 }
 
+export function consumePendingMobileRoute() {
+  let raw = "";
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.consumePendingRouteJson === "function") {
+    try {
+      raw = String(bridge.consumePendingRouteJson() || "").trim();
+    } catch {}
+  }
+  if (!raw && typeof window !== "undefined" && window.__lmcpPendingRemoteChatUrl) {
+    const queued = window.__lmcpPendingRemoteChatUrl;
+    window.__lmcpPendingRemoteChatUrl = null;
+    raw = typeof queued === "string" ? queued.trim() : queued;
+  }
+  return raw || "";
+}
+
+export function consumePendingMobileSessionId() {
+  if (typeof window !== "undefined" && window.__lmcpPendingSessionId) {
+    const sid = String(window.__lmcpPendingSessionId || "").trim();
+    window.__lmcpPendingSessionId = "";
+    return sid;
+  }
+  return "";
+}
+
+export function savePendingMobileRoute(route) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setPendingRouteJson !== "function") return false;
+  if (!route || typeof route !== "object") return false;
+  try {
+    bridge.setPendingRouteJson(JSON.stringify(route));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function exportBlobUrlToNative(
   blobUrl,
   fileName = "download.bin",

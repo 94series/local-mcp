@@ -14,6 +14,8 @@ import {
 } from "/assets/boot-snapshot.js";
 import {
   collectMobileEndpointCandidates,
+  consumePendingMobileRoute,
+  consumePendingMobileSessionId,
   exportBlobUrlToNative,
   isAndroidMobileShell,
   isEmbeddedAndroidShell,
@@ -21,6 +23,7 @@ import {
   notifyMobileSystem,
   openMobileConnectScreen,
   readActiveMobileDevice,
+  savePendingMobileRoute,
   selectMobileDeviceEndpoint,
   syncMobileTheme,
   triggerMobileHapticTick,
@@ -46,6 +49,7 @@ import {
   isSwipeBlockedTarget,
   NATIVE_APP_PREF_STORAGE_KEY,
   NATIVE_APP_PROBE_TIMEOUT_MS,
+  normalizeDeepLinkEngine,
   parseRemoteChatDeepLink,
   resolveColdDeepLinkTarget,
   resolveNetworkLinkRoute,
@@ -1189,7 +1193,26 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
     }
   }
 
-  if (state.selectedId) {
+  if (hasPendingRoute && state.pendingRoute?.sessionId) {
+    const coldTarget = resolveColdDeepLinkTarget({
+      route: state.pendingRoute,
+      sessions: state.sessions,
+      canReply: Boolean(state.capabilities?.agents),
+      untitledLabel: UI_COPY.session.untitled,
+    });
+    if (coldTarget) {
+      state.selectedId = coldTarget.targetId;
+      state.mobileDetailOpen = true;
+      state.mobileTab = "messages";
+      state.meSubView = "";
+      state.activeRoomId = "";
+      state.activeRoomDetail = null;
+      const cachedDet = getDetailCache(coldTarget.targetId)?.session;
+      state.activeDetail = cachedDet
+        ? reconcileOptimisticWithServer(coldTarget.targetId, cachedDet)
+        : coldTarget.seedSession;
+    }
+  } else if (state.selectedId) {
     const cachedDet = getDetailCache(state.selectedId)?.session;
     if (cachedDet) {
       state.activeDetail = reconcileOptimisticWithServer(state.selectedId, cachedDet);
@@ -3826,12 +3849,40 @@ async function verifyAndHandleHub401(res, data, targetUrl, reason = "http_401") 
 }
 
 function handleAuthExpired(reason = "unauthorized") {
+  const locRoute = parseRouteFromLocation(window.location);
+  const activeRoute =
+    (state.pendingRoute?.sessionId ? state.pendingRoute : null) ||
+    (locRoute?.sessionId ? locRoute : null) ||
+    (state.selectedId
+      ? parseRemoteChatDeepLink({
+          deviceId: state.activeDeviceId || state.deviceId || "",
+          engine: state.activeDetail?.engine || "",
+          sessionId: state.activeDetail?.sessionId || state.selectedId,
+        })
+      : null);
   clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
   state.authenticated = false;
   stopLiveTransport();
   const bridge = getMobileBridge();
   if (bridge && typeof bridge.onAuthExpired === "function") {
     try {
+      if (activeRoute?.sessionId) {
+        const devId = String(activeRoute.deviceId || state.activeDeviceId || state.deviceId || "").trim();
+        const origin = getMobileApiBaseUrl() || bootedMobileOrigin || "";
+        const path = buildRemoteChatRoutePath({
+          deviceId: devId,
+          engine: activeRoute.engine || "",
+          sessionId: activeRoute.sessionId,
+        });
+        savePendingMobileRoute({
+          origin,
+          deviceId: devId,
+          engine: activeRoute.engine || "",
+          sessionId: activeRoute.sessionId,
+          path,
+          url: origin ? `${origin}${path}` : path,
+        });
+      }
       bridge.onAuthExpired(reason);
       return;
     } catch {}
@@ -4102,7 +4153,13 @@ function buildChatBasePath() {
 
 function canonicalizeChatBaseUrl() {
   const targetBase = buildChatBasePath();
-  if (parseRouteFromPathname(window.location.pathname)) return;
+  if (
+    parseRouteFromLocation(window.location) ||
+    state.pendingRoute?.sessionId ||
+    (state.selectedId && state.mobileDetailOpen)
+  ) {
+    return;
+  }
   const curState = window.history.state;
   const needsStateInit = !curState || typeof curState !== "object" || (!curState.lmcpList && !curState.lmcpDetail);
   const activeDev = String(state.activeDeviceId || state.deviceId || "").trim();
@@ -4115,44 +4172,36 @@ function canonicalizeChatBaseUrl() {
   } catch {}
 }
 
-function parseRouteFromPathname(pathname) {
-  const clean = String(pathname || "").replace(/\/+$/, "");
-  let m = clean.match(/^\/remote\/chat\/([^/]+)\/([^/]+)\/session\/([^/]+)$/i);
-  if (m) {
-    try {
-      return {
-        deviceId: decodeURIComponent(m[1]),
-        engine: decodeURIComponent(m[2]).toLowerCase(),
-        sessionId: decodeURIComponent(m[3]),
-      };
-    } catch {
-      return { deviceId: m[1], engine: m[2].toLowerCase(), sessionId: m[3] };
-    }
-  }
-  m = clean.match(/^\/remote\/chat\/([^/]+)\/session\/([^/]+)$/i);
-  if (!m) {
-    m = clean.match(/^\/remote\/chat\/([^/]+)\/session([^/]+)$/i);
-  }
-  if (!m) return null;
-  try {
-    return {
-      engine: decodeURIComponent(m[1]).toLowerCase(),
-      sessionId: decodeURIComponent(m[2]),
-    };
-  } catch {
-    return { engine: m[1].toLowerCase(), sessionId: m[2] };
-  }
+function parseRouteFromPathname(pathname, search = "") {
+  const raw = `${String(pathname || "")}${String(search || "")}`;
+  const parsed = parseRemoteChatDeepLink(raw);
+  if (!parsed || !parsed.sessionId) return null;
+  return {
+    ...(parsed.deviceId ? { deviceId: parsed.deviceId } : {}),
+    ...(parsed.engine ? { engine: parsed.engine } : {}),
+    sessionId: parsed.sessionId,
+  };
+}
+
+function parseRouteFromLocation(loc = typeof window !== "undefined" ? window.location : null) {
+  if (!loc) return null;
+  return parseRouteFromPathname(loc.pathname || "", loc.search || "");
 }
 
 function buildSessionUrl(session) {
   const defaultBase = buildChatBasePath();
   if (!session?.id) return defaultBase;
-  const engine = String(session.engine || "").trim() || "session";
+  const engine = normalizeDeepLinkEngine(session.engine || "");
   let rawId = String(session.sessionId || session.id || "").trim();
-  const prefix = `${engine}:`;
-  if (rawId.startsWith(prefix)) rawId = rawId.slice(prefix.length);
+  const colonIdx = rawId.indexOf(":");
+  if (colonIdx > 0 && engine && normalizeDeepLinkEngine(rawId.slice(0, colonIdx)) === engine) {
+    rawId = rawId.slice(colonIdx + 1).trim();
+  }
   const base =
     !state.deviceId && session.deviceId ? `/remote/chat/${encodeURIComponent(session.deviceId)}` : defaultBase;
+  if (!engine) {
+    return rawId ? `${base}?session=${encodeURIComponent(rawId)}` : base;
+  }
   return `${base}/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;
 }
 
@@ -4576,7 +4625,7 @@ const mobileHistory = createMobileHistoryController({
     patchMasterDetailClassesOnly({ skipHistorySync: true });
   },
   onRouteToSession: async (evState, { allowSameSelected = false } = {}) => {
-    const parsed = parseRouteFromPathname(window.location.pathname);
+    const parsed = parseRouteFromLocation(window.location);
     if (!parsed) return false;
     const coldTarget = resolveColdDeepLinkTarget({
       route: parsed,
@@ -4593,6 +4642,10 @@ const mobileHistory = createMobileHistoryController({
     const savedAnchor = getSessionReadingAnchor(targetId);
     state.selectedId = targetId;
     state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
+    state.mobileTab = "messages";
+    state.meSubView = "";
+    state.activeRoomId = "";
+    state.activeRoomDetail = null;
     state.mobileDetailOpen = true;
     state.enteredDetailFromList = Boolean(evState?.lmcpFromList);
     state.activeDetail = getDetailCache(targetId)?.session || coldTarget.seedSession;
@@ -4613,7 +4666,7 @@ const mobileHistory = createMobileHistoryController({
 
 let bootedMobileOrigin = "";
 
-async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
+async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendingRoute = false } = {}) {
   const cleanId = String(nextDeviceId || "").trim();
   stopLiveTransport();
   abortOlderLoad();
@@ -4645,7 +4698,9 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "") {
   state.pagedSessions.clear();
   state.anchoredProjectOrder = [];
   const nextSnap = readBootSnapshotSync(getSafeLocalStorage(), collectBootSnapshotHints(getMobileApiBaseUrl()));
-  const snapHit = nextSnap ? applyBootSnapshotToState(nextSnap, { routeDeviceId: cleanId }) : false;
+  const snapHit = nextSnap
+    ? applyBootSnapshotToState(nextSnap, { routeDeviceId: cleanId, hasPendingRoute })
+    : false;
   state.listLoading = !snapHit;
   state.authenticated = true;
   state.booting = false;
@@ -4674,14 +4729,13 @@ async function openRemoteChatByUrlOrTarget(rawTarget) {
     if (typeof window !== "undefined") {
       window.__lmcpPendingRemoteChatUrl = rawTarget;
     }
-    state.pendingRoute =
-      parsed.engine && parsed.sessionId
-        ? {
-            ...(parsed.deviceId ? { deviceId: parsed.deviceId } : {}),
-            engine: parsed.engine,
-            sessionId: parsed.sessionId,
-          }
-        : state.pendingRoute;
+    state.pendingRoute = parsed.sessionId
+      ? {
+          ...(parsed.deviceId ? { deviceId: parsed.deviceId } : {}),
+          ...(parsed.engine ? { engine: parsed.engine } : {}),
+          sessionId: parsed.sessionId,
+        }
+      : state.pendingRoute;
     return true;
   }
 
@@ -4689,7 +4743,9 @@ async function openRemoteChatByUrlOrTarget(rawTarget) {
     const curNativeBase = getMobileApiBaseUrl();
     if (curNativeBase && curNativeBase !== bootedMobileOrigin) {
       bootedMobileOrigin = curNativeBase;
-      await resetWorkbenchForNativeOriginSwitch(parsed.deviceId || "");
+      await resetWorkbenchForNativeOriginSwitch(parsed.deviceId || "", {
+        hasPendingRoute: Boolean(parsed.sessionId),
+      });
     }
   }
 
@@ -4702,10 +4758,10 @@ async function openRemoteChatByUrlOrTarget(rawTarget) {
     await switchActiveDevice(parsed.deviceId);
   }
 
-  if (parsed.engine && parsed.sessionId) {
+  if (parsed.sessionId) {
     const route = {
       ...(parsed.deviceId ? { deviceId: parsed.deviceId } : state.deviceId ? { deviceId: state.deviceId } : {}),
-      engine: parsed.engine,
+      ...(parsed.engine ? { engine: parsed.engine } : {}),
       sessionId: parsed.sessionId,
     };
     const coldTarget = resolveColdDeepLinkTarget({
@@ -4721,6 +4777,10 @@ async function openRemoteChatByUrlOrTarget(rawTarget) {
     state.drawerTimelineLock = null;
     state.selectedId = targetId;
     state.stickyBottom = true;
+    state.mobileTab = "messages";
+    state.meSubView = "";
+    state.activeRoomId = "";
+    state.activeRoomDetail = null;
     state.mobileDetailOpen = true;
     state.enteredDetailFromList = true;
     state.activeDetail = getDetailCache(targetId)?.session || coldTarget.seedSession;
@@ -5121,17 +5181,18 @@ if (typeof window !== "undefined") {
   window.__lmcpOpenSessionById = async (sid) => {
     const cleanSid = String(sid || "").trim();
     if (!cleanSid) return false;
-    const found = (state.sessions || []).find((s) => s.id === cleanSid);
-    if (!found) return false;
-    state.selectedId = found.id;
-    state.mobileDetailOpen = true;
-    state.enteredDetailFromList = true;
-    syncSessionUrl(found, { replace: false });
-    render({ skipHistorySync: true });
-    syncLiveSubscription();
-    await fetchSessionDetail(found.id, { silent: false });
-    render({ skipHistorySync: true });
-    return true;
+    const found = (state.sessions || []).find((s) => s.id === cleanSid || s.sessionId === cleanSid);
+    if (found) {
+      return openRemoteChatByUrlOrTarget({
+        deviceId: found.deviceId || state.activeDeviceId || state.deviceId || "",
+        engine: found.engine || "",
+        sessionId: found.sessionId || found.id,
+      });
+    }
+    return openRemoteChatByUrlOrTarget({
+      deviceId: state.activeDeviceId || state.deviceId || "",
+      sessionId: cleanSid,
+    });
   };
   window.__lmcpOpenRemoteChatUrl = (rawTarget) => openRemoteChatByUrlOrTarget(rawTarget);
   window.__lmcpOnAppUpdateState = (rawState) => applyNativeAppUpdateState(rawState);
@@ -5139,12 +5200,12 @@ if (typeof window !== "undefined") {
 
 function matchSessionForRoute(route, sessions) {
   if (!route || !Array.isArray(sessions) || sessions.length === 0) return null;
-  const eng = route.engine;
-  const sid = route.sessionId;
-  const composite = `${eng}:${sid}`;
+  const eng = normalizeDeepLinkEngine(route.engine || "");
+  const sid = String(route.sessionId || "").trim();
+  const composite = eng && sid ? `${eng}:${sid}` : "";
   return (
-    sessions.find((s) => s.id === composite) ||
-    sessions.find((s) => String(s.engine || "").toLowerCase() === eng && s.sessionId === sid) ||
+    (composite && sessions.find((s) => s.id === composite)) ||
+    (eng && sessions.find((s) => normalizeDeepLinkEngine(s.engine) === eng && s.sessionId === sid)) ||
     sessions.find((s) => s.id === sid || s.sessionId === sid) ||
     null
   );
@@ -6104,25 +6165,30 @@ async function bootstrap() {
 
   let initialNativeRoute = null;
   try {
-    const bridge = getMobileBridge();
-    const rawNativeRoute =
-      bridge && typeof bridge.consumePendingRouteJson === "function"
-        ? String(bridge.consumePendingRouteJson() || "").trim()
-        : "";
+    const rawNativeRoute = consumePendingMobileRoute();
     if (rawNativeRoute) {
       initialNativeRoute = parseRemoteChatDeepLink(rawNativeRoute);
     }
+    if (!initialNativeRoute) {
+      const pendingSid = consumePendingMobileSessionId();
+      if (pendingSid) {
+        initialNativeRoute = parseRemoteChatDeepLink({
+          deviceId: activeMobileDevice?.deviceId || "",
+          sessionId: pendingSid,
+        });
+      }
+    }
   } catch {}
 
-  const parsedPathnameRoute = parseRouteFromPathname(window.location.pathname);
+  const parsedLocationRoute = parseRouteFromLocation(window.location);
   state.pendingRoute =
-    initialNativeRoute && initialNativeRoute.engine && initialNativeRoute.sessionId
+    initialNativeRoute && initialNativeRoute.sessionId
       ? {
           ...(initialNativeRoute.deviceId ? { deviceId: initialNativeRoute.deviceId } : {}),
-          engine: initialNativeRoute.engine,
+          ...(initialNativeRoute.engine ? { engine: initialNativeRoute.engine } : {}),
           sessionId: initialNativeRoute.sessionId,
         }
-      : parsedPathnameRoute;
+      : parsedLocationRoute;
   const routeDeviceId =
     state.pendingRoute?.deviceId ||
     initialNativeRoute?.deviceId ||
@@ -6130,10 +6196,28 @@ async function bootstrap() {
   if (routeDeviceId) {
     state.activeDeviceId = routeDeviceId;
   }
-  if (state.pendingRoute?.engine && state.pendingRoute?.sessionId) {
-    state.selectedId = `${state.pendingRoute.engine}:${state.pendingRoute.sessionId}`;
+  const hasColdPendingSession = Boolean(state.pendingRoute?.sessionId);
+  if (hasColdPendingSession) {
+    const bootColdTarget = resolveColdDeepLinkTarget({
+      route: state.pendingRoute,
+      sessions: state.sessions,
+      canReply: Boolean(state.capabilities?.agents),
+      untitledLabel: UI_COPY.session.untitled,
+    });
+    state.selectedId =
+      bootColdTarget?.targetId ||
+      (state.pendingRoute.engine
+        ? `${state.pendingRoute.engine}:${state.pendingRoute.sessionId}`
+        : state.pendingRoute.sessionId);
+    state.mobileTab = "messages";
+    state.meSubView = "";
+    state.activeRoomId = "";
+    state.activeRoomDetail = null;
     state.mobileDetailOpen = true;
     state.stickyBottom = true;
+    if (bootColdTarget) {
+      state.activeDetail = bootColdTarget.seedSession;
+    }
   }
 
   const urlSecret = extractUrlSecret();
@@ -6143,7 +6227,7 @@ async function bootstrap() {
   const hydratedFromSnapshot = bootSnap
     ? applyBootSnapshotToState(bootSnap, {
         routeDeviceId,
-        hasPendingRoute: Boolean(state.pendingRoute?.engine && state.pendingRoute?.sessionId),
+        hasPendingRoute: hasColdPendingSession,
       })
     : false;
 
@@ -6513,8 +6597,10 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   const targetSelectionAtStart = String(targetId || "");
   const params = buildSessionListQueryParams();
   let requestedInlineDetailId = "";
-  if (initial && state.pendingRoute?.engine && state.pendingRoute?.sessionId) {
-    requestedInlineDetailId = `${state.pendingRoute.engine}:${state.pendingRoute.sessionId}`;
+  if (initial && state.pendingRoute?.sessionId) {
+    requestedInlineDetailId = state.pendingRoute.engine
+      ? `${state.pendingRoute.engine}:${state.pendingRoute.sessionId}`
+      : state.pendingRoute.sessionId;
   } else if (targetId) {
     requestedInlineDetailId = targetId;
   }
@@ -6716,6 +6802,10 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     if (coldDeepLinkTarget) {
       effectiveTargetId = coldDeepLinkTarget.targetId;
       state.selectedId = effectiveTargetId;
+      state.mobileTab = "messages";
+      state.meSubView = "";
+      state.activeRoomId = "";
+      state.activeRoomDetail = null;
       state.mobileDetailOpen = true;
       syncSessionUrl(coldDeepLinkTarget.urlSession, { replace: true });
     }
@@ -17229,6 +17319,7 @@ function patchShellRegionsAfterSWR({ syncHeaderMeta = true, timelineChanged = fa
       patchDetailPaneOnly({ skipHistorySync: true });
     }
   }
+  patchMasterDetailClassesOnly({ skipHistorySync: true });
   patchLiveRegions({ timelineChanged, forceList });
 }
 

@@ -21,16 +21,17 @@ data class ParsedChatDeepLink(
         UNKNOWN
     }
 
-    fun hasSession(): Boolean = engine.isNotBlank() && sessionId.isNotBlank()
+    fun hasSession(): Boolean = sessionId.isNotBlank()
 
     fun toRouteJson(resolvedDeviceId: String = deviceId, resolvedOrigin: String = origin): String {
         val dev = resolvedDeviceId.trim()
         val normOrigin = resolvedOrigin.trim().trimEnd('/')
-        val path = DeepLinkRouter.buildChatPath(dev, engine, sessionId)
+        val normEngine = DeepLinkRouter.normalizeEngine(engine)
+        val path = DeepLinkRouter.buildChatPath(dev, normEngine, sessionId)
         return JSONObject().apply {
             put("origin", normOrigin)
             put("deviceId", dev)
-            put("engine", engine)
+            put("engine", normEngine)
             put("sessionId", sessionId)
             put("path", path)
             put("url", if (normOrigin.isNotEmpty()) "$normOrigin$path" else path)
@@ -42,19 +43,75 @@ object DeepLinkRouter {
     private val DEVICE_ENGINE_SESSION_RE = Regex("^/remote/chat/([^/]+)/([^/]+)/session/([^/]+)$", RegexOption.IGNORE_CASE)
     private val ENGINE_SESSION_RE = Regex("^/remote/chat/([^/]+)/session/?([^/]+)$", RegexOption.IGNORE_CASE)
     private val DEVICE_ONLY_RE = Regex("^/remote/chat/([^/]+)$", RegexOption.IGNORE_CASE)
+    private val ENGINE_ALIASES = mapOf(
+        "ag" to "antigravity",
+        "agy" to "antigravity",
+        "antigravity-acp" to "antigravity",
+        "antigravity_acp" to "antigravity",
+        "claude-code" to "claude",
+        "claude_code" to "claude",
+        "claudecode" to "claude",
+        "claude-cli" to "claude",
+        "claude_cli" to "claude",
+        "codex-cli" to "codex",
+        "codex_cli" to "codex",
+        "openai-codex" to "codex",
+        "gemini-cli" to "gemini",
+        "gemini_cli" to "gemini",
+        "cursor-agent" to "cursor",
+        "cursor-cloud" to "cursor",
+        "grokbuild" to "cursor",
+        "grok-build" to "cursor",
+        "grok_build" to "cursor",
+        "opencode-v2" to "opencode",
+        "opencode-ai" to "opencode",
+        "codebuddy" to "workbuddy",
+        "codebuddy-code" to "workbuddy",
+        "cbc" to "workbuddy",
+        "factory" to "factory-droid",
+        "factory-desktop" to "factory-droid",
+        "moltbot" to "openclaw",
+        "clawdbot" to "openclaw",
+        "ali-accio" to "accio",
+        "alibaba-accio" to "accio"
+    )
+    private val ENGINE_PREFIX_RE = Regex("^[a-z0-9][a-z0-9_-]{0,31}$", RegexOption.IGNORE_CASE)
+
+    fun normalizeEngine(raw: String?): String {
+        val key = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        if (key.isEmpty()) return ""
+        return ENGINE_ALIASES[key] ?: key
+    }
+
+    private fun splitCompositeSession(rawSession: String?, rawEngine: String?): Pair<String, String> {
+        val cleanEngine = normalizeEngine(rawEngine)
+        val cleanSession = rawSession?.trim().orEmpty()
+        if (cleanSession.isEmpty()) return Pair(cleanEngine, "")
+        val colonIdx = cleanSession.indexOf(':')
+        if (colonIdx > 0) {
+            val rawPrefix = cleanSession.substring(0, colonIdx).trim().lowercase(Locale.US)
+            val rest = cleanSession.substring(colonIdx + 1).trim()
+            if (rest.isNotEmpty() && ENGINE_PREFIX_RE.matches(rawPrefix)) {
+                val prefixEngine = normalizeEngine(rawPrefix)
+                if (cleanEngine.isEmpty() || prefixEngine == cleanEngine) {
+                    return Pair(cleanEngine.ifEmpty { prefixEngine }, rest)
+                }
+            }
+        }
+        return Pair(cleanEngine, stripEnginePrefix(cleanEngine, cleanSession))
+    }
 
     fun buildChatPath(deviceId: String = "", engine: String = "", sessionId: String = ""): String {
         val cleanDev = deviceId.trim()
-        val cleanEng = engine.trim().lowercase(Locale.US)
-        var cleanSid = sessionId.trim()
-        if (cleanEng.isNotEmpty() && cleanSid.startsWith("$cleanEng:")) {
-            cleanSid = cleanSid.removePrefix("$cleanEng:")
-        }
+        val (cleanEng, cleanSid) = splitCompositeSession(sessionId, engine)
         val base = if (cleanDev.isNotEmpty()) "/remote/chat/${Uri.encode(cleanDev)}" else "/remote/chat"
-        return if (cleanEng.isNotEmpty() && cleanSid.isNotEmpty()) {
-            "$base/${Uri.encode(cleanEng)}/session/${Uri.encode(cleanSid)}"
-        } else {
-            base
+        return when {
+            cleanEng.isNotEmpty() && cleanSid.isNotEmpty() ->
+                "$base/${Uri.encode(cleanEng)}/session/${Uri.encode(cleanSid)}"
+            cleanSid.isNotEmpty() ->
+                "$base?session=${Uri.encode(cleanSid)}"
+            else ->
+                base
         }
     }
 
@@ -107,16 +164,30 @@ object DeepLinkRouter {
         if (!segs.matched) {
             return ParsedChatDeepLink(ParsedChatDeepLink.Kind.UNKNOWN, rawUri, origin = origin)
         }
+        val resolvedDevice = segs.deviceId.ifBlank {
+            firstNonBlank(uri.getQueryParameter("deviceId"), uri.getQueryParameter("device_id"))
+        }
+        val (resolvedEngine, resolvedSession) = if (segs.sessionId.isNotBlank()) {
+            splitCompositeSession(segs.sessionId, segs.engine)
+        } else {
+            val qSession = firstNonBlank(
+                uri.getQueryParameter("session"),
+                uri.getQueryParameter("sessionId"),
+                uri.getQueryParameter("session_id")
+            )
+            val qEngine = firstNonBlank(uri.getQueryParameter("engine"), segs.engine)
+            splitCompositeSession(qSession, qEngine)
+        }
         return ParsedChatDeepLink(
             kind = ParsedChatDeepLink.Kind.REMOTE_CHAT,
             rawUri = rawUri,
             origin = origin,
-            deviceId = segs.deviceId,
-            engine = segs.engine,
-            sessionId = segs.sessionId,
+            deviceId = resolvedDevice,
+            engine = resolvedEngine,
+            sessionId = resolvedSession,
             token = token,
             secretKey = secretKey,
-            targetPath = buildChatPath(segs.deviceId, segs.engine, segs.sessionId)
+            targetPath = buildChatPath(resolvedDevice, resolvedEngine, resolvedSession)
         )
     }
 
@@ -144,12 +215,15 @@ object DeepLinkRouter {
             }
             val directOrigin = EndpointPolicy.normalizeOrigin(uri.getQueryParameter("origin")) ?: ""
             val directDevice = firstNonBlank(uri.getQueryParameter("deviceId"), uri.getQueryParameter("device_id"))
-            val directEngine = uri.getQueryParameter("engine")?.trim()?.lowercase(Locale.US).orEmpty()
-            val directSession = stripEnginePrefix(
-                directEngine,
-                firstNonBlank(uri.getQueryParameter("sessionId"), uri.getQueryParameter("session_id"))
+            val (directEngine, directSession) = splitCompositeSession(
+                firstNonBlank(
+                    uri.getQueryParameter("sessionId"),
+                    uri.getQueryParameter("session_id"),
+                    uri.getQueryParameter("session")
+                ),
+                uri.getQueryParameter("engine")
             )
-            if (directOrigin.isNotEmpty() || directDevice.isNotEmpty() || (directEngine.isNotEmpty() && directSession.isNotEmpty())) {
+            if (directOrigin.isNotEmpty() || directDevice.isNotEmpty() || directSession.isNotEmpty()) {
                 return ParsedChatDeepLink(
                     kind = ParsedChatDeepLink.Kind.REMOTE_CHAT,
                     rawUri = rawUri,
@@ -174,18 +248,18 @@ object DeepLinkRouter {
                 uri.getQueryParameter("device_id"),
                 nested?.deviceId
             )
-            val engine = firstNonBlank(uri.getQueryParameter("engine"), nested?.engine).lowercase(Locale.US)
-            val sessionId = stripEnginePrefix(
-                engine,
+            val (engine, sessionId) = splitCompositeSession(
                 firstNonBlank(
                     uri.getQueryParameter("sessionId"),
                     uri.getQueryParameter("session_id"),
+                    uri.getQueryParameter("session"),
                     nested?.sessionId
-                )
+                ),
+                firstNonBlank(uri.getQueryParameter("engine"), nested?.engine)
             )
             val token = extraToken.ifBlank { nested?.token.orEmpty() }
             val secretKey = extraSecret.ifBlank { nested?.secretKey.orEmpty() }
-            if (origin.isNotEmpty() || deviceId.isNotEmpty() || (engine.isNotEmpty() && sessionId.isNotEmpty())) {
+            if (origin.isNotEmpty() || deviceId.isNotEmpty() || sessionId.isNotEmpty()) {
                 return ParsedChatDeepLink(
                     kind = ParsedChatDeepLink.Kind.REMOTE_CHAT,
                     rawUri = wrappedUrl.ifBlank { rawUri },
@@ -214,13 +288,17 @@ object DeepLinkRouter {
         val clean = rawEncodedPath.trimEnd('/')
         DEVICE_ENGINE_SESSION_RE.matchEntire(clean)?.let { m ->
             val dev = Uri.decode(m.groupValues[1]).trim()
-            val eng = Uri.decode(m.groupValues[2]).trim().lowercase(Locale.US)
-            val sid = stripEnginePrefix(eng, Uri.decode(m.groupValues[3]).trim())
+            val (eng, sid) = splitCompositeSession(
+                Uri.decode(m.groupValues[3]).trim(),
+                Uri.decode(m.groupValues[2]).trim()
+            )
             return PathSegments(true, dev, eng, sid)
         }
         ENGINE_SESSION_RE.matchEntire(clean)?.let { m ->
-            val eng = Uri.decode(m.groupValues[1]).trim().lowercase(Locale.US)
-            val sid = stripEnginePrefix(eng, Uri.decode(m.groupValues[2]).trim())
+            val (eng, sid) = splitCompositeSession(
+                Uri.decode(m.groupValues[2]).trim(),
+                Uri.decode(m.groupValues[1]).trim()
+            )
             return PathSegments(true, "", eng, sid)
         }
         DEVICE_ONLY_RE.matchEntire(clean)?.let { m ->
@@ -234,13 +312,16 @@ object DeepLinkRouter {
     }
 
     private fun stripEnginePrefix(engine: String, sessionId: String): String {
-        val cleanEng = engine.trim().lowercase(Locale.US)
+        val cleanEng = normalizeEngine(engine)
         val cleanSid = sessionId.trim()
-        return if (cleanEng.isNotEmpty() && cleanSid.startsWith("$cleanEng:")) {
-            cleanSid.removePrefix("$cleanEng:")
-        } else {
-            cleanSid
+        val colonIdx = cleanSid.indexOf(':')
+        if (cleanEng.isNotEmpty() && colonIdx > 0) {
+            val prefix = normalizeEngine(cleanSid.substring(0, colonIdx))
+            if (prefix == cleanEng) {
+                return cleanSid.substring(colonIdx + 1).trim()
+            }
         }
+        return cleanSid
     }
 
     private fun firstNonBlank(vararg candidates: String?): String {

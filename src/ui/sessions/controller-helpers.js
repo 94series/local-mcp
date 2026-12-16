@@ -90,13 +90,51 @@ export function mapTaskStatusToUi(task) {
 
 export const SQLITE_FILE_RE = /\.(?:sqlite|sqlite3|db|vscdb)$/i;
 
+const SESSION_LOOKUP_ENGINE_ALIASES = Object.freeze({
+  ag: "antigravity",
+  agy: "antigravity",
+  "antigravity-acp": "antigravity",
+  antigravity_acp: "antigravity",
+  "claude-code": "claude",
+  claude_code: "claude",
+  claudecode: "claude",
+  "claude-cli": "claude",
+  claude_cli: "claude",
+  "codex-cli": "codex",
+  codex_cli: "codex",
+  "openai-codex": "codex",
+  "gemini-cli": "gemini",
+  gemini_cli: "gemini",
+  "cursor-agent": "cursor",
+  "cursor-cloud": "cursor",
+  grokbuild: "cursor",
+  "grok-build": "cursor",
+  grok_build: "cursor",
+  "opencode-v2": "opencode",
+  "opencode-ai": "opencode",
+  codebuddy: "workbuddy",
+  "codebuddy-code": "workbuddy",
+  cbc: "workbuddy",
+  factory: "factory-droid",
+  "factory-desktop": "factory-droid",
+  moltbot: "openclaw",
+  clawdbot: "openclaw",
+  "ali-accio": "accio",
+  "alibaba-accio": "accio",
+});
+
 export function normalizeSessionLookupId(rawId) {
   const clean = String(rawId || "").trim();
   if (!clean) return "";
   const cursorLink = parseCursorDeepLink(clean);
   if (cursorLink?.sessionId) return `cursor:${cursorLink.sessionId}`;
-  const grokBuildPrefix = /^(?:grokbuild|grok-build|grok_build|cursor-cloud):(.+)$/i.exec(clean);
-  if (grokBuildPrefix?.[1]?.trim()) return `cursor:${grokBuildPrefix[1].trim()}`;
+  const colonIdx = clean.indexOf(":");
+  if (colonIdx > 0) {
+    const rawPrefix = clean.slice(0, colonIdx).trim().toLowerCase();
+    const rest = clean.slice(colonIdx + 1).trim();
+    const mapped = SESSION_LOOKUP_ENGINE_ALIASES[rawPrefix];
+    if (mapped && rest) return `${mapped}:${rest}`;
+  }
   if (isCursorCloudAgentId(clean)) return `cursor:${clean}`;
   return clean;
 }

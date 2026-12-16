@@ -75,7 +75,7 @@ export function extractSessionDeepLinkTarget(rawInput) {
   } else if (/^\/remote\/chat(?:\/|[?#]|$)/i.test(trimmed)) {
     candidate = trimmed.split(/\s+/)[0];
   } else {
-    const embeddedUrl = trimmed.match(/https?:\/\/[^\s"'<>]+\/remote\/chat(?:\/[^\s"'<>]*)?/i);
+    const embeddedUrl = trimmed.match(/https?:\/\/[^\s"'<>]+\/remote\/chat(?:[/?#][^\s"'<>]*)?/i);
     if (embeddedUrl && embeddedUrl[0]) {
       candidate = embeddedUrl[0].replace(/[),.;!?]+$/, "");
     }
@@ -1073,7 +1073,7 @@ export function renderAuthPageHtml({
         } else if (/^\\/remote\\/chat(?:\\/|[?#]|$)/i.test(s)) {
           candidate = s.split(/\\s+/)[0];
         } else {
-          var m = s.match(/https?:\\/\\/[^\\s"'<>]+\\/remote\\/chat(?:\\/[^\\s"'<>]*)?/i);
+          var m = s.match(/https?:\\/\\/[^\\s"'<>]+\\/remote\\/chat(?:[\\/?#][^\\s"'<>]*)?/i);
           if (m && m[0]) candidate = m[0].replace(/[),.;!?]+$/, "");
         }
         if (!candidate) return "";
@@ -1546,7 +1546,10 @@ export function renderAuthPageHtml({
       }
 
       if (isUi) {
-        if (/^\\/remote\\/chat\\/.+/i.test(window.location.pathname)) {
+        if (
+          /^\\/remote\\/chat\\/.+/i.test(window.location.pathname) ||
+          (/^\\/remote\\/chat\\/?$/i.test(window.location.pathname) && /(?:^|[?&])(?:session|sessionId|session_id)=/i.test(window.location.search || ""))
+        ) {
           clearPendingRedirect();
         }
         var urlSecret = extractAndCleanUrlSecret();

@@ -400,6 +400,84 @@ export function resolveNetworkLinkRoute({
   return "relay";
 }
 
+const DEEPLINK_ENGINE_ALIASES = Object.freeze({
+  ag: "antigravity",
+  agy: "antigravity",
+  "antigravity-acp": "antigravity",
+  antigravity_acp: "antigravity",
+  "claude-code": "claude",
+  claude_code: "claude",
+  claudecode: "claude",
+  "claude-cli": "claude",
+  claude_cli: "claude",
+  "codex-cli": "codex",
+  codex_cli: "codex",
+  "openai-codex": "codex",
+  "gemini-cli": "gemini",
+  gemini_cli: "gemini",
+  "cursor-agent": "cursor",
+  "cursor-cloud": "cursor",
+  grokbuild: "cursor",
+  "grok-build": "cursor",
+  grok_build: "cursor",
+  "opencode-v2": "opencode",
+  "opencode-ai": "opencode",
+  codebuddy: "workbuddy",
+  "codebuddy-code": "workbuddy",
+  cbc: "workbuddy",
+  factory: "factory-droid",
+  "factory-desktop": "factory-droid",
+  moltbot: "openclaw",
+  clawdbot: "openclaw",
+  "ali-accio": "accio",
+  "alibaba-accio": "accio",
+});
+
+export function normalizeDeepLinkEngine(rawEngine = "") {
+  const key = String(rawEngine || "").trim().toLowerCase();
+  if (!key) return "";
+  return DEEPLINK_ENGINE_ALIASES[key] || key;
+}
+
+function stripDeepLinkEnginePrefix(engine, sessionId, rawEngine = "") {
+  const normEng = normalizeDeepLinkEngine(engine);
+  const rawEng = String(rawEngine || "").trim().toLowerCase();
+  let cleanSid = String(sessionId || "").trim();
+  if (!cleanSid) return "";
+  const colonIdx = cleanSid.indexOf(":");
+  if (colonIdx > 0) {
+    const prefix = cleanSid.slice(0, colonIdx).trim().toLowerCase();
+    const normPrefix = normalizeDeepLinkEngine(prefix);
+    if ((normEng && normPrefix === normEng) || (rawEng && prefix === rawEng)) {
+      return cleanSid.slice(colonIdx + 1).trim();
+    }
+  }
+  return cleanSid;
+}
+
+function splitCompositeSessionInput(rawSession = "", rawEngine = "") {
+  const cleanEngine = normalizeDeepLinkEngine(rawEngine);
+  const cleanSession = String(rawSession || "").trim();
+  if (!cleanSession) {
+    return { engine: cleanEngine, sessionId: "" };
+  }
+  const colonIdx = cleanSession.indexOf(":");
+  if (colonIdx > 0) {
+    const rawPrefix = cleanSession.slice(0, colonIdx).trim().toLowerCase();
+    const rest = cleanSession.slice(colonIdx + 1).trim();
+    if (rest && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(rawPrefix)) {
+      const prefixEngine = normalizeDeepLinkEngine(rawPrefix);
+      if (!cleanEngine || prefixEngine === cleanEngine) {
+        return { engine: cleanEngine || prefixEngine, sessionId: rest };
+      }
+    }
+  }
+  return {
+    engine: cleanEngine,
+    sessionId: stripDeepLinkEnginePrefix(cleanEngine, cleanSession, rawEngine),
+  };
+}
+
 export function resolveColdDeepLinkTarget({
   route = null,
   sessions = [],
@@ -407,30 +485,34 @@ export function resolveColdDeepLinkTarget({
   canReply = false,
   untitledLabel = "New session",
 } = {}) {
-  if (!route || !route.engine || !route.sessionId) return null;
-  const eng = String(route.engine).trim().toLowerCase();
-  const sid = String(route.sessionId).trim();
-  if (!eng || !sid) return null;
-  const composite = `${eng}:${sid}`;
+  if (!route) return null;
+  const split = splitCompositeSessionInput(route.sessionId, route.engine);
+  const eng = split.engine;
+  const sid = split.sessionId;
+  if (!sid) return null;
+  const composite = eng ? `${eng}:${sid}` : "";
   const list = Array.isArray(sessions) ? sessions : [];
   const matched =
-    list.find((s) => s?.id === composite) ||
-    list.find((s) => String(s?.engine || "").toLowerCase() === eng && s?.sessionId === sid) ||
+    (composite && list.find((s) => s?.id === composite)) ||
+    (eng && list.find((s) => normalizeDeepLinkEngine(s?.engine) === eng && s?.sessionId === sid)) ||
     list.find((s) => s?.id === sid || s?.sessionId === sid) ||
     null;
-  const targetId = matched?.id || composite;
+  const matchedEng = normalizeDeepLinkEngine(matched?.engine || eng);
+  const targetId = matched?.id || composite || sid;
   const initialMatches =
     initialDetail &&
     (initialDetail.id === targetId ||
-      initialDetail.id === composite ||
-      (String(initialDetail.engine || "").toLowerCase() === eng && initialDetail.sessionId === sid))
+      (composite && initialDetail.id === composite) ||
+      (eng && normalizeDeepLinkEngine(initialDetail.engine) === eng && initialDetail.sessionId === sid) ||
+      (!eng && (initialDetail.id === sid || initialDetail.sessionId === sid)))
       ? initialDetail
       : null;
   const effectiveId = initialMatches?.id || targetId;
+  const effectiveEng = normalizeDeepLinkEngine(initialMatches?.engine || matchedEng);
   const urlSession = matched ||
     initialMatches || {
       id: effectiveId,
-      engine: eng,
+      ...(effectiveEng ? { engine: effectiveEng } : {}),
       sessionId: sid,
       ...(route.deviceId ? { deviceId: route.deviceId } : {}),
     };
@@ -438,7 +520,7 @@ export function resolveColdDeepLinkTarget({
     ? { ...matched, timeline: [] }
     : {
         id: effectiveId,
-        engine: eng,
+        ...(effectiveEng ? { engine: effectiveEng } : {}),
         sessionId: sid,
         ...(route.deviceId ? { deviceId: route.deviceId } : {}),
         title: untitledLabel,
@@ -1031,14 +1113,15 @@ export function consumeAppFallbackFlag(rawUrl = "") {
 
 export function buildRemoteChatRoutePath({ deviceId = "", engine = "", sessionId = "" } = {}) {
   const cleanDev = String(deviceId || "").trim();
-  const cleanEng = String(engine || "").trim().toLowerCase();
-  let cleanSid = String(sessionId || "").trim();
-  if (cleanEng && cleanSid.startsWith(`${cleanEng}:`)) {
-    cleanSid = cleanSid.slice(cleanEng.length + 1);
-  }
+  const split = splitCompositeSessionInput(sessionId, engine);
+  const cleanEng = split.engine;
+  const cleanSid = split.sessionId;
   const base = cleanDev ? `/remote/chat/${encodeURIComponent(cleanDev)}` : "/remote/chat";
   if (cleanEng && cleanSid) {
     return `${base}/${encodeURIComponent(cleanEng)}/session/${encodeURIComponent(cleanSid)}`;
+  }
+  if (cleanSid) {
+    return `${base}?session=${encodeURIComponent(cleanSid)}`;
   }
   return base;
 }
@@ -1055,11 +1138,13 @@ function parseRemoteChatPathSegments(pathname = "") {
   const clean = String(pathname || "").replace(/\/+$/, "");
   let m = clean.match(/^\/remote\/chat\/([^/]+)\/([^/]+)\/session\/([^/]+)$/i);
   if (m) {
+    const rawEng = safeDecodeSegment(m[2]).trim();
+    const split = splitCompositeSessionInput(safeDecodeSegment(m[3]).trim(), rawEng);
     return {
       isRemoteChat: true,
       deviceId: safeDecodeSegment(m[1]).trim(),
-      engine: safeDecodeSegment(m[2]).trim().toLowerCase(),
-      sessionId: safeDecodeSegment(m[3]).trim(),
+      engine: split.engine,
+      sessionId: split.sessionId,
     };
   }
   m = clean.match(/^\/remote\/chat\/([^/]+)\/session\/([^/]+)$/i);
@@ -1067,11 +1152,13 @@ function parseRemoteChatPathSegments(pathname = "") {
     m = clean.match(/^\/remote\/chat\/([^/]+)\/session([^/]+)$/i);
   }
   if (m) {
+    const rawEng = safeDecodeSegment(m[1]).trim();
+    const split = splitCompositeSessionInput(safeDecodeSegment(m[2]).trim(), rawEng);
     return {
       isRemoteChat: true,
       deviceId: "",
-      engine: safeDecodeSegment(m[1]).trim().toLowerCase(),
-      sessionId: safeDecodeSegment(m[2]).trim(),
+      engine: split.engine,
+      sessionId: split.sessionId,
     };
   }
   m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
@@ -1099,16 +1186,43 @@ function parseRemoteChatPathSegments(pathname = "") {
   };
 }
 
+function mergeRemoteChatQueryParams(segs, searchParams) {
+  if (!searchParams) return segs;
+  const deviceId =
+    segs.deviceId ||
+    String(searchParams.get("deviceId") || searchParams.get("device_id") || "").trim();
+  if (segs.sessionId) {
+    return {
+      ...segs,
+      deviceId,
+    };
+  }
+  const qEngine = String(searchParams.get("engine") || "").trim();
+  const qSession = String(
+    searchParams.get("session") || searchParams.get("sessionId") || searchParams.get("session_id") || ""
+  ).trim();
+  if (!qSession && !qEngine) {
+    return { ...segs, deviceId };
+  }
+  const split = splitCompositeSessionInput(qSession, qEngine || segs.engine);
+  return {
+    ...segs,
+    deviceId,
+    engine: split.engine,
+    sessionId: split.sessionId,
+  };
+}
+
 export function parseRemoteChatDeepLink(rawInput) {
   if (!rawInput) return null;
   if (typeof rawInput === "object") {
     const nested = rawInput.url ? parseRemoteChatDeepLink(rawInput.url) : null;
     const deviceId = String(rawInput.deviceId || rawInput.device_id || nested?.deviceId || "").trim();
-    const engine = String(rawInput.engine || nested?.engine || "").trim().toLowerCase();
-    let sessionId = String(rawInput.sessionId || rawInput.session_id || nested?.sessionId || "").trim();
-    if (engine && sessionId.startsWith(`${engine}:`)) {
-      sessionId = sessionId.slice(engine.length + 1);
-    }
+    const rawEngine = String(rawInput.engine || nested?.engine || "").trim();
+    const rawSession = String(rawInput.sessionId || rawInput.session_id || rawInput.session || nested?.sessionId || "").trim();
+    const split = splitCompositeSessionInput(rawSession, rawEngine);
+    const engine = split.engine;
+    const sessionId = split.sessionId;
     const origin = String(rawInput.origin || nested?.origin || "").trim().replace(/\/+$/, "");
     const token = String(rawInput.token || nested?.token || "").trim();
     const secretKey = String(rawInput.secretKey || rawInput.key || nested?.secretKey || "").trim();
@@ -1138,8 +1252,9 @@ export function parseRemoteChatDeepLink(rawInput) {
   if (text.startsWith("/")) {
     try {
       const u = new URL(text, "https://localmcp.invalid");
-      const segs = parseRemoteChatPathSegments(u.pathname);
-      if (!segs.isRemoteChat) return null;
+      const rawSegs = parseRemoteChatPathSegments(u.pathname);
+      if (!rawSegs.isRemoteChat) return null;
+      const segs = mergeRemoteChatQueryParams(rawSegs, u.searchParams);
       return {
         origin: "",
         deviceId: segs.deviceId,
@@ -1172,11 +1287,17 @@ export function parseRemoteChatDeepLink(rawInput) {
       }
       if (hostAction === "session" || hostAction === "chat" || hostAction === "open") {
         const deviceId = String(u.searchParams.get("deviceId") || u.searchParams.get("device_id") || nested?.deviceId || "").trim();
-        const engine = String(u.searchParams.get("engine") || nested?.engine || "").trim().toLowerCase();
-        let sessionId = String(u.searchParams.get("sessionId") || u.searchParams.get("session_id") || nested?.sessionId || "").trim();
-        if (engine && sessionId.startsWith(`${engine}:`)) {
-          sessionId = sessionId.slice(engine.length + 1);
-        }
+        const rawEngine = String(u.searchParams.get("engine") || nested?.engine || "").trim();
+        const rawSession = String(
+          u.searchParams.get("sessionId") ||
+            u.searchParams.get("session_id") ||
+            u.searchParams.get("session") ||
+            nested?.sessionId ||
+            ""
+        ).trim();
+        const split = splitCompositeSessionInput(rawSession, rawEngine);
+        const engine = split.engine;
+        const sessionId = split.sessionId;
         const origin = String(u.searchParams.get("origin") || nested?.origin || "").trim().replace(/\/+$/, "");
         const token = String(u.searchParams.get("token") || nested?.token || "").trim();
         const secretKey = String(
@@ -1203,8 +1324,9 @@ export function parseRemoteChatDeepLink(rawInput) {
   try {
     const u = new URL(text);
     if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    const segs = parseRemoteChatPathSegments(u.pathname);
-    if (!segs.isRemoteChat) return null;
+    const rawSegs = parseRemoteChatPathSegments(u.pathname);
+    if (!rawSegs.isRemoteChat) return null;
+    const segs = mergeRemoteChatQueryParams(rawSegs, u.searchParams);
     let secretKey = String(
       u.searchParams.get("secret-key") || u.searchParams.get("secret_key") || u.searchParams.get("key") || ""
     ).trim();

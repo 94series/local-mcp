@@ -843,56 +843,142 @@
         }
       }
 
+      var ENGINE_ALIASES = {
+        ag: "antigravity",
+        agy: "antigravity",
+        "antigravity-acp": "antigravity",
+        antigravity_acp: "antigravity",
+        "claude-code": "claude",
+        claude_code: "claude",
+        claudecode: "claude",
+        "claude-cli": "claude",
+        claude_cli: "claude",
+        "codex-cli": "codex",
+        codex_cli: "codex",
+        "openai-codex": "codex",
+        "gemini-cli": "gemini",
+        gemini_cli: "gemini",
+        "cursor-agent": "cursor",
+        "cursor-cloud": "cursor",
+        grokbuild: "cursor",
+        "grok-build": "cursor",
+        grok_build: "cursor",
+        "opencode-v2": "opencode",
+        "opencode-ai": "opencode",
+        codebuddy: "workbuddy",
+        "codebuddy-code": "workbuddy",
+        cbc: "workbuddy",
+        factory: "factory-droid",
+        "factory-desktop": "factory-droid",
+        moltbot: "openclaw",
+        clawdbot: "openclaw",
+        "ali-accio": "accio",
+        "alibaba-accio": "accio",
+      };
+
+      function normalizeEngineAlias(raw) {
+        var key = String(raw || "").trim().toLowerCase();
+        if (!key) return "";
+        return ENGINE_ALIASES[key] || key;
+      }
+
       function stripEnginePrefix(engine, sid) {
-        var eng = String(engine || "").trim().toLowerCase();
+        var eng = normalizeEngineAlias(engine);
         var clean = String(sid || "").trim();
-        if (eng && clean.indexOf(eng + ":") === 0) {
-          return clean.slice(eng.length + 1);
+        var colonIdx = clean.indexOf(":");
+        if (eng && colonIdx > 0) {
+          var prefix = normalizeEngineAlias(clean.slice(0, colonIdx));
+          if (prefix === eng) {
+            return clean.slice(colonIdx + 1).trim();
+          }
         }
         return clean;
       }
 
-      function parseRemoteChatPathname(pathname) {
+      function splitCompositeSession(rawSession, rawEngine) {
+        var eng = normalizeEngineAlias(rawEngine);
+        var clean = String(rawSession || "").trim();
+        if (!clean) return { engine: eng, sessionId: "" };
+        var colonIdx = clean.indexOf(":");
+        if (colonIdx > 0) {
+          var rawPrefix = clean.slice(0, colonIdx).trim().toLowerCase();
+          var rest = clean.slice(colonIdx + 1).trim();
+          if (rest && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(rawPrefix)) {
+            var prefixEng = normalizeEngineAlias(rawPrefix);
+            if (!eng || prefixEng === eng) {
+              return { engine: eng || prefixEng, sessionId: rest };
+            }
+          }
+        }
+        return { engine: eng, sessionId: stripEnginePrefix(eng, clean) };
+      }
+
+      function parseRemoteChatPathname(pathname, searchParams) {
         var clean = String(pathname || "").replace(/\/+$/, "");
+        var res = { matched: false, deviceId: "", engine: "", sessionId: "" };
         var m = clean.match(/^\/remote\/chat\/([^/]+)\/([^/]+)\/session\/([^/]+)$/i);
         if (m) {
-          var eng = safeDecodeSeg(m[2]).trim().toLowerCase();
-          return {
+          var sp1 = splitCompositeSession(safeDecodeSeg(m[3]).trim(), safeDecodeSeg(m[2]).trim());
+          res = {
             matched: true,
             deviceId: safeDecodeSeg(m[1]).trim(),
-            engine: eng,
-            sessionId: stripEnginePrefix(eng, safeDecodeSeg(m[3]).trim()),
+            engine: sp1.engine,
+            sessionId: sp1.sessionId,
           };
+        } else {
+          m = clean.match(/^\/remote\/chat\/([^/]+)\/session\/?([^/]+)$/i);
+          if (m) {
+            var sp2 = splitCompositeSession(safeDecodeSeg(m[2]).trim(), safeDecodeSeg(m[1]).trim());
+            res = {
+              matched: true,
+              deviceId: "",
+              engine: sp2.engine,
+              sessionId: sp2.sessionId,
+            };
+          } else {
+            m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
+            if (m) {
+              res = {
+                matched: true,
+                deviceId: safeDecodeSeg(m[1]).trim(),
+                engine: "",
+                sessionId: "",
+              };
+            } else if (clean === "/remote/chat") {
+              res = { matched: true, deviceId: "", engine: "", sessionId: "" };
+            }
+          }
         }
-        m = clean.match(/^\/remote\/chat\/([^/]+)\/session\/?([^/]+)$/i);
-        if (m) {
-          var eng2 = safeDecodeSeg(m[1]).trim().toLowerCase();
-          return {
-            matched: true,
-            deviceId: "",
-            engine: eng2,
-            sessionId: stripEnginePrefix(eng2, safeDecodeSeg(m[2]).trim()),
-          };
+        if (res.matched && searchParams) {
+          if (!res.deviceId) {
+            res.deviceId = String(searchParams.get("deviceId") || searchParams.get("device_id") || "").trim();
+          }
+          if (!res.sessionId) {
+            var qSess = String(
+              searchParams.get("session") || searchParams.get("sessionId") || searchParams.get("session_id") || ""
+            ).trim();
+            var qEng = String(searchParams.get("engine") || res.engine || "").trim();
+            if (qSess || qEng) {
+              var qSplit = splitCompositeSession(qSess, qEng);
+              res.engine = qSplit.engine;
+              res.sessionId = qSplit.sessionId;
+            }
+          }
         }
-        m = clean.match(/^\/remote\/chat\/([^/]+)$/i);
-        if (m) {
-          return {
-            matched: true,
-            deviceId: safeDecodeSeg(m[1]).trim(),
-            engine: "",
-            sessionId: "",
-          };
-        }
-        return { matched: clean === "/remote/chat", deviceId: "", engine: "", sessionId: "" };
+        return res;
       }
 
       function buildTargetChatPath(deviceId, engine, sessionId) {
         var dev = String(deviceId || "").trim();
-        var eng = String(engine || "").trim().toLowerCase();
-        var sid = stripEnginePrefix(eng, sessionId);
+        var sp = splitCompositeSession(sessionId, engine);
+        var eng = sp.engine;
+        var sid = sp.sessionId;
         var base = dev ? "/remote/chat/" + encodeURIComponent(dev) : "/remote/chat";
         if (eng && sid) {
           return base + "/" + encodeURIComponent(eng) + "/session/" + encodeURIComponent(sid);
+        }
+        if (sid) {
+          return base + "?session=" + encodeURIComponent(sid);
         }
         return base;
       }
@@ -945,28 +1031,37 @@
               if (nested && !nested.error) {
                 var extraTok = String(pu.searchParams.get("token") || "").trim();
                 var extraDev = String(pu.searchParams.get("deviceId") || pu.searchParams.get("device_id") || "").trim();
-                var extraEng = String(pu.searchParams.get("engine") || "").trim().toLowerCase();
-                var extraSid = stripEnginePrefix(
-                  extraEng || nested.engine,
-                  String(pu.searchParams.get("sessionId") || pu.searchParams.get("session_id") || "").trim()
+                var extraSplit = splitCompositeSession(
+                  String(
+                    pu.searchParams.get("sessionId") ||
+                      pu.searchParams.get("session_id") ||
+                      pu.searchParams.get("session") ||
+                      ""
+                  ).trim(),
+                  String(pu.searchParams.get("engine") || nested.engine || "").trim()
                 );
                 nested.token = nested.token || extraTok;
                 if (extraDev) nested.deviceId = extraDev;
-                if (extraEng) nested.engine = extraEng;
-                if (extraSid) nested.sessionId = extraSid;
+                if (extraSplit.engine) nested.engine = extraSplit.engine;
+                if (extraSplit.sessionId) nested.sessionId = extraSplit.sessionId;
                 return nested;
               }
               var directOriginRaw = String(pu.searchParams.get("origin") || "").trim();
               if (directOriginRaw) {
                 var directBase = parseConnectInput(directOriginRaw, manualKey);
                 if (directBase && !directBase.error) {
-                  var dEng = String(pu.searchParams.get("engine") || "").trim().toLowerCase();
-                  directBase.deviceId = String(pu.searchParams.get("deviceId") || pu.searchParams.get("device_id") || "").trim();
-                  directBase.engine = dEng;
-                  directBase.sessionId = stripEnginePrefix(
-                    dEng,
-                    String(pu.searchParams.get("sessionId") || pu.searchParams.get("session_id") || "").trim()
+                  var directSplit = splitCompositeSession(
+                    String(
+                      pu.searchParams.get("sessionId") ||
+                        pu.searchParams.get("session_id") ||
+                        pu.searchParams.get("session") ||
+                        ""
+                    ).trim(),
+                    String(pu.searchParams.get("engine") || "").trim()
                   );
+                  directBase.deviceId = String(pu.searchParams.get("deviceId") || pu.searchParams.get("device_id") || "").trim();
+                  directBase.engine = directSplit.engine;
+                  directBase.sessionId = directSplit.sessionId;
                   directBase.token = String(pu.searchParams.get("token") || "").trim();
                   return directBase;
                 }
@@ -1047,7 +1142,7 @@
             if (hm) extractedKey = decodeURIComponent(hm[1]);
           }
           var extractedToken = String(parsed.searchParams.get("token") || "").trim();
-          var pathSegs = parseRemoteChatPathname(parsed.pathname);
+          var pathSegs = parseRemoteChatPathname(parsed.pathname, parsed.searchParams);
           return {
             origin: parsed.origin,
             publicUrl: parsed.protocol === "https:" ? parsed.origin : "",
@@ -1089,11 +1184,11 @@
           showStatus(parsed.error, "error");
           return;
         }
-        if (parsed.engine && parsed.sessionId) {
+        if (parsed.sessionId) {
           savePendingTargetRoute({
             origin: parsed.origin,
             deviceId: parsed.deviceId || "",
-            engine: parsed.engine,
+            engine: parsed.engine || "",
             sessionId: parsed.sessionId,
           });
         }
@@ -1173,18 +1268,18 @@
           }
 
           var targetRoute = null;
-          if (parsed.engine && parsed.sessionId) {
+          if (parsed.sessionId) {
             targetRoute = {
               origin: chosenOrigin,
               deviceId: resolvedDeviceId,
-              engine: parsed.engine,
+              engine: parsed.engine || "",
               sessionId: parsed.sessionId,
             };
-          } else if (pendingTargetRoute && pendingTargetRoute.engine && pendingTargetRoute.sessionId) {
+          } else if (pendingTargetRoute && pendingTargetRoute.sessionId) {
             targetRoute = {
               origin: chosenOrigin,
               deviceId: resolvedDeviceId,
-              engine: pendingTargetRoute.engine,
+              engine: pendingTargetRoute.engine || "",
               sessionId: pendingTargetRoute.sessionId,
             };
           }
@@ -1266,8 +1361,30 @@
             if (window.mcpMobile && typeof window.mcpMobile.selectDevice === "function") {
               window.mcpMobile.selectDevice(dev.deviceId, best || dev.origin || "");
             }
+            var nextSavedPath = "/remote/chat";
+            if (pendingTargetRoute && pendingTargetRoute.sessionId) {
+              var resolvedSavedOrigin = best || dev.origin || "";
+              nextSavedPath = buildTargetChatPath(
+                dev.deviceId,
+                pendingTargetRoute.engine || "",
+                pendingTargetRoute.sessionId
+              );
+              if (window.mcpMobile && typeof window.mcpMobile.setPendingRouteJson === "function") {
+                window.mcpMobile.setPendingRouteJson(
+                  JSON.stringify({
+                    origin: resolvedSavedOrigin,
+                    deviceId: dev.deviceId,
+                    engine: pendingTargetRoute.engine || "",
+                    sessionId: pendingTargetRoute.sessionId,
+                    path: nextSavedPath,
+                    url: resolvedSavedOrigin ? resolvedSavedOrigin + nextSavedPath : nextSavedPath,
+                  })
+                );
+              }
+              savePendingTargetRoute(null);
+            }
             stopDiscovery();
-            window.location.replace("/remote/chat");
+            window.location.replace(nextSavedPath);
           };
           var delBtn = document.createElement("button");
           delBtn.type = "button";

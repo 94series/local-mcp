@@ -13,7 +13,13 @@ import {
   ASSET_LINKS_PATH,
   buildAssetLinksPayload,
 } from "../../src/core/assetlinks.js";
+import { analyzeAuthInput, extractSessionDeepLinkTarget, renderAuthPageHtml } from "../../src/core/auth-page.js";
 import { UI_LOCALES } from "../../src/ui/copy.js";
+import {
+  consumePendingMobileRoute,
+  consumePendingMobileSessionId,
+  savePendingMobileRoute,
+} from "../../src/ui/public/mobile-bridge.js";
 import {
   ANDROID_PREVIEW_APK_URL,
   buildOpenInAppDeepLink,
@@ -25,10 +31,13 @@ import {
   isAndroidInAppBrowser,
   NATIVE_APP_PREF_STORAGE_KEY,
   NATIVE_APP_PROBE_TIMEOUT_MS,
+  normalizeDeepLinkEngine,
   parseRemoteChatDeepLink,
+  resolveColdDeepLinkTarget,
   startNativeAppLaunchProbe,
   stripSensitiveAuthFromUrl,
 } from "../../src/ui/public/mobile-nav-helpers.js";
+import { normalizeSessionLookupId } from "../../src/ui/sessions/controller-helpers.js";
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -357,4 +366,174 @@ test("Web UI exposes Open-in-App button, remembered auto-launch preference, down
   assert.match(cssSrc, /\.detail-open-app-btn\b/);
   assert.match(cssSrc, /\.mobile-app-handoff-bar\b/);
   assert.match(cssSrc, /\.app-install-modal\b/);
+});
+
+test("Mobile deep-link parser & cold-start resolver normalize engine aliases, support ?session= queries, and open uncached sessions directly", () => {
+  assert.equal(normalizeDeepLinkEngine("ag"), "antigravity");
+  assert.equal(normalizeDeepLinkEngine("AGY"), "antigravity");
+  assert.equal(normalizeDeepLinkEngine("antigravity-acp"), "antigravity");
+  assert.equal(normalizeDeepLinkEngine("claude-code"), "claude");
+  assert.equal(normalizeDeepLinkEngine("claude_code"), "claude");
+  assert.equal(normalizeDeepLinkEngine("codex-cli"), "codex");
+  assert.equal(normalizeDeepLinkEngine("gemini-cli"), "gemini");
+  assert.equal(normalizeDeepLinkEngine("grok-build"), "cursor");
+
+  assert.equal(normalizeSessionLookupId("ag:uuid-1"), "antigravity:uuid-1");
+  assert.equal(normalizeSessionLookupId("claude-code:sess-2"), "claude:sess-2");
+  assert.equal(normalizeSessionLookupId("codex-cli:sess-3"), "codex:sess-3");
+  assert.equal(normalizeSessionLookupId("gemini-cli:sess-4"), "gemini:sess-4");
+
+  const parsedAliasPath = parseRemoteChatDeepLink("/remote/chat/dev1/claude-code/session/claude-code:sess-2");
+  assert.equal(parsedAliasPath?.deviceId, "dev1");
+  assert.equal(parsedAliasPath?.engine, "claude");
+  assert.equal(parsedAliasPath?.sessionId, "sess-2");
+  assert.equal(parsedAliasPath?.path, "/remote/chat/dev1/claude/session/sess-2");
+
+  const parsedShortPath = parseRemoteChatDeepLink("/remote/chat/ag/session/uuid-ag-1");
+  assert.equal(parsedShortPath?.deviceId, "");
+  assert.equal(parsedShortPath?.engine, "antigravity");
+  assert.equal(parsedShortPath?.sessionId, "uuid-ag-1");
+  assert.equal(parsedShortPath?.path, "/remote/chat/antigravity/session/uuid-ag-1");
+
+  const parsedQueryComposite = parseRemoteChatDeepLink("https://node.localmcp.net/remote/chat?session=ag:uuid-9");
+  assert.equal(parsedQueryComposite?.origin, "https://node.localmcp.net");
+  assert.equal(parsedQueryComposite?.engine, "antigravity");
+  assert.equal(parsedQueryComposite?.sessionId, "uuid-9");
+  assert.equal(parsedQueryComposite?.path, "/remote/chat/antigravity/session/uuid-9");
+
+  const parsedQueryEngineAndSession = parseRemoteChatDeepLink("/remote/chat/dev2?engine=claude-code&session=s-77");
+  assert.equal(parsedQueryEngineAndSession?.deviceId, "dev2");
+  assert.equal(parsedQueryEngineAndSession?.engine, "claude");
+  assert.equal(parsedQueryEngineAndSession?.sessionId, "s-77");
+  assert.equal(parsedQueryEngineAndSession?.path, "/remote/chat/dev2/claude/session/s-77");
+
+  const parsedQueryBare = parseRemoteChatDeepLink("/remote/chat?session=bare-subagent-42");
+  assert.equal(parsedQueryBare?.engine, "");
+  assert.equal(parsedQueryBare?.sessionId, "bare-subagent-42");
+  assert.equal(parsedQueryBare?.path, "/remote/chat?session=bare-subagent-42");
+
+  const parsedSchemeAlias = parseRemoteChatDeepLink(
+    "localmcp://session?deviceId=dev3&engine=ag&session=ag:uuid-scheme-1"
+  );
+  assert.equal(parsedSchemeAlias?.deviceId, "dev3");
+  assert.equal(parsedSchemeAlias?.engine, "antigravity");
+  assert.equal(parsedSchemeAlias?.sessionId, "uuid-scheme-1");
+  assert.equal(parsedSchemeAlias?.path, "/remote/chat/dev3/antigravity/session/uuid-scheme-1");
+
+  const coldMatchedAlias = resolveColdDeepLinkTarget({
+    route: { deviceId: "dev1", engine: "claude-code", sessionId: "sess-2" },
+    sessions: [{ id: "claude:sess-2", engine: "claude", sessionId: "sess-2", title: "Claude Chat" }],
+  });
+  assert.equal(coldMatchedAlias?.targetId, "claude:sess-2");
+  assert.equal(coldMatchedAlias?.mobileDetailOpen, true);
+  assert.equal(coldMatchedAlias?.matched?.id, "claude:sess-2");
+
+  const coldUncachedSubagent = resolveColdDeepLinkTarget({
+    route: { deviceId: "dev1", engine: "ag", sessionId: "subagent-99" },
+    sessions: [{ id: "codex:other", engine: "codex", sessionId: "other" }],
+  });
+  assert.equal(coldUncachedSubagent?.targetId, "antigravity:subagent-99");
+  assert.equal(coldUncachedSubagent?.mobileDetailOpen, true);
+  assert.equal(coldUncachedSubagent?.needsDirectFetch, true);
+  assert.equal(coldUncachedSubagent?.seedSession?._coldDeepLinkPending, true);
+
+  const coldBareSession = resolveColdDeepLinkTarget({
+    route: { sessionId: "bare-subagent-42" },
+    sessions: [],
+  });
+  assert.equal(coldBareSession?.targetId, "bare-subagent-42");
+  assert.equal(coldBareSession?.mobileDetailOpen, true);
+  assert.equal(coldBareSession?.needsDirectFetch, true);
+});
+
+test("Auth redirect analysis preserves /remote/chat?session= and Android bridge consumes/saves pending deep-link routes reliably", () => {
+  const extractedQueryTarget = extractSessionDeepLinkTarget(
+    "Open https://node.localmcp.net/remote/chat?session=codex:s-101 please"
+  );
+  assert.equal(extractedQueryTarget, "/remote/chat?session=codex%3As-101");
+  const parsedExtracted = parseRemoteChatDeepLink(extractedQueryTarget);
+  assert.equal(parsedExtracted?.engine, "codex");
+  assert.equal(parsedExtracted?.sessionId, "s-101");
+
+  const keylessQuery = analyzeAuthInput("https://node.localmcp.net/remote/chat?session=ag:uuid-55");
+  assert.equal(keylessQuery.kind, "session_link_without_key");
+  assert.equal(keylessQuery.targetPath, "/remote/chat?session=ag%3Auuid-55");
+  const parsedKeyless = parseRemoteChatDeepLink(keylessQuery.targetPath);
+  assert.equal(parsedKeyless?.engine, "antigravity");
+  assert.equal(parsedKeyless?.sessionId, "uuid-55");
+
+  const authHtml = renderAuthPageHtml({ mode: "ui", lang: "zh" });
+  assert.match(authHtml, /session\|sessionId\|session_id/);
+
+  const prevWindow = globalThis.window;
+  try {
+    let savedRouteJson = "";
+    globalThis.window = {
+      __lmcpPendingRemoteChatUrl: "",
+      __lmcpPendingSessionId: "",
+      mcpMobile: {
+        consumePendingRouteJson() {
+          const out = savedRouteJson;
+          savedRouteJson = "";
+          return out;
+        },
+        setPendingRouteJson(val) {
+          savedRouteJson = String(val || "");
+        },
+      },
+    };
+    assert.equal(
+      savePendingMobileRoute({
+        origin: "https://node.localmcp.net",
+        deviceId: "dev1",
+        engine: "antigravity",
+        sessionId: "uuid-55",
+        path: "/remote/chat/dev1/antigravity/session/uuid-55",
+      }),
+      true
+    );
+    const consumedFromBridge = consumePendingMobileRoute();
+    assert.match(consumedFromBridge, /uuid-55/);
+    assert.equal(consumePendingMobileRoute(), "");
+
+    globalThis.window.__lmcpPendingRemoteChatUrl = JSON.stringify({
+      deviceId: "dev2",
+      engine: "claude-code",
+      sessionId: "s-hot-wake",
+    });
+    const consumedFromQueuedWindow = consumePendingMobileRoute();
+    const parsedQueued = parseRemoteChatDeepLink(consumedFromQueuedWindow);
+    assert.equal(parsedQueued?.deviceId, "dev2");
+    assert.equal(parsedQueued?.engine, "claude");
+    assert.equal(parsedQueued?.sessionId, "s-hot-wake");
+
+    globalThis.window.__lmcpPendingSessionId = "codex:notif-88";
+    assert.equal(consumePendingMobileSessionId(), "codex:notif-88");
+    assert.equal(consumePendingMobileSessionId(), "");
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+
+  const appSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "public", "app.js"), "utf8");
+  assert.match(appSrc, /patchMasterDetailClassesOnly\(\{\s*skipHistorySync:\s*true\s*\}\)/);
+  assert.match(appSrc, /consumePendingMobileRoute\(\)/);
+  assert.match(appSrc, /savePendingMobileRoute\(/);
+  assert.match(appSrc, /function parseRouteFromLocation\(/);
+
+  const mainKt = readFileSync(
+    path.join(REPO_ROOT, "android", "app", "src", "main", "java", "net", "localmcp", "mobile", "MainActivity.kt"),
+    "utf8"
+  );
+  assert.match(mainKt, /dispatchPendingRouteToWebView/);
+  assert.match(mainKt, /dispatchPendingSessionToWebView/);
+  assert.match(mainKt, /__lmcpPendingRemoteChatUrl/);
+  assert.match(mainKt, /deviceStore\.getActiveDevice\(\)/);
+
+  const routerKt = readFileSync(
+    path.join(REPO_ROOT, "android", "app", "src", "main", "java", "net", "localmcp", "mobile", "DeepLinkRouter.kt"),
+    "utf8"
+  );
+  assert.match(routerKt, /fun normalizeEngine\(/);
+  assert.match(routerKt, /uri\.getQueryParameter\("session"\)/);
 });
