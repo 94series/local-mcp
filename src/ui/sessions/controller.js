@@ -24,7 +24,7 @@ import {
 import { createDetailLoader } from "./detail-loader.js";
 import {
   buildAcpHandoffPromptBlocks,
-  createHandoffSnapshot,
+  createHandoffSnapshotAsync,
   createInMemorySessionChainsRepository,
   formatNativeShortcutPrompt,
   readHandoffSnapshot,
@@ -2001,7 +2001,7 @@ export function createSessionController({
     const existingChain = sessionChains.getChainForSession(prevKey);
     const resolvedCwd = prevSession.cwd || config.state.allowedRoots?.[0] || process.cwd();
 
-    const { snapshot, handoffId, shortId, jsonPath, mdPath } = createHandoffSnapshot({
+    const { snapshot, handoffId, shortId, jsonPath, mdPath } = await createHandoffSnapshotAsync({
       handoffDir,
       fromSession: { ...prevSession, cwd: resolvedCwd },
       detail: prevDetail ? { ...prevDetail, cwd: prevDetail.cwd || resolvedCwd } : { ...prevSession, cwd: resolvedCwd },
@@ -2015,6 +2015,19 @@ export function createSessionController({
     const cleanEffort = normalizeEffortToken(targetEffort);
     const cleanMode = String(mode || "").trim();
     const dispatchedPrompt = useHook ? cleanPrompt : formatNativeShortcutPrompt(shortId, cleanPrompt);
+
+    events.emit("change", {
+      type: "session_handoff_progress",
+      fromSessionKey: prevKey,
+      targetEngine: cleanTargetEngine,
+      targetModel: cleanModel,
+      handoffId,
+      shortId,
+      deliveryMode,
+      stage: "starting_engine",
+      pairCount: snapshot.pairCount,
+      time: new Date().toISOString(),
+    });
 
     const dispatchArgs = {
       engine: cleanTargetEngine,
@@ -2064,6 +2077,13 @@ export function createSessionController({
       shortId,
     });
 
+    let mergedSession = null;
+    try {
+      mergedSession = loadMergedSessionDetail(nextSessionKey, { limit: 120 })?.session || null;
+    } catch {
+      mergedSession = null;
+    }
+
     return {
       ok: true,
       chain,
@@ -2082,7 +2102,17 @@ export function createSessionController({
       nextEngine,
       nextModel: cleanModel,
       task,
+      ...(mergedSession ? { session: mergedSession } : {}),
     };
+  }
+
+  async function prewarmEngine({ engine = "", cwd = "" } = {}) {
+    if (!config.state.allowAgents) return { ok: false, warmed: false };
+    const cleanEngine = String(engine || "").trim().toLowerCase();
+    if (!cleanEngine || typeof agentHub?.prewarmEngine !== "function") {
+      return { ok: true, warmed: false };
+    }
+    return await agentHub.prewarmEngine(cleanEngine, { cwd: String(cwd || "").trim() });
   }
 
   return {
@@ -2114,6 +2144,7 @@ export function createSessionController({
     createProject,
     createNewSession,
     handoffSession,
+    prewarmEngine,
     sendToSession,
     steerQueuedItem,
     getRunningSendMode,

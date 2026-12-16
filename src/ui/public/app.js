@@ -836,6 +836,7 @@ const state = {
   openedSessions: new Set(),
   optimisticMessagesBySession: new Map(),
   pendingHandoffTargetBySession: new Map(),
+  pendingHandoffInflightBySession: new Map(),
   rawSegmentViewBySession: new Map(),
   drawerTimelineLock: null,
   rightTabScrollByKey: new Map(),
@@ -2584,7 +2585,24 @@ const WATCHDOG_INTERVAL_MS = 2000;
 const HTTP_PING_TIMEOUT_MS = 3500;
 const HTTP_READ_TIMEOUT_MS = 8000;
 const HTTP_WRITE_TIMEOUT_MS = 12_000;
+const HTTP_HANDOFF_TIMEOUT_MS = 45_000;
 const HTTP_MEDIA_TIMEOUT_MS = 35_000;
+const ENGINE_PREWARM_COOLDOWN_MS = 20_000;
+const lastEnginePrewarmAt = new Map();
+
+function prewarmTargetEngine(engine, cwd = "") {
+  const cleanEngine = String(engine || "").trim().toLowerCase();
+  if (!cleanEngine || !state.capabilities?.agents) return;
+  const nowMs = Date.now();
+  const prevAt = Number(lastEnginePrewarmAt.get(cleanEngine) || 0);
+  if (nowMs - prevAt < ENGINE_PREWARM_COOLDOWN_MS) return;
+  lastEnginePrewarmAt.set(cleanEngine, nowMs);
+  void apiFetch("/api/ui/engines/prewarm", {
+    method: "POST",
+    timeoutMs: 4000,
+    body: JSON.stringify({ engine: cleanEngine, cwd: String(cwd || "").trim() }),
+  }).catch(() => {});
+}
 const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 3500, 5000];
 
 function normalizeP2pRouteType(rawKind) {
@@ -10021,24 +10039,47 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
   if (!opt || !Array.isArray(serverTimeline) || serverTimeline.length === 0) return false;
   const baseSeq = Number(opt.baseLastSeq || 0);
   const normOpt = opt.normText || normalizeOptimisticCompareText(opt.text);
+  const handoffShort = String(opt.handoff?.shortId || opt.handoffShortId || "").trim().toLowerCase();
+  let lastDividerIdx = -1;
+  let matchingDividerIdx = -1;
   let maxServerSeq = 0;
-  for (const turn of serverTimeline) {
+  for (let i = 0; i < serverTimeline.length; i += 1) {
+    const turn = serverTimeline[i];
     if (!turn || turn._optimistic) continue;
+    if (turn.kind === "handoff_divider") {
+      lastDividerIdx = i;
+      if (handoffShort && String(turn.shortId || "").trim().toLowerCase() === handoffShort) {
+        matchingDividerIdx = i;
+      }
+      continue;
+    }
     const s = Number(turn.seq || 0);
     if (s > maxServerSeq) maxServerSeq = s;
   }
+  const hasHandoffContext = Boolean(opt.handoff || opt.handoffShortId || opt.afterHandoffDivider);
+  const dividerFloorIdx = matchingDividerIdx >= 0 ? matchingDividerIdx : hasHandoffContext ? lastDividerIdx : -1;
   const isResetLiveSeq = baseSeq > 0 && maxServerSeq > 0 && maxServerSeq < baseSeq;
-  const recentWindow = serverTimeline.slice(-10);
-  for (const turn of recentWindow) {
-    if (!turn || turn._optimistic) continue;
+  const windowStart = Math.max(0, serverTimeline.length - 10);
+  const startIdx = dividerFloorIdx >= 0 ? Math.max(dividerFloorIdx + 1, windowStart) : windowStart;
+  for (let idx = startIdx; idx < serverTimeline.length; idx += 1) {
+    const turn = serverTimeline[idx];
+    if (!turn || turn._optimistic || turn.kind === "handoff_divider") continue;
     const seqNum = Number(turn.seq || 0);
-    const isAfterBase = baseSeq > 0 && !isResetLiveSeq ? seqNum > baseSeq : true;
+    const isAfterBase =
+      dividerFloorIdx >= 0 ? true : baseSeq > 0 && !isResetLiveSeq ? seqNum > baseSeq : true;
     if (!isAfterBase) continue;
     if (turn.kind === "user") {
       const turnTs = Date.parse(turn.time || "") || 0;
       const withinResetWindow =
-        !isResetLiveSeq || !turnTs || !opt.createdAtMs || turnTs >= opt.createdAtMs - 30_000;
-      const normTurn = normalizeOptimisticCompareText(turn.text);
+        dividerFloorIdx >= 0 || !isResetLiveSeq || !turnTs || !opt.createdAtMs || turnTs >= opt.createdAtMs - 30_000;
+      const rawTurnText = String(turn.text || "");
+      const shortcutMatch = rawTurnText.match(/^\s*(?:↪\s*)?@handoff\/([a-zA-Z0-9_-]{6,32})\s*(?:\r?\n|$)/i);
+      const strippedTurnText = shortcutMatch ? rawTurnText.slice(shortcutMatch[0].length) : rawTurnText;
+      const normTurn = normalizeOptimisticCompareText(strippedTurnText || rawTurnText);
+      const turnShort = String(turn.handoffShortId || (shortcutMatch ? shortcutMatch[1] : "") || "").trim().toLowerCase();
+      if (handoffShort && turnShort && turnShort === handoffShort) {
+        return true;
+      }
       if (
         withinResetWindow &&
         normOpt &&
@@ -10049,15 +10090,16 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
       ) {
         return true;
       }
+      if (dividerFloorIdx >= 0 && normOpt && normTurn) {
+        continue;
+      }
       if (turnTs > 0 && opt.createdAtMs > 0 && turnTs >= opt.createdAtMs - 15_000) {
         return true;
       }
     } else if (
       turn.kind === "assistant" &&
       serverStatus !== "error" &&
-      baseSeq > 0 &&
-      !isResetLiveSeq &&
-      seqNum > baseSeq
+      ((dividerFloorIdx >= 0 && idx > dividerFloorIdx) || (baseSeq > 0 && !isResetLiveSeq && seqNum > baseSeq))
     ) {
       return true;
     }
@@ -10070,9 +10112,10 @@ function reconcileOptimisticWithServer(sid, detail) {
   const rawServerTimeline = (Array.isArray(detail.timeline) ? detail.timeline : []).filter((t) => !t?._optimistic);
   const list = getSessionOptimisticMessages(sid);
   if (list.length === 0) {
+    const cleanDetail = detail._optimisticHandoff ? { ...detail, _optimisticHandoff: null } : detail;
     return rawServerTimeline.length === (detail.timeline || []).length
-      ? detail
-      : { ...detail, timeline: rawServerTimeline };
+      ? cleanDetail
+      : { ...cleanDetail, timeline: rawServerTimeline };
   }
   const serverStatus = String(detail.status || "ready");
   const serverErr = String(detail.lastError || "").trim();
@@ -10083,7 +10126,7 @@ function reconcileOptimisticWithServer(sid, detail) {
     if (isOptimisticConfirmedByServer(opt, rawServerTimeline, serverStatus)) {
       continue;
     }
-    if (opt.status === "sending" && serverStatus === "error") {
+    if (opt.status === "sending" && serverStatus === "error" && !(opt.handoff && !opt.handoff.dividerConfirmed)) {
       const taskMatches = !opt.taskId || !serverErrTaskId || opt.taskId === serverErrTaskId;
       if (taskMatches) {
         remaining.push({
@@ -10106,30 +10149,137 @@ function reconcileOptimisticWithServer(sid, detail) {
       remaining.push(opt);
       continue;
     }
-    // Keep optimistic bubble during a 20s grace window on ready polls so lagging polls never erase it
-    if (now - Number(opt.createdAtMs || 0) < 20_000) {
+    // Keep optimistic handoff bubble alive through cold engine startup (up to 50s); regular sends keep 20s grace window.
+    const graceWindowMs = opt.handoff && !opt.handoff.dividerConfirmed ? HTTP_HANDOFF_TIMEOUT_MS + 5_000 : 20_000;
+    if (now - Number(opt.createdAtMs || 0) < graceWindowMs) {
       remaining.push(opt);
     }
   }
   setSessionOptimisticMessages(sid, remaining);
   if (remaining.length === 0) {
-    return { ...detail, timeline: rawServerTimeline };
+    const cleanDetail = detail._optimisticHandoff ? { ...detail, _optimisticHandoff: null } : detail;
+    return { ...cleanDetail, timeline: rawServerTimeline };
   }
-  const optTurns = remaining.map((opt) => ({
-    kind: "user",
-    text: opt.text,
-    seq: `opt:${opt.id}`,
-    time: opt.createdAtIso,
-    _optimistic: true,
-    _optimisticId: opt.id,
-    _optimisticStatus: opt.status,
-    _optimisticError: opt.errorMessage || "",
-  }));
+  const optTurns = [];
+  let activeOptHandoff = null;
+  for (const opt of remaining) {
+    if (opt.handoff && !opt.handoff.dividerConfirmed) {
+      const hShort = String(opt.handoff.shortId || "").trim().toLowerCase();
+      const hasServerDivider = Boolean(
+        hShort &&
+          rawServerTimeline.some(
+            (t) => t?.kind === "handoff_divider" && String(t.shortId || "").trim().toLowerCase() === hShort
+          )
+      );
+      if (!hasServerDivider) {
+        optTurns.push({
+          kind: "handoff_divider",
+          id: opt.handoff.dividerSeq || `opt:hdiv:${opt.id}`,
+          seq: opt.handoff.dividerSeq || `opt:hdiv:${opt.id}`,
+          toEngine: opt.handoff.targetEngine,
+          toModel: opt.handoff.targetModel || "",
+          shortId: opt.handoff.shortId || "",
+          time: opt.createdAtIso,
+          _optimistic: true,
+          _optimisticId: opt.id,
+          _optimisticStatus: opt.status,
+          _optimisticStage: opt.handoff.stage || "preparing",
+        });
+        if (opt.status === "sending") {
+          activeOptHandoff = {
+            targetEngine: opt.handoff.targetEngine,
+            targetModel: opt.handoff.targetModel || "",
+            targetLabel: opt.handoff.targetLabel || engineLabel(opt.handoff.targetEngine),
+            shortId: opt.handoff.shortId || "",
+            stage: opt.handoff.stage || "preparing",
+          };
+        }
+      }
+    }
+    optTurns.push({
+      kind: "user",
+      text: opt.text,
+      seq: `opt:${opt.id}`,
+      time: opt.createdAtIso,
+      handoffShortId: opt.handoff?.shortId || opt.handoffShortId || "",
+      _optimistic: true,
+      _optimisticId: opt.id,
+      _optimisticStatus: opt.status,
+      _optimisticError: opt.errorMessage || "",
+      _optimisticHandoff: Boolean(opt.handoff && !opt.handoff.dividerConfirmed),
+      _optimisticStage: opt.handoff?.stage || "",
+    });
+  }
   return {
     ...detail,
+    ...(activeOptHandoff ? { status: "running", _optimisticHandoff: activeOptHandoff } : { _optimisticHandoff: null }),
     timeline: [...rawServerTimeline, ...optTurns],
     totalTurns: Math.max(Number(detail.totalTurns || 0), rawServerTimeline.length + optTurns.length),
   };
+}
+
+function applyOptimisticHandoffState(sid, promptText = "", pendingHandoff = null, rawPayload = null) {
+  const cur = state.activeDetail;
+  if (!cur || cur.id !== sid || !pendingHandoff?.engine) return null;
+  const targetEngine = String(pendingHandoff.engine || "").trim().toLowerCase();
+  const targetModel = String(pendingHandoff.model || "").trim();
+  const targetModelLabel = targetModel ? modelDisplayLabel(targetEngine, targetModel) : "";
+  const targetLabel = targetModelLabel ? `${engineLabel(targetEngine)} · ${targetModelLabel}` : engineLabel(targetEngine);
+  const prevRealTimeline = (Array.isArray(cur.timeline) ? cur.timeline : []).filter((t) => !t?._optimistic);
+  const lastRealSeq = prevRealTimeline.reduce((acc, it) => (Number(it?.seq) > acc ? Number(it.seq) : acc), 0);
+  const cleanPrompt = String(promptText || "").trim();
+  const normPrompt = normalizeOptimisticCompareText(cleanPrompt);
+  const optId = `opt_hof_${Date.now().toString(36)}_${nextOptimisticMsgSeq++}`;
+  const dividerSeq = `opt:hdiv:${optId}`;
+  const existingOpts = [...getSessionOptimisticMessages(sid)];
+  existingOpts.push({
+    id: optId,
+    text: cleanPrompt,
+    normText: normPrompt,
+    baseLastSeq: lastRealSeq,
+    createdAtMs: Date.now(),
+    createdAtIso: new Date().toISOString(),
+    taskId: "",
+    status: "sending",
+    errorMessage: "",
+    rawPayload: rawPayload || { prompt: cleanPrompt },
+    handoff: {
+      targetEngine,
+      targetModel,
+      targetLabel,
+      shortId: "",
+      stage: "preparing",
+      dividerSeq,
+      dividerConfirmed: false,
+    },
+  });
+  setSessionOptimisticMessages(sid, existingOpts);
+
+  const baseUpdated = {
+    ...cur,
+    status: "running",
+    lastError: "",
+    lastErrorTaskId: "",
+    pendingQuestion: null,
+    timeline: prevRealTimeline,
+  };
+  const updated = reconcileOptimisticWithServer(sid, baseUpdated);
+  state.selectedAskOptionsBySession.delete(sid);
+  state.activeDetail = updated;
+  state.stopping = false;
+  putDetailCache(sid, { session: updated });
+
+  const listIdx = state.sessions.findIndex((s) => s.id === sid);
+  if (listIdx >= 0) {
+    state.sessions[listIdx] = {
+      ...state.sessions[listIdx],
+      status: "running",
+      lastError: "",
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  scheduleAdaptiveBackupPoll();
+  return { optId, dividerSeq, targetLabel };
 }
 
 function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayload = null) {
@@ -10800,13 +10950,79 @@ async function handleLiveServerMessage(msg) {
     if (state.mobileTab === "me") patchSessionListOnly({ force: true });
     return;
   }
+  if (msg.type === "session_handoff_progress") {
+    const fromKey = String(msg.fromSessionKey || "").trim();
+    const shortId = String(msg.shortId || "").trim();
+    const stage = String(msg.stage || "starting_engine").trim();
+    const inflight = fromKey ? state.pendingHandoffInflightBySession.get(fromKey) : null;
+    if (inflight) {
+      if (shortId) inflight.shortId = shortId;
+      inflight.stage = stage;
+    }
+    if (fromKey) {
+      const list = [...getSessionOptimisticMessages(fromKey)];
+      let mutated = false;
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i];
+        if (it?.handoff && it.status === "sending") {
+          list[i] = {
+            ...it,
+            handoff: {
+              ...it.handoff,
+              ...(shortId ? { shortId } : {}),
+              stage,
+            },
+          };
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        setSessionOptimisticMessages(fromKey, list);
+        if (state.activeDetail?.id === fromKey) {
+          state.activeDetail = reconcileOptimisticWithServer(fromKey, state.activeDetail);
+          putDetailCache(fromKey, { session: state.activeDetail });
+          patchLiveRegions({ timelineChanged: true });
+        }
+      }
+    }
+    return;
+  }
   if (msg.type === "session_chain_updated") {
     void refreshSessionsSlice({ background: true });
+    const prevKey = String(msg.prevSessionKey || "").trim();
+    const nextKey = String(msg.nextSessionKey || "").trim();
+    if (prevKey && state.pendingHandoffInflightBySession.has(prevKey)) {
+      const inflight = state.pendingHandoffInflightBySession.get(prevKey);
+      if (inflight) {
+        inflight.settledByLive = true;
+        inflight.nextSessionKey = nextKey || inflight.nextSessionKey || "";
+        if (msg.shortId) inflight.shortId = String(msg.shortId);
+      }
+      if (nextKey && nextKey !== prevKey) {
+        const prevOpts = getSessionOptimisticMessages(prevKey);
+        const hofOpt = prevOpts.find((o) => o && (o.id === inflight?.optId || o.handoff));
+        if (hofOpt) {
+          setSessionOptimisticMessages(
+            prevKey,
+            prevOpts.filter((o) => o !== hofOpt)
+          );
+          const nextOpts = [...getSessionOptimisticMessages(nextKey)];
+          nextOpts.push({
+            ...hofOpt,
+            baseLastSeq: 0,
+            afterHandoffDivider: true,
+            handoffShortId: String(msg.shortId || hofOpt.handoff?.shortId || ""),
+            handoff: hofOpt.handoff ? { ...hofOpt.handoff, dividerConfirmed: true } : undefined,
+          });
+          setSessionOptimisticMessages(nextKey, nextOpts);
+        }
+      }
+    }
     if (
       state.selectedId &&
-      (state.selectedId === msg.prevSessionKey || state.selectedId === msg.nextSessionKey)
+      (state.selectedId === prevKey || state.selectedId === nextKey)
     ) {
-      const targetId = msg.nextSessionKey || state.selectedId;
+      const targetId = nextKey || state.selectedId;
       state.selectedId = targetId;
       void fetchSessionDetail(targetId, { silent: true, forceFresh: true }).then((dRes) => {
         if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === targetId) {
@@ -12650,23 +12866,26 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const nextModel = String(item.toModel || item.nextModel || "").trim();
     const nextModelLabel = nextModel ? modelDisplayLabel(nextEng, nextModel) : "";
     const targetStr = nextModelLabel ? `${nextEngLabel} · ${nextModelLabel}` : nextEngLabel;
-    const label = String(roomCopy().handoffDividerTpl || "Switched to {target}").replace(
-      "{target}",
-      targetStr || "Next Agent"
-    );
+    const isOptDivider = Boolean(item._optimistic);
+    const tpl = isOptDivider
+      ? roomCopy().handoffSwitchingDividerTpl || "Switching to {target}…"
+      : roomCopy().handoffDividerTpl || "Switched to {target}";
+    const label = String(tpl).replace("{target}", targetStr || "Next Agent");
     const segKey = String(item.toSessionKey || item.nextSessionKey || "").trim();
+    const tagGlyph = isOptDivider
+      ? `<span class="handoff-divider-tag is-spinning" aria-hidden="true">${ICONS.loader}</span>`
+      : `<span class="handoff-divider-tag">↪</span>`;
     return `
-      <div class="handoff-divider-row" data-turn-seq="${esc(item.seq ?? "")}" data-handoff-id="${esc(item.handoffId || "")}">
+      <div class="handoff-divider-row${isOptDivider ? " is-optimistic" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-handoff-id="${esc(item.handoffId || "")}" data-opt-stage="${esc(item._optimisticStage || "")}">
         <span class="handoff-divider-line" aria-hidden="true"></span>
         <button
           type="button"
-          class="handoff-divider-btn"
-          data-action="inspect-handoff-segment"
-          data-segment-key="${esc(segKey)}"
+          class="handoff-divider-btn${isOptDivider ? " is-optimistic" : ""}"
+          ${isOptDivider ? "disabled" : `data-action="inspect-handoff-segment" data-segment-key="${esc(segKey)}"`}
           data-handoff-id="${esc(item.handoffId || "")}"
-          title="${esc(roomCopy().handoffInspectSegment || "Inspect Segment")}"
+          title="${esc(isOptDivider ? label : roomCopy().handoffInspectSegment || "Inspect Segment")}"
         >
-          <span class="handoff-divider-tag">↪</span>
+          ${tagGlyph}
           <span>${esc(label)}</span>
         </button>
         <span class="handoff-divider-line" aria-hidden="true"></span>
@@ -12684,6 +12903,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const handoffShort = String(item.handoffShortId || stripped.shortId || "").trim();
     const handoffTagHtml = handoffShort
       ? `<div class="turn-handoff-tag"><span>↪ @handoff/${esc(handoffShort)}</span><span>·</span><span>${esc(roomCopy().handoffContextBadge || "Prior context")}</span></div>`
+      : item._optimistic && item._optimisticHandoff
+      ? `<div class="turn-handoff-tag is-pending"><span>↪</span><span>${esc(roomCopy().handoffPreparingContextBadge || "Attaching prior context")}</span></div>`
       : "";
     const isOpt = Boolean(item._optimistic);
     const isOptFailed = Boolean(isOpt && item._optimisticStatus === "failed");
@@ -12697,7 +12918,11 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const sendStatusHtml = isOptFailed
       ? `<span class="turn-optimistic-badge is-failed">${esc(wbCopy().sendFailedStatus || UI_COPY.session.sendFailed || "Failed")}</span>`
       : isOpt
-      ? `<span class="turn-optimistic-badge">${esc(wbCopy().sendingStatus || "Sending…")}</span>`
+      ? `<span class="turn-optimistic-badge">${esc(
+          item._optimisticHandoff
+            ? roomCopy().handoffSwitchingStatus || "Switching…"
+            : wbCopy().sendingStatus || "Sending…"
+        )}</span>`
       : "";
     const failedCardHtml = isOptFailed
       ? `
@@ -12882,7 +13107,7 @@ function computeTurnsSignature(detail) {
           )
           .join(",")
       : "";
-    return `${it.seq ?? ""}:${it.kind || ""}:${it._optimistic ? 1 : 0}:${it._optimisticStatus || ""}:${hashTextFnv1a(it._optimisticError || "")}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
+    return `${it.seq ?? ""}:${it.kind || ""}:${it._optimistic ? 1 : 0}:${it._optimisticStatus || ""}:${it._optimisticStage || ""}:${it.handoffShortId || it.shortId || ""}:${hashTextFnv1a(it._optimisticError || "")}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
   });
   return `${detail.id}|${detail.oldestSeq || 0}-${detail.newestSeq || 0}|${items.length}|${detail.hasOlder ? 1 : 0}|${hashTextFnv1a(tailParts.join("|"))}`;
 }
@@ -12898,7 +13123,10 @@ function computeTimelineSignature(detail) {
     detail.status === "error"
       ? `${detail.lastErrorTaskId || ""}:${hashTextFnv1a(detail.lastError || "")}`
       : "";
-  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}|${errSig}`;
+  const hofSig = detail._optimisticHandoff
+    ? `${detail._optimisticHandoff.stage || ""}:${detail._optimisticHandoff.shortId || ""}:${detail._optimisticHandoff.targetLabel || ""}`
+    : "";
+  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}|${errSig}|${hofSig}`;
 }
 
 function renderTimelineErrorBarMarkup(detail) {
@@ -13738,7 +13966,8 @@ function renderComposerStopButtonMarkup(detail) {
 function renderComposerSendButtonMarkup(detail) {
   const isRunning = detail?.status === "running";
   const isStoppable = isRunning || detail?.status === "waiting";
-  const willQueue = isRunning && !shouldLiveSteerRunning(detail);
+  const hasArmedHandoff = Boolean(typeof getPendingHandoffTarget === "function" && getPendingHandoffTarget(detail));
+  const willQueue = isRunning && !hasArmedHandoff && !shouldLiveSteerRunning(detail);
   const hasPayload = typeof hasComposerPayload === "function" ? hasComposerPayload(detail?.id) : false;
   const stopCap = resolveClientStopCapability(detail);
 
@@ -17051,11 +17280,34 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false, p
       }
     } else if (item.kind === "process_group" || item.kind === "tool_group") {
       patchProcessGroupInPlace(existingEl, detail.id, item, idx);
+    } else if (item.kind === "handoff_divider") {
+      const wantOpt = Boolean(item._optimistic);
+      const wantStage = String(item._optimisticStage || "");
+      const wantId = String(item.handoffId || "");
+      if (
+        existingEl.classList.contains("is-optimistic") !== wantOpt ||
+        (existingEl.dataset.optStage || "") !== wantStage ||
+        (existingEl.dataset.handoffId || "") !== wantId
+      ) {
+        const nextRow = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
+        if (nextRow) {
+          existingEl.replaceWith(nextRow);
+          if (seqStr) existingBySeq.set(seqStr, nextRow);
+        }
+      }
     } else if (item.kind === "user") {
       const desiredOptStatus = String(item._optimisticStatus || "");
+      const desiredShort = String(item.handoffShortId || stripLeadingHandoffShortcutUi(item.text).shortId || "").trim();
+      const curTagEl = existingEl.querySelector(".turn-handoff-tag");
+      const curTagText = curTagEl ? curTagEl.textContent || "" : "";
+      const handoffTagChanged = Boolean(
+        (desiredShort && !curTagText.includes(`@handoff/${desiredShort}`)) ||
+          (!desiredShort && Boolean(item._optimistic && item._optimisticHandoff) !== Boolean(curTagEl?.classList.contains("is-pending")))
+      );
       const optStateChanged =
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
-        (existingEl.dataset.optStatus || "") !== desiredOptStatus;
+        (existingEl.dataset.optStatus || "") !== desiredOptStatus ||
+        handoffTagChanged;
       const nextText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
       const nextCollapsible = shouldCollapseUserMessage(nextText);
       const nextKey = getUserMessageCollapseKey(detail.id, item, idx);
@@ -21491,6 +21743,7 @@ document.addEventListener("click", async (e) => {
     state.openCombo = "";
     state.comboQuery = "";
     render();
+    prewarmTargetEngine(state.createEngine, state.createCwd || "");
     const cat = resolveEngineCatalog(state.createEngine);
     if (!cat || !Array.isArray(cat.models) || cat.models.length === 0 || cat.modelsIncomplete) {
       void refreshModelsCatalog({ refresh: false });
@@ -21586,6 +21839,7 @@ document.addEventListener("click", async (e) => {
         model: nextModel,
         effort: "",
       });
+      prewarmTargetEngine(nextEng, state.activeDetail.cwd || "");
     } else {
       state.pendingHandoffTargetBySession.delete(sid);
     }
@@ -22220,6 +22474,9 @@ document.addEventListener("click", async (e) => {
           sig: nextSig,
         });
       }
+      if (removed.rawPayload?.handoffTarget?.engine) {
+        state.pendingHandoffTargetBySession.set(sid, { ...removed.rawPayload.handoffTarget });
+      }
       state.activeDetail = reconcileOptimisticWithServer(sid, state.activeDetail);
       putDetailCache(sid, { session: state.activeDetail });
       const inp = document.getElementById("composer-input");
@@ -22274,6 +22531,7 @@ document.addEventListener("click", async (e) => {
     roomDetailCache.clear();
     markdownHtmlCache.clear();
     state.optimisticMessagesBySession.clear();
+    state.pendingHandoffInflightBySession.clear();
     state.openedSessions.clear();
     state.hasUnreadBelow = false;
     state.batchMode = false;
@@ -23734,35 +23992,68 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     },
   };
 
-  const pendingHandoff = getPendingHandoffTarget(detail);
+  const pendingHandoff = overrideExtras?.handoffTarget || getPendingHandoffTarget(detail);
   if (pendingHandoff && pendingHandoff.engine && pendingHandoff.engine !== eng) {
+    const prevPendingHandoff = { ...pendingHandoff };
+    const handoffPayload = {
+      ...rawSendPayload,
+      handoffTarget: prevPendingHandoff,
+    };
     const mySeq = ++sendInflightSeq;
     state.sending = true;
     state.sendingSessionId = sid;
     state.stickyBottom = true;
     state.hasUnreadBelow = false;
+    persistSessionReadingAnchor(sid, { stickyBottom: true, anchorKey: "", anchorOffset: 0 });
     if (state.openCombo) dismissOpenComboInPlace();
     state.openCombo = "";
     state.openComboFromPlus = false;
+    state.ringPopoverOpen = false;
+    state.ringPopoverPinned = false;
+    state.pendingHandoffTargetBySession.delete(sid);
     if (includeComposerExtras) {
       state.draftBySession.set(sid, "");
+      state.selectedSkillsBySession.set(sid, []);
+      state.selectedCapabilitiesBySession.set(sid, []);
+      state.selectedPresetsBySession.set(sid, []);
+      state.attachmentsBySession.set(sid, []);
+      state.pastedSnippetsBySession.set(sid, []);
       const inp = document.getElementById("composer-input");
       if (inp) {
         inp.value = "";
         autoResizeComposer(inp);
       }
+      patchComposerAttachmentTray();
     }
+
+    const optHandoffMeta = applyOptimisticHandoffState(sid, optimisticText, prevPendingHandoff, handoffPayload);
+    const inflightEntry = {
+      clientMsgId,
+      fromSid: sid,
+      targetEngine: prevPendingHandoff.engine,
+      targetModel: prevPendingHandoff.model || "",
+      targetLabel: optHandoffMeta?.targetLabel || engineLabel(prevPendingHandoff.engine),
+      optId: optHandoffMeta?.optId || "",
+      shortId: "",
+      stage: "preparing",
+      settledByLive: false,
+      nextSessionKey: "",
+    };
+    state.pendingHandoffInflightBySession.set(sid, inflightEntry);
+    patchLiveRegions({ timelineChanged: true });
     patchComposerSendButton();
+    scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+
     let hRes = { ok: false, data: {} };
     try {
       hRes = await apiFetch("/api/ui/sessions/handoff", {
         method: "POST",
-        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        timeoutMs: HTTP_HANDOFF_TIMEOUT_MS,
         body: JSON.stringify({
           fromSessionId: sid,
-          targetEngine: pendingHandoff.engine,
-          targetModel: pendingHandoff.model || "",
-          targetEffort: pendingHandoff.effort || "",
+          targetEngine: prevPendingHandoff.engine,
+          targetModel: prevPendingHandoff.model || "",
+          targetEffort: prevPendingHandoff.effort || "",
           clientMsgId,
           prompt,
           skills,
@@ -23779,47 +24070,122 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
         state.sending = false;
         state.sendingSessionId = "";
       }
+      if (state.pendingHandoffInflightBySession.get(sid) === inflightEntry) {
+        state.pendingHandoffInflightBySession.delete(sid);
+      }
     }
-    if (hRes.ok) {
+    if (hRes.ok || inflightEntry.settledByLive) {
       state.pendingClientMsgBySession.delete(sid);
       state.pendingHandoffTargetBySession.delete(sid);
       state.rawSegmentViewBySession.delete(sid);
-      const ack = hRes.data || {};
-      const nextSid = String(ack.nextSessionKey || sid);
-      const nextLabel = ack.nextModel
-        ? `${engineLabel(ack.nextEngine || pendingHandoff.engine)} · ${modelDisplayLabel(ack.nextEngine || pendingHandoff.engine, ack.nextModel)}`
-        : engineLabel(ack.nextEngine || pendingHandoff.engine);
-      state.selectedId = nextSid;
-      if (includeComposerExtras) {
-        state.selectedSkillsBySession.set(sid, []);
-        state.selectedCapabilitiesBySession.set(sid, []);
-        state.selectedPresetsBySession.set(sid, []);
-        state.attachmentsBySession.set(sid, []);
-        state.pastedSnippetsBySession.set(sid, []);
+      if (includeComposerExtras && prevAtts) {
+        for (const a of prevAtts) {
+          if (a?.localPreviewUrl) {
+            try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
+          }
+        }
       }
-      await fetchSessionDetail(nextSid, { forceFresh: true });
+      const ack = hRes.ok ? hRes.data || {} : {};
+      const nextSid = String(ack.nextSessionKey || inflightEntry.nextSessionKey || sid);
+      const nextEng = ack.nextEngine || prevPendingHandoff.engine;
+      const nextModel = ack.nextModel || prevPendingHandoff.model || "";
+      const nextLabel = nextModel
+        ? `${engineLabel(nextEng)} · ${modelDisplayLabel(nextEng, nextModel)}`
+        : engineLabel(nextEng);
+      const ackShortId = String(ack.handoff?.shortId || inflightEntry.shortId || "");
+
+      if (optHandoffMeta?.optId) {
+        const transferred = removeOptimisticMessage(sid, optHandoffMeta.optId);
+        if (transferred && nextSid) {
+          const nextOpts = [...getSessionOptimisticMessages(nextSid)];
+          if (!nextOpts.some((o) => o && o.id === transferred.id)) {
+            nextOpts.push({
+              ...transferred,
+              baseLastSeq: 0,
+              afterHandoffDivider: true,
+              handoffShortId: ackShortId || transferred.handoff?.shortId || "",
+              handoff: transferred.handoff
+                ? { ...transferred.handoff, shortId: ackShortId || transferred.handoff.shortId || "", dividerConfirmed: true }
+                : undefined,
+            });
+            setSessionOptimisticMessages(nextSid, nextOpts);
+          }
+        }
+      }
+
+      const wasViewingSource = state.selectedId === sid || state.selectedId === nextSid;
+      if (wasViewingSource) {
+        state.selectedId = nextSid;
+      }
+      if (ack.session && typeof ack.session === "object") {
+        const reconciled = reconcileOptimisticWithServer(nextSid, ack.session);
+        putDetailCache(nextSid, { session: reconciled });
+        if (wasViewingSource) {
+          state.activeDetail = reconciled;
+          syncSessionUrl(reconciled, { replace: true });
+          render();
+          scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+        }
+      } else if (wasViewingSource) {
+        await fetchSessionDetail(nextSid, { forceFresh: true });
+        render();
+        scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+      }
       void refreshSessionsSlice({ background: true });
-      render();
-      scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+      clearTimeout(postSendFallbackTimer);
+      postSendFallbackTimer = setTimeout(() => {
+        postSendFallbackTimer = null;
+        if (state.selectedId === nextSid) {
+          void fetchSessionDetail(nextSid, { silent: true, forceFresh: true }).then((dRes) => {
+            if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === nextSid) {
+              patchLiveRegions({ timelineChanged: true });
+            }
+          });
+        }
+      }, 1200);
       pushToast(
         String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", nextLabel),
-        true
+        false
       );
       return true;
     }
+
+    const handoffErrMsg = String(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed");
+    state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
     if (includeComposerExtras) {
+      if (optHandoffMeta?.optId) removeOptimisticMessage(sid, optHandoffMeta.optId);
+      state.pendingHandoffTargetBySession.set(sid, prevPendingHandoff);
       state.draftBySession.set(sid, prevDraft);
-      state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
+      if (prevSkills) state.selectedSkillsBySession.set(sid, prevSkills);
+      if (prevCaps) state.selectedCapabilitiesBySession.set(sid, prevCaps);
+      if (prevPresets) state.selectedPresetsBySession.set(sid, prevPresets);
+      if (prevAtts) state.attachmentsBySession.set(sid, prevAtts);
+      if (prevSnips) state.pastedSnippetsBySession.set(sid, prevSnips);
       if (state.selectedId === sid) {
         const inp = document.getElementById("composer-input");
         if (inp) {
           inp.value = prevDraft;
           autoResizeComposer(inp);
         }
+        patchComposerAttachmentTray();
+      }
+      if (state.activeDetail?.id === sid) {
+        state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
+        putDetailCache(sid, { session: state.activeDetail });
+      }
+    } else if (optHandoffMeta?.optId) {
+      markOptimisticMessageFailed(sid, optHandoffMeta.optId, handoffErrMsg, handoffPayload);
+      if (state.activeDetail?.id === sid) {
+        state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
+        putDetailCache(sid, { session: state.activeDetail });
       }
     }
+    if (prevListRow && listIdx >= 0 && state.sessions[listIdx]?.id === sid) {
+      state.sessions[listIdx] = prevListRow;
+    }
+    patchLiveRegions({ timelineChanged: true });
     patchComposerSendButton();
-    pushToast(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed", true);
+    pushToast(handoffErrMsg, true);
     return false;
   }
 
@@ -24456,6 +24822,7 @@ document.addEventListener("submit", async (e) => {
     try {
       res = await apiFetch("/api/ui/sessions/create", {
         method: "POST",
+        timeoutMs: HTTP_HANDOFF_TIMEOUT_MS,
         body: JSON.stringify({
           engine: chosenEngine,
           cwd: chosenCwd,

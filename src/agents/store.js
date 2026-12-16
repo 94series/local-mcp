@@ -86,6 +86,7 @@ export class AgentStore {
     this.tasksIndexPath = path.join(this.tasksDir, "index.json");
     this._outputListeners = new Set();
     this._taskUpdateListeners = new Set();
+    this._liveTaskPrompts = new Map();
     mkdirSync(this.tasksDir, { recursive: true });
   }
 
@@ -347,9 +348,22 @@ export class AgentStore {
     const order = this._loadTasksIndex().filter((id) => id !== taskId);
     order.push(taskId);
     this._saveTasksIndex(order);
+    const cleanPrompt = sanitizeSensitiveText(String(prompt || "")).trim();
+    if (cleanPrompt) {
+      this._liveTaskPrompts.set(taskId, cleanPrompt.slice(0, 4000));
+      while (this._liveTaskPrompts.size > 200) {
+        const oldest = this._liveTaskPrompts.keys().next().value;
+        if (oldest === undefined) break;
+        this._liveTaskPrompts.delete(oldest);
+      }
+    }
     this.pruneExpiredTasks();
     this._emitTaskUpdate({ prev: null, task, patch: task });
     return task;
+  }
+
+  getTaskPrompt(taskId) {
+    return this._liveTaskPrompts.get(String(taskId || "")) || "";
   }
 
   getTask(taskId) {

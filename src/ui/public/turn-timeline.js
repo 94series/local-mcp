@@ -694,6 +694,24 @@ function classifyRunningToolStep(step, sessCopy, { UI_COPY, localizeToolMeta } =
 export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta } = {}) {
   if (!detail || detail.status !== "running") return null;
   const sessCopy = UI_COPY?.session || {};
+  const roomsCopy = UI_COPY?.workbench?.rooms || {};
+  const optHandoff = detail._optimisticHandoff;
+  if (optHandoff && typeof optHandoff === "object") {
+    const targetLabel = String(optHandoff.targetLabel || optHandoff.targetEngine || "Next Agent").trim();
+    const isStarting = optHandoff.stage === "starting_engine";
+    const tpl = isStarting
+      ? roomsCopy.handoffRunningStartingTpl || "Prior context attached, starting {target}…"
+      : roomsCopy.handoffRunningPreparingTpl || "Packaging context & switching to {target}…";
+    const shortId = String(optHandoff.shortId || "").trim();
+    const badge = shortId ? `@handoff/${shortId}` : "";
+    return {
+      phase: "handoff",
+      label: String(tpl).replace("{target}", targetLabel),
+      toolName: badge,
+      toolDisplayName: badge,
+      toolDescription: "",
+    };
+  }
   const toolOpts = { UI_COPY, localizeToolMeta };
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   if (items.length === 0) {

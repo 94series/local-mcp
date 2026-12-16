@@ -9,7 +9,7 @@ import { createTaskDiskLogger } from "../task-log.js";
 import { resolveCwdPath } from "./bin-resolve.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
 
-const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
+const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 
 function extractClaudeAssistantText(msg) {
   if (!msg || typeof msg !== "object") return "";

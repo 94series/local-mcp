@@ -1,8 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 export const HANDOFF_SHORTCUT_PREFIX = "↪ @handoff/";
 export const HANDOFF_SHORTCUT_RE = /^\s*(?:↪\s*)?@handoff\/([a-zA-Z0-9_-]{6,32})\s*(?:\r?\n|$)/i;
@@ -89,6 +92,44 @@ export function collectWorkspaceGitSnapshot(cwd = "") {
     cwd: dir,
     agentsMdPath,
     git: { head, branch, diffStat },
+  };
+}
+
+export async function collectWorkspaceGitSnapshotAsync(cwd = "") {
+  const dir = String(cwd || "").trim();
+  if (!dir || !existsSync(dir)) {
+    return { cwd: dir, agentsMdPath: "", git: { head: "", branch: "", diffStat: "" } };
+  }
+  let agentsMdPath = "";
+  for (const cand of ["AGENTS.md", "CLAUDE.md", "GUIDE.md"]) {
+    const full = path.join(dir, cand);
+    if (existsSync(full)) {
+      agentsMdPath = full;
+      break;
+    }
+  }
+  const runGitAsync = async (args) => {
+    try {
+      const { stdout } = await execFileAsync("git", args, {
+        cwd: dir,
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 1000,
+      });
+      return String(stdout || "").trim();
+    } catch {
+      return "";
+    }
+  };
+  const [branch, head, rawDiffStat] = await Promise.all([
+    runGitAsync(["rev-parse", "--abbrev-ref", "HEAD"]),
+    runGitAsync(["log", "-1", "--format=%h %s"]),
+    runGitAsync(["diff", "--stat"]),
+  ]);
+  return {
+    cwd: dir,
+    agentsMdPath,
+    git: { head, branch, diffStat: rawDiffStat.slice(0, 1200) },
   };
 }
 
@@ -186,6 +227,61 @@ export function createHandoffSnapshot({
   const createdAt = new Date().toISOString();
   const cwd = String(fromSession.cwd || detail?.cwd || "").trim();
   const workspace = collectWorkspaceGitSnapshot(cwd);
+  const messages = extractPairedAcpMessages(detail || fromSession);
+
+  const snapshot = {
+    schemaVersion: "acp-handoff-v1",
+    handoffId,
+    shortId,
+    shortcut: `@handoff/${shortId}`,
+    chainId: String(chainId || ""),
+    deliveryMode: deliveryMode === "hook" ? "hook" : "shortcut",
+    createdAt,
+    source: {
+      engine: String(fromSession.engine || detail?.engine || "").trim(),
+      sessionId: String(fromSession.sessionId || detail?.sessionId || "").trim(),
+      sessionKey: String(fromSession.id || detail?.id || "").trim(),
+      title: String(fromSession.title || detail?.title || "").trim(),
+    },
+    target: {
+      engine: String(targetEngine || "").trim(),
+      model: String(targetModel || "").trim(),
+    },
+    workspace,
+    pairCount: Math.ceil(messages.length / 2),
+    messages,
+  };
+
+  mkdirSync(handoffDir, { recursive: true });
+  const jsonPath = path.join(handoffDir, `${handoffId}.json`);
+  const mdPath = path.join(handoffDir, `${handoffId}.md`);
+  writeFileSync(jsonPath, JSON.stringify(snapshot, null, 2), "utf8");
+  writeFileSync(mdPath, renderHandoffMarkdown(snapshot), "utf8");
+
+  return {
+    snapshot,
+    handoffId,
+    shortId,
+    jsonPath,
+    mdPath,
+  };
+}
+
+export async function createHandoffSnapshotAsync({
+  handoffDir = resolveDefaultHandoffDir(),
+  fromSession = {},
+  detail = null,
+  targetEngine = "",
+  targetModel = "",
+  deliveryMode = "shortcut",
+  chainId = "",
+} = {}) {
+  const hex = randomBytes(6).toString("hex");
+  const handoffId = `hof_${hex}`;
+  const shortId = hex.slice(0, 8);
+  const createdAt = new Date().toISOString();
+  const cwd = String(fromSession.cwd || detail?.cwd || "").trim();
+  const workspace = await collectWorkspaceGitSnapshotAsync(cwd);
   const messages = extractPairedAcpMessages(detail || fromSession);
 
   const snapshot = {
