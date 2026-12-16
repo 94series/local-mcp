@@ -49,6 +49,8 @@ export function createRoomService({
   execProbeFn = undefined,
   enableScheduleTimer = true,
   scheduleTickMs = 15_000,
+  remoteTaskPollMs = 2000,
+  remoteTaskMaxPollFailures = 60,
 } = {}) {
   let activeDb = uiDb?.rooms ? uiDb : null;
   let ownsDb = false;
@@ -63,6 +65,8 @@ export function createRoomService({
   const scheduleLastRunMs = new Map();
   let closed = false;
   let scheduleTimer = null;
+  let remoteTaskPollTimer = null;
+  let remoteTaskPollInFlight = false;
 
   function emit(ev) {
     if (closed || typeof onEvent !== "function") return;
@@ -263,6 +267,7 @@ export function createRoomService({
     for (const [tid, binding] of taskBindings.entries()) {
       if (binding?.roomId === room.id) taskBindings.delete(tid);
     }
+    maybeStopRemoteTaskPoller();
     const ok = repo.deleteRoom(room.id);
     if (ok) {
       emit({ type: "room_deleted", roomId: room.id });
@@ -432,6 +437,10 @@ export function createRoomService({
   function removeMember(roomId, memberId) {
     const member = repo.getMember(memberId);
     if (!member || member.roomId !== roomId) return false;
+    for (const [tid, binding] of taskBindings.entries()) {
+      if (binding?.memberId === memberId) taskBindings.delete(tid);
+    }
+    maybeStopRemoteTaskPoller();
     const ok = repo.removeMember(memberId);
     if (ok) emit({ type: "room_updated", roomId, action: "member_removed", memberId });
     return ok;
@@ -449,12 +458,17 @@ export function createRoomService({
   }
 
   function buildTaskEnvelope({ room, member, prompt, anchorUri, senderAlias, masterAlias, isMasterTarget, tpl = null }) {
+    const self = getSelfDeviceInfo();
+    const isRemoteMember = Boolean(member.deviceId && member.deviceId !== self.deviceId);
+    const hostDeviceArg = isRemoteMember && self.deviceId && self.deviceId !== "local"
+      ? `device="${self.deviceId}", `
+      : "";
     const lines = [
       `[Room ${room.id} (${room.title}) | Anchor ${anchorUri} | Master @${masterAlias || "none"} | From @${senderAlias || "human"} | You @${member.alias}]`,
     ];
     if (isMasterTarget && room.orchestratorOnly) {
       lines.push(
-        `[ORCHESTRATOR_ONLY=true] Act strictly as room orchestrator: decompose tasks, delegate hands-on work via @<alias> or agent_dispatch(room_id="${room.id}"), verify worker outputs, and synthesize final results.`
+        `[ORCHESTRATOR_ONLY=true] Act strictly as room orchestrator: decompose tasks, delegate hands-on work via @<alias> or agent_dispatch(${hostDeviceArg}room_id="${room.id}"), verify worker outputs, and synthesize final results.`
       );
     }
     if (tpl?.policyMd) {
@@ -473,7 +487,7 @@ export function createRoomService({
       lines.push(`[RESTRICTED SANDBOX] Member is explicitly scoped to read-only sandbox mode.`);
     }
     lines.push(
-      `[Context Recall & Async Ask] Fetch room history via agent_notify(action="room_read", anchor="${anchorUri}"). Reply via agent_notify(action="room_post", room_id="${room.id}", message="..."). When user confirmation is required, call agent_notify(action="ask_user", room_id="${room.id}", title="...", options=[...]) asynchronously instead of blocking.`
+      `[Context Recall & Async Ask] Fetch room history via agent_notify(${hostDeviceArg}action="room_read", anchor="${anchorUri}"). Reply via agent_notify(${hostDeviceArg}action="room_post", room_id="${room.id}", message="..."). When user confirmation is required, call agent_notify(${hostDeviceArg}action="ask_user", room_id="${room.id}", title="...", options=[...]) asynchronously instead of blocking.`
     );
     lines.push("", String(prompt || "").trim());
     return lines.join("\n");
@@ -527,11 +541,14 @@ export function createRoomService({
         ok: true,
         remote: true,
         taskId: String(taskObj.taskId || `remote_${randomBytes(5).toString("hex")}`),
+        hasRemoteTaskId: Boolean(taskObj.taskId),
         engine: String(taskObj.engine || member.engine || ""),
         sessionId: String(taskObj.sessionId || member.sessionId || ""),
         status: String(taskObj.status || "working"),
         summary: String(taskObj.result?.summary || taskObj.statusMessage || ""),
         terminal: TERMINAL_TASK_STATUSES.has(taskObj.status),
+        rawTask: taskObj,
+        outputText: String(sc.output?.text || ""),
       };
     }
 
@@ -636,10 +653,14 @@ export function createRoomService({
         status: dispatchRes.terminal ? "ready" : "running",
       });
 
+      const isRemoteBinding = Boolean(dispatchRes.remote && dispatchRes.hasRemoteTaskId && member.deviceId && peerGateway);
       if (dispatchRes.taskId) {
         taskBindings.set(dispatchRes.taskId, {
           roomId: room.id,
           memberId: member.id,
+          deviceId: isRemoteBinding ? member.deviceId : "",
+          isRemote: isRemoteBinding,
+          pollFailures: 0,
           chainId,
           chainStep,
           parentSeq,
@@ -648,6 +669,9 @@ export function createRoomService({
           isBypassArbiter,
           startedAt,
         });
+        if (isRemoteBinding && !dispatchRes.terminal) {
+          ensureRemoteTaskPoller();
+        }
       }
 
       emit({
@@ -659,13 +683,21 @@ export function createRoomService({
       });
 
       if (dispatchRes.terminal && dispatchRes.taskId) {
-        const fullTask = agentHub?.store?.getTask?.(dispatchRes.taskId) || {
+        const localTask = dispatchRes.remote ? null : agentHub?.store?.getTask?.(dispatchRes.taskId);
+        const fullTask = localTask || {
+          ...(dispatchRes.rawTask && typeof dispatchRes.rawTask === "object" ? dispatchRes.rawTask : {}),
           taskId: dispatchRes.taskId,
           status: dispatchRes.status,
           engine: dispatchRes.engine,
           sessionId: dispatchRes.sessionId,
           statusMessage: dispatchRes.summary,
-          result: { summary: dispatchRes.summary },
+          result: {
+            ...(dispatchRes.rawTask?.result && typeof dispatchRes.rawTask.result === "object"
+              ? dispatchRes.rawTask.result
+              : {}),
+            summary: dispatchRes.summary,
+          },
+          ...(dispatchRes.outputText ? { _remoteOutputText: dispatchRes.outputText } : {}),
         };
         queueMicrotask(() => {
           void handleTaskTerminal(fullTask).catch(() => {});
@@ -1266,16 +1298,17 @@ export function createRoomService({
       if (oldest) handledTerminalTasks.delete(oldest);
     }
     taskBindings.delete(task.taskId);
+    maybeStopRemoteTaskPoller();
 
     const room = repo.getRoom(binding.roomId);
     const member = repo.getMember(binding.memberId);
     if (!room || !member) return;
 
     const durationMs = Math.max(0, Date.now() - Number(binding.startedAt || Date.now()));
-    const outputRead = agentHub?.store?.readTaskOutput?.(task.taskId, { maxChars: 6000 });
+    const outputRead = binding.isRemote ? null : agentHub?.store?.readTaskOutput?.(task.taskId, { maxChars: 6000 });
     const resultText =
       String(task.result?.summary || "").trim() ||
-      String(outputRead?.text || "").trim() ||
+      String(task._remoteOutputText || outputRead?.text || "").trim() ||
       String(task.error?.message || task.statusMessage || task.status).trim();
 
     const nextSessionId = String(task.sessionId || member.sessionId || "").trim();
@@ -1466,6 +1499,7 @@ export function createRoomService({
         });
       }
     }
+    maybeStopRemoteTaskPoller();
     repo.updateRoom(room.id, { status: "killed", activeChainId: "" });
     const killMsg = repo.appendMessage({
       roomId: room.id,
@@ -2131,12 +2165,143 @@ export function createRoomService({
     scheduleTimer.unref?.();
   }
 
+  function hasRemoteTaskBindings() {
+    for (const binding of taskBindings.values()) {
+      if (binding?.isRemote && binding?.deviceId) return true;
+    }
+    return false;
+  }
+
+  function maybeStopRemoteTaskPoller() {
+    if (remoteTaskPollTimer && !hasRemoteTaskBindings()) {
+      clearInterval(remoteTaskPollTimer);
+      remoteTaskPollTimer = null;
+    }
+  }
+
+  function parseRemoteToolPayload(remoteRes) {
+    if (remoteRes?.structuredContent && typeof remoteRes.structuredContent === "object") {
+      return remoteRes.structuredContent;
+    }
+    const rawText = typeof remoteRes?.content?.[0]?.text === "string" ? remoteRes.content[0].text.trim() : "";
+    if (!rawText) return {};
+    try {
+      const parsed = JSON.parse(rawText);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function isRemoteTaskNotFoundError(errText) {
+    return /task\s+not\s+found|unknown\s+task/i.test(String(errText || ""));
+  }
+
+  async function handleRemotePollFailure(taskId, binding, errText) {
+    if (isRemoteTaskNotFoundError(errText)) {
+      const msg = errText || "Remote task not found";
+      await handleTaskTerminal({
+        taskId,
+        status: "failed",
+        statusMessage: msg,
+        error: { message: msg },
+      });
+      return;
+    }
+    binding.pollFailures = Number(binding.pollFailures || 0) + 1;
+    const maxFailures = Math.max(1, Number(remoteTaskMaxPollFailures) || 60);
+    if (binding.pollFailures >= maxFailures) {
+      const msg = `Remote peer unreachable while polling task result: ${errText || "unknown error"}`;
+      await handleTaskTerminal({
+        taskId,
+        status: "failed",
+        statusMessage: msg,
+        error: { message: msg },
+      });
+    }
+  }
+
+  async function pollRemoteTasks() {
+    if (closed || remoteTaskPollInFlight || !peerGateway) return;
+    const entries = [...taskBindings.entries()].filter(([, b]) => b?.isRemote && b?.deviceId);
+    if (entries.length === 0) {
+      maybeStopRemoteTaskPoller();
+      return;
+    }
+    remoteTaskPollInFlight = true;
+    try {
+      for (const [taskId, binding] of entries) {
+        if (closed || !taskBindings.has(taskId)) continue;
+        try {
+          const remoteRes = await peerGateway.callTool(
+            "agent_result",
+            {
+              device: binding.deviceId,
+              task_id: taskId,
+              action: "get",
+              max_chars: 6000,
+            },
+            { kind: "secret-key" }
+          );
+          if (remoteRes?.isError) {
+            const errText = String(
+              remoteRes?.content?.[0]?.text ||
+                remoteRes?.structuredContent?.error ||
+                "Remote agent_result failed."
+            ).trim();
+            await handleRemotePollFailure(taskId, binding, errText);
+            continue;
+          }
+          binding.pollFailures = 0;
+          const sc = parseRemoteToolPayload(remoteRes);
+          const remoteTask =
+            sc?.task && typeof sc.task === "object" ? sc.task : sc?.taskId ? sc : null;
+          if (remoteTask && TERMINAL_TASK_STATUSES.has(remoteTask.status)) {
+            const remoteOutputText = String(sc?.output?.text || "").trim();
+            await handleTaskTerminal({
+              ...remoteTask,
+              taskId: String(remoteTask.taskId || taskId),
+              ...(remoteOutputText ? { _remoteOutputText: remoteOutputText } : {}),
+            });
+          }
+        } catch (err) {
+          const errText = err instanceof Error ? err.message : String(err);
+          await handleRemotePollFailure(taskId, binding, errText);
+        }
+      }
+    } finally {
+      remoteTaskPollInFlight = false;
+      maybeStopRemoteTaskPoller();
+    }
+  }
+
+  function ensureRemoteTaskPoller() {
+    if (
+      closed ||
+      !peerGateway ||
+      Number(remoteTaskPollMs) <= 0 ||
+      remoteTaskPollTimer ||
+      !hasRemoteTaskBindings()
+    ) {
+      return;
+    }
+    const intervalMs = Math.max(20, Number(remoteTaskPollMs) || 2000);
+    remoteTaskPollTimer = setInterval(() => {
+      void pollRemoteTasks().catch(() => {});
+    }, intervalMs);
+    remoteTaskPollTimer.unref?.();
+  }
+
   function close() {
     if (closed) return;
     closed = true;
     if (scheduleTimer) {
       clearInterval(scheduleTimer);
       scheduleTimer = null;
+    }
+    if (remoteTaskPollTimer) {
+      clearInterval(remoteTaskPollTimer);
+      remoteTaskPollTimer = null;
     }
     unsubHubTask?.();
     taskBindings.clear();
