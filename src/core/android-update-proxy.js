@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import releaseMirror from "./release-mirror.cjs";
 
 export const ANDROID_UPDATE_REPO = "ssesweb/local-mcp";
 export const ANDROID_UPDATE_MAX_APK_BYTES = 8 * 1024 * 1024;
@@ -7,6 +8,7 @@ export const ANDROID_UPDATE_DEFAULT_CACHE_TTL_MS = 60 * 1000;
 const MAX_REDIRECTS = 5;
 
 const ALLOWED_GITHUB_REDIRECT_HOSTS = new Set([
+  "dl.localmcp.net",
   "github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
@@ -121,6 +123,9 @@ export function isAllowedGitHubReleaseUrl(rawUrl, { isInitial = false } = {}) {
   }
   if (host === "github.com") {
     return rawPath.startsWith(`/${ANDROID_UPDATE_REPO}/releases/`);
+  }
+  if (host === "dl.localmcp.net") {
+    return rawPath.startsWith("/releases/") && rawPath.length > "/releases/".length;
   }
   if (isInitial) {
     return false;
@@ -351,6 +356,23 @@ export function createAndroidUpdateProxy({
 } = {}) {
   const manifestCache = new Map();
 
+  async function fetchWithMirrorFallback(primaryUrl, opts) {
+    const candidates = releaseMirror.buildReleaseDownloadCandidates(primaryUrl);
+    let lastErr = null;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidateUrl = candidates[i];
+      try {
+        return await fetchAllowlistedAsset(candidateUrl, opts);
+      } catch (err) {
+        if (err?.code === "SSRF_BLOCKED" || err?.code === "PAYLOAD_TOO_LARGE" || i === candidates.length - 1) {
+          throw err;
+        }
+        lastErr = err;
+      }
+    }
+    throw lastErr || new ProxyError("Upstream fetch failed", { code: "UPSTREAM_FETCH_FAILED", statusCode: 502 });
+  }
+
   async function fetchManifest(rawChannel, { bypassCache = false } = {}) {
     const channel = normalizeAndroidUpdateChannel(rawChannel, { defaultChannel: null });
     if (!channel) {
@@ -368,7 +390,7 @@ export function createAndroidUpdateProxy({
     }
 
     const cfg = ANDROID_UPDATE_CHANNELS[channel];
-    const { buffer } = await fetchAllowlistedAsset(cfg.manifestUrl, {
+    const { buffer } = await fetchWithMirrorFallback(cfg.manifestUrl, {
       fetchImpl,
       timeoutMs: 15_000,
       maxBytes: ANDROID_UPDATE_MAX_MANIFEST_BYTES,
@@ -410,7 +432,7 @@ export function createAndroidUpdateProxy({
 
     const downloadAndVerify = async (bypassCache) => {
       const manifest = await fetchManifest(channel, { bypassCache });
-      const { buffer } = await fetchAllowlistedAsset(manifest.downloadUrl, {
+      const { buffer } = await fetchWithMirrorFallback(manifest.downloadUrl, {
         fetchImpl,
         timeoutMs: 30_000,
         maxBytes: ANDROID_UPDATE_MAX_APK_BYTES,

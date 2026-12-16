@@ -3,6 +3,13 @@
 set -euo pipefail
 
 REPO="ssesweb/local-mcp"
+MIRROR_ORIGIN="${LOCALMCP_MIRROR_URL:-https://dl.localmcp.net}"
+MIRROR_ORIGIN="$(printf '%s' "$MIRROR_ORIGIN" | sed 's#/*$##')"
+case "$(printf '%s' "$MIRROR_ORIGIN" | tr '[:upper:]' '[:lower:]')" in
+  ""|none|off|false|0|disabled)
+    MIRROR_ORIGIN=""
+    ;;
+esac
 
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "[LocalMCP] This installer is for macOS only." >&2
@@ -17,8 +24,17 @@ if [ "$ARCH" != "arm64" ]; then
 fi
 
 echo "[LocalMCP] [1/4] Resolving latest release version..."
-FINAL_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" || true)"
-TAG="$(printf '%s' "$FINAL_URL" | sed -nE 's#.*/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+).*#\1#p')"
+TAG=""
+if [ -n "$MIRROR_ORIGIN" ]; then
+  VER_MIRROR="$(curl -fsSL --connect-timeout 5 --max-time 8 "${MIRROR_ORIGIN}/version.json" 2>/dev/null | sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' | head -n 1 || true)"
+  if [ -n "$VER_MIRROR" ]; then
+    TAG="v${VER_MIRROR}"
+  fi
+fi
+if [ -z "$TAG" ]; then
+  FINAL_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" || true)"
+  TAG="$(printf '%s' "$FINAL_URL" | sed -nE 's#.*/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+).*#\1#p')"
+fi
 if [ -z "$TAG" ]; then
   VER_FALLBACK="$(curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/version.json" | sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' | head -n 1)"
   if [ -n "$VER_FALLBACK" ]; then
@@ -45,8 +61,14 @@ if [ "${LOCALMCP_FORCE_INSTALL:-0}" != "1" ] && [ -f "$INSTALLED_PKG" ] && [ -d 
 fi
 
 ZIP_NAME="LocalMCP-${VER}-mac-arm64.zip"
-BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-ZIP_URL="${BASE_URL}/${ZIP_NAME}"
+GH_BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+if [ -n "$MIRROR_ORIGIN" ]; then
+  PRIMARY_BASE_URL="${MIRROR_ORIGIN}/releases/download/${TAG}"
+  FALLBACK_BASE_URL="${GH_BASE_URL}"
+else
+  PRIMARY_BASE_URL="${GH_BASE_URL}"
+  FALLBACK_BASE_URL=""
+fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/localmcp-install.XXXXXX")"
 cleanup() {
@@ -57,28 +79,94 @@ trap cleanup EXIT
 ZIP_PATH="${TMP_DIR}/${ZIP_NAME}"
 SUMS_PATH="${TMP_DIR}/SHA256SUMS.txt"
 
-echo "[LocalMCP] [2/4] Downloading ${ZIP_NAME} (${TAG})..."
-if ! curl -fSL -C - --retry 5 --retry-delay 2 --connect-timeout 15 -o "$ZIP_PATH" "$ZIP_URL"; then
-  echo "[LocalMCP] Interrupted or 416 resume failure; restarting clean download..."
-  rm -f "$ZIP_PATH"
-  curl -fSL --retry 4 --retry-delay 2 --connect-timeout 15 -o "$ZIP_PATH" "$ZIP_URL"
+race_fastest_base_url() {
+  _a="$1"
+  _b="$2"
+  _probe_file="$3"
+  _win_file="${TMP_DIR}/race-winner.txt"
+  rm -f "$_win_file"
+  ( curl -fsSI --connect-timeout 2 --max-time 3 "${_a}/${_probe_file}" >/dev/null 2>&1 && [ ! -f "$_win_file" ] && printf '%s\n' "$_a" > "$_win_file" ) &
+  _pid_a=$!
+  ( curl -fsSI --connect-timeout 2 --max-time 3 "${_b}/${_probe_file}" >/dev/null 2>&1 && [ ! -f "$_win_file" ] && printf '%s\n' "$_b" > "$_win_file" ) &
+  _pid_b=$!
+  _ticks=0
+  while [ "$_ticks" -lt 30 ]; do
+    if [ -s "$_win_file" ]; then
+      break
+    fi
+    if ! kill -0 "$_pid_a" 2>/dev/null && ! kill -0 "$_pid_b" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+    _ticks=$((_ticks + 1))
+  done
+  kill "$_pid_a" "$_pid_b" 2>/dev/null || true
+  wait "$_pid_a" "$_pid_b" 2>/dev/null || true
+  if [ -s "$_win_file" ]; then
+    cat "$_win_file"
+  else
+    printf '%s\n' "$_a"
+  fi
+}
+
+if [ -n "$FALLBACK_BASE_URL" ]; then
+  _fastest_base="$(race_fastest_base_url "$PRIMARY_BASE_URL" "$FALLBACK_BASE_URL" "SHA256SUMS.txt")"
+  if [ "$_fastest_base" = "$FALLBACK_BASE_URL" ]; then
+    _prev_primary="$PRIMARY_BASE_URL"
+    PRIMARY_BASE_URL="$FALLBACK_BASE_URL"
+    FALLBACK_BASE_URL="$_prev_primary"
+  fi
 fi
 
+download_zip_from_url() {
+  _url="$1"
+  _clean="${2:-0}"
+  if [ "$_clean" = "1" ]; then
+    rm -f "$ZIP_PATH"
+    curl -fSL --retry 4 --retry-delay 2 --connect-timeout 15 -o "$ZIP_PATH" "$_url"
+    return $?
+  fi
+  if curl -fSL -C - --retry 4 --retry-delay 2 --connect-timeout 15 -o "$ZIP_PATH" "$_url"; then
+    return 0
+  fi
+  echo "[LocalMCP] Interrupted or 416 resume failure; restarting clean download..."
+  rm -f "$ZIP_PATH"
+  curl -fSL --retry 3 --retry-delay 2 --connect-timeout 15 -o "$ZIP_PATH" "$_url"
+}
+
+download_zip_with_fallback() {
+  _clean="${1:-0}"
+  if download_zip_from_url "${PRIMARY_BASE_URL}/${ZIP_NAME}" "$_clean"; then
+    return 0
+  fi
+  if [ -n "$FALLBACK_BASE_URL" ]; then
+    echo "[LocalMCP] Primary mirror download failed; falling back to GitHub Releases..."
+    download_zip_from_url "${FALLBACK_BASE_URL}/${ZIP_NAME}" "$_clean"
+    return $?
+  fi
+  return 1
+}
+
+echo "[LocalMCP] [2/4] Downloading ${ZIP_NAME} (${TAG})..."
+download_zip_with_fallback 0
+
 EXPECTED_HASH=""
-if curl -fsSL -o "$SUMS_PATH" "${BASE_URL}/SHA256SUMS.txt" 2>/dev/null; then
-  EXPECTED_HASH="$(awk -v target="$ZIP_NAME" '$2 == target || $2 == ("*" target) { print tolower($1); exit }' "$SUMS_PATH" || true)"
-fi
-if [ -z "$EXPECTED_HASH" ] && curl -fsSL -o "$SUMS_PATH" "${BASE_URL}/SHA256SUMS-mac.txt" 2>/dev/null; then
-  EXPECTED_HASH="$(awk -v target="$ZIP_NAME" '$2 == target || $2 == ("*" target) { print tolower($1); exit }' "$SUMS_PATH" || true)"
-fi
+for _sums_url in "${PRIMARY_BASE_URL}/SHA256SUMS.txt" "${FALLBACK_BASE_URL:+${FALLBACK_BASE_URL}/SHA256SUMS.txt}" "${FALLBACK_BASE_URL:+${FALLBACK_BASE_URL}/SHA256SUMS-mac.txt}" "${PRIMARY_BASE_URL}/SHA256SUMS-mac.txt"; do
+  [ -n "$_sums_url" ] || continue
+  if curl -fsSL --connect-timeout 10 --max-time 20 -o "$SUMS_PATH" "$_sums_url" 2>/dev/null; then
+    EXPECTED_HASH="$(awk -v target="$ZIP_NAME" '$2 == target || $2 == ("*" target) { print tolower($1); exit }' "$SUMS_PATH" || true)"
+    if [ -n "$EXPECTED_HASH" ]; then
+      break
+    fi
+  fi
+done
 
 if [ -n "$EXPECTED_HASH" ]; then
   echo "[LocalMCP] [3/4] Verifying SHA-256..."
   ACTUAL_HASH="$(shasum -a 256 "$ZIP_PATH" | awk '{ print tolower($1) }')"
   if [ "$ACTUAL_HASH" != "$EXPECTED_HASH" ]; then
     echo "[LocalMCP] Checksum mismatch; cleaning partial archive and retrying cleanly once..."
-    rm -f "$ZIP_PATH"
-    curl -fSL --retry 4 --retry-delay 2 --connect-timeout 15 -o "$ZIP_PATH" "$ZIP_URL"
+    download_zip_with_fallback 1
     ACTUAL_HASH="$(shasum -a 256 "$ZIP_PATH" | awk '{ print tolower($1) }')"
     if [ "$ACTUAL_HASH" != "$EXPECTED_HASH" ]; then
       echo "[LocalMCP] SHA-256 verification failed! Expected ${EXPECTED_HASH}, got ${ACTUAL_HASH}." >&2

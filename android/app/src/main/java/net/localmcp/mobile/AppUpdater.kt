@@ -433,9 +433,18 @@ class AppUpdater(
         }
 
         val directUrl = if (targetChannel == CHANNEL_STABLE) STABLE_MANIFEST_URL else PREVIEW_MANIFEST_URL
-        val raw = fetchSmallTextFromGitHub(directUrl)
-        val parsed = parseAndValidateManifest(raw, targetChannel)
-        return Pair(parsed, false)
+        val manifestCandidates = buildReleaseCandidates(directUrl)
+        var lastManifestErr: Exception? = null
+        for (candidateUrl in manifestCandidates) {
+            try {
+                val raw = fetchSmallTextFromGitHub(candidateUrl)
+                val parsed = parseAndValidateManifest(raw, targetChannel)
+                return Pair(parsed, false)
+            } catch (err: Exception) {
+                lastManifestErr = err
+            }
+        }
+        throw lastManifestErr ?: IOException("Failed to fetch update manifest")
     }
 
     private fun downloadApkWithFallback(
@@ -462,22 +471,32 @@ class AppUpdater(
             }
         }
 
-        destFile.delete()
-        val conn = openAllowlistedGitHubConnection(
-            manifest.downloadUrl,
-            accept = "application/vnd.android.package-archive, application/octet-stream",
-            connectTimeoutMs = 10_000,
-            readTimeoutMs = 30_000
-        )
-        try {
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
-                throw IOException("HTTP ${conn.responseCode}")
+        val apkCandidates = buildReleaseCandidates(manifest.downloadUrl)
+        var lastApkErr: Exception? = null
+        for (candidateUrl in apkCandidates) {
+            destFile.delete()
+            try {
+                val conn = openAllowlistedGitHubConnection(
+                    candidateUrl,
+                    accept = "application/vnd.android.package-archive, application/octet-stream",
+                    connectTimeoutMs = 10_000,
+                    readTimeoutMs = 30_000
+                )
+                try {
+                    if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                        throw IOException("HTTP ${conn.responseCode}")
+                    }
+                    streamResponseToFile(conn, destFile, manifest.sizeBytes)
+                    return false
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (err: Exception) {
+                destFile.delete()
+                lastApkErr = err
             }
-            streamResponseToFile(conn, destFile, manifest.sizeBytes)
-            return false
-        } finally {
-            conn.disconnect()
         }
+        throw lastApkErr ?: IOException("Failed to download APK")
     }
 
     private fun streamResponseToFile(conn: HttpURLConnection, destFile: File, fallbackTotalBytes: Long) {
@@ -797,12 +816,14 @@ class AppUpdater(
         private const val MAX_APK_BYTES = 8L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
 
+        private const val RELEASE_MIRROR_ORIGIN = "https://dl.localmcp.net"
         private const val PREVIEW_MANIFEST_URL =
             "https://github.com/ssesweb/local-mcp/releases/download/preview/android-version.json"
         private const val STABLE_MANIFEST_URL =
             "https://github.com/ssesweb/local-mcp/releases/latest/download/android-version.json"
 
         private val ALLOWED_GITHUB_HOSTS = setOf(
+            "dl.localmcp.net",
             "github.com",
             "objects.githubusercontent.com",
             "release-assets.githubusercontent.com",
@@ -813,6 +834,34 @@ class AppUpdater(
 
         fun normalizeChannel(raw: String?): String {
             return if (raw?.trim()?.lowercase(Locale.US) == CHANNEL_STABLE) CHANNEL_STABLE else CHANNEL_PREVIEW
+        }
+
+        fun toMirrorReleaseUrl(rawUrl: String?): String? {
+            val clean = rawUrl?.trim() ?: return null
+            if (!isAllowedGitHubReleaseUrl(clean, isInitial = true)) return null
+            val parsed = try {
+                URL(clean)
+            } catch (_: Exception) {
+                return null
+            }
+            val host = parsed.host?.lowercase(Locale.US) ?: return null
+            val path = parsed.path ?: return null
+            if (host == "github.com" && path.startsWith("/ssesweb/local-mcp/releases/")) {
+                val rest = path.removePrefix("/ssesweb/local-mcp/releases/")
+                if (rest.isNotEmpty()) {
+                    return "$RELEASE_MIRROR_ORIGIN/releases/$rest"
+                }
+            }
+            return null
+        }
+
+        fun buildReleaseCandidates(primaryUrl: String): List<String> {
+            val mirror = toMirrorReleaseUrl(primaryUrl)
+            return if (mirror != null && mirror != primaryUrl) {
+                listOf(mirror, primaryUrl)
+            } else {
+                listOf(primaryUrl)
+            }
         }
 
         fun isAllowedGitHubReleaseUrl(rawUrl: String?, isInitial: Boolean): Boolean {
@@ -840,6 +889,9 @@ class AppUpdater(
             }
             if (host == "github.com") {
                 return path.startsWith("/ssesweb/local-mcp/releases/")
+            }
+            if (host == "dl.localmcp.net") {
+                return path.startsWith("/releases/") && path.length > "/releases/".length
             }
             return !isInitial
         }

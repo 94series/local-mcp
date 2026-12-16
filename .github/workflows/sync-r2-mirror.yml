@@ -1,0 +1,71 @@
+name: Sync Cloudflare R2 Download Mirror
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Channel to mirror from GitHub Releases to Cloudflare R2 (all, stable, preview)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - stable
+          - preview
+      stable_tag:
+        description: "Optional stable tag override (e.g. v0.2.11); leave empty for releases/latest"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Preview planned uploads and deletions without modifying R2"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: sync-r2-mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-r2:
+    name: Mirror Latest Stable & Preview to dl.localmcp.net (R2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Reconcile GitHub Releases to Cloudflare R2
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'localmcp-releases' }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'all' }}
+          INPUT_STABLE_TAG: ${{ inputs.stable_tag || '' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "Missing required R2 secrets (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY)." >&2
+            exit 1
+          fi
+          ARGS=(--channel "${INPUT_CHANNEL}" --from-github)
+          if [ -n "${INPUT_STABLE_TAG}" ]; then
+            ARGS+=(--stable-tag "${INPUT_STABLE_TAG}")
+          fi
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          node scripts/sync-r2-mirror.mjs "${ARGS[@]}"

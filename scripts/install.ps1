@@ -4,13 +4,22 @@ $ErrorActionPreference = 'Stop'
 
 $installSw = [System.Diagnostics.Stopwatch]::StartNew()
 $Repo = 'ssesweb/local-mcp'
-$ReleaseBase = "https://github.com/$Repo/releases/latest/download"
-$ManifestUrl = "https://raw.githubusercontent.com/$Repo/main/version.json"
+$GitHubReleaseBase = "https://github.com/$Repo/releases/latest/download"
+$GitHubManifestUrl = "https://raw.githubusercontent.com/$Repo/main/version.json"
+$MirrorOrigin = if ($env:LOCALMCP_MIRROR_URL) { $env:LOCALMCP_MIRROR_URL.Trim().TrimEnd('/') } else { 'https://dl.localmcp.net' }
+$UseMirror = ($MirrorOrigin -and ($MirrorOrigin.ToLowerInvariant() -notin @('none', 'off', 'false', '0', 'disabled')))
+$ReleaseBase = if ($UseMirror) { "$MirrorOrigin/releases/latest/download" } else { $GitHubReleaseBase }
+$FallbackReleaseBases = if ($UseMirror) { @($GitHubReleaseBase) } else { @() }
+$ManifestUrl = if ($UseMirror) { "$MirrorOrigin/version.json" } else { $GitHubManifestUrl }
+$FallbackManifestUrls = if ($UseMirror) { @($GitHubManifestUrl) } else { @() }
 $MsiName = 'LocalMCP-win-x64.msi'
 $ZipFallbackName = 'LocalMCP-win-x64-portable.zip'
 $MsiUrl = "$ReleaseBase/$MsiName"
+$MsiFallbackUrls = @($FallbackReleaseBases | ForEach-Object { "$_/$MsiName" })
 $ZipFallbackUrl = "$ReleaseBase/$ZipFallbackName"
+$ZipFallbackMirrorUrls = @($FallbackReleaseBases | ForEach-Object { "$_/$ZipFallbackName" })
 $SumsUrl = "$ReleaseBase/SHA256SUMS.txt"
+$SumsFallbackUrls = @($FallbackReleaseBases | ForEach-Object { "$_/SHA256SUMS.txt" })
 
 $tempRoot = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
 if (-not $tempRoot) { throw "Cannot resolve TEMP directory." }
@@ -54,30 +63,48 @@ function Get-ReleaseSumsText {
   param(
     [Parameter(Mandatory = $true)][string]$Url,
     [Parameter(Mandatory = $true)][string]$TempRoot,
-    [switch]$SkipCurl
+    [switch]$SkipCurl,
+    [string[]]$FallbackUrls = @()
   )
 
-  $curlExe = if (-not $SkipCurl) { Get-Command 'curl.exe' -ErrorAction SilentlyContinue } else { $null }
-  if ($curlExe) {
-    $sumsTempPath = Join-Path $TempRoot ("LocalMCP-SHA256SUMS-$([Guid]::NewGuid().ToString('N')).txt")
-    try {
-      & $curlExe.Source -fsSL --retry 3 --connect-timeout 15 --output $sumsTempPath $Url 2>$null
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $sumsTempPath)) {
-        $fileRaw = Get-Content -LiteralPath $sumsTempPath -Raw -Encoding UTF8
-        $text = ConvertFrom-SumsRaw -Raw $fileRaw
-        if (-not [string]::IsNullOrWhiteSpace($text)) {
-          return $text
+  $urlsToTry = @($Url) + @($FallbackUrls | Where-Object { $_ -and $_ -ne $Url })
+  $lastError = $null
+  foreach ($candidateUrl in $urlsToTry) {
+    $curlExe = if (-not $SkipCurl) { Get-Command 'curl.exe' -ErrorAction SilentlyContinue } else { $null }
+    if ($curlExe) {
+      $sumsTempPath = Join-Path $TempRoot ("LocalMCP-SHA256SUMS-$([Guid]::NewGuid().ToString('N')).txt")
+      try {
+        & $curlExe.Source -fsSL --retry 2 --connect-timeout 12 --max-time 25 --output $sumsTempPath $candidateUrl 2>$null
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $sumsTempPath)) {
+          $fileRaw = Get-Content -LiteralPath $sumsTempPath -Raw -Encoding UTF8
+          $text = ConvertFrom-SumsRaw -Raw $fileRaw
+          if (-not [string]::IsNullOrWhiteSpace($text)) {
+            return $text
+          }
         }
+      } catch {
+      } finally {
+        Remove-Item -LiteralPath $sumsTempPath -Force -ErrorAction SilentlyContinue
+      }
+      Write-Warning "[LocalMCP] curl.exe failed to fetch checksums from $candidateUrl, falling back to Invoke-WebRequest..."
+    }
+
+    try {
+      $raw = (Invoke-WebRequest -Uri $candidateUrl -UseBasicParsing -TimeoutSec 20).Content
+      $text = ConvertFrom-SumsRaw -Raw $raw
+      if (-not [string]::IsNullOrWhiteSpace($text)) {
+        return $text
       }
     } catch {
-    } finally {
-      Remove-Item -LiteralPath $sumsTempPath -Force -ErrorAction SilentlyContinue
+      $lastError = $_
+      if ($urlsToTry.Count -gt 1 -and $candidateUrl -ne $urlsToTry[-1]) {
+        Write-Warning "[LocalMCP] Checksum fetch from $candidateUrl failed; switching to fallback source..."
+      }
     }
-    Write-Warning "[LocalMCP] curl.exe failed to fetch checksums, falling back to Invoke-WebRequest..."
   }
 
-  $raw = (Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 20).Content
-  return (ConvertFrom-SumsRaw -Raw $raw)
+  if ($lastError) { throw $lastError }
+  throw "Failed to fetch SHA256SUMS.txt."
 }
 
 function Get-AppPkgVer([string]$dir) {
@@ -92,29 +119,33 @@ function Get-AppPkgVer([string]$dir) {
 function Get-RemoteReleaseVersion {
   param(
     [string]$Url,
-    [string]$TempRoot
+    [string]$TempRoot,
+    [string[]]$FallbackUrls = @()
   )
+  $urlsToTry = @($Url) + @($FallbackUrls | Where-Object { $_ -and $_ -ne $Url })
   $curlExe = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
-  if ($curlExe) {
-    $tmp = Join-Path $TempRoot ("LocalMCP-ver-$([Guid]::NewGuid().ToString('N')).json")
-    try {
-      & $curlExe.Source -fsSL --retry 2 --connect-timeout 5 --max-time 8 --output $tmp $Url 2>$null
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmp)) {
-        $obj = Get-Content -LiteralPath $tmp -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($obj -and $obj.version) {
-          return ([string]$obj.version).Trim().TrimStart('v', 'V')
+  foreach ($candidateUrl in $urlsToTry) {
+    if ($curlExe) {
+      $tmp = Join-Path $TempRoot ("LocalMCP-ver-$([Guid]::NewGuid().ToString('N')).json")
+      try {
+        & $curlExe.Source -fsSL --retry 2 --connect-timeout 5 --max-time 8 --output $tmp $candidateUrl 2>$null
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmp)) {
+          $obj = Get-Content -LiteralPath $tmp -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($obj -and $obj.version) {
+            return ([string]$obj.version).Trim().TrimStart('v', 'V')
+          }
         }
+      } catch {} finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
       }
-    } catch {} finally {
-      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
+    try {
+      $resp = (Invoke-WebRequest -Uri $candidateUrl -UseBasicParsing -TimeoutSec 6).Content | ConvertFrom-Json
+      if ($resp -and $resp.version) {
+        return ([string]$resp.version).Trim().TrimStart('v', 'V')
+      }
+    } catch {}
   }
-  try {
-    $resp = (Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 6).Content | ConvertFrom-Json
-    if ($resp -and $resp.version) {
-      return ([string]$resp.version).Trim().TrimStart('v', 'V')
-    }
-  } catch {}
   return ''
 }
 
@@ -233,8 +264,21 @@ function Download-WithResume {
         $resp.Dispose()
       }
     } catch {
-      if ($_.Exception -and $_.Exception.Message -match '\b416\b') {
+      $httpStatus = 0
+      $webEx = $null
+      if ($_.Exception -is [System.Net.WebException]) {
+        $webEx = $_.Exception
+      } elseif ($_.Exception -and $_.Exception.InnerException -is [System.Net.WebException]) {
+        $webEx = $_.Exception.InnerException
+      }
+      if ($webEx -and $webEx.Response) {
+        try { $httpStatus = [int]$webEx.Response.StatusCode } catch {}
+      }
+      if ($httpStatus -eq 416 -or ($_.Exception -and $_.Exception.Message -match '\b416\b')) {
         Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+      }
+      if ($httpStatus -ge 400 -and $httpStatus -lt 500 -and $httpStatus -ne 408 -and $httpStatus -ne 416 -and $httpStatus -ne 429) {
+        throw
       }
       if ($attempt -ge $maxAttempts) { throw }
       Start-Sleep -Seconds ([Math]::Min(8, $attempt * 2))
@@ -259,7 +303,8 @@ function Download-VerifiedArtifact {
     [Parameter(Mandatory = $true)][string]$Url,
     [Parameter(Mandatory = $true)][string]$DestPath,
     [Parameter(Mandatory = $true)][string]$ExpectedHash,
-    [Parameter(Mandatory = $true)][string]$Label
+    [Parameter(Mandatory = $true)][string]$Label,
+    [string[]]$FallbackUrls = @()
   )
   $partPath = "$DestPath.part"
   if (Test-Path -LiteralPath $DestPath) {
@@ -270,27 +315,116 @@ function Download-VerifiedArtifact {
     }
     Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
   }
-  Write-Host "[LocalMCP] Downloading $Label (resume enabled)..."
-  Download-WithResume -Url $Url -Destination $partPath
-  Move-Item -LiteralPath $partPath -Destination $DestPath -Force
-  $actualHash = Get-FileSha256Hex $DestPath
-  if ($actualHash -ne $ExpectedHash) {
-    Write-Warning "[LocalMCP] Checksum mismatch for resumed download; cleaning cache and retrying cleanly once..."
-    Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
-    Download-WithResume -Url $Url -Destination $partPath -ForceClean
-    Move-Item -LiteralPath $partPath -Destination $DestPath -Force
-    $actualHash = Get-FileSha256Hex $DestPath
-    if ($actualHash -ne $ExpectedHash) {
-      Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
-      throw "SHA-256 verification failed for $Label. Expected $ExpectedHash, got $actualHash."
+
+  $urlsToTry = @($Url) + @($FallbackUrls | Where-Object { $_ -and $_ -ne $Url })
+  $lastError = $null
+  foreach ($candidateUrl in $urlsToTry) {
+    try {
+      Write-Host "[LocalMCP] Downloading $Label (resume enabled)..."
+      Download-WithResume -Url $candidateUrl -Destination $partPath
+      Move-Item -LiteralPath $partPath -Destination $DestPath -Force
+      $actualHash = Get-FileSha256Hex $DestPath
+      if ($actualHash -ne $ExpectedHash) {
+        Write-Warning "[LocalMCP] Checksum mismatch for resumed download; cleaning cache and retrying cleanly once..."
+        Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+        Download-WithResume -Url $candidateUrl -Destination $partPath -ForceClean
+        Move-Item -LiteralPath $partPath -Destination $DestPath -Force
+        $actualHash = Get-FileSha256Hex $DestPath
+        if ($actualHash -ne $ExpectedHash) {
+          Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+          throw "SHA-256 verification failed for $Label. Expected $ExpectedHash, got $actualHash."
+        }
+      }
+      return
+    } catch {
+      $lastError = $_
+      if ($urlsToTry.Count -gt 1 -and $candidateUrl -ne $urlsToTry[-1]) {
+        Write-Warning "[LocalMCP] Download from $candidateUrl failed ($($_.Exception.Message)); switching to fallback source..."
+      }
     }
   }
+  if ($lastError) { throw $lastError }
+  throw "Failed to download $Label."
+}
+
+function Select-FastestReleaseBases {
+  param(
+    [Parameter(Mandatory = $true)][string[]]$Bases,
+    [int]$TimeoutMs = 2500
+  )
+  $cleanBases = @($Bases | Where-Object { $_ } | Select-Object -Unique)
+  if ($cleanBases.Count -le 1) { return $cleanBases }
+  $entries = @()
+  foreach ($b in $cleanBases) {
+    try {
+      $req = [System.Net.HttpWebRequest]::Create("$b/SHA256SUMS.txt")
+      $req.Method = 'HEAD'
+      $req.UserAgent = 'LocalMCP-Installer/1.1'
+      $req.AllowAutoRedirect = $true
+      $req.Timeout = $TimeoutMs
+      $task = $req.GetResponseAsync()
+      $entries += [pscustomobject]@{ Base = $b; Req = $req; Task = $task }
+    } catch {}
+  }
+  if ($entries.Count -eq 0) { return $cleanBases }
+  $winner = $null
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+    $allDone = $true
+    foreach ($e in $entries) {
+      if (-not $e.Task.IsCompleted) {
+        $allDone = $false
+        continue
+      }
+      if ($e.Task.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) {
+        try {
+          $resp = $e.Task.Result
+          $code = [int]$resp.StatusCode
+          $resp.Dispose()
+          if ($code -ge 200 -and $code -lt 400) {
+            $winner = $e.Base
+            break
+          }
+        } catch {}
+      }
+    }
+    if ($winner -or $allDone) { break }
+    Start-Sleep -Milliseconds 35
+  }
+  foreach ($e in $entries) {
+    if (-not $e.Task.IsCompleted) {
+      try { $e.Req.Abort() } catch {}
+    } else {
+      try {
+        if ($e.Task.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) {
+          $e.Task.Result.Dispose()
+        }
+      } catch {}
+    }
+  }
+  if ($winner) {
+    return @($winner) + @($cleanBases | Where-Object { $_ -ne $winner })
+  }
+  return $cleanBases
 }
 
 Write-Host "[LocalMCP] [1/4] Checking latest release & checksums..."
+if ($FallbackReleaseBases.Count -gt 0) {
+  $rankedBases = Select-FastestReleaseBases -Bases (@($ReleaseBase) + $FallbackReleaseBases)
+  if ($rankedBases.Count -gt 0) {
+    $ReleaseBase = $rankedBases[0]
+    $FallbackReleaseBases = if ($rankedBases.Count -gt 1) { @($rankedBases[1..($rankedBases.Count - 1)]) } else { @() }
+    $MsiUrl = "$ReleaseBase/$MsiName"
+    $MsiFallbackUrls = @($FallbackReleaseBases | ForEach-Object { "$_/$MsiName" })
+    $ZipFallbackUrl = "$ReleaseBase/$ZipFallbackName"
+    $ZipFallbackMirrorUrls = @($FallbackReleaseBases | ForEach-Object { "$_/$ZipFallbackName" })
+    $SumsUrl = "$ReleaseBase/SHA256SUMS.txt"
+    $SumsFallbackUrls = @($FallbackReleaseBases | ForEach-Object { "$_/SHA256SUMS.txt" })
+  }
+}
 $canonExePre = Join-Path $canonicalDir 'LocalMCP.exe'
-$remoteVer = if ($env:LOCALMCP_FORCE_INSTALL -eq '1') { '' } else { Get-RemoteReleaseVersion -Url $ManifestUrl -TempRoot $tempRoot }
+$remoteVer = if ($env:LOCALMCP_FORCE_INSTALL -eq '1') { '' } else { Get-RemoteReleaseVersion -Url $ManifestUrl -TempRoot $tempRoot -FallbackUrls $FallbackManifestUrls }
 if ($remoteVer -and (Test-Path -LiteralPath $canonExePre)) {
   try {
     $installedVer = Get-AppPkgVer $canonicalDir
@@ -308,7 +442,7 @@ if ($remoteVer -and (Test-Path -LiteralPath $canonExePre)) {
   } catch {}
 }
 
-$sumsText = Get-ReleaseSumsText -Url $SumsUrl -TempRoot $tempRoot
+$sumsText = Get-ReleaseSumsText -Url $SumsUrl -TempRoot $tempRoot -FallbackUrls $SumsFallbackUrls
 $expectedHash = Get-ExpectedSha256FromText -SumsText $sumsText -ArtifactName $MsiName
 if (-not $expectedHash) {
   throw "Could not find SHA-256 entry for $MsiName in SHA256SUMS.txt."
@@ -319,7 +453,7 @@ $partPath = Join-Path $tempRoot "LocalMCP-win-x64-$hashTag.msi.part"
 $msiPath = Join-Path $tempRoot "LocalMCP-win-x64-$hashTag.msi"
 
 Write-Host "[LocalMCP] [2/4] Downloading & verifying package..."
-Download-VerifiedArtifact -Url $MsiUrl -DestPath $msiPath -ExpectedHash $expectedHash -Label $MsiName
+Download-VerifiedArtifact -Url $MsiUrl -DestPath $msiPath -ExpectedHash $expectedHash -Label $MsiName -FallbackUrls $MsiFallbackUrls
 
 Stop-InstalledLocalMcpProcesses $installPrefixes
 
@@ -347,7 +481,7 @@ if ($msiExitCode -ne 0 -and $msiExitCode -ne 3010) {
   $zipDest = Join-Path $tempRoot "LocalMCP-win-x64-portable-$zipHashTag.zip"
   $zipStage = Join-Path (Split-Path -Parent $canonicalDir) (".LocalMCP-install-stage-" + [Guid]::NewGuid().ToString('N'))
   try {
-    Download-VerifiedArtifact -Url $ZipFallbackUrl -DestPath $zipDest -ExpectedHash $zipExpectedHash -Label $ZipFallbackName
+    Download-VerifiedArtifact -Url $ZipFallbackUrl -DestPath $zipDest -ExpectedHash $zipExpectedHash -Label $ZipFallbackName -FallbackUrls $ZipFallbackMirrorUrls
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     New-Item -ItemType Directory -Force -Path $zipStage | Out-Null
     $zip = [System.IO.Compression.ZipFile]::OpenRead($zipDest)

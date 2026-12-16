@@ -98,6 +98,10 @@ const {
   createProxyAwareFetch,
   detectSystemProxy,
 } = require("../src/core/system-proxy.cjs");
+const {
+  buildReleaseDownloadCandidates,
+  rankReleaseDownloadCandidates,
+} = require("../src/core/release-mirror.cjs");
 
 const execFileAsync = promisify(execFile);
 const CLOUDFLARE_TUNNEL_PROTOCOL = "auto";
@@ -106,12 +110,14 @@ const CLOUDFLARE_PROTOCOL_PREF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CLOUDFLARE_PROXY_PREF_TTL_MS = 24 * 60 * 60 * 1000;
 
 const UPDATE_SOURCES = [
+  "https://dl.localmcp.net/version.json",
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
   "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
   "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
 ];
 
 const PREVIEW_UPDATE_SOURCES = [
+  "https://dl.localmcp.net/releases/download/preview/preview-version.json",
   "https://github.com/ssesweb/local-mcp/releases/download/preview/preview-version.json",
   "https://api.github.com/repos/ssesweb/local-mcp/releases/tags/preview",
 ];
@@ -624,6 +630,9 @@ class RuntimeManager extends EventEmitter {
         ? options.previewUpdateSources
         : PREVIEW_UPDATE_SOURCES;
     this.allowLoopbackPatchForTests = Boolean(options.allowLoopbackPatchForTests);
+    this.releaseMirrorOrigin = options.releaseMirrorOrigin;
+    this.buildDownloadCandidatesFn =
+      typeof options.buildDownloadCandidatesFn === "function" ? options.buildDownloadCandidatesFn : null;
     this.updateBucketSeed =
       String(options.updateBucketSeed || "").trim() ||
       crypto
@@ -636,6 +645,22 @@ class RuntimeManager extends EventEmitter {
       : [1000, 2000, 4000, 6000, 8000];
     this.downloadStallTimeoutMs =
       Number(options.downloadStallTimeoutMs) > 0 ? Number(options.downloadStallTimeoutMs) : 25000;
+    this.downloadRaceTimeoutMs =
+      Number(options.downloadRaceTimeoutMs) > 0 ? Number(options.downloadRaceTimeoutMs) : 2500;
+    this.downloadRaceGraceMs =
+      options.downloadRaceGraceMs !== undefined && Number(options.downloadRaceGraceMs) >= 0
+        ? Number(options.downloadRaceGraceMs)
+        : 300;
+    this.downloadMinSpeedBytesPerSec =
+      options.downloadMinSpeedBytesPerSec !== undefined && Number(options.downloadMinSpeedBytesPerSec) >= 0
+        ? Number(options.downloadMinSpeedBytesPerSec)
+        : 64 * 1024;
+    this.downloadLowSpeedWarmupMs =
+      options.downloadLowSpeedWarmupMs !== undefined && Number(options.downloadLowSpeedWarmupMs) >= 0
+        ? Number(options.downloadLowSpeedWarmupMs)
+        : 6000;
+    this.downloadLowSpeedWindowMs =
+      Number(options.downloadLowSpeedWindowMs) > 0 ? Number(options.downloadLowSpeedWindowMs) : 8000;
     this.execPath = String(options.execPath || process.execPath || "").trim();
     this.hotRetryDelaysMs = Array.isArray(options.hotRetryDelaysMs)
       ? options.hotRetryDelaysMs
@@ -1827,17 +1852,21 @@ class RuntimeManager extends EventEmitter {
     if (!cand || cand.sourceKind === "github_release") return true;
     const probeUrl = cand.downloadUrl;
     if (!probeUrl || probeUrl === cand.releasePage) return false;
-    try {
-      const res = await fetch(probeUrl, {
-        method: "HEAD",
-        redirect: "follow",
-        signal: AbortSignal.timeout(4000),
-        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
-      });
-      return Boolean(res.ok);
-    } catch {
-      return false;
+    const candidates = this.getReleaseDownloadCandidates(probeUrl);
+    for (const candidateUrl of candidates) {
+      try {
+        const res = await fetch(candidateUrl, {
+          method: "HEAD",
+          redirect: "follow",
+          signal: AbortSignal.timeout(4000),
+          headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+        });
+        if (res.ok) return true;
+      } catch {
+        // Try next release mirror/origin candidate
+      }
     }
+    return false;
   }
 
   isDownloadActive() {
@@ -2229,27 +2258,47 @@ class RuntimeManager extends EventEmitter {
 
   getTrustedReleaseHostRegex() {
     return this.allowLoopbackPatchForTests
-      ? /^https?:\/\/(127\.0\.0\.1:\d+\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i
-      : /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
+      ? /^https?:\/\/(127\.0\.0\.1:\d+\/|dl\.localmcp\.net\/releases\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i
+      : /^https:\/\/(dl\.localmcp\.net\/releases\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
+  }
+
+  getReleaseDownloadCandidates(primaryUrl) {
+    const clean = String(primaryUrl || "").trim();
+    if (!clean) return [];
+    const trustedRe = this.getTrustedReleaseHostRegex();
+    const rawList = this.buildDownloadCandidatesFn
+      ? this.buildDownloadCandidatesFn(clean)
+      : buildReleaseDownloadCandidates(clean, {
+          mirrorOrigin: this.releaseMirrorOrigin,
+          allowLoopback: this.allowLoopbackPatchForTests,
+        });
+    const list = (Array.isArray(rawList) ? rawList : [clean])
+      .map((u) => String(u || "").trim())
+      .filter((u) => u && trustedRe.test(u));
+    return Array.from(new Set(list.length > 0 ? list : [clean]));
   }
 
   async fetchContentLengthHead(url, timeoutMs = 3500, signal = null) {
     if (!url || !/^https?:\/\//i.test(url)) return 0;
-    try {
-      const timeoutSig = AbortSignal.timeout(timeoutMs);
-      const combinedSig = signal ? AbortSignal.any([timeoutSig, signal]) : timeoutSig;
-      const res = await fetch(url, {
-        method: "HEAD",
-        redirect: "follow",
-        signal: combinedSig,
-        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
-      });
-      if (!res.ok) return 0;
-      const len = Number(res.headers.get("content-length") || 0);
-      return Number.isFinite(len) && len > 0 ? len : 0;
-    } catch {
-      return 0;
+    const candidates = this.getReleaseDownloadCandidates(url);
+    for (const candidateUrl of candidates) {
+      try {
+        const timeoutSig = AbortSignal.timeout(timeoutMs);
+        const combinedSig = signal ? AbortSignal.any([timeoutSig, signal]) : timeoutSig;
+        const res = await fetch(candidateUrl, {
+          method: "HEAD",
+          redirect: "follow",
+          signal: combinedSig,
+          headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+        });
+        if (!res.ok) continue;
+        const len = Number(res.headers.get("content-length") || 0);
+        if (Number.isFinite(len) && len > 0) return len;
+      } catch {
+        if (signal?.aborted) return 0;
+      }
     }
+    return 0;
   }
 
   async probeUpdateModeAndSize(cand) {
@@ -2346,17 +2395,22 @@ class RuntimeManager extends EventEmitter {
     if (!checksumsUrl || !this.getTrustedReleaseHostRegex().test(checksumsUrl)) {
       return "";
     }
-    try {
-      const fetched = await this.fetchBufferWithRetry(checksumsUrl, {
-        accept: "text/plain",
-        timeoutMs: 6000,
-        signal,
-      });
-      if (!fetched.ok || !fetched.buffer) return "";
-      return this.parseSha256SumsText(fetched.buffer.toString("utf8"), baseName);
-    } catch {
-      return "";
+    const candidates = this.getReleaseDownloadCandidates(checksumsUrl);
+    for (const candidateUrl of candidates) {
+      try {
+        const fetched = await this.fetchBufferWithRetry(candidateUrl, {
+          accept: "text/plain",
+          timeoutMs: 6000,
+          signal,
+        });
+        if (!fetched.ok || !fetched.buffer) continue;
+        const found = this.parseSha256SumsText(fetched.buffer.toString("utf8"), baseName);
+        if (/^[0-9a-f]{64}$/.test(found)) return found;
+      } catch {
+        if (signal?.aborted) return "";
+      }
     }
+    return "";
   }
 
   pruneDownloadedUpdates({ nowMs = Date.now(), maxAgeMs = 48 * 60 * 60 * 1000, scanDirs } = {}) {
@@ -2972,17 +3026,52 @@ class RuntimeManager extends EventEmitter {
         ? this.downloadRetryDelaysMs
         : [1000, 2000, 4000, 6000, 8000];
       const stallTimeoutMs = this.downloadStallTimeoutMs || 25000;
-
+      const rawCandidates = this.getReleaseDownloadCandidates(rawUrl);
+      let downloadCandidates = rawCandidates;
       let knownTotal = initialTotal;
+
+      if (rawCandidates.length >= 2) {
+        try {
+          const ranked = await rankReleaseDownloadCandidates(rawCandidates, {
+            signal: sessionAbortCtrl.signal,
+            timeoutMs: this.downloadRaceTimeoutMs,
+            graceMs: this.downloadRaceGraceMs,
+            userAgent: `LocalMCP/${this.appVersion}`,
+          });
+          if (!isSessionActive()) {
+            return { ok: false, cancelled: true };
+          }
+          if (Array.isArray(ranked.urls) && ranked.urls.length > 0) {
+            downloadCandidates = ranked.urls;
+          }
+          const healthyProbe = (ranked.probes || []).find((p) => p.ok && p.contentLength > 0);
+          if (!knownTotal && healthyProbe) {
+            knownTotal = healthyProbe.contentLength;
+          }
+          const probeSummary = (ranked.probes || [])
+            .map((p) => `${p.url} (${p.ok ? `${p.latencyMs}ms` : p.status ? `HTTP ${p.status}` : "err"})`)
+            .join(", ");
+          if (probeSummary) {
+            this.writeAppLog("info", `Ranked update download sources: ${probeSummary}`);
+          }
+        } catch {
+          // Fall back to default candidate ordering if racing fails
+        }
+      }
+
+      const maxAttempts = retryDelays.length + Math.max(0, downloadCandidates.length - 1);
+
+      let sourceIdx = 0;
       let lastError = null;
       let completed = false;
       let attemptsUsed = 0;
 
-      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
         if (!isSessionActive()) {
           return { ok: false, cancelled: true };
         }
         attemptsUsed = attempt + 1;
+        const activeUrl = downloadCandidates[sourceIdx] || rawUrl;
         let meta = readPartMeta();
         if (meta && meta.url && meta.url !== rawUrl) {
           fs.rmSync(partPath, { force: true });
@@ -2993,10 +3082,14 @@ class RuntimeManager extends EventEmitter {
         const headers = { "User-Agent": `LocalMCP/${this.appVersion}` };
         if (offset > 0) {
           headers.Range = `bytes=${offset}-`;
-          if (meta?.etag) {
-            headers["If-Range"] = meta.etag;
-          } else if (meta?.lastModified) {
-            headers["If-Range"] = meta.lastModified;
+          // Only send ETag/Last-Modified If-Range when resuming against the exact same source origin/URL.
+          const sameActiveSource = !meta?.activeUrl || meta.activeUrl === activeUrl;
+          if (sameActiveSource) {
+            if (meta?.etag) {
+              headers["If-Range"] = meta.etag;
+            } else if (meta?.lastModified) {
+              headers["If-Range"] = meta.lastModified;
+            }
           }
         }
 
@@ -3011,6 +3104,7 @@ class RuntimeManager extends EventEmitter {
           onSessionAbort();
         }
         let stallTimer = null;
+        let lowSpeedTimer = null;
         const resetStallTimer = () => {
           if (stallTimer) clearTimeout(stallTimer);
           stallTimer = setTimeout(() => {
@@ -3023,7 +3117,7 @@ class RuntimeManager extends EventEmitter {
             return { ok: false, cancelled: true };
           }
           resetStallTimer();
-          const res = await fetch(rawUrl, {
+          const res = await fetch(activeUrl, {
             redirect: "follow",
             signal: attemptCtrl.signal,
             headers,
@@ -3077,8 +3171,10 @@ class RuntimeManager extends EventEmitter {
 
           writePartMeta({
             url: rawUrl,
-            etag: res.headers.get("etag") || meta?.etag || "",
-            lastModified: res.headers.get("last-modified") || meta?.lastModified || "",
+            activeUrl,
+            etag: res.headers.get("etag") || (meta?.activeUrl === activeUrl ? meta?.etag || "" : ""),
+            lastModified:
+              res.headers.get("last-modified") || (meta?.activeUrl === activeUrl ? meta?.lastModified || "" : ""),
             totalBytes: knownTotal,
             updatedAt: new Date().toISOString(),
           });
@@ -3103,6 +3199,39 @@ class RuntimeManager extends EventEmitter {
           const ws = fs.createWriteStream(partPath, { flags: writeFlags });
           let lastEmitAt = Date.now();
           let lastPct = startPct;
+
+          const hasFallbackSource = sourceIdx + 1 < downloadCandidates.length;
+          const minSpeedBps = Number(this.downloadMinSpeedBytesPerSec || 0);
+          const lowSpeedWarmupMs = Number(this.downloadLowSpeedWarmupMs || 0);
+          const lowSpeedWindowMs = Number(this.downloadLowSpeedWindowMs || 8000);
+          if (hasFallbackSource && minSpeedBps > 0 && (knownTotal === 0 || knownTotal - received > minSpeedBps)) {
+            const streamStartAt = Date.now();
+            let windowStartAt = streamStartAt;
+            let windowStartBytes = received;
+            const checkIntervalMs = Math.max(50, Math.min(1000, Math.floor(lowSpeedWindowMs / 2)));
+            lowSpeedTimer = setInterval(() => {
+              if (!isSessionActive() || attemptCtrl.signal.aborted) return;
+              const now = Date.now();
+              if (now - streamStartAt < lowSpeedWarmupMs) {
+                windowStartAt = now;
+                windowStartBytes = received;
+                return;
+              }
+              const elapsedMs = now - windowStartAt;
+              if (elapsedMs < lowSpeedWindowMs) return;
+              const bytesDelta = Math.max(0, received - windowStartBytes);
+              const avgBps = (bytesDelta * 1000) / Math.max(1, elapsedMs);
+              if (avgBps < minSpeedBps) {
+                attemptCtrl.abort(
+                  new Error(`下载速度过慢 (${Math.round(avgBps / 1024)} KB/s < ${Math.round(minSpeedBps / 1024)} KB/s)，切换更优下载源`)
+                );
+                return;
+              }
+              windowStartAt = now;
+              windowStartBytes = received;
+            }, checkIntervalMs);
+            lowSpeedTimer.unref?.();
+          }
 
           const closeStreamSafe = () =>
             new Promise((resolve) => {
@@ -3211,7 +3340,31 @@ class RuntimeManager extends EventEmitter {
             return { ok: false, cancelled: true };
           }
           lastError = err;
-          if (err?.nonRetryable || attempt >= retryDelays.length) {
+          const canSwitchFallbackSource = sourceIdx + 1 < downloadCandidates.length;
+          if (canSwitchFallbackSource) {
+            sourceIdx += 1;
+            const curBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+            const retryPct = knownTotal > 0 ? Math.min(99, Math.floor((curBytes / knownTotal) * 100)) : 0;
+            if (
+              !updateSessionInfo({
+                downloading: true,
+                retrying: true,
+                downloadProgress: retryPct,
+                downloadedBytes: curBytes,
+                totalBytes: knownTotal,
+                error: "",
+              })
+            ) {
+              return { ok: false, cancelled: true };
+            }
+            this.emitState();
+            this.writeAppLog(
+              "warn",
+              `Update download failed on ${activeUrl} (${err?.message || err}); falling back to ${downloadCandidates[sourceIdx]} (${curBytes}/${knownTotal || "?"} bytes)`
+            );
+            continue;
+          }
+          if (err?.nonRetryable || attempt >= maxAttempts) {
             throw err;
           }
           const curBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
@@ -3231,14 +3384,16 @@ class RuntimeManager extends EventEmitter {
           this.emitState();
           this.writeAppLog(
             "warn",
-            `Update download interrupted (attempt ${attempt + 1}/${retryDelays.length + 1}, ${curBytes}/${knownTotal || "?"} bytes): ${err?.message || err}`
+            `Update download interrupted (attempt ${attempt + 1}/${maxAttempts + 1}, ${curBytes}/${knownTotal || "?"} bytes): ${err?.message || err}`
           );
-          await sleepAbortable(retryDelays[attempt]);
+          const delayMs = retryDelays[Math.min(attempt, retryDelays.length - 1)] ?? 1000;
+          await sleepAbortable(delayMs);
           if (!isSessionActive()) {
             return { ok: false, cancelled: true };
           }
         } finally {
           if (stallTimer) clearTimeout(stallTimer);
+          if (lowSpeedTimer) clearInterval(lowSpeedTimer);
           sessionAbortCtrl.signal.removeEventListener("abort", onSessionAbort);
         }
       }

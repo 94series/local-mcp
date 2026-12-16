@@ -41,6 +41,7 @@ const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
 const IS_SHOW_WINDOW = process.argv.includes("--show-window");
 
 const RECOVERY_RELEASE_PAGE = "https://github.com/ssesweb/local-mcp/releases/latest";
+const RECOVERY_MIRROR_DOWNLOAD_BASE = "https://dl.localmcp.net/releases/latest/download";
 const RECOVERY_DOWNLOAD_BASE = "https://github.com/ssesweb/local-mcp/releases/latest/download";
 
 function isSafeExternalUrl(rawUrl) {
@@ -595,9 +596,14 @@ async function performZeroDepForceReinstall({
     };
   }
 
-  const rawBase = String(baseUrl || process.env.LOCAL_MCP_RECOVERY_BASE_URL || RECOVERY_DOWNLOAD_BASE).trim().replace(/\/+$/, "");
-  if (!isSafeExternalUrl(rawBase)) {
-    throw new Error(`Unsafe recovery base URL: ${rawBase}`);
+  const explicitBase = String(baseUrl || process.env.LOCAL_MCP_RECOVERY_BASE_URL || "").trim().replace(/\/+$/, "");
+  const baseCandidates = explicitBase
+    ? [explicitBase]
+    : [RECOVERY_MIRROR_DOWNLOAD_BASE, RECOVERY_DOWNLOAD_BASE];
+  for (const candBase of baseCandidates) {
+    if (!isSafeExternalUrl(candBase)) {
+      throw new Error(`Unsafe recovery base URL: ${candBase}`);
+    }
   }
 
   const emit = (phase, percent, detail = "") => {
@@ -609,22 +615,58 @@ async function performZeroDepForceReinstall({
   };
 
   emit("checksums", 5, "SHA256SUMS.txt");
-  const sumsText = await downloadRecoveryFile(`${rawBase}/SHA256SUMS.txt`, "");
+  let sumsText = "";
+  let activeBase = baseCandidates[0];
+  let lastSumsErr = null;
+  for (const candBase of baseCandidates) {
+    try {
+      const txt = await downloadRecoveryFile(`${candBase}/SHA256SUMS.txt`, "");
+      if (parseRecoverySha256Sums(txt, artifactName)) {
+        sumsText = txt;
+        activeBase = candBase;
+        break;
+      }
+      lastSumsErr = new Error(`SHA256SUMS.txt from ${candBase} does not contain checksum for ${artifactName}`);
+    } catch (err) {
+      lastSumsErr = err;
+    }
+  }
   const expectedSha = parseRecoverySha256Sums(sumsText, artifactName);
   if (!expectedSha) {
-    throw new Error(`SHA256SUMS.txt does not contain checksum for ${artifactName}`);
+    throw lastSumsErr || new Error(`SHA256SUMS.txt does not contain checksum for ${artifactName}`);
   }
 
   const workDir = path.join(os.tmpdir(), "localmcp-recovery");
   fs.mkdirSync(workDir, { recursive: true });
   const downloadPath = path.join(workDir, `${Date.now()}-${artifactName}`);
   emit("downloading", 10, artifactName);
-  await downloadRecoveryFile(`${rawBase}/${artifactName}`, downloadPath, {
-    onProgress: ({ percent, receivedBytes, totalBytes }) => {
-      const scaled = percent >= 0 ? Math.min(90, 10 + Math.round(percent * 0.8)) : -1;
-      emit("downloading", scaled, `${Math.round(receivedBytes / 1048576)} MB${totalBytes > 0 ? ` / ${Math.round(totalBytes / 1048576)} MB` : ""}`);
-    },
-  });
+  const downloadOrder = [activeBase, ...baseCandidates.filter((b) => b !== activeBase)];
+  let lastDlErr = null;
+  let downloadedOk = false;
+  for (const candBase of downloadOrder) {
+    try {
+      await downloadRecoveryFile(`${candBase}/${artifactName}`, downloadPath, {
+        onProgress: ({ percent, receivedBytes, totalBytes }) => {
+          const scaled = percent >= 0 ? Math.min(90, 10 + Math.round(percent * 0.8)) : -1;
+          emit(
+            "downloading",
+            scaled,
+            `${Math.round(receivedBytes / 1048576)} MB${totalBytes > 0 ? ` / ${Math.round(totalBytes / 1048576)} MB` : ""}`
+          );
+        },
+      });
+      downloadedOk = true;
+      break;
+    } catch (err) {
+      lastDlErr = err;
+      try {
+        fs.rmSync(downloadPath, { force: true });
+      } catch {}
+    }
+  }
+  if (!downloadedOk) {
+    throw lastDlErr || new Error(`Failed to download ${artifactName}`);
+  }
 
   emit("verifying", 92, artifactName);
   const actualSha = await verifyRecoveryFileSha256(downloadPath, expectedSha);

@@ -582,6 +582,35 @@ jobs:
 
           node scripts/prune-old-releases.mjs --apply --active-version "$PKG_VER"
 
+      - name: Sync latest stable release to Cloudflare R2 mirror (dl.localmcp.net)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'localmcp-releases' }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "R2 mirror secrets not configured; skipping dl.localmcp.net stable sync."
+            exit 0
+          fi
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            TAG_NAME="${INPUT_TAG}"
+          else
+            TAG_NAME="v${PKG_VER}"
+          fi
+          node scripts/sync-r2-mirror.mjs \
+            --channel stable \
+            --tag "${TAG_NAME}" \
+            --assets-dir publish-assets \
+            --version-json version.json \
+            --scripts-dir scripts
+
       - name: Publish verified CLI tarball to npm
         shell: bash
         run: |
