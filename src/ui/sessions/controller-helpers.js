@@ -9,7 +9,7 @@ import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { isPidAlive } from "../../agents/process-utils.js";
 import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
-import { buildFastDshIndexEntries } from "../session-index.js";
+import { buildFastDshIndexEntries, listAllCodexRolloutFiles } from "../session-index.js";
 import { loadAccioSessionDetail } from "./accio.js";
 import { loadAntigravitySessionDetail } from "./antigravity.js";
 import { loadClaudeSessionDetail } from "./claude.js";
@@ -808,6 +808,12 @@ export function resolveSourceFingerprint(homeDir, engine, sid, existing, { env =
     const c1 = path.join(full, ".system_generated", "logs", "transcript.jsonl");
     const c2 = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
     sourcePath = existsSync(c1) ? c1 : existsSync(c2) ? c2 : "";
+  } else if (engine === "codex" && (!sourcePath || !existsSync(sourcePath))) {
+    const codexRoot = path.join(homeDir, ".codex", "sessions");
+    if (sid && existsSync(codexRoot)) {
+      const match = listAllCodexRolloutFiles(codexRoot).find((f) => f.name.includes(sid));
+      if (match) sourcePath = match.full;
+    }
   } else if (engine === "dsh" && (!sourcePath || !existsSync(sourcePath))) {
     const found = buildFastDshIndexEntries(homeDir, { limit: MAX_SESSIONS_PER_ENGINE }).find((x) => x.sessionId === sid);
     if (found?._dshMeta?.zstdFile) sourcePath = found._dshMeta.zstdFile;

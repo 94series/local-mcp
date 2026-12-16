@@ -87,18 +87,19 @@ export function createCodexAdapter({
     onApprovalRequired,
   });
 
+  const forceProbeAppServer = appServerOption === "probe";
   let cachedAppServerBin = "";
   let cachedAppServerSupport = Boolean(appServerOption === true || typeof spawnAppServer === "function");
   const detectAppServerSupport = async (bin) => {
     if (appServerOption === true || typeof spawnAppServer === "function") return true;
-    if (appServerOption === false || hasLegacyOverrides || !bin) return false;
+    if (appServerOption === false || (hasLegacyOverrides && !forceProbeAppServer) || !bin) return false;
     if (path.isAbsolute(bin) && !existsSync(bin)) return false;
     if (cachedAppServerBin === bin) return cachedAppServerSupport;
     let supported = false;
     let ranCleanly = false;
     try {
       const { stdout, stderr } = await runExecCli(bin, ["app-server", "--help"], {
-        timeoutMs: 6000,
+        timeoutMs: 8000,
         env: effectiveEnv,
       });
       ranCleanly = true;
@@ -155,7 +156,7 @@ export function createCodexAdapter({
     },
     async refreshProbe(opts) {
       await winState.refresh(opts);
-      if (appServerOption !== false && !hasLegacyOverrides) {
+      if (appServerOption !== false && (!hasLegacyOverrides || forceProbeAppServer)) {
         const bin = findBin();
         if (bin) await detectAppServerSupport(bin).catch(() => {});
       }
@@ -175,7 +176,7 @@ export function createCodexAdapter({
       const appServerReady = Boolean(
         appServerOption === true ||
           typeof spawnAppServer === "function" ||
-          (!hasLegacyOverrides && appServerOption !== false && bin && cachedAppServerBin === bin && cachedAppServerSupport)
+          ((!hasLegacyOverrides || forceProbeAppServer) && appServerOption !== false && bin && cachedAppServerBin === bin && cachedAppServerSupport)
       );
       const cachedQueue = bin && cachedQueueBin === bin ? cachedQueueSupport : null;
       const queueReady = cachedQueue === null ? Boolean(bin) : cachedQueue;

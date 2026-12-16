@@ -26,12 +26,28 @@ function getSqliteSync() {
 
 function summarizeQuickTitle(text, fallback = "") {
   const clean = String(text || "")
+    .replace(/^#\s*AGENTS\.md instructions(?:\s+for[^\n]*)?\s*\n[\s\S]*?<\/INSTRUCTIONS>\s*/i, " ")
+    .replace(/<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>/gi, " ")
     .replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!clean) return fallback;
   return clean.length > 54 ? `${clean.slice(0, 54)}...` : clean;
+}
+
+export function isCodexSubagentSource(rawSource) {
+  if (!rawSource) return false;
+  if (typeof rawSource === "object") return Boolean(rawSource.subagent);
+  const s = String(rawSource).trim();
+  if (!s) return false;
+  return /^\{[\s\S]*"subagent"\s*:/i.test(s) || /^subagent$/i.test(s);
+}
+
+export function isCodexInternalDir(cwd) {
+  const fwd = stripExtendedPathPrefix(cwd || "").replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!fwd) return false;
+  return /(?:^|\/)\.codex(?:\/|$)/i.test(fwd) || /(?:^|\/)\.chatgpt-projects(?:\/|$)/i.test(fwd);
 }
 
 function fileMtimeSig(filePath) {
@@ -118,6 +134,7 @@ export function readCodexSqliteThreads(homeDir = os.homedir(), { limit = 800 } =
       cols.has("archived") ? "archived" : "0 AS archived",
       cols.has("model") ? "model" : "'' AS model",
       cols.has("tokens_used") ? "tokens_used" : "0 AS tokens_used",
+      cols.has("source") ? "source AS thread_source" : "'' AS thread_source",
     ];
     const whereClause = cols.has("archived") ? "WHERE COALESCE(archived, 0) = 0" : "";
     const sql = `SELECT ${selectFields.join(", ")} FROM threads ${whereClause} ORDER BY ${orderExpr} DESC LIMIT ?`;
@@ -127,7 +144,9 @@ export function readCodexSqliteThreads(homeDir = os.homedir(), { limit = 800 } =
       .map((r) => {
         const sid = String(r.id || "").trim();
         if (!sid) return null;
+        if (isCodexSubagentSource(r.thread_source)) return null;
         const cwd = stripExtendedPathPrefix(r.cwd || "");
+        if (isCodexInternalDir(cwd)) return null;
         const rolloutPath = stripExtendedPathPrefix(r.rollout_path || "");
         const updatedMs =
           Number(r.updated_at_ms) > 0

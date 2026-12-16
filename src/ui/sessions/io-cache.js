@@ -169,7 +169,8 @@ export function stripInjectedXml(raw) {
     /<(?:system-reminder|SYSTEM_MESSAGE|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|environment_context|permissions_instructions|collaboration_mode|skills_instructions|user_instructions|EPHEMERAL_MESSAGE)>[\s\S]*?<\/(?:system-reminder|SYSTEM_MESSAGE|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|environment_context|permissions_instructions|collaboration_mode|skills_instructions|user_instructions|EPHEMERAL_MESSAGE)>/gi,
     ""
   );
-  text = text.replace(/^#\s*AGENTS\.md instructions for[^\n]*\n[\s\S]*?<\/INSTRUCTIONS>\s*/i, "");
+  text = text.replace(/^#\s*AGENTS\.md instructions(?:\s+for[^\n]*)?\s*\n[\s\S]*?<\/INSTRUCTIONS>\s*/i, "");
+  text = text.replace(/<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>\s*/gi, "");
   text = text.replace(/^Time sampled while preparing turn \d+[^\n]*(?:\nBrowser time zone[^\n]*)?(?:\nElapsed since[^\n]*)?\s*/i, "");
   const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
   if (reqMatch) text = reqMatch[1];

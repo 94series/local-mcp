@@ -9931,15 +9931,26 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
   if (!opt || !Array.isArray(serverTimeline) || serverTimeline.length === 0) return false;
   const baseSeq = Number(opt.baseLastSeq || 0);
   const normOpt = opt.normText || normalizeOptimisticCompareText(opt.text);
+  let maxServerSeq = 0;
+  for (const turn of serverTimeline) {
+    if (!turn || turn._optimistic) continue;
+    const s = Number(turn.seq || 0);
+    if (s > maxServerSeq) maxServerSeq = s;
+  }
+  const isResetLiveSeq = baseSeq > 0 && maxServerSeq > 0 && maxServerSeq < baseSeq;
   const recentWindow = serverTimeline.slice(-10);
   for (const turn of recentWindow) {
     if (!turn || turn._optimistic) continue;
     const seqNum = Number(turn.seq || 0);
-    const isAfterBase = baseSeq > 0 ? seqNum > baseSeq : true;
+    const isAfterBase = baseSeq > 0 && !isResetLiveSeq ? seqNum > baseSeq : true;
     if (!isAfterBase) continue;
     if (turn.kind === "user") {
+      const turnTs = Date.parse(turn.time || "") || 0;
+      const withinResetWindow =
+        !isResetLiveSeq || !turnTs || !opt.createdAtMs || turnTs >= opt.createdAtMs - 30_000;
       const normTurn = normalizeOptimisticCompareText(turn.text);
       if (
+        withinResetWindow &&
         normOpt &&
         normTurn &&
         (normTurn === normOpt ||
@@ -9948,11 +9959,16 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
       ) {
         return true;
       }
-      const turnTs = Date.parse(turn.time || "") || 0;
       if (turnTs > 0 && opt.createdAtMs > 0 && turnTs >= opt.createdAtMs - 15_000) {
         return true;
       }
-    } else if (turn.kind === "assistant" && serverStatus !== "error" && baseSeq > 0 && seqNum > baseSeq) {
+    } else if (
+      turn.kind === "assistant" &&
+      serverStatus !== "error" &&
+      baseSeq > 0 &&
+      !isResetLiveSeq &&
+      seqNum > baseSeq
+    ) {
       return true;
     }
   }

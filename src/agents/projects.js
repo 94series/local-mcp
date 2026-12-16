@@ -445,6 +445,45 @@ export function resolveAntigravityProjectId(dirPath, homeDir = os.homedir()) {
 }
 
 /**
+ * Ensure a local directory is registered in Antigravity 2.0's ~/.gemini/config/projects/<uuid>.json
+ * so it appears in the desktop Projects sidebar and can bind projectId in ConversationService/CreateConversation.
+ */
+export function ensureAntigravityConfigProjectRegistered(dirPath, homeDir = os.homedir()) {
+  const resolved = resolveExistingDirectory(dirPath) || (dirPath ? path.resolve(String(dirPath)) : "");
+  if (!resolved) return { updated: false, alreadyPresent: false, projectId: "", reason: "invalid_dir" };
+  const configDir = path.join(homeDir, ".gemini", "config");
+  const projectsDir = path.join(configDir, "projects");
+  if (!existsSync(projectsDir) && !existsSync(configDir)) {
+    return { updated: false, alreadyPresent: false, projectId: "", reason: "config_missing" };
+  }
+  const existingId = resolveAntigravityProjectId(resolved, homeDir);
+  if (existingId) {
+    return { updated: false, alreadyPresent: true, projectId: existingId };
+  }
+  try {
+    mkdirSync(projectsDir, { recursive: true });
+    const projectId = randomUUID();
+    const folderUri = toAntigravityWorkspaceUri(resolved);
+    const payload = {
+      id: projectId,
+      name: path.basename(resolved) || resolved,
+      projectResources: {
+        resources: [{ folderUri }],
+      },
+      permissionGrants: {
+        v2Migrated: true,
+      },
+      settings: {},
+      isWorkspaceOnly: false,
+    };
+    atomicWriteJsonFile(path.join(projectsDir, `${projectId}.json`), payload);
+    return { updated: true, alreadyPresent: false, projectId };
+  } catch {
+    return { updated: false, alreadyPresent: false, projectId: "", reason: "write_failed" };
+  }
+}
+
+/**
  * Read ZCode session workspace/project mappings from tasks-index.sqlite (read-only).
  */
 export function readZCodeProjectIndexMap(homeDir = os.homedir()) {
@@ -2054,13 +2093,26 @@ export async function createOrRegisterAgentProject({
         rpcResult = await agProvider.registerWorkspace(targetDir).catch(() => null);
       }
       const storageResult = ensureIdeStorageProjectRegistered("Antigravity", targetDir, { homeDir, env });
-      if (rpcResult?.ok || storageResult.updated || storageResult.alreadyPresent) {
+      const configProjectRes = ensureAntigravityConfigProjectRegistered(targetDir, homeDir);
+      if (rpcResult?.ok || storageResult.updated || storageResult.alreadyPresent || configProjectRes.updated || configProjectRes.alreadyPresent) {
         recordedEngineNames.push("antigravity");
+        const methods = [];
+        if (rpcResult?.ok) methods.push("connectrpc");
+        if (configProjectRes.updated || configProjectRes.alreadyPresent) methods.push("project_config");
+        if (storageResult.updated || storageResult.alreadyPresent) methods.push("storage_json");
         registeredEngines.push({
           engine: "antigravity",
-          updated: Boolean(rpcResult?.ok || storageResult.updated),
-          alreadyPresent: Boolean(!rpcResult?.ok && storageResult.alreadyPresent),
-          method: rpcResult?.ok ? (storageResult.updated ? "connectrpc+storage" : "connectrpc") : "storage_json",
+          updated: Boolean(rpcResult?.ok || storageResult.updated || configProjectRes.updated),
+          alreadyPresent: Boolean(
+            !rpcResult?.ok &&
+              !storageResult.updated &&
+              !configProjectRes.updated &&
+              (storageResult.alreadyPresent || configProjectRes.alreadyPresent)
+          ),
+          ...(configProjectRes.projectId || rpcResult?.projectId
+            ? { projectId: configProjectRes.projectId || rpcResult.projectId }
+            : {}),
+          method: methods.join("+") || "storage_json",
         });
       } else if (!wantsAll) {
         skippedEngines.push({ engine: "antigravity", reason: "daemon_offline_and_storage_missing" });

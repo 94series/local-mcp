@@ -480,3 +480,51 @@ test("antigravity.steer uses ConnectRPC SendUserCascadeMessage mid-turn when RUN
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("Issue #46(d): Antigravity 2.0 registers project config JSON and filters system restart [Notice] messages", async () => {
+  const { resolveAntigravityProjectId } = await import("../../src/agents/projects.js");
+  const { extractAntigravitySystemUserMessage, parseAntigravityEntries } = await import("../../src/ui/sessions/antigravity.js");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ag-issue46-"));
+  const projDir = path.join(tmpHome, "demo-project");
+  const configProjectsDir = path.join(tmpHome, ".gemini", "config", "projects");
+  try {
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.mkdirSync(configProjectsDir, { recursive: true });
+
+    const adapter = createAntigravityAdapter({
+      homeDir: tmpHome,
+      findActiveHub: () => null,
+    });
+    const reg = await adapter.registerWorkspace(projDir);
+    assert.equal(reg?.ok, true);
+    assert.ok(reg?.projectId);
+    assert.equal(resolveAntigravityProjectId(projDir, tmpHome), reg.projectId);
+
+    // System restart [Notice] should be filtered out from both system-message extraction and parsed timeline
+    const noticeEntry = {
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T10:00:00Z sender=system priority=MESSAGE_PRIORITY_HIGH content=[Notice] All your subagents were terminated because the server restarted.\n</SYSTEM_MESSAGE>",
+    };
+    assert.equal(extractAntigravitySystemUserMessage(noticeEntry), "");
+
+    const jsonlLines = [
+      { source: "USER", type: "USER_INPUT", content: "Real user prompt", timestamp: "2026-12-16T10:00:00Z" },
+      noticeEntry,
+      { source: "USER", type: "USER_INPUT", content: "[Notice] All your subagents were terminated.", timestamp: "2026-12-16T10:00:05Z" },
+      { source: "MODEL", type: "PLANNER_RESPONSE", content: "Done.", timestamp: "2026-12-16T10:00:10Z" },
+    ].map((x) => JSON.stringify(x));
+    const parsed = parseAntigravityEntries(
+      (onLine) => {
+        for (const l of jsonlLines) onLine(l);
+      },
+      { id: "ag-notice-test", wsInfo: { cwd: projDir }, mtimeMs: Date.now(), needFull: true }
+    );
+    const userTurns = (parsed.timeline || []).filter((it) => it.kind === "user");
+    assert.equal(userTurns.length, 1);
+    assert.equal(userTurns[0].text, "Real user prompt");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

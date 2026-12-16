@@ -437,8 +437,12 @@ export class AgentStore {
   readTaskOutput(taskId, { cursor = null, maxChars = 4000 } = {}) {
     const logPath = path.join(this._taskDir(taskId), "output.log");
     if (!existsSync(logPath)) {
-      return { text: "", totalChars: 0, cursor: 0, nextCursor: null, hasMore: false };
+      return { text: "", totalChars: 0, cursor: 0, nextCursor: null, hasMore: false, mtimeMs: 0 };
     }
+    let mtimeMs = 0;
+    try {
+      mtimeMs = Number(statSync(logPath).mtimeMs) || 0;
+    } catch {}
     const full = readFileSync(logPath, "utf8");
     const totalChars = full.length;
     const limit = Math.min(Math.max(Number(maxChars) || 4000, 200), 32000);
@@ -451,6 +455,7 @@ export class AgentStore {
         cursor: start,
         nextCursor: totalChars,
         hasMore: false,
+        mtimeMs,
       };
     }
 
@@ -462,6 +467,7 @@ export class AgentStore {
       cursor: start,
       nextCursor: end,
       hasMore: end < totalChars,
+      mtimeMs,
     };
   }
 

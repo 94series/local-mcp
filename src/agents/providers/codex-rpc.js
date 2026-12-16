@@ -376,6 +376,27 @@ export function createCodexAppServerPool({
         }
       } else if (item.type === "commandExecution" && method === "item/started" && item.command) {
         const line = `[cmd] ${sanitizeSensitiveText(String(item.command))}\n`;
+        run.store?.appendTaskOutput?.(run.taskId, line);
+        run.diskLogger?.writeChunk?.("stdout", line);
+      } else if (item.type === "fileChange" && method === "item/started") {
+        const target = sanitizeSensitiveText(String(item.path || item.filePath || item.file || "file"));
+        const line = `[file] ${target}\n`;
+        run.store?.appendTaskOutput?.(run.taskId, line);
+        run.diskLogger?.writeChunk?.("stdout", line);
+      } else if (item.type === "reasoning" && method === "item/completed") {
+        const summary = Array.isArray(item.summary)
+          ? item.summary.map((s) => (typeof s === "string" ? s : s?.text || "")).filter(Boolean).join(" ")
+          : extractItemText(item);
+        const cleanSummary = sanitizeSensitiveText(String(summary || "").trim());
+        if (cleanSummary) {
+          const line = `[thinking] ${cleanSummary.slice(0, 240)}\n`;
+          run.store?.appendTaskOutput?.(run.taskId, line);
+          run.diskLogger?.writeChunk?.("stdout", line);
+        }
+      } else if ((item.type === "mcpToolCall" || item.type === "toolCall") && method === "item/started") {
+        const toolName = sanitizeSensitiveText(String(item.tool || item.name || item.server || "tool"));
+        const line = `[tool] ${toolName}\n`;
+        run.store?.appendTaskOutput?.(run.taskId, line);
         run.diskLogger?.writeChunk?.("stdout", line);
       }
       return;
