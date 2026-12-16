@@ -13009,13 +13009,19 @@ html:not(.dark) .wb-image-checker {
 }
 
 /* Subagent hierarchy breadcrumb & top-bar pill */
+.detail-header:has(.detail-hierarchy-bar) {
+  height: auto;
+  padding-top: calc(6px + var(--safe-area-top, 0px));
+  padding-bottom: 6px;
+}
+
 .detail-hierarchy-bar {
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
   font-size: 13px;
   color: var(--muted);
 }
@@ -13035,6 +13041,12 @@ html:not(.dark) .wb-image-checker {
   cursor: pointer;
   flex-shrink: 1;
   min-width: 0;
+}
+
+.detail-parent-link svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 
 .detail-parent-link span {

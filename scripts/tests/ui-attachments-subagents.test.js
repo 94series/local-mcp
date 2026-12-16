@@ -393,6 +393,8 @@ test("trilingual copy and frontend attachment + subagent drawer UI contracts hol
   assert.ok(css.includes("aspect-ratio: 1 / 1;"));
   assert.ok(css.includes(".turn-user-quote-card"));
   assert.ok(css.includes(".subagent-drawer-wrap"));
+  assert.ok(css.includes(".detail-header:has(.detail-hierarchy-bar)"));
+  assert.match(css, /\.detail-header:has\(\.detail-hierarchy-bar\)\s*\{[^}]*height:\s*auto;/s);
   assert.ok(css.includes(".modal-card.lightbox-modal-card"));
   assert.ok(css.includes("width: fit-content;"));
 });
