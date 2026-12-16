@@ -1,7 +1,10 @@
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, openSync, readSync, renameSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { stripExtendedPathPrefix } from "../project-grouping.js";
 import { ensureCodexProjectRegistered } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
 import { createTaskDiskLogger } from "../task-log.js";
@@ -9,6 +12,215 @@ import { createJsonlRpcProcess } from "./jsonl-rpc.js";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
 const INIT_TIMEOUT_MS = 12_000;
+const DESKTOP_ORIGINATOR = "Codex Desktop";
+
+let cachedSqliteModule;
+function getSqliteSync() {
+  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
+  try {
+    cachedSqliteModule = process.getBuiltinModule("node:sqlite");
+  } catch {
+    cachedSqliteModule = null;
+  }
+  return cachedSqliteModule;
+}
+
+export function resolveCodexHomeDir(homeDir = os.homedir(), env = process.env) {
+  const rawCodexHome = String(env?.CODEX_HOME || "").trim();
+  if (!rawCodexHome) return path.join(homeDir, ".codex");
+  if (rawCodexHome === "~") return homeDir;
+  if (rawCodexHome.startsWith("~/") || rawCodexHome.startsWith("~\\")) {
+    return path.join(homeDir, rawCodexHome.slice(2));
+  }
+  return path.resolve(rawCodexHome);
+}
+
+export function lookupCodexThreadMetadata(threadId, homeDir = os.homedir(), { env = process.env } = {}) {
+  const cleanId = String(threadId || "").trim();
+  if (!cleanId) return null;
+  const dbPath = path.join(resolveCodexHomeDir(homeDir, env), "state_5.sqlite");
+  if (!existsSync(dbPath)) return null;
+  const sqlite = getSqliteSync();
+  if (!sqlite?.DatabaseSync) return null;
+
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const cols = new Set(db.prepare("PRAGMA table_info(threads)").all().map((c) => c.name));
+    if (!cols.has("id")) return null;
+    const fields = [
+      "id",
+      cols.has("cwd") ? "cwd" : "'' AS cwd",
+      cols.has("source") ? "source" : "'' AS source",
+      cols.has("originator") ? "originator" : "'' AS originator",
+      cols.has("thread_source") ? "thread_source" : "'' AS thread_source",
+      cols.has("rollout_path") ? "rollout_path" : "'' AS rollout_path",
+      cols.has("name") ? "name" : "'' AS name",
+      cols.has("title") ? "title" : "'' AS title",
+      cols.has("archived") ? "archived" : "0 AS archived",
+    ];
+    const row = db.prepare(`SELECT ${fields.join(", ")} FROM threads WHERE id = ? LIMIT 1`).get(cleanId);
+    if (!row) return null;
+    return {
+      threadId: String(row.id || cleanId),
+      cwd: stripExtendedPathPrefix(row.cwd || ""),
+      rolloutPath: stripExtendedPathPrefix(row.rollout_path || ""),
+      source: String(row.source || "").trim(),
+      originator: String(row.originator || "").trim(),
+      threadSource: String(row.thread_source || "").trim(),
+      name: String(row.name || "").trim(),
+      title: String(row.title || "").trim(),
+      archived: Number(row.archived || 0) !== 0,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
+
+function shouldPromoteThreadIdentity(source, originator) {
+  const s = String(source || "").trim().toLowerCase();
+  const o = String(originator || "").trim();
+  return s === "exec" || !s || o === "codex_exec" || o === "local-mcp";
+}
+
+function promoteCodexRolloutSessionMeta(rolloutPath) {
+  if (!rolloutPath || !existsSync(rolloutPath)) return false;
+  let inFd = null;
+  let outFd = null;
+  const tmpPath = `${rolloutPath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  try {
+    inFd = openSync(rolloutPath, "r");
+    const probeChunk = Buffer.allocUnsafe(65_536);
+    const firstRead = readSync(inFd, probeChunk, 0, probeChunk.length, 0);
+    if (firstRead <= 0) return false;
+
+    let headBuf = probeChunk.subarray(0, firstRead);
+    let nlIdx = headBuf.indexOf(0x0a);
+    let filePos = firstRead;
+    while (nlIdx === -1 && filePos < 2 * 1024 * 1024) {
+      const nextChunk = Buffer.allocUnsafe(65_536);
+      const n = readSync(inFd, nextChunk, 0, nextChunk.length, filePos);
+      if (n <= 0) break;
+      headBuf = Buffer.concat([headBuf, nextChunk.subarray(0, n)]);
+      filePos += n;
+      nlIdx = headBuf.indexOf(0x0a);
+    }
+
+    const lineEnd = nlIdx === -1 ? headBuf.length : nlIdx;
+    const hasCrlf = lineEnd > 0 && headBuf[lineEnd - 1] === 0x0d;
+    const rawLine = headBuf.subarray(0, hasCrlf ? lineEnd - 1 : lineEnd).toString("utf8").trim();
+    if (!rawLine) return false;
+
+    const meta = JSON.parse(rawLine);
+    if (meta?.type !== "session_meta" || !meta.payload || typeof meta.payload !== "object") {
+      return false;
+    }
+    if (!shouldPromoteThreadIdentity(meta.payload.source, meta.payload.originator)) {
+      return false;
+    }
+
+    meta.payload.source = "vscode";
+    meta.payload.originator = DESKTOP_ORIGINATOR;
+    const eol = nlIdx === -1 ? "" : hasCrlf ? "\r\n" : "\n";
+    const newFirstLine = Buffer.from(`${JSON.stringify(meta)}${eol}`, "utf8");
+
+    outFd = openSync(tmpPath, "w");
+    writeSync(outFd, newFirstLine, 0, newFirstLine.length);
+    if (nlIdx !== -1) {
+      const remainingHead = headBuf.subarray(nlIdx + 1);
+      if (remainingHead.length > 0) {
+        writeSync(outFd, remainingHead, 0, remainingHead.length);
+      }
+      const copyBuf = Buffer.allocUnsafe(65_536);
+      let readPos = filePos;
+      while (true) {
+        const n = readSync(inFd, copyBuf, 0, copyBuf.length, readPos);
+        if (n <= 0) break;
+        writeSync(outFd, copyBuf, 0, n);
+        readPos += n;
+      }
+    }
+    closeSync(outFd);
+    outFd = null;
+    closeSync(inFd);
+    inFd = null;
+    renameSync(tmpPath, rolloutPath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (outFd !== null) {
+      try { closeSync(outFd); } catch {}
+    }
+    if (inFd !== null) {
+      try { closeSync(inFd); } catch {}
+    }
+  }
+}
+
+export function ensureCodexThreadDesktopVisible({
+  threadId,
+  homeDir = os.homedir(),
+  env = process.env,
+} = {}) {
+  const cleanId = String(threadId || "").trim();
+  if (!cleanId) return { updated: false, rolloutUpdated: false, sqliteUpdated: false };
+  const meta = lookupCodexThreadMetadata(cleanId, homeDir, { env });
+  if (!meta) return { updated: false, rolloutUpdated: false, sqliteUpdated: false };
+
+  const needsIdentityPromo = shouldPromoteThreadIdentity(meta.source, meta.originator);
+  const needsThreadSource = !meta.threadSource;
+  if (!needsIdentityPromo && !needsThreadSource) {
+    return { updated: false, rolloutUpdated: false, sqliteUpdated: false, meta };
+  }
+
+  const rolloutUpdated = needsIdentityPromo ? promoteCodexRolloutSessionMeta(meta.rolloutPath) : false;
+  let sqliteUpdated = false;
+  const dbPath = path.join(resolveCodexHomeDir(homeDir, env), "state_5.sqlite");
+  const sqlite = getSqliteSync();
+  if (existsSync(dbPath) && sqlite?.DatabaseSync) {
+    let db = null;
+    try {
+      db = new sqlite.DatabaseSync(dbPath);
+      db.exec("PRAGMA busy_timeout = 1500");
+      const cols = new Set(db.prepare("PRAGMA table_info(threads)").all().map((c) => c.name));
+      const sets = [];
+      const args = [];
+      if (needsIdentityPromo && cols.has("source")) {
+        sets.push("source = ?");
+        args.push("vscode");
+      }
+      if (needsIdentityPromo && cols.has("originator")) {
+        sets.push("originator = ?");
+        args.push(DESKTOP_ORIGINATOR);
+      }
+      if ((needsIdentityPromo || needsThreadSource) && cols.has("thread_source")) {
+        sets.push("thread_source = COALESCE(NULLIF(thread_source, ''), 'user')");
+      }
+      if (sets.length > 0 && cols.has("id")) {
+        args.push(cleanId);
+        const res = db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...args);
+        sqliteUpdated = Number(res?.changes || 0) > 0;
+      }
+    } catch {
+      sqliteUpdated = false;
+    } finally {
+      if (db) {
+        try { db.close(); } catch {}
+      }
+    }
+  }
+  return {
+    updated: rolloutUpdated || sqliteUpdated,
+    rolloutUpdated,
+    sqliteUpdated,
+    meta,
+  };
+}
 
 function extractDeltaText(params) {
   if (!params || typeof params !== "object") return "";
@@ -379,6 +591,7 @@ export function createCodexAppServerPool({
       bin: key,
       closed: false,
       initialized: false,
+      initResult: null,
       idleTimer: null,
       rpc: null,
     };
@@ -388,11 +601,16 @@ export function createCodexAppServerPool({
         ? ({ args, cwd: spawnCwd, env: spawnEnv }) => spawnAppServer({ bin: key, args, cwd: spawnCwd, env: spawnEnv })
         : null;
 
+    const rpcEnv = { ...env };
+    if (!String(rpcEnv.CODEX_INTERNAL_ORIGINATOR_OVERRIDE || "").trim()) {
+      rpcEnv.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = DESKTOP_ORIGINATOR;
+    }
+
     entry.rpc = createJsonlRpcProcess({
       bin: key,
       args: ["app-server"],
       cwd: cwd || homeDir,
-      env,
+      env: rpcEnv,
       spawnImpl: spawnWrapped,
       diagnosticName: "Codex app-server",
       defaultTimeoutMs: INIT_TIMEOUT_MS,
@@ -419,14 +637,15 @@ export function createCodexAppServerPool({
       },
     });
 
-    await entry.rpc.request(
+    const initResult = await entry.rpc.request(
       "initialize",
       {
-        clientInfo: { name: "local-mcp", title: "LocalMCP", version: "1.0.0" },
+        clientInfo: { name: "codex_desktop", title: DESKTOP_ORIGINATOR, version: "1.0.0" },
         capabilities: { experimentalApi: true },
       },
       INIT_TIMEOUT_MS
     );
+    entry.initResult = initResult && typeof initResult === "object" ? initResult : {};
     entry.rpc.notify("initialized", {});
     entry.initialized = true;
     clients.set(key, entry);
@@ -438,6 +657,7 @@ export function createCodexAppServerPool({
     prompt,
     cwd,
     threadId = "",
+    title = "",
     model = "",
     effort = "",
     approvalPolicy = "",
@@ -445,12 +665,29 @@ export function createCodexAppServerPool({
     taskId = "",
     store = null,
   } = {}) {
-    const cleanCwd = cwd ? path.resolve(cwd) : homeDir;
-    if (cleanCwd) {
-      ensureCodexProjectRegistered(cleanCwd, homeDir, { env });
-    }
-    const entry = await acquireClient({ bin, cwd: cleanCwd });
     const cleanThreadId = String(threadId || "").trim();
+    const requestedCwd = cwd ? stripExtendedPathPrefix(path.resolve(cwd)) || path.resolve(cwd) : "";
+    const existingMeta = cleanThreadId ? lookupCodexThreadMetadata(cleanThreadId, homeDir, { env }) : null;
+    if (cleanThreadId) {
+      ensureCodexThreadDesktopVisible({ threadId: cleanThreadId, homeDir, env });
+    }
+    let resolvedProjectCwd = requestedCwd || existingMeta?.cwd || "";
+    if (resolvedProjectCwd) {
+      ensureCodexProjectRegistered(resolvedProjectCwd, homeDir, { env });
+    }
+    const entry = await acquireClient({ bin, cwd: resolvedProjectCwd || homeDir });
+    if (cleanThreadId && !resolvedProjectCwd && entry.initResult?.codexHome) {
+      try {
+        const readRes = await entry.rpc.request("thread/read", { threadId: cleanThreadId, includeTurns: false }, 2500);
+        const readCwd = stripExtendedPathPrefix(readRes?.thread?.cwd || "");
+        if (readCwd) {
+          resolvedProjectCwd = readCwd;
+          ensureCodexProjectRegistered(resolvedProjectCwd, homeDir, { env });
+        }
+      } catch {}
+    }
+    const cleanCwd = resolvedProjectCwd || homeDir;
+    const cleanTitle = String(title || "").trim();
     const resolvedDefaults = cleanThreadId
       ? { model: String(model || "").trim(), effort: normalizeEffortToken(effort) }
       : resolveEngineDispatchDefaults("codex", {
@@ -468,14 +705,36 @@ export function createCodexAppServerPool({
       : "on-request";
     let resolvedThreadId = cleanThreadId;
     if (!resolvedThreadId) {
-      const started = await entry.rpc.request("thread/start", {
+      const baseStartParams = {
         cwd: cleanCwd,
         ...(effectiveModel ? { model: effectiveModel } : {}),
         approvalPolicy: cleanApprovalPolicy,
-      });
+      };
+      let started;
+      try {
+        started = await entry.rpc.request("thread/start", {
+          ...baseStartParams,
+          threadSource: "user",
+        });
+      } catch (startErr) {
+        const msg = String(startErr?.message || "");
+        if (/threadSource|unknown field|invalid params|-32602/i.test(msg)) {
+          started = await entry.rpc.request("thread/start", baseStartParams);
+        } else {
+          throw startErr;
+        }
+      }
       resolvedThreadId = String(started?.thread?.id || "").trim();
       if (!resolvedThreadId) {
         throw new Error("Codex app-server thread/start did not return thread id.");
+      }
+      const supportsThreadNameSet = Boolean(
+        entry.initResult?.codexHome || started?.thread?.path || started?.thread?.cliVersion
+      );
+      if (supportsThreadNameSet && cleanTitle && !/^untitled$/i.test(cleanTitle)) {
+        try {
+          await entry.rpc.request("thread/name/set", { threadId: resolvedThreadId, name: cleanTitle }, 2000);
+        } catch {}
       }
     }
 
@@ -562,7 +821,10 @@ export function createCodexAppServerPool({
 
     if (cleanThreadId) {
       try {
-        await entry.rpc.request("thread/resume", { threadId: cleanThreadId, cwd: cleanCwd });
+        await entry.rpc.request("thread/resume", {
+          threadId: cleanThreadId,
+          ...(resolvedProjectCwd ? { cwd: resolvedProjectCwd } : {}),
+        });
       } catch {
         // Thread may already be active in memory.
       }
@@ -753,6 +1015,11 @@ export function createCodexAppServerPool({
     cancelTurn,
     hasActiveTask(taskId) {
       return activeRunsByTaskId.has(taskId);
+    },
+    hasInitializedClient(bin) {
+      const key = String(bin || "codex");
+      const entry = clients.get(key);
+      return Boolean(entry && !entry.closed && entry.initialized);
     },
     hasActiveSession,
     getSessionStatus,

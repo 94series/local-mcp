@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -112,6 +112,35 @@ export function findNewestGlobFile(rootDir, prefix, relParts = []) {
   return "";
 }
 
+function findWindowsStoreCodexAppDirs({ home = os.homedir(), env = process.env } = {}) {
+  const localAppData = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+  const winAppsDir = path.join(localAppData, "Microsoft", "WindowsApps");
+  if (!existsSync(winAppsDir)) return [];
+  const dirs = [];
+  const probeAlias = (aliasPath) => {
+    try {
+      const target = readlinkSync(aliasPath);
+      if (!target) return;
+      const appDir = path.basename(path.dirname(target)).toLowerCase() === "resources"
+        ? path.dirname(path.dirname(target))
+        : path.dirname(target);
+      if (appDir && !dirs.includes(appDir)) dirs.push(appDir);
+    } catch {}
+  };
+  try {
+    for (const entry of readdirSync(winAppsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^OpenAI\.Codex_/i.test(entry.name)) {
+        const sub = path.join(winAppsDir, entry.name);
+        probeAlias(path.join(sub, "chatgpt-desktop.exe"));
+        probeAlias(path.join(sub, "codex-core-command-runner.exe"));
+      }
+    }
+  } catch {}
+  probeAlias(path.join(winAppsDir, "chatgpt-desktop.exe"));
+  probeAlias(path.join(winAppsDir, "codex-core-command-runner.exe"));
+  return dirs;
+}
+
 export function findBundledCodexCandidates({
   platform = PLATFORM,
   home = os.homedir(),
@@ -123,6 +152,9 @@ export function findBundledCodexCandidates({
     const progFiles = env.ProgramFiles || "C:\\Program Files";
     const msixCodex = findNewestGlobFile(path.join(progFiles, "WindowsApps"), "OpenAI.Codex_", ["app", "resources", "codex.exe"]);
     if (msixCodex) list.push(msixCodex);
+    for (const appDir of findWindowsStoreCodexAppDirs({ home, env })) {
+      list.push(path.join(appDir, "resources", "codex.exe"));
+    }
     list.push(
       path.join(localAppData, "Programs", "Codex", "resources", "codex.exe"),
       path.join(localAppData, "Microsoft", "WindowsApps", "codex.exe")
@@ -130,7 +162,7 @@ export function findBundledCodexCandidates({
   } else if (platform === "darwin") {
     list.push("/Applications/Codex.app/Contents/Resources/codex");
   }
-  return list.filter(Boolean);
+  return Array.from(new Set(list.filter(Boolean)));
 }
 
 export function findBundledClaudeCandidates({
@@ -277,7 +309,16 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
       ? ["/Applications/Antigravity.app"]
       : [],
     codex: platform === "win32"
-      ? [findNewestGlobFile(path.join(progFiles, "WindowsApps"), "OpenAI.Codex_", ["app", "Codex.exe"]), path.join(localAppData, "Programs", "Codex", "Codex.exe")]
+      ? [
+          findNewestGlobFile(path.join(progFiles, "WindowsApps"), "OpenAI.Codex_", ["app", "ChatGPT.exe"]),
+          findNewestGlobFile(path.join(progFiles, "WindowsApps"), "OpenAI.Codex_", ["app", "Codex.exe"]),
+          ...findWindowsStoreCodexAppDirs({ home, env }).flatMap((appDir) => [
+            path.join(appDir, "ChatGPT.exe"),
+            path.join(appDir, "Codex.exe"),
+          ]),
+          path.join(localAppData, "Programs", "Codex", "ChatGPT.exe"),
+          path.join(localAppData, "Programs", "Codex", "Codex.exe"),
+        ]
       : platform === "darwin"
       ? ["/Applications/Codex.app"]
       : [],
