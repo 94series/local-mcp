@@ -778,6 +778,9 @@ const state = {
   sessionMenuId: "",
   sessionMenuCopyOpen: false,
   sessionMenuAnchorRect: null,
+  sessionMenuOpenedAt: 0,
+  suppressSessionClickId: "",
+  suppressSessionClickUntil: 0,
   showArchived: false,
   engineFilters: [],
   projectFilters: [],
@@ -10800,6 +10803,33 @@ async function handleLiveServerMessage(msg) {
     if (state.mobileTab === "me") patchSessionListOnly({ force: true });
     return;
   }
+  if (msg.kind === "session-pinned" && msg.id) {
+    const sid = String(msg.id);
+    const nextPinned = Boolean(msg.pinned);
+    const nextScope = nextPinned ? (msg.pinScope === "project" ? "project" : "global") : "";
+    const nextPinnedAt = nextPinned ? Number(msg.pinnedAt) || Date.now() : 0;
+    let foundLocally = false;
+    for (const s of state.sessions) {
+      if (s && s.id === sid) {
+        foundLocally = true;
+        applySessionPinFields(s, nextPinned, nextScope, nextPinnedAt, nextPinned ? false : undefined);
+      }
+    }
+    if (state.activeDetail && state.activeDetail.id === sid) {
+      applySessionPinFields(state.activeDetail, nextPinned, nextScope, nextPinnedAt, nextPinned ? false : undefined);
+      patchActiveDetailHeaderIfNeeded(sid);
+    }
+    const cached = getDetailCache(sid)?.session;
+    if (cached) {
+      applySessionPinFields(cached, nextPinned, nextScope, nextPinnedAt, nextPinned ? false : undefined);
+    }
+    if (foundLocally) {
+      patchSessionListOnly({ force: true });
+    } else if (nextPinned) {
+      void refreshSessionsSlice({ background: true });
+    }
+    return;
+  }
   if (msg.type === "session_chain_updated") {
     void refreshSessionsSlice({ background: true });
     if (
@@ -11431,6 +11461,42 @@ function matchSessionProjectFilter(s, pf) {
   return sKey === pfNorm || sPath === pfNorm || sCwd === pfNorm || sProj === pfNorm;
 }
 
+function getSessionPinScope(s) {
+  if (!s || !s.pinned) return "";
+  return s.pinScope === "project" ? "project" : "global";
+}
+
+function canPinSessionInProject(s) {
+  return Boolean(s && s.projectKey);
+}
+
+function getSessionPinBadgeText(scope) {
+  if (scope === "project") return UI_COPY.session.pinnedProjectBadge || "Pinned in project";
+  if (scope === "global") return UI_COPY.session.pinnedGlobalBadge || UI_COPY.session.pinnedSection || "Global Pinned";
+  return "";
+}
+
+function sortSessionsByPinScope(list, { includeProjectScope = false } = {}) {
+  if (!Array.isArray(list) || list.length <= 1) return list;
+  const rankOf = (s) => {
+    const scope = getSessionPinScope(s);
+    if (scope === "global") return 2;
+    if (scope === "project" && includeProjectScope) return 1;
+    return 0;
+  };
+  if (!list.some((s) => rankOf(s) > 0)) return list;
+  return list.sort((a, b) => {
+    const ra = rankOf(a);
+    const rb = rankOf(b);
+    if (ra !== rb) return rb - ra;
+    if (ra > 0 && rb > 0) {
+      const diff = (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  });
+}
+
 function getArchivedSessionsCount() {
   let count = 0;
   for (const s of state.sessions) {
@@ -11439,7 +11505,7 @@ function getArchivedSessionsCount() {
   return count;
 }
 
-function getFilteredSessions({ includeHidden = false, archivedMode = "" } = {}) {
+function getFilteredSessions({ includeHidden = false, archivedMode = "", pinSortMode = "auto" } = {}) {
   const qRaw = state.searchQuery.trim().toLowerCase();
   const qTokens = qRaw ? qRaw.split(/\s+/).filter(Boolean) : [];
   const engSet = isAllEnginesSelected() ? null : new Set(state.engineFilters);
@@ -11460,17 +11526,14 @@ function getFilteredSessions({ includeHidden = false, archivedMode = "" } = {}) 
 
   if (wantArchived) {
     matched.sort((a, b) => (Number(b.archivedAt) || Number(b.updatedAt) || 0) - (Number(a.archivedAt) || Number(a.updatedAt) || 0));
-  } else if (matched.some((s) => s.pinned)) {
-    matched.sort((a, b) => {
-      const pa = a.pinned ? 1 : 0;
-      const pb = b.pinned ? 1 : 0;
-      if (pa !== pb) return pb - pa;
-      if (pa && pb) {
-        const diff = (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0);
-        if (diff !== 0) return diff;
-      }
-      return 0;
-    });
+  } else {
+    const includeProjectScope =
+      pinSortMode === "all"
+        ? true
+        : pinSortMode === "global"
+        ? false
+        : !isAllProjectsSelected() || Boolean(qRaw);
+    sortSessionsByPinScope(matched, { includeProjectScope });
   }
   return matched;
 }
@@ -12263,16 +12326,18 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
       ? `${roomCopy().dispatchedPrefix || "▽ Dispatched to"} ${collabTarget}`
       : previewText;
   const menuOpen = state.sessionMenuId === s.id;
-  const isPinned = Boolean(s.pinned);
+  const pinScope = getSessionPinScope(s);
+  const isPinned = Boolean(pinScope);
+  const pinBadgeText = getSessionPinBadgeText(pinScope);
   return `
-    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? " is-pinned" : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
+    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? ` is-pinned is-pinned-${pinScope}` : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
       <div class="list-card-shell">
         <span class="session-avatar" aria-hidden="true">${esc(engineShort)}</span>
         <div class="list-card-main">
           <div class="session-item-top">
             <span class="session-engine-wrap">
               ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
-              ${isPinned ? `<span class="session-pin-badge" title="${esc(UI_COPY.session.pinnedSection || "Pinned")}" aria-hidden="true">${ICONS.pin}</span>` : ""}
+              ${isPinned ? `<span class="session-pin-badge is-${pinScope}" data-pin-scope="${pinScope}" title="${esc(pinBadgeText)}" aria-label="${esc(pinBadgeText)}">${ICONS.pin}</span>` : ""}
               <span class="session-engine">${esc(engineLabel(s.engine))}</span>
               ${hostBadge}
               ${wtBadge}
@@ -12471,25 +12536,45 @@ function renderSessionListMarkup() {
     state.stats.projectGroups.length > 0;
 
   if (useProjectSections) {
-    const filtered = getFilteredSessions();
-    const pinnedItems = filtered.filter((s) => s.pinned);
-    const pinnedIdSet = new Set(pinnedItems.map((s) => s.id));
+    const filtered = getFilteredSessions({ pinSortMode: "global" });
+    const globalPinnedItems = filtered
+      .filter((s) => getSessionPinScope(s) === "global")
+      .sort((a, b) => (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0));
+    const globalPinnedIdSet = new Set(globalPinnedItems.map((s) => s.id));
+    const globalPinnedCountByGroup = new Map();
+    for (const s of globalPinnedItems) {
+      const k = s.projectKey || "__ungrouped__";
+      globalPinnedCountByGroup.set(k, (globalPinnedCountByGroup.get(k) || 0) + 1);
+    }
+    const archivedCountByGroup = new Map();
+    for (const s of state.sessions) {
+      if (s && s.archived) {
+        const k = s.projectKey || "__ungrouped__";
+        archivedCountByGroup.set(k, (archivedCountByGroup.get(k) || 0) + 1);
+      }
+    }
     const byGroup = new Map();
     for (const s of filtered) {
-      if (pinnedIdSet.has(s.id)) continue;
+      if (globalPinnedIdSet.has(s.id)) continue;
       const k = s.projectKey || "__ungrouped__";
       if (!byGroup.has(k)) byGroup.set(k, []);
       byGroup.get(k).push(s);
     }
+    for (const items of byGroup.values()) {
+      sortSessionsByPinScope(items, { includeProjectScope: true });
+    }
 
-    const hasSubFilter =
-      !isAllEnginesSelected() || state.runningOnly || state.hiddenSessionIds.size > 0 || archivedCount > 0 || pinnedItems.length > 0;
+    const hasClientFilter =
+      !isAllEnginesSelected() || state.runningOnly || state.hiddenSessionIds.size > 0;
     const filteredGroups = state.stats.projectGroups.filter((g) => {
       if (g.totalCount <= 0) return false;
-      if (hasSubFilter) return (byGroup.get(g.key) || []).length > 0;
-      return true;
+      const items = byGroup.get(g.key) || [];
+      if (hasClientFilter) return items.length > 0;
+      const liftedInGroup = (globalPinnedCountByGroup.get(g.key) || 0) + (archivedCountByGroup.get(g.key) || 0);
+      const effectiveTotal = Math.max(items.length, Math.max(0, (g.totalCount || 0) - liftedInGroup));
+      return effectiveTotal > 0;
     });
-    if (filteredGroups.length === 0 && pinnedItems.length === 0) {
+    if (filteredGroups.length === 0 && globalPinnedItems.length === 0) {
       return `
         <div class="empty-state">
           <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
@@ -12497,20 +12582,34 @@ function renderSessionListMarkup() {
         ${archivedToggleHtml}
       `;
     }
+    const globalPinnedOpen = state.expandedProjects.has("__pinned__")
+      ? Boolean(state.expandedProjects.get("__pinned__"))
+      : true;
     const pinnedSectionHtml =
-      pinnedItems.length > 0
+      globalPinnedItems.length > 0
         ? `
-          <section class="project-section is-open is-pinned-section" data-project-section-key="__pinned__">
+          <section class="project-section${globalPinnedOpen ? " is-open" : ""} is-pinned-section" data-project-section-key="__pinned__">
             <div class="project-section-head">
-              <div class="project-section-toggle is-static">
+              <button
+                type="button"
+                class="project-section-toggle"
+                data-action="toggle-project-section"
+                data-project-key="__pinned__"
+                aria-expanded="${globalPinnedOpen ? "true" : "false"}"
+              >
+                <span class="project-section-chevron">${ICONS.chevronRight}</span>
                 <span class="project-section-pin">${ICONS.pin}</span>
-                <span class="project-section-name">${esc(UI_COPY.session.pinnedSection || "Pinned")}</span>
-                <span class="project-section-count">${pinnedItems.length}</span>
-              </div>
+                <span class="project-section-name">${esc(UI_COPY.session.pinnedSection || "Global Pinned")}</span>
+                <span class="project-section-count">${globalPinnedItems.length}</span>
+              </button>
             </div>
-            <div class="project-section-body">
-              ${pinnedItems.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("")}
-            </div>
+            ${
+              globalPinnedOpen
+                ? `<div class="project-section-body">
+                    ${globalPinnedItems.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("")}
+                  </div>`
+                : ""
+            }
           </section>
         `
         : "";
@@ -12522,15 +12621,18 @@ function renderSessionListMarkup() {
     const groupHtml = groups
       .map((g) => {
         const items = byGroup.get(g.key) || [];
+        const projectPinnedCount = items.reduce((acc, s) => acc + (getSessionPinScope(s) === "project" ? 1 : 0), 0);
         const defaultCap = g.isUngrouped ? 20 : 12;
-        const projCap = Math.max(defaultCap, Number(state.projectItemWindow?.get(g.key) || defaultCap));
+        const projCap = Math.max(defaultCap, projectPinnedCount, Number(state.projectItemWindow?.get(g.key) || defaultCap));
         const visibleItems = items.slice(0, projCap);
         const defaultOpen = visibleItems.length > 0 || g.runningCount > 0;
         const isOpen = state.expandedProjects.has(g.key) ? Boolean(state.expandedProjects.get(g.key)) : defaultOpen;
         const label = g.isUngrouped ? wbCopy().ungroupedProject || "Other Sessions" : g.name || shortPath(g.path);
-        const remaining = hasSubFilter
-          ? Math.max(0, items.length - visibleItems.length)
-          : Math.max(0, Math.max(g.totalCount || 0, items.length) - visibleItems.length);
+        const liftedInGroup = (globalPinnedCountByGroup.get(g.key) || 0) + (archivedCountByGroup.get(g.key) || 0);
+        const effectiveTotal = hasClientFilter
+          ? items.length
+          : Math.max(items.length, Math.max(0, (g.totalCount || 0) - liftedInGroup));
+        const remaining = Math.max(0, effectiveTotal - visibleItems.length);
         const isLoading = state.loadingProjectKey === g.key;
         const remTpl = (wbCopy().remainingCount || "{n} more").replace("{n}", String(remaining));
 
@@ -12547,7 +12649,12 @@ function renderSessionListMarkup() {
                 <span class="project-section-chevron">${ICONS.chevronRight}</span>
                 <span class="project-section-name">${esc(label)}</span>
                 ${g.runningCount > 0 ? `<span class="project-running-dot" title="${esc(UI_COPY.status.running)}"></span>` : ""}
-                <span class="project-section-count">${hasSubFilter ? items.length : g.totalCount}</span>
+                ${
+                  projectPinnedCount > 0
+                    ? `<span class="project-section-pin-count" title="${esc(UI_COPY.session.pinnedProjectBadge || "Pinned in project")}">${ICONS.pin}<span>${projectPinnedCount}</span></span>`
+                    : ""
+                }
+                <span class="project-section-count">${effectiveTotal}</span>
               </button>
               ${
                 !g.isUngrouped && state.capabilities?.agents && g.path
@@ -14148,15 +14255,23 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
                 <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" data-tip="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
               </div>
             `
-            : `
+            : (() => {
+                const detailPinScope = getSessionPinScope(detail);
+                const detailMenuOpen = state.sessionMenuId === detail.id;
+                const detailMenuTip = detailPinScope
+                  ? `${getSessionPinBadgeText(detailPinScope)} · ${UI_COPY.session.moreActions || "More actions"}`
+                  : UI_COPY.session.moreActions || "More actions";
+                return `
               <div class="detail-title-row">
                 <h2 class="detail-title" data-full-title="${esc(detail.title || UI_COPY.session.untitled)}" data-original-title="${esc(detail.originalTitle || "")}" data-rename-id="${esc(detail.id)}">${esc(detail.title || UI_COPY.session.untitled)}</h2>
-                <div class="detail-title-actions">
-                  <button type="button" class="detail-title-btn" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>
-                  <button type="button" class="detail-title-btn" data-action="copy-session-title" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.copyTitle)}" aria-label="${esc(UI_COPY.session.copyTitle)}">${ICONS.copy}</button>
+                <div class="detail-title-actions${detailPinScope ? ` has-pinned is-pinned-${detailPinScope}` : ""}${detailMenuOpen ? " is-menu-open" : ""}">
+                  <button type="button" class="detail-title-btn detail-title-btn-desktop-only" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>
+                  <button type="button" class="detail-title-btn detail-title-btn-desktop-only" data-action="copy-session-title" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.copyTitle)}" aria-label="${esc(UI_COPY.session.copyTitle)}">${ICONS.copy}</button>
+                  <button type="button" class="detail-title-btn detail-title-menu-btn${detailPinScope ? ` is-pinned is-pinned-${detailPinScope}` : ""}${detailMenuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(detail.id)}" data-tip="${esc(detailMenuTip)}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${detailMenuOpen ? "true" : "false"}">${detailPinScope ? ICONS.pin : ICONS.moreHorizontal}</button>
                 </div>
               </div>
-            `
+            `;
+              })()
         }
         <div class="detail-sub">
           <span>${esc(engineLabel(detail.engine))}</span>
@@ -16618,6 +16733,15 @@ function tryPatchSessionListInPlace(listEl, nextHtml) {
     } else if (!nDot && cDot) {
       cDot.remove();
     }
+    const cPinCnt = cs.querySelector(".project-section-pin-count");
+    const nPinCnt = ns.querySelector(".project-section-pin-count");
+    if (cPinCnt && nPinCnt) {
+      if (cPinCnt.innerHTML !== nPinCnt.innerHTML) cPinCnt.innerHTML = nPinCnt.innerHTML;
+    } else if (nPinCnt && !cPinCnt && toggleBtn && cCnt) {
+      toggleBtn.insertBefore(nPinCnt.cloneNode(true), cCnt);
+    } else if (!nPinCnt && cPinCnt) {
+      cPinCnt.remove();
+    }
     const cMore = cs.querySelector(".session-more-btn");
     const nMore = ns.querySelector(".session-more-btn");
     if (cMore && nMore) {
@@ -16633,6 +16757,11 @@ function tryPatchSessionListInPlace(listEl, nextHtml) {
     const nxt = nextItems[i];
     if (cur.className !== nxt.className) {
       cur.className = nxt.className;
+    }
+    const curEng = cur.querySelector(".session-engine-wrap");
+    const nxtEng = nxt.querySelector(".session-engine-wrap");
+    if (curEng && nxtEng && curEng.innerHTML !== nxtEng.innerHTML) {
+      curEng.innerHTML = nxtEng.innerHTML;
     }
     const curPill = cur.querySelector(".status-pill");
     const nxtPill = nxt.querySelector(".status-pill");
@@ -19650,17 +19779,38 @@ function render({ skipHistorySync = false } = {}) {
   if (sessListEl && !sessListEl.dataset.scrollBound) {
     sessListEl.dataset.scrollBound = "1";
     let pointerPrefetchState = null;
+    let longPressState = null;
+    const clearLongPress = () => {
+      if (!longPressState) return;
+      clearTimeout(longPressState.timer);
+      longPressState = null;
+    };
     sessListEl.addEventListener(
       "pointerdown",
       (ev) => {
-        if (state.batchMode) return;
+        if (state.batchMode || state.editingSessionId) return;
         const target = ev.target instanceof Element ? ev.target : null;
         if (!target || target.closest(".session-inline-action-btn, input, .session-rename-box")) return;
         const rowBtn = target.closest('.session-item[data-action="select-session"]');
         const sid = rowBtn?.dataset?.id || "";
-        if (!sid || sid === state.selectedId || getDetailCache(sid)?.session) return;
+        if (!sid) return;
         const startX = ev.clientX || 0;
         const startY = ev.clientY || 0;
+        if (ev.pointerType === "touch") {
+          clearLongPress();
+          const lpTimer = setTimeout(() => {
+            if (!longPressState || longPressState.id !== sid) return;
+            longPressState = null;
+            state.suppressSessionClickId = sid;
+            state.suppressSessionClickUntil = Date.now() + 650;
+            try {
+              navigator.vibrate?.(10);
+            } catch {}
+            openSessionActionMenu(sid, rowBtn);
+          }, 480);
+          longPressState = { id: sid, startX, startY, timer: lpTimer };
+        }
+        if (sid === state.selectedId || getDetailCache(sid)?.session) return;
         const timer = setTimeout(() => {
           if (pointerPrefetchState && pointerPrefetchState.id === sid) {
             void prefetchSessionDetail(sid);
@@ -19673,6 +19823,11 @@ function render({ skipHistorySync = false } = {}) {
     sessListEl.addEventListener(
       "pointermove",
       (ev) => {
+        if (longPressState) {
+          const dx = Math.abs((ev.clientX || 0) - longPressState.startX);
+          const dy = Math.abs((ev.clientY || 0) - longPressState.startY);
+          if (dx > 10 || dy > 10) clearLongPress();
+        }
         if (!pointerPrefetchState) return;
         const dx = Math.abs((ev.clientX || 0) - pointerPrefetchState.startX);
         const dy = Math.abs((ev.clientY || 0) - pointerPrefetchState.startY);
@@ -19684,12 +19839,31 @@ function render({ skipHistorySync = false } = {}) {
       { passive: true }
     );
     const clearTouchPrefetch = () => {
+      clearLongPress();
       if (!pointerPrefetchState) return;
       clearTimeout(pointerPrefetchState.timer);
       pointerPrefetchState = null;
     };
     sessListEl.addEventListener("pointerup", clearTouchPrefetch, { passive: true });
     sessListEl.addEventListener("pointercancel", clearTouchPrefetch, { passive: true });
+    sessListEl.addEventListener("contextmenu", (ev) => {
+      if (state.batchMode || state.editingSessionId) return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target || target.closest("input, textarea, .session-rename-box")) return;
+      const rowBtn = target.closest('.session-item[data-action="select-session"]');
+      const sid = rowBtn?.dataset?.id || "";
+      if (!sid) return;
+      ev.preventDefault();
+      clearLongPress();
+      openSessionActionMenu(sid, {
+        left: ev.clientX || 16,
+        right: ev.clientX || 16,
+        top: ev.clientY || 64,
+        bottom: ev.clientY || 64,
+        width: 0,
+        height: 0,
+      });
+    });
 
     let lastListScrollTop = sessListEl.scrollTop || 0;
     sessListEl.addEventListener(
@@ -21450,6 +21624,14 @@ document.addEventListener("click", async (e) => {
   if (action === "toggle-project-section") {
     const key = actionEl.dataset.projectKey || "";
     if (!key) return;
+    if (key === "__pinned__") {
+      const currentlyOpen = state.expandedProjects.has("__pinned__")
+        ? Boolean(state.expandedProjects.get("__pinned__"))
+        : true;
+      state.expandedProjects.set("__pinned__", !currentlyOpen);
+      patchLiveRegions({ forceList: true });
+      return;
+    }
     const grp = state.stats?.projectGroups?.find((g) => g.key === key);
     const loadedItems = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === key);
     const currentlyOpen = state.expandedProjects.has(key)
@@ -22315,10 +22497,16 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "close-session-menu") {
+    closeSessionActionMenu();
+    return;
+  }
+
   if (action === "session-menu-pin") {
     const id = actionEl.dataset.id || state.sessionMenuId || "";
+    const pinScope = actionEl.dataset.pinScope || "";
     closeSessionActionMenu({ skipPatch: true });
-    if (id) await togglePinSession(id);
+    if (id) await togglePinSession(id, pinScope);
     return;
   }
 
@@ -22381,6 +22569,11 @@ document.addEventListener("click", async (e) => {
   if (action === "select-session") {
     const id = actionEl.dataset.id || "";
     if (!id) return;
+    if (state.suppressSessionClickId === id && Date.now() < state.suppressSessionClickUntil) {
+      state.suppressSessionClickId = "";
+      state.suppressSessionClickUntil = 0;
+      return;
+    }
     if (state.batchMode) {
       const visible = getFilteredSessions();
       if (e.shiftKey && state.lastBatchAnchorId) {
@@ -24868,18 +25061,48 @@ async function copySessionField(id, kind = "title") {
   await copyTextWithFallback(text, UI_COPY.session.titleCopied || "Title copied");
 }
 
+function applySessionPinFields(obj, pinned, pinScope, pinnedAt, archived) {
+  if (!obj) return;
+  if (pinned) {
+    obj.pinned = true;
+    obj.pinScope = pinScope === "project" ? "project" : "global";
+    obj.pinnedAt = pinnedAt;
+    if (archived === false) {
+      delete obj.archived;
+      delete obj.archivedAt;
+    }
+  } else {
+    delete obj.pinned;
+    delete obj.pinScope;
+    delete obj.pinnedAt;
+  }
+}
+
+function patchActiveDetailHeaderIfNeeded(sessionId) {
+  if (!sessionId || !state.activeDetail || state.activeDetail.id !== sessionId) return;
+  const headerEl = document.getElementById("detail-header-region");
+  if (!headerEl) return;
+  const nextHeaderSig = computeDetailHeaderSignature(state.activeDetail);
+  if (headerEl.dataset.headerSig !== nextHeaderSig) {
+    headerEl.innerHTML = renderDetailHeaderInnerMarkup(state.activeDetail);
+    headerEl.dataset.headerSig = nextHeaderSig;
+    if (state.rttPopoverOpen) positionRttPopover();
+  }
+}
+
 function closeSessionActionMenu({ skipPatch = false } = {}) {
   if (!state.sessionMenuId) return;
   state.sessionMenuId = "";
   state.sessionMenuCopyOpen = false;
   state.sessionMenuAnchorRect = null;
+  state.sessionMenuOpenedAt = 0;
   document.getElementById("session-action-menu-portal")?.remove();
   if (!skipPatch) {
-    for (const btn of document.querySelectorAll('.session-inline-action-btn.is-open')) {
+    for (const btn of document.querySelectorAll('.session-inline-action-btn.is-open, .detail-title-menu-btn.is-open')) {
       btn.classList.remove("is-open");
       btn.setAttribute("aria-expanded", "false");
     }
-    for (const item of document.querySelectorAll('.session-item.is-menu-open')) {
+    for (const item of document.querySelectorAll('.session-item.is-menu-open, .detail-title-actions.is-menu-open')) {
       item.classList.remove("is-menu-open");
     }
   }
@@ -24892,14 +25115,83 @@ function openSessionActionMenu(id, anchorEl) {
   closeSessionActionMenu({ skipPatch: true });
   state.sessionMenuId = id;
   state.sessionMenuCopyOpen = false;
+  state.sessionMenuOpenedAt = Date.now();
   if (anchorEl instanceof Element) {
     const r = anchorEl.getBoundingClientRect();
     state.sessionMenuAnchorRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
-    anchorEl.classList.add("is-open");
-    anchorEl.setAttribute("aria-expanded", "true");
+    if (anchorEl.matches(".session-inline-action-btn, .detail-title-menu-btn")) {
+      anchorEl.classList.add("is-open");
+      anchorEl.setAttribute("aria-expanded", "true");
+    }
     anchorEl.closest(".session-item")?.classList.add("is-menu-open");
+    anchorEl.closest(".detail-title-actions")?.classList.add("is-menu-open");
+  } else if (anchorEl && typeof anchorEl === "object" && Number.isFinite(anchorEl.left)) {
+    state.sessionMenuAnchorRect = {
+      left: anchorEl.left,
+      right: anchorEl.right ?? anchorEl.left,
+      top: anchorEl.top,
+      bottom: anchorEl.bottom ?? anchorEl.top,
+      width: anchorEl.width || 0,
+      height: anchorEl.height || 0,
+    };
   }
   syncSessionActionMenuPortal();
+}
+
+function renderSessionPinMenuItemsMarkup(id, target) {
+  const pinScope = getSessionPinScope(target);
+  const canPinProject = canPinSessionInProject(target);
+  const sCopy = UI_COPY.session || {};
+  if (!canPinProject) {
+    if (!pinScope) {
+      return `
+        <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="global" data-id="${esc(id)}">
+          <span class="session-action-menu-ico is-accent">${ICONS.pin}</span>
+          <span class="session-action-menu-label">${esc(sCopy.pinGlobal || sCopy.pin || "Pin globally")}</span>
+        </button>
+      `;
+    }
+    return `
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="none" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${ICONS.pinOff}</span>
+        <span class="session-action-menu-label">${esc(sCopy.unpin || "Unpin")}</span>
+      </button>
+    `;
+  }
+  if (pinScope === "global") {
+    return `
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="none" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${ICONS.pinOff}</span>
+        <span class="session-action-menu-label">${esc(sCopy.unpinGlobal || sCopy.unpin || "Unpin globally")}</span>
+      </button>
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="project" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${ICONS.folder}</span>
+        <span class="session-action-menu-label">${esc(sCopy.switchToProjectPin || sCopy.pinProject || "Move to project pin")}</span>
+      </button>
+    `;
+  }
+  if (pinScope === "project") {
+    return `
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="global" data-id="${esc(id)}">
+        <span class="session-action-menu-ico is-accent">${ICONS.pin}</span>
+        <span class="session-action-menu-label">${esc(sCopy.switchToGlobalPin || sCopy.pinGlobal || "Move to global pin")}</span>
+      </button>
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="none" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${ICONS.pinOff}</span>
+        <span class="session-action-menu-label">${esc(sCopy.unpinProject || sCopy.unpin || "Unpin in project")}</span>
+      </button>
+    `;
+  }
+  return `
+    <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="global" data-id="${esc(id)}">
+      <span class="session-action-menu-ico is-accent">${ICONS.pin}</span>
+      <span class="session-action-menu-label">${esc(sCopy.pinGlobal || sCopy.pin || "Pin globally")}</span>
+    </button>
+    <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-pin-scope="project" data-id="${esc(id)}">
+      <span class="session-action-menu-ico">${ICONS.folder}</span>
+      <span class="session-action-menu-label">${esc(sCopy.pinProject || "Pin in project")}</span>
+    </button>
+  `;
 }
 
 function syncSessionActionMenuPortal() {
@@ -24909,6 +25201,7 @@ function syncSessionActionMenuPortal() {
     closeSessionActionMenu();
     return;
   }
+  const isMobileSheet = isPhoneViewport();
   let portal = document.getElementById("session-action-menu-portal");
   if (!portal) {
     portal = document.createElement("div");
@@ -24916,19 +25209,35 @@ function syncSessionActionMenuPortal() {
     portal.className = "session-action-menu-portal";
     document.body.appendChild(portal);
   }
-  const isPinned = Boolean(target.pinned);
+  portal.classList.toggle("is-mobile-sheet", isMobileSheet);
+  const pinScope = getSessionPinScope(target);
   const isArchived = Boolean(target.archived);
   const isRunning = target.status === "running";
   const copyOpen = Boolean(state.sessionMenuCopyOpen);
+  const titleText = String(target.title || UI_COPY.session.untitled || "");
+  const pinStatusPill = pinScope
+    ? `<span class="session-sheet-pin-pill is-${pinScope}">${ICONS.pin}<span>${esc(getSessionPinBadgeText(pinScope))}</span></span>`
+    : "";
+  const sheetHeadHtml = isMobileSheet
+    ? `
+      <div class="session-action-sheet-head">
+        <div class="session-action-sheet-meta">
+          <span class="session-action-sheet-title">${esc(titleText)}</span>
+          ${pinStatusPill}
+        </div>
+        <button type="button" class="session-action-sheet-close" data-action="close-session-menu" aria-label="${esc(UI_COPY.session.menuCancel || UI_COPY.session.renameCancel || "Cancel")}">${ICONS.close}</button>
+      </div>
+    `
+    : "";
   portal.innerHTML = `
-    <div class="session-action-menu" role="menu" data-session-menu-id="${esc(id)}">
+    ${isMobileSheet ? `<div class="session-action-menu-backdrop" data-action="close-session-menu" aria-hidden="true"></div>` : ""}
+    <div class="session-action-menu${isMobileSheet ? " is-mobile-sheet" : ""}" role="menu" data-session-menu-id="${esc(id)}">
+      ${sheetHeadHtml}
+      ${renderSessionPinMenuItemsMarkup(id, target)}
+      <div class="session-action-menu-sep" role="separator"></div>
       <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-rename" data-id="${esc(id)}">
         <span class="session-action-menu-ico">${ICONS.fileEdit}</span>
         <span class="session-action-menu-label">${esc(UI_COPY.session.rename || "Rename")}</span>
-      </button>
-      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-id="${esc(id)}">
-        <span class="session-action-menu-ico">${isPinned ? ICONS.pinOff : ICONS.pin}</span>
-        <span class="session-action-menu-label">${esc(isPinned ? UI_COPY.session.unpin || "Unpin" : UI_COPY.session.pin || "Pin")}</span>
       </button>
       ${
         isRunning
@@ -24938,7 +25247,6 @@ function syncSessionActionMenuPortal() {
             </button>`
           : ""
       }
-      <div class="session-action-menu-sep" role="separator"></div>
       <button type="button" class="session-action-menu-item is-expandable${copyOpen ? " is-expanded" : ""}" role="menuitem" aria-expanded="${copyOpen ? "true" : "false"}" data-action="toggle-session-menu-copy" data-id="${esc(id)}">
         <span class="session-action-menu-ico">${ICONS.copy}</span>
         <span class="session-action-menu-label">${esc(UI_COPY.session.copyMenu || "Copy")}</span>
@@ -24975,6 +25283,11 @@ function syncSessionActionMenuPortal() {
   `;
   const menuEl = portal.querySelector(".session-action-menu");
   if (!menuEl) return;
+  if (isMobileSheet) {
+    menuEl.style.left = "";
+    menuEl.style.top = "";
+    return;
+  }
   const pad = 8;
   const vw = window.innerWidth || 1024;
   const vh = window.innerHeight || 768;
@@ -24992,66 +25305,86 @@ function syncSessionActionMenuPortal() {
   menuEl.style.top = `${Math.round(top)}px`;
 }
 
-async function togglePinSession(id) {
+async function togglePinSession(id, requestedScope = "") {
   const target = findSessionTitleTarget(id);
   if (!target) return;
-  const nextPinned = !Boolean(target.pinned);
-  const nowTs = Date.now();
-  const applyLocal = (obj, pinned, pinnedAt, archived) => {
-    if (!obj) return;
-    if (pinned) {
-      obj.pinned = true;
-      obj.pinnedAt = pinnedAt;
-      if (archived === false) {
-        delete obj.archived;
-        delete obj.archivedAt;
-      }
-    } else {
-      delete obj.pinned;
-      delete obj.pinnedAt;
-    }
-  };
   const prevPinned = Boolean(target.pinned);
+  const prevPinScope = getSessionPinScope(target);
   const prevPinnedAt = target.pinnedAt || 0;
   const prevArchived = Boolean(target.archived);
   const prevArchivedAt = target.archivedAt || 0;
 
-  for (const s of state.sessions) {
-    if (s.id === id) applyLocal(s, nextPinned, nowTs, nextPinned ? false : undefined);
+  const cleanReq = String(requestedScope || "").trim().toLowerCase();
+  let nextPinned = false;
+  let nextScope = "";
+  if (cleanReq === "global" || cleanReq === "project") {
+    nextPinned = true;
+    nextScope = cleanReq === "project" && canPinSessionInProject(target) ? "project" : "global";
+  } else if (cleanReq === "none" || cleanReq === "off" || cleanReq === "unpin") {
+    nextPinned = false;
+    nextScope = "";
+  } else {
+    nextPinned = !prevPinned;
+    nextScope = nextPinned ? "global" : "";
   }
-  if (state.activeDetail && state.activeDetail.id === id) {
-    applyLocal(state.activeDetail, nextPinned, nowTs, nextPinned ? false : undefined);
+
+  const nowTs = Date.now();
+  const applyEverywhere = (pinned, scope, pinnedAt, archived) => {
+    for (const s of state.sessions) {
+      if (s.id === id) applySessionPinFields(s, pinned, scope, pinnedAt, archived);
+    }
+    if (state.activeDetail && state.activeDetail.id === id) {
+      applySessionPinFields(state.activeDetail, pinned, scope, pinnedAt, archived);
+    }
+    const cached = getDetailCache(id)?.session;
+    if (cached) applySessionPinFields(cached, pinned, scope, pinnedAt, archived);
+  };
+
+  applyEverywhere(nextPinned, nextScope, nowTs, nextPinned ? false : undefined);
+  if (nextPinned && nextScope === "global") {
+    state.expandedProjects.set("__pinned__", true);
+  } else if (nextPinned && nextScope === "project" && target.projectKey) {
+    state.expandedProjects.set(target.projectKey, true);
   }
   patchSessionListOnly({ force: true });
+  patchActiveDetailHeaderIfNeeded(id);
 
   try {
     const res = await apiFetch("/api/ui/sessions/pin", {
       method: "POST",
-      body: JSON.stringify({ id, pinned: nextPinned }),
+      body: JSON.stringify({ id, pinned: nextPinned, scope: nextScope }),
     });
     if (!res.ok) {
       throw new Error(res.data?.error || UI_COPY.session.pinFailed || "Failed to update pin");
     }
     const payload = res.data || {};
-    for (const s of state.sessions) {
-      if (s.id === id) applyLocal(s, Boolean(payload.pinned), Number(payload.pinnedAt) || nowTs, Boolean(payload.archived));
-    }
-    if (state.activeDetail && state.activeDetail.id === id) {
-      applyLocal(state.activeDetail, Boolean(payload.pinned), Number(payload.pinnedAt) || nowTs, Boolean(payload.archived));
-    }
+    const finalPinned = Boolean(payload.pinned);
+    const finalScope = finalPinned ? (payload.pinScope === "project" ? "project" : "global") : "";
+    applyEverywhere(finalPinned, finalScope, Number(payload.pinnedAt) || nowTs, Boolean(payload.archived));
     patchSessionListOnly({ force: true });
-    pushToast(payload.pinned ? UI_COPY.session.pinnedToast || "Pinned" : UI_COPY.session.unpinnedToast || "Unpinned");
+    patchActiveDetailHeaderIfNeeded(id);
+    const toastMsg = finalPinned
+      ? finalScope === "project"
+        ? UI_COPY.session.pinnedProjectToast || UI_COPY.session.pinnedToast || "Pinned in project"
+        : UI_COPY.session.pinnedGlobalToast || UI_COPY.session.pinnedToast || "Pinned globally"
+      : UI_COPY.session.unpinnedToast || "Unpinned";
+    pushToast(toastMsg);
   } catch (err) {
-    for (const s of state.sessions) {
-      if (s.id === id) {
-        applyLocal(s, prevPinned, prevPinnedAt);
-        if (prevArchived) {
+    applyEverywhere(prevPinned, prevPinScope, prevPinnedAt);
+    if (prevArchived) {
+      for (const s of state.sessions) {
+        if (s.id === id) {
           s.archived = true;
           s.archivedAt = prevArchivedAt;
         }
       }
+      if (state.activeDetail && state.activeDetail.id === id) {
+        state.activeDetail.archived = true;
+        state.activeDetail.archivedAt = prevArchivedAt;
+      }
     }
     patchSessionListOnly({ force: true });
+    patchActiveDetailHeaderIfNeeded(id);
     pushToast(`${UI_COPY.session.pinFailed || "Pin failed"}: ${err?.message || String(err)}`, true);
   }
 }
@@ -25064,6 +25397,7 @@ async function toggleArchiveSession(id) {
   const prevArchived = Boolean(target.archived);
   const prevArchivedAt = target.archivedAt || 0;
   const prevPinned = Boolean(target.pinned);
+  const prevPinScope = getSessionPinScope(target);
   const prevPinnedAt = target.pinnedAt || 0;
 
   const applyLocal = (obj, archived, archivedAt, pinned) => {
@@ -25073,6 +25407,7 @@ async function toggleArchiveSession(id) {
       obj.archivedAt = archivedAt;
       if (pinned === false) {
         delete obj.pinned;
+        delete obj.pinScope;
         delete obj.pinnedAt;
       }
     } else {
@@ -25087,10 +25422,13 @@ async function toggleArchiveSession(id) {
   if (state.activeDetail && state.activeDetail.id === id) {
     applyLocal(state.activeDetail, nextArchived, nowTs, nextArchived ? false : undefined);
   }
+  const cached = getDetailCache(id)?.session;
+  if (cached) applyLocal(cached, nextArchived, nowTs, nextArchived ? false : undefined);
   if (state.showArchived && getArchivedSessionsCount() === 0) {
     state.showArchived = false;
   }
   patchSessionListOnly({ force: true });
+  patchActiveDetailHeaderIfNeeded(id);
 
   try {
     const res = await apiFetch("/api/ui/sessions/archive", {
@@ -25107,10 +25445,12 @@ async function toggleArchiveSession(id) {
     if (state.activeDetail && state.activeDetail.id === id) {
       applyLocal(state.activeDetail, Boolean(payload.archived), Number(payload.archivedAt) || nowTs, Boolean(payload.pinned));
     }
+    if (cached) applyLocal(cached, Boolean(payload.archived), Number(payload.archivedAt) || nowTs, Boolean(payload.pinned));
     if (state.showArchived && getArchivedSessionsCount() === 0) {
       state.showArchived = false;
     }
     patchSessionListOnly({ force: true });
+    patchActiveDetailHeaderIfNeeded(id);
     pushToast(payload.archived ? UI_COPY.session.archivedToast || "Archived" : UI_COPY.session.unarchivedToast || "Unarchived");
   } catch (err) {
     for (const s of state.sessions) {
@@ -25118,11 +25458,21 @@ async function toggleArchiveSession(id) {
         applyLocal(s, prevArchived, prevArchivedAt);
         if (prevPinned) {
           s.pinned = true;
+          s.pinScope = prevPinScope || "global";
           s.pinnedAt = prevPinnedAt;
         }
       }
     }
+    if (state.activeDetail && state.activeDetail.id === id) {
+      applyLocal(state.activeDetail, prevArchived, prevArchivedAt);
+      if (prevPinned) {
+        state.activeDetail.pinned = true;
+        state.activeDetail.pinScope = prevPinScope || "global";
+        state.activeDetail.pinnedAt = prevPinnedAt;
+      }
+    }
     patchSessionListOnly({ force: true });
+    patchActiveDetailHeaderIfNeeded(id);
     pushToast(`${UI_COPY.session.archiveFailed || "Archive failed"}: ${err?.message || String(err)}`, true);
   }
 }
@@ -25327,6 +25677,8 @@ document.addEventListener(
   "scroll",
   (e) => {
     if (!state.sessionMenuId) return;
+    const portal = document.getElementById("session-action-menu-portal");
+    if (portal?.classList.contains("is-mobile-sheet")) return;
     const t = e.target;
     if (t instanceof Element && t.closest("#session-action-menu-portal")) return;
     closeSessionActionMenu();

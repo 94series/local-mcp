@@ -119,6 +119,11 @@ function compactSessionSummary(s) {
     rootSessionId: s.rootSessionId ? String(s.rootSessionId) : "",
     isSubagent: Boolean(s.isSubagent),
     subagentCount: Number(s.subagentCount || 0) || 0,
+    ...(s.pinned ? { pinned: true } : {}),
+    ...(Number(s.pinnedAt) > 0 ? { pinnedAt: Number(s.pinnedAt) } : {}),
+    ...(s.pinScope ? { pinScope: String(s.pinScope) } : {}),
+    ...(s.archived ? { archived: true } : {}),
+    ...(Number(s.archivedAt) > 0 ? { archivedAt: Number(s.archivedAt) } : {}),
     version: s.version ? String(s.version) : "",
   };
 }

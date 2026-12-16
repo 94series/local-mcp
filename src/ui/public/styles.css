@@ -1409,7 +1409,9 @@ button {
 }
 
 .detail-title-row:hover .detail-title-actions,
-.detail-title-row:focus-within .detail-title-actions {
+.detail-title-row:focus-within .detail-title-actions,
+.detail-title-actions.has-pinned,
+.detail-title-actions.is-menu-open {
   opacity: 1;
 }
 
@@ -1429,11 +1431,25 @@ button {
   transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
 }
 
+.detail-title-btn.is-pinned-global {
+  color: var(--gold);
+}
+
+.detail-title-btn.is-pinned-project {
+  color: color-mix(in srgb, var(--gold) 72%, var(--muted));
+}
+
 .detail-title-btn:hover,
 .session-inline-action-btn:hover {
   color: var(--fg);
   background: var(--surface-2, rgba(127, 127, 127, 0.14));
   border-color: var(--border);
+}
+
+.detail-title-btn.is-open {
+  color: var(--fg);
+  background: var(--elevated);
+  border-color: var(--gold);
 }
 
 .session-item-top-right {
@@ -1470,8 +1486,38 @@ button {
   flex-shrink: 0;
 }
 
+.session-pin-badge.is-global {
+  width: 18px;
+  height: 18px;
+  border: 1px solid color-mix(in srgb, var(--gold) 44%, transparent);
+  border-radius: 2px;
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.session-pin-badge.is-project {
+  color: color-mix(in srgb, var(--gold) 76%, var(--muted));
+}
+
+.session-item.is-pinned-global:not(.is-selected) {
+  background: color-mix(in srgb, var(--gold) 5%, transparent);
+  box-shadow: inset 2px 0 0 var(--gold);
+}
+
+.session-item.is-pinned-project:not(.is-selected) {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--gold) 45%, transparent);
+}
+
 .project-section-toggle.is-static {
   cursor: default;
+}
+
+.project-section.is-pinned-section {
+  border-bottom-color: color-mix(in srgb, var(--gold) 28%, var(--border));
+}
+
+.project-section.is-pinned-section > .project-section-head {
+  background: color-mix(in srgb, var(--gold) 6%, var(--bg));
 }
 
 .project-section-pin {
@@ -1482,6 +1528,24 @@ button {
   flex-shrink: 0;
 }
 
+.project-section-pin-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px;
+  height: 20px;
+  border: 1px solid color-mix(in srgb, var(--gold) 32%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--gold) 8%, transparent);
+  color: color-mix(in srgb, var(--gold) 85%, var(--fg));
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
 .session-action-menu-portal {
   position: fixed;
   inset: 0;
@@ -1489,11 +1553,21 @@ button {
   pointer-events: none;
 }
 
+.session-action-menu-portal.is-mobile-sheet {
+  pointer-events: auto;
+}
+
+.session-action-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+}
+
 .session-action-menu {
   position: fixed;
   pointer-events: auto;
-  min-width: 192px;
-  max-width: min(248px, calc(100vw - 16px));
+  min-width: 196px;
+  max-width: min(256px, calc(100vw - 16px));
   padding: 5px;
   border: 1px solid var(--border-strong);
   border-radius: 2px;
@@ -1503,6 +1577,96 @@ button {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.session-action-menu.is-mobile-sheet {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: auto;
+  width: 100%;
+  min-width: 0;
+  max-width: 100vw;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 8px 10px calc(12px + var(--safe-area-bottom));
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 3px 3px 0 0;
+  gap: 3px;
+}
+
+.session-action-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 8px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.session-action-sheet-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.session-action-sheet-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.session-sheet-pin-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: 13px;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.session-sheet-pin-pill.is-global {
+  background: var(--gold-soft);
+  border: 1px solid color-mix(in srgb, var(--gold) 44%, transparent);
+  color: var(--gold);
+}
+
+.session-sheet-pin-pill.is-project {
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+}
+
+.session-action-sheet-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.session-action-sheet-close:hover {
+  color: var(--fg);
+  border-color: var(--border);
+  background: var(--elevated);
 }
 
 .session-action-menu-item {
@@ -1521,6 +1685,12 @@ button {
   text-align: left;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.session-action-menu.is-mobile-sheet .session-action-menu-item {
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 14px;
 }
 
 .session-action-menu-item:hover,
@@ -1546,6 +1716,12 @@ button {
   color: var(--muted);
 }
 
+.session-action-menu.is-mobile-sheet .session-action-menu-item.is-sub {
+  min-height: 40px;
+  padding-left: 28px;
+  font-size: 13.5px;
+}
+
 .session-action-menu-item.is-sub:hover,
 .session-action-menu-item.is-sub:focus-visible {
   color: var(--fg);
@@ -1559,6 +1735,11 @@ button {
   height: 15px;
   flex-shrink: 0;
   opacity: 0.88;
+}
+
+.session-action-menu-ico.is-accent {
+  color: var(--gold);
+  opacity: 1;
 }
 
 .session-action-menu-label {
@@ -1588,6 +1769,39 @@ button {
   flex-direction: column;
   gap: 1px;
   padding: 2px 0;
+}
+
+@media (max-width: 639px) {
+  .detail-title-btn-desktop-only {
+    display: none;
+  }
+
+  .detail-title-actions {
+    opacity: 0.92;
+  }
+
+  .detail-title-menu-btn {
+    width: 26px;
+    height: 26px;
+  }
+
+  .session-inline-action-btn {
+    width: 28px;
+    height: 28px;
+    opacity: 0.9;
+  }
+}
+
+@media (hover: none) {
+  .session-item {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+
+  .session-item .session-rename-input {
+    -webkit-touch-callout: default;
+    user-select: text;
+  }
 }
 
 .session-archived-bar {

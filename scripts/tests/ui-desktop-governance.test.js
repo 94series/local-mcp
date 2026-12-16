@@ -2496,12 +2496,181 @@ test("session controller persists pin and archive states in session-prefs.json w
 
   const unpinned = ctl1.setSessionPinned("antigravity:demo-pin", false);
   assert.equal(unpinned.pinned, false);
+  assert.equal(unpinned.pinScope, "");
   saved = JSON.parse(await readFile(prefsPath, "utf8"));
   assert.equal(saved.pinned["antigravity:demo-pin"], undefined);
+  assert.equal(saved.pinnedScopes?.["antigravity:demo-pin"], undefined);
+
+  // Dual-scope pin: project pin <-> global pin atomic switching and restart persistence
+  const projPin = ctl1.setSessionPinned("codex:proj-pin", true, "project");
+  assert.equal(projPin.ok, true);
+  assert.equal(projPin.pinned, true);
+  assert.equal(projPin.pinScope, "project");
+  assert.ok(projPin.pinnedAt > 0);
+  const globPin = ctl1.setSessionPinned("claude:glob-pin", true, "global");
+  assert.equal(globPin.pinned, true);
+  assert.equal(globPin.pinScope, "global");
+  saved = JSON.parse(await readFile(prefsPath, "utf8"));
+  assert.equal(saved.pinnedScopes["codex:proj-pin"], "project");
+  assert.equal(saved.pinnedScopes["claude:glob-pin"], "global");
+
+  // Promote project pin directly to global pin without unpinning first
+  const promoted = ctl1.setSessionPinned("codex:proj-pin", true, "global");
+  assert.equal(promoted.pinned, true);
+  assert.equal(promoted.pinScope, "global");
+  // Demote back to project pin
+  const demoted = ctl1.setSessionPinned("codex:proj-pin", true, "project");
+  assert.equal(demoted.pinned, true);
+  assert.equal(demoted.pinScope, "project");
+
+  // Reload from disk and verify scopes + legacy numeric-only entries default to global
+  const prefsBeforeLegacy = JSON.parse(await readFile(prefsPath, "utf8"));
+  prefsBeforeLegacy.pinned["gemini:legacy-pin"] = Date.now() - 5000;
+  delete prefsBeforeLegacy.pinnedScopes["gemini:legacy-pin"];
+  await writeFile(prefsPath, JSON.stringify(prefsBeforeLegacy, null, 2), "utf8");
+
+  ctl1.close();
+  const ctl2 = createSessionController({ config: cfg, agentHub, homeDir: tmpDir, dbPath });
+  try {
+    // Archiving a project-pinned session clears both pinned and pinnedScopes
+    const archivedProj = ctl2.setSessionArchived("codex:proj-pin", true);
+    assert.equal(archivedProj.archived, true);
+    assert.equal(archivedProj.pinned, false);
+    assert.equal(archivedProj.pinScope, "");
+    saved = JSON.parse(await readFile(prefsPath, "utf8"));
+    assert.equal(saved.pinned["codex:proj-pin"], undefined);
+    assert.equal(saved.pinnedScopes["codex:proj-pin"], undefined);
+    assert.equal(saved.pinnedScopes["gemini:legacy-pin"], "global");
+  } finally {
+    ctl2.close();
+  }
 });
 
-test("sidebar session actions menu fixes rename click deadlock and wires pin, stop, copy deep link, and archive", async () => {
+test("dual-scope pin recalls old pinned sessions across uiDb and paginateSessionsIndex without breaking project pagination", async (t) => {
+  const { openUiDb } = await import("../../src/ui/ui-db.js");
+  const { annotateSessionsWithProjects, paginateSessionsIndex } = await import("../../src/ui/session-index.js");
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "localmcp-pin-page-"));
+  const dbPath = path.join(tmpDir, "ui-cache.sqlite");
+  const uiDb = openUiDb(dbPath);
+  t.after(async () => {
+    uiDb?.close?.();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
+  });
+
+  const nowMs = Date.now();
+  const DAY = 24 * 60 * 60 * 1000;
+  const projA = path.join(tmpDir, "proj-alpha");
+  const projB = path.join(tmpDir, "proj-beta");
+  const projects = [
+    { name: "proj-alpha", path: projA, inAllowedRoots: true },
+    { name: "proj-beta", path: projB, inAllowedRoots: true },
+  ];
+
+  const allSessions = [];
+  for (let i = 1; i <= 7; i += 1) {
+    allSessions.push({
+      id: `codex:a-recent-${i}`,
+      sessionId: `a-recent-${i}`,
+      engine: "codex",
+      title: `Alpha Recent ${i}`,
+      cwd: projA,
+      status: "ready",
+      mtimeMs: nowMs - i * 60_000,
+      updatedAt: new Date(nowMs - i * 60_000).toISOString(),
+    });
+    allSessions.push({
+      id: `codex:b-recent-${i}`,
+      sessionId: `b-recent-${i}`,
+      engine: "codex",
+      title: `Beta Recent ${i}`,
+      cwd: projB,
+      status: "ready",
+      mtimeMs: nowMs - (i * 60_000 + 30_000),
+      updatedAt: new Date(nowMs - (i * 60_000 + 30_000)).toISOString(),
+    });
+  }
+  allSessions.push(
+    {
+      id: "codex:a-old-global",
+      sessionId: "a-old-global",
+      engine: "codex",
+      title: "Alpha Old Global Pin",
+      cwd: projA,
+      status: "ready",
+      mtimeMs: nowMs - 30 * DAY,
+      updatedAt: new Date(nowMs - 30 * DAY).toISOString(),
+    },
+    {
+      id: "codex:a-old-project",
+      sessionId: "a-old-project",
+      engine: "codex",
+      title: "Alpha Old Project Pin",
+      cwd: projA,
+      status: "ready",
+      mtimeMs: nowMs - 29 * DAY,
+      updatedAt: new Date(nowMs - 29 * DAY).toISOString(),
+    },
+    {
+      id: "codex:b-old-project",
+      sessionId: "b-old-project",
+      engine: "codex",
+      title: "Beta Old Project Pin",
+      cwd: projB,
+      status: "ready",
+      mtimeMs: nowMs - 31 * DAY,
+      updatedAt: new Date(nowMs - 31 * DAY).toISOString(),
+    }
+  );
+  allSessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const pinnedMap = new Map([
+    ["codex:a-old-global", { pinnedAt: nowMs - 1000, scope: "global" }],
+    ["codex:a-old-project", { pinnedAt: nowMs - 2000, scope: "project" }],
+    ["codex:b-old-project", { pinnedAt: nowMs - 500, scope: "project" }],
+  ]);
+
+  // Verify both in-memory paginateSessionsIndex and SQLite uiDb.querySessions
+  uiDb.upsertSessions(annotateSessionsWithProjects(allSessions, projects), { pruneIds: true });
+
+  for (const [label, runQuery] of [
+    ["paginateSessionsIndex", (opts) => paginateSessionsIndex(allSessions, projects, { ...opts, nowMs, pinnedSessions: pinnedMap })],
+    ["uiDb.querySessions", (opts) => uiDb.querySessions(projects, { ...opts, nowMs, pinnedSessions: pinnedMap })],
+  ]) {
+    // 1. Projects view must recall all 30-day-old pinned sessions (both global & project) alongside perProject=5 recent sessions
+    const projRes = runQuery({ view: "projects", perProject: 5, recentDays: 7 });
+    const projIds = new Set(projRes.sessions.map((s) => s.id));
+    assert.equal(projIds.has("codex:a-old-global"), true, `${label}: projects view must recall old global-pinned session`);
+    assert.equal(projIds.has("codex:a-old-project"), true, `${label}: projects view must recall old project-pinned session in A`);
+    assert.equal(projIds.has("codex:b-old-project"), true, `${label}: projects view must recall old project-pinned session in B`);
+
+    // 2. Global Recent view (no projectFilter): ONLY global-pinned session elevates to top; project-pinned stays out of top 5
+    const recentRes = runQuery({ view: "recent", limit: 5, offset: 0 });
+    assert.equal(recentRes.sessions[0]?.id, "codex:a-old-global", `${label}: recent view elevates global-pinned session to #0`);
+    assert.equal(
+      recentRes.sessions.some((s) => s.id === "codex:b-old-project" || s.id === "codex:a-old-project"),
+      false,
+      `${label}: recent view must not elevate project-pinned sessions above newer sessions`
+    );
+
+    // 3. Project-filtered view for Alpha: global-pinned #0, project-pinned #1, followed by recent; page 2 has no duplicates
+    const alphaPage1 = runQuery({ view: "projects", projectFilter: projA, limit: 5, offset: 0 });
+    const alphaPage2 = runQuery({ view: "projects", projectFilter: projA, limit: 5, offset: 5 });
+    assert.equal(alphaPage1.sessions[0]?.id, "codex:a-old-global", `${label}: alpha filter puts global-pinned #0`);
+    assert.equal(alphaPage1.sessions[1]?.id, "codex:a-old-project", `${label}: alpha filter puts project-pinned #1`);
+    const p1Ids = new Set(alphaPage1.sessions.map((s) => s.id));
+    for (const s of alphaPage2.sessions) {
+      assert.equal(p1Ids.has(s.id), false, `${label}: page 2 must not duplicate pinned/page 1 session ${s.id}`);
+    }
+
+    // 4. Project-filtered view for Beta: project-pinned session elevates to #0
+    const betaPage1 = runQuery({ view: "projects", projectFilter: projB, limit: 5, offset: 0 });
+    assert.equal(betaPage1.sessions[0]?.id, "codex:b-old-project", `${label}: beta filter puts project-pinned #0`);
+  }
+});
+
+test("sidebar session actions menu fixes rename click deadlock and wires dual-scope pin, stop, copy deep link, and archive", async () => {
   const { getUiCopy } = await import("../../src/ui/copy.js");
+  const { writeBootSnapshotSync, readBootSnapshotSync } = await import("../../src/ui/public/boot-snapshot.js");
   const appSrc = await readFile(path.join(root, "src/ui/public/app.js"), "utf8");
   const apiSrc = await readFile(path.join(root, "src/ui/api.js"), "utf8");
 
@@ -2516,6 +2685,7 @@ test("sidebar session actions menu fixes rename click deadlock and wires pin, st
 
   for (const action of [
     "toggle-session-menu",
+    "close-session-menu",
     "toggle-session-menu-copy",
     "session-menu-rename",
     "session-menu-pin",
@@ -2526,11 +2696,39 @@ test("sidebar session actions menu fixes rename click deadlock and wires pin, st
   ]) {
     assert.ok(appSrc.includes(action), `app.js should wire action ${action}`);
   }
+  assert.match(appSrc, /data-pin-scope="global"/);
+  assert.match(appSrc, /data-pin-scope="project"/);
+  assert.match(appSrc, /data-pin-scope="none"/);
   assert.match(appSrc, /buildRemoteChatRoutePath\(/);
   assert.match(appSrc, /buildOpenInAppDeepLink\(/);
   assert.match(appSrc, /data-copy-kind="deeplink"/);
   assert.match(apiSrc, /\/api\/ui\/sessions\/pin/);
   assert.match(apiSrc, /\/api\/ui\/sessions\/archive/);
+
+  // Boot snapshot preserves dual-scope pin & archive metadata across cold launches
+  const mem = new Map();
+  const storage = {
+    get length() { return mem.size; },
+    key: (i) => Array.from(mem.keys())[i] ?? null,
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+  writeBootSnapshotSync(
+    storage,
+    { deviceId: "dev-pin-test", origin: "https://example.test" },
+    {
+      sessions: [
+        { id: "codex:g1", engine: "codex", title: "Global", pinned: true, pinScope: "global", pinnedAt: 1700000001000 },
+        { id: "codex:p1", engine: "codex", title: "Project", pinned: true, pinScope: "project", pinnedAt: 1700000002000 },
+      ],
+    }
+  );
+  const snap = readBootSnapshotSync(storage, { deviceId: "dev-pin-test", origin: "https://example.test" });
+  assert.equal(snap?.sessions?.[0]?.pinned, true);
+  assert.equal(snap?.sessions?.[0]?.pinScope, "global");
+  assert.equal(snap?.sessions?.[1]?.pinned, true);
+  assert.equal(snap?.sessions?.[1]?.pinScope, "project");
 
   for (const locale of ["zh", "en", "ja"]) {
     const s = getUiCopy(locale).session;
@@ -2538,7 +2736,21 @@ test("sidebar session actions menu fixes rename click deadlock and wires pin, st
       "moreActions",
       "pin",
       "unpin",
+      "pinGlobal",
+      "unpinGlobal",
+      "switchToGlobalPin",
+      "pinProject",
+      "unpinProject",
+      "switchToProjectPin",
+      "pinnedToast",
+      "pinnedGlobalToast",
+      "pinnedProjectToast",
+      "unpinnedToast",
+      "pinFailed",
       "pinnedSection",
+      "pinnedGlobalBadge",
+      "pinnedProjectBadge",
+      "menuCancel",
       "copyMenu",
       "copySessionId",
       "copyWebLink",
@@ -3867,4 +4079,308 @@ test("trilingual modular 64px controls stay unclipped and release notes/summary 
   const wfSrc = await readFile(path.join(root, ".github", "workflows", "preview-release.yml"), "utf8");
   assert.match(wfSrc, /summaryI18n:\s*changelog\.summaryI18n/);
   assert.match(wfSrc, /summaryI18n:\s*archiveManifest\.summaryI18n/);
+});
+
+test("Browser E2E verifies dual-scope global & project pin across desktop (1440x900) and mobile (375x812) sheets", async (t) => {
+  const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
+  let pyBin = "";
+  for (const bin of candidates) {
+    const probeArgs = bin === "py" ? ["-3", "-c", "import playwright; print('ok')"] : ["-c", "import playwright; print('ok')"];
+    const probe = spawnSync(bin, probeArgs, { encoding: "utf8", windowsHide: true, timeout: 15000 });
+    if (probe.status === 0 && String(probe.stdout || "").includes("ok")) {
+      pyBin = bin;
+      break;
+    }
+  }
+  if (!pyBin) {
+    t.skip("Python Playwright not available in this environment");
+    return;
+  }
+
+  const tmpRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), "localmcp-dual-pin-e2e-")));
+  const home = path.join(tmpRoot, "home");
+  const projA = path.join(tmpRoot, "proj-alpha");
+  const projB = path.join(tmpRoot, "proj-beta");
+  await mkdir(projA, { recursive: true });
+  await mkdir(projB, { recursive: true });
+
+  const codexDayDir = path.join(home, ".codex", "sessions", "2026", "12", "16");
+  await mkdir(codexDayDir, { recursive: true });
+
+  const now = Date.now();
+  const writeCodexSession = async (sid, title, cwd, ageMs) => {
+    const f = path.join(codexDayDir, `rollout-2026-12-16-${sid}.jsonl`);
+    const tsIso = new Date(now - ageMs).toISOString();
+    const lines = [
+      JSON.stringify({ timestamp: tsIso, type: "session_meta", payload: { id: sid, timestamp: tsIso, cwd } }),
+      JSON.stringify({
+        timestamp: tsIso,
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: title }] },
+      }),
+      JSON.stringify({
+        timestamp: tsIso,
+        type: "response_item",
+        payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: `Reply for ${title}` }] },
+      }),
+    ];
+    await writeFile(f, `${lines.join("\n")}\n`, "utf8");
+    const tSec = Math.floor((now - ageMs) / 1000);
+    await utimes(f, tSec, tSec);
+    return `codex:${sid}`;
+  };
+
+  // Create 2 sessions in Alpha (newest + older), 2 sessions in Beta (newest + older), plus 1 ungrouped session
+  const sidANew = await writeCodexSession("10000001-0000-4000-8000-000000000001", "Alpha Newest", projA, 10_000);
+  const sidAOld = await writeCodexSession("10000002-0000-4000-8000-000000000002", "Alpha Older", projA, 300_000);
+  const sidBNew = await writeCodexSession("20000001-0000-4000-8000-000000000001", "Beta Newest", projB, 20_000);
+  const sidBOld = await writeCodexSession("20000002-0000-4000-8000-000000000002", "Beta Older", projB, 600_000);
+  const sidUngrouped = await writeCodexSession("30000001-0000-4000-8000-000000000001", "Ungrouped Note", "", 400_000);
+
+  const secret = `dual-pin-secret-${randomUUID()}`;
+  const config = createRuntimeConfig({
+    cwd: projA,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: `${projA}${path.delimiter}${projB}`,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      MCP_SERVER_NAME: "DualPinHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: projA,
+    getAllowedRoots: () => [projA, projB],
+    resolveAllowedCwd: async (p) => p || projA,
+    audit: async () => {},
+    providers: new Map(),
+  });
+  const dbPath = path.join(tmpRoot, "ui-cache.sqlite");
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath });
+  const srv = createHttpServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  srv.on("upgrade", (req, socket, head) => router.handleUpgrade(req, socket, head));
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    try { router.close(); } catch {}
+    try { await hub.close?.(); } catch {}
+    try { srv.closeAllConnections?.(); } catch {}
+    await new Promise((r) => srv.close(() => r()));
+    await rm(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 }).catch(() => {});
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+
+  const pyScript = `
+import sys
+from playwright.sync_api import sync_playwright
+
+origin, cookie_pair, sid_a_new, sid_a_old, sid_b_new, sid_b_old, sid_ungrouped = sys.argv[1:8]
+ck_name, ck_val = cookie_pair.split("=", 1)
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("NO_BROWSER")
+        sys.exit(0)
+
+    # 1. Desktop 1440x900: dual-scope pin flows
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
+    page.evaluate("""() => {
+        localStorage.setItem('lmcp_ui_lang', 'zh');
+        localStorage.setItem('lmcp_ui_session_view', 'projects');
+    }""")
+    page.goto(origin + "/remote/chat", wait_until="networkidle")
+    page.wait_for_selector(f'.session-item[data-session-key="{sid_a_old}"]', timeout=10000)
+
+    # Open menu on Alpha Older -> must show BOTH global and project pin options
+    page.hover(f'.session-item[data-session-key="{sid_a_old}"]')
+    page.click(f'.session-item[data-session-key="{sid_a_old}"] [data-action="toggle-session-menu"]')
+    page.wait_for_selector('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="project"]', timeout=5000)
+    assert page.locator('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="global"]').is_visible()
+    assert page.locator('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="project"]').is_visible()
+
+    # Click "项目内置顶" -> stays inside Alpha, rises above Alpha Newest, no __pinned__ global section yet
+    page.click('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="project"]')
+    page.wait_for_selector(f'.session-item[data-session-key="{sid_a_old}"].is-pinned-project', timeout=5000)
+    state_after_proj_pin = page.evaluate("""([aOld, aNew]) => {
+        const globalSec = document.querySelector('.project-section[data-project-section-key="__pinned__"]');
+        const aOldEl = document.querySelector('.session-item[data-session-key="' + aOld + '"]');
+        const aSec = aOldEl?.closest('.project-section');
+        const keysInA = Array.from(aSec?.querySelectorAll('.session-item') || []).map((el) => el.dataset.sessionKey);
+        const pinCountEl = aSec?.querySelector('.project-section-pin-count');
+        return {
+            hasGlobalSec: Boolean(globalSec),
+            keysInA,
+            pinCountText: pinCountEl?.textContent?.trim() || '',
+            hasProjBadge: Boolean(aOldEl?.querySelector('.session-pin-badge.is-project')),
+        };
+    }""", [sid_a_old, sid_a_new])
+    assert not state_after_proj_pin["hasGlobalSec"], f"Project pin must not create global section: {state_after_proj_pin}"
+    assert state_after_proj_pin["keysInA"][:2] == [sid_a_old, sid_a_new], f"Project pin must move above Alpha Newest: {state_after_proj_pin}"
+    assert state_after_proj_pin["pinCountText"] == "1", f"Expected project pin count 1: {state_after_proj_pin}"
+    assert state_after_proj_pin["hasProjBadge"]
+
+    # Pin Beta Older as GLOBAL -> creates collapsible __pinned__ section at top with Beta Older
+    page.hover(f'.session-item[data-session-key="{sid_b_old}"]')
+    page.click(f'.session-item[data-session-key="{sid_b_old}"] [data-action="toggle-session-menu"]')
+    page.click('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="global"]')
+    page.wait_for_selector('.project-section[data-project-section-key="__pinned__"]', timeout=5000)
+    global_keys = page.evaluate("""() => {
+        const sec = document.querySelector('.project-section[data-project-section-key="__pinned__"]');
+        return Array.from(sec?.querySelectorAll('.session-item') || []).map((el) => el.dataset.sessionKey);
+    }""")
+    assert global_keys == [sid_b_old], f"Expected Beta Older in global section: {global_keys}"
+
+    # Verify collapsing and re-expanding the __pinned__ global section works
+    page.click('.project-section[data-project-section-key="__pinned__"] [data-action="toggle-project-section"]')
+    page.wait_for_function("""() => !document.querySelector('.project-section[data-project-section-key="__pinned__"] .project-section-body')""", timeout=3000)
+    page.click('.project-section[data-project-section-key="__pinned__"] [data-action="toggle-project-section"]')
+    page.wait_for_selector('.project-section[data-project-section-key="__pinned__"] .project-section-body .session-item', timeout=3000)
+
+    # Verify ungrouped session only shows global pin (no project pin)
+    page.hover(f'.session-item[data-session-key="{sid_ungrouped}"]')
+    page.click(f'.session-item[data-session-key="{sid_ungrouped}"] [data-action="toggle-session-menu"]')
+    page.wait_for_selector('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="global"]', timeout=5000)
+    assert page.locator('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="project"]').count() == 0
+    page.keyboard.press("Escape")
+
+    # Switch to Recent view: Beta Older (global pin) MUST be #0, while Alpha Older (project pin) must NOT jump ahead of Alpha Newest / Beta Newest
+    page.locator('[data-action="set-session-view"][data-view="recent"]:visible').first.click()
+    page.wait_for_function("""(bOld) => {
+        const first = document.querySelector('#session-list-region .session-item');
+        return first && first.dataset.sessionKey === bOld;
+    }""", arg=sid_b_old, timeout=5000)
+    recent_order = page.evaluate("""() => Array.from(document.querySelectorAll('#session-list-region .session-item')).map((el) => el.dataset.sessionKey)""")
+    assert recent_order[0] == sid_b_old, f"Global pin must lead recent view: {recent_order}"
+    assert recent_order.index(sid_a_new) < recent_order.index(sid_a_old), f"Project pin must stay chronological in global recent view: {recent_order}"
+
+    # Reload and confirm persistence in projects view
+    page.locator('[data-action="set-session-view"][data-view="projects"]:visible').first.click()
+    page.reload(wait_until="networkidle")
+    page.wait_for_selector('.project-section[data-project-section-key="__pinned__"] .session-item', timeout=10000)
+    assert page.locator(f'.session-item[data-session-key="{sid_b_old}"].is-pinned-global').count() == 1
+    assert page.locator(f'.session-item[data-session-key="{sid_a_old}"].is-pinned-project').count() == 1
+    assert len(errors) == 0, f"Desktop errors: {errors}"
+    ctx.close()
+
+    # 2. Mobile 375x812: bottom action sheet + one-tap scope switch + detail header menu
+    mctx = browser.new_context(viewport={"width": 375, "height": 812}, has_touch=True, is_mobile=True)
+    mctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
+    mpage = mctx.new_page()
+    merrors = []
+    mpage.on("pageerror", lambda e: merrors.append(f"pageerror: {e}"))
+    mpage.on("console", lambda m: merrors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    mpage.goto(origin + "/remote/chat", wait_until="domcontentloaded")
+    mpage.evaluate("""() => {
+        localStorage.setItem('lmcp_ui_lang', 'zh');
+        localStorage.setItem('lmcp_ui_session_view', 'projects');
+    }""")
+    mpage.goto(origin + "/remote/chat", wait_until="networkidle")
+    mpage.wait_for_selector(f'.session-item[data-session-key="{sid_a_old}"].is-pinned-project', timeout=10000)
+
+    # Open Alpha Older into detail view, tap header menu button -> opens mobile bottom sheet showing project-pin pill
+    mpage.click(f'.session-item[data-session-key="{sid_a_old}"]')
+    mpage.wait_for_selector('#detail-header-region .detail-title-menu-btn.is-pinned-project', timeout=10000)
+    mpage.click('#detail-header-region .detail-title-menu-btn')
+    mpage.wait_for_selector('#session-action-menu-portal.is-mobile-sheet .session-action-menu.is-mobile-sheet', timeout=5000)
+    sheet_audit = mpage.evaluate("""() => {
+        const menu = document.querySelector('.session-action-menu.is-mobile-sheet');
+        const pill = menu?.querySelector('.session-sheet-pin-pill.is-project');
+        const items = Array.from(menu?.querySelectorAll('.session-action-menu-item') || []);
+        const r = menu.getBoundingClientRect();
+        const st = getComputedStyle(menu);
+        const minItemH = Math.min(...items.map((el) => el.getBoundingClientRect().height));
+        const minFont = Math.min(...items.map((el) => parseFloat(getComputedStyle(el).fontSize)));
+        return {
+            width: Math.round(r.width),
+            overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+            hasPill: Boolean(pill),
+            minItemH: Math.round(minItemH),
+            minFont,
+            radiusTL: parseFloat(st.borderTopLeftRadius),
+        };
+    }""")
+    assert not sheet_audit["overflowX"], f"Mobile sheet overflowed horizontally: {sheet_audit}"
+    assert sheet_audit["hasPill"], f"Mobile sheet must show current project pin pill: {sheet_audit}"
+    assert sheet_audit["minItemH"] >= 40, f"Mobile sheet items should be touch-friendly: {sheet_audit}"
+    assert sheet_audit["minFont"] >= 13, f"Mobile sheet font must be >= 13px: {sheet_audit}"
+    assert sheet_audit["radiusTL"] <= 3, f"Mobile sheet border-radius must be <= 3px: {sheet_audit}"
+
+    # Promote Alpha Older directly from project pin -> global pin inside detail view!
+    mpage.click('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="global"]')
+    mpage.wait_for_selector('#detail-header-region .detail-title-menu-btn.is-pinned-global', timeout=5000)
+
+    # Go back to list and verify Alpha Older is now at top of __pinned__ global section (ahead of Beta Older since pinned later)
+    mpage.click('#detail-header-region [data-action="back-list"]')
+    mpage.wait_for_selector('.project-section[data-project-section-key="__pinned__"]', timeout=5000)
+    mobile_global_keys = mpage.evaluate("""() => {
+        const sec = document.querySelector('.project-section[data-project-section-key="__pinned__"]');
+        return Array.from(sec?.querySelectorAll('.session-item') || []).map((el) => el.dataset.sessionKey);
+    }""")
+    assert mobile_global_keys == [sid_a_old, sid_b_old], f"Expected [Alpha Older, Beta Older] in global section: {mobile_global_keys}"
+
+    # Open mobile sheet via card ... button and dismiss via backdrop scrim
+    mpage.click(f'.session-item[data-session-key="{sid_b_old}"] [data-action="toggle-session-menu"]')
+    mpage.wait_for_selector('#session-action-menu-portal.is-mobile-sheet .session-action-menu-backdrop', timeout=5000)
+    mpage.click('#session-action-menu-portal .session-action-menu-backdrop', position={"x": 20, "y": 40})
+    mpage.wait_for_function("() => !document.getElementById('session-action-menu-portal')", timeout=3000)
+    assert len(merrors) == 0, f"Mobile errors: {merrors}"
+
+    mctx.close()
+    browser.close()
+    print("DUAL_PIN_E2E_OK")
+`;
+
+  const args = pyBin === "py"
+    ? ["-3", "-c", pyScript, origin, cookiePair, sidANew, sidAOld, sidBNew, sidBOld, sidUngrouped]
+    : ["-c", pyScript, origin, cookiePair, sidANew, sidAOld, sidBNew, sidBOld, sidUngrouped];
+  const run = await new Promise((resolve) => {
+    const child = spawn(pyBin, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const out = [];
+    const err = [];
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+    }, 90000);
+    child.stdout?.on("data", (d) => out.push(d));
+    child.stderr?.on("data", (d) => err.push(d));
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: Number(code ?? 1), stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+    });
+  });
+  if (run.stdout.includes("NO_BROWSER")) {
+    t.skip("No Chromium/Edge browser available for Playwright E2E");
+    return;
+  }
+  assert.equal(run.status, 0, `Dual-scope pin E2E failed:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
+  assert.match(run.stdout, /DUAL_PIN_E2E_OK/);
 });

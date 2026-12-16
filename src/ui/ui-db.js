@@ -1421,6 +1421,25 @@ export function openUiDb(dbPath) {
     );
   }
 
+  function normalizePinnedQueryMap(rawPinned) {
+    const out = new Map();
+    if (!rawPinned) return out;
+    const entries = rawPinned instanceof Map ? rawPinned.entries() : Object.entries(rawPinned);
+    for (const [id, val] of entries) {
+      const cleanId = String(id || "").trim();
+      if (!cleanId) continue;
+      if (val && typeof val === "object") {
+        const pinnedAt = Number(val.pinnedAt ?? val.ts ?? 0) || 0;
+        const scope = String(val.scope ?? val.pinScope ?? "global").trim().toLowerCase() === "project" ? "project" : "global";
+        if (pinnedAt > 0) out.set(cleanId, { pinnedAt, scope });
+      } else {
+        const pinnedAt = Number(val) || 0;
+        if (pinnedAt > 0) out.set(cleanId, { pinnedAt, scope: "global" });
+      }
+    }
+    return out;
+  }
+
   function querySessions(
     projects = [],
     {
@@ -1437,6 +1456,7 @@ export function openUiDb(dbPath) {
       recentDays = 7,
       ungroupedLimit = 20,
       nowMs = Date.now(),
+      pinnedSessions = null,
     } = {}
   ) {
     if (closed) return null;
@@ -1552,16 +1572,42 @@ export function openUiDb(dbPath) {
     const orderExpr =
       "CASE WHEN status = 'running' THEN 0 ELSE 1 END ASC, mtime_ms DESC, id ASC";
 
+    const pinnedMap = normalizePinnedQueryMap(pinnedSessions);
+    const allPinnedIds = Array.from(pinnedMap.entries())
+      .sort((a, b) => (b[1].pinnedAt || 0) - (a[1].pinnedAt || 0))
+      .slice(0, 200)
+      .map(([id]) => id);
+    const buildElevatedOrder = (includeProjectScope) => {
+      const elevated = Array.from(pinnedMap.entries())
+        .filter(([, meta]) => includeProjectScope || meta.scope === "global")
+        .sort((a, b) => {
+          const ta = a[1].scope === "global" ? 2 : 1;
+          const tb = b[1].scope === "global" ? 2 : 1;
+          if (ta !== tb) return tb - ta;
+          return (b[1].pinnedAt || 0) - (a[1].pinnedAt || 0);
+        })
+        .slice(0, 200)
+        .map(([id]) => id);
+      if (elevated.length === 0) return { expr: orderExpr, params: [] };
+      const cases = elevated.map((_, idx) => `WHEN ? THEN ${idx}`).join(" ");
+      return {
+        expr: `CASE id ${cases} ELSE 999999 END ASC, ${orderExpr}`,
+        params: elevated,
+      };
+    };
+
     if (cleanView === "projects" && projectsList.length === 0 && !qLower) {
       const maxPerProj = Math.max(1, Number(perProject) || 5);
       const maxUngrouped = Math.max(1, Number(ungroupedLimit) || 20);
+      const pinnedWhenClause =
+        allPinnedIds.length > 0 ? `WHEN id IN (${allPinnedIds.map(() => "?").join(", ")}) THEN 0\n              ` : "";
 
-      // Single SQLite window query selects running/waiting + top-N per named project + top-M ungrouped!
+      // Single SQLite window query selects all pinned (global + project) + running/waiting + top-N per named project + top-M ungrouped!
       const sql = `
         WITH ranked AS (
           SELECT *,
             CASE
-              WHEN project_key = '' THEN ROW_NUMBER() OVER (PARTITION BY project_key ORDER BY ${orderExpr})
+              ${pinnedWhenClause}WHEN project_key = '' THEN ROW_NUMBER() OVER (PARTITION BY project_key ORDER BY ${orderExpr})
               WHEN status IN ('running', 'waiting') THEN 0
               WHEN mtime_ms >= ? THEN ROW_NUMBER() OVER (
                 PARTITION BY project_key, CASE WHEN status IN ('running', 'waiting') THEN 0 ELSE 1 END
@@ -1577,7 +1623,7 @@ export function openUiDb(dbPath) {
            OR (project_key != '' AND rk <= ?)
         ORDER BY ${orderExpr}
       `;
-      selectedRows = db.prepare(sql).all(recentCutoffMs, ...matchParams, maxUngrouped, maxPerProj);
+      selectedRows = db.prepare(sql).all(...allPinnedIds, recentCutoffMs, ...matchParams, maxUngrouped, maxPerProj);
 
       for (const r of selectedRows) {
         const k = r.project_key || "__ungrouped__";
@@ -1586,9 +1632,10 @@ export function openUiDb(dbPath) {
       hasMore = sortedGroups.some((g) => (loadedByGroup.get(g.key) || 0) < g.totalCount);
     } else if (cleanView === "recent" || cleanView === "projects") {
       const pageLimit = Math.max(1, Number(limit) || (qLower ? 60 : 20));
+      const elevatedOrder = qLower ? { expr: orderExpr, params: [] } : buildElevatedOrder(projectsList.length > 0);
       selectedRows = db
-        .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${orderExpr} LIMIT ? OFFSET ?`)
-        .all(...matchParams, pageLimit, safeOffset);
+        .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${elevatedOrder.expr} LIMIT ? OFFSET ?`)
+        .all(...matchParams, ...elevatedOrder.params, pageLimit, safeOffset);
       hasMore = safeOffset + selectedRows.length < totalMatching;
       for (const r of selectedRows) {
         const k = r.project_key || "__ungrouped__";
@@ -1596,15 +1643,16 @@ export function openUiDb(dbPath) {
       }
     } else {
       const effectiveLimit = Number(limit) > 0 ? Number(limit) : 0;
+      const elevatedOrder = qLower ? { expr: orderExpr, params: [] } : buildElevatedOrder(projectsList.length > 0);
       if (effectiveLimit > 0) {
         selectedRows = db
-          .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${orderExpr} LIMIT ? OFFSET ?`)
-          .all(...matchParams, effectiveLimit, safeOffset);
+          .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${elevatedOrder.expr} LIMIT ? OFFSET ?`)
+          .all(...matchParams, ...elevatedOrder.params, effectiveLimit, safeOffset);
         hasMore = safeOffset + selectedRows.length < totalMatching;
       } else {
         selectedRows = db
-          .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${orderExpr}`)
-          .all(...matchParams);
+          .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${elevatedOrder.expr}`)
+          .all(...matchParams, ...elevatedOrder.params);
         hasMore = false;
       }
       for (const r of selectedRows) {
