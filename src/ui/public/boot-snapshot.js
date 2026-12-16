@@ -282,12 +282,14 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
     connectionMode: String(snapshotInput.connectionMode || "tunnel"),
     isLoopback: typeof snapshotInput.isLoopback === "boolean" ? snapshotInput.isLoopback : null,
     serverLanguage: String(snapshotInput.serverLanguage || "auto"),
+    runningSendMode: snapshotInput.runningSendMode === "queue" ? "queue" : "steer",
+    agentIdleStopMinutes: Number(snapshotInput.agentIdleStopMinutes || 0) || 0,
     allowedRoots: Array.isArray(snapshotInput.allowedRoots) ? snapshotInput.allowedRoots.slice(0, 32) : [],
     capabilities:
       snapshotInput.capabilities && typeof snapshotInput.capabilities === "object"
         ? snapshotInput.capabilities
         : {},
-    engines: Array.isArray(snapshotInput.engines) ? snapshotInput.engines.slice(0, 16) : [],
+    engines: Array.isArray(snapshotInput.engines) ? snapshotInput.engines.slice(0, 48) : [],
     modelsByEngine:
       snapshotInput.modelsByEngine && typeof snapshotInput.modelsByEngine === "object"
         ? snapshotInput.modelsByEngine

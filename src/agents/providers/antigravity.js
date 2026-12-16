@@ -377,7 +377,8 @@ export function createAntigravityAdapter({
     probe() {
       const lsExe = findLsExe();
       const agyCli = findAgyCli();
-      const desktopExe = lsExe || findBundledAppExecutable("antigravity");
+      const guiExe = findBundledAppExecutable("antigravity");
+      const desktopExe = lsExe || guiExe;
       const hub = lsExe ? findActiveHub() : null;
       const agentApiReady = Boolean(lsExe && hub);
       const win = winState.get();
@@ -395,6 +396,7 @@ export function createAntigravityAdapter({
         cliReady: Boolean(agyCli),
         desktopInstalled,
         desktopRunning,
+        desktopExecutable: guiExe || "",
         supportsPush: available,
         foregroundPush: Boolean(agentApiReady || windowDetected),
         queueSupported: agentApiReady,

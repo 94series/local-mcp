@@ -682,6 +682,14 @@ const state = {
       return "steer";
     }
   })(),
+  agentIdleStopMinutes: (() => {
+    try {
+      const n = Number(localStorage.getItem("lmcp_ui_agent_idle_stop_minutes") || 0);
+      return Number.isFinite(n) && n > 0 ? Math.min(1440, Math.round(n)) : 0;
+    } catch {
+      return 0;
+    }
+  })(),
   serverName: "",
   deviceId: "",
   hostDeviceId: "",
@@ -710,6 +718,8 @@ const state = {
   capabilities: {},
   shareModal: null,
   engines: [],
+  launchingEngines: new Set(),
+  stoppingEngines: new Set(),
   modelsByEngine: {},
   projects: [],
   sessions: [],
@@ -1171,6 +1181,9 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
   if (snap.runningSendMode === "steer" || snap.runningSendMode === "queue") {
     state.runningSendMode = snap.runningSendMode;
   }
+  if (snap.agentIdleStopMinutes !== undefined && snap.agentIdleStopMinutes !== null) {
+    state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(snap.agentIdleStopMinutes);
+  }
   if (Array.isArray(snap.allowedRoots)) state.allowedRoots = snap.allowedRoots;
   if (snap.capabilities && typeof snap.capabilities === "object") state.capabilities = snap.capabilities;
   if (Array.isArray(snap.engines)) state.engines = snap.engines;
@@ -1284,6 +1297,7 @@ function persistBootSnapshotNow() {
     isLoopback: state.isLoopback,
     serverLanguage: state.serverLanguage,
     runningSendMode: normalizeRunningSendMode(state.runningSendMode),
+    agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
     allowedRoots: state.allowedRoots,
     capabilities: state.capabilities,
     engines: state.engines,
@@ -2408,12 +2422,23 @@ function bindThemeSyncEngine() {
       state.runningSendMode = normalizeRunningSendMode(ev.newValue);
       patchLiveRegions();
       if (state.showPermsModal || state.mobileTab === "me") render();
+      return;
+    }
+    if (ev.key === "lmcp_ui_agent_idle_stop_minutes") {
+      state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(ev.newValue);
+      if (state.showPermsModal || state.mobileTab === "me" || state.mobileTab === "contacts") render();
     }
   });
 }
 
 function normalizeRunningSendMode(raw) {
   return String(raw || "").trim().toLowerCase() === "queue" ? "queue" : "steer";
+}
+
+function normalizeAgentIdleStopMinutesUi(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1440, Math.round(n));
 }
 
 function canLiveSteerSession(detail, engMeta = null) {
@@ -2446,6 +2471,27 @@ function renderRunningSendModeSegmented() {
         .map(
           ([id, label]) =>
             `<button type="button" class="lang-seg-btn${cur === id ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="${id}">${esc(label)}</button>`
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function renderAgentIdleStopSegmented() {
+  const cur = normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes);
+  const copy = UI_COPY.permsModal || {};
+  const items = [
+    [0, copy.idleStopOff || "Off"],
+    [30, copy.idleStop30m || "30m"],
+    [60, copy.idleStop60m || "1h"],
+    [120, copy.idleStop120m || "2h"],
+  ];
+  return `
+    <div class="lang-seg" role="group" aria-label="${esc(copy.idleStopLabel || "Idle Auto-Stop")}">
+      ${items
+        .map(
+          ([mins, label]) =>
+            `<button type="button" class="lang-seg-btn${cur === mins ? " is-active" : ""}" data-action="set-agent-idle-stop" data-minutes="${mins}">${esc(label)}</button>`
         )
         .join("")}
     </div>
@@ -2562,6 +2608,7 @@ function clearPendingDropIntake() {
 function buildDraftSessionDetail() {
   const launchable = (state.engines || []).filter((e) => e.available);
   const chosenEngine = state.createEngine || launchable[0]?.engine || state.engines[0]?.engine || "codex";
+  const chosenMeta = (state.engines || []).find((e) => e.engine === chosenEngine) || null;
   const chosenCwd = state.createCwd || "";
   const projName = chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "";
   return {
@@ -2573,7 +2620,7 @@ function buildDraftSessionDetail() {
     projectName: projName,
     title: wbCopy().draftSessionTitle || UI_COPY.createModal?.title || "New Conversation",
     status: "draft",
-    canReply: launchable.length > 0,
+    canReply: chosenMeta ? Boolean(chosenMeta.available) : launchable.length > 0,
     canStop: false,
     timeline: [],
   };
@@ -2802,6 +2849,231 @@ function prewarmTargetEngine(engine, cwd = "") {
     timeoutMs: 4000,
     body: JSON.stringify({ engine: cleanEngine, cwd: String(cwd || "").trim() }),
   }).catch(() => {});
+}
+
+const engineLaunchPollTimers = new Map();
+
+function buildEnginesSignature(list) {
+  return (Array.isArray(list) ? list : [])
+    .map(
+      (e) =>
+        `${e?.engine || ""}:${e?.available ? 1 : 0}:${e?.running ? 1 : 0}:${e?.desktopRunning ? 1 : 0}:${e?.canLaunch ? 1 : 0}:${e?.remoteLaunched ? 1 : 0}:${e?.canStopDesktop ? 1 : 0}:${e?.issue || ""}`
+    )
+    .join("|");
+}
+
+function clearEngineLaunchPoll(engine) {
+  const timer = engineLaunchPollTimers.get(engine);
+  if (timer) {
+    clearTimeout(timer);
+    engineLaunchPollTimers.delete(engine);
+  }
+}
+
+function applyEnginesUpdateFromServer(nextEngines, { silentToast = false } = {}) {
+  if (!Array.isArray(nextEngines)) return false;
+  const prevSig = buildEnginesSignature(state.engines);
+  const nextSig = buildEnginesSignature(nextEngines);
+  state.engines = nextEngines;
+  const rc = roomCopy();
+  const newlyReady = [];
+  for (const eng of Array.from(state.launchingEngines)) {
+    const meta = nextEngines.find((e) => e && e.engine === eng);
+    if (meta?.available) {
+      state.launchingEngines.delete(eng);
+      clearEngineLaunchPoll(eng);
+      newlyReady.push(eng);
+    }
+  }
+  for (const eng of Array.from(state.stoppingEngines)) {
+    const meta = nextEngines.find((e) => e && e.engine === eng);
+    if (!meta || (!meta.desktopRunning && !meta.remoteLaunched)) {
+      state.stoppingEngines.delete(eng);
+    }
+  }
+  if (!silentToast) {
+    for (const eng of newlyReady) {
+      pushToast((rc.engineLaunchReadyToast || "{engine} started and ready").replace("{engine}", engineLabel(eng)));
+    }
+  }
+  const changed = prevSig !== nextSig || newlyReady.length > 0;
+  if (changed) {
+    syncDraftActiveDetail();
+    if (state.mobileTab === "contacts") {
+      patchSessionListOnly({ force: true });
+    }
+    if (isDraftSessionDetail(state.activeDetail) || state.showCreateModal) {
+      render();
+    } else if (state.activeDetail && !state.activeDetail.canReply) {
+      const activeEng = String(state.activeDetail.engine || "").toLowerCase();
+      const activeMeta = nextEngines.find((e) => e && e.engine === activeEng);
+      if (activeMeta?.available) {
+        void fetchSessionDetail(state.activeDetail.id, { silent: true }).then((dRes) => {
+          if (dRes && !dRes.unchanged && !dRes.aborted) {
+            patchLiveRegions({ timelineChanged: true });
+          }
+        });
+      }
+    }
+  }
+  return changed;
+}
+
+function scheduleEngineLaunchReadinessPoll(engine, attemptsLeft = 8) {
+  clearEngineLaunchPoll(engine);
+  if (attemptsLeft <= 0) {
+    if (state.launchingEngines.delete(engine)) {
+      if (state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+      if (isDraftSessionDetail(state.activeDetail) || state.showCreateModal || (state.activeDetail && !state.activeDetail.canReply)) {
+        render();
+      }
+    }
+    return;
+  }
+  const timer = setTimeout(async () => {
+    engineLaunchPollTimers.delete(engine);
+    if (!state.authenticated || !state.launchingEngines.has(engine)) return;
+    await refreshSessionsSlice({ background: true });
+    if (state.launchingEngines.has(engine)) {
+      scheduleEngineLaunchReadinessPoll(engine, attemptsLeft - 1);
+    }
+  }, 2500);
+  engineLaunchPollTimers.set(engine, timer);
+}
+
+async function launchEngineFromUi(engine, { selectDraft = false } = {}) {
+  const cleanEngine = String(engine || "").trim().toLowerCase();
+  if (!cleanEngine) return false;
+  const rc = roomCopy();
+  const label = engineLabel(cleanEngine);
+  if (!state.capabilities?.agents) {
+    pushToast(UI_COPY.session?.agentsDisabledHint || "Agent dispatch is disabled.", true);
+    return false;
+  }
+  if (state.launchingEngines.has(cleanEngine)) return false;
+  state.launchingEngines.add(cleanEngine);
+  if (state.mobileTab === "contacts") {
+    patchSessionListOnly({ force: true });
+  }
+  if (
+    isDraftSessionDetail(state.activeDetail) ||
+    state.showCreateModal ||
+    (state.activeDetail && String(state.activeDetail.engine || "").toLowerCase() === cleanEngine)
+  ) {
+    render();
+  }
+  const cwd =
+    (selectDraft ? state.createCwd : state.activeDetail?.cwd || state.activeDetail?.projectPath || state.createCwd) ||
+    "";
+  let res;
+  try {
+    res = await apiFetch("/api/ui/engines/launch", {
+      method: "POST",
+      timeoutMs: 20_000,
+      body: JSON.stringify({ engine: cleanEngine, cwd, waitReadyMs: 7000 }),
+    });
+  } catch (err) {
+    res = { ok: false, data: { error: err?.message || (rc.engineLaunchFailedToast || "Failed to launch {engine}").replace("{engine}", label) } };
+  }
+
+  if (res.ok) {
+    if (Array.isArray(res.data?.engines)) {
+      applyEnginesUpdateFromServer(res.data.engines, { silentToast: true });
+    }
+    if (res.data?.alreadyRunning) {
+      state.launchingEngines.delete(cleanEngine);
+      clearEngineLaunchPoll(cleanEngine);
+      pushToast((rc.engineAlreadyRunningToast || "{engine} is already running").replace("{engine}", label));
+    } else if (res.data?.ready) {
+      state.launchingEngines.delete(cleanEngine);
+      clearEngineLaunchPoll(cleanEngine);
+      pushToast((rc.engineLaunchReadyToast || "{engine} started and ready").replace("{engine}", label));
+    } else {
+      pushToast((rc.engineLaunchStartedToast || "Starting {engine}; ready shortly").replace("{engine}", label));
+      scheduleEngineLaunchReadinessPoll(cleanEngine, 8);
+    }
+    if (selectDraft && isDraftSessionDetail(state.activeDetail)) {
+      syncDraftActiveDetail();
+    }
+    if (state.mobileTab === "contacts") {
+      patchSessionListOnly({ force: true });
+    }
+    if (isDraftSessionDetail(state.activeDetail) || state.showCreateModal) {
+      render();
+    } else if (state.activeDetail && String(state.activeDetail.engine || "").toLowerCase() === cleanEngine) {
+      const dRes = await fetchSessionDetail(state.activeDetail.id, { silent: true });
+      if (dRes && !dRes.unchanged && !dRes.aborted) {
+        patchLiveRegions({ timelineChanged: true });
+      }
+      render();
+    }
+    void refreshSessionsSlice({ background: true });
+    return true;
+  }
+
+  state.launchingEngines.delete(cleanEngine);
+  clearEngineLaunchPoll(cleanEngine);
+  pushToast(
+    res.data?.error || (rc.engineLaunchFailedToast || "Failed to launch {engine}").replace("{engine}", label),
+    true
+  );
+  if (state.mobileTab === "contacts") {
+    patchSessionListOnly({ force: true });
+  }
+  if (isDraftSessionDetail(state.activeDetail) || state.showCreateModal || (state.activeDetail && !state.activeDetail.canReply)) {
+    render();
+  }
+  return false;
+}
+
+async function stopEngineFromUi(engine) {
+  const cleanEngine = String(engine || "").trim().toLowerCase();
+  if (!cleanEngine) return false;
+  const rc = roomCopy();
+  const label = engineLabel(cleanEngine);
+  if (!state.capabilities?.agents) {
+    pushToast(UI_COPY.session?.agentsDisabledHint || "Agent dispatch is disabled.", true);
+    return false;
+  }
+  if (state.stoppingEngines.has(cleanEngine)) return false;
+  state.stoppingEngines.add(cleanEngine);
+  if (state.mobileTab === "contacts") {
+    patchSessionListOnly({ force: true });
+  }
+  let res;
+  try {
+    res = await apiFetch("/api/ui/engines/stop", {
+      method: "POST",
+      timeoutMs: 12_000,
+      body: JSON.stringify({ engine: cleanEngine, waitStopMs: 4000 }),
+    });
+  } catch (err) {
+    res = { ok: false, data: { error: err?.message || (rc.engineStopFailedToast || "Failed to close {engine}").replace("{engine}", label) } };
+  }
+  state.stoppingEngines.delete(cleanEngine);
+  if (res.ok) {
+    if (Array.isArray(res.data?.engines)) {
+      applyEnginesUpdateFromServer(res.data.engines, { silentToast: true });
+    }
+    if (res.data?.alreadyStopped) {
+      pushToast((rc.engineAlreadyStoppedToast || "{engine} is already closed").replace("{engine}", label));
+    } else {
+      pushToast((rc.engineStoppedToast || "Closed {engine}").replace("{engine}", label));
+    }
+    if (state.mobileTab === "contacts") {
+      patchSessionListOnly({ force: true });
+    }
+    void refreshSessionsSlice({ background: true });
+    return true;
+  }
+  pushToast(
+    res.data?.error || (rc.engineStopFailedToast || "Failed to close {engine}").replace("{engine}", label),
+    true
+  );
+  if (state.mobileTab === "contacts") {
+    patchSessionListOnly({ force: true });
+  }
+  return false;
 }
 const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 3500, 5000];
 
@@ -4934,6 +5206,9 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   state.sessions = [];
   state.projects = [];
   state.engines = [];
+  state.launchingEngines.clear();
+  state.stoppingEngines.clear();
+  for (const eng of Array.from(engineLaunchPollTimers.keys())) clearEngineLaunchPoll(eng);
   state.skills = [];
   state.skillsLoaded = false;
   state.quotaData = null;
@@ -7007,6 +7282,12 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
       localStorage.setItem("lmcp_ui_running_send_mode", state.runningSendMode);
     } catch {}
   }
+  if (boot.data.agentIdleStopMinutes !== undefined && boot.data.agentIdleStopMinutes !== null) {
+    state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(boot.data.agentIdleStopMinutes);
+    try {
+      localStorage.setItem("lmcp_ui_agent_idle_stop_minutes", String(state.agentIdleStopMinutes));
+    } catch {}
+  }
   if (initial) {
     canonicalizeChatBaseUrl();
   }
@@ -7339,6 +7620,10 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
         state.serverName = res.data.serverName;
         metaChanged = true;
       }
+    }
+    if (Array.isArray(res.data?.engines)) {
+      const enginesChanged = applyEnginesUpdateFromServer(res.data.engines);
+      if (enginesChanged) metaChanged = true;
     }
     const incoming = {
       sessions: res.data.sessions || [],
@@ -11244,14 +11529,31 @@ async function handleLiveServerMessage(msg) {
     }
     return;
   }
-  if (msg.type === "ui_preferences_updated" && (msg.runningSendMode === "steer" || msg.runningSendMode === "queue")) {
-    state.runningSendMode = msg.runningSendMode;
-    try {
-      localStorage.setItem("lmcp_ui_running_send_mode", state.runningSendMode);
-    } catch {}
-    patchLiveRegions();
-    if (state.showPermsModal) render();
-    if (state.mobileTab === "me") patchSessionListOnly({ force: true });
+  if (msg.type === "ui_preferences_updated") {
+    let prefChanged = false;
+    if (msg.runningSendMode === "steer" || msg.runningSendMode === "queue") {
+      state.runningSendMode = msg.runningSendMode;
+      try {
+        localStorage.setItem("lmcp_ui_running_send_mode", state.runningSendMode);
+      } catch {}
+      prefChanged = true;
+    }
+    if (msg.agentIdleStopMinutes !== undefined && msg.agentIdleStopMinutes !== null) {
+      state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(msg.agentIdleStopMinutes);
+      try {
+        localStorage.setItem("lmcp_ui_agent_idle_stop_minutes", String(state.agentIdleStopMinutes));
+      } catch {}
+      prefChanged = true;
+    }
+    if (prefChanged) {
+      patchLiveRegions();
+      if (state.showPermsModal) render();
+      if (state.mobileTab === "me" || state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+  if (msg.type === "engine_launched" || msg.type === "engine_stopped" || msg.type === "engine_status_changed") {
+    void refreshSessionsSlice({ background: true });
     return;
   }
   if (msg.kind === "session-pinned" && msg.id) {
@@ -12323,13 +12625,16 @@ function renderComboListMarkup(kind) {
 
   if (kind === "create-engine" || kind === "draft-engine") {
     const launchable = (state.engines || []).filter((e) => e.available);
-    const items = launchable.filter(
-      (e) => !q || engineLabel(e.engine).toLowerCase().includes(q) || e.engine.toLowerCase().includes(q)
-    );
-    if (items.length === 0) {
+    const stoppedLaunchable = (state.engines || []).filter((e) => !e.available && e.canLaunch);
+    const matchQ = (e) =>
+      !q || engineLabel(e.engine).toLowerCase().includes(q) || e.engine.toLowerCase().includes(q);
+    const items = launchable.filter(matchQ);
+    const stoppedItems = stoppedLaunchable.filter(matchQ);
+    if (items.length === 0 && stoppedItems.length === 0) {
       return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
     }
-    return items
+    const rc = roomCopy();
+    const readyHtml = items
       .map(
         (e) => `
           <button type="button" class="combo-item${state.createEngine === e.engine ? " is-active" : ""}" data-action="pick-create-engine" data-engine="${esc(e.engine)}">
@@ -12341,6 +12646,26 @@ function renderComboListMarkup(kind) {
         `
       )
       .join("");
+    const stoppedHtml =
+      stoppedItems.length > 0
+        ? `
+          <div class="combo-group-divider">${esc(rc.installedNotRunningGroup || "Not Running · Tap to Launch")}</div>
+          ${stoppedItems
+            .map((e) => {
+              const isLaunching = state.launchingEngines.has(e.engine);
+              return `
+                <button type="button" class="combo-item${state.createEngine === e.engine ? " is-active" : ""}" data-action="launch-and-pick-engine" data-engine="${esc(e.engine)}" ${isLaunching ? "disabled" : ""}>
+                  <div class="combo-item-top">
+                    <span class="combo-item-name">${esc(engineLabel(e.engine))}</span>
+                    <span class="combo-item-launch-tag">${esc(isLaunching ? rc.launchingEngineBtn || "Starting..." : rc.launchEngineBtn || "Launch")}</span>
+                  </div>
+                </button>
+              `;
+            })
+            .join("")}
+        `
+        : "";
+    return `${readyHtml}${stoppedHtml}`;
   }
 
   if (kind === "create-project" || kind === "draft-project") {
@@ -13024,6 +13349,10 @@ function renderSessionListMarkup() {
         activeDeviceId: state.activeDeviceId || state.deviceId || "",
         serverName: state.serverName || "LocalMCP",
         engineLabel,
+        launchingEngines: state.launchingEngines,
+        stoppingEngines: state.stoppingEngines,
+        canDispatchAgents: Boolean(state.capabilities?.agents),
+        agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
         copy: roomCopy(),
         icons: ICONS,
       });
@@ -13058,6 +13387,7 @@ function renderSessionListMarkup() {
         themeDisplayLabel: themeMeta?.label || "",
         langPref: localStorage.getItem("lmcp_ui_lang") || "auto",
         runningSendMode: normalizeRunningSendMode(state.runningSendMode),
+        agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
         meSubView: state.meSubView || "",
         devicesCount: Math.max(1, (state.peersDevices || []).length),
         pendingQuestionCount: state.pendingQuestionCount || 0,
@@ -13689,28 +14019,63 @@ function buildAskCardMarkupForDetail(detail) {
 function renderTimelineMarkup(detail) {
   if (isDraftSessionDetail(detail)) {
     const wb = wbCopy();
+    const rc = roomCopy();
     const launchable = (state.engines || []).filter((e) => e.available);
+    const agentsAllowed = Boolean(state.capabilities?.agents);
     if (launchable.length === 0) {
       const hints = (state.engines || []).filter((e) => e.issue && e.nextStep);
       const issueLabels = UI_COPY.createModal?.issueLabels || {};
       const hintsHtml = hints
-        .map(
-          (e) => `
+        .map((e) => {
+          const canOneClickLaunch = Boolean(e.canLaunch && agentsAllowed);
+          const isLaunching = state.launchingEngines.has(e.engine);
+          return `
             <div class="engine-hint-card">
               <div class="engine-hint-head">
                 <strong>${esc(engineLabel(e.engine))}</strong>
-                <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
+                <span class="engine-hint-head-right">
+                  <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
+                  ${
+                    canOneClickLaunch
+                      ? `<button type="button" class="btn btn-gold btn-compact" data-action="launch-engine" data-engine="${esc(e.engine)}" ${isLaunching ? "disabled" : ""}>${isLaunching ? `<span class="spin-glyph">${ICONS.loader}</span>` : ICONS.play}<span>${esc(isLaunching ? rc.launchingEngineBtn || "Starting..." : rc.launchEngineBtn || "Launch")}</span></button>`
+                      : ""
+                  }
+                </span>
               </div>
               <div class="engine-hint-body">${esc(resolveAgentAvailabilityHint(e, UI_COPY))}</div>
             </div>
-          `
-        )
+          `;
+        })
         .join("");
       return `
         <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
           <div class="draft-session-empty">
             <div class="auth-error">${esc(UI_COPY.createModal?.noEngineAvailable || "No available AI engine")}</div>
             ${hintsHtml ? `<div class="engine-hint-stack">${hintsHtml}</div>` : ""}
+          </div>
+        </div>
+      `;
+    }
+    const chosenMeta = (state.engines || []).find((e) => e.engine === detail.engine) || null;
+    if (chosenMeta && !chosenMeta.available && chosenMeta.canLaunch) {
+      const engName = engineLabel(chosenMeta.engine);
+      const isLaunching = state.launchingEngines.has(chosenMeta.engine);
+      return `
+        <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
+          <div class="draft-session-empty">
+            <div class="draft-session-mark" aria-hidden="true">${ICONS.terminal}</div>
+            <div class="draft-launch-card">
+              <div class="draft-launch-card-head">
+                <strong class="draft-session-title">${esc(engName)}</strong>
+                <span class="status-pill status-waiting"><span class="status-dot"></span><span>${esc(rc.installedNotRunningTag || "Installed · Stopped")}</span></span>
+              </div>
+              <div class="draft-session-hint">${esc((rc.engineNotRunningDraftHint || "{engine} desktop app is not running. Tap below to launch and start chatting.").replace("{engine}", engName))}</div>
+              ${
+                agentsAllowed
+                  ? `<button type="button" class="btn btn-gold" data-action="launch-engine" data-engine="${esc(chosenMeta.engine)}" ${isLaunching ? "disabled" : ""}>${isLaunching ? `<span class="spin-glyph">${ICONS.loader}</span>` : ICONS.play}<span>${esc(isLaunching ? rc.launchingEngineBtn || "Starting..." : (rc.launchEngineFullBtn || "Launch {engine}").replace("{engine}", engName))}</span></button>`
+                  : ""
+              }
+            </div>
           </div>
         </div>
       `;
@@ -15274,6 +15639,20 @@ function renderSessionComposerState(detail) {
     };
   }
   if (!detail.canReply) {
+    const detailEng = String(detail.engine || "").trim().toLowerCase();
+    const engMeta = detailEng ? (state.engines || []).find((e) => e && e.engine === detailEng) : null;
+    if (engMeta && !engMeta.available && engMeta.canLaunch) {
+      const rc = roomCopy();
+      const engName = engineLabel(detailEng);
+      const isLaunching = state.launchingEngines.has(detailEng);
+      const launchLabel = isLaunching
+        ? rc.launchingEngineBtn || "Starting..."
+        : (rc.launchEngineFullBtn || "Launch {engine}").replace("{engine}", engName);
+      return {
+        mode: "readonly",
+        html: `<div class="readonly-bar is-launchable"><span>${esc((rc.readonlyNotRunningHint || "{engine} is not running").replace("{engine}", engName))}</span><button type="button" class="btn btn-gold btn-compact" data-action="launch-engine" data-engine="${esc(detailEng)}" ${isLaunching ? "disabled" : ""}>${isLaunching ? `<span class="spin-glyph">${ICONS.loader}</span>` : ICONS.play}<span>${esc(launchLabel)}</span></button>${renderComposerStopButtonMarkup(detail)}</div>`,
+      };
+    }
     return {
       mode: "readonly",
       html: `<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${renderComposerStopButtonMarkup(detail)}</div>`,
@@ -19382,6 +19761,9 @@ async function switchActiveDevice(nextDeviceId) {
   state.sessions = [];
   state.projects = [];
   state.engines = [];
+  state.launchingEngines.clear();
+  state.stoppingEngines.clear();
+  for (const eng of Array.from(engineLaunchPollTimers.keys())) clearEngineLaunchPoll(eng);
   state.skills = [];
   state.skillsLoaded = false;
   state.quotaData = null;
@@ -19823,23 +20205,34 @@ function renderModalsMarkup() {
         ? [selectedEngMeta]
         : [];
     const issueLabels = UI_COPY.createModal.issueLabels || {};
+    const rcModal = roomCopy();
+    const agentsAllowedModal = Boolean(state.capabilities?.agents);
     const hintsHtml = visibleHints.length
       ? `
         <div class="field-group">
           <label class="field-label">${esc(UI_COPY.createModal.engineHintsTitle || "Engine Setup Hints")}</label>
           <div class="engine-hint-stack">
             ${visibleHints
-              .map(
-                (e) => `
+              .map((e) => {
+                const canOneClickLaunch = Boolean(e.canLaunch && agentsAllowedModal);
+                const isLaunching = state.launchingEngines.has(e.engine);
+                return `
                   <div class="engine-hint-card">
                     <div class="engine-hint-head">
                       <strong>${esc(engineLabel(e.engine))}</strong>
-                      <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
+                      <span class="engine-hint-head-right">
+                        <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
+                        ${
+                          canOneClickLaunch
+                            ? `<button type="button" class="btn btn-gold btn-compact" data-action="launch-engine" data-engine="${esc(e.engine)}" ${isLaunching ? "disabled" : ""}>${isLaunching ? `<span class="spin-glyph">${ICONS.loader}</span>` : ICONS.play}<span>${esc(isLaunching ? rcModal.launchingEngineBtn || "Starting..." : rcModal.launchEngineBtn || "Launch")}</span></button>`
+                            : ""
+                        }
+                      </span>
                     </div>
                     <div class="engine-hint-body">${esc(resolveAgentAvailabilityHint(e, UI_COPY))}</div>
                   </div>
-                `
-              )
+                `;
+              })
               .join("")}
           </div>
         </div>
@@ -20114,6 +20507,10 @@ function renderModalsMarkup() {
               <div class="perm-row is-lang-row" title="${esc(UI_COPY.permsModal.runningSendDesc || "")}">
                 <span>${esc(UI_COPY.permsModal.runningSendLabel || "While Running")}</span>
                 ${renderRunningSendModeSegmented()}
+              </div>
+              <div class="perm-row is-lang-row" title="${esc(UI_COPY.permsModal.idleStopDesc || "")}">
+                <span>${esc(UI_COPY.permsModal.idleStopLabel || "Idle Auto-Stop")}</span>
+                ${renderAgentIdleStopSegmented()}
               </div>
               ${rows
                 .map(([key, label, on]) => {
@@ -21327,7 +21724,24 @@ document.addEventListener("click", async (e) => {
 
   if (action === "contacts-start-engine") {
     const eng = String(actionEl.dataset.engine || "").trim();
+    const meta = (state.engines || []).find((e) => e && e.engine === eng) || null;
+    if (meta && !meta.available && meta.canLaunch) {
+      void launchEngineFromUi(eng);
+      return;
+    }
     enterDraftNewSession({ engine: eng || "" });
+    return;
+  }
+
+  if (action === "launch-engine") {
+    const eng = String(actionEl.dataset.engine || "").trim();
+    void launchEngineFromUi(eng, { selectDraft: isDraftSessionDetail(state.activeDetail) });
+    return;
+  }
+
+  if (action === "stop-engine") {
+    const eng = String(actionEl.dataset.engine || "").trim();
+    void stopEngineFromUi(eng);
     return;
   }
 
@@ -22059,6 +22473,33 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "set-agent-idle-stop") {
+    const nextMinutes = normalizeAgentIdleStopMinutesUi(actionEl.dataset.minutes);
+    const prevMinutes = normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes);
+    if (nextMinutes === prevMinutes) return;
+    state.agentIdleStopMinutes = nextMinutes;
+    try {
+      localStorage.setItem("lmcp_ui_agent_idle_stop_minutes", String(nextMinutes));
+    } catch {}
+    schedulePersistBootSnapshot();
+    if (state.showPermsModal) render();
+    if (state.mobileTab === "me" || state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+    const res = await apiFetch("/api/ui/preferences", {
+      method: "POST",
+      body: JSON.stringify({ agentIdleStopMinutes: nextMinutes }),
+    });
+    if (!res.ok) {
+      state.agentIdleStopMinutes = prevMinutes;
+      try {
+        localStorage.setItem("lmcp_ui_agent_idle_stop_minutes", String(prevMinutes));
+      } catch {}
+      if (state.showPermsModal) render();
+      if (state.mobileTab === "me" || state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+      pushToast(res.data?.error || UI_COPY.session.sendFailed || "Save failed", true);
+    }
+    return;
+  }
+
   if (action === "toggle-pc-sidebar") {
     state.pcSidebarCollapsed = !state.pcSidebarCollapsed;
     render();
@@ -22729,6 +23170,22 @@ document.addEventListener("click", async (e) => {
     const cat = resolveEngineCatalog(state.createEngine);
     if (!cat || !Array.isArray(cat.models) || cat.models.length === 0 || cat.modelsIncomplete) {
       void refreshModelsCatalog({ refresh: false });
+    }
+    return;
+  }
+
+  if (action === "launch-and-pick-engine") {
+    const eng = String(actionEl.dataset.engine || "").trim();
+    if (eng) {
+      state.createEngine = eng;
+      syncCreateModelSelection(eng, { resetFromSaved: true });
+      syncDraftActiveDetail();
+    }
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    if (eng) {
+      void launchEngineFromUi(eng, { selectDraft: true });
     }
     return;
   }

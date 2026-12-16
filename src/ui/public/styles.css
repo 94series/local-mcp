@@ -5904,6 +5904,16 @@ html:not(.dark) .wb-image-checker {
   text-align: center;
 }
 
+.readonly-bar.is-launchable {
+  justify-content: space-between;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+  color: var(--fg);
+  text-align: left;
+}
+
 .empty-state {
   flex: 1;
   display: flex;
@@ -7741,9 +7751,32 @@ html:not(.dark) .wb-image-checker {
   margin-bottom: 3px;
 }
 
+.engine-hint-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .engine-hint-body {
   color: var(--muted);
   word-break: break-word;
+}
+
+.combo-group-divider {
+  padding: 6px 10px 4px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.combo-item-launch-tag {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--gold);
+  flex-shrink: 0;
 }
 
 /* ACP Permission Request Banner */
@@ -12052,6 +12085,56 @@ html.dark [data-member-tone="5"] {
   cursor: default;
 }
 
+.mobile-contact-row.is-split {
+  cursor: default;
+  padding: 6px 8px;
+  gap: 8px;
+}
+
+.mobile-contact-main-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mobile-contact-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mobile-contact-stop-btn {
+  color: var(--muted);
+}
+
+.mobile-contact-row.is-stopped {
+  border-style: dashed;
+}
+
+.mobile-contact-row.is-launching {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.mobile-contact-status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mobile-contact-status-line .status-dot {
+  flex-shrink: 0;
+}
+
 .mobile-contact-avatar {
   display: inline-flex;
   align-items: center;
@@ -14401,6 +14484,27 @@ html:not(.dark) .global-drop-overlay {
   font-size: 13.5px;
   color: var(--muted);
   line-height: 1.5;
+}
+
+.draft-launch-card {
+  width: 100%;
+  margin-top: 4px;
+  padding: 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.draft-launch-card-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 
 .composer-engine-btn {

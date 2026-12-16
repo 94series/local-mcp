@@ -80,6 +80,13 @@ export function createSessionController({
   const pinnedSessions = new Map();
   const archivedSessions = new Map();
   let runningSendModePref = normalizeRunningSendMode(config?.state?.runningSendMode || "steer");
+  let agentIdleStopMinutesPref = normalizeAgentIdleStopMinutesPref(config?.state?.agentIdleStopMinutes ?? 0);
+
+  function normalizeAgentIdleStopMinutesPref(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(1440, Math.round(n));
+  }
 
   function normalizePinScope(rawScope, { defaultScope = "" } = {}) {
     const clean = String(rawScope ?? "").trim().toLowerCase();
@@ -124,6 +131,10 @@ export function createSessionController({
           runningSendModePref = normalizeRunningSendMode(parsed.runningSendMode);
           if (config?.state) config.state.runningSendMode = runningSendModePref;
         }
+        if (parsed.agentIdleStopMinutes !== undefined && parsed.agentIdleStopMinutes !== null) {
+          agentIdleStopMinutesPref = normalizeAgentIdleStopMinutesPref(parsed.agentIdleStopMinutes);
+          if (config?.state) config.state.agentIdleStopMinutes = agentIdleStopMinutesPref;
+        }
       }
     } catch {
       // ignore corrupted session prefs file
@@ -157,6 +168,7 @@ export function createSessionController({
         pinnedScopes: pinnedScopesObj,
         archived: Object.fromEntries(archivedSessions.entries()),
         runningSendMode: runningSendModePref,
+        agentIdleStopMinutes: agentIdleStopMinutesPref,
       };
       writeFileSync(sessionPrefsPath, JSON.stringify(obj, null, 2), "utf8");
     } catch {
@@ -166,6 +178,10 @@ export function createSessionController({
 
   function getRunningSendMode() {
     return normalizeRunningSendMode(runningSendModePref || config?.state?.runningSendMode || "steer");
+  }
+
+  function getAgentIdleStopMinutes() {
+    return normalizeAgentIdleStopMinutesPref(agentIdleStopMinutesPref ?? config?.state?.agentIdleStopMinutes ?? 0);
   }
 
   function setRunningSendMode(mode) {
@@ -181,9 +197,27 @@ export function createSessionController({
     events.emit("change", {
       type: "ui_preferences_updated",
       runningSendMode: clean,
+      agentIdleStopMinutes: getAgentIdleStopMinutes(),
       time: new Date().toISOString(),
     });
     return { ok: true, runningSendMode: clean };
+  }
+
+  function setAgentIdleStopMinutes(minutes) {
+    const clean = normalizeAgentIdleStopMinutesPref(minutes);
+    agentIdleStopMinutesPref = clean;
+    if (config?.state) {
+      config.state.agentIdleStopMinutes = clean;
+    }
+    agentHub?.setIdleAutoStopMinutes?.(clean);
+    persistSessionPrefs();
+    events.emit("change", {
+      type: "ui_preferences_updated",
+      runningSendMode: getRunningSendMode(),
+      agentIdleStopMinutes: clean,
+      time: new Date().toISOString(),
+    });
+    return { ok: true, runningSendMode: getRunningSendMode(), agentIdleStopMinutes: clean };
   }
 
   function applyCustomTitle(session) {
@@ -709,6 +743,10 @@ export function createSessionController({
   const emitChange = (payload = { type: "sessions_updated" }) => {
     snapshotStore.invalidateSnapshot({
       includeProjects: payload?.type === "projects_updated" || payload?.type === "session_created",
+      refreshProbes:
+        payload?.type === "engine_launched" ||
+        payload?.type === "engine_stopped" ||
+        payload?.type === "engine_status_changed",
     });
     turnIndexer.schedule();
     events.emit("change", { ...payload, time: new Date().toISOString() });
@@ -718,6 +756,24 @@ export function createSessionController({
     emitChange(ev || { type: "sessions_updated" });
   };
   agentHub?.events?.on?.("change", onHubChange);
+  agentHub?.setIdleAutoStopMinutes?.(agentIdleStopMinutesPref);
+  agentHub?.setEngineActivityResolver?.((eng) => {
+    const clean = String(eng || "").trim().toLowerCase();
+    if (!clean) return 0;
+    try {
+      const snap = snapshotStore.getSnapshot();
+      let maxMs = 0;
+      for (const s of snap.sortedList || []) {
+        if (String(s?.engine || "").toLowerCase() === clean) {
+          const ts = Number(s.mtimeMs || 0) || (s.updatedAt ? Date.parse(s.updatedAt) : 0);
+          if (ts > maxMs) maxMs = ts;
+        }
+      }
+      return maxMs;
+    } catch {
+      return 0;
+    }
+  });
 
   function collectAll({
     engineFilter = "",
@@ -2353,6 +2409,60 @@ export function createSessionController({
     return await agentHub.prewarmEngine(cleanEngine, { cwd: String(cwd || "").trim() });
   }
 
+  async function launchEngine({ engine = "", cwd = "", waitReadyMs = 7000 } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const cleanEngine = String(engine || "").trim().toLowerCase();
+    if (!cleanEngine || typeof agentHub?.launchEngine !== "function") {
+      throw new Error("不支持启动该智能体引擎");
+    }
+    let resolvedCwd = "";
+    if (cwd) {
+      try {
+        resolvedCwd = await config.resolveAllowedPath(String(cwd).trim(), { mustExist: true });
+      } catch {
+        resolvedCwd = "";
+      }
+    }
+    const res = await agentHub.launchEngine(cleanEngine, {
+      cwd: resolvedCwd,
+      waitReadyMs,
+    });
+    snapshotStore.invalidateSnapshot({ refreshProbes: true });
+    const snap = snapshotStore.getSnapshot();
+    const engines = formatEngineViews(snap.probes || []);
+    const matchedEngine = engines.find((e) => e.engine === (res.engine || cleanEngine)) || null;
+    return {
+      ...res,
+      engineMeta: matchedEngine,
+      engines,
+    };
+  }
+
+  async function stopEngine({ engine = "", waitStopMs = 4000 } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const cleanEngine = String(engine || "").trim().toLowerCase();
+    if (!cleanEngine || typeof agentHub?.stopEngine !== "function") {
+      throw new Error("不支持关闭该智能体引擎");
+    }
+    const res = await agentHub.stopEngine(cleanEngine, {
+      reason: "manual",
+      waitStopMs,
+    });
+    snapshotStore.invalidateSnapshot({ refreshProbes: true });
+    const snap = snapshotStore.getSnapshot();
+    const engines = formatEngineViews(snap.probes || []);
+    const matchedEngine = engines.find((e) => e.engine === (res.engine || cleanEngine)) || null;
+    return {
+      ...res,
+      engineMeta: matchedEngine,
+      engines,
+    };
+  }
+
   return {
     events,
     uiDb,
@@ -2388,10 +2498,14 @@ export function createSessionController({
     createNewSession,
     handoffSession,
     prewarmEngine,
+    launchEngine,
+    stopEngine,
     sendToSession,
     steerQueuedItem,
     getRunningSendMode,
     setRunningSendMode,
+    getAgentIdleStopMinutes,
+    setAgentIdleStopMinutes,
     renameSession,
     setSessionPinned,
     setSessionArchived,

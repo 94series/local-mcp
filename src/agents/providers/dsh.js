@@ -494,6 +494,7 @@ export function createDshAdapter({
         cliReady,
         desktopInstalled,
         desktopRunning,
+        desktopExecutable: desktopExe || "",
         supportsPush: available,
         foregroundPush: desktopRunning,
         queueSupported: Boolean(activeUrl),

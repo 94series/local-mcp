@@ -757,10 +757,18 @@ export function createSnapshotStore({
     return updated;
   }
 
-  function invalidateSnapshot({ includeProjects = false } = {}) {
+  function invalidateSnapshot({ includeProjects = false, refreshProbes = false } = {}) {
     if (includeProjects) projectsCache = null;
     if (uiDb && snapshotCache && snapshotCache.byKey) {
       try {
+        if (refreshProbes) {
+          const disabledSet = snapshotCache.disabledSet || getDisabledEnginesSet();
+          const refreshed = resolveProbesForSync(disabledSet, { reuseCached: false });
+          snapshotCache.probes = refreshed.probes;
+          snapshotCache.probeMap = refreshed.probeMap;
+          const allCached = Array.from(snapshotCache.byKey.values());
+          attachReplyCapabilities(allCached, snapshotCache.probeMap, snapshotCache.registered || []);
+        }
         const acpTouched = syncKnownAcpOverlay(
           snapshotCache.byKey,
           snapshotCache.disabledSet || new Set(),
