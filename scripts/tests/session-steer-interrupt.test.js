@@ -245,7 +245,23 @@ test("Claude persistent stream-json supports mid-turn steer, strict queue, and i
   assert.deepEqual(intRes.interruptedTaskIds, [t2.task.taskId]);
   assert.equal(hub.store.getTask(t2.task.taskId).status, "cancelled");
 
-  const trace = JSON.parse(await readFile(traceFile, "utf8"));
+  let trace = null;
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const parsed = JSON.parse(await readFile(traceFile, "utf8"));
+      if (
+        Array.isArray(parsed?.interrupts) &&
+        parsed.interrupts.length >= 1 &&
+        Array.isArray(parsed?.userMessages) &&
+        parsed.userMessages.some((m) => m.includes("REDIRECT_NOW fix auth"))
+      ) {
+        trace = parsed;
+        break;
+      }
+    } catch {}
+    await delay(40);
+  }
+  assert.ok(trace, "traceFile should contain valid JSON after interrupt + redirect");
   assert.equal(trace.interrupts.length, 1);
   assert.ok(trace.userMessages.some((m) => m.includes("STEER_FINISH add validation")));
   assert.ok(trace.userMessages.some((m) => m.includes("REDIRECT_NOW fix auth")));
