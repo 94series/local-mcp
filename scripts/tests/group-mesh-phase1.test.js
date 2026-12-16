@@ -1709,3 +1709,321 @@ test("Cross-device room members never inherit host room.cwd or allowedRoots duri
   assert.equal(localDispatches.length, 1);
   assert.equal(localDispatches[0].cwd, repoDir);
 });
+
+test("Remote member task polling resolves terminal status, posts result, reverse-wakes Master, and handles output fallback / not-found errors", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-gm-remote-poll-"));
+  const dbFile = path.join(tmpRoot, "ui-cache.sqlite");
+  const repoDir = path.join(tmpRoot, "repo");
+  mkdirSync(repoDir, { recursive: true });
+
+  let service = null;
+  let uiDb = null;
+  let hub = null;
+  t.after(async () => {
+    try { service?.close?.(); } catch {}
+    try { uiDb?.close?.(); } catch {}
+    try { await hub?.close?.(); } catch {}
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const localDispatches = [];
+  const pollCalls = [];
+  const pollSequence = {
+    rem_poll_1: [
+      { isError: false, structuredContent: { task: { taskId: "rem_poll_1", status: "working", engine: "antigravity" } } },
+      {
+        isError: false,
+        structuredContent: {
+          task: {
+            taskId: "rem_poll_1",
+            status: "completed",
+            engine: "antigravity",
+            sessionId: "mac-sess-99",
+            result: { summary: "Mac peer health check passed cleanly." },
+          },
+        },
+      },
+    ],
+    rem_poll_2: [
+      {
+        isError: false,
+        structuredContent: {
+          task: {
+            taskId: "rem_poll_2",
+            status: "completed",
+            engine: "claude",
+            sessionId: "mac-claude-02",
+            result: { summary: "" },
+          },
+          output: { text: "CLI stdout fallback reply" },
+        },
+      },
+    ],
+    rem_poll_3: [
+      {
+        isError: true,
+        content: [{ type: "text", text: "Task not found: rem_poll_3" }],
+      },
+    ],
+  };
+  let dispatchSeq = 0;
+
+  const config = createRuntimeConfig({
+    cwd: repoDir,
+    env: { SECRET_KEY: "gm-remote-poll-secret", LOCAL_CONTROL_ROOTS: repoDir, ALLOW_AGENTS: "1" },
+  });
+  const peerStore = createPeerStore({ config, artifactDir: tmpRoot, allowMemoryFallback: true });
+  peerStore.upsertPeer({
+    deviceId: "mac_remote_01",
+    alias: "MacPeer",
+    platform: "darwin",
+    permission: "readwrite",
+    outboundToken: "lmcp_pt_remote_poll",
+  });
+
+  const peerGateway = {
+    async callTool(name, args) {
+      if (name === "agent_dispatch") {
+        dispatchSeq += 1;
+        const taskId = `rem_poll_${dispatchSeq}`;
+        return {
+          isError: false,
+          structuredContent: {
+            task: {
+              taskId,
+              engine: args.engine || "antigravity",
+              sessionId: `rem-init-${dispatchSeq}`,
+              status: "working",
+            },
+          },
+        };
+      }
+      if (name === "agent_result") {
+        pollCalls.push(args);
+        const queue = pollSequence[args.task_id] || [];
+        if (queue.length > 1) return queue.shift();
+        if (queue.length === 1) return queue[0];
+        return { isError: false, structuredContent: { task: { taskId: args.task_id, status: "working" } } };
+      }
+      return { isError: true, content: [{ type: "text", text: `Unexpected tool: ${name}` }] };
+    },
+  };
+
+  hub = createAgentHub({
+    baseDir: path.join(tmpRoot, "hub"),
+    defaultCwd: repoDir,
+    getAllowedRoots: () => [repoDir],
+    resolveAllowedCwd: async (p) => p || repoDir,
+    providers: new Map([
+      [
+        "codex",
+        createMockAgentProvider("codex", (p) => {
+          localDispatches.push({ targetId: p.targetId || p.sessionId, text: p.message || p.prompt });
+        }),
+      ],
+    ]),
+  });
+  uiDb = openUiDb(dbFile);
+  service = createRoomService({
+    uiDb,
+    config,
+    agentHub: hub,
+    peerStore,
+    peerGateway,
+    enableScheduleTimer: false,
+    remoteTaskPollMs: 25,
+  });
+
+  const { room } = service.createRoom({ title: "Cross-Device Sync", cwd: repoDir });
+  const master = service.bindExistingSessionMember(room.id, {
+    alias: "win-master",
+    engine: "codex",
+    sessionId: "11111111-3333-4333-8333-111111111111",
+    role: "master",
+  });
+  const remoteWorker = service.bindExistingSessionMember(room.id, {
+    alias: "mac-worker",
+    deviceId: "mac_remote_01",
+    engine: "antigravity",
+    role: "worker",
+  });
+
+  async function waitUntil(pred, timeoutMs = 2000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("Timed out waiting for remote task poll completion");
+  }
+
+  // Scenario 1: working -> completed, posts result, updates sessionId/status, reverse-wakes master, then stops polling
+  const post1 = await service.postHumanMessage(room.id, { content: "@mac-worker check health" });
+  assert.equal(post1.dispatches[0].taskId, "rem_poll_1");
+  await waitUntil(() => {
+    const d = service.getRoomDetail(room.id);
+    return d.messages.some((m) => String(m.content || "").includes("Mac peer health check passed cleanly."));
+  });
+
+  assert.ok(
+    pollCalls.some(
+      (c) =>
+        c.device === "mac_remote_01" &&
+        c.task_id === "rem_poll_1" &&
+        c.action === "get" &&
+        c.max_chars === 6000
+    )
+  );
+  let detail1 = service.getRoomDetail(room.id);
+  const w1 = detail1.members.find((m) => m.id === remoteWorker.id);
+  assert.equal(w1.status, "ready");
+  assert.equal(w1.currentTaskId, "");
+  assert.equal(w1.sessionId, "mac-sess-99");
+  assert.ok(localDispatches.length >= 1, "local master should be reverse-woken on remote worker completion");
+  const masterWake = localDispatches[localDispatches.length - 1];
+  assert.equal(masterWake.targetId, master.sessionId);
+  assert.ok(masterWake.text.includes("[WORKER RESULT · @mac-worker (completed)]"));
+  assert.ok(masterWake.text.includes("Mac peer health check passed cleanly."));
+
+  const masterTaskId = service.repo.getMember(master.id)?.currentTaskId;
+  if (masterTaskId) {
+    await hub.getOrUpdateResult({ task_id: masterTaskId, action: "complete", result_text: "Reviewed." });
+  }
+
+  const countBeforeQuiet = pollCalls.filter((c) => c.task_id === "rem_poll_1").length;
+  await new Promise((r) => setTimeout(r, 85));
+  assert.equal(
+    pollCalls.filter((c) => c.task_id === "rem_poll_1").length,
+    countBeforeQuiet,
+    "poller must stop once no remote taskBindings remain"
+  );
+
+  // Scenario 2: empty result.summary falls back to remote output.text
+  await service.postHumanMessage(room.id, { content: "@mac-worker run cli output" });
+  await waitUntil(() => {
+    const d = service.getRoomDetail(room.id);
+    return d.messages.some((m) => String(m.content || "").includes("CLI stdout fallback reply"));
+  });
+  const m2TaskId = service.repo.getMember(master.id)?.currentTaskId;
+  if (m2TaskId) {
+    await hub.getOrUpdateResult({ task_id: m2TaskId, action: "complete", result_text: "Reviewed 2." });
+  }
+
+  // Scenario 3: remote agent_result returns Task not found -> member transitions to error cleanly
+  await service.postHumanMessage(room.id, { content: "@mac-worker missing task test" });
+  await waitUntil(() => {
+    const m = service.repo.getMember(remoteWorker.id);
+    return m?.status === "error" && m?.currentTaskId === "";
+  });
+  const detail3 = service.getRoomDetail(room.id);
+  assert.ok(detail3.messages.some((m) => String(m.content || "").includes("Task not found: rem_poll_3")));
+});
+
+test("Remote member buildTaskEnvelope injects host device into room_read/room_post/ask_user and orchestrator agent_dispatch while keeping local envelope unchanged", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-gm-envelope-"));
+  const dbFile = path.join(tmpRoot, "ui-cache.sqlite");
+  const repoDir = path.join(tmpRoot, "repo");
+  mkdirSync(repoDir, { recursive: true });
+
+  let service = null;
+  let uiDb = null;
+  let hub = null;
+  t.after(async () => {
+    try { service?.close?.(); } catch {}
+    try { uiDb?.close?.(); } catch {}
+    try { await hub?.close?.(); } catch {}
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const localDispatches = [];
+  const remoteDispatches = [];
+
+  const config = createRuntimeConfig({
+    cwd: repoDir,
+    env: { SECRET_KEY: "gm-envelope-secret", LOCAL_CONTROL_ROOTS: repoDir, ALLOW_AGENTS: "1" },
+  });
+  const peerStore = createPeerStore({ config, artifactDir: tmpRoot, allowMemoryFallback: true });
+  const hostDeviceId = peerStore.getSelfInfo().deviceId;
+  assert.ok(hostDeviceId && hostDeviceId !== "local", "expected concrete host deviceId from peerStore");
+
+  peerStore.upsertPeer({
+    deviceId: "mac_remote_02",
+    alias: "MacPeer",
+    platform: "darwin",
+    permission: "readwrite",
+    outboundToken: "lmcp_pt_envelope",
+  });
+
+  const peerGateway = {
+    async callTool(name, args) {
+      remoteDispatches.push({ name, args });
+      return {
+        isError: false,
+        structuredContent: {
+          task: {
+            taskId: `rem_env_${remoteDispatches.length}`,
+            engine: args.engine || "antigravity",
+            sessionId: `rem-env-sess-${remoteDispatches.length}`,
+            status: "completed",
+            result: { summary: "ok" },
+          },
+        },
+      };
+    },
+  };
+
+  hub = createAgentHub({
+    baseDir: path.join(tmpRoot, "hub"),
+    defaultCwd: repoDir,
+    getAllowedRoots: () => [repoDir],
+    resolveAllowedCwd: async (p) => p || repoDir,
+    providers: new Map([
+      ["codex", createMockAgentProvider("codex", (p) => { localDispatches.push(p); return { completeImmediately: true, summary: "local ok" }; })],
+    ]),
+  });
+  uiDb = openUiDb(dbFile);
+  service = createRoomService({
+    uiDb,
+    config,
+    agentHub: hub,
+    peerStore,
+    peerGateway,
+    enableScheduleTimer: false,
+    remoteTaskPollMs: 0,
+  });
+
+  const { room } = service.createRoom({ title: "Envelope Routing", cwd: repoDir });
+  service.bindExistingSessionMember(room.id, {
+    alias: "local-lead",
+    engine: "codex",
+    sessionId: "11111111-4444-4444-8444-111111111111",
+    role: "master",
+  });
+  const remoteWorker = service.bindExistingSessionMember(room.id, {
+    alias: "mac-member",
+    deviceId: "mac_remote_02",
+    engine: "antigravity",
+    role: "worker",
+  });
+
+  // 1. Local member prompt must NOT contain device=
+  await service.postHumanMessage(room.id, { content: "@local-lead check local envelope" });
+  const localPrompt = String(localDispatches[0]?.message || localDispatches[0]?.prompt || "");
+  assert.ok(localPrompt.includes('agent_notify(action="room_read"'));
+  assert.ok(localPrompt.includes('agent_notify(action="room_post"'));
+  assert.ok(localPrompt.includes('agent_notify(action="ask_user"'));
+  assert.ok(!localPrompt.includes(`device="${hostDeviceId}"`));
+
+  // 2. Remote worker prompt must inject host device into room_read / room_post / ask_user
+  await service.postHumanMessage(room.id, { content: "@mac-member check remote envelope" });
+  const remotePrompt = String(remoteDispatches[0]?.args?.prompt || "");
+  assert.ok(remotePrompt.includes(`agent_notify(device="${hostDeviceId}", action="room_read"`));
+  assert.ok(remotePrompt.includes(`agent_notify(device="${hostDeviceId}", action="room_post"`));
+  assert.ok(remotePrompt.includes(`agent_notify(device="${hostDeviceId}", action="ask_user"`));
+
+  // 3. Remote master with orchestratorOnly=true must also receive host device in agent_dispatch(room_id=...)
+  service.updateRoom(room.id, { masterMemberId: remoteWorker.id, orchestratorOnly: true });
+  await service.postHumanMessage(room.id, { content: "orchestrate remotely" });
+  const orchPrompt = String(remoteDispatches[remoteDispatches.length - 1]?.args?.prompt || "");
+  assert.ok(orchPrompt.includes(`agent_dispatch(device="${hostDeviceId}", room_id="${room.id}")`));
+});
