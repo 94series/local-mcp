@@ -14381,13 +14381,18 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
                 const detailMenuTip = detailPinScope
                   ? `${getSessionPinBadgeText(detailPinScope)} · ${UI_COPY.session.moreActions || "More actions"}`
                   : UI_COPY.session.moreActions || "More actions";
+                const showDesktopDetailMenu = !isPhoneViewport();
                 return `
               <div class="detail-title-row">
                 <h2 class="detail-title" data-full-title="${esc(detail.title || UI_COPY.session.untitled)}" data-original-title="${esc(detail.originalTitle || "")}" data-rename-id="${esc(detail.id)}">${esc(detail.title || UI_COPY.session.untitled)}</h2>
                 <div class="detail-title-actions${detailPinScope ? ` has-pinned is-pinned-${detailPinScope}` : ""}${detailMenuOpen ? " is-menu-open" : ""}">
                   <button type="button" class="detail-title-btn detail-title-btn-desktop-only" data-action="start-rename-session" data-scope="header" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>
                   <button type="button" class="detail-title-btn detail-title-btn-desktop-only" data-action="copy-session-title" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.session.copyTitle)}" aria-label="${esc(UI_COPY.session.copyTitle)}">${ICONS.copy}</button>
-                  <button type="button" class="detail-title-btn detail-title-menu-btn${detailPinScope ? ` is-pinned is-pinned-${detailPinScope}` : ""}${detailMenuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(detail.id)}" data-tip="${esc(detailMenuTip)}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${detailMenuOpen ? "true" : "false"}">${detailPinScope ? ICONS.pin : ICONS.moreHorizontal}</button>
+                  ${
+                    showDesktopDetailMenu
+                      ? `<button type="button" class="detail-title-btn detail-title-menu-btn${detailPinScope ? ` is-pinned is-pinned-${detailPinScope}` : ""}${detailMenuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(detail.id)}" data-tip="${esc(detailMenuTip)}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${detailMenuOpen ? "true" : "false"}">${detailPinScope ? ICONS.pin : ICONS.moreHorizontal}</button>`
+                      : ""
+                  }
                 </div>
               </div>
             `;
@@ -14420,16 +14425,26 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
           ? `<button type="button" class="btn btn-icon mobile-only-btn" data-action="open-create" aria-label="${esc(UI_COPY.nav.newSession)}">${ICONS.plus}</button>`
           : ""
       }
+      ${(() => {
+        const mobilePinScope = getSessionPinScope(detail);
+        const mobileMenuOpen = state.sessionMenuId === detail.id;
+        const mobileMenuTip = mobilePinScope
+          ? `${getSessionPinBadgeText(mobilePinScope)} · ${UI_COPY.session.moreActions || wb.moreMenuLabel || "More"}`
+          : UI_COPY.session.moreActions || wb.moreMenuLabel || "More";
+        return `
       <div class="mobile-detail-more-wrap" data-combo-root="detail-more">
         <button
           type="button"
-          class="btn btn-icon mobile-detail-more-btn${state.detailMoreMenuOpen ? " is-open" : ""}"
-          data-action="toggle-detail-more-menu"
-          aria-label="${esc(wb.moreMenuLabel || "More")}"
-          aria-expanded="${state.detailMoreMenuOpen ? "true" : "false"}"
-        >${ICONS.moreHorizontal}</button>
-        ${renderDetailMorePopoverMarkup(detail)}
-      </div>
+          class="btn btn-icon mobile-detail-more-btn detail-title-menu-btn${mobilePinScope ? ` is-pinned is-pinned-${mobilePinScope}` : ""}${mobileMenuOpen ? " is-open" : ""}"
+          data-action="toggle-session-menu"
+          data-id="${esc(detail.id)}"
+          data-tip="${esc(mobileMenuTip)}"
+          aria-label="${esc(UI_COPY.session.moreActions || wb.moreMenuLabel || "More")}"
+          aria-haspopup="menu"
+          aria-expanded="${mobileMenuOpen ? "true" : "false"}"
+        >${mobilePinScope ? ICONS.pin : ICONS.moreHorizontal}</button>
+      </div>`;
+      })()}
     </div>
   `;
 }
@@ -23386,6 +23401,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "open-share-modal") {
+    closeSessionActionMenu();
     const sid = actionEl.dataset.id || state.activeDetail?.id || "";
     if (!sid) return;
     state.shareModal = {
@@ -25484,7 +25500,15 @@ function syncSessionActionMenuPortal() {
         <span class="session-action-menu-label">${esc(UI_COPY.session.rename || "Rename")}</span>
       </button>
       ${
-        isRunning
+        isMobileSheet && state.capabilities?.publicShare !== false
+          ? `<button type="button" class="session-action-menu-item" role="menuitem" data-action="open-share-modal" data-id="${esc(id)}">
+              <span class="session-action-menu-ico">${ICONS.share}</span>
+              <span class="session-action-menu-label">${esc(UI_COPY.share?.btn || "Share")}</span>
+            </button>`
+          : ""
+      }
+      ${
+        isRunning || (target.status === "waiting" && Boolean(target.canStop))
           ? `<button type="button" class="session-action-menu-item is-danger" role="menuitem" data-action="session-menu-stop" data-id="${esc(id)}">
               <span class="session-action-menu-ico">${ICONS.stop}</span>
               <span class="session-action-menu-label">${esc(UI_COPY.session.stop || "Stop")}</span>
