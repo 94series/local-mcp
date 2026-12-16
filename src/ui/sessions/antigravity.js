@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
-import { readAntigravityWorkspaceMap } from "../../agents/projects.js";
+import { readAntigravityNativeMetaMap, readAntigravityWorkspaceMap } from "../../agents/projects.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
 import {
@@ -75,6 +75,26 @@ const isWaitingToken = (val) => /(?:wait|pending_confirmation|requires_confirmat
 
 const MAX_OUTBOUND_COLLAB_HINTS = 12;
 const ANTIGRAVITY_COLLAB_LINE_RE = /mesh\.mjs|agent_dispatch|agent_notify|agent_result|send_message|invoke_subagent|spawn_agent|send_input|wait_agent|"task"/i;
+
+function isSubagentSpawnToolName(rawName) {
+  const key = String(rawName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[-_\s/]/g, "");
+  return (
+    key === "invokesubagent" ||
+    key === "spawnagent" ||
+    key === "subagent" ||
+    key === "subagentfork" ||
+    key === "spawnteammate"
+  );
+}
+
+function isGenericAntigravityNativeTitle(title) {
+  const clean = String(title || "").trim();
+  if (!clean) return true;
+  return /^(?:External Notification|New Chat|Untitled|默认标题)$/i.test(clean);
+}
 
 const EMPTY_ENTRY_TOOLS = Object.freeze([]);
 
@@ -155,21 +175,32 @@ function collectAntigravityOutboundHints(entryTools, target) {
         target.outboundCollabHints.push(cHint);
       }
     }
-    const rawOut = String(tc?.output ?? tc?.result ?? "");
-    if (rawOut && rawOut.includes("conversationId")) {
-      const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
-      if (m && target.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS) {
-        const ref = `antigravity:${m[1]}`;
-        if (!seen.has(ref)) {
-          seen.add(ref);
-          target.outboundCollabHints.push({ targetRef: ref, peerEngine: "antigravity", isSubagent: true });
+    if (isSubagentSpawnToolName(tc?.name)) {
+      const rawOut = String(tc?.output ?? tc?.result ?? "");
+      if (rawOut && rawOut.includes("conversationId")) {
+        const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
+        if (m && target.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS) {
+          const ref = `antigravity:${m[1]}`;
+          if (!seen.has(ref)) {
+            seen.add(ref);
+            target.outboundCollabHints.push({ targetRef: ref, peerEngine: "antigravity", isSubagent: true });
+          }
         }
       }
     }
   }
 }
 
-function createAntigravityState({ wsInfo, id, logFile, needFull = false, collabCtx = null, headMeta = null, existingMeta = null } = {}) {
+function createAntigravityState({
+  wsInfo,
+  id,
+  logFile,
+  needFull = false,
+  collabCtx = null,
+  headMeta = null,
+  existingMeta = null,
+  nativeMeta = null,
+} = {}) {
   const initialOutHints = Array.isArray(headMeta?.outboundCollabHints) ? [...headMeta.outboundCollabHints] : [];
   return {
     wsInfo,
@@ -177,8 +208,11 @@ function createAntigravityState({ wsInfo, id, logFile, needFull = false, collabC
     logFile,
     needFull,
     collabCtx,
+    nativeMeta,
     title: headMeta?.title || "",
     inboundCollabHint: headMeta?.inboundCollabHint || null,
+    sawDirectUserTurn: Boolean(headMeta?.sawDirectUserTurn),
+    truncatedAfterHead: false,
     existingMeta,
     last: null,
     preview: "",
@@ -188,6 +222,7 @@ function createAntigravityState({ wsInfo, id, logFile, needFull = false, collabC
     totalOutputTokens: 0,
     rawItems: [],
     toolMap: new Map(),
+    toolNameById: new Map(),
     pendingToolIds: new Set(),
     pendingAskCall: null,
     outboundCollabHints: initialOutHints,
@@ -204,13 +239,21 @@ function processAntigravityLine(line, state) {
   const isDirectUser = e.source === "USER" || e.source === "USER_EXPLICIT" || e.type === "USER_INPUT";
   const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(e);
   const systemUserContent = sysMeta?.isSystem ? sysMeta.content : "";
+  if (isDirectUser || systemUserContent || (e.type === "GENERIC" && e.source === "USER")) {
+    state.sawDirectUserTurn = true;
+  }
   const subagentParentContent = sysMeta?.isParentUuid ? sysMeta.content : "";
+  const allowAsSubagentSpawn = Boolean(
+    sysMeta?.isParentUuid &&
+      !state.nativeMeta?.isNativeTopLevel &&
+      (state.nativeMeta?.isNativeSubagent || (!state.sawDirectUserTurn && !state.truncatedAfterHead && !state.title))
+  );
   const subagentInbound = sysMeta?.isParentUuid
     ? {
         taskId: "",
         fromRef: `antigravity:${sysMeta.sender}`,
         replyTo: `antigravity:${sysMeta.sender}`,
-        isSubagent: true,
+        isSubagent: allowAsSubagentSpawn,
         bodyText: stripInjectedXml(subagentParentContent),
       }
     : null;
@@ -273,8 +316,11 @@ function processAntigravityLine(line, state) {
     state.pendingAskCall = null;
   } else if (e.type === "PLANNER_RESPONSE" || isAskStepEntry) {
     for (const tc of entryTools) {
-      const tcId = String(tc?.id || "").trim();
+      const tcId = String(tc?.id || tc?.call_id || tc?.tool_call_id || "").trim();
       if (tcId) {
+        if (tc?.name || tc?.tool_name) {
+          state.toolNameById.set(tcId, String(tc.name || tc.tool_name));
+        }
         const tcStat = String(tc?.status || "").trim().toUpperCase();
         if (tcStat === "DONE" || tcStat === "COMPLETED" || tcStat === "ERROR" || tcStat === "CANCELLED" || tcStat === "CANCELED") {
           state.pendingToolIds.delete(tcId);
@@ -301,8 +347,16 @@ function processAntigravityLine(line, state) {
       state.pendingAskCall = null;
     }
   } else if (e.type === "TOOL_RESPONSE" || e.source === "TOOL") {
+    const tcId = String(e.tool_call_id || e.call_id || "").trim();
+    const respToolName = String(e.name || (tcId ? state.toolNameById.get(tcId) : "") || "");
     const rawOut = String(e.output ?? e.content ?? "");
-    if (rawOut && rawOut.includes("conversationId") && Array.isArray(state.outboundCollabHints) && state.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS) {
+    if (
+      isSubagentSpawnToolName(respToolName) &&
+      rawOut &&
+      rawOut.includes("conversationId") &&
+      Array.isArray(state.outboundCollabHints) &&
+      state.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS
+    ) {
       const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
       if (m) {
         const ref = `antigravity:${m[1]}`;
@@ -312,7 +366,6 @@ function processAntigravityLine(line, state) {
         }
       }
     }
-    const tcId = String(e.tool_call_id || "").trim();
     if (tcId) {
       if (isRunningToken(e.status)) {
         state.pendingToolIds.add(tcId);
@@ -433,8 +486,13 @@ function resolveAntigravityStatus(state, mtimeMs) {
 
 function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
   const { status, agTerminalDone, pendingQuestion } = resolveAntigravityStatus(state, mtimeMs);
-  const resolvedCwd = state.wsInfo?.cwd || state.existingMeta?.cwd || "";
-  const title = state.title || state.existingMeta?.title || summarizeTitle(state.preview, `会话 ${state.id.slice(0, 8)}`);
+  const nativeMeta = state.nativeMeta || null;
+  const resolvedCwd = state.wsInfo?.cwd || nativeMeta?.cwd || state.existingMeta?.cwd || "";
+  const nativeTitle =
+    nativeMeta && !isGenericAntigravityNativeTitle(nativeMeta.title)
+      ? summarizeTitle(nativeMeta.title)
+      : "";
+  const title = nativeTitle || state.title || state.existingMeta?.title || summarizeTitle(state.preview, `会话 ${state.id.slice(0, 8)}`);
   const effModel = state.model || state.existingMeta?.usage?.model || "";
   const effContext = state.contextTokens || state.existingMeta?.usage?.contextTokens || 0;
   const effOutput = state.outputTokens || state.existingMeta?.usage?.outputTokens || 0;
@@ -451,12 +509,42 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
         }
       : undefined;
 
+  let effectiveInboundHint = state.inboundCollabHint?.fromRef ? state.inboundCollabHint : null;
+  let subagentExtra = { _subagentAuthoritative: true };
+  if (nativeMeta?.isNativeTopLevel) {
+    subagentExtra = {
+      _subagentAuthoritative: true,
+      _nativeTopLevel: true,
+      isSubagent: false,
+    };
+    if (effectiveInboundHint?.isSubagent) {
+      effectiveInboundHint = { ...effectiveInboundHint, isSubagent: false };
+    }
+  } else if (nativeMeta?.isNativeSubagent) {
+    subagentExtra = {
+      _subagentAuthoritative: true,
+      isSubagent: true,
+      ...(nativeMeta.parentConversationId ? { parentSessionId: `antigravity:${nativeMeta.parentConversationId}` } : {}),
+    };
+  } else if (effectiveInboundHint?.isSubagent) {
+    subagentExtra = {
+      _subagentAuthoritative: true,
+      isSubagent: true,
+      parentSessionId: effectiveInboundHint.fromRef,
+    };
+  } else {
+    subagentExtra = {
+      _subagentAuthoritative: true,
+      isSubagent: false,
+    };
+  }
+
   return buildSessionSummary({
     engine: "antigravity",
     sessionId: state.id,
     title,
     cwd: resolvedCwd,
-    projectName: state.wsInfo?.projectName || state.existingMeta?.projectName,
+    projectName: state.wsInfo?.projectName || nativeMeta?.projectName || state.existingMeta?.projectName,
     status,
     mtimeMs,
     sourcePath: state.logFile,
@@ -480,14 +568,15 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
     extra: {
       ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(agTerminalDone ? { _logTerminalDone: true } : {}),
-      ...(state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
+      ...(effectiveInboundHint?.fromRef ? { inboundCollabHint: effectiveInboundHint } : {}),
       ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),
+      ...subagentExtra,
     },
   });
 }
 
-export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, size = 0, needFull = false, collabCtx = null } = {}) {
-  const state = createAntigravityState({ wsInfo, id, logFile, needFull, collabCtx });
+export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, size = 0, needFull = false, collabCtx = null, nativeMeta = null } = {}) {
+  const state = createAntigravityState({ wsInfo, id, logFile, needFull, collabCtx, nativeMeta });
 
   let resolvedMtime = mtimeMs;
   let resolvedSize = size;
@@ -496,19 +585,29 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
     if (st?.mtimeMs) resolvedMtime = st.mtimeMs;
     if (st?.size >= 0) resolvedSize = st.size;
   } else {
-    for (const line of linesOrStream.headLines || []) {
+    const headList = linesOrStream.headLines || [];
+    const tailList = linesOrStream.tailLines || [];
+    for (const line of headList) {
       if (state.title && !ANTIGRAVITY_COLLAB_LINE_RE.test(line)) continue;
       try {
         const obj = JSON.parse(line);
         const isDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
         const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(obj);
+        const isSysUser = Boolean(sysMeta?.isSystem);
+        if (isDirectUser || isSysUser || (obj.type === "GENERIC" && obj.source === "USER")) {
+          state.sawDirectUserTurn = true;
+        }
         const sysUser = sysMeta?.isSystem || sysMeta?.isParentUuid ? sysMeta.content : "";
         if (sysMeta?.isParentUuid && !state.inboundCollabHint) {
+          const allowSub = Boolean(
+            !nativeMeta?.isNativeTopLevel &&
+              (nativeMeta?.isNativeSubagent || (!state.sawDirectUserTurn && !state.title))
+          );
           state.inboundCollabHint = {
             taskId: "",
             fromRef: `antigravity:${sysMeta.sender}`,
             replyTo: `antigravity:${sysMeta.sender}`,
-            isSubagent: true,
+            isSubagent: allowSub,
             bodyText: stripInjectedXml(sysMeta.content),
           };
         }
@@ -517,10 +616,20 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
           if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(srcTxt);
           state.title = summarizeTitle(srcTxt);
         }
-        collectAntigravityOutboundHints(extractAntigravityEntryTools(obj), state);
+        const entryTools = extractAntigravityEntryTools(obj);
+        for (const tc of entryTools) {
+          const tcId = String(tc?.id || tc?.call_id || tc?.tool_call_id || "").trim();
+          if (tcId && (tc?.name || tc?.tool_name)) {
+            state.toolNameById.set(tcId, String(tc.name || tc.tool_name));
+          }
+        }
+        collectAntigravityOutboundHints(entryTools, state);
       } catch {}
     }
-    for (const line of linesOrStream.tailLines || []) {
+    if (headList !== tailList) {
+      state.truncatedAfterHead = true;
+    }
+    for (const line of tailList) {
       processAntigravityLine(line, state);
     }
   }
@@ -528,7 +637,7 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
   return finalizeAntigravityState(state, { mtimeMs: resolvedMtime, size: resolvedSize });
 }
 
-function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = null } = {}) {
+function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = null, nativeMeta = null } = {}) {
   return withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
     if (needFull) {
       return parseAntigravityEntries((onLine) => streamJsonLines(d.logFile, onLine), {
@@ -539,6 +648,7 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = nu
         size: d.size || 0,
         needFull: true,
         collabCtx,
+        nativeMeta,
       });
     }
     const win = readJsonLinesWindow(d.logFile, {
@@ -553,6 +663,7 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = nu
       size: win.size || d.size || 0,
       needFull: false,
       collabCtx,
+      nativeMeta,
     });
   });
 }
@@ -576,8 +687,11 @@ export function loadAntigravitySessionDetail(
       : "";
   if (!logFile) return null;
   try {
+    const nativeMeta = readAntigravityNativeMetaMap(homeDir).get(sessionId) || null;
     const wsInfo = existingMeta?.cwd
       ? { cwd: existingMeta.cwd, projectName: existingMeta.projectName || path.basename(existingMeta.cwd) }
+      : nativeMeta?.cwd
+      ? { cwd: nativeMeta.cwd, projectName: nativeMeta.projectName || path.basename(nativeMeta.cwd) }
       : readAntigravityWorkspaceMap(homeDir).get(sessionId);
     return loadJsonlSessionOptimized({
       cacheKey: `ag:${logFile}`,
@@ -586,19 +700,26 @@ export function loadAntigravitySessionDetail(
       tailLimit,
       allowIncremental,
       headBytes: 32768,
-      createHeadMeta: () => ({ title: "", inboundCollabHint: null, done: false }),
+      createHeadMeta: () => ({ title: "", inboundCollabHint: null, sawDirectUserTurn: false, done: false }),
       extractHeadLine: (line, headMeta) => {
         try {
           const obj = JSON.parse(line);
           const isDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
           const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(obj);
+          if (isDirectUser || sysMeta?.isSystem || (obj.type === "GENERIC" && obj.source === "USER")) {
+            headMeta.sawDirectUserTurn = true;
+          }
           const sysUser = sysMeta?.isSystem || sysMeta?.isParentUuid ? sysMeta.content : "";
           if (sysMeta?.isParentUuid && !headMeta.inboundCollabHint) {
+            const allowSub = Boolean(
+              !nativeMeta?.isNativeTopLevel &&
+                (nativeMeta?.isNativeSubagent || (!headMeta.sawDirectUserTurn && !headMeta.title))
+            );
             headMeta.inboundCollabHint = {
               taskId: "",
               fromRef: `antigravity:${sysMeta.sender}`,
               replyTo: `antigravity:${sysMeta.sender}`,
-              isSubagent: true,
+              isSubagent: allowSub,
               bodyText: stripInjectedXml(sysMeta.content),
             };
           }
@@ -611,7 +732,7 @@ export function loadAntigravitySessionDetail(
         } catch {}
       },
       createParserState: (headMeta) =>
-        createAntigravityState({ wsInfo, id: sessionId, logFile, needFull: true, collabCtx, headMeta, existingMeta }),
+        createAntigravityState({ wsInfo, id: sessionId, logFile, needFull: true, collabCtx, headMeta, existingMeta, nativeMeta }),
       processLine: processAntigravityLine,
       resolveStatus: (state, st) => resolveAntigravityStatus(state, st.mtimeMs).status,
       getFoldOptions: (state, status) => ({
@@ -711,19 +832,53 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
   }
 
   const wsMap = readAntigravityWorkspaceMap(homeDir);
+  const nativeMap = readAntigravityNativeMetaMap(homeDir);
   return dirs.map((d, idx) => {
-    const wsInfo = wsMap.get(d.id);
+    const nativeMeta = nativeMap.get(d.id) || null;
+    const wsInfo =
+      wsMap.get(d.id) ||
+      (nativeMeta?.cwd ? { cwd: nativeMeta.cwd, projectName: nativeMeta.projectName } : undefined);
     const needFull = detailTargetId === `antigravity:${d.id}`;
     if (!needFull && idx >= 48) {
       const hit = SUMMARY_CACHE.get(`ag:${d.logFile}`);
       if (hit && hit.mtimeMs === d.mtimeMs) {
-        return { ...hit.summary };
+        const cached = { ...hit.summary };
+        if (nativeMeta) {
+          cached._subagentAuthoritative = true;
+          if (nativeMeta.isNativeTopLevel) {
+            cached._nativeTopLevel = true;
+            cached.isSubagent = false;
+            delete cached.parentSessionId;
+          } else {
+            cached.isSubagent = true;
+            if (nativeMeta.parentConversationId) {
+              cached.parentSessionId = `antigravity:${nativeMeta.parentConversationId}`;
+            }
+          }
+          if (!isGenericAntigravityNativeTitle(nativeMeta.title)) {
+            cached.title = summarizeTitle(nativeMeta.title);
+          }
+        }
+        return cached;
       }
       const resolvedCwd = wsInfo?.cwd || "";
+      const nativeTitle =
+        nativeMeta && !isGenericAntigravityNativeTitle(nativeMeta.title)
+          ? summarizeTitle(nativeMeta.title)
+          : "";
+      const lazyExtra = nativeMeta
+        ? nativeMeta.isNativeTopLevel
+          ? { _subagentAuthoritative: true, _nativeTopLevel: true, isSubagent: false }
+          : {
+              _subagentAuthoritative: true,
+              isSubagent: true,
+              ...(nativeMeta.parentConversationId ? { parentSessionId: `antigravity:${nativeMeta.parentConversationId}` } : {}),
+            }
+        : undefined;
       return buildSessionSummary({
         engine: "antigravity",
         sessionId: d.id,
-        title: wsInfo?.projectName ? `${wsInfo.projectName} · ${d.id.slice(0, 8)}` : `会话 ${d.id.slice(0, 8)}`,
+        title: nativeTitle || (wsInfo?.projectName ? `${wsInfo.projectName} · ${d.id.slice(0, 8)}` : `会话 ${d.id.slice(0, 8)}`),
         cwd: resolvedCwd,
         projectName: wsInfo?.projectName,
         status: "ready",
@@ -734,9 +889,10 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
         preview: "",
         canReply: true,
         canStop: false,
+        extra: lazyExtra,
       });
     }
-    return parseSingleAntigravityDir(d, wsInfo, needFull);
+    return parseSingleAntigravityDir(d, wsInfo, needFull, { nativeMeta });
   });
 }
 

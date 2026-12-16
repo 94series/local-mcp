@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 export const ACTIVE_MTIME_WINDOW_MS = 85_000;
 export const MAX_SESSIONS_PER_ENGINE = 500;
 export const DAY_MS = 86_400_000;
-export const TURNS_PARSER_VERSION = 8;
+export const TURNS_PARSER_VERSION = 9;
 export const DEFAULT_DETAIL_PAGE_LIMIT = 15;
 export const TAIL_FAST_PATH_MIN_BYTES = 512 * 1024;
 export const TAIL_LADDER_BYTES = Object.freeze([64 * 1024, 512 * 1024, 1536 * 1024]);
@@ -186,7 +186,7 @@ export function stripMarkdownSummaryTokens(text) {
 
 export function summarizeTitle(text, fallback = "") {
   const clean = stripMarkdownSummaryTokens(
-    stripInjectedXml(text).replace(/^\[Task [^\]]+\]\s*/i, "")
+    stripInjectedXml(text).replace(/^(?:\[(?:Task|from|reply_to)\b[^\]]*\]\s*)+/i, "")
   )
     .replace(/\s+/g, " ")
     .trim();

@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { normalizeCanonicalKey } from "../agents/project-grouping.js";
 import { createGroupMeshRepository, initGroupMeshTables } from "../rooms/db.js";
@@ -382,6 +382,176 @@ export function openUiDb(dbPath) {
     db.prepare("INSERT OR REPLACE INTO ui_meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
   }
 
+  const SUBAGENT_RECONCILE_VER = "2";
+  const storedReconcileVer = String(
+    db.prepare("SELECT value FROM ui_meta WHERE key = 'subagent_reconcile_ver'").get()?.value || ""
+  );
+  if (storedReconcileVer !== SUBAGENT_RECONCILE_VER) {
+    try {
+      const allRows = db
+        .prepare("SELECT id, session_id, engine, title, is_subagent, meta_json FROM sessions")
+        .all();
+      const rowById = new Map(allRows.map((r) => [r.id, r]));
+      const agNativeById = new Map();
+      if (dbPath !== ":memory:") {
+        const agyDbPath = path.join(path.dirname(path.dirname(dbPath)), ".gemini", "antigravity", "conversation_summaries.db");
+        if (existsSync(agyDbPath)) {
+          let agyDb = null;
+          try {
+            agyDb = new sqlite.DatabaseSync(agyDbPath, { readOnly: true });
+            for (const nr of agyDb
+              .prepare("SELECT conversation_id, title, parent_conversation_id, nesting_depth FROM conversation_summaries")
+              .all()) {
+              const cid = String(nr.conversation_id || "").trim();
+              if (!cid) continue;
+              const pCid = String(nr.parent_conversation_id || "").trim();
+              const depth = Number(nr.nesting_depth) || 0;
+              agNativeById.set(cid, {
+                title: String(nr.title || "").trim(),
+                parentConversationId: pCid,
+                nestingDepth: depth,
+                isNativeTopLevel: !pCid && depth === 0,
+              });
+            }
+          } catch {
+            // non-fatal native DB read fallback
+          } finally {
+            if (agyDb) {
+              try { agyDb.close(); } catch {}
+            }
+          }
+        }
+      }
+
+      const metaById = new Map();
+      const parentOf = new Map();
+      const promotedIds = new Set();
+      for (const r of allRows) {
+        const meta = safeJsonParse(r.meta_json, {}) || {};
+        metaById.set(r.id, meta);
+        const agNat = r.engine === "antigravity" ? agNativeById.get(r.session_id) : null;
+        if (agNat?.isNativeTopLevel) {
+          if (r.is_subagent || meta.isSubagent) promotedIds.add(r.id);
+          continue;
+        }
+        if (r.is_subagent || meta.isSubagent) {
+          const pid = agNat && agNat.parentConversationId
+            ? `antigravity:${agNat.parentConversationId}`
+            : String(meta.parentSessionId || "").trim();
+          if (!pid || pid === r.id || !rowById.has(pid)) {
+            promotedIds.add(r.id);
+          } else {
+            parentOf.set(r.id, pid);
+          }
+        }
+      }
+
+      // Break any remaining cycles or orphan chains without demoting valid child subagents
+      let brokeCycle = true;
+      while (brokeCycle) {
+        brokeCycle = false;
+        for (const id of Array.from(parentOf.keys())) {
+          if (promotedIds.has(id)) {
+            parentOf.delete(id);
+            continue;
+          }
+          const pathNodes = [];
+          const idxMap = new Map();
+          let cur = id;
+          while (cur && parentOf.has(cur) && !promotedIds.has(cur)) {
+            if (idxMap.has(cur)) {
+              const cycleSlice = pathNodes.slice(idxMap.get(cur));
+              for (const c of cycleSlice) {
+                promotedIds.add(c);
+                parentOf.delete(c);
+              }
+              brokeCycle = true;
+              break;
+            }
+            idxMap.set(cur, pathNodes.length);
+            pathNodes.push(cur);
+            cur = parentOf.get(cur);
+          }
+          if (brokeCycle) break;
+          if (cur && !rowById.has(cur)) {
+            for (const c of pathNodes) {
+              promotedIds.add(c);
+              parentOf.delete(c);
+            }
+          }
+        }
+      }
+
+      const stmtFixSubagentRow = db.prepare(
+        "UPDATE sessions SET is_subagent = @is_subagent, title = @title, meta_json = @meta_json WHERE id = @id"
+      );
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const r of allRows) {
+          const meta = metaById.get(r.id) || {};
+          const agNat = r.engine === "antigravity" ? agNativeById.get(r.session_id) : null;
+          let changed = false;
+          let nextIsSub = Number(r.is_subagent) ? 1 : 0;
+          let nextTitle = r.title || "";
+          if (promotedIds.has(r.id)) {
+            if (nextIsSub !== 0 || meta.isSubagent || meta.parentSessionId || meta.inboundCollabHint?.isSubagent) {
+              nextIsSub = 0;
+              meta.isSubagent = false;
+              delete meta.parentSessionId;
+              delete meta.parentTitle;
+              delete meta.parentEngine;
+              if (meta.inboundCollabHint?.isSubagent) {
+                meta.inboundCollabHint = { ...meta.inboundCollabHint, isSubagent: false };
+              }
+              changed = true;
+            }
+          }
+          if (agNat?.title && !/^(?:External Notification|New Chat|Untitled|默认标题)$/i.test(agNat.title) && nextTitle !== agNat.title) {
+            nextTitle = agNat.title;
+            changed = true;
+          }
+          if (Array.isArray(meta.collabSummary?.subagents) && meta.collabSummary.subagents.length > 0) {
+            const filteredSubs = meta.collabSummary.subagents.filter((sub) => {
+              const sid = String(sub?.id || "").trim();
+              if (!sid) return true;
+              if (promotedIds.has(sid)) return false;
+              const subNative = sub?.engine === "antigravity" || sid.startsWith("antigravity:")
+                ? agNativeById.get(sid.replace(/^antigravity:/, ""))
+                : null;
+              if (subNative?.isNativeTopLevel) return false;
+              return true;
+            });
+            if (filteredSubs.length !== meta.collabSummary.subagents.length) {
+              meta.collabSummary = {
+                ...meta.collabSummary,
+                subagents: filteredSubs,
+                subagentCount: filteredSubs.length,
+                runningSubagentCount: filteredSubs.filter((c) => c.status === "running" || c.status === "waiting").length,
+              };
+              changed = true;
+            }
+          }
+          if (changed) {
+            stmtFixSubagentRow.run({
+              id: r.id,
+              is_subagent: nextIsSub,
+              title: nextTitle,
+              meta_json: JSON.stringify(meta),
+            });
+          }
+        }
+        db.prepare("INSERT OR REPLACE INTO ui_meta (key, value) VALUES ('subagent_reconcile_ver', ?)").run(
+          SUBAGENT_RECONCILE_VER
+        );
+        db.exec("COMMIT");
+      } catch {
+        try { db.exec("ROLLBACK"); } catch {}
+      }
+    } catch {
+      // non-fatal startup reconciliation
+    }
+  }
+
   let closed = false;
   let dirtySinceCheckpoint = false;
   let upsertTransactions = 0;
@@ -473,6 +643,11 @@ export function openUiDb(dbPath) {
   const stmtCountOlder = db.prepare("SELECT COUNT(*) AS cnt FROM session_turns WHERE session_id = ? AND seq < ?");
 
   function packMetaJson(s) {
+    const isSub = Boolean(s.isSubagent) && !s._nativeTopLevel;
+    const cleanInbound =
+      !isSub && s.inboundCollabHint?.isSubagent
+        ? { ...s.inboundCollabHint, isSubagent: false }
+        : s.inboundCollabHint;
     const clean = {
       canReply: Boolean(s.canReply),
       canStop: Boolean(s.canStop),
@@ -490,11 +665,11 @@ export function openUiDb(dbPath) {
       ...(s._logTerminalDone ? { _logTerminalDone: true } : {}),
       ...(s._dshMeta ? { _dshMeta: s._dshMeta } : {}),
       ...(s.collabSummary ? { collabSummary: s.collabSummary } : {}),
-      ...(s.isSubagent ? { isSubagent: true } : {}),
-      ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
-      ...(s.parentTitle ? { parentTitle: s.parentTitle } : {}),
-      ...(s.parentEngine ? { parentEngine: s.parentEngine } : {}),
-      ...(s.inboundCollabHint ? { inboundCollabHint: s.inboundCollabHint } : {}),
+      ...(isSub ? { isSubagent: true } : {}),
+      ...(isSub && s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+      ...(isSub && s.parentTitle ? { parentTitle: s.parentTitle } : {}),
+      ...(isSub && s.parentEngine ? { parentEngine: s.parentEngine } : {}),
+      ...(cleanInbound ? { inboundCollabHint: cleanInbound } : {}),
       ...(Array.isArray(s.outboundCollabHints) && s.outboundCollabHints.length > 0
         ? { outboundCollabHints: s.outboundCollabHints }
         : {}),
@@ -561,7 +736,9 @@ export function openUiDb(dbPath) {
       Boolean(prevRow) &&
       Math.abs(sourceMtimeMs - (Number(prevRow.source_mtime_ms) || 0)) <= 0.5 &&
       (rawSourceSize === 0 || Number(prevRow.source_size) === 0 || rawSourceSize === Number(prevRow.source_size));
-    const isSubagent = s.isSubagent || (sameSourceAsPrev && Boolean(prevRow?.is_subagent)) ? 1 : 0;
+    const isLazyStub = !s._subagentAuthoritative && isFallbackSessionTitle(rawTitle) && !String(s.preview || "");
+    const isSubagent =
+      !s._nativeTopLevel && (s.isSubagent || (sameSourceAsPrev && isLazyStub && Boolean(prevRow?.is_subagent))) ? 1 : 0;
     const engine = String(s.engine || "");
     const mtimeMs = Number(s.mtimeMs) || Date.parse(s.updatedAt || 0) || 0;
     const effectiveSourcePath = sourcePath || String(prevRow?.source_path || "");
@@ -572,6 +749,11 @@ export function openUiDb(dbPath) {
     const updatedAt = String(s.updatedAt || (mtimeMs ? new Date(mtimeMs).toISOString() : ""));
     const status = String(s.status || "ready");
     const prevMeta = sameSourceAsPrev && prevRow ? safeJsonParse(prevRow.meta_json, null) : null;
+    const resolvedInboundHint = s.inboundCollabHint || prevMeta?.inboundCollabHint;
+    const cleanInboundHint =
+      !isSubagent && resolvedInboundHint?.isSubagent
+        ? { ...resolvedInboundHint, isSubagent: false }
+        : resolvedInboundHint;
     const metaJson = packMetaJson(
       prevMeta
         ? {
@@ -579,10 +761,10 @@ export function openUiDb(dbPath) {
             ...s,
             isSubagent: Boolean(isSubagent),
             collabSummary: s.collabSummary || prevMeta.collabSummary,
-            parentSessionId: s.parentSessionId || prevMeta.parentSessionId,
-            parentTitle: s.parentTitle || prevMeta.parentTitle,
-            parentEngine: s.parentEngine || prevMeta.parentEngine,
-            inboundCollabHint: s.inboundCollabHint || prevMeta.inboundCollabHint,
+            parentSessionId: isSubagent ? s.parentSessionId || prevMeta.parentSessionId : undefined,
+            parentTitle: isSubagent ? s.parentTitle || prevMeta.parentTitle : undefined,
+            parentEngine: isSubagent ? s.parentEngine || prevMeta.parentEngine : undefined,
+            inboundCollabHint: cleanInboundHint,
             outboundCollabHints:
               Array.isArray(s.outboundCollabHints) && s.outboundCollabHints.length > 0
                 ? s.outboundCollabHints
@@ -591,7 +773,12 @@ export function openUiDb(dbPath) {
             _dshMeta: s._dshMeta || prevMeta._dshMeta,
             _logTerminalDone: s._logTerminalDone || prevMeta._logTerminalDone,
           }
-        : { ...s, isSubagent: Boolean(isSubagent) }
+        : {
+            ...s,
+            isSubagent: Boolean(isSubagent),
+            ...(cleanInboundHint ? { inboundCollabHint: cleanInboundHint } : {}),
+            ...(isSubagent ? {} : { parentSessionId: undefined, parentTitle: undefined, parentEngine: undefined }),
+          }
     );
 
     const params = {
@@ -636,6 +823,7 @@ export function openUiDb(dbPath) {
       projectKey: params.project_key || "",
       cwd: params.cwd || "",
       isSubagent: Boolean(params.is_subagent),
+      parentSessionId: params.is_subagent ? String(meta?.parentSessionId || "") : "",
       runningSubagentCount: Number(meta?.collabSummary?.runningSubagentCount || 0),
     });
   }
@@ -818,6 +1006,7 @@ export function openUiDb(dbPath) {
         projectKey: r.project_key || "",
         cwd: r.cwd || "",
         isSubagent: Boolean(r.is_subagent),
+        parentSessionId: r.is_subagent ? String(meta?.parentSessionId || "") : "",
         runningSubagentCount: Number(meta?.collabSummary?.runningSubagentCount || 0),
       });
     }

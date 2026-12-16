@@ -315,13 +315,19 @@ export function createSnapshotStore({
       const mergedCollab = mergeCollabSummaries(hubCollab, hintCollab);
       if (mergedCollab) s.collabSummary = mergedCollab;
       const parentInfo = collabCtx.subagentParentByChild?.get(s.id) || null;
-      if (parentInfo) {
+      if (parentInfo && !s._nativeTopLevel) {
         s.isSubagent = true;
         s.parentSessionId = parentInfo.parentId;
         s.parentTitle = parentInfo.parentTitle;
         s.parentEngine = parentInfo.parentEngine;
-      } else if (s.inboundCollabHint?.isSubagent) {
-        s.isSubagent = true;
+      } else {
+        s.isSubagent = false;
+        delete s.parentSessionId;
+        delete s.parentTitle;
+        delete s.parentEngine;
+        if (s.inboundCollabHint?.isSubagent) {
+          s.inboundCollabHint = { ...s.inboundCollabHint, isSubagent: false };
+        }
       }
     }
     return collabCtx;
@@ -417,8 +423,12 @@ export function createSnapshotStore({
         if (curSourceSize === 0 && prev.sourceSize > 0 && !s.sourceSize) {
           s.sourceSize = prev.sourceSize;
         }
-        if (!s.isSubagent && prev.isSubagent) {
+        const isLazyStub = !s._subagentAuthoritative && isFallbackSessionTitle(s.title) && !s.preview;
+        if (!s.isSubagent && prev.isSubagent && isLazyStub && !s._nativeTopLevel) {
           s.isSubagent = true;
+          if (!s.parentSessionId && prev.parentSessionId) {
+            s.parentSessionId = prev.parentSessionId;
+          }
         }
       }
       const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
@@ -443,6 +453,7 @@ export function createSnapshotStore({
           String(s.projectKey || "") !== String(prev.projectKey || "") ||
           String(s.cwd || "") !== String(prev.cwd || "") ||
           Boolean(s.isSubagent) !== Boolean(prev.isSubagent) ||
+          String(s.parentSessionId || "") !== String(prev.parentSessionId || "") ||
           Number(s.collabSummary?.runningSubagentCount || 0) !== Number(prev.runningSubagentCount || 0)
         ) {
           changedItems.push(s);

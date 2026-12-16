@@ -507,7 +507,25 @@ export function paginateSessionsIndex(
   }
 
   const qLower = String(q || "").trim().toLowerCase();
-  const topLevelOrSearch = qLower ? annotated : annotated.filter((s) => !s.isSubagent);
+  const annotatedById = new Map();
+  for (const s of annotated) {
+    if (s?.id && !annotatedById.has(s.id)) annotatedById.set(s.id, s);
+  }
+  const isFoldedSubagent = (session) => {
+    if (!session?.isSubagent || session._nativeTopLevel) return false;
+    const seen = new Set([session.id]);
+    let cur = session;
+    while (cur && cur.isSubagent && !cur._nativeTopLevel) {
+      const pid = String(cur.parentSessionId || "").trim();
+      if (!pid || seen.has(pid)) return false;
+      const parent = annotatedById.get(pid);
+      if (!parent) return false;
+      seen.add(pid);
+      cur = parent;
+    }
+    return Boolean(cur && !cur.isSubagent);
+  };
+  const topLevelOrSearch = qLower ? annotated : annotated.filter((s) => !isFoldedSubagent(s));
   const baseList = runningOnly
     ? topLevelOrSearch.filter((s) => s.status === "running" || s.status === "waiting")
     : topLevelOrSearch;

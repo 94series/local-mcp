@@ -219,6 +219,7 @@ function sqliteFileSig(dbPath) {
 
 const antigravityEntriesCache = new Map();
 const antigravityWorkspaceMapCache = new Map();
+const antigravityNativeMetaCache = new Map();
 const zcodeProjectIndexCache = new Map();
 
 function readAntigravityProjectEntries(homeDir) {
@@ -290,6 +291,86 @@ export function readAntigravityWorkspaceMap(homeDir = os.homedir()) {
   }
   if (antigravityWorkspaceMapCache.size > 12) antigravityWorkspaceMapCache.clear();
   antigravityWorkspaceMapCache.set(dbPath, { sig, map });
+  return map;
+}
+
+/**
+ * Read native Antigravity sidebar metadata (title, parentConversationId, nestingDepth, killed, workspaces)
+ * from ~/.gemini/antigravity/conversation_summaries.db.
+ */
+export function readAntigravityNativeMetaMap(homeDir = os.homedir()) {
+  const dbPath = path.join(homeDir, ".gemini", "antigravity", "conversation_summaries.db");
+  if (!existsSync(dbPath)) return new Map();
+  const sqlite = getSqliteSync();
+  if (!sqlite?.DatabaseSync) return new Map();
+  const sig = sqliteFileSig(dbPath);
+  const hit = antigravityNativeMetaCache.get(dbPath);
+  if (hit && hit.sig === sig) return hit.map;
+
+  const map = new Map();
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const cols = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map((c) => c.name));
+    if (!cols.has("conversation_id")) return map;
+    const selectCols = [
+      "conversation_id",
+      cols.has("title") ? "title" : "'' AS title",
+      cols.has("preview") ? "preview" : "'' AS preview",
+      cols.has("workspace_uris") ? "workspace_uris" : "'' AS workspace_uris",
+      cols.has("parent_conversation_id") ? "parent_conversation_id" : "'' AS parent_conversation_id",
+      cols.has("nesting_depth") ? "nesting_depth" : "0 AS nesting_depth",
+      cols.has("killed") ? "killed" : "0 AS killed",
+      cols.has("status") ? "status" : "'' AS status",
+      cols.has("last_modified_time") ? "last_modified_time" : "'' AS last_modified_time",
+      cols.has("step_count") ? "step_count" : "0 AS step_count",
+    ];
+    const rows = db.prepare(`SELECT ${selectCols.join(", ")} FROM conversation_summaries`).all();
+    for (const row of rows) {
+      const cid = String(row.conversation_id || "").trim();
+      if (!cid) continue;
+      let uris = [];
+      try {
+        uris = JSON.parse(String(row.workspace_uris || "[]"));
+      } catch {}
+      if (!Array.isArray(uris)) uris = [];
+      let cwd = "";
+      for (const uri of uris) {
+        const fsPath = decodeFileUriToPath(uri);
+        if (fsPath) {
+          cwd = resolveExistingDirectory(fsPath) || fsPath;
+          if (cwd) break;
+        }
+      }
+      const parentConversationId = String(row.parent_conversation_id || "").trim();
+      const nestingDepth = Number(row.nesting_depth) || 0;
+      const isNativeSubagent = Boolean(parentConversationId || nestingDepth > 0);
+      map.set(cid, {
+        conversationId: cid,
+        title: String(row.title || "").trim(),
+        preview: String(row.preview || "").trim(),
+        cwd,
+        projectName: cwd ? path.basename(cwd) : "",
+        workspaceUris: uris.map((u) => String(u)),
+        parentConversationId,
+        nestingDepth,
+        killed: Boolean(Number(row.killed) || 0),
+        status: String(row.status || "").trim(),
+        updatedAtMs: Date.parse(String(row.last_modified_time || "")) || 0,
+        stepCount: Number(row.step_count) || 0,
+        isNativeSubagent,
+        isNativeTopLevel: !isNativeSubagent,
+      });
+    }
+    if (antigravityNativeMetaCache.size > 12) antigravityNativeMetaCache.clear();
+    antigravityNativeMetaCache.set(dbPath, { sig, map });
+  } catch {
+    // Ignore transient lock or missing schema.
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
   return map;
 }
 

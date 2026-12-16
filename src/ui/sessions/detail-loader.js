@@ -292,13 +292,16 @@ export function createDetailLoader({
         merged.collabSummary = mergeCollabSummaries(hubCollab, merged.collabSummary);
       }
       const parentInfo = snap.collabCtx?.subagentParentByChild?.get(cleanId) || null;
-      if (parentInfo) {
+      if (parentInfo && !merged._nativeTopLevel) {
         merged.isSubagent = true;
         merged.parentSessionId = parentInfo.parentId;
         merged.parentTitle = parentInfo.parentTitle;
         merged.parentEngine = parentInfo.parentEngine;
-      } else if (merged.inboundCollabHint?.isSubagent) {
-        merged.isSubagent = true;
+      } else {
+        merged.isSubagent = false;
+        delete merged.parentSessionId;
+        delete merged.parentTitle;
+        delete merged.parentEngine;
       }
       const curVer = buildDetailVersion(merged, dbRow.totalTurns || 0, fp.mtimeMs, fp.size);
       if (version && !before && version === curVer) {
@@ -426,13 +429,16 @@ export function createDetailLoader({
       if (existing) existing.collabSummary = merged.collabSummary;
     }
     const parentInfo = snap.collabCtx?.subagentParentByChild?.get(cleanId) || null;
-    if (parentInfo) {
+    if (parentInfo && !merged._nativeTopLevel) {
       merged.isSubagent = true;
       merged.parentSessionId = parentInfo.parentId;
       merged.parentTitle = parentInfo.parentTitle;
       merged.parentEngine = parentInfo.parentEngine;
-    } else if (merged.inboundCollabHint?.isSubagent) {
-      merged.isSubagent = true;
+    } else {
+      merged.isSubagent = false;
+      delete merged.parentSessionId;
+      delete merged.parentTitle;
+      delete merged.parentEngine;
     }
 
     if (isPartialTail) {
