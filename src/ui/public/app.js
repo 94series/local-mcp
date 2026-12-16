@@ -267,6 +267,12 @@ const ICONS = {
   fileCode: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="m10 13-2 2 2 2"></path><path d="m14 17 2-2-2-2"></path></svg>`,
   fileVideo: `<svg width="14" height="14" ${ICON_ATTR}><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M7 3v18"></path><path d="M3 7.5h4"></path><path d="M3 12h18"></path><path d="M3 16.5h4"></path><path d="M17 3v18"></path><path d="M17 7.5h4"></path><path d="M17 16.5h4"></path></svg>`,
   fileAudio: `<svg width="14" height="14" ${ICON_ATTR}><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>`,
+  pin: `<svg width="13" height="13" ${ICON_ATTR}><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`,
+  pinOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M12 17v5"></path><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"></path><path d="m2 2 20 20"></path><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"></path></svg>`,
+  archive: `<svg width="13" height="13" ${ICON_ATTR}><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path><path d="M10 12h4"></path></svg>`,
+  archiveRestore: `<svg width="13" height="13" ${ICON_ATTR}><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h2"></path><path d="M20 8v11a2 2 0 0 1-2 2h-2"></path><path d="m9 15 3-3 3 3"></path><path d="M12 12v9"></path></svg>`,
+  link: `<svg width="13" height="13" ${ICON_ATTR}><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>`,
+  hash: `<svg width="13" height="13" ${ICON_ATTR}><line x1="4" x2="20" y1="9" y2="9"></line><line x1="4" x2="20" y1="15" y2="15"></line><line x1="10" x2="8" y1="3" y2="21"></line><line x1="16" x2="14" y1="3" y2="21"></line></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -758,6 +764,10 @@ const state = {
   editingSessionScope: "",
   editingSessionDraft: "",
   renamingSession: false,
+  sessionMenuId: "",
+  sessionMenuCopyOpen: false,
+  sessionMenuAnchorRect: null,
+  showArchived: false,
   engineFilters: [],
   projectFilters: [],
   engineFilter: "all",
@@ -6747,7 +6757,7 @@ function scheduleColdDeepLinkRetry(targetId) {
 let listFreezeFlushTimer = null;
 
 function isLeftListAutoFrozen() {
-  if (state.editingSessionId || state.renamingSession) return true;
+  if (state.editingSessionId || state.renamingSession || state.sessionMenuId) return true;
   if (state.openCombo === "engine" || state.openCombo === "project") return true;
   if (state.listPointerDown || state.listTouchActive || state.listHovering) return true;
   const now = Date.now();
@@ -11156,15 +11166,25 @@ function matchSessionProjectFilter(s, pf) {
   return sKey === pfNorm || sPath === pfNorm || sCwd === pfNorm || sProj === pfNorm;
 }
 
-function getFilteredSessions({ includeHidden = false } = {}) {
+function getArchivedSessionsCount() {
+  let count = 0;
+  for (const s of state.sessions) {
+    if (s && s.archived) count += 1;
+  }
+  return count;
+}
+
+function getFilteredSessions({ includeHidden = false, archivedMode = "" } = {}) {
   const qRaw = state.searchQuery.trim().toLowerCase();
   const qTokens = qRaw ? qRaw.split(/\s+/).filter(Boolean) : [];
   const engSet = isAllEnginesSelected() ? null : new Set(state.engineFilters);
   const projList = isAllProjectsSelected() ? null : state.projectFilters;
+  const wantArchived = archivedMode ? archivedMode === "archived" : Boolean(state.showArchived);
 
-  return state.sessions.filter((s) => {
+  const matched = state.sessions.filter((s) => {
     if (!includeHidden && state.hiddenSessionIds.has(s.id)) return false;
-    if (state.runningOnly && s.status !== "running") return false;
+    if (Boolean(s.archived) !== wantArchived) return false;
+    if (!wantArchived && state.runningOnly && s.status !== "running") return false;
     if (engSet && !engSet.has(s.engine)) return false;
     if (projList && !projList.some((pf) => matchSessionProjectFilter(s, pf))) return false;
     if (qTokens.length === 0) return true;
@@ -11172,6 +11192,22 @@ function getFilteredSessions({ includeHidden = false } = {}) {
     const hay = `${s.title || ""}\n${s.cwd || ""}\n${s.projectName || ""}\n${s.worktreeName || ""}\n${s.preview || ""}\n${s.engine || ""}\n${s.matchSnippet || ""}`.toLowerCase();
     return qTokens.every((t) => hay.includes(t));
   });
+
+  if (wantArchived) {
+    matched.sort((a, b) => (Number(b.archivedAt) || Number(b.updatedAt) || 0) - (Number(a.archivedAt) || Number(a.updatedAt) || 0));
+  } else if (matched.some((s) => s.pinned)) {
+    matched.sort((a, b) => {
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      if (pa && pb) {
+        const diff = (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0);
+        if (diff !== 0) return diff;
+      }
+      return 0;
+    });
+  }
+  return matched;
 }
 
 function getEngineCounts() {
@@ -11961,14 +11997,17 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
     collabTarget && s.status === "running"
       ? `${roomCopy().dispatchedPrefix || "▽ Dispatched to"} ${collabTarget}`
       : previewText;
+  const menuOpen = state.sessionMenuId === s.id;
+  const isPinned = Boolean(s.pinned);
   return `
-    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
+    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? " is-pinned" : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
       <div class="list-card-shell">
         <span class="session-avatar" aria-hidden="true">${esc(engineShort)}</span>
         <div class="list-card-main">
           <div class="session-item-top">
             <span class="session-engine-wrap">
               ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
+              ${isPinned ? `<span class="session-pin-badge" title="${esc(UI_COPY.session.pinnedSection || "Pinned")}" aria-hidden="true">${ICONS.pin}</span>` : ""}
               <span class="session-engine">${esc(engineLabel(s.engine))}</span>
               ${hostBadge}
               ${wtBadge}
@@ -11976,7 +12015,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
             <span class="session-item-top-right">
               ${
                 !state.batchMode && !isEditing
-                  ? `<button type="button" class="session-inline-action-btn" data-action="start-rename-session" data-scope="sidebar" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.rename)}" aria-label="${esc(UI_COPY.session.rename)}">${ICONS.fileEdit}</button>`
+                  ? `<button type="button" class="session-inline-action-btn${menuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.moreActions || "More actions")}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">${ICONS.moreHorizontal}</button>`
                   : ""
               }
               <span class="status-pill ${stClass}">
@@ -12135,6 +12174,29 @@ function renderSessionListMarkup() {
     `;
   }
 
+  const archivedCount = getArchivedSessionsCount();
+  if (state.showArchived) {
+    const archivedItems = getFilteredSessions({ archivedMode: "archived" });
+    const headerLabel = (UI_COPY.session.archivedHeader || "Archived ({n})").replace("{n}", String(archivedItems.length));
+    const headerBar = `
+      <div class="session-archived-bar">
+        <span class="session-archived-bar-title">${ICONS.archive}<span>${esc(headerLabel)}</span></span>
+        <button type="button" class="btn btn-ghost btn-compact session-archived-back-btn" data-action="toggle-archived-view">${esc(UI_COPY.session.archivedBack || "Back")}</button>
+      </div>
+    `;
+    if (archivedItems.length === 0) {
+      return `${headerBar}<div class="empty-state"><div class="empty-title">${esc(UI_COPY.session.archivedEmpty || "No archived sessions")}</div></div>`;
+    }
+    return headerBar + archivedItems.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("");
+  }
+
+  const archivedToggleHtml =
+    archivedCount > 0
+      ? `<button type="button" class="session-archived-toggle-btn" data-action="toggle-archived-view">${ICONS.archive}<span>${esc(
+          (UI_COPY.session.archivedToggle || "Archived ({n})").replace("{n}", String(archivedCount))
+        )}</span></button>`
+      : "";
+
   const useProjectSections =
     state.sessionView === "projects" &&
     isAllProjectsSelected() &&
@@ -12144,26 +12206,48 @@ function renderSessionListMarkup() {
 
   if (useProjectSections) {
     const filtered = getFilteredSessions();
+    const pinnedItems = filtered.filter((s) => s.pinned);
+    const pinnedIdSet = new Set(pinnedItems.map((s) => s.id));
     const byGroup = new Map();
     for (const s of filtered) {
+      if (pinnedIdSet.has(s.id)) continue;
       const k = s.projectKey || "__ungrouped__";
       if (!byGroup.has(k)) byGroup.set(k, []);
       byGroup.get(k).push(s);
     }
 
-    const hasSubFilter = !isAllEnginesSelected() || state.runningOnly || state.hiddenSessionIds.size > 0;
+    const hasSubFilter =
+      !isAllEnginesSelected() || state.runningOnly || state.hiddenSessionIds.size > 0 || archivedCount > 0 || pinnedItems.length > 0;
     const filteredGroups = state.stats.projectGroups.filter((g) => {
       if (g.totalCount <= 0) return false;
       if (hasSubFilter) return (byGroup.get(g.key) || []).length > 0;
       return true;
     });
-    if (filteredGroups.length === 0) {
+    if (filteredGroups.length === 0 && pinnedItems.length === 0) {
       return `
         <div class="empty-state">
           <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
         </div>
+        ${archivedToggleHtml}
       `;
     }
+    const pinnedSectionHtml =
+      pinnedItems.length > 0
+        ? `
+          <section class="project-section is-open is-pinned-section" data-project-section-key="__pinned__">
+            <div class="project-section-head">
+              <div class="project-section-toggle is-static">
+                <span class="project-section-pin">${ICONS.pin}</span>
+                <span class="project-section-name">${esc(UI_COPY.session.pinnedSection || "Pinned")}</span>
+                <span class="project-section-count">${pinnedItems.length}</span>
+              </div>
+            </div>
+            <div class="project-section-body">
+              ${pinnedItems.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("")}
+            </div>
+          </section>
+        `
+        : "";
     const allGroups = anchorOrderedProjectGroups(filteredGroups);
     const groupLimit = Math.max(20, Number(state.visibleProjectGroupLimit || 20));
     const groups = allGroups.slice(0, groupLimit);
@@ -12235,18 +12319,19 @@ function renderSessionListMarkup() {
       })
       .join("");
     const finalProjHtml = sentinelNeeded
-      ? `${groupHtml}<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
-      : groupHtml;
+      ? `${pinnedSectionHtml}${groupHtml}<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>${archivedToggleHtml}`
+      : `${pinnedSectionHtml}${groupHtml}${archivedToggleHtml}`;
     return roomsHtml + finalProjHtml;
   }
 
   const filtered = getFilteredSessions();
   if (filtered.length === 0) {
-    if (roomsHtml) return roomsHtml;
+    if (roomsHtml) return roomsHtml + archivedToggleHtml;
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
       </div>
+      ${archivedToggleHtml}
     `;
   }
 
@@ -12271,7 +12356,7 @@ function renderSessionListMarkup() {
       ? `<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
       : "";
 
-  return roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn;
+  return roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn + archivedToggleHtml;
 }
 
 function renderProcessGroupMarkup(detailId, group, idx) {
@@ -19564,6 +19649,13 @@ document.addEventListener("click", async (e) => {
       mobileHistory.scheduleSync();
     }
   }
+  if (
+    state.sessionMenuId &&
+    !clickTarget?.closest("#session-action-menu-portal") &&
+    !clickTarget?.closest('[data-action="toggle-session-menu"]')
+  ) {
+    closeSessionActionMenu();
+  }
   const previewImgEl =
     !clickTarget?.closest("[data-action], a") &&
     clickTarget?.closest?.("img.md-img, img.composer-att-thumb, img.turn-user-att-thumb, .wb-image-checker img");
@@ -21866,6 +21958,66 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "toggle-session-menu") {
+    const id = actionEl.dataset.id || "";
+    if (!id) return;
+    if (state.sessionMenuId === id) {
+      closeSessionActionMenu();
+    } else {
+      openSessionActionMenu(id, actionEl);
+    }
+    return;
+  }
+
+  if (action === "toggle-session-menu-copy") {
+    state.sessionMenuCopyOpen = !state.sessionMenuCopyOpen;
+    syncSessionActionMenuPortal();
+    return;
+  }
+
+  if (action === "session-menu-rename") {
+    const id = actionEl.dataset.id || state.sessionMenuId || "";
+    closeSessionActionMenu({ skipPatch: true });
+    if (id) startRenameSession(id, "sidebar");
+    return;
+  }
+
+  if (action === "session-menu-pin") {
+    const id = actionEl.dataset.id || state.sessionMenuId || "";
+    closeSessionActionMenu({ skipPatch: true });
+    if (id) await togglePinSession(id);
+    return;
+  }
+
+  if (action === "session-menu-stop") {
+    const id = actionEl.dataset.id || state.sessionMenuId || "";
+    closeSessionActionMenu();
+    if (id) await stopSessionById(id);
+    return;
+  }
+
+  if (action === "session-menu-copy") {
+    const id = actionEl.dataset.id || state.sessionMenuId || "";
+    const kind = actionEl.dataset.copyKind || "title";
+    closeSessionActionMenu();
+    if (id) await copySessionField(id, kind);
+    return;
+  }
+
+  if (action === "session-menu-archive") {
+    const id = actionEl.dataset.id || state.sessionMenuId || "";
+    closeSessionActionMenu({ skipPatch: true });
+    if (id) await toggleArchiveSession(id);
+    return;
+  }
+
+  if (action === "toggle-archived-view") {
+    closeSessionActionMenu({ skipPatch: true });
+    state.showArchived = !state.showArchived;
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
   if (action === "noop-rename-box") {
     return;
   }
@@ -21889,16 +22041,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "copy-session-title") {
     const id = actionEl.dataset.id || "";
-    const target =
-      (state.activeDetail && state.activeDetail.id === id ? state.activeDetail : null) ||
-      state.sessions.find((s) => s.id === id);
-    const text = String(target?.title || UI_COPY.session.untitled);
-    try {
-      await navigator.clipboard.writeText(text);
-      pushToast(UI_COPY.session.titleCopied);
-    } catch {
-      pushToast(text);
-    }
+    await copySessionField(id, "title");
     return;
   }
 
@@ -24192,7 +24335,341 @@ function rerenderRenameRegion(scope) {
     render();
     return;
   }
-  patchSessionListOnly();
+  patchSessionListOnly({ force: true });
+}
+
+function buildSessionShareUrls(session) {
+  const deviceId = String(state.activeDeviceId || state.deviceId || "").trim();
+  const engine = String(session?.engine || "").trim();
+  const sid = String(session?.sessionId || session?.id || "").trim();
+  const routePath = buildRemoteChatRoutePath({ deviceId, engine, sessionId: sid });
+  let webUrl = routePath;
+  try {
+    webUrl = new URL(routePath, window.location.origin).toString();
+  } catch {}
+  const deepLink = buildOpenInAppDeepLink(webUrl);
+  return { webUrl, deepLink };
+}
+
+async function copyTextWithFallback(text, successMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    pushToast(successMsg);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      pushToast(successMsg);
+      return true;
+    } catch {
+      pushToast(text);
+      return false;
+    }
+  }
+}
+
+async function copySessionField(id, kind = "title") {
+  const target = findSessionTitleTarget(id);
+  if (!target) return;
+  if (kind === "id") {
+    const sid = String(target.id || target.sessionId || "");
+    await copyTextWithFallback(sid, UI_COPY.session.sessionIdCopied || "Session ID copied");
+    return;
+  }
+  if (kind === "web" || kind === "deeplink") {
+    const { webUrl, deepLink } = buildSessionShareUrls(target);
+    if (kind === "deeplink") {
+      await copyTextWithFallback(deepLink, UI_COPY.session.deepLinkCopied || "Deep link copied");
+    } else {
+      await copyTextWithFallback(webUrl, UI_COPY.session.webLinkCopied || "Web link copied");
+    }
+    return;
+  }
+  const text = String(target.title || UI_COPY.session.untitled);
+  await copyTextWithFallback(text, UI_COPY.session.titleCopied || "Title copied");
+}
+
+function closeSessionActionMenu({ skipPatch = false } = {}) {
+  if (!state.sessionMenuId) return;
+  state.sessionMenuId = "";
+  state.sessionMenuCopyOpen = false;
+  state.sessionMenuAnchorRect = null;
+  document.getElementById("session-action-menu-portal")?.remove();
+  if (!skipPatch) {
+    for (const btn of document.querySelectorAll('.session-inline-action-btn.is-open')) {
+      btn.classList.remove("is-open");
+      btn.setAttribute("aria-expanded", "false");
+    }
+    for (const item of document.querySelectorAll('.session-item.is-menu-open')) {
+      item.classList.remove("is-menu-open");
+    }
+  }
+}
+
+function openSessionActionMenu(id, anchorEl) {
+  const target = findSessionTitleTarget(id);
+  if (!target) return;
+  hideTitleTooltip();
+  closeSessionActionMenu({ skipPatch: true });
+  state.sessionMenuId = id;
+  state.sessionMenuCopyOpen = false;
+  if (anchorEl instanceof Element) {
+    const r = anchorEl.getBoundingClientRect();
+    state.sessionMenuAnchorRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+    anchorEl.classList.add("is-open");
+    anchorEl.setAttribute("aria-expanded", "true");
+    anchorEl.closest(".session-item")?.classList.add("is-menu-open");
+  }
+  syncSessionActionMenuPortal();
+}
+
+function syncSessionActionMenuPortal() {
+  const id = state.sessionMenuId;
+  const target = id ? findSessionTitleTarget(id) : null;
+  if (!id || !target) {
+    closeSessionActionMenu();
+    return;
+  }
+  let portal = document.getElementById("session-action-menu-portal");
+  if (!portal) {
+    portal = document.createElement("div");
+    portal.id = "session-action-menu-portal";
+    portal.className = "session-action-menu-portal";
+    document.body.appendChild(portal);
+  }
+  const isPinned = Boolean(target.pinned);
+  const isArchived = Boolean(target.archived);
+  const isRunning = target.status === "running";
+  const copyOpen = Boolean(state.sessionMenuCopyOpen);
+  portal.innerHTML = `
+    <div class="session-action-menu" role="menu" data-session-menu-id="${esc(id)}">
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-rename" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${ICONS.fileEdit}</span>
+        <span class="session-action-menu-label">${esc(UI_COPY.session.rename || "Rename")}</span>
+      </button>
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-pin" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${isPinned ? ICONS.pinOff : ICONS.pin}</span>
+        <span class="session-action-menu-label">${esc(isPinned ? UI_COPY.session.unpin || "Unpin" : UI_COPY.session.pin || "Pin")}</span>
+      </button>
+      ${
+        isRunning
+          ? `<button type="button" class="session-action-menu-item is-danger" role="menuitem" data-action="session-menu-stop" data-id="${esc(id)}">
+              <span class="session-action-menu-ico">${ICONS.stop}</span>
+              <span class="session-action-menu-label">${esc(UI_COPY.session.stop || "Stop")}</span>
+            </button>`
+          : ""
+      }
+      <div class="session-action-menu-sep" role="separator"></div>
+      <button type="button" class="session-action-menu-item is-expandable${copyOpen ? " is-expanded" : ""}" role="menuitem" aria-expanded="${copyOpen ? "true" : "false"}" data-action="toggle-session-menu-copy" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${ICONS.copy}</span>
+        <span class="session-action-menu-label">${esc(UI_COPY.session.copyMenu || "Copy")}</span>
+        <span class="session-action-menu-chev">${copyOpen ? ICONS.chevronDown : ICONS.chevronRight}</span>
+      </button>
+      ${
+        copyOpen
+          ? `<div class="session-action-menu-sub">
+              <button type="button" class="session-action-menu-item is-sub" role="menuitem" data-action="session-menu-copy" data-copy-kind="title" data-id="${esc(id)}">
+                <span class="session-action-menu-ico">${ICONS.fileText}</span>
+                <span class="session-action-menu-label">${esc(UI_COPY.session.copyTitle || "Copy title")}</span>
+              </button>
+              <button type="button" class="session-action-menu-item is-sub" role="menuitem" data-action="session-menu-copy" data-copy-kind="id" data-id="${esc(id)}">
+                <span class="session-action-menu-ico">${ICONS.hash}</span>
+                <span class="session-action-menu-label">${esc(UI_COPY.session.copySessionId || "Copy session ID")}</span>
+              </button>
+              <button type="button" class="session-action-menu-item is-sub" role="menuitem" data-action="session-menu-copy" data-copy-kind="web" data-id="${esc(id)}">
+                <span class="session-action-menu-ico">${ICONS.link}</span>
+                <span class="session-action-menu-label">${esc(UI_COPY.session.copyWebLink || "Copy web link")}</span>
+              </button>
+              <button type="button" class="session-action-menu-item is-sub" role="menuitem" data-action="session-menu-copy" data-copy-kind="deeplink" data-id="${esc(id)}">
+                <span class="session-action-menu-ico">${ICONS.smartphone}</span>
+                <span class="session-action-menu-label">${esc(UI_COPY.session.copyDeepLink || "Copy deep link")}</span>
+              </button>
+            </div>`
+          : ""
+      }
+      <div class="session-action-menu-sep" role="separator"></div>
+      <button type="button" class="session-action-menu-item" role="menuitem" data-action="session-menu-archive" data-id="${esc(id)}">
+        <span class="session-action-menu-ico">${isArchived ? ICONS.archiveRestore : ICONS.archive}</span>
+        <span class="session-action-menu-label">${esc(isArchived ? UI_COPY.session.unarchive || "Unarchive" : UI_COPY.session.archive || "Archive")}</span>
+      </button>
+    </div>
+  `;
+  const menuEl = portal.querySelector(".session-action-menu");
+  if (!menuEl) return;
+  const pad = 8;
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const anchor = state.sessionMenuAnchorRect || { left: 16, right: 200, top: 64, bottom: 88 };
+  const rect = menuEl.getBoundingClientRect();
+  let left = anchor.right - rect.width;
+  if (left < pad) left = Math.min(vw - rect.width - pad, Math.max(pad, anchor.left));
+  if (left + rect.width > vw - pad) left = Math.max(pad, vw - rect.width - pad);
+  let top = anchor.bottom + 4;
+  if (top + rect.height > vh - pad) {
+    const flipped = anchor.top - rect.height - 4;
+    top = flipped >= pad ? flipped : Math.max(pad, vh - rect.height - pad);
+  }
+  menuEl.style.left = `${Math.round(left)}px`;
+  menuEl.style.top = `${Math.round(top)}px`;
+}
+
+async function togglePinSession(id) {
+  const target = findSessionTitleTarget(id);
+  if (!target) return;
+  const nextPinned = !Boolean(target.pinned);
+  const nowTs = Date.now();
+  const applyLocal = (obj, pinned, pinnedAt, archived) => {
+    if (!obj) return;
+    if (pinned) {
+      obj.pinned = true;
+      obj.pinnedAt = pinnedAt;
+      if (archived === false) {
+        delete obj.archived;
+        delete obj.archivedAt;
+      }
+    } else {
+      delete obj.pinned;
+      delete obj.pinnedAt;
+    }
+  };
+  const prevPinned = Boolean(target.pinned);
+  const prevPinnedAt = target.pinnedAt || 0;
+  const prevArchived = Boolean(target.archived);
+  const prevArchivedAt = target.archivedAt || 0;
+
+  for (const s of state.sessions) {
+    if (s.id === id) applyLocal(s, nextPinned, nowTs, nextPinned ? false : undefined);
+  }
+  if (state.activeDetail && state.activeDetail.id === id) {
+    applyLocal(state.activeDetail, nextPinned, nowTs, nextPinned ? false : undefined);
+  }
+  patchSessionListOnly({ force: true });
+
+  try {
+    const res = await apiFetch("/api/ui/sessions/pin", {
+      method: "POST",
+      body: JSON.stringify({ id, pinned: nextPinned }),
+    });
+    if (!res.ok) {
+      throw new Error(res.data?.error || UI_COPY.session.pinFailed || "Failed to update pin");
+    }
+    const payload = res.data || {};
+    for (const s of state.sessions) {
+      if (s.id === id) applyLocal(s, Boolean(payload.pinned), Number(payload.pinnedAt) || nowTs, Boolean(payload.archived));
+    }
+    if (state.activeDetail && state.activeDetail.id === id) {
+      applyLocal(state.activeDetail, Boolean(payload.pinned), Number(payload.pinnedAt) || nowTs, Boolean(payload.archived));
+    }
+    patchSessionListOnly({ force: true });
+    pushToast(payload.pinned ? UI_COPY.session.pinnedToast || "Pinned" : UI_COPY.session.unpinnedToast || "Unpinned");
+  } catch (err) {
+    for (const s of state.sessions) {
+      if (s.id === id) {
+        applyLocal(s, prevPinned, prevPinnedAt);
+        if (prevArchived) {
+          s.archived = true;
+          s.archivedAt = prevArchivedAt;
+        }
+      }
+    }
+    patchSessionListOnly({ force: true });
+    pushToast(`${UI_COPY.session.pinFailed || "Pin failed"}: ${err?.message || String(err)}`, true);
+  }
+}
+
+async function toggleArchiveSession(id) {
+  const target = findSessionTitleTarget(id);
+  if (!target) return;
+  const nextArchived = !Boolean(target.archived);
+  const nowTs = Date.now();
+  const prevArchived = Boolean(target.archived);
+  const prevArchivedAt = target.archivedAt || 0;
+  const prevPinned = Boolean(target.pinned);
+  const prevPinnedAt = target.pinnedAt || 0;
+
+  const applyLocal = (obj, archived, archivedAt, pinned) => {
+    if (!obj) return;
+    if (archived) {
+      obj.archived = true;
+      obj.archivedAt = archivedAt;
+      if (pinned === false) {
+        delete obj.pinned;
+        delete obj.pinnedAt;
+      }
+    } else {
+      delete obj.archived;
+      delete obj.archivedAt;
+    }
+  };
+
+  for (const s of state.sessions) {
+    if (s.id === id) applyLocal(s, nextArchived, nowTs, nextArchived ? false : undefined);
+  }
+  if (state.activeDetail && state.activeDetail.id === id) {
+    applyLocal(state.activeDetail, nextArchived, nowTs, nextArchived ? false : undefined);
+  }
+  if (state.showArchived && getArchivedSessionsCount() === 0) {
+    state.showArchived = false;
+  }
+  patchSessionListOnly({ force: true });
+
+  try {
+    const res = await apiFetch("/api/ui/sessions/archive", {
+      method: "POST",
+      body: JSON.stringify({ id, archived: nextArchived }),
+    });
+    if (!res.ok) {
+      throw new Error(res.data?.error || UI_COPY.session.archiveFailed || "Failed to update archive");
+    }
+    const payload = res.data || {};
+    for (const s of state.sessions) {
+      if (s.id === id) applyLocal(s, Boolean(payload.archived), Number(payload.archivedAt) || nowTs, Boolean(payload.pinned));
+    }
+    if (state.activeDetail && state.activeDetail.id === id) {
+      applyLocal(state.activeDetail, Boolean(payload.archived), Number(payload.archivedAt) || nowTs, Boolean(payload.pinned));
+    }
+    if (state.showArchived && getArchivedSessionsCount() === 0) {
+      state.showArchived = false;
+    }
+    patchSessionListOnly({ force: true });
+    pushToast(payload.archived ? UI_COPY.session.archivedToast || "Archived" : UI_COPY.session.unarchivedToast || "Unarchived");
+  } catch (err) {
+    for (const s of state.sessions) {
+      if (s.id === id) {
+        applyLocal(s, prevArchived, prevArchivedAt);
+        if (prevPinned) {
+          s.pinned = true;
+          s.pinnedAt = prevPinnedAt;
+        }
+      }
+    }
+    patchSessionListOnly({ force: true });
+    pushToast(`${UI_COPY.session.archiveFailed || "Archive failed"}: ${err?.message || String(err)}`, true);
+  }
+}
+
+async function stopSessionById(id) {
+  if (!id) return;
+  try {
+    const res = await apiFetch("/api/ui/sessions/stop", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    });
+    if (!res.ok) {
+      throw new Error(res.data?.error || UI_COPY.session.stopFailed || "Stop failed");
+    }
+    pushToast(UI_COPY.session.stoppedToast || "Session stopped");
+    void refreshSessionsSlice({ background: true });
+  } catch (err) {
+    pushToast(`${UI_COPY.session.stopFailed || "Stop failed"}: ${err?.message || String(err)}`, true);
+  }
 }
 
 function startRenameSession(id, scope = "sidebar") {
@@ -24353,6 +24830,11 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.sessionMenuId) {
+    e.preventDefault();
+    closeSessionActionMenu();
+    return;
+  }
   const el = e.target;
   if (el instanceof HTMLInputElement && (el.id === "session-rename-input" || el.id === "detail-rename-input")) {
     if (e.isComposing) return;
@@ -24365,6 +24847,20 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
+
+window.addEventListener("resize", () => {
+  if (state.sessionMenuId) closeSessionActionMenu();
+});
+document.addEventListener(
+  "scroll",
+  (e) => {
+    if (!state.sessionMenuId) return;
+    const t = e.target;
+    if (t instanceof Element && t.closest("#session-action-menu-portal")) return;
+    closeSessionActionMenu();
+  },
+  true
+);
 
 function bindInstantTooltips() {
   if (typeof window === "undefined" || window.__lmcpTooltipBound) return;

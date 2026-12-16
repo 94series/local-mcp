@@ -3488,6 +3488,30 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/ui/sessions/pin") {
+      try {
+        const body = await readJsonBody(req);
+        const result = sessionCtl.setSessionPinned(String(body.id || ""), body.pinned);
+        await audit.record({ tool: "ui_session_pin", ok: true, authKind: "ui-session" });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "置顶操作失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/archive") {
+      try {
+        const body = await readJsonBody(req);
+        const result = sessionCtl.setSessionArchived(String(body.id || ""), body.archived);
+        await audit.record({ tool: "ui_session_archive", ok: true, authKind: "ui-session" });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "归档操作失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/shares") {
       const filterSessionId = String(url.searchParams.get("sessionId") || "").trim();
       const publicOrigin = auth.publicOrigin(req);

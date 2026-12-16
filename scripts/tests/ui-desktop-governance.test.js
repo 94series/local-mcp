@@ -2455,6 +2455,107 @@ test("session controller persists custom session renames and restores original t
   assert.equal(afterClearJson["antigravity:demo-123"], undefined);
 });
 
+test("session controller persists pin and archive states in session-prefs.json with mutual exclusivity", async (t) => {
+  const { createSessionController } = await import("../../src/ui/sessions.js");
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "localmcp-prefs-"));
+  const dbPath = path.join(tmpDir, "ui-cache.sqlite");
+  const cfg = createRuntimeConfig({ cwd: tmpDir, env: { SECRET_KEY: randomUUID() } });
+  const agentHub = createAgentHub({ baseDir: path.join(tmpDir, "tasks"), defaultCwd: tmpDir, providers: new Map() });
+  const ctl1 = createSessionController({ config: cfg, agentHub, homeDir: tmpDir, dbPath });
+  t.after(async () => {
+    ctl1.close();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const pinned = ctl1.setSessionPinned("antigravity:demo-pin", true);
+  assert.equal(pinned.ok, true);
+  assert.equal(pinned.pinned, true);
+  assert.equal(pinned.archived, false);
+  assert.ok(pinned.pinnedAt > 0);
+  const prefsPath = path.join(tmpDir, "session-prefs.json");
+  assert.equal(existsSync(prefsPath), true);
+  let saved = JSON.parse(await readFile(prefsPath, "utf8"));
+  assert.ok(saved.pinned["antigravity:demo-pin"] > 0);
+
+  // Archiving a pinned session clears pin automatically
+  const archived = ctl1.setSessionArchived("antigravity:demo-pin", true);
+  assert.equal(archived.ok, true);
+  assert.equal(archived.archived, true);
+  assert.equal(archived.pinned, false);
+  saved = JSON.parse(await readFile(prefsPath, "utf8"));
+  assert.equal(saved.pinned["antigravity:demo-pin"], undefined);
+  assert.ok(saved.archived["antigravity:demo-pin"] > 0);
+
+  // Pinning an archived session restores it from archive
+  const repinned = ctl1.setSessionPinned("antigravity:demo-pin", true);
+  assert.equal(repinned.pinned, true);
+  assert.equal(repinned.archived, false);
+  saved = JSON.parse(await readFile(prefsPath, "utf8"));
+  assert.ok(saved.pinned["antigravity:demo-pin"] > 0);
+  assert.equal(saved.archived["antigravity:demo-pin"], undefined);
+
+  const unpinned = ctl1.setSessionPinned("antigravity:demo-pin", false);
+  assert.equal(unpinned.pinned, false);
+  saved = JSON.parse(await readFile(prefsPath, "utf8"));
+  assert.equal(saved.pinned["antigravity:demo-pin"], undefined);
+});
+
+test("sidebar session actions menu fixes rename click deadlock and wires pin, stop, copy deep link, and archive", async () => {
+  const { getUiCopy } = await import("../../src/ui/copy.js");
+  const appSrc = await readFile(path.join(root, "src/ui/public/app.js"), "utf8");
+  const apiSrc = await readFile(path.join(root, "src/ui/api.js"), "utf8");
+
+  // Regression guard: sidebar rename must force-patch so hover/editingSessionId freeze never blocks the input
+  const rerenderMatch = appSrc.match(/function rerenderRenameRegion\(scope\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(rerenderMatch, "rerenderRenameRegion should exist");
+  assert.match(
+    rerenderMatch[0],
+    /patchSessionListOnly\(\{\s*force:\s*true\s*\}\)/,
+    "rerenderRenameRegion must call patchSessionListOnly({ force: true })"
+  );
+
+  for (const action of [
+    "toggle-session-menu",
+    "toggle-session-menu-copy",
+    "session-menu-rename",
+    "session-menu-pin",
+    "session-menu-stop",
+    "session-menu-copy",
+    "session-menu-archive",
+    "toggle-archived-view",
+  ]) {
+    assert.ok(appSrc.includes(action), `app.js should wire action ${action}`);
+  }
+  assert.match(appSrc, /buildRemoteChatRoutePath\(/);
+  assert.match(appSrc, /buildOpenInAppDeepLink\(/);
+  assert.match(appSrc, /data-copy-kind="deeplink"/);
+  assert.match(apiSrc, /\/api\/ui\/sessions\/pin/);
+  assert.match(apiSrc, /\/api\/ui\/sessions\/archive/);
+
+  for (const locale of ["zh", "en", "ja"]) {
+    const s = getUiCopy(locale).session;
+    for (const key of [
+      "moreActions",
+      "pin",
+      "unpin",
+      "pinnedSection",
+      "copyMenu",
+      "copySessionId",
+      "copyWebLink",
+      "copyDeepLink",
+      "archive",
+      "unarchive",
+      "archivedToggle",
+      "archivedHeader",
+      "archivedBack",
+      "archivedEmpty",
+    ]) {
+      assert.equal(typeof s[key], "string", `${locale}.session.${key} should be defined`);
+      assert.ok(s[key].length > 0, `${locale}.session.${key} should be non-empty`);
+    }
+  }
+});
+
 test("macOS 3-menu native application menu supports zh/en/ja copy, connection state, and non-darwin null guard", async () => {
   const { buildMacAppMenuKey, buildMacAppMenuTemplate } = await import("../../desktop/mac-menu.cjs");
   const { getUiCopy } = await import("../../src/ui/copy.js");

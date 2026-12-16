@@ -73,6 +73,31 @@ export function createSessionController({
     }
   }
 
+  const sessionPrefsPath = resolvedDbPath ? path.join(path.dirname(resolvedDbPath), "session-prefs.json") : "";
+  const pinnedSessions = new Map();
+  const archivedSessions = new Map();
+  if (sessionPrefsPath && existsSync(sessionPrefsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(sessionPrefsPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (parsed.pinned && typeof parsed.pinned === "object") {
+          for (const [k, v] of Object.entries(parsed.pinned)) {
+            const ts = Number(v) || 0;
+            if (k && ts > 0) pinnedSessions.set(k, ts);
+          }
+        }
+        if (parsed.archived && typeof parsed.archived === "object") {
+          for (const [k, v] of Object.entries(parsed.archived)) {
+            const ts = Number(v) || 0;
+            if (k && ts > 0) archivedSessions.set(k, ts);
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted session prefs file
+    }
+  }
+
   function persistCustomTitles() {
     if (!customTitlesPath) return;
     try {
@@ -84,16 +109,41 @@ export function createSessionController({
     }
   }
 
+  function persistSessionPrefs() {
+    if (!sessionPrefsPath) return;
+    try {
+      mkdirSync(path.dirname(sessionPrefsPath), { recursive: true });
+      const obj = {
+        pinned: Object.fromEntries(pinnedSessions.entries()),
+        archived: Object.fromEntries(archivedSessions.entries()),
+      };
+      writeFileSync(sessionPrefsPath, JSON.stringify(obj, null, 2), "utf8");
+    } catch {
+      // non-fatal persistence error
+    }
+  }
+
   function applyCustomTitle(session) {
     if (!session || !session.id) return session;
     const custom = customTitles.get(session.id);
-    if (!custom) return session;
-    return {
-      ...session,
-      originalTitle: session.originalTitle || session.title || "",
-      title: custom,
-      hasCustomTitle: true,
-    };
+    const pinnedAt = pinnedSessions.get(session.id) || 0;
+    const archivedAt = archivedSessions.get(session.id) || 0;
+    if (!custom && !pinnedAt && !archivedAt) return session;
+    const next = { ...session };
+    if (custom) {
+      next.originalTitle = session.originalTitle || session.title || "";
+      next.title = custom;
+      next.hasCustomTitle = true;
+    }
+    if (pinnedAt > 0) {
+      next.pinned = true;
+      next.pinnedAt = pinnedAt;
+    }
+    if (archivedAt > 0) {
+      next.archived = true;
+      next.archivedAt = archivedAt;
+    }
+    return next;
   }
 
   function renameSession(id, rawTitle) {
@@ -118,6 +168,48 @@ export function createSessionController({
       originalTitle,
       hasCustomTitle: Boolean(cleanTitle),
       cleared: !cleanTitle,
+    };
+  }
+
+  function setSessionPinned(id, rawPinned) {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) throw new Error("Missing session id");
+    const nextPinned = Boolean(rawPinned);
+    if (nextPinned) {
+      pinnedSessions.set(cleanId, Date.now());
+      archivedSessions.delete(cleanId);
+    } else {
+      pinnedSessions.delete(cleanId);
+    }
+    persistSessionPrefs();
+    events.emit("change", { kind: "session-pinned", id: cleanId, pinned: nextPinned });
+    return {
+      ok: true,
+      id: cleanId,
+      pinned: nextPinned,
+      pinnedAt: pinnedSessions.get(cleanId) || 0,
+      archived: archivedSessions.has(cleanId),
+    };
+  }
+
+  function setSessionArchived(id, rawArchived) {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) throw new Error("Missing session id");
+    const nextArchived = Boolean(rawArchived);
+    if (nextArchived) {
+      archivedSessions.set(cleanId, Date.now());
+      pinnedSessions.delete(cleanId);
+    } else {
+      archivedSessions.delete(cleanId);
+    }
+    persistSessionPrefs();
+    events.emit("change", { kind: "session-archived", id: cleanId, archived: nextArchived });
+    return {
+      ok: true,
+      id: cleanId,
+      archived: nextArchived,
+      archivedAt: archivedSessions.get(cleanId) || 0,
+      pinned: pinnedSessions.has(cleanId),
     };
   }
 
@@ -1735,6 +1827,8 @@ export function createSessionController({
     handoffSession,
     sendToSession,
     renameSession,
+    setSessionPinned,
+    setSessionArchived,
     clearQueue,
     stopSession,
     respondToPermission,
