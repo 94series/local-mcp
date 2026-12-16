@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { childEnvironment } from "../core/config.js";
+import { buildSilentCliEnv, childEnvironment } from "../core/config.js";
 
 const execFileAsync = promisify(execFile);
 const PLATFORM = os.platform();
@@ -162,7 +162,7 @@ export function resolveElectronNodeExecPath(
  * Resolve a CLI binary and arguments into a shell-free spawn specification.
  */
 export function resolveCliInvocation(bin, args = [], baseEnv = childEnvironment()) {
-  const env = { ...baseEnv, FORCE_COLOR: "0" };
+  const env = { ...buildSilentCliEnv(baseEnv), FORCE_COLOR: "0" };
   const needsElectronNode = shouldInjectElectronRunAsNode();
   const nodeExec = needsElectronNode ? resolveElectronNodeExecPath() : process.execPath;
   const electronNodeEnv = needsElectronNode ? { ...env, ELECTRON_RUN_AS_NODE: "1" } : env;

@@ -120,10 +120,25 @@ const DEFAULT_SAFE_EXECUTABLES = [
   "tasklist",
 ];
 
+export const SILENT_CLI_ENV_DEFAULTS = Object.freeze({
+  AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+  NO_UPDATE_NOTIFIER: "1",
+});
+
 export function childEnvironment(baseEnv = process.env) {
   const env = { ...(baseEnv || process.env) };
   for (const key of Object.keys(env)) {
     if (/^(SECRET_KEY|LOCAL_CONTROL_PIN|MCP_GUIDE_FILE|DOTENV_CONFIG_PATH|ELECTRON_RUN_AS_NODE|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE)$/i.test(key)) delete env[key];
+  }
+  return env;
+}
+
+export function buildSilentCliEnv(baseEnv = process.env) {
+  const env = childEnvironment(baseEnv);
+  for (const [key, value] of Object.entries(SILENT_CLI_ENV_DEFAULTS)) {
+    if (env[key] === undefined || env[key] === "") {
+      env[key] = value;
+    }
   }
   return env;
 }

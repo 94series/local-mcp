@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { sanitizeSensitiveText } from "../agents/store.js";
 import { discoverOpenCodeLocations } from "../agents/embedded-runtimes.js";
 import { findActiveAntigravityHub, resolveAntigravityDaemonDir } from "../agents/providers/antigravity-transcript.js";
+import { buildSilentCliEnv } from "../core/config.js";
 import { isPlaceholderModelName } from "./copy.js";
 import { listAllCodexRolloutFiles } from "./session-index.js";
 
@@ -2168,6 +2169,7 @@ export async function collectAntigravityQuota({
             encoding: "utf8",
             timeout: Math.max(500, cliBudgetMs),
             windowsHide: true,
+            env: buildSilentCliEnv(env),
           }),
         cliBudgetMs,
         null

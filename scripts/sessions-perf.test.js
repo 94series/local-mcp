@@ -2630,3 +2630,91 @@ test("DSH official account/API, cordis.patch.yml, cc-switch.db (dsh/claude/codex
   assert.equal(codexItem?.activeProvider?.quotaText, "$1.50 / $2");
   assert.equal(codexItem?.activeProvider?.buckets?.[0]?.remainingPercent, 75);
 });
+
+test("Issue #33: agy quota, model catalog, and background CLI invocations inject silent anti-updater env and windowsHide", async (t) => {
+  const { buildSilentCliEnv } = await import("../src/core/config.js");
+  const { resolveCliInvocation } = await import("../src/agents/process-utils.js");
+  const { collectAntigravityQuota } = await import("../src/ui/engine-quota.js");
+  const { getEngineModelCatalog } = await import("../src/agents/model-catalog.js");
+
+  // 1. buildSilentCliEnv injects defaults, preserves explicit user overrides, fills empty strings, and strips secrets
+  const defaultEnv = buildSilentCliEnv({
+    PATH: "/usr/bin",
+    SECRET_KEY: "should-strip",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "",
+  });
+  assert.equal(defaultEnv.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  assert.equal(defaultEnv.NO_UPDATE_NOTIFIER, "1");
+  assert.equal("SECRET_KEY" in defaultEnv, false);
+
+  const overrideEnv = buildSilentCliEnv({
+    AGY_CLI_DISABLE_AUTO_UPDATE: "false",
+    NO_UPDATE_NOTIFIER: "0",
+  });
+  assert.equal(overrideEnv.AGY_CLI_DISABLE_AUTO_UPDATE, "false");
+  assert.equal(overrideEnv.NO_UPDATE_NOTIFIER, "0");
+
+  // 2. resolveCliInvocation propagates silent CLI env defaults for ACP/provider spawns
+  const inv = resolveCliInvocation("agy", ["acp"], { CUSTOM_VAR: "1" });
+  assert.equal(inv.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  assert.equal(inv.env.NO_UPDATE_NOTIFIER, "1");
+  assert.equal(inv.env.FORCE_COLOR, "0");
+  assert.equal(inv.env.CUSTOM_VAR, "1");
+
+  const home = await realpath(await temporary(t));
+  const fakeAgy = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
+  await writeFile(fakeAgy, "", "utf8");
+
+  // 3. collectAntigravityQuota passes AGY_CLI_DISABLE_AUTO_UPDATE=true, NO_UPDATE_NOTIFIER=1, and windowsHide: true
+  const quotaCalls = [];
+  const quotaRes = await collectAntigravityQuota({
+    agProbe: { engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgy },
+    homeDir: home,
+    env: { AGY_BIN: fakeAgy, SECRET_KEY: "top-secret" },
+    timeoutMs: 2000,
+    execFileFn: async (bin, args, opts) => {
+      quotaCalls.push({ bin, args, opts });
+      return {
+        stdout: JSON.stringify({
+          command: {
+            data: {
+              groups: [
+                {
+                  name: "Gemini",
+                  buckets: [{ id: "g5", name: "5h", window: "5h", remaining_fraction: 0.9 }],
+                },
+              ],
+            },
+          },
+        }),
+      };
+    },
+  });
+  assert.equal(quotaRes.quotaStatus, "ok");
+  assert.equal(quotaCalls.length, 1);
+  assert.deepEqual(quotaCalls[0].args, ["usage", "--json"]);
+  assert.equal(quotaCalls[0].opts.windowsHide, true);
+  assert.equal(quotaCalls[0].opts.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  assert.equal(quotaCalls[0].opts.env.NO_UPDATE_NOTIFIER, "1");
+  assert.equal("SECRET_KEY" in quotaCalls[0].opts.env, false);
+
+  // 4. getEngineModelCatalog (agy models) passes AGY_CLI_DISABLE_AUTO_UPDATE=true, NO_UPDATE_NOTIFIER=1, and windowsHide: true
+  const modelCalls = [];
+  await getEngineModelCatalog({
+    homeDir: home,
+    env: { AGY_BIN: fakeAgy, SECRET_KEY: "top-secret" },
+    force: true,
+    findAgyBin: () => fakeAgy,
+    probes: [{ engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgy }],
+    execFileFn: async (bin, args, opts) => {
+      modelCalls.push({ bin, args, opts });
+      return { stdout: "gemini-2.5-pro\n" };
+    },
+  });
+  assert.equal(modelCalls.length, 1);
+  assert.deepEqual(modelCalls[0].args, ["models"]);
+  assert.equal(modelCalls[0].opts.windowsHide, true);
+  assert.equal(modelCalls[0].opts.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  assert.equal(modelCalls[0].opts.env.NO_UPDATE_NOTIFIER, "1");
+  assert.equal("SECRET_KEY" in modelCalls[0].opts.env, false);
+});

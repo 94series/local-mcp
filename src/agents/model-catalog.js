@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { buildSilentCliEnv } from "../core/config.js";
 import { discoverOpenCodeLocations, resolveUserPath } from "./embedded-runtimes.js";
 import { isPidAlive } from "./process-utils.js";
 import { findExecutable } from "./providers/bin-resolve.js";
@@ -996,7 +997,10 @@ function parseAgyModelsText(raw) {
 
 const AGY_MODELS_FAILURE_COOLDOWN_MS = 30_000;
 
-async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000, execFileFn = execFileAsync } = {}) {
+async function fetchAgyModelsCached(
+  agyBin,
+  { force = false, timeoutMs = 6000, env = process.env, execFileFn = execFileAsync } = {}
+) {
   if (!agyBin) return [];
   const now = Date.now();
   const cached = agyModelsCache.get(agyBin);
@@ -1011,6 +1015,7 @@ async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000, e
       encoding: "utf8",
       timeout: timeoutMs,
       windowsHide: true,
+      env: buildSilentCliEnv(env),
     });
     const parsed = parseAgyModelsText(stdout);
     if (parsed.length > 0) {
@@ -1831,7 +1836,7 @@ export async function getEngineModelCatalog({
   });
   const hasHubModels = Array.isArray(hubConfigs?.models) && hubConfigs.models.length > 0;
   if (agyBin && !hasHubModels) {
-    await fetchAgyModelsCached(agyBin, { force, execFileFn });
+    await fetchAgyModelsCached(agyBin, { force, env, execFileFn });
   }
 
   return getEngineModelCatalogSync({ homeDir, env, probes, acpManager, agyBin });

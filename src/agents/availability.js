@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { buildSilentCliEnv } from "../core/config.js";
 import { getAcpInstallHint } from "./acp-registry.js";
 import { resolveEcosystemPlatformRoots } from "./ecosystem-discovery.js";
 import {
@@ -1426,7 +1427,7 @@ export function inspectClaudeAuth({
       timeout: 2500,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env,
+      env: buildSilentCliEnv(env),
     });
     const parsed = JSON.parse(String(out || "").trim());
     result = { loggedIn: Boolean(parsed?.loggedIn), reason: parsed?.loggedIn ? "auth_status" : "not_logged_in" };
