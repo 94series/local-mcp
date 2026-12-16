@@ -293,7 +293,7 @@ test("SSE /api/ui/stream?sessionId=... emits deduplicated session_delta on file 
       bin: process.execPath,
       args: [
         "-e",
-        "console.log(JSON.stringify({text:'First'})); setTimeout(() => { console.log(JSON.stringify({text:'First Second'})); }, 40);",
+        "process.stdout.write(JSON.stringify({text:'First'}) + '\\n'); setTimeout(() => { process.stdout.write(JSON.stringify({text:'First Second'}) + '\\n'); setTimeout(() => process.exit(0), 60); }, 180);",
       ],
       cwd: repo,
       taskId: task.taskId,

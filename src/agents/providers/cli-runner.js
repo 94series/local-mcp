@@ -171,6 +171,7 @@ export function spawnAsyncCli({
     for (const line of lines) {
       if (parseLine) parseLine(line, state, "stdout");
       if (checkAbort()) return;
+      flushLiveFinalMessage();
     }
     if (state.sessionId) {
       const cur = store.getTask(taskId);
