@@ -1458,15 +1458,15 @@ button {
 
 .session-inline-action-btn.is-open {
   color: var(--fg);
-  background: var(--surface-2, rgba(127, 127, 127, 0.16));
-  border-color: var(--accent, #dfb053);
+  background: var(--elevated);
+  border-color: var(--gold);
 }
 
 .session-pin-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent, #dfb053);
+  color: var(--gold);
   flex-shrink: 0;
 }
 
@@ -1478,7 +1478,7 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent, #dfb053);
+  color: var(--gold);
   flex-shrink: 0;
 }
 
@@ -1494,12 +1494,12 @@ button {
   pointer-events: auto;
   min-width: 192px;
   max-width: min(248px, calc(100vw - 16px));
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--surface);
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--rail);
   color: var(--fg);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1525,18 +1525,19 @@ button {
 
 .session-action-menu-item:hover,
 .session-action-menu-item:focus-visible {
-  background: var(--surface-2, rgba(127, 127, 127, 0.14));
+  background: var(--elevated);
   border-color: var(--border);
   outline: none;
 }
 
 .session-action-menu-item.is-danger {
-  color: var(--err, #e55353);
+  color: var(--err);
 }
 
 .session-action-menu-item.is-danger:hover,
 .session-action-menu-item.is-danger:focus-visible {
-  border-color: var(--err, #e55353);
+  background: var(--err-soft);
+  border-color: var(--err);
 }
 
 .session-action-menu-item.is-sub {
@@ -1557,7 +1558,7 @@ button {
   width: 15px;
   height: 15px;
   flex-shrink: 0;
-  opacity: 0.85;
+  opacity: 0.88;
 }
 
 .session-action-menu-label {
@@ -1572,7 +1573,7 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.7;
+  opacity: 0.72;
   flex-shrink: 0;
 }
 
@@ -1598,7 +1599,7 @@ button {
   margin-bottom: 6px;
   border: 1px solid var(--border);
   border-radius: 2px;
-  background: var(--surface);
+  background: var(--card);
   font-size: 13px;
 }
 
@@ -1629,8 +1630,8 @@ button {
 
 .session-archived-toggle-btn:hover {
   color: var(--fg);
-  border-color: var(--accent, #dfb053);
-  background: var(--surface);
+  border-color: var(--gold);
+  background: var(--elevated);
 }
 
 .session-rename-box,
