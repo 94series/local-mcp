@@ -3971,7 +3971,7 @@ function resolveP2pRpcRequest(url, options = {}) {
 }
 
 async function apiFetch(url, options = {}) {
-  const targetUrl = toActiveDeviceUiUrl(url);
+  const targetUrl = options.bypassDeviceRewrite ? url : toActiveDeviceUiUrl(url);
   const t0 = nowPerfMs();
   const p2pRpc = resolveP2pRpcRequest(targetUrl, options);
   if (p2pRpc) {
@@ -10848,7 +10848,7 @@ async function ensureRoomDeviceProjectsLoaded(deviceId, { force = false, renderA
   if (!(state.roomProjectsByDevice instanceof Map)) state.roomProjectsByDevice = new Map();
   if (!(state.roomProjectsLoadingDevices instanceof Set)) state.roomProjectsLoadingDevices = new Set();
 
-  if (isLocal && Array.isArray(state.projects) && state.projects.length > 0) {
+  if (isLocal && !isRemoteDeviceSelected() && Array.isArray(state.projects) && state.projects.length > 0) {
     state.roomProjectsByDevice.set(cacheKey, state.projects);
     return state.projects;
   }
@@ -10861,7 +10861,7 @@ async function ensureRoomDeviceProjectsLoaded(deviceId, { force = false, renderA
     const endpoint = isLocal
       ? "/api/ui/projects"
       : `/api/peers/${encodeURIComponent(cleanId)}/ui/projects`;
-    const res = await apiFetch(endpoint);
+    const res = await apiFetch(endpoint, isLocal ? { bypassDeviceRewrite: true } : {});
     if (res.ok && Array.isArray(res.data?.projects)) {
       state.roomProjectsByDevice.set(cacheKey, res.data.projects);
       if (renderAfter) {
@@ -10882,7 +10882,7 @@ async function ensureRoomDeviceProjectsLoaded(deviceId, { force = false, renderA
 }
 
 async function updateRoomMemberCwd(rid, mid, rawCwd) {
-  const cwd = String(rawCwd || "").trim();
+  const cwd = String(rawCwd || "").replace(/\0/g, "").trim().slice(0, 1024);
   if (!rid || !mid) return;
   const members = Array.isArray(state.activeRoomDetail?.members) ? state.activeRoomDetail.members : [];
   const curMember = members.find((m) => m.id === mid) || null;
@@ -10894,17 +10894,18 @@ async function updateRoomMemberCwd(rid, mid, rawCwd) {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+  const rc = copy().rooms || {};
   if (res.ok) {
     pushToast(
       resetSession
-        ? "工作项目目录已更新（已重置旧会话绑定，下条消息将在新项目工作区开启）"
+        ? rc.memberCwdUpdatedResetToast || "Working directory updated (session binding reset)"
         : cwd
-        ? "工作项目目录已更新"
-        : "已恢复默认工作目录"
+        ? rc.memberCwdUpdatedToast || "Working directory updated"
+        : rc.memberCwdResetDefaultToast || "Restored default working directory"
     );
     await loadRoomDetailById(rid);
   } else {
-    pushToast(res.data?.error || "Failed to update working directory", true);
+    pushToast(res.data?.error || rc.memberCwdUpdateFailedToast || "Failed to update working directory", true);
   }
 }
 

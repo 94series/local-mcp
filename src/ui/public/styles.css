@@ -10462,9 +10462,9 @@ html:not(.dark) .wb-image-checker {
   --member-accent-border: rgba(13, 148, 136, 0.3);
 }
 [data-member-tone="2"] {
-  --member-accent: #d97706;
-  --member-accent-soft: rgba(217, 119, 6, 0.11);
-  --member-accent-border: rgba(217, 119, 6, 0.3);
+  --member-accent: #b45309;
+  --member-accent-soft: rgba(180, 83, 9, 0.11);
+  --member-accent-border: rgba(180, 83, 9, 0.3);
 }
 [data-member-tone="3"] {
   --member-accent: #7c3aed;
@@ -10594,15 +10594,18 @@ html.dark [data-member-tone="5"] {
   display: inline-flex;
   align-items: center;
   height: 22px;
+  max-width: 140px;
   padding: 0 8px;
   border: 1px solid var(--member-accent-border, var(--border));
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--member-accent-soft, var(--elevated));
   color: var(--member-accent, var(--fg));
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .room-cwd-pill {
@@ -10612,7 +10615,7 @@ html.dark [data-member-tone="5"] {
   max-width: 200px;
   padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--rail);
   color: var(--muted);
   font-family: var(--font-mono);
@@ -10666,11 +10669,11 @@ html.dark [data-member-tone="5"] {
 }
 
 .room-chip-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
   background: var(--member-accent, var(--muted));
-  flex: 0 0 7px;
+  flex: 0 0 6px;
 }
 
 .room-chip-dev {
