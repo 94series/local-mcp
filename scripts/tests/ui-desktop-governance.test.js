@@ -3646,3 +3646,47 @@ test("Desktop Remote Workbench modal: LAN IPv4 proxy/WSL filtering & 3-endpoint 
   assert.match(appSrc, /data-workbench-open=\{ep\.key\}/);
   assert.doesNotMatch(appSrc, /UI_COPY\.remoteModal\.hintTunnel/);
 });
+
+test("RuntimeManager.getWebUiEndpoints reflects allowLanAccess and keeps backendBindHost in sync", async (t) => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const os = require("node:os");
+  t.mock.method(os, "networkInterfaces", () => ({
+    "Wi-Fi": [{ address: "192.168.1.25", family: "IPv4", internal: false }],
+  }));
+
+  const dataDir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir });
+  manager.reloadBackendInPlace = async () => {};
+  manager.phase = "connected";
+  manager.sessionPort = 34567;
+  manager.sessionSecret = "sec-lan-test";
+  manager.publicOrigin = "https://demo.trycloudflare.com";
+
+  // 1. Even before backendBindHost is populated, allowLanAccess=true falls back to getBackendBindHost() ("0.0.0.0")
+  assert.equal(manager.backendBindHost, undefined);
+  const initial = manager.getWebUiEndpoints();
+  assert.equal(initial.lan.available, true);
+  assert.equal(initial.lan.reason, "");
+  assert.equal(initial.lan.url, "http://192.168.1.25:34567/remote/chat#k=sec-lan-test");
+
+  // 2. writeSessionEnvFile records backendBindHost
+  manager.writeSessionEnvFile(manager.sessionPort, manager.sessionSecret);
+  assert.equal(manager.backendBindHost, "0.0.0.0");
+
+  // 3. Disabling allowLanAccess via saveSettings syncs backendBindHost -> 127.0.0.1 and reports loopback_only
+  manager.saveSettings({ allowLanAccess: false });
+  assert.equal(manager.backendBindHost, "127.0.0.1");
+  const loopbackOnly = manager.getWebUiEndpoints();
+  assert.equal(loopbackOnly.lan.available, false);
+  assert.equal(loopbackOnly.lan.reason, "loopback_only");
+  assert.equal(loopbackOnly.lan.url, "");
+
+  // 4. Re-enabling allowLanAccess via saveSettings syncs backendBindHost -> 0.0.0.0 and restores LAN URL
+  manager.saveSettings({ allowLanAccess: true });
+  assert.equal(manager.backendBindHost, "0.0.0.0");
+  const restored = manager.getWebUiEndpoints();
+  assert.equal(restored.lan.available, true);
+  assert.equal(restored.lan.reason, "");
+  assert.equal(restored.lan.url, "http://192.168.1.25:34567/remote/chat#k=sec-lan-test");
+});

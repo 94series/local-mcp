@@ -4082,6 +4082,9 @@ class RuntimeManager extends EventEmitter {
     };
     this.writeSettingsAtomic(this.settings);
     const nextAllowLanAccess = this.settings.allowLanAccess !== false;
+    if (prevAllowLanAccess !== nextAllowLanAccess) {
+      this.backendBindHost = this.getBackendBindHost();
+    }
     const nextPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     const nextChannel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
     const nextAutoUpdate = this.settings.autoUpdate !== false;
@@ -4448,7 +4451,10 @@ class RuntimeManager extends EventEmitter {
         !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(this.publicOrigin)
     );
     const lan = pickPreferredLanIpv4();
-    const bindHost = String(this.backendBindHost || "127.0.0.1").trim();
+    const bindHost = String(
+      this.backendBindHost ||
+        (typeof this.getBackendBindHost === "function" ? this.getBackendBindHost() : "127.0.0.1")
+    ).trim();
     const lanBound = bindHost === "0.0.0.0" || bindHost === "::";
     const hasLan = Boolean(connected && port > 0 && lan?.ip && lanBound);
     const hasLocal = Boolean(connected && port > 0);
@@ -4843,6 +4849,7 @@ class RuntimeManager extends EventEmitter {
         (!effectiveLocal && this.publicOrigin ? `${this.publicOrigin}/mcp` : "")
     ).trim();
     const bindHost = this.getBackendBindHost();
+    this.backendBindHost = bindHost;
     const lines = [
       `PORT=${port}`,
       `HOST=${bindHost}`,
@@ -5285,12 +5292,14 @@ class RuntimeManager extends EventEmitter {
     const useElectronAsNode =
       Boolean(process.versions.electron) && (this.isBundled || !fs.existsSync(this.nodeBinary));
     const bin = useElectronAsNode ? process.execPath : this.nodeBinary;
+    const bindHost = this.getBackendBindHost();
+    this.backendBindHost = bindHost;
     const env = {
       ...process.env,
       DOTENV_CONFIG_PATH: this.sessionEnvPath,
       MCP_GUIDE_FILE: this.guidePath,
       PORT: String(port),
-      HOST: this.getBackendBindHost(),
+      HOST: bindHost,
       MCP_PATH: "/mcp",
       CONNECTION_MODE: this.isSessionLocalMode() ? "local" : this.settings.connectionMode,
       ...(this.instanceId ? { LOCALMCP_INSTANCE_ID: this.instanceId } : {}),
