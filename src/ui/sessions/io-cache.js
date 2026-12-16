@@ -923,14 +923,29 @@ function buildInitialFoldedSegments(rawItems, { seqBase = 0, foldOpts = {}, sess
   };
 }
 
+const MAX_TAIL_HOT_CACHE_BYTES = 32 * 1024 * 1024;
+let tailHotCacheBytes = 0;
+
+function estimateTailHotEntryBytes(entry) {
+  const sizeHint = Math.min(Number(entry?.size) || 0, 2 * 1024 * 1024);
+  const itemsHint = ((entry?.frozenItems?.length || 0) + (entry?.parserState?.rawItems?.length || 0)) * 512;
+  return Math.max(4096, Math.min(4 * 1024 * 1024, sizeHint + itemsHint));
+}
+
 function touchTailHotCache(cacheKey, entry) {
-  if (TAIL_HOT_CACHE.has(cacheKey)) {
+  const prev = TAIL_HOT_CACHE.get(cacheKey);
+  if (prev) {
+    tailHotCacheBytes = Math.max(0, tailHotCacheBytes - (prev._approxBytes || 0));
     TAIL_HOT_CACHE.delete(cacheKey);
   }
+  entry._approxBytes = estimateTailHotEntryBytes(entry);
   TAIL_HOT_CACHE.set(cacheKey, entry);
-  while (TAIL_HOT_CACHE.size > MAX_TAIL_HOT_CACHE) {
+  tailHotCacheBytes += entry._approxBytes;
+  while (TAIL_HOT_CACHE.size > MAX_TAIL_HOT_CACHE || (TAIL_HOT_CACHE.size > 4 && tailHotCacheBytes > MAX_TAIL_HOT_CACHE_BYTES)) {
     const oldestKey = TAIL_HOT_CACHE.keys().next().value;
     if (oldestKey === undefined) break;
+    const oldEntry = TAIL_HOT_CACHE.get(oldestKey);
+    tailHotCacheBytes = Math.max(0, tailHotCacheBytes - (oldEntry?._approxBytes || 0));
     TAIL_HOT_CACHE.delete(oldestKey);
   }
 }
@@ -1074,10 +1089,11 @@ export function loadJsonlSessionOptimized({
 
         if (hit.hasTruncatedHead && hit.frozenItems.length > 160) {
           hit.frozenItems = hit.frozenItems.slice(-100);
-          if (hit.activeTurnStartIdx > 250) {
-            rawItems.splice(0, hit.activeTurnStartIdx);
-            hit.activeTurnStartIdx = 0;
-          }
+        }
+        // Already folded into frozenItems; release historical rawItems even on full parses to cap RAM.
+        if (hit.activeTurnStartIdx > 250) {
+          rawItems.splice(0, hit.activeTurnStartIdx);
+          hit.activeTurnStartIdx = 0;
         }
 
         const mergedTimeline = [...hit.frozenItems, ...activeItems];
@@ -1287,15 +1303,35 @@ export function getSqliteSync() {
 
 export function sliceTurnsPageInMemory(allTurns, { before = 0, limit = DEFAULT_DETAIL_PAGE_LIMIT } = {}) {
   const list = Array.isArray(allTurns) ? allTurns : [];
-  const indexed = list.map((t, idx) => ({ ...t, seq: Number(t.seq) || idx + 1 }));
-  const totalTurns = indexed.length;
+  const totalTurns = list.length;
   const pageLimit = Math.max(1, Math.min(200, Number(limit) || DEFAULT_DETAIL_PAGE_LIMIT));
   const cursorBefore = Number(before) || 0;
-  const filtered = cursorBefore > 0 ? indexed.filter((t) => t.seq < cursorBefore) : indexed;
-  const timeline = filtered.slice(-pageLimit);
+
+  let endIdx = totalTurns;
+  if (cursorBefore > 0) {
+    endIdx = 0;
+    for (let i = totalTurns - 1; i >= 0; i -= 1) {
+      const seq = Number(list[i]?.seq) || i + 1;
+      if (seq < cursorBefore) {
+        endIdx = i + 1;
+        break;
+      }
+    }
+  }
+  const startIdx = Math.max(0, endIdx - pageLimit);
+  const timeline = new Array(endIdx - startIdx);
+  for (let i = startIdx; i < endIdx; i += 1) {
+    const t = list[i];
+    timeline[i - startIdx] = { ...t, seq: Number(t?.seq) || i + 1 };
+  }
   const oldestSeq = timeline.length > 0 ? timeline[0].seq : 0;
   const newestSeq = timeline.length > 0 ? timeline[timeline.length - 1].seq : 0;
-  const olderCount = oldestSeq > 1 ? indexed.filter((t) => t.seq < oldestSeq).length : 0;
+  let olderCount = 0;
+  if (oldestSeq > 1 && startIdx > 0) {
+    for (let i = 0; i < startIdx; i += 1) {
+      if ((Number(list[i]?.seq) || i + 1) < oldestSeq) olderCount += 1;
+    }
+  }
   return {
     timeline,
     totalTurns,

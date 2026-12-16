@@ -13,10 +13,14 @@ import { normalizeDefaultShell } from "./shell-resolve.js";
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
 
+const srcTreeHashCache = new Map();
+const MAX_SRC_TREE_HASH_CACHE = 32;
+
 export function computeSrcCodeHash(rootDir = PROJECT_ROOT) {
   const srcDir = path.join(String(rootDir || PROJECT_ROOT), "src");
   if (!existsSync(srcDir)) return "";
   const relFiles = [];
+  const statParts = [];
   const walk = (dirPath, prefix = "") => {
     let entries = [];
     try {
@@ -36,11 +40,22 @@ export function computeSrcCodeHash(rootDir = PROJECT_ROOT) {
         walk(fullPath, relPosix);
       } else if (entry.isFile()) {
         relFiles.push({ relPosix, fullPath });
+        try {
+          const st = statSync(fullPath, { bigint: true });
+          statParts.push(`${relPosix}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
+        } catch {
+          statParts.push(`${relPosix}:err`);
+        }
       }
     }
   };
   walk(srcDir);
   if (relFiles.length === 0) return "";
+  const treeSig = statParts.join("|");
+  const cached = srcTreeHashCache.get(srcDir);
+  if (cached && cached.sig === treeSig) {
+    return cached.hashHex;
+  }
   const hash = createHash("sha256");
   for (const item of relFiles) {
     hash.update(item.relPosix);
@@ -48,7 +63,13 @@ export function computeSrcCodeHash(rootDir = PROJECT_ROOT) {
     hash.update(readFileSync(item.fullPath));
     hash.update("\0");
   }
-  return hash.digest("hex").slice(0, 16);
+  const hashHex = hash.digest("hex").slice(0, 16);
+  if (srcTreeHashCache.size >= MAX_SRC_TREE_HASH_CACHE) {
+    const oldest = srcTreeHashCache.keys().next().value;
+    if (oldest !== undefined) srcTreeHashCache.delete(oldest);
+  }
+  srcTreeHashCache.set(srcDir, { sig: treeSig, hashHex });
+  return hashHex;
 }
 
 export function parseMacAppleLanguagesOutput(rawOutput) {
@@ -343,7 +364,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
 
   function reload({ force = false } = {}) {
     const now = Date.now();
-    if (!force && now - lastReloadCheckAt < 50) return false;
+    if (!force && now - lastReloadCheckAt < 500) return false;
     lastReloadCheckAt = now;
     try {
       if (!existsSync(state.envFilePath)) return false;
@@ -459,18 +480,28 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     }
   }
 
+  let cachedExtraReadRoots = { at: 0, primarySkillDir: "", roots: [] };
+
+  function getCachedExtraReadRoots() {
+    const now = Date.now();
+    const primary = String(state.primarySkillDir || "");
+    if (now - cachedExtraReadRoots.at < 60_000 && cachedExtraReadRoots.primarySkillDir === primary) {
+      return cachedExtraReadRoots.roots;
+    }
+    const roots = [...getStandardSkillCandidates(), { dir: primary }]
+      .map((item) => item.dir)
+      .filter((dir) => dir && existsSync(dir));
+    cachedExtraReadRoots = { at: now, primarySkillDir: primary, roots };
+    return roots;
+  }
+
   async function assertAllowedRealPath(candidateRealPath, { accessMode = "write" } = {}) {
     const guideReal = await canonicalizeGuidePath();
     if (guideReal && path.relative(guideReal, candidateRealPath) === "") {
       return;
     }
 
-    const extraReadRoots =
-      accessMode === "read"
-        ? [...getStandardSkillCandidates(), { dir: state.primarySkillDir }]
-            .map((item) => item.dir)
-            .filter((dir) => dir && existsSync(dir))
-        : [];
+    const extraReadRoots = accessMode === "read" ? getCachedExtraReadRoots() : [];
 
     const resolvedRoots = await Promise.all(
       [...state.allowedRoots, ...extraReadRoots].map(async (root) => {

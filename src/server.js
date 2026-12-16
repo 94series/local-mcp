@@ -99,6 +99,7 @@ peerStore.setDirectEndpointsProvider(() => peerTransport.getLocalEndpoints());
 peerStore.onChange((ev) => {
   if (!ev || !ev.deviceId) return;
   if (ev.action === "remove") {
+    lastBroadcastPeerSig.delete(ev.deviceId);
     peerTransport.removePeer(ev.deviceId);
     return;
   }
@@ -468,9 +469,14 @@ async function route(req, res) {
     return;
   }
 
-  config.reload();
-  const { mcpPath, port, quickTunnel } = config.state;
   const url = new URL(req.url, "http://localhost");
+  const isLightweightStaticOrHealth =
+    url.pathname === "/health" ||
+    (url.pathname.startsWith("/assets/") && url.searchParams.has("v"));
+  if (!isLightweightStaticOrHealth) {
+    config.reload();
+  }
+  const { mcpPath, port, quickTunnel } = config.state;
   if (config.state.connectionMode === "local") {
     if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
       return res.writeHead(403).end();

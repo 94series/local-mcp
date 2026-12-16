@@ -77,6 +77,9 @@ class SecureDeviceStore(context: Context) {
 
     private var activeDeviceId: String = ""
     private val devices = LinkedHashMap<String, DeviceRecord>()
+    @Volatile
+    private var cachedSecretKey: SecretKey? = null
+    private var lastPersistedSignature: String = ""
 
     init {
         loadFromDisk()
@@ -137,11 +140,23 @@ class SecureDeviceStore(context: Context) {
             peerToken = record.peerToken.ifBlank { existing?.peerToken ?: "" },
             lastActiveAt = System.currentTimeMillis()
         )
+        val now = System.currentTimeMillis()
+        val sameAsExisting = existing != null &&
+            existing.alias == merged.alias &&
+            existing.origin == merged.origin &&
+            existing.publicUrl == merged.publicUrl &&
+            existing.lanCandidates == merged.lanCandidates &&
+            existing.token == merged.token &&
+            existing.peerToken == merged.peerToken &&
+            (!setActive || activeDeviceId == merged.deviceId) &&
+            (now - existing.lastActiveAt) < 30_000L
         devices[merged.deviceId] = merged
         if (setActive || activeDeviceId.isEmpty()) {
             activeDeviceId = merged.deviceId
         }
-        persistToDiskLocked()
+        if (!sameAsExisting) {
+            persistToDiskLocked()
+        }
         merged
     }
 
@@ -152,10 +167,16 @@ class SecureDeviceStore(context: Context) {
         } else {
             current.origin
         }
-        val updated = current.copy(origin = normalizedOrigin, lastActiveAt = System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val unchanged = activeDeviceId == deviceId &&
+            current.origin == normalizedOrigin &&
+            (now - current.lastActiveAt) < 30_000L
+        val updated = current.copy(origin = normalizedOrigin, lastActiveAt = now)
         devices[deviceId] = updated
         activeDeviceId = deviceId
-        persistToDiskLocked()
+        if (!unchanged) {
+            persistToDiskLocked()
+        }
         updated
     }
 
@@ -184,9 +205,13 @@ class SecureDeviceStore(context: Context) {
     }
 
     private fun getOrCreateKey(): SecretKey {
+        cachedSecretKey?.let { return it }
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+        if (existing != null) {
+            cachedSecretKey = existing
+            return existing
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -197,7 +222,9 @@ class SecureDeviceStore(context: Context) {
             .setKeySize(256)
             .build()
         generator.init(spec)
-        return generator.generateKey()
+        val created = generator.generateKey()
+        cachedSecretKey = created
+        return created
     }
 
     private fun encryptPayload(plainJson: String): String {
@@ -255,6 +282,9 @@ class SecureDeviceStore(context: Context) {
                 put("activeDeviceId", activeDeviceId)
                 put("devices", arr)
             }.toString()
+            if (plain == lastPersistedSignature && storeFile.exists()) {
+                return
+            }
             val encrypted = encryptPayload(plain)
             val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
             tmp.writeText(encrypted, StandardCharsets.UTF_8)
@@ -262,6 +292,7 @@ class SecureDeviceStore(context: Context) {
                 storeFile.writeText(encrypted, StandardCharsets.UTF_8)
                 tmp.delete()
             }
+            lastPersistedSignature = plain
         } catch (_: Exception) {
         }
     }

@@ -237,7 +237,7 @@ export function setCachedQuotas(data, { storage = getDefaultStorage(), persist =
       v: 1,
       data: {
         ok: true,
-        generatedAt: data.generatedAt || "",
+        generatedAt: "",
         engines: data.engines,
       },
     };

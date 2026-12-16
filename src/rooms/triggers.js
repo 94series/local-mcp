@@ -220,16 +220,32 @@ function defaultExecProbe(command, { cwd = process.cwd(), timeoutMs = 10_000 } =
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const MAX_OUT_BYTES = 16 * 1024;
+    const MAX_ERR_BYTES = 8 * 1024;
     const out = [];
     const err = [];
+    let outBytes = 0;
+    let errBytes = 0;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try { child.kill(); } catch {}
     }, Math.max(500, Math.min(30_000, Number(timeoutMs) || 10_000)));
     timer.unref?.();
-    child.stdout?.on("data", (d) => out.push(d));
-    child.stderr?.on("data", (d) => err.push(d));
+    child.stdout?.on("data", (d) => {
+      if (outBytes >= MAX_OUT_BYTES) return;
+      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+      const take = Math.min(buf.length, MAX_OUT_BYTES - outBytes);
+      out.push(take === buf.length ? buf : buf.subarray(0, take));
+      outBytes += take;
+    });
+    child.stderr?.on("data", (d) => {
+      if (errBytes >= MAX_ERR_BYTES) return;
+      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+      const take = Math.min(buf.length, MAX_ERR_BYTES - errBytes);
+      err.push(take === buf.length ? buf : buf.subarray(0, take));
+      errBytes += take;
+    });
     child.once("error", (e) => {
       clearTimeout(timer);
       resolve({ exitCode: 1, stdout: "", stderr: String(e?.message || e), timedOut: false });
@@ -238,8 +254,8 @@ function defaultExecProbe(command, { cwd = process.cwd(), timeoutMs = 10_000 } =
       clearTimeout(timer);
       resolve({
         exitCode: timedOut ? 124 : Number(code ?? 1),
-        stdout: Buffer.concat(out).toString("utf8").slice(0, 8192),
-        stderr: Buffer.concat(err).toString("utf8").slice(0, 4096),
+        stdout: Buffer.concat(out, outBytes).toString("utf8").slice(0, 8192),
+        stderr: Buffer.concat(err, errBytes).toString("utf8").slice(0, 4096),
         timedOut,
       });
     });

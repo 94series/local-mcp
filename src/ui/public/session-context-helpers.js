@@ -3,6 +3,9 @@ export const MAX_READING_ANCHORS = 30;
 export const WORKSPACE_CTX_STORAGE_KEY = "lmcp_ui_workspace_ctx";
 export const MAX_WORKSPACE_CTX = 24;
 
+const HYDRATED_ANCHOR_STORAGE_BY_MAP = new WeakMap();
+const HYDRATED_WORKSPACE_STORAGE_BY_MAP = new WeakMap();
+
 function readStorageJson(storage, key, fallback) {
   if (!storage || typeof storage.getItem !== "function") return fallback;
   try {
@@ -63,15 +66,21 @@ export function getReadingAnchor(storage, memMap, sessionId) {
     memMap.set(sessionId, hit);
     return hit;
   }
+  if (memMap && storage && HYDRATED_ANCHOR_STORAGE_BY_MAP.get(memMap) === storage) {
+    return null;
+  }
   const loaded = loadReadingAnchorsMap(storage);
-  if (memMap && loaded.size > 0) {
-    for (const [k, v] of loaded.entries()) {
-      if (!memMap.has(k)) memMap.set(k, v);
-    }
-    while (memMap.size > MAX_READING_ANCHORS) {
-      const oldest = memMap.keys().next().value;
-      if (oldest === undefined) break;
-      memMap.delete(oldest);
+  if (memMap) {
+    if (storage) HYDRATED_ANCHOR_STORAGE_BY_MAP.set(memMap, storage);
+    if (loaded.size > 0) {
+      for (const [k, v] of loaded.entries()) {
+        if (!memMap.has(k)) memMap.set(k, v);
+      }
+      while (memMap.size > MAX_READING_ANCHORS) {
+        const oldest = memMap.keys().next().value;
+        if (oldest === undefined) break;
+        memMap.delete(oldest);
+      }
     }
   }
   return loaded.get(sessionId) || null;
@@ -80,12 +89,28 @@ export function getReadingAnchor(storage, memMap, sessionId) {
 export function setReadingAnchor(storage, memMap, sessionId, patch = {}) {
   if (!sessionId) return null;
   const targetMap = memMap || loadReadingAnchorsMap(storage);
+  if (memMap && storage && HYDRATED_ANCHOR_STORAGE_BY_MAP.get(memMap) !== storage) {
+    const loaded = loadReadingAnchorsMap(storage);
+    for (const [k, v] of loaded.entries()) {
+      if (!memMap.has(k)) memMap.set(k, v);
+    }
+    HYDRATED_ANCHOR_STORAGE_BY_MAP.set(memMap, storage);
+  }
   const prev = targetMap.get(sessionId) || null;
   const next = normalizeReadingAnchor({
     ...(prev || {}),
     ...patch,
     updatedAt: Date.now(),
   });
+  const unchanged =
+    prev &&
+    prev.scrollTop === next.scrollTop &&
+    prev.stickyBottom === next.stickyBottom &&
+    prev.anchorKey === next.anchorKey &&
+    prev.anchorOffset === next.anchorOffset;
+  if (unchanged) {
+    return prev;
+  }
   if (targetMap.has(sessionId)) targetMap.delete(sessionId);
   targetMap.set(sessionId, next);
   while (targetMap.size > MAX_READING_ANCHORS) {
@@ -264,15 +289,21 @@ export function getWorkspaceProjectContext(storage, memMap, projectCtxKey) {
     memMap.set(projectCtxKey, hit);
     return hit;
   }
+  if (memMap && storage && HYDRATED_WORKSPACE_STORAGE_BY_MAP.get(memMap) === storage) {
+    return null;
+  }
   const loaded = loadWorkspaceContextsMap(storage);
-  if (memMap && loaded.size > 0) {
-    for (const [k, v] of loaded.entries()) {
-      if (!memMap.has(k)) memMap.set(k, v);
-    }
-    while (memMap.size > MAX_WORKSPACE_CTX) {
-      const oldest = memMap.keys().next().value;
-      if (oldest === undefined) break;
-      memMap.delete(oldest);
+  if (memMap) {
+    if (storage) HYDRATED_WORKSPACE_STORAGE_BY_MAP.set(memMap, storage);
+    if (loaded.size > 0) {
+      for (const [k, v] of loaded.entries()) {
+        if (!memMap.has(k)) memMap.set(k, v);
+      }
+      while (memMap.size > MAX_WORKSPACE_CTX) {
+        const oldest = memMap.keys().next().value;
+        if (oldest === undefined) break;
+        memMap.delete(oldest);
+      }
     }
   }
   return loaded.get(projectCtxKey) || null;
@@ -281,12 +312,31 @@ export function getWorkspaceProjectContext(storage, memMap, projectCtxKey) {
 export function updateWorkspaceProjectContext(storage, memMap, projectCtxKey, patch = {}) {
   if (!projectCtxKey) return null;
   const targetMap = memMap || loadWorkspaceContextsMap(storage);
+  if (memMap && storage && HYDRATED_WORKSPACE_STORAGE_BY_MAP.get(memMap) !== storage) {
+    const loaded = loadWorkspaceContextsMap(storage);
+    for (const [k, v] of loaded.entries()) {
+      if (!memMap.has(k)) memMap.set(k, v);
+    }
+    HYDRATED_WORKSPACE_STORAGE_BY_MAP.set(memMap, storage);
+  }
   const prev = targetMap.get(projectCtxKey) || null;
   const next = normalizeWorkspaceProjectContext({
     ...(prev || {}),
     ...patch,
     updatedAt: Date.now(),
   });
+  const unchanged =
+    prev &&
+    prev.cwd === next.cwd &&
+    prev.filesSub === next.filesSub &&
+    prev.openFilePath === next.openFilePath &&
+    prev.openFileRelPath === next.openFileRelPath &&
+    prev.fileViewMode === next.fileViewMode &&
+    prev.previewScrollTop === next.previewScrollTop &&
+    prev.previewScrollLeft === next.previewScrollLeft;
+  if (unchanged) {
+    return prev;
+  }
   if (targetMap.has(projectCtxKey)) targetMap.delete(projectCtxKey);
   targetMap.set(projectCtxKey, next);
   while (targetMap.size > MAX_WORKSPACE_CTX) {

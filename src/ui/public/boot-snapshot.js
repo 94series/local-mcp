@@ -10,6 +10,28 @@ export const BOOT_SNAPSHOT_REFRESH_AGE_MS = 6 * 60 * 60 * 1000;
 
 const PERSISTED_SNAPSHOT_MEMO = new WeakMap();
 
+function hashSnapshotString(str) {
+  const s = String(str || "");
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + ((i & 0xff) << 1);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${s.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+function spliceSavedAtIntoZeroPrefix(zeroJson, savedAt) {
+  const needle = `{"schemaVersion":${BOOT_SNAPSHOT_SCHEMA_VERSION},"savedAt":0,`;
+  if (zeroJson.startsWith(needle)) {
+    return `{"schemaVersion":${BOOT_SNAPSHOT_SCHEMA_VERSION},"savedAt":${savedAt},${zeroJson.slice(needle.length)}`;
+  }
+  return zeroJson.replace(/"savedAt":0/, `"savedAt":${savedAt}`);
+}
+
 function getStorageSnapshotMemo(storage) {
   if (!storage || (typeof storage !== "object" && typeof storage !== "function")) return null;
   let map = PERSISTED_SNAPSHOT_MEMO.get(storage);
@@ -237,7 +259,16 @@ export function readBootSnapshotSync(storage, hints = {}, { maxAgeMs = BOOT_SNAP
     for (const scopeKey of candidates) {
       const raw = storage.getItem(`${BOOT_SNAPSHOT_PREFIX}${scopeKey}`);
       const parsed = parseSnapshotRecord(raw, scopeKey, maxAgeMs);
-      if (parsed) {
+      if (parsed && typeof parsed.aliasTarget === "string" && parsed.aliasTarget.startsWith(BOOT_SNAPSHOT_PREFIX)) {
+        const targetRaw = storage.getItem(parsed.aliasTarget);
+        const targetScope = parsed.aliasTarget.slice(BOOT_SNAPSHOT_PREFIX.length);
+        const targetParsed = parseSnapshotRecord(targetRaw, targetScope, maxAgeMs);
+        if (targetParsed && !targetParsed.aliasTarget) {
+          return { ...targetParsed, scopeKey: targetScope || scopeKey, isStale: true };
+        }
+        continue;
+      }
+      if (parsed && !parsed.aliasTarget) {
         return { ...parsed, scopeKey, isStale: true };
       }
     }
@@ -271,10 +302,11 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
   const scopeKey = resolvePrimarySnapshotScopeKey(hints);
   if (!scopeKey) return false;
 
+  const nowMs = Date.now();
   const basePayload = {
     schemaVersion: BOOT_SNAPSHOT_SCHEMA_VERSION,
+    savedAt: 0,
     scopeKey,
-    savedAt: Date.now(),
     hostDeviceId: String(snapshotInput.hostDeviceId || ""),
     activeDeviceId: String(snapshotInput.activeDeviceId || ""),
     deviceId: String(snapshotInput.deviceId || ""),
@@ -349,12 +381,12 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
   ];
 
   const memoMap = getStorageSnapshotMemo(storage);
-  const fullContentJson = JSON.stringify({ ...basePayload, savedAt: 0 });
-  const nowMs = basePayload.savedAt;
+  const fullContentJson = JSON.stringify(basePayload);
+  const fullContentDigest = hashSnapshotString(fullContentJson);
   const memoHit = memoMap?.get(primaryStorageKey);
   if (
     memoHit &&
-    memoHit.contentJson === fullContentJson &&
+    memoHit.contentDigest === fullContentDigest &&
     memoHit.aliasKey === aliasStorageKey &&
     nowMs - memoHit.savedAt < BOOT_SNAPSHOT_REFRESH_AGE_MS
   ) {
@@ -375,11 +407,12 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
     try {
       const existingRaw = storage.getItem(primaryStorageKey);
       const existingParsed = parseSnapshotRecord(existingRaw, scopeKey, BOOT_SNAPSHOT_REFRESH_AGE_MS);
-      if (existingParsed) {
+      if (existingParsed && !existingParsed.aliasTarget) {
         const existingContentJson = JSON.stringify({ ...existingParsed, savedAt: 0 });
-        if (existingContentJson === fullContentJson && (!aliasStorageKey || Boolean(storage.getItem(aliasStorageKey)))) {
+        const existingDigest = hashSnapshotString(existingContentJson);
+        if (existingDigest === fullContentDigest && (!aliasStorageKey || Boolean(storage.getItem(aliasStorageKey)))) {
           memoMap?.set(primaryStorageKey, {
-            contentJson: existingContentJson,
+            contentDigest: existingDigest,
             aliasKey: aliasStorageKey,
             savedAt: Number(existingParsed.savedAt) || nowMs,
           });
@@ -392,16 +425,30 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
   const preserve = new Set([primaryStorageKey, aliasStorageKey].filter(Boolean));
   for (let i = 0; i < variants.length; i += 1) {
     try {
-      const variantObj = variants[i]();
-      const variantContentJson = i === 0 ? fullContentJson : JSON.stringify({ ...variantObj, savedAt: 0 });
-      if (memoHit && i > 0 && memoHit.contentJson === variantContentJson && memoHit.aliasKey === aliasStorageKey && nowMs - memoHit.savedAt < BOOT_SNAPSHOT_REFRESH_AGE_MS) {
+      const variantContentJson = i === 0 ? fullContentJson : JSON.stringify(variants[i]());
+      const variantDigest = i === 0 ? fullContentDigest : hashSnapshotString(variantContentJson);
+      if (
+        memoHit &&
+        i > 0 &&
+        memoHit.contentDigest === variantDigest &&
+        memoHit.aliasKey === aliasStorageKey &&
+        nowMs - memoHit.savedAt < BOOT_SNAPSHOT_REFRESH_AGE_MS
+      ) {
         return true;
       }
-      const encoded = JSON.stringify(variantObj);
+      const encoded = spliceSavedAtIntoZeroPrefix(variantContentJson, nowMs);
       storage.setItem(primaryStorageKey, encoded);
       if (aliasStorageKey) {
         try {
-          storage.setItem(aliasStorageKey, encoded);
+          storage.setItem(
+            aliasStorageKey,
+            JSON.stringify({
+              schemaVersion: BOOT_SNAPSHOT_SCHEMA_VERSION,
+              savedAt: nowMs,
+              scopeKey,
+              aliasTarget: primaryStorageKey,
+            })
+          );
         } catch {}
       }
       try {
@@ -411,14 +458,14 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
             scopeKey,
             origin: originKey,
             deviceId: basePayload.activeDeviceId || basePayload.hostDeviceId || "",
-            savedAt: basePayload.savedAt,
+            savedAt: nowMs,
           })
         );
       } catch {}
       memoMap?.set(primaryStorageKey, {
-        contentJson: variantContentJson,
+        contentDigest: variantDigest,
         aliasKey: aliasStorageKey,
-        savedAt: basePayload.savedAt,
+        savedAt: nowMs,
       });
       return true;
     } catch {

@@ -257,13 +257,12 @@ async function reclaimMemoryAfterWindowClosed({
   app,
   session,
   backendPid = 0,
-  trimWorkingSet = process.platform === "win32",
+  trimWorkingSet = false,
 } = {}) {
   try {
     const defSession = session?.defaultSession;
     if (defSession) {
       await Promise.allSettled([
-        typeof defSession.clearCodeCaches === "function" ? defSession.clearCodeCaches({}) : Promise.resolve(),
         typeof defSession.clearCache === "function" ? defSession.clearCache() : Promise.resolve(),
         typeof defSession.closeAllConnections === "function" ? defSession.closeAllConnections() : Promise.resolve(),
       ]);

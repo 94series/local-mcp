@@ -464,6 +464,7 @@ export class UdpPeerChannel {
     this.nextMsgId = 1;
     this.nextSendSeq = 1;
     this.sendQueue = [];
+    this.sendQueueHead = 0;
     this.inflight = new Map();
 
     this.recvNextSeq = 1;
@@ -508,11 +509,22 @@ export class UdpPeerChannel {
     }
   }
 
-  _startMaintenanceTimers() {
+  _syncRetransmitTimer() {
+    if (this.closed || !this.connected || this.inflight.size === 0) {
+      if (this.retransmitTimer) {
+        clearInterval(this.retransmitTimer);
+        this.retransmitTimer = null;
+      }
+      return;
+    }
     if (!this.retransmitTimer) {
       this.retransmitTimer = setInterval(() => this._tickRetransmit(), this.retransmitIntervalMs);
       this.retransmitTimer.unref?.();
     }
+  }
+
+  _startMaintenanceTimers() {
+    this._syncRetransmitTimer();
     if (this.keepaliveMs > 0 && !this.keepaliveTimer) {
       this.keepaliveTimer = setInterval(() => this._tickKeepalive(), Math.min(this.keepaliveMs, 5000));
       this.keepaliveTimer.unref?.();
@@ -535,7 +547,10 @@ export class UdpPeerChannel {
   }
 
   _tickRetransmit() {
-    if (this.closed || !this.connected) return;
+    if (this.closed || !this.connected || this.inflight.size === 0) {
+      this._syncRetransmitTimer();
+      return;
+    }
     const now = Date.now();
     const baseRto = clamp(80, 1200, Math.round((this.rttMs || 60) * 2.5));
     for (const entry of this.inflight.values()) {
@@ -587,8 +602,10 @@ export class UdpPeerChannel {
 
   _drainSendQueue() {
     if (this.closed || !this.connected) return;
-    while (this.sendQueue.length > 0 && this.inflight.size < this.maxInflight) {
-      const item = this.sendQueue.shift();
+    while (this.sendQueueHead < this.sendQueue.length && this.inflight.size < this.maxInflight) {
+      const item = this.sendQueue[this.sendQueueHead];
+      this.sendQueue[this.sendQueueHead] = undefined;
+      this.sendQueueHead += 1;
       const seq = this.nextSendSeq++;
       const ts32 = Date.now() & 0xffffffff;
       const framePayload = encodeDataFramePayload({
@@ -610,6 +627,11 @@ export class UdpPeerChannel {
       });
       this._sendPacket(UdpPacketType.DATA_FRAME, framePayload);
     }
+    if (this.sendQueueHead > 0 && (this.sendQueueHead >= this.sendQueue.length || this.sendQueueHead >= 256)) {
+      this.sendQueue = this.sendQueueHead >= this.sendQueue.length ? [] : this.sendQueue.slice(this.sendQueueHead);
+      this.sendQueueHead = 0;
+    }
+    this._syncRetransmitTimer();
   }
 
   _enqueueMessage(flags, rawBuf) {
@@ -811,6 +833,10 @@ export class UdpPeerChannel {
 
     const prevRecvNextSeq = this.recvNextSeq;
     const isDuplicate = frame.seq < this.recvNextSeq || this.recvOutOfOrder.has(frame.seq);
+    if (frame.seq > this.recvNextSeq + 1024) {
+      // Guard against unbounded out-of-order Set growth from malformed/far-future sequence jumps.
+      return;
+    }
     if (frame.seq >= this.recvNextSeq) {
       this.recvOutOfOrder.add(frame.seq);
       while (this.recvOutOfOrder.has(this.recvNextSeq)) {
@@ -926,6 +952,7 @@ export class UdpPeerChannel {
       }
     }
     this._drainSendQueue();
+    this._syncRetransmitTimer();
   }
 
   handleIncomingPacket(packet, rinfo) {

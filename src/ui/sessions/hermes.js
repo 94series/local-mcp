@@ -141,9 +141,32 @@ function loadMessagesForHermesSession(db, sessionId, cwd) {
   };
 }
 
+const hermesDbCache = new Map();
+
+function getSqliteWalSig(dbPath) {
+  try {
+    const st = statSync(dbPath);
+    let walSig = "";
+    try {
+      const wst = statSync(`${dbPath}-wal`);
+      walSig = `:${wst.size}:${wst.mtimeMs}`;
+    } catch {}
+    return `${st.size}:${st.mtimeMs}${walSig}`;
+  } catch {
+    return "";
+  }
+}
+
 function queryHermesDb(entry, { wantSid = "", withTimeline = false } = {}) {
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync || !existsSync(entry.dbPath)) return [];
+  const cacheSig = !wantSid && !withTimeline ? getSqliteWalSig(entry.dbPath) : "";
+  if (cacheSig) {
+    const cached = hermesDbCache.get(entry.dbPath);
+    if (cached && cached.sig === cacheSig) {
+      return cached.results.map((item) => ({ ...item }));
+    }
+  }
   let db = null;
   let dbStat = null;
   try {
@@ -163,6 +186,35 @@ function queryHermesDb(entry, { wantSid = "", withTimeline = false } = {}) {
     const rows = wantSid
       ? db.prepare("SELECT * FROM sessions WHERE id = ? LIMIT 1").all(wantSid)
       : db.prepare(`SELECT * FROM sessions ORDER BY ${orderCol} LIMIT ?`).all(MAX_SESSIONS_PER_ENGINE);
+
+    // Hoist schema check out of loop and batch first-user message previews instead of N+1 PRAGMA+SELECT queries.
+    const firstUserBySid = new Map();
+    if (!withTimeline && rows.length > 0) {
+      try {
+        const msgCols = getTableColumns(db, "messages");
+        if (msgCols.has("session_id") && msgCols.has("content")) {
+          const sids = rows.map((r) => String(r.id || "").trim()).filter(Boolean);
+          for (let i = 0; i < sids.length; i += 100) {
+            const batch = sids.slice(i, i + 100);
+            const placeholders = batch.map(() => "?").join(",");
+            const msgRows = db
+              .prepare(
+                `SELECT session_id, content FROM messages WHERE role = 'user' AND session_id IN (${placeholders}) ORDER BY rowid ASC`
+              )
+              .all(...batch);
+            for (const mr of msgRows) {
+              const mSid = String(mr.session_id || "").trim();
+              if (mSid && !firstUserBySid.has(mSid) && mr.content) {
+                firstUserBySid.set(
+                  mSid,
+                  sanitizeSensitiveText(extractContentText(mr.content)).replace(/\s+/g, " ").slice(0, 140)
+                );
+              }
+            }
+          }
+        }
+      } catch {}
+    }
 
     const results = [];
     for (const r of rows) {
@@ -192,17 +244,7 @@ function queryHermesDb(entry, { wantSid = "", withTimeline = false } = {}) {
         timeline = loaded.timeline;
         preview = loaded.preview;
       } else {
-        try {
-          const msgCols = getTableColumns(db, "messages");
-          if (msgCols.has("session_id") && msgCols.has("content")) {
-            const firstUser = db
-              .prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'user' LIMIT 1")
-              .get(sid);
-            if (firstUser?.content) {
-              preview = sanitizeSensitiveText(extractContentText(firstUser.content)).replace(/\s+/g, " ").slice(0, 140);
-            }
-          }
-        } catch {}
+        preview = firstUserBySid.get(sid) || "";
       }
 
       const title = summarizeTitle(
@@ -232,6 +274,10 @@ function queryHermesDb(entry, { wantSid = "", withTimeline = false } = {}) {
           },
         })
       );
+    }
+    if (cacheSig) {
+      if (hermesDbCache.size >= 16) hermesDbCache.clear();
+      hermesDbCache.set(entry.dbPath, { sig: cacheSig, results: results.map((item) => ({ ...item })) });
     }
     return results;
   } catch {

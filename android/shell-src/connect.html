@@ -1165,17 +1165,53 @@
         (candidates || []).forEach(function (c) {
           if (c && list.indexOf(c) === -1) list.push(c);
         });
-        for (var i = 0; i < list.length; i++) {
-          var origin = list[i];
-          try {
+        if (list.length === 0) return fallbackOrigin || "";
+        var controllers = [];
+        var timers = [];
+        var abortOthers = function (keepIdx) {
+          for (var j = 0; j < controllers.length; j++) {
+            if (j !== keepIdx) {
+              try { controllers[j].abort(); } catch (_) {}
+            }
+          }
+          for (var k = 0; k < timers.length; k++) {
+            clearTimeout(timers[k]);
+          }
+        };
+        return await new Promise(function (resolve) {
+          var settled = false;
+          var remaining = list.length;
+          list.forEach(function (origin, idx) {
             var ctrl = new AbortController();
-            var timer = setTimeout(function () { ctrl.abort(); }, 1100);
-            var r = await fetch(origin + "/health", { method: "GET", credentials: "omit", signal: ctrl.signal });
-            clearTimeout(timer);
-            if (r.ok) return origin;
-          } catch (_) {}
-        }
-        return fallbackOrigin || list[0] || "";
+            controllers[idx] = ctrl;
+            timers[idx] = setTimeout(function () {
+              try { ctrl.abort(); } catch (_) {}
+            }, 1100);
+            fetch(origin + "/health", { method: "GET", credentials: "omit", signal: ctrl.signal })
+              .then(function (r) {
+                clearTimeout(timers[idx]);
+                if (!settled && r && r.ok) {
+                  settled = true;
+                  abortOthers(idx);
+                  resolve(origin);
+                  return;
+                }
+                remaining -= 1;
+                if (!settled && remaining <= 0) {
+                  settled = true;
+                  resolve(fallbackOrigin || list[0] || "");
+                }
+              })
+              .catch(function () {
+                clearTimeout(timers[idx]);
+                remaining -= 1;
+                if (!settled && remaining <= 0) {
+                  settled = true;
+                  resolve(fallbackOrigin || list[0] || "");
+                }
+              });
+          });
+        });
       }
 
       async function performConnect(rawEndpoint, rawKey) {

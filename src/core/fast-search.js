@@ -30,6 +30,15 @@ export const EVERYTHING_VERSION = "1.4.1.1032";
 export const EVERYTHING_EMBEDDED_INSTANCE = "LocalMCPIndex";
 export const EVERYTHING_DEFAULT_PORT = 22083;
 
+let embeddedEverythingFailures = 0;
+let embeddedEverythingCooldownUntil = 0;
+
+function recordEmbeddedEverythingFailure() {
+  embeddedEverythingFailures = Math.min(embeddedEverythingFailures + 1, 6);
+  const backoffMs = Math.min(5 * 60 * 1000, 30_000 * Math.pow(2, embeddedEverythingFailures - 1));
+  embeddedEverythingCooldownUntil = Date.now() + backoffMs;
+}
+
 export const EVERYTHING_ASSETS = {
   x64: {
     url: "https://www.voidtools.com/Everything-1.4.1.1032.x64.zip",
@@ -387,6 +396,10 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
   const folders = computeEmbeddedFolderScopes(allowedRoots);
   const meta = { serviceRunning, folders, port, updatedAt: new Date().toISOString() };
 
+  if (Date.now() < embeddedEverythingCooldownUntil && !initialProbe.alive) {
+    return null;
+  }
+
   if (!initialProbe.alive) {
     writeFileSync(
       path.join(serverDir, "Everything.ini"),
@@ -426,7 +439,7 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
     }
 
     try {
-      // Launch via Start-Process (bInheritHandles=FALSE) so Everything never holds parent Node stdio pipes open
+      // Launch via async Start-Process (bInheritHandles=FALSE) so Everything never blocks the event loop or holds stdio pipes.
       const launchArgs = [
         "-instance",
         EVERYTHING_EMBEDDED_INSTANCE,
@@ -436,7 +449,7 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
         "-db",
         dbPath,
       ];
-      execFileSync(
+      await execFileAsync(
         "powershell.exe",
         [
           "-NoLogo",
@@ -450,7 +463,6 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
         {
           timeout: 6000,
           windowsHide: true,
-          stdio: "ignore",
           env: {
             ...process.env,
             __MCP_EV_EXE: runExe,
@@ -460,6 +472,7 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
         }
       );
     } catch {
+      recordEmbeddedEverythingFailure();
       return null;
     }
   }
@@ -469,9 +482,12 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
     await new Promise((r) => setTimeout(r, 220));
     const probe = await probeEverythingHttp(baseUrl, 700);
     if (probe.alive && probe.total > 0) {
+      embeddedEverythingFailures = 0;
+      embeddedEverythingCooldownUntil = 0;
       return { baseUrl, meta };
     }
   }
+  recordEmbeddedEverythingFailure();
   return null;
 }
 

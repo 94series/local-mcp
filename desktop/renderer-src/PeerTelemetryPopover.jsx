@@ -162,7 +162,10 @@ export function PeerTelemetryPopover({
   useEffect(() => {
     if (!open) return undefined;
     setNowMs(Date.now());
-    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      setNowMs(Date.now());
+    }, 1000);
     return () => clearInterval(t);
   }, [open]);
 
@@ -176,6 +179,7 @@ export function PeerTelemetryPopover({
       return undefined;
     }
     const timer = setInterval(() => {
+      if (document.hidden) return;
       void onPingPeer(activeDeviceIdForPoll);
     }, 3000);
     return () => clearInterval(timer);

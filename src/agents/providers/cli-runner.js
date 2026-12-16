@@ -161,6 +161,7 @@ export function spawnAsyncCli({
     timeoutTimer.unref?.();
   }
 
+  let sessionIdPersisted = false;
   const handleStdout = (text) => {
     diskLogger.writeChunk("stdout", text);
     if (aborted) return;
@@ -173,10 +174,13 @@ export function spawnAsyncCli({
       if (checkAbort()) return;
       flushLiveFinalMessage();
     }
-    if (state.sessionId) {
+    if (state.sessionId && !sessionIdPersisted) {
       const cur = store.getTask(taskId);
-      if (cur && !cur.sessionId) {
-        store.updateTask(taskId, { sessionId: state.sessionId });
+      if (cur) {
+        if (!cur.sessionId) {
+          store.updateTask(taskId, { sessionId: state.sessionId });
+        }
+        sessionIdPersisted = true;
       }
     }
     flushLiveFinalMessage();

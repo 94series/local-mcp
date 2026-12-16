@@ -65,9 +65,13 @@ export function createServerWsConnection(
   } = {}
 ) {
   let buffer = initialHead && initialHead.length > 0 ? Buffer.from(initialHead) : Buffer.alloc(0);
+  let pendingChunks = [];
+  let pendingBytes = 0;
   let fragChunks = [];
+  let fragBytes = 0;
   let fragOpcode = 0;
   let closed = false;
+  let missedPongs = 0;
   const maxBytes = Math.max(1024, Number(maxMessageBytes) || DEFAULT_MAX_WS_MESSAGE_BYTES);
 
   try {
@@ -93,9 +97,15 @@ export function createServerWsConnection(
       clearInterval(pingTimer);
       pingTimer = null;
     }
+    missedPongs = 0;
     currentKeepaliveMs = Math.max(0, Number(nextMs) || 0);
     if (!closed && currentKeepaliveMs > 0) {
       pingTimer = setInterval(() => {
+        if (currentKeepaliveMs >= 5000 && missedPongs >= 3) {
+          close(1006, "keepalive_timeout");
+          return;
+        }
+        missedPongs += 1;
         sendFrame(0x9, Buffer.from(String(Date.now()), "utf8"));
       }, currentKeepaliveMs);
       pingTimer.unref?.();
@@ -122,12 +132,40 @@ export function createServerWsConnection(
       socket.end();
       socket.destroy();
     } catch {}
+    buffer = Buffer.alloc(0);
+    pendingChunks = [];
+    pendingBytes = 0;
+    fragChunks = [];
+    fragBytes = 0;
     onClose?.(code, reason);
   };
 
   resetKeepaliveTimer(currentKeepaliveMs);
 
+  const compactPendingChunks = () => {
+    if (pendingChunks.length === 0) return;
+    if (buffer.length === 0 && pendingChunks.length === 1) {
+      buffer = pendingChunks[0];
+    } else if (buffer.length === 0) {
+      buffer = Buffer.concat(pendingChunks, pendingBytes);
+    } else {
+      buffer = Buffer.concat([buffer, ...pendingChunks], buffer.length + pendingBytes);
+    }
+    pendingChunks = [];
+    pendingBytes = 0;
+  };
+
+  const releaseDrainedSlab = () => {
+    if (buffer.length === 0) {
+      buffer = Buffer.alloc(0);
+    } else if (buffer.buffer && buffer.buffer.byteLength >= 65536 && buffer.length <= 4096) {
+      // Detach small unread tail from a large backing ArrayBuffer slab so GC can reclaim it.
+      buffer = Buffer.from(buffer);
+    }
+  };
+
   const processBuffer = () => {
+    compactPendingChunks();
     while (!closed && buffer.length >= 2) {
       const b0 = buffer[0];
       const b1 = buffer[1];
@@ -163,7 +201,8 @@ export function createServerWsConnection(
       }
 
       const maskBytes = masked ? 4 : 0;
-      if (buffer.length < offset + maskBytes + payloadLen) return;
+      const frameBytes = offset + maskBytes + payloadLen;
+      if (buffer.length < frameBytes) return;
 
       const payload = Buffer.allocUnsafe(payloadLen);
       if (masked) {
@@ -176,7 +215,7 @@ export function createServerWsConnection(
         buffer.copy(payload, 0, offset, offset + payloadLen);
       }
 
-      buffer = buffer.subarray(offset + maskBytes + payloadLen);
+      buffer = frameBytes === buffer.length ? Buffer.alloc(0) : buffer.subarray(frameBytes);
 
       if (opcode === 0x8) {
         let closeCode = 1000;
@@ -193,6 +232,7 @@ export function createServerWsConnection(
         continue;
       }
       if (opcode === 0xA) {
+        missedPongs = 0;
         onPong?.(payload);
         continue;
       }
@@ -207,18 +247,20 @@ export function createServerWsConnection(
         } else {
           fragOpcode = opcode;
           fragChunks = [payload];
+          fragBytes = payload.length;
         }
       } else if (opcode === 0x0 && fragOpcode) {
         fragChunks.push(payload);
-        const total = fragChunks.reduce((acc, c) => acc + c.length, 0);
-        if (total > maxBytes) {
+        fragBytes += payload.length;
+        if (fragBytes > maxBytes) {
           close(1009);
           return;
         }
         if (fin) {
-          const full = Buffer.concat(fragChunks);
+          const full = Buffer.concat(fragChunks, fragBytes);
           const doneOpcode = fragOpcode;
           fragChunks = [];
+          fragBytes = 0;
           fragOpcode = 0;
           if (doneOpcode === 0x1) onText?.(full.toString("utf8"), api);
           else if (doneOpcode === 0x2) onBinary?.(full, api);
@@ -228,11 +270,41 @@ export function createServerWsConnection(
         return;
       }
     }
+    releaseDrainedSlab();
   };
 
   socket.on("data", (chunk) => {
-    if (closed) return;
-    buffer = buffer.length > 0 ? Buffer.concat([buffer, chunk]) : chunk;
+    if (closed || !chunk || chunk.length === 0) return;
+    missedPongs = 0;
+    pendingChunks.push(chunk);
+    pendingBytes += chunk.length;
+    if (buffer.length + pendingBytes > maxBytes + 64 * 1024) {
+      compactPendingChunks();
+      processBuffer();
+      if (!closed && buffer.length > maxBytes + 64 * 1024) {
+        close(1009);
+      }
+      return;
+    }
+    // Avoid flattening multi-chunk large frames before enough bytes arrive when a header is already parsed.
+    if (buffer.length >= 2 && pendingChunks.length > 0) {
+      const b1 = buffer[1];
+      const masked = (b1 & 0x80) !== 0;
+      const len7 = b1 & 0x7f;
+      if (len7 < 126) {
+        const need = 2 + (masked ? 4 : 0) + len7;
+        if (buffer.length + pendingBytes < need) return;
+      } else if (len7 === 126 && buffer.length >= 4) {
+        const need = 4 + (masked ? 4 : 0) + buffer.readUInt16BE(2);
+        if (buffer.length + pendingBytes < need) return;
+      } else if (len7 === 127 && buffer.length >= 10) {
+        const bigLen = buffer.readBigUInt64BE(2);
+        if (bigLen <= BigInt(maxBytes)) {
+          const need = 10 + (masked ? 4 : 0) + Number(bigLen);
+          if (buffer.length + pendingBytes < need) return;
+        }
+      }
+    }
     processBuffer();
   });
   socket.on("close", () => close(1000));

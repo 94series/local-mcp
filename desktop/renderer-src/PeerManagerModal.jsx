@@ -55,9 +55,11 @@ export function PeerManagerModal({
     void callbacksRef.current.onRefresh?.();
 
     const leaseTimer = setInterval(() => {
+      if (document.hidden) return;
       void callbacksRef.current.onLeaseDiscovery?.();
     }, 8000);
     const pollTimer = setInterval(() => {
+      if (document.hidden) return;
       void callbacksRef.current.onRefresh?.();
     }, 2500);
 

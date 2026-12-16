@@ -102,6 +102,7 @@ function trimIncompleteUtf8Tail(buf) {
   return buf;
 }
 
+let sharedWindowGb18030Decoder = null;
 function decodeLineBytes(chunks, totalBytes, encoding, stripBom, truncated) {
   if (totalBytes <= 0) return "";
   let buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes);
@@ -117,7 +118,8 @@ function decodeLineBytes(chunks, totalBytes, encoding, stripBom, truncated) {
   let text;
   if (encoding === "gb18030") {
     try {
-      text = new TextDecoder("gb18030").decode(buf);
+      if (!sharedWindowGb18030Decoder) sharedWindowGb18030Decoder = new TextDecoder("gb18030");
+      text = sharedWindowGb18030Decoder.decode(buf);
     } catch {
       text = buf.toString("utf8");
     }

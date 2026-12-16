@@ -131,29 +131,9 @@ class LanDiscoveryManager(
             return
         }
         val ctl = controlSocket
-        if (ctl != null && !ctl.isClosed) {
-            try {
-                sendPacketToTargets(ctl, buildDiscoveryPacket("GOODBYE", ctl.localPort))
-            } catch (_: Exception) {
-            }
-        }
         controlSocket = null
-        @Suppress("DEPRECATION")
-        multicastSocket?.let { sock ->
-            try {
-                sock.leaveGroup(InetAddress.getByName(DEFAULT_MULTICAST_ADDR))
-            } catch (_: Exception) {
-            }
-            try {
-                sock.close()
-            } catch (_: Exception) {
-            }
-        }
+        val mcast = multicastSocket
         multicastSocket = null
-        try {
-            ctl?.close()
-        } catch (_: Exception) {
-        }
         workerThread?.interrupt()
         multicastThread?.interrupt()
         probeThread?.interrupt()
@@ -162,6 +142,34 @@ class LanDiscoveryManager(
         probeThread = null
         peers.clear()
         releaseMulticastLock()
+        if (ctl != null || mcast != null) {
+            Thread({
+                if (ctl != null && !ctl.isClosed) {
+                    try {
+                        sendPacketToTargets(ctl, buildDiscoveryPacket("GOODBYE", ctl.localPort))
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        ctl.close()
+                    } catch (_: Exception) {
+                    }
+                }
+                @Suppress("DEPRECATION")
+                if (mcast != null) {
+                    try {
+                        mcast.leaveGroup(InetAddress.getByName(DEFAULT_MULTICAST_ADDR))
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        mcast.close()
+                    } catch (_: Exception) {
+                    }
+                }
+            }, "lmcp-lan-stop").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     fun getPeersJson(): String {
@@ -195,33 +203,63 @@ class LanDiscoveryManager(
     }
 
     private fun probeLoop(sock: DatagramSocket) {
+        var quietRounds = 0
+        var errorBackoffMs = 200L
         while (running.get() && !sock.isClosed) {
             try {
-                pruneStale()
+                val removed = pruneStale()
+                val prevCount = peers.size
                 val payload = buildDiscoveryPacket("DISCOVER_PROBE", sock.localPort)
                 sendPacketToTargets(sock, payload)
-                Thread.sleep(PROBE_INTERVAL_MS)
+                errorBackoffMs = 200L
+                if (removed || peers.size != prevCount) {
+                    quietRounds = 0
+                } else {
+                    quietRounds = (quietRounds + 1).coerceAtMost(8)
+                }
+                val sleepMs = when {
+                    quietRounds <= 2 -> PROBE_INTERVAL_MS
+                    quietRounds <= 4 -> 4000L
+                    quietRounds <= 6 -> 8000L
+                    else -> 15000L
+                }
+                Thread.sleep(sleepMs)
             } catch (_: InterruptedException) {
                 break
             } catch (_: Exception) {
-                if (!running.get()) break
+                if (!running.get() || sock.isClosed) break
+                try {
+                    Thread.sleep(errorBackoffMs)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                errorBackoffMs = (errorBackoffMs * 2L).coerceAtMost(2000L)
             }
         }
     }
 
     private fun receiveLoop(sock: DatagramSocket) {
         val buf = ByteArray(MAX_UDP_PACKET_BYTES)
+        var errorBackoffMs = 100L
         while (running.get() && !sock.isClosed) {
             try {
                 val packet = DatagramPacket(buf, buf.size)
                 sock.receive(packet)
+                errorBackoffMs = 100L
                 val senderHost = packet.address?.hostAddress ?: ""
                 val text = String(packet.data, packet.offset, packet.length, StandardCharsets.UTF_8)
                 handleIncomingJson(text, senderHost)
             } catch (_: java.net.SocketTimeoutException) {
+                errorBackoffMs = 100L
                 if (pruneStale()) emitPeers()
             } catch (_: Exception) {
-                if (!running.get()) break
+                if (!running.get() || sock.isClosed) break
+                try {
+                    Thread.sleep(errorBackoffMs)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                errorBackoffMs = (errorBackoffMs * 2L).coerceAtMost(1500L)
             }
         }
     }
@@ -264,8 +302,17 @@ class LanDiscoveryManager(
             publicUrl = publicHttp,
             lastSeenAt = System.currentTimeMillis()
         )
-        peers[hubId] = peer
-        emitPeers()
+        val prev = peers.put(hubId, peer)
+        val changed = prev == null ||
+            prev.displayName != peer.displayName ||
+            prev.hostname != peer.hostname ||
+            prev.platform != peer.platform ||
+            prev.address != peer.address ||
+            prev.httpPort != peer.httpPort ||
+            prev.publicUrl != peer.publicUrl
+        if (changed) {
+            emitPeers()
+        }
     }
 
     private fun pickBestLanAddress(arr: JSONArray?, fallbackHost: String): String {

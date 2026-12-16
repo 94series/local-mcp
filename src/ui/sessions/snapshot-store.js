@@ -823,13 +823,18 @@ export function createSnapshotStore({
     }
   }
 
+  let hadActiveFollowUpQueues = false;
+
   function getSnapshot({ force = false } = {}) {
     const { disabledSig, disabledSet } = resolveDisabledSpec();
     const now = Date.now();
 
     if (!force && snapshotCache && snapshotCache.disabledSig === disabledSig) {
-      for (const [id, session] of snapshotCache.byKey.entries()) {
-        session.queuedCount = (followUpQueues.get(id) || []).length;
+      if (followUpQueues.size > 0 || hadActiveFollowUpQueues) {
+        for (const [id, session] of snapshotCache.byKey.entries()) {
+          session.queuedCount = followUpQueues.size > 0 ? (followUpQueues.get(id) || []).length : 0;
+        }
+        hadActiveFollowUpQueues = followUpQueues.size > 0;
       }
       const ttl = uiDb ? SNAPSHOT_FRESH_TTL_MS : SNAPSHOT_INMEM_TTL_MS;
       const isFresh = !snapshotCache.stale && now - snapshotCache.at < ttl;

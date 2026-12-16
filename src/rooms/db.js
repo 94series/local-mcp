@@ -197,6 +197,8 @@ export function initGroupMeshTables(db) {
 
     CREATE INDEX IF NOT EXISTS idx_pending_questions_status ON pending_questions(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_pending_questions_room ON pending_questions(room_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_pending_questions_session ON pending_questions(session_key, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_collab_triggers_enabled_type ON collab_triggers(enabled, trigger_type);
 
     CREATE TABLE IF NOT EXISTS room_kv_settings (
       key TEXT PRIMARY KEY,
@@ -1274,12 +1276,74 @@ export function createGroupMeshRepository(db) {
     return { ...next, updatedAt: now };
   }
 
+  function listRoomSummariesBatch(rooms = []) {
+    const roomIds = (Array.isArray(rooms) ? rooms : []).map((r) => String(r?.id || "").trim()).filter(Boolean);
+    const membersByRoom = new Map();
+    const triggersByRoom = new Map();
+    const lastMessageByRoom = new Map();
+    const chainsById = new Map();
+    if (roomIds.length === 0) {
+      return { membersByRoom, triggersByRoom, lastMessageByRoom, chainsById };
+    }
+    const placeholders = roomIds.map(() => "?").join(",");
+    for (const row of db
+      .prepare(`SELECT * FROM collab_room_members WHERE room_id IN (${placeholders}) ORDER BY joined_at ASC, id ASC`)
+      .all(...roomIds)) {
+      const m = rowToMember(row);
+      if (!m) continue;
+      let list = membersByRoom.get(m.roomId);
+      if (!list) {
+        list = [];
+        membersByRoom.set(m.roomId, list);
+      }
+      list.push(m);
+    }
+    for (const row of db
+      .prepare(
+        `SELECT * FROM collab_triggers WHERE room_id IN (${placeholders}) ORDER BY CASE WHEN builtin_key != '' THEN 0 ELSE 1 END ASC, created_at ASC`
+      )
+      .all(...roomIds)) {
+      const tr = rowToTrigger(row);
+      if (!tr) continue;
+      let list = triggersByRoom.get(tr.roomId);
+      if (!list) {
+        list = [];
+        triggersByRoom.set(tr.roomId, list);
+      }
+      list.push(tr);
+    }
+    for (const row of db
+      .prepare(
+        `SELECT m.* FROM collab_room_messages m
+         INNER JOIN (
+           SELECT room_id, MAX(seq) AS max_seq
+           FROM collab_room_messages
+           WHERE room_id IN (${placeholders})
+           GROUP BY room_id
+         ) latest ON m.room_id = latest.room_id AND m.seq = latest.max_seq`
+      )
+      .all(...roomIds)) {
+      const msg = rowToMessage(row);
+      if (msg) lastMessageByRoom.set(msg.roomId, msg);
+    }
+    const chainIds = Array.from(new Set(rooms.map((r) => String(r?.activeChainId || "").trim()).filter(Boolean)));
+    if (chainIds.length > 0) {
+      const cPlace = chainIds.map(() => "?").join(",");
+      for (const row of db.prepare(`SELECT * FROM collab_chains WHERE chain_id IN (${cPlace})`).all(...chainIds)) {
+        const c = rowToChain(row);
+        if (c) chainsById.set(c.chainId, c);
+      }
+    }
+    return { membersByRoom, triggersByRoom, lastMessageByRoom, chainsById };
+  }
+
   return {
     listTemplates,
     getTemplate,
     upsertTemplate,
     deleteTemplate,
     listRooms,
+    listRoomSummariesBatch,
     getRoom,
     createRoom,
     updateRoom,

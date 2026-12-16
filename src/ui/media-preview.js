@@ -560,6 +560,13 @@ export function createImagePreviewCache({
     }
   }
 
+  async function peekMeta(key) {
+    await ensureLoaded();
+    const entry = entries.get(key);
+    if (!entry) return null;
+    return { bytes: entry.bytes, meta: entry.meta };
+  }
+
   async function get(key) {
     await ensureLoaded();
     const entry = entries.get(key);
@@ -651,6 +658,7 @@ export function createImagePreviewCache({
   return {
     cacheDir: resolvedCacheDir,
     maxBytes: limitBytes,
+    peekMeta,
     get,
     put,
     stats,
@@ -1033,6 +1041,25 @@ export async function serveResolvedMediaFile(
       const maxWidth = clampPreviewMaxWidth(url.searchParams.get("w"));
       const cacheKey = buildImageCacheKey(realPath, st.mtimeMs, st.size, maxWidth);
       const previewEtag = `"${cacheKey.slice(0, 24)}"`;
+
+      // Short-circuit 304 using in-memory cache metadata before reading the .webp file or writing utimes.
+      if (isIfNoneMatchHit(req.headers["if-none-match"], previewEtag) && typeof cache?.peekMeta === "function") {
+        const metaHit = await cache.peekMeta(cacheKey);
+        if (metaHit) {
+          res.writeHead(304, {
+            ...securityHeaders,
+            ETag: previewEtag,
+            "Cache-Control": cacheControl,
+            "X-Original-Size": String(st.size),
+            "X-Original-Type": metaHit.meta?.originalType || media.mime,
+            "X-Preview-Format": "webp",
+            "X-Preview-Size": String(metaHit.bytes),
+            "X-Cache-Status": "HIT",
+          });
+          res.end();
+          return true;
+        }
+      }
 
       let cached = await cache?.get(cacheKey);
       let cacheStatus = cached ? "HIT" : "MISS";

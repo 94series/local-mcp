@@ -2169,7 +2169,8 @@ html.dark .turn-user-toggle {
 }
 
 .turn-user:not(:nth-last-child(-n + 6)),
-.turn-assistant:not(:nth-last-child(-n + 6)) {
+.turn-assistant:not(:nth-last-child(-n + 6)),
+.process-group:not(:nth-last-child(-n + 6)) {
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
 }

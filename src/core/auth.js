@@ -224,9 +224,25 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   const oauthTokens = new Map();
   const mcpSessions = new Map();
   const MAX_OAUTH_CLIENTS = 128;
+  const MAX_OAUTH_CODES = 512;
+  const MAX_OAUTH_TOKENS = 512;
   const MAX_USED_CODES = 512;
   const MAX_MCP_SESSIONS = 512;
   const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+  let lastSessionsFileSig = "";
+
+  function pruneBoundedExpiryMap(map, maxEntries, nowMs = Date.now()) {
+    for (const [k, v] of map) {
+      if (!v || (Number.isFinite(v.expiresAt) && v.expiresAt <= nowMs)) {
+        map.delete(k);
+      }
+    }
+    while (map.size >= maxEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   function getAuthFingerprint() {
     const sk = String(config?.state?.secretKey || "");
@@ -368,9 +384,24 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     }
   }
 
-  function loadPersistedMcpSessions() {
+  function getFileSigSafe(filePath) {
+    if (!filePath) return "";
+    try {
+      const st = fs.statSync(filePath);
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return "";
+    }
+  }
+
+  function loadPersistedMcpSessions({ force = false } = {}) {
+    const storePath = getSessionsStorePath();
+    const sig = getFileSigSafe(storePath);
+    if (!force && sig === lastSessionsFileSig) return;
+    lastSessionsFileSig = sig;
+    if (!sig) return;
     const now = Date.now();
-    for (const item of readMcpSessionsFromDisk(getSessionsStorePath(), now)) {
+    for (const item of readMcpSessionsFromDisk(storePath, now)) {
       const existing = mcpSessions.get(item.sessionId);
       if (!existing || item.lastSeenAt > existing.lastSeenAt) {
         mcpSessions.set(item.sessionId, item);
@@ -395,6 +426,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
       }
       const all = Array.from(merged.values()).slice(-MAX_MCP_SESSIONS);
       writeJsonAtomic(storePath, { authFingerprint: getAuthFingerprint(), sessions: all });
+      lastSessionsFileSig = getFileSigSafe(storePath);
     } catch {}
   }
 
@@ -1051,6 +1083,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
       });
       const code = statelessCode || randomToken(24);
       if (!statelessCode) {
+        pruneBoundedExpiryMap(oauthCodes, MAX_OAUTH_CODES);
         oauthCodes.set(code, {
           clientId,
           redirectUri,
@@ -1115,6 +1148,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
           scope: verified.scope,
           expiresAt: Date.now() + refreshTtl * 1000,
         });
+        pruneBoundedExpiryMap(oauthTokens, MAX_OAUTH_TOKENS);
         oauthTokens.set(nextAccess, {
           clientId: verified.clientId,
           scope: verified.scope,
@@ -1177,6 +1211,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
         scope: record.scope,
         expiresAt: Date.now() + refreshTtl * 1000,
       });
+      pruneBoundedExpiryMap(oauthTokens, MAX_OAUTH_TOKENS);
       oauthTokens.set(accessToken, {
         clientId,
         scope: record.scope,

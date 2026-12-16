@@ -400,10 +400,10 @@ export function scanCoPawSessions(homeDir, targetFilter = "") {
 // 4. Unified Claw Desktop Shells & Heuristic Ecosystem Scanner
 // ============================================================================
 
-export function scanClawShellAndDesktopSessions(homeDir, engineName, { env = process.env, targetSid = "", withTimeline = false } = {}) {
+export function scanClawShellAndDesktopSessions(homeDir, engineName, { env = process.env, targetSid = "", withTimeline = false, ecoScan = null } = {}) {
   const cleanEng = String(engineName || "").toLowerCase().trim();
   if (!cleanEng) return [];
-  const eco = scanAgentEcosystem({ home: homeDir, env });
+  const eco = ecoScan || scanAgentEcosystem({ home: homeDir, env });
   const descriptor = eco.byEngine.get(cleanEng);
   const catalogEntry = AGENT_ECOSYSTEM_CATALOG.find((e) => e.engine === cleanEng);
   const label = descriptor?.label || catalogEntry?.label || cleanEng;

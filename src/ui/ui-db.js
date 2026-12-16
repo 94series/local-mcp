@@ -348,6 +348,20 @@ export function openUiDb(dbPath) {
     }
   }
 
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sessions_unindexed ON sessions(mtime_ms DESC) WHERE turns_populated = 0;
+    CREATE TABLE IF NOT EXISTS sessions_fts_map (
+      id TEXT PRIMARY KEY,
+      fts_rowid INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS session_turns_fts_map (
+      session_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      fts_rowid INTEGER NOT NULL,
+      PRIMARY KEY (session_id, seq)
+    ) WITHOUT ROWID;
+  `);
+
   const storedVer = Number(
     db.prepare("SELECT value FROM ui_meta WHERE key = 'schema_version'").get()?.value || 0
   );
@@ -552,16 +566,50 @@ export function openUiDb(dbPath) {
     }
   }
 
+  if (ftsMode !== "none") {
+    try {
+      const ftsMapVer = String(db.prepare("SELECT value FROM ui_meta WHERE key = 'fts_map_ver'").get()?.value || "");
+      if (ftsMapVer !== "1") {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          db.exec(`
+            INSERT OR REPLACE INTO sessions_fts_map (id, fts_rowid)
+            SELECT id, rowid FROM sessions_fts WHERE id IS NOT NULL AND id != '';
+            INSERT OR REPLACE INTO session_turns_fts_map (session_id, seq, fts_rowid)
+            SELECT session_id, CAST(seq AS INTEGER), rowid FROM session_turns_fts WHERE session_id IS NOT NULL AND session_id != '';
+            INSERT OR REPLACE INTO ui_meta (key, value) VALUES ('fts_map_ver', '1');
+          `);
+          db.exec("COMMIT");
+        } catch {
+          try { db.exec("ROLLBACK"); } catch {}
+        }
+      }
+    } catch {}
+  }
+
   let closed = false;
   let dirtySinceCheckpoint = false;
   let upsertTransactions = 0;
   let upsertRows = 0;
   let turnTransactions = 0;
   let deleteTransactions = 0;
+  const MAX_FP_CACHE = 4096;
+  const MAX_TURNS_FP_CACHE = 256;
   const rowWriteFpCache = new Map();
   const rowFtsFpCache = new Map();
   const turnsFpCache = new Map();
   let sourceFingerprintsCache = null;
+  let engineUsageCache = null;
+
+  function setBoundedMap(map, key, val, limit) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    while (map.size > limit) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   const stmtCount = db.prepare("SELECT COUNT(*) AS cnt FROM sessions");
   const stmtAllRows = db.prepare("SELECT * FROM sessions ORDER BY mtime_ms DESC, id ASC");
@@ -602,23 +650,98 @@ export function openUiDb(dbPath) {
   `);
 
   const stmtDeleteFtsById = ftsMode !== "none" ? db.prepare("DELETE FROM sessions_fts WHERE id = ?") : null;
+  const stmtDeleteFtsByRowid = ftsMode !== "none" ? db.prepare("DELETE FROM sessions_fts WHERE rowid = ?") : null;
+  const stmtGetSessionFtsRowid = ftsMode !== "none" ? db.prepare("SELECT fts_rowid FROM sessions_fts_map WHERE id = ?") : null;
+  const stmtUpsertSessionFtsMap =
+    ftsMode !== "none" ? db.prepare("INSERT OR REPLACE INTO sessions_fts_map (id, fts_rowid) VALUES (?, ?)") : null;
+  const stmtDeleteSessionFtsMap =
+    ftsMode !== "none" ? db.prepare("DELETE FROM sessions_fts_map WHERE id = ?") : null;
   const stmtInsertFts =
     ftsMode !== "none"
       ? db.prepare(
           "INSERT INTO sessions_fts (id, title, preview, cwd, project_name, worktree_name, engine) VALUES (?, ?, ?, ?, ?, ?, ?)"
         )
       : null;
+
   const stmtDeleteTurnFtsById =
     ftsMode !== "none" ? db.prepare("DELETE FROM session_turns_fts WHERE session_id = ?") : null;
+  const stmtDeleteTurnFtsByRowid =
+    ftsMode !== "none" ? db.prepare("DELETE FROM session_turns_fts WHERE rowid = ?") : null;
+  const stmtGetTurnFtsMapFromSeq =
+    ftsMode !== "none"
+      ? db.prepare("SELECT seq, fts_rowid FROM session_turns_fts_map WHERE session_id = ? AND seq >= ?")
+      : null;
+  const stmtDeleteTurnFtsMapFromSeq =
+    ftsMode !== "none"
+      ? db.prepare("DELETE FROM session_turns_fts_map WHERE session_id = ? AND seq >= ?")
+      : null;
+  const stmtUpsertTurnFtsMap =
+    ftsMode !== "none"
+      ? db.prepare("INSERT OR REPLACE INTO session_turns_fts_map (session_id, seq, fts_rowid) VALUES (?, ?, ?)")
+      : null;
   const stmtInsertTurnFts =
     ftsMode !== "none"
       ? db.prepare("INSERT INTO session_turns_fts (session_id, seq, role, body) VALUES (?, ?, ?, ?)")
       : null;
 
+  function deleteSessionFtsFast(id) {
+    if (!stmtDeleteFtsByRowid || !stmtGetSessionFtsRowid) return;
+    const mapped = stmtGetSessionFtsRowid.get(id);
+    if (mapped && mapped.fts_rowid !== undefined && mapped.fts_rowid !== null) {
+      stmtDeleteFtsByRowid.run(mapped.fts_rowid);
+      stmtDeleteSessionFtsMap?.run(id);
+    } else {
+      stmtDeleteFtsById?.run(id);
+    }
+  }
+
+  function upsertSessionFtsFast(id, title, preview, cwd, projectName, worktreeName, engine) {
+    if (!stmtInsertFts) return;
+    deleteSessionFtsFast(id);
+    const info = stmtInsertFts.run(id, title, preview, cwd, projectName, worktreeName, engine);
+    if (info && info.lastInsertRowid !== undefined && info.lastInsertRowid !== null) {
+      stmtUpsertSessionFtsMap?.run(id, Number(info.lastInsertRowid));
+    }
+  }
+
+  function deleteTurnFtsFromSeqFast(sessionId, fromSeq = 1) {
+    if (!stmtDeleteTurnFtsByRowid || !stmtGetTurnFtsMapFromSeq) return;
+    const rows = stmtGetTurnFtsMapFromSeq.all(sessionId, fromSeq);
+    if (rows.length > 0) {
+      for (const r of rows) {
+        stmtDeleteTurnFtsByRowid.run(r.fts_rowid);
+      }
+      stmtDeleteTurnFtsMapFromSeq?.run(sessionId, fromSeq);
+    } else if (fromSeq <= 1) {
+      // Fallback only if legacy DB somehow had unmapped rows when doing a full wipe
+      const anyMapped = stmtGetTurnFtsMapFromSeq.all(sessionId, 0);
+      if (anyMapped.length === 0) {
+        stmtDeleteTurnFtsById?.run(sessionId);
+      }
+    }
+  }
+
+  function insertTurnFtsFast(sessionId, seq, kind, body) {
+    if (!stmtInsertTurnFts || !body) return;
+    const info = stmtInsertTurnFts.run(sessionId, seq, kind, body);
+    if (info && info.lastInsertRowid !== undefined && info.lastInsertRowid !== null) {
+      stmtUpsertTurnFtsMap?.run(sessionId, seq, Number(info.lastInsertRowid));
+    }
+  }
+
   const stmtDeleteTurnsById = db.prepare("DELETE FROM session_turns WHERE session_id = ?");
-  const stmtInsertTurn = db.prepare(
-    "INSERT INTO session_turns (session_id, seq, kind, turn_json, time_ms) VALUES (?, ?, ?, ?, ?)"
+  const stmtDeleteTurnsAfterSeq = db.prepare("DELETE FROM session_turns WHERE session_id = ? AND seq > ?");
+  const stmtUpsertTurn = db.prepare(
+    "INSERT OR REPLACE INTO session_turns (session_id, seq, kind, turn_json, time_ms) VALUES (?, ?, ?, ?, ?)"
   );
+  const stmtSelectTurnJsons = db.prepare("SELECT turn_json FROM session_turns WHERE session_id = ? ORDER BY seq ASC");
+  const stmtSelectHasValidTurns = db.prepare(
+    "SELECT turns_populated, turns_mtime_ms, turns_size, turns_parser_ver FROM sessions WHERE id = ?"
+  );
+  const stmtSyncSourceFp = db.prepare(
+    "UPDATE sessions SET source_mtime_ms = ?, source_size = CASE WHEN ? > 0 THEN ? ELSE source_size END WHERE id = ?"
+  );
+  const stmtDeleteSessionById = db.prepare("DELETE FROM sessions WHERE id = ?");
   const stmtUpdateTurnMeta = db.prepare(`
     UPDATE sessions SET
       total_turns = @total_turns,
@@ -892,14 +1015,13 @@ export function openUiDb(dbPath) {
           ...params,
           indexed_at: now,
         });
-        rowWriteFpCache.set(params.id, rowSig);
+        setBoundedMap(rowWriteFpCache, params.id, rowSig, MAX_FP_CACHE);
         updateCachedFingerprintEntry(params);
 
-        if (stmtDeleteFtsById && stmtInsertFts) {
+        if (stmtInsertFts) {
           const prevFtsSig = rowFtsFpCache.get(params.id);
           if (prevFtsSig !== ftsSig) {
-            stmtDeleteFtsById.run(params.id);
-            stmtInsertFts.run(
+            upsertSessionFtsFast(
               params.id,
               params.title,
               params.preview,
@@ -908,17 +1030,16 @@ export function openUiDb(dbPath) {
               params.worktree_name,
               params.engine
             );
-            rowFtsFpCache.set(params.id, ftsSig);
+            setBoundedMap(rowFtsFpCache, params.id, ftsSig, MAX_FP_CACHE);
           }
         }
       }
 
       if (pruneRows.length > 0) {
-        const delSession = db.prepare("DELETE FROM sessions WHERE id = ?");
         for (const r of pruneRows) {
-          delSession.run(r.id);
-          stmtDeleteFtsById?.run(r.id);
-          stmtDeleteTurnFtsById?.run(r.id);
+          stmtDeleteSessionById.run(r.id);
+          deleteSessionFtsFast(r.id);
+          deleteTurnFtsFromSeqFast(r.id, 1);
           stmtDeleteTurnsById.run(r.id);
           rowWriteFpCache.delete(r.id);
           rowFtsFpCache.delete(r.id);
@@ -945,12 +1066,11 @@ export function openUiDb(dbPath) {
     let deleted = 0;
     db.exec("BEGIN IMMEDIATE");
     try {
-      const delSession = db.prepare("DELETE FROM sessions WHERE id = ?");
       for (const id of cleanIds) {
-        const res = delSession.run(id);
+        const res = stmtDeleteSessionById.run(id);
         deleted += Number(res?.changes || 0);
-        stmtDeleteFtsById?.run(id);
-        stmtDeleteTurnFtsById?.run(id);
+        deleteSessionFtsFast(id);
+        deleteTurnFtsFromSeqFast(id, 1);
         stmtDeleteTurnsById.run(id);
         rowWriteFpCache.delete(id);
         rowFtsFpCache.delete(id);
@@ -1022,9 +1142,7 @@ export function openUiDb(dbPath) {
 
   function hasValidTurns(id, sourceMtimeMs, sourceSize, parserVer = 1) {
     if (closed || !id) return false;
-    const row = db
-      .prepare("SELECT turns_populated, turns_mtime_ms, turns_size, turns_parser_ver FROM sessions WHERE id = ?")
-      .get(id);
+    const row = stmtSelectHasValidTurns.get(id);
     if (!row || !row.turns_populated) return false;
     if (Number(row.turns_parser_ver) !== Number(parserVer)) return false;
     if (Number(sourceMtimeMs) > 0 && Math.abs(Number(row.turns_mtime_ms) - Number(sourceMtimeMs)) > 0.5) return false;
@@ -1049,15 +1167,15 @@ export function openUiDb(dbPath) {
   ) {
     if (closed || !id) return false;
     const serializedTurns = new Array(turns.length);
-    const digestParts = [];
+    const turnDigests = new Array(turns.length);
     for (let i = 0; i < turns.length; i += 1) {
       const seq = i + 1;
       const turn = { ...turns[i], seq };
       const jsonStr = JSON.stringify(turn);
       serializedTurns[i] = { seq, turn, jsonStr, timeMs: turn.time ? Date.parse(turn.time) || 0 : 0, kind: String(turn.kind || "") };
-      digestParts.push(jsonStr);
+      turnDigests[i] = fastContentDigest([jsonStr]);
     }
-    const turnsDigest = fastContentDigest(digestParts);
+    const turnsDigest = fastContentDigest(turnDigests);
     const normMtime = Number(sourceMtimeMs) || 0;
     const normSize = Number(sourceSize) || 0;
     const normParserVer = Number(parserVer) || 1;
@@ -1077,6 +1195,18 @@ export function openUiDb(dbPath) {
     }
 
     const existingRow = stmtGetRow.get(id) || null;
+    let loadedExistingTurnDigests = cachedTurns?.turnDigests || null;
+    const ensureExistingTurnDigests = () => {
+      if (loadedExistingTurnDigests !== null) return loadedExistingTurnDigests;
+      if (!existingRow || !existingRow.turns_populated) {
+        loadedExistingTurnDigests = [];
+        return loadedExistingTurnDigests;
+      }
+      const existingTurns = stmtSelectTurnJsons.all(id);
+      loadedExistingTurnDigests = existingTurns.map((r) => fastContentDigest([r.turn_json]));
+      return loadedExistingTurnDigests;
+    };
+
     if (existingRow) {
       const metaUnchanged =
         (!title || String(title) === String(existingRow.title || "")) &&
@@ -1093,39 +1223,60 @@ export function openUiDb(dbPath) {
         (!cachedTurns || cachedTurns.turnsDigest === turnsDigest)
       ) {
         if (!cachedTurns) {
-          const existingTurns = db.prepare("SELECT turn_json FROM session_turns WHERE session_id = ? ORDER BY seq ASC").all(id);
-          const dbDigest = fastContentDigest(existingTurns.map((r) => r.turn_json));
-          if (dbDigest === turnsDigest) {
-            turnsFpCache.set(id, {
+          const prevDigests = ensureExistingTurnDigests();
+          if (fastContentDigest(prevDigests) === turnsDigest) {
+            setBoundedMap(
+              turnsFpCache,
+              id,
+              {
+                turnsDigest,
+                turnDigests,
+                metaSig,
+                sourceMtimeMs: normMtime,
+                sourceSize: normSize,
+                parserVer: normParserVer,
+              },
+              MAX_TURNS_FP_CACHE
+            );
+            return false;
+          }
+        } else {
+          setBoundedMap(
+            turnsFpCache,
+            id,
+            {
               turnsDigest,
+              turnDigests,
               metaSig,
               sourceMtimeMs: normMtime,
               sourceSize: normSize,
               parserVer: normParserVer,
-            });
-            return false;
-          }
-        } else {
-          turnsFpCache.set(id, {
-            turnsDigest,
-            metaSig,
-            sourceMtimeMs: normMtime,
-            sourceSize: normSize,
-            parserVer: normParserVer,
-          });
+            },
+            MAX_TURNS_FP_CACHE
+          );
           return false;
         }
       }
     }
 
     let turnsContentChanged = true;
-    if (existingRow && existingRow.turns_populated && Number(existingRow.total_turns) === serializedTurns.length) {
-      if (cachedTurns && cachedTurns.turnsDigest === turnsDigest) {
+    let firstDiffIdx = 0;
+    let prevTurnCount = 0;
+    if (existingRow && existingRow.turns_populated) {
+      if (cachedTurns && cachedTurns.turnsDigest === turnsDigest && Number(existingRow.total_turns) === serializedTurns.length) {
         turnsContentChanged = false;
       } else {
-        const existingTurns = db.prepare("SELECT turn_json FROM session_turns WHERE session_id = ? ORDER BY seq ASC").all(id);
-        if (fastContentDigest(existingTurns.map((r) => r.turn_json)) === turnsDigest) {
+        const prevDigests = ensureExistingTurnDigests();
+        prevTurnCount = prevDigests.length;
+        const minLen = Math.min(prevDigests.length, turnDigests.length);
+        let diffIdx = 0;
+        while (diffIdx < minLen && prevDigests[diffIdx] === turnDigests[diffIdx]) {
+          diffIdx += 1;
+        }
+        if (diffIdx === prevDigests.length && prevDigests.length === turnDigests.length) {
           turnsContentChanged = false;
+        } else {
+          firstDiffIdx = diffIdx;
         }
       }
     }
@@ -1163,14 +1314,22 @@ export function openUiDb(dbPath) {
       }
 
       if (turnsContentChanged) {
-        stmtDeleteTurnsById.run(id);
-        stmtDeleteTurnFtsById?.run(id);
-        for (const item of serializedTurns) {
-          stmtInsertTurn.run(id, item.seq, item.kind, item.jsonStr, item.timeMs);
+        if (firstDiffIdx === 0) {
+          stmtDeleteTurnsById.run(id);
+          deleteTurnFtsFromSeqFast(id, 1);
+        } else {
+          if (serializedTurns.length < prevTurnCount) {
+            stmtDeleteTurnsAfterSeq.run(id, serializedTurns.length);
+          }
+          deleteTurnFtsFromSeqFast(id, firstDiffIdx + 1);
+        }
+        for (let i = firstDiffIdx; i < serializedTurns.length; i += 1) {
+          const item = serializedTurns[i];
+          stmtUpsertTurn.run(id, item.seq, item.kind, item.jsonStr, item.timeMs);
           if (stmtInsertTurnFts) {
             const body = extractTurnSearchText(item.turn);
             if (body) {
-              stmtInsertTurnFts.run(id, item.seq, item.kind, body);
+              insertTurnFtsFast(id, item.seq, item.kind, body);
             }
           }
         }
@@ -1190,19 +1349,16 @@ export function openUiDb(dbPath) {
       });
 
       if (syncSourceFingerprint && normMtime > 0) {
-        db.prepare(
-          "UPDATE sessions SET source_mtime_ms = ?, source_size = CASE WHEN ? > 0 THEN ? ELSE source_size END WHERE id = ?"
-        ).run(normMtime, normSize, normSize, id);
+        stmtSyncSourceFp.run(normMtime, normSize, normSize, id);
       }
 
       const updatedRow = stmtGetRow.get(id);
       if (updatedRow) {
         const updatedSigs = buildRowFingerprintFromDbRow(updatedRow);
         if (updatedSigs) {
-          rowWriteFpCache.set(id, updatedSigs.rowSig);
-          if (stmtDeleteFtsById && stmtInsertFts && rowFtsFpCache.get(id) !== updatedSigs.ftsSig) {
-            stmtDeleteFtsById.run(id);
-            stmtInsertFts.run(
+          setBoundedMap(rowWriteFpCache, id, updatedSigs.rowSig, MAX_FP_CACHE);
+          if (stmtInsertFts && rowFtsFpCache.get(id) !== updatedSigs.ftsSig) {
+            upsertSessionFtsFast(
               id,
               String(updatedRow.title || ""),
               String(updatedRow.preview || ""),
@@ -1211,19 +1367,25 @@ export function openUiDb(dbPath) {
               String(updatedRow.worktree_name || ""),
               String(updatedRow.engine || "")
             );
-            rowFtsFpCache.set(id, updatedSigs.ftsSig);
+            setBoundedMap(rowFtsFpCache, id, updatedSigs.ftsSig, MAX_FP_CACHE);
           }
         }
         updateCachedFingerprintEntry(updatedRow);
       }
 
-      turnsFpCache.set(id, {
-        turnsDigest,
-        metaSig,
-        sourceMtimeMs: normMtime,
-        sourceSize: normSize,
-        parserVer: normParserVer,
-      });
+      setBoundedMap(
+        turnsFpCache,
+        id,
+        {
+          turnsDigest,
+          turnDigests,
+          metaSig,
+          sourceMtimeMs: normMtime,
+          sourceSize: normSize,
+          parserVer: normParserVer,
+        },
+        MAX_TURNS_FP_CACHE
+      );
 
       db.exec("COMMIT");
       dirtySinceCheckpoint = true;
@@ -1547,10 +1709,24 @@ export function openUiDb(dbPath) {
 
     const searchWhere = buildSearchWhere(q);
     if (searchWhere.clause) {
-      whereParts.push(searchWhere.clause);
-      params.push(...searchWhere.params);
-      scopeParts.push(searchWhere.clause);
-      scopeParams.push(...searchWhere.params);
+      // Pre-resolve search matches once so FTS5 subqueries do not re-execute 4x across grpRows/scRows/totalMatching/selectedRows.
+      const matchedIdRows = db.prepare(`SELECT id FROM sessions WHERE ${searchWhere.clause}`).all(...searchWhere.params);
+      if (matchedIdRows.length === 0) {
+        whereParts.push("1=0");
+        scopeParts.push("1=0");
+      } else if (matchedIdRows.length <= 500) {
+        const ids = matchedIdRows.map((r) => r.id);
+        const inClause = `id IN (${ids.map(() => "?").join(", ")})`;
+        whereParts.push(inClause);
+        params.push(...ids);
+        scopeParts.push(inClause);
+        scopeParams.push(...ids);
+      } else {
+        whereParts.push(searchWhere.clause);
+        params.push(...searchWhere.params);
+        scopeParts.push(searchWhere.clause);
+        scopeParams.push(...searchWhere.params);
+      }
     }
 
     const afterQueryWhere = whereParts.join(" AND ");
@@ -1814,6 +1990,14 @@ export function openUiDb(dbPath) {
 
   function getEngineUsageSummary() {
     if (closed) return new Map();
+    const versionKey = `${upsertTransactions}:${turnTransactions}:${deleteTransactions}`;
+    if (engineUsageCache && engineUsageCache.versionKey === versionKey) {
+      const cloned = new Map();
+      for (const [k, v] of engineUsageCache.data.entries()) {
+        cloned.set(k, { ...v });
+      }
+      return cloned;
+    }
     const out = new Map();
     const rows = db
       .prepare("SELECT engine, usage_json, mtime_ms FROM sessions ORDER BY mtime_ms DESC")
@@ -1850,7 +2034,12 @@ export function openUiDb(dbPath) {
         if (total > 0) acc.totalTokensObserved += total;
       }
     }
-    return out;
+    engineUsageCache = { versionKey, data: out };
+    const cloned = new Map();
+    for (const [k, v] of out.entries()) {
+      cloned.set(k, { ...v });
+    }
+    return cloned;
   }
 
   function getUnindexedSessions({ limit = 10, parserVer = 1 } = {}) {

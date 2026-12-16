@@ -502,6 +502,22 @@ export function loadWorkBuddySessionDetail(homeDir, sessionId, existingMeta = nu
   return existingMeta || null;
 }
 
+const workbuddyDbCache = new Map();
+
+function getWorkBuddyDbSig(dbPath) {
+  try {
+    const st = statSync(dbPath);
+    let walSig = "";
+    try {
+      const wst = statSync(`${dbPath}-wal`);
+      walSig = `:${wst.size}:${wst.mtimeMs}`;
+    } catch {}
+    return `${st.size}:${st.mtimeMs}${walSig}`;
+  } catch {
+    return "";
+  }
+}
+
 export function scanWorkBuddySessions(homeDir, detailTargetId = "", { collabCtx = null } = {}) {
   const bySid = new Map();
   const now = Date.now();
@@ -509,11 +525,32 @@ export function scanWorkBuddySessions(homeDir, detailTargetId = "", { collabCtx 
   const dbPath = path.join(homeDir, ".workbuddy", "workbuddy.db");
   const sqlite = getSqliteSync();
   if (sqlite?.DatabaseSync && existsSync(dbPath)) {
-    let db = null;
-    try {
-      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-      const rows = queryWorkBuddyDbSessions(db, MAX_SESSIONS_PER_ENGINE);
-      const runningAutoIds = queryWorkBuddyRunningAutomationIds(db);
+    const dbSig = getWorkBuddyDbSig(dbPath);
+    const cachedDb = dbSig ? workbuddyDbCache.get(dbPath) : null;
+    let rows = null;
+    let runningAutoIds = null;
+    if (cachedDb && cachedDb.sig === dbSig) {
+      rows = cachedDb.rows;
+      runningAutoIds = cachedDb.runningAutoIds;
+    } else {
+      let db = null;
+      try {
+        db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+        rows = queryWorkBuddyDbSessions(db, MAX_SESSIONS_PER_ENGINE);
+        runningAutoIds = queryWorkBuddyRunningAutomationIds(db);
+        if (dbSig) {
+          if (workbuddyDbCache.size >= 8) workbuddyDbCache.clear();
+          workbuddyDbCache.set(dbPath, { sig: dbSig, rows, runningAutoIds });
+        }
+      } catch {
+        rows = null;
+      } finally {
+        if (db) {
+          try { db.close(); } catch {}
+        }
+      }
+    }
+    if (Array.isArray(rows)) {
       for (const row of rows) {
         const sid = String(row.id || "").trim();
         if (!sid) continue;
@@ -556,12 +593,6 @@ export function scanWorkBuddySessions(homeDir, detailTargetId = "", { collabCtx 
             },
           })
         );
-      }
-    } catch {
-      // Ignore DB errors and fall back to JSONL scan.
-    } finally {
-      if (db) {
-        try { db.close(); } catch {}
       }
     }
   }

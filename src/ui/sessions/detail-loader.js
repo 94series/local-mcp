@@ -547,6 +547,10 @@ export function createDetailLoader({
         });
         wroteToDb = true;
         if (isStreamingActive) {
+          if (lastActiveTurnsFlushAt.size >= 256) {
+            const oldestKey = lastActiveTurnsFlushAt.keys().next().value;
+            if (oldestKey !== undefined) lastActiveTurnsFlushAt.delete(oldestKey);
+          }
           lastActiveTurnsFlushAt.set(cleanId, nowMs);
         } else {
           lastActiveTurnsFlushAt.delete(cleanId);
@@ -559,10 +563,11 @@ export function createDetailLoader({
         cursorBefore >= TAIL_SEQ_BASE
           ? resolveBeforeSeqFromTailAnchor(cleanId, cursorBefore, slimTimeline, limit)
           : cursorBefore;
-      const page =
-        includeStepDetails || !wroteToDb
-          ? sliceTurnsPageInMemory(includeStepDetails ? fullTimeline : slimTimeline, { before: resolvedBefore, limit })
-          : uiDb.getSessionTurnsPage(cleanId, { before: resolvedBefore, limit });
+      // Slice directly from the just-built in-memory timeline instead of re-reading and JSON.parse-ing from SQLite.
+      const page = sliceTurnsPageInMemory(includeStepDetails ? fullTimeline : slimTimeline, {
+        before: resolvedBefore,
+        limit,
+      });
       return {
         unchanged: false,
         session: {

@@ -1029,7 +1029,10 @@ export function createSessionController({
     if (draining || followUpQueues.size === 0) return;
     draining = true;
     try {
-      const snap = snapshotStore.getSnapshot({ force: true });
+      // Avoid blocking the event loop with a forced 16-engine full-disk scan every 2.5s;
+      // refresh lightweight live overlays and inspect only the queued sessions.
+      snapshotStore.applyLiveOverlayNow?.();
+      const snap = snapshotStore.getSnapshot({ force: false });
       for (const [id, queue] of followUpQueues.entries()) {
         if (!queue.length) {
           followUpQueues.delete(id);
