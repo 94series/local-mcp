@@ -151,11 +151,45 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
   return [selfEntry, ...onlinePeerEntries, ...offlinePeerEntries];
 }
 
+function resolveDeviceProjectsList(state, deviceId, isSelf = false) {
+  const cleanId = String(deviceId || "").trim();
+  const byDev = state?.roomProjectsByDevice instanceof Map ? state.roomProjectsByDevice : null;
+  if (cleanId && byDev && Array.isArray(byDev.get(cleanId))) {
+    return byDev.get(cleanId);
+  }
+  if (isSelf && Array.isArray(state?.projects)) {
+    return state.projects;
+  }
+  return [];
+}
+
+function renderProjectOptionsHtml(projects, currentCwd, copy = {}) {
+  const list = Array.isArray(projects) ? projects : [];
+  const cleanCur = String(currentCwd || "").trim();
+  const seen = new Set();
+  const opts = [];
+  for (const p of list) {
+    const pPath = String(p?.path || "").trim();
+    if (!pPath || seen.has(pPath)) continue;
+    seen.add(pPath);
+    const pName = String(p?.name || "").trim();
+    const label = pName && pName !== pPath ? `${pName} (${pPath})` : pPath;
+    opts.push(`<option value="${esc(pPath)}"${cleanCur === pPath ? " selected" : ""}>${esc(label)}</option>`);
+  }
+  const hasCur = !cleanCur || seen.has(cleanCur);
+  return `
+    <option value=""${!cleanCur ? " selected" : ""}>${esc(copy.defaultProjectOption || "默认工作目录（未绑定项目）")}</option>
+    ${!hasCur ? `<option value="${esc(cleanCur)}" selected>${esc(cleanCur)}</option>` : ""}
+    ${opts.join("")}
+  `;
+}
+
 function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabel = (e) => e, existingKeys = new Set() } = {}) {
   const devices = buildRoomPickerDevices(state, engineLabel);
   const onlineDevices = devices.filter((d) => d.online);
   const selectedMap = state?.roomPickerSelected instanceof Map ? state.roomPickerSelected : new Map();
   const modelsMap = state?.roomPickerModels instanceof Map ? state.roomPickerModels : new Map();
+  const cwdsMap = state?.roomPickerCwds instanceof Map ? state.roomPickerCwds : new Map();
 
   const requestedId = String(state?.roomPickerActiveDeviceId || "").trim();
   const activeDevice =
@@ -202,6 +236,9 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
     .join("");
 
   const rightItems = activeDevice ? activeDevice.items : [];
+  const activeDeviceProjects = activeDevice
+    ? resolveDeviceProjectsList(state, activeDevice.deviceId, activeDevice.isSelf)
+    : [];
   const rightHtml =
     rightItems.length === 0
       ? `<div class="combo-empty">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</div>`
@@ -212,33 +249,56 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
               const alreadyIn = existingKeys.has(item.key);
               const isChecked = selectedMap.has(item.key);
               const chosenModel = String(selectedMap.get(item.key)?.model ?? modelsMap.get(item.key) ?? "").trim();
+              const chosenCwd = String(selectedMap.get(item.key)?.cwd ?? cwdsMap.get(item.key) ?? "").trim();
               return `
                 <div class="room-picker-row${alreadyIn ? " is-joined" : ""}${isChecked ? " is-checked" : ""}">
-                  <label class="room-picker-check">
-                    <input
-                      type="checkbox"
-                      name="memberKey"
-                      value="${esc(item.key)}"
-                      data-device-id="${esc(item.deviceId)}"
-                      data-device-label="${esc(item.deviceLabel)}"
-                      data-engine="${esc(item.engine)}"
-                      data-engine-name="${esc(item.engineName)}"
-                      ${isChecked ? "checked" : ""}
-                    />
-                    <span class="room-picker-label"><strong>${esc(item.engineName)}</strong></span>
-                  </label>
+                  <div class="room-picker-row-main">
+                    <label class="room-picker-check">
+                      <input
+                        type="checkbox"
+                        name="memberKey"
+                        value="${esc(item.key)}"
+                        data-device-id="${esc(item.deviceId)}"
+                        data-device-label="${esc(item.deviceLabel)}"
+                        data-engine="${esc(item.engine)}"
+                        data-engine-name="${esc(item.engineName)}"
+                        ${isChecked ? "checked" : ""}
+                      />
+                      <span class="room-picker-label"><strong>${esc(item.engineName)}</strong></span>
+                    </label>
+                    ${
+                      item.models.length > 0
+                        ? `<select class="field-input room-picker-model" data-member-model="${esc(item.key)}" aria-label="${esc(copy.switchModelLabel || "Model")}">
+                            <option value=""${!chosenModel ? " selected" : ""}>${esc(copy.defaultModelOption || "Default model")}</option>
+                            ${item.models
+                              .map((mdl) => {
+                                const mid = typeof mdl === "string" ? mdl : mdl.id || mdl.value || "";
+                                const mlabel = typeof mdl === "string" ? mdl : mdl.label || mdl.name || mid;
+                                return mid ? `<option value="${esc(mid)}"${chosenModel === mid ? " selected" : ""}>${esc(mlabel)}</option>` : "";
+                              })
+                              .join("")}
+                          </select>`
+                        : ""
+                    }
+                  </div>
                   ${
-                    item.models.length > 0
-                      ? `<select class="field-input room-picker-model" data-member-model="${esc(item.key)}" aria-label="${esc(copy.switchModelLabel || "Model")}">
-                          <option value=""${!chosenModel ? " selected" : ""}>${esc(copy.defaultModelOption || "Default model")}</option>
-                          ${item.models
-                            .map((mdl) => {
-                              const mid = typeof mdl === "string" ? mdl : mdl.id || mdl.value || "";
-                              const mlabel = typeof mdl === "string" ? mdl : mdl.label || mdl.name || mid;
-                              return mid ? `<option value="${esc(mid)}"${chosenModel === mid ? " selected" : ""}>${esc(mlabel)}</option>` : "";
-                            })
-                            .join("")}
-                        </select>`
+                    isChecked
+                      ? `<div class="room-picker-cwd-wrap">
+                          <select
+                            class="field-input room-picker-cwd-select"
+                            data-member-cwd-select="${esc(item.key)}"
+                            aria-label="${esc(copy.memberProjectLabel || "工作项目目录")}"
+                          >
+                            ${renderProjectOptionsHtml(activeDeviceProjects, chosenCwd, copy)}
+                          </select>
+                          <input
+                            type="text"
+                            class="field-input room-picker-cwd-input"
+                            data-member-cwd="${esc(item.key)}"
+                            value="${esc(chosenCwd)}"
+                            placeholder="${esc(copy.memberCwdPlaceholder || "工作项目路径（可选，可下拉选择或手填）")}"
+                          />
+                        </div>`
                       : ""
                   }
                 </div>
@@ -266,6 +326,9 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
 export function renderRoomRightPaneMarkup({
   detail,
   modelsByEngine = {},
+  projectsByDevice = null,
+  localProjects = [],
+  selfDeviceId = "",
   renamingRoomId = "",
   deleteConfirmRoomId = "",
   engineLabel = (e) => e,
@@ -284,7 +347,7 @@ export function renderRoomRightPaneMarkup({
     members.length === 0
       ? `<div class="empty-state"><div class="empty-title">${esc(copy.emptyMembers || "No members yet")}</div></div>`
       : members
-          .map((m) => {
+          .map((m, idx) => {
             const isMaster = m.id === room.masterMemberId || m.role === "master";
             const stClass = `status-${esc(m.status || "ready")}`;
             const engName = engineLabel(m.engine || "auto");
@@ -292,9 +355,17 @@ export function renderRoomRightPaneMarkup({
             const modelText = m.model || copy.defaultModelOption || "Default model";
             const modelOpts = resolveMemberModelOptions(modelsByEngine, m.engine);
             const hasCurInOpts = !m.model || modelOpts.some((x) => (typeof x === "string" ? x : x.id || x.value) === m.model);
+            const isSelfDev = !m.deviceId || (selfDeviceId && m.deviceId === selfDeviceId);
+            const devProjects =
+              projectsByDevice instanceof Map && m.deviceId && Array.isArray(projectsByDevice.get(m.deviceId))
+                ? projectsByDevice.get(m.deviceId)
+                : isSelfDev
+                ? localProjects
+                : [];
+            const curCwd = String(m.cwd || "").trim();
 
             return `
-              <div class="room-node-card room-member-row${isMaster ? " is-master" : ""}">
+              <div class="room-node-card room-member-row${isMaster ? " is-master" : ""}" data-member-tone="${idx % 6}">
                 <div class="room-node-row-top">
                   <span class="room-node-alias-wrap">
                     <span class="status-dot ${stClass}"></span>
@@ -310,6 +381,33 @@ export function renderRoomRightPaneMarkup({
                   <strong class="room-member-engine">${esc(engName)}</strong>
                   <span class="room-member-sep" aria-hidden="true">·</span>
                   <span class="room-member-device">${esc(devName)}</span>
+                </div>
+                <div class="room-member-cwd-box">
+                  <select
+                    class="field-input room-member-cwd-select"
+                    data-action="room-change-member-cwd-select"
+                    data-room-id="${esc(room.id)}"
+                    data-member-id="${esc(m.id)}"
+                    aria-label="${esc(copy.memberProjectLabel || "工作项目目录")}"
+                  >
+                    ${renderProjectOptionsHtml(devProjects, curCwd, copy)}
+                  </select>
+                  <div class="room-member-cwd-input-row">
+                    <input
+                      type="text"
+                      class="field-input room-member-cwd-input"
+                      data-member-cwd-input="${esc(m.id)}"
+                      value="${esc(curCwd)}"
+                      placeholder="${esc(copy.memberCwdPlaceholder || "手动输入工作项目路径")}"
+                    />
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-compact"
+                      data-action="room-save-member-cwd"
+                      data-room-id="${esc(room.id)}"
+                      data-member-id="${esc(m.id)}"
+                    >${esc(copy.saveCwdBtn || "保存")}</button>
+                  </div>
                 </div>
                 <div class="room-node-row-bot room-member-actions">
                   ${

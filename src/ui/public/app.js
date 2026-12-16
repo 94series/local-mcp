@@ -943,6 +943,9 @@ const state = {
   roomPickerActiveDeviceId: "",
   roomPickerSelected: new Map(),
   roomPickerModels: new Map(),
+  roomPickerCwds: new Map(),
+  roomProjectsByDevice: new Map(),
+  roomProjectsLoadingDevices: new Set(),
   roomPickerTitle: "",
   roomRenamingId: "",
   roomDeleteConfirmId: "",
@@ -4272,6 +4275,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.roomPickerActiveDeviceId = "";
   state.roomPickerSelected = new Map();
   state.roomPickerModels = new Map();
+  state.roomPickerCwds = new Map();
   state.roomPickerTitle = "";
   state.filesDeleteModal = null;
   state.lightboxImage = null;
@@ -10831,6 +10835,79 @@ async function refreshRoomsList({ silent = false } = {}) {
   } catch {}
 }
 
+function resolveRoomSelfDeviceId() {
+  const selfDev = (Array.isArray(state.peersDevices) ? state.peersDevices : []).find((d) => d && d.isSelf);
+  return String(selfDev?.deviceId || state.hostDeviceId || state.deviceId || "local").trim();
+}
+
+async function ensureRoomDeviceProjectsLoaded(deviceId, { force = false, renderAfter = true } = {}) {
+  const cleanId = String(deviceId || "").trim();
+  const selfId = resolveRoomSelfDeviceId();
+  const isLocal = !cleanId || cleanId === "local" || (selfId && cleanId === selfId);
+  const cacheKey = isLocal ? selfId || "local" : cleanId;
+  if (!(state.roomProjectsByDevice instanceof Map)) state.roomProjectsByDevice = new Map();
+  if (!(state.roomProjectsLoadingDevices instanceof Set)) state.roomProjectsLoadingDevices = new Set();
+
+  if (isLocal && Array.isArray(state.projects) && state.projects.length > 0) {
+    state.roomProjectsByDevice.set(cacheKey, state.projects);
+    return state.projects;
+  }
+  if (!force && state.roomProjectsByDevice.has(cacheKey)) {
+    return state.roomProjectsByDevice.get(cacheKey);
+  }
+  if (state.roomProjectsLoadingDevices.has(cacheKey)) return [];
+  state.roomProjectsLoadingDevices.add(cacheKey);
+  try {
+    const endpoint = isLocal
+      ? "/api/ui/projects"
+      : `/api/peers/${encodeURIComponent(cleanId)}/ui/projects`;
+    const res = await apiFetch(endpoint);
+    if (res.ok && Array.isArray(res.data?.projects)) {
+      state.roomProjectsByDevice.set(cacheKey, res.data.projects);
+      if (renderAfter) {
+        if (state.roomModal === "create-room" || state.roomModal === "add-member") {
+          render({ skipHistorySync: true });
+        } else if (state.activeRoomId && state.rightPanelOpen) {
+          patchRightPane();
+        }
+      }
+      return res.data.projects;
+    }
+  } catch {
+    // Ignore transient remote project lookup errors; manual input remains available.
+  } finally {
+    state.roomProjectsLoadingDevices.delete(cacheKey);
+  }
+  return [];
+}
+
+async function updateRoomMemberCwd(rid, mid, rawCwd) {
+  const cwd = String(rawCwd || "").trim();
+  if (!rid || !mid) return;
+  const members = Array.isArray(state.activeRoomDetail?.members) ? state.activeRoomDetail.members : [];
+  const curMember = members.find((m) => m.id === mid) || null;
+  const prevCwd = String(curMember?.cwd || "").trim();
+  const cwdChanged = prevCwd !== cwd;
+  const resetSession = Boolean(cwdChanged && (curMember?.sessionId || curMember?.sessionKey));
+  const payload = resetSession ? { cwd, sessionId: "", sessionKey: "" } : { cwd };
+  const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members/${encodeURIComponent(mid)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  if (res.ok) {
+    pushToast(
+      resetSession
+        ? "工作项目目录已更新（已重置旧会话绑定，下条消息将在新项目工作区开启）"
+        : cwd
+        ? "工作项目目录已更新"
+        : "已恢复默认工作目录"
+    );
+    await loadRoomDetailById(rid);
+  } else {
+    pushToast(res.data?.error || "Failed to update working directory", true);
+  }
+}
+
 async function loadRoomDetailById(roomId, { silent = false } = {}) {
   const cleanId = String(roomId || "").trim();
   if (!cleanId) return null;
@@ -10861,6 +10938,13 @@ async function loadRoomDetailById(roomId, { silent = false } = {}) {
     patchDetailPaneOnly();
     if (state.rightPanelOpen) patchRightPane();
     patchSessionListOnly({ force: true });
+    const seenDevices = new Set();
+    for (const m of detailObj.members || []) {
+      const devId = String(m?.deviceId || "").trim();
+      if (seenDevices.has(devId)) continue;
+      seenDevices.add(devId);
+      void ensureRoomDeviceProjectsLoaded(devId, { renderAfter: true });
+    }
   }
   schedulePersistBootSnapshot();
   return res.data;
@@ -15481,6 +15565,9 @@ function renderRightPaneMarkup() {
     return renderRoomRightPaneMarkup({
       detail: state.activeRoomDetail,
       modelsByEngine: state.modelsByEngine,
+      projectsByDevice: state.roomProjectsByDevice,
+      localProjects: state.projects || [],
+      selfDeviceId: resolveRoomSelfDeviceId(),
       renamingRoomId: state.roomRenamingId,
       deleteConfirmRoomId: state.roomDeleteConfirmId,
       engineLabel,
@@ -20148,9 +20235,11 @@ document.addEventListener("click", async (e) => {
     state.roomPickerActiveDeviceId = "";
     state.roomPickerSelected = new Map();
     state.roomPickerModels = new Map();
+    state.roomPickerCwds = new Map();
     state.roomPickerTitle = "";
     state.roomModal = "create-room";
     render();
+    void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
     void refreshWebPeers({ silent: true, renderAfter: true });
     return;
   }
@@ -20159,9 +20248,11 @@ document.addEventListener("click", async (e) => {
     state.roomPickerActiveDeviceId = "";
     state.roomPickerSelected = new Map();
     state.roomPickerModels = new Map();
+    state.roomPickerCwds = new Map();
     state.roomPickerTitle = "";
     state.roomModal = "add-member";
     render();
+    void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
     void refreshWebPeers({ silent: true, renderAfter: true });
     return;
   }
@@ -20174,7 +20265,20 @@ document.addEventListener("click", async (e) => {
       render({ skipHistorySync: true });
       const nextLeft = document.querySelector(".room-picker-left");
       if (nextLeft) nextLeft.scrollTop = leftScroll;
+      void ensureRoomDeviceProjectsLoaded(devId, { renderAfter: true });
     }
+    return;
+  }
+
+  if (action === "room-save-member-cwd") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const mid = actionEl.dataset.memberId || "";
+    const inp = mid
+      ? Array.from(document.querySelectorAll("input[data-member-cwd-input]")).find(
+          (el) => el.dataset.memberCwdInput === mid
+        )
+      : null;
+    await updateRoomMemberCwd(rid, mid, inp ? inp.value : "");
     return;
   }
 
@@ -22963,6 +23067,11 @@ document.addEventListener("change", async (e) => {
     } else {
       pushToast(res.data?.error || "Failed to update model", true);
     }
+  } else if (e.target.dataset?.action === "room-change-member-cwd-select") {
+    const rid = e.target.dataset.roomId || state.activeRoomId;
+    const mid = e.target.dataset.memberId || "";
+    const cwd = String(e.target.value || "").trim();
+    await updateRoomMemberCwd(rid, mid, cwd);
   } else if (
     e.target instanceof HTMLInputElement &&
     e.target.name === "memberKey" &&
@@ -22972,12 +23081,14 @@ document.addEventListener("change", async (e) => {
     if (!key) return;
     if (!(state.roomPickerSelected instanceof Map)) state.roomPickerSelected = new Map();
     if (!(state.roomPickerModels instanceof Map)) state.roomPickerModels = new Map();
+    if (!(state.roomPickerCwds instanceof Map)) state.roomPickerCwds = new Map();
     if (e.target.checked) {
       const form = e.target.closest("form");
       const modelSel = form
         ? Array.from(form.querySelectorAll("select[data-member-model]")).find((s) => s.dataset.memberModel === key)
         : null;
       const model = String(modelSel?.value || state.roomPickerModels.get(key) || "").trim();
+      const cwd = String(state.roomPickerCwds.get(key) || "").trim();
       state.roomPickerSelected.set(key, {
         key,
         deviceId: e.target.dataset.deviceId || "",
@@ -22985,7 +23096,9 @@ document.addEventListener("change", async (e) => {
         engine: e.target.dataset.engine || "auto",
         engineName: e.target.dataset.engineName || engineLabel(e.target.dataset.engine || "auto"),
         model,
+        cwd,
       });
+      void ensureRoomDeviceProjectsLoaded(e.target.dataset.deviceId || "", { renderAfter: true });
     } else {
       state.roomPickerSelected.delete(key);
     }
@@ -23010,12 +23123,48 @@ document.addEventListener("change", async (e) => {
       const prev = state.roomPickerSelected.get(key);
       state.roomPickerSelected.set(key, { ...prev, model });
     }
+  } else if (
+    e.target instanceof HTMLSelectElement &&
+    e.target.dataset?.memberCwdSelect &&
+    (state.roomModal === "create-room" || state.roomModal === "add-member")
+  ) {
+    const key = String(e.target.dataset.memberCwdSelect || "").trim();
+    const cwd = String(e.target.value || "").trim();
+    if (!key) return;
+    if (!(state.roomPickerCwds instanceof Map)) state.roomPickerCwds = new Map();
+    state.roomPickerCwds.set(key, cwd);
+    if (state.roomPickerSelected instanceof Map && state.roomPickerSelected.has(key)) {
+      const prev = state.roomPickerSelected.get(key);
+      state.roomPickerSelected.set(key, { ...prev, cwd });
+    }
+    const form = e.target.closest("form");
+    const inp = form
+      ? Array.from(form.querySelectorAll("input[data-member-cwd]")).find((el) => el.dataset.memberCwd === key)
+      : null;
+    if (inp) inp.value = cwd;
   }
 });
 
 document.addEventListener("input", async (e) => {
   if (e.target.id === "room-create-title") {
     state.roomPickerTitle = e.target.value;
+    return;
+  }
+  if (
+    e.target instanceof HTMLInputElement &&
+    e.target.dataset?.memberCwd &&
+    (state.roomModal === "create-room" || state.roomModal === "add-member")
+  ) {
+    const key = String(e.target.dataset.memberCwd || "").trim();
+    const cwd = String(e.target.value || "").trim();
+    if (key) {
+      if (!(state.roomPickerCwds instanceof Map)) state.roomPickerCwds = new Map();
+      state.roomPickerCwds.set(key, cwd);
+      if (state.roomPickerSelected instanceof Map && state.roomPickerSelected.has(key)) {
+        const prev = state.roomPickerSelected.get(key);
+        state.roomPickerSelected.set(key, { ...prev, cwd });
+      }
+    }
     return;
   }
   if (e.target instanceof HTMLInputElement && e.target.classList.contains("ask-freetext-input")) {
@@ -23848,6 +23997,7 @@ document.addEventListener("submit", async (e) => {
         deviceLabel: item.deviceLabel || "",
         engine,
         model: String(item.model || "").trim(),
+        cwd: String(item.cwd || "").trim(),
         alias,
         displayName: engineName,
         role: idx === 0 ? "master" : "worker",
@@ -23868,6 +24018,7 @@ document.addEventListener("submit", async (e) => {
       state.roomPickerActiveDeviceId = "";
       state.roomPickerSelected = new Map();
       state.roomPickerModels = new Map();
+      state.roomPickerCwds = new Map();
       state.roomPickerTitle = "";
       pushToast((roomCopy().roomCreatedToast || 'Room "{name}" created').replace("{name}", res.data.room.title));
       await refreshRoomsList({ silent: true });
@@ -23927,6 +24078,7 @@ document.addEventListener("submit", async (e) => {
           deviceLabel: item.deviceLabel || "",
           engine,
           model: String(item.model || "").trim(),
+          cwd: String(item.cwd || "").trim(),
           alias,
           displayName: engineName,
           role: "worker",
@@ -23938,6 +24090,7 @@ document.addEventListener("submit", async (e) => {
     state.roomPickerActiveDeviceId = "";
     state.roomPickerSelected = new Map();
     state.roomPickerModels = new Map();
+    state.roomPickerCwds = new Map();
     state.roomPickerTitle = "";
     if (addedCount > 0) {
       pushToast((roomCopy().memberAddedToast || "Added {n} member(s)").replace("{alias}", String(addedCount)));
