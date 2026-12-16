@@ -2002,6 +2002,7 @@ test("Issue #46(b)+(d): codex-rpc forwards command/file/reasoning/tool events to
 
   const codex = createCodexAdapter({
     homeDir: dir,
+    findBin: () => "/fake/codex",
     env: { CODEX_HOME: path.join(dir, ".codex"), OPENAI_API_KEY: "sk-test" },
     appServer: true,
     spawnAppServer: () => {

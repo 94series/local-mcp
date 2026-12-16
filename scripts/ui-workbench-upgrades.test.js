@@ -499,7 +499,7 @@ test("trilingual runtime waiting/empty-state localization prevents English leaks
   );
 });
 
-test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and parse legacy/canonical routes", () => {
+test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and parse legacy/canonical routes", async () => {
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
@@ -514,9 +514,12 @@ test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and 
   const fnMatch = appSrc.match(/function buildChatBasePath\(\)[\s\S]*?function syncSessionUrl/);
   assert.ok(fnMatch, "Expected routing helpers in app.js");
   const helperCode = fnMatch[0].replace(/function syncSessionUrl$/, "");
+  const { normalizeDeepLinkEngine, parseRemoteChatDeepLink } = await import("../src/ui/public/mobile-nav-helpers.js");
   const loadHelpers = new Function(
     "state",
     "window",
+    "normalizeDeepLinkEngine",
+    "parseRemoteChatDeepLink",
     `${helperCode}; return { buildChatBasePath, canonicalizeChatBaseUrl, parseRouteFromPathname, buildSessionUrl };`
   );
   const replaced = [];
@@ -530,7 +533,7 @@ test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and 
       },
     },
   };
-  const h = loadHelpers({ deviceId: "win_e3a6qc3wfdi3" }, mockWin);
+  const h = loadHelpers({ deviceId: "win_e3a6qc3wfdi3" }, mockWin, normalizeDeepLinkEngine, parseRemoteChatDeepLink);
   assert.equal(h.buildChatBasePath(), "/remote/chat/win_e3a6qc3wfdi3");
   assert.equal(
     h.buildSessionUrl({ id: "antigravity:2cc38b4a", engine: "antigravity", sessionId: "2cc38b4a" }),
