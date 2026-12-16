@@ -2257,10 +2257,17 @@ export class AgentHub {
       typeof provider?.captureBaseline === "function" && params?.targetId
         ? provider.captureBaseline(params.targetId)
         : null;
+    if (task?.taskId) {
+      const prePatch = { pushing: true };
+      if (preBaseline && typeof preBaseline === "object") {
+        Object.assign(prePatch, preBaseline);
+      }
+      this.store.updateTask(task.taskId, prePatch);
+    }
     try {
       const pushRes = await provider.pushMessage(params);
       if (task?.taskId) {
-        const patch = {};
+        const patch = { pushing: false };
         const baseline =
           pushRes && typeof pushRes === "object" && pushRes.baseline && typeof pushRes.baseline === "object"
             ? pushRes.baseline
@@ -2299,6 +2306,7 @@ export class AgentHub {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || "");
       this.store.updateTask(task.taskId, {
+        pushing: false,
         status: "failed",
         statusMessage: msg || "Provider delivery failed",
         pid: null,
@@ -3354,7 +3362,7 @@ export class AgentHub {
     let task = this.store.getTask(taskId);
     if (!task) return null;
     if (TERMINAL_TASK_STATUSES.has(task.status)) return task;
-    if (task.status === "queued") return task;
+    if (task.status === "queued" || task.pushing) return task;
     if (task.transport === "acp" || this.acpManager.hasTask(task.taskId)) {
       return task;
     }

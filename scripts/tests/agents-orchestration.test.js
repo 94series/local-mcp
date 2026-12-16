@@ -5404,3 +5404,100 @@ test("Dispatch reliability: Antigravity busy queueing vs interrupt=true, waiting
   assert.match(failedRes.logTail || "", /boom failure line/);
   assert.match(failedRes.logTail || "", /\[exit\] code=9/);
 });
+
+test("pushTask persists preBaseline and pushing guard before pushMessage resolves so concurrent _refreshTask never grabs stale replies", async (t) => {
+  const dir = await temporary(t);
+
+  let inspectCalls = 0;
+  let releasePush = null;
+  const pushInFlight = new Promise((resolve) => {
+    releasePush = resolve;
+  });
+
+  const fakeProvider = {
+    engine: "antigravity",
+    probe: () => ({ engine: "antigravity", available: true, supportsPush: true, foregroundPush: true }),
+    captureBaseline: () => ({
+      dispatchedAtMs: 1700000000000,
+      baselineMtimeMs: 1699999999000,
+      baselineSize: 512,
+      baselineLineCount: 10,
+      baselineSummary: "STALE PREVIOUS TURN SUMMARY",
+      baselineTailFingerprint: "fp-old",
+      baselinePlannerLineIndex: 9,
+      baselinePlannerFingerprint: "pfp-old",
+    }),
+    pushMessage: async () => {
+      await pushInFlight;
+      return {
+        delivered: true,
+        transport: "agentapi",
+        foregroundVisible: true,
+        baseline: {
+          dispatchedAtMs: 1700000000000,
+          baselineMtimeMs: 1699999999000,
+          baselineSize: 512,
+          baselineLineCount: 10,
+          baselineSummary: "STALE PREVIOUS TURN SUMMARY",
+          baselineTailFingerprint: "fp-old",
+          baselinePlannerLineIndex: 9,
+          baselinePlannerFingerprint: "pfp-old",
+        },
+      };
+    },
+    inspect: async (task) => {
+      inspectCalls += 1;
+      if (!task.baselineLineCount) {
+        return {
+          status: "completed",
+          statusMessage: "Antigravity turn completed",
+          result: { summary: "STALE PREVIOUS TURN SUMMARY", sessionId: task.sessionId },
+        };
+      }
+      return { status: "working", statusMessage: "Waiting for Antigravity session to start new turn" };
+    },
+  };
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "tasks"),
+    defaultCwd: dir,
+    homeDir: dir,
+    providers: new Map([["antigravity", fakeProvider]]),
+  });
+
+  const task = hub.store.createTask({
+    engine: "antigravity",
+    targetAgent: "ag:11111111",
+    sessionId: "11111111-2222-3333-4444-555555555555",
+    title: "Follow-up task",
+    prompt: "hello",
+    cwd: dir,
+  });
+
+  const pushPromise = hub.pushTask(fakeProvider, task, {
+    targetId: task.sessionId,
+    title: "Follow-up task",
+    message: "hello",
+  });
+
+  const midTask = hub.store.getTask(task.taskId);
+  assert.equal(midTask.pushing, true);
+  assert.equal(midTask.baselineLineCount, 10);
+  assert.equal(midTask.baselineSummary, "STALE PREVIOUS TURN SUMMARY");
+
+  const duringRefresh = await hub._refreshTask(task.taskId);
+  assert.equal(duringRefresh.status, "working");
+  assert.equal(inspectCalls, 0);
+
+  releasePush();
+  await pushPromise;
+
+  const afterPush = hub.store.getTask(task.taskId);
+  assert.equal(afterPush.pushing, false);
+  assert.equal(afterPush.status, "working");
+  assert.equal(afterPush.baselineLineCount, 10);
+
+  const afterRefresh = await hub._refreshTask(task.taskId);
+  assert.equal(afterRefresh.status, "working");
+  assert.equal(inspectCalls, 1);
+});
