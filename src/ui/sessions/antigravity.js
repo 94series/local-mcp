@@ -46,6 +46,12 @@ function isClosedAskStatus(val) {
   return /^(?:cancel(?:led|ed)?|error|failed)$/i.test(String(val || "").trim());
 }
 
+function isAntigravityRestartNoticeText(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  return /^\[Notice\]\s+(?:All your subagents|Your session|Antigravity|The (?:language )?server|All running|Background)/i.test(clean);
+}
+
 function extractAntigravitySystemMessageMeta(e) {
   if (!e || e.source !== "SYSTEM" || e.type !== "SYSTEM_MESSAGE") return null;
   const raw = String(e.content || "");
@@ -57,6 +63,9 @@ function extractAntigravitySystemMessageMeta(e) {
   const sender = String(msgMatch[1] || "").trim();
   if (!sender) return null;
   const content = String(msgMatch[2] || "").trim();
+  if (sender.toLowerCase() === "system" && isAntigravityRestartNoticeText(content)) {
+    return null;
+  }
   return {
     sender,
     isSystem: sender.toLowerCase() === "system",
@@ -236,8 +245,9 @@ function processAntigravityLine(line, state) {
   try { e = JSON.parse(line); } catch { return; }
   state.last = e;
   const time = e.created_at || e.timestamp || "";
-  const isDirectUser = e.source === "USER" || e.source === "USER_EXPLICIT" || e.type === "USER_INPUT";
-  const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(e);
+  const isRawDirectUser = e.source === "USER" || e.source === "USER_EXPLICIT" || e.type === "USER_INPUT";
+  const isDirectUser = isRawDirectUser && !isAntigravityRestartNoticeText(e.content);
+  const sysMeta = isRawDirectUser ? null : extractAntigravitySystemMessageMeta(e);
   const systemUserContent = sysMeta?.isSystem ? sysMeta.content : "";
   if (isDirectUser || systemUserContent || (e.type === "GENERIC" && e.source === "USER")) {
     state.sawDirectUserTurn = true;
@@ -591,8 +601,9 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
       if (state.title && !ANTIGRAVITY_COLLAB_LINE_RE.test(line)) continue;
       try {
         const obj = JSON.parse(line);
-        const isDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
-        const sysMeta = isDirectUser ? null : extractAntigravitySystemMessageMeta(obj);
+        const isRawDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
+        const isDirectUser = isRawDirectUser && !isAntigravityRestartNoticeText(obj.content);
+        const sysMeta = isRawDirectUser ? null : extractAntigravitySystemMessageMeta(obj);
         const isSysUser = Boolean(sysMeta?.isSystem);
         if (isDirectUser || isSysUser || (obj.type === "GENERIC" && obj.source === "USER")) {
           state.sawDirectUserTurn = true;

@@ -60,7 +60,8 @@ export function isNoiseProjectPath(dirPath, { isGitRepo = false, isExplicitRegis
 
   if (
     /\/(?:draft-[a-f0-9-]+|AppData\/Local\/Temp|default-workspace)$/i.test(fwd) ||
-    /\/\.codex\/(?:worktrees|\.sandbox|\.tmp)(?:\/|$)/i.test(fwd) ||
+    /\/\.codex(?:\/|$)/i.test(fwd) ||
+    /\/\.chatgpt-projects(?:\/|$)/i.test(fwd) ||
     /\/workspace\/default$/i.test(fwd) ||
     /\/WorkBuddy\/\d{4}-\d{2}-\d{2}[-_]\d{2}[-_]\d{2}[-_]\d{2}$/i.test(fwd)
   ) {

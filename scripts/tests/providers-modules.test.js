@@ -1977,3 +1977,73 @@ test("Codex adapter handles minimal threads schema cleanly and refreshProbe avoi
   assert.equal(codex.probe().appServerSupported, true);
   assert.equal(codex.probe().transport, "codex_app_server");
 });
+
+test("Issue #46(b)+(d): codex-rpc forwards command/file/reasoning/tool events to task output and bin-resolve finds WindowsApps OpenAI.Codex codex.exe", async (t) => {
+  const dir = await makeTempDir(t, "lmcp-issue46-codex-rpc-");
+
+  // 1. WindowsApps OpenAI.Codex_* direct codex.exe alias fallback
+  const localApp = path.join(dir, "AppData", "Local");
+  const storeSub = path.join(localApp, "Microsoft", "WindowsApps", "OpenAI.Codex_2p2nqsd0c76g0");
+  await mkdir(storeSub, { recursive: true });
+  const aliasCodex = path.join(storeSub, "codex.exe");
+  await writeFile(aliasCodex, "stub", "utf8");
+  const candidates = findBundledCodexCandidates({
+    platform: "win32",
+    home: dir,
+    env: { LOCALAPPDATA: localApp, ProgramFiles: path.join(dir, "ProgramFiles") },
+  });
+  assert.equal(candidates.includes(aliasCodex), true);
+
+  // 2. codex-rpc forwards commandExecution, fileChange, reasoning, mcpToolCall to store.appendTaskOutput
+  const { EventEmitter } = await import("node:events");
+  const store = createMemoryStore();
+  const taskId = "task_codex_rpc_steps";
+  store.createTask(taskId, { status: "working" });
+
+  const codex = createCodexAdapter({
+    homeDir: dir,
+    env: { CODEX_HOME: path.join(dir, ".codex"), OPENAI_API_KEY: "sk-test" },
+    appServer: true,
+    spawnAppServer: () => {
+      const child = new EventEmitter();
+      child.pid = 42424;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), {
+        writable: true,
+        write(raw) {
+          for (const line of String(raw).split(/\r?\n/).filter(Boolean)) {
+            const req = JSON.parse(line);
+            if (req.method === "initialize") {
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { ok: true } })}\n`));
+            } else if (req.method === "thread/start") {
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { thread: { id: "thr-steps-1" } } })}\n`));
+            } else if (req.method === "turn/start") {
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { turn: { id: "turn-steps-1" } } })}\n`));
+              const notify = (method, params) =>
+                child.stdout.emit("data", Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`));
+              notify("item/started", { threadId: "thr-steps-1", turnId: "turn-steps-1", item: { type: "commandExecution", command: "npm run check" } });
+              notify("item/started", { threadId: "thr-steps-1", turnId: "turn-steps-1", item: { type: "fileChange", path: "src/app.js" } });
+              notify("item/completed", { threadId: "thr-steps-1", turnId: "turn-steps-1", item: { type: "reasoning", summary: [{ text: "Checking build logs" }] } });
+              notify("item/started", { threadId: "thr-steps-1", turnId: "turn-steps-1", item: { type: "mcpToolCall", tool: "search_files" } });
+              notify("turn/completed", { threadId: "thr-steps-1", turnId: "turn-steps-1", turn: { id: "turn-steps-1", status: "completed" } });
+            }
+          }
+        },
+      });
+      child.kill = () => {};
+      return child;
+    },
+  });
+  t.after(async () => {
+    await codex.close();
+  });
+
+  await codex.dispatch({ prompt: "Check build", cwd: dir, taskId, store });
+  await new Promise((r) => setTimeout(r, 30));
+  const out = store.getOutput(taskId);
+  assert.match(out, /\[cmd\] npm run check/);
+  assert.match(out, /\[file\] src\/app\.js/);
+  assert.match(out, /\[thinking\] Checking build logs/);
+  assert.match(out, /\[tool\] search_files/);
+});

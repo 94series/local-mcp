@@ -152,6 +152,8 @@ export function createDetailLoader({
         };
         attachReplyCapabilities([mergedLive], snap.probeMap, snap.registered);
         let liveTimeline = null;
+        let liveSourceSize = 0;
+        let liveSourceMtimeMs = Date.parse(task.lastUpdatedAt || "") || mergedLive.mtimeMs || 0;
         const acpTimeline = agentHub.acpManager?.readTaskTimeline?.(task.taskId);
         if (acpTimeline?.items?.length) {
           const acpRaw = buildAcpRawItems(acpTimeline, task.cwd || mergedLive.cwd || "");
@@ -163,6 +165,15 @@ export function createDetailLoader({
               collabCtx,
               currentSessionId: cleanId,
             });
+            for (const rawItem of acpRaw) {
+              liveSourceSize +=
+                String(rawItem?.text || "").length +
+                String(rawItem?.output || "").length +
+                String(rawItem?.arguments || "").length;
+            }
+            if (Number(acpTimeline.updatedAtMs) > liveSourceMtimeMs) {
+              liveSourceMtimeMs = Number(acpTimeline.updatedAtMs);
+            }
           }
         }
         const liveFp = resolveSourceFingerprint(homeDir, engine, sid, existing, { env: agentHub?.env });
@@ -179,6 +190,10 @@ export function createDetailLoader({
           const headTruncated = Boolean(rawOut && out?.truncated && Number(out?.cursor || 0) > 0);
           const outText = headTruncated ? `... (earlier output omitted; showing latest)\n\n${rawOut}` : rawOut;
           if (outText) items.push({ kind: "assistant", text: outText, time: task.lastUpdatedAt || "" });
+          liveSourceSize = Number(out?.totalChars || 0) || outText.length;
+          if (Number(out?.mtimeMs) > liveSourceMtimeMs) {
+            liveSourceMtimeMs = Number(out.mtimeMs);
+          }
           liveTimeline = foldTimelineItems(items, {
             maxItems: 0,
             sessionStatus: mergedLive.status,
@@ -192,8 +207,8 @@ export function createDetailLoader({
           const liveVer = buildDetailVersion(
             mergedLive,
             liveTimeline.length,
-            Date.parse(task.lastUpdatedAt || "") || mergedLive.mtimeMs,
-            liveTimeline.length
+            liveSourceMtimeMs || mergedLive.mtimeMs,
+            liveSourceSize || liveTimeline.length
           );
           const isStreamingActive = mergedLive.status === "running" || mergedLive.status === "waiting";
           stepDetailStore.saveSessionSteps(cleanId, liveVer, detailsByStepId, {

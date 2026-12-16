@@ -2555,3 +2555,225 @@ test("runningSendMode (steer vs queue), multi-engine routing, waiting guard, and
   assert.equal(interactionReplies.length, 1);
   assert.equal(interactionReplies[0].responses[0].writeInResponse, "Yes proceed");
 });
+
+test("Issue #46(a): Codex strips new AGENTS.md instructions, preserves SQLite title, filters subagents and internal dirs", async (t) => {
+  const { isNoiseProjectPath } = await import("../../src/agents/project-grouping.js");
+  const { readCodexSqliteThreads } = await import("../../src/ui/session-index.js");
+
+  // 1. stripInjectedXml strips new Codex AGENTS.md format without "for ..." and standalone <INSTRUCTIONS>
+  const newFormat = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nYou are a helpful coding assistant.\n</INSTRUCTIONS>\n\nFix login button";
+  assert.equal(stripInjectedXml(newFormat), "Fix login button");
+  assert.equal(stripInjectedXml("<INSTRUCTIONS>Secret rules</INSTRUCTIONS>\nActual question"), "Actual question");
+  assert.equal(summarizeTitle("# AGENTS.md instructions\n\n<INSTRUCTIONS>Rules only</INSTRUCTIONS>"), "");
+
+  // 2. isNoiseProjectPath filters .codex and .codex/.chatgpt-projects internal dirs
+  assert.equal(isNoiseProjectPath("C:\\Users\\alice\\.codex\\.chatgpt-projects\\g-p-12345"), true);
+  assert.equal(isNoiseProjectPath("C:\\Users\\alice\\.codex"), true);
+
+  const home = await makeTempDir(t, "lmcp-issue46-codex-");
+  t.after(() => {
+    clearSummaryCache();
+  });
+
+  const codexDir = path.join(home, ".codex");
+  const rolloutDir = path.join(codexDir, "sessions", "2026", "12", "16");
+  await mkdir(rolloutDir, { recursive: true });
+
+  const mainSid = "11111111-1111-4111-8111-111111111111";
+  const subSid = "22222222-2222-4222-8222-222222222222";
+  const internalSid = "33333333-3333-4333-8333-333333333333";
+  const projDir = path.join(home, "my-app");
+  const internalDir = path.join(home, ".codex", ".chatgpt-projects", "g-p-abc123");
+  await mkdir(projDir, { recursive: true });
+  await mkdir(internalDir, { recursive: true });
+
+  const mainRollout = path.join(rolloutDir, `rollout-2026-12-16-${mainSid}.jsonl`);
+  const subRollout = path.join(rolloutDir, `rollout-2026-12-16-${subSid}.jsonl`);
+  const internalRollout = path.join(rolloutDir, `rollout-2026-12-16-${internalSid}.jsonl`);
+
+  await writeFile(
+    mainRollout,
+    [
+      JSON.stringify({ timestamp: "2026-12-16T10:00:00Z", type: "session_meta", payload: { id: mainSid, cwd: projDir, source: "vscode" } }),
+      JSON.stringify({
+        timestamp: "2026-12-16T10:00:01Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nSystem rules\n</INSTRUCTIONS>" }],
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-12-16T10:00:02Z",
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Parsed user fallback" }] },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    subRollout,
+    [
+      JSON.stringify({
+        timestamp: "2026-12-16T10:01:00Z",
+        type: "session_meta",
+        payload: { id: subSid, cwd: projDir, source: { subagent: { thread_spawn: { parent_thread_id: mainSid } } } },
+      }),
+      JSON.stringify({
+        timestamp: "2026-12-16T10:01:01Z",
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Subagent task" }] },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    internalRollout,
+    [
+      JSON.stringify({ timestamp: "2026-12-16T10:02:00Z", type: "session_meta", payload: { id: internalSid, cwd: internalDir, source: "vscode" } }),
+      JSON.stringify({
+        timestamp: "2026-12-16T10:02:01Z",
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Internal project prompt" }] },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const sqlite = getSqliteSync();
+  if (sqlite?.DatabaseSync) {
+    const db = new sqlite.DatabaseSync(path.join(codexDir, "state_5.sqlite"));
+    db.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        rollout_path TEXT,
+        cwd TEXT,
+        title TEXT,
+        first_user_message TEXT,
+        preview TEXT,
+        updated_at INTEGER,
+        created_at INTEGER,
+        archived INTEGER DEFAULT 0,
+        source TEXT
+      );
+    `);
+    const nowSec = Math.floor(Date.now() / 1000);
+    db.prepare(
+      "INSERT INTO threads (id, rollout_path, cwd, title, first_user_message, preview, updated_at, created_at, archived, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)"
+    ).run(mainSid, mainRollout, projDir, "Original SQLite Title", "Original SQLite Title", "preview", nowSec, nowSec, "vscode");
+    db.prepare(
+      "INSERT INTO threads (id, rollout_path, cwd, title, first_user_message, preview, updated_at, created_at, archived, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)"
+    ).run(subSid, subRollout, projDir, "", "", "", nowSec, nowSec, JSON.stringify({ subagent: { thread_spawn: { parent_thread_id: mainSid } } }));
+    db.prepare(
+      "INSERT INTO threads (id, rollout_path, cwd, title, first_user_message, preview, updated_at, created_at, archived, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)"
+    ).run(internalSid, internalRollout, internalDir, "Internal Chat", "Internal Chat", "", nowSec, nowSec, "vscode");
+    db.close();
+
+    const sqliteThreads = readCodexSqliteThreads(home);
+    assert.equal(sqliteThreads.length, 1);
+    assert.equal(sqliteThreads[0].sessionId, mainSid);
+  }
+
+  const scanned = scanCodexSessions(home);
+  assert.equal(scanned.some((s) => s.sessionId === subSid), false);
+  assert.equal(scanned.some((s) => s.sessionId === internalSid), false);
+  const mainItem = scanned.find((s) => s.sessionId === mainSid);
+  assert.ok(mainItem);
+  if (sqlite?.DatabaseSync) {
+    assert.equal(mainItem.title, "Original SQLite Title");
+  } else {
+    assert.equal(mainItem.title, "Parsed user fallback");
+  }
+  const detail = loadCodexSessionDetail(home, mainSid, mainItem);
+  assert.ok(detail);
+  assert.equal(detail.title, mainItem.title);
+});
+
+test("Issue #46(b): running liveTimeline version updates on appendTaskOutput and Codex resolves live rollout dynamically", async (t) => {
+  const { resolveSourceFingerprint } = await import("../../src/ui/sessions/controller-helpers.js");
+  const { createSessionController } = sessionsEntry;
+
+  const home = await makeTempDir(t, "lmcp-issue46-livever-");
+  t.after(() => {
+    clearSummaryCache();
+  });
+
+  const cfg = createRuntimeConfig({
+    cwd: home,
+    env: { SECRET_KEY: "test-secret", LOCALMCP_ALLOWED_ROOTS: home },
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(home, "hub"),
+    defaultCwd: home,
+    homeDir: home,
+    providers: new Map(),
+  });
+  const task = hub.store.createTask({
+    engine: "codex",
+    mode: "continue",
+    prompt: "Run checks",
+    cwd: home,
+    sessionId: "live-codex-sid-1",
+    status: "running",
+    pid: process.pid,
+    transport: "codex_app_server",
+  });
+  hub.store.appendTaskOutput(task.taskId, "[cmd] npm test\n");
+
+  const ctl = createSessionController({ config: cfg, agentHub: hub, homeDir: home, uiDb: null });
+  t.after(async () => {
+    ctl.close?.();
+    await hub.close?.();
+  });
+  const first = ctl.getSessionDetail("codex:live-codex-sid-1");
+  assert.equal(first.unchanged, false);
+  assert.ok(first.session?.version);
+  assert.equal(first.session.timeline.some((x) => String(x.text || "").includes("[cmd] npm test")), true);
+
+  // Appending more output without updating task.lastUpdatedAt MUST change liveVer (no stale unchanged: true)
+  hub.store.appendTaskOutput(task.taskId, "[file] src/index.js\nAll passed!\n");
+  const second = ctl.getSessionDetail("codex:live-codex-sid-1", { version: first.session.version });
+  assert.equal(second.unchanged, false);
+  assert.notEqual(second.session?.version, first.session.version);
+  assert.equal(second.session.timeline.some((x) => String(x.text || "").includes("All passed!")), true);
+
+  // Dynamically locating Codex rollout-*.jsonl when existing.rolloutPath is not yet populated
+  const rolloutDir = path.join(home, ".codex", "sessions", "2026", "12", "16");
+  await mkdir(rolloutDir, { recursive: true });
+  const rolloutFile = path.join(rolloutDir, "rollout-2026-12-16-live-codex-sid-1.jsonl");
+  await writeFile(rolloutFile, JSON.stringify({ type: "session_meta", payload: { id: "live-codex-sid-1", cwd: home } }) + "\n", "utf8");
+  const fp = resolveSourceFingerprint(home, "codex", "live-codex-sid-1", { engine: "codex", sessionId: "live-codex-sid-1" });
+  assert.equal(fp.sourcePath, rolloutFile);
+  assert.ok(fp.size > 0);
+});
+
+test("Issue #46(c): isOptimisticConfirmedByServer deduplicates user bubble when server switches to seq=1 liveTimeline", async () => {
+  const appCode = await readFile(path.resolve("src/ui/public/app.js"), "utf8");
+  const normMatch = appCode.match(/function normalizeOptimisticCompareText\([\s\S]*?\n\}/);
+  const fnMatch = appCode.match(/function isOptimisticConfirmedByServer\([\s\S]*?\n\}/);
+  assert.ok(normMatch && fnMatch, "Expected optimistic helper functions in src/ui/public/app.js");
+
+  const runHelpers = new Function(`${normMatch[0]}\n${fnMatch[0]}\nreturn { isOptimisticConfirmedByServer };`);
+  const { isOptimisticConfirmedByServer } = runHelpers();
+
+  const now = Date.now();
+  const opt = {
+    text: "请帮我排查线上报错",
+    normText: "请帮我排查线上报错",
+    baseLastSeq: 53,
+    createdAtMs: now,
+  };
+  // Server enters liveTimeline where seq restarts from 1
+  const liveTimeline = [
+    { seq: 1, kind: "user", text: "请帮我排查线上报错", time: new Date(now + 200).toISOString() },
+    { seq: 2, kind: "assistant", text: "正在排查...", time: new Date(now + 500).toISOString() },
+  ];
+  assert.equal(isOptimisticConfirmedByServer(opt, liveTimeline, "running"), true);
+
+  // Stale out-of-order history snapshot (much older timestamp) must NOT falsely confirm the new optimistic message
+  const staleHistory = [
+    { seq: 12, kind: "user", text: "请帮我排查线上报错", time: new Date(now - 300_000).toISOString() },
+  ];
+  assert.equal(isOptimisticConfirmedByServer(opt, staleHistory, "ready"), false);
+});

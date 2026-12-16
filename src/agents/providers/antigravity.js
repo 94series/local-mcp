@@ -18,6 +18,7 @@ import {
 } from "../model-catalog.js";
 import { isPidAlive, killProcessTree } from "../process-utils.js";
 import {
+  ensureAntigravityConfigProjectRegistered,
   readAntigravityWorkspaceMap,
   resolveAntigravityProjectId,
   toAntigravityWorkspaceUri,
@@ -510,18 +511,27 @@ export function createAntigravityAdapter({
     },
 
     async registerWorkspace(projectDir) {
-      const activeHub = findActiveHub();
-      if (!activeHub || !projectDir) return null;
+      if (!projectDir) return null;
       const resolvedDir = resolveCwdPath(projectDir);
-      const stdUri = toStandardFileUri(resolvedDir);
-      const ok = await callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: resolvedDir })
-        .then(() => true)
-        .catch(() =>
-          callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri })
-            .then(() => true)
-            .catch(() => false)
-        );
-      return ok ? { ok: true, workspace: resolvedDir } : null;
+      const configRes = ensureAntigravityConfigProjectRegistered(resolvedDir, resolvedHomeDir);
+      const activeHub = findActiveHub();
+      let rpcOk = false;
+      if (activeHub) {
+        const stdUri = toStandardFileUri(resolvedDir);
+        rpcOk = await callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: resolvedDir })
+          .then(() => true)
+          .catch(() =>
+            callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri })
+              .then(() => true)
+              .catch(() => false)
+          );
+      }
+      if (!rpcOk && !configRes.updated && !configRes.alreadyPresent) return null;
+      return {
+        ok: true,
+        workspace: resolvedDir,
+        ...(configRes.projectId ? { projectId: configRes.projectId } : {}),
+      };
     },
 
     async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", effort = "", profile = "", mode = "", headless = false, taskId, store }) {

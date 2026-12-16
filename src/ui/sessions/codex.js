@@ -4,10 +4,13 @@ import path from "node:path";
 import { sanitizeSensitiveText } from "../../agents/store.js";
 import { parseCodexRateLimits } from "../engine-quota.js";
 import {
+  isCodexInternalDir,
+  isCodexSubagentSource,
   listAllCodexRolloutFiles,
   loadCodexThreadHistoryItems,
   readCodexSqliteThreads,
 } from "../session-index.js";
+import { isFallbackSessionTitle } from "../ui-db.js";
 import {
   enrichToolStepWithOutput,
   extractCollabHintsFromCall,
@@ -227,12 +230,23 @@ function resolveCodexStatus(state, mtimeMs) {
   return { status, codexTerminalDone };
 }
 
+function pickPreferredCodexTitle(existingTitle, parsedTitle) {
+  const existingClean = String(existingTitle || "").trim();
+  const parsedClean = String(parsedTitle || "").trim();
+  if (existingClean && !isFallbackSessionTitle(existingClean)) {
+    return existingClean;
+  }
+  if (parsedClean && !isFallbackSessionTitle(parsedClean)) {
+    return parsedClean;
+  }
+  return existingClean || parsedClean;
+}
+
 function finalizeCodexState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
   const fullId = `codex:${state.sessionId}`;
   const { status, codexTerminalDone } = resolveCodexStatus(state, mtimeMs);
   const title =
-    state.title ||
-    state.existingMeta?.title ||
+    pickPreferredCodexTitle(state.existingMeta?.title, state.title) ||
     (state.cwd ? `${path.basename(state.cwd)} · ${state.sessionId.slice(0, 8)}` : `Codex ${state.sessionId.slice(0, 8)}`);
 
   const effModel = state.model || state.existingMeta?.usage?.model || "";
@@ -299,9 +313,22 @@ export function extractCodexHeadMeta(filePath, fileName) {
   if (cwdMatch) {
     try { cwd = JSON.parse(`"${cwdMatch[1]}"`); } catch { cwd = cwdMatch[1]; }
   }
+  let isSubagent = false;
+  const firstNl = slice.indexOf("\n");
+  const firstLine = (firstNl >= 0 ? slice.slice(0, firstNl) : slice).trim();
+  if (firstLine.startsWith("{")) {
+    try {
+      const headObj = JSON.parse(firstLine);
+      if (headObj?.type === "session_meta" && isCodexSubagentSource(headObj?.payload?.source)) {
+        isSubagent = true;
+      }
+    } catch {
+      if (/"source"\s*:\s*\{\s*"subagent"\s*:/i.test(firstLine)) isSubagent = true;
+    }
+  }
   const fnUuid = fileName.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
   const sessionId = sidMatch ? sidMatch[1] : fnUuid ? fnUuid[1] : fileName.replace(/\.jsonl$/i, "");
-  return { sessionId, cwd };
+  return { sessionId, cwd, isSubagent };
 }
 
 export function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false, collabCtx = null } = {}) {
@@ -426,7 +453,7 @@ export function loadCodexSessionDetail(
         return {
           ...(existingMeta || {}),
           ...parsed,
-          title: parsed.title || existingMeta?.title,
+          title: pickPreferredCodexTitle(existingMeta?.title, parsed.title),
         };
       }
     } catch {}
@@ -475,16 +502,21 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
     const needFull = Boolean(detailTargetId && fullId && detailTargetId === fullId);
 
     if (needFull || !existing || idx < eagerParseCount) {
-      const { sessionId, cwd } = extractCodexHeadMeta(f.full, f.name);
+      const { sessionId, cwd, isSubagent } = extractCodexHeadMeta(f.full, f.name);
+      const effCwd = cwd || existing?.cwd || "";
+      if ((isSubagent || isCodexInternalDir(effCwd)) && !needFull) {
+        if (existing) bySid.delete(sessionId);
+        continue;
+      }
       const targetFull = `codex:${sessionId}`;
       const isTarget = detailTargetId === targetFull;
-      const parsed = parseCodexRolloutFile(f, { sessionId, cwd: cwd || existing?.cwd || "", needFull: isTarget });
+      const parsed = parseCodexRolloutFile(f, { sessionId, cwd: effCwd, needFull: isTarget });
       if (parsed) {
         const merged = existing
           ? {
               ...existing,
               ...parsed,
-              title: parsed.title || existing.title,
+              title: pickPreferredCodexTitle(existing.title, parsed.title),
               preview: parsed.preview || existing.preview,
               mtimeMs: Math.max(existing.mtimeMs || 0, parsed.mtimeMs || 0),
               updatedAt: new Date(Math.max(existing.mtimeMs || 0, parsed.mtimeMs || 0)).toISOString(),
