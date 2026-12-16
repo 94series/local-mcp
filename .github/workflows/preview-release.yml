@@ -598,6 +598,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item $setupPath -Destination "release-out/LocalMCP-preview-win-x64.msi"
           Copy-Item $zipPath -Destination "release-out/LocalMCP-preview-win-x64-portable.zip"
+          node scripts/pack-app-delta.mjs --app-dir (Join-Path $unpackedDir "resources\app") --out-dir "release-out"
           $hashes = Get-FileHash "release-out/LocalMCP-*" -Algorithm SHA256
           $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS-win.txt" -Encoding UTF8
           Get-Content "release-out/SHA256SUMS-win.txt"
@@ -831,6 +832,8 @@ jobs:
           if [ "${RUN_WIN}" = "true" ]; then
             cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64.msi"
             cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip"
+            cp "verified-artifacts/preview-windows/LocalMCP-${PREVIEW_VERSION}-app.zip" "archive-assets/LocalMCP-${PREVIEW_VERSION}-app.zip"
+            cp verified-artifacts/preview-windows/LocalMCP-app-manifest.json "archive-assets/LocalMCP-app-manifest.json"
           fi
           if [ "${RUN_MAC}" = "true" ]; then
             cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg"
@@ -873,6 +876,8 @@ jobs:
           if [ "${RUN_WIN}" = "true" ]; then
             cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi publish-assets/
             cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip publish-assets/
+            cp verified-artifacts/preview-windows/LocalMCP-app.zip publish-assets/
+            cp verified-artifacts/preview-windows/LocalMCP-app-manifest.json publish-assets/
           fi
           if [ "${RUN_MAC}" = "true" ]; then
             cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg publish-assets/
@@ -898,6 +903,9 @@ jobs:
             if (process.env.RUN_WIN === "true") {
               map.delete("LocalMCP-preview-win-x64.msi");
               map.delete("LocalMCP-preview-win-x64-portable.zip");
+              for (const key of Array.from(map.keys())) {
+                if (key === "LocalMCP-app-manifest.json" || /-app\.zip$/i.test(key)) map.delete(key);
+              }
               parseFile("verified-artifacts/preview-windows/SHA256SUMS-win.txt");
             }
             if (process.env.RUN_MAC === "true") {
@@ -1035,6 +1043,8 @@ jobs:
             if (runWin) {
               archiveDownloads.winSetup = `${dl}/LocalMCP-${pv}-win-x64.msi`;
               archiveDownloads.winPortable = `${dl}/LocalMCP-${pv}-win-x64-portable.zip`;
+              archiveDownloads.appDeltaZip = `${dl}/LocalMCP-${pv}-app.zip`;
+              archiveDownloads.appManifest = `${dl}/LocalMCP-app-manifest.json`;
             }
             if (runMac) {
               archiveDownloads.macDmg = `${dl}/LocalMCP-${pv}-mac-arm64.dmg`;
@@ -1073,8 +1083,18 @@ jobs:
 
             const rollingDownloads = {
               ...(runWin
-                ? { winSetup: `${dl}/LocalMCP-${pv}-win-x64.msi`, winPortable: `${dl}/LocalMCP-${pv}-win-x64-portable.zip` }
-                : { ...(prevDl.winSetup ? { winSetup: prevDl.winSetup } : {}), ...(prevDl.winPortable ? { winPortable: prevDl.winPortable } : {}) }),
+                ? {
+                    winSetup: `${dl}/LocalMCP-${pv}-win-x64.msi`,
+                    winPortable: `${dl}/LocalMCP-${pv}-win-x64-portable.zip`,
+                    appDeltaZip: `${dl}/LocalMCP-${pv}-app.zip`,
+                    appManifest: `${dl}/LocalMCP-app-manifest.json`,
+                  }
+                : {
+                    ...(prevDl.winSetup ? { winSetup: prevDl.winSetup } : {}),
+                    ...(prevDl.winPortable ? { winPortable: prevDl.winPortable } : {}),
+                    ...(prevDl.appDeltaZip ? { appDeltaZip: prevDl.appDeltaZip } : {}),
+                    ...(prevDl.appManifest ? { appManifest: prevDl.appManifest } : {}),
+                  }),
               ...(runMac
                 ? { macDmg: `${dl}/LocalMCP-${pv}-mac-arm64.dmg`, macZip: `${dl}/LocalMCP-${pv}-mac-arm64.zip` }
                 : { ...(prevDl.macDmg ? { macDmg: prevDl.macDmg } : {}), ...(prevDl.macZip ? { macZip: prevDl.macZip } : {}) }),

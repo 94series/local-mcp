@@ -1,5 +1,5 @@
 import "../src/core/require-node24.js";
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -26,6 +26,7 @@ const {
   buildBundledPackageManifest,
   copyPackagedMetaFiles,
   getPackagedBinVersions,
+  installReproducibleProdDependencies,
 } = require("../desktop/build/release-bins.cjs");
 
 function parseCliArgs(argv) {
@@ -119,10 +120,7 @@ export function buildAppDeltaBundle({
     if (srcModules) {
       cpSync(srcModules, path.join(stageRoot, "node_modules"), { recursive: true });
     } else {
-      execSync("npm install --omit=dev --ignore-scripts --no-audit --no-fund", {
-        cwd: stageRoot,
-        stdio: "inherit",
-      });
+      installReproducibleProdDependencies({ rootDir, destDir: stageRoot });
     }
     pruneNodeModules(path.join(stageRoot, "node_modules"));
 

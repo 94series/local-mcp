@@ -25,6 +25,8 @@
     "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-win-x64-portable.zip",
     "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-mac-arm64.zip",
     "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-mac-arm64.dmg",
+    "appDeltaZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-0.2.11-app.zip",
+    "appManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/LocalMCP-app-manifest.json",
     "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.11/SHA256SUMS.txt"
   }
 }

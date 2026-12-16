@@ -27,6 +27,8 @@ if (existsSync(versionJsonPath)) {
     winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
     macZip: `${dlBase}/LocalMCP-${ver}-mac-arm64.zip`,
     macDmg: `${dlBase}/LocalMCP-${ver}-mac-arm64.dmg`,
+    appDeltaZip: `${dlBase}/LocalMCP-${ver}-app.zip`,
+    appManifest: `${dlBase}/LocalMCP-app-manifest.json`,
     checksums: `${dlBase}/SHA256SUMS.txt`,
   };
   writeFileSync(versionJsonPath, JSON.stringify(vj, null, 2) + "\n", "utf8");
