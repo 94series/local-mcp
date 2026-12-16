@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalMCP</string>
+    <string name="notif_channel_tasks_name">에이전트 작업</string>
+    <string name="notif_channel_tasks_desc">LocalMCP의 작업 완료 및 승인 요청 알림입니다.</string>
+    <string name="scanner_title">LocalMCP QR 스캔</string>
+    <string name="scanner_close">닫기</string>
+    <string name="scanner_torch">손전등</string>
+    <string name="scanner_no_permission">QR 코드를 스캔하려면 카메라 권한이 필요합니다.</string>
+    <string name="back_exit_hint">종료하려면 뒤로 버튼을 한 번 더 누르세요</string>
+    <string name="download_started">%1$s 다운로드 중</string>
+    <string name="download_saved">다운로드 폴더에 저장됨: %1$s</string>
+    <string name="download_failed">다운로드 실패</string>
+</resources>

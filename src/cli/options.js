@@ -24,11 +24,18 @@ const strings = [
   "ts-authkey",
   "ts-hostname",
 ];
-export const translate = lang => (en, zh, ja = en) => lang === "zh" ? zh : lang === "ja" ? ja : en;
+export const translate = lang => (en, zh, ja = en) => (lang === "zh" || lang === "zh-Hant") ? zh : lang === "ja" ? ja : en;
+function normalizeCliLang(raw) {
+  const s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+  if (!s) return "";
+  if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.startsWith("zh-hant")) return "zh";
+  if (/^zh(?:[-@]|$)/.test(s)) return "zh";
+  if (/^ja(?:[-@]|$)/.test(s)) return "ja";
+  if (/^(?:en|es|ko|fr|de|pt)(?:[-@]|$)/.test(s)) return "en";
+  return "";
+}
 function detectLang(locale) {
-  if (/^zh(?:[_@.-]|$)/i.test(locale)) return "zh";
-  if (/^ja(?:[_@.-]|$)/i.test(locale)) return "ja";
-  return "en";
+  return normalizeCliLang(locale) || "en";
 }
 export function options(args, env = process.env) {
   const schema = Object.fromEntries(flags.map(key => [key, { type: "boolean" }]));
@@ -36,9 +43,10 @@ export function options(args, env = process.env) {
   schema.version = { type: "boolean", short: "v" };
   for (const key of strings) schema[key] = { type: "string" };
   const { values, positionals } = parseArgs({ args, options: schema, allowPositionals: true });
-  const lang = values.lang ?? detectLang(env.LC_ALL || env.LANG || "");
+  const explicitLang = values.lang !== undefined ? normalizeCliLang(values.lang) : null;
+  if (values.lang !== undefined && !explicitLang) throw Error("--lang zh|zh-Hant|en|ja|es|ko|fr|de|pt");
+  const lang = explicitLang ?? detectLang(env.LC_ALL || env.LANG || "");
   const t = translate(lang);
-  if (!["en", "zh", "ja"].includes(lang)) throw Error("--lang zh|en|ja");
   if (values.daemon && values.foreground || values["read-only"] && values["full-control"])
     throw Error(t("Conflicting options", "参数冲突", "オプションが競合しています"));
   if (values.tunnel !== undefined && !TUNNEL_PROVIDERS.includes(values.tunnel))

@@ -551,9 +551,153 @@ ${CALENDAR_MARKER}
    \`node calendar.mjs remove --id "<EVENT_ID>"\`
 `,
       },
+      "zh-Hant": {
+        title: "本機行事曆寫入與查詢",
+        summary: "相容 Windows 與 macOS：寫入行事曆提醒、查詢近期安排、產生標準 ICS 行事曆項目",
+        skillMd: `---
+name: localmcp-calendar
+description: ${JSON.stringify("跨平台讀寫本機系統行事曆與提醒（相容 Windows 與 macOS）。當使用者要求「寫行事曆」「加個提醒」「排個會」「預約時間」「查看今天或近期行程」「刪除行程」時觸發。")}
+---
+${CALENDAR_MARKER}
+
+# 本機行事曆寫入與查詢（localmcp-calendar）
+
+## 適用場景
+在本機完成行事曆活動建立、鬧鐘提醒寫入、近期安排查詢及標準 \`.ics\` 匯出（全程離線本機執行）。
+
+## 命令列用法（於目前 \`localmcp-calendar\` 目錄下執行）
+1. **建立行事曆活動並設定提醒**（加 \`--open\` 可嘗試喚起系統行事曆）：
+   \`node calendar.mjs add --title "團隊週會" --start "2026-12-07T15:00" --duration 60 --reminder 15 --open\`
+2. **查詢近期行程清單**：
+   \`node calendar.mjs list --days 7\`
+   可選 \`--from "2026-12-07T00:00"\` 指定起始時間。
+3. **刪除行程**：
+   \`node calendar.mjs remove --id "<EVENT_ID>"\`
+`,
+      },
+      es: {
+        title: "Calendario y recordatorios locales",
+        summary: "Compatible con Windows y macOS: crea eventos, configura avisos, consulta la agenda y exporta ICS RFC 5545",
+        skillMd: `---
+name: localmcp-calendar
+description: ${JSON.stringify("Crea, consulta y elimina eventos y recordatorios del calendario local en Windows y macOS. Úsalo al agendar reuniones, crear avisos o revisar próximos eventos.")}
+---
+${CALENDAR_MARKER}
+
+# Calendario y recordatorios locales (localmcp-calendar)
+
+## Cuándo usarlo
+Crea eventos del calendario local, configura alarmas, consulta próximos compromisos y exporta entradas \`.ics\` estándar sin conexión.
+
+## Comandos (ejecutar dentro de la carpeta \`localmcp-calendar\`)
+1. **Crear evento con aviso** (añade \`--open\` para abrir el calendario del sistema):
+   \`node calendar.mjs add --title "Reunión de equipo" --start "2026-12-07T15:00" --duration 60 --reminder 15 --open\`
+2. **Listar próximos eventos**:
+   \`node calendar.mjs list --days 7\`
+   Opcionalmente pasa \`--from "2026-12-07T00:00"\` para fijar el inicio.
+3. **Eliminar un evento**:
+   \`node calendar.mjs remove --id "<EVENT_ID>"\`
+`,
+      },
+      ko: {
+        title: "로컬 캘린더 및 알림 관리",
+        summary: "Windows 및 macOS 호환: 일정 생성, 미리 알림 설정, 예정된 일정 조회 및 RFC 5545 ICS 내보내기",
+        skillMd: `---
+name: localmcp-calendar
+description: ${JSON.stringify("Windows와 macOS에서 로컬 캘린더 일정과 알림을 추가, 조회, 삭제합니다. 회의 예약, 일정 등록, 알림 설정, 다가오는 일정 확인 요청 시 사용하세요.")}
+---
+${CALENDAR_MARKER}
+
+# 로컬 캘린더 및 알림 관리 (localmcp-calendar)
+
+## 사용 시점
+오프라인 상태에서 로컬 시스템 캘린더 일정 생성, 알림 설정, 예정 일정 조회 및 표준 \`.ics\` 내보내기를 수행합니다.
+
+## 명령어 (\`localmcp-calendar\` 디렉터리 내에서 실행)
+1. **일정 및 알림 생성** (\`--open\` 으로 기본 캘린더 앱 열기):
+   \`node calendar.mjs add --title "팀 동기화" --start "2026-12-07T15:00" --duration 60 --reminder 15 --open\`
+2. **예정된 일정 목록 조회**:
+   \`node calendar.mjs list --days 7\`
+   선택적으로 \`--from "2026-12-07T00:00"\` 로 시작 시간을 지정할 수 있습니다.
+3. **일정 삭제**:
+   \`node calendar.mjs remove --id "<EVENT_ID>"\`
+`,
+      },
+      fr: {
+        title: "Calendrier et rappels locaux",
+        summary: "Compatible Windows et macOS : créez des événements, rappels, consultez l'agenda et exportez au format ICS RFC 5545",
+        skillMd: `---
+name: localmcp-calendar
+description: ${JSON.stringify("Crée, liste et supprime des événements et rappels dans le calendrier local sur Windows et macOS. À utiliser pour planifier une réunion, définir un rappel ou consulter l'agenda.")}
+---
+${CALENDAR_MARKER}
+
+# Calendrier et rappels locaux (localmcp-calendar)
+
+## Quand l'utiliser
+Créez des événements de calendrier local, configurez des rappels, consultez les prochains rendez-vous et exportez des fichiers \`.ics\` hors ligne.
+
+## Commandes (à exécuter dans le dossier \`localmcp-calendar\`)
+1. **Créer un événement avec rappel** (ajoutez \`--open\` pour ouvrir le calendrier système) :
+   \`node calendar.mjs add --title "Point d'équipe" --start "2026-12-07T15:00" --duration 60 --reminder 15 --open\`
+2. **Lister les événements à venir** :
+   \`node calendar.mjs list --days 7\`
+   Passez \`--from "2026-12-07T00:00"\` pour fixer le début.
+3. **Supprimer un événement** :
+   \`node calendar.mjs remove --id "<EVENT_ID>"\`
+`,
+      },
+      de: {
+        title: "Lokaler Kalender & Erinnerungen",
+        summary: "Kompatibel mit Windows & macOS: Termine anlegen, Erinnerungen setzen, anstehende Termine abrufen & ICS exportieren",
+        skillMd: `---
+name: localmcp-calendar
+description: ${JSON.stringify("Erstellt, listet und löscht lokale Kalendertermine und Erinnerungen unter Windows und macOS. Verwenden Sie dies für Terminplanung, Erinnerungen oder Kalenderabfragen.")}
+---
+${CALENDAR_MARKER}
+
+# Lokaler Kalender & Erinnerungen (localmcp-calendar)
+
+## Wann verwenden
+Erstellt lokale Kalendertermine, setzt Alarme, listet anstehende Termine und exportiert standardkonforme \`.ics\`-Dateien offline.
+
+## Befehle (im Verzeichnis \`localmcp-calendar\` ausführen)
+1. **Termin mit Erinnerung anlegen** (\`--open\` öffnet den Systemkalender):
+   \`node calendar.mjs add --title "Team-Sync" --start "2026-12-07T15:00" --duration 60 --reminder 15 --open\`
+2. **Anstehende Termine abrufen**:
+   \`node calendar.mjs list --days 7\`
+   Optional \`--from "2026-12-07T00:00"\` für den Startzeitpunkt angeben.
+3. **Termin löschen**:
+   \`node calendar.mjs remove --id "<EVENT_ID>"\`
+`,
+      },
+      pt: {
+        title: "Calendário e lembretes locais",
+        summary: "Compatível com Windows e macOS: crie eventos, defina lembretes, consulte a agenda e exporte ICS RFC 5545",
+        skillMd: `---
+name: localmcp-calendar
+description: ${JSON.stringify("Cria, lista e remove eventos e lembretes do calendário local no Windows e macOS. Use ao agendar reuniões, definir lembretes ou consultar próximos compromissos.")}
+---
+${CALENDAR_MARKER}
+
+# Calendário e lembretes locais (localmcp-calendar)
+
+## Quando usar
+Crie eventos locais, defina lembretes, consulte os próximos horários e exporte entradas \`.ics\` offline.
+
+## Comandos (execute dentro da pasta \`localmcp-calendar\`)
+1. **Criar evento com lembrete** (adicione \`--open\` para abrir o calendário do sistema):
+   \`node calendar.mjs add --title "Reunião de equipe" --start "2026-12-07T15:00" --duration 60 --reminder 15 --open\`
+2. **Listar próximos eventos**:
+   \`node calendar.mjs list --days 7\`
+   Opcionalmente passe \`--from "2026-12-07T00:00"\` para iniciar em uma data específica.
+3. **Remover evento**:
+   \`node calendar.mjs remove --id "<EVENT_ID>"\`
+`,
+      },
     },
     buildFiles(localeCode) {
-      const copy = this.i18n[localeCode] || this.i18n.zh;
+      const copy = this.i18n[localeCode] || (localeCode === "zh-Hant" ? this.i18n.zh : this.i18n.en) || this.i18n.zh;
       const toLf = (s) => String(s || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
       return {
         "SKILL.md": toLf(copy.skillMd),
@@ -769,7 +913,7 @@ export function listSkillPacks({
   const localeCode = resolveRuntimeLocale(locale);
   const enabledSet = new Set(Array.isArray(enabledPackIds) ? enabledPackIds : []);
   return BUILTIN_SKILL_PACKS.map((pack) => {
-    const copy = pack.i18n[localeCode] || pack.i18n.zh;
+    const copy = pack.i18n[localeCode] || (localeCode === "zh-Hant" ? pack.i18n.zh : pack.i18n.en) || pack.i18n.zh;
     const i18n = Object.fromEntries(
       Object.entries(pack.i18n).map(([code, entry]) => [
         code,

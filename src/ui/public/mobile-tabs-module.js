@@ -494,8 +494,14 @@ export function renderMobileMeTabMarkup({
   const langs = [
     { id: "auto", label: wbCopy.langAuto || "Auto" },
     { id: "zh", label: "简体中文" },
+    { id: "zh-Hant", label: "繁體中文" },
     { id: "en", label: "English" },
     { id: "ja", label: "日本語" },
+    { id: "es", label: "Español" },
+    { id: "ko", label: "한국어" },
+    { id: "fr", label: "Français" },
+    { id: "de", label: "Deutsch" },
+    { id: "pt", label: "Português" },
   ];
   const curLangObj = langs.find((l) => l.id === langPref) || langs[0];
   const chev = icons.chevronRight || "";

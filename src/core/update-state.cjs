@@ -345,13 +345,22 @@ function writeUpdatePreferences({
   return next;
 }
 
+const RELEASE_LANG_BUCKETS = ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
+
 function resolveLangBucket(uiLanguage = "") {
   const raw = String(uiLanguage || process.env.UI_LANGUAGE || process.env.LC_ALL || process.env.LANG || "zh")
     .trim()
-    .toLowerCase();
-  if (raw.startsWith("en")) return "en";
-  if (raw.startsWith("ja")) return "ja";
+    .toLowerCase()
+    .replace(/_/g, "-");
+  if (raw === "zh-tw" || raw === "zh-hk" || raw === "zh-mo" || raw.startsWith("zh-hant")) return "zh-Hant";
   if (raw.startsWith("zh")) return "zh";
+  if (raw.startsWith("ja")) return "ja";
+  if (raw.startsWith("es")) return "es";
+  if (raw.startsWith("ko")) return "ko";
+  if (raw.startsWith("fr")) return "fr";
+  if (raw.startsWith("de")) return "de";
+  if (raw.startsWith("pt")) return "pt";
+  if (raw.startsWith("en")) return "en";
   return "zh";
 }
 
@@ -400,6 +409,11 @@ function parseNotesFromReleaseBody(rawBody) {
       continue;
     }
     if (inFence || line.startsWith("|") || line.startsWith(">")) continue;
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(繁體中文|繁体中文|Traditional Chinese)/i.test(line)) {
+      currentLang = "zh-Hant";
+      notesI18n["zh-Hant"] = notesI18n["zh-Hant"] || [];
+      continue;
+    }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(简体中文|中文)/i.test(line)) {
       currentLang = "zh";
       notesI18n.zh = notesI18n.zh || [];
@@ -413,6 +427,31 @@ function parseNotesFromReleaseBody(rawBody) {
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(日本語|Japanese)/i.test(line)) {
       currentLang = "ja";
       notesI18n.ja = notesI18n.ja || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Español|Spanish)/i.test(line)) {
+      currentLang = "es";
+      notesI18n.es = notesI18n.es || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(한국어|Korean)/i.test(line)) {
+      currentLang = "ko";
+      notesI18n.ko = notesI18n.ko || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Français|French)/i.test(line)) {
+      currentLang = "fr";
+      notesI18n.fr = notesI18n.fr || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Deutsch|German)/i.test(line)) {
+      currentLang = "de";
+      notesI18n.de = notesI18n.de || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Português|Portuguese)/i.test(line)) {
+      currentLang = "pt";
+      notesI18n.pt = notesI18n.pt || [];
       continue;
     }
     if (/^<\/details>/i.test(line) || /^#{1,3}\s+/.test(line)) {
@@ -456,13 +495,25 @@ function localizePreviewSummaryText(rawSummary, bucket) {
   const sinceMatch = text.match(/^较\s+(\S+)\s+共\s+(\d+)\s+项更新[（(]([^）)]+)[）)]$/);
   if (sinceMatch) {
     const [, prevTag, count, sha] = sinceMatch;
+    if (bucket === "zh-Hant") return `較 ${prevTag} 共 ${count} 項更新（${sha}）`;
     if (bucket === "ja") return `${prevTag} から ${count} 件の更新（${sha}）`;
+    if (bucket === "es") return `${count} cambios desde ${prevTag} (${sha})`;
+    if (bucket === "ko") return `${prevTag} 이후 ${count}개 변경 (${sha})`;
+    if (bucket === "fr") return `${count} changements depuis ${prevTag} (${sha})`;
+    if (bucket === "de") return `${count} Änderungen seit ${prevTag} (${sha})`;
+    if (bucket === "pt") return `${count} alterações desde ${prevTag} (${sha})`;
     return `${count} changes since ${prevTag} (${sha})`;
   }
   const previewMatch = text.match(/^预览版\s+(\S+)\s+共\s+(\d+)\s+项更新[（(]([^）)]+)[）)]$/);
   if (previewMatch) {
     const [, pv, count, sha] = previewMatch;
+    if (bucket === "zh-Hant") return `預覽版 ${pv} 共 ${count} 項更新（${sha}）`;
     if (bucket === "ja") return `プレビュー版 ${pv}：${count} 件の更新（${sha}）`;
+    if (bucket === "es") return `Vista previa ${pv}: ${count} cambios (${sha})`;
+    if (bucket === "ko") return `프리뷰 ${pv}: ${count}개 변경 (${sha})`;
+    if (bucket === "fr") return `Aperçu ${pv} : ${count} changements (${sha})`;
+    if (bucket === "de") return `Vorschau ${pv}: ${count} Änderungen (${sha})`;
+    if (bucket === "pt") return `Prévia ${pv}: ${count} alterações (${sha})`;
     return `Preview ${pv}: ${count} changes (${sha})`;
   }
   return text;
@@ -486,7 +537,7 @@ function extractReleaseDigest({
 } = {}) {
   const parsedBody = rawBody ? parseNotesFromReleaseBody(rawBody) : { notes: [], notesI18n: {} };
   const mergedI18n = {};
-  for (const lang of ["zh", "en", "ja"]) {
+  for (const lang of RELEASE_LANG_BUCKETS) {
     const src =
       Array.isArray(notesI18n?.[lang]) && notesI18n[lang].length > 0
         ? notesI18n[lang]
@@ -500,7 +551,7 @@ function extractReleaseDigest({
 
   const mergedSummaryI18n = {};
   if (summaryI18n && typeof summaryI18n === "object") {
-    for (const lang of ["zh", "en", "ja"]) {
+    for (const lang of RELEASE_LANG_BUCKETS) {
       const val = cleanMarkdownText(summaryI18n[lang]);
       if (val) mergedSummaryI18n[lang] = truncateClean(val, MAX_SUMMARY_CHARS);
     }
@@ -510,7 +561,9 @@ function extractReleaseDigest({
   const rawCandidates = [];
   if (mergedI18n[bucket]?.length) {
     rawCandidates.push(...mergedI18n[bucket]);
-  } else if (bucket !== "zh" && mergedI18n.en?.length) {
+  } else if (bucket === "zh-Hant" && mergedI18n.zh?.length) {
+    rawCandidates.push(...mergedI18n.zh);
+  } else if (bucket !== "zh" && bucket !== "zh-Hant" && mergedI18n.en?.length) {
     rawCandidates.push(...mergedI18n.en);
   } else if (Array.isArray(highlights) && highlights.length > 0) {
     rawCandidates.push(...highlights);
@@ -538,7 +591,8 @@ function extractReleaseDigest({
 
   const localizedExplicitSummary =
     mergedSummaryI18n[bucket] ||
-    (bucket !== "zh" && mergedSummaryI18n.en ? mergedSummaryI18n.en : "") ||
+    (bucket === "zh-Hant" && mergedSummaryI18n.zh ? mergedSummaryI18n.zh : "") ||
+    (bucket !== "zh" && bucket !== "zh-Hant" && mergedSummaryI18n.en ? mergedSummaryI18n.en : "") ||
     localizePreviewSummaryText(cleanMarkdownText(summary), bucket);
   const derivedSummary = localizedExplicitSummary
     ? truncateClean(localizedExplicitSummary, MAX_SUMMARY_CHARS)
@@ -579,6 +633,7 @@ function extractReleaseDigest({
     releaseUrl: cleanReleaseUrl,
     notes:
       mergedI18n[bucket] ||
+      (bucket === "zh-Hant" ? mergedI18n.zh : bucket !== "zh" ? mergedI18n.en : null) ||
       (Array.isArray(notes) && notes.length ? notes.map(String) : parsedBody.notes?.length ? parsedBody.notes : dedupedHighlights),
     notesI18n: mergedI18n,
   };

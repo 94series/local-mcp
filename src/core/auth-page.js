@@ -181,6 +181,144 @@ const OAUTH_I18N = {
     step1Chip: "接続URLをコピー",
     step2Text: "下の「貼付」を押して認証を完了",
   },
+  "zh-Hant": {
+    pageTitle: "連線授權 · LocalMCP",
+    brand: "LocalMCP",
+    headingTpl: "授權 {client} 連線本機",
+    descKeyTpl: "即將接入「{server}」，兩步完成本機授權：",
+    descPinTpl: "即將接入「{server}」。請輸入本機 LocalMCP 客戶端中設定的獨立控制授權碼。",
+    fieldKeyLabel: "連線金鑰",
+    fieldPinLabel: "控制授權碼",
+    placeholderKey: "貼上連線金鑰或含 secret-key 的完整連結",
+    placeholderPin: "輸入獨立控制授權碼",
+    showBtn: "顯示",
+    hideBtn: "隱藏",
+    pasteBtn: "貼上",
+    submitBtn: "確認授權",
+    submittingBtn: "授權中...",
+    errorKey: "連線金鑰不符，請開啟本機 LocalMCP 客戶端核對目前金鑰後重試。",
+    errorPin: "控制授權碼不符，請核對本機設定後重試。",
+    targetLabel: "目標裝置",
+    deviceIdLabel: "裝置 ID",
+    step1Pre: "開啟 LocalMCP「01 接入」，點擊",
+    step1Chip: "複製連線位址",
+    step2Text: "回到此頁點擊下方「貼上」並確認授權",
+  },
+  es: {
+    pageTitle: "Autorizar conexión · LocalMCP",
+    brand: "LocalMCP",
+    headingTpl: "Autorizar a {client}",
+    descKeyTpl: "Conectando a \"{server}\" — completa 2 pasos:",
+    descPinTpl: "Conectando a \"{server}\". Introduce el PIN de control de tu app LocalMCP.",
+    fieldKeyLabel: "Clave de conexión",
+    fieldPinLabel: "PIN de control",
+    placeholderKey: "Pega la clave o URL MCP completa",
+    placeholderPin: "Introduce el PIN de control",
+    showBtn: "Mostrar",
+    hideBtn: "Ocultar",
+    pasteBtn: "Pegar",
+    submitBtn: "Autorizar",
+    submittingBtn: "Autorizando...",
+    errorKey: "Clave incorrecta. Comprueba la clave activa en LocalMCP e inténtalo de nuevo.",
+    errorPin: "PIN incorrecto. Revisa tu configuración de LocalMCP e inténtalo de nuevo.",
+    targetLabel: "Equipo destino",
+    deviceIdLabel: "ID de dispositivo",
+    step1Pre: "Abre LocalMCP \"01 Conectar\" y pulsa",
+    step1Chip: "Copiar URL",
+    step2Text: "Vuelve aquí, pulsa Pegar abajo y autoriza",
+  },
+  ko: {
+    pageTitle: "연결 승인 · LocalMCP",
+    brand: "LocalMCP",
+    headingTpl: "{client} 연결 승인",
+    descKeyTpl: "\"{server}\"에 연결합니다. 2단계로 완료하세요:",
+    descPinTpl: "\"{server}\"에 연결합니다. 데스크톱 LocalMCP의 제어 PIN을 입력하세요.",
+    fieldKeyLabel: "연결 키",
+    fieldPinLabel: "제어 PIN",
+    placeholderKey: "연결 키 또는 전체 MCP URL 붙여넣기",
+    placeholderPin: "제어 PIN 입력",
+    showBtn: "표시",
+    hideBtn: "숨기기",
+    pasteBtn: "붙여넣기",
+    submitBtn: "연결 승인",
+    submittingBtn: "승인 중...",
+    errorKey: "연결 키가 일치하지 않습니다. LocalMCP 앱에서 현재 키를 확인 후 다시 시도하세요.",
+    errorPin: "제어 PIN이 일치하지 않습니다. 설정을 확인 후 다시 시도하세요.",
+    targetLabel: "대상 호스트",
+    deviceIdLabel: "기기 ID",
+    step1Pre: "LocalMCP \"01 연결\"에서 클릭:",
+    step1Chip: "연결 URL 복사",
+    step2Text: "여기로 돌아와 아래 붙여넣기를 누르고 승인하세요",
+  },
+  fr: {
+    pageTitle: "Autoriser la connexion · LocalMCP",
+    brand: "LocalMCP",
+    headingTpl: "Autoriser {client}",
+    descKeyTpl: "Connexion à \"{server}\" en deux étapes :",
+    descPinTpl: "Connexion à \"{server}\". Saisissez le code PIN de votre app LocalMCP.",
+    fieldKeyLabel: "Clé de connexion",
+    fieldPinLabel: "PIN de contrôle",
+    placeholderKey: "Collez la clé ou l'URL MCP complète",
+    placeholderPin: "Saisissez le PIN de contrôle",
+    showBtn: "Afficher",
+    hideBtn: "Masquer",
+    pasteBtn: "Coller",
+    submitBtn: "Autoriser",
+    submittingBtn: "Autorisation...",
+    errorKey: "Clé invalide. Vérifiez la clé active dans LocalMCP et réessayez.",
+    errorPin: "PIN invalide. Vérifiez vos réglages LocalMCP et réessayez.",
+    targetLabel: "Hôte cible",
+    deviceIdLabel: "ID appareil",
+    step1Pre: "Ouvrez LocalMCP \"01 Connexion\" et cliquez sur",
+    step1Chip: "Copier l'URL",
+    step2Text: "Revenez ici, cliquez sur Coller et autorisez",
+  },
+  de: {
+    pageTitle: "Verbindung autorisieren · LocalMCP",
+    brand: "LocalMCP",
+    headingTpl: "{client} autorisieren",
+    descKeyTpl: "Verbindung zu \"{server}\" — in zwei Schritten:",
+    descPinTpl: "Verbindung zu \"{server}\". Geben Sie die Steuer-PIN aus LocalMCP ein.",
+    fieldKeyLabel: "Verbindungsschlüssel",
+    fieldPinLabel: "Steuer-PIN",
+    placeholderKey: "Schlüssel oder vollständige MCP-URL einfügen",
+    placeholderPin: "Steuer-PIN eingeben",
+    showBtn: "Zeigen",
+    hideBtn: "Verbergen",
+    pasteBtn: "Einfügen",
+    submitBtn: "Autorisieren",
+    submittingBtn: "Wird autorisiert...",
+    errorKey: "Ungültiger Schlüssel. Prüfen Sie den aktiven Schlüssel in LocalMCP.",
+    errorPin: "Ungültige PIN. Prüfen Sie Ihre LocalMCP-Einstellungen.",
+    targetLabel: "Zielgerät",
+    deviceIdLabel: "Geräte-ID",
+    step1Pre: "Öffnen Sie LocalMCP \"01 Verbinden\" und klicken Sie auf",
+    step1Chip: "URL kopieren",
+    step2Text: "Unten auf Einfügen klicken und autorisieren",
+  },
+  pt: {
+    pageTitle: "Autorizar conexão · LocalMCP",
+    brand: "LocalMCP",
+    headingTpl: "Autorizar {client}",
+    descKeyTpl: "Conectando a \"{server}\" — conclua em dois passos:",
+    descPinTpl: "Conectando a \"{server}\". Insira o PIN de controle do app LocalMCP.",
+    fieldKeyLabel: "Chave de conexão",
+    fieldPinLabel: "PIN de controle",
+    placeholderKey: "Cole a chave ou URL MCP completa",
+    placeholderPin: "Insira o PIN de controle",
+    showBtn: "Mostrar",
+    hideBtn: "Ocultar",
+    pasteBtn: "Colar",
+    submitBtn: "Autorizar",
+    submittingBtn: "Autorizando...",
+    errorKey: "Chave incorreta. Confira a chave ativa no app LocalMCP e tente novamente.",
+    errorPin: "PIN incorreto. Confira suas configurações no LocalMCP e tente novamente.",
+    targetLabel: "Host de destino",
+    deviceIdLabel: "ID do dispositivo",
+    step1Pre: "Abra o LocalMCP \"01 Conectar\" e clique em",
+    step1Chip: "Copiar URL",
+    step2Text: "Volte aqui, clique em Colar abaixo e autorize",
+  },
 };
 
 const UI_I18N = {
@@ -286,7 +424,259 @@ const UI_I18N = {
     themeDarkHint: "曜黒 · 暗 (ECLIPSE)",
     themeSwitchTip: "外観: {current}（クリックで{next}へ切替）",
   },
+  "zh-Hant": {
+    pageTitle: "LocalMCP · 遠端工作台",
+    brand: "LocalMCP · 遠端工作台",
+    headingTpl: "驗證存取金鑰",
+    descKeyTpl: "即將接入「{server}」，兩步完成工作台驗證：",
+    descPinTpl: "即將接入「{server}」，請輸入存取金鑰。",
+    fieldKeyLabel: "存取金鑰",
+    fieldPinLabel: "存取金鑰",
+    placeholderKey: "貼上連線金鑰或含 secret-key 的完整連結",
+    placeholderPin: "貼上連線金鑰或含 secret-key 的完整連結",
+    showBtn: "顯示",
+    hideBtn: "隱藏",
+    pasteBtn: "貼上",
+    submitBtn: "進入工作台",
+    submittingBtn: "驗證中...",
+    errorKey: "金鑰不正確，請核對後重試",
+    errorPin: "金鑰不正確，請核對後重試",
+    sessionLinkHint: "已辨識目標工作階段連結（該連結不含金鑰），請貼上桌面端『複製連線位址』或純存取金鑰以繼續跳轉",
+    targetLabel: "目標裝置",
+    deviceIdLabel: "裝置 ID",
+    step1Pre: "開啟 LocalMCP「01 接入」，點擊",
+    step1Chip: "複製連線位址",
+    step2Text: "回到此頁點擊下方「貼上」並進入工作台",
+    langAuto: "自動",
+    themeAuto: "自動",
+    themeLight: "極晝·淺",
+    themeDark: "曜黑·暗",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "自動（跟隨系統）",
+    themeLightHint: "極晝 · 淺 (ZENITH)",
+    themeDarkHint: "曜黑 · 暗 (ECLIPSE)",
+    themeSwitchTip: "外觀：{current}，點擊切換至{next}",
+  },
+  es: {
+    pageTitle: "LocalMCP · Taller Remoto",
+    brand: "LocalMCP · Taller Remoto",
+    headingTpl: "Verificar clave",
+    descKeyTpl: "Conectando a \"{server}\" — completa 2 pasos:",
+    descPinTpl: "Conectando a \"{server}\". Introduce tu clave de acceso.",
+    fieldKeyLabel: "Clave de acceso",
+    fieldPinLabel: "Clave de acceso",
+    placeholderKey: "Pega la clave o URL con secret-key",
+    placeholderPin: "Pega la clave o URL con secret-key",
+    showBtn: "Mostrar",
+    hideBtn: "Ocultar",
+    pasteBtn: "Pegar",
+    submitBtn: "Entrar al taller",
+    submittingBtn: "Verificando...",
+    errorKey: "Clave inválida, revísala e inténtalo de nuevo",
+    errorPin: "Clave inválida, revísala e inténtalo de nuevo",
+    sessionLinkHint: "Enlace de sesión detectado (sin clave). Pega \"Copiar URL\" desde LocalMCP desktop o tu clave.",
+    targetLabel: "Equipo destino",
+    deviceIdLabel: "ID de dispositivo",
+    step1Pre: "Abre LocalMCP \"01 Conectar\" y pulsa",
+    step1Chip: "Copiar URL",
+    step2Text: "Vuelve aquí, pulsa Pegar abajo y entra",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Cenit",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Cenit · Claro",
+    themeDarkHint: "Eclipse · Oscuro",
+    themeSwitchTip: "Tema: {current}, clic para cambiar a {next}",
+  },
+  ko: {
+    pageTitle: "LocalMCP · 원격 워크벤치",
+    brand: "LocalMCP · 원격 워크벤치",
+    headingTpl: "액세스 키 확인",
+    descKeyTpl: "\"{server}\"에 연결합니다. 2단계로 완료하세요:",
+    descPinTpl: "\"{server}\"에 연결합니다. 액세스 키를 입력하세요.",
+    fieldKeyLabel: "액세스 키",
+    fieldPinLabel: "액세스 키",
+    placeholderKey: "연결 키 또는 secret-key 포함 URL 붙여넣기",
+    placeholderPin: "연결 키 또는 secret-key 포함 URL 붙여넣기",
+    showBtn: "표시",
+    hideBtn: "숨기기",
+    pasteBtn: "붙여넣기",
+    submitBtn: "워크벤치 열기",
+    submittingBtn: "확인 중...",
+    errorKey: "키가 올바르지 않습니다. 확인 후 다시 시도하세요",
+    errorPin: "키가 올바르지 않습니다. 확인 후 다시 시도하세요",
+    sessionLinkHint: "세션 링크를 감지했습니다(키 없음). 데스크톱의 \"연결 URL 복사\" 또는 액세스 키를 붙여넣으세요.",
+    targetLabel: "대상 호스트",
+    deviceIdLabel: "기기 ID",
+    step1Pre: "LocalMCP \"01 연결\"에서 클릭:",
+    step1Chip: "연결 URL 복사",
+    step2Text: "여기로 돌아와 아래 붙여넣기를 누르고 열기",
+    langAuto: "자동",
+    themeAuto: "자동",
+    themeLight: "제니스",
+    themeDark: "이클립스",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "자동 (시스템)",
+    themeLightHint: "제니스 · 라이트",
+    themeDarkHint: "이클립스 · 다크",
+    themeSwitchTip: "테마: {current}, 클릭하여 {next} 전환",
+  },
+  fr: {
+    pageTitle: "LocalMCP · Cockpit Distant",
+    brand: "LocalMCP · Cockpit Distant",
+    headingTpl: "Vérifier la clé",
+    descKeyTpl: "Connexion à \"{server}\" en deux étapes :",
+    descPinTpl: "Connexion à \"{server}\". Saisissez votre clé d'accès.",
+    fieldKeyLabel: "Clé secrète",
+    fieldPinLabel: "Clé secrète",
+    placeholderKey: "Collez la clé ou l'URL avec secret-key",
+    placeholderPin: "Collez la clé ou l'URL avec secret-key",
+    showBtn: "Afficher",
+    hideBtn: "Masquer",
+    pasteBtn: "Coller",
+    submitBtn: "Ouvrir le Cockpit",
+    submittingBtn: "Vérification...",
+    errorKey: "Clé invalide, vérifiez et réessayez",
+    errorPin: "Clé invalide, vérifiez et réessayez",
+    sessionLinkHint: "Lien de session détecté (sans clé). Collez \"Copier l'URL\" depuis LocalMCP ou votre clé.",
+    targetLabel: "Hôte cible",
+    deviceIdLabel: "ID appareil",
+    step1Pre: "Ouvrez LocalMCP \"01 Connexion\" et cliquez sur",
+    step1Chip: "Copier l'URL",
+    step2Text: "Revenez ici, cliquez sur Coller et ouvrez",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zénith",
+    themeDark: "Éclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Système)",
+    themeLightHint: "Zénith · Clair",
+    themeDarkHint: "Éclipse · Sombre",
+    themeSwitchTip: "Thème : {current}, clic pour passer à {next}",
+  },
+  de: {
+    pageTitle: "LocalMCP · Remote-Cockpit",
+    brand: "LocalMCP · Remote-Cockpit",
+    headingTpl: "Zugriffsschlüssel prüfen",
+    descKeyTpl: "Verbindung zu \"{server}\" — in zwei Schritten:",
+    descPinTpl: "Verbindung zu \"{server}\". Geben Sie Ihren Schlüssel ein.",
+    fieldKeyLabel: "Zugriffsschlüssel",
+    fieldPinLabel: "Zugriffsschlüssel",
+    placeholderKey: "Schlüssel oder URL mit secret-key einfügen",
+    placeholderPin: "Schlüssel oder URL mit secret-key einfügen",
+    showBtn: "Zeigen",
+    hideBtn: "Verbergen",
+    pasteBtn: "Einfügen",
+    submitBtn: "Cockpit öffnen",
+    submittingBtn: "Prüfen...",
+    errorKey: "Ungültiger Schlüssel, bitte prüfen und erneut versuchen",
+    errorPin: "Ungültiger Schlüssel, bitte prüfen und erneut versuchen",
+    sessionLinkHint: "Sitzungslink erkannt (ohne Schlüssel). Fügen Sie \"URL kopieren\" aus LocalMCP oder Ihren Schlüssel ein.",
+    targetLabel: "Zielgerät",
+    deviceIdLabel: "Geräte-ID",
+    step1Pre: "Öffnen Sie LocalMCP \"01 Verbinden\" und klicken Sie auf",
+    step1Chip: "URL kopieren",
+    step2Text: "Unten auf Einfügen klicken und öffnen",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zenit",
+    themeDark: "Eklipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (System)",
+    themeLightHint: "Zenit · Hell",
+    themeDarkHint: "Eklipse · Dunkel",
+    themeSwitchTip: "Design: {current}, klicken für {next}",
+  },
+  pt: {
+    pageTitle: "LocalMCP · Cockpit Remoto",
+    brand: "LocalMCP · Cockpit Remoto",
+    headingTpl: "Verificar chave",
+    descKeyTpl: "Conectando a \"{server}\" — conclua em dois passos:",
+    descPinTpl: "Conectando a \"{server}\". Insira sua chave de acesso.",
+    fieldKeyLabel: "Chave secreta",
+    fieldPinLabel: "Chave secreta",
+    placeholderKey: "Cole a chave ou URL com secret-key",
+    placeholderPin: "Cole a chave ou URL com secret-key",
+    showBtn: "Mostrar",
+    hideBtn: "Ocultar",
+    pasteBtn: "Colar",
+    submitBtn: "Abrir Cockpit",
+    submittingBtn: "Verificando...",
+    errorKey: "Chave inválida, confira e tente novamente",
+    errorPin: "Chave inválida, confira e tente novamente",
+    sessionLinkHint: "Link de sessão detectado (sem chave). Cole \"Copiar URL\" do LocalMCP desktop ou sua chave.",
+    targetLabel: "Host de destino",
+    deviceIdLabel: "ID do dispositivo",
+    step1Pre: "Abra o LocalMCP \"01 Conectar\" e clique em",
+    step1Chip: "Copiar URL",
+    step2Text: "Volte aqui, clique em Colar abaixo e abra",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zênite",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Zênite · Claro",
+    themeDarkHint: "Eclipse · Escuro",
+    themeSwitchTip: "Tema: {current}, clique para mudar para {next}",
+  },
 };
+
+const SSR_LANG_OPTIONS = [
+  ["zh", "简体中文"],
+  ["zh-Hant", "繁體中文"],
+  ["en", "English"],
+  ["ja", "日本語"],
+  ["es", "Español"],
+  ["ko", "한국어"],
+  ["fr", "Français"],
+  ["de", "Deutsch"],
+  ["pt", "Português"],
+];
+
+export function normalizeSsrLang(raw, fallback = "") {
+  const s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+  if (!s) return fallback;
+  if (s === "auto") return "auto";
+  if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.startsWith("zh-hant")) return "zh-Hant";
+  if (s.startsWith("zh")) return "zh";
+  if (s.startsWith("ja")) return "ja";
+  if (s.startsWith("es")) return "es";
+  if (s.startsWith("ko")) return "ko";
+  if (s.startsWith("fr")) return "fr";
+  if (s.startsWith("de")) return "de";
+  if (s.startsWith("pt")) return "pt";
+  if (s.startsWith("en")) return "en";
+  return fallback;
+}
+
+export function renderSsrLangSelectHtml({
+  includeAuto = true,
+  autoLabel = "Auto",
+  selected = "auto",
+  isTri = false,
+} = {}) {
+  const opts = [];
+  if (includeAuto) {
+    opts.push(`<option id="js-lang-opt-auto" value="auto"${selected === "auto" ? " selected" : ""}>${htmlEscape(autoLabel)}</option>`);
+  }
+  for (const [id, label] of SSR_LANG_OPTIONS) {
+    opts.push(`<option value="${htmlEscape(id)}"${selected === id ? " selected" : ""}>${htmlEscape(label)}</option>`);
+  }
+  return `<div class="lang-seg${isTri ? " is-tri" : ""}">
+        <span class="lang-seg-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></span>
+        <select class="lang-select" id="js-lang-select" aria-label="Language">${opts.join("")}</select>
+        <span class="lang-seg-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+      </div>`;
+}
 
 export function getAuthSessionLinkHint(lang = "zh") {
   const dict = UI_I18N[lang] || UI_I18N.zh;
@@ -295,12 +685,8 @@ export function getAuthSessionLinkHint(lang = "zh") {
 
 export function detectAuthPageLanguage(req, explicitLang, uiLanguage) {
   const norm = (v) => {
-    const s = String(v || "").trim().toLowerCase();
-    if (!s || s === "auto") return "";
-    if (s.startsWith("zh")) return "zh";
-    if (s.startsWith("ja")) return "ja";
-    if (s.startsWith("en")) return "en";
-    return "";
+    const hit = normalizeSsrLang(v, "");
+    return hit && hit !== "auto" ? hit : "";
   };
   const fromQuery = norm(explicitLang);
   if (fromQuery) return { lang: fromQuery, hasExplicit: true };
@@ -335,7 +721,8 @@ export function renderAuthPageHtml({
 }) {
   const isUi = mode === "ui";
   const dict = isUi ? UI_I18N : OAUTH_I18N;
-  const resolvedLang = dict[lang] ? lang : "zh";
+  const normIn = normalizeSsrLang(lang, "");
+  const resolvedLang = dict[lang] ? lang : (dict[normIn] ? normIn : "zh");
   const t = dict[resolvedLang];
   const heading = t.headingTpl.replace("{client}", clientName);
   const desc = (usePin ? t.descPinTpl : t.descKeyTpl).replace("{server}", serverName);
@@ -348,14 +735,11 @@ export function renderAuthPageHtml({
     .map(([k, v]) => `<input type="hidden" name="${htmlEscape(k)}" value="${htmlEscape(v)}" />`)
     .join("\n      ");
 
-  const i18nPayload = JSON.stringify({
-    zh: dict.zh,
-    en: dict.en,
-    ja: dict.ja,
-  }).replaceAll("</", "<\\/");
+  const i18nPayload = JSON.stringify(dict).replaceAll("</", "<\\/");
 
-  const normalizedPref = ["auto", "zh", "en", "ja"].includes(String(langPref || "").toLowerCase())
-    ? String(langPref || "").toLowerCase()
+  const prefNorm = normalizeSsrLang(langPref, "auto");
+  const normalizedPref = ["auto", "zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"].includes(prefNorm)
+    ? prefNorm
     : "auto";
 
   const metaPayload = JSON.stringify({
@@ -399,21 +783,12 @@ export function renderAuthPageHtml({
               <span class="theme-dot is-active"></span><span class="theme-dot"></span><span class="theme-dot"></span>
             </span>
           </button>`
-    : `<div class="lang-seg is-tri" role="radiogroup" aria-label="Language">
-          <button type="button" class="lang-opt" role="radio" data-lang="zh" aria-checked="${resolvedLang === "zh" ? "true" : "false"}">中文</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="en" aria-checked="${resolvedLang === "en" ? "true" : "false"}">EN</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="ja" aria-checked="${resolvedLang === "ja" ? "true" : "false"}">日本語</button>
-        </div>`;
+    : renderSsrLangSelectHtml({ includeAuto: false, selected: resolvedLang, isTri: true });
 
   const subbarHtml = isUi
     ? `<div class="subbar">
         <span class="subbar-code" id="js-theme-code">// ${htmlEscape(t.themeLightCode)}</span>
-        <div class="lang-seg" role="radiogroup" aria-label="Language">
-          <button type="button" class="lang-opt" role="radio" data-lang="auto" aria-checked="${normalizedPref === "auto" ? "true" : "false"}"><span id="js-lang-auto">${htmlEscape(t.langAuto)}</span></button>
-          <button type="button" class="lang-opt" role="radio" data-lang="zh" aria-checked="${normalizedPref === "zh" ? "true" : "false"}">中文</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="en" aria-checked="${normalizedPref === "en" ? "true" : "false"}">EN</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="ja" aria-checked="${normalizedPref === "ja" ? "true" : "false"}">日本語</button>
-        </div>
+        ${renderSsrLangSelectHtml({ includeAuto: true, autoLabel: t.langAuto, selected: normalizedPref, isTri: false })}
       </div>`
     : "";
 
@@ -422,7 +797,7 @@ export function renderAuthPageHtml({
     : `method="POST" action="${htmlEscape(formAction)}" id="js-auth-form"`;
 
   return `<!doctype html>
-<html lang="${htmlEscape(resolvedLang)}">
+<html lang="${resolvedLang === "zh" ? "zh-CN" : htmlEscape(resolvedLang)}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -596,7 +971,7 @@ export function renderAuthPageHtml({
       appearance: none;
       width: var(--btn-mod-w);
       height: var(--btn-h);
-      padding: 0 8px;
+      padding: 0 7px;
       border: 1px solid var(--border);
       border-radius: 2px;
       background: var(--muted-bg);
@@ -608,11 +983,16 @@ export function renderAuthPageHtml({
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 5px;
       white-space: nowrap;
       flex-shrink: 0;
       cursor: pointer;
       transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .theme-btn span:not(.theme-dots) {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .theme-btn:hover {
       border-color: var(--accent);
@@ -642,8 +1022,9 @@ export function renderAuthPageHtml({
       background: var(--accent);
     }
     .lang-seg {
-      display: inline-grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      position: relative;
+      display: inline-flex;
+      align-items: center;
       width: calc(var(--grid-unit) * 4);
       height: var(--btn-h);
       border: 1px solid var(--border);
@@ -651,32 +1032,52 @@ export function renderAuthPageHtml({
       overflow: hidden;
       background: var(--muted-bg);
       flex-shrink: 0;
+      transition: border-color 140ms ease;
+    }
+    .lang-seg:hover,
+    .lang-seg:focus-within {
+      border-color: var(--accent);
     }
     .lang-seg.is-tri {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
       width: calc(var(--grid-unit) * 3);
     }
-    .lang-opt {
-      appearance: none;
-      border: 0;
-      height: 100%;
-      background: transparent;
-      color: var(--muted-fg);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      line-height: 1;
-      padding: 0 4px;
+    .lang-seg-icon,
+    .lang-seg-chev {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      pointer-events: none;
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      color: var(--muted-fg);
+    }
+    .lang-seg-icon { left: 9px; }
+    .lang-seg-chev { right: 9px; }
+    .lang-seg-icon svg,
+    .lang-seg-chev svg {
+      width: 14px;
+      height: 14px;
+    }
+    .lang-select {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.2;
+      padding: 0 28px 0 30px;
       cursor: pointer;
-      white-space: nowrap;
-      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+      outline: none;
+      text-overflow: ellipsis;
     }
-    .lang-opt + .lang-opt {
-      border-left: 1px solid var(--border);
-    }
-    .lang-opt[aria-checked="true"] {
+    .lang-select option {
       background: var(--surface);
       color: var(--fg);
     }
@@ -1114,12 +1515,29 @@ export function renderAuthPageHtml({
         return extractEmbeddedKey(s) || s;
       }
 
+      function normLang(raw) {
+        var s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+        if (!s) return "";
+        if (s === "auto") return "auto";
+        if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.indexOf("zh-hant") === 0) return "zh-Hant";
+        if (s.indexOf("zh") === 0) return "zh";
+        if (s.indexOf("ja") === 0) return "ja";
+        if (s.indexOf("es") === 0) return "es";
+        if (s.indexOf("ko") === 0) return "ko";
+        if (s.indexOf("fr") === 0) return "fr";
+        if (s.indexOf("de") === 0) return "de";
+        if (s.indexOf("pt") === 0) return "pt";
+        if (s.indexOf("en") === 0) return "en";
+        return "";
+      }
+
       function detectNavigatorLang() {
-        if (typeof navigator !== "undefined" && navigator.language) {
-          var nav = String(navigator.language).toLowerCase();
-          if (nav.indexOf("zh") === 0) return "zh";
-          if (nav.indexOf("ja") === 0) return "ja";
-          if (nav.indexOf("en") === 0) return "en";
+        var list = typeof navigator !== "undefined"
+          ? (Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : (navigator.language ? [navigator.language] : []))
+          : [];
+        for (var i = 0; i < list.length; i++) {
+          var hit = normLang(list[i]);
+          if (hit && hit !== "auto") return hit;
         }
         return "";
       }
@@ -1182,7 +1600,7 @@ export function renderAuthPageHtml({
       }
 
       function applyLang(nextPref) {
-        var pref = String(nextPref || "").toLowerCase();
+        var pref = normLang(nextPref);
         if (isUi && pref === "auto") {
           META.langPref = "auto";
           var detected = detectNavigatorLang();
@@ -1232,20 +1650,20 @@ export function renderAuthPageHtml({
         if (s1Chip) s1Chip.textContent = d.step1Chip;
         var s2Txt = document.getElementById("js-step2-text");
         if (s2Txt) s2Txt.textContent = d.step2Text;
-        var langAutoEl = document.getElementById("js-lang-auto");
+        var langAutoEl = document.getElementById("js-lang-opt-auto");
         if (langAutoEl && d.langAuto) langAutoEl.textContent = d.langAuto;
         var activeBtnVal = isUi ? META.langPref : META.lang;
-        var btns = document.querySelectorAll(".lang-opt");
-        for (var i = 0; i < btns.length; i++) {
-          btns[i].setAttribute("aria-checked", btns[i].getAttribute("data-lang") === activeBtnVal ? "true" : "false");
+        var langSelect = document.getElementById("js-lang-select");
+        if (langSelect) {
+          langSelect.value = activeBtnVal;
         }
         syncThemeUi();
       }
 
-      var btns = document.querySelectorAll(".lang-opt");
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].addEventListener("click", function () {
-          var val = this.getAttribute("data-lang");
+      var langSelect = document.getElementById("js-lang-select");
+      if (langSelect) {
+        langSelect.addEventListener("change", function () {
+          var val = normLang(this.value) || "auto";
           if (isUi) {
             try { localStorage.setItem("lmcp_ui_lang", val); } catch (_) {}
           }
@@ -1255,7 +1673,7 @@ export function renderAuthPageHtml({
 
       if (isUi) {
         var storedLang = "";
-        try { storedLang = localStorage.getItem("lmcp_ui_lang") || ""; } catch (_) {}
+        try { storedLang = normLang(localStorage.getItem("lmcp_ui_lang") || ""); } catch (_) {}
         if (!META.hasExplicitLang && storedLang && (storedLang === "auto" || I18N[storedLang])) {
           applyLang(storedLang);
         } else if (!META.hasExplicitLang && META.langPref === "auto") {
@@ -1281,7 +1699,7 @@ export function renderAuthPageHtml({
             currentThemeMode = readThemeMode();
             syncThemeUi();
           } else if (ev.key === "lmcp_ui_lang") {
-            applyLang(ev.newValue || META.langPref || "auto");
+            applyLang(normLang(ev.newValue || "") || META.langPref || "auto");
           }
         });
       } else if (!META.hasExplicitLang) {

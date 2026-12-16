@@ -1,4 +1,4 @@
-import { htmlEscape } from "./auth-page.js";
+import { htmlEscape, normalizeSsrLang, renderSsrLangSelectHtml } from "./auth-page.js";
 import { parseLocalMcpUri } from "../peers/uri.js";
 
 const JOIN_I18N = {
@@ -116,6 +116,234 @@ const JOIN_I18N = {
     themeDarkHint: "曜黒 · 暗 (ECLIPSE)",
     themeSwitchTip: "外観: {current}（クリックで{next}へ切替）",
   },
+  "zh-Hant": {
+    pageTitle: "裝置互連接入 · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "裝置接入",
+    kicker: "PEER // JOIN",
+    statusReady: "READY",
+    statusInvalid: "INVALID",
+    statusNeedCode: "INPUT",
+    headingValid: "偵測到裝置配對請求",
+    headingEmpty: "輸入或貼上配對口令",
+    headingInvalid: "配對口令無效或不支援",
+    descValid: "正在嘗試喚醒桌面端 LocalMCP 完成裝置關聯。如未自動彈出客戶端，請使用下方操作繼續。",
+    descEmpty: "貼上以 localmcp://join/ 開頭的配對連結或短口令，即可快速關聯目標裝置。",
+    descInvalid: "目前連結缺少有效配對口令或包含非法字元，請核對來源後重新貼上。",
+    targetHostLabel: "目標節點",
+    deviceIdLabel: "裝置 ID",
+    codeLabel: "配對口令",
+    uriLabel: "協議位址",
+    openDesktopBtn: "開啟 LocalMCP 客戶端",
+    openWebBtn: "在目前網頁工作台接入",
+    copyBtn: "複製配對連結",
+    copiedBtn: "已複製",
+    inputPlaceholder: "貼上 localmcp://join/... 或配對口令",
+    parseBtn: "識別口令",
+    autoAttemptHint: "已嘗試喚醒本機客戶端；若瀏覽器未彈窗，請點擊下方按鈕或直接複製口令。",
+    connectingWeb: "正在請求接入...",
+    webJoinedHint: "已送出關聯請求，正在跳轉網頁工作台...",
+    langAuto: "自動",
+    themeAuto: "自動",
+    themeLight: "極晝·淺",
+    themeDark: "曜黑·暗",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "自動（跟隨系統）",
+    themeLightHint: "極晝 · 淺 (ZENITH)",
+    themeDarkHint: "曜黑 · 暗 (ECLIPSE)",
+    themeSwitchTip: "外觀：{current}，點擊切換至{next}",
+  },
+  es: {
+    pageTitle: "Vincular dispositivo · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "Unirse",
+    kicker: "PEER // JOIN",
+    statusReady: "READY",
+    statusInvalid: "INVALID",
+    statusNeedCode: "INPUT",
+    headingValid: "Solicitud de vínculo",
+    headingEmpty: "Introduce o pega el enlace",
+    headingInvalid: "Enlace no válido",
+    descValid: "Intentando abrir LocalMCP desktop para vincular este dispositivo. Usa las opciones de abajo si no se abre.",
+    descEmpty: "Pega un enlace localmcp://join/... o un código de vínculo para conectar este equipo.",
+    descInvalid: "Este enlace está dañado o contiene parámetros no admitidos. Pega uno válido.",
+    targetHostLabel: "Nodo destino",
+    deviceIdLabel: "ID de dispositivo",
+    codeLabel: "Código",
+    uriLabel: "URI del protocolo",
+    openDesktopBtn: "Abrir LocalMCP Desktop",
+    openWebBtn: "Abrir en taller web",
+    copyBtn: "Copiar enlace",
+    copiedBtn: "Copiado",
+    inputPlaceholder: "Pega localmcp://join/... o código",
+    parseBtn: "Cargar",
+    autoAttemptHint: "Intento de apertura lanzado; usa los botones o copia la URI manualmente.",
+    connectingWeb: "Conectando...",
+    webJoinedHint: "Solicitud enviada, abriendo taller web...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Cenit",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Cenit · Claro",
+    themeDarkHint: "Eclipse · Oscuro",
+    themeSwitchTip: "Tema: {current}, clic para cambiar a {next}",
+  },
+  ko: {
+    pageTitle: "기기 페어링 · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "연결",
+    kicker: "PEER // JOIN",
+    statusReady: "READY",
+    statusInvalid: "INVALID",
+    statusNeedCode: "INPUT",
+    headingValid: "기기 페어링 요청",
+    headingEmpty: "페어링 링크 입력",
+    headingInvalid: "잘못된 페어링 링크",
+    descValid: "이 기기를 페어링하기 위해 LocalMCP 데스크톱 앱을 여는 중입니다. 열리지 않으면 아래 버튼을 사용하세요.",
+    descEmpty: "localmcp://join/... 링크 또는 페어링 코드를 붙여넣어 연결하세요.",
+    descInvalid: "페어링 링크 형식이 잘못되었거나 지원되지 않는 값이 있습니다. 다시 붙여넣으세요.",
+    targetHostLabel: "대상 노드",
+    deviceIdLabel: "기기 ID",
+    codeLabel: "페어링 코드",
+    uriLabel: "프로토콜 URI",
+    openDesktopBtn: "LocalMCP 앱 열기",
+    openWebBtn: "웹 워크벤치에서 연결",
+    copyBtn: "링크 복사",
+    copiedBtn: "복사됨",
+    inputPlaceholder: "localmcp://join/... 또는 코드 붙여넣기",
+    parseBtn: "불러오기",
+    autoAttemptHint: "데스크톱 실행을 시도했습니다. 반응이 없으면 아래 버튼이나 복사를 이용하세요.",
+    connectingWeb: "연결 중...",
+    webJoinedHint: "연결 요청 완료, 웹 워크벤치로 이동 중...",
+    langAuto: "자동",
+    themeAuto: "자동",
+    themeLight: "제니스",
+    themeDark: "이클립스",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "자동 (시스템)",
+    themeLightHint: "제니스 · 라이트",
+    themeDarkHint: "이클립스 · 다크",
+    themeSwitchTip: "테마: {current}, 클릭하여 {next} 전환",
+  },
+  fr: {
+    pageTitle: "Appairage d'appareil · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "Rejoindre",
+    kicker: "PEER // JOIN",
+    statusReady: "READY",
+    statusInvalid: "INVALID",
+    statusNeedCode: "INPUT",
+    headingValid: "Demande d'appairage",
+    headingEmpty: "Saisir ou coller le lien",
+    headingInvalid: "Lien d'appairage invalide",
+    descValid: "Ouverture de LocalMCP Desktop pour associer cet appareil. Utilisez les boutons ci-dessous sinon.",
+    descEmpty: "Collez un lien localmcp://join/... ou un code d'appairage pour connecter cet appareil.",
+    descInvalid: "Ce lien est invalide ou contient des paramètres non pris en charge. Collez un lien valide.",
+    targetHostLabel: "Nœud cible",
+    deviceIdLabel: "ID appareil",
+    codeLabel: "Code",
+    uriLabel: "URI du protocole",
+    openDesktopBtn: "Ouvrir LocalMCP Desktop",
+    openWebBtn: "Ouvrir dans le Cockpit",
+    copyBtn: "Copier le lien",
+    copiedBtn: "Copié",
+    inputPlaceholder: "Collez localmcp://join/... ou code",
+    parseBtn: "Charger",
+    autoAttemptHint: "Lancement tenté ; cliquez ci-dessous ou copiez l'URI manuellement.",
+    connectingWeb: "Connexion...",
+    webJoinedHint: "Demande envoyée, ouverture du Cockpit...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zénith",
+    themeDark: "Éclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Système)",
+    themeLightHint: "Zénith · Clair",
+    themeDarkHint: "Éclipse · Sombre",
+    themeSwitchTip: "Thème : {current}, clic pour passer à {next}",
+  },
+  de: {
+    pageTitle: "Geräte-Kopplung · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "Beitreten",
+    kicker: "PEER // JOIN",
+    statusReady: "READY",
+    statusInvalid: "INVALID",
+    statusNeedCode: "INPUT",
+    headingValid: "Kopplungsanfrage",
+    headingEmpty: "Kopplungslink eingeben",
+    headingInvalid: "Ungültiger Link",
+    descValid: "LocalMCP Desktop wird zur Kopplung geöffnet. Nutzen Sie sonst die Aktionen unten.",
+    descEmpty: "Fügen Sie einen localmcp://join/...-Link oder Code zum Verbinden ein.",
+    descInvalid: "Dieser Link ist fehlerhaft oder nicht unterstützt. Fügen Sie einen gültigen Link ein.",
+    targetHostLabel: "Zielknoten",
+    deviceIdLabel: "Geräte-ID",
+    codeLabel: "Code",
+    uriLabel: "Protokoll-URI",
+    openDesktopBtn: "LocalMCP Desktop öffnen",
+    openWebBtn: "Im Web-Cockpit öffnen",
+    copyBtn: "Link kopieren",
+    copiedBtn: "Kopiert",
+    inputPlaceholder: "localmcp://join/... oder Code einfügen",
+    parseBtn: "Laden",
+    autoAttemptHint: "Start versucht; nutzen Sie die Buttons unten oder kopieren Sie die URI.",
+    connectingWeb: "Verbinden...",
+    webJoinedHint: "Anfrage gesendet, Web-Cockpit wird geöffnet...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zenit",
+    themeDark: "Eklipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (System)",
+    themeLightHint: "Zenit · Hell",
+    themeDarkHint: "Eklipse · Dunkel",
+    themeSwitchTip: "Design: {current}, klicken für {next}",
+  },
+  pt: {
+    pageTitle: "Parear dispositivo · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "Conectar",
+    kicker: "PEER // JOIN",
+    statusReady: "READY",
+    statusInvalid: "INVALID",
+    statusNeedCode: "INPUT",
+    headingValid: "Solicitação de pareamento",
+    headingEmpty: "Cole o link de pareamento",
+    headingInvalid: "Link inválido",
+    descValid: "Tentando abrir o LocalMCP desktop para parear este dispositivo. Se não abrir, use as opções abaixo.",
+    descEmpty: "Cole um link localmcp://join/... ou código de pareamento para conectar este dispositivo.",
+    descInvalid: "Este link é inválido ou possui parâmetros não compatíveis. Cole um link válido.",
+    targetHostLabel: "Nó de destino",
+    deviceIdLabel: "ID do dispositivo",
+    codeLabel: "Código",
+    uriLabel: "URI do protocolo",
+    openDesktopBtn: "Abrir LocalMCP Desktop",
+    openWebBtn: "Abrir no Cockpit Web",
+    copyBtn: "Copiar link",
+    copiedBtn: "Copiado",
+    inputPlaceholder: "Cole localmcp://join/... ou código",
+    parseBtn: "Carregar",
+    autoAttemptHint: "Tentativa iniciada; clique abaixo ou copie a URI manualmente.",
+    connectingWeb: "Conectando...",
+    webJoinedHint: "Solicitação enviada, abrindo Cockpit Web...",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zênite",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Zênite · Claro",
+    themeDarkHint: "Eclipse · Escuro",
+    themeSwitchTip: "Tema: {current}, clique para mudar para {next}",
+  },
 };
 
 export function resolveJoinPagePayload({ requestOrigin = "", pathname = "/join", searchParams = null } = {}) {
@@ -184,10 +412,12 @@ export function renderJoinPageHtml({
   searchParams = null,
   autoLaunch = true,
 } = {}) {
-  const resolvedLang = JOIN_I18N[lang] ? lang : "zh";
+  const normIn = normalizeSsrLang(lang, "");
+  const resolvedLang = JOIN_I18N[lang] ? lang : (JOIN_I18N[normIn] ? normIn : "zh");
   const t = JOIN_I18N[resolvedLang];
-  const normalizedPref = ["auto", "zh", "en", "ja"].includes(String(langPref || "").toLowerCase())
-    ? String(langPref || "").toLowerCase()
+  const prefNorm = normalizeSsrLang(langPref, "auto");
+  const normalizedPref = ["auto", "zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"].includes(prefNorm)
+    ? prefNorm
     : "auto";
   const ver = String(assetVersion || "").trim();
   const assetUrl = (p) => (ver ? `${p}?v=${encodeURIComponent(ver)}` : p);
@@ -408,8 +638,9 @@ export function renderJoinPageHtml({
       justify-content: flex-end;
     }
     .lang-seg {
-      display: inline-grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      position: relative;
+      display: inline-flex;
+      align-items: center;
       width: calc(var(--grid-unit) * 4);
       height: var(--btn-h);
       border: 1px solid var(--border);
@@ -417,25 +648,43 @@ export function renderJoinPageHtml({
       overflow: hidden;
       background: var(--elevated);
       flex-shrink: 0;
+      transition: border-color 140ms ease;
     }
-    .lang-opt {
-      appearance: none;
-      border: 0;
-      height: 100%;
-      background: transparent;
-      color: var(--muted);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      line-height: 1;
-      padding: 0 4px;
+    .lang-seg:hover,
+    .lang-seg:focus-within { border-color: var(--gold); }
+    .lang-seg-icon,
+    .lang-seg-chev {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      pointer-events: none;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      cursor: pointer;
-      white-space: nowrap;
+      color: var(--muted);
     }
-    .lang-opt + .lang-opt { border-left: 1px solid var(--border); }
-    .lang-opt[aria-checked="true"] {
+    .lang-seg-icon { left: 9px; }
+    .lang-seg-chev { right: 9px; }
+    .lang-seg-icon svg, .lang-seg-chev svg { width: 14px; height: 14px; }
+    .lang-select {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.2;
+      padding: 0 28px 0 30px;
+      cursor: pointer;
+      outline: none;
+      text-overflow: ellipsis;
+    }
+    .lang-select option {
       background: var(--card);
       color: var(--fg);
     }
@@ -443,7 +692,7 @@ export function renderJoinPageHtml({
       appearance: none;
       width: var(--btn-mod-w);
       height: var(--btn-h);
-      padding: 0 8px;
+      padding: 0 7px;
       border: 1px solid var(--border);
       border-radius: 2px;
       background: var(--elevated);
@@ -455,10 +704,15 @@ export function renderJoinPageHtml({
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 5px;
       white-space: nowrap;
       flex-shrink: 0;
       cursor: pointer;
+    }
+    .ctl-btn span:not(.theme-dots) {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .ctl-btn:hover { border-color: var(--gold); }
     .ctl-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
@@ -645,8 +899,10 @@ export function renderJoinPageHtml({
     }
     .btn {
       appearance: none;
+      min-width: 0;
+      overflow: hidden;
       height: 36px;
-      padding: 0 14px;
+      padding: 0 12px;
       border-radius: 2px;
       border: 1px solid var(--border-strong);
       background: var(--elevated);
@@ -662,6 +918,11 @@ export function renderJoinPageHtml({
       cursor: pointer;
       white-space: nowrap;
       transition: border-color 120ms ease, background-color 120ms ease;
+    }
+    .btn > span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .btn:hover:not(:disabled) { border-color: var(--gold); }
     .btn:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -712,12 +973,7 @@ export function renderJoinPageHtml({
         <span class="brand-code" id="js-theme-code">// ${htmlEscape(t.themeDarkCode)}</span>
       </a>
       <div class="topbar-actions">
-        <div class="lang-seg" role="radiogroup" aria-label="Language">
-          <button type="button" class="lang-opt" role="radio" data-lang="auto" aria-checked="${normalizedPref === "auto" ? "true" : "false"}"><span id="js-lang-auto">${htmlEscape(t.langAuto)}</span></button>
-          <button type="button" class="lang-opt" role="radio" data-lang="zh" aria-checked="${normalizedPref === "zh" ? "true" : "false"}">中文</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="en" aria-checked="${normalizedPref === "en" ? "true" : "false"}">EN</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="ja" aria-checked="${normalizedPref === "ja" ? "true" : "false"}">日本語</button>
-        </div>
+        ${renderSsrLangSelectHtml({ includeAuto: true, autoLabel: t.langAuto, selected: normalizedPref, isTri: false })}
         <button type="button" class="ctl-btn" id="js-theme-btn" data-theme-mode="dark" title="${htmlEscape(t.themeDarkHint)}" aria-label="${htmlEscape(t.themeDarkHint)}">
           <span id="js-theme-icon" aria-hidden="true"></span>
           <span id="js-theme-label">${htmlEscape(t.themeDark)}</span>
@@ -839,18 +1095,35 @@ export function renderJoinPageHtml({
         if (el && val !== undefined) el.textContent = val;
       }
 
+      function normLang(raw) {
+        var s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+        if (!s) return "";
+        if (s === "auto") return "auto";
+        if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.indexOf("zh-hant") === 0) return "zh-Hant";
+        if (s.indexOf("zh") === 0) return "zh";
+        if (s.indexOf("ja") === 0) return "ja";
+        if (s.indexOf("es") === 0) return "es";
+        if (s.indexOf("ko") === 0) return "ko";
+        if (s.indexOf("fr") === 0) return "fr";
+        if (s.indexOf("de") === 0) return "de";
+        if (s.indexOf("pt") === 0) return "pt";
+        if (s.indexOf("en") === 0) return "en";
+        return "";
+      }
+
       function detectNavigatorLang() {
-        if (typeof navigator !== "undefined" && navigator.language) {
-          var nav = String(navigator.language).toLowerCase();
-          if (nav.indexOf("zh") === 0) return "zh";
-          if (nav.indexOf("ja") === 0) return "ja";
-          if (nav.indexOf("en") === 0) return "en";
+        var list = typeof navigator !== "undefined"
+          ? (Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : (navigator.language ? [navigator.language] : []))
+          : [];
+        for (var i = 0; i < list.length; i++) {
+          var hit = normLang(list[i]);
+          if (hit && hit !== "auto") return hit;
         }
         return "";
       }
 
       function applyLang(nextPref) {
-        var pref = String(nextPref || "").toLowerCase();
+        var pref = normLang(nextPref);
         if (pref === "auto") {
           META.langPref = "auto";
           var det = detectNavigatorLang();
@@ -864,7 +1137,7 @@ export function renderJoinPageHtml({
         document.title = d.pageTitle;
         setText("js-brand-name", d.brand);
         setText("js-sub-title", d.pageSubTitle);
-        setText("js-lang-auto", d.langAuto);
+        setText("js-lang-opt-auto", d.langAuto);
         setText("js-join-status", META.valid ? d.statusReady : META.invalid ? d.statusInvalid : d.statusNeedCode);
         setText("js-join-heading", META.valid ? d.headingValid : META.invalid ? d.headingInvalid : d.headingEmpty);
         setText("js-join-desc", META.valid ? d.descValid : META.invalid ? d.descInvalid : d.descEmpty);
@@ -879,23 +1152,21 @@ export function renderJoinPageHtml({
         var inp = document.getElementById("js-manual-join-input");
         if (inp) inp.placeholder = d.inputPlaceholder;
         if (META.valid) setText("js-join-foot", d.autoAttemptHint);
-        var btns = document.querySelectorAll(".lang-opt");
-        for (var i = 0; i < btns.length; i++) {
-          btns[i].setAttribute("aria-checked", btns[i].getAttribute("data-lang") === META.langPref ? "true" : "false");
-        }
+        var langSelect = document.getElementById("js-lang-select");
+        if (langSelect) langSelect.value = META.langPref;
         syncThemeUi();
       }
 
-      var langBtns = document.querySelectorAll(".lang-opt");
-      for (var i = 0; i < langBtns.length; i++) {
-        langBtns[i].addEventListener("click", function () {
-          var val = this.getAttribute("data-lang");
+      var langSelect = document.getElementById("js-lang-select");
+      if (langSelect) {
+        langSelect.addEventListener("change", function () {
+          var val = normLang(this.value) || "auto";
           try { localStorage.setItem("lmcp_ui_lang", val); } catch (_) {}
           applyLang(val);
         });
       }
       var storedLang = "";
-      try { storedLang = localStorage.getItem("lmcp_ui_lang") || ""; } catch (_) {}
+      try { storedLang = normLang(localStorage.getItem("lmcp_ui_lang") || ""); } catch (_) {}
       if (!META.hasExplicitLang && storedLang && (storedLang === "auto" || I18N[storedLang])) {
         applyLang(storedLang);
       } else if (!META.hasExplicitLang && META.langPref === "auto") {

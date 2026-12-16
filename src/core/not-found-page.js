@@ -1,4 +1,4 @@
-import { htmlEscape } from "./auth-page.js";
+import { htmlEscape, normalizeSsrLang, renderSsrLangSelectHtml } from "./auth-page.js";
 
 const NOT_FOUND_I18N = {
   zh: {
@@ -67,6 +67,138 @@ const NOT_FOUND_I18N = {
     themeDarkHint: "曜黒 · 暗 (ECLIPSE)",
     themeSwitchTip: "外観: {current}（クリックで{next}へ切替）",
   },
+  "zh-Hant": {
+    pageTitle: "404 · 頁面不存在 · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "404",
+    kicker: "404 // NOT FOUND",
+    statusBadge: "HTTP 404",
+    heading: "頁面不存在",
+    desc: "目前位址未對應任何有效頁面或入口已遷移。請返回首頁服務入口完成登入並進入工作台。",
+    pathLabel: "請求路徑",
+    homeBtn: "返回首頁入口",
+    homeHint: "前往 / 完成金鑰驗證或存取遠端工作台",
+    langAuto: "自動",
+    themeAuto: "自動",
+    themeLight: "極晝·淺",
+    themeDark: "曜黑·暗",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "自動（跟隨系統）",
+    themeLightHint: "極晝 · 淺 (ZENITH)",
+    themeDarkHint: "曜黑 · 暗 (ECLIPSE)",
+    themeSwitchTip: "外觀：{current}，點擊切換至{next}",
+  },
+  es: {
+    pageTitle: "404 · Página no encontrada · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "404",
+    kicker: "404 // NOT FOUND",
+    statusBadge: "HTTP 404",
+    heading: "Página no encontrada",
+    desc: "Esta URL no coincide con ninguna ruta activa. Vuelve al Portal de Servicios para iniciar sesión y continuar.",
+    pathLabel: "Ruta solicitada",
+    homeBtn: "Volver al Portal",
+    homeHint: "Abre / para iniciar sesión o entrar al taller remoto",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Cenit",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Cenit · Claro",
+    themeDarkHint: "Eclipse · Oscuro",
+    themeSwitchTip: "Tema: {current}, clic para cambiar a {next}",
+  },
+  ko: {
+    pageTitle: "404 · 페이지를 찾을 수 없음 · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "404",
+    kicker: "404 // NOT FOUND",
+    statusBadge: "HTTP 404",
+    heading: "페이지를 찾을 수 없습니다",
+    desc: "요청한 URL과 일치하는 활성 페이지가 없거나 경로가 이동되었습니다. 서비스 포털로 돌아가 로그인하세요.",
+    pathLabel: "요청 경로",
+    homeBtn: "포털 홈으로",
+    homeHint: "/ 에서 키 인증 또는 원격 워크벤치 열기",
+    langAuto: "자동",
+    themeAuto: "자동",
+    themeLight: "제니스",
+    themeDark: "이클립스",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "자동 (시스템)",
+    themeLightHint: "제니스 · 라이트",
+    themeDarkHint: "이클립스 · 다크",
+    themeSwitchTip: "테마: {current}, 클릭하여 {next} 전환",
+  },
+  fr: {
+    pageTitle: "404 · Page introuvable · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "404",
+    kicker: "404 // NOT FOUND",
+    statusBadge: "HTTP 404",
+    heading: "Page introuvable",
+    desc: "Cette URL ne correspond à aucune route active. Retournez sur le portail pour vous connecter et continuer.",
+    pathLabel: "Chemin demandé",
+    homeBtn: "Retour au Portail",
+    homeHint: "Ouvrir / pour se connecter ou lancer le Cockpit",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zénith",
+    themeDark: "Éclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Système)",
+    themeLightHint: "Zénith · Clair",
+    themeDarkHint: "Éclipse · Sombre",
+    themeSwitchTip: "Thème : {current}, clic pour passer à {next}",
+  },
+  de: {
+    pageTitle: "404 · Seite nicht gefunden · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "404",
+    kicker: "404 // NOT FOUND",
+    statusBadge: "HTTP 404",
+    heading: "Seite nicht gefunden",
+    desc: "Diese URL passt zu keiner aktiven Route. Kehren Sie zum Portal zurück, um sich anzumelden.",
+    pathLabel: "Angeforderter Pfad",
+    homeBtn: "Zum Portal",
+    homeHint: "/ öffnen für Login oder Remote-Cockpit",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zenit",
+    themeDark: "Eklipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (System)",
+    themeLightHint: "Zenit · Hell",
+    themeDarkHint: "Eklipse · Dunkel",
+    themeSwitchTip: "Design: {current}, klicken für {next}",
+  },
+  pt: {
+    pageTitle: "404 · Página não encontrada · LocalMCP",
+    brand: "LocalMCP",
+    pageSubTitle: "404",
+    kicker: "404 // NOT FOUND",
+    statusBadge: "HTTP 404",
+    heading: "Página não encontrada",
+    desc: "Esta URL não corresponde a nenhuma rota ativa. Volte ao Portal de Serviços para entrar e continuar.",
+    pathLabel: "Caminho solicitado",
+    homeBtn: "Voltar ao Portal",
+    homeHint: "Abra / para entrar ou acessar o Cockpit Remoto",
+    langAuto: "Auto",
+    themeAuto: "Auto",
+    themeLight: "Zênite",
+    themeDark: "Eclipse",
+    themeLightCode: "ZENITH",
+    themeDarkCode: "ECLIPSE",
+    themeAutoHint: "Auto (Sistema)",
+    themeLightHint: "Zênite · Claro",
+    themeDarkHint: "Eclipse · Escuro",
+    themeSwitchTip: "Tema: {current}, clique para mudar para {next}",
+  },
 };
 
 export function renderNotFoundPageHtml({
@@ -77,10 +209,12 @@ export function renderNotFoundPageHtml({
   requestPath = "/",
   assetVersion = "",
 } = {}) {
-  const resolvedLang = NOT_FOUND_I18N[lang] ? lang : "zh";
+  const normIn = normalizeSsrLang(lang, "");
+  const resolvedLang = NOT_FOUND_I18N[lang] ? lang : (NOT_FOUND_I18N[normIn] ? normIn : "zh");
   const t = NOT_FOUND_I18N[resolvedLang];
-  const normalizedPref = ["auto", "zh", "en", "ja"].includes(String(langPref || "").toLowerCase())
-    ? String(langPref || "").toLowerCase()
+  const prefNorm = normalizeSsrLang(langPref, "auto");
+  const normalizedPref = ["auto", "zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"].includes(prefNorm)
+    ? prefNorm
     : "auto";
   const cleanPath = String(requestPath || "/").split(/[?#]/, 1)[0] || "/";
   const ver = String(assetVersion || "").trim();
@@ -291,35 +425,61 @@ export function renderNotFoundPageHtml({
       justify-content: flex-end;
     }
     .lang-seg {
+      position: relative;
       display: inline-flex;
+      align-items: center;
+      width: 224px;
+      height: 30px;
       border: 1px solid var(--border);
       border-radius: 2px;
       overflow: hidden;
       background: var(--elevated);
       flex-shrink: 0;
+      transition: border-color 140ms ease;
     }
-    .lang-opt {
+    .lang-seg:hover,
+    .lang-seg:focus-within { border-color: var(--gold); }
+    .lang-seg-icon,
+    .lang-seg-chev {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+    }
+    .lang-seg-icon { left: 8px; }
+    .lang-seg-chev { right: 8px; }
+    .lang-seg-icon svg, .lang-seg-chev svg { width: 14px; height: 14px; }
+    .lang-select {
       appearance: none;
+      -webkit-appearance: none;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
       border: 0;
       background: transparent;
-      color: var(--muted);
+      color: var(--fg);
       font-family: var(--font-sans);
       font-size: 13px;
-      line-height: 1;
-      padding: 7px 9px;
+      font-weight: 500;
+      line-height: 1.2;
+      padding: 0 26px 0 28px;
       cursor: pointer;
-      white-space: nowrap;
-      transition: background-color 140ms ease, color 140ms ease;
+      outline: none;
+      text-overflow: ellipsis;
     }
-    .lang-opt + .lang-opt { border-left: 1px solid var(--border); }
-    .lang-opt[aria-checked="true"] {
+    .lang-select option {
       background: var(--card);
       color: var(--fg);
     }
     .ctl-btn {
       appearance: none;
       height: 30px;
-      padding: 0 10px;
+      max-width: 140px;
+      padding: 0 9px;
       border: 1px solid var(--border);
       border-radius: 2px;
       background: var(--elevated);
@@ -330,11 +490,17 @@ export function renderNotFoundPageHtml({
       line-height: 1;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      justify-content: center;
+      gap: 5px;
       white-space: nowrap;
       flex-shrink: 0;
       cursor: pointer;
       transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .ctl-btn span:not(.theme-dots) {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .ctl-btn:hover { border-color: var(--gold); }
     .ctl-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
@@ -500,13 +666,19 @@ export function renderNotFoundPageHtml({
         row-gap: 8px;
       }
       .brand-code, .brand-title-suffix { display: none; }
-      .topbar-actions { width: 100%; justify-content: space-between; gap: 6px; }
+      .topbar-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 6px;
+      }
       .nf-main { padding: 18px 12px calc(24px + env(safe-area-inset-bottom, 0px)); }
       .panel-body { padding: 20px 16px 18px; }
       .panel-foot { padding: 12px 16px; }
-      .cta-btn { width: 100%; justify-content: center; }
-      .lang-opt { padding: 6px 7px; }
-      .ctl-btn { height: 28px; padding: 0 8px; }
+      .cta-btn { width: 100%; justify-content: center; min-width: 0; overflow: hidden; }
+      .cta-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .lang-seg { width: 100%; height: 30px; }
+      .ctl-btn { height: 30px; padding: 0 8px; }
     }
   </style>
 </head>
@@ -521,12 +693,7 @@ export function renderNotFoundPageHtml({
         <span class="brand-code" id="js-theme-code">// ${htmlEscape(t.themeLightCode)}</span>
       </a>
       <div class="topbar-actions">
-        <div class="lang-seg" role="radiogroup" aria-label="Language">
-          <button type="button" class="lang-opt" role="radio" data-lang="auto" aria-checked="${normalizedPref === "auto" ? "true" : "false"}"><span id="js-lang-auto">${htmlEscape(t.langAuto)}</span></button>
-          <button type="button" class="lang-opt" role="radio" data-lang="zh" aria-checked="${normalizedPref === "zh" ? "true" : "false"}">中文</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="en" aria-checked="${normalizedPref === "en" ? "true" : "false"}">EN</button>
-          <button type="button" class="lang-opt" role="radio" data-lang="ja" aria-checked="${normalizedPref === "ja" ? "true" : "false"}">日本語</button>
-        </div>
+        ${renderSsrLangSelectHtml({ includeAuto: true, autoLabel: t.langAuto, selected: normalizedPref, isTri: false })}
         <button type="button" class="ctl-btn" id="js-theme-btn" data-theme-mode="auto" title="${htmlEscape(t.themeAutoHint)}" aria-label="${htmlEscape(t.themeAutoHint)}">
           <span id="js-theme-icon" aria-hidden="true"></span>
           <span id="js-theme-label">${htmlEscape(t.themeAuto)}</span>
@@ -590,12 +757,29 @@ export function renderNotFoundPageHtml({
         }
       } catch (_) {}
 
+      function normLang(raw) {
+        var s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+        if (!s) return "";
+        if (s === "auto") return "auto";
+        if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.indexOf("zh-hant") === 0) return "zh-Hant";
+        if (s.indexOf("zh") === 0) return "zh";
+        if (s.indexOf("ja") === 0) return "ja";
+        if (s.indexOf("es") === 0) return "es";
+        if (s.indexOf("ko") === 0) return "ko";
+        if (s.indexOf("fr") === 0) return "fr";
+        if (s.indexOf("de") === 0) return "de";
+        if (s.indexOf("pt") === 0) return "pt";
+        if (s.indexOf("en") === 0) return "en";
+        return "";
+      }
+
       function detectNavigatorLang() {
-        if (typeof navigator !== "undefined" && navigator.language) {
-          var nav = String(navigator.language).toLowerCase();
-          if (nav.indexOf("zh") === 0) return "zh";
-          if (nav.indexOf("ja") === 0) return "ja";
-          if (nav.indexOf("en") === 0) return "en";
+        var list = typeof navigator !== "undefined"
+          ? (Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : (navigator.language ? [navigator.language] : []))
+          : [];
+        for (var i = 0; i < list.length; i++) {
+          var hit = normLang(list[i]);
+          if (hit && hit !== "auto") return hit;
         }
         return "";
       }
@@ -662,7 +846,7 @@ export function renderNotFoundPageHtml({
       }
 
       function applyLang(nextPref) {
-        var pref = String(nextPref || "").toLowerCase();
+        var pref = normLang(nextPref);
         if (pref === "auto") {
           META.langPref = "auto";
           var detected = detectNavigatorLang();
@@ -676,31 +860,29 @@ export function renderNotFoundPageHtml({
         document.documentElement.lang = META.lang === "zh" ? "zh-CN" : META.lang;
         document.title = d.pageTitle;
         setText("js-brand-name", d.brand);
-        setText("js-lang-auto", d.langAuto);
+        setText("js-lang-opt-auto", d.langAuto);
         setText("js-nf-heading", d.heading);
         setText("js-nf-desc", d.desc);
         setText("js-nf-path-label", d.pathLabel);
         setText("js-nf-hint", d.homeHint);
         setText("js-home-btn-label", d.homeBtn);
 
-        var btns = document.querySelectorAll(".lang-opt");
-        for (var i = 0; i < btns.length; i++) {
-          btns[i].setAttribute("aria-checked", btns[i].getAttribute("data-lang") === META.langPref ? "true" : "false");
-        }
+        var langSelect = document.getElementById("js-lang-select");
+        if (langSelect) langSelect.value = META.langPref;
         syncThemeUi();
       }
 
-      var btns = document.querySelectorAll(".lang-opt");
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].addEventListener("click", function () {
-          var val = this.getAttribute("data-lang");
+      var langSelect = document.getElementById("js-lang-select");
+      if (langSelect) {
+        langSelect.addEventListener("change", function () {
+          var val = normLang(this.value) || "auto";
           try { localStorage.setItem("lmcp_ui_lang", val); } catch (_) {}
           applyLang(val);
         });
       }
 
       var storedLang = "";
-      try { storedLang = localStorage.getItem("lmcp_ui_lang") || ""; } catch (_) {}
+      try { storedLang = normLang(localStorage.getItem("lmcp_ui_lang") || ""); } catch (_) {}
       if (!META.hasExplicitLang && storedLang && (storedLang === "auto" || I18N[storedLang])) {
         applyLang(storedLang);
       } else if (!META.hasExplicitLang && META.langPref === "auto") {
@@ -729,7 +911,7 @@ export function renderNotFoundPageHtml({
           currentThemeMode = readThemeMode();
           syncThemeUi();
         } else if (ev.key === "lmcp_ui_lang") {
-          applyLang(ev.newValue || META.langPref || "auto");
+          applyLang(normLang(ev.newValue || "") || META.langPref || "auto");
         }
       });
     })();

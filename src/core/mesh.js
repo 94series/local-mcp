@@ -1473,7 +1473,7 @@ export function buildMeshSkillFiles(localePref = "auto", { skillDir = "", runtim
     runtimeSummary
   );
   return {
-    "SKILL.md": normalizeLf(docs[code] || docs.zh),
+    "SKILL.md": normalizeLf(docs[code] || (code === "zh-Hant" ? docs.zh : docs.en) || docs.zh),
     "mesh.mjs": normalizeLf(MESH_SCRIPT),
     "zcode-inbox-watch.mjs": normalizeLf(ZCODE_INBOX_WATCH_SCRIPT),
     "zcode-inbox-send.mjs": normalizeLf(ZCODE_INBOX_SEND_SCRIPT),

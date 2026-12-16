@@ -377,6 +377,11 @@ function parseReleaseMarkdownNotes(rawBody) {
       continue;
     }
     if (inFence || line.startsWith("|") || line.startsWith(">")) continue;
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(繁體中文|繁体中文|Traditional Chinese)/i.test(line)) {
+      currentLang = "zh-Hant";
+      notesI18n["zh-Hant"] = notesI18n["zh-Hant"] || [];
+      continue;
+    }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(简体中文|中文)/i.test(line)) {
       currentLang = "zh";
       notesI18n.zh = notesI18n.zh || [];
@@ -390,6 +395,31 @@ function parseReleaseMarkdownNotes(rawBody) {
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(日本語|Japanese)/i.test(line)) {
       currentLang = "ja";
       notesI18n.ja = notesI18n.ja || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Español|Spanish)/i.test(line)) {
+      currentLang = "es";
+      notesI18n.es = notesI18n.es || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(한국어|Korean)/i.test(line)) {
+      currentLang = "ko";
+      notesI18n.ko = notesI18n.ko || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Français|French)/i.test(line)) {
+      currentLang = "fr";
+      notesI18n.fr = notesI18n.fr || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Deutsch|German)/i.test(line)) {
+      currentLang = "de";
+      notesI18n.de = notesI18n.de || [];
+      continue;
+    }
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Português|Portuguese)/i.test(line)) {
+      currentLang = "pt";
+      notesI18n.pt = notesI18n.pt || [];
       continue;
     }
     if (/^<\/details>/i.test(line) || /^#{1,3}\s+/.test(line)) {
@@ -488,9 +518,26 @@ function computeSrcCodeHash(rootDir) {
   return hash.digest("hex").slice(0, 16);
 }
 
+const RELEASE_NOTE_LOCALES = ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
+
+function normalizeRuntimeUiLocale(raw = "", fallback = "") {
+  const clean = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+  if (!clean || clean === "auto") return fallback;
+  if (clean.startsWith("zh-hant") || /^zh-(?:tw|hk|mo)(?:-|$)/.test(clean)) return "zh-Hant";
+  if (/^zh(?:-|$)/.test(clean)) return "zh";
+  if (/^ja(?:-|$)/.test(clean)) return "ja";
+  if (/^es(?:-|$)/.test(clean)) return "es";
+  if (/^ko(?:-|$)/.test(clean)) return "ko";
+  if (/^fr(?:-|$)/.test(clean)) return "fr";
+  if (/^de(?:-|$)/.test(clean)) return "de";
+  if (/^pt(?:-|$)/.test(clean)) return "pt";
+  if (/^en(?:-|$)/.test(clean)) return "en";
+  return fallback;
+}
+
 function resolveLangCodeSync(pref = "auto") {
-  const clean = String(pref || "auto").trim().toLowerCase();
-  if (clean === "zh" || clean === "en" || clean === "ja") return clean;
+  const explicit = normalizeRuntimeUiLocale(pref, "");
+  if (explicit) return explicit;
   let sys = String(process.env.LOCAL_MCP_SYSTEM_LOCALE || process.env.LC_ALL || process.env.LANG || "").trim();
   if (!sys) {
     try {
@@ -499,10 +546,7 @@ function resolveLangCodeSync(pref = "auto") {
       sys = "zh";
     }
   }
-  const low = sys.toLowerCase();
-  if (low.startsWith("ja")) return "ja";
-  if (low.startsWith("zh")) return "zh";
-  return "en";
+  return normalizeRuntimeUiLocale(sys, "en");
 }
 
 function pickNotesSync(info, pref = "auto") {
@@ -511,7 +555,8 @@ function pickNotesSync(info, pref = "auto") {
   const map = info.notesI18n;
   if (map && typeof map === "object") {
     if (Array.isArray(map[code]) && map[code].length > 0) return map[code].map(String);
-    if (code !== "zh" && Array.isArray(map.en) && map.en.length > 0) return map.en.map(String);
+    if (code === "zh-Hant" && Array.isArray(map.zh) && map.zh.length > 0) return map.zh.map(String);
+    if (code !== "zh" && code !== "zh-Hant" && Array.isArray(map.en) && map.en.length > 0) return map.en.map(String);
     if (Array.isArray(map.zh) && map.zh.length > 0) return map.zh.map(String);
   }
   return Array.isArray(info.notes) ? info.notes.map(String) : [];
@@ -1095,7 +1140,7 @@ class RuntimeManager extends EventEmitter {
       const stagedBundle = readyToApply && cachedPath ? this.getVerifiedStagedAppBundlePath(cachedPath) : "";
       const notesI18n = {};
       if (cached.notesI18n && typeof cached.notesI18n === "object") {
-        for (const k of ["zh", "en", "ja"]) {
+        for (const k of RELEASE_NOTE_LOCALES) {
           if (Array.isArray(cached.notesI18n[k]) && cached.notesI18n[k].length > 0) {
             notesI18n[k] = cached.notesI18n[k].map(String);
           }
@@ -1103,7 +1148,7 @@ class RuntimeManager extends EventEmitter {
       }
       const summaryI18n = {};
       if (cached.summaryI18n && typeof cached.summaryI18n === "object") {
-        for (const k of ["zh", "en", "ja"]) {
+        for (const k of RELEASE_NOTE_LOCALES) {
           if (typeof cached.summaryI18n[k] === "string" && cached.summaryI18n[k].trim()) {
             summaryI18n[k] = cached.summaryI18n[k].trim();
           }
@@ -1730,7 +1775,7 @@ class RuntimeManager extends EventEmitter {
         publishedAt = String(data.publishedAt || data.releasedAt || "").trim();
         explicitSummary = String(data.summary || "").trim();
         if (data.summaryI18n && typeof data.summaryI18n === "object") {
-          for (const k of ["zh", "en", "ja"]) {
+          for (const k of RELEASE_NOTE_LOCALES) {
             if (typeof data.summaryI18n[k] === "string" && data.summaryI18n[k].trim()) {
               explicitSummaryI18n[k] = data.summaryI18n[k].trim();
             }
@@ -1745,7 +1790,7 @@ class RuntimeManager extends EventEmitter {
           blockedVersions = data.blockedVersions.map((v) => String(v || "").replace(/^v/i, "").trim()).filter(Boolean);
         }
         if (data.notesI18n && typeof data.notesI18n === "object") {
-          for (const k of ["zh", "en", "ja"]) {
+          for (const k of RELEASE_NOTE_LOCALES) {
             if (Array.isArray(data.notesI18n[k]) && data.notesI18n[k].length > 0) {
               notesI18n[k] = data.notesI18n[k].map(String);
             }
@@ -4219,8 +4264,7 @@ class RuntimeManager extends EventEmitter {
       rest.deviceName = String(rest.deviceName || "").trim();
     }
     if (rest.language !== undefined) {
-      const cleanLang = String(rest.language || "auto").trim().toLowerCase();
-      rest.language = ["auto", "zh", "en", "ja"].includes(cleanLang) ? cleanLang : "auto";
+      rest.language = normalizeRuntimeUiLocale(rest.language, "auto") || "auto";
     }
     if (rest.defaultShell !== undefined) {
       rest.defaultShell = normalizeDefaultShell(rest.defaultShell);

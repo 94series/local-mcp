@@ -314,8 +314,8 @@ with sync_playwright() as p:
 
     page.goto(origin + "/", wait_until="networkidle")
     inspect_common(page, "portal-1440")
-    for plang in ("zh", "en", "ja"):
-        page.click(f'.lang-opt[data-lang="{plang}"]')
+    for plang in ("zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"):
+        page.select_option('#js-lang-select', plang)
         page.wait_for_timeout(40)
         pctrl = page.evaluate("""() => {
             const grab = (sel) => {
@@ -783,13 +783,12 @@ with sync_playwright() as p:
 
     # 1. Portal page language toggle zero shift
     page.goto(origin + "/", wait_until="networkidle")
-    portal_lang_0 = page.evaluate("""() => Array.from(document.querySelectorAll('.lang-opt')).map(b => b.getBoundingClientRect())""")
-    for plang in ("en", "ja", "zh"):
-        page.click(f'.lang-opt[data-lang="{plang}"]')
+    portal_lang_0 = page.locator('#js-lang-select').bounding_box()
+    for plang in ("en", "ja", "zh", "zh-Hant", "es", "ko", "fr", "de", "pt"):
+        page.select_option('#js-lang-select', plang)
         page.wait_for_timeout(40)
-        portal_lang_cur = page.evaluate("""() => Array.from(document.querySelectorAll('.lang-opt')).map(b => b.getBoundingClientRect())""")
-        for idx in range(len(portal_lang_0)):
-            assert_box_same(portal_lang_0[idx], portal_lang_cur[idx], f"portal-lang-btn-{idx}-on-{plang}", ("width", "height"), tol=0.5)
+        portal_lang_cur = page.locator('#js-lang-select').bounding_box()
+        assert_box_same(portal_lang_0, portal_lang_cur, f"portal-lang-btn-on-{plang}", ("width", "height"), tol=0.5)
 
     # 2. Web Desktop (1440x900) cockpit switches
     page.goto(session_url, wait_until="networkidle")
@@ -921,8 +920,8 @@ with sync_playwright() as p:
     pm_0 = page.locator('.perms-modal-card').bounding_box()
     lseg_0 = page.locator('.lang-seg').first.bounding_box()
     tseg_0 = page.locator('.lang-seg').nth(1).bounding_box()
-    for lcode in ("en", "ja", "zh"):
-        page.click(f'.lang-seg-btn[data-lang="{lcode}"]')
+    for lcode in ("en", "ja", "zh", "zh-Hant", "es", "ko", "fr", "de", "pt"):
+        page.select_option('.lang-select[data-action="set-lang-select"]', lcode)
         page.wait_for_timeout(50)
         pm_cur = page.locator('.perms-modal-card').bounding_box()
         lseg_cur = page.locator('.lang-seg').first.bounding_box()
@@ -1005,8 +1004,8 @@ with sync_playwright() as p:
     page.click('[data-tab-panel="me"] [data-action="open-perms"]')
     page.wait_for_selector('.perms-modal-card', timeout=5000)
     mpm_0 = page.locator('.perms-modal-card').bounding_box()
-    for lcode in ("en", "ja", "zh"):
-        page.click(f'.lang-seg-btn[data-lang="{lcode}"]')
+    for lcode in ("en", "ja", "zh", "zh-Hant", "es", "ko", "fr", "de", "pt"):
+        page.select_option('.lang-select[data-action="set-lang-select"]', lcode)
         page.wait_for_timeout(50)
         mpm_cur = page.locator('.perms-modal-card').bounding_box()
         assert_box_same(mpm_0, mpm_cur, f"mobile-perms-modal-lang-{lcode}")

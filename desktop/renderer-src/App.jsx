@@ -85,6 +85,7 @@ import {
   localizeCommandOrSkillMeta,
   localizePermDescription,
   localizeToolMeta,
+  normalizeUiLocale,
   pickLocalizedHighlights,
   pickLocalizedNotes,
   pickLocalizedSummary,
@@ -121,7 +122,7 @@ const api = typeof window !== "undefined" ? window.mcpDesktop : null;
 
 function getModShortBtnClass(label) {
   const text = String(label || "").trim();
-  const needsFluidWidth = /[^\x00-\x7f]{5,}|[A-Za-z0-9]{8,}/.test(text);
+  const needsFluidWidth = text.length >= 8 || /[^\x00-\x7f]{5,}|[A-Za-z0-9]{8,}/.test(text);
   return needsFluidWidth
     ? "h-8 min-w-[64px] shrink-0 px-2 justify-center"
     : "h-8 w-[64px] shrink-0 px-0 justify-center";
@@ -1913,7 +1914,11 @@ function LibraryPage({
               </>
             )}
             {skillPacks.map((pack) => {
-              const localPack = (uiLocale && pack.i18n?.[uiLocale]) || pack;
+              const localPack =
+                (uiLocale &&
+                  (pack.i18n?.[uiLocale] ||
+                    (uiLocale === "zh-Hant" ? pack.i18n?.zh : pack.i18n?.en))) ||
+                pack;
               return (
                 <div
                   key={pack.id}
@@ -3384,7 +3389,7 @@ export default function App() {
 
   useEffect(() => {
     if (!manualCommunityOpen && state?.communityPrompt?.shouldShow) {
-      setCommunityQrTab(resolvedLang === "zh" ? "wechat" : "x");
+      setCommunityQrTab(resolvedLang === "zh" || resolvedLang === "zh-Hant" ? "wechat" : "x");
     }
   }, [manualCommunityOpen, state?.communityPrompt?.shouldShow, resolvedLang]);
 
@@ -3791,7 +3796,7 @@ export default function App() {
   ];
   const isAdvancedViewActive = advancedNavItems.some((it) => it.id === view);
   const showAdvancedNav = advancedNavOpen || isAdvancedViewActive;
-  const advancedGroupLabel = langPref === "en" ? "Advanced" : langPref === "ja" ? "詳細設定" : "高级配置";
+  const advancedGroupLabel = dCopy.nav.advancedGroup || "Advanced";
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
   const localizedUpdateSummary = pickLocalizedSummary(state.updateInfo, langPref);
@@ -5364,7 +5369,7 @@ export default function App() {
                                   className="flex max-h-[min(320px,calc(100vh-190px))] w-[430px] flex-col p-1.5"
                                 >
                                   <div className="mb-1 flex shrink-0 items-center justify-between gap-2 border-b border-border pb-1.5">
-                                    <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                                    <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(64px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                                       <Button
                                         type="button"
                                         size="xs"
@@ -5962,29 +5967,34 @@ export default function App() {
                       <DeviceIconPicker lang={state.settings.language || "auto"} />
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.languageLabel}</span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
-                          {[
-                            { id: "auto", label: UI_COPY.lang.auto },
-                            { id: "zh", label: UI_COPY.lang.zh },
-                            { id: "en", label: UI_COPY.lang.en },
-                            { id: "ja", label: UI_COPY.lang.ja },
-                          ].map((l) => (
-                            <Button
-                              key={l.id}
-                              type="button"
-                              variant={(state.settings.language || "auto") === l.id ? "default" : "ghost"}
-                              size="xs"
-                              className="h-full w-full px-1.5"
-                              onClick={() => updateSetting({ language: l.id })}
-                            >
-                              {l.label}
-                            </Button>
-                          ))}
-                        </div>
+                        <Select
+                          value={normalizeUiLocale(state.settings.language, "auto") || "auto"}
+                          onValueChange={(value) => updateSetting({ language: value })}
+                        >
+                          <SelectTrigger
+                            size="default"
+                            aria-label={dCopy.settings.languageLabel}
+                            className="h-8 w-[262px] shrink-0 rounded-[2px] font-sans text-[13.5px]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent align="end" className="rounded-[2px]">
+                            <SelectItem value="auto">{UI_COPY.lang.auto}</SelectItem>
+                            <SelectItem value="zh">简体中文</SelectItem>
+                            <SelectItem value="zh-Hant">繁體中文</SelectItem>
+                            <SelectItem value="en">English</SelectItem>
+                            <SelectItem value="ja">日本語</SelectItem>
+                            <SelectItem value="es">Español</SelectItem>
+                            <SelectItem value="ko">한국어</SelectItem>
+                            <SelectItem value="fr">Français</SelectItem>
+                            <SelectItem value="de">Deutsch</SelectItem>
+                            <SelectItem value="pt">Português</SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.appearanceLabel}</span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(64px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: UI_COPY.theme.auto },
                             { id: "light", label: UI_COPY.theme.light },
@@ -6018,7 +6028,7 @@ export default function App() {
                             </span>
                           )}
                         </div>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(64px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: dCopy.settings.liteUiAuto },
                             { id: "on", label: dCopy.settings.liteUiOn },
@@ -7426,13 +7436,13 @@ export default function App() {
                           <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                             {row.value}
                           </span>
-                          <div className="grid shrink-0 grid-cols-[64px_64px] items-center gap-0.5">
+                          <div className="grid shrink-0 grid-flow-col auto-cols-[minmax(64px,auto)] items-center gap-0.5">
                             {row.onScan && (
                               <Button
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className={row.copyText ? "w-full px-0" : "col-span-2 w-full px-0"}
+                                className="w-full min-w-[64px] px-1.5"
                                 onClick={row.onScan}
                               >
                                 {row.scanLabel}
@@ -7443,7 +7453,7 @@ export default function App() {
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className={row.onScan ? "w-full px-0" : "col-span-2 w-full px-0"}
+                                className="w-full min-w-[64px] px-1.5"
                                 onClick={async () => {
                                   await api.invoke("copyText", { text: row.copyText });
                                   pushToast(row.copyToast);
@@ -7757,7 +7767,7 @@ export default function App() {
               <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
             </div>
             <div className="flex shrink-0 items-center justify-center">
-              <PerfHud resetHint={resolvedLang === "zh" ? "点击重置 1% Low 统计" : resolvedLang === "ja" ? "クリックで 1% Low をリセット" : "Click to reset 1% Low"} />
+              <PerfHud resetHint={dCopy.about.perfResetHint || "Click to reset 1% Low"} />
             </div>
             <span className="inline-flex min-w-0 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
               {(() => {
@@ -8727,7 +8737,7 @@ export default function App() {
               <div className="flex items-start gap-5 p-5">
                 <div className="flex w-[196px] shrink-0 flex-col items-center gap-2">
                   <div className="flex h-8 w-full items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
-                    {(resolvedLang === "zh"
+                    {(resolvedLang === "zh" || resolvedLang === "zh-Hant"
                       ? [
                           { id: "wechat", label: dCopy.community.tabWechat },
                           { id: "qq", label: dCopy.community.tabQq },
@@ -8825,7 +8835,7 @@ export default function App() {
                   </div>
 
                   <div className="divide-y divide-border rounded-[3px] border border-border bg-muted/25 px-3 text-[13.5px]">
-                    {(resolvedLang === "zh"
+                    {(resolvedLang === "zh" || resolvedLang === "zh-Hant"
                       ? ["wechatGroup", "qq", "wechat", "x"]
                       : ["x", "wechatGroup", "wechat", "qq"]
                     ).map((rowKey) => {

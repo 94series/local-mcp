@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalMCP</string>
+    <string name="notif_channel_tasks_name">Tareas de agentes</string>
+    <string name="notif_channel_tasks_desc">Notificaciones de finalización y aprobación de tareas desde LocalMCP.</string>
+    <string name="scanner_title">Escanear QR de LocalMCP</string>
+    <string name="scanner_close">Cerrar</string>
+    <string name="scanner_torch">Linterna</string>
+    <string name="scanner_no_permission">Se requiere permiso de cámara para escanear códigos QR.</string>
+    <string name="back_exit_hint">Pulsa atrás otra vez para salir</string>
+    <string name="download_started">Descargando %1$s</string>
+    <string name="download_saved">Guardado en Descargas: %1$s</string>
+    <string name="download_failed">Error al descargar</string>
+</resources>

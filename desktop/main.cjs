@@ -139,24 +139,37 @@ function readEarlyRecoveryAppVersion() {
   }
 }
 
+function normalizeRecoveryLocale(raw = "") {
+  const s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+  if (!s || s === "auto") return "";
+  if (s.startsWith("zh-hant") || /^zh-(?:tw|hk|mo)(?:-|$)/.test(s)) return "zh-Hant";
+  if (/^zh(?:-|$)/.test(s)) return "zh";
+  if (/^ja(?:-|$)/.test(s)) return "ja";
+  if (/^es(?:-|$)/.test(s)) return "es";
+  if (/^ko(?:-|$)/.test(s)) return "ko";
+  if (/^fr(?:-|$)/.test(s)) return "fr";
+  if (/^de(?:-|$)/.test(s)) return "de";
+  if (/^pt(?:-|$)/.test(s)) return "pt";
+  if (/^en(?:-|$)/.test(s)) return "en";
+  return "";
+}
+
 function detectBootRecoveryLocale(dataDir = "") {
   try {
     if (dataDir) {
       const settingsPath = path.join(dataDir, "desktop-settings.json");
       if (fs.existsSync(settingsPath)) {
         const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8").replace(/^\uFEFF/, ""));
-        const lang = String(parsed?.uiLanguage || "").trim().toLowerCase();
-        if (lang === "zh" || lang === "en" || lang === "ja") return lang;
+        const lang = normalizeRecoveryLocale(parsed?.language || parsed?.uiLanguage || "");
+        if (lang) return lang;
       }
     }
   } catch {}
   let sysLocale = "";
   try {
-    sysLocale = String(app?.getLocale?.() || Intl.DateTimeFormat().resolvedOptions().locale || "").toLowerCase();
+    sysLocale = String(app?.getLocale?.() || Intl.DateTimeFormat().resolvedOptions().locale || "");
   } catch {}
-  if (sysLocale.startsWith("zh")) return "zh";
-  if (sysLocale.startsWith("ja")) return "ja";
-  return "en";
+  return normalizeRecoveryLocale(sysLocale) || "en";
 }
 
 function buildBootCliRepairCommand(platform = process.platform) {
@@ -768,8 +781,32 @@ function performZeroDepLkgRollback({
 }
 
 function buildZeroDepRecoveryCopy(locale) {
-  if (locale === "ja") {
-    return {
+  const loc = normalizeRecoveryLocale(locale) || "zh";
+  const TABLE = {
+    "zh-Hant": {
+      windowTitle: "LocalMCP · 啟動恢復",
+      badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
+      heading: "LocalMCP 啟動異常",
+      dataSafe: "本機設定、存取金鑰與目錄白名單均儲存在獨立資料目錄，修復不會遺失",
+      btnReinstall: "下載並覆蓋重裝",
+      btnRollback: "回退上一版本",
+      btnRelease: "官方下載頁",
+      btnRetry: "重試啟動",
+      btnCopyCli: "複製重裝指令",
+      btnCopyAgent: "複製診斷給 AI",
+      btnOpenDir: "開啟設定目錄",
+      btnQuit: "退出",
+      detailsSummary: "查看錯誤詳情與終端機重裝指令",
+      statusChecking: "正在取得 SHA256SUMS.txt 校驗清單...",
+      statusDownloading: "正在下載官方安裝包...",
+      statusVerifying: "正在校驗 SHA-256 完整性...",
+      statusInstalling: "已啟動覆蓋安裝程式，完成後將自動重啟...",
+      statusRollback: "正在恢復上一正常版本，完成後將自動重啟...",
+      copiedCli: "已複製終端機重裝指令，貼上 Enter 即可覆蓋重裝。",
+      copiedAgent: "已複製 AI 診斷包，可直接貼上給 AI 排查。",
+    },
+    ja: {
       windowTitle: "LocalMCP · 起動リカバリ",
       badge: "[ SYS // RECOVERY ]",
       statusTag: "[ FAULT ]",
@@ -791,10 +828,8 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "正常バージョンへ復元中。完了後に再起動します...",
       copiedCli: "修復コマンドをコピーしました。",
       copiedAgent: "AI 診断情報をコピーしました。",
-    };
-  }
-  if (locale === "en") {
-    return {
+    },
+    en: {
       windowTitle: "LocalMCP · Startup Recovery",
       badge: "[ SYS // RECOVERY ]",
       statusTag: "[ FAULT ]",
@@ -816,98 +851,206 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "Restoring previous build. Reopening automatically...",
       copiedCli: "Copied terminal reinstall command.",
       copiedAgent: "Copied diagnostics for AI assistant.",
-    };
-  }
-  return {
-    windowTitle: "LocalMCP · 启动恢复",
-    badge: "[ SYS // RECOVERY ]",
-    statusTag: "[ FAULT ]",
-    heading: "LocalMCP 启动异常",
-    dataSafe: "本地配置、访问密钥与目录白名单保存在独立数据目录，修复不会丢失",
-    btnReinstall: "下载并覆盖重装",
-    btnRollback: "回退上一版本",
-    btnRelease: "官方下载页",
-    btnRetry: "重试启动",
-    btnCopyCli: "复制重装命令",
-    btnCopyAgent: "复制诊断给 AI",
-    btnOpenDir: "打开配置目录",
-    btnQuit: "退出",
-    detailsSummary: "查看错误详情与终端重装命令",
-    statusChecking: "正在获取 SHA256SUMS.txt 校验清单...",
-    statusDownloading: "正在下载官方安装包...",
-    statusVerifying: "正在校验 SHA-256 完整性...",
-    statusInstalling: "已拉起覆盖安装程序，完成后将自动重启...",
-    statusRollback: "正在恢复上一正常版本，完成后将自动重启...",
-    copiedCli: "已复制终端重装命令，粘贴回车即可覆盖重装。",
-    copiedAgent: "已复制 AI 诊断包，可直接粘贴给 AI 排查。",
+    },
+    es: {
+      windowTitle: "LocalMCP · Recuperación",
+      badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
+      heading: "Error al iniciar LocalMCP",
+      dataSafe: "Ajustes, claves y carpetas siguen a salvo en el directorio de datos",
+      btnReinstall: "Descargar y reparar",
+      btnRollback: "Restaurar LKG",
+      btnRelease: "Descargas oficiales",
+      btnRetry: "Reintentar",
+      btnCopyCli: "Copiar comando",
+      btnCopyAgent: "Diagnóstico IA",
+      btnOpenDir: "Carpeta datos",
+      btnQuit: "Salir",
+      detailsSummary: "Detalles del error y comando",
+      statusChecking: "Obteniendo SHA256SUMS.txt...",
+      statusDownloading: "Descargando paquete oficial...",
+      statusVerifying: "Verificando SHA-256...",
+      statusInstalling: "Instalación iniciada. Se reabrirá...",
+      statusRollback: "Restaurando versión anterior...",
+      copiedCli: "Comando copiado.",
+      copiedAgent: "Diagnóstico para IA copiado.",
+    },
+    ko: {
+      windowTitle: "LocalMCP · 시작 복구",
+      badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
+      heading: "LocalMCP 시작에 실패했습니다",
+      dataSafe: "설정, 액세스 키 및 허용 폴더는 데이터 폴더에 안전하게 보관됩니다",
+      btnReinstall: "다운로드 및 복구",
+      btnRollback: "이전 버전 복원",
+      btnRelease: "공식 릴리스",
+      btnRetry: "다시 시작",
+      btnCopyCli: "복구 명령어",
+      btnCopyAgent: "AI 진단 정보",
+      btnOpenDir: "데이터 폴더",
+      btnQuit: "종료",
+      detailsSummary: "오류 상세 및 터미널 명령어",
+      statusChecking: "SHA256SUMS.txt 확인 중...",
+      statusDownloading: "공식 패키지 다운로드 중...",
+      statusVerifying: "SHA-256 무결성 검증 중...",
+      statusInstalling: "재설치를 시작했습니다. 완료 후 자동으로 다시 열립니다...",
+      statusRollback: "이전 빌드로 복원 중...",
+      copiedCli: "터미널 재설치 명령어를 복사했습니다.",
+      copiedAgent: "AI 진단 정보를 복사했습니다.",
+    },
+    fr: {
+      windowTitle: "LocalMCP · Récupération",
+      badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
+      heading: "Échec du lancement de LocalMCP",
+      dataSafe: "Réglages, clés et dossiers sont préservés dans le dossier de données",
+      btnReinstall: "Télécharger et réparer",
+      btnRollback: "Revenir (LKG)",
+      btnRelease: "Téléchargements",
+      btnRetry: "Relancer",
+      btnCopyCli: "Commande terminal",
+      btnCopyAgent: "Diagnostic IA",
+      btnOpenDir: "Dossier données",
+      btnQuit: "Quitter",
+      detailsSummary: "Détails de l'erreur et commande",
+      statusChecking: "Récupération de SHA256SUMS.txt...",
+      statusDownloading: "Téléchargement du paquet officiel...",
+      statusVerifying: "Vérification SHA-256...",
+      statusInstalling: "Réinstallation lancée. Réouverture...",
+      statusRollback: "Restauration précédente...",
+      copiedCli: "Commande copiée.",
+      copiedAgent: "Diagnostics IA copiés.",
+    },
+    de: {
+      windowTitle: "LocalMCP · Start-Wiederherstellung",
+      badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
+      heading: "LocalMCP konnte nicht starten",
+      dataSafe: "Einstellungen, Schlüssel und Ordner bleiben im Datenordner erhalten",
+      btnReinstall: "Laden & Reparieren",
+      btnRollback: "LKG zurücksetzen",
+      btnRelease: "Offizielle Releases",
+      btnRetry: "Neu starten",
+      btnCopyCli: "Reparaturbefehl",
+      btnCopyAgent: "KI-Diagnose",
+      btnOpenDir: "Datenordner",
+      btnQuit: "Beenden",
+      detailsSummary: "Fehlerdetails & Terminalbefehl",
+      statusChecking: "SHA256SUMS.txt wird geladen...",
+      statusDownloading: "Offizielles Paket wird geladen...",
+      statusVerifying: "SHA-256 wird geprüft...",
+      statusInstalling: "Neuinstallation gestartet. Neustart folgt...",
+      statusRollback: "Vorherige Version wird hergestellt...",
+      copiedCli: "Terminalbefehl kopiert.",
+      copiedAgent: "Diagnose für KI kopiert.",
+    },
+    pt: {
+      windowTitle: "LocalMCP · Recuperação",
+      badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
+      heading: "Falha ao iniciar o LocalMCP",
+      dataSafe: "Ajustes, chaves e pastas permanecem salvos na pasta de dados",
+      btnReinstall: "Baixar e reparar",
+      btnRollback: "Restaurar LKG",
+      btnRelease: "Releases oficiais",
+      btnRetry: "Tentar novamente",
+      btnCopyCli: "Comando terminal",
+      btnCopyAgent: "Diagnóstico IA",
+      btnOpenDir: "Pasta de dados",
+      btnQuit: "Sair",
+      detailsSummary: "Detalhes do erro e comando",
+      statusChecking: "Obtendo SHA256SUMS.txt...",
+      statusDownloading: "Baixando pacote oficial...",
+      statusVerifying: "Verificando SHA-256...",
+      statusInstalling: "Reinstalação iniciada. Reabrindo...",
+      statusRollback: "Restaurando versão anterior...",
+      copiedCli: "Comando copiado.",
+      copiedAgent: "Diagnóstico para IA copiado.",
+    },
+    zh: {
+      windowTitle: "LocalMCP · 启动恢复",
+      badge: "[ SYS // RECOVERY ]",
+      statusTag: "[ FAULT ]",
+      heading: "LocalMCP 启动异常",
+      dataSafe: "本地配置、访问密钥与目录白名单保存在独立数据目录，修复不会丢失",
+      btnReinstall: "下载并覆盖重装",
+      btnRollback: "回退上一版本",
+      btnRelease: "官方下载页",
+      btnRetry: "重试启动",
+      btnCopyCli: "复制重装命令",
+      btnCopyAgent: "复制诊断给 AI",
+      btnOpenDir: "打开配置目录",
+      btnQuit: "退出",
+      detailsSummary: "查看错误详情与终端重装命令",
+      statusChecking: "正在获取 SHA256SUMS.txt 校验清单...",
+      statusDownloading: "正在下载官方安装包...",
+      statusVerifying: "正在校验 SHA-256 完整性...",
+      statusInstalling: "已拉起覆盖安装程序，完成后将自动重启...",
+      statusRollback: "正在恢复上一正常版本，完成后将自动重启...",
+      copiedCli: "已复制终端重装命令，粘贴回车即可覆盖重装。",
+      copiedAgent: "已复制 AI 诊断包，可直接粘贴给 AI 排查。",
+    },
   };
+  return TABLE[loc] || TABLE.zh;
 }
 
 function classifyBootFatalError(error, locale = "zh") {
+  const loc = normalizeRecoveryLocale(locale) || "zh";
   const rawMsg = String(error && error.message ? error.message : error || "Unknown startup error");
   const code = String(error && error.code ? error.code : "");
   const modMatch = /Cannot find module\s+['"]([^'"]+)['"]/i.exec(rawMsg);
   if (code === "MODULE_NOT_FOUND" || modMatch) {
     const missing = modMatch ? modMatch[1] : "unknown";
-    if (locale === "ja") {
-      return {
-        category: "missing_module",
-        missingModule: missing,
-        summary: `プログラムファイルが不足または破損（${missing}）。クリック一つで最新版を上書き修復できます。`,
-      };
-    }
-    if (locale === "en") {
-      return {
-        category: "missing_module",
-        missingModule: missing,
-        summary: `Missing or incomplete module (${missing}). Download and repair the installation below.`,
-      };
-    }
+    const msgs = {
+      "zh-Hant": `程式檔案缺失或損壞（缺失模組：${missing}），點擊「下載並覆蓋重裝」即可修復。`,
+      ja: `プログラムファイルが不足または破損（${missing}）。クリック一つで最新版を上書き修復できます。`,
+      en: `Missing or incomplete module (${missing}). Download and repair the installation below.`,
+      es: `Módulo faltante o incompleto (${missing}). Descarga y repara la instalación abajo.`,
+      ko: `누락되거나 손상된 모듈(${missing})입니다. 아래에서 설치를 다운로드해 복구하세요.`,
+      fr: `Module manquant ou corrompu (${missing}). Téléchargez et réparez l'installation ci-dessous.`,
+      de: `Fehlendes oder beschädigtes Modul (${missing}). Laden Sie unten die Reparatur herunter.`,
+      pt: `Módulo ausente ou corrompido (${missing}). Baixe e repare a instalação abaixo.`,
+      zh: `程序文件缺失或损坏（缺失模块：${missing}），点击「下载并覆盖重装」即可修复。`,
+    };
     return {
       category: "missing_module",
       missingModule: missing,
-      summary: `程序文件缺失或损坏（缺失模块：${missing}），点击「下载并覆盖重装」即可修复。`,
+      summary: msgs[loc] || msgs.zh,
     };
   }
   if (/SyntaxError/i.test(rawMsg) || (error && error.name === "SyntaxError")) {
-    if (locale === "ja") {
-      return {
-        category: "corrupted_file",
-        missingModule: "",
-        summary: "スクリプトファイルの破損を検出しました。最新版の上書き修復をお試しください。",
-      };
-    }
-    if (locale === "en") {
-      return {
-        category: "corrupted_file",
-        missingModule: "",
-        summary: "Detected a corrupted script file. Repair using the latest official release below.",
-      };
-    }
+    const msgs = {
+      "zh-Hant": "偵測到程式腳本檔案損壞，點擊「下載並覆蓋重裝」即可修復。",
+      ja: "スクリプトファイルの破損を検出しました。最新版の上書き修復をお試しください。",
+      en: "Detected a corrupted script file. Repair using the latest official release below.",
+      es: "Se detectó un archivo de script dañado. Repáralo con la versión oficial abajo.",
+      ko: "손상된 스크립트 파일이 감지되었습니다. 아래의 최신 공식 릴리스로 복구하세요.",
+      fr: "Fichier script corrompu détecté. Réparez avec la dernière version officielle ci-dessous.",
+      de: "Beschädigte Skriptdatei erkannt. Über die offizielle Version unten reparieren.",
+      pt: "Arquivo de script corrompido detectado. Repare usando a versão oficial abaixo.",
+      zh: "检测到程序脚本文件损坏，点击「下载并覆盖重装」即可修复。",
+    };
     return {
       category: "corrupted_file",
       missingModule: "",
-      summary: "检测到程序脚本文件损坏，点击「下载并覆盖重装」即可修复。",
+      summary: msgs[loc] || msgs.zh,
     };
   }
-  if (locale === "ja") {
-    return {
-      category: "startup_crash",
-      missingModule: "",
-      summary: "メインプロセスの起動中に異常が発生しました。再試行または上書き修復をお試しください。",
-    };
-  }
-  if (locale === "en") {
-    return {
-      category: "startup_crash",
-      missingModule: "",
-      summary: "A fatal error prevented startup. Retry launch or download & repair below.",
-    };
-  }
+  const msgs = {
+    "zh-Hant": "主程序啟動發生異常，可重試啟動、一鍵覆蓋重裝或回退上一可用版本。",
+    ja: "メインプロセスの起動中に異常が発生しました。再試行または上書き修復をお試しください。",
+    en: "A fatal error prevented startup. Retry launch or download & repair below.",
+    es: "Un error fatal impidió el inicio. Reintenta abrir o descarga y repara abajo.",
+    ko: "치명적 오류로 시작하지 못했습니다. 재시도하거나 아래에서 다운로드 및 복구를 실행하세요.",
+    fr: "Une erreur fatale a empêché le démarrage. Relancez ou réparez ci-dessous.",
+    de: "Schwerer Startfehler. Erneut starten oder unten herunterladen und reparieren.",
+    pt: "Um erro fatal impediu a inicialização. Tente novamente ou repare abaixo.",
+    zh: "主进程启动发生异常，可重试启动、一键覆盖重装或回退上一可用版本。",
+  };
   return {
     category: "startup_crash",
     missingModule: "",
-    summary: "主进程启动发生异常，可重试启动、一键覆盖重装或回退上一可用版本。",
+    summary: msgs[loc] || msgs.zh,
   };
 }
 
@@ -992,7 +1135,7 @@ function buildZeroDepBootRecoveryHtml({
     `;
 
   return `<!doctype html>
-<html lang="${locale === "ja" ? "ja" : locale === "en" ? "en" : "zh-CN"}">
+<html lang="${(normalizeRecoveryLocale(locale) || "zh") === "zh" ? "zh-CN" : normalizeRecoveryLocale(locale)}">
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
