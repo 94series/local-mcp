@@ -779,6 +779,14 @@ export function createAntigravityAdapter({
                 : { approval: { kind: "approval", summary } },
             };
           }
+          if (live.running) {
+            const tailRunning = readTranscriptTail(task.sessionId, 8, resolveBrainDir());
+            const inferredRunning = inferAntigravityState(tailRunning.entries, tailRunning.mtimeMs, getNow());
+            return {
+              status: "working",
+              statusMessage: inferredRunning.summary.slice(0, 200) || "Antigravity conversation is running",
+            };
+          }
         } catch {
           // Fall through to metadata + transcript inspection.
         }
@@ -892,6 +900,68 @@ export function createAntigravityAdapter({
       }
       const trajRes = await callConnectRpc(activeHub, "GetCascadeTrajectory", { cascadeId: cleanSid }, 5_000);
       return extractAntigravityLiveInteraction(trajRes, cleanSid);
+    },
+
+    async getAllLiveStatuses({ maxDetailProbes = 12 } = {}) {
+      const activeHub = findActiveHub();
+      if (!activeHub) return null;
+      const allRes = await callConnectRpc(activeHub, "GetAllCascadeTrajectories", {}, 2_500);
+      const summaries =
+        allRes?.trajectorySummaries && typeof allRes.trajectorySummaries === "object"
+          ? allRes.trajectorySummaries
+          : {};
+      const bySessionId = new Map();
+      const activeCandidates = [];
+      for (const [rawId, meta] of Object.entries(summaries)) {
+        const sid = String(rawId || "").trim();
+        if (!sid || !meta || typeof meta !== "object") continue;
+        const runStatus = String(meta.status || "").trim();
+        const isWaiting = /WAITING/i.test(runStatus);
+        const isRunning = !isWaiting && /RUNNING|IN_PROGRESS/i.test(runStatus);
+        const isIdle = !isWaiting && !isRunning && /IDLE|COMPLETED|DONE/i.test(runStatus);
+        const lastModifiedMs = Date.parse(String(meta.lastModifiedTime || "")) || 0;
+        const entry = {
+          sessionId: sid,
+          trajectoryId: String(meta.trajectoryId || "").trim(),
+          runStatus,
+          running: isRunning,
+          waiting: isWaiting,
+          idle: isIdle,
+          lastModifiedMs,
+          stepIndex: -1,
+          pendingPermission: null,
+          pendingQuestion: null,
+        };
+        bySessionId.set(sid, entry);
+        if (isRunning || isWaiting) {
+          activeCandidates.push(entry);
+        }
+      }
+      if (activeCandidates.length > 0 && maxDetailProbes > 0) {
+        activeCandidates.sort((a, b) => (b.lastModifiedMs || 0) - (a.lastModifiedMs || 0));
+        const toProbe = activeCandidates.slice(0, maxDetailProbes);
+        await Promise.allSettled(
+          toProbe.map(async (item) => {
+            const trajRes = await callConnectRpc(
+              activeHub,
+              "GetCascadeTrajectory",
+              { cascadeId: item.sessionId },
+              2_500
+            );
+            const live = extractAntigravityLiveInteraction(trajRes, item.sessionId);
+            if (!live) return;
+            bySessionId.set(item.sessionId, {
+              ...item,
+              ...live,
+              lastModifiedMs: item.lastModifiedMs,
+            });
+          })
+        );
+      }
+      return {
+        fetchedAt: Date.now(),
+        bySessionId,
+      };
     },
 
     async respondToInteraction({

@@ -187,6 +187,14 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now()) {
   const lastPlanner = [...entries].reverse().find((e) => e.type === "PLANNER_RESPONSE");
   const contentPreview = sanitizeSensitiveText(lastPlanner?.content || last?.content || "").trim();
 
+  if (last.type === "TASK_COMPLETE") {
+    return {
+      status: "completed",
+      summary: contentPreview.slice(0, 2000),
+      inputRequests: null,
+    };
+  }
+
   if (last.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
     const stepStatus = String(last.status || "").trim();
     if (!/^(?:cancel(?:led|ed)?|error|failed|done|completed)$/i.test(stepStatus)) {

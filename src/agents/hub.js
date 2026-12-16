@@ -820,7 +820,8 @@ export class AgentHub {
 
       const sKey = task.sessionId ? `${normalizeEngineName(task.engine)}:${task.sessionId}` : "";
       const newerCompleted = sKey ? latestCompletedBySession.get(sKey) : null;
-      if (sKey && task.status === "completed" && !newerCompleted) {
+      const isSteerOnlyCompleted = Boolean(task.status === "completed" && task.result?.steered);
+      if (sKey && task.status === "completed" && !isSteerOnlyCompleted && !newerCompleted) {
         latestCompletedBySession.set(sKey, task);
       }
 

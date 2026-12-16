@@ -13,11 +13,13 @@ import {
 import { isFallbackSessionTitle } from "../ui-db.js";
 import {
   enrichToolStepWithOutput,
+  extractAskQuestionsPayload,
   extractCollabHintsFromCall,
   parseInboundCollabHeader,
 } from "../tool-normalizer.js";
 import {
   ACTIVE_MTIME_WINDOW_MS,
+  DAY_MS,
   DEFAULT_DETAIL_PAGE_LIMIT,
   MAX_SESSIONS_PER_ENGINE,
   buildSessionSummary,
@@ -34,6 +36,18 @@ import {
   summarizeTitle,
   withSummaryCache,
 } from "./io-cache.js";
+
+function isCodexAskToolName(rawName) {
+  const low = String(rawName || "").trim().toLowerCase();
+  return (
+    low === "request_user_input" ||
+    low === "request_user_input_async" ||
+    low === "ask_user" ||
+    low === "ask_user_question" ||
+    low === "ask_question" ||
+    low === "askuserquestion"
+  );
+}
 
 function createCodexState({ filePath, sessionId, cwd = "", needFull = false, collabCtx = null, headMeta = null, existingMeta = null } = {}) {
   return {
@@ -55,6 +69,8 @@ function createCodexState({ filePath, sessionId, cwd = "", needFull = false, col
     rateLimits: undefined,
     rawItems: [],
     callMap: new Map(),
+    pendingCallIds: new Set(),
+    pendingAskCall: null,
     outboundCollabHints: [],
     seenOutRefs: new Set(),
   };
@@ -92,11 +108,24 @@ function processCodexLine(line, state) {
       state.quotaLabel = parsedRl.quotaLabel;
       state.rateLimits = parsedRl.rateLimits;
     }
-  } else if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
+  } else if (obj.type === "event_msg" && (obj.payload?.type === "task_started" || obj.payload?.type === "turn_started")) {
+    state.lastMeaningfulType = "task_started";
+    state.pendingCallIds.clear();
+    state.pendingAskCall = null;
+  } else if (obj.type === "event_msg" && (obj.payload?.type === "task_complete" || obj.payload?.type === "turn_completed")) {
     state.lastMeaningfulType = "task_complete";
+    state.pendingCallIds.clear();
+    state.pendingAskCall = null;
     if (obj.payload.last_agent_message) {
       state.preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
     }
+  } else if (
+    obj.type === "event_msg" &&
+    (obj.payload?.type === "turn_aborted" || obj.payload?.type === "turn_cancelled" || obj.payload?.type === "turn_canceled")
+  ) {
+    state.lastMeaningfulType = "turn_aborted";
+    state.pendingCallIds.clear();
+    state.pendingAskCall = null;
   } else if (obj.type === "response_item" && obj.payload) {
     const p = obj.payload;
     if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
@@ -111,7 +140,16 @@ function processCodexLine(line, state) {
             )
           : [];
       if (clean || userAttachments.length > 0) {
-        state.lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
+        if (p.role === "user") {
+          state.lastMeaningfulType = "user_message";
+          state.pendingCallIds.clear();
+          state.pendingAskCall = null;
+        } else {
+          state.lastMeaningfulType = p.phase === "commentary" ? "assistant_commentary" : "assistant_message";
+          if (state.pendingAskCall?.isAsync && p.phase === "final_answer") {
+            state.pendingAskCall = null;
+          }
+        }
         state.preview = (clean || userAttachments.map((a) => a.name).join(", ")).replace(/\s+/g, " ").slice(0, 140);
         if (p.role === "user" && !state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(clean);
         if (!state.title && p.role === "user") {
@@ -129,6 +167,9 @@ function processCodexLine(line, state) {
       }
     } else if (p.type === "reasoning") {
       state.lastMeaningfulType = "reasoning";
+      if (state.pendingAskCall?.isAsync) {
+        state.pendingAskCall = null;
+      }
       if (state.needFull && Array.isArray(p.summary)) {
         const sTxt = p.summary
           .map((s) => (typeof s?.text === "string" ? s.text : ""))
@@ -172,6 +213,22 @@ function processCodexLine(line, state) {
         p.parameters ??
         p.function?.arguments ??
         (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : p.action || "");
+      const callId = String(p.call_id || p.tool_use_id || p.id || "").trim();
+      if (callId && p.output === undefined && p.result === undefined) {
+        state.pendingCallIds.add(callId);
+      }
+      if (isCodexAskToolName(toolName)) {
+        const lowAsk = String(toolName).trim().toLowerCase();
+        state.pendingAskCall = {
+          id: callId,
+          name: String(toolName),
+          args: argsVal,
+          isAsync: lowAsk === "request_user_input_async",
+          time,
+        };
+      } else if (state.pendingAskCall?.isAsync) {
+        state.pendingAskCall = null;
+      }
       if (state.outboundCollabHints.length < 12) {
         for (const cHint of extractCollabHintsFromCall(toolName, argsVal)) {
           if (state.outboundCollabHints.length >= 12) break;
@@ -184,7 +241,7 @@ function processCodexLine(line, state) {
       if (state.needFull) {
         const step = normalizeToolStep(
           {
-            id: p.call_id || p.tool_use_id || p.id || "",
+            id: callId,
             name: toolName,
             arguments: argsVal,
             output: p.output ?? p.result ?? "",
@@ -198,23 +255,34 @@ function processCodexLine(line, state) {
         if (toolItem.id) state.callMap.set(toolItem.id, toolItem);
       }
     } else if (
-      state.needFull &&
-      (p.type === "custom_tool_call_output" ||
-        p.type === "function_call_output" ||
-        p.type === "local_shell_call_output" ||
-        p.type === "mcp_call_output" ||
-        p.type === "mcp_tool_call_output" ||
-        p.type === "tool_call_output" ||
-        p.type === "tool_result" ||
-        p.type === "computer_call_output" ||
-        (typeof p.type === "string" && /(?:_call_output|_tool_result|tool_result)$/i.test(p.type)))
+      p.type === "custom_tool_call_output" ||
+      p.type === "function_call_output" ||
+      p.type === "local_shell_call_output" ||
+      p.type === "mcp_call_output" ||
+      p.type === "mcp_tool_call_output" ||
+      p.type === "tool_call_output" ||
+      p.type === "tool_result" ||
+      p.type === "computer_call_output" ||
+      (typeof p.type === "string" && /(?:_call_output|_tool_result|tool_result)$/i.test(p.type))
     ) {
-      const target = state.callMap.get(String(p.call_id || p.tool_use_id || p.id || ""));
-      if (target) {
-        enrichToolStepWithOutput(target, p.output ?? p.result ?? p.content ?? "", {
-          isError: Boolean(p.is_error || p.error),
-          sanitize: sanitizeSensitiveText,
-        });
+      const callId = String(p.call_id || p.tool_use_id || p.id || "").trim();
+      state.lastMeaningfulType = "tool_output";
+      if (callId) {
+        state.pendingCallIds.delete(callId);
+        if (state.pendingAskCall && !state.pendingAskCall.isAsync && (!state.pendingAskCall.id || state.pendingAskCall.id === callId)) {
+          state.pendingAskCall = null;
+        }
+      } else if (state.pendingAskCall && !state.pendingAskCall.isAsync && !state.pendingAskCall.id) {
+        state.pendingAskCall = null;
+      }
+      if (state.needFull) {
+        const target = state.callMap.get(callId);
+        if (target) {
+          enrichToolStepWithOutput(target, p.output ?? p.result ?? p.content ?? "", {
+            isError: Boolean(p.is_error || p.error),
+            sanitize: sanitizeSensitiveText,
+          });
+        }
       }
     }
   }
@@ -222,12 +290,34 @@ function processCodexLine(line, state) {
 
 function resolveCodexStatus(state, mtimeMs) {
   const ageMs = Date.now() - mtimeMs;
-  const codexTerminalDone = state.lastMeaningfulType === "task_complete";
-  const status =
-    ageMs < ACTIVE_MTIME_WINDOW_MS && state.lastMeaningfulType && !codexTerminalDone
-      ? "running"
-      : "ready";
-  return { status, codexTerminalDone };
+  const codexTerminalDone = state.lastMeaningfulType === "task_complete" || state.lastMeaningfulType === "turn_aborted";
+  let status = "ready";
+  let pendingQuestion = null;
+
+  if (state.pendingAskCall && !codexTerminalDone && ageMs < DAY_MS) {
+    const parsedAsk = extractAskQuestionsPayload(state.pendingAskCall.args, {
+      sanitize: sanitizeSensitiveText,
+    });
+    if (parsedAsk && parsedAsk.questions.length > 0) {
+      status = "waiting";
+      pendingQuestion = {
+        engine: "codex",
+        toolName: state.pendingAskCall.name || "request_user_input",
+        stepId: state.pendingAskCall.id || "",
+        time: state.pendingAskCall.time || "",
+        questions: parsedAsk.questions,
+      };
+      if (!state.preview) {
+        const firstQ = parsedAsk.questions[0]?.question || "";
+        if (firstQ) state.preview = firstQ.replace(/\s+/g, " ").trim().slice(0, 140);
+      }
+    }
+  } else if (!codexTerminalDone && state.pendingCallIds.size > 0 && ageMs < 180_000) {
+    status = "running";
+  } else if (!codexTerminalDone && state.lastMeaningfulType && ageMs < ACTIVE_MTIME_WINDOW_MS) {
+    status = "running";
+  }
+  return { status, codexTerminalDone, pendingQuestion };
 }
 
 function pickPreferredCodexTitle(existingTitle, parsedTitle) {
@@ -244,7 +334,7 @@ function pickPreferredCodexTitle(existingTitle, parsedTitle) {
 
 function finalizeCodexState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
   const fullId = `codex:${state.sessionId}`;
-  const { status, codexTerminalDone } = resolveCodexStatus(state, mtimeMs);
+  const { status, codexTerminalDone, pendingQuestion } = resolveCodexStatus(state, mtimeMs);
   const title =
     pickPreferredCodexTitle(state.existingMeta?.title, state.title) ||
     (state.cwd ? `${path.basename(state.cwd)} · ${state.sessionId.slice(0, 8)}` : `Codex ${state.sessionId.slice(0, 8)}`);
@@ -280,7 +370,7 @@ function finalizeCodexState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
     preview: state.preview,
     usage,
     canReply: true,
-    canStop: false,
+    canStop: status === "running" || status === "waiting",
     timeline: state.needFull
       ? foldedTimeline !== undefined
         ? foldedTimeline
@@ -294,6 +384,7 @@ function finalizeCodexState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
       : undefined,
     extra: {
       rolloutPath: state.filePath,
+      ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(codexTerminalDone ? { _logTerminalDone: true } : {}),
       ...(state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
       ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),
@@ -493,6 +584,7 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
   const hasSqlite = sqliteRows.length > 0;
   const eagerParseCount = hasSqlite ? 24 : files.length;
 
+  const nowMs = Date.now();
   for (let idx = 0; idx < files.length; idx += 1) {
     const f = files[idx];
     const fnUuid = f.name.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
@@ -500,8 +592,9 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
     const existing = quickSid ? bySid.get(quickSid) : null;
     const fullId = quickSid ? `codex:${quickSid}` : "";
     const needFull = Boolean(detailTargetId && fullId && detailTargetId === fullId);
+    const recentlyActive = nowMs - (Number(f.mtimeMs) || 0) < DAY_MS;
 
-    if (needFull || !existing || idx < eagerParseCount) {
+    if (needFull || !existing || idx < eagerParseCount || recentlyActive) {
       const { sessionId, cwd, isSubagent } = extractCodexHeadMeta(f.full, f.name);
       const effCwd = cwd || existing?.cwd || "";
       if ((isSubagent || isCodexInternalDir(effCwd)) && !needFull) {

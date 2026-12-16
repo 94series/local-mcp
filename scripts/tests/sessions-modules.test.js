@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -2860,4 +2860,371 @@ test("detail-loader live task fallback renders prompt & output when fresh Codex 
   const afterFlush = ctl.getSessionDetail(`codex:${sid}`, { version: beforeFlush.session.version });
   assert.equal(afterFlush.unchanged, false);
   assert.ok(afterFlush.session.timeline.some((it) => it.kind === "assistant" && String(it.text || "").includes("这是落盘后的正式建议")));
+});
+
+test("Status accuracy: steer-only task never supersedes active turn, calibration preserves live/newer disk running, and Agy/Codex/WorkBuddy waiting + statusCounts align", async (t) => {
+  clearSummaryCache();
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const { paginateSessionsIndex } = await import("../../src/ui/session-index.js");
+  const { openUiDb } = await import("../../src/ui/ui-db.js");
+
+  const home = await makeTempDir(t, "lmcp-status-acc-");
+  const repoDir = path.join(home, "repo-status");
+  await mkdir(path.join(repoDir, ".git"), { recursive: true });
+
+  // 1. Hub startup reconciliation must NOT let steered:true completed task supersede older working task
+  const hubDir = path.join(home, "hub-steer");
+  const agSid = "80ca1eb9-5f42-4437-b888-48327e6cf20d";
+  const hub1 = createAgentHub({ baseDir: hubDir, defaultCwd: repoDir, homeDir: home, providers: new Map() });
+  const origWorking = hub1.store.createTask({
+    engine: "antigravity",
+    sessionId: agSid,
+    prompt: "Initial UI polish task",
+    cwd: repoDir,
+    pid: null,
+    status: "working",
+    transport: "agentapi_connectrpc",
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const steerTask = hub1.store.createTask({
+    engine: "antigravity",
+    sessionId: agSid,
+    prompt: "Steer follow-up",
+    cwd: repoDir,
+    pid: null,
+    status: "working",
+    transport: "agentapi_connectrpc",
+  });
+  hub1.store.updateTask(steerTask.taskId, {
+    status: "completed",
+    result: { steered: true, sessionId: agSid },
+  });
+  await hub1.close?.();
+
+  const hub2 = createAgentHub({ baseDir: hubDir, defaultCwd: repoDir, homeDir: home, providers: new Map() });
+  t.after(async () => {
+    await hub2.close?.();
+  });
+  assert.equal(
+    hub2.store.getTask(origWorking.taskId)?.status,
+    "working",
+    "steer-only completed task must never supersede an active working task on restart"
+  );
+
+  // 2. resolveSessionTaskCalibration must preserve newer disk running AND live-authoritative running even after an older completed task
+  const nowMs = Date.now();
+  const completedTask = {
+    taskId: "t-done-old",
+    engine: "antigravity",
+    sessionId: agSid,
+    status: "completed",
+    transport: "agentapi_connectrpc",
+    createdAt: new Date(nowMs - 600_000).toISOString(),
+    lastUpdatedAt: new Date(nowMs - 300_000).toISOString(),
+  };
+  const diskRunningCal = resolveSessionTaskCalibration(
+    { acpManager: null },
+    () => {},
+    [completedTask],
+    { engine: "antigravity", available: true, desktopRunning: true },
+    { status: "running", sourcePath: "/tmp/transcript.jsonl", sourceMtimeMs: nowMs - 5_000, _logTerminalDone: false },
+    nowMs
+  );
+  assert.equal(diskRunningCal.effStatus, "running");
+
+  const liveRunningCal = resolveSessionTaskCalibration(
+    { acpManager: null },
+    () => {},
+    [completedTask],
+    { engine: "antigravity", available: true, desktopRunning: true },
+    { status: "running", _liveAuthoritative: true, sourceMtimeMs: nowMs - 400_000 },
+    nowMs
+  );
+  assert.equal(liveRunningCal.effStatus, "running");
+
+  // 3. Antigravity: GENERIC DONE clears ask_question pending state; live daemon + conversation_summaries.db keeps >85s silent RUNNING accurate
+  const agAskedAndAnswered = parseAntigravityEntries(
+    {
+      headLines: [JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", content: "Plan", status: "DONE" })],
+      tailLines: [
+        JSON.stringify({
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Choose one",
+          tool_calls: [{ name: "ask_question", args: { questions: [{ question: "Option?", options: ["A", "B"] }] } }],
+        }),
+        JSON.stringify({
+          source: "MODEL",
+          type: "GENERIC",
+          status: "DONE",
+          content: "Created At: 2026-12-16T23:00:00+08:00\nA1: A",
+        }),
+      ],
+    },
+    { id: "ag-answered-1", logFile: "/tmp/ag-ans.jsonl", mtimeMs: nowMs - 2000, size: 120, needFull: false }
+  );
+  assert.equal(agAskedAndAnswered.status, "running");
+  assert.equal(agAskedAndAnswered.pendingQuestion, undefined);
+
+  const agQuietSid = "99999999-1111-4222-8333-444444444441";
+  const agQuietLog = path.join(home, ".gemini", "antigravity", "brain", agQuietSid, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(agQuietLog), { recursive: true });
+  await writeFile(
+    agQuietLog,
+    [
+      JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", content: "Long compile", status: "DONE" }),
+      JSON.stringify({ source: "MODEL", type: "GENERIC", status: "DONE", content: "read ok" }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const fiveMinAgo = new Date(nowMs - 5 * 60_000);
+  await utimes(agQuietLog, fiveMinAgo, fiveMinAgo);
+  await mkdir(path.join(home, ".gemini", "antigravity", "daemon"), { recursive: true });
+  await writeFile(
+    path.join(home, ".gemini", "antigravity", "daemon", "hub_test.json"),
+    JSON.stringify({ pid: process.pid, httpPort: 59991, csrfToken: "tok" }),
+    "utf8"
+  );
+  const agDb = new DatabaseSync(path.join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  agDb.exec(
+    "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, parent_conversation_id TEXT, nesting_depth INTEGER, killed INTEGER, status TEXT, last_modified_time TEXT, step_count INTEGER)"
+  );
+  agDb
+    .prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, '', 0, 0, ?, ?, 20)")
+    .run(agQuietSid, "Quiet Running AG", "preview", JSON.stringify([`file:///${repoDir.replaceAll("\\", "/")}`]), "CASCADE_RUN_STATUS_RUNNING", new Date(nowMs - 1000).toISOString());
+  agDb.close();
+  const agScanned = scanAntigravitySessions(home);
+  const quietHit = agScanned.find((s) => s.sessionId === agQuietSid);
+  assert.equal(quietHit?.status, "running", "live Antigravity DB RUNNING must stay running beyond 85s transcript silence");
+  assert.equal(quietHit?.canStop, true);
+
+  // 4. Codex: task_started -> running, turn_aborted -> ready, request_user_input (title-only) -> waiting + pendingQuestion
+  const codexDir = path.join(home, ".codex", "sessions", "2026", "12", "16");
+  await mkdir(codexDir, { recursive: true });
+  const codexWaitSid = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbb1";
+  const codexAbortSid = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbb2";
+  const codexRunSid = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbb3";
+  await writeFile(
+    path.join(codexDir, `rollout-2026-12-16-${codexWaitSid}.jsonl`),
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: codexWaitSid, cwd: repoDir } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_started" } }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "request_user_input",
+          call_id: "call_ask_codex_1",
+          arguments: JSON.stringify({ questions: [{ title: "确认是否继续发布？" }] }),
+        },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    path.join(codexDir, `rollout-2026-12-16-${codexAbortSid}.jsonl`),
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: codexAbortSid, cwd: repoDir } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_started" } }),
+      JSON.stringify({ type: "response_item", payload: { type: "reasoning", summary: [{ text: "thinking" }] } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "turn_aborted", reason: "interrupted" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    path.join(codexDir, `rollout-2026-12-16-${codexRunSid}.jsonl`),
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: codexRunSid, cwd: repoDir } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "Old turn done" } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_started" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const codexScanned = scanCodexSessions(home);
+  const cxWait = codexScanned.find((s) => s.sessionId === codexWaitSid);
+  const cxAbort = codexScanned.find((s) => s.sessionId === codexAbortSid);
+  const cxRun = codexScanned.find((s) => s.sessionId === codexRunSid);
+  assert.equal(cxWait?.status, "waiting");
+  assert.equal(cxWait?.pendingQuestion?.engine, "codex");
+  assert.equal(cxWait?.pendingQuestion?.questions?.[0]?.question, "确认是否继续发布？");
+  assert.equal(cxAbort?.status, "ready");
+  assert.equal(cxAbort?._logTerminalDone, true);
+  assert.equal(cxRun?.status, "running");
+
+  // 5. WorkBuddy/CodeBuddy: JSONL AskUserQuestion -> waiting, open function_call + heartbeat -> running, completed message -> ready
+  const cbProjDir = path.join(home, ".codebuddy", "projects", "demo-proj");
+  const cbSessDir = path.join(home, ".codebuddy", "sessions");
+  await mkdir(cbProjDir, { recursive: true });
+  await mkdir(cbSessDir, { recursive: true });
+  const wbWaitSid = "wb-wait-1";
+  const wbRunSid = "wb-run-1";
+  const wbDoneSid = "wb-done-1";
+  await writeFile(
+    path.join(cbProjDir, `${wbWaitSid}.jsonl`),
+    [
+      JSON.stringify({ type: "message", role: "user", cwd: repoDir, content: "帮我检查部署" }),
+      JSON.stringify({
+        type: "function_call",
+        callId: "cb_ask_1",
+        name: "AskUserQuestion",
+        arguments: JSON.stringify({ questions: [{ question: "选择目标环境", options: ["Staging", "Prod"] }] }),
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const wbRunFile = path.join(cbProjDir, `${wbRunSid}.jsonl`);
+  await writeFile(
+    wbRunFile,
+    [
+      JSON.stringify({ type: "message", role: "user", cwd: repoDir, content: "跑全量构建" }),
+      JSON.stringify({ type: "function_call", callId: "cb_bash_1", name: "Bash", arguments: "{\"command\":\"npm test\"}" }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await utimes(wbRunFile, fiveMinAgo, fiveMinAgo);
+  await writeFile(
+    path.join(cbSessDir, `${process.pid}.json`),
+    JSON.stringify({ pid: process.pid, sessionId: wbRunSid, lastHeartbeat: nowMs, kind: "interactive" }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(cbProjDir, `${wbDoneSid}.jsonl`),
+    [
+      JSON.stringify({ type: "message", role: "user", cwd: repoDir, content: "总结改动" }),
+      JSON.stringify({ type: "message", role: "assistant", status: "completed", content: "已完成总结。" }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const wbScanned = scanWorkBuddySessions(home);
+  const wbW = wbScanned.find((s) => s.sessionId === wbWaitSid);
+  const wbR = wbScanned.find((s) => s.sessionId === wbRunSid);
+  const wbD = wbScanned.find((s) => s.sessionId === wbDoneSid);
+  assert.equal(wbW?.status, "waiting");
+  assert.equal(wbW?.pendingQuestion?.engine, "workbuddy");
+  assert.equal(wbW?.pendingQuestion?.questions?.[0]?.question, "选择目标环境");
+  assert.equal(wbR?.status, "running");
+  assert.equal(wbD?.status, "ready");
+
+  // 6. Status totals (statusCounts, engineStatusCounts, projectGroups) agree between paginateSessionsIndex & uiDb.querySessions
+  const allCombined = [...agScanned, ...codexScanned, ...wbScanned];
+  const projects = [{ name: "repo-status", path: repoDir, inAllowedRoots: true }];
+  const memPaged = paginateSessionsIndex(allCombined, projects, { view: "projects", nowMs });
+  assert.equal(memPaged.stats.statusCounts.running, 3); // agQuiet + codexRun + wbRun
+  assert.equal(memPaged.stats.statusCounts.waiting, 2); // codexWait + wbWait
+  assert.equal(memPaged.stats.statusCounts.active, 5);
+  assert.equal(memPaged.stats.statusCounts.ready, 2); // codexAbort + wbDone
+  assert.equal(memPaged.stats.statusCounts.all, 7);
+  assert.equal(memPaged.stats.engineStatusCounts.antigravity.running, 1);
+  assert.equal(memPaged.stats.engineStatusCounts.codex.waiting, 1);
+  assert.equal(memPaged.stats.engineStatusCounts.codex.running, 1);
+  assert.equal(memPaged.stats.engineStatusCounts.codex.ready, 1);
+  assert.equal(memPaged.stats.engineStatusCounts.workbuddy.waiting, 1);
+  assert.equal(memPaged.stats.engineStatusCounts.workbuddy.running, 1);
+  assert.equal(memPaged.stats.engineStatusCounts.workbuddy.ready, 1);
+
+  const memWaitingOnly = paginateSessionsIndex(allCombined, projects, { view: "projects", statusFilter: "waiting", nowMs });
+  assert.equal(memWaitingOnly.sessions.length, 2);
+  assert.equal(memWaitingOnly.stats.statusCounts.all, 7, "statusCounts keeps full scope breakdown when statusFilter is active");
+
+  const db = openUiDb(path.join(home, "ui-status.sqlite"));
+  t.after(() => db?.close());
+  db.upsertSessions(memPaged.sessions.map((s) => ({ ...s, projectKey: memPaged.stats.projectGroups[0].key, projectName: "repo-status", projectPath: repoDir })));
+  const dbPaged = db.querySessions(projects, { view: "projects", nowMs });
+  assert.deepEqual(dbPaged.stats.statusCounts, memPaged.stats.statusCounts);
+  assert.deepEqual(dbPaged.stats.engineStatusCounts, memPaged.stats.engineStatusCounts);
+  assert.equal(dbPaged.stats.projectGroups[0].runningCount, 3);
+  assert.equal(dbPaged.stats.projectGroups[0].waitingCount, 2);
+  assert.equal(dbPaged.stats.projectGroups[0].activeCount, 5);
+  assert.equal(dbPaged.stats.projectGroups[0].readyCount, 2);
+  // Waiting sessions sort ahead of running sessions
+  assert.equal(dbPaged.sessions[0].status, "waiting");
+
+  // 7. Full controller ensureFreshLiveStatuses syncs batch live Antigravity RUNNING/WAITING/IDLE into uiDb BEFORE querySessions
+  const ctlHome = await makeTempDir(t, "lmcp-ctl-live-");
+  const ctlRepo = path.join(ctlHome, "ctl-repo");
+  await mkdir(path.join(ctlRepo, ".git"), { recursive: true });
+  const liveRunSid = "aaaaaaaa-0000-4000-8000-000000000001";
+  const liveWaitSid = "aaaaaaaa-0000-4000-8000-000000000002";
+  const liveIdleSid = "aaaaaaaa-0000-4000-8000-000000000003";
+  for (const [sid, line] of [
+    [liveRunSid, { source: "MODEL", type: "GENERIC", status: "DONE", content: "quiet long step" }],
+    [liveWaitSid, { source: "MODEL", type: "GENERIC", status: "DONE", content: "waiting approval" }],
+    [liveIdleSid, { source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "just stopped" }],
+  ]) {
+    const lp = path.join(ctlHome, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs", "transcript.jsonl");
+    await mkdir(path.dirname(lp), { recursive: true });
+    await writeFile(
+      lp,
+      [JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: `Prompt ${sid.slice(-1)}` }), JSON.stringify(line)].join("\n") + "\n",
+      "utf8"
+    );
+    if (sid !== liveIdleSid) {
+      await utimes(lp, fiveMinAgo, fiveMinAgo);
+    }
+  }
+  const ctlCfg = createRuntimeConfig({
+    cwd: ctlRepo,
+    env: { SECRET_KEY: "test-secret", LOCALMCP_ALLOWED_ROOTS: ctlRepo, LOCALMCP_INLINE_SNAPSHOT_SYNC: "1" },
+  });
+  const fakeAgProvider = {
+    name: "antigravity",
+    probe: () => ({ engine: "antigravity", available: true, running: true, desktopRunning: true, supportsPush: true, foregroundPush: true }),
+    getAllLiveStatuses: async () => ({
+      fetchedAt: Date.now() + 5_000,
+      bySessionId: new Map([
+        [liveRunSid, { sessionId: liveRunSid, running: true, waiting: false, idle: false, runStatus: "CASCADE_RUN_STATUS_RUNNING" }],
+        [
+          liveWaitSid,
+          {
+            sessionId: liveWaitSid,
+            running: false,
+            waiting: true,
+            idle: false,
+            runStatus: "CASCADE_RUN_STATUS_RUNNING",
+            pendingQuestion: {
+              engine: "antigravity",
+              requestId: "req-q-1",
+              questions: [{ question: "Proceed with rollout?", options: [{ id: "y", label: "Yes" }] }],
+            },
+          },
+        ],
+        [liveIdleSid, { sessionId: liveIdleSid, running: false, waiting: false, idle: true, runStatus: "CASCADE_RUN_STATUS_IDLE" }],
+      ]),
+    }),
+  };
+  const ctlHub = createAgentHub({
+    baseDir: path.join(ctlHome, "hub"),
+    defaultCwd: ctlRepo,
+    homeDir: ctlHome,
+    providers: new Map([["antigravity", fakeAgProvider]]),
+  });
+  const ctlDb = openUiDb(path.join(ctlHome, "ui.sqlite"));
+  const ctl = sessionsEntry.createSessionController({
+    config: ctlCfg,
+    agentHub: ctlHub,
+    homeDir: ctlHome,
+    uiDb: ctlDb,
+    enableTurnIndexer: false,
+  });
+  t.after(async () => {
+    ctl.close?.();
+    ctlDb?.close();
+    await ctlHub.close?.();
+  });
+  await ctl.ensureFreshLiveStatuses({ maxWaitMs: 500, force: true });
+  const listed = ctl.listSessions({ view: "legacy" });
+  const sRun = listed.sessions.find((s) => s.sessionId === liveRunSid);
+  const sWait = listed.sessions.find((s) => s.sessionId === liveWaitSid);
+  const sIdle = listed.sessions.find((s) => s.sessionId === liveIdleSid);
+  assert.equal(sRun?.status, "running");
+  assert.equal(sWait?.status, "waiting");
+  assert.equal(sWait?.pendingQuestion?.questions?.[0]?.question, "Proceed with rollout?");
+  assert.equal(sIdle?.status, "ready", "live IDLE must downgrade stale disk running to ready");
+  assert.equal(listed.stats.statusCounts.running, 1);
+  assert.equal(listed.stats.statusCounts.waiting, 1);
+  assert.equal(listed.stats.statusCounts.ready, 1);
+  assert.equal(listed.stats.statusCounts.active, 2);
+  const activeOnly = ctl.listSessions({ view: "legacy", runningOnly: true });
+  assert.equal(activeOnly.sessions.length, 2, "runningOnly must include both running and waiting sessions");
 });

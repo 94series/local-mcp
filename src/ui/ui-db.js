@@ -628,7 +628,12 @@ export function openUiDb(dbPath) {
       turns_parser_ver = @turns_parser_ver,
       title = CASE WHEN @title != '' THEN @title ELSE title END,
       preview = CASE WHEN @preview != '' THEN @preview ELSE preview END,
-      status = CASE WHEN @status != '' THEN @status ELSE status END,
+      status = CASE
+        WHEN @status IN ('running', 'waiting') THEN @status
+        WHEN status IN ('running', 'waiting') THEN status
+        WHEN @status != '' THEN @status
+        ELSE status
+      END,
       usage_json = CASE WHEN @usage_json != '' THEN @usage_json ELSE usage_json END,
       indexed_at = @indexed_at
     WHERE id = @id
@@ -651,7 +656,8 @@ export function openUiDb(dbPath) {
     const clean = {
       canReply: Boolean(s.canReply),
       canStop: Boolean(s.canStop),
-      ...(s.pendingQuestion ? { pendingQuestion: s.pendingQuestion } : {}),
+      ...(s.status === "waiting" && s.pendingQuestion ? { pendingQuestion: s.pendingQuestion } : {}),
+      ...(s.status === "waiting" && s.pendingPermission ? { pendingPermission: s.pendingPermission } : {}),
       ...(s.acpSupported ? { acpSupported: true } : {}),
       ...(s.foregroundPush ? { foregroundPush: true } : {}),
       ...(s.queueSupported ? { queueSupported: true } : {}),
@@ -1446,6 +1452,7 @@ export function openUiDb(dbPath) {
       engineFilter = "",
       engineFilters = null,
       runningOnly = false,
+      statusFilter = "",
       projectFilter = "",
       projectFilters = null,
       q = "",
@@ -1467,9 +1474,24 @@ export function openUiDb(dbPath) {
       if (k && !projByKey.has(k)) projByKey.set(k, p);
     }
 
+    const cleanStatusFilter = ["running", "waiting", "ready", "error", "active"].includes(
+      String(statusFilter || "").trim().toLowerCase()
+    )
+      ? String(statusFilter || "").trim().toLowerCase()
+      : runningOnly
+      ? "active"
+      : "";
+    const statusWhereClause =
+      cleanStatusFilter === "active"
+        ? "status IN ('running', 'waiting')"
+        : cleanStatusFilter
+        ? `status = '${cleanStatusFilter}'`
+        : "1=1";
+
     const hasQuery = Boolean(String(q || "").trim());
     const subagentFilter = hasQuery ? "" : " AND COALESCE(is_subagent, 0) = 0";
-    const baseWhere = (runningOnly ? "status IN ('running', 'waiting')" : "1=1") + subagentFilter;
+    const scopeBaseWhere = "1=1" + subagentFilter;
+    const baseWhere = statusWhereClause + subagentFilter;
     const totalCountRow = db.prepare(`SELECT COUNT(*) AS cnt FROM sessions WHERE ${baseWhere}`).get();
     const totalCount = Number(totalCountRow?.cnt || 0);
 
@@ -1479,21 +1501,56 @@ export function openUiDb(dbPath) {
       if (r.engine) engineCounts[r.engine] = Number(r.cnt || 0);
     }
 
+    const engineStatusCounts = {};
+    const escRows = db
+      .prepare(`SELECT engine, status, COUNT(*) AS cnt FROM sessions WHERE ${scopeBaseWhere} GROUP BY engine, status`)
+      .all();
+    for (const r of escRows) {
+      const eng = String(r.engine || "");
+      if (!eng) continue;
+      let bucket = engineStatusCounts[eng];
+      if (!bucket) {
+        bucket = { all: 0, running: 0, waiting: 0, active: 0, ready: 0, error: 0 };
+        engineStatusCounts[eng] = bucket;
+      }
+      const st = String(r.status || "ready");
+      const n = Number(r.cnt || 0);
+      bucket.all += n;
+      if (st === "running") {
+        bucket.running += n;
+        bucket.active += n;
+      } else if (st === "waiting") {
+        bucket.waiting += n;
+        bucket.active += n;
+      } else if (st === "error") {
+        bucket.error += n;
+      } else {
+        bucket.ready += n;
+      }
+    }
+
     const enginesList = parseSessionFilterValues(engineFilters ?? engineFilter, { splitComma: true });
     const projectsList = parseSessionFilterValues(projectFilters ?? projectFilter, { splitComma: false });
 
+    const scopeParts = [scopeBaseWhere];
+    const scopeParams = [];
     const whereParts = [baseWhere];
     const params = [];
 
     if (enginesList.length > 0) {
-      whereParts.push(`engine IN (${enginesList.map(() => "?").join(", ")})`);
+      const engClause = `engine IN (${enginesList.map(() => "?").join(", ")})`;
+      whereParts.push(engClause);
       params.push(...enginesList);
+      scopeParts.push(engClause);
+      scopeParams.push(...enginesList);
     }
 
     const searchWhere = buildSearchWhere(q);
     if (searchWhere.clause) {
       whereParts.push(searchWhere.clause);
       params.push(...searchWhere.params);
+      scopeParts.push(searchWhere.clause);
+      scopeParams.push(...searchWhere.params);
     }
 
     const afterQueryWhere = whereParts.join(" AND ");
@@ -1507,7 +1564,10 @@ export function openUiDb(dbPath) {
           MAX(project_path) AS proj_path,
           COUNT(*) AS total_count,
           SUM(CASE WHEN mtime_ms >= ? THEN 1 ELSE 0 END) AS recent_count,
-          SUM(CASE WHEN status IN ('running', 'waiting') THEN 1 ELSE 0 END) AS running_count,
+          SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running_count,
+          SUM(CASE WHEN status = 'waiting' THEN 1 ELSE 0 END) AS waiting_count,
+          SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
+          SUM(CASE WHEN status NOT IN ('running', 'waiting', 'error') THEN 1 ELSE 0 END) AS ready_count,
           MAX(mtime_ms) AS last_active_ms
         FROM sessions
         WHERE ${afterQueryWhere}
@@ -1519,6 +1579,11 @@ export function openUiDb(dbPath) {
       .map((g) => {
         const isUngrouped = g.grp_key === "__ungrouped__";
         const pInfo = !isUngrouped ? projByKey.get(g.grp_key) : null;
+        const runningCount = Number(g.running_count || 0);
+        const waitingCount = Number(g.waiting_count || 0);
+        const errorCount = Number(g.error_count || 0);
+        const readyCount = Number(g.ready_count || 0);
+        const activeCount = runningCount + waitingCount;
         return {
           key: g.grp_key,
           name: isUngrouped
@@ -1530,21 +1595,28 @@ export function openUiDb(dbPath) {
           branch: pInfo?.branch || "",
           totalCount: Number(g.total_count || 0),
           recentCount: Number(g.recent_count || 0),
-          runningCount: Number(g.running_count || 0),
+          runningCount,
+          waitingCount,
+          activeCount,
+          readyCount,
+          errorCount,
           lastActiveMs: Number(g.last_active_ms || 0),
         };
       })
       .sort((a, b) => {
         if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
-        if ((a.runningCount > 0) !== (b.runningCount > 0)) return a.runningCount > 0 ? -1 : 1;
+        if ((a.activeCount > 0) !== (b.activeCount > 0)) return a.activeCount > 0 ? -1 : 1;
         if (b.lastActiveMs !== a.lastActiveMs) return b.lastActiveMs - a.lastActiveMs;
         return b.totalCount - a.totalCount;
       });
 
     const matchParts = [...whereParts];
     const matchParams = [...params];
+    const statusScopeParts = [...scopeParts];
+    const statusScopeParams = [...scopeParams];
     if (projectsList.length > 0) {
       const projOr = [];
+      const projBind = [];
       for (const rawProj of projectsList) {
         if (rawProj === "__ungrouped__") {
           projOr.push("project_key = ''");
@@ -1552,11 +1624,36 @@ export function openUiDb(dbPath) {
           const targetKey = normalizeCanonicalKey(rawProj);
           const lowerProj = rawProj.toLowerCase();
           projOr.push("(project_key = ? OR lower(cwd) = ? OR lower(project_name) = ?)");
-          matchParams.push(targetKey, lowerProj, lowerProj);
+          projBind.push(targetKey, lowerProj, lowerProj);
         }
       }
-      matchParts.push(`(${projOr.join(" OR ")})`);
+      const projClause = `(${projOr.join(" OR ")})`;
+      matchParts.push(projClause);
+      matchParams.push(...projBind);
+      statusScopeParts.push(projClause);
+      statusScopeParams.push(...projBind);
     }
+    const statusCounts = { all: 0, running: 0, waiting: 0, active: 0, ready: 0, error: 0 };
+    const scRows = db
+      .prepare(`SELECT status, COUNT(*) AS cnt FROM sessions WHERE ${statusScopeParts.join(" AND ")} GROUP BY status`)
+      .all(...statusScopeParams);
+    for (const r of scRows) {
+      const st = String(r.status || "ready");
+      const n = Number(r.cnt || 0);
+      statusCounts.all += n;
+      if (st === "running") {
+        statusCounts.running += n;
+        statusCounts.active += n;
+      } else if (st === "waiting") {
+        statusCounts.waiting += n;
+        statusCounts.active += n;
+      } else if (st === "error") {
+        statusCounts.error += n;
+      } else {
+        statusCounts.ready += n;
+      }
+    }
+
     const matchingWhere = matchParts.join(" AND ");
     const totalMatching = Number(
       db.prepare(`SELECT COUNT(*) AS cnt FROM sessions WHERE ${matchingWhere}`).get(...matchParams)?.cnt || 0
@@ -1570,7 +1667,7 @@ export function openUiDb(dbPath) {
     let hasMore = false;
 
     const orderExpr =
-      "CASE WHEN status = 'running' THEN 0 ELSE 1 END ASC, mtime_ms DESC, id ASC";
+      "CASE WHEN status = 'waiting' THEN 0 WHEN status = 'running' THEN 1 ELSE 2 END ASC, mtime_ms DESC, id ASC";
 
     const pinnedMap = normalizePinnedQueryMap(pinnedSessions);
     const allPinnedIds = Array.from(pinnedMap.entries())
@@ -1705,6 +1802,8 @@ export function openUiDb(dbPath) {
         totalCount,
         filteredTotal: totalMatching,
         engineCounts,
+        statusCounts,
+        engineStatusCounts,
         projectGroups,
         recentDays: Math.max(1, Number(recentDays) || 7),
         perProject: Math.max(1, Number(perProject) || 5),
