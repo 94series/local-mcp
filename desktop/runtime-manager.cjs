@@ -760,6 +760,8 @@ class RuntimeManager extends EventEmitter {
         : this.enableMacPrestage || this.enableWinPrestage || typeof options.prestageAppDeltaFn === "function";
     this.probeAppManifestFn =
       typeof options.probeAppManifestFn === "function" ? options.probeAppManifestFn : null;
+    this.verifyingTimeoutMs = Math.max(50, Number(options.verifyingTimeoutMs) || 180_000);
+    this._verifyingStartedAt = 0;
     this.sessionJustUpdatedReceipt = null;
     this.appVersion = this.readCurrentVersion();
     this.updateInfo = {
@@ -1938,7 +1940,54 @@ class RuntimeManager extends EventEmitter {
     return false;
   }
 
+  recoverStuckVerifyingIfExpired() {
+    if (!this.updateInfo?.verifying) return false;
+    const startedAt = Number(this._verifyingStartedAt || 0);
+    if (!startedAt) {
+      this._verifyingStartedAt = Date.now();
+      return false;
+    }
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < this.verifyingTimeoutMs) return false;
+    const ctrl = this._downloadAbortController;
+    this._downloadSessionId = 0;
+    this._downloadInFlight = null;
+    this._downloadAbortController = null;
+    this._downloadSettledPromise = null;
+    this._verifyingStartedAt = 0;
+    if (ctrl && !ctrl.signal.aborted) {
+      try {
+        ctrl.abort(new Error("UPDATE_VERIFY_STUCK_TIMEOUT"));
+      } catch {}
+    }
+    safeRemoveDirSync(this.macUpdateStageDir);
+    if (this.updateInfo?.latestVersion) {
+      safeRemoveDirSync(this.resolveAppDeltaStageDir(this.updateInfo.latestVersion));
+    }
+    this.updateInfo = {
+      ...this.updateInfo,
+      readyToApply: false,
+      readySinceAt: "",
+      stagedAppBundlePath: "",
+      stagedWinDirPath: "",
+      stagedExePath: "",
+      stagedAppDirPath: "",
+      downloading: false,
+      retrying: false,
+      verifying: false,
+      error: "更新校验与预检超时，已自动重置状态",
+    };
+    this.saveCachedUpdateState();
+    this.emitState();
+    this.writeAppLog(
+      "warn",
+      `Recovered stuck update verifying state after ${Math.round(elapsedMs / 1000)}s (target=${this.updateInfo.latestVersion || "unknown"})`
+    );
+    return true;
+  }
+
   isDownloadActive() {
+    this.recoverStuckVerifyingIfExpired();
     return Boolean(
       this._downloadInFlight ||
         this._downloadSessionId > 0 ||
@@ -1961,6 +2010,7 @@ class RuntimeManager extends EventEmitter {
     this._downloadSessionId = 0;
     this._downloadInFlight = null;
     this._downloadAbortController = null;
+    this._verifyingStartedAt = 0;
     if (ctrl && !ctrl.signal.aborted) {
       try {
         ctrl.abort(new Error("UPDATE_DOWNLOAD_CANCELLED"));
@@ -1986,6 +2036,9 @@ class RuntimeManager extends EventEmitter {
       error: "",
     };
     safeRemoveDirSync(this.macUpdateStageDir);
+    if (this.updateInfo?.latestVersion) {
+      safeRemoveDirSync(this.resolveAppDeltaStageDir(this.updateInfo.latestVersion));
+    }
     this.saveCachedUpdateState();
     this.emitState();
     this.writeAppLog("info", "Update download cancelled by user (.part retained for resume)");
@@ -2828,6 +2881,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   downloadAndPrepareUpdate({ force = false, forceFull = false } = {}) {
+    this.recoverStuckVerifyingIfExpired();
     if (this._downloadInFlight) {
       return this._downloadInFlight;
     }
@@ -2858,6 +2912,7 @@ class RuntimeManager extends EventEmitter {
     }).finally(() => {
       if (this._downloadSessionId === sessionId) {
         this._downloadSessionId = 0;
+        this._verifyingStartedAt = 0;
       }
       if (this._downloadInFlight === run) {
         this._downloadInFlight = null;
@@ -2890,8 +2945,52 @@ class RuntimeManager extends EventEmitter {
 
     const updateSessionInfo = (patch) => {
       if (!isSessionActive()) return false;
+      if (patch && Object.prototype.hasOwnProperty.call(patch, "verifying")) {
+        this._verifyingStartedAt = patch.verifying ? Date.now() : 0;
+      }
       this.updateInfo = { ...this.updateInfo, ...patch };
       return true;
+    };
+
+    const runWithVerifyingWatchdog = async (workFn) => {
+      const verifyCtrl = new AbortController();
+      let timedOut = false;
+      const onParentAbort = () => {
+        if (!verifyCtrl.signal.aborted) {
+          try {
+            verifyCtrl.abort(sessionAbortCtrl.signal.reason || new Error("UPDATE_DOWNLOAD_CANCELLED"));
+          } catch {}
+        }
+      };
+      if (sessionAbortCtrl.signal.aborted) {
+        onParentAbort();
+      } else {
+        sessionAbortCtrl.signal.addEventListener("abort", onParentAbort, { once: true });
+      }
+      let timer = null;
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          if (!verifyCtrl.signal.aborted) {
+            try {
+              verifyCtrl.abort(new Error("UPDATE_VERIFY_TIMEOUT"));
+            } catch {}
+          }
+          reject(new Error(`更新校验与预检超时 (${Math.round(this.verifyingTimeoutMs / 1000)}s)，已自动重置状态`));
+        }, this.verifyingTimeoutMs);
+        timer.unref?.();
+      });
+      try {
+        return await Promise.race([Promise.resolve().then(() => workFn(verifyCtrl)), timeoutPromise]);
+      } catch (err) {
+        if (timedOut) {
+          throw new Error(`更新校验与预检超时 (${Math.round(this.verifyingTimeoutMs / 1000)}s)，已自动重置状态`);
+        }
+        throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
+        sessionAbortCtrl.signal.removeEventListener("abort", onParentAbort);
+      }
     };
 
     const sleepAbortable = (ms) =>
@@ -3019,37 +3118,39 @@ class RuntimeManager extends EventEmitter {
             return { ok: false, cancelled: true };
           }
           this.emitState();
-          const expectedSha = await this.resolveExpectedSha256(
-            baseName,
-            this.updateInfo,
-            sessionAbortCtrl.signal
-          );
-          if (!isSessionActive()) {
-            return { ok: false, cancelled: true };
-          }
-          const actualSha = await this.computeFileSha256(destPath);
-          if (!isSessionActive()) {
-            return { ok: false, cancelled: true };
-          }
-          if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
-            fs.rmSync(destPath, { force: true });
-            fs.rmSync(verifiedPath, { force: true });
-            fs.rmSync(partPath, { force: true });
-            fs.rmSync(metaPath, { force: true });
-            if (updateSessionInfo({ verifying: false })) {
-              this.emitState();
+          const reusedResult = await runWithVerifyingWatchdog(async (verifyCtrl) => {
+            const expectedSha = await this.resolveExpectedSha256(
+              baseName,
+              this.updateInfo,
+              verifyCtrl.signal
+            );
+            if (!isSessionActive()) {
+              return { ok: false, cancelled: true };
             }
-            throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝复用未校验安装包");
-          }
-          if (actualSha !== expectedSha) {
-            fs.rmSync(destPath, { force: true });
-            fs.rmSync(verifiedPath, { force: true });
-            fs.rmSync(partPath, { force: true });
-            fs.rmSync(metaPath, { force: true });
-            if (updateSessionInfo({ verifying: false })) {
-              this.emitState();
+            const actualSha = await this.computeFileSha256(destPath);
+            if (!isSessionActive()) {
+              return { ok: false, cancelled: true };
             }
-          } else {
+            if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
+              fs.rmSync(destPath, { force: true });
+              fs.rmSync(verifiedPath, { force: true });
+              fs.rmSync(partPath, { force: true });
+              fs.rmSync(metaPath, { force: true });
+              if (updateSessionInfo({ verifying: false })) {
+                this.emitState();
+              }
+              throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝复用未校验安装包");
+            }
+            if (actualSha !== expectedSha) {
+              fs.rmSync(destPath, { force: true });
+              fs.rmSync(verifiedPath, { force: true });
+              fs.rmSync(partPath, { force: true });
+              fs.rmSync(metaPath, { force: true });
+              if (updateSessionInfo({ verifying: false })) {
+                this.emitState();
+              }
+              return null;
+            }
             fs.rmSync(partPath, { force: true });
             fs.rmSync(metaPath, { force: true });
             return await this._finalizePreparedArchive({
@@ -3063,10 +3164,13 @@ class RuntimeManager extends EventEmitter {
               actualSha,
               knownTotal,
               reused: true,
-              sessionAbortCtrl,
+              sessionAbortCtrl: verifyCtrl,
               isSessionActive,
               updateSessionInfo,
             });
+          });
+          if (reusedResult) {
+            return reusedResult;
           }
         }
       }
@@ -3514,49 +3618,54 @@ class RuntimeManager extends EventEmitter {
       }
       this.emitState();
 
-      const actualSha = await this.computeFileSha256(destPath);
-      if (!isSessionActive()) {
-        return { ok: false, cancelled: true };
-      }
-      const expectedSha = await this.resolveExpectedSha256(
-        baseName,
-        this.updateInfo,
-        sessionAbortCtrl.signal
-      );
-      if (!isSessionActive()) {
-        return { ok: false, cancelled: true };
-      }
-      if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
-        fs.rmSync(destPath, { force: true });
-        fs.rmSync(verifiedPath, { force: true });
-        throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝应用未校验安装包");
-      }
-      if (actualSha !== expectedSha) {
-        fs.rmSync(destPath, { force: true });
-        fs.rmSync(verifiedPath, { force: true });
-        throw new Error(
-          `安装包 SHA-256 校验失败 (expected ${expectedSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...)`
+      return await runWithVerifyingWatchdog(async (verifyCtrl) => {
+        const actualSha = await this.computeFileSha256(destPath);
+        if (!isSessionActive()) {
+          return { ok: false, cancelled: true };
+        }
+        const expectedSha = await this.resolveExpectedSha256(
+          baseName,
+          this.updateInfo,
+          verifyCtrl.signal
         );
-      }
+        if (!isSessionActive()) {
+          return { ok: false, cancelled: true };
+        }
+        if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
+          fs.rmSync(destPath, { force: true });
+          fs.rmSync(verifiedPath, { force: true });
+          throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝应用未校验安装包");
+        }
+        if (actualSha !== expectedSha) {
+          fs.rmSync(destPath, { force: true });
+          fs.rmSync(verifiedPath, { force: true });
+          throw new Error(
+            `安装包 SHA-256 校验失败 (expected ${expectedSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...)`
+          );
+        }
 
-      return await this._finalizePreparedArchive({
-        useHotDelta,
-        activeUpdateMode,
-        ext,
-        destPath,
-        verifiedPath,
-        rawUrl,
-        bytes: finalSize,
-        actualSha,
-        knownTotal: finalSize,
-        attempts: attemptsUsed,
-        sessionAbortCtrl,
-        isSessionActive,
-        updateSessionInfo,
+        return await this._finalizePreparedArchive({
+          useHotDelta,
+          activeUpdateMode,
+          ext,
+          destPath,
+          verifiedPath,
+          rawUrl,
+          bytes: finalSize,
+          actualSha,
+          knownTotal: finalSize,
+          attempts: attemptsUsed,
+          sessionAbortCtrl: verifyCtrl,
+          isSessionActive,
+          updateSessionInfo,
+        });
       });
     } catch (err) {
       if (!isSessionActive()) {
         safeRemoveDirSync(this.macUpdateStageDir);
+        if (this.updateInfo?.latestVersion) {
+          safeRemoveDirSync(this.resolveAppDeltaStageDir(this.updateInfo.latestVersion));
+        }
         return { ok: false, cancelled: true };
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -3565,6 +3674,9 @@ class RuntimeManager extends EventEmitter {
         fs.rmSync(verifiedPath, { force: true });
       }
       safeRemoveDirSync(this.macUpdateStageDir);
+      if (this.updateInfo?.latestVersion) {
+        safeRemoveDirSync(this.resolveAppDeltaStageDir(this.updateInfo.latestVersion));
+      }
       if (
         updateSessionInfo({
           readyToApply: false,

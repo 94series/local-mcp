@@ -3592,3 +3592,187 @@ test("ensureAppDeltaPrestaged prefers bundled Electron process.execPath over hos
     await devMgr.dispose();
   }
 });
+
+test("verifyStagedAppDirSmoke syntax-checks src/server.js without executing top-level server handles and enforces execFile timeouts", async t => {
+  const stageDir = await temporary(t);
+  await mkdir(path.join(stageDir, "desktop"), { recursive: true });
+  await mkdir(path.join(stageDir, "src", "core"), { recursive: true });
+  await writeFile(path.join(stageDir, "package.json"), JSON.stringify({ name: "local-mcp", version: "0.2.11", type: "module" }));
+  await writeFile(path.join(stageDir, "desktop", "main.cjs"), "module.exports = { ok: true };\n");
+  await writeFile(path.join(stageDir, "desktop", "hot-updater.cjs"), "module.exports = { ok: true };\n");
+  await writeFile(path.join(stageDir, "desktop", "runtime-manager.cjs"), "module.exports = { ok: true };\n");
+  await writeFile(path.join(stageDir, "src", "core", "update-state.cjs"), "module.exports = { ok: true };\n");
+  // Simulate production src/server.js: importing it would keep an active interval alive forever and write a sentinel file.
+  const sentinelPath = path.join(stageDir, "server-should-not-execute.flag");
+  await writeFile(
+    path.join(stageDir, "src", "server.js"),
+    `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(sentinelPath)}, "executed");\nsetInterval(() => {}, 60000);\n`
+  );
+
+  const recordedCalls = [];
+  const wrappedExecFile = async (bin, args, opts) => {
+    recordedCalls.push({ bin, args, timeout: opts?.timeout });
+    return await new Promise((resolve, reject) => {
+      execFile(bin, args, opts, (err, stdout, stderr) => {
+        if (err) reject(err);
+        else resolve({ stdout, stderr });
+      });
+    });
+  };
+
+  const t0 = Date.now();
+  await hotUpdater.verifyStagedAppDirSmoke(stageDir, {
+    nodeBinary: process.execPath,
+    timeoutMs: 8000,
+    execFileFn: wrappedExecFile,
+  });
+  const elapsedMs = Date.now() - t0;
+  assert.ok(elapsedMs < 8000, `verifyStagedAppDirSmoke should finish quickly, took ${elapsedMs}ms`);
+  assert.equal(existsSync(sentinelPath), false, "verifyStagedAppDirSmoke must never execute src/server.js");
+  assert.ok(recordedCalls.length >= 5, "should syntax-check all 4 entry files + CJS smoke require");
+  for (const call of recordedCalls) {
+    assert.equal(call.timeout, 8000, "every smoke execFile call must receive explicit timeout");
+  }
+  assert.ok(
+    recordedCalls.some((c) => c.args[0] === "--check" && String(c.args[1] || "").endsWith(path.join("src", "server.js"))),
+    "src/server.js must be validated with --check"
+  );
+
+  // Broken ESM syntax in src/server.js must still be caught and rejected
+  await writeFile(path.join(stageDir, "src", "server.js"), "import { broken from 'node:fs';\n");
+  await assert.rejects(
+    () =>
+      hotUpdater.verifyStagedAppDirSmoke(stageDir, {
+        nodeBinary: process.execPath,
+        timeoutMs: 8000,
+      }),
+    /SyntaxError|Command failed/i
+  );
+});
+
+test("RuntimeManager verifying watchdog aborts hung prestage, clears verifying state, and unblocks subsequent updates", async t => {
+  const dir = await temporary(t);
+  const zipBuf = buildRawTestZipBuffer([
+    { name: "package.json", content: JSON.stringify({ name: "local-mcp", version: "0.2.11" }) },
+    { name: "desktop/main.cjs", content: "module.exports = {};\n" },
+    { name: "src/server.js", content: "export {};\n" },
+  ]);
+  const zipSha = createHash("sha256").update(zipBuf).digest("hex");
+  const deltaName = "LocalMCP-9.9.8-app.zip";
+  const runtimeAbi = "abi-e45-test-verify";
+
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.9.8",
+          channel: "preview",
+          downloads: {
+            winPortableZip: `${srvOrigin}/${deltaName}`,
+            macZip: `${srvOrigin}/${deltaName}`,
+          },
+          appDeltaUrl: `${srvOrigin}/${deltaName}`,
+          appManifestUrl: `${srvOrigin}/LocalMCP-app-manifest.json`,
+          sha256Map: { [deltaName]: zipSha },
+        })
+      );
+      return;
+    }
+    if (req.url === "/LocalMCP-app-manifest.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          schemaVersion: 1,
+          version: "9.9.8",
+          runtimeAbi,
+          assetName: deltaName,
+          sha256: zipSha,
+          size: zipBuf.length,
+        })
+      );
+      return;
+    }
+    if (req.url === `/${deltaName}`) {
+      res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": String(zipBuf.length) });
+      res.end(zipBuf);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const srvOrigin = `http://127.0.0.1:${srv.address().port}`;
+  t.after(() => srv.close());
+
+  let prestageCalls = 0;
+  let abortedFirstPrestage = false;
+  const mgr = new RuntimeManager(root, {
+    dataDir: path.join(dir, "rt-verify-wd"),
+    isBundled: true,
+    mode: "installed",
+    winInstallDir: path.join(dir, "install-root"),
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+    enableAppDeltaPrestage: true,
+    verifyingTimeoutMs: 250,
+    prestageAppDeltaFn: async ({ stageDir, signal }) => {
+      prestageCalls += 1;
+      if (prestageCalls === 1) {
+        // Simulate hung smoke check that ignores completion until aborted by verifying watchdog
+        return await new Promise((_, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              abortedFirstPrestage = true;
+              reject(new Error("aborted_by_watchdog"));
+            },
+            { once: true }
+          );
+        });
+      }
+      await mkdir(path.join(stageDir, "desktop"), { recursive: true });
+      await mkdir(path.join(stageDir, "src"), { recursive: true });
+      await writeFile(path.join(stageDir, "package.json"), JSON.stringify({ version: "9.9.8" }));
+      await writeFile(path.join(stageDir, "desktop", "main.cjs"), "// ok");
+      await writeFile(path.join(stageDir, "src", "server.js"), "// ok");
+      return { ok: true, stageDir, stagedAppDir: stageDir };
+    },
+  });
+  mgr.runtimeAbi = runtimeAbi;
+  mgr.appVersion = "9.9.7";
+
+  try {
+    mgr.updateInfo = {
+      ...mgr.updateInfo,
+      hasUpdate: true,
+      latestVersion: "9.9.8",
+      updateMode: "hot",
+      downloadUrl: `${srvOrigin}/${deltaName}`,
+      appDeltaUrl: `${srvOrigin}/${deltaName}`,
+      appDeltaSha256: zipSha,
+      expectedBytes: zipBuf.length,
+      sha256Map: { [deltaName]: zipSha },
+    };
+
+    await assert.rejects(() => mgr.downloadAndPrepareUpdate({ force: true }), /超时/);
+    assert.equal(abortedFirstPrestage, true, "hung prestage signal must be aborted on verifying timeout");
+    assert.equal(mgr.updateInfo.verifying, false, "verifying flag must reset to false after timeout");
+    assert.equal(mgr.updateInfo.downloading, false, "downloading flag must reset to false after timeout");
+    assert.equal(mgr.isDownloadActive(), false, "isDownloadActive must return false after verifying timeout");
+
+    // Subsequent retry must succeed cleanly without getting stuck
+    const retryRes = await mgr.downloadAndPrepareUpdate({ force: true });
+    assert.equal(retryRes.ok, true);
+    assert.equal(mgr.updateInfo.readyToApply, true);
+    assert.equal(mgr.updateInfo.verifying, false);
+
+    // Belt-and-suspenders: stale stuck verifying state recovers automatically in isDownloadActive()
+    mgr.updateInfo = { ...mgr.updateInfo, verifying: true, readyToApply: false };
+    mgr._verifyingStartedAt = Date.now() - 10_000;
+    assert.equal(mgr.isDownloadActive(), false);
+    assert.equal(mgr.updateInfo.verifying, false);
+  } finally {
+    await mgr.dispose();
+  }
+});

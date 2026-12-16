@@ -3037,14 +3037,21 @@ async function findFileUnderStage(stageDir, targetRelSegments, maxDepth = 3) {
   return null;
 }
 
-async function extractWinZipWithTarOrPs(zipPath, stageDir, { signal = null, execFileFn = execFileAsync } = {}) {
+async function extractWinZipWithTarOrPs(
+  zipPath,
+  stageDir,
+  { signal = null, execFileFn = execFileAsync, timeoutMs = 120_000 } = {}
+) {
+  const extractTimeoutMs = Math.max(1000, Number(timeoutMs) || 120_000);
   await inspectZipEntriesSafe(zipPath, stageDir);
   safeRemoveDirSync(stageDir);
   await fs.promises.mkdir(stageDir, { recursive: true });
+  const signalOpt = signal ? { signal } : {};
   let tarOk = false;
   try {
     await execFileFn("tar.exe", ["-xf", zipPath, "-C", stageDir], {
-      signal,
+      ...signalOpt,
+      timeout: extractTimeoutMs,
       windowsHide: true,
       maxBuffer: 8 * 1024 * 1024,
     });
@@ -3061,7 +3068,8 @@ async function extractWinZipWithTarOrPs(zipPath, stageDir, { signal = null, exec
       "powershell.exe",
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", psCmd],
       {
-        signal,
+        ...signalOpt,
+        timeout: extractTimeoutMs,
         windowsHide: true,
         env: { ...process.env, __MCP_ZIP: zipPath, __MCP_STAGE: stageDir },
         maxBuffer: 8 * 1024 * 1024,
@@ -3125,7 +3133,11 @@ async function prestageWinZipUpdate({
 /**
  * Verify staged App-Layer delta directory syntax & core module loadability before swap cutover.
  */
-async function verifyStagedAppDirSmoke(appDir, { nodeBinary = process.execPath, signal = null, execFileFn = execFileAsync } = {}) {
+async function verifyStagedAppDirSmoke(
+  appDir,
+  { nodeBinary = process.execPath, signal = null, execFileFn = execFileAsync, timeoutMs = 20_000 } = {}
+) {
+  const smokeTimeoutMs = Math.max(1000, Number(timeoutMs) || 20_000);
   for (const rel of [
     "package.json",
     "desktop/main.cjs",
@@ -3141,21 +3153,31 @@ async function verifyStagedAppDirSmoke(appDir, { nodeBinary = process.execPath, 
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
   delete env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
   delete env.LOCAL_MCP_BUNDLED_APP_DIR;
-  await execFileFn(
-    nodeBinary || process.execPath,
-    [
-      "--check",
-      path.join(appDir, "desktop", "main.cjs"),
-    ],
-    { cwd: appDir, env, signal, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
-  );
+  const execOpts = {
+    cwd: appDir,
+    env,
+    ...(signal ? { signal } : {}),
+    timeout: smokeTimeoutMs,
+    windowsHide: true,
+    maxBuffer: 4 * 1024 * 1024,
+  };
+  for (const checkRel of [
+    ["desktop", "main.cjs"],
+    ["desktop", "hot-updater.cjs"],
+    ["desktop", "runtime-manager.cjs"],
+    ["src", "server.js"],
+  ]) {
+    await execFileFn(nodeBinary || process.execPath, ["--check", path.join(appDir, ...checkRel)], execOpts);
+  }
+  // Never import('./src/server.js') here: server.js has top-level server/P2P bootstrap that keeps
+  // the event loop open indefinitely. Verify pure side-effect-free CJS modules and exit cleanly.
   await execFileFn(
     nodeBinary || process.execPath,
     [
       "-e",
-      "require('./src/core/update-state.cjs');require('./desktop/hot-updater.cjs');import('./src/server.js').catch(()=>{});",
+      "require('./src/core/update-state.cjs');require('./desktop/hot-updater.cjs');process.exit(0);",
     ],
-    { cwd: appDir, env, signal, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
+    execOpts
   );
 }
 
@@ -3171,6 +3193,8 @@ async function prestageAppDeltaZip({
   signal = null,
   execFileFn = execFileAsync,
   smokeCheckFn = null,
+  extractTimeoutMs = 120_000,
+  smokeTimeoutMs = 20_000,
 } = {}) {
   if (!zipPath || !fs.existsSync(zipPath)) {
     throw new Error("app_delta_zip_missing: delta archive not found");
@@ -3180,13 +3204,14 @@ async function prestageAppDeltaZip({
   }
   try {
     if (platform === "win32") {
-      await extractWinZipWithTarOrPs(zipPath, stageDir, { signal, execFileFn });
+      await extractWinZipWithTarOrPs(zipPath, stageDir, { signal, execFileFn, timeoutMs: extractTimeoutMs });
     } else {
       await inspectZipEntriesSafe(zipPath, stageDir);
       safeRemoveDirSync(stageDir);
       await fs.promises.mkdir(stageDir, { recursive: true });
       await execFileFn("/usr/bin/ditto", ["-x", "-k", zipPath, stageDir], {
-        signal,
+        ...(signal ? { signal } : {}),
+        timeout: Math.max(1000, Number(extractTimeoutMs) || 120_000),
         maxBuffer: 8 * 1024 * 1024,
       });
       await assertNoEscapingSymlinks(stageDir);
@@ -3198,9 +3223,9 @@ async function prestageAppDeltaZip({
     }
     if (runSmokeCheck) {
       if (typeof smokeCheckFn === "function") {
-        await smokeCheckFn(stagedAppDir, { signal });
+        await smokeCheckFn(stagedAppDir, { signal, timeoutMs: smokeTimeoutMs });
       } else {
-        await verifyStagedAppDirSmoke(stagedAppDir, { nodeBinary, signal, execFileFn });
+        await verifyStagedAppDirSmoke(stagedAppDir, { nodeBinary, signal, execFileFn, timeoutMs: smokeTimeoutMs });
       }
     }
     return { ok: true, stageDir, stagedAppDir };
@@ -3233,7 +3258,7 @@ async function prestageMacZipUpdate({
 
   // 1. Optional zipinfo Zip Slip precheck when zipinfo binary is available
   try {
-    const zipRes = await execFileFn("zipinfo", ["-1", zipPath], { ...signalOpt, maxBuffer: 8 * 1024 * 1024 });
+    const zipRes = await execFileFn("zipinfo", ["-1", zipPath], { ...signalOpt, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
     const lines = String(zipRes?.stdout || "").split(/\r?\n/).filter(Boolean);
     for (const entry of lines) {
       const check = validateArchiveEntryPath(entry, stageDir);
@@ -3251,6 +3276,7 @@ async function prestageMacZipUpdate({
   try {
     await execFileFn("/usr/bin/ditto", ["-x", "-k", zipPath, stageDir], {
       ...signalOpt,
+      timeout: 120_000,
       maxBuffer: 8 * 1024 * 1024,
     });
     await assertNoEscapingSymlinks(stageDir);
