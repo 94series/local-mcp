@@ -1002,7 +1002,7 @@ const AGY_MODELS_FAILURE_COOLDOWN_MS = 30_000;
 
 async function fetchAgyModelsCached(
   agyBin,
-  { force = false, timeoutMs = 6000, env = process.env, execFileFn = execFileAsync } = {}
+  { force = false, timeoutMs = 12_000, env = process.env, execFileFn = execFileAsync } = {}
 ) {
   if (!agyBin) return [];
   const now = Date.now();

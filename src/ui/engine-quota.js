@@ -17,6 +17,7 @@ const DEFAULT_PROBE_TIMEOUT_MS = 3500;
 export const DEFAULT_QUOTA_CACHE_TTL_MS = 120_000;
 export const DEFAULT_QUOTA_REFRESH_INTERVAL_MS = 120_000;
 export const DEFAULT_ENGINE_QUOTA_TIMEOUT_MS = 6_000;
+export const DEFAULT_AGY_QUOTA_TIMEOUT_MS = 12_000;
 export const DEFAULT_AGENT_LIST_QUOTA_WAIT_MS = 3_000;
 
 let cachedSqliteModule;
@@ -2146,7 +2147,7 @@ export async function collectAntigravityQuota({
   agProbe = null,
   homeDir = os.homedir(),
   env = process.env,
-  timeoutMs = DEFAULT_ENGINE_QUOTA_TIMEOUT_MS,
+  timeoutMs = DEFAULT_AGY_QUOTA_TIMEOUT_MS,
   execFileFn = execFileAsync,
   fetchFn = globalThis.fetch,
   force = false,
@@ -3620,6 +3621,10 @@ export function createQuotaService({
     const codexNeedProbe = Boolean(codexProbe?.installed || codexProbe?.available || usageSummaryMap.get("codex")?.sessionCount > 0);
     const geminiNeedProbe = Boolean(geminiProbe?.installed || geminiProbe?.available || usageSummaryMap.get("gemini")?.sessionCount > 0);
 
+    const agQuotaTimeoutMs =
+      perEngineTimeoutMs === DEFAULT_ENGINE_QUOTA_TIMEOUT_MS
+        ? DEFAULT_AGY_QUOTA_TIMEOUT_MS
+        : perEngineTimeoutMs;
     const [agWrapped, zcodeWrapped, opencodeWrapped, dshWrapped, claudeWrapped, codexTpWrapped, geminiWrapped] = await Promise.all([
       agNeedProbe
         ? runWithTimeout(
@@ -3628,11 +3633,11 @@ export function createQuotaService({
                 agProbe,
                 homeDir,
                 env: currentEnv,
-                timeoutMs: perEngineTimeoutMs,
+                timeoutMs: agQuotaTimeoutMs,
                 execFileFn,
                 fetchFn,
               }),
-            perEngineTimeoutMs,
+            agQuotaTimeoutMs,
             { quotaStatus: "unavailable", groups: [], error: "timeout" }
           )
         : Promise.resolve({
