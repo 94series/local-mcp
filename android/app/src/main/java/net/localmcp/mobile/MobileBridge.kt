@@ -18,6 +18,10 @@ class MobileBridge(
         fun consumePendingRouteJson(): String
         fun peekPendingRouteJson(): String
         fun setPendingRouteJson(routeJson: String)
+        fun onWriteClipboardText(text: String): Boolean
+        fun onHasClipboardText(): Boolean
+        fun onReadClipboardText(): String
+        fun consumePendingNativeDropJson(): String
         fun getSafeInsetsJson(): String
         fun onSaveBase64Download(base64Data: String, fileName: String, mimeType: String): Boolean
         fun onDownloadUrl(url: String, fileName: String, mimeType: String): Boolean
@@ -175,6 +179,26 @@ class MobileBridge(
     @JavascriptInterface
     fun hapticTick() {
         host.onHapticTick()
+    }
+
+    @JavascriptInterface
+    fun writeClipboardText(text: String): Boolean {
+        return host.onWriteClipboardText(text)
+    }
+
+    @JavascriptInterface
+    fun hasClipboardText(): Boolean {
+        return host.onHasClipboardText()
+    }
+
+    @JavascriptInterface
+    fun readClipboardText(): String {
+        return host.onReadClipboardText()
+    }
+
+    @JavascriptInterface
+    fun consumePendingNativeDropJson(): String {
+        return host.consumePendingNativeDropJson()
     }
 
     @JavascriptInterface

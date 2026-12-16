@@ -3,11 +3,15 @@ package net.localmcp.mobile
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -16,9 +20,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Base64
+import android.view.ActionMode
+import android.view.DragEvent
 import android.view.HapticFeedbackConstants
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -42,8 +52,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
@@ -63,6 +75,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var pendingSessionId: String = ""
     private var pendingRouteJson: String = ""
     private var pendingWorkbenchUrl: String = ""
+    @Volatile
+    private var pendingNativeDropJson: String = ""
     private var lastBackExitPromptMs = 0L
     private var hasLoadedInitialPage = false
     private var wasPaused = false
@@ -247,6 +261,16 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         webView.postDelayed({ appUpdater.checkIfDue(manual = false) }, 3000L)
     }
 
+    override fun onActionModeStarted(mode: ActionMode?) {
+        if (mode != null && mode.type == ActionMode.TYPE_FLOATING) {
+            try {
+                mode.menu?.clear()
+            } catch (_: Exception) {
+            }
+        }
+        super.onActionModeStarted(mode)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -343,6 +367,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
             setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 handleWebDownload(url, userAgent, contentDisposition, mimeType)
+            }
+
+            setOnDragListener { _, event ->
+                handleNativeDragEvent(event)
             }
 
             webViewClient = object : WebViewClient() {
@@ -962,6 +990,198 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         pendingRouteJson = routeJson.trim()
     }
 
+    override fun onWriteClipboardText(text: String): Boolean {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("LocalMCP", text))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onHasClipboardText(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            if (!cm.hasPrimaryClip()) return false
+            val desc = cm.primaryClipDescription ?: return false
+            desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+                desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onReadClipboardText(): String {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+            val clip = cm.primaryClip ?: return ""
+            if (clip.itemCount <= 0) return ""
+            clip.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    override fun consumePendingNativeDropJson(): String {
+        val current = pendingNativeDropJson
+        pendingNativeDropJson = ""
+        return current
+    }
+
+    private fun dispatchNativeDragState(phase: String) {
+        val quoted = JSONObject.quote(phase)
+        webView.post {
+            webView.evaluateJavascript(
+                "if(typeof window.__lmcpOnNativeDragState==='function'){window.__lmcpOnNativeDragState($quoted);}",
+                null
+            )
+        }
+    }
+
+    private fun handleNativeDragEvent(event: DragEvent?): Boolean {
+        if (event == null) return false
+        return when (event.action) {
+            DragEvent.ACTION_DRAG_STARTED -> {
+                dispatchNativeDragState("enter")
+                true
+            }
+            DragEvent.ACTION_DRAG_ENTERED -> {
+                dispatchNativeDragState("enter")
+                true
+            }
+            DragEvent.ACTION_DRAG_LOCATION -> true
+            DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                dispatchNativeDragState("leave")
+                true
+            }
+            DragEvent.ACTION_DROP -> {
+                dispatchNativeDragState("leave")
+                val clip = event.clipData ?: return false
+                if (clip.itemCount <= 0) return false
+                val items = ArrayList<Pair<Uri?, String>>(clip.itemCount)
+                val limit = minOf(clip.itemCount, MAX_NATIVE_DROP_ITEMS)
+                for (i in 0 until limit) {
+                    val item = clip.getItemAt(i) ?: continue
+                    val uri = item.uri
+                    val txt = if (uri == null) item.coerceToText(this)?.toString().orEmpty() else ""
+                    if (uri != null || txt.isNotEmpty()) {
+                        items.add(uri to txt)
+                    }
+                }
+                if (items.isEmpty()) return false
+                val dragPerms = try {
+                    requestDragAndDropPermissions(event)
+                } catch (_: Exception) {
+                    null
+                }
+                Thread {
+                    try {
+                        val filesArr = JSONArray()
+                        val textsArr = JSONArray()
+                        var skippedLarge = 0
+                        for ((idx, pair) in items.withIndex()) {
+                            val (uri, rawText) = pair
+                            if (uri != null) {
+                                val resolved = readDroppedContentUri(uri, idx)
+                                if (resolved == null) {
+                                    skippedLarge += 1
+                                } else {
+                                    filesArr.put(resolved)
+                                }
+                            } else if (rawText.isNotBlank()) {
+                                textsArr.put(rawText)
+                            }
+                        }
+                        if (filesArr.length() == 0 && textsArr.length() == 0 && skippedLarge == 0) {
+                            return@Thread
+                        }
+                        val payload = JSONObject().apply {
+                            put("files", filesArr)
+                            put("texts", textsArr)
+                            put("skippedLarge", skippedLarge)
+                        }.toString()
+                        pendingNativeDropJson = payload
+                        webView.post {
+                            webView.evaluateJavascript(
+                                "if(typeof window.__lmcpOnNativeDropReady==='function'){window.__lmcpOnNativeDropReady();}",
+                                null
+                            )
+                        }
+                    } finally {
+                        try {
+                            dragPerms?.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }.start()
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun readDroppedContentUri(uri: Uri, idx: Int): JSONObject? {
+        return try {
+            val mime = (contentResolver.getType(uri) ?: "application/octet-stream").trim()
+                .ifBlank { "application/octet-stream" }
+            val name = queryContentDisplayName(uri, mime, idx)
+            val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_NATIVE_DROP_BYTES) {
+                        return null
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: return null
+            if (bytes.isEmpty()) return null
+            JSONObject().apply {
+                put("name", name)
+                put("mimeType", mime)
+                put("size", bytes.size)
+                put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryContentDisplayName(uri: Uri, mime: String, idx: Int): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0) {
+                        val found = cursor.getString(col)?.trim().orEmpty()
+                        if (found.isNotEmpty()) return sanitizeFileName(found)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val lastSeg = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+        if (lastSeg.isNotEmpty() && lastSeg.contains('.')) {
+            return sanitizeFileName(lastSeg)
+        }
+        val ext = when (mime.lowercase()) {
+            "image/png" -> ".png"
+            "image/jpeg", "image/jpg" -> ".jpg"
+            "image/webp" -> ".webp"
+            "image/gif" -> ".gif"
+            "application/pdf" -> ".pdf"
+            "text/plain" -> ".txt"
+            else -> ".bin"
+        }
+        return "dropped-${idx + 1}$ext"
+    }
+
     override fun getSafeInsetsJson(): String {
         return JSONObject().apply {
             put("top", safeTopDp)
@@ -1072,6 +1292,48 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         private var downX = 0f
         private var downY = 0f
 
+        override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {
+            if (callback == null) return super.startActionMode(null)
+            return super.startActionMode(SuppressNativeActionModeCallback(callback))
+        }
+
+        override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+            if (callback == null) return super.startActionMode(null, type)
+            return super.startActionMode(SuppressNativeActionModeCallback(callback), type)
+        }
+
+        private class SuppressNativeActionModeCallback(
+            private val delegate: ActionMode.Callback
+        ) : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                delegate.onCreateActionMode(mode, menu)
+                menu.clear()
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                delegate.onPrepareActionMode(mode, menu)
+                menu.clear()
+                return false
+            }
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                return delegate.onActionItemClicked(mode, item)
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                delegate.onDestroyActionMode(mode)
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                if (delegate is ActionMode.Callback2) {
+                    delegate.onGetContentRect(mode, view, outRect)
+                } else {
+                    super.onGetContentRect(mode, view, outRect)
+                }
+            }
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
@@ -1102,6 +1364,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     companion object {
         const val JS_BRIDGE_NAME = "mcpMobile"
         const val EXTRA_SESSION_ID = "localmcp.extra.session_id"
+        private const val MAX_NATIVE_DROP_ITEMS = 12
+        private const val MAX_NATIVE_DROP_BYTES = 10 * 1024 * 1024
         private const val WORKBENCH_URL = "${EndpointPolicy.EMBEDDED_ORIGIN}/remote/chat"
         private const val CONNECT_URL = "${EndpointPolicy.EMBEDDED_ORIGIN}/connect.html"
     }
