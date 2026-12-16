@@ -10887,14 +10887,63 @@ html:not(.dark) .wb-image-checker {
 
 .room-picker-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 2px;
   background: var(--card);
+}
+
+.room-picker-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
   flex-wrap: nowrap;
+}
+
+.room-picker-cwd-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.room-picker-cwd-select,
+.room-picker-cwd-input,
+.room-member-cwd-select,
+.room-member-cwd-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 7px;
+  font-size: 13px;
+}
+
+.room-picker-cwd-input,
+.room-member-cwd-input {
+  font-family: var(--font-mono);
+}
+
+.room-member-cwd-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 0 2px;
+  border-top: 1px dashed var(--border);
+}
+
+.room-member-cwd-input-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.room-member-cwd-input-row .room-member-cwd-input {
+  flex: 1 1 auto;
 }
 
 .room-picker-row.is-checked {
