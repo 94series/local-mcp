@@ -11,7 +11,18 @@ export const MEDIA_ICONS = {
 
 const activeImageLoads = new Map();
 const imageBlobCache = new Map(); // targetUrl -> { blobUrl, meta }
-const MAX_IMAGE_BLOB_CACHE = 12;
+const MAX_IMAGE_BLOB_CACHE = 8;
+
+export function clearWorkspaceImageBlobCache() {
+  for (const entry of imageBlobCache.values()) {
+    if (entry?.blobUrl) {
+      try {
+        URL.revokeObjectURL(entry.blobUrl);
+      } catch {}
+    }
+  }
+  imageBlobCache.clear();
+}
 
 function getCachedImageBlob(targetUrl) {
   if (!targetUrl || !imageBlobCache.has(targetUrl)) return null;
@@ -84,7 +95,7 @@ export function renderWorkspaceEntryIcon(ent, defaultIcons) {
 /**
  * Release all cached object URLs and cancel any pending media fetches.
  */
-export function disposeWorkspaceMediaState(file) {
+export function disposeWorkspaceMediaState(file, { clearCache = false } = {}) {
   for (const ctrl of activeImageLoads.values()) {
     try {
       ctrl.abort();
@@ -92,8 +103,27 @@ export function disposeWorkspaceMediaState(file) {
   }
   activeImageLoads.clear();
 
+  if (clearCache) {
+    clearWorkspaceImageBlobCache();
+  }
   if (file?.mediaState) {
-    file.mediaState.loading = false;
+    const ms = file.mediaState;
+    for (const url of [ms.previewBlobUrl, ms.rawBlobUrl]) {
+      if (!url) continue;
+      let stillCached = false;
+      for (const cached of imageBlobCache.values()) {
+        if (cached?.blobUrl === url) {
+          stillCached = true;
+          break;
+        }
+      }
+      if (!stillCached) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {}
+      }
+    }
+    ms.loading = false;
   }
 }
 

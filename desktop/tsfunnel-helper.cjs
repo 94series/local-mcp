@@ -296,6 +296,8 @@ async function ensureTsfunnelBinary({
     if (resp.body && typeof resp.body.getReader === "function") {
       const reader = resp.body.getReader();
       const ws = fs.createWriteStream(tempPath);
+      let lastReportAt = 0;
+      let lastReportedPercent = -1;
       try {
         while (true) {
           const { done, value } = await reader.read();
@@ -307,13 +309,22 @@ async function ensureTsfunnelBinary({
             downloadedBytes += value.byteLength;
             const percent =
               totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
-            report({
-              stage: "downloading",
-              percent,
-              downloadedBytes,
-              totalBytes,
-              message: totalBytes > 0 ? `正在下载扩展包 (${percent}%)` : "正在下载扩展包",
-            });
+            const now = Date.now();
+            if (
+              lastReportAt === 0 ||
+              (percent !== lastReportedPercent && now - lastReportAt >= 250) ||
+              now - lastReportAt >= 500
+            ) {
+              lastReportAt = now;
+              lastReportedPercent = percent;
+              report({
+                stage: "downloading",
+                percent,
+                downloadedBytes,
+                totalBytes,
+                message: totalBytes > 0 ? `正在下载扩展包 (${percent}%)` : "正在下载扩展包",
+              });
+            }
           }
         }
         await new Promise((resolve, reject) => {

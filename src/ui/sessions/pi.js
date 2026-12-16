@@ -8,6 +8,7 @@ import {
   foldTimelineItems,
   normalizeToolStep,
   summarizeTitle,
+  withSummaryCache,
 } from "./io-cache.js";
 
 function collectPiSessionFiles(rootDir, depth = 0, out = []) {
@@ -42,6 +43,7 @@ function parsePiTextBlocks(content) {
 }
 
 function parsePiSessionFile(fileInfo, { withTimeline = false, cwdFilter = "", collabCtx = null } = {}) {
+  return withSummaryCache(`pi:${fileInfo.full}|${cwdFilter}`, fileInfo.mtimeMs, withTimeline, () => {
   let raw = "";
   try {
     raw = readFileSync(fileInfo.full, "utf8");
@@ -151,6 +153,7 @@ function parsePiSessionFile(fileInfo, { withTimeline = false, cwdFilter = "", co
       currentSessionId: `pi:${sessionId}`,
     }),
   };
+  });
 }
 
 export function scanPiSessions(homeDir, detailTargetId = "", { collabCtx = null } = {}) {

@@ -80,6 +80,11 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var lastBackExitPromptMs = 0L
     private var hasLoadedInitialPage = false
     private var wasPaused = false
+    @Volatile
+    private var isActivityForeground = true
+    @Volatile
+    private var pendingResumeRefreshFromNetwork = false
+    private var lastInjectedInsetsSig = ""
     private var lastNetworkResumeDispatchMs = 0L
     private var lastNetworkLostDispatchMs = 0L
     private var hasSeenInitialNetwork = false
@@ -279,20 +284,33 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
     override fun onResume() {
         super.onResume()
+        isActivityForeground = true
+        if (::webView.isInitialized) {
+            webView.onResume()
+        }
         if (::rootContainer.isInitialized) {
             ViewCompat.requestApplyInsets(rootContainer)
         }
         appUpdater.onActivityResumed(this)
-        if (wasPaused && hasLoadedInitialPage) {
+        val shouldResumeSync = (wasPaused || pendingResumeRefreshFromNetwork) && hasLoadedInitialPage
+        if (shouldResumeSync) {
+            val netChangedWhileBg = pendingResumeRefreshFromNetwork
             wasPaused = false
-            dispatchAppResumeEvent("activity_resume")
+            pendingResumeRefreshFromNetwork = false
+            dispatchAppResumeEvent(if (netChangedWhileBg) "network_resume" else "activity_resume")
             appUpdater.checkIfDue(manual = false)
+        } else {
+            wasPaused = false
         }
     }
 
     override fun onPause() {
+        isActivityForeground = false
         wasPaused = true
         lanDiscovery.stop()
+        if (::webView.isInitialized) {
+            webView.onPause()
+        }
         super.onPause()
     }
 
@@ -302,8 +320,18 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         appUpdater.shutdown()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
-        webView.removeJavascriptInterface(JS_BRIDGE_NAME)
-        webView.destroy()
+        if (::webView.isInitialized) {
+            try {
+                webView.stopLoading()
+            } catch (_: Exception) {
+            }
+            webView.removeJavascriptInterface(JS_BRIDGE_NAME)
+            try {
+                (webView.parent as? ViewGroup)?.removeView(webView)
+            } catch (_: Exception) {
+            }
+            webView.destroy()
+        }
         super.onDestroy()
     }
 
@@ -424,7 +452,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
                     hasLoadedInitialPage = true
-                    injectSafeAreaCssVars()
+                    injectSafeAreaCssVars(force = true)
                     val currentUrl = url ?: ""
                     if (pendingRouteJson.isNotEmpty() && currentUrl.contains("/remote/chat")) {
                         val routePayload = pendingRouteJson
@@ -567,7 +595,12 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         return cleaned.ifBlank { "localmcp-download.bin" }.take(120)
     }
 
-    private fun injectSafeAreaCssVars() {
+    private fun injectSafeAreaCssVars(force: Boolean = false) {
+        val sig = "$safeTopDp|$safeBottomDp|$safeLeftDp|$safeRightDp|$imeBottomDp"
+        if (!force && sig == lastInjectedInsetsSig) {
+            return
+        }
+        lastInjectedInsetsSig = sig
         val imeOpen = if (imeBottomDp > 0) "1" else "0"
         val js = """
             (function(){
@@ -615,6 +648,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 val prevTransport = lastKnownTransport
                 lastKnownTransport = nextTransport
                 val transportChanged = prevTransport.isNotEmpty() && nextTransport != prevTransport
+                if (!isActivityForeground) {
+                    pendingResumeRefreshFromNetwork = true
+                    return
+                }
                 dispatchNetworkChangedEvent(
                     reason = if (transportChanged) "transport_changed" else "network_available",
                     online = true,
@@ -638,17 +675,20 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     val prevTransport = lastKnownTransport
                     lastKnownTransport = nextTransport
                     val transportChanged = prevTransport.isNotEmpty() && nextTransport != prevTransport
-                    if (transportChanged) {
-                        dispatchNetworkChangedEvent(
-                            reason = "transport_changed",
-                            online = true,
-                            transport = nextTransport,
-                            prevTransport = prevTransport
-                        )
+                    if (!transportChanged) return
+                    if (!isActivityForeground) {
+                        pendingResumeRefreshFromNetwork = true
+                        return
                     }
+                    dispatchNetworkChangedEvent(
+                        reason = "transport_changed",
+                        online = true,
+                        transport = nextTransport,
+                        prevTransport = prevTransport
+                    )
                     scheduleNetworkResumeDispatch(
-                        if (transportChanged) "network_transport_changed" else "network_available",
-                        bypassDebounce = transportChanged
+                        "network_transport_changed",
+                        bypassDebounce = true
                     )
                 }
             }

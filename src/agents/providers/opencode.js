@@ -32,25 +32,33 @@ import {
 } from "./cli-runner.js";
 import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime } from "./opencode-rpc.js";
 
+let openCodeLoopbackCache = { at: 0, urls: [] };
+
 function discoverOpenCodeLoopbackUrls() {
+  const now = Date.now();
+  if (now - openCodeLoopbackCache.at < 5000) {
+    return openCodeLoopbackCache.urls;
+  }
   const urls = [];
   try {
     if (PLATFORM === "win32") {
       const pids = new Set();
-      for (const img of ["opencode.exe", "OpenCode.exe"]) {
-        try {
-          const taskOut = execFileSync(
-            "tasklist",
-            ["/fi", `imagename eq ${img}`, "/fo", "csv", "/nh"],
-            { encoding: "utf8", timeout: 1500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
-          );
-          for (const line of String(taskOut || "").split(/\r?\n/)) {
-            const m = line.match(/^"[^"]+","(\d+)"/);
-            if (m) pids.add(m[1]);
-          }
-        } catch {}
+      // Windows tasklist imagename filtering is case-insensitive; a single call covers opencode.exe / OpenCode.exe.
+      try {
+        const taskOut = execFileSync(
+          "tasklist",
+          ["/fi", "imagename eq opencode.exe", "/fo", "csv", "/nh"],
+          { encoding: "utf8", timeout: 1500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
+        );
+        for (const line of String(taskOut || "").split(/\r?\n/)) {
+          const m = line.match(/^"[^"]+","(\d+)"/);
+          if (m) pids.add(m[1]);
+        }
+      } catch {}
+      if (pids.size === 0) {
+        openCodeLoopbackCache = { at: now, urls: [] };
+        return [];
       }
-      if (pids.size === 0) return [];
       const netOut = execFileSync("netstat", ["-ano", "-p", "tcp"], {
         encoding: "utf8",
         timeout: 1500,
@@ -79,9 +87,12 @@ function discoverOpenCodeLoopbackUrls() {
       }
     }
   } catch {
+    openCodeLoopbackCache = { at: now, urls: [] };
     return [];
   }
-  return Array.from(new Set(urls));
+  const deduped = Array.from(new Set(urls));
+  openCodeLoopbackCache = { at: now, urls: deduped };
+  return deduped;
 }
 
 export function parseOpenCodeLine(line, state) {

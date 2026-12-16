@@ -32,13 +32,6 @@ import {
   triggerMobileHapticTick,
   writeMobileClipboardText,
 } from "/assets/mobile-bridge.js";
-import { createSelectionToolbarController } from "/assets/selection-toolbar.js";
-import {
-  buildDropIntakePreview,
-  createDropIntakeController,
-  renderDropTargetModalMarkup,
-  revokeDropIntakePreviews,
-} from "/assets/drop-intake.js";
 import {
   getUserMessageCollapseKey,
   shouldCollapseUserMessage,
@@ -87,7 +80,6 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
-import { installProtocolPasteInterceptor } from "/assets/protocol-paste.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
 import {
   enqueueToastItem,
@@ -111,6 +103,7 @@ import {
 } from "/assets/session-context-helpers.js";
 import {
   formatAskReplyText,
+  isProcessGroupOpen,
   renderInboundCollabMarkup,
   renderPendingAskCardMarkup,
   renderProcessGroupMarkup as renderProcessGroupTurnMarkup,
@@ -144,6 +137,25 @@ import {
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
 let highlightRefreshQueued = false;
+let interactionKitMod = null;
+let interactionKitPromise = null;
+let protocolInterceptor = null;
+
+async function ensureInteractionKit() {
+  if (interactionKitMod) return interactionKitMod;
+  if (!interactionKitPromise) {
+    interactionKitPromise = import("/assets/interaction-kit.js")
+      .then((mod) => {
+        interactionKitMod = mod;
+        return mod;
+      })
+      .catch((err) => {
+        interactionKitPromise = null;
+        throw err;
+      });
+  }
+  return interactionKitPromise;
+}
 
 function scheduleLazyHighlightRefresh() {
   if (highlightRefreshQueued || workspaceKitMod) return;
@@ -191,8 +203,8 @@ async function ensureWorkspaceKit() {
   return workspaceKitPromise;
 }
 
-function wkDisposeMedia(openFile) {
-  workspaceKitMod?.disposeWorkspaceMediaState?.(openFile);
+function wkDisposeMedia(openFile, opts) {
+  workspaceKitMod?.disposeWorkspaceMediaState?.(openFile, opts);
 }
 
 function wkEntryIcon(ent) {
@@ -1057,6 +1069,7 @@ let lastFocusSyncAt = 0;
 let postSendFallbackTimer = null;
 let pendingSelectionDeltaDetail = null;
 let cockpitBootSeq = 0;
+let initialBootstrapInFlight = false;
 let listLoadSeq = 0;
 let lastSessionsListQuery = "";
 let lastSessionsListEtag = "";
@@ -1331,8 +1344,12 @@ function schedulePersistBootSnapshot({ immediate = false } = {}) {
   if (bootSnapshotWriteTimer) return;
   bootSnapshotWriteTimer = setTimeout(() => {
     bootSnapshotWriteTimer = null;
-    persistBootSnapshotNow();
-  }, 300);
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function" && !document.hidden) {
+      window.requestIdleCallback(() => persistBootSnapshotNow(), { timeout: 1500 });
+    } else {
+      persistBootSnapshotNow();
+    }
+  }, 1500);
 }
 
 function getSessionReadingAnchor(sessionId) {
@@ -1672,13 +1689,18 @@ function hydrateLocalMarkdownImages(container) {
   }
 }
 
-function renderTurnMarkdownCached(detailId, item, baseDir = "") {
+let streamingMdCache = { key: "", html: "" };
+
+function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = false } = {}) {
   const copyLbl = UI_COPY.session.copyCode || "";
   const seqKey = item?.seq !== undefined && item?.seq !== null ? String(item.seq) : "";
   const effectiveBase =
     baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
   const mobileFlag = isMobileContainerEnv() ? "m" : "w";
   const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${hashTextFnv1a(item?.text || "")}`;
+  if (isStreaming && streamingMdCache.key === key) {
+    return streamingMdCache.html;
+  }
   if (markdownHtmlCache.has(key)) {
     const html = markdownHtmlCache.get(key);
     markdownHtmlCache.delete(key);
@@ -1689,6 +1711,10 @@ function renderTurnMarkdownCached(detailId, item, baseDir = "") {
     copyCodeLabel: copyLbl,
     resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
   });
+  if (isStreaming) {
+    streamingMdCache = { key, html };
+    return html;
+  }
   markdownHtmlCache.set(key, html);
   while (markdownHtmlCache.size > MAX_MD_CACHE) {
     const oldestKey = markdownHtmlCache.keys().next().value;
@@ -2599,7 +2625,7 @@ function isDraftSessionDetail(detail) {
 
 function clearPendingDropIntake() {
   if (state.pendingDropIntake) {
-    revokeDropIntakePreviews(state.pendingDropIntake);
+    interactionKitMod?.revokeDropIntakePreviews?.(state.pendingDropIntake);
     state.pendingDropIntake = null;
   }
   state.dropTargetSearch = "";
@@ -2850,7 +2876,6 @@ function prewarmTargetEngine(engine, cwd = "") {
     body: JSON.stringify({ engine: cleanEngine, cwd: String(cwd || "").trim() }),
   }).catch(() => {});
 }
-
 const engineLaunchPollTimers = new Map();
 
 function buildEnginesSignature(list) {
@@ -3075,7 +3100,19 @@ async function stopEngineFromUi(engine) {
   }
   return false;
 }
-const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 3500, 5000];
+const RECONNECT_BACKOFF_STEPS_MS = [300, 900, 2000, 4500, 10000, 20000, 35000, 60000];
+
+function isWeakOrSaveDataNetwork() {
+  try {
+    const conn = navigator?.connection || navigator?.mozConnection || navigator?.webkitConnection;
+    if (conn?.saveData) return true;
+    const eff = String(conn?.effectiveType || "").toLowerCase();
+    if (eff === "slow-2g" || eff === "2g" || eff === "3g") return true;
+    const mem = Number(navigator?.deviceMemory || 0);
+    if (mem > 0 && mem <= 2) return true;
+  } catch {}
+  return false;
+}
 
 function normalizeP2pRouteType(rawKind) {
   if (rawKind === "local") return "local";
@@ -3113,6 +3150,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
       liveWebRtcEnabled &&
         !isRemoteDeviceSelected() &&
         state.routePref !== "relay_only" &&
+        (!isWeakOrSaveDataNetwork() || state.routePref === "p2p_prefer") &&
         state.authenticated &&
         !document.hidden &&
         liveMode === "ws" &&
@@ -5190,7 +5228,10 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   detailCache.clear();
   roomDetailCache.clear();
   markdownHtmlCache.clear();
-  wkDisposeMedia(state.openFile);
+  streamingMdCache = { key: "", html: "" };
+  state.stepDetailCache.clear();
+  state.shellChunksById.clear();
+  wkDisposeMedia(state.openFile, { clearCache: true });
   mobileRenewedTokenState = { baseUrl: "", bridgeRawToken: "", token: "", expiresAt: 0 };
 
   state.hostDeviceId = "";
@@ -6108,12 +6149,11 @@ function bindMobileViewportEngine() {
   };
 
   const scheduleUpdate = () => {
-    updateViewportVars();
-    applyEffectivePaneWidths();
-    positionComposerPopovers();
-    cancelAnimationFrame(rafId);
+    if (rafId) return;
     rafId = requestAnimationFrame(() => {
+      rafId = 0;
       updateViewportVars();
+      applyEffectivePaneWidths();
       positionComposerPopovers();
     });
   };
@@ -6153,12 +6193,15 @@ function bindMobileViewportEngine() {
     clearTimeout(focusSettleTimer2);
     cancelAnimationFrame(rafId);
     rafId = requestAnimationFrame(() => {
+      rafId = 0;
       resetOuterScroll();
       updateViewportVars();
     });
   });
 
   // Prevent mobile/tablet page bounce & backdrop scroll bleed outside scrollable containers
+  const KNOWN_SCROLLABLE_SELECTOR =
+    ".timeline-scroll, .session-list, .right-pane-body, .modal-body, .drawer-body, .code-preview-body, .shell-output-view, .files-tree-scroll, .diff-scroll, .preview-scroll, textarea, [data-scrollable='1']";
   document.addEventListener(
     "touchmove",
     (event) => {
@@ -6169,11 +6212,21 @@ function bindMobileViewportEngine() {
         return;
       }
       if (!isPhoneViewport()) return;
+      const knownScrollable = tgt?.closest?.(KNOWN_SCROLLABLE_SELECTOR);
+      if (knownScrollable) {
+        if (
+          knownScrollable.scrollHeight > knownScrollable.clientHeight ||
+          knownScrollable.scrollWidth > knownScrollable.clientWidth
+        ) {
+          return;
+        }
+      }
       for (
         let el = tgt;
         el && el !== document.body;
         el = el.parentElement
       ) {
+        if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue;
         const st = getComputedStyle(el);
         const canY = /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight;
         const canX = /(auto|scroll)/.test(st.overflowX) && el.scrollWidth > el.clientWidth;
@@ -6680,18 +6733,27 @@ async function bootstrap() {
   bindMobileViewportEngine();
   bindOverlayWheelContainment();
   bindMobileSwipeGestureEngine();
-  bindSelectionQuoteEngine();
-  bindGlobalDropIntakeEngine();
   bindVisibilitySyncEngine();
   installUiVersionWatcher();
-  const protocolInterceptor = installProtocolPasteInterceptor({
-    root: document,
-    win: window,
-    getCopy: () => UI_COPY.protocolPair,
-    onToast: pushToast,
-    fetchImpl: unifiedFetch,
-    joinEndpoint: "/api/peers/join",
-  });
+
+  const ensureProtocolAndInteractionEngines = () =>
+    ensureInteractionKit()
+      .then((kit) => {
+        bindSelectionQuoteEngine(kit);
+        bindGlobalDropIntakeEngine(kit);
+        if (!protocolInterceptor && typeof kit?.installProtocolPasteInterceptor === "function") {
+          protocolInterceptor = kit.installProtocolPasteInterceptor({
+            root: document,
+            win: window,
+            getCopy: () => UI_COPY.protocolPair,
+            onToast: pushToast,
+            fetchImpl: unifiedFetch,
+            joinEndpoint: "/api/peers/join",
+          });
+        }
+        return protocolInterceptor;
+      })
+      .catch(() => null);
 
   let activeMobileDevice = null;
   if (isEmbeddedAndroidShell()) {
@@ -6827,7 +6889,16 @@ async function bootstrap() {
   const initialSwrPromise = (async () => {
     const authReady = await loginReadyPromise;
     if (!authReady || !state.authenticated) return false;
-    const loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
+    initialBootstrapInFlight = true;
+    let loaded = false;
+    try {
+      loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
+    } finally {
+      initialBootstrapInFlight = false;
+      if (!state.activeDeviceId && state.hostDeviceId) {
+        state.activeDeviceId = state.hostDeviceId;
+      }
+    }
     state.listLoading = false;
     if (!state.authenticated) return false;
     if (loaded) {
@@ -6869,12 +6940,12 @@ async function bootstrap() {
   });
   if (state.rightPanelOpen) {
     void syncRightPanelForSession();
-  } else {
+  } else if (!isPhoneViewport() && !isWeakOrSaveDataNetwork()) {
     const prewarmRightKit = () => { void ensureWorkspaceKit().catch(() => {}); };
     if (typeof window.requestIdleCallback === "function") {
-      window.requestIdleCallback(prewarmRightKit, { timeout: 600 });
+      window.requestIdleCallback(prewarmRightKit, { timeout: 1500 });
     } else {
-      setTimeout(prewarmRightKit, 600);
+      setTimeout(prewarmRightKit, 1200);
     }
   }
   if (!state.quotaData) {
@@ -6925,15 +6996,27 @@ async function bootstrap() {
       const nextSearch = joinSearch.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash || ""}`;
       window.history?.replaceState?.(null, "", nextUrl);
-      protocolInterceptor?.promptJoin?.(joinRaw, { trigger: "web-join" });
+      void ensureProtocolAndInteractionEngines().then((interceptor) => {
+        interceptor?.promptJoin?.(joinRaw, { trigger: "web-join" });
+      });
+    } else {
+      setTimeout(() => {
+        void ensureProtocolAndInteractionEngines();
+      }, 0);
     }
-  } catch {}
+  } catch {
+    setTimeout(() => {
+      void ensureProtocolAndInteractionEngines();
+    }, 0);
+  }
   await Promise.allSettled([initialSwrPromise, peersPromise]);
 }
 
 function scheduleInitialTopPrefetch() {
   clearTimeout(prefetchTimer);
+  if (isWeakOrSaveDataNetwork()) return;
   const runPrefetch = async () => {
+    if (document.hidden || isWeakOrSaveDataNetwork()) return;
     const visible = getFilteredSessions();
     const candidates = visible
       .filter((s) => s && s.id && s.id !== state.selectedId && !getDetailCache(s.id)?.session)
@@ -8029,20 +8112,49 @@ async function loadOlderTurns(sessionId, { manual = false } = {}) {
   }
 }
 
+const MAX_STEP_DETAIL_CACHE = 400;
+const MAX_SHELL_CHUNKS_CACHE = 16;
+
+function setBoundedStepDetailCache(cacheKey, entry) {
+  if (state.stepDetailCache.has(cacheKey)) state.stepDetailCache.delete(cacheKey);
+  state.stepDetailCache.set(cacheKey, entry);
+  while (state.stepDetailCache.size > MAX_STEP_DETAIL_CACHE) {
+    const oldest = state.stepDetailCache.keys().next().value;
+    if (oldest === undefined) break;
+    state.stepDetailCache.delete(oldest);
+  }
+}
+
+function setBoundedShellChunks(shellId, chunks) {
+  if (state.shellChunksById.has(shellId)) state.shellChunksById.delete(shellId);
+  state.shellChunksById.set(shellId, chunks);
+  while (state.shellChunksById.size > MAX_SHELL_CHUNKS_CACHE) {
+    let evicted = false;
+    for (const k of state.shellChunksById.keys()) {
+      if (k !== state.activeShellId) {
+        state.shellChunksById.delete(k);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted) break;
+  }
+}
+
 async function fetchStepDetail(sessionId, stepId, { force = false } = {}) {
   if (!sessionId || !stepId) return;
   const cacheKey = `${sessionId}::${stepId}`;
   const cur = state.stepDetailCache.get(cacheKey);
   if (!force && (cur?.loading || cur?.data)) return;
-  state.stepDetailCache.set(cacheKey, { loading: true, error: "", data: null });
+  setBoundedStepDetailCache(cacheKey, { loading: true, error: "", data: null });
   patchLiveRegions({ timelineChanged: true, preserveScroll: true });
   const res = await apiFetch(
     `/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&step=${encodeURIComponent(stepId)}`
   );
   if (res.ok && res.data?.step) {
-    state.stepDetailCache.set(cacheKey, { loading: false, error: "", data: res.data.step });
+    setBoundedStepDetailCache(cacheKey, { loading: false, error: "", data: res.data.step });
   } else {
-    state.stepDetailCache.set(cacheKey, {
+    setBoundedStepDetailCache(cacheKey, {
       loading: false,
       error: res.data?.error || UI_COPY.session.detailLoadFailed || "Failed to load",
       data: null,
@@ -8086,7 +8198,67 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       if (targetBtn) targetBtn.classList.add("is-selected");
     }
   }
+  const existingHeader = document.getElementById("detail-header-region");
   const existingTimeline = document.getElementById("timeline-region");
+  const sameRenderedRoom = Boolean(
+    state.activeRoomId &&
+      state.activeRoomDetail &&
+      existingHeader?.dataset?.roomId === state.activeRoomId &&
+      existingTimeline
+  );
+  if (sameRenderedRoom) {
+    const rCopy = roomCopy();
+    const nextHeaderHtml = renderRoomHeaderMarkup({
+      detail: state.activeRoomDetail,
+      rightPanelOpen: state.rightPanelOpen,
+      pcSidebarCollapsed: state.pcSidebarCollapsed,
+      masterMenuOpen: state.roomMasterMenuOpen,
+      killing: state.roomKilling,
+      copy: rCopy,
+      navCopy: UI_COPY.nav || {},
+      wbCopy: wbCopy(),
+      icons: ICONS,
+    });
+    const nextHeaderSig = hashTextFnv1a(nextHeaderHtml);
+    if (existingHeader.dataset.headerSig !== nextHeaderSig) {
+      existingHeader.innerHTML = nextHeaderHtml;
+      existingHeader.dataset.headerSig = nextHeaderSig;
+    }
+    const nextRoomTimelineHtml = renderRoomTimelineMarkup({
+      detail: state.activeRoomDetail,
+      pendingQuestions: state.pendingQuestions,
+      questionDrafts: state.questionDrafts,
+      copy: rCopy,
+      icons: ICONS,
+      formatRelativeTime,
+    });
+    const nextRoomTimelineSig = hashTextFnv1a(nextRoomTimelineHtml);
+    if (existingTimeline.dataset.roomTimelineSig !== nextRoomTimelineSig) {
+      const nearBottom = existingTimeline.scrollHeight - existingTimeline.scrollTop - existingTimeline.clientHeight < 96;
+      const prevTop = existingTimeline.scrollTop;
+      existingTimeline.innerHTML = nextRoomTimelineHtml;
+      existingTimeline.dataset.roomTimelineSig = nextRoomTimelineSig;
+      existingTimeline.scrollTop = nearBottom ? existingTimeline.scrollHeight : prevTop;
+    }
+    const composerRegion = document.getElementById("composer-region");
+    const activeEl = document.activeElement;
+    const composerFocused = Boolean(composerRegion && activeEl && composerRegion.contains(activeEl));
+    if (composerRegion && !composerFocused) {
+      const nextComposerHtml = renderRoomComposerMarkup({
+        detail: state.activeRoomDetail,
+        draft: state.roomDraftById.get(state.activeRoomId) || "",
+        sending: state.roomSending,
+        mentionOpen: state.roomMentionOpen,
+        mentionQuery: state.roomMentionQuery,
+        copy: rCopy,
+        icons: ICONS,
+      });
+      patchRegionHtmlIfChanged(composerRegion, nextComposerHtml);
+    }
+    patchLoadingBarsOnly();
+    if (!skipHistorySync) mobileHistory.scheduleSync();
+    return;
+  }
   const existingInner = existingTimeline?.querySelector(".timeline-inner");
   const sameRenderedDetail = Boolean(
     state.activeDetail &&
@@ -9681,7 +9853,7 @@ async function fetchShellOutput(shellId, { full = false } = {}) {
   const prev = full || res.data?.truncated ? [] : state.shellChunksById.get(shellId) || [];
   if (incoming.length > 0 || full || res.data?.truncated) {
     const merged = [...prev, ...incoming].slice(-800);
-    state.shellChunksById.set(shellId, merged);
+    setBoundedShellChunks(shellId, merged);
   }
   if (Number.isFinite(Number(res.data?.latestSeq))) {
     state.shellSeqById.set(shellId, Number(res.data.latestSeq));
@@ -10312,6 +10484,9 @@ function bindVisibilitySyncEngine() {
     if (document.hidden) {
       captureAndPersistActiveTimelineAnchor();
       persistActiveRightWorkspaceState();
+      persistBootSnapshotNow();
+      clearInterval(liveWatchdogTimer);
+      liveWatchdogTimer = null;
       scheduleLiveHeartbeat();
       return;
     }
@@ -10319,6 +10494,7 @@ function bindVisibilitySyncEngine() {
     liveReconnectAttempts = 0;
     clearTimeout(liveReconnectTimer);
     liveReconnectTimer = null;
+    startLiveWatchdog();
     scheduleLiveHeartbeat();
     if (isEmbeddedAndroidShell()) {
       void probeAndSwitchMobileEndpoint({ reason: "visibility_resume" });
@@ -10379,6 +10555,8 @@ function bindVisibilitySyncEngine() {
   window.addEventListener("offline", () => {
     state.netStats.online = false;
     state.netStats.showOfflineAlert = true;
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
     if (liveP2p.isActive()) {
       liveP2p.downgrade("browser_offline", { notifyServer: false, scheduleRetry: false });
     }
@@ -10389,6 +10567,8 @@ function bindVisibilitySyncEngine() {
     if (detail.online === false) {
       state.netStats.online = false;
       state.netStats.showOfflineAlert = true;
+      clearTimeout(liveReconnectTimer);
+      liveReconnectTimer = null;
       if (liveP2p.isActive()) {
         liveP2p.downgrade("network_lost", { notifyServer: false, scheduleRetry: false });
       }
@@ -11088,7 +11268,7 @@ function applySessionDelta(delta) {
   }
   patchMobileActiveReturnSlot();
 
-  patchLiveRegions({ timelineChanged: true, incremental: true });
+  scheduleCoalescedDeltaPatch({ immediate: prevStatus !== updated.status });
   if (prevStatus !== updated.status) {
     scheduleAdaptiveBackupPoll();
     if (isAndroidMobileShell()) {
@@ -11152,17 +11332,44 @@ function scheduleLiveHeartbeat() {
   }, intervalMs);
 }
 
+let pendingDeltaPatchRaf = 0;
+
+function scheduleCoalescedDeltaPatch({ immediate = false } = {}) {
+  if (immediate || typeof requestAnimationFrame !== "function") {
+    if (pendingDeltaPatchRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingDeltaPatchRaf);
+      pendingDeltaPatchRaf = 0;
+    }
+    patchLiveRegions({ timelineChanged: true, incremental: true });
+    return;
+  }
+  if (pendingDeltaPatchRaf) return;
+  pendingDeltaPatchRaf = requestAnimationFrame(() => {
+    pendingDeltaPatchRaf = 0;
+    patchLiveRegions({ timelineChanged: true, incremental: true });
+  });
+}
+
 function scheduleLiveReconnect() {
   clearTimeout(liveReconnectTimer);
   if (!state.authenticated) return;
+  if (state.netStats.online === false || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    return;
+  }
   const stepIdx = Math.min(liveReconnectAttempts, RECONNECT_BACKOFF_STEPS_MS.length - 1);
   const baseDelay = RECONNECT_BACKOFF_STEPS_MS[stepIdx];
   const jitterRatio = 0.75 + Math.random() * 0.5;
-  const delay = Math.max(200, Math.round(baseDelay * jitterRatio));
+  let delay = Math.max(200, Math.round(baseDelay * jitterRatio));
+  if (typeof document !== "undefined" && document.hidden) {
+    delay = Math.max(delay, 30_000);
+  }
   liveReconnectAttempts += 1;
   liveReconnectTimer = setTimeout(() => {
     liveReconnectTimer = null;
     if (!state.authenticated) return;
+    if (state.netStats.online === false || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      return;
+    }
     startLiveTransport();
   }, delay);
 }
@@ -11447,7 +11654,7 @@ async function handleLiveServerMessage(msg) {
       const prevSeq = Number(state.shellSeqById.get(msg.shellId) || 0);
       const fresh = msg.chunks.filter((c) => Number(c?.seq || 0) > prevSeq || msg.truncated);
       if (fresh.length > 0 || msg.truncated) {
-        state.shellChunksById.set(msg.shellId, [...prev, ...fresh].slice(-800));
+        setBoundedShellChunks(msg.shellId, [...prev, ...fresh].slice(-800));
       }
       if (Number.isFinite(Number(msg.seq))) {
         state.shellSeqById.set(msg.shellId, Number(msg.seq));
@@ -11689,13 +11896,15 @@ async function refreshPendingQuestions({ silent = false } = {}) {
 }
 
 async function loadAllRoomTriggersForAutomation() {
-  const rooms = Array.isArray(state.rooms) ? state.rooms : [];
-  for (const r of rooms.slice(0, 12)) {
-    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(r.id)}/triggers`);
-    if (res.ok && Array.isArray(res.data?.triggers)) {
-      state.allRoomsTriggers.set(r.id, res.data.triggers);
-    }
-  }
+  const rooms = Array.isArray(state.rooms) ? state.rooms.slice(0, 12) : [];
+  await Promise.allSettled(
+    rooms.map(async (r) => {
+      const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(r.id)}/triggers`);
+      if (res.ok && Array.isArray(res.data?.triggers)) {
+        state.allRoomsTriggers.set(r.id, res.data.triggers);
+      }
+    })
+  );
   if (state.mobileTab === "me" && state.meSubView === "automation") {
     patchSessionListOnly({ force: true });
   }
@@ -15560,11 +15769,11 @@ function renderDetailPaneMarkup() {
     });
     return `
       ${topProgressHtml}
-      <div class="detail-header room-detail-header" id="detail-header-region" data-header-sig="${esc(hashTextFnv1a(headerHtml))}">
+      <div class="detail-header room-detail-header" id="detail-header-region" data-room-id="${esc(state.activeRoomId)}" data-header-sig="${esc(hashTextFnv1a(headerHtml))}">
         ${headerHtml}
       </div>
       <div class="timeline-stage">
-        <div class="timeline-scroll" id="timeline-region">
+        <div class="timeline-scroll" id="timeline-region" data-room-timeline-sig="${esc(hashTextFnv1a(timelineHtml))}">
           ${timelineHtml}
         </div>
       </div>
@@ -17376,6 +17585,26 @@ function patchRightPane() {
   bindRightPanePostRender();
 }
 
+function renderShellLinesSliceMarkup(chunks) {
+  const lines = buildTerminalVisualLines(chunks);
+  return lines
+    .map((line, idx) => {
+      const cls =
+        line.stream === "input"
+          ? "shell-line-input"
+          : line.stream === "stderr"
+          ? "shell-line-stderr"
+          : line.stream === "meta"
+          ? "shell-line-meta"
+          : "";
+      const html = line.stream === "stdout" || line.stream === "stderr" ? renderAnsiHtml(line.data) : esc(line.data);
+      const needsBreak = !line.data.endsWith("\n") && idx < lines.length - 1 ? "\n" : "";
+      const body = `${html}${needsBreak}`;
+      return cls ? `<span class="${cls}">${body}</span>` : body;
+    })
+    .join("");
+}
+
 function patchShellViewportOnly({ forceBottom = false } = {}) {
   const vp = document.getElementById("shell-output-view");
   const streamEl = document.getElementById("shell-output-stream");
@@ -17385,7 +17614,35 @@ function patchShellViewportOnly({ forceBottom = false } = {}) {
   }
   const savedScroll = state.shellScrollById.get(state.activeShellId);
   const nearBottom = forceBottom || savedScroll?.stickyBottom !== false || vp.scrollHeight - vp.scrollTop - vp.clientHeight < 96;
-  streamEl.innerHTML = renderShellOutputMarkup(state.activeShellId);
+  const chunks = state.shellChunksById.get(state.activeShellId) || [];
+  const prevShellId = streamEl.dataset.renderedShellId || "";
+  const prevLen = Number(streamEl.dataset.renderedChunkLen || -1);
+  const prevLastSeq = streamEl.dataset.renderedLastSeq || "";
+  const curLastSeq = chunks.length > 0 ? String(chunks[chunks.length - 1]?.seq ?? chunks.length) : "";
+  let patchedIncrementally = false;
+  if (
+    prevShellId === state.activeShellId &&
+    prevLen > 0 &&
+    chunks.length > prevLen &&
+    chunks.length < 800 &&
+    String(chunks[prevLen - 1]?.seq ?? prevLen) === prevLastSeq
+  ) {
+    const added = chunks.slice(prevLen);
+    const hasRewriteControl = added.some(
+      (c) => typeof c?.data === "string" && (c.data.includes("\r") || c.data.includes("\u001b["))
+    );
+    const prevEndsWithNewline = typeof chunks[prevLen - 1]?.data === "string" && chunks[prevLen - 1].data.endsWith("\n");
+    if (!hasRewriteControl && prevEndsWithNewline) {
+      streamEl.insertAdjacentHTML("beforeend", renderShellLinesSliceMarkup(added));
+      patchedIncrementally = true;
+    }
+  }
+  if (!patchedIncrementally) {
+    streamEl.innerHTML = renderShellOutputMarkup(state.activeShellId);
+  }
+  streamEl.dataset.renderedShellId = state.activeShellId;
+  streamEl.dataset.renderedChunkLen = String(chunks.length);
+  streamEl.dataset.renderedLastSeq = curLastSeq;
   patchShellLiveLineOnly({ skipScroll: true });
   if (nearBottom) {
     vp.scrollTop = vp.scrollHeight;
@@ -17721,18 +17978,14 @@ function bindTimelineScrollTracker() {
       lastTop = curTop;
       updateScrollBottomPill();
       if (state.selectedId && hasRenderedTimelineItems(tl, state.selectedId)) {
-        const snapshotAnchor = captureTimelineReadingAnchor(tl, {
+        putDetailCache(state.selectedId, {
+          scrollTop: curTop,
           stickyBottom: state.stickyBottom,
-          includeAnchor: true,
-          rejectHidden: true,
         });
-        if (snapshotAnchor) {
-          putDetailCache(state.selectedId, snapshotAnchor);
-          clearTimeout(anchorPersistTimer);
-          anchorPersistTimer = setTimeout(() => {
-            captureAndPersistActiveTimelineAnchor();
-          }, 120);
-        }
+        clearTimeout(anchorPersistTimer);
+        anchorPersistTimer = setTimeout(() => {
+          captureAndPersistActiveTimelineAnchor();
+        }, 120);
       }
       maybeLoadOlder(scrolledUp);
     },
@@ -17882,15 +18135,15 @@ function appendToRoomDraft(snippet) {
   }
 }
 
-function bindSelectionQuoteEngine() {
-  if (selectionToolbarCtl) return;
+function bindSelectionQuoteEngine(kit = interactionKitMod) {
+  if (selectionToolbarCtl || !kit?.createSelectionToolbarController) return;
   const isTouchLike = () =>
     Boolean(
       isAndroidMobileShell() ||
         isPhoneViewport() ||
         (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches)
     );
-  selectionToolbarCtl = createSelectionToolbarController({
+  selectionToolbarCtl = kit.createSelectionToolbarController({
     getCopy: () => ({
       ...(wbCopy() || {}),
       copiedText: UI_COPY.session?.copiedText || "Copied",
@@ -17956,9 +18209,9 @@ function deliverDroppedContentToActiveTarget({ files = [], texts = [] } = {}) {
   }
 }
 
-function bindGlobalDropIntakeEngine() {
-  if (dropIntakeCtl) return;
-  dropIntakeCtl = createDropIntakeController({
+function bindGlobalDropIntakeEngine(kit = interactionKitMod) {
+  if (dropIntakeCtl || !kit?.createDropIntakeController) return;
+  dropIntakeCtl = kit.createDropIntakeController({
     getRouteContext: () => ({
       isPhone: isPhoneViewport(),
       mobileDetailOpen: Boolean(state.mobileDetailOpen),
@@ -17979,7 +18232,7 @@ function bindGlobalDropIntakeEngine() {
     onRequestPicker: ({ files = [], texts = [] } = {}) => {
       triggerMobileHapticTick();
       clearPendingDropIntake();
-      state.pendingDropIntake = buildDropIntakePreview(files, texts);
+      state.pendingDropIntake = kit.buildDropIntakePreview(files, texts);
       state.dropTargetSearch = "";
       state.openCombo = "";
       state.comboQuery = "";
@@ -18251,12 +18504,51 @@ function patchStepContainerChildren(curContainer, nextContainer) {
   }
 }
 
+function computeProcessGroupSig(detailId, group, idx) {
+  const keyToken = group?.seq !== undefined && group?.seq !== null ? `s${group.seq}` : `i${idx}`;
+  const gKey = `${detailId}:pg:${keyToken}`;
+  const open = isProcessGroupOpen(gKey, group, state.userToggledGroups) ? "1" : "0";
+  const steps = Array.isArray(group?.steps)
+    ? group.steps
+    : Array.isArray(group?.tools)
+    ? group.tools
+    : [];
+  const parts = [
+    open,
+    group?.active ? "1" : "0",
+    group?.settled ? "1" : "0",
+    group?.hasFinalOutput ? "1" : "0",
+    group?.unrecoveredError ? "1" : "0",
+    String(group?.count || 0),
+    String(group?.stepCount || 0),
+    String(group?.thinkingCount || 0),
+    String(group?.omittedStepsCount || 0),
+    String(group?.durationMs || 0),
+    String(group?.latestSummary?.variant || ""),
+    String(group?.latestSummary?.text || ""),
+    String(steps.length),
+  ];
+  for (let i = 0; i < steps.length; i += 1) {
+    const st = steps[i];
+    const stepId = st?.stepId || st?.id || "";
+    const stepKey = `${gKey}:s:${stepId || i}`;
+    const detailEntry = stepId ? state.stepDetailCache.get(`${detailId}::${stepId}`) : null;
+    parts.push(
+      `${stepId}:${st?.stepKind || ""}:${st?.status || ""}:${st?.text?.length || 0}:${st?.output?.length || 0}:${st?.preview?.length || 0}:${state.expandedStepDetails.has(stepKey) ? 1 : 0}:${state.expandedCodeBlocks.has(stepKey) ? 1 : 0}:${detailEntry?.loading ? "L" : detailEntry?.data ? "D" : detailEntry?.error ? "E" : "0"}`
+    );
+  }
+  return hashTextFnv1a(parts.join("|"));
+}
+
 function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
+  const nextGroupSig = computeProcessGroupSig(detailId, item, idx);
+  if (existingEl.dataset.groupSig === nextGroupSig) return;
   const nextEl = htmlToElement(renderProcessGroupMarkup(detailId, item, idx));
   if (!nextEl) return;
   existingEl.className = nextEl.className;
   existingEl.dataset.settled = nextEl.dataset.settled || "0";
   existingEl.dataset.groupKey = nextEl.dataset.groupKey || "";
+  existingEl.dataset.groupSig = nextGroupSig;
 
   const curHead = existingEl.querySelector(":scope > .process-header");
   const nextHead = nextEl.querySelector(":scope > .process-header");
@@ -18387,7 +18679,11 @@ function syncTimelineRunningBar(inner, detail) {
   return false;
 }
 
-function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false, preserveScroll = false } = {}) {
+function patchTimelineIncremental(
+  timelineEl,
+  detail,
+  { forceTimeline = false, preserveScroll = false, precomputedSig = "", precomputedTurnsSig = "" } = {}
+) {
   const items = Array.isArray(detail?.timeline) ? detail.timeline : [];
   const inner = timelineEl.querySelector(".timeline-inner");
   const lockedByDrawer = Boolean(
@@ -18517,7 +18813,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false, p
       existingEl.classList.toggle("is-streaming", isStreamingTail);
       existingEl.classList.toggle("is-stage", Boolean(item.isStageReply));
 
-      const nextMdHtml = renderTurnMarkdownCached(detail.id, item);
+      const nextMdHtml = renderTurnMarkdownCached(detail.id, item, "", { isStreaming: isStreamingTail });
       const nextSig = String(hashTextFnv1a(nextMdHtml));
       if (existingEl.dataset.mdSig !== nextSig) {
         const scratch = document.createElement("div");
@@ -18620,8 +18916,8 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false, p
   hydrateLocalMarkdownImages(timelineEl);
   observeTimelineResize(timelineEl);
 
-  const nextTurnsSigAfter = computeTurnsSignature(detail);
-  timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
+  const nextTurnsSigAfter = precomputedTurnsSig || computeTurnsSignature(detail);
+  timelineEl.dataset.renderedSig = precomputedSig || computeTimelineSignature(detail);
   timelineEl.dataset.turnsSig = nextTurnsSigAfter;
 
   if (lockedByDrawer) {
@@ -18668,10 +18964,18 @@ function patchRegionHtmlIfChanged(el, nextHtml) {
   el.dataset.patchSig = sig;
 }
 
-function patchLiveRegions({ timelineChanged = false, forceTimeline = false, preserveScroll = false, forceList = false } = {}) {
-  patchSessionListOnly({ force: forceList });
-  if (!state.openCombo || state.openCombo === "skills") {
-    patchRegionHtmlIfChanged(document.getElementById("filter-combos-region"), renderFilterCombosMarkup());
+function patchLiveRegions({
+  timelineChanged = false,
+  forceTimeline = false,
+  preserveScroll = false,
+  forceList = false,
+  incremental = false,
+} = {}) {
+  if (!incremental || forceList || forceTimeline) {
+    patchSessionListOnly({ force: forceList });
+    if (!state.openCombo || state.openCombo === "skills") {
+      patchRegionHtmlIfChanged(document.getElementById("filter-combos-region"), renderFilterCombosMarkup());
+    }
   }
 
   const timelineEl = document.getElementById("timeline-region");
@@ -18685,7 +18989,11 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, pres
       timelineEl.querySelector(".skel-timeline") && state.showDetailSkeleton !== state.activeDetail.id
     );
     if (hasStaleSkeleton) {
-      patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline: true });
+      patchTimelineIncremental(timelineEl, state.activeDetail, {
+        forceTimeline: true,
+        precomputedSig: nextSig,
+        precomputedTurnsSig: nextTurnsSig,
+      });
     } else if (!forceTimeline && !timelineChanged && prevTurnsSig === nextTurnsSig && prevRenderedSig !== nextSig) {
       timelineEl.dataset.renderedSig = nextSig;
       const inner = timelineEl.querySelector(".timeline-inner");
@@ -18702,10 +19010,19 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, pres
           }
         }
       } else if (state.activeDetail.status === "running" || state.activeDetail.status === "waiting" || state.activeDetail.status === "error" || prevRenderedSig !== nextSig) {
-        patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline: true });
+        patchTimelineIncremental(timelineEl, state.activeDetail, {
+          forceTimeline: true,
+          precomputedSig: nextSig,
+          precomputedTurnsSig: nextTurnsSig,
+        });
       }
     } else if (forceTimeline || timelineChanged || prevRenderedSig !== nextSig) {
-      patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline, preserveScroll });
+      patchTimelineIncremental(timelineEl, state.activeDetail, {
+        forceTimeline,
+        preserveScroll,
+        precomputedSig: nextSig,
+        precomputedTurnsSig: nextTurnsSig,
+      });
     }
   }
   if (state.activeDetail) {
@@ -19317,7 +19634,7 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
       const prevHostId = String(state.hostDeviceId || "").trim();
       const wasOnHost = !state.activeDeviceId || (prevHostId && state.activeDeviceId === prevHostId);
       state.hostDeviceId = norm.selfId;
-      if (!state.activeDeviceId || wasOnHost) {
+      if ((!state.activeDeviceId && !initialBootstrapInFlight) || (wasOnHost && state.activeDeviceId)) {
         state.activeDeviceId = norm.selfId;
       }
     }
@@ -19458,11 +19775,11 @@ function openWebPeersModal() {
   if (webPeersLeaseTimer) clearInterval(webPeersLeaseTimer);
   if (webPeersPollTimer) clearInterval(webPeersPollTimer);
   webPeersLeaseTimer = setInterval(() => {
-    if (!state.showPeersModal) return;
+    if (!state.showPeersModal || document.hidden) return;
     void renewWebPeersDiscoveryLease();
   }, 8000);
   webPeersPollTimer = setInterval(() => {
-    if (!state.showPeersModal) return;
+    if (!state.showPeersModal || document.hidden) return;
     void loadWebPeersMgmtState({ renderAfter: true });
   }, 2500);
 }
@@ -20178,8 +20495,8 @@ function renderModalsMarkup() {
     `;
   }
 
-  if (state.pendingDropIntake) {
-    return renderDropTargetModalMarkup({
+  if (state.pendingDropIntake && interactionKitMod?.renderDropTargetModalMarkup) {
+    return interactionKitMod.renderDropTargetModalMarkup({
       intake: state.pendingDropIntake,
       sessions: state.sessions,
       searchQuery: state.dropTargetSearch,
@@ -25123,9 +25440,9 @@ document.addEventListener("input", async (e) => {
   } else if (e.target.id === "drop-target-search") {
     state.dropTargetSearch = e.target.value;
     const listEl = document.getElementById("drop-target-list");
-    if (listEl && state.pendingDropIntake) {
+    if (listEl && state.pendingDropIntake && interactionKitMod?.renderDropTargetModalMarkup) {
       const tmp = document.createElement("div");
-      tmp.innerHTML = renderDropTargetModalMarkup({
+      tmp.innerHTML = interactionKitMod.renderDropTargetModalMarkup({
         intake: state.pendingDropIntake,
         sessions: state.sessions,
         searchQuery: state.dropTargetSearch,

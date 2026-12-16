@@ -1442,7 +1442,10 @@ html.perf-paused .hg-ring-vernier,
 html.perf-paused .hg-eq-bar,
 html.perf-paused .hg-ripple-ring,
 html.perf-paused .hg-signal-ring,
-html.perf-paused .hg-core-disc {
+html.perf-paused .hg-core-disc,
+html.perf-paused .hg-core-frame::after,
+html.perf-paused .hg-progress-flow::after,
+html.perf-paused .hg-progress-indeterminate::after {
   animation-play-state: paused !important;
 }
 
@@ -1473,6 +1476,7 @@ html.perf-lite .hg-ripple-ring,
 html.perf-lite .hg-signal-ring,
 html.perf-lite .hg-core-disc-shell,
 html.perf-lite .hg-core-disc,
+html.perf-lite .hg-core-frame::after,
 html.perf-lite .hg-view-enter,
 html.perf-lite .hg-modal-backdrop,
 html.perf-lite .hg-modal-card,
@@ -1491,6 +1495,11 @@ html.perf-lite .hg-crosshair-y {
 html.perf-lite .hg-panel,
 html.perf-lite .hg-core-disc {
   box-shadow: none !important;
+}
+
+html.perf-lite *,
+html.perf-lite *::before,
+html.perf-lite *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }

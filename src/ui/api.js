@@ -131,6 +131,34 @@ function mergeVaryHeader(existingVary, token) {
   return `${raw}, ${token}`;
 }
 
+let sharedGb18030Decoder = null;
+function getGb18030Decoder() {
+  if (!sharedGb18030Decoder) {
+    sharedGb18030Decoder = new TextDecoder("gb18030");
+  }
+  return sharedGb18030Decoder;
+}
+
+async function runWithConcurrency(items, concurrency, fn) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return;
+  const limit = Math.max(1, Math.min(concurrency, list.length));
+  let cursor = 0;
+  const workers = [];
+  for (let i = 0; i < limit; i += 1) {
+    workers.push(
+      (async () => {
+        while (cursor < list.length) {
+          const idx = cursor;
+          cursor += 1;
+          await fn(list[idx], idx);
+        }
+      })()
+    );
+  }
+  await Promise.all(workers);
+}
+
 export function sendJson(res, statusCode, payload, extraHeaders = {}, req = res?.req) {
   const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
   const acceptEnc = String(req?.headers?.["accept-encoding"] || "");
@@ -143,35 +171,51 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}, req = res?
   if (managedUiHeaders?.Vary && extraHeaders?.Vary && managedUiHeaders.Vary !== extraHeaders.Vary) {
     headers.Vary = mergeVaryHeader(managedUiHeaders.Vary, extraHeaders.Vary);
   }
+  const sendPlain = () => {
+    if (res.writableEnded || res.destroyed) return;
+    headers["Content-Length"] = String(jsonBuf.length);
+    res.writeHead(statusCode, headers);
+    res.end(jsonBuf);
+  };
   if (req?.method !== "HEAD" && jsonBuf.length > GZIP_MIN_BYTES) {
     if (/\bbr\b/i.test(acceptEnc)) {
-      const br = zlib.brotliCompressSync(jsonBuf, {
-        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
-      });
-      if (br.length < jsonBuf.length) {
-        const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
-        headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
-        headers["Content-Encoding"] = "br";
-        headers["Content-Length"] = String(br.length);
-        res.writeHead(statusCode, headers);
-        res.end(br);
-        return;
-      }
+      zlib.brotliCompress(
+        jsonBuf,
+        { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 2 } },
+        (err, br) => {
+          if (res.writableEnded || res.destroyed) return;
+          if (!err && br && br.length < jsonBuf.length) {
+            const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
+            headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
+            headers["Content-Encoding"] = "br";
+            headers["Content-Length"] = String(br.length);
+            res.writeHead(statusCode, headers);
+            res.end(br);
+            return;
+          }
+          sendPlain();
+        }
+      );
+      return;
     }
     if (/\bgzip\b/i.test(acceptEnc)) {
-      const gz = zlib.gzipSync(jsonBuf, { level: 6 });
-      const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
-      headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
-      headers["Content-Encoding"] = "gzip";
-      headers["Content-Length"] = String(gz.length);
-      res.writeHead(statusCode, headers);
-      res.end(gz);
+      zlib.gzip(jsonBuf, { level: 4 }, (err, gz) => {
+        if (res.writableEnded || res.destroyed) return;
+        if (!err && gz && gz.length < jsonBuf.length) {
+          const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
+          headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
+          headers["Content-Encoding"] = "gzip";
+          headers["Content-Length"] = String(gz.length);
+          res.writeHead(statusCode, headers);
+          res.end(gz);
+          return;
+        }
+        sendPlain();
+      });
       return;
     }
   }
-  headers["Content-Length"] = String(jsonBuf.length);
-  res.writeHead(statusCode, headers);
-  res.end(jsonBuf);
+  sendPlain();
 }
 
 function normalizeEtagValue(raw) {
@@ -2544,6 +2588,16 @@ export function createUiRouter({
           return true;
         }
         const nextCount = bucket && bucket.resetAt > nowMs ? bucket.count + 1 : 1;
+        if (loginFailures.size >= 500) {
+          for (const [k, v] of loginFailures) {
+            if (!v || v.resetAt <= nowMs) loginFailures.delete(k);
+          }
+          while (loginFailures.size >= 500) {
+            const oldest = loginFailures.keys().next().value;
+            if (oldest === undefined) break;
+            loginFailures.delete(oldest);
+          }
+        }
         loginFailures.set(ip, { count: nextCount, resetAt: nowMs + LOGIN_WINDOW_MS });
         sendJson(res, 401, { ok: false, error: copy.auth.invalidKey }, SECURITY_HEADERS);
         return true;
@@ -2866,6 +2920,46 @@ export function createUiRouter({
           if (dRes?.session) initialDetail = dRes.session;
         } catch {}
       }
+      const uiVersion = staticAssets.getVersion();
+      const quota = sessionCtl.getQuotaCached?.() || null;
+      const rooms = roomService.listRooms();
+      const pendingQuestions = roomService.listPendingQuestions({ limit: 40 });
+      const pendingQuestionCount = roomService.countPendingQuestions();
+      const globalPolicy = roomService.getGlobalPolicy();
+      const listEtag = computeSessionsListEtag(listing, listQuery, {
+        serverName: config.state.serverName,
+        capabilities: effectiveCapabilities,
+      });
+      const roomsSig = rooms.map((r) => `${r.id}:${r.updatedAt || ""}:${r.lastMessage?.id || ""}:${r.memberCount || 0}`).join(",");
+      const isDirectLoopbackReq = auth.isDirectLoopback(req);
+      const bootSig = [
+        uiVersion,
+        config.state.configGeneration || 0,
+        isDirectLoopbackReq ? "1" : "0",
+        listEtag,
+        roomsSig,
+        pendingQuestionCount,
+        pendingQuestions[0]?.id || "",
+        initialDetail?.id || "",
+        initialDetail?.version || "",
+        quota?.generatedAt || "",
+        updateStatus?.latestVersion || "",
+        updateStatus?.state || "",
+        globalPolicy?.updatedAt || "",
+        peerContext?.permission || "",
+      ].join("|");
+      const bootEtag = `W/"boot-${Buffer.from(bootSig).length}-${(() => {
+        let h = 2166136261;
+        for (let i = 0; i < bootSig.length; i += 1) {
+          h ^= bootSig.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(36);
+      })()}"`;
+      if (etagMatchesHeader(req.headers["if-none-match"], bootEtag)) {
+        sendNotModified(res, bootEtag, { ...SECURITY_HEADERS, "Cache-Control": "no-cache" });
+        return true;
+      }
       sendJson(
         res,
         200,
@@ -2874,26 +2968,26 @@ export function createUiRouter({
           serverName: config.state.serverName,
           deviceId: config.state.deviceId || "",
           version: config.state.version,
-          uiVersion: staticAssets.getVersion(),
+          uiVersion,
           connectionMode: config.state.connectionMode,
           language: config.state.uiLanguage || "auto",
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
           agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
-          isLoopback: auth.isDirectLoopback(req),
+          isLoopback: isDirectLoopbackReq,
           allowedRoots: config.state.allowedRoots,
           capabilities: effectiveCapabilities,
           ...(peerContext ? { peerPermission: peerContext.permission } : {}),
           updateStatus,
           engines: listing.engines,
           modelsByEngine: sessionCtl.getModelsCatalogSync(),
-          quota: sessionCtl.getQuotaCached?.() || null,
+          quota,
           projects: listing.projects || [],
           sessions: listing.sessions,
-          rooms: roomService.listRooms(),
+          rooms,
           botTemplates: roomService.listTemplates(),
-          pendingQuestions: roomService.listPendingQuestions({ limit: 40 }),
-          pendingQuestionCount: roomService.countPendingQuestions(),
-          globalPolicy: roomService.getGlobalPolicy(),
+          pendingQuestions,
+          pendingQuestionCount,
+          globalPolicy,
           ...(initialDetail ? { initialDetail } : {}),
           stats: listing.stats || null,
           totalMatching: listing.totalMatching ?? listing.sessions.length,
@@ -2901,7 +2995,7 @@ export function createUiRouter({
           hasMore: Boolean(listing.hasMore),
           nextOffset: listing.nextOffset ?? listing.sessions.length,
         },
-        SECURITY_HEADERS
+        { ...SECURITY_HEADERS, ETag: bootEtag, "Cache-Control": "no-cache" }
       );
       return true;
     }
@@ -3146,6 +3240,8 @@ export function createUiRouter({
     if (req.method === "GET" && pathname === "/api/ui/projects") {
       const engineFilters = parseSessionFilterValues(url.searchParams.getAll("engine"), { splitComma: true });
       const listing = sessionCtl.listSessions({
+        view: "recent",
+        limit: 1,
         engineFilter: engineFilters[0] || "all",
         engineFilters,
       });
@@ -3993,9 +4089,19 @@ export function createUiRouter({
           return true;
         }
         const dirents = await readdir(targetDir, { withFileTypes: true });
-        const entries = [];
+        const filtered = [];
         for (const d of dirents) {
           if (d.name === ".env" || d.name.startsWith(".env.")) continue;
+          filtered.push({ d, isDir: d.isDirectory() });
+        }
+        filtered.sort((a, b) => {
+          if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.d.name.localeCompare(b.d.name, undefined, { sensitivity: "base" });
+        });
+        const totalEntries = filtered.length;
+        const visibleSlice = filtered.slice(0, 500);
+        const visibleEntries = new Array(visibleSlice.length);
+        await runWithConcurrency(visibleSlice, 24, async ({ d, isDir }, idx) => {
           const full = path.join(targetDir, d.name);
           const rel = path.relative(rootDir, full).replace(/\\/g, "/");
           let size = 0;
@@ -4005,50 +4111,41 @@ export function createUiRouter({
             size = st.size;
             mtimeMs = st.mtimeMs;
           } catch {}
-          const isDir = d.isDirectory();
-          entries.push({
+          visibleEntries[idx] = {
             name: d.name,
             path: full,
             relPath: rel,
             kind: isDir ? "dir" : "file",
             size,
             mtimeMs,
-          });
-        }
-        entries.sort((a, b) => {
-          if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
-          return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+          };
         });
-        const totalEntries = entries.length;
-        const visibleEntries = entries.slice(0, 500);
-        await Promise.all(
-          visibleEntries.map(async (ent) => {
-            if (ent.kind !== "file") return;
-            const extMedia = classifyWorkspaceMedia(ent.name);
-            const needSniff =
-              (AMBIGUOUS_MPEG_TS_EXTS.has(extMedia.ext) && ent.size >= 189) ||
-              extMedia.category !== "other";
-            if (!needSniff) return;
-            try {
-              const sniff = await sniffWorkspaceFile(ent.path, {
-                size: ent.size,
-                maxBytes: MAGIC_SNIFF_BYTES,
-              });
-              if (
-                sniff.category === "image" ||
-                sniff.category === "video" ||
-                sniff.category === "audio" ||
-                sniff.category === "unsupported_media"
-              ) {
-                ent.mediaKind = sniff.category;
-              }
-            } catch {
-              if (extMedia.category !== "other") {
-                ent.mediaKind = extMedia.category;
-              }
+        await runWithConcurrency(visibleEntries, 16, async (ent) => {
+          if (!ent || ent.kind !== "file") return;
+          const extMedia = classifyWorkspaceMedia(ent.name);
+          const needSniff =
+            (AMBIGUOUS_MPEG_TS_EXTS.has(extMedia.ext) && ent.size >= 189) ||
+            extMedia.category !== "other";
+          if (!needSniff) return;
+          try {
+            const sniff = await sniffWorkspaceFile(ent.path, {
+              size: ent.size,
+              maxBytes: MAGIC_SNIFF_BYTES,
+            });
+            if (
+              sniff.category === "image" ||
+              sniff.category === "video" ||
+              sniff.category === "audio" ||
+              sniff.category === "unsupported_media"
+            ) {
+              ent.mediaKind = sniff.category;
             }
-          })
-        );
+          } catch {
+            if (extMedia.category !== "other") {
+              ent.mediaKind = extMedia.category;
+            }
+          }
+        });
         const relPath = path.relative(rootDir, targetDir).replace(/\\/g, "/");
         sendJson(
           res,
@@ -4225,11 +4322,16 @@ export function createUiRouter({
           return true;
         }
 
+        const fileEtag = `W/"wf-${st.size}-${Math.trunc(st.mtimeMs)}"`;
+        if (etagMatchesHeader(req.headers["if-none-match"], fileEtag)) {
+          sendNotModified(res, fileEtag, { ...SECURITY_HEADERS, "Cache-Control": "no-cache" });
+          return true;
+        }
         let content;
         if (prefetchedFullContent !== null) {
           content = prefetchedFullContent;
         } else {
-          const rawBuf = readFileSync(realPath);
+          const rawBuf = await readFile(realPath);
           if (rawBuf.includes(0x00)) {
             sendJson(
               res,
@@ -4251,7 +4353,7 @@ export function createUiRouter({
 
           if (sniff.encoding === "gb18030") {
             try {
-              content = new TextDecoder("gb18030").decode(rawBuf);
+              content = getGb18030Decoder().decode(rawBuf);
             } catch {
               content = rawBuf.toString("utf8");
             }
@@ -4287,7 +4389,7 @@ export function createUiRouter({
             canEditFull: canWrite,
             downloadUrl,
           },
-          SECURITY_HEADERS
+          { ...SECURITY_HEADERS, ETag: fileEtag, "Cache-Control": "no-cache" }
         );
       } catch (err) {
         const msg = err?.message || "Failed to read file";
@@ -4324,7 +4426,7 @@ export function createUiRouter({
           sendJson(res, 413, { ok: false, error: "HTML file exceeds preview size limit" }, SECURITY_HEADERS);
           return true;
         }
-        const htmlContent = readFileSync(realPath, "utf8");
+        const htmlContent = await readFile(realPath, "utf8");
         res.writeHead(200, {
           ...(res._lmcpUiHeaders || {}),
           "Referrer-Policy": "no-referrer",
@@ -5353,6 +5455,7 @@ export function createUiRouter({
     }
     lanDiscovery?.close?.();
     if (!providedRoomService) roomService?.close?.();
+    staticAssets.close?.();
     sessionStream.close();
     shellMgr.closeAll();
     shareStore.dispose();

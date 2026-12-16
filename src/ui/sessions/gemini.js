@@ -11,10 +11,12 @@ import {
   normalizeToolStep,
   stripInjectedXml,
   summarizeTitle,
+  withSummaryCache,
 } from "./io-cache.js";
 
 export function parseGeminiChatFile(fp, rootCwd = "", needFull = false) {
   const st = statSync(fp);
+  return withSummaryCache(`gemini:${fp}|${rootCwd}`, st.mtimeMs, needFull, () => {
   const data = JSON.parse(readFileSync(fp, "utf8"));
   const sid = String(data.sessionId || path.basename(fp).replace(/\.json$/i, ""));
   const cwd = String(data.cwd || rootCwd || "");
@@ -130,6 +132,7 @@ export function parseGeminiChatFile(fp, rootCwd = "", needFull = false) {
     canReply: true,
     canStop: false,
     timeline: needFull ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: "ready", cwd }) : undefined,
+  });
   });
 }
 

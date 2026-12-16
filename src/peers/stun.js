@@ -412,8 +412,20 @@ export async function probeStunServer({
 
     sendOnce();
     if (retryIntervalMs > 0 && timeoutMs > retryIntervalMs) {
-      retryTimer = setInterval(sendOnce, retryIntervalMs);
-      retryTimer.unref?.();
+      let nextDelay = retryIntervalMs;
+      const scheduleRetry = () => {
+        if (settled) return;
+        const jitter = 0.85 + Math.random() * 0.3;
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (settled) return;
+          sendOnce();
+          nextDelay = Math.min(timeoutMs, nextDelay * 2);
+          scheduleRetry();
+        }, Math.max(80, Math.round(nextDelay * jitter)));
+        retryTimer.unref?.();
+      };
+      scheduleRetry();
     }
   });
 }

@@ -1,4 +1,5 @@
 export {
+  clearWorkspaceImageBlobCache,
   disposeWorkspaceMediaState,
   getWorkspaceMediaHeaderMeta,
   initWorkspaceMediaPreview,

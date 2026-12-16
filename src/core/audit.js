@@ -1,6 +1,31 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { appendLog, boundExistingLog } from "./bounded-log.js";
+
+function readTailLines(filePath, maxBytes = 128 * 1024) {
+  if (!existsSync(filePath)) return [];
+  const st = statSync(filePath);
+  if (!st.isFile() || st.size === 0) return [];
+  let text = "";
+  if (st.size <= maxBytes) {
+    text = readFileSync(filePath, "utf8");
+  } else {
+    let fd = -1;
+    try {
+      fd = openSync(filePath, "r");
+      const buf = Buffer.allocUnsafe(maxBytes);
+      const readBytes = readSync(fd, buf, 0, maxBytes, st.size - maxBytes);
+      text = buf.subarray(0, readBytes).toString("utf8");
+      const nl = text.indexOf("\n");
+      if (nl >= 0) text = text.slice(nl + 1);
+    } finally {
+      if (fd >= 0) {
+        try { closeSync(fd); } catch {}
+      }
+    }
+  }
+  return text.trim().split(/\r?\n/).filter(Boolean);
+}
 
 function auditFields({ time, tool, ok, authKind, durationMs, caller }) {
   return { time, tool, ok, authKind, durationMs, ...(caller ? { caller } : {}) };
@@ -16,9 +41,12 @@ export function createAuditLogger({ auditDir, maxMemoryEvents = 200 }) {
 
   if (existsSync(actionsFile) || existsSync(actionsFile + ".1")) {
     try {
-      const lines = [actionsFile + ".1", actionsFile]
-        .filter((file) => existsSync(file))
-        .flatMap((file) => readFileSync(file, "utf8").trim().split(/\r?\n/).filter(Boolean));
+      const tailBudget = Math.max(64 * 1024, maxMemoryEvents * 512);
+      const primaryLines = readTailLines(actionsFile, tailBudget);
+      const lines =
+        primaryLines.length >= maxMemoryEvents
+          ? primaryLines
+          : [...readTailLines(actionsFile + ".1", tailBudget), ...primaryLines];
       for (const line of lines.slice(-maxMemoryEvents)) {
         try {
           memoryEvents.push(auditFields(JSON.parse(line)));

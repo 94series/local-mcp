@@ -3587,6 +3587,7 @@ export function createQuotaService({
   let usageSummaryProvider = typeof getUsageSummaryMap === "function" ? getUsageSummaryMap : null;
   let codexUsageProvider = typeof getCodexSnapshotUsage === "function" ? getCodexSnapshotUsage : null;
   let shouldRefreshPredicate = typeof shouldBackgroundRefresh === "function" ? shouldBackgroundRefresh : null;
+  const collectorBreakers = new Map();
 
   function setProviders({
     getProbes: nextProbes,
@@ -3625,9 +3626,34 @@ export function createQuotaService({
       perEngineTimeoutMs === DEFAULT_ENGINE_QUOTA_TIMEOUT_MS
         ? DEFAULT_AGY_QUOTA_TIMEOUT_MS
         : perEngineTimeoutMs;
+    const runWithBreaker = async (engineKey, fn, fallbackValue, timeoutOverrideMs = perEngineTimeoutMs) => {
+      const nowMs = Date.now();
+      const breaker = collectorBreakers.get(engineKey);
+      if (breaker && breaker.openUntilMs > nowMs) {
+        return { value: breaker.lastValue ?? fallbackValue, timedOut: false, skippedByBreaker: true };
+      }
+      const wrapped = await runWithTimeout(fn, timeoutOverrideMs, fallbackValue);
+      const val = wrapped?.value;
+      const errStr = String(val?.error || "").toLowerCase();
+      const failed = Boolean(wrapped?.timedOut || (errStr && errStr.includes("timeout")));
+      if (failed) {
+        const nextFails = Math.min((breaker?.failures || 0) + 1, 5);
+        const backoffMs = Math.min(30 * 60_000, Math.max(refreshIntervalMs, 120_000) * Math.pow(2, nextFails - 1));
+        collectorBreakers.set(engineKey, {
+          failures: nextFails,
+          openUntilMs: nowMs + Math.round(backoffMs * (0.85 + Math.random() * 0.3)),
+          lastValue: val ?? fallbackValue,
+        });
+      } else if (breaker) {
+        collectorBreakers.delete(engineKey);
+      }
+      return wrapped;
+    };
+
     const [agWrapped, zcodeWrapped, opencodeWrapped, dshWrapped, claudeWrapped, codexTpWrapped, geminiWrapped] = await Promise.all([
       agNeedProbe
-        ? runWithTimeout(
+        ? runWithBreaker(
+            "antigravity",
             () =>
               collectAntigravityQuota({
                 agProbe,
@@ -3637,8 +3663,8 @@ export function createQuotaService({
                 execFileFn,
                 fetchFn,
               }),
-            agQuotaTimeoutMs,
-            { quotaStatus: "unavailable", groups: [], error: "timeout" }
+            { quotaStatus: "unavailable", groups: [], error: "timeout" },
+            agQuotaTimeoutMs
           )
         : Promise.resolve({
             value: {
@@ -3647,7 +3673,8 @@ export function createQuotaService({
               error: "",
             },
           }),
-      runWithTimeout(
+      runWithBreaker(
+        "zcode",
         () =>
           collectZCodeQuota({
             homeDir,
@@ -3655,7 +3682,6 @@ export function createQuotaService({
             fetchFn,
             timeoutMs: engineFetchTimeoutMs,
           }),
-        perEngineTimeoutMs,
         {
           hasAnyConfig: false,
           quotaSupported: false,
@@ -3768,9 +3794,9 @@ export function createQuotaService({
     const codexThirdParty = Array.isArray(codexTpWrapped.value) ? codexTpWrapped.value : [];
     const geminiQuota = geminiWrapped.value || null;
 
-    const codexRateData = readLatestCodexRateLimits(homeDir, 8);
-    const codexSnapUsage = !codexRateData?.rateLimits && codexUsageProvider ? codexUsageProvider() : null;
-    const effectiveCodexRl = codexRateData?.rateLimits || codexSnapUsage?.rateLimits || null;
+    const codexSnapUsage = codexUsageProvider ? codexUsageProvider() : null;
+    const codexRateData = !codexSnapUsage?.rateLimits && codexNeedProbe ? readLatestCodexRateLimits(homeDir, 8) : null;
+    const effectiveCodexRl = codexSnapUsage?.rateLimits || codexRateData?.rateLimits || null;
     const codexBuckets = [];
     if (effectiveCodexRl?.primary) {
       codexBuckets.push({

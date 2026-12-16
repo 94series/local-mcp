@@ -1,4 +1,7 @@
+import { gzip as gzipAsync } from "node:zlib";
 import { buildServerIcons } from "./favicon.js";
+
+const PROTOCOL_GZIP_MIN_BYTES = 4096;
 
 export function corsHeaders() {
   return {
@@ -9,13 +12,41 @@ export function corsHeaders() {
   };
 }
 
-export function sendJson(res, statusCode, payload, extraHeaders = {}) {
+export function sendJson(res, statusCode, payload, extraHeaders = {}, req = null) {
+  const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
+  const acceptEnc = String(req?.headers?.["accept-encoding"] || "").toLowerCase();
+  if (jsonBuf.length >= PROTOCOL_GZIP_MIN_BYTES && /\bgzip\b/.test(acceptEnc)) {
+    gzipAsync(jsonBuf, { level: 4 }, (err, compressed) => {
+      if (res.writableEnded || res.destroyed) return;
+      if (!err && compressed && compressed.length < jsonBuf.length) {
+        res.writeHead(statusCode, {
+          ...corsHeaders(),
+          "content-type": "application/json; charset=utf-8",
+          "content-encoding": "gzip",
+          vary: "Accept-Encoding",
+          "content-length": String(compressed.length),
+          ...extraHeaders,
+        });
+        res.end(compressed);
+        return;
+      }
+      res.writeHead(statusCode, {
+        ...corsHeaders(),
+        "content-type": "application/json; charset=utf-8",
+        "content-length": String(jsonBuf.length),
+        ...extraHeaders,
+      });
+      res.end(jsonBuf);
+    });
+    return;
+  }
   res.writeHead(statusCode, {
     ...corsHeaders(),
     "content-type": "application/json; charset=utf-8",
+    "content-length": String(jsonBuf.length),
     ...extraHeaders,
   });
-  res.end(JSON.stringify(payload));
+  res.end(jsonBuf);
 }
 
 export function extractMcpSessionId(req) {
@@ -153,7 +184,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
       icons: buildServerIcons(state),
     },
   };
-  sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result }, sessionHeaders);
+  sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result }, sessionHeaders, req);
   return true;
 }
 
@@ -215,13 +246,14 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
           id: body.id,
           result: { tools: registry.descriptorsFor(authContext) },
         },
-        buildMcpSessionEchoHeaders(req, res)
+        buildMcpSessionEchoHeaders(req, res),
+        req
       );
       return true;
     }
     case "tools/call": {
       const result = await registry.callTool(body, authContext);
-      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result }, buildMcpSessionEchoHeaders(req, res));
+      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result }, buildMcpSessionEchoHeaders(req, res), req);
       return true;
     }
     default:

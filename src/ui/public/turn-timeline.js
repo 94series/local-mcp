@@ -1,6 +1,28 @@
 import { escHtml as esc, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
 
 const FOLD_LINE_LIMIT = 14;
+const COMMENTARY_MD_CACHE = new Map();
+const MAX_COMMENTARY_MD_CACHE = 240;
+
+function renderCommentaryMarkdownCached(text, copyCodeLabel) {
+  const src = String(text || "");
+  if (!src) return "";
+  const label = String(copyCodeLabel || "");
+  const key = `${label}\u0000${src}`;
+  const hit = COMMENTARY_MD_CACHE.get(key);
+  if (hit !== undefined) {
+    COMMENTARY_MD_CACHE.delete(key);
+    COMMENTARY_MD_CACHE.set(key, hit);
+    return hit;
+  }
+  const html = renderMarkdown(src, { copyCodeLabel: label });
+  COMMENTARY_MD_CACHE.set(key, html);
+  if (COMMENTARY_MD_CACHE.size > MAX_COMMENTARY_MD_CACHE) {
+    const oldest = COMMENTARY_MD_CACHE.keys().next().value;
+    if (oldest !== undefined) COMMENTARY_MD_CACHE.delete(oldest);
+  }
+  return html;
+}
 
 export function formatCategorySummary(categories, { UI_COPY }) {
   const tplMap = UI_COPY?.session?.categorySummaries || {};
@@ -558,7 +580,7 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
                     return `
                       <div class="stage-commentary-row${isFolded ? " is-folded" : ""}" data-step-key="${esc(stepKey)}">
                         <div class="stage-commentary-wrap${isFolded ? " is-folded" : ""}">
-                          <div class="stage-commentary-body${isFolded ? " is-folded" : ""}">${renderMarkdown(body, { copyCodeLabel: sessCopy.copyCode })}</div>
+                          <div class="stage-commentary-body${isFolded ? " is-folded" : ""}">${renderCommentaryMarkdownCached(body, sessCopy.copyCode)}</div>
                           ${isFolded ? '<div class="stage-commentary-fade" aria-hidden="true"></div>' : ""}
                         </div>
                         ${

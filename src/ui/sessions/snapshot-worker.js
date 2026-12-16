@@ -22,6 +22,42 @@ import { scanOpenCodeSessions } from "./opencode.js";
 import { scanWorkBuddySessions } from "./workbuddy.js";
 import { scanZCodeSessions } from "./zcode.js";
 
+const engineBreakerState = new Map(); // engine -> { failures, skipRemaining, lastBucket }
+const SLOW_ENGINE_THRESHOLD_MS = 2500;
+
+function runEngineScannerWithBreaker(engine, disabledSet, scanFn) {
+  if (disabledSet.has(engine)) {
+    engineBreakerState.delete(engine);
+    return [];
+  }
+  const st = engineBreakerState.get(engine) || { failures: 0, skipRemaining: 0, lastBucket: [] };
+  if (st.skipRemaining > 0) {
+    st.skipRemaining -= 1;
+    engineBreakerState.set(engine, st);
+    return st.lastBucket;
+  }
+  const t0 = performance.now();
+  try {
+    const bucket = scanFn() || [];
+    const elapsedMs = performance.now() - t0;
+    st.lastBucket = bucket;
+    if (elapsedMs >= SLOW_ENGINE_THRESHOLD_MS) {
+      st.failures = Math.min(st.failures + 1, 3);
+      st.skipRemaining = Math.min(4, 1 << (st.failures - 1));
+    } else {
+      st.failures = 0;
+      st.skipRemaining = 0;
+    }
+    engineBreakerState.set(engine, st);
+    return bucket;
+  } catch {
+    st.failures = Math.min(st.failures + 1, 5);
+    st.skipRemaining = Math.min(16, 1 << (st.failures - 1));
+    engineBreakerState.set(engine, st);
+    return st.lastBucket;
+  }
+}
+
 function runScan(req = {}) {
   const {
     homeDir = "",
@@ -40,37 +76,46 @@ function runScan(req = {}) {
   );
 
   const engineBuckets = [
-    ["antigravity", disabledSet.has("antigravity") ? [] : scanAntigravitySessions(homeDir, "")],
-    ["codex", disabledSet.has("codex") ? [] : scanCodexSessions(homeDir, "")],
-    ["claude", disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, "")],
-    ["dsh", disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, "")],
-    ["opencode", disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, "", { env: effectiveEnv })],
-    ["zcode", disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")],
-    ["workbuddy", disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)],
-    ["gemini", disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)],
-    ["cursor", disabledSet.has("cursor") ? [] : scanCursorSessions(homeDir, "", { env: effectiveEnv })],
-    ["accio", disabledSet.has("accio") ? [] : scanAccioSessions(homeDir, "")],
-    ["factory-droid", disabledSet.has("factory-droid") ? [] : scanFactorySessions(homeDir, "")],
-    ["hermes", disabledSet.has("hermes") ? [] : scanHermesSessions(homeDir, "")],
-    ["openclaw", disabledSet.has("openclaw") ? [] : scanOpenClawSessions(homeDir, "", { env: effectiveEnv })],
-    ["moonclaw", disabledSet.has("moonclaw") ? [] : scanMoonClawSessions(homeDir, "", { env: effectiveEnv })],
-    ["qoder", disabledSet.has("qoder") ? [] : scanQoderSessions(homeDir, "")],
-    ["copaw", disabledSet.has("copaw") ? [] : scanCoPawSessions(homeDir, "")],
+    ["antigravity", runEngineScannerWithBreaker("antigravity", disabledSet, () => scanAntigravitySessions(homeDir, ""))],
+    ["codex", runEngineScannerWithBreaker("codex", disabledSet, () => scanCodexSessions(homeDir, ""))],
+    ["claude", runEngineScannerWithBreaker("claude", disabledSet, () => scanClaudeSessions(homeDir, ""))],
+    ["dsh", runEngineScannerWithBreaker("dsh", disabledSet, () => scanDshSessions(homeDir, ""))],
+    ["opencode", runEngineScannerWithBreaker("opencode", disabledSet, () => scanOpenCodeSessions(homeDir, "", { env: effectiveEnv }))],
+    ["zcode", runEngineScannerWithBreaker("zcode", disabledSet, () => scanZCodeSessions(homeDir, ""))],
+    ["workbuddy", runEngineScannerWithBreaker("workbuddy", disabledSet, () => scanWorkBuddySessions(homeDir))],
+    ["gemini", runEngineScannerWithBreaker("gemini", disabledSet, () => scanGeminiSessions(homeDir))],
+    ["cursor", runEngineScannerWithBreaker("cursor", disabledSet, () => scanCursorSessions(homeDir, "", { env: effectiveEnv }))],
+    ["accio", runEngineScannerWithBreaker("accio", disabledSet, () => scanAccioSessions(homeDir, ""))],
+    ["factory-droid", runEngineScannerWithBreaker("factory-droid", disabledSet, () => scanFactorySessions(homeDir, ""))],
+    ["hermes", runEngineScannerWithBreaker("hermes", disabledSet, () => scanHermesSessions(homeDir, ""))],
+    ["openclaw", runEngineScannerWithBreaker("openclaw", disabledSet, () => scanOpenClawSessions(homeDir, "", { env: effectiveEnv }))],
+    ["moonclaw", runEngineScannerWithBreaker("moonclaw", disabledSet, () => scanMoonClawSessions(homeDir, "", { env: effectiveEnv }))],
+    ["qoder", runEngineScannerWithBreaker("qoder", disabledSet, () => scanQoderSessions(homeDir, ""))],
+    ["copaw", runEngineScannerWithBreaker("copaw", disabledSet, () => scanCoPawSessions(homeDir, ""))],
   ];
 
   const coveredBucketEngines = new Set(engineBuckets.map(([eng]) => eng));
   let ecoAgents = Array.isArray(cachedEcoAgents) ? cachedEcoAgents : null;
+  let sharedEcoScan = null;
   try {
     if (!ecoAgents) {
-      const ecoScan = scanAgentEcosystem({ home: homeDir, env: effectiveEnv });
-      ecoAgents = Array.isArray(ecoScan?.agents)
-        ? ecoScan.agents.map((ag) => ({ engine: ag.engine }))
+      sharedEcoScan = scanAgentEcosystem({ home: homeDir, env: effectiveEnv });
+      ecoAgents = Array.isArray(sharedEcoScan?.agents)
+        ? sharedEcoScan.agents.map((ag) => ({ engine: ag.engine }))
         : [];
     }
-    for (const ag of ecoAgents) {
-      if (!ag?.engine || coveredBucketEngines.has(ag.engine) || disabledSet.has(ag.engine)) continue;
+    const extraEcoEngines = ecoAgents.filter(
+      (ag) => ag?.engine && !coveredBucketEngines.has(ag.engine) && !disabledSet.has(ag.engine)
+    );
+    if (extraEcoEngines.length > 0 && !sharedEcoScan) {
+      sharedEcoScan = scanAgentEcosystem({ home: homeDir, env: effectiveEnv });
+    }
+    for (const ag of extraEcoEngines) {
+      if (coveredBucketEngines.has(ag.engine)) continue;
       coveredBucketEngines.add(ag.engine);
-      const list = scanClawShellAndDesktopSessions(homeDir, ag.engine, { env: effectiveEnv });
+      const list = runEngineScannerWithBreaker(ag.engine, disabledSet, () =>
+        scanClawShellAndDesktopSessions(homeDir, ag.engine, { env: effectiveEnv, ecoScan: sharedEcoScan })
+      );
       if (list.length > 0) engineBuckets.push([ag.engine, list]);
     }
   } catch {}

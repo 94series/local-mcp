@@ -604,7 +604,7 @@ export class PeerTransportManager extends EventEmitter {
     this.dnsLookup = options.dnsLookup;
     this.networkInterfacesFn =
       typeof options.networkInterfacesFn === "function" ? options.networkInterfacesFn : os.networkInterfaces;
-    this.nicPollIntervalMs = Math.max(50, Number(options.nicPollIntervalMs ?? 1500) || 1500);
+    this.nicPollIntervalMs = Math.max(50, Number(options.nicPollIntervalMs ?? 5000) || 5000);
     this.lanHeadStartMs = Math.max(0, Number(options.lanHeadStartMs ?? 120));
     this.wsConnectTimeoutMs = Math.max(200, Number(options.wsConnectTimeoutMs ?? 4500));
     this.lanProbeTimeoutMs = Math.max(150, Number(options.lanProbeTimeoutMs ?? 1500));
@@ -807,10 +807,6 @@ export class PeerTransportManager extends EventEmitter {
       }
 
       this._lastNicFingerprint = this._getLocalCandidates().fingerprint;
-      if (!this.nicTimer) {
-        this.nicTimer = setInterval(() => this.notifyNetworkChange(), this.nicPollIntervalMs);
-        this.nicTimer.unref?.();
-      }
 
       if (this.listInitialPeersFn) {
         const initial = this.listInitialPeersFn();
@@ -818,6 +814,7 @@ export class PeerTransportManager extends EventEmitter {
           if (item?.deviceId) this.upsertPeer(item);
         }
       }
+      this._syncNicTimer();
 
       this.started = true;
       return this.getLocalEndpoints();
@@ -942,8 +939,10 @@ export class PeerTransportManager extends EventEmitter {
         ipv6ProbePromise: null,
         udpPunchPromise: null,
         stateSig: "",
+        directProbeAttempt: 0,
       };
       this.peers.set(cfg.deviceId, peer);
+      this._syncNicTimer();
     } else {
       const prevRelay = peer.config.relayUrl || "";
       const prevLanSig = (peer.remoteLanCandidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
@@ -1045,7 +1044,22 @@ export class PeerTransportManager extends EventEmitter {
     peer.udpChannel?.close("unpaired");
     peer.udpChannel = null;
     this.peers.delete(cleanId);
+    this._syncNicTimer();
     return true;
+  }
+
+  _syncNicTimer() {
+    if (this.closed || this.peers.size === 0) {
+      if (this.nicTimer) {
+        clearInterval(this.nicTimer);
+        this.nicTimer = null;
+      }
+      return;
+    }
+    if (!this.nicTimer) {
+      this.nicTimer = setInterval(() => this.notifyNetworkChange(), this.nicPollIntervalMs);
+      this.nicTimer.unref?.();
+    }
   }
 
   unpairPeer(deviceId) {
@@ -1226,34 +1240,50 @@ export class PeerTransportManager extends EventEmitter {
 
   _clearDirectProbeTimer(peer) {
     if (peer?.directProbeTimer) {
-      clearInterval(peer.directProbeTimer);
+      clearTimeout(peer.directProbeTimer);
       peer.directProbeTimer = null;
     }
+    if (peer) peer.directProbeAttempt = 0;
   }
 
   _ensureDirectProbeTimer(peer) {
     if (this.directProbeIntervalMs <= 0 || this.closed || peer.unpaired) return;
     if (peer.directProbeTimer) return;
-    peer.directProbeTimer = setInterval(() => {
+    const scheduleNext = () => {
       if (this.closed || peer.unpaired) {
         this._clearDirectProbeTimer(peer);
         return;
       }
-      const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
-      if (!active || active.tier !== "relay") {
-        this._clearDirectProbeTimer(peer);
-        return;
-      }
-      if (!peer.links.get("lan")) {
-        if (peer.remoteLanCandidates.length > 0) {
-          void this._probeLanCandidates(peer);
+      const attempt = Math.max(0, Number(peer.directProbeAttempt) || 0);
+      const maxProbeMs = Math.max(this.directProbeIntervalMs * 8, 300_000);
+      const baseDelay = Math.min(maxProbeMs, this.directProbeIntervalMs * Math.pow(2, Math.min(attempt, 4)));
+      const jitter = 0.85 + (typeof this.randomFn === "function" ? this.randomFn() : Math.random()) * 0.3;
+      const delayMs = attempt === 0 ? this.directProbeIntervalMs : Math.max(this.directProbeIntervalMs, Math.round(baseDelay * jitter));
+      peer.directProbeTimer = setTimeout(() => {
+        peer.directProbeTimer = null;
+        if (this.closed || peer.unpaired) {
+          this._clearDirectProbeTimer(peer);
+          return;
         }
-        if (this.enableLanDiscovery) {
-          this._sendLanDiscovery(peer);
+        const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
+        if (!active || active.tier !== "relay") {
+          this._clearDirectProbeTimer(peer);
+          return;
         }
-      }
-    }, this.directProbeIntervalMs);
-    peer.directProbeTimer.unref?.();
+        if (!peer.links.get("lan")) {
+          if (peer.remoteLanCandidates.length > 0) {
+            void this._probeLanCandidates(peer);
+          }
+          if (this.enableLanDiscovery) {
+            this._sendLanDiscovery(peer);
+          }
+        }
+        peer.directProbeAttempt = Math.min(attempt + 1, 6);
+        scheduleNext();
+      }, delayMs);
+      peer.directProbeTimer.unref?.();
+    };
+    scheduleNext();
   }
 
   _terminateStaleLink(peer, link, reason = "heartbeat_timeout") {
@@ -2422,10 +2452,18 @@ export class PeerTransportManager extends EventEmitter {
 
   _scheduleReconnect(peer) {
     if (this.closed || peer.unpaired || peer.activeLink || peer.reconnectTimer) return;
+    let capMinMs = this.backoffCapMinMs;
+    let capMaxMs = this.backoffCapMaxMs;
+    // Escalate backoff cap smoothly after prolonged offline failures (reset immediately on NIC change or manual connect).
+    if (this.backoffCapMaxMs >= 15_000 && peer.reconnectAttempt >= 10) {
+      const extraTier = Math.min(3, Math.floor((peer.reconnectAttempt - 10) / 4) + 1);
+      capMinMs = Math.min(90_000, this.backoffCapMinMs * Math.pow(2, extraTier));
+      capMaxMs = Math.min(120_000, this.backoffCapMaxMs * Math.pow(2, extraTier));
+    }
     const delayMs = computeReconnectDelayMs(peer.reconnectAttempt, {
       scheduleMs: this.backoffScheduleMs,
-      capMinMs: this.backoffCapMinMs,
-      capMaxMs: this.backoffCapMaxMs,
+      capMinMs,
+      capMaxMs,
       randomFn: this.randomFn,
     });
     peer.reconnectAttempt += 1;
@@ -2472,6 +2510,7 @@ export class PeerTransportManager extends EventEmitter {
           ...this._buildHelloPayload(),
         });
         if (peer.activeLink.tier !== "lan") {
+          peer.directProbeAttempt = 0;
           void this._probeLanCandidates(peer);
         }
       }

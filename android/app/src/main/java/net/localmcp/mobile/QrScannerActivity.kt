@@ -55,7 +55,10 @@ class QrScannerActivity : ComponentActivity() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
+    private var previewSurface: Surface? = null
     private var previewBuilder: CaptureRequest.Builder? = null
+    private var yuvDataBuf: ByteArray? = null
+    private var yuvRowBuf: ByteArray? = null
     private var torchEnabled = false
     private var hasFlash = false
     private var lastDecodeMs = 0L
@@ -266,18 +269,23 @@ class QrScannerActivity : ComponentActivity() {
     private fun startPreviewSession(camera: CameraDevice, previewSize: Size) {
         val surfaceTexture = textureView.surfaceTexture ?: return
         surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
-        val previewSurface = Surface(surfaceTexture)
+        try {
+            previewSurface?.release()
+        } catch (_: Exception) {
+        }
+        val surface = Surface(surfaceTexture)
+        previewSurface = surface
         val analysisSurface = imageReader?.surface ?: return
 
         try {
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(previewSurface)
+                addTarget(surface)
                 addTarget(analysisSurface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
             }
             previewBuilder = builder
             camera.createCaptureSession(
-                listOf(previewSurface, analysisSurface),
+                listOf(surface, analysisSurface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         if (cameraDevice == null) return
@@ -325,11 +333,12 @@ class QrScannerActivity : ComponentActivity() {
         val height = image.height
         val rowStride = yPlane.rowStride
         val buffer = yPlane.buffer
-        val data = ByteArray(width * height)
+        val neededSize = width * height
+        val data = yuvDataBuf?.takeIf { it.size == neededSize } ?: ByteArray(neededSize).also { yuvDataBuf = it }
         if (rowStride == width) {
             buffer.get(data, 0, data.size)
         } else {
-            val rowBuf = ByteArray(rowStride)
+            val rowBuf = yuvRowBuf?.takeIf { it.size >= rowStride } ?: ByteArray(rowStride).also { yuvRowBuf = it }
             for (row in 0 until height) {
                 val remaining = buffer.remaining()
                 val toRead = minOf(rowStride, remaining)
@@ -393,6 +402,13 @@ class QrScannerActivity : ComponentActivity() {
         } catch (_: Exception) {
         }
         imageReader = null
+        try {
+            previewSurface?.release()
+        } catch (_: Exception) {
+        }
+        previewSurface = null
+        yuvDataBuf = null
+        yuvRowBuf = null
     }
 
     private class ScannerFrameOverlay(context: Context) : View(context) {

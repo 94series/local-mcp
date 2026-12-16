@@ -219,13 +219,40 @@ export function stripTimelineStepPayloads(timeline) {
  * Memory LRU + optional SQLite WAL cache for step details.
  * Opens and closes file-backed SQLite handles per cold-storage operation so Windows temp cleanups never hit EBUSY.
  */
+function digestStepJson(jsonStr) {
+  const s = String(jsonStr || "");
+  let h1 = 2166136261;
+  let h2 = 0x811c9dc5 ^ s.length;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch + (i & 255);
+    h2 = Math.imul(h2, 2246822519);
+  }
+  return `${s.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
 export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } = {}) {
   const memCache = new Map(); // sessionId -> { version, steps: Map<stepId, object> }
-  const persistedStateBySession = new Map(); // sessionId -> { version, stepJsonById: Map<stepId, string>, lastSavedAt: number }
+  const persistedStateBySession = new Map(); // sessionId -> { version, stepDigestById: Map<stepId, string>, lastSavedAt: number }
+  const maxPersistedStateSessions = Math.max(240, maxMemorySessions * 2);
   const pendingCoalescedWrites = new Map(); // sessionId -> { timer, version, detailsByStepId }
   let inMemoryDb = null; // Kept only if dbPath === ":memory:"
   let schemaReady = false;
   let closed = false;
+
+  function touchPersistedState(sessionId, entry) {
+    if (persistedStateBySession.has(sessionId)) {
+      persistedStateBySession.delete(sessionId);
+    }
+    persistedStateBySession.set(sessionId, entry);
+    while (persistedStateBySession.size > maxPersistedStateSessions) {
+      const oldestKey = persistedStateBySession.keys().next().value;
+      if (oldestKey === undefined) break;
+      persistedStateBySession.delete(oldestKey);
+    }
+  }
 
   function withDb(fn) {
     if (closed || !dbPath) return undefined;
@@ -244,6 +271,7 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
             updated_at INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (session_id, step_id)
           ) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS idx_step_details_updated ON step_details(updated_at);
         `);
       }
       try {
@@ -271,6 +299,7 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
             updated_at INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (session_id, step_id)
           ) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS idx_step_details_updated ON step_details(updated_at);
         `);
         schemaReady = true;
       }
@@ -301,16 +330,19 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
   function flushSessionStepsToDb(sessionId, verStr, stepsMap) {
     if (closed || !dbPath || !sessionId || !(stepsMap instanceof Map) || stepsMap.size === 0) return false;
     const nextJsonById = new Map();
+    const nextDigestById = new Map();
     for (const [sid, detail] of stepsMap.entries()) {
-      nextJsonById.set(sid, JSON.stringify(detail));
+      const json = JSON.stringify(detail);
+      nextJsonById.set(sid, json);
+      nextDigestById.set(sid, digestStepJson(json));
     }
 
     const prevPersisted = persistedStateBySession.get(sessionId);
     if (prevPersisted) {
-      let sameAll = prevPersisted.stepJsonById.size === nextJsonById.size;
+      let sameAll = prevPersisted.stepDigestById.size === nextDigestById.size;
       if (sameAll) {
-        for (const [sid, json] of nextJsonById.entries()) {
-          if (prevPersisted.stepJsonById.get(sid) !== json) {
+        for (const [sid, dig] of nextDigestById.entries()) {
+          if (prevPersisted.stepDigestById.get(sid) !== dig) {
             sameAll = false;
             break;
           }
@@ -318,13 +350,14 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
       }
       if (sameAll) {
         prevPersisted.version = verStr;
+        touchPersistedState(sessionId, prevPersisted);
         return false;
       }
     }
 
     let wrote = false;
     withDb((sqlDb) => {
-      let baseline = prevPersisted?.stepJsonById || null;
+      let baseline = prevPersisted?.stepDigestById || null;
       if (!baseline) {
         const existingRows = sqlDb
           .prepare("SELECT step_id, version, detail_json FROM step_details WHERE session_id = ?")
@@ -332,7 +365,7 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
         if (existingRows.length > 0) {
           baseline = new Map();
           for (const r of existingRows) {
-            baseline.set(String(r.step_id), String(r.detail_json || ""));
+            baseline.set(String(r.step_id), digestStepJson(String(r.detail_json || "")));
           }
         }
       }
@@ -341,10 +374,10 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
       const toUpsert = [];
       if (baseline) {
         for (const oldId of baseline.keys()) {
-          if (!nextJsonById.has(oldId)) toDelete.push(oldId);
+          if (!nextDigestById.has(oldId)) toDelete.push(oldId);
         }
-        for (const [sid, json] of nextJsonById.entries()) {
-          if (baseline.get(sid) !== json) toUpsert.push([sid, json]);
+        for (const [sid, dig] of nextDigestById.entries()) {
+          if (baseline.get(sid) !== dig) toUpsert.push([sid, nextJsonById.get(sid)]);
         }
       } else {
         for (const [sid, json] of nextJsonById.entries()) {
@@ -353,9 +386,9 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
       }
 
       if (toDelete.length === 0 && toUpsert.length === 0) {
-        persistedStateBySession.set(sessionId, {
+        touchPersistedState(sessionId, {
           version: verStr,
-          stepJsonById: nextJsonById,
+          stepDigestById: nextDigestById,
           lastSavedAt: Date.now(),
         });
         return;
@@ -376,9 +409,9 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
         }
         sqlDb.exec("COMMIT");
         wrote = true;
-        persistedStateBySession.set(sessionId, {
+        touchPersistedState(sessionId, {
           version: verStr,
-          stepJsonById: nextJsonById,
+          stepDigestById: nextDigestById,
           lastSavedAt: now,
         });
       } catch {

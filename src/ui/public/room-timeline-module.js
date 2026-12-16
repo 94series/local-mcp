@@ -1,6 +1,27 @@
 import { escHtml as esc, renderMarkdown } from "/assets/markdown.js";
 import { renderAskUserQuestionCardMarkup } from "/assets/mobile-tabs-module.js";
 
+const ROOM_MD_CACHE = new Map();
+const MAX_ROOM_MD_CACHE = 320;
+
+function renderRoomMarkdownCached(text) {
+  const src = String(text || "");
+  if (!src) return "";
+  const hit = ROOM_MD_CACHE.get(src);
+  if (hit !== undefined) {
+    ROOM_MD_CACHE.delete(src);
+    ROOM_MD_CACHE.set(src, hit);
+    return hit;
+  }
+  const html = renderMarkdown(src);
+  ROOM_MD_CACHE.set(src, html);
+  if (ROOM_MD_CACHE.size > MAX_ROOM_MD_CACHE) {
+    const oldest = ROOM_MD_CACHE.keys().next().value;
+    if (oldest !== undefined) ROOM_MD_CACHE.delete(oldest);
+  }
+  return html;
+}
+
 function formatDurationCompact(ms) {
   const n = Number(ms || 0);
   if (!Number.isFinite(n) || n <= 0) return "";
@@ -271,7 +292,7 @@ export function renderRoomTimelineMarkup({
               <span class="room-msg-time">${esc(formatRelativeTime(m.createdAt))}</span>
             </div>
           </div>
-          <div class="md-body room-agent-body">${renderMarkdown(m.content || "")}</div>
+          <div class="md-body room-agent-body">${renderRoomMarkdownCached(m.content || "")}</div>
           <button
             type="button"
             class="room-telemetry-strip ${stDotClass}${canDrill ? " is-clickable" : ""}"

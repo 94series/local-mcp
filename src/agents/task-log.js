@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -102,10 +102,15 @@ export function createTaskDiskLogger({
   }
 
   let closed = false;
+  let dirEnsured = false;
+  const logDirPath = path.dirname(logPath);
   const writeRaw = (chunk) => {
     if (!chunk) return;
     try {
-      mkdirSync(path.dirname(logPath), { recursive: true });
+      if (!dirEnsured) {
+        mkdirSync(logDirPath, { recursive: true });
+        dirEnsured = true;
+      }
       appendFileSync(logPath, chunk, "utf8");
     } catch {
       // Never crash child spawning on disk write failure.
@@ -154,7 +159,29 @@ export function readTaskLogTail(logPath, { maxLines = 25, maxChars = 2000 } = {}
   try {
     const st = statSync(target);
     if (!st.isFile() || st.size === 0) return "";
-    const content = sanitizeLogText(readFileSync(target, "utf8"));
+    const tailBytes = Math.min(st.size, Math.max(maxChars * 4, 65536));
+    let rawContent = "";
+    if (st.size <= tailBytes) {
+      rawContent = readFileSync(target, "utf8");
+    } else {
+      const startByte = st.size - tailBytes;
+      let fd = -1;
+      try {
+        fd = openSync(target, "r");
+        const buf = Buffer.allocUnsafe(tailBytes);
+        const bytesRead = readSync(fd, buf, 0, tailBytes, startByte);
+        rawContent = buf.subarray(0, bytesRead).toString("utf8");
+        const firstNl = rawContent.indexOf("\n");
+        if (firstNl >= 0 && firstNl < rawContent.length - 1) {
+          rawContent = rawContent.slice(firstNl + 1);
+        }
+      } finally {
+        if (fd >= 0) {
+          try { closeSync(fd); } catch {}
+        }
+      }
+    }
+    const content = sanitizeLogText(rawContent);
     const lines = content
       .split(/\r?\n/)
       .map((l) => l.trimEnd())

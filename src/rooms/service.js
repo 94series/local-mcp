@@ -91,13 +91,18 @@ export function createRoomService({
     return String(peer?.alias || peer?.hostname || fallback || clean);
   }
 
-  function enrichRoomSummary(room) {
+  function enrichRoomSummary(room, preloaded = null) {
     if (!room) return null;
     const self = getSelfDeviceInfo();
-    const members = repo.listMembers(room.id);
-    const triggers = repo.listTriggers(room.id);
-    const recentMsgs = repo.listMessages(room.id, { limit: 1 });
-    const lastMessage = recentMsgs[recentMsgs.length - 1] || null;
+    const members = preloaded?.members ?? repo.listMembers(room.id);
+    const triggers = preloaded?.triggers ?? repo.listTriggers(room.id);
+    let lastMessage = null;
+    if (preloaded && Object.prototype.hasOwnProperty.call(preloaded, "lastMessage")) {
+      lastMessage = preloaded.lastMessage || null;
+    } else {
+      const recentMsgs = repo.listMessages(room.id, { limit: 1 });
+      lastMessage = recentMsgs[recentMsgs.length - 1] || null;
+    }
     const masterMember =
       members.find((m) => m.id === room.masterMemberId) ||
       members.find((m) => m.role === "master") ||
@@ -106,7 +111,12 @@ export function createRoomService({
     const deviceIds = new Set(members.map((m) => m.deviceId || self.deviceId));
     const deviceCount = Math.max(deviceIds.size, members.length > 0 ? 1 : 0);
     const runningCount = members.filter((m) => m.status === "running" || m.status === "waiting").length;
-    const activeChain = room.activeChainId ? repo.getChain(room.activeChainId) : null;
+    const activeChain =
+      preloaded && Object.prototype.hasOwnProperty.call(preloaded, "activeChain")
+        ? preloaded.activeChain || null
+        : room.activeChainId
+        ? repo.getChain(room.activeChainId)
+        : null;
 
     return {
       ...room,
@@ -145,7 +155,20 @@ export function createRoomService({
   }
 
   function listRooms() {
-    return repo.listRooms().map(enrichRoomSummary);
+    const rooms = repo.listRooms();
+    if (rooms.length === 0) return [];
+    if (typeof repo.listRoomSummariesBatch === "function") {
+      const batch = repo.listRoomSummariesBatch(rooms);
+      return rooms.map((room) =>
+        enrichRoomSummary(room, {
+          members: batch.membersByRoom.get(room.id) || [],
+          triggers: batch.triggersByRoom.get(room.id) || [],
+          lastMessage: batch.lastMessageByRoom.get(room.id) || null,
+          activeChain: room.activeChainId ? batch.chainsById.get(room.activeChainId) || null : null,
+        })
+      );
+    }
+    return rooms.map((room) => enrichRoomSummary(room));
   }
 
   function getRoomDetail(roomId, { limit = 100 } = {}) {
@@ -155,8 +178,16 @@ export function createRoomService({
     const messages = repo.listMessages(room.id, { limit });
     const triggers = repo.listTriggers(room.id);
     const activeChains = repo.listActiveChains(room.id);
+    const activeChain = room.activeChainId
+      ? activeChains.find((c) => c.chainId === room.activeChainId) || repo.getChain(room.activeChainId)
+      : null;
     return {
-      room: enrichRoomSummary(room),
+      room: enrichRoomSummary(room, {
+        members,
+        triggers,
+        lastMessage: messages[messages.length - 1] || null,
+        activeChain,
+      }),
       members,
       messages,
       triggers,
@@ -2145,16 +2176,41 @@ export function createRoomService({
     }
   });
 
+  let scheduleTickInFlight = false;
+  const scheduleFailCounts = new Map();
+
   async function tickScheduleTriggers() {
-    if (closed) return;
-    const now = Date.now();
-    const list = repo.listEnabledScheduleTriggers();
-    for (const trg of list) {
-      const intervalSec = Math.max(15, Number(trg.config?.intervalSeconds || 60));
-      const last = scheduleLastRunMs.get(trg.id) || 0;
-      if (now - last < intervalSec * 1000) continue;
-      scheduleLastRunMs.set(trg.id, now);
-      await runScheduleProbeTrigger(trg.roomId, trg.id).catch(() => {});
+    if (closed || scheduleTickInFlight) return;
+    scheduleTickInFlight = true;
+    try {
+      const now = Date.now();
+      const list = repo.listEnabledScheduleTriggers();
+      if (scheduleLastRunMs.size > 512) {
+        const activeIds = new Set(list.map((t) => t.id));
+        for (const k of scheduleLastRunMs.keys()) {
+          if (!activeIds.has(k)) {
+            scheduleLastRunMs.delete(k);
+            scheduleFailCounts.delete(k);
+          }
+        }
+      }
+      for (const trg of list) {
+        const baseIntervalMs = Math.max(15, Number(trg.config?.intervalSeconds || 60)) * 1000;
+        const failCount = scheduleFailCounts.get(trg.id) || 0;
+        const effectiveIntervalMs =
+          failCount > 0 ? Math.min(30 * 60_000, baseIntervalMs * Math.pow(2, Math.min(failCount, 4))) : baseIntervalMs;
+        const last = scheduleLastRunMs.get(trg.id) || 0;
+        if (now - last < effectiveIntervalMs) continue;
+        scheduleLastRunMs.set(trg.id, now);
+        try {
+          await runScheduleProbeTrigger(trg.roomId, trg.id);
+          scheduleFailCounts.delete(trg.id);
+        } catch {
+          scheduleFailCounts.set(trg.id, Math.min(failCount + 1, 5));
+        }
+      }
+    } finally {
+      scheduleTickInFlight = false;
     }
   }
 
@@ -2209,6 +2265,12 @@ export function createRoomService({
       return;
     }
     binding.pollFailures = Number(binding.pollFailures || 0) + 1;
+    const basePollMs = Math.max(20, Number(remoteTaskPollMs) || 2000);
+    // Apply capped exponential backoff with jitter on repeated unreachable peer failures (keep tiny test intervals fast).
+    if (basePollMs >= 500) {
+      const backoffMs = Math.min(30_000, basePollMs * Math.pow(2, Math.min(binding.pollFailures - 1, 4)));
+      binding.nextPollAfterMs = Date.now() + Math.round(backoffMs * (0.85 + Math.random() * 0.3));
+    }
     const maxFailures = Math.max(1, Number(remoteTaskMaxPollFailures) || 60);
     if (binding.pollFailures >= maxFailures) {
       const msg = `Remote peer unreachable while polling task result: ${errText || "unknown error"}`;
@@ -2223,52 +2285,58 @@ export function createRoomService({
 
   async function pollRemoteTasks() {
     if (closed || remoteTaskPollInFlight || !peerGateway) return;
-    const entries = [...taskBindings.entries()].filter(([, b]) => b?.isRemote && b?.deviceId);
+    const now = Date.now();
+    const entries = [...taskBindings.entries()].filter(
+      ([, b]) => b?.isRemote && b?.deviceId && (!b.nextPollAfterMs || now >= b.nextPollAfterMs)
+    );
     if (entries.length === 0) {
       maybeStopRemoteTaskPoller();
       return;
     }
     remoteTaskPollInFlight = true;
     try {
-      for (const [taskId, binding] of entries) {
-        if (closed || !taskBindings.has(taskId)) continue;
-        try {
-          const remoteRes = await peerGateway.callTool(
-            "agent_result",
-            {
-              device: binding.deviceId,
-              task_id: taskId,
-              action: "get",
-              max_chars: 6000,
-            },
-            { kind: "secret-key" }
-          );
-          if (remoteRes?.isError) {
-            const errText = String(
-              remoteRes?.content?.[0]?.text ||
-                remoteRes?.structuredContent?.error ||
-                "Remote agent_result failed."
-            ).trim();
+      await Promise.allSettled(
+        entries.map(async ([taskId, binding]) => {
+          if (closed || !taskBindings.has(taskId)) return;
+          try {
+            const remoteRes = await peerGateway.callTool(
+              "agent_result",
+              {
+                device: binding.deviceId,
+                task_id: taskId,
+                action: "get",
+                max_chars: 6000,
+              },
+              { kind: "secret-key" }
+            );
+            if (remoteRes?.isError) {
+              const errText = String(
+                remoteRes?.content?.[0]?.text ||
+                  remoteRes?.structuredContent?.error ||
+                  "Remote agent_result failed."
+              ).trim();
+              await handleRemotePollFailure(taskId, binding, errText);
+              return;
+            }
+            binding.pollFailures = 0;
+            binding.nextPollAfterMs = 0;
+            const sc = parseRemoteToolPayload(remoteRes);
+            const remoteTask =
+              sc?.task && typeof sc.task === "object" ? sc.task : sc?.taskId ? sc : null;
+            if (remoteTask && TERMINAL_TASK_STATUSES.has(remoteTask.status)) {
+              const remoteOutputText = String(sc?.output?.text || "").trim();
+              await handleTaskTerminal({
+                ...remoteTask,
+                taskId: String(remoteTask.taskId || taskId),
+                ...(remoteOutputText ? { _remoteOutputText: remoteOutputText } : {}),
+              });
+            }
+          } catch (err) {
+            const errText = err instanceof Error ? err.message : String(err);
             await handleRemotePollFailure(taskId, binding, errText);
-            continue;
           }
-          binding.pollFailures = 0;
-          const sc = parseRemoteToolPayload(remoteRes);
-          const remoteTask =
-            sc?.task && typeof sc.task === "object" ? sc.task : sc?.taskId ? sc : null;
-          if (remoteTask && TERMINAL_TASK_STATUSES.has(remoteTask.status)) {
-            const remoteOutputText = String(sc?.output?.text || "").trim();
-            await handleTaskTerminal({
-              ...remoteTask,
-              taskId: String(remoteTask.taskId || taskId),
-              ...(remoteOutputText ? { _remoteOutputText: remoteOutputText } : {}),
-            });
-          }
-        } catch (err) {
-          const errText = err instanceof Error ? err.message : String(err);
-          await handleRemotePollFailure(taskId, binding, errText);
-        }
-      }
+        })
+      );
     } finally {
       remoteTaskPollInFlight = false;
       maybeStopRemoteTaskPoller();

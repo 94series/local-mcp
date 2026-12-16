@@ -674,9 +674,43 @@ function pickPreviewFromTurns(turns = []) {
   return "";
 }
 
+const cursorScanCache = new Map();
+
+function buildCursorStorageSignature(storage) {
+  const parts = [];
+  const pushStat = (p) => {
+    try {
+      const st = statSync(p);
+      parts.push(`${p}:${st.size}:${st.mtimeMs}`);
+    } catch {}
+  };
+  for (const p of storage.globalDbPaths || []) {
+    pushStat(p);
+    pushStat(`${p}-wal`);
+  }
+  for (const p of storage.searchDbPaths || []) {
+    pushStat(p);
+    pushStat(`${p}-wal`);
+  }
+  if (storage.cursorDotDir) {
+    pushStat(path.join(storage.cursorDotDir, "projects"));
+  }
+  return parts.join("|");
+}
+
 export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env, platform = process.platform } = {}) {
   const storage = resolveCursorStoragePaths({ homeDir, env, platform });
   const now = Date.now();
+  const sig = buildCursorStorageSignature(storage);
+  const cacheKey = `${homeDir || ""}|${platform}|${sig}`;
+  if (sig) {
+    const cached = cursorScanCache.get(cacheKey);
+    if (cached && (!cached.hasRunning || now - cached.at < 8000)) {
+      return cached.list
+        .filter((item) => matchesCwdFilter(item.cwd, cwdFilter, platform))
+        .map((item) => ({ ...item }));
+    }
+  }
   const wsMap = buildWorkspacePathMap(storage.workspaceStorageDirs, platform);
   const searchIndex = readConversationSearchIndex(storage.searchDbPaths);
   const bySid = new Map();
@@ -790,11 +824,26 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
             )
             .all(MAX_SESSIONS_PER_ENGINE);
         } catch {}
-        let getKvStmt = null;
-        if (tables.has("cursorDiskKV")) {
-          try {
-            getKvStmt = db.prepare("SELECT value FROM cursorDiskKV WHERE key = ?");
-          } catch {}
+        const composerKvBySid = new Map();
+        if (tables.has("cursorDiskKV") && rows.length > 0) {
+          const kvKeys = rows
+            .map((r) => String(r.composerId || "").trim())
+            .filter(Boolean)
+            .map((sid) => `composerData:${sid}`);
+          for (let i = 0; i < kvKeys.length; i += 100) {
+            const batch = kvKeys.slice(i, i + 100);
+            try {
+              const kvRows = db
+                .prepare(`SELECT key, value FROM cursorDiskKV WHERE key IN (${batch.map(() => "?").join(",")})`)
+                .all(...batch);
+              for (const kv of kvRows) {
+                if (kv?.key && kv?.value) {
+                  const sid = String(kv.key).slice("composerData:".length);
+                  composerKvBySid.set(sid, kv.value);
+                }
+              }
+            } catch {}
+          }
         }
         for (const row of rows) {
           const sid = String(row.composerId || "").trim();
@@ -811,13 +860,11 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
 
           const searchHit = searchIndex.get(sid) || null;
           let composerData = null;
-          if (getKvStmt) {
+          const rawKvVal = composerKvBySid.get(sid);
+          if (rawKvVal) {
             try {
-              const kv = getKvStmt.get(`composerData:${sid}`);
-              if (kv?.value) {
-                const raw = typeof kv.value === "string" ? kv.value : Buffer.from(kv.value).toString("utf8");
-                composerData = safeJsonParse(raw, null);
-              }
+              const raw = typeof rawKvVal === "string" ? rawKvVal : Buffer.from(rawKvVal).toString("utf8");
+              composerData = safeJsonParse(raw, null);
             } catch {}
           }
 
@@ -1103,8 +1150,7 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
     });
   }
 
-  return Array.from(bySid.values())
-    .filter((item) => matchesCwdFilter(item.cwd, cwdFilter, platform))
+  const allBuilt = Array.from(bySid.values())
     .sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0))
     .slice(0, MAX_SESSIONS_PER_ENGINE)
     .map((item) =>
@@ -1126,6 +1172,15 @@ export function scanCursorSessions(homeDir, cwdFilter = "", { env = process.env,
         extra: item.extra,
       })
     );
+  if (sig) {
+    if (cursorScanCache.size >= 8) cursorScanCache.clear();
+    cursorScanCache.set(cacheKey, {
+      at: now,
+      hasRunning: allBuilt.some((s) => s.status === "running" || s.status === "waiting"),
+      list: allBuilt.map((item) => ({ ...item })),
+    });
+  }
+  return allBuilt.filter((item) => matchesCwdFilter(item.cwd, cwdFilter, platform));
 }
 
 export function scanCursorSessionIds(homeDir, maxItems = 200, { env = process.env, platform = process.platform } = {}) {

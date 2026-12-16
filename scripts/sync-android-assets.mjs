@@ -26,6 +26,7 @@ const STATIC_PUBLIC_COPY_LIST = Object.freeze([
 const BUNDLED_DIST_ASSETS = Object.freeze([
   "app.js",
   "workspace-kit.js",
+  "interaction-kit.js",
   "styles.css",
   "theme-init.js",
 ]);
@@ -108,6 +109,20 @@ export async function syncAndroidAssets({
       const sz = copyFileEnsured(src, path.join(stageDir, targetRel));
       recordCopied(targetRel, sz);
     }
+
+    try {
+      const distMeta = JSON.parse(fs.readFileSync(path.join(publicDistDir, ".build-meta.json"), "utf8"));
+      const extraFiles = Array.isArray(distMeta?.extraFiles) ? distMeta.extraFiles : [];
+      for (const rawRel of extraFiles) {
+        const rel = String(rawRel || "").replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!rel || BUNDLED_DIST_ASSETS.includes(rel)) continue;
+        const src = path.join(publicDistDir, rel);
+        if (!fs.existsSync(src)) continue;
+        const targetRel = path.posix.join("assets", rel);
+        const sz = copyFileEnsured(src, path.join(stageDir, targetRel));
+        recordCopied(targetRel, sz);
+      }
+    } catch {}
 
     for (const rel of STATIC_PUBLIC_COPY_LIST) {
       const src = path.join(publicDir, rel);

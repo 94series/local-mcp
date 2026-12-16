@@ -220,6 +220,7 @@ class AppUpdater(
     }
 
     fun startUpdate(activity: Activity) {
+        val activityRef = java.lang.ref.WeakReference(activity)
         val snapshot = synchronized(stateLock) {
             if (status == STATUS_DOWNLOADING || status == STATUS_VERIFYING) return
             val manifest = latestManifest ?: return
@@ -237,21 +238,24 @@ class AppUpdater(
             executor.execute {
                 val existingFile = File(existingVerifiedPath)
                 if (verifyDownloadedApk(existingFile, manifest.sha256)) {
-                    dispatchInstallFlow(activity, existingFile, manifest.sha256)
+                    val act = activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                    if (act != null) {
+                        dispatchInstallFlow(act, existingFile, manifest.sha256)
+                    }
                 } else {
                     existingFile.delete()
                     synchronized(stateLock) {
                         verifiedApkPath = ""
                         verifiedApkSha256 = ""
                     }
-                    downloadVerifyAndInstall(activity, manifest, targetChannel)
+                    downloadVerifyAndInstall(activityRef, manifest, targetChannel)
                 }
             }
             return
         }
 
         executor.execute {
-            downloadVerifyAndInstall(activity, manifest, targetChannel)
+            downloadVerifyAndInstall(activityRef, manifest, targetChannel)
         }
     }
 
@@ -314,7 +318,7 @@ class AppUpdater(
     }
 
     private fun downloadVerifyAndInstall(
-        activity: Activity,
+        activityRef: java.lang.ref.WeakReference<Activity>,
         manifest: AndroidUpdateManifest,
         targetChannel: String
     ) {
@@ -364,7 +368,10 @@ class AppUpdater(
                 verifiedApkPath = finalFile.absolutePath
                 verifiedApkSha256 = manifest.sha256
             }
-            dispatchInstallFlow(activity, finalFile, manifest.sha256)
+            val act = activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+            if (act != null) {
+                dispatchInstallFlow(act, finalFile, manifest.sha256)
+            }
         } catch (err: Exception) {
             tmpFile.delete()
             synchronized(stateLock) {

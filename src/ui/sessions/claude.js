@@ -659,11 +659,18 @@ export function scanClaudeSessions(homeDir, detailTargetId = "", { collabCtx = n
 
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const claudeInboxRoot = path.join(homeDir, ".local-mcp", "mesh-inbox", "claude");
+  const armedBySid = new Map();
+  try {
+    for (const item of listArmedEngineSessions("claude", { inboxRoot: claudeInboxRoot })) {
+      const sid = String(item?.session || item?.sessionId || "").trim();
+      if (sid) armedBySid.set(sid, item);
+    }
+  } catch {}
   return candidates.slice(0, MAX_SESSIONS_PER_ENGINE).map((f) => {
     const sessionId = f.sessionId || f.name.replace(/\.jsonl$/i, "");
     const fullId = `claude:${sessionId}`;
     const needFull = detailTargetId === fullId;
-    const armed = readArmedEngineSession("claude", sessionId, { inboxRoot: claudeInboxRoot });
+    const armed = armedBySid.get(sessionId) || null;
     const base = parseSingleClaudeJsonl(f, {
       sessionId,
       needFull,

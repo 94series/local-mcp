@@ -2,12 +2,29 @@ import fs from "node:fs";
 
 export const logLimit = 5 * 1024 * 1024;
 
+const trackedSizes = new Map();
+const MAX_TRACKED_LOG_FILES = 64;
+
 function size(file) {
   return fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
 }
 
+function getTrackedEntry(file) {
+  let entry = trackedSizes.get(file);
+  if (!entry) {
+    entry = { bytes: size(file), writesSinceStat: 0 };
+    if (trackedSizes.size >= MAX_TRACKED_LOG_FILES) {
+      const oldest = trackedSizes.keys().next().value;
+      if (oldest !== undefined) trackedSizes.delete(oldest);
+    }
+    trackedSizes.set(file, entry);
+  }
+  return entry;
+}
+
 export function boundExistingLog(file) {
-  if (size(file) > logLimit) {
+  const curSize = size(file);
+  if (curSize > logLimit) {
     fs.truncateSync(file, logLimit);
     fs.renameSync(file, file + ".1");
   } else if (size(file + ".1") > logLimit) {
@@ -17,12 +34,24 @@ export function boundExistingLog(file) {
 
 export function appendLog(file, data, { wholeRecord = false } = {}) {
   const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
-  boundExistingLog(file);
   if (wholeRecord && bytes.length > logLimit) return;
+  let curSize = size(file);
+  if (curSize > logLimit) {
+    fs.truncateSync(file, logLimit);
+    fs.renameSync(file, file + ".1");
+    curSize = 0;
+  }
   for (let offset = 0; offset < bytes.length; offset += logLimit) {
     const chunk = bytes.subarray(offset, offset + logLimit);
-    if (size(file) + chunk.length > logLimit) fs.renameSync(file, file + ".1");
+    if (curSize + chunk.length > logLimit) {
+      if (curSize > logLimit) {
+        fs.truncateSync(file, logLimit);
+      }
+      fs.renameSync(file, file + ".1");
+      curSize = 0;
+    }
     fs.appendFileSync(file, chunk, { mode: 0o600 });
+    curSize += chunk.length;
   }
 }
 

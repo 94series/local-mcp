@@ -907,7 +907,7 @@ function inspectEmbeddedKernelHints(dirPath) {
   return Array.from(kernels);
 }
 
-const ECOSYSTEM_SCAN_TTL_MS = 5000;
+const ECOSYSTEM_SCAN_TTL_MS = 120_000;
 const ecosystemScanCache = new Map();
 
 export function clearEcosystemScanCache() {

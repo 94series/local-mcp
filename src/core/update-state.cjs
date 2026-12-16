@@ -1208,15 +1208,21 @@ function recordUiActivity({
     clearTimeout(entry.flushTimer);
     entry.flushTimer = null;
   }
-  entry.state.lastUiOpenedAt = Math.max(entry.state.lastUiOpenedAt || 0, nowMs);
+  const prevOpenedAt = Number(entry.state.lastUiOpenedAt || 0);
+  const prevCallsSince = Number(entry.state.callsSinceUiOpen || 0);
+  const shouldPersistEngagement =
+    prevCallsSince > 0 || prevOpenedAt <= 0 || Math.abs(nowMs - prevOpenedAt) >= 60_000;
+  entry.state.lastUiOpenedAt = Math.max(prevOpenedAt, nowMs);
   entry.state.callsSinceUiOpen = 0;
   entry.dirty = false;
   entry.dirtyCalls = 0;
-  const doc = serializeEngagementDoc(entry.state);
-  if (writeJsonAtomicSafe(entry.fp, doc)) {
-    const sig = getFileStatSigSafe(entry.fp);
-    entry.lastSavedStat = sig.mtimeMs > 0 ? sig : { mtimeMs: Date.now(), ctimeMs: Date.now(), size: 0, ino: 0 };
-    entry.lastSavedMtimeMs = entry.lastSavedStat.mtimeMs;
+  if (shouldPersistEngagement) {
+    const doc = serializeEngagementDoc(entry.state);
+    if (writeJsonAtomicSafe(entry.fp, doc)) {
+      const sig = getFileStatSigSafe(entry.fp);
+      entry.lastSavedStat = sig.mtimeMs > 0 ? sig : { mtimeMs: Date.now(), ctimeMs: Date.now(), size: 0, ino: 0 };
+      entry.lastSavedMtimeMs = entry.lastSavedStat.mtimeMs;
+    }
   }
 
   if (consumeJustUpdated && currentVersion) {

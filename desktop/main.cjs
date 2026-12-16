@@ -3130,6 +3130,12 @@ class McpDesktopApplication {
       this.lastWindowActiveAtMs = Date.now();
       this.emitWindowActivity({ visible: true, maximized: win.isMaximized() });
       this.syncAdaptiveZoom(win);
+      if (this._dirtyRendererStateWhileHidden && this.runtime && !win.isDestroyed()) {
+        this._dirtyRendererStateWhileHidden = false;
+        try {
+          win.webContents.send("mcp-desktop:state", this.runtime.getSnapshot());
+        } catch {}
+      }
       this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
       if (!IS_SMOKE_TEST && win.isVisible()) {
         this.runtime?.recordUiOpened?.();
@@ -3148,6 +3154,12 @@ class McpDesktopApplication {
       this.lastWindowActiveAtMs = Date.now();
       this.emitWindowActivity({ visible: true, maximized: win.isMaximized(), dragging: false });
       this.syncAdaptiveZoom(win);
+      if (this._dirtyRendererStateWhileHidden && this.runtime && !win.isDestroyed()) {
+        this._dirtyRendererStateWhileHidden = false;
+        try {
+          win.webContents.send("mcp-desktop:state", this.runtime.getSnapshot());
+        } catch {}
+      }
     });
 
     win.on("closed", () => {
@@ -3555,8 +3567,23 @@ async function doOpenDir(){
       snapshot.phase === "connected" && (snapshot.tunnelWatchdog?.consecutiveFailures || 0) >= 2
         ? "connecting"
         : snapshot.phase;
-    this.tray.setToolTip(`${trayPrefix} - ${t[trayPhase] || t.idle}`);
-    this.rebuildTrayMenu(snapshot, copy);
+    const nextTooltip = `${trayPrefix} - ${t[trayPhase] || t.idle}`;
+    if (nextTooltip !== this.lastTrayTooltip) {
+      this.tray.setToolTip(nextTooltip);
+      this.lastTrayTooltip = nextTooltip;
+    }
+    const menuKey = [
+      snapshot.phase,
+      snapshot.hasConnectorUrl ? 1 : 0,
+      Number(snapshot.pendingQuestionCount || 0),
+      String(snapshot.settings?.language || "auto"),
+      String(t.showWindow || ""),
+      String(t.disconnect || ""),
+    ].join("|");
+    if (menuKey !== this.lastTrayMenuKey) {
+      this.lastTrayMenuKey = menuKey;
+      this.rebuildTrayMenu(snapshot, copy);
+    }
   }
 
   async confirmSecretCopyIfNeeded() {
@@ -3706,8 +3733,16 @@ async function doOpenDir(){
           this.closeCfAuthOverlay();
         }
       }
-      if (this.win && !this.win.isDestroyed()) {
+      const canSendToWin = Boolean(
+        this.win &&
+          !this.win.isDestroyed() &&
+          (IS_SMOKE_TEST || (this.win.isVisible() && !this.win.isMinimized()))
+      );
+      if (canSendToWin) {
+        this._dirtyRendererStateWhileHidden = false;
         this.win.webContents.send("mcp-desktop:state", state);
+      } else if (this.win && !this.win.isDestroyed()) {
+        this._dirtyRendererStateWhileHidden = true;
       }
     });
     this.runtime.on("cf-auth-succeeded", () => {
@@ -3717,19 +3752,32 @@ async function doOpenDir(){
       }
     });
     this.runtime.on("audit-event", (entry) => {
-      if (this.win && !this.win.isDestroyed()) {
+      if (
+        this.win &&
+        !this.win.isDestroyed() &&
+        (IS_SMOKE_TEST || (this.win.isVisible() && !this.win.isMinimized()))
+      ) {
         this.win.webContents.send("mcp-desktop:audit-event", entry);
       }
     });
     this.runtime.on("peer-event", (entry) => {
-      if (this.win && !this.win.isDestroyed()) {
+      if (
+        this.win &&
+        !this.win.isDestroyed() &&
+        (IS_SMOKE_TEST || (this.win.isVisible() && !this.win.isMinimized()))
+      ) {
         this.win.webContents.send("mcp-desktop:peer-event", entry);
       }
     });
     this.runtime.on("question-event", (entry) => {
-      if (this.win && !this.win.isDestroyed()) {
+      if (
+        this.win &&
+        !this.win.isDestroyed() &&
+        (IS_SMOKE_TEST || (this.win.isVisible() && !this.win.isMinimized()))
+      ) {
         this.win.webContents.send("mcp-desktop:question-event", entry);
       }
+      this.lastTrayMenuKey = "";
       this.rebuildTrayMenu(this.runtime.getSnapshot());
       if (entry?.type === "question_created" && entry.question && !IS_SMOKE_TEST && !this.quitting) {
         const q = entry.question;
@@ -4264,6 +4312,8 @@ async function doOpenDir(){
 
     if (!this.idleUpdateTimer) {
       this.idleUpdateTimer = setInterval(() => {
+        const upd = this.runtime.updateInfo;
+        if (!upd?.readyToApply || upd.downloading || upd.verifying || upd.killSwitch || upd.rolloutAllowed === false) return;
         this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
         const activePolicy = normalizeUpdatePolicy(this.runtime.settings.updatePolicy, this.runtime.settings.autoUpdate);
         if (
@@ -4276,8 +4326,6 @@ async function doOpenDir(){
         ) {
           return;
         }
-        const upd = this.runtime.updateInfo;
-        if (!upd?.readyToApply || upd.downloading || upd.verifying || upd.killSwitch || upd.rolloutAllowed === false) return;
         const circuit = isUpdateBlockedByCircuit(this.runtimePaths.dataDir, upd.latestVersion);
         if (circuit.blocked) return;
         const isWindowActive = this.isMainWindowFocused();

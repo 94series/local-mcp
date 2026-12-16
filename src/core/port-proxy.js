@@ -152,6 +152,24 @@ export function createPortProxy({ config }) {
 
   config?.onSecretRotated?.(() => revokeStaleSecretTunnels());
 
+  let cleanupTimer = null;
+  const syncCleanupTimer = () => {
+    if (tunnels.size === 0) {
+      if (cleanupTimer) {
+        clearInterval(cleanupTimer);
+        cleanupTimer = null;
+      }
+      return;
+    }
+    if (!cleanupTimer) {
+      cleanupTimer = setInterval(() => {
+        pruneExpired();
+        syncCleanupTimer();
+      }, 30_000);
+      cleanupTimer.unref?.();
+    }
+  };
+
   const pruneExpired = (now = Date.now()) => {
     revokeStaleSecretTunnels();
     for (const [token, entry] of tunnels) {
@@ -160,10 +178,8 @@ export function createPortProxy({ config }) {
         tunnels.delete(token);
       }
     }
+    syncCleanupTimer();
   };
-
-  const cleanupTimer = setInterval(() => pruneExpired(), 30_000);
-  cleanupTimer.unref?.();
 
   function resolveOrigin() {
     if (config.state.connectionMode !== "local" && config.state.publicMcpUrl) {
@@ -243,6 +259,7 @@ export function createPortProxy({ config }) {
         activeHttp: new Set(),
       };
       tunnels.set(token, entry);
+      syncCleanupTimer();
       return { ...formatEntry(entry, { includeSecret: true }), reused: false, activeCount: tunnels.size };
     }
 
@@ -711,7 +728,10 @@ export function createPortProxy({ config }) {
   }
 
   function dispose() {
-    clearInterval(cleanupTimer);
+    if (cleanupTimer) {
+      clearInterval(cleanupTimer);
+      cleanupTimer = null;
+    }
     for (const entry of tunnels.values()) {
       teardownRelay(entry, "Server shutting down.");
     }

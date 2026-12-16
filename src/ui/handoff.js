@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -307,11 +308,13 @@ export async function createHandoffSnapshotAsync({
     messages,
   };
 
-  mkdirSync(handoffDir, { recursive: true });
+  await mkdir(handoffDir, { recursive: true });
   const jsonPath = path.join(handoffDir, `${handoffId}.json`);
   const mdPath = path.join(handoffDir, `${handoffId}.md`);
-  writeFileSync(jsonPath, JSON.stringify(snapshot, null, 2), "utf8");
-  writeFileSync(mdPath, renderHandoffMarkdown(snapshot), "utf8");
+  await Promise.all([
+    writeFile(jsonPath, JSON.stringify(snapshot, null, 2), "utf8"),
+    writeFile(mdPath, renderHandoffMarkdown(snapshot), "utf8"),
+  ]);
 
   return {
     snapshot,

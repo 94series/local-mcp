@@ -10,6 +10,7 @@ import {
   inspectFactoryAuth,
   inspectHermesAuth,
   inspectOpenClawAuth,
+  withExecutableLookupCache,
 } from "../availability.js";
 import { launchProjectIdeWindow, pushViaCua, stopViaCua } from "../cua-push.js";
 import { AGENT_ECOSYSTEM_CATALOG, resolveEcosystemDescriptor, scanAgentEcosystem } from "../ecosystem-discovery.js";
@@ -434,32 +435,34 @@ export function registerEcosystemProviders(map, { env = process.env, homeDir = o
     );
   }
 
-  // 2. Also inspect all ACP catalog entries not yet in map
-  for (const def of ACP_AGENT_CATALOG) {
-    if (map.has(def.engine) || CORE_MANAGED_ENGINES.has(def.engine)) continue;
-    const isCoreAcp = def.engine === "kimi" || def.engine === "qwen-code";
-    const detected = isCoreAcp ? null : detectAcpAgent(def, { env, home: homeDir });
-    if (!isCoreAcp && !detected?.acpSupported) continue;
+  // 2. Also inspect all ACP catalog entries not yet in map (reuse single PATH lookup cache across all 50+ entries)
+  withExecutableLookupCache(() => {
+    for (const def of ACP_AGENT_CATALOG) {
+      if (map.has(def.engine) || CORE_MANAGED_ENGINES.has(def.engine)) continue;
+      const isCoreAcp = def.engine === "kimi" || def.engine === "qwen-code";
+      const detected = isCoreAcp ? null : detectAcpAgent(def, { env, home: homeDir });
+      if (!isCoreAcp && !detected?.acpSupported) continue;
 
-    // Enrich engines that have dedicated local disk session scanners
-    if (["factory-droid", "hermes", "openclaw", "moonclaw", "qoder", "copaw", "traecli"].includes(def.engine)) {
-      map.set(
-        def.engine,
-        createEcosystemAppAdapter({
-          engine: def.engine,
-          label: def.label,
-          acpDef: def,
-          descriptor: ecoScan.byEngine.get(def.engine) || null,
-          env,
-          homeDir,
-          acpManager,
-          cuaClient,
-        })
-      );
-    } else {
-      map.set(def.engine, createAcpProvider({ def, env, homeDir, acpManager }));
+      // Enrich engines that have dedicated local disk session scanners
+      if (["factory-droid", "hermes", "openclaw", "moonclaw", "qoder", "copaw", "traecli"].includes(def.engine)) {
+        map.set(
+          def.engine,
+          createEcosystemAppAdapter({
+            engine: def.engine,
+            label: def.label,
+            acpDef: def,
+            descriptor: ecoScan.byEngine.get(def.engine) || null,
+            env,
+            homeDir,
+            acpManager,
+            cuaClient,
+          })
+        );
+      } else {
+        map.set(def.engine, createAcpProvider({ def, env, homeDir, acpManager }));
+      }
     }
-  }
+  });
 
   return map;
 }

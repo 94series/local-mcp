@@ -10,12 +10,15 @@ export function normalizeDefaultShell(rawValue) {
 }
 
 let cachedPwsh7 = null;
+let cachedPwsh7MissingAt = 0;
 let cachedPs51 = null;
 let cachedCmd = null;
 let cachedGitBash = null;
+const PWSH7_MISSING_CACHE_TTL_MS = 60_000;
 
 export function resetShellDetectionCache() {
   cachedPwsh7 = null;
+  cachedPwsh7MissingAt = 0;
   cachedPs51 = null;
   cachedCmd = null;
   cachedGitBash = null;
@@ -96,6 +99,10 @@ export function probePwsh7Binary({
   if (useCache && cachedPwsh7 && pathPresent(cachedPwsh7.bin, existsFn, lstatFn)) {
     return { ...cachedPwsh7, available: true };
   }
+  const isDefaultProber = existsFn === existsSync && lstatFn === lstatSync && spawnSyncFn === spawnSync && env === process.env;
+  if (useCache && isDefaultProber && cachedPwsh7MissingAt > 0 && Date.now() - cachedPwsh7MissingAt < PWSH7_MISSING_CACHE_TTL_MS) {
+    return { bin: "", edition: "pwsh", version: "", available: false, probeFailed: false, timedOut: false };
+  }
 
   const staticCandidates = [
     path.join(env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe"),
@@ -130,6 +137,7 @@ export function probePwsh7Binary({
         const resolved = { bin, edition: "pwsh", version };
         if (useCache) {
           cachedPwsh7 = resolved;
+          cachedPwsh7MissingAt = 0;
         }
         return { ...resolved, available: true };
       }
@@ -142,7 +150,11 @@ export function probePwsh7Binary({
     }
   }
 
-  // Never permanently cache a failed pwsh probe or fallback so transient cold-start timeouts recover cleanly.
+  // Never cache a failed/timed-out probe so transient cold-start timeouts recover cleanly;
+  // only short-cache pure absence (pwsh.exe not installed anywhere) to avoid repeated where.exe spawns.
+  if (useCache && isDefaultProber && !hadProbeFailure) {
+    cachedPwsh7MissingAt = Date.now();
+  }
   return { bin: "", edition: "pwsh", version: "", available: false, probeFailed: hadProbeFailure, timedOut };
 }
 

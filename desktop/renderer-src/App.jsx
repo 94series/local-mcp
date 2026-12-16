@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
   ArrowLeftRight,
@@ -48,10 +48,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
-import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
-import { PeerManagerModal } from "./PeerManagerModal.jsx";
 import { PeerSignalBars, PeerTelemetryPopover } from "./PeerTelemetryPopover.jsx";
-import { GroupMeshModal } from "./GroupMeshModal.jsx";
+const QuickGuideModal = lazy(() =>
+  import("./QuickGuideModal.jsx").then((m) => ({ default: m.QuickGuideModal }))
+);
+const CopySecurityModal = lazy(() =>
+  import("./QuickGuideModal.jsx").then((m) => ({ default: m.CopySecurityModal }))
+);
+const PeerManagerModal = lazy(() =>
+  import("./PeerManagerModal.jsx").then((m) => ({ default: m.PeerManagerModal }))
+);
+const GroupMeshModal = lazy(() =>
+  import("./GroupMeshModal.jsx").then((m) => ({ default: m.GroupMeshModal }))
+);
 import {
   dispatchProtocolJoinRequest,
   installProtocolPasteInterceptor,
@@ -363,10 +372,11 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
 
     let perfPaused = document.documentElement.classList.contains("perf-paused");
     let perfUnfocused = document.documentElement.classList.contains("perf-unfocused");
+    const isPerfLite = () => document.documentElement.classList.contains("perf-lite");
 
     const start = () => {
       if (active && rafId) return;
-      if (document.hidden || perfPaused || perfUnfocused) return;
+      if (document.hidden || perfPaused || perfUnfocused || isPerfLite()) return;
       active = true;
       lastFrameTs = 0;
       rafId = requestAnimationFrame(tick);
@@ -383,7 +393,7 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
     };
 
     const onVisibility = () => {
-      if (document.hidden || perfPaused) stop(false);
+      if (document.hidden || perfPaused || isPerfLite()) stop(false);
       else if (perfUnfocused) stop(true);
       else start();
     };
@@ -393,7 +403,7 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
       const resumingFocused = !nextPaused && !nextUnfocused && (perfPaused || perfUnfocused);
       perfPaused = nextPaused;
       perfUnfocused = nextUnfocused;
-      if (perfPaused) {
+      if (perfPaused || isPerfLite()) {
         stop(false);
       } else if (perfUnfocused) {
         stop(true);
@@ -2515,14 +2525,14 @@ export default function App() {
 
       const orbitWanted = isUnfocusedOrbit && !reducedMotionMq?.matches;
       if (orbitWanted) {
-        const rawDt = lastFrameTs > 0 ? Math.min(0.1, Math.max(0.001, (now - lastFrameTs) / 1000)) : 1 / 60;
-        orbitIntervalMs += (30 - orbitIntervalMs) * (1 - Math.exp(-2.1 * rawDt));
+        const rawDt = lastFrameTs > 0 ? Math.min(0.15, Math.max(0.001, (now - lastFrameTs) / 1000)) : 1 / 60;
+        orbitIntervalMs += (100 - orbitIntervalMs) * (1 - Math.exp(-2.1 * rawDt));
         if (lastOrbitDrawMs > 0 && now - lastOrbitDrawMs < orbitIntervalMs) {
           lastFrameTs = now;
           rafId = requestAnimationFrame(step);
           return;
         }
-        const orbitDt = lastOrbitDrawMs > 0 ? Math.min(0.1, Math.max(0.001, (now - lastOrbitDrawMs) / 1000)) : rawDt;
+        const orbitDt = lastOrbitDrawMs > 0 ? Math.min(0.15, Math.max(0.001, (now - lastOrbitDrawMs) / 1000)) : rawDt;
         lastOrbitDrawMs = now;
         lastFrameTs = now;
         orbitSpeed += (18 - orbitSpeed) * (1 - Math.exp(-3.0 * orbitDt));
@@ -3025,9 +3035,66 @@ export default function App() {
 
   useEffect(() => {
     if (!api) return undefined;
+    const formatAuditEventRecord = (obj) => {
+      const redact = (text) =>
+        String(text || "").replace(/(secret-key=|x-secret-key[=: ]+)[^\s&"']+/gi, "$1[REDACTED]");
+      const isError =
+        obj?.ok === false ||
+        obj?.status === "error" ||
+        (typeof obj?.exitCode === "number" && obj.exitCode !== 0);
+      const parts = [];
+      if (isError) parts.push("调用失败");
+      if (typeof obj?.durationMs === "number") parts.push(`${obj.durationMs}ms`);
+      if (obj?.authKind) {
+        parts.push(
+          obj.authKind === "secret-key"
+            ? "密钥鉴权"
+            : obj.authKind === "oauth"
+            ? "OAuth"
+            : String(obj.authKind)
+        );
+      }
+      if (obj?.caller) parts.push(String(obj.caller));
+      if (obj?.path) parts.push(obj.path);
+      if (Array.isArray(obj?.command)) parts.push(obj.command.join(" "));
+      if (obj?.target && parts.length === 0) parts.push(obj.target);
+      if (obj?.x !== undefined && obj?.y !== undefined) parts.push(`(${obj.x}, ${obj.y})`);
+      if (Array.isArray(obj?.keys)) parts.push(obj.keys.join("+"));
+      const toolName = obj?.tool || obj?.name || "call";
+      let raw = "";
+      try {
+        raw = redact(JSON.stringify(obj || {}));
+      } catch {
+        raw = redact(String(toolName));
+      }
+      const time = obj?.time || new Date().toISOString();
+      return {
+        id: `${time}|${raw}#live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        time,
+        level: isError ? "error" : "info",
+        tool: toolName,
+        message: parts.length > 0 ? `[${toolName}]  ${parts.join(" · ")}` : `[${toolName}]`,
+        raw,
+      };
+    };
     const offAudit = api.onAuditEvent((entry) => {
       if (view === "logs" && logSource === "audit") {
-        void loadLogs("audit");
+        const nextRec = formatAuditEventRecord(entry);
+        setLogRecords((prev) => {
+          const merged = [...prev, nextRec];
+          const trimmed = merged.length > 300 ? merged.slice(-300) : merged;
+          setLogMeta((prevMeta) => {
+            const nextTotal = Math.max(trimmed.length, (Number(prevMeta?.totalCount) || prev.length) + 1);
+            const nextMeta = {
+              totalCount: nextTotal,
+              truncated: nextTotal > trimmed.length,
+              omittedCount: Math.max(0, nextTotal - trimmed.length),
+            };
+            setCachedLogs("audit", { records: trimmed, meta: nextMeta });
+            return nextMeta;
+          });
+          return trimmed;
+        });
       }
       const toolName = String(entry?.tool || entry?.name || "mcp").trim();
       const isErr =
@@ -7992,77 +8059,82 @@ export default function App() {
       </header>
 
       {/* Remote Web Cockpit QR Modal */}
-      <QuickGuideModal
-        open={
-          manualGuideOpen ||
-          (!state.settings.onboardingDismissed && !sessionOnboardingAcked && !autoGuideClosedSession)
-        }
-        copy={dCopy.quickGuide}
-        resolvedLang={resolvedLang}
-        onCloseOnly={() => {
-          if (manualGuideOpen) {
-            setManualGuideOpen(false);
-          } else {
-            setAutoGuideClosedSession(true);
-          }
-        }}
-        onAckAndClose={() => {
-          setManualGuideOpen(false);
-          setAutoGuideClosedSession(true);
-          setSessionOnboardingAcked(true);
-          if (!state.settings.onboardingDismissed) {
-            void updateSetting({ onboardingDismissed: true });
-          }
-        }}
-        onNavigate={(stepId, slot) => {
-          setManualGuideOpen(false);
-          setAutoGuideClosedSession(true);
-          setSessionOnboardingAcked(true);
-          if (!state.settings.onboardingDismissed) {
-            void updateSetting({ onboardingDismissed: true });
-          }
-          if (stepId === "connect") {
-            setView("connect");
-          } else if (stepId === "domain") {
-            setView("settings");
-            setTimeout(() => {
-              document
-                .querySelector('[data-settings-sec="cloudflare"]')
-                ?.scrollIntoView({ behavior: "smooth", block: "start" });
-            }, 90);
-          } else if (stepId === "context") {
-            if (slot === "secondary") {
-              setSkillScopeJump("");
-              setView("skills");
-            } else {
-              setView("guide");
-            }
-          }
-        }}
-      />
+      {(manualGuideOpen || (!state.settings.onboardingDismissed && !sessionOnboardingAcked && !autoGuideClosedSession)) && (
+        <Suspense fallback={null}>
+          <QuickGuideModal
+            open={true}
+            copy={dCopy.quickGuide}
+            resolvedLang={resolvedLang}
+            onCloseOnly={() => {
+              if (manualGuideOpen) {
+                setManualGuideOpen(false);
+              } else {
+                setAutoGuideClosedSession(true);
+              }
+            }}
+            onAckAndClose={() => {
+              setManualGuideOpen(false);
+              setAutoGuideClosedSession(true);
+              setSessionOnboardingAcked(true);
+              if (!state.settings.onboardingDismissed) {
+                void updateSetting({ onboardingDismissed: true });
+              }
+            }}
+            onNavigate={(stepId, slot) => {
+              setManualGuideOpen(false);
+              setAutoGuideClosedSession(true);
+              setSessionOnboardingAcked(true);
+              if (!state.settings.onboardingDismissed) {
+                void updateSetting({ onboardingDismissed: true });
+              }
+              if (stepId === "connect") {
+                setView("connect");
+              } else if (stepId === "domain") {
+                setView("settings");
+                setTimeout(() => {
+                  document
+                    .querySelector('[data-settings-sec="cloudflare"]')
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }, 90);
+              } else if (stepId === "context") {
+                if (slot === "secondary") {
+                  setSkillScopeJump("");
+                  setView("skills");
+                } else {
+                  setView("guide");
+                }
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      <CopySecurityModal
-        open={copySecurityOpen}
-        copy={dCopy.copySecurity}
-        isFixedEndpoint={
-          state.activeProvider === "cloudflare_auth" ||
-          state.activeProvider === "frp_custom" ||
-          state.activeProvider === "tailscale_funnel" ||
-          curProvider === "cloudflare_auth" ||
-          curProvider === "frp_custom" ||
-          curProvider === "tailscale_funnel"
-        }
-        onCloseOnly={() => setCopySecurityOpen(false)}
-        onAckAndCopy={async () => {
-          setCopySecurityOpen(false);
-          setSessionCopyAcked(true);
-          await updateSetting({ copySecurityAcked: true });
-          await api.invoke("copyConnectorUrl");
-          setCopiedFlag(true);
-          pushToast(dCopy.connect.copiedTunnelToast);
-          setTimeout(() => setCopiedFlag(false), 1600);
-        }}
-      />
+      {copySecurityOpen && (
+        <Suspense fallback={null}>
+          <CopySecurityModal
+            open={true}
+            copy={dCopy.copySecurity}
+            isFixedEndpoint={
+              state.activeProvider === "cloudflare_auth" ||
+              state.activeProvider === "frp_custom" ||
+              state.activeProvider === "tailscale_funnel" ||
+              curProvider === "cloudflare_auth" ||
+              curProvider === "frp_custom" ||
+              curProvider === "tailscale_funnel"
+            }
+            onCloseOnly={() => setCopySecurityOpen(false)}
+            onAckAndCopy={async () => {
+              setCopySecurityOpen(false);
+              setSessionCopyAcked(true);
+              await updateSetting({ copySecurityAcked: true });
+              await api.invoke("copyConnectorUrl");
+              setCopiedFlag(true);
+              pushToast(dCopy.connect.copiedTunnelToast);
+              setTimeout(() => setCopiedFlag(false), 1600);
+            }}
+          />
+        </Suspense>
+      )}
 
       {(() => {
         const pendingList = Array.isArray(peersState?.discovery?.pendingRequests)
@@ -8127,88 +8199,96 @@ export default function App() {
         );
       })()}
 
-      <PeerManagerModal
-        open={peerModalOpen}
-        onClose={handleClosePeerModal}
-        peersState={peersState}
-        dCopy={dCopy}
-        pushToast={pushToast}
-        onRefresh={refreshPeersState}
-        onLeaseDiscovery={async () => {
-          if (!api) return null;
-          const res = await api.invoke("leasePeerDiscovery", {});
-          if (res?.ok) {
-            setPeersState((prev) => ({
-              ...prev,
-              discovery: {
-                ...(prev?.discovery || {}),
-                ...res,
-              },
-            }));
-          }
-          return res;
-        }}
-        onStopDiscovery={async () => {
-          if (!api) return null;
-          const res = await api.invoke("stopPeerDiscovery", {});
-          setPeersState((prev) => ({
-            ...prev,
-            discovery: {
-              ...(prev?.discovery || {}),
-              active: false,
-              nearby: [],
-            },
-          }));
-          return res;
-        }}
-        onRequestLanPair={async (deviceId) => await api?.invoke("requestLanPair", { deviceId })}
-        onApproveLanPair={async (requestId, approve, reqName = "") => {
-          const peerCopy = dCopy.peers || {};
-          const res = await api?.invoke("approveLanPair", {
-            requestId,
-            approve: Boolean(approve),
-            ...(approve ? {} : { reject: true }),
-          });
-          if (res?.ok) {
-            pushToast(
-              approve
-                ? (peerCopy.pairedToast || "Paired {name}").replace("{name}", reqName || res?.peer?.alias || "")
-                : (peerCopy.declinedToast || "Declined {name}").replace("{name}", reqName || "")
-            );
-          } else if (res?.error) {
-            pushToast(res.error, true);
-          }
-          await refreshPeersState();
-          return res;
-        }}
-        onCreateInvite={async (permission) => await api?.invoke("createPeerInvite", { permission })}
-        onJoinUri={async (uri) => {
-          const res = await api?.invoke("joinPeerUri", { uri });
-          await refreshPeersState();
-          return res;
-        }}
-        onUpdatePeer={async (deviceId, patch) => {
-          const res = await api?.invoke("updatePeer", { deviceId, ...(patch || {}) });
-          await refreshPeersState();
-          return res;
-        }}
-        onRemovePeer={async (deviceId) => {
-          const res = await api?.invoke("removePeer", { deviceId });
-          await refreshPeersState();
-          return res;
-        }}
-        onPingPeer={handlePingPeer}
-      />
+      {peerModalOpen && (
+        <Suspense fallback={null}>
+          <PeerManagerModal
+            open={true}
+            onClose={handleClosePeerModal}
+            peersState={peersState}
+            dCopy={dCopy}
+            pushToast={pushToast}
+            onRefresh={refreshPeersState}
+            onLeaseDiscovery={async () => {
+              if (!api) return null;
+              const res = await api.invoke("leasePeerDiscovery", {});
+              if (res?.ok) {
+                setPeersState((prev) => ({
+                  ...prev,
+                  discovery: {
+                    ...(prev?.discovery || {}),
+                    ...res,
+                  },
+                }));
+              }
+              return res;
+            }}
+            onStopDiscovery={async () => {
+              if (!api) return null;
+              const res = await api.invoke("stopPeerDiscovery", {});
+              setPeersState((prev) => ({
+                ...prev,
+                discovery: {
+                  ...(prev?.discovery || {}),
+                  active: false,
+                  nearby: [],
+                },
+              }));
+              return res;
+            }}
+            onRequestLanPair={async (deviceId) => await api?.invoke("requestLanPair", { deviceId })}
+            onApproveLanPair={async (requestId, approve, reqName = "") => {
+              const peerCopy = dCopy.peers || {};
+              const res = await api?.invoke("approveLanPair", {
+                requestId,
+                approve: Boolean(approve),
+                ...(approve ? {} : { reject: true }),
+              });
+              if (res?.ok) {
+                pushToast(
+                  approve
+                    ? (peerCopy.pairedToast || "Paired {name}").replace("{name}", reqName || res?.peer?.alias || "")
+                    : (peerCopy.declinedToast || "Declined {name}").replace("{name}", reqName || "")
+                );
+              } else if (res?.error) {
+                pushToast(res.error, true);
+              }
+              await refreshPeersState();
+              return res;
+            }}
+            onCreateInvite={async (permission) => await api?.invoke("createPeerInvite", { permission })}
+            onJoinUri={async (uri) => {
+              const res = await api?.invoke("joinPeerUri", { uri });
+              await refreshPeersState();
+              return res;
+            }}
+            onUpdatePeer={async (deviceId, patch) => {
+              const res = await api?.invoke("updatePeer", { deviceId, ...(patch || {}) });
+              await refreshPeersState();
+              return res;
+            }}
+            onRemovePeer={async (deviceId) => {
+              const res = await api?.invoke("removePeer", { deviceId });
+              await refreshPeersState();
+              return res;
+            }}
+            onPingPeer={handlePingPeer}
+          />
+        </Suspense>
+      )}
 
-      <GroupMeshModal
-        open={groupMeshModalOpen}
-        initialTab={groupMeshTab}
-        onClose={() => setGroupMeshModalOpen(false)}
-        api={api}
-        rCopy={UI_COPY.workbench?.rooms || {}}
-        hasConnectorUrl={Boolean(state?.hasConnectorUrl)}
-        pushToast={pushToast}
-      />
+      {groupMeshModalOpen && (
+        <Suspense fallback={null}>
+          <GroupMeshModal
+            open={true}
+            initialTab={groupMeshTab}
+            onClose={() => setGroupMeshModalOpen(false)}
+            api={api}
+            rCopy={UI_COPY.workbench?.rooms || {}}
+            hasConnectorUrl={Boolean(state?.hasConnectorUrl)}
+            pushToast={pushToast}
+          />
+        </Suspense>
+      )}
 
       {protocolJoinState?.parsed && (
         <div

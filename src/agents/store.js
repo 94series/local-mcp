@@ -1,10 +1,13 @@
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -87,7 +90,34 @@ export class AgentStore {
     this._outputListeners = new Set();
     this._taskUpdateListeners = new Set();
     this._liveTaskPrompts = new Map();
+    this._knownTaskDirs = new Set();
+    this._registryCache = null;
+    this._inboxCache = null;
+    this._tasksIndexCache = null;
+    this._taskMetaCache = new Map();
+    this._lastTouchPersistAt = new Map();
+    this._lastPruneAt = 0;
     mkdirSync(this.tasksDir, { recursive: true });
+  }
+
+  _fileSig(filePath) {
+    try {
+      const st = statSync(filePath);
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return "";
+    }
+  }
+
+  _setTaskMetaCache(taskId, meta, sig) {
+    if (!taskId) return;
+    if (this._taskMetaCache.has(taskId)) this._taskMetaCache.delete(taskId);
+    this._taskMetaCache.set(taskId, { sig, meta });
+    while (this._taskMetaCache.size > MAX_TASKS_INDEX) {
+      const oldest = this._taskMetaCache.keys().next().value;
+      if (oldest === undefined) break;
+      this._taskMetaCache.delete(oldest);
+    }
   }
 
   onOutputChunk(listener) {
@@ -118,45 +148,70 @@ export class AgentStore {
   }
 
   _loadRegistry() {
-    const raw = safeReadJson(this.registryPath, { agents: {} }, { backupCorrupt: true });
-    const agents = raw && typeof raw.agents === "object" && raw.agents ? raw.agents : {};
+    const sig = this._fileSig(this.registryPath);
+    let agents;
+    if (this._registryCache && this._registryCache.sig === sig) {
+      agents = this._registryCache.agents;
+    } else {
+      const raw = safeReadJson(this.registryPath, { agents: {} }, { backupCorrupt: true });
+      const loaded = raw && typeof raw.agents === "object" && raw.agents ? raw.agents : {};
+      agents = Object.assign(Object.create(null), loaded);
+      this._registryCache = { sig: this._fileSig(this.registryPath), agents };
+    }
     const now = Date.now();
     let changed = false;
     for (const [id, rec] of Object.entries(agents)) {
       if (rec?.expiresAt && Date.parse(rec.expiresAt) <= now) {
         delete agents[id];
+        this._lastTouchPersistAt.delete(id);
         changed = true;
       }
     }
     if (changed) {
-      atomicWriteJson(this.registryPath, { agents });
+      this._saveRegistry(agents);
     }
-    return Object.assign(Object.create(null), agents);
+    return agents;
   }
 
   _saveRegistry(agents) {
     atomicWriteJson(this.registryPath, { agents });
+    this._registryCache = { sig: this._fileSig(this.registryPath), agents };
   }
 
   _loadInbox() {
-    const raw = safeReadJson(this.inboxPath, { mailboxes: {} }, { backupCorrupt: true });
-    if (raw && typeof raw.mailboxes === "object" && raw.mailboxes) {
-      return Object.assign(Object.create(null), raw.mailboxes);
+    const sig = this._fileSig(this.inboxPath);
+    if (this._inboxCache && this._inboxCache.sig === sig) {
+      return this._inboxCache.mailboxes;
     }
-    return Object.create(null);
+    const raw = safeReadJson(this.inboxPath, { mailboxes: {} }, { backupCorrupt: true });
+    const mailboxes =
+      raw && typeof raw.mailboxes === "object" && raw.mailboxes
+        ? Object.assign(Object.create(null), raw.mailboxes)
+        : Object.create(null);
+    this._inboxCache = { sig: this._fileSig(this.inboxPath), mailboxes };
+    return mailboxes;
   }
 
   _saveInbox(mailboxes) {
     atomicWriteJson(this.inboxPath, { mailboxes });
+    this._inboxCache = { sig: this._fileSig(this.inboxPath), mailboxes };
   }
 
   _loadTasksIndex() {
+    const sig = this._fileSig(this.tasksIndexPath);
+    if (this._tasksIndexCache && this._tasksIndexCache.sig === sig) {
+      return this._tasksIndexCache.order.slice();
+    }
     const raw = safeReadJson(this.tasksIndexPath, { order: [] }, { backupCorrupt: true });
-    return Array.isArray(raw?.order) ? raw.order : [];
+    const order = Array.isArray(raw?.order) ? raw.order : [];
+    this._tasksIndexCache = { sig: this._fileSig(this.tasksIndexPath), order: order.slice() };
+    return order;
   }
 
   _saveTasksIndex(order) {
-    atomicWriteJson(this.tasksIndexPath, { order: order.slice(-MAX_TASKS_INDEX) });
+    const trimmed = order.slice(-MAX_TASKS_INDEX);
+    atomicWriteJson(this.tasksIndexPath, { order: trimmed });
+    this._tasksIndexCache = { sig: this._fileSig(this.tasksIndexPath), order: trimmed.slice() };
   }
 
   _taskDir(taskId) {
@@ -236,12 +291,30 @@ export class AgentStore {
   touchAgent(agentId) {
     const cleanId = normalizeId(agentId);
     if (!cleanId) return null;
-    return this.registerAgent({
+    const agents = this._loadRegistry();
+    const existing = this._findExistingRecord(agents, cleanId);
+    const now = Date.now();
+    if (existing) {
+      const ttlMs = existing.ttlMs || DEFAULT_AGENT_TTL_MS;
+      existing.lastSeenAt = new Date(now).toISOString();
+      existing.expiresAt = new Date(now + ttlMs).toISOString();
+      const lastPersist = this._lastTouchPersistAt.get(existing.agentId) || 0;
+      if (now - lastPersist >= 60_000) {
+        this._lastTouchPersistAt.set(existing.agentId, now);
+        this._saveRegistry(agents);
+      }
+      return existing;
+    }
+    const created = this.registerAgent({
       agentId: cleanId,
       engine: "custom",
       deliveryMode: "inbox",
       implicit: true,
     });
+    if (created?.agentId) {
+      this._lastTouchPersistAt.set(created.agentId, now);
+    }
+    return created;
   }
 
   _findExistingRecord(agents, idOrAlias) {
@@ -342,7 +415,10 @@ export class AgentStore {
 
     const dir = this._taskDir(taskId);
     mkdirSync(dir, { recursive: true });
-    atomicWriteJson(path.join(dir, "meta.json"), task);
+    this._knownTaskDirs.add(dir);
+    const metaPath = path.join(dir, "meta.json");
+    atomicWriteJson(metaPath, task);
+    this._setTaskMetaCache(taskId, task, this._fileSig(metaPath));
     writeFileSync(path.join(dir, "output.log"), "", "utf8");
 
     const order = this._loadTasksIndex().filter((id) => id !== taskId);
@@ -357,7 +433,9 @@ export class AgentStore {
         this._liveTaskPrompts.delete(oldest);
       }
     }
-    this.pruneExpiredTasks();
+    if (Date.now() - this._lastPruneAt >= 10 * 60 * 1000) {
+      this.pruneExpiredTasks();
+    }
     this._emitTaskUpdate({ prev: null, task, patch: task });
     return task;
   }
@@ -368,7 +446,24 @@ export class AgentStore {
 
   getTask(taskId) {
     const dir = this._taskDir(taskId);
-    const meta = safeReadJson(path.join(dir, "meta.json"), null);
+    const metaPath = path.join(dir, "meta.json");
+    const sig = this._fileSig(metaPath);
+    if (!sig) {
+      this._taskMetaCache.delete(taskId);
+      return null;
+    }
+    const cached = this._taskMetaCache.get(taskId);
+    let meta;
+    if (cached && cached.sig === sig) {
+      meta = cached.meta;
+    } else {
+      meta = safeReadJson(metaPath, null);
+      if (meta) {
+        this._setTaskMetaCache(taskId, meta, sig);
+      } else {
+        this._taskMetaCache.delete(taskId);
+      }
+    }
     if (!meta) return null;
     if (meta.ttlMs !== null && typeof meta.ttlMs === "number") {
       const created = Date.parse(meta.createdAt);
@@ -411,7 +506,9 @@ export class AgentStore {
     }
 
     const dir = this._taskDir(taskId);
-    atomicWriteJson(path.join(dir, "meta.json"), next);
+    const metaPath = path.join(dir, "meta.json");
+    atomicWriteJson(metaPath, next);
+    this._setTaskMetaCache(taskId, next, this._fileSig(metaPath));
     this._emitTaskUpdate({ prev: current, task: next, patch });
     return next;
   }
@@ -429,14 +526,19 @@ export class AgentStore {
         : {}),
     };
     const dir = this._taskDir(taskId);
-    atomicWriteJson(path.join(dir, "meta.json"), next);
+    const metaPath = path.join(dir, "meta.json");
+    atomicWriteJson(metaPath, next);
+    this._setTaskMetaCache(taskId, next, this._fileSig(metaPath));
     return next;
   }
 
   appendTaskOutput(taskId, chunk) {
     if (!chunk) return;
     const dir = this._taskDir(taskId);
-    mkdirSync(dir, { recursive: true });
+    if (!this._knownTaskDirs.has(dir)) {
+      mkdirSync(dir, { recursive: true });
+      this._knownTaskDirs.add(dir);
+    }
     const sanitized = sanitizeSensitiveText(chunk);
     appendFileSync(path.join(dir, "output.log"), sanitized, "utf8");
     if (this._outputListeners.size > 0) {
@@ -450,16 +552,52 @@ export class AgentStore {
 
   readTaskOutput(taskId, { cursor = null, maxChars = 4000 } = {}) {
     const logPath = path.join(this._taskDir(taskId), "output.log");
-    if (!existsSync(logPath)) {
+    let st = null;
+    try {
+      st = statSync(logPath);
+    } catch {
       return { text: "", totalChars: 0, cursor: 0, nextCursor: null, hasMore: false, mtimeMs: 0 };
     }
-    let mtimeMs = 0;
-    try {
-      mtimeMs = Number(statSync(logPath).mtimeMs) || 0;
-    } catch {}
+    const mtimeMs = Number(st.mtimeMs) || 0;
+    const limit = Math.min(Math.max(Number(maxChars) || 4000, 200), 32000);
+
+    // Avoid reading massive multi-MB logs completely into RAM on tail reads (cursor === null).
+    if ((cursor === null || cursor === undefined) && st.size > 256 * 1024) {
+      const tailBytes = Math.min(st.size, Math.max(limit * 4 + 4096, 65536));
+      const startByte = Math.max(0, st.size - tailBytes);
+      let fd = -1;
+      try {
+        fd = openSync(logPath, "r");
+        const buf = Buffer.allocUnsafe(tailBytes);
+        const bytesRead = readSync(fd, buf, 0, tailBytes, startByte);
+        let tailStr = buf.subarray(0, bytesRead).toString("utf8");
+        if (startByte > 0) {
+          const firstNl = tailStr.indexOf("\n");
+          if (firstNl >= 0 && firstNl < tailStr.length - 1) {
+            tailStr = tailStr.slice(firstNl + 1);
+          }
+        }
+        const text = tailStr.length > limit ? tailStr.slice(-limit) : tailStr;
+        const approxTotal = Math.max(st.size, text.length);
+        return {
+          text,
+          totalChars: approxTotal,
+          cursor: Math.max(0, approxTotal - text.length),
+          nextCursor: approxTotal,
+          hasMore: false,
+          mtimeMs,
+        };
+      } catch {
+        // Fall through to full read if descriptor read fails.
+      } finally {
+        if (fd >= 0) {
+          try { closeSync(fd); } catch {}
+        }
+      }
+    }
+
     const full = readFileSync(logPath, "utf8");
     const totalChars = full.length;
-    const limit = Math.min(Math.max(Number(maxChars) || 4000, 200), 32000);
 
     if (cursor === null || cursor === undefined) {
       const start = Math.max(0, totalChars - limit);
@@ -499,17 +637,27 @@ export class AgentStore {
   }
 
   pruneExpiredTasks() {
+    this._lastPruneAt = Date.now();
     const order = this._loadTasksIndex();
     const kept = [];
-    const now = Date.now();
+    const now = this._lastPruneAt;
     for (const id of order) {
       const dir = this._taskDir(id);
       const metaPath = path.join(dir, "meta.json");
-      if (!existsSync(metaPath)) continue;
-      const meta = safeReadJson(metaPath, null);
+      const sig = this._fileSig(metaPath);
+      if (!sig) {
+        this._taskMetaCache.delete(id);
+        this._knownTaskDirs.delete(dir);
+        continue;
+      }
+      const cached = this._taskMetaCache.get(id);
+      const meta = cached && cached.sig === sig ? cached.meta : safeReadJson(metaPath, null);
       if (!meta) {
         kept.push(id);
         continue;
+      }
+      if (!cached || cached.sig !== sig) {
+        this._setTaskMetaCache(id, meta, sig);
       }
       const expired =
         meta.ttlMs !== null &&
@@ -517,6 +665,8 @@ export class AgentStore {
         Date.parse(meta.createdAt) + meta.ttlMs <= now;
       if (expired && TERMINAL_TASK_STATUSES.has(meta.status)) {
         rmSync(dir, { recursive: true, force: true });
+        this._taskMetaCache.delete(id);
+        this._knownTaskDirs.delete(dir);
       } else {
         kept.push(id);
       }

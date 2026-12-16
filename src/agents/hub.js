@@ -408,7 +408,9 @@ export class AgentHub {
     this._inspectingTasks = new Set();
     this._inspectInFlight = new Map();
     this._approvalNotifiedKeys = new Map();
+    this._activeTaskIds = new Set();
     this._monitorTimer = null;
+    this._monitorTickInFlight = false;
     this._unsubStoreOutput = this.store.onOutputChunk(({ taskId, chunk }) => {
       try {
         const task = this.store.getTask(taskId);
@@ -422,6 +424,21 @@ export class AgentHub {
       } catch {}
     });
     this._unsubTaskUpdate = this.store.onTaskUpdate(({ prev, task }) => {
+      if (task?.taskId) {
+        if (TERMINAL_TASK_STATUSES.has(task.status)) {
+          this._activeTaskIds.delete(task.taskId);
+          this._approvalNotifiedKeys.delete(task.taskId);
+        } else if (task.status === "working" || task.status === "input_required" || task.status === "queued") {
+          this._activeTaskIds.add(task.taskId);
+        }
+      }
+      if (this._approvalNotifiedKeys.size > 500) {
+        while (this._approvalNotifiedKeys.size > 400) {
+          const oldest = this._approvalNotifiedKeys.keys().next().value;
+          if (oldest === undefined) break;
+          this._approvalNotifiedKeys.delete(oldest);
+        }
+      }
       this._handleStoreTaskUpdate(prev, task);
     });
     this._probeCache = { at: 0, value: null };
@@ -1113,7 +1130,13 @@ export class AgentHub {
   _ensureMonitorTimer() {
     if (this._monitorTimer || this._closing) return;
     this._monitorTimer = setInterval(() => {
-      void this._tickBackgroundTasks().catch(() => {});
+      if (this._monitorTickInFlight) return;
+      this._monitorTickInFlight = true;
+      void this._tickBackgroundTasks()
+        .catch(() => {})
+        .finally(() => {
+          this._monitorTickInFlight = false;
+        });
     }, 600);
     this._monitorTimer.unref?.();
   }
@@ -1130,14 +1153,31 @@ export class AgentHub {
       this._stopMonitorTimer();
       return;
     }
-    const allTasks = this.store.listTasks({ limit: 200 });
-    const pollable = allTasks.filter(
-      (t) =>
+    // Seed active set once if empty while timer was armed externally; otherwise inspect only known active IDs.
+    if (this._activeTaskIds.size === 0 && this._sessionQueues.size === 0) {
+      const recentTasks = this.store.listTasks({ limit: 50 });
+      for (const t of recentTasks) {
+        if (t?.taskId && !TERMINAL_TASK_STATUSES.has(t.status)) {
+          this._activeTaskIds.add(t.taskId);
+        }
+      }
+    }
+    const pollable = [];
+    for (const taskId of Array.from(this._activeTaskIds)) {
+      const t = this.store.getTask(taskId);
+      if (!t || TERMINAL_TASK_STATUSES.has(t.status)) {
+        this._activeTaskIds.delete(taskId);
+        continue;
+      }
+      if (
         (t.status === "working" || t.status === "input_required") &&
         t.transport !== "acp" &&
         !this.acpManager?.hasTask?.(t.taskId) &&
         t.engine !== "custom"
-    );
+      ) {
+        pollable.push(t);
+      }
+    }
     for (const t of pollable) {
       await this._refreshTask(t.taskId).catch(() => {});
     }
@@ -1147,14 +1187,24 @@ export class AgentHub {
       await this._drainSessionQueue(qKey).catch(() => {});
     }
 
-    const hasRemaining =
-      this._sessionQueues.size > 0 ||
-      this.store.listTasks({ limit: 200 }).some(
-        (t) =>
+    let hasRemaining = this._sessionQueues.size > 0;
+    if (!hasRemaining) {
+      for (const taskId of Array.from(this._activeTaskIds)) {
+        const t = this.store.getTask(taskId);
+        if (!t || TERMINAL_TASK_STATUSES.has(t.status)) {
+          this._activeTaskIds.delete(taskId);
+          continue;
+        }
+        if (
           (t.status === "working" || t.status === "input_required" || t.status === "queued") &&
           t.transport !== "acp" &&
           t.engine !== "custom"
-      );
+        ) {
+          hasRemaining = true;
+          break;
+        }
+      }
+    }
     if (!hasRemaining) {
       this._stopMonitorTimer();
     }

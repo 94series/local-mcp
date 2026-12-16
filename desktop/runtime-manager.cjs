@@ -450,10 +450,14 @@ function adoptDownloadedCloudflareCert({
   }
 }
 
+const srcTreeHashCache = new Map();
+const MAX_SRC_TREE_HASH_CACHE = 32;
+
 function computeSrcCodeHash(rootDir) {
   const srcDir = path.join(String(rootDir || ""), "src");
   if (!fs.existsSync(srcDir)) return "";
   const relFiles = [];
+  const statParts = [];
   const walk = (dirPath, prefix = "") => {
     let entries = [];
     try {
@@ -473,11 +477,22 @@ function computeSrcCodeHash(rootDir) {
         walk(fullPath, relPosix);
       } else if (entry.isFile()) {
         relFiles.push({ relPosix, fullPath });
+        try {
+          const st = fs.statSync(fullPath, { bigint: true });
+          statParts.push(`${relPosix}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
+        } catch {
+          statParts.push(`${relPosix}:err`);
+        }
       }
     }
   };
   walk(srcDir);
   if (relFiles.length === 0) return "";
+  const treeSig = statParts.join("|");
+  const cached = srcTreeHashCache.get(srcDir);
+  if (cached && cached.sig === treeSig) {
+    return cached.hashHex;
+  }
   const hash = crypto.createHash("sha256");
   for (const item of relFiles) {
     hash.update(item.relPosix);
@@ -485,7 +500,13 @@ function computeSrcCodeHash(rootDir) {
     hash.update(fs.readFileSync(item.fullPath));
     hash.update("\0");
   }
-  return hash.digest("hex").slice(0, 16);
+  const hashHex = hash.digest("hex").slice(0, 16);
+  if (srcTreeHashCache.size >= MAX_SRC_TREE_HASH_CACHE) {
+    const oldest = srcTreeHashCache.keys().next().value;
+    if (oldest !== undefined) srcTreeHashCache.delete(oldest);
+  }
+  srcTreeHashCache.set(srcDir, { sig: treeSig, hashHex });
+  return hashHex;
 }
 
 function resolveLangCodeSync(pref = "auto") {
@@ -2481,16 +2502,28 @@ class RuntimeManager extends EventEmitter {
   }
 
   hasBundledCuaDriver() {
-    if (!this.binDir) return false;
+    if (typeof this._cachedHasBundledCuaDriver === "boolean") {
+      return this._cachedHasBundledCuaDriver;
+    }
+    if (!this.binDir) {
+      this._cachedHasBundledCuaDriver = false;
+      return false;
+    }
     const exe = process.platform === "win32" ? "cua-driver.exe" : "cua-driver";
-    return fs.existsSync(path.join(this.binDir, exe));
+    this._cachedHasBundledCuaDriver = fs.existsSync(path.join(this.binDir, exe));
+    return this._cachedHasBundledCuaDriver;
   }
 
   readBundledBaseVersion() {
+    if (typeof this._cachedBundledBaseVersion === "string") {
+      return this._cachedBundledBaseVersion;
+    }
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(this.getBundledAppDir(), "package.json"), "utf8"));
-      return String(pkg?.version || "").trim();
+      this._cachedBundledBaseVersion = String(pkg?.version || "").trim();
+      return this._cachedBundledBaseVersion;
     } catch {
+      this._cachedBundledBaseVersion = "";
       return "";
     }
   }
@@ -3511,21 +3544,34 @@ class RuntimeManager extends EventEmitter {
   appendBoundedLog(filePath, text, maxBytes = 5 * 1024 * 1024) {
     try {
       const incoming = Buffer.byteLength(text, "utf8");
-      if (fs.existsSync(filePath)) {
-        const size = fs.statSync(filePath).size;
-        if (size + incoming > maxBytes) {
-          const backupPath = `${filePath}.1`;
-          try {
-            fs.rmSync(backupPath, { force: true });
-          } catch {}
-          try {
-            fs.renameSync(filePath, backupPath);
-          } catch {
-            fs.writeFileSync(filePath, "", "utf8");
-          }
+      if (!this._trackedLogSizes) this._trackedLogSizes = new Map();
+      let rec = this._trackedLogSizes.get(filePath);
+      if (!rec || rec.writesSinceStat >= 32 || rec.size + incoming > maxBytes - 65536) {
+        let size = 0;
+        try {
+          size = fs.statSync(filePath).size;
+        } catch {
+          size = 0;
         }
+        rec = { size, writesSinceStat: 0 };
+      }
+      if (rec.size > 0 && rec.size + incoming > maxBytes) {
+        const backupPath = `${filePath}.1`;
+        try {
+          fs.rmSync(backupPath, { force: true });
+        } catch {}
+        try {
+          fs.renameSync(filePath, backupPath);
+        } catch {
+          fs.writeFileSync(filePath, "", "utf8");
+        }
+        rec.size = 0;
+        rec.writesSinceStat = 0;
       }
       fs.appendFileSync(filePath, text, "utf8");
+      rec.size += incoming;
+      rec.writesSinceStat += 1;
+      this._trackedLogSizes.set(filePath, rec);
     } catch {}
   }
 
@@ -3598,7 +3644,11 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  detectSystemDrives() {
+  detectSystemDrives({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && this._cachedSystemDrives && now - this._cachedSystemDrivesAt < 180_000) {
+      return [...this._cachedSystemDrives];
+    }
     const found = [];
     if (process.platform === "win32") {
       for (let code = 67; code <= 90; code += 1) {
@@ -3632,7 +3682,10 @@ class RuntimeManager extends EventEmitter {
         } catch {}
       }
     }
-    return found.length > 0 ? Array.from(new Set(found)) : [os.homedir()];
+    const result = found.length > 0 ? Array.from(new Set(found)) : [os.homedir()];
+    this._cachedSystemDrives = result;
+    this._cachedSystemDrivesAt = now;
+    return [...result];
   }
 
   loadSettings() {
@@ -4947,7 +5000,19 @@ class RuntimeManager extends EventEmitter {
         frpSubdomain: this.settings.frpSubdomain || "",
         frpPublicUrl: this.settings.frpPublicUrl || "",
         frpConfigured: isFrpConfigReady(this.settings),
-        frpBinaryReady: Boolean(resolveFrpcBinary({ binDir: this.binDir, dataDir: this.dataDir })),
+        frpBinaryReady: (() => {
+          const now = Date.now();
+          if (
+            typeof this._cachedFrpBinaryReady === "boolean" &&
+            now - (this._cachedFrpBinaryReadyAt || 0) < 15_000
+          ) {
+            return this._cachedFrpBinaryReady;
+          }
+          const ready = Boolean(resolveFrpcBinary({ binDir: this.binDir, dataDir: this.dataDir }));
+          this._cachedFrpBinaryReady = ready;
+          this._cachedFrpBinaryReadyAt = now;
+          return ready;
+        })(),
         tailscaleEnabled: Boolean(this.settings.tailscaleEnabled),
         tailscaleHostname: this.settings.tailscaleHostname || "",
         tailscaleAuthKey: this.settings.tailscaleAuthKey || "",
@@ -8017,13 +8082,18 @@ class RuntimeManager extends EventEmitter {
       this.errorRecoveryTimer = null;
     }
     const baseWaitMs = Math.max(10, Number(this.errorRecoveryIntervalMs) || 180000);
+    const attemptCount = Math.max(0, Number(this.errorRecoveryAttempt || 0));
+    const scaledBaseMs =
+      baseWaitMs >= 10_000
+        ? Math.min(30 * 60 * 1000, baseWaitMs * Math.pow(2, Math.min(attemptCount, 3)))
+        : baseWaitMs;
     const jitterFactor =
       this.reconnectJitterRatio > 0 ? 1 + (Math.random() * 2 - 1) * this.reconnectJitterRatio : 1;
-    const waitMs = Math.max(10, Math.round(baseWaitMs * jitterFactor));
-    const nextAttempt = (this.errorRecoveryAttempt || 0) + 1;
+    const waitMs = Math.max(10, Math.round(scaledBaseMs * jitterFactor));
+    const nextAttempt = attemptCount + 1;
     this.writeAppLog(
       "warn",
-      `[Watchdog] Scheduling low-frequency auto-recovery #${nextAttempt} (base=${baseWaitMs}ms, wait=${waitMs}ms): ${reason || this.errorMessage || "tunnel_error"}`
+      `[Watchdog] Scheduling low-frequency auto-recovery #${nextAttempt} (base=${scaledBaseMs}ms, wait=${waitMs}ms): ${reason || this.errorMessage || "tunnel_error"}`
     );
     this.errorRecoveryTimer = setTimeout(() => {
       this.errorRecoveryTimer = null;
@@ -9486,6 +9556,33 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  schedulePersistToolCalls({ immediate = false } = {}) {
+    if (immediate) {
+      if (this._toolCallsFlushTimer) {
+        clearTimeout(this._toolCallsFlushTimer);
+        this._toolCallsFlushTimer = null;
+      }
+      if (this._toolCallsDirty) {
+        this._toolCallsDirty = false;
+        try {
+          this.writeSettingsAtomic(this.settings);
+        } catch {}
+      }
+      return;
+    }
+    this._toolCallsDirty = true;
+    if (this._toolCallsFlushTimer) return;
+    this._toolCallsFlushTimer = setTimeout(() => {
+      this._toolCallsFlushTimer = null;
+      if (!this._toolCallsDirty) return;
+      this._toolCallsDirty = false;
+      try {
+        this.writeSettingsAtomic(this.settings);
+      } catch {}
+    }, 30_000);
+    this._toolCallsFlushTimer.unref?.();
+  }
+
   ensureBackendSse(port, secret) {
     this.stopBackendSse();
     if (!port || !secret || this.disposed) return;
@@ -9495,12 +9592,16 @@ class RuntimeManager extends EventEmitter {
       if (this.disposed || this.backendHotSwapping) return;
       if (this.sessionPort !== port || this.sessionSecret !== secret || !this.backendChild) return;
       clearTimeout(this.sseReconnectTimer);
+      const attempt = Math.min(Number(this._sseReconnectAttempts || 0), 5);
+      this._sseReconnectAttempts = attempt + 1;
+      const baseMs = Math.min(15_000, 1000 * Math.pow(2, attempt));
+      const delayMs = Math.round(baseMs * (0.85 + Math.random() * 0.3));
       this.sseReconnectTimer = setTimeout(() => {
         this.sseReconnectTimer = null;
         if (!this.disposed && !this.backendHotSwapping && this.sessionPort === port && this.backendChild) {
           this.ensureBackendSse(port, secret);
         }
-      }, 1500);
+      }, delayMs);
       this.sseReconnectTimer.unref?.();
     };
 
@@ -9530,6 +9631,7 @@ class RuntimeManager extends EventEmitter {
           }
           return;
         }
+        this._sseReconnectAttempts = 0;
         this.sseResponse = res;
         const rl = readline.createInterface({ input: res });
         this.sseReadline = rl;
@@ -9544,14 +9646,11 @@ class RuntimeManager extends EventEmitter {
               const prevShow = this.getCommunityPromptState().shouldShow;
               const nextCalls = (Number(this.settings.totalToolCalls) || 0) + 1;
               this.settings.totalToolCalls = nextCalls;
-              if (
-                nextCalls <= 5 ||
-                COMMUNITY_PROMPT_MILESTONES.includes(nextCalls) ||
-                nextCalls % 5 === 0
-              ) {
-                try {
-                  this.writeSettingsAtomic(this.settings);
-                } catch {}
+              if (COMMUNITY_PROMPT_MILESTONES.includes(nextCalls)) {
+                this._toolCallsDirty = true;
+                this.schedulePersistToolCalls({ immediate: true });
+              } else {
+                this.schedulePersistToolCalls({ immediate: false });
               }
               this.emit("audit-event", event);
               if (!prevShow && this.getCommunityPromptState().shouldShow) {
@@ -9608,12 +9707,16 @@ class RuntimeManager extends EventEmitter {
       if (this.disposed || this.backendHotSwapping) return;
       if (this.sessionPort !== port || this.sessionSecret !== secret || !this.backendChild) return;
       clearTimeout(this.peerSseReconnectTimer);
+      const attempt = Math.min(Number(this._peerSseReconnectAttempts || 0), 5);
+      this._peerSseReconnectAttempts = attempt + 1;
+      const baseMs = Math.min(15_000, 1000 * Math.pow(2, attempt));
+      const delayMs = Math.round(baseMs * (0.85 + Math.random() * 0.3));
       this.peerSseReconnectTimer = setTimeout(() => {
         this.peerSseReconnectTimer = null;
         if (!this.disposed && !this.backendHotSwapping && this.sessionPort === port && this.backendChild) {
           this.ensurePeerUiSse(port, secret);
         }
-      }, 1500);
+      }, delayMs);
       this.peerSseReconnectTimer.unref?.();
     };
 
@@ -9644,6 +9747,7 @@ class RuntimeManager extends EventEmitter {
           }
           return;
         }
+        this._peerSseReconnectAttempts = 0;
         this.peerSseResponse = res;
         void this.refreshRoomMeshSummary().catch(() => {});
         const rl = readline.createInterface({ input: res });
@@ -10999,6 +11103,44 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  _readTailLinesForLogPage(file, size, safeLimit) {
+    const TAIL_THRESHOLD = 512 * 1024;
+    if (!size || size <= TAIL_THRESHOLD) {
+      const allLines = fs
+        .readFileSync(file, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean);
+      return {
+        lines: allLines.slice(-safeLimit),
+        totalCount: allLines.length,
+      };
+    }
+    const tailBytes = Math.min(size, Math.max(256 * 1024, safeLimit * 1024));
+    const startOffset = Math.max(0, size - tailBytes);
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.allocUnsafe(tailBytes);
+      const readLen = fs.readSync(fd, buf, 0, tailBytes, startOffset);
+      let text = buf.subarray(0, readLen).toString("utf8");
+      if (startOffset > 0) {
+        const nl = text.indexOf("\n");
+        if (nl >= 0) text = text.slice(nl + 1);
+      }
+      const tailLines = text.split(/\r?\n/).filter(Boolean);
+      const lines = tailLines.slice(-safeLimit);
+      let approxTotal = tailLines.length;
+      if (startOffset > 0) {
+        const avgLineBytes = Math.max(48, Math.round(readLen / Math.max(1, tailLines.length)));
+        approxTotal = tailLines.length + Math.max(1, Math.round(startOffset / avgLineBytes));
+      }
+      return { lines, totalCount: approxTotal };
+    } finally {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+
   readLogsPage(source = "audit", limit = 300) {
     const safeLimit = Math.max(1, Number(limit) || 300);
     const cacheKey = `${source}|${safeLimit}`;
@@ -11013,12 +11155,7 @@ class RuntimeManager extends EventEmitter {
       if (cached && cached.file === file && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
         return cached.value;
       }
-      const allLines = fs
-        .readFileSync(file, "utf8")
-        .split(/\r?\n/)
-        .filter(Boolean);
-      const totalCount = allLines.length;
-      const lines = allLines.slice(-safeLimit);
+      const { lines, totalCount } = this._readTailLinesForLogPage(file, st.size, safeLimit);
       const records = lines.map((line, idx) => {
         try {
           const obj = JSON.parse(line);
@@ -11080,12 +11217,7 @@ class RuntimeManager extends EventEmitter {
     if (cached && cached.file === file && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
       return cached.value;
     }
-    const allLines = fs
-      .readFileSync(file, "utf8")
-      .split(/\r?\n/)
-      .filter(Boolean);
-    const totalCount = allLines.length;
-    const lines = allLines.slice(-safeLimit);
+    const { lines, totalCount } = this._readTailLinesForLogPage(file, st.size, safeLimit);
 
     const records = lines.map((rawLine, idx) => {
       const clean = redact(rawLine);
@@ -11191,6 +11323,9 @@ class RuntimeManager extends EventEmitter {
 
   async dispose() {
     this.disposed = true;
+    try {
+      this.schedulePersistToolCalls({ immediate: true });
+    } catch {}
     await this._disposeIdlePeerServices().catch(() => {});
     try {
       flushUiEngagement({ artifactDir: this.artifactDir, dataDir: this.dataDir });
