@@ -3294,4 +3294,16 @@ test("Windows fast-swap updater detaches CWD to tempDir so installDir is never s
   assert.ok(psSrc.includes("-WorkingDirectory $tempRoot"));
   const overlaySrc = await readFile(launched.overlayScriptPath, "utf8");
   assert.ok(overlaySrc.includes("[System.Environment]::CurrentDirectory = $tempRoot"));
+
+  const stopFnStart = psSrc.indexOf("function Stop-LocalMcpProcessesInPrefix([string]$dirPath)");
+  const stopFnEnd = psSrc.indexOf("function ConvertFrom-JsonFlatStringArray", stopFnStart);
+  assert.ok(stopFnStart > 0 && stopFnEnd > stopFnStart, "Expected Stop-LocalMcpProcessesInPrefix helper in generated PowerShell script");
+  const stopFnSrc = psSrc.slice(stopFnStart, stopFnEnd);
+  assert.ok(stopFnSrc.includes("Get-CimInstance Win32_Process"), "Primary path must enumerate Win32_Process via Get-CimInstance");
+  assert.ok(stopFnSrc.includes("ExecutablePath"), "Primary path must match ExecutablePath against $normPrefix");
+  assert.ok(stopFnSrc.includes("$_.ProcessId -ne $PID"), "Primary path must exclude current updater $PID");
+  assert.ok(stopFnSrc.includes("$_.Id -ne $PID"), "Fallback path must exclude current updater $PID");
+  assert.ok(stopFnSrc.includes("'cua-driver-uia'"), "Fallback list must include cua-driver-uia");
+  assert.ok(stopFnSrc.includes("'localmcp-tsfunnel'"), "Fallback list must include localmcp-tsfunnel");
+  assert.ok(stopFnSrc.includes("'ssh'"), "Fallback list must include ssh");
 });
