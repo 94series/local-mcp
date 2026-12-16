@@ -7316,7 +7316,7 @@ async function fetchStepDetail(sessionId, stepId, { force = false } = {}) {
   const cur = state.stepDetailCache.get(cacheKey);
   if (!force && (cur?.loading || cur?.data)) return;
   state.stepDetailCache.set(cacheKey, { loading: true, error: "", data: null });
-  patchLiveRegions({ forceTimeline: true });
+  patchLiveRegions({ timelineChanged: true, preserveScroll: true });
   const res = await apiFetch(
     `/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&step=${encodeURIComponent(stepId)}`
   );
@@ -7329,7 +7329,7 @@ async function fetchStepDetail(sessionId, stepId, { force = false } = {}) {
       data: null,
     });
   }
-  patchLiveRegions({ forceTimeline: true });
+  patchLiveRegions({ timelineChanged: true, preserveScroll: true });
 }
 
 function escapeAttrSelectorValue(val) {
@@ -16622,14 +16622,14 @@ function syncTimelineRunningBar(inner, detail) {
   return false;
 }
 
-function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } = {}) {
+function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false, preserveScroll = false } = {}) {
   const items = Array.isArray(detail?.timeline) ? detail.timeline : [];
   const inner = timelineEl.querySelector(".timeline-inner");
   const lockedByDrawer = Boolean(
     isOverlayDrawerActive() && state.drawerTimelineLock && state.drawerTimelineLock.sessionId === detail?.id
   );
   if (
-    forceTimeline ||
+    (forceTimeline && !preserveScroll) ||
     !inner ||
     inner.dataset.sessionId !== detail.id ||
     items.length === 0
@@ -16838,6 +16838,8 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
 
   if (lockedByDrawer) {
     restoreTimelineToSnapshot(timelineEl, state.drawerTimelineLock, { forceAnchor: true });
+  } else if (preserveScroll) {
+    updateScrollBottomPill();
   } else if (shouldFollow) {
     state.stickyBottom = true;
     scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 120 });
@@ -16878,7 +16880,7 @@ function patchRegionHtmlIfChanged(el, nextHtml) {
   el.dataset.patchSig = sig;
 }
 
-function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forceList = false } = {}) {
+function patchLiveRegions({ timelineChanged = false, forceTimeline = false, preserveScroll = false, forceList = false } = {}) {
   patchSessionListOnly({ force: forceList });
   if (!state.openCombo || state.openCombo === "skills") {
     patchRegionHtmlIfChanged(document.getElementById("filter-combos-region"), renderFilterCombosMarkup());
@@ -16915,7 +16917,7 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false, forc
         patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline: true });
       }
     } else if (forceTimeline || timelineChanged || prevRenderedSig !== nextSig) {
-      patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline });
+      patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline, preserveScroll });
     }
   }
   if (state.activeDetail) {
@@ -22194,7 +22196,7 @@ document.addEventListener("click", async (e) => {
       updatedAt: Date.now(),
     });
     saveUserToggledGroups(state.userToggledGroups);
-    patchLiveRegions({ forceTimeline: true });
+    patchLiveRegions({ timelineChanged: true, preserveScroll: true });
     return;
   }
 
@@ -22206,7 +22208,7 @@ document.addEventListener("click", async (e) => {
     const willOpen = !state.expandedStepDetails.has(key);
     if (willOpen) state.expandedStepDetails.add(key);
     else state.expandedStepDetails.delete(key);
-    patchLiveRegions({ forceTimeline: true });
+    patchLiveRegions({ timelineChanged: true, preserveScroll: true });
     if (willOpen && needsFetch && sessionId && stepId) {
       void fetchStepDetail(sessionId, stepId);
     }
@@ -22227,7 +22229,7 @@ document.addEventListener("click", async (e) => {
     if (!codeKey) return;
     if (state.expandedCodeBlocks.has(codeKey)) state.expandedCodeBlocks.delete(codeKey);
     else state.expandedCodeBlocks.add(codeKey);
-    patchLiveRegions({ forceTimeline: true });
+    patchLiveRegions({ timelineChanged: true, preserveScroll: true });
     return;
   }
 

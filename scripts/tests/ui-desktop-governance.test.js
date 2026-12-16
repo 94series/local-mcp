@@ -2556,6 +2556,22 @@ test("sidebar session actions menu fixes rename click deadlock and wires pin, st
   }
 });
 
+test("step/process/code toggles and fetchStepDetail patch timeline in-place with preserveScroll to prevent full-screen flicker", async () => {
+  const appSrc = await readFile(path.join(root, "src/ui/public/app.js"), "utf8");
+  const fetchBlock = appSrc.match(/async function fetchStepDetail[\s\S]*?\n\}/);
+  assert.ok(fetchBlock, "fetchStepDetail should exist");
+  assert.doesNotMatch(fetchBlock[0], /forceTimeline:\s*true/, "fetchStepDetail must not wipe timelineEl.innerHTML");
+  assert.match(fetchBlock[0], /preserveScroll:\s*true/);
+
+  for (const act of ["toggle-process", "toggle-step", "toggle-code-fold"]) {
+    const re = new RegExp(`if \\(action === "${act}"\\) \\{[\\s\\S]*?\\n  \\}`);
+    const m = appSrc.match(re);
+    assert.ok(m, `action handler ${act} should exist`);
+    assert.doesNotMatch(m[0], /forceTimeline:\s*true/, `${act} must not wipe timelineEl.innerHTML`);
+    assert.match(m[0], /preserveScroll:\s*true/, `${act} must preserve scroll in-place`);
+  }
+});
+
 test("macOS 3-menu native application menu supports zh/en/ja copy, connection state, and non-darwin null guard", async () => {
   const { buildMacAppMenuKey, buildMacAppMenuTemplate } = await import("../../desktop/mac-menu.cjs");
   const { getUiCopy } = await import("../../src/ui/copy.js");
