@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -209,16 +209,8 @@ export function resolvePlatformEnvDirs({ platform = PLATFORM, home = os.homedir(
         pushAppRoot(path.join(localAppData, "Programs"));
         pushAppRoot(localAppData);
         const packagesRoot = path.join(localAppData, "Packages");
-        if (existsSync(packagesRoot)) {
-          try {
-            for (const pkg of readdirSync(packagesRoot, { withFileTypes: true })) {
-              if (!pkg.isDirectory()) continue;
-              const localCacheLocal = path.join(packagesRoot, pkg.name, "LocalCache", "Local");
-              if (existsSync(localCacheLocal)) {
-                pushAppRoot(localCacheLocal);
-              }
-            }
-          } catch {}
+        for (const localCacheLocal of getCachedPackagesLocalCacheDirs(packagesRoot)) {
+          pushAppRoot(localCacheLocal);
         }
       }
       for (const pf of programFilesRoots) {
@@ -368,8 +360,43 @@ function resolveDescriptorMatch(appDirName, hostIdHint = "") {
   return null;
 }
 
-const HOST_INDEX_TTL_MS = 5000;
+const HOST_INDEX_TTL_MS = 15000;
 const hostBinIndexCache = new Map();
+const packagesLocalCacheDirsCache = new Map();
+
+function getCachedPackagesLocalCacheDirs(packagesRoot) {
+  if (!packagesRoot) return [];
+  let rootMtimeMs = -1;
+  try {
+    const st = statSync(packagesRoot);
+    if (!st.isDirectory()) return [];
+    rootMtimeMs = st.mtimeMs || 0;
+  } catch {
+    return [];
+  }
+  const key = normalizePathKey(packagesRoot);
+  const now = Date.now();
+  const cached = packagesLocalCacheDirsCache.get(key);
+  if (cached && cached.mtimeMs === rootMtimeMs && now - cached.at < HOST_INDEX_TTL_MS) {
+    return cached.dirs;
+  }
+  const dirs = [];
+  try {
+    for (const pkg of readdirSync(packagesRoot, { withFileTypes: true })) {
+      if (!pkg.isDirectory()) continue;
+      const localCacheLocal = path.join(packagesRoot, pkg.name, "LocalCache", "Local");
+      if (existsSync(localCacheLocal)) {
+        dirs.push(localCacheLocal);
+      }
+    }
+  } catch {}
+  packagesLocalCacheDirsCache.set(key, { at: now, mtimeMs: rootMtimeMs, dirs });
+  if (packagesLocalCacheDirsCache.size > 16) {
+    const oldestKey = packagesLocalCacheDirsCache.keys().next().value;
+    if (oldestKey !== undefined) packagesLocalCacheDirsCache.delete(oldestKey);
+  }
+  return dirs;
+}
 const SKIP_RESOURCE_SUBDIRS = new Set([
   "app",
   "app.asar.unpacked",
@@ -392,6 +419,7 @@ const SKIP_RESOURCE_SUBDIRS = new Set([
 
 export function clearEmbeddedRuntimeCache() {
   hostBinIndexCache.clear();
+  packagesLocalCacheDirsCache.clear();
 }
 
 function listDirEntriesSafe(dirPath, readdirSyncFn = readdirSync) {

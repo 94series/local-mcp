@@ -2,7 +2,12 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ACP_PROTOCOL_VERSION, createAcpClient } from "./acp-client.js";
-import { findNvmAndNpmGlobalDirs, resolveExecutableWithOrigin } from "./availability.js";
+import {
+  findNvmAndNpmGlobalDirs,
+  getBatchDirEntryMap,
+  resolveExecutableWithOrigin,
+  withExecutableLookupCache,
+} from "./availability.js";
 import { resolveEcosystemPlatformRoots, scanAgentEcosystem } from "./ecosystem-discovery.js";
 import { buildOpenCodeLocationEnv, discoverOpenCodeLocations } from "./embedded-runtimes.js";
 
@@ -799,8 +804,26 @@ function findNpmPackageBinEntry(pkgNames = [], { env = process.env, home = os.ho
     candidateRoots.push(path.join(path.dirname(dir), "lib", "node_modules"));
   }
   for (const root of candidateRoots) {
-    if (!existsSync(root)) continue;
+    const rootMap = getBatchDirEntryMap(root, platform);
+    if (rootMap === null) continue;
+    if (rootMap === undefined && !existsSync(root)) continue;
     for (const pkgName of pkgNames) {
+      if (rootMap && rootMap !== "fallback") {
+        const firstSeg = pkgName.split("/")[0];
+        const hasFirst =
+          platform === "win32" ? rootMap.has(firstSeg.toLowerCase()) : rootMap.has(firstSeg);
+        if (!hasFirst) continue;
+        if (firstSeg.startsWith("@")) {
+          const secondSeg = pkgName.split("/")[1];
+          const scopeMap = getBatchDirEntryMap(path.join(root, firstSeg), platform);
+          if (scopeMap === null) continue;
+          if (scopeMap && scopeMap !== "fallback") {
+            const hasSecond =
+              platform === "win32" ? scopeMap.has(secondSeg.toLowerCase()) : scopeMap.has(secondSeg);
+            if (!hasSecond) continue;
+          }
+        }
+      }
       const pkgDir = path.join(root, pkgName);
       const pkgPath = path.join(pkgDir, "package.json");
       if (!existsSync(pkgPath)) continue;
@@ -953,14 +976,16 @@ export function detectAcpAgent(
  * Detect all locally installed (and core) ACP-capable agents.
  */
 export function detectAllAcpAgents(options = {}) {
-  const results = [];
-  for (const def of ACP_AGENT_CATALOG) {
-    const info = detectAcpAgent(def, options);
-    if (def.coreEngine || info.acpSupported) {
-      results.push({ ...info, coreEngine: Boolean(def.coreEngine) });
+  return withExecutableLookupCache(() => {
+    const results = [];
+    for (const def of ACP_AGENT_CATALOG) {
+      const info = detectAcpAgent(def, options);
+      if (def.coreEngine || info.acpSupported) {
+        results.push({ ...info, coreEngine: Boolean(def.coreEngine) });
+      }
     }
-  }
-  return results;
+    return results;
+  });
 }
 
 /**
@@ -971,10 +996,26 @@ export function enrichProbeWithAcp(probe, options = {}) {
   if (typeof probe.acpSupported === "boolean" && probe.acpCommand !== undefined && probe.protocolVersion !== undefined) {
     return probe;
   }
-  const detected = detectAcpAgent(probe.engine, {
-    ...options,
-    executableOverride: options.executableOverride || probe.executable || "",
-  });
+  const overrideExe = String(options.executableOverride || probe.executable || "").trim();
+  const engineKey = String(probe.engine || "").trim().toLowerCase();
+  const precomputed = options.precomputedByEngine?.get?.(engineKey) || null;
+  let canReusePrecomputed = false;
+  if (precomputed) {
+    if (precomputed.acpSupported || !overrideExe) {
+      canReusePrecomputed = true;
+    } else {
+      const def = resolveAcpAgentDefinition(probe.engine);
+      const base = path.basename(overrideExe, path.extname(overrideExe)).toLowerCase();
+      const matchesDef = Boolean(def && (def.binNames || []).some((b) => b.toLowerCase() === base));
+      if (!matchesDef) canReusePrecomputed = true;
+    }
+  }
+  const detected = canReusePrecomputed
+    ? precomputed
+    : detectAcpAgent(probe.engine, {
+        ...options,
+        executableOverride: overrideExe,
+      });
   return {
     ...probe,
     acpSupported: Boolean(detected.acpSupported),

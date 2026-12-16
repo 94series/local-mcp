@@ -60,6 +60,18 @@ import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
 import {
+  clearAllViewCaches,
+  clearLogsCache,
+  fetchLibrarySWR,
+  fetchQuotasSWR,
+  getCachedLibrary,
+  getCachedLogs,
+  getCachedQuotas,
+  setCachedLibrary,
+  setCachedLogs,
+  scheduleIdleTask,
+} from "./lib/view-cache.js";
+import {
   ICON_CLS,
   ICON_SIZE,
   ICON_STROKE,
@@ -603,10 +615,11 @@ function LibraryPage({
   onJumpToSkills,
   onRefreshGuidePreview,
 }) {
-  const [library, setLibrary] = useState(null);
-  const [busy, setBusy] = useState(true);
+  const [library, setLibrary] = useState(() => getCachedLibrary());
+  const [busy, setBusy] = useState(false);
+  const [revalidating, setRevalidating] = useState(() => !getCachedLibrary());
   const [error, setError] = useState("");
-  const [quotaData, setQuotaData] = useState(null);
+  const [quotaData, setQuotaData] = useState(() => (section === "agents" ? getCachedQuotas() : null));
   const [quotaLoading, setQuotaLoading] = useState(false);
   const [quotaError, setQuotaError] = useState("");
   const [showMissing, setShowMissing] = useState(false);
@@ -615,14 +628,27 @@ function LibraryPage({
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const mutationSeqRef = useRef(0);
   const quotaSeqRef = useRef(0);
+  const quotaDataRef = useRef(quotaData);
+  quotaDataRef.current = quotaData;
+
+  const commitLibrary = useCallback(
+    (next, { persist = true } = {}) => {
+      setLibrary(next);
+      if (next && typeof next === "object") {
+        setCachedLibrary(next, { locale: uiLocale, persist });
+      }
+    },
+    [uiLocale]
+  );
 
   const loadQuotas = useCallback(async ({ forceRefresh = false } = {}) => {
     if (!api || section !== "agents") return;
     const seq = ++quotaSeqRef.current;
-    setQuotaLoading(true);
+    const showSpinner = Boolean(forceRefresh || !quotaDataRef.current);
+    if (showSpinner) setQuotaLoading(true);
     setQuotaError("");
     try {
-      const data = await api.invoke("getAgentQuotas", { forceRefresh });
+      const data = await fetchQuotasSWR(api, { forceRefresh });
       if (seq === quotaSeqRef.current && data && Array.isArray(data.engines)) {
         setQuotaData(data);
       }
@@ -646,16 +672,20 @@ function LibraryPage({
   useEffect(() => {
     if (!api) return undefined;
     let active = true;
-    api
-      .invoke("discoverLocalTools")
+    const cached = getCachedLibrary();
+    if (cached && !library) {
+      setLibrary(cached);
+    }
+    setRevalidating(true);
+    fetchLibrarySWR(api, { force: false, autoSync: false, locale: uiLocale })
       .then((data) => {
-        if (active) setLibrary(data);
+        if (active && data) setLibrary(data);
       })
       .catch((err) => {
         if (active) setError(err.message);
       })
       .finally(() => {
-        if (active) setBusy(false);
+        if (active) setRevalidating(false);
       });
     return () => {
       active = false;
@@ -664,6 +694,10 @@ function LibraryPage({
 
   useEffect(() => {
     if (section === "agents") {
+      const cached = getCachedQuotas();
+      if (cached && !quotaDataRef.current) {
+        setQuotaData(cached);
+      }
       void loadQuotas({ forceRefresh: false });
     }
   }, [section, loadQuotas]);
@@ -676,7 +710,12 @@ function LibraryPage({
     }
     try {
       if (action) await api.invoke(action, payload);
-      setLibrary(await api.invoke("discoverLocalTools"));
+      const next = await fetchLibrarySWR(api, {
+        force: true,
+        autoSync: true,
+        locale: uiLocale,
+      });
+      if (next) setLibrary(next);
     } catch (err) {
       setError(err.message || String(err));
     } finally {
@@ -689,7 +728,7 @@ function LibraryPage({
     setError("");
     try {
       const next = await api.invoke("setAutoInjectMesh", { enabled: checked });
-      setLibrary(next);
+      commitLibrary(next);
       pushToast?.(checked ? libCopy.autoInjectOnToast : libCopy.autoInjectOffToast);
     } catch (err) {
       setError(err.message || String(err));
@@ -703,7 +742,7 @@ function LibraryPage({
     setError("");
     try {
       const next = await api.invoke("toggleSkillPack", { id: pack.id, enabled: checked });
-      setLibrary(next);
+      commitLibrary(next);
       const tpl = checked ? libCopy.packEnabledToast : libCopy.packDisabledToast;
       pushToast?.(tpl.replace("{name}", pack.skillName));
     } catch (err) {
@@ -719,7 +758,7 @@ function LibraryPage({
     setError("");
     try {
       const next = await api.invoke("setSessionEngineEnabled", { engine: row.engine, enabled: checked });
-      setLibrary(next);
+      commitLibrary(next);
       const tpl = checked ? libCopy.sessionEnabledToast : libCopy.sessionDisabledToast;
       pushToast?.((tpl || "{name}").replace("{name}", getScopeDisplayName(row) || row.label));
     } catch (err) {
@@ -736,8 +775,8 @@ function LibraryPage({
     setDirPickerOpen(false);
     try {
       await api.invoke("setPrimarySkillDir", { dir: targetDir });
-      const next = await api.invoke("discoverLocalTools");
-      setLibrary(next);
+      const next = await fetchLibrarySWR(api, { force: true, autoSync: false, locale: uiLocale });
+      if (next) setLibrary(next);
       setSelectedScope(next?.activeDirectory?.id || "all");
       onRefreshGuidePreview?.();
       pushToast?.((libCopy.defaultDirUpdatedToast || "{name}").replace("{name}", label || targetDir));
@@ -754,8 +793,8 @@ function LibraryPage({
     try {
       const res = await api.invoke("setPrimarySkillDir", { reset: false });
       if (res?.canceled) return;
-      const next = await api.invoke("discoverLocalTools");
-      setLibrary(next);
+      const next = await fetchLibrarySWR(api, { force: true, autoSync: false, locale: uiLocale });
+      if (next) setLibrary(next);
       setSelectedScope(next?.activeDirectory?.id || "all");
       onRefreshGuidePreview?.();
       const nextName =
@@ -777,8 +816,8 @@ function LibraryPage({
     setError("");
     try {
       await api.invoke("setPrimarySkillDir", { reset: true });
-      const next = await api.invoke("discoverLocalTools");
-      setLibrary(next);
+      const next = await fetchLibrarySWR(api, { force: true, autoSync: false, locale: uiLocale });
+      if (next) setLibrary(next);
       setSelectedScope(next?.activeDirectory?.id || "all");
       onRefreshGuidePreview?.();
       const nextName = next?.activeDirectory?.label || next?.activeDirectory?.path || "";
@@ -797,18 +836,22 @@ function LibraryPage({
     const prevLibrary = library;
     const seq = ++mutationSeqRef.current;
     setError("");
-    setLibrary((curr) => applyOptimisticExposure(curr, [skill.name], exposed));
+    setLibrary((curr) => {
+      const optimistic = applyOptimisticExposure(curr, [skill.name], exposed);
+      if (optimistic) setCachedLibrary(optimistic, { locale: uiLocale, persist: false });
+      return optimistic;
+    });
     try {
       const next = await api.invoke("setSkillExposed", { name: skill.name, exposed });
       if (seq === mutationSeqRef.current) {
-        setLibrary(next);
+        commitLibrary(next);
       }
       onRefreshGuidePreview?.();
       const tpl = exposed ? libCopy.skillExposedToast : libCopy.skillHiddenToast;
       pushToast?.((tpl || "{name}").replace("{name}", skill.name));
     } catch (err) {
       if (seq === mutationSeqRef.current) {
-        setLibrary(prevLibrary);
+        commitLibrary(prevLibrary, { persist: false });
       }
       setError(err.message || String(err));
     }
@@ -826,7 +869,7 @@ function LibraryPage({
         return;
       }
       if (seq === mutationSeqRef.current) {
-        setLibrary(next);
+        commitLibrary(next);
       }
       onRefreshGuidePreview?.();
       const tpl = pinned ? libCopy.skillPinnedToast : libCopy.skillUnpinnedToast;
@@ -843,18 +886,22 @@ function LibraryPage({
     const seq = ++mutationSeqRef.current;
     setBusy(true);
     setError("");
-    setLibrary((curr) => applyOptimisticExposure(curr, names, exposed));
+    setLibrary((curr) => {
+      const optimistic = applyOptimisticExposure(curr, names, exposed);
+      if (optimistic) setCachedLibrary(optimistic, { locale: uiLocale, persist: false });
+      return optimistic;
+    });
     try {
       const next = await api.invoke("setSkillsExposedBatch", { names, exposed });
       if (seq === mutationSeqRef.current) {
-        setLibrary(next);
+        commitLibrary(next);
       }
       onRefreshGuidePreview?.();
       const tpl = exposed ? libCopy.skillsBatchExposedToast : libCopy.skillsBatchHiddenToast;
       pushToast?.((tpl || "{n}").replace("{n}", String(names.length)));
     } catch (err) {
       if (seq === mutationSeqRef.current) {
-        setLibrary(prevLibrary);
+        commitLibrary(prevLibrary, { persist: false });
       }
       setError(err.message || String(err));
     } finally {
@@ -1008,11 +1055,13 @@ function LibraryPage({
     return (libCopy.quotaUpdatedAt || "采集 {time}").replace("{time}", `${hh}:${mm}:${ss}`);
   }, [quotaData?.generatedAt, libCopy.quotaUpdatedAt]);
 
+  const isInitialLoading = !library && (revalidating || busy);
+
   return (
     <section
       key={section}
       className="hg-view-enter hg-page-flow-wide flex h-full min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto"
-      aria-busy={busy}
+      aria-busy={busy || isInitialLoading}
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
         <div className="flex items-baseline gap-2.5">
@@ -1028,7 +1077,7 @@ function LibraryPage({
           </h2>
         </div>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}>
-          {libCopy.rescanBtn}
+          {busy ? libCopy.rescanningBtn || libCopy.rescanBtn : libCopy.rescanBtn}
         </Button>
       </div>
 
@@ -1042,12 +1091,12 @@ function LibraryPage({
         <section className="flex shrink-0 flex-col gap-2">
           <div className="flex items-baseline gap-2.5">
             <span className="font-mono text-[13px] text-muted-foreground">
-              [ AGENTS // {installedAgentRows.length} ]
+              [ AGENTS // {library ? installedAgentRows.length : "--"} ]
             </span>
             <h3 className="text-[14.5px] font-semibold text-foreground">
               {(libCopy.installedAgentsHeading || "本机智能体（已安装 {n} 个）").replace(
                 "{n}",
-                String(installedAgentRows.length)
+                library ? String(installedAgentRows.length) : "--"
               )}
             </h3>
           </div>
@@ -1061,6 +1110,26 @@ function LibraryPage({
               <span className="whitespace-nowrap text-right">{libCopy.colSessionAccess || "接入会话"}</span>
             </div>
             <div className="divide-y divide-border">
+              {isInitialLoading && (
+                <>
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={`agent-skel-${idx}`}
+                      className="grid min-h-11 grid-cols-[172px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 px-3.5 py-2"
+                    >
+                      <div className="h-4 w-32 animate-pulse rounded-[2px] bg-muted/40" />
+                      <div className="h-4 w-16 animate-pulse rounded-[2px] bg-muted/35" />
+                      <div className="h-4 w-48 max-w-full animate-pulse rounded-[2px] bg-muted/30" />
+                      <div className="mx-auto h-4 w-9 animate-pulse rounded-[2px] bg-muted/30" />
+                      <div className="ml-auto h-4 w-20 animate-pulse rounded-[2px] bg-muted/35" />
+                      <div className="ml-auto h-5 w-9 animate-pulse rounded-[2px] bg-muted/35" />
+                    </div>
+                  ))}
+                  <div className="px-3.5 py-2 font-mono text-[13px] text-muted-foreground">
+                    {libCopy.loadingList || "正在加载..."}
+                  </div>
+                </>
+              )}
               {visibleAgentRows.map((row) => {
                 const exeName = row.executable
                   ? String(row.executable).split(/[\\/]/).pop() || row.executable
@@ -1607,7 +1676,7 @@ function LibraryPage({
             </div>
           </div>
 
-          {library && (
+          {library ? (
             <section className="flex shrink-0 flex-col gap-2.5 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2.5">
                 <div className="flex flex-wrap items-baseline gap-2.5">
@@ -1769,13 +1838,60 @@ function LibraryPage({
                 })}
               </div>
             </section>
-          )}
+          ) : isInitialLoading ? (
+            <section className="flex shrink-0 flex-col gap-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2.5">
+                <div className="flex items-baseline gap-2.5">
+                  <span className="font-mono text-[13px] text-muted-foreground">
+                    [ INDEX // -- ]
+                  </span>
+                  <span className="font-mono text-[13.5px] text-muted-foreground">
+                    {libCopy.loadingList || "正在加载..."}
+                  </span>
+                </div>
+              </div>
+              <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
+                {[0, 1, 2, 3, 4].map((idx) => (
+                  <div
+                    key={`skill-skel-${idx}`}
+                    className="flex min-h-11 items-center justify-between gap-3 py-2"
+                  >
+                    <div className="h-4 w-44 animate-pulse rounded-[2px] bg-muted/40" />
+                    <div className="h-4 flex-1 max-w-[360px] animate-pulse rounded-[2px] bg-muted/30" />
+                    <div className="flex shrink-0 items-center gap-2">
+                      <div className="h-6 w-6 animate-pulse rounded-[2px] bg-muted/30" />
+                      <div className="h-5 w-9 animate-pulse rounded-[2px] bg-muted/35" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
         </>
       )}
 
       {isPacksPage && (
         <section className="flex shrink-0 flex-col gap-2">
           <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
+            {isInitialLoading && (
+              <>
+                {[0, 1].map((idx) => (
+                  <div
+                    key={`pack-skel-${idx}`}
+                    className="flex min-h-12 items-center justify-between gap-4 py-2.5"
+                  >
+                    <div className="flex flex-1 flex-col gap-1.5">
+                      <div className="h-4 w-48 animate-pulse rounded-[2px] bg-muted/40" />
+                      <div className="h-3.5 w-80 max-w-full animate-pulse rounded-[2px] bg-muted/30" />
+                    </div>
+                    <div className="h-5 w-9 animate-pulse rounded-[2px] bg-muted/35" />
+                  </div>
+                ))}
+                <div className="py-2 font-mono text-[13px] text-muted-foreground">
+                  {libCopy.loadingList || "正在加载..."}
+                </div>
+              </>
+            )}
             {skillPacks.map((pack) => {
               const localPack = (uiLocale && pack.i18n?.[uiLocale]) || pack;
               return (
@@ -2048,6 +2164,7 @@ export default function App() {
   const [logSource, setLogSource] = useState("audit");
   const [logRecords, setLogRecords] = useState([]);
   const [logMeta, setLogMeta] = useState({ totalCount: 0, truncated: false, omittedCount: 0 });
+  const [logLoading, setLogLoading] = useState(false);
   const [logKeyword, setLogKeyword] = useState("");
   const [logNewestFirst, setLogNewestFirst] = useState(true);
   const [followTail, setFollowTail] = useState(true);
@@ -2055,8 +2172,11 @@ export default function App() {
   const logScrollHeightRef = useRef(0);
   const followTailRef = useRef(true);
   const logNewestFirstRef = useRef(true);
+  const logSourceRef = useRef(logSource);
+  const logReqSeqRef = useRef(0);
   followTailRef.current = followTail;
   logNewestFirstRef.current = logNewestFirst;
+  logSourceRef.current = logSource;
 
   const attachLogBodyRef = useCallback((node) => {
     logBodyRef.current = node;
@@ -2594,6 +2714,7 @@ export default function App() {
   useEffect(() => {
     if (!api) return undefined;
     let mounted = true;
+    const cancelIdlePrewarms = [];
     api
       .invoke("getState")
       .then((initState) => {
@@ -2609,6 +2730,36 @@ export default function App() {
         setFrpDraft(initFrp);
         syncTsDraftsFromSettings(initState.settings);
         showArrivalToastForState(initState);
+
+        // Idle pre-warm high-frequency secondary tabs after first screen (01 Connect) stabilizes
+        const initLocale = resolveUiLocale(initState.settings?.language || "auto");
+        cancelIdlePrewarms.push(
+          scheduleIdleTask(
+            () => {
+              if (!mounted) return;
+              void fetchLibrarySWR(api, { force: false, autoSync: false, locale: initLocale }).catch(() => {});
+            },
+            { delayMs: 320, idleTimeoutMs: 1200 }
+          )
+        );
+        cancelIdlePrewarms.push(
+          scheduleIdleTask(
+            () => {
+              if (!mounted) return;
+              void fetchQuotasSWR(api, { forceRefresh: false }).catch(() => {});
+            },
+            { delayMs: 850, idleTimeoutMs: 2200 }
+          )
+        );
+        cancelIdlePrewarms.push(
+          scheduleIdleTask(
+            () => {
+              if (!mounted) return;
+              void loadLogs("audit", { silent: true });
+            },
+            { delayMs: 1250, idleTimeoutMs: 2600 }
+          )
+        );
       })
       .catch(() => {});
 
@@ -2713,6 +2864,7 @@ export default function App() {
 
     return () => {
       mounted = false;
+      for (const cancel of cancelIdlePrewarms) cancel?.();
       offState?.();
       offToast?.();
       offPeerEvent?.();
@@ -2808,7 +2960,8 @@ export default function App() {
     return () => mq.removeEventListener("change", sync);
   }, [state?.settings?.theme]);
 
-  const loadLogs = async (src = logSource) => {
+  const loadLogs = async (src = logSource, { silent = false } = {}) => {
+    const reqSeq = silent ? logReqSeqRef.current : ++logReqSeqRef.current;
     try {
       const res = await api.invoke("getLogs", { source: src, limit: 300 });
       const list = Array.isArray(res?.records) ? res.records : [];
@@ -2819,14 +2972,22 @@ export default function App() {
         seenCounts.set(sig, occ);
         return { ...r, id: `${sig}#${occ}` };
       });
-      setLogMeta({
+      const meta = {
         totalCount: Number(res?.totalCount ?? list.length) || list.length,
         truncated: Boolean(res?.truncated),
         omittedCount: Number(res?.omittedCount ?? 0) || 0,
-      });
-      setLogRecords(withStableIds);
+      };
+      setCachedLogs(src, { records: withStableIds, meta });
+      if (!silent && reqSeq === logReqSeqRef.current && src === logSourceRef.current) {
+        setLogMeta(meta);
+        setLogRecords(withStableIds);
+        setLogLoading(false);
+      }
     } catch (err) {
-      pushToast(err.message || String(err), true);
+      if (!silent && reqSeq === logReqSeqRef.current) {
+        setLogLoading(false);
+        pushToast(err.message || String(err), true);
+      }
     }
   };
 
@@ -2834,6 +2995,16 @@ export default function App() {
     if (view === "logs") {
       followTailRef.current = true;
       setFollowTail(true);
+      const cached = getCachedLogs(logSource);
+      if (cached) {
+        setLogRecords(cached.records);
+        setLogMeta(cached.meta);
+        setLogLoading(false);
+      } else {
+        setLogRecords([]);
+        setLogMeta({ totalCount: 0, truncated: false, omittedCount: 0 });
+        setLogLoading(true);
+      }
       void loadLogs(logSource);
     }
   }, [view, logSource]);
@@ -5484,6 +5655,7 @@ export default function App() {
                         onClick={async () => {
                           try {
                             await api.invoke("clearLogs", { source: logSource });
+                            clearLogsCache(logSource);
                             await loadLogs(logSource);
                             pushToast(dCopy.logs.clearedToast);
                           } catch (err) {
@@ -5547,7 +5719,9 @@ export default function App() {
                       }}
                     >
                       {displayedLogs.length === 0 ? (
-                        <div className="text-muted-foreground">{dCopy.logs.empty}</div>
+                        <div className="text-muted-foreground">
+                          {logLoading ? dCopy.library.loadingList || "正在加载..." : dCopy.logs.empty}
+                        </div>
                       ) : (
                         displayedLogs.map((r) =>
                           r.auditMeta ? (
@@ -7194,6 +7368,7 @@ export default function App() {
                             setCleaningCache(true);
                             try {
                               const res = await api.invoke("cleanCachesAndInjections");
+                              clearAllViewCaches();
                               pushToast(
                                 dCopy.settings.cleanCacheDoneToast
                                   .replace("{skills}", String(res?.removedSkills ?? 0))
@@ -7266,6 +7441,7 @@ export default function App() {
                                     const next = await api.invoke("factoryReset", {
                                       clearGuide: resetClearGuide,
                                     });
+                                    clearAllViewCaches();
                                     if (next) {
                                       setState(next);
                                       setDeviceNameDraft(next.settings?.deviceName || "");

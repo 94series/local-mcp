@@ -917,6 +917,59 @@ class RuntimeManager extends EventEmitter {
     this._downloadAbortController = null;
     this._downloadSettledPromise = null;
     this._checkInFlight = null;
+    this._discoverToolsCache = new Map();
+    this._discoverToolsInFlight = new Map();
+    this._agentProbeCache = new Map();
+    this._lastAutoSyncByKey = new Map();
+    this._agentQuotasCache = null;
+    this._agentQuotasInFlight = null;
+    this._logsPageCache = new Map();
+  }
+
+  invalidateDiscoverToolsCache({ includeAgentProbes = false } = {}) {
+    this._discoverToolsCache.clear();
+    if (includeAgentProbes) {
+      this._agentProbeCache.clear();
+      this._lastAutoSyncByKey.clear();
+    }
+  }
+
+  _safeStatMtimeSize(targetPath) {
+    try {
+      const st = fs.statSync(targetPath);
+      return { mtimeMs: st.mtimeMs || 0, size: st.size || 0 };
+    } catch {
+      return { mtimeMs: 0, size: 0 };
+    }
+  }
+
+  _dirMtimesUnchanged(dirMtimes) {
+    if (!Array.isArray(dirMtimes)) return false;
+    for (const [dirPath, expectedMs] of dirMtimes) {
+      if (this._safeStatMtimeSize(dirPath).mtimeMs !== expectedMs) return false;
+    }
+    return true;
+  }
+
+  _buildDiscoverToolsSignatures(homedir) {
+    const cleanHome = String(homedir || this.homedir || os.homedir());
+    const primarySkillDir = String(this.settings.primarySkillDir || "");
+    const meshDir = String(this.settings.meshDir || "");
+    const autoInject = this.settings.autoInjectMesh !== false ? "1" : "0";
+    const locale = String(this.settings.language || "auto");
+    const enabledPacks = JSON.stringify(this.settings.enabledSkillPacks || []);
+    const perms = JSON.stringify(this.settings.permissions || {});
+    const port = String(this.sessionPort || this.settings.preferredLocalPort || 0);
+    const ver = String(this.appVersion || "");
+    const autoSyncSig = [cleanHome, primarySkillDir, autoInject, locale, enabledPacks, perms, port, ver].join("|");
+    const settingsSig = [
+      autoSyncSig,
+      meshDir,
+      JSON.stringify(this.settings.disabledSkills || []),
+      JSON.stringify(this.settings.pinnedSkills || []),
+      JSON.stringify(this.settings.disabledSessionEngines || []),
+    ].join("|");
+    return { autoSyncSig, settingsSig };
   }
 
   setPerformanceContext(profile) {
@@ -10111,10 +10164,17 @@ class RuntimeManager extends EventEmitter {
     const on = Boolean(enabled);
     const { autoSyncMesh, cleanupOwnedMeshEverywhere } = await this.importAppModule("src", "core", "mesh.js");
     const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
+    const { withExecutableLookupCache } = await this.importAppModule("src", "agents", "availability.js");
     const locale = this.settings.language || "auto";
     if (on) {
-      const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
-      const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+      const cachedProbes = this._agentProbeCache.get(homedir);
+      const detectedEngines =
+        cachedProbes && Date.now() - cachedProbes.at < 30_000
+          ? cachedProbes.detectedEngines
+          : withExecutableLookupCache(() => {
+              const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
+              return new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+            });
       const res = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale, {
         version: this.appVersion,
         localPort: this.sessionPort || this.settings.preferredLocalPort || 0,
@@ -10127,9 +10187,12 @@ class RuntimeManager extends EventEmitter {
       cleanupOwnedMeshEverywhere(this.settings.meshDir || this.settings.primarySkillDir, homedir);
       this.saveSettings({ autoInjectMesh: false, meshDir: "" });
     }
+    const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
+    invalidateDiscoveryCache();
+    this.invalidateDiscoverToolsCache({ includeAgentProbes: false });
     await this.notifyActiveBackendReload();
     this.emitState();
-    return await this.discoverLocalTools({ autoSync: false, homedir });
+    return await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
   }
 
   async setSkillPackEnabled(packId, enabled, { homedir = os.homedir() } = {}) {
@@ -10137,10 +10200,17 @@ class RuntimeManager extends EventEmitter {
     const on = Boolean(enabled);
     const { installSkillPack, uninstallSkillPack } = await this.importAppModule("src", "core", "skill-packs.js");
     const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
+    const { withExecutableLookupCache } = await this.importAppModule("src", "agents", "availability.js");
     const current = new Set(Array.isArray(this.settings.enabledSkillPacks) ? this.settings.enabledSkillPacks : []);
     if (on) {
-      const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
-      const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+      const cachedProbes = this._agentProbeCache.get(homedir);
+      const detectedEngines =
+        cachedProbes && Date.now() - cachedProbes.at < 30_000
+          ? cachedProbes.detectedEngines
+          : withExecutableLookupCache(() => {
+              const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
+              return new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+            });
       installSkillPack(id, {
         primarySkillDir: this.settings.primarySkillDir,
         homedir,
@@ -10156,9 +10226,12 @@ class RuntimeManager extends EventEmitter {
       current.delete(id);
     }
     this.saveSettings({ enabledSkillPacks: Array.from(current) });
+    const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
+    invalidateDiscoveryCache();
+    this.invalidateDiscoverToolsCache({ includeAgentProbes: false });
     await this.notifyActiveBackendReload();
     this.emitState();
-    return await this.discoverLocalTools({ autoSync: false, homedir });
+    return await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
   }
 
   async setSessionEngineEnabled(engine, enabled, { homedir = os.homedir() } = {}) {
@@ -10172,8 +10245,9 @@ class RuntimeManager extends EventEmitter {
     if (enabled) next.delete(clean);
     else next.add(clean);
     this.saveSettings({ disabledSessionEngines: Array.from(next) });
+    this.invalidateDiscoverToolsCache({ includeAgentProbes: false });
     this.emitState();
-    return await this.discoverLocalTools({ autoSync: false, homedir });
+    return await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
   }
 
   async setSkillExposed(name, exposed, { homedir = os.homedir() } = {}) {
@@ -10191,9 +10265,10 @@ class RuntimeManager extends EventEmitter {
     this.saveSettings({ disabledSkills: Array.from(next.values()) });
     const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
     invalidateDiscoveryCache();
+    this.invalidateDiscoverToolsCache({ includeAgentProbes: false });
     await this.notifyActiveBackendReload();
     this.emitState();
-    return await this.discoverLocalTools({ autoSync: false, homedir });
+    return await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
   }
 
   async setSkillsExposedBatch(names, exposed, { homedir = os.homedir() } = {}) {
@@ -10214,9 +10289,10 @@ class RuntimeManager extends EventEmitter {
     this.saveSettings({ disabledSkills: Array.from(next.values()) });
     const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
     invalidateDiscoveryCache();
+    this.invalidateDiscoverToolsCache({ includeAgentProbes: false });
     await this.notifyActiveBackendReload();
     this.emitState();
-    return await this.discoverLocalTools({ autoSync: false, homedir });
+    return await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
   }
 
   async setSkillPinned(name, pinned, { homedir = os.homedir() } = {}) {
@@ -10232,7 +10308,7 @@ class RuntimeManager extends EventEmitter {
     );
     if (pinned) {
       if (!next.has(key) && next.size >= maxPinned) {
-        const current = await this.discoverLocalTools({ autoSync: false, homedir });
+        const current = await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
         return { ...current, pinLimitReached: true, maxPinnedSkills: maxPinned };
       }
       next.set(key, clean);
@@ -10242,15 +10318,84 @@ class RuntimeManager extends EventEmitter {
     this.saveSettings({ pinnedSkills: Array.from(next.values()).slice(0, maxPinned) });
     const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
     invalidateDiscoveryCache();
+    this.invalidateDiscoverToolsCache({ includeAgentProbes: false });
     await this.notifyActiveBackendReload();
     this.emitState();
-    return await this.discoverLocalTools({ autoSync: false, homedir });
+    return await this.discoverLocalTools({ autoSync: false, homedir, reuseAgentProbes: true });
   }
 
-  async discoverLocalTools({ autoSync = true, homedir = this.homedir, forceReloadMeshModule = false } = {}) {
-    const { discoverLocalSkills } = await this.importAppModule("src", "core", "context-discovery.js");
-    const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await this.importAppModule("src", "core", "tool-catalog.js");
+  async discoverLocalTools({
+    autoSync = true,
+    homedir = this.homedir,
+    forceReloadMeshModule = false,
+    force = false,
+    reuseAgentProbes = false,
+  } = {}) {
+    const DISCOVER_CACHE_TTL_MS = 30_000;
+    const { autoSyncSig, settingsSig } = this._buildDiscoverToolsSignatures(homedir);
+    const now = Date.now();
+    const needsAutoSyncNow =
+      Boolean(autoSync) &&
+      (Boolean(force) ||
+        Boolean(forceReloadMeshModule) ||
+        now - (this._lastAutoSyncByKey.get(autoSyncSig) || 0) >= DISCOVER_CACHE_TTL_MS);
+
+    if (!force && !forceReloadMeshModule && !needsAutoSyncNow) {
+      const cached = this._discoverToolsCache.get(settingsSig);
+      if (cached && now - cached.at < DISCOVER_CACHE_TTL_MS && this._dirMtimesUnchanged(cached.dirMtimes)) {
+        return cached.value;
+      }
+    }
+
+    const flightKey = `${settingsSig}|${needsAutoSyncNow ? 1 : 0}`;
+    if (!force && !forceReloadMeshModule) {
+      const existingFlight =
+        this._discoverToolsInFlight.get(`${settingsSig}|1`) ||
+        (!needsAutoSyncNow ? this._discoverToolsInFlight.get(flightKey) : null);
+      if (existingFlight) {
+        return await existingFlight;
+      }
+    }
+
+    const runPromise = this._discoverLocalToolsInternal({
+      autoSync: needsAutoSyncNow,
+      autoSyncSig,
+      homedir,
+      forceReloadMeshModule,
+      force,
+      reuseAgentProbes,
+    });
+    this._discoverToolsInFlight.set(flightKey, runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      if (this._discoverToolsInFlight.get(flightKey) === runPromise) {
+        this._discoverToolsInFlight.delete(flightKey);
+      }
+    }
+  }
+
+  async _discoverLocalToolsInternal({
+    autoSync = true,
+    autoSyncSig = "",
+    homedir = this.homedir,
+    forceReloadMeshModule = false,
+    force = false,
+    reuseAgentProbes = false,
+  } = {}) {
+    const DISCOVER_CACHE_TTL_MS = 30_000;
+    const { discoverLocalSkills, invalidateDiscoveryCache } = await this.importAppModule(
+      "src",
+      "core",
+      "context-discovery.js"
+    );
+    const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await this.importAppModule(
+      "src",
+      "core",
+      "tool-catalog.js"
+    );
     const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
+    const { withExecutableLookupCache } = await this.importAppModule("src", "agents", "availability.js");
     const meshModuleUrl = pathToFileURL(path.join(this.rootDir, "src", "core", "mesh.js")).href;
     const { autoSyncMesh, meshInstalled } = await import(
       forceReloadMeshModule ? `${meshModuleUrl}?reload=${Date.now()}` : meshModuleUrl
@@ -10258,20 +10403,73 @@ class RuntimeManager extends EventEmitter {
     const { listSkillPacks, syncEnabledSkillPacks } = await this.importAppModule("src", "core", "skill-packs.js");
     const { detectAllAcpAgents, enrichProbeWithAcp } = await this.importAppModule("src", "agents", "acp-registry.js");
 
-    const rawAgents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
-    const acpDetected = detectAllAcpAgents();
-    const acpByEngine = new Map(acpDetected.map((item) => [String(item.engine || "").toLowerCase(), item]));
-    const agents = rawAgents.map((probe) => enrichProbeWithAcp(probe));
-    const detectedEngines = new Set(
-      [
-        ...agents.filter((a) => a.installed || a.running).map((a) => a.engine),
-        ...acpDetected.filter((a) => a.acpSupported).map((a) => a.engine),
-      ].filter(Boolean)
-    );
+    if (force) {
+      invalidateDiscoveryCache();
+      this.invalidateDiscoverToolsCache({ includeAgentProbes: true });
+      try {
+        const { clearEcosystemScanCache } = await this.importAppModule("src", "agents", "ecosystem-discovery.js");
+        clearEcosystemScanCache?.();
+      } catch {}
+      try {
+        const { clearEmbeddedRuntimeCache } = await this.importAppModule("src", "agents", "embedded-runtimes.js");
+        clearEmbeddedRuntimeCache?.();
+      } catch {}
+    }
+
+    const canReuseProbeCache =
+      !force &&
+      !forceReloadMeshModule &&
+      (Boolean(reuseAgentProbes) || homedir === this.homedir);
+    const cachedProbes = canReuseProbeCache ? this._agentProbeCache.get(homedir) : null;
+    let agents;
+    let acpDetected;
+    let acpByEngine;
+    let detectedEngines;
+    if (cachedProbes && Date.now() - cachedProbes.at < DISCOVER_CACHE_TTL_MS) {
+      ({ agents, acpDetected, acpByEngine, detectedEngines } = cachedProbes);
+    } else {
+      const probed = withExecutableLookupCache(() => {
+        const rawAgents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
+        const nextAcpDetected = detectAllAcpAgents();
+        const nextAcpByEngine = new Map(
+          nextAcpDetected.map((item) => [String(item.engine || "").toLowerCase(), item])
+        );
+        const nextAgents = rawAgents.map((probe) =>
+          enrichProbeWithAcp(probe, { precomputedByEngine: nextAcpByEngine })
+        );
+        const nextDetectedEngines = new Set(
+          [
+            ...nextAgents.filter((a) => a.installed || a.running).map((a) => a.engine),
+            ...nextAcpDetected.filter((a) => a.acpSupported).map((a) => a.engine),
+          ].filter(Boolean)
+        );
+        return {
+          agents: nextAgents,
+          acpDetected: nextAcpDetected,
+          acpByEngine: nextAcpByEngine,
+          detectedEngines: nextDetectedEngines,
+        };
+      });
+      ({ agents, acpDetected, acpByEngine, detectedEngines } = probed);
+      this._agentProbeCache.set(homedir, {
+        at: Date.now(),
+        agents,
+        acpDetected,
+        acpByEngine,
+        detectedEngines,
+      });
+      if (this._agentProbeCache.size > 8) {
+        const oldestKey = this._agentProbeCache.keys().next().value;
+        if (oldestKey !== undefined) this._agentProbeCache.delete(oldestKey);
+      }
+    }
+
     const autoInject = this.settings.autoInjectMesh !== false;
     const locale = this.settings.language || "auto";
 
+    let didAutoSync = false;
     if (autoSync) {
+      didAutoSync = true;
       if (autoInject) {
         const syncRes = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale, {
           version: this.appVersion,
@@ -10293,6 +10491,13 @@ class RuntimeManager extends EventEmitter {
         locale,
         detectedEngines,
       });
+      if (autoSyncSig) {
+        this._lastAutoSyncByKey.set(autoSyncSig, Date.now());
+        if (this._lastAutoSyncByKey.size > 16) {
+          const oldestKey = this._lastAutoSyncByKey.keys().next().value;
+          if (oldestKey !== undefined) this._lastAutoSyncByKey.delete(oldestKey);
+        }
+      }
     }
 
     const skills = discoverLocalSkills({
@@ -10301,6 +10506,7 @@ class RuntimeManager extends EventEmitter {
       disabledSkills: this.settings.disabledSkills || [],
       pinnedSkills: this.settings.pinnedSkills || [],
       includeDisabled: true,
+      useCache: !force && !didAutoSync,
     });
     const installed = meshInstalled(this.settings.meshDir || this.settings.primarySkillDir, homedir);
     const skillPacks = listSkillPacks({
@@ -10451,7 +10657,7 @@ class RuntimeManager extends EventEmitter {
       return a.label.localeCompare(b.label);
     });
 
-    return {
+    const result = {
       ...skills,
       installed,
       autoInjectMesh: autoInject,
@@ -10463,19 +10669,45 @@ class RuntimeManager extends EventEmitter {
       agents,
       catalogRows,
     };
+
+    const primaryPath = path.resolve(this.settings.primarySkillDir || path.join(homedir, ".agents", "skills"));
+    const trackedDirs = new Set([primaryPath]);
+    for (const d of skills.directories || []) {
+      if (d?.path) trackedDirs.add(d.path);
+    }
+    const dirMtimes = Array.from(trackedDirs, (dirPath) => [dirPath, this._safeStatMtimeSize(dirPath).mtimeMs]);
+    const { settingsSig: finalSig } = this._buildDiscoverToolsSignatures(homedir);
+    this._discoverToolsCache.set(finalSig, {
+      at: Date.now(),
+      dirMtimes,
+      value: result,
+    });
+    if (this._discoverToolsCache.size > 12) {
+      const oldestKey = this._discoverToolsCache.keys().next().value;
+      if (oldestKey !== undefined) this._discoverToolsCache.delete(oldestKey);
+    }
+    return result;
   }
 
   async _ensureStandbyQuotaService() {
     if (this._quotaService) return this._quotaService;
     const { createQuotaService } = await this.importAppModule("src", "ui", "engine-quota.js");
     const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
+    const { withExecutableLookupCache } = await this.importAppModule("src", "agents", "availability.js");
     const { enrichProbeWithAcp } = await this.importAppModule("src", "agents", "acp-registry.js");
     const providers = createDefaultProviders({ env: process.env, homeDir: this.homedir });
     const service = createQuotaService({
       homeDir: this.homedir,
       env: process.env,
-      getProbes: () =>
-        Array.from(providers.values(), (provider) => enrichProbeWithAcp(provider.probe(), { home: this.homedir })),
+      getProbes: () => {
+        const cached = this._agentProbeCache.get(this.homedir);
+        if (cached && Date.now() - cached.at < 30_000 && Array.isArray(cached.agents)) {
+          return cached.agents;
+        }
+        return withExecutableLookupCache(() =>
+          Array.from(providers.values(), (provider) => enrichProbeWithAcp(provider.probe(), { home: this.homedir }))
+        );
+      },
     });
     if (this.disposed) {
       service.close?.();
@@ -10486,42 +10718,73 @@ class RuntimeManager extends EventEmitter {
   }
 
   async getAgentQuotas({ forceRefresh = false } = {}) {
-    if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
-      try {
-        const res = await fetch(
-          `http://127.0.0.1:${this.sessionPort}/__local_admin/quota${forceRefresh ? "?refresh=1" : ""}`,
-          {
-            method: "GET",
-            headers: { "x-secret-key": this.sessionSecret },
-            signal: AbortSignal.timeout(forceRefresh ? 8000 : 4000),
+    const QUOTA_CACHE_TTL_MS = 15_000;
+    if (!forceRefresh && this._agentQuotasCache && Date.now() - this._agentQuotasCache.at < QUOTA_CACHE_TTL_MS) {
+      return this._agentQuotasCache.value;
+    }
+    if (!forceRefresh && this._agentQuotasInFlight) {
+      return await this._agentQuotasInFlight;
+    }
+
+    const fetchPromise = (async () => {
+      if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
+        try {
+          const res = await fetch(
+            `http://127.0.0.1:${this.sessionPort}/__local_admin/quota${forceRefresh ? "?refresh=1" : ""}`,
+            {
+              method: "GET",
+              headers: { "x-secret-key": this.sessionSecret },
+              signal: AbortSignal.timeout(forceRefresh ? 8000 : 4000),
+            }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            if (data && Array.isArray(data.engines)) {
+              const payload = { ok: true, ...data };
+              this._agentQuotasCache = { at: Date.now(), value: payload };
+              return payload;
+            }
           }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.engines)) {
-            return { ok: true, ...data };
-          }
+        } catch {
+          // Fallback to local standby shared quota service
         }
-      } catch {
-        // Fallback to local standby shared quota service
+      }
+      const service = await this._ensureStandbyQuotaService();
+      if (!service) {
+        return { ok: true, generatedAt: new Date().toISOString(), engines: [] };
+      }
+      const overview = await service.getOverview({ forceRefresh: Boolean(forceRefresh) });
+      const payload = { ok: true, ...overview };
+      this._agentQuotasCache = { at: Date.now(), value: payload };
+      return payload;
+    })();
+
+    if (!forceRefresh) {
+      this._agentQuotasInFlight = fetchPromise;
+    }
+    try {
+      return await fetchPromise;
+    } finally {
+      if (this._agentQuotasInFlight === fetchPromise) {
+        this._agentQuotasInFlight = null;
       }
     }
-    const service = await this._ensureStandbyQuotaService();
-    if (!service) {
-      return { ok: true, generatedAt: new Date().toISOString(), engines: [] };
-    }
-    const overview = await service.getOverview({ forceRefresh: Boolean(forceRefresh) });
-    return { ok: true, ...overview };
   }
 
   readLogsPage(source = "audit", limit = 300) {
     const safeLimit = Math.max(1, Number(limit) || 300);
+    const cacheKey = `${source}|${safeLimit}`;
     const redact = (text) =>
       String(text || "").replace(/(secret-key=|x-secret-key[=: ]+)[^\s&"']+/gi, "$1[REDACTED]");
 
     if (source === "audit") {
       const file = path.join(this.auditDir, "actions.jsonl");
       if (!fs.existsSync(file)) return { records: [], totalCount: 0, truncated: false, omittedCount: 0 };
+      const st = this._safeStatMtimeSize(file);
+      const cached = this._logsPageCache.get(cacheKey);
+      if (cached && cached.file === file && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        return cached.value;
+      }
       const allLines = fs
         .readFileSync(file, "utf8")
         .split(/\r?\n/)
@@ -10566,12 +10829,14 @@ class RuntimeManager extends EventEmitter {
           return { id: `raw-${idx}`, time: "", level: "info", tool: "call", message: redact(line), raw: redact(line) };
         }
       });
-      return {
+      const result = {
         records,
         totalCount,
         truncated: totalCount > records.length,
         omittedCount: Math.max(0, totalCount - records.length),
       };
+      this._logsPageCache.set(cacheKey, { file, mtimeMs: st.mtimeMs, size: st.size, value: result });
+      return result;
     }
 
     const file =
@@ -10582,6 +10847,11 @@ class RuntimeManager extends EventEmitter {
         : this.mainLogPath;
 
     if (!fs.existsSync(file)) return { records: [], totalCount: 0, truncated: false, omittedCount: 0 };
+    const st = this._safeStatMtimeSize(file);
+    const cached = this._logsPageCache.get(cacheKey);
+    if (cached && cached.file === file && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.value;
+    }
     const allLines = fs
       .readFileSync(file, "utf8")
       .split(/\r?\n/)
@@ -10603,12 +10873,14 @@ class RuntimeManager extends EventEmitter {
         raw: clean,
       };
     });
-    return {
+    const result = {
       records,
       totalCount,
       truncated: totalCount > records.length,
       omittedCount: Math.max(0, totalCount - records.length),
     };
+    this._logsPageCache.set(cacheKey, { file, mtimeMs: st.mtimeMs, size: st.size, value: result });
+    return result;
   }
 
   readLogs(source = "audit", limit = 300) {
@@ -10616,6 +10888,9 @@ class RuntimeManager extends EventEmitter {
   }
 
   async clearLog(source = "audit") {
+    for (const k of Array.from(this._logsPageCache.keys())) {
+      if (k.startsWith(`${source}|`)) this._logsPageCache.delete(k);
+    }
     if (source === "audit") {
       this._cachedAuditCalls = 0;
       const f = path.join(this.auditDir, "actions.jsonl");

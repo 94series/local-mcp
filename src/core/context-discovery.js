@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, realpathSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { platformLabel } from "./config.js";
@@ -7,13 +7,52 @@ import { resolveActiveShellInfo } from "./shell-resolve.js";
 import { TOOL_CATALOG, resolveCatalogSkillDir } from "./tool-catalog.js";
 import { scanAgentEcosystem } from "../agents/ecosystem-discovery.js";
 
-const SKILLS_CACHE_TTL_MS = 5000;
+const SKILLS_CACHE_TTL_MS = 15000;
+const SKILL_MD_HEAD_BYTES = 4096;
+const MAX_SKILL_MD_META_CACHE = 2000;
 const skillsCache = new Map();
 const guideCache = new Map();
+const skillMdMetaCache = new Map();
 
 export function invalidateDiscoveryCache() {
   skillsCache.clear();
   guideCache.clear();
+  skillMdMetaCache.clear();
+}
+
+function readSkillFrontmatterHead(filePath) {
+  let fd = -1;
+  try {
+    fd = openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(SKILL_MD_HEAD_BYTES);
+    const bytesRead = readSync(fd, buf, 0, SKILL_MD_HEAD_BYTES, 0);
+    const head = buf.subarray(0, bytesRead).toString("utf8");
+    if (bytesRead < SKILL_MD_HEAD_BYTES) {
+      return head;
+    }
+    const clean = head.replace(/^\uFEFF/, "");
+    if (!clean.startsWith("---")) {
+      return "";
+    }
+    if (/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.test(clean)) {
+      return head;
+    }
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+  return readFileSync(filePath, "utf8");
+}
+
+function allDirMtimesMatch(dirMtimes) {
+  if (!Array.isArray(dirMtimes)) return false;
+  for (const [dirPath, expectedMs] of dirMtimes) {
+    if (safeMtimeMs(dirPath) !== expectedMs) return false;
+  }
+  return true;
 }
 
 export function getStandardSkillCandidates(homedir = os.homedir()) {
@@ -261,7 +300,12 @@ export function discoverLocalSkills({
   const cacheKey = `${homedir}|${primaryPath}|${maxSkillsPreview}|${includeDisabled ? 1 : 0}|${disabledCacheKey}|${pinnedCacheKey}`;
   if (useCache) {
     const hit = skillsCache.get(cacheKey);
-    if (hit && Date.now() - hit.cachedAt < SKILLS_CACHE_TTL_MS && safeMtimeMs(primaryPath) === hit.primaryMtimeMs) {
+    if (
+      hit &&
+      Date.now() - hit.cachedAt < SKILLS_CACHE_TTL_MS &&
+      safeMtimeMs(primaryPath) === hit.primaryMtimeMs &&
+      allDirMtimesMatch(hit.dirMtimes)
+    ) {
       return hit.value;
     }
   }
@@ -274,11 +318,21 @@ export function discoverLocalSkills({
   };
   if (!candidates.includes(selected)) candidates.push(selected);
   const directories = [];
+  const dirMtimes = [];
   let globalMostRecent = null;
   const realDirMemo = new Map();
+  const realSkillMemo = new Map();
 
   for (const item of candidates) {
-    if (!item.dir || !existsSync(item.dir)) continue;
+    if (!item.dir) continue;
+    let itemStat = null;
+    try {
+      itemStat = statSync(item.dir);
+    } catch {
+      continue;
+    }
+    const itemDirMtimeMs = itemStat.mtimeMs || 0;
+    dirMtimes.push([item.dir, itemDirMtimeMs]);
 
     let realItemDir = item.dir;
     try {
@@ -298,13 +352,17 @@ export function discoverLocalSkills({
         continue;
       }
 
-      const realSkillMemo = new Map();
       for (const entry of entries) {
         if (entry.name.startsWith(".")) continue;
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
         const skillDir = path.join(item.dir, entry.name);
         const skillMd = path.join(skillDir, "SKILL.md");
-        if (!existsSync(skillMd)) continue;
+        let mdStat = null;
+        try {
+          mdStat = statSync(skillMd);
+        } catch {
+          continue;
+        }
 
         let description = "";
         let updatedAtMs = 0;
@@ -317,10 +375,22 @@ export function discoverLocalSkills({
           description = memo.description;
           updatedAtMs = memo.updatedAtMs;
         } else {
-          try {
-            description = extractSkillDescription(readFileSync(skillMd, "utf8"));
-          } catch {}
-          updatedAtMs = Math.max(safeMtimeMs(skillDir), safeMtimeMs(skillMd));
+          const mdMtimeMs = mdStat.mtimeMs || 0;
+          const mdSize = mdStat.size || 0;
+          const cachedMeta = skillMdMetaCache.get(realMd);
+          if (cachedMeta && cachedMeta.mtimeMs === mdMtimeMs && cachedMeta.size === mdSize) {
+            description = cachedMeta.description;
+          } else {
+            try {
+              description = extractSkillDescription(readSkillFrontmatterHead(realMd));
+            } catch {}
+            skillMdMetaCache.set(realMd, { mtimeMs: mdMtimeMs, size: mdSize, description });
+            if (skillMdMetaCache.size > MAX_SKILL_MD_META_CACHE) {
+              const oldestKey = skillMdMetaCache.keys().next().value;
+              if (oldestKey !== undefined) skillMdMetaCache.delete(oldestKey);
+            }
+          }
+          updatedAtMs = Math.max(safeMtimeMs(skillDir), mdMtimeMs);
           realSkillMemo.set(realMd, { description, updatedAtMs });
         }
 
@@ -439,6 +509,7 @@ export function discoverLocalSkills({
     skillsCache.set(cacheKey, {
       cachedAt: Date.now(),
       primaryMtimeMs: safeMtimeMs(primaryPath),
+      dirMtimes,
       value: result,
     });
   }
@@ -762,7 +833,7 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
     disabledSkills: config.state.disabledSkills || [],
     pinnedSkills: config.state.pinnedSkills || [],
     maxSkillsPreview: 10,
-    useCache: guideRawOverride === undefined,
+    useCache: true,
   });
   const shellInfo = resolveActiveShellInfo(config.state);
   const defaults = buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto", shellInfo);

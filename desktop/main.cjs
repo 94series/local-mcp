@@ -4659,7 +4659,8 @@ async function doOpenDir(){
               : this.runtime.settings.meshDir || (meshInstalled(oldPrimary) ? prevResolved : "");
           this.runtime.saveSettings({ primarySkillDir: dir, meshDir });
           invalidateDiscoveryCache();
-          await this.runtime.discoverLocalTools({ autoSync: true });
+          this.runtime.invalidateDiscoverToolsCache({ includeAgentProbes: false });
+          await this.runtime.discoverLocalTools({ autoSync: true, force: true });
           await this.runtime.notifyActiveBackendReload();
           this.runtime.emitState();
           return { canceled: false };
@@ -4697,7 +4698,10 @@ async function doOpenDir(){
         case "saveGlobalPolicy":
           return await this.runtime.saveGlobalPolicy(payload || {});
         case "discoverLocalTools":
-          return this.runtime.discoverLocalTools();
+          return this.runtime.discoverLocalTools({
+            force: Boolean(payload?.force),
+            autoSync: payload?.autoSync !== undefined ? Boolean(payload.autoSync) : true,
+          });
         case "getAgentQuotas":
           return await this.runtime.getAgentQuotas({
             forceRefresh: Boolean(payload?.forceRefresh || payload?.refresh),

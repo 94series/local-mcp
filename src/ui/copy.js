@@ -1993,6 +1993,8 @@ const ZH_COPY = Object.freeze({
     library: {
       agentsHeading: "本机智能体",
       rescanBtn: "重新扫描",
+      rescanningBtn: "扫描中...",
+      loadingList: "正在加载...",
       autoInjectLabel: "默认自动注入协作技能 (localmcp-mesh)",
       autoInjectOnToast: "已开启自动注入并同步协作技能",
       autoInjectOffToast: "已移除自动注入的协作技能",
@@ -3910,6 +3912,8 @@ const EN_COPY = Object.freeze({
     library: {
       agentsHeading: "Local Agents",
       rescanBtn: "Rescan",
+      rescanningBtn: "Scanning...",
+      loadingList: "Loading...",
       autoInjectLabel: "Auto-inject Mesh Skill (localmcp-mesh)",
       autoInjectOnToast: "Auto-inject enabled and synced",
       autoInjectOffToast: "Removed injected mesh skills",
@@ -5827,6 +5831,8 @@ const JA_COPY = Object.freeze({
     library: {
       agentsHeading: "ローカルエージェント",
       rescanBtn: "再スキャン",
+      rescanningBtn: "スキャン中...",
+      loadingList: "読み込み中...",
       autoInjectLabel: "連携スキル (localmcp-mesh) を自動注入",
       autoInjectOnToast: "連携スキルを自動同期しました",
       autoInjectOffToast: "注入済みの連携スキルを解除しました",

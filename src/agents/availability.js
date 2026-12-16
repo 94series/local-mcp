@@ -17,6 +17,84 @@ const authStatusCache = new Map();
 const everythingCache = new Map();
 const globalBinDirsCache = new Map();
 const GLOBAL_BIN_DIRS_TTL_MS = 5000;
+let activeExecLookupBatch = null;
+let activeExecLookupDepth = 0;
+
+export function withExecutableLookupCache(fn) {
+  if (typeof fn !== "function") return undefined;
+  const isOuter = activeExecLookupDepth === 0;
+  if (isOuter) {
+    activeExecLookupBatch = {
+      dirEntries: new Map(),
+      npmRootEntries: new Map(),
+    };
+  }
+  activeExecLookupDepth += 1;
+  try {
+    return fn();
+  } finally {
+    activeExecLookupDepth -= 1;
+    if (activeExecLookupDepth === 0) {
+      activeExecLookupBatch = null;
+    }
+  }
+}
+
+export function getBatchDirEntryMap(dir, platform = PLATFORM) {
+  if (!activeExecLookupBatch || !dir) return undefined;
+  const cleanDir = String(dir).trim();
+  if (!cleanDir) return null;
+  const key = platform === "win32" ? cleanDir.toLowerCase() : cleanDir;
+  if (activeExecLookupBatch.dirEntries.has(key)) {
+    return activeExecLookupBatch.dirEntries.get(key);
+  }
+  try {
+    const names = readdirSync(cleanDir);
+    let entryMap;
+    if (platform === "win32") {
+      entryMap = new Map();
+      for (const name of names) {
+        const lower = name.toLowerCase();
+        if (!entryMap.has(lower)) entryMap.set(lower, name);
+      }
+    } else {
+      entryMap = new Set(names);
+    }
+    activeExecLookupBatch.dirEntries.set(key, entryMap);
+    return entryMap;
+  } catch (err) {
+    const code = err?.code;
+    const val = code === "ENOENT" || code === "ENOTDIR" ? null : "fallback";
+    activeExecLookupBatch.dirEntries.set(key, val);
+    return val;
+  }
+}
+
+function lookupExecutableInDir(dir, baseNames, exts, platform) {
+  const entryMap = getBatchDirEntryMap(dir, platform);
+  if (entryMap === null) return "";
+  if (entryMap && entryMap !== "fallback") {
+    for (const base of baseNames) {
+      for (const ext of exts) {
+        const target = base.endsWith(ext) ? base : `${base}${ext}`;
+        if (platform === "win32") {
+          const actual = entryMap.get(target.toLowerCase());
+          if (actual) return path.join(dir, actual);
+        } else if (entryMap.has(target)) {
+          return path.join(dir, target);
+        }
+      }
+    }
+    return "";
+  }
+  for (const base of baseNames) {
+    for (const ext of exts) {
+      const full = path.join(dir, base.endsWith(ext) ? base : `${base}${ext}`);
+      if (existsSync(full)) return full;
+    }
+  }
+  return "";
+}
 
 let cachedSqliteModule;
 function getSqliteSync() {
@@ -143,12 +221,8 @@ export function findExecutableOnPath(baseNames, { env = process.env, platform = 
     .filter(Boolean);
   const exts = platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
   for (const dir of dirs) {
-    for (const base of baseNames) {
-      for (const ext of exts) {
-        const full = path.join(dir, base.endsWith(ext) ? base : `${base}${ext}`);
-        if (existsSync(full)) return full;
-      }
-    }
+    const hit = lookupExecutableInDir(dir, baseNames, exts, platform);
+    if (hit) return hit;
   }
   return "";
 }
@@ -303,12 +377,8 @@ export function resolveExecutableWithOrigin(
   const exts = platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
   const fallbackDirs = findNvmAndNpmGlobalDirs({ env, home, platform });
   for (const dir of fallbackDirs) {
-    for (const base of baseNames) {
-      for (const ext of exts) {
-        const full = path.join(dir, base.endsWith(ext) ? base : `${base}${ext}`);
-        if (existsSync(full)) return { path: full, onPath: false, source: "nvm_npm" };
-      }
-    }
+    const hit = lookupExecutableInDir(dir, baseNames, exts, platform);
+    if (hit) return { path: hit, onPath: false, source: "nvm_npm" };
   }
 
   const targetEngine = engine || inferEngineFromBinNames(baseNames);
