@@ -2864,6 +2864,7 @@ export function createUiRouter({
           uiVersion: staticAssets.getVersion(),
           connectionMode: config.state.connectionMode,
           language: config.state.uiLanguage || "auto",
+          runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
           isLoopback: auth.isDirectLoopback(req),
           allowedRoots: config.state.allowedRoots,
           capabilities: effectiveCapabilities,
@@ -3464,6 +3465,56 @@ export function createUiRouter({
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "更新权限模式失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/preferences") {
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
+        },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
+    if ((req.method === "POST" || req.method === "PUT") && pathname === "/api/ui/preferences") {
+      try {
+        const body = await readJsonBody(req);
+        const result = sessionCtl.setRunningSendMode(body.runningSendMode);
+        await audit.record({
+          tool: "ui_preferences_update",
+          runningSendMode: result.runningSendMode,
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "保存偏好失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/queue/steer") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.steerQueuedItem({
+          id: String(body.id || ""),
+          entryId: String(body.entryId || ""),
+        });
+        await audit.record({
+          tool: "ui_session_queue_steer",
+          ok: Boolean(result?.ok),
+          restored: Boolean(result?.restored),
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "引导排队消息失败" }, SECURITY_HEADERS);
       }
       return true;
     }

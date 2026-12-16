@@ -657,6 +657,13 @@ const state = {
   theme: readStoredTheme(),
   langPref: localStorage.getItem("lmcp_ui_lang") || "",
   serverLanguage: "auto",
+  runningSendMode: (() => {
+    try {
+      return localStorage.getItem("lmcp_ui_running_send_mode") === "queue" ? "queue" : "steer";
+    } catch {
+      return "steer";
+    }
+  })(),
   serverName: "",
   deviceId: "",
   hostDeviceId: "",
@@ -844,6 +851,7 @@ const state = {
   pendingClientMsgBySession: new Map(),
   sending: false,
   sendingSessionId: "",
+  steeringQueue: false,
   stopping: false,
   filesCwd: "",
   filesSub: "",
@@ -1131,6 +1139,9 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
     state.serverLanguage = snap.serverLanguage;
     syncLanguage();
   }
+  if (snap.runningSendMode === "steer" || snap.runningSendMode === "queue") {
+    state.runningSendMode = snap.runningSendMode;
+  }
   if (Array.isArray(snap.allowedRoots)) state.allowedRoots = snap.allowedRoots;
   if (snap.capabilities && typeof snap.capabilities === "object") state.capabilities = snap.capabilities;
   if (Array.isArray(snap.engines)) state.engines = snap.engines;
@@ -1224,6 +1235,7 @@ function persistBootSnapshotNow() {
     connectionMode: state.connectionMode,
     isLoopback: state.isLoopback,
     serverLanguage: state.serverLanguage,
+    runningSendMode: normalizeRunningSendMode(state.runningSendMode),
     allowedRoots: state.allowedRoots,
     capabilities: state.capabilities,
     engines: state.engines,
@@ -2288,8 +2300,54 @@ function bindThemeSyncEngine() {
       state.langPref = ev.newValue || "";
       syncLanguage();
       render();
+      return;
+    }
+    if (ev.key === "lmcp_ui_running_send_mode") {
+      state.runningSendMode = normalizeRunningSendMode(ev.newValue);
+      patchLiveRegions();
+      if (state.showPermsModal || state.mobileTab === "me") render();
     }
   });
+}
+
+function normalizeRunningSendMode(raw) {
+  return String(raw || "").trim().toLowerCase() === "queue" ? "queue" : "steer";
+}
+
+function canLiveSteerSession(detail, engMeta = null) {
+  if (!detail) return false;
+  const eng = String(detail.engine || "").toLowerCase();
+  const meta = engMeta || (state.engines || []).find((e) => e.engine === eng) || null;
+  const transport = String(detail.transport || meta?.transport || "").toLowerCase();
+  if (transport === "acp") return false;
+  if (typeof detail.steerSupported === "boolean") return detail.steerSupported;
+  if (typeof meta?.steerSupported === "boolean") return meta.steerSupported;
+  return eng === "antigravity" && Boolean(detail.foregroundPush || meta?.foregroundPush);
+}
+
+function shouldLiveSteerRunning(detail, engMeta = null) {
+  if (!detail || detail.status !== "running") return false;
+  if (normalizeRunningSendMode(state.runningSendMode) !== "steer") return false;
+  return canLiveSteerSession(detail, engMeta);
+}
+
+function renderRunningSendModeSegmented() {
+  const cur = normalizeRunningSendMode(state.runningSendMode);
+  const copy = UI_COPY.permsModal || {};
+  const items = [
+    ["steer", copy.runningSendSteer || "Live Steer"],
+    ["queue", copy.runningSendQueue || "Queue"],
+  ];
+  return `
+    <div class="lang-seg" role="group" aria-label="${esc(copy.runningSendLabel || "While Running")}">
+      ${items
+        .map(
+          ([id, label]) =>
+            `<button type="button" class="lang-seg-btn${cur === id ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="${id}">${esc(label)}</button>`
+        )
+        .join("")}
+    </div>
+  `;
 }
 
 function activeLangPref() {
@@ -6584,6 +6642,12 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     state.serverLanguage = boot.data.language;
     syncLanguage();
   }
+  if (boot.data.runningSendMode === "steer" || boot.data.runningSendMode === "queue") {
+    state.runningSendMode = boot.data.runningSendMode;
+    try {
+      localStorage.setItem("lmcp_ui_running_send_mode", state.runningSendMode);
+    } catch {}
+  }
   if (initial) {
     canonicalizeChatBaseUrl();
   }
@@ -10616,6 +10680,16 @@ async function handleLiveServerMessage(msg) {
     }
     return;
   }
+  if (msg.type === "ui_preferences_updated" && (msg.runningSendMode === "steer" || msg.runningSendMode === "queue")) {
+    state.runningSendMode = msg.runningSendMode;
+    try {
+      localStorage.setItem("lmcp_ui_running_send_mode", state.runningSendMode);
+    } catch {}
+    patchLiveRegions();
+    if (state.showPermsModal) render();
+    if (state.mobileTab === "me") patchSessionListOnly({ force: true });
+    return;
+  }
   if (msg.type === "session_chain_updated") {
     void refreshSessionsSlice({ background: true });
     if (
@@ -12109,6 +12183,7 @@ function renderSessionListMarkup() {
         appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup() : "",
         themeMode: state.themeMode || "auto",
         langPref: localStorage.getItem("lmcp_ui_lang") || "auto",
+        runningSendMode: normalizeRunningSendMode(state.runningSendMode),
         meSubView: state.meSubView || "",
         devicesCount: Math.max(1, (state.peersDevices || []).length),
         pendingQuestionCount: state.pendingQuestionCount || 0,
@@ -13278,7 +13353,7 @@ function patchComposerAttachmentTray() {
 
 function resolveComposerPlaceholder(detail) {
   if (detail?.status === "running") {
-    return detail.engine === "antigravity"
+    return shouldLiveSteerRunning(detail)
       ? UI_COPY.session.steerPlaceholder || UI_COPY.session.inputPlaceholder
       : UI_COPY.session.queuePlaceholder;
   }
@@ -13301,6 +13376,14 @@ function renderQueueBannerMarkup(detail) {
     })
     .join("");
   const extraCount = queuedItems.length > 2 ? `<span class="queue-banner-more">+${queuedItems.length - 2}</span>` : "";
+  const canSteerQueue = Boolean(
+    detail?.status === "running" &&
+      detail?.status !== "waiting" &&
+      canLiveSteerSession(detail)
+  );
+  const steerBtnHtml = canSteerQueue
+    ? `<button type="button" class="btn btn-gold btn-compact queue-banner-steer" data-action="steer-queue" data-entry-id="${esc(queuedItems[0]?.id || "")}" ${state.steeringQueue ? "disabled" : ""}>${esc(UI_COPY.session.steerQueueBtn || "Steer Now")}</button>`
+    : "";
   return `
     <div class="queue-banner">
       <div class="queue-banner-main">
@@ -13308,14 +13391,17 @@ function renderQueueBannerMarkup(detail) {
         <span class="queue-banner-meta">${esc(summaryText)}</span>
         <div class="queue-banner-previews">${previewLines}${extraCount}</div>
       </div>
-      <button type="button" class="btn btn-ghost btn-compact queue-banner-clear" data-action="clear-queue">${esc(UI_COPY.session.clearQueue)}</button>
+      <div class="queue-banner-actions">
+        ${steerBtnHtml}
+        <button type="button" class="btn btn-ghost btn-compact queue-banner-clear" data-action="clear-queue">${esc(UI_COPY.session.clearQueue)}</button>
+      </div>
     </div>
   `;
 }
 
 function renderComposerModeHintMarkup(detail) {
   if (!detail || detail.status !== "running") return "";
-  const isSteer = detail.engine === "antigravity";
+  const isSteer = shouldLiveSteerRunning(detail);
   const text = isSteer
     ? UI_COPY.session.runningSteerHint || "运行中 · 发送将实时追加引导"
     : UI_COPY.session.runningQueueHint || "运行中 · 发送将排队等待本轮结束";
@@ -13461,7 +13547,7 @@ function renderComposerStopButtonMarkup(detail) {
 function renderComposerSendButtonMarkup(detail) {
   const isRunning = detail?.status === "running";
   const isStoppable = isRunning || detail?.status === "waiting";
-  const willQueue = isRunning && detail?.engine !== "antigravity";
+  const willQueue = isRunning && !shouldLiveSteerRunning(detail);
   const hasPayload = typeof hasComposerPayload === "function" ? hasComposerPayload(detail?.id) : false;
   const stopCap = resolveClientStopCapability(detail);
 
@@ -18685,6 +18771,10 @@ function renderModalsMarkup() {
                 <span>${esc(UI_COPY.theme.label)}</span>
                 ${renderThemeSegmented()}
               </div>
+              <div class="perm-row is-lang-row" title="${esc(UI_COPY.permsModal.runningSendDesc || "")}">
+                <span>${esc(UI_COPY.permsModal.runningSendLabel || "While Running")}</span>
+                ${renderRunningSendModeSegmented()}
+              </div>
               ${rows
                 .map(([key, label, on]) => {
                   const desc = localizePermDescription(key, UI_COPY);
@@ -20500,6 +20590,35 @@ document.addEventListener("click", async (e) => {
     localStorage.setItem("lmcp_ui_lang", next);
     syncLanguage();
     render();
+    return;
+  }
+
+  if (action === "set-running-send-mode") {
+    const nextMode = normalizeRunningSendMode(actionEl.dataset.mode);
+    const prevMode = normalizeRunningSendMode(state.runningSendMode);
+    if (nextMode === prevMode) return;
+    state.runningSendMode = nextMode;
+    try {
+      localStorage.setItem("lmcp_ui_running_send_mode", nextMode);
+    } catch {}
+    schedulePersistBootSnapshot();
+    patchLiveRegions();
+    if (state.showPermsModal) render();
+    if (state.mobileTab === "me") patchSessionListOnly({ force: true });
+    const res = await apiFetch("/api/ui/preferences", {
+      method: "POST",
+      body: JSON.stringify({ runningSendMode: nextMode }),
+    });
+    if (!res.ok) {
+      state.runningSendMode = prevMode;
+      try {
+        localStorage.setItem("lmcp_ui_running_send_mode", prevMode);
+      } catch {}
+      patchLiveRegions();
+      if (state.showPermsModal) render();
+      if (state.mobileTab === "me") patchSessionListOnly({ force: true });
+      pushToast(res.data?.error || UI_COPY.session.sendFailed || "Save failed", true);
+    }
     return;
   }
 
@@ -22455,6 +22574,71 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "steer-queue" && state.activeDetail) {
+    if (state.steeringQueue) return;
+    const sid = state.activeDetail.id;
+    const entryId = String(actionEl.dataset.entryId || "").trim();
+    const curItems = Array.isArray(state.activeDetail.queuedItems) ? state.activeDetail.queuedItems : [];
+    const targetItem =
+      (entryId ? curItems.find((it) => it && it.id === entryId) : null) || curItems[0] || null;
+    state.steeringQueue = true;
+    patchLiveRegions();
+    let res = { ok: false, data: {} };
+    try {
+      res = await apiFetch("/api/ui/sessions/queue/steer", {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({
+          id: sid,
+          ...(entryId ? { entryId } : {}),
+        }),
+      });
+    } catch (err) {
+      res = { ok: false, data: { error: err?.message || UI_COPY.session.steerQueueFailedToast || "Steer failed" } };
+    } finally {
+      state.steeringQueue = false;
+    }
+    const ack = res.data || {};
+    if (res.ok && ack.ok !== false && !ack.restored) {
+      if (state.activeDetail?.id === sid) {
+        const nextItems = Array.isArray(ack.queuedItems)
+          ? ack.queuedItems
+          : curItems.filter((it) => it && it !== targetItem && (!entryId || it.id !== entryId));
+        state.activeDetail = {
+          ...state.activeDetail,
+          queuedCount: Number(ack.queuedCount ?? nextItems.length),
+          queuedItems: nextItems,
+        };
+        const steeredPrompt = String(ack.prompt || targetItem?.prompt || "").trim();
+        if (steeredPrompt) {
+          applyOptimisticSendState(sid, steeredPrompt, ack);
+        } else {
+          putDetailCache(sid, { session: state.activeDetail });
+        }
+      }
+      pushToast(UI_COPY.session.steeredQueueToast || "Queued message steered into active turn");
+      patchLiveRegions({ timelineChanged: true });
+      void fetchSessionDetail(sid, { silent: true, forceFresh: true }).then((dRes) => {
+        if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === sid) {
+          patchLiveRegions({ timelineChanged: true });
+        }
+      });
+      void refreshSessionsSlice({ background: true });
+    } else {
+      if (state.activeDetail?.id === sid && Array.isArray(ack.queuedItems)) {
+        state.activeDetail = {
+          ...state.activeDetail,
+          queuedCount: Number(ack.queuedCount ?? ack.queuedItems.length),
+          queuedItems: ack.queuedItems,
+        };
+        putDetailCache(sid, { session: state.activeDetail });
+      }
+      pushToast(ack.error || UI_COPY.session.steerQueueFailedToast || "Live steer unavailable", true);
+      patchLiveRegions();
+    }
+    return;
+  }
+
   if (action === "clear-queue" && state.activeDetail) {
     await apiFetch("/api/ui/sessions/clear-queue", {
       method: "POST",
@@ -23254,14 +23438,22 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       createClientMsgId()
   ).trim();
 
-  const isRunningOrWaiting = detail.status === "running" || detail.status === "waiting";
+  const isRunning = detail.status === "running";
+  const isWaiting = detail.status === "waiting";
   const engMeta = (state.engines || []).find((e) => e.engine === eng);
+  const sendMode = normalizeRunningSendMode(state.runningSendMode);
+  const willSteer = isRunning && sendMode === "steer" && canLiveSteerSession(detail, engMeta);
+  const isAgAskWaiting = isWaiting && eng === "antigravity" && Boolean(detail.pendingQuestion?.trajectoryId);
+  const explicitQueue = Boolean((isRunning && sendMode === "queue") || (isWaiting && sendMode === "queue" && !isAgAskWaiting));
   const likelyQueue = Boolean(
-    isRunningOrWaiting &&
-      detail.transport !== "acp" &&
-      engMeta?.transport !== "acp" &&
-      !(eng !== "antigravity" && (detail.foregroundPush || detail.queueSupported || engMeta?.foregroundPush || engMeta?.queueSupported))
+    explicitQueue ||
+      ((isRunning || isWaiting) &&
+        !willSteer &&
+        !isAgAskWaiting &&
+        (detail.transport !== "acp" && engMeta?.transport !== "acp") &&
+        !(detail.foregroundPush || detail.queueSupported || engMeta?.foregroundPush || engMeta?.queueSupported))
   );
+  const requestDeliveryMode = willSteer ? "steer" : explicitQueue ? "queue" : "";
   const optimisticText =
     prompt || (presets.length > 0 ? presets.map((p) => `/${p}`).join(" ") : atts.length > 0 || snips.length > 0 ? "[附件]" : "");
   const fullRestoreAtts = overrideExtras?.restoreSnapshot?.attachments || atts;
@@ -23403,9 +23595,11 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 
   let createdOptId = "";
   if (likelyQueue) {
+    const prevQItems = Array.isArray(state.activeDetail.queuedItems) ? state.activeDetail.queuedItems : [];
     state.activeDetail = {
       ...state.activeDetail,
       queuedCount: Number(state.activeDetail.queuedCount || 0) + 1,
+      queuedItems: [...prevQItems, { id: `optq_${clientMsgId}`, prompt: optimisticText, _optimistic: true }],
     };
     patchLiveRegions({ timelineChanged: false });
   } else {
@@ -23429,6 +23623,8 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
         presets,
         model,
         effort,
+        ...(requestDeliveryMode === "steer" ? { deliveryMode: "steer", steer: true } : {}),
+        ...(requestDeliveryMode === "queue" ? { deliveryMode: "queue", queue: true } : {}),
         attachments: rawSendPayload.attachments,
         snippets: rawSendPayload.snippets,
       }),
@@ -23458,10 +23654,16 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       if (ack.queued) {
         if (createdOptId) removeOptimisticMessage(sid, createdOptId);
         const cleanTl = (state.activeDetail.timeline || []).filter((t) => !t?._optimistic);
+        const fallbackQItems = [
+          ...(Array.isArray(prevDetail.queuedItems) ? prevDetail.queuedItems : []),
+          { id: ack.entryId || `q_${clientMsgId}`, prompt: optimisticText },
+        ];
+        const nextQItems = Array.isArray(ack.queuedItems) ? ack.queuedItems : fallbackQItems;
         state.activeDetail = reconcileOptimisticWithServer(sid, {
           ...state.activeDetail,
           timeline: cleanTl,
-          queuedCount: Number(ack.queuedCount || Math.max(1, Number(prevDetail.queuedCount || 0) + 1)),
+          queuedCount: Number(ack.queuedCount || nextQItems.length || Math.max(1, Number(prevDetail.queuedCount || 0) + 1)),
+          queuedItems: nextQItems,
           ...(ack.stopMode ? { stopMode: ack.stopMode } : {}),
           ...(typeof ack.remoteStopSupported === "boolean" ? { remoteStopSupported: ack.remoteStopSupported } : {}),
           ...(typeof ack.canStop === "boolean" ? { canStop: ack.canStop } : {}),
@@ -23469,8 +23671,15 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
         putDetailCache(sid, { session: state.activeDetail });
         patchLiveRegions({ timelineChanged: !likelyQueue });
       } else {
+        if (likelyQueue && state.activeDetail) {
+          state.activeDetail = {
+            ...state.activeDetail,
+            queuedCount: Number(prevDetail.queuedCount || 0),
+            queuedItems: Array.isArray(prevDetail.queuedItems) ? prevDetail.queuedItems : [],
+          };
+        }
         applyOptimisticSendState(sid, optimisticText, ack, rawSendPayload);
-        patchLiveRegions({ timelineChanged: false });
+        patchLiveRegions({ timelineChanged: likelyQueue });
         if (state.stickyBottom) {
           scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 120 });
         }

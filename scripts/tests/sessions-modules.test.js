@@ -1843,3 +1843,278 @@ test("running non-ACP Codex session prefers structured disk rollout timeline ove
   assert.ok(pg.steps.some((st) => st.stepKind === "tool"), "process_group should preserve tool call step");
   assert.ok(pg.steps.filter((st) => st.stepKind === "commentary").length === 2, "commentary stages should remain separate, not glued");
 });
+
+test("runningSendMode (steer vs queue), multi-engine routing, waiting guard, and atomic steerQueuedItem work end-to-end", async (t) => {
+  clearSummaryCache();
+  const dir = await makeTempDir(t);
+  const home = path.join(dir, "home");
+  const repo = path.join(dir, "repo");
+  await mkdir(repo, { recursive: true });
+
+  // Running Antigravity session
+  const agSid = "33333333-4444-4555-8666-777777777777";
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
+  await mkdir(agLogs, { recursive: true });
+  await writeFile(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Start long refactor" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        content: "Reading files...",
+        tool_calls: [{ id: "tc_1", name: "read_file", status: "RUNNING", args: { Path: "README.md" } }],
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // Running Codex app-server session
+  const cxSid = "019c9999-0000-7000-8000-000000000002";
+  const cxDir = path.join(home, ".codex", "sessions", "2026", "12", "16");
+  await mkdir(cxDir, { recursive: true });
+  await writeFile(
+    path.join(cxDir, `rollout-2026-12-16T12-00-00-${cxSid}.jsonl`),
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: cxSid, cwd: repo, timestamp: new Date().toISOString() } }),
+      JSON.stringify({ type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Run tests" }] } }),
+      JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "agent_reasoning", text: "Checking..." } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // Running Gemini CLI session (non-steerable)
+  const gmChats = path.join(home, ".gemini", "tmp", "h2", "chats");
+  await mkdir(gmChats, { recursive: true });
+  await writeFile(path.join(home, ".gemini", "tmp", "h2", ".project_root"), repo, "utf8");
+  await writeFile(
+    path.join(gmChats, "g_run.json"),
+    JSON.stringify({ sessionId: "g_run", messages: [{ role: "user", content: "Still running" }] }),
+    "utf8"
+  );
+
+  let agLiveState = {
+    sessionId: agSid,
+    trajectoryId: "traj-1",
+    runStatus: "CASCADE_RUN_STATUS_RUNNING",
+    running: true,
+    waiting: false,
+    stepIndex: -1,
+    pendingPermission: null,
+    pendingQuestion: null,
+  };
+  let failAgSteer = false;
+  const agSteers = [];
+  const cxSteers = [];
+  const interactionReplies = [];
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: repo,
+    homeDir: home,
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({
+            engine: "antigravity",
+            installed: true,
+            available: true,
+            running: true,
+            supportsPush: true,
+            foregroundPush: true,
+            queueSupported: true,
+            steerSupported: true,
+            transport: "agentapi",
+          }),
+          getLiveInteraction: async () => agLiveState,
+          getSessionStatus: async () => ({
+            status: agLiveState.waiting ? "waiting" : "busy",
+            busy: true,
+            waiting: agLiveState.waiting,
+          }),
+          respondToInteraction: async (payload) => {
+            interactionReplies.push(payload);
+            return { ok: true, ...payload };
+          },
+          steer: async ({ message }) => {
+            if (failAgSteer) return { supported: false, reason: "agentapi_inject_failed" };
+            agSteers.push(message);
+            return { delivered: true, steered: true, steerStrategy: "agentapi_inject", transport: "agentapi" };
+          },
+          pushMessage: async ({ message }) => ({ delivered: true, transport: "agentapi", message }),
+        },
+      ],
+      [
+        "codex",
+        {
+          probe: () => ({
+            engine: "codex",
+            installed: true,
+            available: true,
+            running: true,
+            supportsPush: true,
+            foregroundPush: false,
+            queueSupported: true,
+            steerSupported: true,
+            transport: "codex_app_server",
+          }),
+          getSessionStatus: async () => ({ status: "busy", busy: true, waiting: false }),
+          steer: async ({ message }) => {
+            cxSteers.push(message);
+            return { delivered: true, steered: true, steerStrategy: "turn_steer", transport: "codex_app_server" };
+          },
+          pushMessage: async ({ message }) => ({ delivered: true, transport: "codex_app_server", message }),
+        },
+      ],
+      [
+        "gemini",
+        {
+          probe: () => ({
+            engine: "gemini",
+            installed: true,
+            available: true,
+            running: false,
+            supportsPush: true,
+            foregroundPush: false,
+            queueSupported: false,
+            steerSupported: false,
+            transport: "gemini_cli",
+          }),
+          getSessionStatus: async () => ({ status: "busy", busy: true, waiting: false }),
+          pushMessage: async ({ message }) => ({ delivered: true, transport: "gemini_cli", message }),
+        },
+      ],
+    ]),
+  });
+  hub.store.createTask({
+    engine: "gemini",
+    targetAgent: "gemini:g_run",
+    sessionId: "g_run",
+    title: "Gemini running",
+    prompt: "Still running",
+    cwd: repo,
+    status: "working",
+    pid: process.pid,
+  });
+
+  const cfg = createRuntimeConfig({ cwd: repo, env: { SECRET_KEY: "test-secret", ALLOW_AGENTS: "1" } });
+  const dbPath = path.join(dir, "ui-cache.sqlite");
+  let ctl = sessionsEntry.createSessionController({
+    config: cfg,
+    agentHub: hub,
+    homeDir: home,
+    dbPath,
+    enableTurnIndexer: false,
+  });
+  t.after(async () => {
+    ctl.close();
+    await hub.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  });
+
+  // 1. Default runningSendMode is 'steer'; engine views & session details expose steerSupported accurately
+  assert.equal(ctl.getRunningSendMode(), "steer");
+  const listed = ctl.listSessions({ force: true });
+  const agRow = listed.sessions.find((s) => s.id === `antigravity:${agSid}`);
+  const cxRow = listed.sessions.find((s) => s.id === `codex:${cxSid}`);
+  const gmRow = listed.sessions.find((s) => s.id === "gemini:g_run");
+  assert.equal(agRow.steerSupported, true);
+  assert.equal(cxRow.steerSupported, true);
+  assert.equal(gmRow.steerSupported, false);
+
+  // 2. In steer mode, running Antigravity & Codex steer live WITHOUT entering followUpQueues
+  const agLiveRes = await ctl.sendToSession({ id: `antigravity:${agSid}`, prompt: "Steer AG now" });
+  assert.equal(Boolean(agLiveRes.queued), false);
+  assert.equal(agLiveRes.steered, true);
+  assert.deepEqual(agSteers, ["Steer AG now"]);
+
+  const cxLiveRes = await ctl.sendToSession({ id: `codex:${cxSid}`, prompt: "Steer CX now" });
+  assert.equal(Boolean(cxLiveRes.queued), false);
+  assert.equal(cxLiveRes.steered, true);
+  assert.deepEqual(cxSteers, ["Steer CX now"]);
+
+  // 3. Non-steerable CLI degrades cleanly into visible followUpQueues
+  const gmFallback = await ctl.sendToSession({ id: "gemini:g_run", prompt: "Queue GM", deliveryMode: "steer", steer: true });
+  assert.equal(gmFallback.queued, true);
+  assert.equal(gmFallback.queuedCount, 1);
+  ctl.clearQueue("gemini:g_run");
+
+  // 4. Switch global runningSendMode to 'queue' and verify persistence across controller reload
+  assert.deepEqual(ctl.setRunningSendMode("queue"), { ok: true, runningSendMode: "queue" });
+  ctl.close();
+  ctl = sessionsEntry.createSessionController({
+    config: createRuntimeConfig({ cwd: repo, env: { SECRET_KEY: "test-secret", ALLOW_AGENTS: "1" } }),
+    agentHub: hub,
+    homeDir: home,
+    dbPath,
+    enableTurnIndexer: false,
+  });
+  assert.equal(ctl.getRunningSendMode(), "queue");
+
+  // In queue mode, both Antigravity and Codex strictly queue into followUpQueues
+  const agQueued1 = await ctl.sendToSession({ id: `antigravity:${agSid}`, prompt: "First queued item" });
+  const agQueued2 = await ctl.sendToSession({ id: `antigravity:${agSid}`, prompt: "Second queued item" });
+  assert.equal(agQueued1.queued, true);
+  assert.equal(agQueued2.queued, true);
+  assert.equal(agQueued2.queuedCount, 2);
+  assert.equal(agSteers.length, 1);
+
+  const cxQueued = await ctl.sendToSession({ id: `codex:${cxSid}`, prompt: "Queued CX" });
+  assert.equal(cxQueued.queued, true);
+  assert.equal(cxQueued.queuedCount, 1);
+  assert.equal(cxSteers.length, 1);
+
+  // 5. Atomic steerQueuedItem: failed live steer rolls back cleanly without losing or duplicating items
+  failAgSteer = true;
+  const rolledBack = await ctl.steerQueuedItem({ id: `antigravity:${agSid}` });
+  assert.equal(rolledBack.ok, false);
+  assert.equal(rolledBack.restored, true);
+  assert.equal(rolledBack.queuedCount, 2);
+  assert.equal(rolledBack.queuedItems[0].prompt, "First queued item");
+
+  // 6. Atomic steerQueuedItem succeeds when live steer recovers, leaving only second item queued
+  failAgSteer = false;
+  const steeredFromQ = await ctl.steerQueuedItem({ id: `antigravity:${agSid}` });
+  assert.equal(steeredFromQ.ok, true);
+  assert.equal(steeredFromQ.steered, true);
+  assert.equal(steeredFromQ.fromQueue, true);
+  assert.equal(steeredFromQ.queuedCount, 1);
+  assert.equal(steeredFromQ.queuedItems[0].prompt, "Second queued item");
+  assert.deepEqual(agSteers, ["Steer AG now", "First queued item"]);
+
+  // 7. Waiting guard (806dd18 preservation): permission waiting refuses steer; ask_question answers interaction
+  ctl.setRunningSendMode("steer");
+  agLiveState = {
+    sessionId: agSid,
+    trajectoryId: "traj-1",
+    runStatus: "CASCADE_RUN_STATUS_WAITING_FOR_USER",
+    running: false,
+    waiting: true,
+    stepIndex: 2,
+    pendingPermission: { engine: "antigravity", requestId: "traj-1:2", trajectoryId: "traj-1", stepIndex: 2, interactionType: "permission", title: "Allow read?" },
+    pendingQuestion: null,
+  };
+  await ctl.refreshAntigravityInteraction(agSid, { force: true });
+  const waitPermRes = await ctl.sendToSession({ id: `antigravity:${agSid}`, prompt: "Do not steal perm", deliveryMode: "steer", steer: true });
+  assert.equal(waitPermRes.queued, true);
+  assert.equal(waitPermRes.fallbackReason, "waiting_interaction");
+  assert.equal(agSteers.length, 2);
+
+  agLiveState = {
+    sessionId: agSid,
+    trajectoryId: "traj-1",
+    runStatus: "CASCADE_RUN_STATUS_WAITING_FOR_USER",
+    running: false,
+    waiting: true,
+    stepIndex: 3,
+    pendingPermission: null,
+    pendingQuestion: { engine: "antigravity", requestId: "traj-1:3", trajectoryId: "traj-1", stepIndex: 3, questions: [{ question: "Proceed?", options: [] }] },
+  };
+  await ctl.refreshAntigravityInteraction(agSid, { force: true });
+  const waitAskRes = await ctl.sendToSession({ id: `antigravity:${agSid}`, prompt: "Yes proceed" });
+  assert.equal(waitAskRes.ok, true);
+  assert.equal(waitAskRes.answeredQuestion, true);
+  assert.equal(interactionReplies.length, 1);
+  assert.equal(interactionReplies[0].responses[0].writeInResponse, "Yes proceed");
+});

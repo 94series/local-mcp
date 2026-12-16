@@ -1095,7 +1095,69 @@ export function createAntigravityAdapter({
       const cleanTargetId = String(targetId || "").trim();
       const activeHub = findActiveHub();
       const agentApiReady = Boolean(findLsExe() && activeHub);
+      const canUseLiveRpc =
+        Boolean(activeHub) &&
+        (typeof execAgentApiOverride !== "function" || typeof fetchOverride === "function");
       if (!headless && cleanTargetId && isUuid(cleanTargetId) && agentApiReady) {
+        if (canUseLiveRpc) {
+          const live = await this.getLiveInteraction(cleanTargetId).catch(() => null);
+          if (live?.waiting) {
+            return { supported: false, reason: "waiting_interaction" };
+          }
+          if (asUser !== false) {
+            try {
+              const resolvedModel = await resolveModelForCall({
+                model,
+                effort,
+                activeHub,
+                allowDefaultFallback: true,
+              });
+              let enumPlanModel = resolvedModel.enumModel || "";
+              if (!enumPlanModel && findLsExe()) {
+                try {
+                  const { stdout } = await runAgentApi(["get-conversation-metadata", cleanTargetId], 5_000);
+                  const meta = JSON.parse(String(stdout || "{}"));
+                  enumPlanModel = String(
+                    meta?.response?.conversationMetadata?.metadata?.staticConfig?.cascadeConfig?.plannerConfig?.planModel || ""
+                  ).trim();
+                } catch {}
+              }
+              if (!enumPlanModel) {
+                enumPlanModel = readAntigravityDefaultPlanModel(resolvedHomeDir);
+              }
+              if (enumPlanModel) {
+                const baseline = captureTranscriptBaseline(cleanTargetId, resolveBrainDir(), getNow());
+                await callConnectRpc(
+                  activeHub,
+                  "SendUserCascadeMessage",
+                  {
+                    cascadeId: cleanTargetId,
+                    items: [{ text: message }],
+                    metadata: { ideName: "antigravity" },
+                    cascadeConfig: {
+                      plannerConfig: {
+                        planModel: enumPlanModel,
+                      },
+                    },
+                  },
+                  20_000
+                );
+                return {
+                  delivered: true,
+                  transport: "agentapi_connectrpc",
+                  foregroundVisible: true,
+                  asUser: true,
+                  output: `Steered Antigravity conversation (${cleanTargetId.slice(0, 8)})`,
+                  baseline,
+                  steered: true,
+                  steerStrategy: "agentapi_inject",
+                };
+              }
+            } catch {
+              // Fall back to agentapi send-message below if direct Connect-RPC fails.
+            }
+          }
+        }
         const res = await this.pushMessage({
           targetId: cleanTargetId,
           title,
@@ -1105,7 +1167,11 @@ export function createAntigravityAdapter({
           effort,
           asUser,
           headless: false,
+          noCliFallback: true,
         });
+        if (!res?.delivered || res?.transport === "agy_cli") {
+          return { supported: false, reason: "antigravity_live_inject_failed" };
+        }
         return {
           ...res,
           steered: true,
@@ -1130,6 +1196,7 @@ export function createAntigravityAdapter({
       effort = "",
       asUser = true,
       headless = false,
+      noCliFallback = false,
       taskId = null,
       store = null,
     }) {
@@ -1224,11 +1291,11 @@ export function createAntigravityAdapter({
             }
             throw err;
           }
-          if (!agyCli) throw err;
+          if (!agyCli || noCliFallback) throw err;
         }
       }
 
-      if (agyCli && cleanTargetId) {
+      if (agyCli && cleanTargetId && !noCliFallback) {
         const guard = await guardMacAppQuarantine({
           engine: "antigravity",
           bin: agyCli,

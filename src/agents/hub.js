@@ -2703,8 +2703,9 @@ export class AgentHub {
             ttlMs,
             remoteStopSupported: resolveSessionControlCapabilities({ engine: targetEngine, probe, useAcp }).interruptSupported,
           });
+          const isHumanUiRelay = resolvedFromAgent === "web-ui" && !resolvedReplyTo && targetKind !== "registered";
           const formattedMsg =
-            targetKind === "registered" || resolvedSender || resolvedReplyTo
+            !isHumanUiRelay && (targetKind === "registered" || resolvedSender || resolvedReplyTo)
               ? `${formatTaskDeliveryHeader(steerTask.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`
               : prompt;
           const steerRes = await provider
@@ -3006,10 +3007,13 @@ export class AgentHub {
           foregroundVisible = false;
           delivery = "push";
         } else {
+          const isHumanUiRelay = resolvedFromAgent === "web-ui" && !resolvedReplyTo;
           const pushRes = await this.pushTask(provider, task, {
             targetId: sessionSpec.sessionId,
             title: title || `Task ${task.taskId}`,
-            message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
+            message: isHumanUiRelay
+              ? prompt
+              : `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
             cwd: effectiveSessionCwd,
             model,
             effort,

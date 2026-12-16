@@ -382,3 +382,101 @@ test("parseSingleClaudeJsonl detects AskUserQuestion and ExitPlanMode and clears
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("antigravity.steer uses ConnectRPC SendUserCascadeMessage mid-turn when RUNNING, guards WAITING, and falls back to agentapi", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ag-steer-rpc-test-"));
+  const daemonDir = path.join(tmpHome, ".gemini", "antigravity", "daemon");
+  const brainDir = path.join(tmpHome, ".gemini", "antigravity", "brain");
+  const agSid = "f0711dc1-6a0d-47f5-8ae5-2f2601e1db7e";
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.mkdirSync(path.join(brainDir, agSid), { recursive: true });
+  fs.writeFileSync(
+    path.join(daemonDir, "hub_test.json"),
+    JSON.stringify({ httpPort: 54322, csrfToken: "test-csrf", pid: process.pid })
+  );
+  fs.writeFileSync(
+    path.join(tmpHome, ".gemini", "antigravity", "antigravity_state.pbtxt"),
+    "last_selected_agent_model: MODEL_PLACEHOLDER_M530\n",
+    "utf8"
+  );
+
+  let trajStatus = "CASCADE_RUN_STATUS_RUNNING";
+  let waitingStep = null;
+  let rejectConnectSend = false;
+  const rpcCalls = [];
+  const apiCalls = [];
+
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(String(init?.body || "{}"));
+    const method = url.split("/").pop();
+    rpcCalls.push({ method, body });
+    if (method === "GetCascadeTrajectory") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            status: trajStatus,
+            trajectory: {
+              trajectoryId: "traj-steer-1",
+              steps: waitingStep ? [waitingStep] : [],
+            },
+          }),
+      };
+    }
+    if (method === "SendUserCascadeMessage") {
+      if (rejectConnectSend) {
+        return { ok: false, status: 500, text: async () => "rpc error" };
+      }
+      return { ok: true, status: 200, text: async () => "{}" };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const adapter = createAntigravityAdapter({
+      homeDir: tmpHome,
+      brainDir,
+      findLsExe: () => "language_server.exe",
+      findAgyCli: () => "",
+      fetchImpl,
+      execAgentApi: async (_bin, args) => {
+        apiCalls.push(args);
+        return { stdout: JSON.stringify({ response: { sendMessage: { recipientId: agSid } } }), stderr: "" };
+      },
+    });
+
+    // 1. RUNNING -> injects via SendUserCascadeMessage with planModel
+    const okSteer = await adapter.steer({ targetId: agSid, message: "Focus on error handling" });
+    assert.equal(okSteer.steered, true);
+    assert.equal(okSteer.transport, "agentapi_connectrpc");
+    assert.equal(okSteer.steerStrategy, "agentapi_inject");
+    const sendRpc = rpcCalls.find((c) => c.method === "SendUserCascadeMessage");
+    assert.ok(sendRpc);
+    assert.equal(sendRpc.body.cascadeId, agSid);
+    assert.equal(sendRpc.body.items[0].text, "Focus on error handling");
+    assert.equal(sendRpc.body.cascadeConfig.plannerConfig.planModel, "MODEL_PLACEHOLDER_M530");
+    assert.equal(apiCalls.length, 0);
+
+    // 2. WAITING -> refuses steer safely with waiting_interaction
+    waitingStep = {
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_WAITING",
+      requestedInteraction: { runCommand: { proposedCommandLine: "rm -rf build" } },
+    };
+    const blockedSteer = await adapter.steer({ targetId: agSid, message: "Ignore approval" });
+    assert.equal(blockedSteer.supported, false);
+    assert.equal(blockedSteer.reason, "waiting_interaction");
+
+    // 3. Connect-RPC SendUserCascadeMessage fails -> falls back to agentapi send-message
+    waitingStep = null;
+    rejectConnectSend = true;
+    const fallbackSteer = await adapter.steer({ targetId: agSid, message: "Fallback steer" });
+    assert.equal(fallbackSteer.steered, true);
+    assert.equal(fallbackSteer.transport, "agentapi");
+    assert.equal(apiCalls.length, 1);
+    assert.equal(apiCalls[0][1], "send-message");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

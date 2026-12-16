@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { normalizeRunningSendMode } from "../../core/config.js";
 import { getEngineModelCatalog, getEngineModelCatalogSync, normalizeEffortToken } from "../../agents/model-catalog.js";
+import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
 import { isPlaceholderModelName } from "../copy.js";
 import { isPidAlive, killProcessTree } from "../../agents/process-utils.js";
 import { normalizeProjectPathKey } from "../../agents/projects.js";
@@ -76,6 +78,7 @@ export function createSessionController({
   const sessionPrefsPath = resolvedDbPath ? path.join(path.dirname(resolvedDbPath), "session-prefs.json") : "";
   const pinnedSessions = new Map();
   const archivedSessions = new Map();
+  let runningSendModePref = normalizeRunningSendMode(config?.state?.runningSendMode || "steer");
   if (sessionPrefsPath && existsSync(sessionPrefsPath)) {
     try {
       const parsed = JSON.parse(readFileSync(sessionPrefsPath, "utf8"));
@@ -91,6 +94,10 @@ export function createSessionController({
             const ts = Number(v) || 0;
             if (k && ts > 0) archivedSessions.set(k, ts);
           }
+        }
+        if (typeof parsed.runningSendMode === "string" && parsed.runningSendMode.trim()) {
+          runningSendModePref = normalizeRunningSendMode(parsed.runningSendMode);
+          if (config?.state) config.state.runningSendMode = runningSendModePref;
         }
       }
     } catch {
@@ -116,11 +123,34 @@ export function createSessionController({
       const obj = {
         pinned: Object.fromEntries(pinnedSessions.entries()),
         archived: Object.fromEntries(archivedSessions.entries()),
+        runningSendMode: runningSendModePref,
       };
       writeFileSync(sessionPrefsPath, JSON.stringify(obj, null, 2), "utf8");
     } catch {
       // non-fatal persistence error
     }
+  }
+
+  function getRunningSendMode() {
+    return normalizeRunningSendMode(runningSendModePref || config?.state?.runningSendMode || "steer");
+  }
+
+  function setRunningSendMode(mode) {
+    const clean = String(mode || "").trim().toLowerCase();
+    if (clean !== "steer" && clean !== "queue") {
+      throw new Error("不支持的运行中发送模式");
+    }
+    runningSendModePref = clean;
+    if (config?.state) {
+      config.state.runningSendMode = clean;
+    }
+    persistSessionPrefs();
+    events.emit("change", {
+      type: "ui_preferences_updated",
+      runningSendMode: clean,
+      time: new Date().toISOString(),
+    });
+    return { ok: true, runningSendMode: clean };
   }
 
   function applyCustomTitle(session) {
@@ -519,6 +549,10 @@ export function createSessionController({
             queuedCount: (followUpQueues.get(s.id) || []).length,
             canReply: live.canReply,
             canStop: live.canStop,
+            ...(typeof live.steerSupported === "boolean" ? { steerSupported: live.steerSupported } : {}),
+            ...(typeof live.foregroundPush === "boolean" ? { foregroundPush: live.foregroundPush } : {}),
+            ...(typeof live.queueSupported === "boolean" ? { queueSupported: live.queueSupported } : {}),
+            ...(live.transport ? { transport: live.transport } : {}),
             ...(live.stopMode ? { stopMode: live.stopMode } : {}),
             ...(typeof live.remoteStopSupported === "boolean"
               ? { remoteStopSupported: live.remoteStopSupported }
@@ -652,7 +686,7 @@ export function createSessionController({
       session.transport === "acp" ||
         probe?.transport === "acp" ||
         agentHub.acpManager?.hasSession?.(session.sessionId) ||
-        (session.engine === "antigravity" && !probe?.running && probe?.acpSupported)
+        (session.engine === "antigravity" && !probe?.running && !probe?.foregroundPush && probe?.acpSupported)
     );
     if (isAcpSession) {
       const res = await agentHub.dispatchTask({
@@ -889,6 +923,7 @@ export function createSessionController({
     interrupt = false,
     forceQueue = false,
     rawSegment = false,
+    noQueueFallback = false,
   }) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
@@ -903,16 +938,163 @@ export function createSessionController({
     }
     const { session, engines } = resolveSessionTarget(effectiveId);
     if (!session) throw new Error("未找到对应会话");
-    const effectiveSession = applyAntigravityLiveOverlay(session);
+    let effectiveSession = applyAntigravityLiveOverlay(session);
+    if (
+      effectiveSession.engine === "antigravity" &&
+      !isAcpBackedAntigravity(effectiveSession) &&
+      (effectiveSession.status === "running" || effectiveSession.status === "waiting") &&
+      shouldAwaitAntigravityInteraction(effectiveSession.sessionId)
+    ) {
+      await refreshAntigravityInteraction(effectiveSession.sessionId).catch(() => null);
+      effectiveSession = applyAntigravityLiveOverlay(session);
+    }
+
     const resolvedMode = String(mode || "").trim() || (enginePermissionModes.get(effectiveSession.engine) || "");
     const cleanDeliveryMode = String(deliveryMode || "").trim().toLowerCase();
     const wantInterrupt = Boolean(interrupt || cleanDeliveryMode === "interrupt");
-    const wantSteer = Boolean(!wantInterrupt && (steer || cleanDeliveryMode === "steer"));
-    const wantQueue = Boolean(forceQueue || cleanDeliveryMode === "queue");
+    const isRunning = effectiveSession.status === "running";
+    const isWaiting = effectiveSession.status === "waiting";
+    const defaultRunningMode = getRunningSendMode();
+    const wantQueue = Boolean(
+      forceQueue ||
+        cleanDeliveryMode === "queue" ||
+        (!wantInterrupt && !steer && !cleanDeliveryMode && isRunning && defaultRunningMode === "queue")
+    );
+    const wantSteer = Boolean(
+      !wantInterrupt &&
+        !wantQueue &&
+        (steer || cleanDeliveryMode === "steer" || (!cleanDeliveryMode && isRunning && defaultRunningMode === "steer"))
+    );
 
-    if (wantInterrupt || wantSteer) {
+    if (
+      !wantInterrupt &&
+      !wantQueue &&
+      effectiveSession.engine === "antigravity" &&
+      isWaiting &&
+      effectiveSession.pendingQuestion?.trajectoryId
+    ) {
+      const pq = effectiveSession.pendingQuestion;
+      const questions = Array.isArray(pq.questions) ? pq.questions : [];
+      const responses = questions.map((q, idx) => ({
+        question: q.question || "",
+        options: Array.isArray(q.options) ? q.options : [],
+        isMultiSelect: Boolean(q.multiSelect),
+        selectedOptionIds: [],
+        writeInResponse: idx === 0 ? cleanPrompt : "",
+        skipped: idx > 0,
+      }));
+      const ansRes = await respondToPermission({
+        id,
+        interactionType: "ask_question",
+        trajectoryId: pq.trajectoryId,
+        stepIndex: pq.stepIndex,
+        responses,
+      });
+      return { ok: true, answeredQuestion: true, ...ansRes };
+    }
+
+    const engineMeta = engines.find((e) => e.engine === effectiveSession.engine);
+    const isAcpSession = Boolean(
+      effectiveSession.transport === "acp" ||
+        engineMeta?.transport === "acp" ||
+        agentHub.acpManager?.hasSession?.(effectiveSession.sessionId) ||
+        (effectiveSession.engine === "antigravity" && !engineMeta?.running && !engineMeta?.foregroundPush && engineMeta?.acpSupported)
+    );
+    const sessionCaps = resolveSessionControlCapabilities({
+      engine: effectiveSession.engine,
+      probe: engineMeta,
+      transport: effectiveSession.transport || engineMeta?.transport || "",
+      useAcp: isAcpSession,
+      isArmedInbox: Boolean(effectiveSession.inboxArmed),
+    });
+    const sessionSteerSupported = Boolean(
+      !isAcpSession &&
+        (typeof effectiveSession.steerSupported === "boolean"
+          ? effectiveSession.steerSupported
+          : typeof engineMeta?.steerSupported === "boolean"
+          ? engineMeta.steerSupported
+          : sessionCaps.steerSupported)
+    );
+
+    const supportsLiveConcurrentPush = Boolean(
+      isAcpSession || (effectiveSession.engine !== "antigravity" && (engineMeta?.foregroundPush || engineMeta?.queueSupported))
+    );
+
+    const enqueueToUiFollowUp = (fallbackReason = "") => {
+      const list = followUpQueues.get(id) || [];
+      const entry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        prompt: cleanPrompt,
+        model: String(model || "").trim(),
+        effort: normalizeEffortToken(effort),
+        mode: resolvedMode,
+        createdAt: new Date().toISOString(),
+      };
+      list.push(entry);
+      followUpQueues.set(id, list);
+      ensureQueueTimer();
+      const queuedStopCap = resolveSessionStopCapability({
+        engine: effectiveSession.engine,
+        status: effectiveSession.status,
+        transport: effectiveSession.transport || engineMeta?.transport || "",
+        activeTask: effectiveSession.activeTaskId ? agentHub.store.getTask?.(effectiveSession.activeTaskId) || null : null,
+        probe: engineMeta,
+        hasAlivePid: Boolean(effectiveSession.pid && isPidAlive(effectiveSession.pid)),
+        isLiveAcp: isAcpSession,
+        queuedCount: list.length,
+      });
+      emitChange({ type: "session_queued", sessionId: id });
+      return {
+        ok: true,
+        queued: true,
+        entryId: entry.id,
+        queuedCount: list.length,
+        queuedItems: [...list],
+        ...(fallbackReason ? { fallbackReason } : {}),
+        stopMode: queuedStopCap.stopMode,
+        remoteStopSupported: queuedStopCap.remoteStopSupported,
+        canStop: queuedStopCap.canStop,
+        engine: effectiveSession.engine,
+        sessionKey: effectiveId,
+        ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
+      };
+    };
+
+    if (!wantInterrupt && !wantQueue && isWaiting && !isAcpSession) {
+      if (noQueueFallback) {
+        return {
+          ok: false,
+          queued: false,
+          fallbackReason: "waiting_interaction",
+          error: "当前会话正在等待审批或提问确认，请先完成确认后再引导",
+        };
+      }
+      return enqueueToUiFollowUp("waiting_interaction");
+    }
+
+    if (wantInterrupt || (wantSteer && isRunning)) {
       if (!config.state.allowAgents) {
         throw new Error("电脑端已关闭「智能体调度」权限");
+      }
+      if (!wantInterrupt && !isAcpSession && !sessionSteerSupported) {
+        if (!noQueueFallback && !cleanDeliveryMode && !steer && supportsLiveConcurrentPush) {
+          const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
+          return {
+            ...dispatchedRes,
+            engine: effectiveSession.engine,
+            sessionKey: effectiveId,
+            ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
+          };
+        }
+        if (noQueueFallback) {
+          return {
+            ok: false,
+            queued: false,
+            fallbackReason: "priority_queue",
+            error: "当前会话传输通道不支持运行中实时引导",
+          };
+        }
+        return enqueueToUiFollowUp("priority_queue");
       }
       if (wantInterrupt) {
         followUpQueues.delete(id);
@@ -928,6 +1110,7 @@ export function createSessionController({
         engine: effectiveSession.engine,
         prompt: cleanPrompt,
         cwd,
+        ...(isAcpSession ? { profile: "acp" } : {}),
         delivery_mode: wantInterrupt ? "interrupt" : "steer",
         interrupt: wantInterrupt,
         ...(String(model || "").trim() ? { model: String(model).trim() } : {}),
@@ -936,6 +1119,26 @@ export function createSessionController({
         from_agent: "web-ui",
       });
       const t = res?.task || {};
+      if (!wantInterrupt && !isAcpSession && res?.queued) {
+        if (t.taskId) {
+          try {
+            agentHub.store.updateTask(t.taskId, {
+              status: "cancelled",
+              statusMessage: "Moved to UI follow-up queue",
+              pid: null,
+            });
+          } catch {}
+        }
+        if (noQueueFallback) {
+          return {
+            ok: false,
+            queued: false,
+            fallbackReason: res.steerFallback || "priority_queue",
+            error: res.steerHint || "当前无法实时引导，消息已保留在队列中",
+          };
+        }
+        return enqueueToUiFollowUp(res.steerFallback || "priority_queue");
+      }
       const stopCap = resolveSessionStopCapability({
         engine: t.engine || effectiveSession.engine,
         status: res?.queued ? effectiveSession.status : "running",
@@ -964,73 +1167,8 @@ export function createSessionController({
       };
     }
 
-    if (
-      !wantQueue &&
-      effectiveSession.engine === "antigravity" &&
-      effectiveSession.status === "waiting" &&
-      effectiveSession.pendingQuestion?.trajectoryId
-    ) {
-      const pq = effectiveSession.pendingQuestion;
-      const questions = Array.isArray(pq.questions) ? pq.questions : [];
-      const responses = questions.map((q, idx) => ({
-        question: q.question || "",
-        options: Array.isArray(q.options) ? q.options : [],
-        isMultiSelect: Boolean(q.multiSelect),
-        selectedOptionIds: [],
-        writeInResponse: idx === 0 ? cleanPrompt : "",
-        skipped: idx > 0,
-      }));
-      const ansRes = await respondToPermission({
-        id,
-        interactionType: "ask_question",
-        trajectoryId: pq.trajectoryId,
-        stepIndex: pq.stepIndex,
-        responses,
-      });
-      return { ok: true, answeredQuestion: true, ...ansRes };
-    }
-    const engineMeta = engines.find((e) => e.engine === effectiveSession.engine);
-    const isAcpSession = Boolean(
-      effectiveSession.transport === "acp" ||
-        engineMeta?.transport === "acp" ||
-        agentHub.acpManager?.hasSession?.(effectiveSession.sessionId)
-    );
-    const supportsLiveConcurrentPush = Boolean(
-      isAcpSession || (effectiveSession.engine !== "antigravity" && (engineMeta?.foregroundPush || engineMeta?.queueSupported))
-    );
-
-    if (wantQueue || ((effectiveSession.status === "running" || effectiveSession.status === "waiting") && !supportsLiveConcurrentPush)) {
-      const list = followUpQueues.get(id) || [];
-      const entry = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        prompt: cleanPrompt,
-        model: String(model || "").trim(),
-        effort: normalizeEffortToken(effort),
-        mode: resolvedMode,
-        createdAt: new Date().toISOString(),
-      };
-      list.push(entry);
-      followUpQueues.set(id, list);
-      ensureQueueTimer();
-      const queuedStopCap = resolveSessionStopCapability({
-        engine: session.engine,
-        status: session.status,
-        transport: session.transport || engineMeta?.transport || "",
-        activeTask: session.activeTaskId ? agentHub.store.getTask?.(session.activeTaskId) || null : null,
-        probe: engineMeta,
-        hasAlivePid: Boolean(session.pid && isPidAlive(session.pid)),
-        isLiveAcp: isAcpSession,
-        queuedCount: list.length,
-      });
-      emitChange({ type: "session_queued", sessionId: id });
-      return {
-        ok: true,
-        queued: true,
-        queuedCount: list.length,
-        stopMode: queuedStopCap.stopMode,
-        remoteStopSupported: queuedStopCap.remoteStopSupported,
-        canStop: queuedStopCap.canStop,
-      };
+    if (wantQueue || ((isRunning || isWaiting) && !supportsLiveConcurrentPush)) {
+      return enqueueToUiFollowUp();
     }
 
     const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
@@ -1040,6 +1178,87 @@ export function createSessionController({
       sessionKey: effectiveId,
       ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
     };
+  }
+
+  async function steerQueuedItem({ id, entryId = "" } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const cleanId = String(id || "").trim();
+    if (!cleanId) throw new Error("Missing session id");
+    const queue = followUpQueues.get(cleanId) || [];
+    if (!queue.length) {
+      throw new Error("当前没有待发送的排队消息");
+    }
+    const { session } = resolveSessionTarget(cleanId);
+    if (!session) throw new Error("未找到对应会话");
+    let effectiveSession = applyAntigravityLiveOverlay(session);
+    if (
+      effectiveSession.engine === "antigravity" &&
+      !isAcpBackedAntigravity(effectiveSession) &&
+      shouldAwaitAntigravityInteraction(effectiveSession.sessionId)
+    ) {
+      await refreshAntigravityInteraction(effectiveSession.sessionId).catch(() => null);
+      effectiveSession = applyAntigravityLiveOverlay(session);
+    }
+    if (effectiveSession.status === "waiting") {
+      throw new Error("当前会话正在等待审批或提问确认，请先完成确认后再引导");
+    }
+
+    const cleanEntryId = String(entryId || "").trim();
+    const targetIdx = cleanEntryId ? queue.findIndex((it) => it && it.id === cleanEntryId) : 0;
+    const popIdx = targetIdx >= 0 ? targetIdx : 0;
+    const [item] = queue.splice(popIdx, 1);
+    if (!queue.length) {
+      followUpQueues.delete(cleanId);
+    }
+
+    const restoreItem = (errMsg = "") => {
+      const curQ = followUpQueues.get(cleanId) || [];
+      const restoreIdx = Math.min(popIdx, curQ.length);
+      curQ.splice(restoreIdx, 0, item);
+      followUpQueues.set(cleanId, curQ);
+      ensureQueueTimer();
+      emitChange({ type: "session_queued", sessionId: cleanId });
+      return {
+        ok: false,
+        steered: false,
+        restored: true,
+        entryId: item.id,
+        queuedCount: curQ.length,
+        queuedItems: [...curQ],
+        error: errMsg || "当前无法实时引导，消息已保留在队列中",
+      };
+    };
+
+    try {
+      const res = await sendToSession({
+        id: cleanId,
+        prompt: item.prompt,
+        model: item.model || "",
+        effort: item.effort || "",
+        mode: item.mode || "",
+        deliveryMode: "steer",
+        steer: true,
+        noQueueFallback: true,
+      });
+      if (!res || res.ok === false || res.queued) {
+        return restoreItem(res?.error || "");
+      }
+      const remaining = followUpQueues.get(cleanId) || [];
+      return {
+        ...res,
+        ok: true,
+        steered: true,
+        fromQueue: true,
+        entryId: item.id,
+        prompt: item.prompt,
+        queuedCount: remaining.length,
+        queuedItems: [...remaining],
+      };
+    } catch (err) {
+      return restoreItem(err instanceof Error ? err.message : String(err || ""));
+    }
   }
 
   function clearQueue(id) {
@@ -1896,6 +2115,9 @@ export function createSessionController({
     createNewSession,
     handoffSession,
     sendToSession,
+    steerQueuedItem,
+    getRunningSendMode,
+    setRunningSendMode,
     renameSession,
     setSessionPinned,
     setSessionArchived,
