@@ -76,18 +76,18 @@ const CORE_SHORTCUT_PATTERNS = Object.freeze({
 
 const WINDOWS_GUI_CANDIDATES = Object.freeze({
   cursor: (localAppData, progFiles) => [
-    path.join(localAppData, "Programs", "cursor", "Cursor.exe"),
-    path.join(localAppData, "Programs", "Grok Build", "Grok Build.exe"),
-    path.join(progFiles, "Cursor", "Cursor.exe"),
-    path.join(progFiles, "Grok Build", "Grok Build.exe"),
+    path.win32.join(localAppData, "Programs", "cursor", "Cursor.exe"),
+    path.win32.join(localAppData, "Programs", "Grok Build", "Grok Build.exe"),
+    path.win32.join(progFiles, "Cursor", "Cursor.exe"),
+    path.win32.join(progFiles, "Grok Build", "Grok Build.exe"),
   ],
   windsurf: (localAppData, progFiles) => [
-    path.join(localAppData, "Programs", "Windsurf", "Windsurf.exe"),
-    path.join(progFiles, "Windsurf", "Windsurf.exe"),
+    path.win32.join(localAppData, "Programs", "Windsurf", "Windsurf.exe"),
+    path.win32.join(progFiles, "Windsurf", "Windsurf.exe"),
   ],
   antigravity: (localAppData, progFiles) => [
-    path.join(localAppData, "Programs", "antigravity", "Antigravity.exe"),
-    path.join(progFiles, "Antigravity", "Antigravity.exe"),
+    path.win32.join(localAppData, "Programs", "antigravity", "Antigravity.exe"),
+    path.win32.join(progFiles, "Antigravity", "Antigravity.exe"),
   ],
 });
 
@@ -270,7 +270,7 @@ export function resolveEngineLaunchTarget(
 
   // 1. Engine-specific pure GUI candidates first (e.g. Cursor.exe over cursor.cmd, Antigravity.exe over language_server.exe)
   if (platform === "win32" && WINDOWS_GUI_CANDIDATES[cleanEngine]) {
-    const localAppData = env?.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
+    const localAppData = env?.LOCALAPPDATA || path.win32.join(homeDir, "AppData", "Local");
     const progFiles = env?.ProgramFiles || "C:\\Program Files";
     for (const cand of WINDOWS_GUI_CANDIDATES[cleanEngine](localAppData, progFiles)) {
       const hit = acceptCandidate(cand);
@@ -295,9 +295,9 @@ export function resolveEngineLaunchTarget(
     if (bundled) {
       // If bundled is a Windows .cmd IDE shim (e.g. cursor.cmd), check sibling GUI .exe first
       if (platform === "win32" && /\.(?:cmd|bat)$/i.test(bundled)) {
-        const up3 = path.resolve(path.dirname(bundled), "..", "..", "..");
+        const up3 = path.win32.resolve(path.win32.dirname(bundled), "..", "..", "..");
         for (const guiName of ["Cursor.exe", "Grok Build.exe", "Windsurf.exe", "Antigravity.exe"]) {
-          const sib = path.join(up3, guiName);
+          const sib = path.win32.join(up3, guiName);
           const sibHit = acceptCandidate(sib);
           if (sibHit) return sibHit;
         }
