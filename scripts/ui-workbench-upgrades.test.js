@@ -19,7 +19,14 @@ registerHooks({
 });
 
 import { createAgentHub } from "../src/agents/hub.js";
-import { getEngineModelCatalog, getEngineModelCatalogSync } from "../src/agents/model-catalog.js";
+import {
+  combineAntigravityModelAndEffort,
+  fetchAgyHubModelConfigsCached,
+  getEngineModelCatalog,
+  getEngineModelCatalogSync,
+  mapAntigravityEnumToSlug,
+  mapAntigravitySlugToEnum,
+} from "../src/agents/model-catalog.js";
 import { spawnAsyncCli } from "../src/agents/providers/cli-runner.js";
 import { AgentStore } from "../src/agents/store.js";
 import { createAuditLogger } from "../src/core/audit.js";
@@ -1116,6 +1123,258 @@ test("Antigravity per-family effort filtering excludes unsupported none/max acro
   state.modelsByEngine.antigravity = { ...agFull, models: [{ id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" }] };
   assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M535"), ["low", "medium", "high", "xhigh"]);
   assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M427"), ["low", "medium", "high"]);
+});
+
+test("Antigravity live Hub catalog populates all available models, skips hanging agy CLI, supports GetUserStatus fallback and unknown future models", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-hub-models-test-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const agDir = path.join(tmpRoot, ".gemini", "antigravity");
+  mkdirSync(agDir, { recursive: true });
+  writeFileSync(path.join(agDir, "antigravity_state.pbtxt"), "last_selected_agent_model: MODEL_PLACEHOLDER_M535\n", "utf8");
+
+  const mockHubPayload = {
+    defaultOverrideModelConfig: { modelOrAlias: { model: "MODEL_PLACEHOLDER_M532" } },
+    clientModelConfigs: [
+      { label: "Gemini 4 Neon (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M532" }, modelId: "gemini-4-neon-high" },
+      { label: "Gemini 4 Neon (XHigh)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M535" }, modelId: "gemini-4-neon-xhigh" },
+      { label: "Gemini 4 Carbon (Medium)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M437" }, modelId: "gemini-4-carbon-medium" },
+      { label: "Gemini 4 Carbon (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M427" }, modelId: "gemini-4-carbon-high" },
+      { label: "Orchestrator (Neon)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M537" }, modelId: "gemini-pro-orchestrator-neon" },
+      { label: "Claude Opus 5.5 (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M402" }, modelId: "claude-opus-5-5-high" },
+      { label: "Claude Sonnet 5.5 (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M405" }, modelId: "claude-sonnet-5-5-high" },
+      { label: "Gemini 5 Nova (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M999" }, modelId: "gemini-5-nova-high" },
+      { label: "Gemini 5 Nova (Low)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M998" }, modelId: "gemini-5-nova-low" },
+      { label: "Disabled Model", modelOrAlias: { model: "MODEL_PLACEHOLDER_M900" }, modelId: "disabled-model", disabled: true },
+    ],
+    groupedModels: {
+      "gemini-4-neon": {
+        displayName: "Gemini 4 Neon",
+        supportedThinkingLevels: [
+          { thinkingSuffix: "low" },
+          { thinkingSuffix: "medium" },
+          { thinkingSuffix: "high" },
+          { thinkingSuffix: "xhigh" },
+        ],
+      },
+      "gemini-4-carbon": {
+        displayName: "Gemini 4 Carbon",
+        supportedThinkingLevels: [{ thinkingSuffix: "low" }, { thinkingSuffix: "medium" }, { thinkingSuffix: "high" }],
+      },
+      "gemini-5-nova": {
+        displayName: "Gemini 5 Nova",
+        supportedThinkingLevels: [{ thinkingSuffix: "low" }, { thinkingSuffix: "high" }],
+      },
+    },
+    clientModelSorts: [
+      {
+        name: "Recommended",
+        groups: [
+          {
+            modelLabels: [
+              "Gemini 4 Neon (High)",
+              "Gemini 4 Neon (XHigh)",
+              "Gemini 4 Carbon (Medium)",
+              "Gemini 4 Carbon (High)",
+              "Orchestrator (Neon)",
+              "Claude Opus 5.5 (High)",
+              "Claude Sonnet 5.5 (High)",
+              "Gemini 5 Nova (High)",
+              "Gemini 5 Nova (Low)",
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  let agyCliInvoked = 0;
+  const rpcCalls = [];
+  const fakeHub = { pid: process.pid, httpPort: 64999, csrfToken: "csrf-hub-test" };
+  const fakeFetch = async (url) => {
+    rpcCalls.push(String(url));
+    if (String(url).endsWith("/GetCascadeModelConfigData")) {
+      return { ok: true, json: async () => mockHubPayload };
+    }
+    return { ok: false, status: 404, json: async () => null };
+  };
+
+  const cat = await getEngineModelCatalog({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", transport: "agentapi", available: true, installed: true, hasAgyCli: true }],
+    findAgyBin: () => path.join(tmpRoot, "hanging-agy"),
+    execFileFn: async () => {
+      agyCliInvoked += 1;
+      throw new Error("should not run hanging agy models when hub already returned models");
+    },
+    hub: fakeHub,
+    fetchImpl: fakeFetch,
+    force: true,
+  });
+
+  assert.equal(agyCliInvoked, 0, "Must skip spawning agy CLI when Antigravity Hub already returned live models");
+  assert.equal(cat.antigravity.modelsIncomplete, false);
+  assert.equal(cat.antigravity.defaultModel, "gemini-4-neon-xhigh");
+  assert.equal(cat.antigravity.defaultEffort, "xhigh");
+  assert.equal(cat.antigravity.models.length, 9, "Must expose all 9 enabled models and exclude disabled entry");
+  assert.ok(!cat.antigravity.models.some((m) => m.id === "disabled-model"));
+  assert.deepEqual(
+    cat.antigravity.models.find((m) => m.id === "gemini-5-nova-high")?.efforts,
+    ["low", "high"]
+  );
+  assert.deepEqual(
+    cat.antigravity.models.find((m) => m.id === "gemini-pro-orchestrator-neon")?.efforts,
+    []
+  );
+
+  // Subsequent sync read immediately gets the full cached hub catalog
+  const syncAfter = getEngineModelCatalogSync({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", transport: "agentapi", available: true, installed: true, hasAgyCli: false }],
+  });
+  assert.equal(syncAfter.antigravity.modelsIncomplete, false);
+  assert.equal(syncAfter.antigravity.models.length, 9);
+
+  // Unknown future model enum <-> slug & effort combining work dynamically via Hub catalog
+  const hubData = await fetchAgyHubModelConfigsCached(tmpRoot, { hub: fakeHub, fetchImpl: fakeFetch });
+  assert.equal(mapAntigravityEnumToSlug("MODEL_PLACEHOLDER_M999", { hubConfigs: hubData }), "gemini-5-nova-high");
+  assert.equal(mapAntigravitySlugToEnum("gemini-5-nova-high", { hubConfigs: hubData }), "MODEL_PLACEHOLDER_M999");
+  assert.equal(
+    combineAntigravityModelAndEffort("gemini-5-nova-high", "low", { hubConfigs: hubData }),
+    "gemini-5-nova-low"
+  );
+
+  // Fallback to GetUserStatus when GetCascadeModelConfigData fails
+  const tmpFallback = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-hub-fallback-"));
+  t.after(() => rmSync(tmpFallback, { recursive: true, force: true }));
+  const fallbackUrls = [];
+  const fallbackCat = await getEngineModelCatalog({
+    homeDir: tmpFallback,
+    probes: [{ engine: "antigravity", transport: "agentapi", available: true, installed: true, hasAgyCli: false }],
+    hub: fakeHub,
+    fetchImpl: async (url) => {
+      fallbackUrls.push(String(url));
+      if (String(url).endsWith("/GetCascadeModelConfigData")) {
+        return { ok: false, status: 501, json: async () => null };
+      }
+      if (String(url).endsWith("/GetUserStatus")) {
+        return { ok: true, json: async () => ({ userStatus: { cascadeModelConfigData: mockHubPayload } }) };
+      }
+      return { ok: false, status: 404, json: async () => null };
+    },
+    force: true,
+  });
+  assert.ok(fallbackUrls.some((u) => u.endsWith("/GetCascadeModelConfigData")));
+  assert.ok(fallbackUrls.some((u) => u.endsWith("/GetUserStatus")));
+  assert.equal(fallbackCat.antigravity.modelsIncomplete, false);
+  assert.equal(fallbackCat.antigravity.models.length, 9);
+
+  // Headless failure cooldown: failed agy CLI does not re-hang on non-forced retries
+  const tmpHeadless = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-headless-cooldown-"));
+  t.after(() => rmSync(tmpHeadless, { recursive: true, force: true }));
+  let failCalls = 0;
+  const badAgy = path.join(tmpHeadless, "bad-agy");
+  await getEngineModelCatalog({
+    homeDir: tmpHeadless,
+    probes: [{ engine: "antigravity", hasAgyCli: true }],
+    findAgyBin: () => badAgy,
+    execFileFn: async () => {
+      failCalls += 1;
+      throw new Error("ETIMEDOUT");
+    },
+    force: false,
+  });
+  await getEngineModelCatalog({
+    homeDir: tmpHeadless,
+    probes: [{ engine: "antigravity", hasAgyCli: true }],
+    findAgyBin: () => badAgy,
+    execFileFn: async () => {
+      failCalls += 1;
+      throw new Error("ETIMEDOUT");
+    },
+    force: false,
+  });
+  assert.equal(failCalls, 1, "Failed agy models call must obey failure cooldown when force=false");
+  await getEngineModelCatalog({
+    homeDir: tmpHeadless,
+    probes: [{ engine: "antigravity", hasAgyCli: true }],
+    findAgyBin: () => badAgy,
+    execFileFn: async () => {
+      failCalls += 1;
+      throw new Error("ETIMEDOUT");
+    },
+    force: true,
+  });
+  assert.equal(failCalls, 2, "Manual refresh (force=true) must bypass failure cooldown");
+
+  // Frontend create-model dropdown renders all distinct families from Hub catalog
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
+  const comboMatch = appSrc.match(/function renderComboListMarkup\(kind\)[\s\S]*?if \(kind === "create-effort"\)/);
+  assert.ok(modelMatch && comboMatch);
+  const zhCopy = getUiCopy("zh");
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const uiState = {
+    comboQuery: "",
+    modelByEngine: {},
+    effortByEngine: {},
+    modelsByEngine: { antigravity: cat.antigravity },
+    activeDetail: null,
+    createEngine: "antigravity",
+    createModel: "",
+  };
+  const combinedCode = `
+    ${modelMatch[0].replace(/function getEngineQuickCapabilities$/, "")}
+    ${comboMatch[0].replace(/if \(kind === "create-effort"\)$/, "return ''; }")}
+  `;
+  const loadModelUi = new Function(
+    "state",
+    "UI_COPY",
+    "ICONS",
+    "wbCopy",
+    "esc",
+    "writeJsonStorage",
+    "MODEL_PREFS_KEY",
+    "EFFORT_PREFS_KEY",
+    "getSavedModelPref",
+    "getSavedEffortPref",
+    "getEngineFilterItems",
+    "isAllEnginesSelected",
+    "isAllProjectsSelected",
+    "shortPath",
+    "getCreateProjectOptions",
+    `${combinedCode}; return { renderComboListMarkup };`
+  );
+  const mUi = loadModelUi(
+    uiState,
+    zhCopy,
+    { check: "V" },
+    () => zhCopy.workbench || {},
+    esc,
+    () => {},
+    "m",
+    "e",
+    () => "",
+    () => "",
+    () => [],
+    () => true,
+    () => true,
+    (p) => p,
+    () => []
+  );
+  const createHtml = mUi.renderComboListMarkup("create-model");
+  assert.match(createHtml, /Gemini 4 Neon/);
+  assert.match(createHtml, /Gemini 4 Carbon/);
+  assert.match(createHtml, /Orchestrator \(Neon\)/);
+  assert.match(createHtml, /Claude Opus 5\.5/);
+  assert.match(createHtml, /Claude Sonnet 5\.5/);
+  assert.match(createHtml, /Gemini 5 Nova/);
+  assert.doesNotMatch(createHtml, /Disabled Model/);
 });
 
 test("UI contract: composer-model popover right-aligns and clamps within detail-pane across 3/2/1-pane, narrow, and mobile layouts; sync-gitee forces tag updates", () => {

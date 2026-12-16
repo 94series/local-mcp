@@ -496,14 +496,20 @@ export function mapAntigravityEnumToSlug(enumId, { hubConfigs = null, agyModels 
   const clean = String(enumId || "").trim();
   if (!clean) return "";
   const upper = clean.toUpperCase();
+  const hubSlug = hubConfigs?.enumToSlug?.get(clean) || hubConfigs?.enumToSlug?.get(upper) || "";
+  if (hubSlug) return hubSlug;
   const staticEntry = ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[upper];
   if (staticEntry?.id) return staticEntry.id;
   const hubLabel = hubConfigs?.enumToLabel?.get(clean) || hubConfigs?.enumToLabel?.get(upper) || "";
-  if (hubLabel && Array.isArray(agyModels) && agyModels.length > 0) {
-    const matched = agyModels.find((m) => String(m?.label || "").trim().toLowerCase() === hubLabel.toLowerCase());
-    if (matched?.id) return String(matched.id).trim();
-  }
   if (hubLabel) {
+    const hubMatch = Array.isArray(hubConfigs?.models)
+      ? hubConfigs.models.find((m) => String(m?.label || "").trim().toLowerCase() === hubLabel.toLowerCase())
+      : null;
+    if (hubMatch?.id && !/^MODEL_[A-Z0-9_]+$/i.test(hubMatch.id)) return String(hubMatch.id).trim();
+    if (Array.isArray(agyModels) && agyModels.length > 0) {
+      const matched = agyModels.find((m) => String(m?.label || "").trim().toLowerCase() === hubLabel.toLowerCase());
+      if (matched?.id) return String(matched.id).trim();
+    }
     const byLabelEnum = ANTIGRAVITY_LABEL_TO_PLACEHOLDER_MAP[hubLabel.toLowerCase()];
     if (byLabelEnum && ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[byLabelEnum]?.id) {
       return ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[byLabelEnum].id;
@@ -519,6 +525,8 @@ export function mapAntigravitySlugToEnum(modelInput, { hubConfigs = null, agyMod
   const low = clean.toLowerCase();
   if (ANTIGRAVITY_SHORT_ALIASES.has(low)) return "";
   const normalizedSlug = low.replace(/-tiered-/g, "-");
+  const hubEnum = hubConfigs?.slugToEnum?.get(normalizedSlug) || hubConfigs?.slugToEnum?.get(low) || "";
+  if (hubEnum) return hubEnum;
   if (ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[normalizedSlug]) {
     return ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[normalizedSlug];
   }
@@ -527,8 +535,12 @@ export function mapAntigravitySlugToEnum(modelInput, { hubConfigs = null, agyMod
   }
   if (hubConfigs?.enumToLabel instanceof Map && hubConfigs.enumToLabel.size > 0) {
     let targetLabel = "";
-    if (Array.isArray(agyModels) && agyModels.length > 0) {
-      const matched = agyModels.find(
+    const candidateModels = [
+      ...(Array.isArray(hubConfigs?.models) ? hubConfigs.models : []),
+      ...(Array.isArray(agyModels) ? agyModels : []),
+    ];
+    if (candidateModels.length > 0) {
+      const matched = candidateModels.find(
         (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === normalizedSlug
       );
       if (matched?.label) targetLabel = String(matched.label).trim().toLowerCase();
@@ -557,6 +569,16 @@ export function combineAntigravityModelAndEffort(modelInput, effort, { hubConfig
     const byLabelEnum = ANTIGRAVITY_LABEL_TO_PLACEHOLDER_MAP[raw.toLowerCase()];
     if (byLabelEnum && ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[byLabelEnum]?.id) {
       slug = ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[byLabelEnum].id;
+    } else if (hubConfigs?.enumToLabel instanceof Map) {
+      let matchedEnum = "";
+      for (const [enumKey, labelVal] of hubConfigs.enumToLabel.entries()) {
+        if (String(labelVal || "").trim().toLowerCase() === raw.toLowerCase()) {
+          matchedEnum = enumKey;
+          break;
+        }
+      }
+      const mappedFromHub = matchedEnum ? mapAntigravityEnumToSlug(matchedEnum, { hubConfigs, agyModels }) : "";
+      slug = mappedFromHub || raw.replace(/-tiered-/gi, "-");
     } else {
       slug = raw.replace(/-tiered-/gi, "-");
     }
@@ -568,14 +590,30 @@ export function combineAntigravityModelAndEffort(modelInput, effort, { hubConfig
   const { family, tier } = splitAntigravityModelFamily(lowSlug);
   if (!family) return slug;
   const candidate = `${family}-${mappedEffort}`;
+  if (hubConfigs?.slugToEnum?.has(candidate)) {
+    const matchedHub = Array.isArray(hubConfigs?.models)
+      ? hubConfigs.models.find(
+          (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === candidate
+        )
+      : null;
+    return matchedHub?.id ? String(matchedHub.id).trim() : candidate;
+  }
   if (ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[candidate]) {
     return candidate;
   }
-  if (Array.isArray(agyModels) && agyModels.length > 0) {
-    const matched = agyModels.find(
+  const candidateModels = [
+    ...(Array.isArray(hubConfigs?.models) ? hubConfigs.models : []),
+    ...(Array.isArray(agyModels) ? agyModels : []),
+  ];
+  if (candidateModels.length > 0) {
+    const matched = candidateModels.find(
       (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === candidate
     );
     if (matched?.id) return String(matched.id).trim();
+  }
+  const hubKnownEfforts = hubConfigs?.familyEfforts?.get(family);
+  if (Array.isArray(hubKnownEfforts)) {
+    return hubKnownEfforts.includes(mappedEffort) ? candidate : slug;
   }
   const knownEfforts = ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.get(family);
   if (knownEfforts) {
@@ -594,6 +632,11 @@ export function readAntigravityPbtxtModelEnum(homeDir = os.homedir()) {
 }
 
 export function getCachedAgyModelsForHome(homeDir = os.homedir(), agyBin = "") {
+  const effectiveHome = String(homeDir || os.homedir());
+  const hubModels = agyHubConfigsCache.get(effectiveHome)?.data?.models;
+  if (Array.isArray(hubModels) && hubModels.length > 0) {
+    return hubModels;
+  }
   if (agyBin && agyModelsCache.has(agyBin)) {
     return agyModelsCache.get(agyBin)?.models || [];
   }
@@ -688,8 +731,13 @@ export function resolveAntigravityModelAndEffort({
   const finalEffort = requestedEffort || extractTierEffortFromModel(slugModel || enumModel);
   const staticEntry = enumModel ? ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[enumModel] : null;
   const label =
-    staticEntry?.label ||
     (enumModel ? effectiveHubConfigs?.enumToLabel?.get(enumModel) : "") ||
+    staticEntry?.label ||
+    (Array.isArray(effectiveHubConfigs?.models)
+      ? effectiveHubConfigs.models.find(
+          (m) => String(m?.id || "").toLowerCase() === String(slugModel || "").toLowerCase()
+        )?.label
+      : "") ||
     effectiveAgyModels.find((m) => String(m?.id || "").toLowerCase() === String(slugModel || "").toLowerCase())?.label ||
     slugModel ||
     enumModel;
@@ -704,7 +752,7 @@ export function resolveAntigravityModelAndEffort({
   };
 }
 
-function sortAntigravityModels(models) {
+function sortAntigravityModels(models, familyEffortsMap = null) {
   if (!Array.isArray(models) || models.length === 0) return models || [];
   const familyOrder = new Map();
   const familyTiers = new Map();
@@ -721,13 +769,17 @@ function sortAntigravityModels(models) {
       const { family, tier } = splitAntigravityModelFamily(m.id);
       const tierRank = TIER_RANK_DESC.has(tier) ? TIER_RANK_DESC.get(tier) : 99;
       const tiersSet = familyTiers.get(family);
-      const modelEfforts = tiersSet
-        ? ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => tiersSet.has(t))
-        : ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.has(family)
-        ? [...ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.get(family)]
-        : Array.isArray(m.efforts)
-        ? [...m.efforts]
-        : [];
+      const groupedEfforts = familyEffortsMap instanceof Map ? familyEffortsMap.get(family) : null;
+      const modelEfforts =
+        Array.isArray(groupedEfforts) && groupedEfforts.length > 0
+          ? [...groupedEfforts]
+          : tiersSet
+          ? ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => tiersSet.has(t))
+          : ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.has(family)
+          ? [...ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.get(family)]
+          : Array.isArray(m.efforts)
+          ? [...m.efforts]
+          : [];
       const enriched = { ...m, efforts: modelEfforts };
       return { m: enriched, idx, famRank: familyOrder.get(family), tierRank };
     })
@@ -764,6 +816,114 @@ function findActiveHubForCatalog(homeDir) {
   return null;
 }
 
+export function parseAntigravityHubCatalogPayload(raw) {
+  const cfgRoot = Array.isArray(raw?.clientModelConfigs)
+    ? raw
+    : Array.isArray(raw?.userStatus?.cascadeModelConfigData?.clientModelConfigs)
+    ? raw.userStatus.cascadeModelConfigData
+    : Array.isArray(raw?.cascadeModelConfigData?.clientModelConfigs)
+    ? raw.cascadeModelConfigData
+    : null;
+  if (!cfgRoot || !Array.isArray(cfgRoot.clientModelConfigs)) return null;
+
+  const familyEfforts = new Map();
+  if (cfgRoot.groupedModels && typeof cfgRoot.groupedModels === "object") {
+    for (const [rawFamily, group] of Object.entries(cfgRoot.groupedModels)) {
+      const fam = String(rawFamily || "").trim().toLowerCase().replace(/-tiered-/g, "-");
+      if (!fam) continue;
+      const levels = Array.isArray(group?.supportedThinkingLevels) ? group.supportedThinkingLevels : [];
+      const effSet = new Set();
+      for (const lv of levels) {
+        const mapped = mapEffortForAgy(lv?.thinkingSuffix || lv?.thinkingDisplayName || "");
+        if (mapped) effSet.add(mapped);
+      }
+      if (effSet.size > 0) {
+        familyEfforts.set(
+          fam,
+          ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => effSet.has(t))
+        );
+      }
+    }
+  }
+
+  const sortRankByLabel = new Map();
+  if (Array.isArray(cfgRoot.clientModelSorts)) {
+    let rank = 0;
+    for (const sortSpec of cfgRoot.clientModelSorts) {
+      const groups = Array.isArray(sortSpec?.groups) ? sortSpec.groups : [];
+      for (const grp of groups) {
+        const labels = Array.isArray(grp?.modelLabels) ? grp.modelLabels : [];
+        for (const lbl of labels) {
+          const key = String(lbl || "").trim().toLowerCase();
+          if (key && !sortRankByLabel.has(key)) {
+            sortRankByLabel.set(key, rank++);
+          }
+        }
+      }
+    }
+  }
+
+  const enumToLabel = new Map();
+  const enumToSlug = new Map();
+  const slugToEnum = new Map();
+  const collected = [];
+
+  for (let idx = 0; idx < cfgRoot.clientModelConfigs.length; idx++) {
+    const cfg = cfgRoot.clientModelConfigs[idx];
+    if (!cfg || typeof cfg !== "object") continue;
+    if (cfg.disabled === true) continue;
+    const enumId = String(cfg?.modelOrAlias?.model || "").trim();
+    const label = String(cfg?.label || "").trim();
+    const rawModelId = String(cfg?.modelId || "").trim();
+    if (enumId && label) {
+      enumToLabel.set(enumId, label);
+    }
+    const upperEnum = enumId.toUpperCase();
+    let slug = rawModelId;
+    if (!slug && upperEnum && ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[upperEnum]?.id) {
+      slug = ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[upperEnum].id;
+    }
+    if (!slug && label) {
+      const byLabelEnum = ANTIGRAVITY_LABEL_TO_PLACEHOLDER_MAP[label.toLowerCase()];
+      if (byLabelEnum && ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[byLabelEnum]?.id) {
+        slug = ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[byLabelEnum].id;
+      }
+    }
+    if (!slug) slug = enumId;
+    if (enumId && slug && !/^MODEL_[A-Z0-9_]+$/i.test(slug)) {
+      enumToSlug.set(enumId, slug);
+      enumToSlug.set(upperEnum, slug);
+      const normSlug = slug.toLowerCase().replace(/-tiered-/g, "-");
+      if (!slugToEnum.has(normSlug)) {
+        slugToEnum.set(normSlug, upperEnum);
+      }
+    }
+    if (slug) {
+      const { family } = splitAntigravityModelFamily(slug);
+      const famEff = familyEfforts.get(family);
+      const labelKey = label.toLowerCase();
+      const sortRank = labelKey && sortRankByLabel.has(labelKey) ? sortRankByLabel.get(labelKey) : 100_000 + idx;
+      collected.push({
+        id: slug,
+        label: label || slug,
+        ...(Array.isArray(famEff) ? { efforts: famEff } : {}),
+        _sortRank: sortRank,
+        _idx: idx,
+      });
+    }
+  }
+
+  collected.sort((a, b) => a._sortRank - b._sortRank || a._idx - b._idx);
+  const models = [];
+  const seen = new Set();
+  for (const item of collected) {
+    addUniqueModel(models, seen, item);
+  }
+
+  const defaultModelEnum = String(cfgRoot?.defaultOverrideModelConfig?.modelOrAlias?.model || "").trim();
+  return { enumToLabel, enumToSlug, slugToEnum, familyEfforts, models, defaultModelEnum };
+}
+
 export async function fetchAgyHubModelConfigsCached(
   homeDir,
   { force = false, timeoutMs = 1500, hub: hubOverride = null, fetchImpl = null } = {}
@@ -779,9 +939,9 @@ export async function fetchAgyHubModelConfigsCached(
   if (!hub || !runFetch) {
     return cached?.data || null;
   }
-  try {
+  const postHubRpc = async (method, payload) => {
     const res = await runFetch(
-      `http://127.0.0.1:${hub.httpPort}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`,
+      `http://127.0.0.1:${hub.httpPort}/exa.language_server_pb.LanguageServerService/${method}`,
       {
         method: "POST",
         signal: AbortSignal.timeout(timeoutMs),
@@ -791,20 +951,24 @@ export async function fetchAgyHubModelConfigsCached(
           "x-codeium-csrf-token": hub.csrfToken,
           "connect-protocol-version": "1",
         },
-        body: "{}",
+        body: JSON.stringify(payload),
       }
     );
-    if (!res.ok) return cached?.data || null;
+    if (!res.ok) return null;
     const raw = await res.json().catch(() => null);
-    if (!raw || !Array.isArray(raw.clientModelConfigs)) return cached?.data || null;
-    const enumToLabel = new Map();
-    for (const cfg of raw.clientModelConfigs) {
-      const enumId = String(cfg?.modelOrAlias?.model || "").trim();
-      const label = String(cfg?.label || "").trim();
-      if (enumId && label) enumToLabel.set(enumId, label);
+    return parseAntigravityHubCatalogPayload(raw);
+  };
+  try {
+    let data = await postHubRpc("GetCascadeModelConfigData", {});
+    if (!data || data.models.length === 0) {
+      const fallback = await postHubRpc("GetUserStatus", {
+        metadata: { ideName: "antigravity", extensionName: "antigravity", locale: "en" },
+      }).catch(() => null);
+      if (fallback && (fallback.models.length > 0 || !data)) {
+        data = fallback;
+      }
     }
-    const defaultModelEnum = String(raw?.defaultOverrideModelConfig?.modelOrAlias?.model || "").trim();
-    const data = { enumToLabel, defaultModelEnum };
+    if (!data) return cached?.data || null;
     agyHubConfigsCache.set(cacheKey, { at: now, data });
     return data;
   } catch {
@@ -830,12 +994,17 @@ function parseAgyModelsText(raw) {
   return models;
 }
 
+const AGY_MODELS_FAILURE_COOLDOWN_MS = 30_000;
+
 async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000, execFileFn = execFileAsync } = {}) {
   if (!agyBin) return [];
   const now = Date.now();
   const cached = agyModelsCache.get(agyBin);
-  if (!force && cached && now - cached.at < 120_000) {
-    return cached.models;
+  if (!force && cached) {
+    const ttl = cached.failed ? AGY_MODELS_FAILURE_COOLDOWN_MS : 120_000;
+    if (now - cached.at < ttl) {
+      return cached.models;
+    }
   }
   try {
     const { stdout } = await execFileFn(agyBin, ["models"], {
@@ -845,20 +1014,38 @@ async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000, e
     });
     const parsed = parseAgyModelsText(stdout);
     if (parsed.length > 0) {
-      agyModelsCache.set(agyBin, { at: now, models: parsed });
+      agyModelsCache.set(agyBin, { at: now, models: parsed, failed: false });
       return parsed;
     }
   } catch {}
-  return cached?.models || [];
+  if (cached?.models?.length > 0) {
+    return cached.models;
+  }
+  agyModelsCache.set(agyBin, { at: now, models: [], failed: true });
+  return [];
 }
 
 function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfigs = null, env = process.env) {
   const models = [];
   const seen = new Set();
-  for (const m of agyCliModels) {
+  const seenNorm = new Set();
+  const pushAgModel = (m) => {
+    const id = String(m?.id || "").trim();
+    if (!id) return;
+    const norm = id.toLowerCase().replace(/-tiered-/g, "-");
+    if (seenNorm.has(norm)) return;
+    seenNorm.add(norm);
     addUniqueModel(models, seen, m);
+  };
+  const hubModels = Array.isArray(hubConfigs?.models) ? hubConfigs.models : [];
+  for (const m of hubModels) {
+    pushAgModel(m);
   }
-  const sortedModels = sortAntigravityModels(models);
+  for (const m of agyCliModels) {
+    pushAgModel(m);
+  }
+  const sortedModels = sortAntigravityModels(models, hubConfigs?.familyEfforts || null);
+  const hasLiveModelList = hubModels.length > 0 || agyCliModels.length > 0;
 
   const resolvedDefault = resolveAntigravityModelAndEffort({
     homeDir,
@@ -930,7 +1117,7 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfig
     efforts: catalogEfforts,
     supportsEffort,
     effortType: supportsEffort ? "effort" : "none",
-    modelsIncomplete: agyCliModels.length === 0,
+    modelsIncomplete: !hasLiveModelList,
   };
 }
 
@@ -1627,6 +1814,8 @@ export async function getEngineModelCatalog({
   force = false,
   findAgyBin = null,
   execFileFn = execFileAsync,
+  hub = null,
+  fetchImpl = null,
 } = {}) {
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
@@ -1635,11 +1824,15 @@ export async function getEngineModelCatalog({
     agyBin = resolveLocalAgyBin(homeDir, agyProbe);
   }
 
-  const tasks = [fetchAgyHubModelConfigsCached(homeDir, { force })];
-  if (agyBin) {
-    tasks.push(fetchAgyModelsCached(agyBin, { force, execFileFn }));
+  const hubConfigs = await fetchAgyHubModelConfigsCached(homeDir, {
+    force,
+    ...(hub ? { hub } : {}),
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
+  const hasHubModels = Array.isArray(hubConfigs?.models) && hubConfigs.models.length > 0;
+  if (agyBin && !hasHubModels) {
+    await fetchAgyModelsCached(agyBin, { force, execFileFn });
   }
-  await Promise.all(tasks);
 
   return getEngineModelCatalogSync({ homeDir, env, probes, acpManager, agyBin });
 }

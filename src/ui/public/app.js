@@ -6241,6 +6241,7 @@ function syncCreateModelSelection(engine, { resetFromSaved = true } = {}) {
 }
 
 async function refreshModelsCatalog({ refresh = false } = {}) {
+  if (state.modelsLoading && !refresh) return;
   state.modelsLoading = true;
   if (state.showCreateModal && state.openCombo === "create-model") {
     const listEl = document.getElementById("combo-list-region");
@@ -11308,8 +11309,8 @@ function renderComboListMarkup(kind) {
       defaultSub && defaultSub !== baseDefaultLabel ? `${baseDefaultLabel} · ${defaultSub}` : baseDefaultLabel;
     const defaultTag = UI_COPY.session.quotaDefaultTag || "默认";
     const rawQuery = String(state.comboQuery || "").trim();
-    const stripAgTierId = (rawId) => String(rawId || "").trim().replace(/-tiered-/gi, "-").replace(/-(xhigh|high|medium|low)$/i, "");
-    const stripAgTierLabel = (rawLbl) => String(rawLbl || "").trim().replace(/\s*\((xhigh|high|medium|low)\)\s*$/i, "").trim();
+    const stripAgTierId = (rawId) => String(rawId || "").trim().replace(/-tiered-/gi, "-").replace(/-(max|xhigh|high|medium|low|none)$/i, "");
+    const stripAgTierLabel = (rawLbl) => String(rawLbl || "").trim().replace(/\s*\((max|xhigh|high|medium|low|none)\)\s*$/i, "").trim();
     const curValFamilyLow = engine === "antigravity" && curVal ? stripAgTierId(normalizeModelIdForCatalog(engine, curVal)).toLowerCase() : "";
     const defaultFamilyLow = engine === "antigravity" && normalizedDefaultId ? stripAgTierId(normalizedDefaultId).toLowerCase() : "";
 
@@ -19531,8 +19532,15 @@ document.addEventListener("click", async (e) => {
   if (action === "contacts-start-engine") {
     const eng = String(actionEl.dataset.engine || "").trim();
     state.createEngine = eng || state.createEngine || "auto";
+    syncCreateModelSelection(state.createEngine, { resetFromSaved: true });
+    state.openCombo = "";
+    state.comboQuery = "";
     state.showCreateModal = true;
     render();
+    const cat = resolveEngineCatalog(state.createEngine);
+    if (!cat || !Array.isArray(cat.models) || cat.models.length === 0 || cat.modelsIncomplete) {
+      void refreshModelsCatalog({ refresh: false });
+    }
     return;
   }
 
@@ -20443,10 +20451,19 @@ document.addEventListener("click", async (e) => {
       const cat = resolveEngineCatalog(state.activeDetail.engine);
       if (
         state.activeDetail.engine === "antigravity" &&
-        !state.modelsAutoRefreshed &&
+        !state.modelsLoading &&
         (!cat?.models || cat.models.length === 0 || Boolean(cat.modelsIncomplete))
       ) {
         state.modelsAutoRefreshed = true;
+        void refreshModelsCatalog({ refresh: false });
+      }
+    }
+    if (combo === "create-model" && state.createEngine) {
+      const cat = resolveEngineCatalog(state.createEngine);
+      if (
+        !state.modelsLoading &&
+        (!cat?.models || cat.models.length === 0 || Boolean(cat.modelsIncomplete))
+      ) {
         void refreshModelsCatalog({ refresh: false });
       }
     }
