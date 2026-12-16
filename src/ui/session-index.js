@@ -520,6 +520,25 @@ function matchesSearchQuery(s, qLower) {
   );
 }
 
+function normalizePinnedIndexMap(rawPinned) {
+  const out = new Map();
+  if (!rawPinned) return out;
+  const entries = rawPinned instanceof Map ? rawPinned.entries() : Object.entries(rawPinned);
+  for (const [id, val] of entries) {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) continue;
+    if (val && typeof val === "object") {
+      const pinnedAt = Number(val.pinnedAt ?? val.ts ?? 0) || 0;
+      const scope = String(val.scope ?? val.pinScope ?? "global").trim().toLowerCase() === "project" ? "project" : "global";
+      if (pinnedAt > 0) out.set(cleanId, { pinnedAt, scope });
+    } else {
+      const pinnedAt = Number(val) || 0;
+      if (pinnedAt > 0) out.set(cleanId, { pinnedAt, scope: "global" });
+    }
+  }
+  return out;
+}
+
 export function paginateSessionsIndex(
   allSessions,
   projects = [],
@@ -537,6 +556,7 @@ export function paginateSessionsIndex(
     recentDays = 7,
     ungroupedLimit = 20,
     nowMs = Date.now(),
+    pinnedSessions = null,
   } = {}
 ) {
   const annotated = annotateSessionsWithProjects(allSessions, projects);
@@ -649,21 +669,56 @@ export function paginateSessionsIndex(
   let hasMore = false;
   const loadedByGroup = new Map();
 
+  const pinnedMap = normalizePinnedIndexMap(pinnedSessions);
+  const sortWithPinnedElevation = (list, { includeProjectScope = false } = {}) => {
+    if (pinnedMap.size === 0 || list.length <= 1) return list;
+    const rankOf = (s) => {
+      const meta = pinnedMap.get(s?.id);
+      if (!meta) return 0;
+      if (meta.scope === "global") return 2;
+      return includeProjectScope ? 1 : 0;
+    };
+    if (!list.some((s) => rankOf(s) > 0)) return list;
+    return [...list].sort((a, b) => {
+      const ra = rankOf(a);
+      const rb = rankOf(b);
+      if (ra !== rb) return rb - ra;
+      if (ra > 0 && rb > 0) {
+        const diff = (pinnedMap.get(b.id)?.pinnedAt || 0) - (pinnedMap.get(a.id)?.pinnedAt || 0);
+        if (diff !== 0) return diff;
+      }
+      return 0;
+    });
+  };
+
   if (cleanView === "projects" && projList.length === 0 && !qLower) {
     // Windowed project-partitioned loading:
-    // - Named projects: all active/running + up to `perProject` (5) sessions within `recentDays` (7d)
-    // - Ungrouped sessions: default `ungroupedLimit` (20) most recent
+    // - Named projects: all pinned (global + project) + all active/running + up to `perProject` (5) sessions within `recentDays` (7d)
+    // - Ungrouped sessions: all pinned + default `ungroupedLimit` (20) most recent
     const maxPerProj = Math.max(1, Number(perProject) || 5);
     const maxUngrouped = Math.max(1, Number(ungroupedLimit) || 20);
 
     for (const g of sortedGroups) {
       let picked = [];
+      const pickedIds = new Set();
       if (g.isUngrouped) {
-        picked = g.items.slice(0, maxUngrouped);
-      } else {
-        const pickedIds = new Set();
         for (const s of g.items) {
-          if (s.status === "running" || s.status === "waiting") {
+          if (pinnedMap.has(s.id)) {
+            picked.push(s);
+            pickedIds.add(s.id);
+          }
+        }
+        let regularTaken = 0;
+        for (const s of g.items) {
+          if (pickedIds.has(s.id)) continue;
+          if (regularTaken >= maxUngrouped) break;
+          picked.push(s);
+          pickedIds.add(s.id);
+          regularTaken += 1;
+        }
+      } else {
+        for (const s of g.items) {
+          if (pinnedMap.has(s.id) || s.status === "running" || s.status === "waiting") {
             picked.push(s);
             pickedIds.add(s.id);
           }
@@ -685,8 +740,11 @@ export function paginateSessionsIndex(
     }
   } else if (cleanView === "recent" || cleanView === "projects") {
     const pageLimit = Math.max(1, Number(limit) || (qLower ? 60 : 20));
-    selected = matching.slice(safeOffset, safeOffset + pageLimit);
-    hasMore = safeOffset + selected.length < matching.length;
+    const orderedMatching = qLower
+      ? matching
+      : sortWithPinnedElevation(matching, { includeProjectScope: projList.length > 0 });
+    selected = orderedMatching.slice(safeOffset, safeOffset + pageLimit);
+    hasMore = safeOffset + selected.length < orderedMatching.length;
     for (const s of selected) {
       const k = s.projectKey || "__ungrouped__";
       loadedByGroup.set(k, (loadedByGroup.get(k) || 0) + 1);
@@ -694,8 +752,11 @@ export function paginateSessionsIndex(
   } else {
     // Legacy compatibility mode (no pagination params passed by API/tests)
     const effectiveLimit = Number(limit) > 0 ? Number(limit) : 0;
-    selected = effectiveLimit > 0 ? matching.slice(safeOffset, safeOffset + effectiveLimit) : matching;
-    hasMore = effectiveLimit > 0 && safeOffset + selected.length < matching.length;
+    const orderedMatching = qLower
+      ? matching
+      : sortWithPinnedElevation(matching, { includeProjectScope: projList.length > 0 });
+    selected = effectiveLimit > 0 ? orderedMatching.slice(safeOffset, safeOffset + effectiveLimit) : orderedMatching;
+    hasMore = effectiveLimit > 0 && safeOffset + selected.length < orderedMatching.length;
     for (const s of selected) {
       const k = s.projectKey || "__ungrouped__";
       loadedByGroup.set(k, (loadedByGroup.get(k) || 0) + 1);

@@ -76,17 +76,42 @@ export function createSessionController({
   }
 
   const sessionPrefsPath = resolvedDbPath ? path.join(path.dirname(resolvedDbPath), "session-prefs.json") : "";
+  // Map<sessionId, { pinnedAt: number, scope: "global" | "project" }>
   const pinnedSessions = new Map();
   const archivedSessions = new Map();
   let runningSendModePref = normalizeRunningSendMode(config?.state?.runningSendMode || "steer");
+
+  function normalizePinScope(rawScope, { defaultScope = "" } = {}) {
+    const clean = String(rawScope ?? "").trim().toLowerCase();
+    if (clean === "project") return "project";
+    if (clean === "global") return "global";
+    if (clean === "none" || clean === "off" || clean === "unpin" || clean === "false") return "";
+    return defaultScope;
+  }
+
   if (sessionPrefsPath && existsSync(sessionPrefsPath)) {
     try {
       const parsed = JSON.parse(readFileSync(sessionPrefsPath, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rawPinnedScopes =
+          parsed.pinnedScopes && typeof parsed.pinnedScopes === "object" && !Array.isArray(parsed.pinnedScopes)
+            ? parsed.pinnedScopes
+            : {};
         if (parsed.pinned && typeof parsed.pinned === "object") {
           for (const [k, v] of Object.entries(parsed.pinned)) {
-            const ts = Number(v) || 0;
-            if (k && ts > 0) pinnedSessions.set(k, ts);
+            if (!k) continue;
+            let ts = 0;
+            let scope = "";
+            if (v && typeof v === "object") {
+              ts = Number(v.pinnedAt ?? v.ts ?? 0) || 0;
+              scope = normalizePinScope(v.scope ?? v.pinScope, { defaultScope: "" });
+            } else {
+              ts = Number(v) || 0;
+            }
+            if (!scope) {
+              scope = normalizePinScope(rawPinnedScopes[k], { defaultScope: "global" });
+            }
+            if (ts > 0) pinnedSessions.set(k, { pinnedAt: ts, scope });
           }
         }
         if (parsed.archived && typeof parsed.archived === "object") {
@@ -120,8 +145,16 @@ export function createSessionController({
     if (!sessionPrefsPath) return;
     try {
       mkdirSync(path.dirname(sessionPrefsPath), { recursive: true });
+      const pinnedTimestamps = {};
+      const pinnedScopesObj = {};
+      for (const [k, entry] of pinnedSessions.entries()) {
+        if (!k || !entry || !(entry.pinnedAt > 0)) continue;
+        pinnedTimestamps[k] = entry.pinnedAt;
+        pinnedScopesObj[k] = entry.scope === "project" ? "project" : "global";
+      }
       const obj = {
-        pinned: Object.fromEntries(pinnedSessions.entries()),
+        pinned: pinnedTimestamps,
+        pinnedScopes: pinnedScopesObj,
         archived: Object.fromEntries(archivedSessions.entries()),
         runningSendMode: runningSendModePref,
       };
@@ -156,7 +189,9 @@ export function createSessionController({
   function applyCustomTitle(session) {
     if (!session || !session.id) return session;
     const custom = customTitles.get(session.id);
-    const pinnedAt = pinnedSessions.get(session.id) || 0;
+    const pinnedEntry = pinnedSessions.get(session.id) || null;
+    const pinnedAt = pinnedEntry?.pinnedAt || 0;
+    const pinScope = pinnedAt > 0 ? (pinnedEntry.scope === "project" ? "project" : "global") : "";
     const archivedAt = archivedSessions.get(session.id) || 0;
     if (!custom && !pinnedAt && !archivedAt) return session;
     const next = { ...session };
@@ -168,6 +203,7 @@ export function createSessionController({
     if (pinnedAt > 0) {
       next.pinned = true;
       next.pinnedAt = pinnedAt;
+      next.pinScope = pinScope;
     }
     if (archivedAt > 0) {
       next.archived = true;
@@ -201,23 +237,65 @@ export function createSessionController({
     };
   }
 
-  function setSessionPinned(id, rawPinned) {
+  function setSessionPinned(id, rawPinned, rawScope = "") {
     const cleanId = String(id || "").trim();
     if (!cleanId) throw new Error("Missing session id");
-    const nextPinned = Boolean(rawPinned);
+    let nextPinned = false;
+    let nextScope = "";
+    if (rawPinned && typeof rawPinned === "object") {
+      const scopeHint = normalizePinScope(rawPinned.scope ?? rawPinned.pinScope ?? rawScope, { defaultScope: "" });
+      const hasPinnedBool = Object.prototype.hasOwnProperty.call(rawPinned, "pinned");
+      nextPinned = hasPinnedBool ? Boolean(rawPinned.pinned) : Boolean(scopeHint);
+      if (nextPinned) nextScope = scopeHint || "global";
+    } else if (typeof rawPinned === "string") {
+      const normalized = normalizePinScope(rawPinned, { defaultScope: "" });
+      if (normalized) {
+        nextPinned = true;
+        nextScope = normalized;
+      } else {
+        const lower = rawPinned.trim().toLowerCase();
+        nextPinned = lower === "true" || lower === "1";
+        if (nextPinned) nextScope = normalizePinScope(rawScope, { defaultScope: "global" }) || "global";
+      }
+    } else {
+      nextPinned = Boolean(rawPinned);
+      if (nextPinned) {
+        const parsedScope = normalizePinScope(rawScope, { defaultScope: "" });
+        if (rawScope && !parsedScope) {
+          // Explicit "none"/"off" passed as scope overrides to unpin
+          nextPinned = false;
+          nextScope = "";
+        } else {
+          nextScope = parsedScope || "global";
+        }
+      }
+    }
+
     if (nextPinned) {
-      pinnedSessions.set(cleanId, Date.now());
+      const nowTs = Date.now();
+      pinnedSessions.set(cleanId, { pinnedAt: nowTs, scope: nextScope });
       archivedSessions.delete(cleanId);
     } else {
       pinnedSessions.delete(cleanId);
+      nextScope = "";
     }
+    const savedEntry = pinnedSessions.get(cleanId) || null;
+    const pinnedAt = savedEntry?.pinnedAt || 0;
+    const pinScope = savedEntry ? (savedEntry.scope === "project" ? "project" : "global") : "";
     persistSessionPrefs();
-    events.emit("change", { kind: "session-pinned", id: cleanId, pinned: nextPinned });
+    events.emit("change", {
+      kind: "session-pinned",
+      id: cleanId,
+      pinned: nextPinned,
+      pinScope,
+      pinnedAt,
+    });
     return {
       ok: true,
       id: cleanId,
       pinned: nextPinned,
-      pinnedAt: pinnedSessions.get(cleanId) || 0,
+      pinScope,
+      pinnedAt,
       archived: archivedSessions.has(cleanId),
     };
   }
@@ -232,6 +310,7 @@ export function createSessionController({
     } else {
       archivedSessions.delete(cleanId);
     }
+    const savedPin = pinnedSessions.get(cleanId) || null;
     persistSessionPrefs();
     events.emit("change", { kind: "session-archived", id: cleanId, archived: nextArchived });
     return {
@@ -239,7 +318,8 @@ export function createSessionController({
       id: cleanId,
       archived: nextArchived,
       archivedAt: archivedSessions.get(cleanId) || 0,
-      pinned: pinnedSessions.has(cleanId),
+      pinned: Boolean(savedPin),
+      pinScope: savedPin ? (savedPin.scope === "project" ? "project" : "global") : "",
     };
   }
 
@@ -509,6 +589,7 @@ export function createSessionController({
     const projectsRaw = snapshotStore.getCachedProjects(snap.sortedList, { force });
     turnIndexer.schedule();
 
+    const activePinnedMap = pinnedSessions.size > 0 ? pinnedSessions : null;
     const paged =
       uiDb && uiDb.countSessions() > 0
         ? uiDb.querySessions(projectsRaw, {
@@ -524,6 +605,7 @@ export function createSessionController({
             perProject,
             recentDays,
             ungroupedLimit,
+            pinnedSessions: activePinnedMap,
           })
         : paginateSessionsIndex(snap.sortedList, projectsRaw, {
             engineFilter,
@@ -538,6 +620,7 @@ export function createSessionController({
             perProject,
             recentDays,
             ungroupedLimit,
+            pinnedSessions: activePinnedMap,
           });
 
     const sessions = paged.sessions.map((s) => {

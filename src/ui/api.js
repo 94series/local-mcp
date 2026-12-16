@@ -3545,7 +3545,13 @@ export function createUiRouter({
     if (req.method === "POST" && pathname === "/api/ui/sessions/pin") {
       try {
         const body = await readJsonBody(req);
-        const result = sessionCtl.setSessionPinned(String(body.id || ""), body.pinned);
+        const rawScope = body.scope ?? body.pinScope ?? "";
+        const hasPinned = Object.prototype.hasOwnProperty.call(body, "pinned");
+        const result = sessionCtl.setSessionPinned(
+          String(body.id || ""),
+          hasPinned ? body.pinned : rawScope,
+          rawScope
+        );
         await audit.record({ tool: "ui_session_pin", ok: true, authKind: "ui-session" });
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
