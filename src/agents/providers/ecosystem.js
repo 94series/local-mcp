@@ -11,7 +11,7 @@ import {
   inspectHermesAuth,
   inspectOpenClawAuth,
 } from "../availability.js";
-import { launchProjectIdeWindow, pushViaCua } from "../cua-push.js";
+import { launchProjectIdeWindow, pushViaCua, stopViaCua } from "../cua-push.js";
 import { AGENT_ECOSYSTEM_CATALOG, resolveEcosystemDescriptor, scanAgentEcosystem } from "../ecosystem-discovery.js";
 import { scanAccioSessions } from "../../ui/sessions/accio.js";
 import { scanFactorySessions } from "../../ui/sessions/factory.js";
@@ -317,8 +317,30 @@ export function createEcosystemAppAdapter({
       }
       throw new Error(`${displayLabel} has no active ACP CLI or desktop window for push dispatch; sessions & skills remain readable.`);
     },
+    async steer(opts = {}) {
+      const { message, cwd, title = "", strictProjectWindow } = opts;
+      const acpInfo = resolvedAcpDef ? detectAcpAgent(resolvedAcpDef, { env, home: homeDir }) : null;
+      if (acpBase && acpInfo?.acpSupported) {
+        return { supported: false, reason: `${cleanEng}_acp_no_midturn_steer` };
+      }
+      const targetCwd = resolveCwdPath(cwd);
+      await winState.refresh();
+      if (winState.get().detected) {
+        return await pushViaCua({
+          engine: cleanEng,
+          message,
+          title,
+          cwd: targetCwd,
+          strictProjectWindow: Boolean(strictProjectWindow),
+          mode: "steer",
+          cuaClient,
+          openWindowWaitMs,
+        });
+      }
+      return { supported: false, reason: `${cleanEng}_window_not_running` };
+    },
     async pushMessage(opts = {}) {
-      const { targetId = "", message, cwd, title = "", strictProjectWindow } = opts;
+      const { targetId = "", message, cwd, title = "", strictProjectWindow, deliveryMode = "auto" } = opts;
       const acpInfo = resolvedAcpDef ? detectAcpAgent(resolvedAcpDef, { env, home: homeDir }) : null;
       if (acpBase && acpInfo?.acpSupported && acpManager && opts.task) {
         return await acpBase.dispatch({
@@ -341,6 +363,7 @@ export function createEcosystemAppAdapter({
           title,
           cwd: targetCwd,
           strictProjectWindow: Boolean(strictProjectWindow),
+          mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
           cuaClient,
           openWindowWaitMs,
           launchApp: desktopExe
@@ -349,6 +372,17 @@ export function createEcosystemAppAdapter({
         });
       }
       throw new Error(`${displayLabel} desktop window is not running and no active ACP CLI was found.`);
+    },
+    async cancel(task, reason = "") {
+      if (acpBase && typeof acpBase.cancel === "function" && (task?.transport === "acp" || acpManager?.hasSession?.(task?.sessionId))) {
+        return await acpBase.cancel(task, reason);
+      }
+      return await stopViaCua({
+        engine: cleanEng,
+        cwd: task?.cwd || "",
+        strictProjectWindow: Boolean(task?.strictProjectWindow),
+        cuaClient,
+      });
     },
   };
 }

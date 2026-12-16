@@ -3329,6 +3329,9 @@ export function createUiRouter({
           model: body.model ? String(body.model).trim() : "",
           effort: body.effort ? String(body.effort).trim() : "",
           mode: body.mode ? String(body.mode).trim() : "",
+          deliveryMode: body.deliveryMode ? String(body.deliveryMode).trim() : body.delivery_mode ? String(body.delivery_mode).trim() : "",
+          steer: Boolean(body.steer),
+          interrupt: Boolean(body.interrupt),
           forceQueue: Boolean(body.queue),
           rawSegment: Boolean(body.rawSegment),
         });

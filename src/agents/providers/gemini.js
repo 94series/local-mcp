@@ -7,7 +7,7 @@ import {
   evaluateEngineAvailability,
   inspectGeminiAuth,
 } from "../availability.js";
-import { pushViaCua } from "../cua-push.js";
+import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
 import {
   createBinResolver,
@@ -164,8 +164,31 @@ export function createGeminiCliAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId, message, cwd, model, mode = "", taskId, store }) {
+    async steer({ targetId = "", message, title = "", cwd } = {}) {
       const bin = findBin();
+      if (!bin || !targetId) {
+        await winState.refresh();
+        if (winState.get().detected) {
+          return await pushViaCua({ engine: "gemini", message, title, cwd, mode: "steer", cuaClient });
+        }
+      }
+      return { supported: false, reason: "gemini_cli_oneshot_no_steer" };
+    },
+    async pushMessage({ targetId, message, cwd, model, mode = "", deliveryMode = "auto", foreground = false, title = "", taskId, store }) {
+      const bin = findBin();
+      if (foreground || !bin || !targetId) {
+        await winState.refresh();
+        if (winState.get().detected && (foreground || !bin || !targetId)) {
+          return await pushViaCua({
+            engine: "gemini",
+            message,
+            title,
+            cwd,
+            mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
+            cuaClient,
+          });
+        }
+      }
       if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
       const guard = await guardMacAppQuarantine({
         engine: "gemini",
@@ -193,6 +216,11 @@ export function createGeminiCliAdapter({
       };
     },
     inspect: createCliProcessInspector("Gemini CLI process"),
-    cancel: createCliProcessCanceller({ remoteStopFromPid: false }),
+    async cancel(task, reason = "") {
+      if (task?.transport === "cua_ui") {
+        return await stopViaCua({ engine: "gemini", cwd: task?.cwd || "", cuaClient });
+      }
+      return await createCliProcessCanceller({ remoteStopFromPid: false })(task, reason);
+    },
   };
 }

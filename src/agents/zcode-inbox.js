@@ -134,6 +134,7 @@ export async function deliverEngineInboxMessage(
     from = "localmcp",
     title = "Agent Notification",
     body = "",
+    mode = "send",
     inboxRoot,
     homeDir = os.homedir(),
     staleMs = DEFAULT_ZCODE_INBOX_STALE_MS,
@@ -157,6 +158,8 @@ export async function deliverEngineInboxMessage(
   const receivedDir = path.join(sessionDir, "received");
   mkdirSync(inboxDir, { recursive: true });
 
+  const cleanMode = String(mode || "send").trim().toLowerCase();
+  const priority = cleanMode === "steer" || cleanMode === "interrupt" ? "high" : "normal";
   const id = `msg_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
   const envelope = {
     v: 1,
@@ -166,6 +169,8 @@ export async function deliverEngineInboxMessage(
     to: cleanId,
     title: String(title || "Agent Notification").trim(),
     body: cleanBody,
+    mode: cleanMode || "send",
+    priority,
     sentAt: new Date().toISOString(),
   };
 

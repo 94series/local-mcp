@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { applyAvailabilityToProbe, evaluateEngineAvailability } from "../availability.js";
-import { launchProjectIdeWindow, openDesktopDeepLink, pushViaCua } from "../cua-push.js";
+import { launchProjectIdeWindow, openDesktopDeepLink, pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDefaultModelOverride } from "../model-catalog.js";
 import {
   buildCursorDeepLink,
@@ -159,7 +159,29 @@ export function createDesktopIdeAdapter({
       }
       throw new Error(`${label} desktop window is not running and no headless CLI was found.`);
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", strictProjectWindow, foreground = false, taskId, store }) {
+    async steer({ targetId = "", message, title = "", cwd, strictProjectWindow } = {}) {
+      const targetCwd = resolveCwdPath(cwd);
+      const enforceProject = strictProjectWindow !== undefined ? strictProjectWindow : Boolean(targetCwd);
+      const cli = findHeadlessCli();
+      if (cli && targetId) {
+        return { supported: false, reason: `${engine}_cli_oneshot_no_steer` };
+      }
+      await winState.refresh();
+      if (winState.get().detected) {
+        return await pushViaCua({
+          engine,
+          message,
+          title,
+          cwd: targetCwd,
+          strictProjectWindow: enforceProject,
+          mode: "steer",
+          cuaClient,
+          openWindowWaitMs,
+        });
+      }
+      return { supported: false, reason: `${engine}_window_not_running` };
+    },
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", strictProjectWindow, deliveryMode = "auto", foreground = false, taskId, store }) {
       const targetCwd = resolveCwdPath(cwd);
       const cleanModel = String(model || "").trim();
       const enforceProject = strictProjectWindow !== undefined ? strictProjectWindow : Boolean(targetCwd);
@@ -222,6 +244,7 @@ export function createDesktopIdeAdapter({
           title,
           cwd: isCursorCloudTarget ? "" : targetCwd,
           strictProjectWindow: isCursorCloudTarget ? false : enforceProject,
+          mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
           cuaClient,
           openWindowWaitMs,
           launchApp:
@@ -237,7 +260,20 @@ export function createDesktopIdeAdapter({
       }
       throw new Error(`${label} desktop window is not running and no headless CLI was found.`);
     },
-    cancel: createCliProcessCanceller({ remoteStopFromPid: true }),
+    async cancel(task, reason = "") {
+      if (task?.pid) {
+        return await createCliProcessCanceller({ remoteStopFromPid: true })(task, reason);
+      }
+      if (task?.transport === "cua_ui" || !findHeadlessCli()) {
+        return await stopViaCua({
+          engine,
+          cwd: task?.cwd || "",
+          strictProjectWindow: Boolean(task?.strictProjectWindow),
+          cuaClient,
+        });
+      }
+      return await createCliProcessCanceller({ remoteStopFromPid: true })(task, reason);
+    },
   };
 }
 

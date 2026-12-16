@@ -878,7 +878,18 @@ export function createSessionController({
     return { ok: true, sessionKey: newId, task };
   }
 
-  async function sendToSession({ id, prompt, model = "", effort = "", mode = "", forceQueue = false, rawSegment = false }) {
+  async function sendToSession({
+    id,
+    prompt,
+    model = "",
+    effort = "",
+    mode = "",
+    deliveryMode = "",
+    steer = false,
+    interrupt = false,
+    forceQueue = false,
+    rawSegment = false,
+  }) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
     let effectiveId = String(id || "").trim();
@@ -894,8 +905,67 @@ export function createSessionController({
     if (!session) throw new Error("未找到对应会话");
     const effectiveSession = applyAntigravityLiveOverlay(session);
     const resolvedMode = String(mode || "").trim() || (enginePermissionModes.get(effectiveSession.engine) || "");
+    const cleanDeliveryMode = String(deliveryMode || "").trim().toLowerCase();
+    const wantInterrupt = Boolean(interrupt || cleanDeliveryMode === "interrupt");
+    const wantSteer = Boolean(!wantInterrupt && (steer || cleanDeliveryMode === "steer"));
+    const wantQueue = Boolean(forceQueue || cleanDeliveryMode === "queue");
+
+    if (wantInterrupt || wantSteer) {
+      if (!config.state.allowAgents) {
+        throw new Error("电脑端已关闭「智能体调度」权限");
+      }
+      if (wantInterrupt) {
+        followUpQueues.delete(id);
+      }
+      const cwd = effectiveSession.cwd
+        ? await config.resolveAllowedPath(effectiveSession.cwd, { mustExist: true }).catch(() => config.state.allowedRoots[0] || config.state.cwd)
+        : config.state.allowedRoots[0] || config.state.cwd;
+      const targetStr = effectiveSession.registeredAgentId
+        ? effectiveSession.registeredAgentId
+        : `${effectiveSession.engine}:${effectiveSession.sessionId}`;
+      const res = await agentHub.dispatchTask({
+        target: targetStr,
+        engine: effectiveSession.engine,
+        prompt: cleanPrompt,
+        cwd,
+        delivery_mode: wantInterrupt ? "interrupt" : "steer",
+        interrupt: wantInterrupt,
+        ...(String(model || "").trim() ? { model: String(model).trim() } : {}),
+        ...(normalizeEffortToken(effort) ? { effort: normalizeEffortToken(effort) } : {}),
+        ...(resolvedMode ? { mode: resolvedMode } : {}),
+        from_agent: "web-ui",
+      });
+      const t = res?.task || {};
+      const stopCap = resolveSessionStopCapability({
+        engine: t.engine || effectiveSession.engine,
+        status: res?.queued ? effectiveSession.status : "running",
+        transport: res?.transport || t.transport || effectiveSession.transport || "",
+        activeTask: t,
+        probe: agentHub.providers.get(t.engine || effectiveSession.engine)?.probe?.() || null,
+        hasAlivePid: Boolean(t.pid && isPidAlive(t.pid)),
+        isLiveAcp: Boolean(t.taskId && agentHub.acpManager?.hasTask?.(t.taskId)),
+      });
+      emitChange({
+        type: res?.queued ? "session_queued" : "session_dispatched",
+        sessionId: effectiveSession.id,
+        taskId: t.taskId,
+        ...(res?.steered ? { steered: true } : {}),
+        ...(res?.interrupted ? { interrupted: true } : {}),
+      });
+      return {
+        ...res,
+        ...(t.taskId ? { taskId: t.taskId } : {}),
+        stopMode: stopCap.stopMode,
+        remoteStopSupported: stopCap.remoteStopSupported,
+        canStop: stopCap.canStop,
+        engine: effectiveSession.engine,
+        sessionKey: effectiveId,
+        ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
+      };
+    }
+
     if (
-      !forceQueue &&
+      !wantQueue &&
       effectiveSession.engine === "antigravity" &&
       effectiveSession.status === "waiting" &&
       effectiveSession.pendingQuestion?.trajectoryId
@@ -929,7 +999,7 @@ export function createSessionController({
       isAcpSession || (effectiveSession.engine !== "antigravity" && (engineMeta?.foregroundPush || engineMeta?.queueSupported))
     );
 
-    if (forceQueue || ((effectiveSession.status === "running" || effectiveSession.status === "waiting") && !supportsLiveConcurrentPush)) {
+    if (wantQueue || ((effectiveSession.status === "running" || effectiveSession.status === "waiting") && !supportsLiveConcurrentPush)) {
       const list = followUpQueues.get(id) || [];
       const entry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

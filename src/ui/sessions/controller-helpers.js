@@ -157,6 +157,9 @@ export function resolveEngineStopCapability(probe) {
   if (transport === "acp" || probe.acpSupported) {
     return { stopMode: "hard", remoteStopSupported: true };
   }
+  if (transport === "opencode_http" && probe.sseSupported === true) {
+    return { stopMode: "hard", remoteStopSupported: true };
+  }
   if (NON_STOPPABLE_TRANSPORTS.has(transport)) {
     return { stopMode: "unsupported", remoteStopSupported: false };
   }
@@ -181,8 +184,10 @@ export function resolveEngineStopCapability(probe) {
     transport === "codex_exec" ||
     transport === "codex_app_server" ||
     transport === "pi_rpc" ||
+    transport === "claude_stream_json" ||
     transport === "claude_cli" ||
     transport === "zcode_cli" ||
+    transport === "zcode_app_server" ||
     transport === "opencode_cli" ||
     transport === "gemini_cli" ||
     transport === "codebuddy_cli" ||
@@ -221,11 +226,13 @@ export function resolveSessionStopCapability({
     normTransport === "acp" ||
     normTransport === "codex_app_server" ||
     normTransport === "pi_rpc" ||
+    normTransport === "claude_stream_json" ||
+    normTransport === "zcode_app_server" ||
     normTransport.endsWith("_rpc")
   ) {
     supportsHardStop = true;
   } else if (normTransport === "opencode_http") {
-    supportsHardStop = activeTask?.remoteStopSupported === true;
+    supportsHardStop = activeTask?.remoteStopSupported === true || probe?.sseSupported === true;
   } else if (NON_STOPPABLE_TRANSPORTS.has(normTransport)) {
     supportsHardStop = false;
   } else if (normEngine === "antigravity") {

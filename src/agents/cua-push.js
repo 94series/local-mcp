@@ -6,7 +6,8 @@ import { getCuaClient, isCuaDriverAvailable } from "../tools/desktop-cua.js";
 
 const PLATFORM = os.platform();
 const WINDOW_CACHE_TTL_MS = 4000;
-const INPUT_ELEMENT_QUERY = "chat|prompt|message|ask|input|reply|composer|edit|textarea|document|发送|提问|输入|对话|追问";
+const INPUT_ELEMENT_QUERY = "chat|prompt|message|ask|input|reply|composer|edit|textarea|document|stop|cancel|abort|steer|queue|send|submit|发送|提问|输入|对话|追问|停止|中止|取消|引导|插队";
+const DEFAULT_STOP_HOTKEYS = [["escape"]];
 
 export const DESKTOP_WINDOW_SPECS = Object.freeze({
   antigravity: {
@@ -504,7 +505,30 @@ function pickBestInputElement(elements = [], windowBounds = {}) {
   return bestScore > 0 ? best : null;
 }
 
-function pickSendButtonElement(elements = []) {
+function pickStopButtonElement(elements = []) {
+  return (
+    elements.find((el) => {
+      const role = String(el?.role || el?.control_type || "").toLowerCase();
+      const label = String(el?.name || el?.title || el?.label || el?.automation_id || "").trim();
+      return (
+        /button|axbutton/.test(role) &&
+        /^(?:stop(?:\s+generating|\s+responding|\s+agent)?|cancel(?:\s+generation|\s+turn)?|abort|interrupt|停止(?:生成|回复|运行)?|中止|取消生成)$/i.test(
+          label
+        )
+      );
+    }) || null
+  );
+}
+
+function pickSendButtonElement(elements = [], { preferSteer = false } = {}) {
+  if (preferSteer) {
+    const steerBtn = elements.find((el) => {
+      const role = String(el?.role || el?.control_type || "").toLowerCase();
+      const label = String(el?.name || el?.title || el?.label || "").trim();
+      return /button|axbutton/.test(role) && /^(?:steer|queue|send\s+now|inject|引导|插队|排队发送|立即发送)$/i.test(label);
+    });
+    if (steerBtn) return steerBtn;
+  }
   return (
     elements.find((el) => {
       const role = String(el?.role || el?.control_type || "").toLowerCase();
@@ -551,6 +575,80 @@ async function readWindowElements(client, win, query) {
   };
 }
 
+async function stopWindowGeneration(client, win, spec, stateElements = [], { waitSettledMs = 800 } = {}) {
+  let stopBtn = pickStopButtonElement(stateElements);
+  let method = "";
+  if (stopBtn?.element_token) {
+    await callWithBackgroundFallback(client, "click", {
+      element_token: stopBtn.element_token,
+    }).catch(() => {});
+    method = "stop_button";
+  } else {
+    const stopKeys = spec?.stopHotkeys?.[0] || DEFAULT_STOP_HOTKEYS[0];
+    if (stopKeys.length === 1) {
+      await callWithBackgroundFallback(client, "press_key", {
+        pid: win.pid,
+        window_id: win.window_id,
+        key: stopKeys[0],
+      }).catch(() => {});
+    } else {
+      await callWithBackgroundFallback(client, "hotkey", {
+        pid: win.pid,
+        window_id: win.window_id,
+        keys: stopKeys,
+      }).catch(() => {});
+    }
+    method = "hotkey";
+  }
+
+  const maxWait = Math.max(0, Number(waitSettledMs) || 0);
+  if (maxWait > 0) {
+    const deadline = Date.now() + maxWait;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 180));
+      const refreshed = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+      stopBtn = pickStopButtonElement(refreshed.elements);
+      if (!stopBtn) {
+        return { stopped: true, method, state: refreshed };
+      }
+    }
+  }
+  return { stopped: true, method, state: null };
+}
+
+export async function stopViaCua({
+  engine,
+  cwd = "",
+  strictProjectWindow,
+  cuaClient,
+  waitSettledMs = 800,
+} = {}) {
+  const cleanEngine = String(engine || "").toLowerCase();
+  if (!cuaClient && !isCuaDriverAvailable()) {
+    return { stopped: false, processKilled: false, remoteStopSupported: false, reason: "cua_unavailable" };
+  }
+  const client = cuaClient || getCuaClient();
+  const spec = DESKTOP_WINDOW_SPECS[cleanEngine];
+  const enforceProject =
+    strictProjectWindow !== undefined ? Boolean(strictProjectWindow && spec?.projectWindowed) : Boolean(cwd && spec?.projectWindowed);
+  const windows = await listAllDesktopWindows({ cuaClient: client, force: true });
+  const win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
+  if (!win) {
+    return { stopped: false, processKilled: false, remoteStopSupported: false, reason: "window_not_found" };
+  }
+  const state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+  const stopRes = await stopWindowGeneration(client, win, spec, state.elements, { waitSettledMs });
+  return {
+    stopped: Boolean(stopRes.stopped),
+    processKilled: Boolean(stopRes.stopped),
+    remoteStopSupported: true,
+    method: stopRes.method,
+    transport: "cua_ui",
+    pid: win.pid,
+    windowId: win.window_id,
+  };
+}
+
 export async function pushViaCua({
   engine,
   message,
@@ -558,11 +656,13 @@ export async function pushViaCua({
   cwd = "",
   strictProjectWindow,
   newSession = false,
+  mode = "send",
   cuaClient,
   launchApp,
   openWindowWaitMs = 5000,
 } = {}) {
   const cleanEngine = String(engine || "").toLowerCase();
+  const cleanMode = String(mode || "send").trim().toLowerCase();
   const payloadText = String(message || "").trim();
   if (!payloadText) throw new Error("Message is required for desktop foreground injection.");
   if (!cuaClient && !isCuaDriverAvailable()) {
@@ -607,6 +707,22 @@ export async function pushViaCua({
   }
 
   let state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+  const initialStopBtn = pickStopButtonElement(state.elements);
+  const wasBusy = Boolean(initialStopBtn);
+  let interruptedBeforeSend = false;
+
+  if (cleanMode === "interrupt" && !newSession) {
+    const stopRes = await stopWindowGeneration(client, win, spec, state.elements, {
+      waitSettledMs: wasBusy ? 800 : 180,
+    });
+    interruptedBeforeSend = Boolean(stopRes.stopped);
+    if (stopRes.state) {
+      state = stopRes.state;
+    } else {
+      state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+    }
+  }
+
   let inputEl = pickBestInputElement(state.elements, win.bounds);
 
   if (!inputEl) {
@@ -669,7 +785,7 @@ export async function pushViaCua({
     }
   }
 
-  const sendBtn = pickSendButtonElement(state.elements);
+  const sendBtn = pickSendButtonElement(state.elements, { preferSteer: cleanMode === "steer" });
   if (sendBtn?.element_token) {
     await callWithBackgroundFallback(client, "click", {
       element_token: sendBtn.element_token,
@@ -696,6 +812,9 @@ export async function pushViaCua({
     foregroundVisible: true,
     pid: win.pid,
     windowId: win.window_id,
+    ...(wasBusy ? { wasBusy: true } : {}),
+    ...(cleanMode === "steer" ? { steered: true, steerStrategy: "cua_live_inject" } : {}),
+    ...(interruptedBeforeSend ? { interrupted: true } : {}),
     output: `Injected${title ? ` [${title}]` : ""} into ${label} foreground window${winTitle}`,
   };
 }

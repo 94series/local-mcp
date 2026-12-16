@@ -7,7 +7,7 @@ import {
   evaluateEngineAvailability,
   inspectWorkBuddyAuth,
 } from "../availability.js";
-import { pushViaCua } from "../cua-push.js";
+import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
 import {
   createBinResolver,
@@ -170,12 +170,29 @@ export function createWorkBuddyAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model, foreground = false, taskId, store }) {
+    async steer({ targetId = "", message, title = "", cwd } = {}) {
+      const bin = findBin();
+      if (!bin || !targetId) {
+        await winState.refresh();
+        if (winState.get().detected) {
+          return await pushViaCua({ engine: "workbuddy", message, title, cwd, mode: "steer", cuaClient });
+        }
+      }
+      return { supported: false, reason: "codebuddy_cli_oneshot_no_steer" };
+    },
+    async pushMessage({ targetId = "", message, title = "", cwd, model, deliveryMode = "auto", foreground = false, taskId, store }) {
       const bin = findBin();
       if (foreground || !bin || !targetId) {
         await winState.refresh();
         if (winState.get().detected && (foreground || !bin || !targetId)) {
-          return await pushViaCua({ engine: "workbuddy", message, title, cuaClient });
+          return await pushViaCua({
+            engine: "workbuddy",
+            message,
+            title,
+            cwd,
+            mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
+            cuaClient,
+          });
         }
       }
       if (!bin) throw new Error("CodeBuddy CLI is not installed on this machine.");
@@ -202,6 +219,11 @@ export function createWorkBuddyAdapter({
       };
     },
     inspect: createCliProcessInspector("CodeBuddy process"),
-    cancel: createCliProcessCanceller({ remoteStopFromPid: false }),
+    async cancel(task, reason = "") {
+      if (task?.transport === "cua_ui") {
+        return await stopViaCua({ engine: "workbuddy", cwd: task?.cwd || "", cuaClient });
+      }
+      return await createCliProcessCanceller({ remoteStopFromPid: false })(task, reason);
+    },
   };
 }

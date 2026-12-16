@@ -397,6 +397,8 @@ export function createAntigravityAdapter({
         supportsPush: available,
         foregroundPush: Boolean(agentApiReady || windowDetected),
         queueSupported: agentApiReady,
+        steerSupported: Boolean(agentApiReady || (!agyCli && windowDetected)),
+        interruptSupported: Boolean(agentApiReady || agyCli || windowDetected),
         bundledBin: Boolean(lsExe || agyCli),
         windowDetected,
         hasAgyCli: Boolean(agyCli),
@@ -1078,6 +1080,45 @@ export function createAntigravityAdapter({
         }
       }
       return { status: "idle", busy: false, waiting: false };
+    },
+
+    async steer({
+      targetId,
+      title = "Steering Guidance",
+      message,
+      cwd = "",
+      model = "",
+      effort = "",
+      asUser = true,
+      headless = false,
+    }) {
+      const cleanTargetId = String(targetId || "").trim();
+      const activeHub = findActiveHub();
+      const agentApiReady = Boolean(findLsExe() && activeHub);
+      if (!headless && cleanTargetId && isUuid(cleanTargetId) && agentApiReady) {
+        const res = await this.pushMessage({
+          targetId: cleanTargetId,
+          title,
+          message,
+          cwd,
+          model,
+          effort,
+          asUser,
+          headless: false,
+        });
+        return {
+          ...res,
+          steered: true,
+          steerStrategy: "agentapi_inject",
+        };
+      }
+      if (!headless && !agentApiReady && !findAgyCli()) {
+        await winState.refresh();
+        if (winState.get().detected && cuaClient) {
+          return await pushViaCua({ engine: "antigravity", message, title, cwd, mode: "steer", cuaClient });
+        }
+      }
+      return { supported: false, reason: "antigravity_daemon_offline" };
     },
 
     async pushMessage({

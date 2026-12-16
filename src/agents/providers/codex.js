@@ -9,7 +9,7 @@ import {
   evaluateEngineAvailability,
   inspectCodexAuth,
 } from "../availability.js";
-import { pushViaCua } from "../cua-push.js";
+import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { resolveCliInvocation } from "../process-utils.js";
 import { ensureCodexProjectRegistered } from "../projects.js";
@@ -199,6 +199,7 @@ export function createCodexAdapter({
         supportsPush: available,
         foregroundPush: Boolean((cliReady && (appServerReady || queueReady)) || windowDetected),
         queueSupported: Boolean(cliReady && (appServerReady || queueReady)),
+        steerSupported: Boolean((cliReady && appServerReady) || (!cliReady && windowDetected)),
         appServerSupported: appServerReady,
         bundledBin: Boolean(bin || desktopExe),
         windowDetected,
@@ -303,13 +304,45 @@ export function createCodexAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", foreground = false, taskId, store }) {
+    async getSessionStatus(sessionId) {
+      return codexRpc.getSessionStatus(sessionId);
+    },
+    async steer({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", taskId, store } = {}) {
+      const cleanSid = String(targetId || "").trim();
+      if (cleanSid && codexRpc.hasActiveSession(cleanSid)) {
+        return await codexRpc.steerTurn({
+          bin: findBin(),
+          prompt: message,
+          cwd: cwd || effectiveHome,
+          threadId: cleanSid,
+          taskId,
+          store,
+        });
+      }
+      const bin = findBin();
+      const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
+      if (!bin || !cliAuthed || !cleanSid) {
+        await winState.refresh();
+        if (winState.get().detected) {
+          return await pushViaCua({ engine: "codex", message, title, cwd, mode: "steer", cuaClient });
+        }
+      }
+      return { supported: false, reason: "no_active_codex_rpc_turn" };
+    },
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", deliveryMode = "auto", foreground = false, taskId, store }) {
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
       if (foreground || !bin || !targetId || !cliAuthed) {
         await winState.refresh();
         if (winState.get().detected && (foreground || !bin || !targetId || !cliAuthed)) {
-          return await pushViaCua({ engine: "codex", message, title, cwd, cuaClient });
+          return await pushViaCua({
+            engine: "codex",
+            message,
+            title,
+            cwd,
+            mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
+            cuaClient,
+          });
         }
       }
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
@@ -340,6 +373,7 @@ export function createCodexAdapter({
             model,
             effort,
             ...(mode ? { approvalPolicy: mode } : {}),
+            deliveryMode,
             taskId,
             store,
           });
@@ -399,8 +433,15 @@ export function createCodexAdapter({
       return await baseInspector(task);
     },
     async cancel(task, reason) {
-      if (task?.transport === "codex_app_server" || codexRpc.hasActiveTask(task?.taskId)) {
+      if (
+        task?.transport === "codex_app_server" ||
+        codexRpc.hasActiveTask(task?.taskId) ||
+        codexRpc.hasActiveSession(task?.sessionId)
+      ) {
         return await codexRpc.cancelTurn(task, reason);
+      }
+      if (task?.transport === "cua_ui") {
+        return await stopViaCua({ engine: "codex", cwd: task?.cwd || "", cuaClient });
       }
       return await baseCanceller(task, reason);
     },

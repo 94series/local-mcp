@@ -786,6 +786,10 @@ export class AcpTaskManager {
       timestamp: nowIso,
     };
 
+    let doneResolve = null;
+    const donePromise = new Promise((r) => {
+      doneResolve = r;
+    });
     const run = {
       taskId,
       engine: spec.engine,
@@ -797,6 +801,8 @@ export class AcpTaskManager {
       entry,
       status: "working",
       cancelled: false,
+      doneResolve,
+      donePromise,
       items: [...priorItems, initialUserItem],
       turnStartIdx: priorItems.length,
       toolIdxById: new Map(),
@@ -1053,11 +1059,14 @@ export class AcpTaskManager {
     // Launch prompt turn asynchronously so dispatchTask returns immediately with sessionId & taskId.
     void (async () => {
       const releaseActiveRun = () => {
-        entry.activeTaskId = "";
+        if (entry.activeTaskId === taskId) {
+          entry.activeTaskId = "";
+        }
         entry.onUpdate = null;
         entry.onPermissionRequest = null;
         entry.onClose = null;
         this.taskRuns.delete(taskId);
+        run.doneResolve?.(run.status);
       };
       try {
         const promptBlocks =
@@ -1249,7 +1258,7 @@ export class AcpTaskManager {
   /**
    * Cancel an active ACP task via standard `session/cancel`.
    */
-  async cancelTask(taskId, { sessionId = "" } = {}) {
+  async cancelTask(taskId, { sessionId = "", waitForSettleMs = 0 } = {}) {
     let run = taskId ? this.taskRuns.get(String(taskId).trim()) : null;
     if (!run && sessionId) {
       const cleanSid = String(sessionId).trim();
@@ -1278,6 +1287,16 @@ export class AcpTaskManager {
       });
       this._persistTimelineNow(run);
       this._emitChange({ type: "task_updated", taskId: run.taskId, status: "cancelled" });
+    }
+    const maxWait = Math.max(0, Number(waitForSettleMs) || 0);
+    if (maxWait > 0 && run.donePromise) {
+      await Promise.race([run.donePromise, new Promise((r) => setTimeout(r, maxWait))]);
+      if (this.taskRuns.get(run.taskId) === run) {
+        if (run.entry?.activeTaskId === run.taskId) {
+          run.entry.activeTaskId = "";
+        }
+        this.taskRuns.delete(run.taskId);
+      }
     }
     return true;
   }
@@ -1336,6 +1355,29 @@ export function createAcpProvider({ def, env = process.env, homeDir = os.homedir
     },
     listSessions() {
       return acpManager ? acpManager.listKnownSessions({ engine }) : [];
+    },
+    async getSessionStatus(sessionId) {
+      const cleanSid = String(sessionId || "").trim();
+      if (!cleanSid || !acpManager) return { status: "idle", busy: false, waiting: false };
+      for (const run of acpManager.taskRuns.values()) {
+        if (run.sessionId === cleanSid || run.acpSessionId === cleanSid) {
+          if (run.pendingPermission) {
+            return { status: "waiting", busy: true, waiting: true, taskId: run.taskId, reason: "ACP waiting permission" };
+          }
+          if (run.status === "working" || run.status === "input_required") {
+            return { status: "busy", busy: true, waiting: false, taskId: run.taskId, reason: "ACP turn active" };
+          }
+        }
+      }
+      return { status: "idle", busy: false, waiting: false };
+    },
+    async cancel(task, _reason = "") {
+      if (!acpManager) return { processKilled: false, remoteStopSupported: false };
+      const stopped = await acpManager.cancelTask(task?.taskId || "", {
+        sessionId: task?.sessionId || "",
+        waitForSettleMs: 2000,
+      });
+      return { processKilled: Boolean(stopped), remoteStopSupported: true, transport: "acp" };
     },
     async dispatch({
       task,

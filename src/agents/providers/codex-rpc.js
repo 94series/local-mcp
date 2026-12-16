@@ -108,6 +108,8 @@ export function createCodexAppServerPool({
       });
     }
     run.diskLogger?.logExit?.({ code: status === "failed" ? 1 : 0, status });
+    run.turnReadyResolve?.(run.turnId || "");
+    run.settleResolve?.(status);
     touchIdleTimer(run.entry);
   }
 
@@ -134,6 +136,7 @@ export function createCodexAppServerPool({
 
     if (method === "turn/started" && typeof params?.turn?.id === "string") {
       run.turnId = params.turn.id;
+      run.turnReadyResolve?.(run.turnId);
       return;
     }
 
@@ -438,6 +441,7 @@ export function createCodexAppServerPool({
     model = "",
     effort = "",
     approvalPolicy = "",
+    deliveryMode = "auto",
     taskId = "",
     store = null,
   } = {}) {
@@ -490,38 +494,70 @@ export function createCodexAppServerPool({
     diskLogger?.logStart?.({ pid: entry.rpc.pid || null });
 
     const existingActiveRun = resolvedThreadId ? activeRunsByThreadId.get(resolvedThreadId) : null;
-    if (existingActiveRun && !existingActiveRun.settled && existingActiveRun.turnId && existingActiveRun.entry === entry) {
-      await entry.rpc.request("turn/steer", {
-        threadId: resolvedThreadId,
-        expectedTurnId: existingActiveRun.turnId,
-        input: [{ type: "text", text: prompt }],
-      });
-      if (store && taskId) {
-        store.updateTask(taskId, {
-          sessionId: resolvedThreadId,
-          status: "completed",
-          statusMessage: `Steered active Codex turn (${resolvedThreadId.slice(0, 8)})`,
-          transport: "codex_app_server",
-          foregroundVisible: false,
-          remoteStopSupported: true,
-          result: { summary: `Steered active Codex turn on ${resolvedThreadId}.`, sessionId: resolvedThreadId },
-          ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
-        });
+    if (existingActiveRun && !existingActiveRun.settled && existingActiveRun.entry === entry && deliveryMode !== "queue") {
+      if (!existingActiveRun.turnId && existingActiveRun.turnReadyPromise) {
+        await Promise.race([
+          existingActiveRun.turnReadyPromise,
+          new Promise((r) => setTimeout(r, 1500)),
+        ]);
       }
-      diskLogger?.logExit?.({ code: 0, status: "completed" });
-      return {
-        sessionId: resolvedThreadId,
-        turnId: existingActiveRun.turnId,
-        pid: entry.rpc.pid || null,
-        status: "completed",
-        statusMessage: `Steered Codex turn (${resolvedThreadId.slice(0, 8)})`,
-        delivered: true,
-        queued: true,
-        steered: true,
-        transport: "codex_app_server",
-        foregroundVisible: false,
-        remoteStopSupported: true,
-      };
+      if (!existingActiveRun.settled && existingActiveRun.turnId) {
+        let steerSucceeded = false;
+        try {
+          await entry.rpc.request("turn/steer", {
+            threadId: resolvedThreadId,
+            expectedTurnId: existingActiveRun.turnId,
+            input: [{ type: "text", text: prompt }],
+          });
+          steerSucceeded = true;
+        } catch (steerErr) {
+          const msg = steerErr instanceof Error ? steerErr.message : String(steerErr || "");
+          const turnAlreadyEnded =
+            existingActiveRun.settled ||
+            /no active turn|already (?:completed|finished|settled|ended)|expectedTurnId|turn not found|turn.*not.*running/i.test(
+              msg
+            );
+          if (!turnAlreadyEnded) {
+            throw steerErr;
+          }
+        }
+        if (steerSucceeded) {
+          if (store && taskId) {
+            store.updateTask(taskId, {
+              sessionId: resolvedThreadId,
+              status: "completed",
+              statusMessage: `Steered active Codex turn (${resolvedThreadId.slice(0, 8)})`,
+              transport: "codex_app_server",
+              foregroundVisible: false,
+              remoteStopSupported: true,
+              result: {
+                summary: `Steered active Codex turn on ${resolvedThreadId}.`,
+                sessionId: resolvedThreadId,
+                steered: true,
+                steerStrategy: "turn_steer",
+                targetTaskId: existingActiveRun.taskId,
+              },
+              ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
+            });
+          }
+          diskLogger?.logExit?.({ code: 0, status: "completed" });
+          return {
+            sessionId: resolvedThreadId,
+            turnId: existingActiveRun.turnId,
+            targetTaskId: existingActiveRun.taskId,
+            pid: entry.rpc.pid || null,
+            status: "completed",
+            statusMessage: `Steered Codex turn (${resolvedThreadId.slice(0, 8)})`,
+            delivered: true,
+            queued: true,
+            steered: true,
+            steerStrategy: "turn_steer",
+            transport: "codex_app_server",
+            foregroundVisible: false,
+            remoteStopSupported: true,
+          };
+        }
+      }
     }
 
     if (cleanThreadId) {
@@ -532,10 +568,22 @@ export function createCodexAppServerPool({
       }
     }
 
+    let turnReadyResolve = null;
+    const turnReadyPromise = new Promise((r) => {
+      turnReadyResolve = r;
+    });
+    let settleResolve = null;
+    const settlePromise = new Promise((r) => {
+      settleResolve = r;
+    });
     const run = {
       taskId: taskId || `codex_rpc_${Date.now()}`,
       threadId: resolvedThreadId,
       turnId: "",
+      turnReadyResolve,
+      turnReadyPromise,
+      settleResolve,
+      settlePromise,
       entry,
       store,
       diskLogger,
@@ -569,6 +617,7 @@ export function createCodexAppServerPool({
       });
       if (!run.turnId && turnRes?.turn?.id) {
         run.turnId = String(turnRes.turn.id);
+        run.turnReadyResolve?.(run.turnId);
       }
     } catch (err) {
       finishRun(run, {
@@ -592,6 +641,58 @@ export function createCodexAppServerPool({
     };
   }
 
+  async function steerTurn({ bin, prompt, cwd, threadId = "", taskId = "", store = null } = {}) {
+    const cleanThreadId = String(threadId || "").trim();
+    const existing = cleanThreadId ? activeRunsByThreadId.get(cleanThreadId) : null;
+    if (!existing || existing.settled) {
+      return { supported: false, reason: "no_active_codex_rpc_turn" };
+    }
+    return await runTurn({
+      bin: bin || existing.entry?.bin || "codex",
+      prompt,
+      cwd,
+      threadId: cleanThreadId,
+      deliveryMode: "steer",
+      taskId,
+      store,
+    });
+  }
+
+  function hasActiveSession(sessionId = "") {
+    const clean = String(sessionId || "").trim();
+    if (!clean) return false;
+    const run = activeRunsByThreadId.get(clean);
+    return Boolean(run && !run.settled);
+  }
+
+  function getSessionStatus(sessionId = "") {
+    const clean = String(sessionId || "").trim();
+    if (!clean) return { status: "idle", busy: false, waiting: false };
+    for (const item of pendingApprovals.values()) {
+      if (item.sessionId === clean) {
+        return {
+          status: "waiting",
+          busy: true,
+          waiting: true,
+          taskId: item.taskId,
+          reason: "codex app-server waiting approval",
+        };
+      }
+    }
+    const run = activeRunsByThreadId.get(clean);
+    if (run && !run.settled) {
+      return {
+        status: "busy",
+        busy: true,
+        waiting: false,
+        taskId: run.taskId,
+        turnId: run.turnId,
+        reason: "codex app-server turn active",
+      };
+    }
+    return { status: "idle", busy: false, waiting: false };
+  }
+
   function respondToPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow = false, cancelled = false, responses = null } = {}) {
     let pending = taskId ? pendingApprovals.get(taskId) : null;
     if (!pending && (sessionId || requestId)) {
@@ -610,7 +711,9 @@ export function createCodexAppServerPool({
   async function cancelTurn({ taskId = "", sessionId = "" } = {}, reason = "Cancelled by caller") {
     let run = taskId ? activeRunsByTaskId.get(taskId) : null;
     if (!run && sessionId) run = activeRunsByThreadId.get(sessionId) || null;
-    const pending = taskId ? pendingApprovals.get(taskId) : null;
+    const pending =
+      (taskId ? pendingApprovals.get(taskId) : null) ||
+      (sessionId ? Array.from(pendingApprovals.values()).find((p) => p.sessionId === sessionId) : null);
     if (pending) {
       pending.resolve({ allow: false, cancelled: true });
     }
@@ -619,9 +722,12 @@ export function createCodexAppServerPool({
     }
     if (run.threadId && run.turnId && run.entry && !run.entry.closed) {
       await run.entry.rpc.request("turn/interrupt", { threadId: run.threadId, turnId: run.turnId }).catch(() => {});
+      if (!run.settled && run.settlePromise) {
+        await Promise.race([run.settlePromise, new Promise((r) => setTimeout(r, 1500))]);
+      }
     }
     finishRun(run, { status: "cancelled", statusMessage: reason });
-    return { ok: true, processKilled: true, remoteStopSupported: true };
+    return { ok: true, processKilled: true, remoteStopSupported: true, transport: "codex_app_server" };
   }
 
   async function close() {
@@ -642,11 +748,14 @@ export function createCodexAppServerPool({
   return {
     setApprovalHandler,
     runTurn,
+    steerTurn,
     respondToPermission,
     cancelTurn,
     hasActiveTask(taskId) {
       return activeRunsByTaskId.has(taskId);
     },
+    hasActiveSession,
+    getSessionStatus,
     close,
   };
 }

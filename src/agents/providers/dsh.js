@@ -9,7 +9,7 @@ import {
   evaluateEngineAvailability,
   inspectDshAuth,
 } from "../availability.js";
-import { pushViaCua } from "../cua-push.js";
+import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { isPidAlive, killProcessTree } from "../process-utils.js";
 import { findMatchingDshWorkspaceId } from "../projects.js";
@@ -457,6 +457,8 @@ export function createDshAdapter({
         supportsPush: available,
         foregroundPush: desktopRunning,
         queueSupported: Boolean(activeUrl),
+        steerSupported: Boolean(activeUrl || (!bin && windowDetected)),
+        interruptSupported: Boolean(activeUrl || bin || windowDetected),
         bundledBin: Boolean(bin || desktopExe),
         windowDetected,
         transport,
@@ -581,7 +583,30 @@ export function createDshAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", foreground = false, taskId, store }) {
+    async steer({ targetId = "", message, title = "", cwd, model = "", taskId, store } = {}) {
+      const server = await probeDshServer();
+      if (server) {
+        return await this.pushMessage({
+          targetId,
+          message,
+          title,
+          cwd,
+          model,
+          deliveryMode: "steer",
+          taskId,
+          store,
+        });
+      }
+      const bin = findBin();
+      if (!bin || !targetId) {
+        await winState.refresh();
+        if (winState.get().detected) {
+          return await pushViaCua({ engine: "dsh", message, title, cwd, mode: "steer", cuaClient });
+        }
+      }
+      return { supported: false, reason: "dsh_http_server_offline" };
+    },
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", deliveryMode = "auto", foreground = false, taskId, store }) {
       const targetCwd = cwd ? path.resolve(cwd) : "";
       const cleanModel = String(model || "").trim();
       const server = await probeDshServer();
@@ -614,35 +639,84 @@ export function createDshAdapter({
             }
           }
           if (sessionId) {
-            await callDshRpc(
-              server,
-              "session/prompt",
-              {
-                request: {
-                  requestId: randomUUID(),
-                  sessionId,
-                  mode: "queue",
-                  ...(cleanModel ? { model: cleanModel } : {}),
-                  content: [{ type: "text", text: message }],
-                  clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+            const wantSteer = deliveryMode === "steer";
+            let usedSteer = false;
+            let steerStrategy = "";
+            if (wantSteer) {
+              try {
+                await callDshRpc(
+                  server,
+                  "session/prompt",
+                  {
+                    request: {
+                      requestId: randomUUID(),
+                      sessionId,
+                      mode: "steer",
+                      ...(cleanModel ? { model: cleanModel } : {}),
+                      content: [{ type: "text", text: message }],
+                      clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                    },
+                  },
+                  runFetch
+                );
+                usedSteer = true;
+                steerStrategy = "dsh_steer";
+              } catch {
+                await callDshRpc(
+                  server,
+                  "session/prompt",
+                  {
+                    request: {
+                      requestId: randomUUID(),
+                      sessionId,
+                      mode: "queue",
+                      ...(cleanModel ? { model: cleanModel } : {}),
+                      content: [{ type: "text", text: message }],
+                      clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                    },
+                  },
+                  runFetch
+                );
+                steerStrategy = "dsh_queue_fallback";
+              }
+            } else {
+              await callDshRpc(
+                server,
+                "session/prompt",
+                {
+                  request: {
+                    requestId: randomUUID(),
+                    sessionId,
+                    mode: "queue",
+                    ...(cleanModel ? { model: cleanModel } : {}),
+                    content: [{ type: "text", text: message }],
+                    clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                  },
                 },
-              },
-              runFetch
-            );
+                runFetch
+              );
+            }
             if (taskId && store) {
               store.updateTask(taskId, {
                 status: "working",
-                statusMessage: "Queued message to DSH foreground session",
+                statusMessage: usedSteer
+                  ? "Steered active DSH foreground session"
+                  : "Queued message to DSH foreground session",
                 remoteStopSupported: true,
               });
             }
             return {
               delivered: true,
-              queued: true,
+              queued: !usedSteer,
+              ...(usedSteer ? { steered: true } : {}),
+              ...(steerStrategy ? { steerStrategy } : {}),
               sessionId,
               transport: "dsh_http",
               foregroundVisible: true,
-              output: `Queued message for DSH foreground session ${sessionId}`,
+              remoteStopSupported: true,
+              output: usedSteer
+                ? `Steered DSH foreground session ${sessionId}`
+                : `Queued message for DSH foreground session ${sessionId}`,
             };
           }
         } catch {
@@ -654,7 +728,14 @@ export function createDshAdapter({
       if (foreground || !bin || !targetId) {
         await winState.refresh();
         if (winState.get().detected && (foreground || !bin || !targetId)) {
-          return await pushViaCua({ engine: "dsh", message, title, cuaClient });
+          return await pushViaCua({
+            engine: "dsh",
+            message,
+            title,
+            cwd: targetCwd,
+            mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
+            cuaClient,
+          });
         }
       }
       if (!bin) throw new Error("DSH CLI is not installed on this machine.");
@@ -788,18 +869,24 @@ export function createDshAdapter({
       if (task?.logPath) {
         appendTaskLogEvent(task.logPath, "cancel", reason || "Cancelled by caller");
       }
-      if (task.transport === "dsh_http" && task.sessionId) {
+      if (task?.sessionId && (task.transport === "dsh_http" || !task.pid)) {
         const server = await probeDshServer();
         if (server) {
+          const canonicalId = findDshSessionCanonicalId(task.sessionId, resolvedDshHome, []);
           try {
-            await callDshRpc(server, "session/cancel", { request: { sessionId: task.sessionId } }, runFetch);
-            return { processKilled: false, remoteStopSupported: true, cancelled: true };
+            await callDshRpc(server, "session/cancel", { request: { sessionId: canonicalId || task.sessionId } }, runFetch);
+            return { processKilled: false, remoteStopSupported: true, cancelled: true, transport: "dsh_http" };
           } catch {
-            return { processKilled: false, remoteStopSupported: true, cancelled: false };
+            if (task.transport === "dsh_http") {
+              return { processKilled: false, remoteStopSupported: true, cancelled: false, transport: "dsh_http" };
+            }
           }
         }
       }
-      const killed = task.pid ? await killProcessTree(task.pid) : false;
+      if (task?.transport === "cua_ui") {
+        return await stopViaCua({ engine: "dsh", cwd: task?.cwd || "", cuaClient });
+      }
+      const killed = task?.pid ? await killProcessTree(task.pid) : false;
       return { processKilled: killed, remoteStopSupported: true };
     },
   };

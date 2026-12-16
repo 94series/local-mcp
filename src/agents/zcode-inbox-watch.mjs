@@ -186,7 +186,11 @@ function main() {
       writeArmed();
       const pending = listInbox(inboxDir);
       if (pending.length > 0) {
-        if (batchMs > 0) await sleep(batchMs);
+        const hasUrgent = pending.some((name) => {
+          const env = readJson(join(inboxDir, name));
+          return env?.priority === "high" || env?.mode === "steer" || env?.mode === "interrupt";
+        });
+        if (batchMs > 0 && !hasUrgent) await sleep(batchMs);
         const names = listInbox(inboxDir);
         if (names.length > 0) {
           deliver(names);

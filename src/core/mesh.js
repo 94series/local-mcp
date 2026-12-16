@@ -245,7 +245,7 @@ ${MESH_MANAGED_MARKER}
      - \`needs_cli_login\`：CLI 已安装但尚未登录/配置（\`available: false\`），按 \`nextStep\` 完成登录后调用。
      - \`not_installed\`：CLI 与桌面版均未安装。
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：区分 CLI 与桌面程序安装/运行事实。
-   - \`foregroundPush: true\` / \`queueSupported: true\`：支持前台直推或原生连续排队（\`send\`）。
+   - \`foregroundPush: true\` / \`queueSupported: true\` / \`steerSupported: true\` / \`interruptSupported: true\`：支持前台直推、原生排队、运行中插队引导（\`steer\`）或远程打断（\`interrupt\`）。
    - \`supportsPush: false\` 且 \`available: false\`：不要盲目派发；按 \`issue\` / \`nextStep\` 引导前置操作或改走已注册 \`inbox\` / LocalMCP \`/remote/chat\`。
 
 ## 连接、身份识别与安全
@@ -269,10 +269,12 @@ ${MESH_MANAGED_MARKER}
 2. **新建/纳管项目并写入各智能体侧边栏**：
    - 新建项目（自动 \`git init\` 并跨引擎注册）：\`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
    - 纳管已有项目：\`${cmd} projects register <path> [--engines all|a,b]\`
-3. **向已有会话直接连发/追问消息**（支持 \`<engine>:<sessionId>\`、UUID 或已注册 agent）：
-   \`${cmd} send <SESSION_OR_TARGET> "<消息>" [--title "<标题>"] [--cwd "<目录>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
+3. **向已有会话发消息、运行中插队引导或打断改道**（支持 \`<engine>:<sessionId>\`、UUID 或已注册 agent）：
+   - 发送/追问：\`${cmd} send <SESSION_OR_TARGET> "<消息>" [--steer|--interrupt|--queue] [--title "<标题>"] [--cwd "<目录>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
+   - 运行中实时插入引导（不杀当前轮，不支持原生引导的引擎自动队首优先排队）：\`${cmd} steer <SESSION_OR_TARGET> "<引导内容>" [--title "<标题>"] [--from <agent>]\`
+   - 立即打断当前处理（可选附带新指令直接改道，无需 \`task_id\`）：\`${cmd} interrupt <SESSION_OR_TARGET> ["<改道新指令>"] [--title "<原因>"] [--from <agent>]\`
 4. **派发新任务或绑定项目创建新会话**（支持不存在目录时 \`--create-project\` 自动建项）：
-   \`${cmd} dispatch <TARGET> "<任务指令>" [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+   \`${cmd} dispatch <TARGET> "<任务指令>" [--steer|--interrupt|--queue] [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 5. **查询 / 取消异步任务**：
    - 查状态与输出：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - 取消执行：\`${cmd} cancel <TASK_ID> ["<原因>"]\`
@@ -317,7 +319,7 @@ ${MESH_MANAGED_MARKER}
      - \`needs_cli_login\`: CLI installed without login/model config (\`available: false\`); follow \`nextStep\` to sign in.
      - \`not_installed\`: neither CLI nor desktop app is installed.
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`: exact installation and runtime facts per channel.
-   - \`foregroundPush: true\` / \`queueSupported: true\`: live foreground delivery or native thread queueing supported via \`send\`.
+   - \`foregroundPush: true\` / \`queueSupported: true\` / \`steerSupported: true\` / \`interruptSupported: true\`: live delivery, native queueing, mid-turn steering (\`steer\`), or clean remote interruption (\`interrupt\`).
    - \`supportsPush: false\` and \`available: false\`: follow \`issue\` / \`nextStep\` remediation or route through registered \`inbox\` / LocalMCP \`/remote/chat\`.
 
 ## Endpoint Discovery, Caller Identity & Security
@@ -341,10 +343,12 @@ ${MESH_MANAGED_MARKER}
 2. **Create or register a project across local agent sidebars**:
    - Create (with \`git init\` + multi-engine sync): \`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
    - Register existing path: \`${cmd} projects register <path> [--engines all|a,b]\`
-3. **Send a follow-up to an existing session** (\`<engine>:<sessionId>\`, UUID, or registered agent):
-   \`${cmd} send <SESSION_OR_TARGET> "<message>" [--title "<title>"] [--cwd "<dir>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
+3. **Send, mid-turn steer, or interrupt an existing session** (\`<engine>:<sessionId>\`, UUID, or registered agent):
+   - Send / follow-up: \`${cmd} send <SESSION_OR_TARGET> "<message>" [--steer|--interrupt|--queue] [--title "<title>"] [--cwd "<dir>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
+   - Mid-turn steer (inject guidance while busy; priority-queues cleanly if transport cannot mid-turn inject): \`${cmd} steer <SESSION_OR_TARGET> "<guidance>" [--title "<title>"] [--from <agent>]\`
+   - Interrupt active turn (optionally pass a new redirect prompt; no \`task_id\` required): \`${cmd} interrupt <SESSION_OR_TARGET> ["<new_prompt>"] [--title "<reason>"] [--from <agent>]\`
 4. **Dispatch a task or create a new project-bound session** (add \`--create-project\` to auto-create missing projects):
-   \`${cmd} dispatch <TARGET> "<prompt>" [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+   \`${cmd} dispatch <TARGET> "<prompt>" [--steer|--interrupt|--queue] [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 5. **Check or cancel an async task**:
    - Read receipt: \`${cmd} result <TASK_ID> [--cursor <n>]\`
    - Cancel task: \`${cmd} cancel <TASK_ID> ["<reason>"]\`
@@ -387,7 +391,7 @@ ${MESH_MANAGED_MARKER}
      - \`needs_cli_login\`：CLI 導入済み・未ログイン/未設定（\`available: false\`）。\`nextStep\` に従ってログインしてください。
      - \`not_installed\`：CLI・デスクトップ版ともに未導入。
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：チャネル別の導入・稼働状態。
-   - \`foregroundPush: true\` / \`queueSupported: true\`：フォアグラウンド送信または連続キュー投入（\`send\`）に対応。
+   - \`foregroundPush: true\` / \`queueSupported: true\` / \`steerSupported: true\` / \`interruptSupported: true\`：フォアグラウンド送信、連続キュー、実行中ステア（\`steer\`）、またはリモート中断（\`interrupt\`）に対応。
    - \`supportsPush: false\` かつ \`available: false\`：\`issue\` / \`nextStep\` に従って準備するか、登録済み \`inbox\` / LocalMCP \`/remote/chat\` を使用します。
 
 ## 接続先・呼び出し元識別・セキュリティ
@@ -411,10 +415,12 @@ ${MESH_MANAGED_MARKER}
 2. **プロジェクトを新規作成・各エージェントへ一括登録**：
    - 新規作成（\`git init\` ＆全エンジン登録）：\`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
    - 既存フォルダを登録：\`${cmd} projects register <path> [--engines all|a,b]\`
-3. **既存セッションへ直接送信・連続追問**（\`<engine>:<sessionId>\` / UUID / 登録済み agent）：
-   \`${cmd} send <SESSION_OR_TARGET> "<メッセージ>" [--title "<タイトル>"] [--cwd "<ディレクトリ>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
+3. **既存セッションへ送信・実行中ステア・中断リダイレクト**（\`<engine>:<sessionId>\` / UUID / 登録済み agent）：
+   - 送信・追問：\`${cmd} send <SESSION_OR_TARGET> "<メッセージ>" [--steer|--interrupt|--queue] [--title "<タイトル>"] [--cwd "<ディレクトリ>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
+   - 実行中リアルタイム誘導：\`${cmd} steer <SESSION_OR_TARGET> "<誘導内容>" [--title "<タイトル>"] [--from <agent>]\`
+   - 実行中ターン中断（新指示の同時送信可・\`task_id\` 不要）：\`${cmd} interrupt <SESSION_OR_TARGET> ["<新指示>"] [--title "<理由>"] [--from <agent>]\`
 4. **非同期タスク委譲・指定プロジェクト配下での新規セッション作成**（未作成フォルダは \`--create-project\` で自動作成）：
-   \`${cmd} dispatch <TARGET> "<タスク内容>" [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+   \`${cmd} dispatch <TARGET> "<タスク内容>" [--steer|--interrupt|--queue] [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 5. **タスクの確認・キャンセル**：
    - 状態確認：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - キャンセル：\`${cmd} cancel <TASK_ID> ["<理由>"]\`
@@ -965,7 +971,7 @@ function buildToolRequest(argv) {
     }
     case "send": {
       if (!p1 || !p2) {
-        throw new Error("Usage: node mesh.mjs send <SESSION_OR_TARGET> <MSG> [--title <t>] [--cwd <dir>] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user] [--engine <e>]");
+        throw new Error("Usage: node mesh.mjs send <SESSION_OR_TARGET> <MSG> [--steer|--interrupt|--queue|--delivery-mode <m>] [--title <t>] [--cwd <dir>] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user] [--engine <e>]");
       }
       const args = {
         action: "send",
@@ -973,6 +979,56 @@ function buildToolRequest(argv) {
         message: p2,
         as_user: !flags["no-as-user"],
       };
+      const rawDelivery = flags["delivery-mode"] || flags.mode;
+      if (flags.interrupt) {
+        args.delivery_mode = "interrupt";
+        args.interrupt = true;
+      } else if (flags.steer) {
+        args.delivery_mode = "steer";
+      } else if (flags.queue) {
+        args.delivery_mode = "queue";
+      } else if (rawDelivery) {
+        args.delivery_mode = String(rawDelivery);
+      }
+      if (flags.title) args.title = String(flags.title);
+      if (flags.cwd) args.cwd = String(flags.cwd);
+      if (flags.from) args.from_agent = String(flags.from);
+      if (flags.session) args.from_session = String(flags.session);
+      if (flags["reply-to"]) args.reply_to = String(flags["reply-to"]);
+      if (flags.engine) args.engine = String(flags.engine);
+      return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
+    }
+    case "steer": {
+      if (!p1 || !p2) {
+        throw new Error("Usage: node mesh.mjs steer <SESSION_OR_TARGET> <GUIDANCE> [--title <t>] [--cwd <dir>] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user] [--engine <e>]");
+      }
+      const args = {
+        action: "steer",
+        to_agent: p1,
+        message: p2,
+        delivery_mode: "steer",
+        as_user: !flags["no-as-user"],
+      };
+      if (flags.title) args.title = String(flags.title);
+      if (flags.cwd) args.cwd = String(flags.cwd);
+      if (flags.from) args.from_agent = String(flags.from);
+      if (flags.session) args.from_session = String(flags.session);
+      if (flags["reply-to"]) args.reply_to = String(flags["reply-to"]);
+      if (flags.engine) args.engine = String(flags.engine);
+      return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
+    }
+    case "interrupt": {
+      if (!p1) {
+        throw new Error("Usage: node mesh.mjs interrupt <SESSION_OR_TARGET> [<NEW_PROMPT>] [--title <reason>] [--cwd <dir>] [--from <agent>] [--session <sid>] [--reply-to <target>] [--engine <e>]");
+      }
+      const args = {
+        action: "interrupt",
+        to_agent: p1,
+        delivery_mode: "interrupt",
+        interrupt: true,
+        as_user: !flags["no-as-user"],
+      };
+      if (p2) args.message = p2;
       if (flags.title) args.title = String(flags.title);
       if (flags.cwd) args.cwd = String(flags.cwd);
       if (flags.from) args.from_agent = String(flags.from);
@@ -989,9 +1045,19 @@ function buildToolRequest(argv) {
         promptVal = p1;
       }
       if (!targetVal || !promptVal) {
-        throw new Error("Usage: node mesh.mjs dispatch [<TARGET>] <PROMPT> [--project <name|path>] [--new-session] [--engine <e>] [--cwd <dir>] [--title <t>] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]");
+        throw new Error("Usage: node mesh.mjs dispatch [<TARGET>] <PROMPT> [--steer|--interrupt|--queue|--delivery-mode <m>] [--project <name|path>] [--new-session] [--engine <e>] [--cwd <dir>] [--title <t>] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]");
       }
       const args = { target: targetVal, prompt: promptVal };
+      if (flags.interrupt) {
+        args.interrupt = true;
+        args.delivery_mode = "interrupt";
+      } else if (flags.steer) {
+        args.delivery_mode = "steer";
+      } else if (flags.queue) {
+        args.delivery_mode = "queue";
+      } else if (flags["delivery-mode"]) {
+        args.delivery_mode = String(flags["delivery-mode"]);
+      }
       if (flags.engine) args.engine = String(flags.engine);
       if (flags.project) args.project = String(flags.project);
       if (flags.cwd) args.cwd = String(flags.cwd);
@@ -1107,7 +1173,7 @@ function buildToolRequest(argv) {
       return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: { action: "room_read", anchor: ref }, flags };
     }
     default:
-      throw new Error("Use: status | tools | schema | call | projects | list | search | send | dispatch | result | cancel | register | notify | inbox | room | ask | handoff");
+      throw new Error("Use: status | tools | schema | call | projects | list | search | send | steer | interrupt | dispatch | result | cancel | register | notify | inbox | room | ask | handoff");
   }
 }
 

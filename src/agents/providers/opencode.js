@@ -424,7 +424,84 @@ export function createOpenCodeAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId, message, cwd, model = "", profile = "", taskId, store, bin: binOverride = "", env: envOverride = null }) {
+    async getSessionStatus(sessionId, { cwd = "" } = {}) {
+      const cleanSid = String(sessionId || "").trim();
+      if (!cleanSid) return { status: "idle", busy: false, waiting: false };
+      const baseUrl = rpcRuntime.getManagedUrl() || (await probeServerUrl());
+      return await rpcRuntime.getSessionStatus(cleanSid, { baseUrl, cwd });
+    },
+    async steer({ targetId, message, cwd, model = "", profile = "", taskId, store, bin: binOverride = "", env: envOverride = null } = {}) {
+      const cleanSid = String(targetId || "").trim();
+      const targetCwd = resolveCwdPath(cwd);
+      const sessCtx =
+        !envOverride && cleanSid
+          ? findOpenCodeSessionContext(effectiveHome, cleanSid, { env: effectiveEnv, platform: PLATFORM })
+          : null;
+      const hostEnvOverrides = envOverride
+        ? { ...envOverride }
+        : sessCtx?.env && Object.keys(sessCtx.env).length > 0
+          ? { ...sessCtx.env }
+          : {};
+      const hasEnvOverrides = Object.keys(hostEnvOverrides).length > 0;
+      const activeUrl =
+        rpcRuntime.getManagedUrl(hasEnvOverrides ? hostEnvOverrides : null) || (hasEnvOverrides ? "" : await probeServerUrl());
+      if (activeUrl && cleanSid) {
+        if (shouldUseRpcStream({ activeUrl, profile }) || rpcRuntime.hasActiveSession(cleanSid)) {
+          return await rpcRuntime.dispatchPrompt({
+            baseUrl: activeUrl,
+            sessionId: cleanSid,
+            prompt: message,
+            cwd: targetCwd,
+            model,
+            deliveryMode: "steer",
+            taskId,
+            store,
+            bin: binOverride || sessCtx?.bin || "",
+          });
+        }
+        const dirQuery = targetCwd ? `?directory=${encodeURIComponent(targetCwd)}` : "";
+        const ocHeaders = {
+          "content-type": "application/json",
+          accept: "application/json",
+          ...(targetCwd ? { "x-opencode-directory": targetCwd } : {}),
+        };
+        const ocModelObj =
+          model && model.includes("/")
+            ? { providerID: model.split("/")[0], modelID: model.split("/").slice(1).join("/") }
+            : undefined;
+        const body = JSON.stringify({
+          parts: [{ type: "text", text: message }],
+          ...(ocModelObj ? { model: ocModelObj } : {}),
+        });
+        let res = await runFetch(`${activeUrl}/session/${encodeURIComponent(cleanSid)}/prompt_async${dirQuery}`, {
+          method: "POST",
+          headers: ocHeaders,
+          body,
+        });
+        if (res.status === 404 || res.status === 405) {
+          res = await runFetch(`${activeUrl}/session/${encodeURIComponent(cleanSid)}/message${dirQuery}`, {
+            method: "POST",
+            headers: ocHeaders,
+            body,
+          });
+        }
+        if (res.ok) {
+          const text = sanitizeSensitiveText(await res.text().catch(() => "")).slice(0, 400);
+          return {
+            delivered: true,
+            steered: true,
+            steerStrategy: "opencode_prompt_async",
+            sessionId: cleanSid,
+            transport: "opencode_http",
+            foregroundVisible: true,
+            remoteStopSupported: true,
+            output: text || `Steered OpenCode session ${cleanSid}`,
+          };
+        }
+      }
+      return { supported: false, reason: "no_live_opencode_http_server" };
+    },
+    async pushMessage({ targetId, message, cwd, model = "", profile = "", deliveryMode = "auto", taskId, store, bin: binOverride = "", env: envOverride = null }) {
       const targetCwd = resolveCwdPath(cwd);
       const sessCtx =
         !envOverride && targetId
@@ -466,6 +543,7 @@ export function createOpenCodeAdapter({
             prompt: message,
             cwd: targetCwd,
             model,
+            deliveryMode,
             taskId,
             store,
             bin: targetBin,
@@ -560,8 +638,15 @@ export function createOpenCodeAdapter({
       return await baseInspector(task);
     },
     async cancel(task, reason) {
-      if (task?.transport === "opencode_http" && task?.remoteStopSupported) {
-        return await rpcRuntime.abortTurn(task, reason);
+      if (
+        task?.transport === "opencode_http" ||
+        rpcRuntime.hasActiveSession(task?.sessionId) ||
+        (!task?.pid && task?.sessionId)
+      ) {
+        const baseUrl = rpcRuntime.getManagedUrl() || (await probeServerUrl());
+        if (baseUrl || rpcRuntime.hasActiveSession(task?.sessionId)) {
+          return await rpcRuntime.abortTurn({ ...task, baseUrl }, reason);
+        }
       }
       return await baseCanceller(task, reason);
     },
