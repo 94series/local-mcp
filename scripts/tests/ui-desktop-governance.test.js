@@ -3249,10 +3249,20 @@ with sync_playwright() as p:
         assert abs(cf_info["swW"] - 32) <= 1 and abs(cf_info["swH"] - 32) <= 1, f"{lang_code}: Switch btn not 32x32: {cf_info}"
         assert "mcp-4060-29bh.localmcp.net" in (cf_info["boxTitle"] or ""), f"{lang_code}: Missing full title: {cf_info}"
 
-        # 2. Open dual-row tunnel shelf popover
+        # 2. Open dual-row tunnel shelf popover and wait for Radix zoom-in-95 enter animation to settle
         page.click('[data-tunnel-provider-trigger="true"]')
         page.wait_for_selector('[data-tunnel-shelf="temp"]', timeout=5000)
-        page.wait_for_timeout(180)
+        try:
+            page.wait_for_function("""() => {
+                const tempShelf = document.querySelector('[data-tunnel-shelf="temp"]');
+                const pop = tempShelf && (tempShelf.closest('[role="dialog"]') || tempShelf.parentElement);
+                if (!pop) return false;
+                const tr = getComputedStyle(pop).transform;
+                const w = pop.getBoundingClientRect().width;
+                return (tr === 'none' || Math.abs(w - 544) <= 1);
+            }""", timeout=2000)
+        except Exception:
+            page.wait_for_timeout(200)
 
         p1 = page.evaluate("""() => {
             const tempShelf = document.querySelector('[data-tunnel-shelf="temp"]');
