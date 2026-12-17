@@ -552,6 +552,22 @@ test("doubao sessions scanner, CLI list/export parser, model catalog, and AgentH
   assert.match(String(steered.hint || ""), /delivery_mode='interrupt'/i);
 
   // ACP profile dispatch exercises `doubao acp serve` with Doubao mode/policy mapping
+  const hostDoubaoDataDir =
+    process.platform === "win32"
+      ? path.join(localAppData, "doubao_cli")
+      : process.platform === "darwin"
+        ? path.join(home, "Library", "Application Support", "doubao_cli")
+        : path.join(home, ".local", "share", "doubao_cli");
+  const fakeAcpBin = path.join(
+    hostDoubaoDataDir,
+    "app",
+    "current",
+    process.platform === "win32" ? "doubao.exe" : "doubao"
+  );
+  if (fakeAcpBin !== fakeBin) {
+    await mkdir(path.dirname(fakeAcpBin), { recursive: true });
+    await writeFile(fakeAcpBin, "#!/bin/sh\n", "utf8");
+  }
   const acpCalls = [];
   const acpHub = createAgentHub({
     baseDir: path.join(root, "store-acp"),
@@ -604,7 +620,7 @@ test("doubao sessions scanner, CLI list/export parser, model catalog, and AgentH
   assert.equal(acpDispatch.ok, true);
   assert.equal(acpDispatch.transport, "acp");
   const factoryCall = acpCalls.find((c) => c.kind === "factory");
-  assert.equal(factoryCall?.opts?.command, fakeBin);
+  assert.equal(factoryCall?.opts?.command, fakeAcpBin);
   assert.deepEqual(factoryCall?.opts?.args, ["acp", "serve"]);
   assert.equal(factoryCall?.opts?.env?.DOUBAO_CLI_NO_UPDATE_CHECK, "1");
   const modeCall = acpCalls.find((c) => c.kind === "setMode");
