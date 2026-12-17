@@ -325,6 +325,9 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
             alias: args.from_agent || authContext?.caller?.id || "agent",
             content: args.message || "",
             taskId: args.task_id || "",
+            source: "room_post",
+            caller: authContext?.caller || null,
+            peerDeviceId: authContext?.peerDeviceId || "",
           });
           return okResult(JSON.stringify(res), res);
         }

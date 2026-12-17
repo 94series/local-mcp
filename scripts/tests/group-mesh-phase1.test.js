@@ -1865,9 +1865,14 @@ test("Remote member task polling resolves terminal status, posts result, reverse
     throw new Error("Timed out waiting for remote task poll completion");
   }
 
-  // Scenario 1: working -> completed, posts result, updates sessionId/status, reverse-wakes master, then stops polling
-  const post1 = await service.postHumanMessage(room.id, { content: "@mac-worker check health" });
-  assert.equal(post1.dispatches[0].taskId, "rem_poll_1");
+  // Scenario 1: Master delegates remote worker -> working -> completed, posts result, updates sessionId/status, reverse-wakes master, then stops polling
+  const post1 = await service.dispatchRoomFromMcp({
+    roomId: room.id,
+    target: "mac-worker",
+    prompt: "check health",
+    fromAgent: "win-master",
+  });
+  assert.equal(post1.task.taskId, "rem_poll_1");
   await waitUntil(() => {
     const d = service.getRoomDetail(room.id);
     return d.messages.some((m) => String(m.content || "").includes("Mac peer health check passed cleanly."));
@@ -2272,4 +2277,202 @@ print("OPTIMISTIC_HANDOFF_E2E_OK")
   const runPy = await runPythonAsync(pyBin, [pyScript, baseUrl, cookie, agSid2], 60000);
   assert.equal(runPy.status, 0, `Playwright optimistic handoff E2E failed:\nSTDOUT:\n${runPy.stdout}\nSTDERR:\n${runPy.stderr}`);
   assert.ok(String(runPy.stdout || "").includes("OPTIMISTIC_HANDOFF_E2E_OK"));
+});
+
+test("Direct human @mentions yield one reply per mentioned member: dedupes room_post vs terminal summary and suppresses unrequested master review", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-gm-dedupe-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const delivered = [];
+  const config = createRuntimeConfig({
+    cwd: repoDir,
+    env: { SECRET_KEY: "gm-dedupe-secret", LOCAL_CONTROL_ROOTS: repoDir, ALLOW_AGENTS: "1" },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: path.join(tmpRoot, "hub"),
+    defaultCwd: repoDir,
+    getAllowedRoots: () => [repoDir],
+    resolveAllowedCwd: async (p) => p || repoDir,
+    providers: new Map([
+      [
+        "antigravity",
+        createMockAgentProvider("antigravity", (p) => {
+          delivered.push({ engine: "antigravity", targetId: p.targetId || p.sessionId, text: p.message || p.prompt });
+        }),
+      ],
+      [
+        "codex",
+        createMockAgentProvider("codex", (p) => {
+          delivered.push({ engine: "codex", targetId: p.targetId || p.sessionId, text: p.message || p.prompt });
+        }),
+      ],
+    ]),
+  });
+  const roomService = createRoomService({ config, agentHub: hub, enableScheduleTimer: false });
+  hub.setRoomService(roomService);
+  const registry = createToolRegistry({ config, auth, audit, agentHub: hub });
+  t.after(async () => {
+    roomService.close();
+    await hub.close();
+  });
+
+  const { room } = roomService.createRoom({ title: "测试1", cwd: repoDir });
+  const agMaster = roomService.bindExistingSessionMember(room.id, {
+    alias: "antigravity",
+    engine: "antigravity",
+    sessionId: "aaaa1111-1111-4111-8111-111111111111",
+    role: "master",
+  });
+  const codexWorker = roomService.bindExistingSessionMember(room.id, {
+    alias: "codex",
+    engine: "codex",
+    sessionId: "bbbb2222-2222-4222-8222-222222222222",
+    role: "worker",
+  });
+
+  // 1. Human directly @mentions both @antigravity (master) and @codex (worker)
+  const postBoth = await roomService.postHumanMessage(room.id, {
+    content: "@antigravity @codex 快给我说 hello world 测试一下群聊",
+  });
+  assert.equal(postBoth.dispatches.length, 2);
+  assert.equal(delivered.length, 2);
+  assert.ok(
+    delivered[0].text.includes("Your final response is automatically posted to this room; reply directly without calling room_post"),
+    "Task envelope must instruct agents to reply directly without calling room_post"
+  );
+
+  const agTaskId = postBoth.dispatches.find((d) => d.alias === "antigravity").taskId;
+  const codexTaskId = postBoth.dispatches.find((d) => d.alias === "codex").taskId;
+
+  // @antigravity still calls agent_notify(action="room_post") mid-turn without task_id or from_agent,
+  // carrying only caller.id = "antigravity:<mcpSession>" while both agents are running concurrently
+  const toolPostRes = await registry.callTool(
+    {
+      params: {
+        name: "agent_notify",
+        arguments: {
+          action: "room_post",
+          room_id: room.id,
+          message: "hello world! Antigravity 在线，群聊测试正常。",
+        },
+      },
+    },
+    { kind: "secret-key", caller: { id: "antigravity:mcp-sess-99", clientName: "antigravity" } }
+  );
+  assert.equal(toolPostRes.isError, undefined);
+
+  // @codex completes directly without calling room_post
+  await hub.getOrUpdateResult({
+    task_id: codexTaskId,
+    action: "complete",
+    result_text: "Hello world! 我是 Codex，群聊测试收到。",
+  });
+  // @antigravity finishes turn with a meta-summary that previously produced duplicate #4
+  await hub.getOrUpdateResult({
+    task_id: agTaskId,
+    action: "complete",
+    result_text: "hello world!\n已在群聊 测试1 发送测试消息 seq: 2。",
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const detail1 = roomService.getRoomDetail(room.id);
+  const agentMsgs1 = detail1.messages.filter((m) => m.senderKind === "agent");
+  assert.equal(
+    agentMsgs1.length,
+    2,
+    `Expected exactly 2 agent replies (one per mentioned member), got ${agentMsgs1.length}: ${JSON.stringify(agentMsgs1.map((m) => [m.seq, m.senderAlias, m.content]))}`
+  );
+  const agMsg = agentMsgs1.find((m) => m.senderAlias === "antigravity");
+  const codexMsg = agentMsgs1.find((m) => m.senderAlias === "codex");
+  assert.equal(agMsg.content, "hello world! Antigravity 在线，群聊测试正常。");
+  assert.equal(agMsg.meta?.terminalDeduped, true);
+  assert.equal(agMsg.telemetry?.taskStatus, "completed");
+  assert.equal(typeof agMsg.telemetry?.durationMs, "number");
+  assert.equal(codexMsg.content, "Hello world! 我是 Codex，群聊测试收到。");
+  assert.equal(
+    delivered.length,
+    2,
+    "Master must NOT be reverse-woken for a human direct @mention chat when orchestratorOnly is false"
+  );
+
+  // 2. Human directly @mentions ONLY @codex (worker) -> still only 1 reply, no master review
+  const postWorkerOnly = await roomService.postHumanMessage(room.id, {
+    content: "@codex 帮我报个到",
+  });
+  assert.equal(postWorkerOnly.dispatches.length, 1);
+  assert.equal(delivered.length, 3);
+  await hub.getOrUpdateResult({
+    task_id: postWorkerOnly.dispatches[0].taskId,
+    action: "complete",
+    result_text: "Codex 收到报到。",
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(delivered.length, 3, "Direct human @worker chat must not trigger master review");
+
+  // 3. Failure after mid-task room_post MUST still surface the error message
+  const postFail = await roomService.postHumanMessage(room.id, {
+    content: "@codex 执行检查",
+  });
+  const failTaskId = postFail.dispatches[0].taskId;
+  await registry.callTool(
+    {
+      params: {
+        name: "agent_notify",
+        arguments: {
+          action: "room_post",
+          room_id: room.id,
+          from_agent: "@codex",
+          message: "正在检查...",
+        },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  await hub.getOrUpdateResult({
+    task_id: failTaskId,
+    action: "fail",
+    message: "Lint command failed with exit code 1",
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const afterFailMsgs = roomService.getRoomDetail(room.id).messages;
+  assert.ok(
+    afterFailMsgs.some((m) => m.senderAlias === "codex" && m.status === "error" && m.content.includes("Lint command failed")),
+    "Terminal failure must still be recorded even if an earlier room_post progress note was sent"
+  );
+
+  // 4. Master-delegated task via @codex relay MUST STILL auto reverse-wake Master when @codex finishes
+  const countBeforeRelay = delivered.length;
+  const masterPromptRes = await roomService.postHumanMessage(room.id, {
+    content: "安排一下代码巡检",
+  });
+  assert.equal(masterPromptRes.dispatches[0].alias, "antigravity");
+  await hub.getOrUpdateResult({
+    task_id: masterPromptRes.dispatches[0].taskId,
+    action: "complete",
+    result_text: "@codex 请检查 src/rooms 单元测试",
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const relayedWorkerTaskId = roomService.repo.getMember(codexWorker.id)?.currentTaskId;
+  assert.ok(relayedWorkerTaskId, "Master relay @codex should dispatch worker task");
+  const countBeforeWorkerDone = delivered.length;
+  await hub.getOrUpdateResult({
+    task_id: relayedWorkerTaskId,
+    action: "complete",
+    result_text: "src/rooms 单元测试全部通过。",
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(
+    delivered.length,
+    countBeforeWorkerDone + 1,
+    "Master-delegated worker completion MUST still auto reverse-wake Master"
+  );
+  const wakeMsg = delivered[delivered.length - 1];
+  assert.equal(wakeMsg.targetId, agMaster.sessionId);
+  assert.ok(wakeMsg.text.includes("[WORKER RESULT · @codex (completed)]"));
+  assert.ok(wakeMsg.text.includes("src/rooms 单元测试全部通过。"));
+  assert.ok(countBeforeRelay >= 4);
 });

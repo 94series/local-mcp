@@ -518,7 +518,7 @@ export function createRoomService({
       lines.push(`[RESTRICTED SANDBOX] Member is explicitly scoped to read-only sandbox mode.`);
     }
     lines.push(
-      `[Context Recall & Async Ask] Fetch room history via agent_notify(${hostDeviceArg}action="room_read", anchor="${anchorUri}"). Reply via agent_notify(${hostDeviceArg}action="room_post", room_id="${room.id}", message="..."). When user confirmation is required, call agent_notify(${hostDeviceArg}action="ask_user", room_id="${room.id}", title="...", options=[...]) asynchronously instead of blocking.`
+      `[Room Reply & Tools] Your final response is automatically posted to this room; reply directly without calling room_post. Fetch room history via agent_notify(${hostDeviceArg}action="room_read", anchor="${anchorUri}"). Only call agent_notify(${hostDeviceArg}action="room_post", room_id="${room.id}", message="...") when you must push an explicit message before finishing (doing so suppresses auto-posting your turn-end summary). When user confirmation is required, call agent_notify(${hostDeviceArg}action="ask_user", room_id="${room.id}", title="...", options=[...]) asynchronously instead of blocking.`
     );
     lines.push("", String(prompt || "").trim());
     return lines.join("\n");
@@ -624,6 +624,7 @@ export function createRoomService({
     chainId = "",
     chainStep = 0,
     senderAlias = "human",
+    dispatchSource = "",
     preset = "",
     isArbitration = false,
     isBypassArbiter = false,
@@ -687,6 +688,7 @@ export function createRoomService({
       const isRemoteBinding = Boolean(dispatchRes.remote && dispatchRes.hasRemoteTaskId && member.deviceId && peerGateway);
       if (dispatchRes.taskId) {
         taskBindings.set(dispatchRes.taskId, {
+          taskId: dispatchRes.taskId,
           roomId: room.id,
           memberId: member.id,
           deviceId: isRemoteBinding ? member.deviceId : "",
@@ -696,9 +698,13 @@ export function createRoomService({
           chainStep,
           parentSeq,
           anchorUri,
+          senderAlias: String(senderAlias || ""),
+          dispatchSource: String(dispatchSource || ""),
+          preset: String(preset || ""),
           isArbitration,
           isBypassArbiter,
           startedAt,
+          toolPostedMessages: [],
         });
         if (isRemoteBinding && !dispatchRes.terminal) {
           ensureRemoteTaskPoller();
@@ -891,6 +897,7 @@ export function createRoomService({
         chainId: chain.chainId,
         chainStep: budgetEval.nextStep,
         senderAlias: "arbiter",
+        dispatchSource: "arbitration",
         isArbitration: true,
         isBypassArbiter: true,
         rawPromptAlreadyFormatted: true,
@@ -964,6 +971,7 @@ export function createRoomService({
         chainId: chain.chainId,
         chainStep: budgetEval.nextStep,
         senderAlias: "arbiter",
+        dispatchSource: "arbitration",
         isArbitration: true,
         isBypassArbiter: false,
         rawPromptAlreadyFormatted: true,
@@ -1091,6 +1099,12 @@ export function createRoomService({
         });
         promptToSend = `${directive}\n\n${item.prompt}`;
       }
+      const dispatchSource =
+        item.reason === "locked_master_default"
+          ? "human_master_default"
+          : item.reason === "mention" || item.reason === "mention_all" || item.reason === "mention_master"
+          ? "human_direct_mention"
+          : "human_trigger";
       const res = await dispatchMemberTask({
         room: repo.getRoom(room.id),
         member: item.member,
@@ -1100,6 +1114,7 @@ export function createRoomService({
         chainId: chain.chainId,
         chainStep: 0,
         senderAlias: senderName,
+        dispatchSource,
         preset: item.preset,
       });
       dispatches.push({
@@ -1121,6 +1136,99 @@ export function createRoomService({
     };
   }
 
+  function findActiveTaskBinding(
+    roomId,
+    { memberId = "", taskId = "", allowSingleRoomFallback = false } = {}
+  ) {
+    const cleanRoomId = String(roomId || "").trim();
+    const cleanTaskId = String(taskId || "").trim();
+    const cleanMemberId = String(memberId || "").trim();
+    if (cleanTaskId && taskBindings.has(cleanTaskId)) {
+      const byTask = taskBindings.get(cleanTaskId);
+      if (byTask && byTask.roomId === cleanRoomId) return byTask;
+    }
+    if (cleanMemberId) {
+      const memberRow = repo.getMember(cleanMemberId);
+      if (memberRow?.currentTaskId && taskBindings.has(memberRow.currentTaskId)) {
+        const byCurrent = taskBindings.get(memberRow.currentTaskId);
+        if (byCurrent && byCurrent.roomId === cleanRoomId && byCurrent.memberId === cleanMemberId) {
+          return byCurrent;
+        }
+      }
+      let latestMatch = null;
+      for (const binding of taskBindings.values()) {
+        if (binding.roomId === cleanRoomId && binding.memberId === cleanMemberId) {
+          if (!latestMatch || Number(binding.startedAt || 0) >= Number(latestMatch.startedAt || 0)) {
+            latestMatch = binding;
+          }
+        }
+      }
+      if (latestMatch) return latestMatch;
+    }
+    if (allowSingleRoomFallback) {
+      let single = null;
+      for (const binding of taskBindings.values()) {
+        if (binding.roomId !== cleanRoomId) continue;
+        if (single) return null;
+        single = binding;
+      }
+      return single;
+    }
+    return null;
+  }
+
+  function isGenericRoomPostAlias(rawAlias) {
+    const clean = String(rawAlias || "").trim().toLowerCase();
+    return (
+      !clean ||
+      clean === "agent" ||
+      clean === "anonymous" ||
+      clean === "local" ||
+      clean === "secret-key" ||
+      clean.includes("@")
+    );
+  }
+
+  function resolveMemberForRoomPost(roomId, members, { alias = "", caller = null, peerDeviceId = "" } = {}) {
+    const activeBindings = [];
+    for (const binding of taskBindings.values()) {
+      if (binding.roomId === roomId) activeBindings.push(binding);
+    }
+    const activeMembers = activeBindings
+      .map((b) => members.find((m) => m.id === b.memberId))
+      .filter(Boolean);
+
+    const callerSessionId = String(caller?.sessionId || "").trim();
+    if (callerSessionId) {
+      const bySession =
+        activeMembers.find((m) => m.sessionId === callerSessionId) ||
+        members.find((m) => m.sessionId === callerSessionId);
+      if (bySession) return bySession;
+    }
+
+    const cleanAlias = String(alias || "").trim().replace(/^@+/, "");
+    const colonIdx = cleanAlias.indexOf(":");
+    const aliasPrefix = (colonIdx > 0 ? cleanAlias.slice(0, colonIdx) : "").trim().toLowerCase();
+    const clientName = String(caller?.clientName || "").trim().toLowerCase();
+    const hints = [aliasPrefix, clientName].filter(Boolean);
+    for (const hint of hints) {
+      const matchedActive = activeMembers.filter((m) => {
+        const mAlias = String(m.alias || "").toLowerCase();
+        const mEngine = String(m.engine || "").toLowerCase();
+        return mAlias === hint || mEngine === hint || (hint.includes(mEngine) && mEngine.length >= 3);
+      });
+      if (matchedActive.length === 1) return matchedActive[0];
+    }
+
+    const remoteDevice = String(peerDeviceId || "").trim() || (aliasPrefix === "peer" ? cleanAlias.slice(colonIdx + 1).trim() : "");
+    if (remoteDevice) {
+      const matchedDevice = activeMembers.filter((m) => String(m.deviceId || "").trim() === remoteDevice);
+      if (matchedDevice.length === 1) return matchedDevice[0];
+    }
+
+    return null;
+  }
+
   async function postAgentMessage(
     roomId,
     {
@@ -1136,15 +1244,52 @@ export function createRoomService({
       telemetry = {},
       isArbitration = false,
       isBypassArbiter = false,
+      source = "",
+      fromTerminal = false,
+      caller = null,
+      peerDeviceId = "",
     } = {}
   ) {
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const members = repo.listMembers(room.id);
-    const member =
+    const normalizedAlias = String(alias || "").trim().replace(/^@+/, "");
+    let member =
       (memberId ? members.find((m) => m.id === memberId) : null) ||
-      (alias ? members.find((m) => m.alias.toLowerCase() === String(alias).toLowerCase()) : null) ||
+      (normalizedAlias
+        ? members.find(
+            (m) =>
+              m.alias.toLowerCase() === normalizedAlias.toLowerCase() ||
+              (m.sessionKey && m.sessionKey.toLowerCase() === normalizedAlias.toLowerCase())
+          )
+        : null) ||
       null;
+
+    if (!member && !fromTerminal && source === "room_post") {
+      member = resolveMemberForRoomPost(room.id, members, {
+        alias: normalizedAlias,
+        caller,
+        peerDeviceId,
+      });
+    }
+
+    const activeBinding = !fromTerminal
+      ? findActiveTaskBinding(room.id, {
+          memberId: member?.id || "",
+          taskId,
+          allowSingleRoomFallback: source === "room_post" && !member && isGenericRoomPostAlias(normalizedAlias),
+        })
+      : null;
+    if (!member && activeBinding?.memberId) {
+      member = members.find((m) => m.id === activeBinding.memberId) || null;
+    }
+
+    const effectiveParentSeq = parentSeq || activeBinding?.parentSeq || 0;
+    const effectiveChainId = chainId || activeBinding?.chainId || "";
+    const effectiveChainStep = chainStep || activeBinding?.chainStep || 0;
+    const effectiveTaskId = taskId || activeBinding?.taskId || "";
+    const effectiveIsArbitration = Boolean(isArbitration || activeBinding?.isArbitration);
+    const effectiveIsBypassArbiter = Boolean(isBypassArbiter || activeBinding?.isBypassArbiter);
 
     const text = String(content || "").trim();
     const mentions = parseMessageMentions(text, members);
@@ -1154,20 +1299,20 @@ export function createRoomService({
 
     const msg = repo.appendMessage({
       roomId: room.id,
-      parentSeq,
-      senderKind: isArbitration ? "arbiter" : "agent",
-      senderId: member?.id || alias || "agent",
-      senderAlias: member?.alias || alias || "agent",
+      parentSeq: effectiveParentSeq,
+      senderKind: effectiveIsArbitration ? "arbiter" : "agent",
+      senderId: member?.id || normalizedAlias || "agent",
+      senderAlias: member?.alias || normalizedAlias || "agent",
       senderDeviceId: member?.deviceId || getSelfDeviceInfo().deviceId,
       senderEngine: member?.engine || "",
       senderSessionKey: member?.sessionKey || "",
       role: "assistant",
-      kind: isArbitration ? "arbitration" : kind,
+      kind: effectiveIsArbitration ? "arbitration" : kind,
       content: text,
       mentions: mentions.tokens,
-      chainId,
-      chainStep,
-      taskId,
+      chainId: effectiveChainId,
+      chainStep: effectiveChainStep,
+      taskId: effectiveTaskId,
       status,
       telemetry: {
         ...telemetry,
@@ -1176,15 +1321,28 @@ export function createRoomService({
         ...(member?.deviceLabel ? { deviceLabel: member.deviceLabel } : {}),
       },
     });
+    if (activeBinding) {
+      if (!Array.isArray(activeBinding.toolPostedMessages)) activeBinding.toolPostedMessages = [];
+      activeBinding.toolPostedMessages.push({
+        seq: msg.seq,
+        id: msg.id,
+        content: msg.content,
+        postedAt: Date.now(),
+      });
+    }
     emit({ type: "room_message", roomId: room.id, message: msg });
 
-    const activeChain = chainId ? repo.getChain(chainId) : room.activeChainId ? repo.getChain(room.activeChainId) : null;
+    const activeChain = effectiveChainId
+      ? repo.getChain(effectiveChainId)
+      : room.activeChainId
+      ? repo.getChain(room.activeChainId)
+      : null;
     const master = getMasterMember(room.id);
 
     // Handle Arbitration Verdict response
-    if (isArbitration && activeChain && activeChain.status === "arbitrating") {
+    if (effectiveIsArbitration && activeChain && activeChain.status === "arbitrating") {
       const verdict = parseArbitrationVerdict(text) || {
-        verdict: isBypassArbiter ? "TRIP_BREAKER" : "FINALIZE",
+        verdict: effectiveIsBypassArbiter ? "TRIP_BREAKER" : "FINALIZE",
         delta: 0,
         reason: summarizeLine(text, 160),
       };
@@ -1303,6 +1461,7 @@ export function createRoomService({
           chainId: curChain.chainId,
           chainStep: budgetEval.nextStep,
           senderAlias: member.alias,
+          dispatchSource: "master_relay",
           preset: parsedSlash.presetId || "",
         });
         relayedDispatches.push({
@@ -1365,26 +1524,65 @@ export function createRoomService({
       return;
     }
 
-    const postRes = await postAgentMessage(room.id, {
-      memberId: updatedMember.id,
-      content: resultText,
-      parentSeq: binding.parentSeq,
-      chainId: binding.chainId,
-      chainStep: binding.chainStep,
-      taskId: task.taskId,
-      kind: "result",
-      status: task.status === "failed" ? "error" : "ok",
-      telemetry: {
-        durationMs,
-        taskStatus: task.status,
-        toolCount: Number(task.toolCount || task.result?.toolCount || 0),
-        sessionKey: updatedMember.sessionKey,
-        engine: updatedMember.engine,
-        deviceLabel: updatedMember.deviceLabel,
-      },
-      isArbitration: Boolean(binding.isArbitration),
-      isBypassArbiter: Boolean(binding.isBypassArbiter),
-    });
+    const toolPosts = Array.isArray(binding.toolPostedMessages) ? binding.toolPostedMessages : [];
+    const lastToolPost = toolPosts.length > 0 ? toolPosts[toolPosts.length - 1] : null;
+    const suppressDuplicateTerminalPost = Boolean(lastToolPost && task.status === "completed");
+
+    let postRes = null;
+    if (suppressDuplicateTerminalPost) {
+      const updatedMsg = repo.updateMessageBySeq(room.id, lastToolPost.seq, {
+        status: "ok",
+        telemetry: {
+          durationMs,
+          taskStatus: task.status,
+          toolCount: Number(task.toolCount || task.result?.toolCount || 0),
+          sessionKey: updatedMember.sessionKey,
+          engine: updatedMember.engine,
+          deviceLabel: updatedMember.deviceLabel,
+        },
+        meta: {
+          terminalDeduped: true,
+        },
+      });
+      postRes = {
+        ok: true,
+        message: updatedMsg || repo.getMessageBySeq(room.id, lastToolPost.seq),
+        deduped: true,
+      };
+      emit({
+        type: "room_updated",
+        roomId: room.id,
+        action: "message_telemetry_updated",
+        memberId: updatedMember.id,
+        seq: lastToolPost.seq,
+      });
+    } else {
+      postRes = await postAgentMessage(room.id, {
+        memberId: updatedMember.id,
+        content: resultText,
+        parentSeq: binding.parentSeq,
+        chainId: binding.chainId,
+        chainStep: binding.chainStep,
+        taskId: task.taskId,
+        kind: "result",
+        status: task.status === "failed" ? "error" : "ok",
+        telemetry: {
+          durationMs,
+          taskStatus: task.status,
+          toolCount: Number(task.toolCount || task.result?.toolCount || 0),
+          sessionKey: updatedMember.sessionKey,
+          engine: updatedMember.engine,
+          deviceLabel: updatedMember.deviceLabel,
+        },
+        isArbitration: Boolean(binding.isArbitration),
+        isBypassArbiter: Boolean(binding.isBypassArbiter),
+        fromTerminal: true,
+      });
+    }
+
+    const effectiveSummaryText = suppressDuplicateTerminalPost
+      ? String(postRes?.message?.content || resultText).trim()
+      : resultText;
 
     const eventName = task.status === "failed" ? "on_task_failed" : "on_task_completed";
     void fireOutboundWebhooks(room.id, eventName, {
@@ -1432,9 +1630,19 @@ export function createRoomService({
       }).matched
     );
 
-    const wakeMasterTriggers = lifecycleTriggers.filter(
-      (t) => t.action?.kind === "wake_master_review" || t.builtinKey === BUILTIN_TRIGGER_KEYS.WORKER_DONE_TO_MASTER
+    const isHumanDirectChatDispatch = Boolean(
+      binding.dispatchSource === "human_direct_mention" &&
+        Number(binding.chainStep || 0) === 0 &&
+        !latestRoom?.orchestratorOnly &&
+        !binding.preset
     );
+    const wakeMasterTriggers = lifecycleTriggers.filter((t) => {
+      const isWakeMaster =
+        t.action?.kind === "wake_master_review" || t.builtinKey === BUILTIN_TRIGGER_KEYS.WORKER_DONE_TO_MASTER;
+      if (!isWakeMaster) return false;
+      if (isHumanDirectChatDispatch && !t.config?.includeHumanDirect) return false;
+      return true;
+    });
     if (wakeMasterTriggers.length === 0) {
       emit({ type: "room_updated", roomId: room.id, action: "task_finished", memberId: updatedMember.id });
       return;
@@ -1448,7 +1656,7 @@ export function createRoomService({
     const returnHash = computeDispatchHash({
       fromAlias: updatedMember.alias,
       toAlias: master.alias,
-      prompt: `${eventName}:${summarizeLine(resultText, 240)}`,
+      prompt: `${eventName}:${summarizeLine(effectiveSummaryText, 240)}`,
     });
     const budgetEval = evaluateChainBudget({
       chain,
@@ -1478,8 +1686,8 @@ export function createRoomService({
     const reviewPrompt = [
       `[WORKER RESULT · @${updatedMember.alias} (${task.status})]`,
       `Anchor: ${postRes.message.anchorUri}`,
-      `Summary: ${summarizeLine(resultText, 500)}`,
-      "Review this worker outcome. Either synthesize the final answer for the user, or delegate the next concrete step via @<workerAlias>.",
+      `Summary: ${summarizeLine(effectiveSummaryText, 500)}`,
+      "Review this worker outcome. If complete, synthesize the final answer for the user without @mentioning workers; otherwise delegate the next concrete step via @<workerAlias>.",
     ].join("\n");
 
     await dispatchMemberTask({
@@ -1491,6 +1699,7 @@ export function createRoomService({
       chainId: chain.chainId,
       chainStep: budgetEval.nextStep,
       senderAlias: updatedMember.alias,
+      dispatchSource: "worker_review",
     });
   }
 
@@ -1690,6 +1899,7 @@ export function createRoomService({
         chainId: chain.chainId,
         chainStep: 0,
         senderAlias: trg.name,
+        dispatchSource: "schedule_probe",
       });
     }
     return { ok: true, woken: Boolean(targetMember), skipped: false, probe: probeRes, message: msg, dispatch: dispatchRes };
@@ -1745,6 +1955,7 @@ export function createRoomService({
         chainId: chain.chainId,
         chainStep: 0,
         senderAlias: trg.name,
+        dispatchSource: "webhook",
       });
     }
     return { ok: true, status: 200, message: msg, dispatch: dispatchRes };
@@ -1830,6 +2041,7 @@ export function createRoomService({
       chainId: chain.chainId,
       chainStep: budgetEval.nextStep,
       senderAlias,
+      dispatchSource: "mcp_dispatch",
       preset,
     });
     return {
@@ -2096,6 +2308,7 @@ export function createRoomService({
             chainId: room.activeChainId || "",
             chainStep: 0,
             senderAlias: String(answeredBy || "User"),
+            dispatchSource: "question_resume",
           });
           wakeup.dispatched = Boolean(disp?.ok);
           wakeup.target = `@${targetMember.alias}`;

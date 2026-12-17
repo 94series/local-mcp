@@ -257,9 +257,9 @@ flowchart LR
 
 - 群服务监听 `agentHub` 任务状态变更事件总线。
 - 当任一 Worker 关联任务进入终态（`completed` 或 `failed`）：
-  1. 提取精炼结果摘要与遥测指标写入 `collab_room_messages` 并更新成员状态；
+  1. 提取精炼结果摘要与遥测指标写入 `collab_room_messages` 并更新成员状态（若该任务执行期间已主动调用 `agent_notify(action="room_post")` 写入群消息且最终以 `completed` 结束，则仅将耗时与完成态遥测合并回填至该消息，避免终态重复入群）；
   2. 触发本地 `task_lifecycle` 规则匹配（`on_task_completed` / `on_task_failed`）；
-  3. 当预置「Worker 完结回推主控」规则开启且当前接力链未熔断/急停时，递增接力链步数并自动反向唤醒 `Master` 执行验收、汇总或下一步派单。
+  3. 当预置「Worker 完结回推主控」规则开启、当前接力链未熔断/急停，且该任务属于主控委派（`Master` 接力或 `agent_dispatch(room_id=...)`）、群开启 `orchestratorOnly` 或人类显式使用工作流预设（如 `/handoff`）时，递增接力链步数并自动反向唤醒 `Master` 执行验收、汇总或下一步派单；普通群聊中人类直接 `@成员` 点名对话完结后不再额外唤醒主控。
 
 ### 4.3 软阈值语义仲裁与物理硬上限
 
