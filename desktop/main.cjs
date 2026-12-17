@@ -14,6 +14,7 @@ const {
   nativeImage,
   nativeTheme,
   powerMonitor,
+  protocol,
   screen,
   session,
   shell,
@@ -2036,6 +2037,9 @@ let detectCtrlLaunchModifier;
 let parseDesktopMultiInstanceArgs;
 let releaseInstanceLockFile;
 let writeInstanceLockFile;
+let LOCAL_APP_ORIGIN;
+let registerLocalAppProtocolHandler;
+let registerLocalAppScheme;
 
 let localModulesLoaded = false;
 if (IS_ELECTRON_MAIN) {
@@ -2096,6 +2100,11 @@ if (IS_ELECTRON_MAIN) {
       forwardProtocolJoinToBackend,
       registerProtocolClient,
     } = require("./protocol-handler.cjs"));
+    ({
+      LOCAL_APP_ORIGIN,
+      registerLocalAppProtocolHandler,
+      registerLocalAppScheme,
+    } = require("./local-protocol.cjs"));
     ({ RuntimeManager } = require("./runtime-manager.cjs"));
     ({
       countActiveAgentTasks,
@@ -2609,6 +2618,7 @@ class McpDesktopApplication {
         );
       }
     }
+    this.ensureLocalAppProtocolHandler();
     const postUpdate = consumePostUpdateMarker(this.runtimePaths.dataDir);
     const hasPendingProtocol = Boolean(this.protocolRouter?.hasPending?.());
     const forceVisible =
@@ -2762,12 +2772,29 @@ class McpDesktopApplication {
 
     if (IS_SMOKE_TEST) {
       setTimeout(async () => {
+        if (this.win && !this.win.isDestroyed() && !this.win.webContents.getURL()) {
+          await new Promise((resolve) => {
+            const wc = this.win?.webContents;
+            if (!wc || wc.isDestroyed() || wc.getURL()) {
+              resolve();
+              return;
+            }
+            const timer = setTimeout(resolve, 2500);
+            const done = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            wc.once("did-finish-load", done);
+            wc.once("did-fail-load", done);
+          });
+        }
         const snap = this.runtime.getSnapshot();
         process.stdout.write(
             `MCP_DESKTOP_SMOKE_OK:${JSON.stringify({
               phase: snap.phase,
               hasTray: Boolean(this.tray),
               hasWindow: Boolean(this.win && !this.win.isDestroyed()),
+              mainUrl: this.win && !this.win.isDestroyed() ? this.win.webContents.getURL() : "",
               mode: this.runtimePaths.mode,
               dataDir: this.runtimePaths.dataDir,
               hasBundledSsh: fs.existsSync(this.runtime.resolveSshBinary()),
@@ -2778,6 +2805,7 @@ class McpDesktopApplication {
         this.disposedDone = true;
         this.closeCfAuthOverlay();
         this.rendererWatcher?.close?.();
+        this._localAppProtocolHandle?.close?.();
         await this.runtime.dispose();
         if (SMOKE_EPHEMERAL_DIR) {
           try {
@@ -3042,11 +3070,57 @@ class McpDesktopApplication {
     void overlay.loadURL(dataUrl);
   }
 
+  ensureLocalAppProtocolHandler() {
+    if (this._localAppProtocolHandle) return this._localAppProtocolHandle;
+    if (typeof registerLocalAppProtocolHandler !== "function") return null;
+    const appDir = this.runtimePaths?.appDir || APP_DIR;
+    this._localAppProtocolHandle = registerLocalAppProtocolHandler({
+      protocol,
+      appDir,
+      rendererDistDir: path.join(__dirname, "renderer-dist"),
+      uiPublicDir: path.join(appDir, "src", "ui", "public"),
+      uiDir: path.join(appDir, "src", "ui"),
+      uiPublicDistDir: path.join(appDir, "src", "ui", "public-dist"),
+      getRendererIndexFile: () => this.resolveRendererIndex(),
+      getActivePort: () => this.runtime?.getActivePort?.() || 0,
+      getSessionSecret: () => this.runtime?.getSessionSecret?.() || "",
+      getUiSessionToken: () => this.runtime?.getUiSessionToken?.() || "",
+      getCustomIconPath: () => this.runtime?.settings?.customIconPath || "",
+    });
+    return this._localAppProtocolHandle;
+  }
+
   resolveRendererIndex() {
     if (this.overrideRendererIndex && fs.existsSync(this.overrideRendererIndex)) {
       return this.overrideRendererIndex;
     }
     return path.join(__dirname, "renderer-dist", "index.html");
+  }
+
+  resolveRendererUrl() {
+    const customIndex =
+      this.overrideRendererIndex && fs.existsSync(this.overrideRendererIndex)
+        ? this.overrideRendererIndex
+        : "";
+    if (!customIndex && LOCAL_APP_ORIGIN && this._localAppProtocolHandle) {
+      return `${LOCAL_APP_ORIGIN}/`;
+    }
+    return "";
+  }
+
+  loadMainWindowEntry(win = this.win) {
+    if (!win || win.isDestroyed()) return;
+    const indexPath = this.resolveRendererIndex();
+    if (!fs.existsSync(indexPath)) {
+      this.loadRecoveryPage(win, `Renderer index.html missing: ${indexPath}`);
+      return;
+    }
+    const appUrl = this.resolveRendererUrl();
+    const loadPromise = appUrl ? win.loadURL(appUrl) : win.loadFile(indexPath);
+    void loadPromise.catch((err) => {
+      if (this.quitting || win.isDestroyed()) return;
+      this.loadRecoveryPage(win, `${appUrl ? "loadURL" : "loadFile"} failed: ${err?.message || err}`);
+    });
   }
 
   watchRendererFiles() {
@@ -3365,10 +3439,7 @@ class McpDesktopApplication {
       this.loadRecoveryPage(win, `render-process-gone: ${details?.reason || "crashed"} (exitCode=${details?.exitCode ?? "?"})`);
     });
 
-    void win.loadFile(this.resolveRendererIndex()).catch((err) => {
-      if (this.quitting || win.isDestroyed()) return;
-      this.loadRecoveryPage(win, `loadFile failed: ${err?.message || err}`);
-    });
+    this.loadMainWindowEntry(win);
   }
 
   buildDiagnosticReport(extraError = "") {
@@ -4832,7 +4903,7 @@ async function doOpenDir(){
           return { ok: true };
         case "reloadMainWindow":
           if (this.win && !this.win.isDestroyed()) {
-            void this.win.loadFile(this.resolveRendererIndex());
+            this.loadMainWindowEntry(this.win);
           }
           return { ok: true };
         case "restartApp": {
@@ -4860,7 +4931,7 @@ async function doOpenDir(){
         case "resetSettingsToDefaults": {
           const snap = this.runtime.resetSettingsToDefaults();
           if (payload?.reload && this.win && !this.win.isDestroyed()) {
-            void this.win.loadFile(this.resolveRendererIndex());
+            this.loadMainWindowEntry(this.win);
           }
           return snap;
         }
@@ -5199,6 +5270,8 @@ if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
     desktopApp?.showMainWindow();
   });
 
+  registerLocalAppScheme(protocol);
+
   app.whenReady().then(async () => {
     desktopApp = new McpDesktopApplication({ protocolRouter });
     await desktopApp.bootstrap();
@@ -5222,6 +5295,7 @@ if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
       clearTimeout(desktopApp.winTopPulseTimer);
       desktopApp.closeCfAuthOverlay?.();
       desktopApp.rendererWatcher?.close?.();
+      desktopApp._localAppProtocolHandle?.close?.();
       void desktopApp.runtime.dispose().finally(() => {
         if (HAS_INSTANCE_SLOT_LOCK && FIXED_DATA_DIR_OVERRIDE) {
           releaseInstanceLockFile({ dataDir: FIXED_DATA_DIR_OVERRIDE });

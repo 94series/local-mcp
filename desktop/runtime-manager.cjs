@@ -5237,6 +5237,7 @@ class RuntimeManager extends EventEmitter {
           mode: wb.mode,
           port: wb.port,
           url: wb.baseUrl,
+          localAppUrl: wb.localAppUrl,
         };
       })(),
       pendingQuestionCount: Number(this.pendingQuestionCount || 0),
@@ -10164,7 +10165,35 @@ class RuntimeManager extends EventEmitter {
     return `${body}.${sig}`;
   }
 
+  getActivePort() {
+    if (this.disposed) return 0;
+    if (this.backendChild && Number(this.sessionPort) > 0) {
+      return Number(this.sessionPort);
+    }
+    if (this.idleWorkbenchChild && Number(this.idleWorkbenchPort) > 0) {
+      return Number(this.idleWorkbenchPort);
+    }
+    return 0;
+  }
+
+  getSessionSecret() {
+    if (this.disposed) return "";
+    if (this.backendChild && Number(this.sessionPort) > 0 && this.sessionSecret) {
+      return String(this.sessionSecret);
+    }
+    if (this.idleWorkbenchChild && Number(this.idleWorkbenchPort) > 0 && this.idleWorkbenchSecret) {
+      return String(this.idleWorkbenchSecret);
+    }
+    return "";
+  }
+
+  getUiSessionToken() {
+    const secret = this.getSessionSecret();
+    return secret ? this.signOwnerUiSessionToken(secret) : "";
+  }
+
   getActiveWorkbenchTarget() {
+    const localAppUrl = "localmcp-app://app/remote/chat?embed=desktop";
     if (!this.disposed && this.backendChild && this.sessionPort > 0 && this.sessionSecret) {
       const uiToken = this.signOwnerUiSessionToken(this.sessionSecret);
       return {
@@ -10174,6 +10203,7 @@ class RuntimeManager extends EventEmitter {
         secret: this.sessionSecret,
         uiToken,
         baseUrl: `http://127.0.0.1:${this.sessionPort}/remote/chat?embed=desktop`,
+        localAppUrl,
       };
     }
     if (!this.disposed && this.idleWorkbenchChild && this.idleWorkbenchPort > 0 && this.idleWorkbenchSecret) {
@@ -10185,9 +10215,10 @@ class RuntimeManager extends EventEmitter {
         secret: this.idleWorkbenchSecret,
         uiToken,
         baseUrl: `http://127.0.0.1:${this.idleWorkbenchPort}/remote/chat?embed=desktop`,
+        localAppUrl,
       };
     }
-    return { ready: false, mode: "none", port: 0, secret: "", uiToken: "", baseUrl: "" };
+    return { ready: false, mode: "none", port: 0, secret: "", uiToken: "", baseUrl: "", localAppUrl };
   }
 
   async stopIdleWorkbench() {
@@ -10204,7 +10235,7 @@ class RuntimeManager extends EventEmitter {
 
   async ensureDesktopWorkbench() {
     if (this.disposed) {
-      return { ok: false, ready: false, url: "", uiToken: "" };
+      return { ok: false, ready: false, url: "", localAppUrl: "localmcp-app://app/remote/chat?embed=desktop", uiToken: "" };
     }
     const current = this.getActiveWorkbenchTarget();
     if (current.ready) {
@@ -10214,6 +10245,7 @@ class RuntimeManager extends EventEmitter {
         mode: current.mode,
         port: current.port,
         url: current.baseUrl,
+        localAppUrl: current.localAppUrl,
         uiToken: current.uiToken,
       };
     }
@@ -10228,6 +10260,7 @@ class RuntimeManager extends EventEmitter {
             mode: live.mode,
             port: live.port,
             url: live.baseUrl,
+            localAppUrl: live.localAppUrl,
             uiToken: live.uiToken,
           };
         }
@@ -10241,6 +10274,7 @@ class RuntimeManager extends EventEmitter {
           mode: settled.mode,
           port: settled.port,
           url: settled.baseUrl,
+          localAppUrl: settled.localAppUrl,
           uiToken: settled.uiToken,
         };
       }
@@ -10366,6 +10400,7 @@ class RuntimeManager extends EventEmitter {
         mode: target.mode,
         port: target.port,
         url: target.baseUrl,
+        localAppUrl: target.localAppUrl,
         uiToken: target.uiToken,
       };
     })();

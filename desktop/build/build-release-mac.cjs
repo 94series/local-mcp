@@ -98,6 +98,7 @@ async function main() {
       "desktop/perf-profile.cjs",
       "desktop/preload.cjs",
       "desktop/protocol-handler.cjs",
+      "desktop/local-protocol.cjs",
       "desktop/runtime-manager.cjs",
       "desktop/tunnel-subdomain.cjs",
       "desktop/frp-helper.cjs",

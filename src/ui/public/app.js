@@ -186,6 +186,11 @@ let desktopEmbedUiToken = (() => {
 
 let lastPostedDesktopEmbedTab = "";
 let lastPostedDesktopPendingQ = -1;
+let desktopBackendBootPending = false;
+
+function isLocalAppProtocolOrigin() {
+  return typeof window !== "undefined" && window.location?.protocol === "localmcp-app:";
+}
 
 function postToDesktopParent(payload) {
   if (!IS_DESKTOP_EMBED_SHELL || typeof window === "undefined") return;
@@ -7236,6 +7241,26 @@ function bindDesktopEmbedBridge() {
       if (needsRender) {
         render();
       }
+      if (
+        msg.backendReady === true &&
+        (desktopBackendBootPending || (!state.hostDeviceId && !initialBootstrapInFlight))
+      ) {
+        desktopBackendBootPending = false;
+        void loadCockpitData({ initial: !state.hostDeviceId, targetId: state.selectedId }).then((ok) => {
+          if (ok && state.authenticated) {
+            state.listLoading = false;
+            patchShellRegionsAfterSWR({
+              syncHeaderMeta: true,
+              timelineChanged: Boolean(state.activeDetail),
+              forceList: true,
+            });
+            schedulePersistBootSnapshot({ immediate: true });
+          }
+        });
+        if (!isLiveTransportOpen()) {
+          startLiveTransport();
+        }
+      }
     }
   });
 }
@@ -7803,6 +7828,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     try {
       boot = await apiFetch(bootUrl);
     } catch {
+      if (IS_DESKTOP_EMBED_SHELL) desktopBackendBootPending = true;
       return false;
     }
   }
@@ -7821,6 +7847,9 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     return false;
   }
   if (!boot.ok) {
+    if (IS_DESKTOP_EMBED_SHELL && (boot.status === 503 || !isRemoteDeviceSelected())) {
+      desktopBackendBootPending = true;
+    }
     if (bootSeq === cockpitBootSeq && String(state.activeDeviceId || "") === deviceAtStart && isRemoteDeviceSelected()) {
       const errCode = String(boot.data?.code || "").trim() || (boot.status === 503 ? "PEER_OFFLINE" : "PEER_ERROR");
       if (errCode === "PEER_OFFLINE" || errCode === "PEER_RECONNECTING" || errCode === "PEER_NO_ENDPOINT") {
@@ -7841,6 +7870,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     return false;
   }
   if (bootSeq !== cockpitBootSeq || String(state.activeDeviceId || "") !== deviceAtStart) return false;
+  desktopBackendBootPending = false;
   if (typeof boot.data?.uiVersion === "string" && boot.data.uiVersion) {
     void checkUiVersionUpdate(boot.data.uiVersion);
   }
@@ -12761,7 +12791,7 @@ function closeActiveSocketsOnly() {
 
 function connectWebSocket() {
   closeActiveSocketsOnly();
-  if (!state.authenticated || !wsSupported) {
+  if (!state.authenticated || !wsSupported || isLocalAppProtocolOrigin()) {
     startSseFallback();
     return;
   }
@@ -12932,8 +12962,23 @@ function startSseFallback() {
         scheduleAdaptiveBackupPoll();
         scheduleInitialBaselinePing(450);
         scheduleLiveHeartbeat();
-        if (wasReconnect && !document.hidden) {
-          void syncVisibleCockpitState({ reason: "sse_reconnect" });
+        if ((wasReconnect || (IS_DESKTOP_EMBED_SHELL && desktopBackendBootPending)) && !document.hidden) {
+          if (IS_DESKTOP_EMBED_SHELL && desktopBackendBootPending && !state.hostDeviceId) {
+            desktopBackendBootPending = false;
+            void loadCockpitData({ initial: true, targetId: state.selectedId }).then((ok) => {
+              if (ok && state.authenticated) {
+                state.listLoading = false;
+                patchShellRegionsAfterSWR({
+                  syncHeaderMeta: true,
+                  timelineChanged: Boolean(state.activeDetail),
+                  forceList: true,
+                });
+                schedulePersistBootSnapshot({ immediate: true });
+              }
+            });
+          } else {
+            void syncVisibleCockpitState({ reason: "sse_reconnect" });
+          }
         }
       };
 
@@ -13003,7 +13048,7 @@ function startLiveTransport() {
     syncLiveSubscription();
     return;
   }
-  if (wsSupported && liveMode !== "sse") {
+  if (wsSupported && liveMode !== "sse" && !isLocalAppProtocolOrigin()) {
     connectWebSocket();
   } else {
     startSseFallback();

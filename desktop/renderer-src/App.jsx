@@ -2076,10 +2076,14 @@ export default function App() {
     saving: false,
     loaded: false,
   });
+  const isLocalAppProtocol =
+    typeof window !== "undefined" && window.location?.protocol === "localmcp-app:";
   const workbenchFrameRef = useRef(null);
   const workbenchTimeoutRef = useRef(null);
   const workbenchThemePrefRef = useRef("auto");
   const workbenchInitialThemeRef = useRef("auto");
+  const workbenchInitialTabRef = useRef("messages");
+  const [workbenchMounted, setWorkbenchMounted] = useState(false);
   const [workbenchFrameReady, setWorkbenchFrameReady] = useState(false);
   const [workbenchLoadTimedOut, setWorkbenchLoadTimedOut] = useState(false);
   const [workbenchState, setWorkbenchState] = useState({
@@ -2956,18 +2960,31 @@ export default function App() {
             tab: targetTab,
             theme: state?.settings?.theme || "auto",
             lang: state?.settings?.language || "auto",
-            uiToken: workbenchState.uiToken || "",
+            backendReady: Boolean(workbenchState.ready || state?.desktopWorkbench?.ready),
+            backendPort: Number(workbenchState.port || state?.desktopWorkbench?.port || 0),
+            ...(!isLocalAppProtocol && workbenchState.uiToken ? { uiToken: workbenchState.uiToken } : {}),
             routePref: extraPayload.routePref ?? collabPrefs.routePref,
             ...(extraPayload.runningSendMode !== undefined ? { runningSendMode: extraPayload.runningSendMode } : {}),
             ...(extraPayload.agentIdleStopMinutes !== undefined
               ? { agentIdleStopMinutes: extraPayload.agentIdleStopMinutes }
               : {}),
           },
-          "*"
+          isLocalAppProtocol ? window.location.origin : "*"
         );
       } catch {}
     },
-    [view, state?.settings?.theme, state?.settings?.language, workbenchState.uiToken, collabPrefs.routePref]
+    [
+      view,
+      isLocalAppProtocol,
+      state?.settings?.theme,
+      state?.settings?.language,
+      state?.desktopWorkbench?.ready,
+      state?.desktopWorkbench?.port,
+      workbenchState.ready,
+      workbenchState.port,
+      workbenchState.uiToken,
+      collabPrefs.routePref,
+    ]
   );
 
   const loadCollabPrefs = useCallback(async () => {
@@ -3095,22 +3112,37 @@ export default function App() {
   const ensureEmbeddedWorkbench = useCallback(
     async ({ forceReload = false } = {}) => {
       if (!api) return;
-      workbenchInitialThemeRef.current = workbenchThemePrefRef.current || "auto";
+      if (!workbenchMounted || forceReload) {
+        workbenchInitialThemeRef.current = workbenchThemePrefRef.current || "auto";
+        workbenchInitialTabRef.current = view === "contacts" ? "contacts" : "messages";
+        if (!workbenchMounted) setWorkbenchMounted(true);
+      }
       setWorkbenchLoadTimedOut(false);
-      setWorkbenchState((prev) => ({ ...prev, loading: true, error: "" }));
+      if (forceReload) {
+        setWorkbenchFrameReady(false);
+      }
+      setWorkbenchState((prev) => ({
+        ...prev,
+        loading: true,
+        error: "",
+        ...(forceReload && isLocalAppProtocol ? { reloadNonce: prev.reloadNonce + 1 } : {}),
+      }));
       try {
         const res = await api.invoke("ensureDesktopWorkbench");
-        if (res?.ready && res?.url && Number(res?.port) > 0) {
+        if (res?.ready && (res?.localAppUrl || res?.url) && Number(res?.port) > 0) {
           setWorkbenchState((prev) => {
             const portChanged = prev.port !== Number(res.port);
             return {
               loading: false,
               ready: true,
               port: Number(res.port),
-              url: String(res.url),
-              uiToken: String(res.uiToken || prev.uiToken || ""),
+              url: String(isLocalAppProtocol ? res.localAppUrl || prev.url : res.url),
+              uiToken: isLocalAppProtocol ? "" : String(res.uiToken || prev.uiToken || ""),
               error: "",
-              reloadNonce: forceReload || (portChanged && prev.port > 0) ? prev.reloadNonce + 1 : prev.reloadNonce,
+              reloadNonce:
+                !isLocalAppProtocol && (forceReload || (portChanged && prev.port > 0))
+                  ? prev.reloadNonce + 1
+                  : prev.reloadNonce,
             };
           });
         } else {
@@ -3130,14 +3162,20 @@ export default function App() {
         }));
       }
     },
-    []
+    [isLocalAppProtocol, view, workbenchMounted]
   );
 
   useEffect(() => {
     const isWb = view === "messages" || view === "contacts";
     const snapWb = state?.desktopWorkbench;
     if (!isWb) {
-      if (workbenchState.ready && snapWb?.ready && Number(snapWb.port) > 0 && snapWb.port !== workbenchState.port) {
+      if (
+        !isLocalAppProtocol &&
+        workbenchState.ready &&
+        snapWb?.ready &&
+        Number(snapWb.port) > 0 &&
+        snapWb.port !== workbenchState.port
+      ) {
         setWorkbenchFrameReady(false);
         setWorkbenchLoadTimedOut(false);
         setWorkbenchState((prev) => ({
@@ -3148,11 +3186,43 @@ export default function App() {
           url: "",
           error: "",
         }));
+      } else if (
+        isLocalAppProtocol &&
+        snapWb?.ready &&
+        Number(snapWb.port) > 0 &&
+        (snapWb.port !== workbenchState.port || !workbenchState.ready)
+      ) {
+        setWorkbenchState((prev) => ({
+          ...prev,
+          loading: false,
+          ready: true,
+          port: Number(snapWb.port),
+          url: String(snapWb.localAppUrl || prev.url || "localmcp-app://app/remote/chat?embed=desktop"),
+          uiToken: "",
+          error: "",
+        }));
       }
       return undefined;
     }
+    if (isLocalAppProtocol && !workbenchMounted) {
+      workbenchInitialThemeRef.current = workbenchThemePrefRef.current || "auto";
+      workbenchInitialTabRef.current = view === "contacts" ? "contacts" : "messages";
+      setWorkbenchMounted(true);
+    }
     if (snapWb?.ready && Number(snapWb.port) > 0 && snapWb.port !== workbenchState.port) {
-      void ensureEmbeddedWorkbench();
+      if (isLocalAppProtocol) {
+        setWorkbenchState((prev) => ({
+          ...prev,
+          loading: false,
+          ready: true,
+          port: Number(snapWb.port),
+          url: String(snapWb.localAppUrl || prev.url || "localmcp-app://app/remote/chat?embed=desktop"),
+          uiToken: "",
+          error: "",
+        }));
+      } else {
+        void ensureEmbeddedWorkbench();
+      }
       return undefined;
     }
     if ((!workbenchState.ready || !snapWb?.ready) && state?.phase !== "disconnecting") {
@@ -3161,18 +3231,35 @@ export default function App() {
     return undefined;
   }, [
     view,
+    isLocalAppProtocol,
+    workbenchMounted,
     state?.phase,
     state?.desktopWorkbench?.ready,
     state?.desktopWorkbench?.port,
+    state?.desktopWorkbench?.localAppUrl,
     workbenchState.ready,
     workbenchState.port,
     ensureEmbeddedWorkbench,
   ]);
 
+  const workbenchIframeSrc = (() => {
+    if (isLocalAppProtocol) {
+      if (!workbenchMounted) return "";
+      const tabParam = encodeURIComponent(workbenchInitialTabRef.current || "messages");
+      const themeParam = encodeURIComponent(workbenchInitialThemeRef.current || "auto");
+      return `localmcp-app://app/remote/chat?embed=desktop&tab=${tabParam}&theme=${themeParam}&v=${workbenchState.reloadNonce}`;
+    }
+    if (!workbenchState.ready || !workbenchState.url) return "";
+    const sep = workbenchState.url.includes("?") ? "&" : "?";
+    const themeParam = encodeURIComponent(workbenchInitialThemeRef.current || "auto");
+    const hash = workbenchState.uiToken ? `#ut=${encodeURIComponent(workbenchState.uiToken)}` : "";
+    return `${workbenchState.url}${sep}theme=${themeParam}&v=${workbenchState.reloadNonce}${hash}`;
+  })();
+
   useEffect(() => {
     setWorkbenchFrameReady(false);
     setWorkbenchLoadTimedOut(false);
-  }, [workbenchState.url, workbenchState.port, workbenchState.reloadNonce]);
+  }, [workbenchIframeSrc]);
 
   useEffect(() => {
     if (workbenchTimeoutRef.current) {
@@ -3180,7 +3267,7 @@ export default function App() {
       workbenchTimeoutRef.current = null;
     }
     const isWb = view === "messages" || view === "contacts";
-    if (!isWb || !workbenchState.ready || !workbenchState.url || workbenchFrameReady || workbenchState.error) {
+    if (!isWb || !workbenchIframeSrc || workbenchFrameReady || workbenchState.error) {
       return undefined;
     }
     workbenchTimeoutRef.current = setTimeout(() => {
@@ -3195,17 +3282,15 @@ export default function App() {
     };
   }, [
     view,
-    workbenchState.ready,
-    workbenchState.url,
-    workbenchState.reloadNonce,
+    workbenchIframeSrc,
     workbenchState.error,
     workbenchFrameReady,
   ]);
 
   useEffect(() => {
-    if (!workbenchState.ready) return;
+    if (!workbenchIframeSrc && !workbenchState.ready) return;
     syncEmbeddedWorkbench();
-  }, [workbenchState.ready, view, state?.settings?.theme, state?.settings?.language, syncEmbeddedWorkbench]);
+  }, [workbenchIframeSrc, workbenchState.ready, workbenchState.port, view, state?.settings?.theme, state?.settings?.language, syncEmbeddedWorkbench]);
 
   useEffect(() => {
     if (view === "policy") {
@@ -4396,13 +4481,7 @@ export default function App() {
       active: view === "contacts",
     },
   ];
-  const workbenchIframeSrc = (() => {
-    if (!workbenchState.ready || !workbenchState.url) return "";
-    const sep = workbenchState.url.includes("?") ? "&" : "?";
-    const themeParam = encodeURIComponent(workbenchInitialThemeRef.current || "auto");
-    const hash = workbenchState.uiToken ? `#ut=${encodeURIComponent(workbenchState.uiToken)}` : "";
-    return `${workbenchState.url}${sep}theme=${themeParam}&v=${workbenchState.reloadNonce}${hash}`;
-  })();
+  // workbenchIframeSrc is computed above alongside workbenchState effects to keep lifecycle dependencies clean.
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
   const localizedUpdateSummary = pickLocalizedSummary(state.updateInfo, langPref);
