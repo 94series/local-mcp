@@ -671,9 +671,9 @@ with sync_playwright() as p:
                 sys_btn.click()
                 page.wait_for_timeout(80)
                 check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-policy")
-                drill_sys = page.locator('[data-settings-drill="system"]').first
-                if drill_sys.count() > 0:
-                    drill_sys.click()
+                set_tab = page.locator('[data-settings-tab="settings"]').first
+                if set_tab.count() > 0:
+                    set_tab.click()
                     page.wait_for_timeout(80)
                     check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-system")
             about_tab = page.locator('[data-settings-tab="about"]').first

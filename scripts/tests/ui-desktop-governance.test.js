@@ -3749,7 +3749,7 @@ with sync_playwright() as p:
     page.wait_for_selector('.hg-connect-panel', timeout=3000)
     assert page.locator('[data-settings-subnav="true"]').count() == 0, "Back breadcrumb from Connect-entered access must restore full-bleed Connect"
 
-    # Level-2 Settings root -> drill into Level-3 Access & Level-3 System -> pop back via breadcrumb
+    # Level-2 Settings root (policy + access drill-down + appearance/logs/about directly reachable) -> drill into Level-3 Access -> pop back
     page.click('aside.hg-rail [data-nav-id="system"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="root"]', timeout=3000)
     page.wait_for_selector('[data-desktop-policy-view="true"]', timeout=3000)
@@ -3758,14 +3758,12 @@ with sync_playwright() as p:
     page.click('[data-subnav-back="true"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="root"]', timeout=3000)
 
-    page.click('[data-settings-drill="system"]')
-    page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="system"]', timeout=3000)
     sys_snap0 = page.evaluate("""() => {
         const sub = document.querySelector('[data-settings-subnav="true"]');
         const btns = Array.from(sub.querySelectorAll('[data-settings-tab]')).map((b) => b.getBoundingClientRect());
         return { sub: sub.getBoundingClientRect(), btns };
     }""")
-    assert len(sys_snap0["btns"]) == 3, f"Expected 3 items in system hub, got {len(sys_snap0['btns'])}"
+    assert len(sys_snap0["btns"]) == 4, f"Expected 4 direct tabs in Settings root (policy/settings/logs/about), got {len(sys_snap0['btns'])}"
     for s_idx in range(len(sys_snap0["btns"])):
         page.locator('[data-settings-subnav="true"] [data-settings-tab]').nth(s_idx).click()
         page.wait_for_timeout(35)
@@ -3774,9 +3772,9 @@ with sync_playwright() as p:
             const btns = Array.from(sub.querySelectorAll('[data-settings-tab]')).map((b) => b.getBoundingClientRect());
             return { sub: sub.getBoundingClientRect(), btns };
         }""")
-        assert_box_same(sys_snap0["sub"], sub_cur["sub"], f"desktop-system-subnav-{s_idx}", ("width", "height"))
+        assert_box_same(sys_snap0["sub"], sub_cur["sub"], f"desktop-settings-root-subnav-{s_idx}", ("width", "height"))
         for b_idx in range(len(sys_snap0["btns"])):
-            assert_box_same(sys_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-system-subbtn-{b_idx}-when-{s_idx}")
+            assert_box_same(sys_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-settings-root-subbtn-{b_idx}-when-{s_idx}")
 
     sys_before = page.locator('aside.hg-rail [data-nav-id="system"]').bounding_box()
     page.evaluate("() => window.__setMockState({ updateInfo: { hasUpdate: true, latestVersion: '9.9.9' } })")
@@ -3857,10 +3855,8 @@ with sync_playwright() as p:
         for k in range(len(scope_rects_0)):
             assert_box_same(scope_rects_0[k], scope_rects_cur[k], f"desktop-skills-scope-tab-{k}-on-{s_idx}")
 
-    # 4. Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot (drilled via Settings -> System)
+    # 4. Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot (direct in Settings root)
     page.click('aside.hg-rail [data-nav-id="system"]')
-    page.wait_for_selector('[data-settings-drill="system"]', timeout=3000)
-    page.click('[data-settings-drill="system"]')
     page.wait_for_selector('[data-settings-tab="logs"]', timeout=3000)
     page.click('[data-settings-tab="logs"]')
     page.wait_for_selector('section input[type="search"]', timeout=5000)
