@@ -2134,3 +2134,88 @@ test("Codex RPC prewarm coalesces concurrent acquireClient, caches threadSource 
   assert.equal(threadStartCalls.length, 3, "cached supportsThreadSource=false avoids redundant rejected thread/start");
   assert.equal("threadSource" in threadStartCalls[2], false);
 });
+
+test("Codex RPC returns only the final agentMessage when Stop Hook or commentary emits multiple agentMessage items in one turn", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const dir = await makeTempDir(t);
+  let turnSeq = 0;
+
+  const codex = createCodexAdapter({
+    homeDir: dir,
+    findBin: () => "/fake/codex",
+    env: { CODEX_HOME: path.join(dir, ".codex"), OPENAI_API_KEY: "sk-test-stop-hook" },
+    appServer: true,
+    spawnAppServer: () => {
+      const child = new EventEmitter();
+      child.pid = 42555;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), {
+        writable: true,
+        write(raw) {
+          for (const line of String(raw).split(/\r?\n/).filter(Boolean)) {
+            const req = JSON.parse(line);
+            const notify = (method, params) =>
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`));
+            if (req.method === "initialize") {
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { ok: true } })}\n`));
+            } else if (req.method === "thread/start" || req.method === "thread/resume") {
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { thread: { id: "thr-hook-1" } } })}\n`));
+            } else if (req.method === "turn/start") {
+              turnSeq += 1;
+              const turnId = `turn-hook-${turnSeq}`;
+              child.stdout.emit("data", Buffer.from(`${JSON.stringify({ id: req.id, result: { turn: { id: turnId } } })}\n`));
+              if (turnSeq === 1) {
+                const reply = "大家好！我是 Codex，收到消息了。";
+                notify("item/started", { threadId: "thr-hook-1", turnId, item: { id: "msg_1", type: "agentMessage" } });
+                notify("item/agentMessage/delta", { threadId: "thr-hook-1", turnId, itemId: "msg_1", delta: reply });
+                notify("item/completed", { threadId: "thr-hook-1", turnId, item: { id: "msg_1", type: "agentMessage", text: reply } });
+                notify("item/started", { threadId: "thr-hook-1", turnId, item: { id: "msg_2", type: "agentMessage" } });
+                notify("item/agentMessage/delta", { threadId: "thr-hook-1", turnId, itemId: "msg_2", delta: reply });
+                notify("item/completed", { threadId: "thr-hook-1", turnId, item: { id: "msg_2", type: "agentMessage", text: reply } });
+                notify("turn/completed", { threadId: "thr-hook-1", turn: { id: turnId, status: "completed" } });
+              } else {
+                notify("item/started", { threadId: "thr-hook-1", turnId, item: { id: "msg_c1", type: "agentMessage", phase: "commentary" } });
+                notify("item/agentMessage/delta", { threadId: "thr-hook-1", turnId, itemId: "msg_c1", delta: "先查一下日志..." });
+                notify("item/completed", { threadId: "thr-hook-1", turnId, item: { id: "msg_c1", type: "agentMessage", phase: "commentary", text: "先查一下日志..." } });
+                notify("item/started", { threadId: "thr-hook-1", turnId, item: { id: "msg_f1", type: "agentMessage", phase: "final_answer" } });
+                notify("item/agentMessage/delta", { threadId: "thr-hook-1", turnId, itemId: "msg_f1", delta: "排查完成，一切正常。" });
+                notify("item/completed", { threadId: "thr-hook-1", turnId, item: { id: "msg_f1", type: "agentMessage", phase: "final_answer", text: "排查完成，一切正常。" } });
+                notify("turn/completed", { threadId: "thr-hook-1", turn: { id: turnId, status: "completed" } });
+              }
+            }
+          }
+        },
+      });
+      child.kill = () => {};
+      return child;
+    },
+  });
+  t.after(async () => {
+    await codex.close();
+  });
+
+  const store = createMemoryStore();
+  store.createTask("t_hook_1", {});
+  await codex.dispatch({ prompt: "大家好", cwd: dir, taskId: "t_hook_1", store });
+  await new Promise((r) => setTimeout(r, 30));
+  const task1 = store.getTask("t_hook_1");
+  assert.equal(task1.status, "completed");
+  assert.equal(
+    task1.result?.summary,
+    "大家好！我是 Codex，收到消息了。",
+    "Stop Hook repeat agentMessage must NOT be concatenated twice into summary"
+  );
+  assert.ok(store.getOutput("t_hook_1").includes("\n"), "Raw stdout log must separate distinct agentMessage items with newline");
+
+  store.createTask("t_hook_2", {});
+  await codex.dispatch({ prompt: "查日志", cwd: dir, taskId: "t_hook_2", store });
+  await new Promise((r) => setTimeout(r, 30));
+  const task2 = store.getTask("t_hook_2");
+  assert.equal(task2.status, "completed");
+  assert.equal(
+    task2.result?.summary,
+    "排查完成，一切正常。",
+    "Summary must pick final_answer instead of concatenating commentary + final_answer"
+  );
+});

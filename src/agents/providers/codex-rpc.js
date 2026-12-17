@@ -299,6 +299,41 @@ export function createCodexAppServerPool({
     entry.idleTimer.unref?.();
   }
 
+  function recordCompletedAgentMessage(run, { id = "", phase = "", text = "" } = {}) {
+    const cleanText = sanitizeSensitiveText(text || "").trim();
+    if (!cleanText) return;
+    const cleanId = String(id || "").trim();
+    const cleanPhase = String(phase || "").trim().toLowerCase();
+    if (!Array.isArray(run.completedAgentMessages)) run.completedAgentMessages = [];
+    if (cleanId) {
+      const idx = run.completedAgentMessages.findIndex((m) => m.id === cleanId);
+      if (idx >= 0) {
+        run.completedAgentMessages[idx] = {
+          id: cleanId,
+          phase: cleanPhase || run.completedAgentMessages[idx].phase,
+          text: cleanText,
+        };
+        return;
+      }
+    }
+    run.completedAgentMessages.push({ id: cleanId, phase: cleanPhase, text: cleanText });
+  }
+
+  function resolveFinalCodexSummary(run) {
+    const completed = Array.isArray(run?.completedAgentMessages) ? [...run.completedAgentMessages] : [];
+    const trailingCurrent = sanitizeSensitiveText(run?.currentAgentItemText || "").trim();
+    if (trailingCurrent) {
+      completed.push({ id: run.currentAgentItemId || "", phase: "", text: trailingCurrent });
+    }
+    const nonEmpty = completed.filter((m) => String(m?.text || "").trim());
+    if (nonEmpty.length > 0) {
+      const finalPhase = [...nonEmpty].reverse().find((m) => m.phase === "final_answer");
+      if (finalPhase) return String(finalPhase.text).trim();
+      return String(nonEmpty[nonEmpty.length - 1].text).trim();
+    }
+    return sanitizeSensitiveText(run?.outputText || "").trim();
+  }
+
   function finishRun(run, patch = {}) {
     if (!run || run.settled) return;
     run.settled = true;
@@ -306,7 +341,7 @@ export function createCodexAppServerPool({
     if (run.threadId && activeRunsByThreadId.get(run.threadId) === run) {
       activeRunsByThreadId.delete(run.threadId);
     }
-    const cleanSummary = sanitizeSensitiveText(run.outputText || "").trim();
+    const cleanSummary = resolveFinalCodexSummary(run);
     const status = patch.status || "completed";
     if (run.store && run.taskId) {
       run.store.updateTask(run.taskId, {
@@ -356,6 +391,24 @@ export function createCodexAppServerPool({
     if (method === "item/agentMessage/delta") {
       const delta = sanitizeSensitiveText(extractDeltaText(params));
       if (delta) {
+        const deltaItemId = String(params?.itemId || params?.item_id || "").trim();
+        if (deltaItemId && run.currentAgentItemId && deltaItemId !== run.currentAgentItemId) {
+          if (run.currentAgentItemText.trim()) {
+            recordCompletedAgentMessage(run, { id: run.currentAgentItemId, text: run.currentAgentItemText });
+          }
+          run.currentAgentItemId = deltaItemId;
+          run.currentAgentItemText = "";
+          run.currentAgentItemHasDeltas = false;
+          if (run.outputText && !run.outputText.endsWith("\n")) {
+            run.outputText += "\n";
+            run.store?.appendTaskOutput?.(run.taskId, "\n");
+            run.diskLogger?.writeChunk?.("stdout", "\n");
+          }
+        } else if (deltaItemId && !run.currentAgentItemId) {
+          run.currentAgentItemId = deltaItemId;
+        }
+        run.currentAgentItemText += delta;
+        run.currentAgentItemHasDeltas = true;
         run.outputText += delta;
         run.hasStreamedDeltas = true;
         run.store?.appendTaskOutput?.(run.taskId, delta);
@@ -367,14 +420,32 @@ export function createCodexAppServerPool({
     if (method === "item/started" || method === "item/completed") {
       const item = params?.item;
       if (!item || typeof item !== "object") return;
-      if (item.type === "agentMessage" && method === "item/completed") {
+      if (item.type === "agentMessage" && method === "item/started") {
+        if (run.currentAgentItemText.trim()) {
+          recordCompletedAgentMessage(run, { id: run.currentAgentItemId, text: run.currentAgentItemText });
+        }
+        run.currentAgentItemId = String(item.id || "").trim();
+        run.currentAgentItemText = "";
+        run.currentAgentItemHasDeltas = false;
+        if (run.outputText && !run.outputText.endsWith("\n")) {
+          run.outputText += "\n";
+          run.store?.appendTaskOutput?.(run.taskId, "\n");
+          run.diskLogger?.writeChunk?.("stdout", "\n");
+        }
+      } else if (item.type === "agentMessage" && method === "item/completed") {
         const text = sanitizeSensitiveText(extractItemText(item));
-        if (text && !run.hasStreamedDeltas) {
-          const sep = run.outputText ? "\n" : "";
+        const itemId = String(item.id || run.currentAgentItemId || "").trim();
+        const phase = String(item.phase || "").trim().toLowerCase();
+        recordCompletedAgentMessage(run, { id: itemId, phase, text: text || run.currentAgentItemText });
+        if (text && !run.currentAgentItemHasDeltas) {
+          const sep = run.outputText && !run.outputText.endsWith("\n") ? "\n" : "";
           run.outputText += `${sep}${text}`;
           run.store?.appendTaskOutput?.(run.taskId, `${sep}${text}`);
           run.diskLogger?.writeChunk?.("stdout", `${sep}${text}`);
         }
+        run.currentAgentItemId = "";
+        run.currentAgentItemText = "";
+        run.currentAgentItemHasDeltas = false;
       } else if (item.type === "commandExecution" && method === "item/started" && item.command) {
         const line = `[cmd] ${sanitizeSensitiveText(String(item.command))}\n`;
         run.store?.appendTaskOutput?.(run.taskId, line);
@@ -924,6 +995,10 @@ export function createCodexAppServerPool({
       diskLogger,
       outputText: "",
       hasStreamedDeltas: false,
+      currentAgentItemId: "",
+      currentAgentItemText: "",
+      currentAgentItemHasDeltas: false,
+      completedAgentMessages: [],
       settled: false,
     };
     activeRunsByTaskId.set(run.taskId, run);
