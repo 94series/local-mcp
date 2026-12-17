@@ -102,6 +102,28 @@ const {
   buildReleaseDownloadCandidates,
   rankReleaseDownloadCandidates,
 } = require("../src/core/release-mirror.cjs");
+const {
+  MAX_DOWNLOAD_CONCURRENCY,
+  MAX_REDIRECT_HOPS,
+  DEFAULT_DOWNLOAD_CONCURRENCY,
+  DEFAULT_RANGE_THRESHOLD_BYTES,
+  DEFAULT_MAX_DOWNLOAD_DURATION_MS,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_DELAY_MS,
+  DEFAULT_RETRY_JITTER_RATIO,
+  hasUnsafeUrlPath,
+  normalizeUpdateMirrorUrls,
+  normalizeDownloadConcurrency,
+  normalizeRangeThresholdBytes,
+  normalizeMaxDownloadDurationMs,
+  normalizeBandwidthLimitBytesPerSec,
+  buildMirrorCandidateUrls,
+  parseManifestMirrors,
+  isTrustedUpdateUrl,
+  downloadUpdatePackage,
+  serializeDownloadError,
+  sanitizeDownloadErrorUrl,
+} = require("../src/core/update-download.cjs");
 
 const execFileAsync = promisify(execFile);
 const CLOUDFLARE_TUNNEL_PROTOCOL = "auto";
@@ -708,9 +730,43 @@ class RuntimeManager extends EventEmitter {
         .slice(0, 16);
     this.downloadRetryDelaysMs = Array.isArray(options.downloadRetryDelaysMs)
       ? options.downloadRetryDelaysMs
-      : [1000, 2000, 4000, 6000, 8000];
+      : null;
     this.downloadStallTimeoutMs =
-      Number(options.downloadStallTimeoutMs) > 0 ? Number(options.downloadStallTimeoutMs) : 25000;
+      Number(options.downloadStallTimeoutMs) > 0 ? Number(options.downloadStallTimeoutMs) : 60000;
+    this.downloadRetryBaseDelayMs =
+      options.downloadRetryBaseDelayMs !== undefined ? options.downloadRetryBaseDelayMs : DEFAULT_RETRY_BASE_DELAY_MS;
+    this.downloadRetryMaxDelayMs =
+      options.downloadRetryMaxDelayMs !== undefined ? options.downloadRetryMaxDelayMs : DEFAULT_RETRY_MAX_DELAY_MS;
+    this.downloadRetryJitterRatio =
+      options.downloadRetryJitterRatio !== undefined ? options.downloadRetryJitterRatio : DEFAULT_RETRY_JITTER_RATIO;
+    this.downloadRandom = typeof options.downloadRandom === "function" ? options.downloadRandom : null;
+    this.downloadSegmentRetryLimit =
+      options.downloadSegmentRetryLimit !== undefined ? options.downloadSegmentRetryLimit : undefined;
+    this.downloadProbeTimeoutMs = options.downloadProbeTimeoutMs;
+    this._downloadOptionOverrides = {
+      mirrorUrls:
+        options.updateMirrorUrls !== undefined
+          ? options.updateMirrorUrls
+          : options.updateMirrors !== undefined
+          ? options.updateMirrors
+          : undefined,
+      concurrency:
+        options.updateDownloadConcurrency !== undefined
+          ? options.updateDownloadConcurrency
+          : options.downloadConcurrency,
+      rangeThresholdBytes:
+        options.updateDownloadRangeThresholdBytes !== undefined
+          ? options.updateDownloadRangeThresholdBytes
+          : options.downloadRangeThresholdBytes,
+      maxDurationMs:
+        options.updateDownloadMaxDurationMs !== undefined
+          ? options.updateDownloadMaxDurationMs
+          : options.downloadMaxDurationMs,
+      bandwidthLimitBytesPerSec:
+        options.updateDownloadBandwidthLimitBytesPerSec !== undefined
+          ? options.updateDownloadBandwidthLimitBytesPerSec
+          : options.downloadBandwidthLimitBytesPerSec,
+    };
     this.downloadRaceTimeoutMs =
       Number(options.downloadRaceTimeoutMs) > 0 ? Number(options.downloadRaceTimeoutMs) : 2500;
     this.downloadRaceGraceMs =
@@ -813,6 +869,16 @@ class RuntimeManager extends EventEmitter {
       downloadProgress: 0,
       downloadedBytes: 0,
       totalBytes: 0,
+      downloadSpeedBytesPerSec: 0,
+      downloadEtaSeconds: 0,
+      downloadSource: "",
+      downloadTriedSources: [],
+      lastSourceSwitchReason: "",
+      downloadAttempt: 0,
+      downloadRetryAttempt: 0,
+      downloadMode: "",
+      downloadError: null,
+      mirrors: [],
       checkedAt: "",
       error: "",
       hotFallbackRecommended: false,
@@ -1794,6 +1860,7 @@ class RuntimeManager extends EventEmitter {
       let explicitSummaryI18n = {};
       let explicitHighlights = [];
       let explicitUrgency = "";
+      let manifestMirrors = [];
 
       if (data?.version) {
         const platformKey = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "";
@@ -1844,6 +1911,7 @@ class RuntimeManager extends EventEmitter {
           } catch {}
         }
         hasManifestDownloads = Boolean(data.downloads);
+        manifestMirrors = parseManifestMirrors(data);
       } else if (data?.tag_name) {
         sourceKind = "github_release";
         const rawTag = String(data.tag_name).replace(/^v/i, "").trim();
@@ -1918,6 +1986,7 @@ class RuntimeManager extends EventEmitter {
         killSwitch,
         rolloutPercent,
         blockedVersions,
+        mirrors: manifestMirrors,
       };
     } finally {
       clearTimeout(timer);
@@ -1927,20 +1996,74 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  isExplicitCustomLoopbackSourceUrl(rawUrl) {
+    if (!this.hasCustomUpdateSources || !Array.isArray(this.updateSources)) return false;
+    const input = String(rawUrl || "").trim();
+    if (!input || hasUnsafeUrlPath(input)) return false;
+    try {
+      const parsed = new URL(input);
+      if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1") return false;
+      return this.updateSources.some((src) => {
+        try {
+          return new URL(String(src || "").trim()).origin === parsed.origin;
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
+  }
+
   async verifyReleaseAssetsPublished(cand) {
     if (!cand || cand.sourceKind === "github_release") return true;
     const probeUrl = cand.downloadUrl;
     if (!probeUrl || probeUrl === cand.releasePage) return false;
-    const candidates = this.getReleaseDownloadCandidates(probeUrl);
+    const trustedCandidates = this.getReleaseDownloadCandidates(probeUrl);
+    const candidates =
+      trustedCandidates.length > 0
+        ? trustedCandidates
+        : this.isExplicitCustomLoopbackSourceUrl(probeUrl)
+        ? [probeUrl]
+        : [];
+    const allowProbeTarget = (u) =>
+      this.isTrustedUpdateDownloadUrl(u) || this.isExplicitCustomLoopbackSourceUrl(u);
     for (const candidateUrl of candidates) {
       try {
-        const res = await fetch(candidateUrl, {
-          method: "HEAD",
-          redirect: "follow",
-          signal: AbortSignal.timeout(4000),
-          headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
-        });
-        if (res.ok) return true;
+        const timeoutSig = AbortSignal.timeout(4000);
+        let currentUrl = candidateUrl;
+        let res = null;
+        for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+          if (!allowProbeTarget(currentUrl)) {
+            res = null;
+            break;
+          }
+          res = await fetch(currentUrl, {
+            method: "HEAD",
+            redirect: "manual",
+            signal: timeoutSig,
+            headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+          });
+          if ([301, 302, 303, 307, 308].includes(res.status)) {
+            const loc = res.headers.get("location");
+            try {
+              await res.body?.cancel?.();
+            } catch {}
+            if (!loc || hop >= MAX_REDIRECT_HOPS) {
+              res = null;
+              break;
+            }
+            const nextUrl = new URL(loc, currentUrl).toString();
+            if (!allowProbeTarget(nextUrl)) {
+              res = null;
+              break;
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+          break;
+        }
+        if (res && res.ok) return true;
       } catch {
         // Try next release mirror/origin candidate
       }
@@ -2041,6 +2164,15 @@ class RuntimeManager extends EventEmitter {
       downloadProgress: 0,
       downloadedBytes: 0,
       totalBytes: 0,
+      downloadSpeedBytesPerSec: 0,
+      downloadEtaSeconds: 0,
+      downloadSource: "",
+      downloadTriedSources: [],
+      lastSourceSwitchReason: "",
+      downloadAttempt: 0,
+      downloadRetryAttempt: 0,
+      downloadMode: "",
+      downloadError: null,
       error: "",
     };
     safeRemoveDirSync(this.macUpdateStageDir);
@@ -2094,7 +2226,15 @@ class RuntimeManager extends EventEmitter {
       }
 
       const channel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
-      this.updateInfo = { ...this.updateInfo, state: "checking", channel, updateChannel: channel, checking: true, error: "" };
+      this.updateInfo = {
+        ...this.updateInfo,
+        state: "checking",
+        channel,
+        updateChannel: channel,
+        checking: true,
+        error: "",
+        downloadError: null,
+      };
       this.emitState();
 
       const checkSignal = isOwnedByActiveDownload ? this._downloadAbortController?.signal || null : null;
@@ -2162,6 +2302,7 @@ class RuntimeManager extends EventEmitter {
               ? cand.rolloutPercent
               : prev.rolloutPercent,
           blockedVersions: Array.from(new Set([...(prev.blockedVersions || []), ...(cand.blockedVersions || [])])),
+          mirrors: Array.from(new Set([...(prev.mirrors || []), ...(cand.mirrors || [])])),
           sourceKind: prev.sourceKind === "github_release" || cand.sourceKind === "github_release" ? "github_release" : prev.sourceKind,
         });
       }
@@ -2324,6 +2465,8 @@ class RuntimeManager extends EventEmitter {
           appManifestUrl: best.appManifestUrl || "",
           checksumsUrl: best.checksumsUrl || "",
           sha256Map: best.sha256Map || {},
+          expectedSha256: "",
+          mirrors: Array.isArray(best.mirrors) ? best.mirrors : [],
           stagedInstallerPath: readyToApply ? this.updateInfo.stagedInstallerPath : "",
           stagedAppBundlePath:
             readyToApply && this.isValidMacStagedBundle(this.updateInfo.stagedAppBundlePath)
@@ -2360,6 +2503,7 @@ class RuntimeManager extends EventEmitter {
           ),
           checkedAt: new Date().toISOString(),
           error: "",
+          downloadError: null,
         };
         this.saveCachedUpdateState();
         this.emitState();
@@ -2399,10 +2543,69 @@ class RuntimeManager extends EventEmitter {
       : /^https:\/\/(dl\.localmcp\.net\/releases\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
   }
 
-  getReleaseDownloadCandidates(primaryUrl) {
+  getUpdateMirrorUrls() {
+    const overrides = this._downloadOptionOverrides || {};
+    const source = overrides.mirrorUrls !== undefined ? overrides.mirrorUrls : this.settings?.updateMirrorUrls;
+    return normalizeUpdateMirrorUrls(source, { allowLoopback: this.allowLoopbackPatchForTests });
+  }
+
+  getUpdateDownloadConcurrency() {
+    const overrides = this._downloadOptionOverrides || {};
+    const source =
+      overrides.concurrency !== undefined ? overrides.concurrency : this.settings?.updateDownloadConcurrency;
+    return normalizeDownloadConcurrency(source, DEFAULT_DOWNLOAD_CONCURRENCY);
+  }
+
+  getUpdateDownloadRangeThresholdBytes() {
+    const overrides = this._downloadOptionOverrides || {};
+    const source =
+      overrides.rangeThresholdBytes !== undefined
+        ? overrides.rangeThresholdBytes
+        : this.settings?.updateDownloadRangeThresholdBytes;
+    return normalizeRangeThresholdBytes(source, DEFAULT_RANGE_THRESHOLD_BYTES);
+  }
+
+  getUpdateDownloadMaxDurationMs() {
+    const overrides = this._downloadOptionOverrides || {};
+    const source =
+      overrides.maxDurationMs !== undefined ? overrides.maxDurationMs : this.settings?.updateDownloadMaxDurationMs;
+    return normalizeMaxDownloadDurationMs(source, DEFAULT_MAX_DOWNLOAD_DURATION_MS);
+  }
+
+  getUpdateDownloadBandwidthLimitBytesPerSec() {
+    const overrides = this._downloadOptionOverrides || {};
+    const source =
+      overrides.bandwidthLimitBytesPerSec !== undefined
+        ? overrides.bandwidthLimitBytesPerSec
+        : this.settings?.updateDownloadBandwidthLimitBytesPerSec;
+    return normalizeBandwidthLimitBytesPerSec(source, 0);
+  }
+
+  isTrustedUpdateDownloadUrl(rawUrl) {
+    const input = String(rawUrl || "").trim();
+    if (!input || hasUnsafeUrlPath(input)) return false;
+    let parsed;
+    try {
+      parsed = new URL(input);
+    } catch {
+      return false;
+    }
+    if (parsed.username || parsed.password) return false;
+    if (
+      isTrustedUpdateUrl(input, {
+        mirrors: this.getUpdateMirrorUrls(),
+        allowLoopback: this.allowLoopbackPatchForTests,
+      })
+    ) {
+      return true;
+    }
+    const trustedRe = this.getTrustedReleaseHostRegex();
+    return trustedRe.test(parsed.href);
+  }
+
+  getReleaseDownloadCandidates(primaryUrl, { includeManifestMirrors = false } = {}) {
     const clean = String(primaryUrl || "").trim();
     if (!clean) return [];
-    const trustedRe = this.getTrustedReleaseHostRegex();
     const rawList = this.buildDownloadCandidatesFn
       ? this.buildDownloadCandidatesFn(clean)
       : buildReleaseDownloadCandidates(clean, {
@@ -2411,8 +2614,17 @@ class RuntimeManager extends EventEmitter {
         });
     const list = (Array.isArray(rawList) ? rawList : [clean])
       .map((u) => String(u || "").trim())
-      .filter((u) => u && trustedRe.test(u));
-    return Array.from(new Set(list.length > 0 ? list : [clean]));
+      .filter((u) => u && this.isTrustedUpdateDownloadUrl(u));
+    const mirrorCandidates = buildMirrorCandidateUrls({
+      primaryUrl: clean,
+      mirrors: this.getUpdateMirrorUrls(),
+      manifestMirrors: includeManifestMirrors && Array.isArray(this.updateInfo?.mirrors) ? this.updateInfo.mirrors : [],
+      allowLoopback: this.allowLoopbackPatchForTests,
+    }).filter((u) => this.isTrustedUpdateDownloadUrl(u));
+    for (const candidate of mirrorCandidates) {
+      if (!list.includes(candidate)) list.push(candidate);
+    }
+    return Array.from(new Set(list.length > 0 ? list : this.isTrustedUpdateDownloadUrl(clean) ? [clean] : []));
   }
 
   async fetchContentLengthHead(url, timeoutMs = 3500, signal = null) {
@@ -2422,13 +2634,39 @@ class RuntimeManager extends EventEmitter {
       try {
         const timeoutSig = AbortSignal.timeout(timeoutMs);
         const combinedSig = signal ? AbortSignal.any([timeoutSig, signal]) : timeoutSig;
-        const res = await fetch(candidateUrl, {
-          method: "HEAD",
-          redirect: "follow",
-          signal: combinedSig,
-          headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
-        });
-        if (!res.ok) continue;
+        let currentUrl = candidateUrl;
+        let res = null;
+        for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+          if (!this.isTrustedUpdateDownloadUrl(currentUrl)) {
+            res = null;
+            break;
+          }
+          res = await fetch(currentUrl, {
+            method: "HEAD",
+            redirect: "manual",
+            signal: combinedSig,
+            headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+          });
+          if ([301, 302, 303, 307, 308].includes(res.status)) {
+            const loc = res.headers.get("location");
+            try {
+              await res.body?.cancel?.();
+            } catch {}
+            if (!loc || hop >= MAX_REDIRECT_HOPS) {
+              res = null;
+              break;
+            }
+            const nextUrl = new URL(loc, currentUrl).toString();
+            if (!this.isTrustedUpdateDownloadUrl(nextUrl)) {
+              res = null;
+              break;
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+          break;
+        }
+        if (!res || !res.ok) continue;
         const len = Number(res.headers.get("content-length") || 0);
         if (Number.isFinite(len) && len > 0) return len;
       } catch {
@@ -2540,11 +2778,12 @@ class RuntimeManager extends EventEmitter {
     const mapHit = String(updateInfo?.sha256Map?.[baseName] || "").trim().toLowerCase();
     if (/^[0-9a-f]{64}$/.test(mapHit)) return mapHit;
     const checksumsUrl = String(updateInfo?.checksumsUrl || "").trim();
-    if (!checksumsUrl || !this.getTrustedReleaseHostRegex().test(checksumsUrl)) {
+    if (!checksumsUrl || !this.isTrustedUpdateDownloadUrl(checksumsUrl)) {
       return "";
     }
     const candidates = this.getReleaseDownloadCandidates(checksumsUrl);
     for (const candidateUrl of candidates) {
+      if (!this.isTrustedUpdateDownloadUrl(candidateUrl)) continue;
       try {
         const fetched = await this.fetchBufferWithRetry(candidateUrl, {
           accept: "text/plain",
@@ -2587,6 +2826,8 @@ class RuntimeManager extends EventEmitter {
         if (
           name.endsWith(".part") ||
           name.endsWith(".part.meta.json") ||
+          name.endsWith(".part.merge") ||
+          /\.part\.seg\d+$/.test(name) ||
           name.endsWith(".verified.json")
         ) {
           continue;
@@ -2615,6 +2856,12 @@ class RuntimeManager extends EventEmitter {
         } else if (name.endsWith(".part")) {
           isPart = true;
           baseName = name.slice(0, -".part".length);
+        } else if (name.endsWith(".part.merge")) {
+          isPart = true;
+          baseName = name.slice(0, -".part.merge".length);
+        } else if (/\.part\.seg\d+$/.test(name)) {
+          isPart = true;
+          baseName = name.replace(/\.part\.seg\d+$/, "");
         } else if (name.endsWith(".verified.json")) {
           isVerifiedSidecar = true;
           baseName = name.slice(0, -".verified.json".length);
@@ -2642,7 +2889,12 @@ class RuntimeManager extends EventEmitter {
             compareSemver(fileVer, newestCompletedVer) < 0
         );
         const isExpired = ageMs > maxAgeMs;
-        const isOrphanMeta = isMeta && !entryNames.has(`${baseName}.part`);
+        const hasPartArtifacts =
+          isMeta &&
+          (entryNames.has(`${baseName}.part`) ||
+            entryNames.has(`${baseName}.part.merge`) ||
+            Array.from(entryNames).some((n) => n.startsWith(`${baseName}.part.seg`)));
+        const isOrphanMeta = isMeta && !hasPartArtifacts;
         const isOrphanVerified = isVerifiedSidecar && !entryNames.has(baseName);
         const isFinishedUnversionedOrWrongDir =
           !isPart &&
@@ -2931,6 +3183,9 @@ class RuntimeManager extends EventEmitter {
         downloadedBytes: bytes,
         totalBytes: effectiveTotal,
         hotFallbackRecommended: false,
+        downloadSpeedBytesPerSec: 0,
+        downloadEtaSeconds: 0,
+        downloadError: null,
         error: "",
       })
     ) {
@@ -2954,7 +3209,11 @@ class RuntimeManager extends EventEmitter {
     };
   }
 
-  downloadAndPrepareUpdate({ force = false, forceFull = false } = {}) {
+  retryUpdateDownload({ forceFull = false, rotateSource = true } = {}) {
+    return this.downloadAndPrepareUpdate({ force: true, forceFull, rotateSource });
+  }
+
+  downloadAndPrepareUpdate({ force = false, forceFull = false, rotateSource = false } = {}) {
     this.recoverStuckVerifyingIfExpired();
     if (this._downloadInFlight) {
       return this._downloadInFlight;
@@ -2980,6 +3239,7 @@ class RuntimeManager extends EventEmitter {
     run = this._runDownloadAndPrepareUpdate({
       force,
       forceFull,
+      rotateSource,
       sessionId,
       sessionAbortCtrl,
       prevSettled,
@@ -3007,15 +3267,24 @@ class RuntimeManager extends EventEmitter {
   async _runDownloadAndPrepareUpdate({
     force = false,
     forceFull = false,
+    rotateSource = false,
     sessionId = 0,
     sessionAbortCtrl = new AbortController(),
     prevSettled = null,
   } = {}) {
+    // Capture the source that failed in the previous run before any status reset below clears
+    // downloadError/downloadSource, so rotateSource always moves past the real failed source.
+    const lastFailedSource = String(
+      this.updateInfo?.downloadError?.source || this.updateInfo?.downloadSource || ""
+    ).trim();
     const isSessionActive = () =>
       !this.disposed &&
       sessionId > 0 &&
       this._downloadSessionId === sessionId &&
       !sessionAbortCtrl.signal.aborted;
+
+    const sanitizeDownloadError = (serialized) =>
+      sanitizeDownloadErrorUrl(serialized, (candidateUrl) => this.isTrustedUpdateDownloadUrl(candidateUrl));
 
     const updateSessionInfo = (patch) => {
       if (!isSessionActive()) return false;
@@ -3105,7 +3374,7 @@ class RuntimeManager extends EventEmitter {
     const activeUpdateMode = useHotDelta ? "hot" : "full";
     const rawUrl = String((useHotDelta ? this.updateInfo.appDeltaUrl : this.updateInfo.downloadUrl) || "").trim();
     const trustedHostRe = this.getTrustedReleaseHostRegex();
-    if (!rawUrl || !trustedHostRe.test(rawUrl)) {
+    if (!rawUrl || !this.isTrustedUpdateDownloadUrl(rawUrl)) {
       throw new Error("未获取到直连安装包地址，请在浏览器打开下载页");
     }
     const parsed = new URL(rawUrl);
@@ -3129,7 +3398,12 @@ class RuntimeManager extends EventEmitter {
     }
 
     fs.mkdirSync(this.downloadsDir, { recursive: true });
-    const destPath = path.join(this.downloadsDir, baseName);
+    const resolvedDownloadsDir = path.resolve(this.downloadsDir);
+    const destPath = path.resolve(resolvedDownloadsDir, baseName);
+    const relDest = path.relative(resolvedDownloadsDir, destPath);
+    if (!relDest || relDest.startsWith("..") || path.isAbsolute(relDest)) {
+      throw new Error("更新包目标文件名非法，已拒绝下载");
+    }
     const partPath = `${destPath}.part`;
     const metaPath = `${destPath}.part.meta.json`;
     const verifiedPath = `${destPath}.verified.json`;
@@ -3155,6 +3429,9 @@ class RuntimeManager extends EventEmitter {
       const n = Number(m[1]);
       return Number.isFinite(n) && n > 0 ? n : 0;
     };
+    if (this.updateInfo.expectedSha256) {
+      updateSessionInfo({ expectedSha256: "" });
+    }
 
     try {
       if (fs.existsSync(destPath)) {
@@ -3188,6 +3465,7 @@ class RuntimeManager extends EventEmitter {
               retrying: false,
               hotFallbackRecommended: false,
               error: "",
+              downloadError: null,
             })
           ) {
             return { ok: false, cancelled: true };
@@ -3256,7 +3534,19 @@ class RuntimeManager extends EventEmitter {
 
       const initialMeta = readPartMeta();
       const initialMetaMatches = !initialMeta?.url || initialMeta.url === rawUrl;
-      const initialPartSize = initialMetaMatches && fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+      let initialPartSize = 0;
+      if (initialMetaMatches) {
+        if (initialMeta?.mode === "segmented" && Array.isArray(initialMeta.segments)) {
+          for (let i = 0; i < initialMeta.segments.length; i += 1) {
+            const segPath = `${partPath}.seg${i}`;
+            try {
+              if (fs.existsSync(segPath)) initialPartSize += fs.statSync(segPath).size;
+            } catch {}
+          }
+        } else if (fs.existsSync(partPath)) {
+          initialPartSize = fs.statSync(partPath).size;
+        }
+      }
       const initialTotal =
         (initialMetaMatches ? Number(initialMeta?.totalBytes) : 0) ||
         (this.updateInfo.updateMode === "full" ? Number(this.updateInfo.expectedBytes) || 0 : 0);
@@ -3277,17 +3567,23 @@ class RuntimeManager extends EventEmitter {
           totalBytes: initialTotal,
           hotFallbackRecommended: false,
           error: "",
+          downloadError: null,
+          downloadSpeedBytesPerSec: 0,
+          downloadEtaSeconds: 0,
+          downloadSource: "",
+          downloadTriedSources: [],
+          lastSourceSwitchReason: "",
+          downloadAttempt: 0,
+          downloadRetryAttempt: 0,
+          downloadMode: "",
         })
       ) {
         return { ok: false, cancelled: true };
       }
       this.emitState();
 
-      const retryDelays = Array.isArray(this.downloadRetryDelaysMs)
-        ? this.downloadRetryDelaysMs
-        : [1000, 2000, 4000, 6000, 8000];
-      const stallTimeoutMs = this.downloadStallTimeoutMs || 25000;
-      const rawCandidates = this.getReleaseDownloadCandidates(rawUrl);
+      const stallTimeoutMs = this.downloadStallTimeoutMs || 60000;
+      const rawCandidates = this.getReleaseDownloadCandidates(rawUrl, { includeManifestMirrors: true });
       let downloadCandidates = rawCandidates;
       let knownTotal = initialTotal;
 
@@ -3320,406 +3616,112 @@ class RuntimeManager extends EventEmitter {
         }
       }
 
-      const maxAttempts = retryDelays.length + Math.max(0, downloadCandidates.length - 1);
+      if (rotateSource && lastFailedSource && downloadCandidates.length > 1) {
+        let lastIdx = downloadCandidates.indexOf(lastFailedSource);
+        if (lastIdx < 0) lastIdx = 0;
+        downloadCandidates = [
+          ...downloadCandidates.slice(lastIdx + 1),
+          ...downloadCandidates.slice(0, lastIdx + 1),
+        ];
+      }
 
-      let sourceIdx = 0;
-      let lastError = null;
-      let completed = false;
-      let attemptsUsed = 0;
+      const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo, sessionAbortCtrl.signal);
+      if (!isSessionActive()) {
+        return { ok: false, cancelled: true };
+      }
+      if (expectedSha) {
+        updateSessionInfo({ expectedSha256: expectedSha });
+      }
 
-      for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
+      let moduleResult;
+      try {
+        moduleResult = await downloadUpdatePackage({
+          destPath,
+          partPath,
+          metaPath,
+          verifiedPath,
+          rawUrl,
+          candidates: downloadCandidates,
+          expectedSha256: expectedSha,
+          expectedTotalBytes: knownTotal,
+          isTrustedUrl: (candidateUrl) => this.isTrustedUpdateDownloadUrl(candidateUrl),
+          rangeThresholdBytes: this.getUpdateDownloadRangeThresholdBytes(),
+          concurrency: this.getUpdateDownloadConcurrency(),
+          maxConcurrency: MAX_DOWNLOAD_CONCURRENCY,
+          stallTimeoutMs,
+          maxDurationMs: this.getUpdateDownloadMaxDurationMs(),
+          retryBaseDelayMs: this.downloadRetryBaseDelayMs,
+          retryMaxDelayMs: this.downloadRetryMaxDelayMs,
+          retryJitterRatio: this.downloadRetryJitterRatio,
+          retryDelaysMs: Array.isArray(this.downloadRetryDelaysMs) ? this.downloadRetryDelaysMs : null,
+          random: typeof this.downloadRandom === "function" ? this.downloadRandom : Math.random,
+          bandwidthLimitBytesPerSec: this.getUpdateDownloadBandwidthLimitBytesPerSec(),
+          minSpeedBytesPerSec: Number(this.downloadMinSpeedBytesPerSec || 0),
+          lowSpeedWarmupMs: Number(this.downloadLowSpeedWarmupMs || 0),
+          lowSpeedWindowMs: Number(this.downloadLowSpeedWindowMs || 8000),
+          fetchImpl: fetch,
+          signal: sessionAbortCtrl.signal,
+          userAgent: `LocalMCP/${this.appVersion}`,
+          segmentRetryLimit: this.downloadSegmentRetryLimit,
+          probeTimeoutMs: this.downloadProbeTimeoutMs || null,
+          log: (level, msg) => this.writeAppLog(level, msg),
+          verifyFile: async ({ filePath: verifyPath, bytes: verifyBytes }) => {
+            if (!isSessionActive()) throw new Error("UPDATE_DOWNLOAD_CANCELLED");
+            const actualSha = await this.computeFileSha256(verifyPath);
+            if (!isSessionActive()) throw new Error("UPDATE_DOWNLOAD_CANCELLED");
+            if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
+              return {
+                ok: false,
+                code: "CHECKSUM_UNAVAILABLE",
+                message: "未能获取官方 SHA-256 校验摘要，已拒绝应用未校验安装包",
+                switchSource: false,
+                fatal: true,
+              };
+            }
+            if (actualSha !== expectedSha) {
+              return {
+                ok: false,
+                code: "CHECKSUM_MISMATCH",
+                message: `安装包 SHA-256 校验失败 (expected ${expectedSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...)`,
+                sha256: actualSha,
+                switchSource: true,
+              };
+            }
+            return { ok: true, sha256: actualSha, bytes: verifyBytes };
+          },
+          onProgress: (patch) => {
+            if (!isSessionActive()) return;
+            const next = { ...patch };
+            if (Number(next.totalBytes) > 0) next.expectedBytes = Number(next.totalBytes);
+            if (updateSessionInfo(next)) {
+              this.emitState();
+            }
+          },
+        });
+      } catch (dlErr) {
         if (!isSessionActive()) {
           return { ok: false, cancelled: true };
         }
-        attemptsUsed = attempt + 1;
-        const activeUrl = downloadCandidates[sourceIdx] || rawUrl;
-        let meta = readPartMeta();
-        if (meta && meta.url && meta.url !== rawUrl) {
-          fs.rmSync(partPath, { force: true });
-          fs.rmSync(metaPath, { force: true });
-          meta = null;
-        }
-        let offset = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
-        const headers = { "User-Agent": `LocalMCP/${this.appVersion}` };
-        if (offset > 0) {
-          headers.Range = `bytes=${offset}-`;
-          // Only send ETag/Last-Modified If-Range when resuming against the exact same source origin/URL.
-          const sameActiveSource = !meta?.activeUrl || meta.activeUrl === activeUrl;
-          if (sameActiveSource) {
-            if (meta?.etag) {
-              headers["If-Range"] = meta.etag;
-            } else if (meta?.lastModified) {
-              headers["If-Range"] = meta.lastModified;
-            }
-          }
-        }
-
-        const attemptCtrl = new AbortController();
-        const onSessionAbort = () => {
-          try {
-            attemptCtrl.abort(sessionAbortCtrl.signal.reason || new Error("UPDATE_DOWNLOAD_CANCELLED"));
-          } catch {}
-        };
-        sessionAbortCtrl.signal.addEventListener("abort", onSessionAbort, { once: true });
-        if (sessionAbortCtrl.signal.aborted) {
-          onSessionAbort();
-        }
-        let stallTimer = null;
-        let lowSpeedTimer = null;
-        const resetStallTimer = () => {
-          if (stallTimer) clearTimeout(stallTimer);
-          stallTimer = setTimeout(() => {
-            attemptCtrl.abort(new Error(`下载超时（${Math.round(stallTimeoutMs / 1000)}s 无响应）`));
-          }, stallTimeoutMs);
-        };
-
-        try {
-          if (!isSessionActive()) {
-            return { ok: false, cancelled: true };
-          }
-          resetStallTimer();
-          const res = await fetch(activeUrl, {
-            redirect: "follow",
-            signal: attemptCtrl.signal,
-            headers,
-          });
-          resetStallTimer();
-          if (!isSessionActive()) {
-            return { ok: false, cancelled: true };
-          }
-
-          if (res.status === 416) {
-            const remoteTotal = parseContentRangeTotal(res.headers.get("content-range")) || Number(meta?.totalBytes) || 0;
-            if (offset > 0 && remoteTotal > 0 && offset === remoteTotal) {
-              knownTotal = remoteTotal;
-              completed = true;
-              break;
-            }
-            fs.rmSync(partPath, { force: true });
-            fs.rmSync(metaPath, { force: true });
-            throw new Error("HTTP 416 range mismatch");
-          }
-
-          if (res.status !== 200 && res.status !== 206) {
-            const err = new Error(`下载失败 (HTTP ${res.status})`);
-            if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-              err.nonRetryable = true;
-            }
-            throw err;
-          }
-          if (!res.body) {
-            throw new Error("下载失败: 空响应体");
-          }
-
-          let writeFlags = "w";
-          let received = 0;
-          let totalBytes = 0;
-          if (res.status === 206 && offset > 0) {
-            writeFlags = "a";
-            received = offset;
-            const crTotal = parseContentRangeTotal(res.headers.get("content-range"));
-            const cl = Number(res.headers.get("content-length") || 0);
-            totalBytes = crTotal || (cl > 0 ? offset + cl : Number(meta?.totalBytes) || knownTotal || 0);
-          } else {
-            writeFlags = "w";
-            offset = 0;
-            received = 0;
-            totalBytes = Number(res.headers.get("content-length") || 0);
-          }
-          if (totalBytes > 0) {
-            knownTotal = totalBytes;
-          }
-
-          writePartMeta({
-            url: rawUrl,
-            activeUrl,
-            etag: res.headers.get("etag") || (meta?.activeUrl === activeUrl ? meta?.etag || "" : ""),
-            lastModified:
-              res.headers.get("last-modified") || (meta?.activeUrl === activeUrl ? meta?.lastModified || "" : ""),
-            totalBytes: knownTotal,
-            updatedAt: new Date().toISOString(),
-          });
-
-          const startPct = knownTotal > 0 ? Math.min(99, Math.floor((received / knownTotal) * 100)) : 0;
-          if (
-            !updateSessionInfo({
-              updateMode: activeUpdateMode,
-              expectedBytes: knownTotal || this.updateInfo.expectedBytes,
-              downloading: true,
-              retrying: false,
-              downloadProgress: startPct,
-              downloadedBytes: received,
-              totalBytes: knownTotal,
-              error: "",
-            })
-          ) {
-            return { ok: false, cancelled: true };
-          }
-          this.emitState();
-
-          const ws = fs.createWriteStream(partPath, { flags: writeFlags });
-          let lastEmitAt = Date.now();
-          let lastPct = startPct;
-
-          const hasFallbackSource = sourceIdx + 1 < downloadCandidates.length;
-          const minSpeedBps = Number(this.downloadMinSpeedBytesPerSec || 0);
-          const lowSpeedWarmupMs = Number(this.downloadLowSpeedWarmupMs || 0);
-          const lowSpeedWindowMs = Number(this.downloadLowSpeedWindowMs || 8000);
-          if (hasFallbackSource && minSpeedBps > 0 && (knownTotal === 0 || knownTotal - received > minSpeedBps)) {
-            const streamStartAt = Date.now();
-            let windowStartAt = streamStartAt;
-            let windowStartBytes = received;
-            const checkIntervalMs = Math.max(50, Math.min(1000, Math.floor(lowSpeedWindowMs / 2)));
-            lowSpeedTimer = setInterval(() => {
-              if (!isSessionActive() || attemptCtrl.signal.aborted) return;
-              const now = Date.now();
-              if (now - streamStartAt < lowSpeedWarmupMs) {
-                windowStartAt = now;
-                windowStartBytes = received;
-                return;
-              }
-              const elapsedMs = now - windowStartAt;
-              if (elapsedMs < lowSpeedWindowMs) return;
-              const bytesDelta = Math.max(0, received - windowStartBytes);
-              const avgBps = (bytesDelta * 1000) / Math.max(1, elapsedMs);
-              if (avgBps < minSpeedBps) {
-                attemptCtrl.abort(
-                  new Error(`下载速度过慢 (${Math.round(avgBps / 1024)} KB/s < ${Math.round(minSpeedBps / 1024)} KB/s)，切换更优下载源`)
-                );
-                return;
-              }
-              windowStartAt = now;
-              windowStartBytes = received;
-            }, checkIntervalMs);
-            lowSpeedTimer.unref?.();
-          }
-
-          const closeStreamSafe = () =>
-            new Promise((resolve) => {
-              if (ws.closed || ws.destroyed) {
-                resolve();
-                return;
-              }
-              let done = false;
-              let safetyTimer = null;
-              const finish = () => {
-                if (done) return;
-                done = true;
-                if (safetyTimer) clearTimeout(safetyTimer);
-                resolve();
-              };
-              ws.once("close", finish);
-              ws.once("error", finish);
-              safetyTimer = setTimeout(finish, 2000);
-              safetyTimer.unref?.();
-              try {
-                ws.end();
-              } catch {
-                finish();
-              }
-            });
-
-          const waitDrain = () =>
-            new Promise((resolve) => {
-              if (ws.closed || ws.destroyed || !isSessionActive()) {
-                resolve();
-                return;
-              }
-              const onDone = () => {
-                ws.removeListener("drain", onDone);
-                ws.removeListener("close", onDone);
-                ws.removeListener("error", onDone);
-                sessionAbortCtrl.signal.removeEventListener("abort", onDone);
-                resolve();
-              };
-              ws.once("drain", onDone);
-              ws.once("close", onDone);
-              ws.once("error", onDone);
-              sessionAbortCtrl.signal.addEventListener("abort", onDone, { once: true });
-            });
-
-          await new Promise((resolve, reject) => {
-            let settled = false;
-            const finish = (err) => {
-              if (settled) return;
-              settled = true;
-              if (err) reject(err);
-              else resolve();
-            };
-            ws.on("error", finish);
-
-            (async () => {
-              try {
-                for await (const chunk of res.body) {
-                  if (!isSessionActive()) break;
-                  resetStallTimer();
-                  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                  if (!ws.write(buf)) {
-                    await waitDrain();
-                  }
-                  if (!isSessionActive()) break;
-                  received += buf.length;
-                  const now = Date.now();
-                  const pct = knownTotal > 0 ? Math.min(99, Math.floor((received / knownTotal) * 100)) : 0;
-                  if (pct !== lastPct || now - lastEmitAt >= 250) {
-                    lastPct = pct;
-                    lastEmitAt = now;
-                    if (
-                      updateSessionInfo({
-                        updateMode: activeUpdateMode,
-                        ...(knownTotal > 0 ? { expectedBytes: knownTotal } : {}),
-                        downloading: true,
-                        retrying: false,
-                        downloadProgress: pct,
-                        downloadedBytes: received,
-                        totalBytes: knownTotal,
-                      })
-                    ) {
-                      this.emitState();
-                    }
-                  }
-                }
-                await closeStreamSafe();
-                finish();
-              } catch (streamErr) {
-                await closeStreamSafe();
-                finish(streamErr);
-              }
-            })();
-          });
-
-          if (!isSessionActive()) {
-            return { ok: false, cancelled: true };
-          }
-          if (knownTotal > 0 && received < knownTotal) {
-            throw new Error(`连接提前断开 (${received}/${knownTotal} bytes)`);
-          }
-          completed = true;
-          break;
-        } catch (err) {
-          if (!isSessionActive()) {
-            return { ok: false, cancelled: true };
-          }
-          lastError = err;
-          const canSwitchFallbackSource = sourceIdx + 1 < downloadCandidates.length;
-          if (canSwitchFallbackSource) {
-            sourceIdx += 1;
-            const curBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
-            const retryPct = knownTotal > 0 ? Math.min(99, Math.floor((curBytes / knownTotal) * 100)) : 0;
-            if (
-              !updateSessionInfo({
-                downloading: true,
-                retrying: true,
-                downloadProgress: retryPct,
-                downloadedBytes: curBytes,
-                totalBytes: knownTotal,
-                error: "",
-              })
-            ) {
-              return { ok: false, cancelled: true };
-            }
-            this.emitState();
-            this.writeAppLog(
-              "warn",
-              `Update download failed on ${activeUrl} (${err?.message || err}); falling back to ${downloadCandidates[sourceIdx]} (${curBytes}/${knownTotal || "?"} bytes)`
-            );
-            continue;
-          }
-          if (err?.nonRetryable || attempt >= maxAttempts) {
-            throw err;
-          }
-          const curBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
-          const retryPct = knownTotal > 0 ? Math.min(99, Math.floor((curBytes / knownTotal) * 100)) : 0;
-          if (
-            !updateSessionInfo({
-              downloading: true,
-              retrying: true,
-              downloadProgress: retryPct,
-              downloadedBytes: curBytes,
-              totalBytes: knownTotal,
-              error: "",
-            })
-          ) {
-            return { ok: false, cancelled: true };
-          }
-          this.emitState();
-          this.writeAppLog(
-            "warn",
-            `Update download interrupted (attempt ${attempt + 1}/${maxAttempts + 1}, ${curBytes}/${knownTotal || "?"} bytes): ${err?.message || err}`
-          );
-          const delayMs = retryDelays[Math.min(attempt, retryDelays.length - 1)] ?? 1000;
-          await sleepAbortable(delayMs);
-          if (!isSessionActive()) {
-            return { ok: false, cancelled: true };
-          }
-        } finally {
-          if (stallTimer) clearTimeout(stallTimer);
-          if (lowSpeedTimer) clearInterval(lowSpeedTimer);
-          sessionAbortCtrl.signal.removeEventListener("abort", onSessionAbort);
-        }
+        const serialized = serializeDownloadError(dlErr, {
+          url: rawUrl,
+          source: this.updateInfo.downloadSource || rawUrl,
+          attempt: this.updateInfo.downloadAttempt || 0,
+          lastSourceSwitchReason: this.updateInfo.lastSourceSwitchReason || "",
+        });
+        dlErr.downloadError = sanitizeDownloadError(serialized);
+        throw dlErr;
       }
 
       if (!isSessionActive()) {
         return { ok: false, cancelled: true };
       }
-      if (!completed) {
-        throw lastError || new Error("下载未完成");
-      }
-
-      const finalSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
-      if (knownTotal > 0 && finalSize !== knownTotal) {
-        throw new Error(`文件体积校验不匹配 (${finalSize}/${knownTotal} bytes)`);
-      }
-      if (!isSessionActive()) {
-        return { ok: false, cancelled: true };
-      }
-      if (fs.existsSync(destPath)) {
-        fs.rmSync(destPath, { force: true });
-      }
-      fs.renameSync(partPath, destPath);
-      fs.rmSync(metaPath, { force: true });
-
-      if (
-        !updateSessionInfo({
-          downloading: false,
-          verifying: true,
-          retrying: false,
-          downloadProgress: 100,
-          downloadedBytes: finalSize,
-          totalBytes: finalSize,
-          error: "",
-        })
-      ) {
-        return { ok: false, cancelled: true };
-      }
-      this.emitState();
-
-      return await runWithVerifyingWatchdog(async (verifyCtrl) => {
-        const actualSha = await this.computeFileSha256(destPath);
+      const finalSize = Number(moduleResult.bytes) || 0;
+      const actualSha = String(moduleResult.sha256 || "").toLowerCase();
+      knownTotal = finalSize;
+      const finalized = await runWithVerifyingWatchdog(async (verifyCtrl) => {
         if (!isSessionActive()) {
           return { ok: false, cancelled: true };
         }
-        const expectedSha = await this.resolveExpectedSha256(
-          baseName,
-          this.updateInfo,
-          verifyCtrl.signal
-        );
-        if (!isSessionActive()) {
-          return { ok: false, cancelled: true };
-        }
-        if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
-          fs.rmSync(destPath, { force: true });
-          fs.rmSync(verifiedPath, { force: true });
-          throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝应用未校验安装包");
-        }
-        if (actualSha !== expectedSha) {
-          fs.rmSync(destPath, { force: true });
-          fs.rmSync(verifiedPath, { force: true });
-          throw new Error(
-            `安装包 SHA-256 校验失败 (expected ${expectedSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...)`
-          );
-        }
-
         return await this._finalizePreparedArchive({
           useHotDelta,
           activeUpdateMode,
@@ -3730,12 +3732,18 @@ class RuntimeManager extends EventEmitter {
           bytes: finalSize,
           actualSha,
           knownTotal: finalSize,
-          attempts: attemptsUsed,
+          attempts: moduleResult.attempts || 0,
           sessionAbortCtrl: verifyCtrl,
           isSessionActive,
           updateSessionInfo,
         });
       });
+      if (finalized && typeof finalized === "object") {
+        finalized.currentSource = moduleResult.currentSource || "";
+        finalized.triedSources = moduleResult.triedSources || [];
+        finalized.downloadMode = moduleResult.mode || "";
+      }
+      return finalized;
     } catch (err) {
       if (!isSessionActive()) {
         safeRemoveDirSync(this.macUpdateStageDir);
@@ -3760,6 +3768,16 @@ class RuntimeManager extends EventEmitter {
           fullDlUrl !== this.updateInfo.releasePage &&
           trustedHostRe.test(fullDlUrl)
       );
+      const serializedDownloadError = sanitizeDownloadError(
+        err && err.downloadError
+          ? err.downloadError
+          : serializeDownloadError(err, {
+              url: rawUrl,
+              source: this.updateInfo.downloadSource || rawUrl,
+              attempt: this.updateInfo.downloadAttempt || 0,
+              lastSourceSwitchReason: this.updateInfo.lastSourceSwitchReason || "",
+            })
+      );
       if (
         updateSessionInfo({
           readyToApply: false,
@@ -3772,6 +3790,9 @@ class RuntimeManager extends EventEmitter {
           verifying: false,
           retrying: false,
           hotFallbackRecommended: canFallbackToFull,
+          downloadSpeedBytesPerSec: 0,
+          downloadEtaSeconds: 0,
+          downloadError: serializedDownloadError,
           error: `下载或预检失败: ${msg}`,
         })
       ) {
@@ -3983,6 +4004,11 @@ class RuntimeManager extends EventEmitter {
       updatePolicy: DEFAULT_UPDATE_POLICY,
       updateChannel: normalizeUpdateChannel("", this.appVersion),
       notifyAgentOnUpdate: true,
+      updateMirrorUrls: [],
+      updateDownloadConcurrency: DEFAULT_DOWNLOAD_CONCURRENCY,
+      updateDownloadRangeThresholdBytes: DEFAULT_RANGE_THRESHOLD_BYTES,
+      updateDownloadMaxDurationMs: DEFAULT_MAX_DOWNLOAD_DURATION_MS,
+      updateDownloadBandwidthLimitBytesPerSec: 0,
       autoScanDrives: true,
       autoInjectMesh: true,
       enabledSkillPacks: [],
@@ -4088,6 +4114,13 @@ class RuntimeManager extends EventEmitter {
           updateChannel: loadedChannel,
           autoUpdate: isAutoUpdateEnabledForPolicy(loadedPolicy),
           notifyAgentOnUpdate: saved.notifyAgentOnUpdate !== false,
+          updateMirrorUrls: normalizeUpdateMirrorUrls(saved.updateMirrorUrls),
+          updateDownloadConcurrency: normalizeDownloadConcurrency(saved.updateDownloadConcurrency),
+          updateDownloadRangeThresholdBytes: normalizeRangeThresholdBytes(saved.updateDownloadRangeThresholdBytes),
+          updateDownloadMaxDurationMs: normalizeMaxDownloadDurationMs(saved.updateDownloadMaxDurationMs),
+          updateDownloadBandwidthLimitBytesPerSec: normalizeBandwidthLimitBytesPerSec(
+            saved.updateDownloadBandwidthLimitBytesPerSec
+          ),
           autoScanDrives,
           autoInjectMesh: saved.autoInjectMesh !== false,
           enabledSkillPacks: Array.isArray(saved.enabledSkillPacks)
@@ -4376,6 +4409,23 @@ class RuntimeManager extends EventEmitter {
     if (has("updateChannel")) {
       next.updateChannel = normalizeUpdateChannel(diskObj.updateChannel, this.appVersion);
     }
+    if (has("updateMirrorUrls")) {
+      next.updateMirrorUrls = normalizeUpdateMirrorUrls(diskObj.updateMirrorUrls);
+    }
+    if (has("updateDownloadConcurrency")) {
+      next.updateDownloadConcurrency = normalizeDownloadConcurrency(diskObj.updateDownloadConcurrency);
+    }
+    if (has("updateDownloadRangeThresholdBytes")) {
+      next.updateDownloadRangeThresholdBytes = normalizeRangeThresholdBytes(diskObj.updateDownloadRangeThresholdBytes);
+    }
+    if (has("updateDownloadMaxDurationMs")) {
+      next.updateDownloadMaxDurationMs = normalizeMaxDownloadDurationMs(diskObj.updateDownloadMaxDurationMs);
+    }
+    if (has("updateDownloadBandwidthLimitBytesPerSec")) {
+      next.updateDownloadBandwidthLimitBytesPerSec = normalizeBandwidthLimitBytesPerSec(
+        diskObj.updateDownloadBandwidthLimitBytesPerSec
+      );
+    }
     if (has("windowBounds")) {
       next.windowBounds = normalizeWindowBounds(diskObj.windowBounds);
     }
@@ -4587,6 +4637,23 @@ class RuntimeManager extends EventEmitter {
     }
     if (rest.notifyAgentOnUpdate !== undefined) {
       rest.notifyAgentOnUpdate = Boolean(rest.notifyAgentOnUpdate);
+    }
+    if (rest.updateMirrorUrls !== undefined) {
+      rest.updateMirrorUrls = normalizeUpdateMirrorUrls(rest.updateMirrorUrls);
+    }
+    if (rest.updateDownloadConcurrency !== undefined) {
+      rest.updateDownloadConcurrency = normalizeDownloadConcurrency(rest.updateDownloadConcurrency);
+    }
+    if (rest.updateDownloadRangeThresholdBytes !== undefined) {
+      rest.updateDownloadRangeThresholdBytes = normalizeRangeThresholdBytes(rest.updateDownloadRangeThresholdBytes);
+    }
+    if (rest.updateDownloadMaxDurationMs !== undefined) {
+      rest.updateDownloadMaxDurationMs = normalizeMaxDownloadDurationMs(rest.updateDownloadMaxDurationMs);
+    }
+    if (rest.updateDownloadBandwidthLimitBytesPerSec !== undefined) {
+      rest.updateDownloadBandwidthLimitBytesPerSec = normalizeBandwidthLimitBytesPerSec(
+        rest.updateDownloadBandwidthLimitBytesPerSec
+      );
     }
     if (rest.tailscaleEnabled !== undefined) {
       rest.tailscaleEnabled = Boolean(rest.tailscaleEnabled);
@@ -5263,6 +5330,11 @@ class RuntimeManager extends EventEmitter {
         updatePolicy: unified.policy,
         updateChannel: unified.channel,
         notifyAgentOnUpdate: unified.notifyAgentOnUpdate,
+        updateMirrorUrls: this.getUpdateMirrorUrls(),
+        updateDownloadConcurrency: this.getUpdateDownloadConcurrency(),
+        updateDownloadRangeThresholdBytes: this.getUpdateDownloadRangeThresholdBytes(),
+        updateDownloadMaxDurationMs: this.getUpdateDownloadMaxDurationMs(),
+        updateDownloadBandwidthLimitBytesPerSec: this.getUpdateDownloadBandwidthLimitBytesPerSec(),
         lastNotifiedVersion: unified.lastNotifiedVersion,
         autoScanDrives: Boolean(this.settings.autoScanDrives),
         autoInjectMesh: this.settings.autoInjectMesh !== false,
