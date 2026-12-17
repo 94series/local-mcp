@@ -1152,7 +1152,7 @@ function LibraryPage({
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
         <div className="flex items-baseline gap-2.5">
           <span className="font-mono text-[13px] text-muted-foreground">
-            {isAgentsPage ? "[ 04 // AGENTS ]" : isPacksPage ? "[ 07 // PACKS ]" : "[ 06 // SKILLS ]"}
+            {isAgentsPage ? "[ 03 // AGENTS ]" : isPacksPage ? "[ 06 // PACKS ]" : "[ 05 // SKILLS ]"}
           </span>
           <h2 className="text-[16px] font-semibold">
             {isAgentsPage
@@ -2095,7 +2095,7 @@ export default function App() {
   const [isDark, setIsDark] = useState(false);
   const [guideText, setGuideText] = useState("");
   const [guidePreview, setGuidePreview] = useState({ instructions: "", length: 0, guideSources: null });
-  const [guidePreviewOpen, setGuidePreviewOpen] = useState(false);
+  const [guidePreviewOpen, setGuidePreviewOpen] = useState(true);
   const [guideManualOpen, setGuideManualOpen] = useState(false);
   const [guideSourcePickerOpen, setGuideSourcePickerOpen] = useState(false);
   const [guideShowMissing, setGuideShowMissing] = useState(false);
@@ -4059,6 +4059,45 @@ export default function App() {
     void api.invoke("startSession");
   };
 
+  const isReadOnlyTier = Boolean(
+    state?.permissions && !state.permissions.ALLOW_WRITES && !state.permissions.ALLOW_SHELL
+  );
+
+  const setPermissionTier = async (tier) => {
+    try {
+      const isReadOnly = tier === "readonly";
+      const isMac = state?.platform === "darwin";
+      let next = await api.invoke("updatePermissionsBatch", {
+        permissions: isReadOnly
+          ? {
+              ALLOW_WRITES: false,
+              ALLOW_SHELL: false,
+              ALLOW_SCREENSHOT: false,
+              ALLOW_OPEN: false,
+              ALLOW_GUI: false,
+              ALLOW_APPLESCRIPT: false,
+              SENSITIVE_PATH_GUARD: true,
+            }
+          : {
+              ALLOW_WRITES: true,
+              ALLOW_SHELL: true,
+              ALLOW_SCREENSHOT: true,
+              ALLOW_OPEN: true,
+              ALLOW_GUI: !isMac,
+              ALLOW_APPLESCRIPT: isMac,
+              SENSITIVE_PATH_GUARD: true,
+            },
+      });
+      if (!state?.settings?.autoScanDrives) {
+        next = await api.invoke("setAutoScanDrives", { enabled: true });
+      }
+      setState(next);
+      pushToast(isReadOnly ? dCopy.perms.modeReadOnlyToast : dCopy.perms.modeFullToast);
+    } catch (err) {
+      pushToast(err.message || String(err), true);
+    }
+  };
+
   const toggleSinglePerm = async (key, enabled) => {
     try {
       const next = await api.invoke("updatePermission", { key, enabled });
@@ -4301,7 +4340,6 @@ export default function App() {
   const accessConfigItems = [
     { id: "access", label: dCopy.nav.accessChannel || dCopy.settings.accessHeading, icon: Link2 },
     { id: "perms", label: dCopy.nav.perms, icon: Shield },
-    { id: "dirs", label: dCopy.nav.dirs, icon: Folder },
     { id: "agents", label: dCopy.nav.agents, icon: Workflow },
     { id: "guide", label: dCopy.nav.guide, icon: FileText },
     { id: "skills", label: dCopy.nav.skills, icon: Package },
@@ -5755,41 +5793,34 @@ export default function App() {
 
                       <Separator className="mt-2" />
 
-                      <div
-                        className="flex h-9 shrink-0 items-center justify-between"
-                        title={localizePermDescription("ALLOW_WRITES", UI_COPY)}
-                      >
-                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.permWrites}</span>
-                        <Switch
-                          checked={Boolean(state.permissions.ALLOW_WRITES)}
-                          onCheckedChange={(checked) => toggleSinglePerm("ALLOW_WRITES", checked)}
-                        />
-                      </div>
-                      <Separator />
-
-                      <div
-                        className="flex h-9 shrink-0 items-center justify-between"
-                        title={localizePermDescription("ALLOW_SHELL", UI_COPY)}
-                      >
-                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.permShell}</span>
-                        <Switch
-                          checked={Boolean(state.permissions.ALLOW_SHELL)}
-                          onCheckedChange={(checked) => toggleSinglePerm("ALLOW_SHELL", checked)}
-                        />
-                      </div>
-                      <Separator />
-
-                      <div
-                        className="flex h-9 shrink-0 items-center justify-between"
-                        title={localizePermDescription("ALLOW_GUI", UI_COPY)}
-                      >
-                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.permScreenGui}</span>
-                        <Switch
-                          checked={Boolean(
-                            state.permissions.ALLOW_SCREENSHOT || state.permissions[uiKey]
-                          )}
-                          onCheckedChange={(checked) => toggleScreenGui(checked)}
-                        />
+                      <div className="flex h-11 shrink-0 items-center justify-between gap-2">
+                        <span className="text-[14px] text-muted-foreground">{dCopy.nav.perms}</span>
+                        <div className="grid h-8 w-[192px] shrink-0 grid-cols-2 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={isReadOnlyTier ? "default" : "ghost"}
+                            className="h-full w-full whitespace-nowrap px-1"
+                            title={dCopy.perms.modeReadOnlyDesc}
+                            onClick={() => {
+                              if (!isReadOnlyTier) void setPermissionTier("readonly");
+                            }}
+                          >
+                            {dCopy.perms.modeReadOnly}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={!isReadOnlyTier ? "default" : "ghost"}
+                            className="h-full w-full whitespace-nowrap px-1"
+                            title={dCopy.perms.modeFullDesc}
+                            onClick={() => {
+                              if (isReadOnlyTier) void setPermissionTier("full");
+                            }}
+                          >
+                            {dCopy.perms.modeFull}
+                          </Button>
+                        </div>
                       </div>
                       <Separator />
 
@@ -5885,22 +5916,6 @@ export default function App() {
                         className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
                         onClick={() => {
                           accessEntryOriginRef.current = "connect";
-                          setView("dirs");
-                        }}
-                      >
-                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.dirsLabel}</span>
-                        <span className="inline-flex items-center gap-1 font-mono text-[13.5px] tabular-nums text-foreground">
-                          {dCopy.connect.dirsCount.replace("{n}", String(state.allowedRoots.length))}
-                          <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-                        </span>
-                      </button>
-                      <Separator />
-
-                      <button
-                        type="button"
-                        className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
-                        onClick={() => {
-                          accessEntryOriginRef.current = "connect";
                           setView("guide");
                         }}
                       >
@@ -5917,7 +5932,7 @@ export default function App() {
                 </section>
               )}
 
-              {view === "perms" && (
+              {(view === "perms" || view === "dirs") && (
                 <section
                   key="perms"
                   className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
@@ -5929,122 +5944,96 @@ export default function App() {
                     <h2 className="text-[16px] font-semibold">{dCopy.perms.heading}</h2>
                   </div>
                   <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[2px] px-4">
-                    {permDefs.map((d) => (
+                    <div className="flex h-12 items-center justify-between gap-4">
+                      <span className="text-[14px] text-foreground">{dCopy.nav.perms}</span>
+                      <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-[128px_128px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          data-perm-tier="readonly"
+                          variant={isReadOnlyTier ? "default" : "ghost"}
+                          className="h-full w-full whitespace-nowrap px-1.5"
+                          onClick={() => {
+                            if (!isReadOnlyTier) void setPermissionTier("readonly");
+                          }}
+                        >
+                          {dCopy.perms.modeReadOnly}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          data-perm-tier="full"
+                          variant={!isReadOnlyTier ? "default" : "ghost"}
+                          className="h-full w-full whitespace-nowrap px-1.5"
+                          onClick={() => {
+                            if (isReadOnlyTier) void setPermissionTier("full");
+                          }}
+                        >
+                          {dCopy.perms.modeFull}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex min-h-11 items-center justify-between gap-4 py-2">
+                      <span className="font-mono text-[13px] text-muted-foreground">
+                        {isReadOnlyTier ? "READ-ONLY" : "FULL CONTROL"}
+                      </span>
+                      <span className="text-right text-[13px] text-muted-foreground">
+                        {isReadOnlyTier ? dCopy.perms.modeReadOnlyDesc : dCopy.perms.modeFullDesc}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[2px] px-4">
+                    {[
+                      {
+                        key: "FS_READ",
+                        code: "FS.READ",
+                        title: dCopy.perms.readSearch,
+                        enabled: true,
+                        toggleable: false,
+                      },
+                      {
+                        key: "SENSITIVE_PATH_GUARD",
+                        code: "SEC.GUARD",
+                        title: dCopy.perms.sensitiveGuard,
+                        enabled: isReadOnlyTier ? true : state.permissions.SENSITIVE_PATH_GUARD !== false,
+                        toggleable: !isReadOnlyTier,
+                      },
+                      ...permDefs
+                        .filter((d) => d.key !== "ALLOW_AGENTS")
+                        .map((d) => ({
+                          key: d.key,
+                          code: d.code,
+                          title: d.title,
+                          enabled: Boolean(state.permissions[d.key]),
+                          toggleable: !isReadOnlyTier,
+                        })),
+                    ].map((item) => (
                       <div
-                        key={d.key}
-                        className="flex min-h-14 items-center justify-between gap-4 py-2"
-                        title={d.desc || d.title}
+                        key={item.code}
+                        className="flex h-11 items-center justify-between gap-4"
                       >
                         <div className="flex min-w-0 flex-1 items-baseline gap-3">
-                          <span className="w-[74px] shrink-0 font-mono text-[13px] text-muted-foreground">
-                            {d.code}
+                          <span className="w-[82px] shrink-0 font-mono text-[13px] text-muted-foreground">
+                            {item.code}
                           </span>
-                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="text-[14px] text-foreground">{d.title}</span>
-                            {d.desc && (
-                              <span className="truncate text-[13px] text-muted-foreground">
-                                {d.desc}
-                              </span>
+                          <span
+                            className={cn(
+                              "truncate text-[14px]",
+                              item.enabled ? "text-foreground" : "text-muted-foreground"
                             )}
-                          </div>
+                          >
+                            {item.title}
+                          </span>
                         </div>
                         <Switch
-                          checked={Boolean(state.permissions[d.key])}
-                          onCheckedChange={(checked) => toggleSinglePerm(d.key, checked)}
+                          checked={item.enabled}
+                          disabled={!item.toggleable}
+                          onCheckedChange={(checked) => {
+                            if (item.toggleable) void toggleSinglePerm(item.key, checked);
+                          }}
                         />
                       </div>
                     ))}
-                  </div>
-                </section>
-              )}
-
-              {view === "dirs" && (
-                <section
-                  key="dirs"
-                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
-                >
-                  <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
-                    <div className="flex items-baseline gap-2.5">
-                      <span className="font-mono text-[13px] text-muted-foreground">
-                        [ 03 // ROOTS ]
-                      </span>
-                      <h2 className="text-[16px] font-semibold">{dCopy.dirs.heading}</h2>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        const picked = await api.invoke("pickDirectory");
-                        if (picked.canceled || !picked.path) return;
-                        const next = await api.invoke("updateAllowedRoots", {
-                          roots: [...state.allowedRoots, picked.path],
-                        });
-                        setState(next);
-                      }}
-                    >
-                      {dCopy.dirs.addBtn}
-                    </Button>
-                  </div>
-                  <div className="hg-panel flex h-12 shrink-0 items-center justify-between rounded-[3px] px-4">
-                    <span className="text-[14px] text-foreground">{dCopy.dirs.autoScan}</span>
-                    <Switch
-                      checked={Boolean(state.settings.autoScanDrives)}
-                      onCheckedChange={async (checked) => {
-                        const next = await api.invoke("setAutoScanDrives", { enabled: checked });
-                        setState(next);
-                        pushToast(checked ? dCopy.dirs.autoScanOnToast : dCopy.dirs.autoScanOffToast);
-                      }}
-                    />
-                  </div>
-                  <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[3px] px-4">
-                    {state.allowedRoots.map((dir) => {
-                      const isAutoDrive =
-                        Boolean(state.settings.autoScanDrives) &&
-                        (state.detectedDrives || []).includes(dir);
-                      return (
-                        <div key={dir} className="flex h-12 items-center justify-between gap-3">
-                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                            <span
-                              className="min-w-0 truncate font-mono text-[13.5px] text-foreground"
-                              title={dir}
-                            >
-                              {dir}
-                            </span>
-                            {isAutoDrive && (
-                              <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-2 py-0.5 font-mono text-[13px] text-muted-foreground">
-                                {dCopy.dirs.autoDriveBadge}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => api.invoke("openPath", { path: dir })}
-                            >
-                              {dCopy.dirs.openBtn}
-                            </Button>
-                            {!isAutoDrive && state.allowedRoots.length > 1 && (
-                              <Button
-                                type="button"
-                                variant="destructive"
-                                size="xs"
-                                onClick={async () => {
-                                  const next = await api.invoke("updateAllowedRoots", {
-                                    roots: state.allowedRoots.filter((r) => r !== dir),
-                                  });
-                                  setState(next);
-                                }}
-                              >
-                                {dCopy.dirs.removeBtn}
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
                   </div>
                 </section>
               )}
@@ -6099,7 +6088,7 @@ export default function App() {
                   <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
                       <span className="font-mono text-[13px] text-muted-foreground">
-                        [ 05 // GUIDE ]
+                        [ 04 // GUIDE ]
                       </span>
                       <h2 className="text-[16px] font-semibold">{dCopy.guide.heading}</h2>
                     </div>
@@ -6579,7 +6568,7 @@ export default function App() {
                 >
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
-                      [ 08 // LOGS ]
+                      [ 07 // LOGS ]
                     </span>
                     <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-card p-0.5">
                       {[
@@ -9133,7 +9122,7 @@ export default function App() {
                 <span>v{state.updateInfo?.currentVersion || "0.2.8"}</span>
               </button>
               <span aria-hidden="true">·</span>
-              <span>{state.allowedRoots.length} ROOTS</span>
+              <span>{isReadOnlyTier ? "READ-ONLY" : "FULL CONTROL"}</span>
             </span>
           </footer>
           )}

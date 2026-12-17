@@ -343,7 +343,7 @@
 
 .hg-connect-panel {
   width: var(--hg-connect-panel-w);
-  height: min(100%, 500px);
+  height: min(100%, 420px);
 }
 
 .hg-connect-body {

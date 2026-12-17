@@ -107,6 +107,140 @@ export function ensureMacSystemLocaleEnv(env = process.env) {
 
 ensureMacSystemLocaleEnv();
 
+const READ_ONLY_SENSITIVE_DIR_SEGMENTS = new Set([
+  ".ssh",
+  ".aws",
+  ".kube",
+  ".gnupg",
+  ".azure",
+  ".gcloud",
+  ".local-mcp",
+]);
+
+const READ_ONLY_SENSITIVE_FILENAMES = new Set([
+  ".npmrc",
+  ".pypirc",
+  ".git-credentials",
+  ".netrc",
+  "_netrc",
+  "id_rsa",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ed25519",
+  "id_ed25519_sk",
+  "id_ecdsa_sk",
+  "credentials.json",
+  "application_default_credentials.json",
+]);
+
+const READ_ONLY_SENSITIVE_EXTENSIONS = new Set([
+  ".pem",
+  ".key",
+  ".p12",
+  ".pfx",
+  ".kdbx",
+  ".jks",
+  ".keystore",
+]);
+
+const READ_ONLY_SENSITIVE_HOME_PREFIXES = [
+  "appdata/roaming/local-mcp",
+  "appdata/roaming/mcp 本地控制",
+  "appdata/roaming/microsoft/protect",
+  "appdata/roaming/microsoft/credentials",
+  "appdata/local/microsoft/credentials",
+  "library/keychains",
+  "library/application support/local-mcp",
+  "library/application support/mcp 本地控制",
+];
+
+const READ_ONLY_BROWSER_CREDENTIAL_FILES = new Set([
+  "login data",
+  "login data for account",
+  "cookies",
+  "local state",
+  "web data",
+  "key4.db",
+  "logins.json",
+  "cookies.sqlite",
+  "cert9.db",
+]);
+
+const READ_ONLY_BROWSER_DIR_MARKERS = new Set([
+  "user data",
+  "chrome",
+  "google chrome",
+  "chromium",
+  "edge",
+  "microsoft edge",
+  "brave-browser",
+  "brave",
+  "firefox",
+  "profiles",
+  "safari",
+]);
+
+export function isSensitiveReadOnlyPath(candidate, { homeDir = os.homedir() } = {}) {
+  const raw = String(candidate || "").trim();
+  if (!raw) return false;
+  const normalized = raw.replace(/\\/g, "/");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0) return false;
+  const lowerSegments = segments.map((s) => s.toLowerCase());
+  const baseName = lowerSegments[lowerSegments.length - 1];
+
+  // 1. Sensitive directories anywhere in path
+  for (const seg of lowerSegments) {
+    if (READ_ONLY_SENSITIVE_DIR_SEGMENTS.has(seg)) {
+      return true;
+    }
+  }
+
+  // 2. Specific sensitive file names & key/certificate extensions
+  if (READ_ONLY_SENSITIVE_FILENAMES.has(baseName)) {
+    return true;
+  }
+  const dotIdx = baseName.lastIndexOf(".");
+  if (dotIdx > 0 && READ_ONLY_SENSITIVE_EXTENSIONS.has(baseName.slice(dotIdx))) {
+    return true;
+  }
+
+  // 3. Nested sensitive config files (e.g. .docker/config.json)
+  if (lowerSegments.length >= 2) {
+    const parent = lowerSegments[lowerSegments.length - 2];
+    if (parent === ".docker" && baseName === "config.json") {
+      return true;
+    }
+  }
+
+  // 4. Browser credential stores
+  if (
+    READ_ONLY_BROWSER_CREDENTIAL_FILES.has(baseName) &&
+    lowerSegments.slice(0, -1).some((seg) => READ_ONLY_BROWSER_DIR_MARKERS.has(seg))
+  ) {
+    return true;
+  }
+
+  // 5. OS & LocalMCP credential directories under user home
+  if (homeDir) {
+    const homeNorm = String(homeDir).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const candLower = normalized.toLowerCase();
+    if (candLower === homeNorm || candLower.startsWith(`${homeNorm}/`)) {
+      const rel = candLower.slice(homeNorm.length).replace(/^\/+/, "");
+      if (
+        rel &&
+        READ_ONLY_SENSITIVE_HOME_PREFIXES.some(
+          (prefix) => rel === prefix || rel.startsWith(`${prefix}/`)
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 const DEFAULT_SAFE_EXECUTABLES = [
   "pwd",
   "ls",
@@ -349,6 +483,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     linuxDesktop: String(env.LOCALMCP_LINUX_DESKTOP ?? "").trim(),
     linuxHyprlandTools: String(env.LOCALMCP_HYPRLAND_TOOLS ?? "").trim(),
     allowAgents: (env.ALLOW_AGENTS ?? "1") === "1",
+    sensitivePathGuard: (env.SENSITIVE_PATH_GUARD ?? "1") !== "0",
     allowPublicShare: (env.ALLOW_PUBLIC_SHARE ?? "1") === "1",
     antigravityOfficialAcpOnly: isAntigravityOfficialAcpOnly(env),
     controlPin: String(env.LOCAL_CONTROL_PIN ?? ""),
@@ -399,6 +534,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.linuxDesktop = String(pick("LOCALMCP_LINUX_DESKTOP") ?? "").trim();
       state.linuxHyprlandTools = String(pick("LOCALMCP_HYPRLAND_TOOLS") ?? "").trim();
       state.allowAgents = (pick("ALLOW_AGENTS") ?? "1") === "1";
+      state.sensitivePathGuard = (pick("SENSITIVE_PATH_GUARD") ?? "1") !== "0";
       state.allowPublicShare = (pick("ALLOW_PUBLIC_SHARE") ?? "1") === "1";
       state.antigravityOfficialAcpOnly = isAntigravityOfficialAcpOnly({
         LOCALMCP_AGY_OFFICIAL_ACP_ONLY: pick("LOCALMCP_AGY_OFFICIAL_ACP_ONLY"),
@@ -467,8 +603,15 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     return Boolean(state.controlPin && state.controlPin !== "change-me-to-a-long-random-secret");
   }
 
+  function isReadOnlyMode() {
+    return !state.allowWrites && !state.allowShell && !state.allowUnsafeShell;
+  }
+
   function getCapabilities() {
+    const readOnlyMode = isReadOnlyMode();
     return {
+      readOnlyMode,
+      sensitivePathGuard: readOnlyMode || state.sensitivePathGuard,
       writes: state.allowWrites,
       shell: state.allowShell,
       unsafeShell: state.allowUnsafeShell,
@@ -538,6 +681,9 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
         path.relative(state.envFilePath, candidate) === "") {
       throw new Error("Private runtime path.");
     }
+    if ((isReadOnlyMode() || state.sensitivePathGuard) && isSensitiveReadOnlyPath(candidate)) {
+      throw new Error("Sensitive path blocked by sensitive path guard.");
+    }
   }
 
   async function resolveAllowedPath(inputPath, { mustExist = true, accessMode = "write" } = {}) {
@@ -573,6 +719,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     reload,
     onSecretRotated,
     hasConfiguredControlPin,
+    isReadOnlyMode,
     getCapabilities,
     resolveAllowedPath,
     assertPublicPath,

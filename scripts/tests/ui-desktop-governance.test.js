@@ -3730,7 +3730,7 @@ with sync_playwright() as p:
         return { sub: sub.getBoundingClientRect(), btns, back };
     }""")
     assert acc_snap0["back"] is not None, "Missing back breadcrumb bar in access subnav"
-    assert len(acc_snap0["btns"]) == 7, f"Expected 7 items in access hub, got {len(acc_snap0['btns'])}"
+    assert len(acc_snap0["btns"]) == 6, f"Expected 6 items in access hub, got {len(acc_snap0['btns'])}"
     for s_idx in range(len(acc_snap0["btns"])):
         page.locator('[data-settings-subnav="true"] [data-settings-tab]').nth(s_idx).click()
         page.wait_for_timeout(35)

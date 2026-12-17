@@ -4051,6 +4051,7 @@ class RuntimeManager extends EventEmitter {
             ? seed.ALLOW_APPLESCRIPT === "1"
             : process.platform === "darwin",
         ALLOW_AGENTS: seed.ALLOW_AGENTS !== undefined ? seed.ALLOW_AGENTS === "1" : true,
+        SENSITIVE_PATH_GUARD: seed.SENSITIVE_PATH_GUARD !== undefined ? seed.SENSITIVE_PATH_GUARD !== "0" : true,
       },
       manualAllowedRoots: defaultManualRoots,
       allowedRoots: Array.from(new Set([...detectedDrives, ...seedRoots])),
@@ -4450,6 +4451,7 @@ class RuntimeManager extends EventEmitter {
         "ALLOW_GUI",
         "ALLOW_APPLESCRIPT",
         "ALLOW_AGENTS",
+        "SENSITIVE_PATH_GUARD",
       ]) {
         if (Object.prototype.hasOwnProperty.call(diskObj.permissions, permKey)) {
           sanitizedPerms[permKey] = Boolean(diskObj.permissions[permKey]);
@@ -5521,6 +5523,7 @@ class RuntimeManager extends EventEmitter {
       `ALLOW_GUI=${p.ALLOW_GUI ? "1" : "0"}`,
       `ALLOW_APPLESCRIPT=${p.ALLOW_APPLESCRIPT ? "1" : "0"}`,
       `ALLOW_AGENTS=${p.ALLOW_AGENTS !== false ? "1" : "0"}`,
+      `SENSITIVE_PATH_GUARD=${p.SENSITIVE_PATH_GUARD !== false ? "1" : "0"}`,
       `ALLOW_PUBLIC_SHARE=${this.settings.allowPublicShare !== false ? "1" : "0"}`,
       `LOCALMCP_AGY_OFFICIAL_ACP_ONLY=${this.settings.antigravityOfficialAcpOnly ? "1" : "0"}`,
       ...(this.binDir ? [`LOCAL_MCP_BIN_DIR=${this.binDir}`] : []),
@@ -5973,6 +5976,7 @@ class RuntimeManager extends EventEmitter {
       ALLOW_GUI: this.settings.permissions.ALLOW_GUI ? "1" : "0",
       ALLOW_APPLESCRIPT: this.settings.permissions.ALLOW_APPLESCRIPT ? "1" : "0",
       ALLOW_AGENTS: this.settings.permissions.ALLOW_AGENTS !== false ? "1" : "0",
+      SENSITIVE_PATH_GUARD: this.settings.permissions.SENSITIVE_PATH_GUARD !== false ? "1" : "0",
       ALLOW_PUBLIC_SHARE: this.settings.allowPublicShare !== false ? "1" : "0",
       LOCALMCP_AGY_OFFICIAL_ACP_ONLY: this.settings.antigravityOfficialAcpOnly ? "1" : "0",
       FORCE_COLOR: "0",
@@ -10306,6 +10310,7 @@ class RuntimeManager extends EventEmitter {
           ALLOW_GUI: this.settings.permissions.ALLOW_GUI ? "1" : "0",
           ALLOW_APPLESCRIPT: this.settings.permissions.ALLOW_APPLESCRIPT ? "1" : "0",
           ALLOW_AGENTS: this.settings.permissions.ALLOW_AGENTS !== false ? "1" : "0",
+          SENSITIVE_PATH_GUARD: this.settings.permissions.SENSITIVE_PATH_GUARD !== false ? "1" : "0",
           ALLOW_PUBLIC_SHARE: this.settings.allowPublicShare !== false ? "1" : "0",
           LOCALMCP_AGY_OFFICIAL_ACP_ONLY: this.settings.antigravityOfficialAcpOnly ? "1" : "0",
           FORCE_COLOR: "0",
