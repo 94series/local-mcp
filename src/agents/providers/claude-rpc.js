@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { resolveClaudePermissionMode } from "../permission-modes.js";
 import { ensureClaudeProjectRegistered } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
 import { createTaskDiskLogger } from "../task-log.js";
@@ -212,9 +213,11 @@ export function createClaudeStreamPool({
   async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "" } = {}) {
     if (closing) throw new Error("Claude stream-json pool is closed.");
     const cleanSid = String(sessionId || "").trim();
+    const cleanPermMode = resolveClaudePermissionMode(mode);
     const key = cleanSid ? `sid:${cleanSid}` : `new:${randomUUID()}`;
     const existing = cleanSid ? sessions.get(`sid:${cleanSid}`) : null;
-    if (existing && !existing.rpc.closed) {
+    const modeChanged = Boolean(existing && cleanPermMode && existing.lastMode !== cleanPermMode && !existing.activeRun);
+    if (existing && !existing.rpc.closed && !modeChanged) {
       clearIdleTimer(existing);
       return existing;
     }
@@ -234,9 +237,6 @@ export function createClaudeStreamPool({
     if (cleanEffort) {
       args.push("--effort", cleanEffort);
     }
-    const cleanPermMode = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"].includes(String(mode || "").trim())
-      ? String(mode).trim()
-      : "";
     if (cleanPermMode) {
       args.push("--permission-mode", cleanPermMode);
     }
@@ -246,6 +246,7 @@ export function createClaudeStreamPool({
       bin,
       cwd,
       sessionId: cleanSid,
+      lastMode: cleanPermMode,
       idleTimer: null,
       activeRun: null,
       pendingControl: new Map(),

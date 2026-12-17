@@ -9,6 +9,7 @@ import {
 } from "./acp-client.js";
 import { detectAcpAgent, resolveAcpAgentDefinition } from "./acp-registry.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "./model-catalog.js";
+import { isAcpPolicyMode, normalizeAcpPolicyMode } from "./permission-modes.js";
 import { sanitizeSensitiveText } from "./store.js";
 
 const DEFAULT_POOL_IDLE_MS = 5 * 60_000;
@@ -435,11 +436,22 @@ export class AcpTaskManager {
         ? { ...(def?.env || {}), ...(this.env || {}), ...(spec.env || {}), ...(extraEnv || {}) }
         : this.env;
 
+    const effectivePolicyMode = normalizeAcpPolicyMode(policyMode) || (policyMode && policyMode !== "default" ? String(policyMode) : "balanced");
+
     if (exactKey && this.clients.has(exactKey)) {
       const existing = this.clients.get(exactKey);
       if (!existing.client.closed && existing.client.initialized) {
         this._clearIdleTimer(existing);
         existing.lastUsedAt = Date.now();
+        if (isAcpPolicyMode(effectivePolicyMode)) {
+          existing.client.policyMode = effectivePolicyMode;
+        }
+        if (modeId && !isAcpPolicyMode(modeId) && typeof existing.client.setMode === "function") {
+          const curMode = existing.client.getSessionState?.(existing.acpSessionId)?.modes?.currentModeId || "";
+          if (curMode !== modeId) {
+            await existing.client.setMode(existing.acpSessionId, modeId).catch(() => {});
+          }
+        }
         await this._applySessionModelAndEffort(existing.client, existing.acpSessionId, {
           engine: spec.engine,
           model,
@@ -458,6 +470,15 @@ export class AcpTaskManager {
         if (existing.engine === spec.engine && existing.acpSessionId === cleanSid && !existing.client.closed) {
           this._clearIdleTimer(existing);
           existing.lastUsedAt = Date.now();
+          if (isAcpPolicyMode(effectivePolicyMode)) {
+            existing.client.policyMode = effectivePolicyMode;
+          }
+          if (modeId && !isAcpPolicyMode(modeId) && typeof existing.client.setMode === "function") {
+            const curMode = existing.client.getSessionState?.(existing.acpSessionId)?.modes?.currentModeId || "";
+            if (curMode !== modeId) {
+              await existing.client.setMode(existing.acpSessionId, modeId).catch(() => {});
+            }
+          }
           await this._applySessionModelAndEffort(existing.client, existing.acpSessionId, {
             engine: spec.engine,
             model,
@@ -478,7 +499,7 @@ export class AcpTaskManager {
       cwd,
       env: mergedEnv,
       config: this.config,
-      policyMode,
+      policyMode: effectivePolicyMode,
     });
 
     const entry = {
@@ -556,7 +577,7 @@ export class AcpTaskManager {
       effectiveSessionId = created.sessionId;
     }
 
-    if (modeId && typeof client.setMode === "function") {
+    if (modeId && !isAcpPolicyMode(modeId) && typeof client.setMode === "function") {
       try {
         await client.setMode(effectiveSessionId, modeId);
       } catch {
@@ -1237,11 +1258,54 @@ export class AcpTaskManager {
     return null;
   }
 
+  getSessionPolicyMode(sessionId = "") {
+    const cleanSid = String(sessionId || "").trim();
+    if (!cleanSid) return "";
+    for (const run of this.taskRuns.values()) {
+      if (run.sessionId === cleanSid || run.acpSessionId === cleanSid) {
+        const pm = normalizeAcpPolicyMode(run.client?.policyMode || "");
+        if (pm) return pm;
+      }
+    }
+    for (const entry of this.clients.values()) {
+      if (entry.acpSessionId === cleanSid && !entry.client?.closed) {
+        const pm = normalizeAcpPolicyMode(entry.client?.policyMode || "");
+        if (pm) return pm;
+      }
+    }
+    return "";
+  }
+
+  setSessionPolicyMode(sessionId = "", policyMode = "") {
+    const cleanSid = String(sessionId || "").trim();
+    const cleanPolicy = normalizeAcpPolicyMode(policyMode);
+    if (!cleanSid || !cleanPolicy) {
+      return { ok: false, updated: false, error: "Invalid ACP sessionId or policyMode." };
+    }
+    let updated = false;
+    for (const run of this.taskRuns.values()) {
+      if ((run.sessionId === cleanSid || run.acpSessionId === cleanSid) && run.client) {
+        run.client.policyMode = cleanPolicy;
+        updated = true;
+      }
+    }
+    for (const entry of this.clients.values()) {
+      if (entry.acpSessionId === cleanSid && entry.client && !entry.client.closed) {
+        entry.client.policyMode = cleanPolicy;
+        updated = true;
+      }
+    }
+    return { ok: true, updated, sessionId: cleanSid, mode: cleanPolicy };
+  }
+
   async setSessionMode(sessionId = "", modeId = "") {
     const cleanSid = String(sessionId || "").trim();
     const cleanMode = String(modeId || "").trim();
     if (!cleanSid || !cleanMode) {
       return { ok: false, error: "Missing ACP sessionId or modeId." };
+    }
+    if (isAcpPolicyMode(cleanMode)) {
+      return this.setSessionPolicyMode(cleanSid, cleanMode);
     }
     for (const run of this.taskRuns.values()) {
       if (run.sessionId === cleanSid || run.acpSessionId === cleanSid) {
@@ -1250,6 +1314,12 @@ export class AcpTaskManager {
           await run.client.setMode(targetSid, cleanMode);
           return { ok: true, sessionId: targetSid, mode: cleanMode };
         }
+      }
+    }
+    for (const entry of this.clients.values()) {
+      if (entry.acpSessionId === cleanSid && !entry.client?.closed && typeof entry.client?.setMode === "function") {
+        await entry.client.setMode(entry.acpSessionId, cleanMode);
+        return { ok: true, sessionId: entry.acpSessionId, mode: cleanMode };
       }
     }
     return { ok: false, error: "No active ACP session found for mode switch." };

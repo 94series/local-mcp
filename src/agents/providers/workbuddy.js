@@ -9,6 +9,7 @@ import {
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { resolveWorkBuddyPermissionMode } from "../permission-modes.js";
 import { findWorkBuddySessionCwd } from "../../ui/sessions/workbuddy.js";
 import {
   createBinResolver,
@@ -136,7 +137,7 @@ export function createWorkBuddyAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, mode = "", title = "", foreground = false, taskId, store }) {
       const bin = findBin();
       const targetCwd = resolveCwdPath(cwd);
       const cliAuthed = Boolean(bin && inspectWorkBuddyAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
@@ -155,9 +156,11 @@ export function createWorkBuddyAdapter({
         env: effectiveEnv,
         allowNativeFallback: true,
       });
+      const cleanPermMode = resolveWorkBuddyPermissionMode(mode);
       const args = ["-p", "--output-format", "stream-json"];
       if (targetCwd) args.push("--add-dir", targetCwd);
       if (effectiveModel) args.push("--model", effectiveModel);
+      if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
       args.push(prompt);
       const child = runSpawnCli({
         bin,
@@ -187,7 +190,7 @@ export function createWorkBuddyAdapter({
       }
       return { supported: false, reason: "codebuddy_cli_oneshot_no_steer" };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model, deliveryMode = "auto", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model, mode = "", deliveryMode = "auto", foreground = false, taskId, store }) {
       const bin = findBin();
       const effectiveCwd =
         resolveCwdPath(cwd) ||
@@ -218,8 +221,10 @@ export function createWorkBuddyAdapter({
         allowCuaFallback: true,
       });
       if (guard.cuaResult) return guard.cuaResult;
+      const cleanPermMode = resolveWorkBuddyPermissionMode(mode);
       const args = ["-p", "--resume", targetId, "--output-format", "stream-json"];
       if (model) args.push("--model", model);
+      if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
       args.push(message);
       const child = runSpawnCli({ bin, args, cwd: effectiveCwd, taskId, store, parseLine: parseCodeBuddyLine });
       return {

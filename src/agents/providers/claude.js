@@ -9,6 +9,7 @@ import {
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { resolveClaudePermissionMode } from "../permission-modes.js";
 import { ensureClaudeProjectRegistered } from "../projects.js";
 import { findClaudeSessionCwd } from "../../ui/sessions/claude.js";
 import {
@@ -367,9 +368,7 @@ export function createClaudeAdapter({
       if (effectiveModel) args.push("--model", effectiveModel);
       const cleanEffort = normalizeEffortToken(effectiveEffort);
       if (cleanEffort) args.push("--effort", cleanEffort);
-      const cleanPermMode = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"].includes(String(mode || "").trim())
-        ? String(mode).trim()
-        : "";
+      const cleanPermMode = resolveClaudePermissionMode(mode);
       if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
       const child = runSpawnCli({
         bin,
@@ -494,9 +493,7 @@ export function createClaudeAdapter({
       if (model) args.push("--model", model);
       const cleanEffort = normalizeEffortToken(effort);
       if (cleanEffort) args.push("--effort", cleanEffort);
-      const cleanPermMode = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"].includes(String(mode || "").trim())
-        ? String(mode).trim()
-        : "";
+      const cleanPermMode = resolveClaudePermissionMode(mode);
       if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
       const child = runSpawnCli({ bin, args, cwd: effectiveCwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {

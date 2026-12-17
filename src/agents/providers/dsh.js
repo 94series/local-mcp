@@ -12,6 +12,7 @@ import {
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { resolveDshPermissionArgs } from "../permission-modes.js";
 import { isPidAlive, killProcessTree } from "../process-utils.js";
 import {
   ensureDshProjectRegistered,
@@ -542,7 +543,7 @@ export function createDshAdapter({
       const ws = await resolveOrCreateDshWorkspace(server, targetCwd, resolvedDshHome, runFetch);
       return ws.workspaceId ? { ok: true, alreadyPresent: ws.alreadyPresent, updated: ws.updated, workspaceId: ws.workspaceId } : null;
     },
-    async dispatch({ prompt, cwd, model = "", title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model = "", mode = "", title = "", foreground = false, taskId, store }) {
       const targetCwd = resolveCwdPath(cwd);
       const { model: cleanModel } = resolveEngineDispatchDefaults("dsh", {
         model,
@@ -609,9 +610,11 @@ export function createDshAdapter({
       if (targetCwd && typeof spawnCliOverride !== "function") {
         ensureDshProjectRegistered(targetCwd, { homeDir: effectiveHome });
       }
+      const permArgs = resolveDshPermissionArgs(mode);
       const args = [
         "--profile",
         "headless",
+        ...permArgs,
         ...(targetCwd ? ["--add-dir", targetCwd] : []),
         ...(cleanModel ? ["--model", cleanModel] : []),
         "--json",
@@ -650,7 +653,7 @@ export function createDshAdapter({
       }
       return { supported: false, reason: "dsh_http_server_offline" };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", deliveryMode = "auto", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", mode = "", deliveryMode = "auto", foreground = false, taskId, store }) {
       const targetCwd = resolveCwdPath(cwd);
       const cleanModel = String(model || "").trim();
       const server = await probeDshServer();
@@ -804,11 +807,13 @@ export function createDshAdapter({
       if (guard.cuaResult) return guard.cuaResult;
       const canonicalId = findDshSessionCanonicalId(targetId, resolvedDshHome, []);
       const effectiveCwd = targetCwd || resolveCwdPath(resolveDshSessionCwd(canonicalId, resolvedDshHome)) || cwd;
+      const permArgs = resolveDshPermissionArgs(mode);
       const args = [
         "--profile",
         "headless",
         "--session-id",
         canonicalId,
+        ...permArgs,
         ...(cleanModel ? ["--model", cleanModel] : []),
         "--json",
         message,

@@ -14,6 +14,7 @@ import {
   discoverOpenCodeLocations,
 } from "../embedded-runtimes.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { resolveOpenCodePermissionMode } from "../permission-modes.js";
 import { findOpenCodeSessionContext } from "../../ui/sessions/opencode.js";
 import { sanitizeSensitiveText } from "../store.js";
 import {
@@ -363,13 +364,14 @@ export function createOpenCodeAdapter({
     resolveSessionCwd(sessionId) {
       return findOpenCodeSessionContext(effectiveHome, sessionId, { env: effectiveEnv, platform: PLATFORM })?.cwd || "";
     },
-    async dispatch({ prompt, cwd, model = "", effort = "", title = "", profile = "", foreground = false, taskId, store, bin: binOverride = "", env: envOverride = null }) {
+    async dispatch({ prompt, cwd, model = "", effort = "", mode = "", title = "", profile = "", foreground = false, taskId, store, bin: binOverride = "", env: envOverride = null }) {
       const targetCwd = resolveCwdPath(cwd);
       const binRes = resolveOpenCodeBin();
       const targetBin = binOverride || binRes.path;
       const hostEnvOverrides = envOverride ? { ...envOverride } : resolveHostLocationEnv(binRes);
       const hasEnvOverrides = Object.keys(hostEnvOverrides).length > 0;
       const effectiveRunEnv = hasEnvOverrides ? { ...effectiveEnv, ...hostEnvOverrides } : effectiveEnv;
+      const cleanPermMode = resolveOpenCodePermissionMode(mode);
       const { model: effectiveModel } = resolveEngineDispatchDefaults("opencode", {
         model,
         effort,
@@ -402,6 +404,7 @@ export function createOpenCodeAdapter({
             title,
             cwd: targetCwd,
             model: effectiveModel,
+            mode: cleanPermMode,
             taskId,
             store,
             bin: targetBin,
@@ -444,6 +447,7 @@ export function createOpenCodeAdapter({
                 body: JSON.stringify({
                   parts: [{ type: "text", text: prompt }],
                   ...(ocModelObj ? { model: ocModelObj } : {}),
+                  ...(cleanPermMode === "plan" ? { agent: "plan" } : {}),
                 }),
               });
               if (msgRes.ok) {
@@ -476,6 +480,8 @@ export function createOpenCodeAdapter({
       if (targetCwd) args.push("--dir", targetCwd);
       if (title) args.push("--title", String(title).slice(0, 120));
       if (effectiveModel) args.push("-m", effectiveModel);
+      if (cleanPermMode === "plan") args.push("--agent", "plan");
+      if (cleanPermMode === "auto") args.push("--auto");
       args.push(prompt);
       const child = runSpawnCli({
         bin: targetBin,
@@ -503,9 +509,10 @@ export function createOpenCodeAdapter({
       const baseUrl = rpcRuntime.getManagedUrl() || (await probeServerUrl());
       return await rpcRuntime.getSessionStatus(cleanSid, { baseUrl, cwd: effectiveCwd });
     },
-    async steer({ targetId, message, cwd, model = "", profile = "", taskId, store, bin: binOverride = "", env: envOverride = null } = {}) {
+    async steer({ targetId, message, cwd, model = "", mode = "", profile = "", taskId, store, bin: binOverride = "", env: envOverride = null } = {}) {
       const cleanSid = String(targetId || "").trim();
       const targetCwd = resolveCwdPath(cwd);
+      const cleanPermMode = resolveOpenCodePermissionMode(mode);
       const sessCtx =
         !envOverride && cleanSid
           ? findOpenCodeSessionContext(effectiveHome, cleanSid, { env: effectiveEnv, platform: PLATFORM })
@@ -528,6 +535,7 @@ export function createOpenCodeAdapter({
             prompt: message,
             cwd: effectiveCwd,
             model,
+            mode: cleanPermMode,
             deliveryMode: "steer",
             taskId,
             store,
@@ -548,6 +556,7 @@ export function createOpenCodeAdapter({
         const body = JSON.stringify({
           parts: [{ type: "text", text: message }],
           ...(ocModelObj ? { model: ocModelObj } : {}),
+          ...(cleanPermMode === "plan" ? { agent: "plan" } : {}),
         });
         let res = await runFetch(`${activeUrl}/session/${encodeURIComponent(cleanSid)}/prompt_async${dirQuery}`, {
           method: "POST",
@@ -577,8 +586,9 @@ export function createOpenCodeAdapter({
       }
       return { supported: false, reason: "no_live_opencode_http_server" };
     },
-    async pushMessage({ targetId, message, cwd, model = "", profile = "", deliveryMode = "auto", taskId, store, bin: binOverride = "", env: envOverride = null }) {
+    async pushMessage({ targetId, message, cwd, model = "", mode = "", profile = "", deliveryMode = "auto", taskId, store, bin: binOverride = "", env: envOverride = null }) {
       const targetCwd = resolveCwdPath(cwd);
+      const cleanPermMode = resolveOpenCodePermissionMode(mode);
       const sessCtx =
         !envOverride && targetId
           ? findOpenCodeSessionContext(effectiveHome, targetId, { env: effectiveEnv, platform: PLATFORM })
@@ -620,6 +630,7 @@ export function createOpenCodeAdapter({
             prompt: message,
             cwd: effectiveCwd,
             model,
+            mode: cleanPermMode,
             deliveryMode,
             taskId,
             store,
@@ -650,6 +661,7 @@ export function createOpenCodeAdapter({
             body: JSON.stringify({
               parts: [{ type: "text", text: message }],
               ...(ocModelObj ? { model: ocModelObj } : {}),
+              ...(cleanPermMode === "plan" ? { agent: "plan" } : {}),
             }),
           });
           if (res.ok) {
@@ -694,6 +706,8 @@ export function createOpenCodeAdapter({
       const args = ["run", "--session", targetId, "--format", "json"];
       if (effectiveCwd) args.push("--dir", effectiveCwd);
       if (model) args.push("-m", model);
+      if (cleanPermMode === "plan") args.push("--agent", "plan");
+      if (cleanPermMode === "auto") args.push("--auto");
       args.push(message);
       const child = runSpawnCli({
         bin: targetBin,

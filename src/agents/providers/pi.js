@@ -8,6 +8,7 @@ import {
   inspectPiAuth,
 } from "../availability.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { resolvePiPermissionMode } from "../permission-modes.js";
 import { sanitizeSensitiveText } from "../store.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { createBinResolver, guardMacAppQuarantine, resolveCwdPath } from "./bin-resolve.js";
@@ -130,6 +131,13 @@ export function createPiAdapter({
         return;
       }
       if (method === "notify" || method === "setStatus" || method === "setWidget") return;
+      if (entry.permissionMode === "auto" && method === "confirm") {
+        run.diskLogger?.logEvent?.("extension_ui_auto_approved", String(evt.title || evt.message || method));
+        try {
+          entry.rpc.sendRaw({ type: "extension_ui_response", id: reqId, confirmed: true });
+        } catch {}
+        return;
+      }
       const title = sanitizeSensitiveText(String(evt.title || evt.message || `Pi UI request (${method})`));
       const options = Array.isArray(evt.options) && evt.options.length > 0
         ? evt.options.map((opt) =>
@@ -230,15 +238,19 @@ export function createPiAdapter({
     }
   }
 
-  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "" } = {}) {
+  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "" } = {}) {
     if (closing) throw new Error("Pi RPC provider is closed.");
     const cleanSid = String(sessionId || "").trim();
     const cleanModel = String(model || "").trim();
     const cleanEffort = normalizeEffortToken(effort);
+    const cleanMode = resolvePiPermissionMode(mode);
+    const wantReadOnlyTools = cleanMode === "read-only";
     const key = cleanSid ? `sid:${cleanSid}` : `cwd:${cwd}`;
     const existing = sessions.get(key);
-    if (existing && !existing.rpc.closed) {
+    const toolsChanged = Boolean(existing && cleanMode && Boolean(existing.readOnlyTools) !== wantReadOnlyTools);
+    if (existing && !existing.rpc.closed && !toolsChanged) {
       clearIdleTimer(existing);
+      if (cleanMode) existing.permissionMode = cleanMode;
       if (cleanModel && existing.lastModel !== cleanModel) {
         const slashIdx = cleanModel.indexOf("/");
         const setModelCmd =
@@ -269,6 +281,9 @@ export function createPiAdapter({
     if (cleanEffort) {
       args.push("--thinking", cleanEffort);
     }
+    if (wantReadOnlyTools) {
+      args.push("--tools", "read,grep,find,ls");
+    }
 
     const entry = {
       key,
@@ -276,6 +291,8 @@ export function createPiAdapter({
       sessionId: cleanSid,
       lastModel: cleanModel,
       lastEffort: cleanEffort,
+      permissionMode: cleanMode || "default",
+      readOnlyTools: wantReadOnlyTools,
       isStreaming: false,
       idleTimer: null,
       activeRun: null,
@@ -366,7 +383,7 @@ export function createPiAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model = "", effort = "", taskId, store } = {}) {
+    async dispatch({ prompt, cwd, model = "", effort = "", mode = "", taskId, store } = {}) {
       const bin = findBin();
       if (!bin) throw new Error("Pi CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "pi", bin, checkQuarantine, allowCuaFallback: false });
@@ -378,7 +395,7 @@ export function createPiAdapter({
         env: effectiveEnv,
         allowNativeFallback: true,
       });
-      const entry = await acquireSession({ bin, cwd: resolvedCwd, model: effectiveModel, effort: effectiveEffort });
+      const entry = await acquireSession({ bin, cwd: resolvedCwd, model: effectiveModel, effort: effectiveEffort, mode });
 
       const diskLogger =
         taskId && store
@@ -472,7 +489,7 @@ export function createPiAdapter({
       }
       return { status: "idle", busy: false, waiting: false };
     },
-    async steer({ targetId = "", message, cwd, model = "", effort = "", taskId, store } = {}) {
+    async steer({ targetId = "", message, cwd, model = "", effort = "", mode = "", taskId, store } = {}) {
       const cleanSid = String(targetId || "").trim();
       const existing = cleanSid ? sessions.get(`sid:${cleanSid}`) : null;
       if (!existing || existing.rpc?.closed || (!existing.isStreaming && (!existing.activeRun || existing.activeRun.settled))) {
@@ -484,17 +501,18 @@ export function createPiAdapter({
         cwd,
         model,
         effort,
+        mode,
         deliveryMode: "steer",
         taskId,
         store,
       });
     },
-    async pushMessage({ targetId = "", message, cwd, model = "", effort = "", deliveryMode = "auto", taskId, store } = {}) {
+    async pushMessage({ targetId = "", message, cwd, model = "", effort = "", mode = "", deliveryMode = "auto", taskId, store } = {}) {
       const bin = findBin();
       if (!bin) throw new Error("Pi CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "pi", bin, checkQuarantine, allowCuaFallback: false });
       const resolvedCwd = resolveCwdPath(cwd) || effectiveHome;
-      const entry = await acquireSession({ bin, cwd: resolvedCwd, sessionId: targetId, model, effort });
+      const entry = await acquireSession({ bin, cwd: resolvedCwd, sessionId: targetId, model, effort, mode });
 
       const diskLogger =
         taskId && store

@@ -11,6 +11,7 @@ import {
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { resolveCodexApprovalPolicy } from "../permission-modes.js";
 import { resolveCliInvocation } from "../process-utils.js";
 import { ensureCodexProjectRegistered } from "../projects.js";
 import {
@@ -440,10 +441,12 @@ export function createCodexAdapter({
       }
 
       const cleanEffort = normalizeEffortToken(effort);
+      const cleanApproval = resolveCodexApprovalPolicy(mode);
       if (detectQueueSupport(bin)) {
         const queueArgs = ["queue", "--thread", targetId, "--message", message, "--resume"];
         if (model) queueArgs.push("-c", `model=${JSON.stringify(model)}`);
         if (cleanEffort) queueArgs.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
+        if (cleanApproval) queueArgs.push("-c", `approval_policy=${JSON.stringify(cleanApproval)}`);
         if (cwd) queueArgs.push("-C", cwd);
         try {
           const { stdout, stderr } = await runExecCli(bin, queueArgs, { cwd, timeoutMs: 15_000, env: effectiveEnv });
@@ -471,6 +474,7 @@ export function createCodexAdapter({
       const args = ["exec", "resume", "--skip-git-repo-check"];
       if (model) args.push("-m", model);
       if (cleanEffort) args.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
+      if (cleanApproval) args.push("-c", `approval_policy=${JSON.stringify(cleanApproval)}`);
       args.push(targetId, "--json", message);
       const child = runSpawnCli({ bin, args, cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
       return {

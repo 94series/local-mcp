@@ -13,6 +13,7 @@ import {
   resolveEngineDefaultEffortOverride,
   resolveEngineDefaultModelOverride,
 } from "../model-catalog.js";
+import { resolveZCodePermissionMode } from "../permission-modes.js";
 import {
   deliverZCodeInboxMessage,
   listArmedZCodeSessions,
@@ -234,7 +235,7 @@ export function createZCodeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, effort = "", title = "", foreground = false, headless = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, effort = "", mode = "", title = "", foreground = false, headless = false, taskId, store }) {
       const bin = findBin();
       const targetCwd = resolveCwdPath(cwd);
       const cliAuth = bin ? inspectZCodeCliAuth({ home: effectiveHome, env: effectiveEnv }) : null;
@@ -252,6 +253,7 @@ export function createZCodeAdapter({
       const useAppServer = typeof spawnCliOverride !== "function" && supportsZCodeAppServer(bin);
       const effectiveModel = String(model || "").trim() || resolveEngineDefaultModelOverride("zcode", effectiveEnv);
       const effectiveEffort = normalizeEffortToken(effort) || resolveEngineDefaultEffortOverride("zcode", effectiveEnv);
+      const cleanMode = resolveZCodePermissionMode(mode);
       const cliRuntime = prepareZCodeCliRuntime({
         bin,
         home: effectiveHome,
@@ -276,6 +278,8 @@ export function createZCodeAdapter({
           desktopModel: cliRuntime.desktopModel,
           accountAuth: cliRuntime.accountAuth,
           title,
+          mode: cleanMode,
+          explicitMode: cleanMode,
           surface: !headless && (desktopExe || winState.get().detected) ? "desktop" : "",
           taskId,
           store,
@@ -299,6 +303,7 @@ export function createZCodeAdapter({
         args.push("--surface", "desktop");
       }
       if (effectiveModel && !cliRuntime.usesConfigModelSelection) args.push("--model", effectiveModel);
+      if (cleanMode) args.push("--mode", cleanMode);
       args.push("-p", prompt);
       const child = runSpawnCli({
         bin,
@@ -365,7 +370,7 @@ export function createZCodeAdapter({
       }
       return { supported: false, reason: "no_active_zcode_stream_or_inbox" };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", deliveryMode = "auto", foreground = false, fromAgent = "", taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", deliveryMode = "auto", foreground = false, fromAgent = "", taskId, store }) {
       if (effectiveInboxRoot) {
         let armed = targetId
           ? readArmedZCodeSession(targetId, { inboxRoot: effectiveInboxRoot })
@@ -455,6 +460,7 @@ export function createZCodeAdapter({
         preferNativeAccountAuth: useAppServer,
         skipOverlay: typeof findBinOverride === "function" && !homeDirOverride && !envOverride,
       });
+      const cleanMode = resolveZCodePermissionMode(mode);
       if (useAppServer) {
         const child = runZCodeAppServerTurn({
           bin,
@@ -468,7 +474,8 @@ export function createZCodeAdapter({
           desktopModel: cliRuntime.desktopModel,
           accountAuth: cliRuntime.accountAuth,
           title: title || sessionMeta?.title || "",
-          mode: sessionMeta?.mode || "",
+          mode: cleanMode || sessionMeta?.mode || "",
+          explicitMode: cleanMode,
           surface: desktopExe || winState.get().detected ? "desktop" : "",
           taskId,
           store,
@@ -488,6 +495,7 @@ export function createZCodeAdapter({
       const args = ["--output-format", "stream-json", "--resume", targetId];
       if (effectiveCwd) args.push("--cwd", effectiveCwd);
       if (model && !cliRuntime.usesConfigModelSelection) args.push("--model", model);
+      if (cleanMode) args.push("--mode", cleanMode);
       args.push("-p", message);
       const child = runSpawnCli({
         bin,

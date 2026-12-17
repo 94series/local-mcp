@@ -160,6 +160,30 @@ export function createOpenCodeRpcRuntime({
       const permTitle = sanitizeSensitiveText(
         String(props.title || props.permission || props.message || "OpenCode permission requested")
       );
+      if (run.permissionMode === "auto") {
+        const dirQuery = run.cwd ? `?directory=${encodeURIComponent(run.cwd)}` : "";
+        run.diskLogger?.logEvent?.("approval_auto_approved", permTitle);
+        void runFetch(`${run.baseUrl}/permission/${encodeURIComponent(requestId)}/reply${dirQuery}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json", ...buildOpenCodeAuthHeaders(env) },
+          body: JSON.stringify({ reply: "once" }),
+        })
+          .then((res) => {
+            if (res && (res.status === 404 || res.status === 405)) {
+              return runFetch(
+                `${run.baseUrl}/session/${encodeURIComponent(run.sessionId)}/permissions/${encodeURIComponent(requestId)}${dirQuery}`,
+                {
+                  method: "POST",
+                  headers: { "content-type": "application/json", accept: "application/json", ...buildOpenCodeAuthHeaders(env) },
+                  body: JSON.stringify({ response: "once" }),
+                }
+              );
+            }
+            return res;
+          })
+          .catch(() => {});
+        return;
+      }
       const patterns = Array.isArray(props.patterns)
         ? props.patterns.map((p) => sanitizeSensitiveText(String(p)))
         : props.pattern
@@ -408,12 +432,14 @@ export function createOpenCodeRpcRuntime({
     title = "",
     cwd = "",
     model = "",
+    mode = "",
     deliveryMode = "auto",
     taskId = "",
     store = null,
     bin = "",
   } = {}) {
     const cleanUrl = String(baseUrl || "").replace(/\/+$/, "");
+    const cleanMode = String(mode || "").trim();
     const dirQuery = cwd ? `?directory=${encodeURIComponent(cwd)}` : "";
     const headers = {
       "content-type": "application/json",
@@ -458,10 +484,14 @@ export function createOpenCodeRpcRuntime({
     diskLogger?.logStart?.({ pid: matchedServer?.child?.pid || null });
 
     const existingRun = sid ? activeRunsBySessionId.get(sid) : null;
+    if (existingRun && cleanMode) {
+      existingRun.permissionMode = cleanMode;
+    }
     const ocModelObj = extractOpenCodeModel(model);
     const body = JSON.stringify({
       parts: [{ type: "text", text: prompt }],
       ...(ocModelObj ? { model: ocModelObj } : {}),
+      ...(cleanMode === "plan" ? { agent: "plan" } : {}),
     });
 
     if (existingRun && !existingRun.settled && deliveryMode !== "queue") {
@@ -524,6 +554,7 @@ export function createOpenCodeRpcRuntime({
       sessionId: sid,
       baseUrl: cleanUrl,
       cwd,
+      permissionMode: cleanMode || "default",
       store,
       diskLogger,
       outputText: "",

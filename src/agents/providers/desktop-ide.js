@@ -5,6 +5,7 @@ import path from "node:path";
 import { applyAvailabilityToProbe, evaluateEngineAvailability } from "../availability.js";
 import { launchProjectIdeWindow, openDesktopDeepLink, pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDefaultModelOverride } from "../model-catalog.js";
+import { resolveCursorPermissionArgs } from "../permission-modes.js";
 import {
   buildCursorDeepLink,
   isCursorCloudAgentId,
@@ -114,14 +115,15 @@ export function createDesktopIdeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model = "", strictProjectWindow, title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model = "", mode = "", strictProjectWindow, title = "", foreground = false, taskId, store }) {
       const targetCwd = resolveCwdPath(cwd);
       const cleanModel = String(model || "").trim() || resolveEngineDefaultModelOverride(engine, effectiveEnv);
       const enforceProject = strictProjectWindow !== undefined ? strictProjectWindow : Boolean(targetCwd);
       const cli = findHeadlessCli();
       if (!foreground && cli && taskId && store) {
         await guardMacAppQuarantine({ engine, bin: cli, checkQuarantine, allowCuaFallback: false });
-        const args = ["-p", prompt, ...(cleanModel ? ["--model", cleanModel] : []), "--output-format", "stream-json"];
+        const permArgs = engine === "cursor" ? resolveCursorPermissionArgs(mode) : [];
+        const args = ["-p", prompt, ...(cleanModel ? ["--model", cleanModel] : []), ...permArgs, "--output-format", "stream-json"];
         const child = runSpawnCli({ bin: cli, args, cwd: targetCwd || cwd, taskId, store });
         return {
           pid: child.pid || null,
@@ -182,7 +184,7 @@ export function createDesktopIdeAdapter({
       }
       return { supported: false, reason: `${engine}_window_not_running` };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", strictProjectWindow, deliveryMode = "auto", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", mode = "", strictProjectWindow, deliveryMode = "auto", foreground = false, taskId, store }) {
       const targetCwd = resolveCwdPath(cwd);
       const cleanModel = String(model || "").trim();
       const enforceProject = strictProjectWindow !== undefined ? strictProjectWindow : Boolean(targetCwd);
@@ -207,7 +209,8 @@ export function createDesktopIdeAdapter({
           allowCuaFallback: true,
         });
         if (guard.cuaResult) return guard.cuaResult;
-        const args = ["-p", message, "--resume", effectiveTargetId, ...(cleanModel ? ["--model", cleanModel] : []), "--output-format", "stream-json"];
+        const permArgs = engine === "cursor" ? resolveCursorPermissionArgs(mode) : [];
+        const args = ["-p", message, "--resume", effectiveTargetId, ...(cleanModel ? ["--model", cleanModel] : []), ...permArgs, "--output-format", "stream-json"];
         const child = runSpawnCli({ bin: cli, args, cwd: targetCwd || cwd, taskId, store });
         return {
           delivered: true,

@@ -1279,6 +1279,7 @@ export function runZCodeAppServerTurn({
   accountAuth = null,
   title = "",
   mode = "",
+  explicitMode = "",
   surface = "desktop",
   taskId = "",
   store = null,
@@ -1735,6 +1736,13 @@ export function runZCodeAppServerTurn({
             model: modelSelection,
             persistAsWorkspaceLastUsed: false,
           });
+        }
+        const restoredMode = String(resumed?.session?.mode || "").trim();
+        if (explicitMode && restoredMode !== explicitMode) {
+          await rpc("session/setMode", {
+            sessionId: activeSessionId,
+            mode: explicitMode,
+          }).catch(() => {});
         }
       } else {
         const createParams = {

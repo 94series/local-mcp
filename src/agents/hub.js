@@ -22,6 +22,7 @@ import {
   resolveEngineDefaultEffortOverride,
   resolveEngineDefaultModelOverride,
 } from "./model-catalog.js";
+import { resolveAcpDispatchModeAndPolicy } from "./permission-modes.js";
 import { readTaskLogTail } from "./task-log.js";
 import {
   WORKFLOW_PRESETS,
@@ -1687,6 +1688,11 @@ export class AgentHub {
               ? provider.resolveSessionContext(spec.sessionId)
               : null;
           if (spec.useAcp) {
+            const acpModeCfg = resolveAcpDispatchModeAndPolicy({
+              engine: spec.engine,
+              mode: spec.mode || "",
+              profile: spec.profile || "",
+            });
             task =
               (await this.acpManager.startTask({
                 task,
@@ -1694,10 +1700,10 @@ export class AgentHub {
                 prompt: spec.prompt,
                 cwd: spec.cwd,
                 sessionId: spec.sessionId,
-                modeId: spec.mode || "",
+                modeId: acpModeCfg.modeId,
                 model: spec.model || "",
                 effort: spec.effort || "",
-                policyMode: spec.profile && spec.profile !== "acp" ? spec.profile : "default",
+                policyMode: acpModeCfg.policyMode,
                 ...(queuedSessCtx?.bin ? { executableOverride: queuedSessCtx.bin } : {}),
                 ...(queuedSessCtx?.env ? { env: queuedSessCtx.env } : {}),
               })) || task;
@@ -1714,6 +1720,8 @@ export class AgentHub {
               cwd: spec.cwd,
               model: spec.model || "",
               effort: spec.effort || "",
+              mode: spec.mode || "",
+              profile: spec.profile || "",
               deliveryMode: spec.deliveryMode || "auto",
               asUser: spec.asUser !== false,
               headless: Boolean(spec.headless),
@@ -2941,6 +2949,7 @@ export class AgentHub {
             cwd: regCwd,
             model,
             effort,
+            mode,
             profile,
             deliveryMode: effectiveDeliveryMode,
             asUser: as_user !== false,
@@ -3083,6 +3092,11 @@ export class AgentHub {
           task = this.store.updateTask(task.taskId, { interruptedTaskIds }) || task;
         }
         if (useAcpSession) {
+          const acpModeCfg = resolveAcpDispatchModeAndPolicy({
+            engine: chosenEngine,
+            mode,
+            profile,
+          });
           task =
             (await this.acpManager.startTask({
               task,
@@ -3090,10 +3104,10 @@ export class AgentHub {
               prompt,
               cwd: effectiveSessionCwd,
               sessionId: sessionSpec.sessionId,
-              modeId: mode || "",
+              modeId: acpModeCfg.modeId,
               model,
               effort,
-              policyMode: profile && profile !== "acp" ? profile : "default",
+              policyMode: acpModeCfg.policyMode,
               ...(Array.isArray(contextBlocks) && contextBlocks.length > 0 ? { contextBlocks } : {}),
               ...(sessCtx?.bin ? { executableOverride: sessCtx.bin } : {}),
               ...(sessCtx?.env ? { env: sessCtx.env } : {}),
@@ -3112,6 +3126,7 @@ export class AgentHub {
             cwd: effectiveSessionCwd,
             model,
             effort,
+            mode,
             profile,
             deliveryMode: effectiveDeliveryMode,
             asUser: as_user !== false,
@@ -3242,16 +3257,21 @@ export class AgentHub {
 
       try {
         if (useAcpNew) {
+          const acpModeCfg = resolveAcpDispatchModeAndPolicy({
+            engine: resolvedEngine,
+            mode,
+            profile,
+          });
           task =
             (await this.acpManager.startTask({
               task,
               engine: resolvedEngine,
               prompt,
               cwd: task.cwd,
-              modeId: mode || "",
+              modeId: acpModeCfg.modeId,
               model: effectiveDispatchModel,
               effort: effectiveDispatchEffort,
-              policyMode: profile && profile !== "acp" ? profile : "default",
+              policyMode: acpModeCfg.policyMode,
               ...(Array.isArray(contextBlocks) && contextBlocks.length > 0 ? { contextBlocks } : {}),
             })) || task;
           transport = "acp";

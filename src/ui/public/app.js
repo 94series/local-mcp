@@ -873,6 +873,7 @@ const state = {
   agPermPreset: "",
   agPermAvailable: false,
   agPermLoading: false,
+  agPermLoadingKey: "",
   agPermSaving: false,
   agPermLoadedAt: 0,
   permModeByKey: new Map(),
@@ -2657,6 +2658,9 @@ function buildDraftSessionDetail() {
     id: DRAFT_SESSION_ID,
     isDraft: true,
     engine: chosenEngine,
+    transport: chosenMeta?.transport || "",
+    acpSupported: Boolean(chosenMeta?.acpSupported),
+    cliInstalled: Boolean(chosenMeta?.cliInstalled),
     cwd: chosenCwd,
     projectPath: chosenCwd,
     projectName: projName,
@@ -14362,6 +14366,13 @@ function renderTimelineMarkup(detail) {
   return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${rawSegBannerHtml}${barHtml}${rowsHtml}${askCardHtml}${errorBarHtml}${runningBarHtml}</div>`;
 }
 
+const ACP_DEFAULT_PERM_OPTIONS = [
+  { id: "prompt_all", labelKey: "agPermRequestReview", label: "Request Review" },
+  { id: "balanced", labelKey: "permModeDefault", label: "Default" },
+  { id: "auto_approve", labelKey: "permModeBypass", label: "Full Auto" },
+  { id: "strict_deny", labelKey: "permModeStrictDeny", label: "Strict" },
+];
+
 const ENGINE_DEFAULT_PERM_OPTIONS = {
   antigravity: [
     { id: "request_review", labelKey: "agPermRequestReview", label: "Request Review" },
@@ -14373,6 +14384,7 @@ const ENGINE_DEFAULT_PERM_OPTIONS = {
     { id: "default", labelKey: "permModeDefault", label: "Default" },
     { id: "acceptEdits", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
     { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "auto", labelKey: "agPermAuto", label: "Auto" },
     { id: "bypassPermissions", labelKey: "permModeBypass", label: "Full Auto" },
   ],
   codex: [
@@ -14386,14 +14398,96 @@ const ENGINE_DEFAULT_PERM_OPTIONS = {
     { id: "auto_edit", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
     { id: "yolo", labelKey: "permModeBypass", label: "YOLO" },
   ],
+  dsh: [
+    { id: "read-only", labelKey: "permModeReadOnly", label: "Read Only" },
+    { id: "workspace-write", labelKey: "permModeWorkspaceWrite", label: "Workspace" },
+    { id: "workspace-write-auto", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+    { id: "danger-full-access", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  workbuddy: [
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "acceptEdits", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+    { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "auto", labelKey: "agPermAuto", label: "Auto" },
+    { id: "bypassPermissions", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  zcode: [
+    { id: "guarded", labelKey: "permModeGuarded", label: "Guarded" },
+    { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "edit", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
+    { id: "build", labelKey: "permModeBuild", label: "Build" },
+    { id: "yolo", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  opencode: [
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "auto", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  pi: [
+    { id: "read-only", labelKey: "permModeReadOnly", label: "Read Only" },
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "auto", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  cursor: [
+    { id: "ask", labelKey: "permModeReadOnly", label: "Read Only" },
+    { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "yolo", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
 };
+
+function findEngineMetaForDetail(detail) {
+  const eng = String(detail?.engine || "").trim().toLowerCase();
+  if (!eng) return null;
+  return (state.engines || []).find((e) => String(e?.engine || "").trim().toLowerCase() === eng) || null;
+}
+
+function isAcpPermDetail(detail) {
+  if (!detail?.engine) return false;
+  if (detail.transport === "acp" || detail.acpSupported) return true;
+  const meta = findEngineMetaForDetail(detail);
+  return Boolean(meta && (meta.transport === "acp" || meta.acpSupported));
+}
+
+function resolvePermModeCacheKey(detail) {
+  const eng = String(detail?.engine || "").trim().toLowerCase();
+  if (!eng) return "";
+  if (isDraftSessionDetail(detail)) return eng;
+  if (detail.transport === "acp") return detail.id || eng;
+  return eng;
+}
+
+function resolveDefaultPermOptions(detail) {
+  const eng = String(detail?.engine || "").trim().toLowerCase();
+  if (!eng) return [];
+  if (ENGINE_DEFAULT_PERM_OPTIONS[eng]) return ENGINE_DEFAULT_PERM_OPTIONS[eng];
+  if (isAcpPermDetail(detail)) return ACP_DEFAULT_PERM_OPTIONS;
+  return [];
+}
+
+function resolveDefaultPermModeId(detail, fallbackOpts = []) {
+  const eng = String(detail?.engine || "").trim().toLowerCase();
+  if (eng === "codex") return "on-request";
+  if (eng === "dsh") return "workspace-write";
+  if (eng === "zcode") return "build";
+  if (eng === "antigravity") return state.agPermPreset || "";
+  if (!ENGINE_DEFAULT_PERM_OPTIONS[eng] && isAcpPermDetail(detail)) return "balanced";
+  return fallbackOpts[0]?.id || "";
+}
 
 function supportsUniversalPermMode(detail) {
   if (!detail?.engine) return false;
   const eng = String(detail.engine).trim().toLowerCase();
+  if (eng === "cursor") {
+    const meta = findEngineMetaForDetail(detail);
+    if (meta && meta.transport === "cua_ui" && !meta.cliInstalled && !meta.acpSupported) {
+      return false;
+    }
+  }
   if (ENGINE_DEFAULT_PERM_OPTIONS[eng]) return true;
-  if (detail.transport === "acp") return true;
-  const cached = state.permModeByKey.get(detail.id || eng);
+  if (isAcpPermDetail(detail)) return true;
+  const key = resolvePermModeCacheKey(detail);
+  const cached = key ? state.permModeByKey.get(key) : null;
   return Boolean(cached && cached.available && Array.isArray(cached.options) && cached.options.length > 0);
 }
 
@@ -14419,18 +14513,29 @@ function resolvePermOptionLabel(opt, fallbackMode = "") {
     never: "permModeNever",
     auto_edit: "permModeAcceptEdits",
     yolo: "permModeBypass",
+    "read-only": "permModeReadOnly",
+    "workspace-write": "permModeWorkspaceWrite",
+    "workspace-write-auto": "permModeAcceptEdits",
+    "danger-full-access": "permModeBypass",
+    guarded: "permModeGuarded",
+    edit: "permModeAcceptEdits",
+    build: "permModeBuild",
+    ask: "permModeReadOnly",
+    prompt_all: "agPermRequestReview",
+    balanced: "permModeDefault",
+    auto_approve: "permModeBypass",
+    strict_deny: "permModeStrictDeny",
   };
   return (keyMap[clean] && s[keyMap[clean]]) || clean || s.agPermTitle || "Permissions";
 }
 
 function getEffectivePermModeState(detail) {
   if (!detail?.engine) return { available: false, mode: "", options: [] };
-  const eng = String(detail.engine).trim().toLowerCase();
-  const key = detail.transport === "acp" ? detail.id || eng : eng;
-  const cached = state.permModeByKey.get(key);
+  const key = resolvePermModeCacheKey(detail);
+  const cached = key ? state.permModeByKey.get(key) : null;
   if (cached) return cached;
-  const fallbackOpts = ENGINE_DEFAULT_PERM_OPTIONS[eng] || [];
-  const defaultMode = eng === "codex" ? "on-request" : eng === "antigravity" ? state.agPermPreset || "" : fallbackOpts[0]?.id || "";
+  const fallbackOpts = resolveDefaultPermOptions(detail);
+  const defaultMode = resolveDefaultPermModeId(detail, fallbackOpts);
   return {
     available: fallbackOpts.length > 0,
     mode: defaultMode,
@@ -14443,24 +14548,29 @@ async function ensureAntigravityPermissionsLoaded({ force = false, detail = stat
   const target = detail || state.activeDetail;
   if (!target?.engine) return;
   const eng = String(target.engine).trim().toLowerCase();
-  const key = target.transport === "acp" ? target.id || eng : eng;
+  const key = resolvePermModeCacheKey(target);
   const cached = state.permModeByKey.get(key);
-  if (state.agPermLoading) return;
+  if (state.agPermLoading && state.agPermLoadingKey === key) return;
   if (!force && cached?.loadedAt && Date.now() - cached.loadedAt < 15_000) return;
   state.agPermLoading = true;
+  state.agPermLoadingKey = key;
   try {
     const qs = new URLSearchParams();
-    if (target.id) qs.set("id", target.id);
+    if (target.id && !isDraftSessionDetail(target)) qs.set("id", target.id);
     if (eng) qs.set("engine", eng);
     const res = await apiFetch(`/api/ui/sessions/permission-mode?${qs.toString()}`);
     if (res.ok && res.data) {
+      const fallbackOpts = resolveDefaultPermOptions(target);
       const next = {
         available: Boolean(res.data.available),
         mode: String(res.data.mode || ""),
         options: Array.isArray(res.data.options) && res.data.options.length > 0
           ? res.data.options
-          : ENGINE_DEFAULT_PERM_OPTIONS[eng] || [],
+          : res.data.available
+            ? fallbackOpts
+            : [],
         live: Boolean(res.data.live),
+        userSelected: Boolean(cached?.userSelected),
         loadedAt: Date.now(),
       };
       state.permModeByKey.set(key, next);
@@ -14469,7 +14579,11 @@ async function ensureAntigravityPermissionsLoaded({ force = false, detail = stat
         state.agPermPreset = next.mode;
         state.agPermLoadedAt = next.loadedAt;
       }
-      if (state.activeDetail && (state.activeDetail.id === target.id || state.activeDetail.engine === target.engine)) {
+      const sameActive =
+        state.activeDetail &&
+        state.activeDetail.id === target.id &&
+        String(state.activeDetail.engine || "").trim().toLowerCase() === eng;
+      if (sameActive) {
         if (state.openCombo === "composer-ag-perm") {
           render();
         } else {
@@ -14484,7 +14598,10 @@ async function ensureAntigravityPermissionsLoaded({ force = false, detail = stat
       }
     }
   } finally {
-    state.agPermLoading = false;
+    if (state.agPermLoadingKey === key) {
+      state.agPermLoading = false;
+      state.agPermLoadingKey = "";
+    }
   }
 }
 
@@ -15415,10 +15532,16 @@ function renderComposerAgPermPopoverMarkup(detail) {
 function renderComposerAgPermSelectorMarkup(detail) {
   if (!supportsUniversalPermMode(detail) || !state.capabilities?.agents) return "";
   const pm = getEffectivePermModeState(detail);
-  if (!pm.loadedAt && !state.agPermLoading) {
+  const eng = String(detail?.engine || "").trim().toLowerCase();
+  const key = resolvePermModeCacheKey(detail);
+  if (!pm.loadedAt && !(state.agPermLoading && state.agPermLoadingKey === key)) {
     const snapDetail = detail;
     setTimeout(() => {
-      if (state.activeDetail?.id === snapDetail.id && !state.agPermLoading) {
+      if (
+        state.activeDetail?.id === snapDetail.id &&
+        String(state.activeDetail?.engine || "").trim().toLowerCase() === eng &&
+        !(state.agPermLoading && state.agPermLoadingKey === key)
+      ) {
         void ensureAntigravityPermissionsLoaded({ detail: snapDetail });
       }
     }, 600);
@@ -15426,7 +15549,9 @@ function renderComposerAgPermSelectorMarkup(detail) {
   const activeOpt = (pm.options || []).find((o) => o.id === pm.mode) || null;
   const label = resolvePermOptionLabel(activeOpt, pm.mode);
   const title = `${UI_COPY.session.agPermTitle || "Local Permissions"}: ${label}`;
-  const isFullAuto = ["turbo", "bypassPermissions", "never", "yolo"].includes(pm.mode);
+  const isFullAuto =
+    ["turbo", "bypassPermissions", "never", "yolo", "danger-full-access", "auto_approve"].includes(pm.mode) ||
+    (pm.mode === "auto" && ["opencode", "pi"].includes(eng));
   return `
     <button
       type="button"
@@ -23114,7 +23239,7 @@ document.addEventListener("click", async (e) => {
     const res = await apiFetch("/api/ui/sessions/permission-mode", {
       method: "POST",
       body: JSON.stringify({
-        id: detail.id || "",
+        id: isDraftSessionDetail(detail) ? "" : detail.id || "",
         engine: detail.engine || "",
         mode: preset,
       }),
@@ -23122,10 +23247,16 @@ document.addEventListener("click", async (e) => {
     state.agPermSaving = false;
     if (res.ok && res.data?.ok) {
       const eng = String(detail.engine || "").trim().toLowerCase();
-      const key = detail.transport === "acp" ? detail.id || eng : eng;
+      const key = resolvePermModeCacheKey(detail);
       const prev = getEffectivePermModeState(detail);
       const nextMode = String(res.data.mode || preset);
-      state.permModeByKey.set(key, { ...prev, available: true, mode: nextMode, loadedAt: Date.now() });
+      state.permModeByKey.set(key, {
+        ...prev,
+        available: true,
+        mode: nextMode,
+        userSelected: true,
+        loadedAt: Date.now(),
+      });
       if (eng === "antigravity") {
         state.agPermPreset = nextMode;
         state.agPermAvailable = true;
@@ -23522,6 +23653,9 @@ document.addEventListener("click", async (e) => {
     state.openCombo = "";
     state.comboQuery = "";
     render();
+    if (isDraftSessionDetail(state.activeDetail) && supportsUniversalPermMode(state.activeDetail)) {
+      void ensureAntigravityPermissionsLoaded({ detail: state.activeDetail });
+    }
     prewarmTargetEngine(state.createEngine, state.createCwd || "");
     const cat = resolveEngineCatalog(state.createEngine);
     if (!cat || !Array.isArray(cat.models) || cat.models.length === 0 || cat.modelsIncomplete) {
@@ -23646,6 +23780,9 @@ document.addEventListener("click", async (e) => {
       state.openCombo = "";
       state.comboQuery = "";
       render();
+      if (supportsUniversalPermMode(state.activeDetail)) {
+        void ensureAntigravityPermissionsLoaded({ detail: state.activeDetail });
+      }
       const cat = resolveEngineCatalog(state.createEngine);
       if (!cat || !Array.isArray(cat.models) || cat.models.length === 0 || cat.modelsIncomplete) {
         void refreshModelsCatalog({ refresh: false });
@@ -25869,6 +26006,12 @@ async function submitDraftNewSession(
   state.tabletDrawerOpen = false;
   render();
 
+  const cachedDraftPerm = state.permModeByKey.get(String(chosenEngine || "").trim().toLowerCase());
+  const explicitDraftMode =
+    chosenEngine !== "antigravity" && cachedDraftPerm?.userSelected && cachedDraftPerm?.mode
+      ? String(cachedDraftPerm.mode).trim()
+      : "";
+
   let res;
   try {
     res = await apiFetch("/api/ui/sessions/create", {
@@ -25880,6 +26023,7 @@ async function submitDraftNewSession(
         newSession: true,
         model: chosenModel,
         effort: resolvedEffort,
+        ...(explicitDraftMode ? { mode: explicitDraftMode } : {}),
         prompt,
         skills: [...skills],
         capabilities: [...capabilities],

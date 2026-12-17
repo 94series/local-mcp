@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 
 import { normalizeRunningSendMode } from "../../core/config.js";
+import { resolveAcpAgentDefinition } from "../../agents/acp-registry.js";
 import { getEngineModelCatalog, getEngineModelCatalogSync, normalizeEffortToken } from "../../agents/model-catalog.js";
+import { getEnginePermissionSpec, isAcpPolicyMode } from "../../agents/permission-modes.js";
 import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
 import { isPlaceholderModelName } from "../copy.js";
 import { isPidAlive, killProcessTree } from "../../agents/process-utils.js";
@@ -359,12 +361,8 @@ export function createSessionController({
 
   // Map<sessionFullId, Array<{ id, prompt, model, effort, mode, createdAt }>>
   const followUpQueues = new Map();
-  // Map<engine, string> persisted in-memory permission mode preference for CLI/RPC engines
-  const enginePermissionModes = new Map([
-    ["claude", "default"],
-    ["codex", "on-request"],
-    ["gemini", "default"],
-  ]);
+  // Map<engine, string> persisted in-memory permission mode overrides selected by the user
+  const enginePermissionModes = new Map();
   // Map<sessionId, { fetchedAt, waiting, running, idle, trajectoryId, stepIndex, pendingPermission, pendingQuestion, sig }>
   const antigravityLiveCache = new Map();
   const antigravityLiveInflight = new Map();
@@ -1766,23 +1764,37 @@ export function createSessionController({
     return res;
   }
 
-  async function getPermissionMode({ id = "", engine = "" } = {}) {
+  function resolvePermissionTarget({ id = "", engine = "" } = {}) {
+    const cleanId = String(id || "").trim();
+    const isDraft = !cleanId || cleanId === "__draft_new__";
     let resolvedEngine = String(engine || "").trim().toLowerCase();
     let resolvedSessionId = "";
     let isAcp = false;
-    if (id) {
-      const { session: found } = resolveSessionTarget(id);
+    if (!isDraft) {
+      const { session: found } = resolveSessionTarget(cleanId);
       if (found) {
         resolvedEngine = resolvedEngine || String(found.engine || "").trim().toLowerCase();
         resolvedSessionId = String(found.sessionId || "").trim();
         isAcp = Boolean(found.transport === "acp" || (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)));
-      } else if (id.includes(":")) {
-        const idx = id.indexOf(":");
-        resolvedEngine = resolvedEngine || id.slice(0, idx).trim().toLowerCase();
-        resolvedSessionId = id.slice(idx + 1).trim();
+      } else if (cleanId.includes(":")) {
+        const idx = cleanId.indexOf(":");
+        resolvedEngine = resolvedEngine || cleanId.slice(0, idx).trim().toLowerCase();
+        resolvedSessionId = cleanId.slice(idx + 1).trim();
         isAcp = Boolean(resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId));
       }
     }
+    const provider = resolvedEngine ? agentHub?.providers?.get?.(resolvedEngine) : null;
+    const probe = typeof provider?.probe === "function" ? provider.probe() : null;
+    const acpDef = resolvedEngine ? resolveAcpAgentDefinition(resolvedEngine) : null;
+    const acpCapable = Boolean(isAcp || probe?.transport === "acp" || probe?.acpSupported || acpDef);
+    if (!isAcp && probe?.transport === "acp") {
+      isAcp = true;
+    }
+    return { resolvedEngine, resolvedSessionId, isAcp, acpCapable, probe };
+  }
+
+  async function getPermissionMode({ id = "", engine = "" } = {}) {
+    const { resolvedEngine, resolvedSessionId, isAcp, acpCapable, probe } = resolvePermissionTarget({ id, engine });
 
     if (isAcp && resolvedSessionId && typeof agentHub.acpManager?.getSessionModes === "function") {
       const acpModes = agentHub.acpManager.getSessionModes(resolvedSessionId);
@@ -1803,70 +1815,64 @@ export function createSessionController({
 
     if (resolvedEngine === "antigravity" && !isAcp) {
       const ag = await getAntigravityPermissionSettings();
+      const spec = getEnginePermissionSpec("antigravity");
       return {
         available: Boolean(ag.available),
         engine: "antigravity",
         live: true,
         mode: ag.preset || "",
-        options: [
-          { id: "request_review", labelKey: "agPermRequestReview", label: "Request Review" },
-          { id: "default", labelKey: "agPermDefault", label: "Default" },
-          { id: "auto", labelKey: "agPermAuto", label: "Auto" },
-          { id: "turbo", labelKey: "agPermTurbo", label: "Turbo" },
-        ],
+        options: spec.options.map((o) => ({ ...o })),
       };
     }
 
-    if (resolvedEngine === "claude") {
+    const spec = getEnginePermissionSpec(resolvedEngine, { acpCapable });
+    if (!spec) {
       return {
-        available: true,
-        engine: "claude",
+        available: false,
+        engine: resolvedEngine,
         live: false,
-        mode: enginePermissionModes.get("claude") || "default",
-        options: [
-          { id: "default", labelKey: "permModeDefault", label: "Default" },
-          { id: "acceptEdits", labelKey: "permModeAcceptEdits", label: "Accept Edits" },
-          { id: "plan", labelKey: "permModePlan", label: "Plan" },
-          { id: "bypassPermissions", labelKey: "permModeBypass", label: "Bypass (YOLO)" },
-        ],
+        mode: "",
+        options: [],
       };
     }
 
-    if (resolvedEngine === "codex") {
+    if (
+      resolvedEngine === "cursor" &&
+      probe &&
+      probe.transport === "cua_ui" &&
+      !probe.cliInstalled &&
+      !probe.acpSupported
+    ) {
       return {
-        available: true,
-        engine: "codex",
+        available: false,
+        engine: "cursor",
         live: false,
-        mode: enginePermissionModes.get("codex") || "on-request",
-        options: [
-          { id: "untrusted", labelKey: "permModeUntrusted", label: "Suggest" },
-          { id: "on-request", labelKey: "permModeOnRequest", label: "On Request" },
-          { id: "on-failure", labelKey: "permModeOnFailure", label: "Auto Edit" },
-          { id: "never", labelKey: "permModeNever", label: "Full Auto" },
-        ],
+        mode: "",
+        options: [],
       };
     }
 
-    if (resolvedEngine === "gemini") {
+    if (spec.kind === "acp_policy") {
+      const livePolicy =
+        resolvedSessionId && typeof agentHub.acpManager?.getSessionPolicyMode === "function"
+          ? agentHub.acpManager.getSessionPolicyMode(resolvedSessionId)
+          : "";
       return {
         available: true,
-        engine: "gemini",
-        live: false,
-        mode: enginePermissionModes.get("gemini") || "default",
-        options: [
-          { id: "default", labelKey: "permModeDefault", label: "Default" },
-          { id: "auto_edit", labelKey: "permModeAcceptEdits", label: "Auto Edit" },
-          { id: "yolo", labelKey: "permModeBypass", label: "YOLO" },
-        ],
+        engine: resolvedEngine,
+        transport: "acp",
+        live: Boolean(livePolicy),
+        mode: livePolicy || enginePermissionModes.get(resolvedEngine) || spec.defaultMode,
+        options: spec.options.map((o) => ({ ...o })),
       };
     }
 
     return {
-      available: false,
+      available: true,
       engine: resolvedEngine,
       live: false,
-      mode: "",
-      options: [],
+      mode: enginePermissionModes.get(resolvedEngine) || spec.defaultMode,
+      options: spec.options.map((o) => ({ ...o })),
     };
   }
 
@@ -1877,28 +1883,24 @@ export function createSessionController({
     const cleanMode = String(mode || "").trim();
     if (!cleanMode) throw new Error("Missing permission mode.");
 
-    let resolvedEngine = String(engine || "").trim().toLowerCase();
-    let resolvedSessionId = "";
-    let isAcp = false;
-    if (id) {
-      const { session: found } = resolveSessionTarget(id);
-      if (found) {
-        resolvedEngine = resolvedEngine || String(found.engine || "").trim().toLowerCase();
-        resolvedSessionId = String(found.sessionId || "").trim();
-        isAcp = Boolean(found.transport === "acp" || (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)));
-      } else if (id.includes(":")) {
-        const idx = id.indexOf(":");
-        resolvedEngine = resolvedEngine || id.slice(0, idx).trim().toLowerCase();
-        resolvedSessionId = id.slice(idx + 1).trim();
-        isAcp = Boolean(resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId));
-      }
-    }
+    const { resolvedEngine, resolvedSessionId, isAcp, acpCapable } = resolvePermissionTarget({ id, engine });
 
-    if (isAcp && resolvedSessionId && typeof agentHub.acpManager?.setSessionMode === "function") {
-      const acpSet = await agentHub.acpManager.setSessionMode(resolvedSessionId, cleanMode);
-      if (acpSet?.ok) {
+    if (isAcp && resolvedSessionId) {
+      if (isAcpPolicyMode(cleanMode)) {
+        const policyRes =
+          typeof agentHub.acpManager?.setSessionPolicyMode === "function"
+            ? agentHub.acpManager.setSessionPolicyMode(resolvedSessionId, cleanMode)
+            : { ok: false, updated: false };
+        if (resolvedEngine) enginePermissionModes.set(resolvedEngine, cleanMode);
         emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
-        return { ok: true, engine: resolvedEngine || "acp", live: true, mode: cleanMode };
+        return { ok: true, engine: resolvedEngine || "acp", live: Boolean(policyRes?.updated), mode: cleanMode };
+      }
+      if (typeof agentHub.acpManager?.setSessionMode === "function") {
+        const acpSet = await agentHub.acpManager.setSessionMode(resolvedSessionId, cleanMode);
+        if (acpSet?.ok) {
+          emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
+          return { ok: true, engine: resolvedEngine || "acp", live: true, mode: cleanMode };
+        }
       }
     }
 
@@ -1907,18 +1909,18 @@ export function createSessionController({
       return { ok: true, engine: "antigravity", live: true, mode: res.preset };
     }
 
-    const allowedByEngine = {
-      claude: ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"],
-      codex: ["untrusted", "on-request", "on-failure", "never"],
-      gemini: ["default", "auto_edit", "yolo"],
-    };
-    const allowed = allowedByEngine[resolvedEngine];
-    if (!allowed || !allowed.includes(cleanMode)) {
+    const spec = getEnginePermissionSpec(resolvedEngine, { acpCapable });
+    if (!spec || !spec.allowed.includes(cleanMode)) {
       throw new Error(`Unsupported permission mode '${cleanMode}' for engine '${resolvedEngine || "unknown"}'.`);
     }
     enginePermissionModes.set(resolvedEngine, cleanMode);
+    let updatedLive = false;
+    if (isAcpPolicyMode(cleanMode) && resolvedSessionId && typeof agentHub.acpManager?.setSessionPolicyMode === "function") {
+      const policyRes = agentHub.acpManager.setSessionPolicyMode(resolvedSessionId, cleanMode);
+      updatedLive = Boolean(policyRes?.updated);
+    }
     emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
-    return { ok: true, engine: resolvedEngine, live: false, mode: cleanMode };
+    return { ok: true, engine: resolvedEngine, live: updatedLive, mode: cleanMode };
   }
 
   async function getAntigravityPermissionSettings() {
