@@ -1218,3 +1218,251 @@ test("ripgrep content search accelerates search_files, enforces security/dir fil
   assert.equal(rDisabled.structuredContent.engine, "walk");
   assert.equal(rDisabled.structuredContent.matches.length, 4);
 });
+
+test("search_files multi-keyword/OR index search, safe default path fallback, content text guardrail, hidden Everything support, and authoritativeZero", async (t) => {
+  const { analyzeEverythingPushdown, extractMdfindSpec } = await import("../../src/core/fast-search.js");
+
+  // 1. Multi-keyword AND & pipe OR pushdown into Everything and mdfind
+  const evAnd = analyzeEverythingPushdown("C:\\Users\\demo", "清华 模板", { fileType: "file", skipDirs: new Set(["node_modules"]) });
+  assert.ok(evAnd.query.includes('path:"清华"'));
+  assert.ok(evAnd.query.includes('path:"模板"'));
+  assert.equal(evAnd.supersetSafe, true);
+
+  const evOr = analyzeEverythingPushdown("C:\\Users\\demo", "清华|tsinghua|论文|thesis", {
+    fileType: "file",
+    isRegex: true,
+    skipDirs: new Set(["node_modules"]),
+  });
+  assert.ok(evOr.query.includes('<path:"清华"|path:"tsinghua"|path:"论文"|path:"thesis">'));
+  assert.equal(evOr.supersetSafe, true);
+
+  const evKw = analyzeEverythingPushdown("C:\\Users\\demo", "*.docx", {
+    keywords: ["清华", "模板"],
+    fileType: "file",
+    skipDirs: new Set(["node_modules"]),
+  });
+  assert.ok(evKw.query.includes('"*.docx"'));
+  assert.ok(evKw.query.includes('path:"清华"'));
+  assert.ok(evKw.query.includes('path:"模板"'));
+
+  const mdOr = extractMdfindSpec("清华|tsinghua", { isRegex: true });
+  assert.ok(mdOr && mdOr.predicate.includes('kMDItemFSName == "*清华*"c') && mdOr.predicate.includes('kMDItemFSName == "*tsinghua*"c'));
+  assert.equal(mdOr.authoritativeZero, false);
+
+  // 2. End-to-end multi-keyword/OR matching, relevance ranking, safe default path fallback, and content text-format guardrail
+  const dir = await realpath(await temporary(t));
+  const sensitiveCwd = path.join(dir, ".ssh");
+  await mkdir(sensitiveCwd, { recursive: true });
+  const files = [
+    ["docs/清华大学研究生学位论文模板.docx", "binary-like docx placeholder needle-secret-body\n"],
+    ["docs/notes.md", "plain text needle-secret-body inside markdown\n"],
+    ["AppData/Local/Vendor/thesis", "vendor cache file\n"],
+    ["archive/sample.customext", "custom format needle-secret-body\n"],
+    [".codex/skills/tsinghua-thesis-style/templates/清华大学研究生学位论文模板.docx", "template\n"],
+    [".git/config", "git config\n"],
+    [".env", "SECRET_KEY=topsecret\n"],
+  ];
+  for (const [rel, body] of files) {
+    const abs = path.join(dir, rel);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, body, "utf8");
+  }
+
+  const prevDisableFast = process.env.LOCAL_MCP_DISABLE_FAST_SEARCH;
+  process.env.LOCAL_MCP_DISABLE_FAST_SEARCH = "1";
+  t.after(() => {
+    if (prevDisableFast === undefined) delete process.env.LOCAL_MCP_DISABLE_FAST_SEARCH;
+    else process.env.LOCAL_MCP_DISABLE_FAST_SEARCH = prevDisableFast;
+  });
+
+  // cwd points at sensitive .ssh dir while allowedRoots=[dir]; omitting path must safely fall back to dir
+  const config = createRuntimeConfig({
+    cwd: sensitiveCwd,
+    env: { SECRET_KEY: randomUUID(), LOCAL_CONTROL_ROOTS: dir, SENSITIVE_PATH_GUARD: "1" },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+  const callSearch = (argumentsObj) =>
+    registry.callTool({ params: { name: "search_files", arguments: argumentsObj } }, { kind: "secret-key" });
+
+  // Omitted path falls back safely instead of throwing Sensitive path blocked
+  const fallbackRes = await callSearch({ pattern: "清华 模板" });
+  assert.equal(fallbackRes.isError, undefined);
+  assert.equal(fallbackRes.structuredContent.fallbackRootApplied, true);
+  assert.equal(fallbackRes.structuredContent.mode, "files");
+  assert.equal(fallbackRes.structuredContent.matches[0].path, "docs/清华大学研究生学位论文模板.docx");
+
+  // Explicit sensitive path STILL fails strictly
+  const explicitSens = await callSearch({ path: sensitiveCwd, pattern: "*" });
+  assert.equal(explicitSens.isError, true);
+  assert.match(explicitSens.content[0].text, /Sensitive path blocked/i);
+
+  // Pipe OR + isRegex: true on pattern works and ranks user doc above AppData vendor hit
+  const orRes = await callSearch({ path: dir, pattern: "清华|tsinghua|论文|thesis", isRegex: true });
+  assert.equal(orRes.isError, undefined);
+  assert.equal(orRes.structuredContent.matches[0].path, "docs/清华大学研究生学位论文模板.docx");
+
+  // keywords array matches all terms
+  const kwRes = await callSearch({ path: dir, keywords: ["清华", "学位论文"] });
+  assert.equal(kwRes.isError, undefined);
+  assert.deepEqual(kwRes.structuredContent.matches.map((m) => m.path), ["docs/清华大学研究生学位论文模板.docx"]);
+
+  // Explicit content param applies default text/code extension guardrail (skips .docx and .customext, finds .md)
+  const contentDefault = await callSearch({ path: dir, content: "needle-secret-body" });
+  assert.equal(contentDefault.isError, undefined);
+  assert.equal(contentDefault.structuredContent.mode, "content");
+  assert.equal(contentDefault.structuredContent.contentExtensionsMode, "default_text");
+  assert.deepEqual(contentDefault.structuredContent.matches.map((m) => m.path), ["docs/notes.md"]);
+
+  // Passing extensions: ["*"] disables default text whitelist and finds customext/docx
+  const contentAll = await callSearch({ path: dir, content: "needle-secret-body", extensions: ["*"] });
+  assert.equal(contentAll.isError, undefined);
+  assert.equal(contentAll.structuredContent.contentExtensionsMode, "all");
+  assert.ok(contentAll.structuredContent.matches.some((m) => m.path === "archive/sample.customext"));
+
+  // Passing both content and different query rejects cleanly
+  const conflictRes = await callSearch({ path: dir, content: "a", query: "b" });
+  assert.equal(conflictRes.isError, true);
+  assert.match(conflictRes.content[0].text, /mutually exclusive/i);
+
+  // 3. Windows Everything: includeHidden:true uses Everything, hidden fallback surfaces .codex when 0 non-hidden hits, and authoritativeZero stays engine="everything", truncated=false even with >65 subdirs
+  if (process.platform === "win32") {
+    const bigDir = await realpath(await temporary(t));
+    await mkdir(path.join(bigDir, ".codex", "skills", "tsinghua-thesis-style", "templates"), { recursive: true });
+    await writeFile(
+      path.join(bigDir, ".codex", "skills", "tsinghua-thesis-style", "templates", "清华大学研究生学位论文模板.docx"),
+      "docx\n"
+    );
+    await mkdir(path.join(bigDir, ".git"), { recursive: true });
+    await writeFile(path.join(bigDir, ".git", "config"), "git\n");
+    await writeFile(path.join(bigDir, ".env"), "SECRET_KEY=x\n");
+    for (let i = 0; i < 70; i += 1) {
+      await mkdir(path.join(bigDir, `sub_${String(i).padStart(3, "0")}`), { recursive: true });
+    }
+
+    let mockResults = [
+      { type: "file", path: path.join(bigDir, ".codex", "skills", "tsinghua-thesis-style", "templates"), name: "清华大学研究生学位论文模板.docx" },
+      { type: "file", path: path.join(bigDir, ".git"), name: "config" },
+      { type: "file", path: bigDir, name: ".env" },
+    ];
+    const srv = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      const s = u.searchParams.get("search") || "";
+      res.writeHead(200, { "content-type": "application/json" });
+      if (!s) {
+        res.end(JSON.stringify({ totalResults: 500, results: [] }));
+        return;
+      }
+      res.end(JSON.stringify({ totalResults: mockResults.length, results: mockResults }));
+    });
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+
+    const prevHttp = process.env.EVERYTHING_HTTP_URL;
+    const prevForce = process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+    delete process.env.LOCAL_MCP_DISABLE_FAST_SEARCH;
+    process.env.EVERYTHING_HTTP_URL = `http://127.0.0.1:${srv.address().port}`;
+    process.env.LOCAL_MCP_FORCE_FAST_SEARCH = "1";
+    t.after(() => {
+      if (prevHttp === undefined) delete process.env.EVERYTHING_HTTP_URL;
+      else process.env.EVERYTHING_HTTP_URL = prevHttp;
+      if (prevForce === undefined) delete process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+      else process.env.LOCAL_MCP_FORCE_FAST_SEARCH = prevForce;
+    });
+
+    const cfg2 = createRuntimeConfig({ cwd: bigDir, env: { SECRET_KEY: randomUUID(), LOCAL_CONTROL_ROOTS: bigDir } });
+    const reg2 = createToolRegistry({
+      config: cfg2,
+      auth: createAuthService({ config: cfg2 }),
+      audit: createAuditLogger({ auditDir: cfg2.state.auditDir }),
+      agentHub: createAgentHub({ baseDir: path.join(bigDir, "tasks"), defaultCwd: bigDir, providers: new Map() }),
+    });
+    const call2 = (argumentsObj) =>
+      reg2.callTool({ params: { name: "search_files", arguments: argumentsObj } }, { kind: "secret-key" });
+
+    // (a) Omitted includeHidden + 0 non-hidden hits -> auto hidden fallback surfaces .codex while blocking .git/.env
+    const autoHidden = await call2({ path: bigDir, pattern: "清华 模板" });
+    assert.equal(autoHidden.structuredContent.engine, "everything");
+    assert.equal(autoHidden.structuredContent.includedHiddenFallback, true);
+    assert.deepEqual(
+      autoHidden.structuredContent.matches.map((m) => m.path),
+      [".codex/skills/tsinghua-thesis-style/templates/清华大学研究生学位论文模板.docx"]
+    );
+
+    // (b) Explicit includeHidden: true uses Everything directly (not walk) and still filters .git/.env
+    const explicitHidden = await call2({ path: bigDir, pattern: "清华|config|env", includeHidden: true });
+    assert.equal(explicitHidden.structuredContent.engine, "everything");
+    assert.deepEqual(
+      explicitHidden.structuredContent.matches.map((m) => m.path),
+      [".codex/skills/tsinghua-thesis-style/templates/清华大学研究生学位论文模板.docx"]
+    );
+
+    // (c) Explicit includeHidden: false strictly hides .codex
+    const strictNoHidden = await call2({ path: bigDir, pattern: "清华 模板", includeHidden: false });
+    assert.equal(strictNoHidden.structuredContent.count, 0);
+
+    // (d) authoritativeZero with 70 subdirectories reports engine="everything" and truncated=false
+    mockResults = [];
+    const authZero = await call2({ path: bigDir, pattern: "no-such-file-xyz" });
+    assert.equal(authZero.structuredContent.engine, "everything");
+    assert.equal(authZero.structuredContent.count, 0);
+    assert.equal(authZero.structuredContent.truncated, false);
+    assert.equal(authZero.structuredContent.hasMore, false);
+
+    // (e) Multi-root pushdown + omitted path with sensitive cwd + legacy query auto-routes to fast filename index across allowed roots
+    const extraDriveDir = await realpath(await temporary(t));
+    await writeFile(path.join(extraDriveDir, "清华大学研究生论文范例.docx"), "extra-root\n");
+    const multiPush = analyzeEverythingPushdown(bigDir, "清华 论文", {
+      rootDirs: [bigDir, extraDriveDir],
+      fileType: "file",
+      skipDirs: new Set(["node_modules"]),
+    });
+    assert.ok(multiPush.query.startsWith(`<"${bigDir}\\"|"${extraDriveDir}\\">`), `Unexpected multi-root pushdown: ${multiPush.query}`);
+
+    mockResults = [
+      { type: "file", path: extraDriveDir, name: "清华大学研究生论文范例.docx" },
+      { type: "file", path: path.join(bigDir, ".codex", "skills", "tsinghua-thesis-style", "templates"), name: "清华大学研究生学位论文模板.docx" },
+    ];
+    const sensCwd2 = path.join(bigDir, ".ssh");
+    await mkdir(sensCwd2, { recursive: true });
+    const cfgMulti = createRuntimeConfig({
+      cwd: sensCwd2,
+      env: {
+        SECRET_KEY: randomUUID(),
+        LOCAL_CONTROL_ROOTS: `${bigDir}${path.delimiter}${extraDriveDir}`,
+        SENSITIVE_PATH_GUARD: "1",
+      },
+    });
+    const regMulti = createToolRegistry({
+      config: cfgMulti,
+      auth: createAuthService({ config: cfgMulti }),
+      audit: createAuditLogger({ auditDir: cfgMulti.state.auditDir }),
+      agentHub: createAgentHub({ baseDir: path.join(bigDir, "tasks-multi"), defaultCwd: bigDir, providers: new Map() }),
+    });
+    const legacyAuto = await regMulti.callTool(
+      { params: { name: "search_files", arguments: { query: "清华 论文" } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(legacyAuto.isError, undefined);
+    assert.equal(legacyAuto.structuredContent.mode, "files");
+    assert.equal(legacyAuto.structuredContent.autoRoutedFromLegacyQuery, true);
+    assert.equal(legacyAuto.structuredContent.engine, "everything");
+    assert.equal(legacyAuto.structuredContent.fallbackRootApplied, true);
+    assert.ok(Array.isArray(legacyAuto.structuredContent.searchedRoots) && legacyAuto.structuredContent.searchedRoots.length >= 2);
+    assert.ok(legacyAuto.structuredContent.matches.some((m) => m.fullPath.includes("清华大学研究生论文范例.docx")));
+
+    // (f) Explicit path + legacy query runs content search AND returns fast-index sidecar fileMatches
+    const explicitLegacy = await regMulti.callTool(
+      { params: { name: "search_files", arguments: { path: extraDriveDir, query: "清华" } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(explicitLegacy.isError, undefined);
+    assert.equal(explicitLegacy.structuredContent.mode, "content");
+    assert.ok(Array.isArray(explicitLegacy.structuredContent.fileMatches));
+    assert.equal(explicitLegacy.structuredContent.fileMatches[0].path, "清华大学研究生论文范例.docx");
+  }
+});

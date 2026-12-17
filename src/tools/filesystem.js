@@ -24,10 +24,14 @@ import {
   extractStatMetadata,
   formatSearchMatchMeta,
   isSkippedRelativePath,
+  matchesDefaultContentTextFile,
   matchesExtensions,
+  matchesFilePattern,
+  matchesFilePatternSpec,
   matchesFileType,
   matchesTimeFilters,
   normalizeSearchOptions,
+  parseFilePatternSpec,
   sortSearchEntries,
 } from "../core/search-filters.js";
 import { applyPatchOperations } from "./apply-patch.js";
@@ -39,6 +43,7 @@ const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SORT_CANDIDATES = 20000;
+const DEFAULT_CONTENT_SEARCH_TIMEOUT_MS = 10_000;
 
 function sha256Buffer(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -168,46 +173,6 @@ function buildCompactDiff(beforeText, afterText, displayPath, maxChars = 4000) {
   for (let i = endAfter + 1; i <= ctxEndAfter; i += 1) body.push(` ${afterLines[i]}`);
   const full = `${header}\n${body.join("\n")}`;
   return full.length <= maxChars ? full : `${full.slice(0, maxChars)}\n... [diff truncated]`;
-}
-
-function globToRegExp(pattern) {
-  let regex = "^";
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === "*") {
-      if (pattern[i + 1] === "*") {
-        if (pattern[i + 2] === "/") {
-          regex += "(?:.*/)?";
-          i += 2;
-        } else {
-          regex += ".*";
-          i += 1;
-        }
-      } else {
-        regex += "[^/]*";
-      }
-    } else if (ch === "?") {
-      regex += "[^/]";
-    } else if ("\\^$+?.()|[]{}".includes(ch)) {
-      regex += `\\${ch}`;
-    } else {
-      regex += ch;
-    }
-  }
-  regex += "$";
-  return new RegExp(regex, "i");
-}
-
-function matchesFilePattern(relPath, fileName, rawPattern) {
-  if (!rawPattern) return true;
-  const pattern = rawPattern.replaceAll("\\", "/").trim();
-  if (!pattern) return true;
-  if (!/[*?]/.test(pattern)) {
-    const lower = pattern.toLowerCase();
-    return relPath.toLowerCase().includes(lower) || fileName.toLowerCase().includes(lower);
-  }
-  const re = globToRegExp(pattern);
-  return pattern.includes("/") ? re.test(relPath) : re.test(fileName) || re.test(relPath);
 }
 
 function sliceUtf8ToBytes(str, maxBytes) {
@@ -1179,16 +1144,22 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description: "Indexed search (skips worktrees/build/caches by default; filterDirs:false disables).",
+      description: "Fast indexed filename/path search (pattern/keywords); pass content only to scan text inside files.",
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string" },
-          pattern: { type: "string" },
-          query: { type: "string" },
-          isRegex: { type: "boolean" },
+          path: { type: "string", description: "Root dir; omits to safe home/allowed root" },
+          pattern: { type: "string", description: "Filename/path keywords or glob (spaces=AND, |=OR, *)" },
+          keywords: {
+            type: "array",
+            items: { type: "string" },
+            description: "Filename/path keywords (fast index, all match)",
+          },
+          content: { type: "string", description: "File-body text search (slow; pair with extensions)" },
+          query: { type: "string", description: "Alias of content (file body only; use pattern for names)" },
+          isRegex: { type: "boolean", description: "Regex for content/query or pattern" },
           caseSensitive: { type: "boolean" },
-          includeHidden: { type: "boolean" },
+          includeHidden: { type: "boolean", description: "Include dot-prefixed paths" },
           filterDirs: { type: "boolean" },
           excludeDirs: {
             type: "array",
@@ -1199,6 +1170,7 @@ export function createFilesystemTools({ config, auth }) {
           extensions: {
             type: "array",
             items: { type: "string" },
+            description: "Extensions without dot (docx, pdf, ts; * for all)",
           },
           fileType: { type: "string", enum: ["file", "dir", "any"] },
           modifiedAfter: { type: "string" },
@@ -1216,14 +1188,110 @@ export function createFilesystemTools({ config, auth }) {
       async handler(args, { authContext }) {
         auth.requireReadAuth(authContext);
         const searchOpts = normalizeSearchOptions(args);
-        const rootDir = await config.resolveAllowedPath(args.path || ".", { mustExist: true, accessMode: "read" });
+
+        async function resolveSearchRoots(rawPath) {
+          const explicit = typeof rawPath === "string" && rawPath.trim().length > 0;
+          if (explicit) {
+            const resolved = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+            return {
+              rootDir: resolved,
+              searchRoots: [resolved],
+              usedFallbackRoot: false,
+            };
+          }
+          let primaryErr = null;
+          try {
+            const resolvedCwd = await config.resolveAllowedPath(".", { mustExist: true, accessMode: "read" });
+            return {
+              rootDir: resolvedCwd,
+              searchRoots: [resolvedCwd],
+              usedFallbackRoot: false,
+            };
+          } catch (err) {
+            primaryErr = err;
+          }
+
+          const rootsOut = [];
+          const seenRoots = new Set();
+          let homeDriveRootLower = "";
+          const addSafeRoot = async (cand, { skipIfHomeDriveRoot = false } = {}) => {
+            if (!cand || rootsOut.length >= 12) return null;
+            try {
+              const resolved = await config.resolveAllowedPath(cand, { mustExist: true, accessMode: "read" });
+              const norm = normalizePathForCompare(resolved);
+              if (seenRoots.has(norm)) return resolved;
+              if (skipIfHomeDriveRoot && homeDriveRootLower && norm === homeDriveRootLower) {
+                return null;
+              }
+              if (rootsOut.some((existing) => isSameOrSubPath(existing, resolved))) {
+                return null;
+              }
+              seenRoots.add(norm);
+              rootsOut.push(resolved);
+              return resolved;
+            } catch {
+              return null;
+            }
+          };
+
+          const homeDir = os.homedir();
+          if (homeDir) {
+            const resolvedHome = await addSafeRoot(homeDir);
+            if (resolvedHome) {
+              homeDriveRootLower = normalizePathForCompare(path.parse(resolvedHome).root);
+            }
+          }
+          for (const root of Array.isArray(config.state?.allowedRoots) ? config.state.allowedRoots : []) {
+            await addSafeRoot(root, { skipIfHomeDriveRoot: Boolean(homeDriveRootLower) });
+          }
+          if (rootsOut.length > 0) {
+            return {
+              rootDir: rootsOut[0],
+              searchRoots: rootsOut,
+              usedFallbackRoot: true,
+            };
+          }
+          throw primaryErr;
+        }
+
+        const { rootDir, searchRoots, usedFallbackRoot } = await resolveSearchRoots(args.path);
         const maxResults = Math.min(Math.max(Number(args.maxResults ?? 150) || 150, 1), 500);
         const offset = Math.max(0, Math.trunc(Number(args.offset ?? 0) || 0));
         const includeHidden = Boolean(args.includeHidden);
         const activeSkipDirs = searchOpts.skipDirs;
         const caseSensitive = Boolean(args.caseSensitive);
-        const hasQuery = Boolean(searchOpts.query);
+
+        // Anti-footgun: when path is omitted and cwd fell back to home/allowed roots AND caller passed legacy
+        // 'query' without explicit 'content', 'pattern', 'keywords', 'extensions', or 'isRegex', route to fast
+        // filename/path index search instead of blind full-disk content scan.
+        const autoRoutedFromLegacyQuery = Boolean(
+          usedFallbackRoot &&
+          searchOpts.usedLegacyQuery &&
+          !searchOpts.pattern &&
+          searchOpts.keywords.length === 0 &&
+          searchOpts.extensions.length === 0 &&
+          !searchOpts.allowAllContentExtensions &&
+          !args.isRegex
+        );
+        const effectivePattern = autoRoutedFromLegacyQuery ? searchOpts.query : searchOpts.pattern;
+        const effectivePatternSpec = autoRoutedFromLegacyQuery
+          ? parseFilePatternSpec(effectivePattern, { caseSensitive })
+          : searchOpts.patternSpec;
+        const effectiveSortBy = autoRoutedFromLegacyQuery && !searchOpts.explicitSortBy
+          ? "relevance"
+          : searchOpts.sortBy;
+        const effectiveSortOrder = autoRoutedFromLegacyQuery && !searchOpts.explicitSortBy
+          ? "desc"
+          : searchOpts.sortOrder;
+        const effectiveNeedsFullSort = autoRoutedFromLegacyQuery ? true : searchOpts.needsFullSort;
+
+        const hasQuery = Boolean(searchOpts.query) && !autoRoutedFromLegacyQuery;
         const effectiveMaxDepth = searchOpts.maxDepth ?? Infinity;
+        const contentBudgetMs = Math.max(
+          200,
+          Number(process.env.LOCAL_MCP_CONTENT_SEARCH_TIMEOUT_MS || DEFAULT_CONTENT_SEARCH_TIMEOUT_MS) || DEFAULT_CONTENT_SEARCH_TIMEOUT_MS
+        );
+        const contentDeadlineMs = hasQuery ? Date.now() + contentBudgetMs : Infinity;
 
         let regex = null;
         if (hasQuery && args.isRegex) {
@@ -1233,9 +1301,11 @@ export function createFilesystemTools({ config, auth }) {
 
         const matches = [];
         let truncated = false;
+        let contentTimedOut = false;
         let filesScanned = 0;
         let dirsVisited = 0;
         let skippedDirs = 0;
+        let skippedNonTextFiles = 0;
         let unreadableDirs = 0;
         let unreadableFiles = 0;
         let skippedLargeFiles = 0;
@@ -1244,6 +1314,15 @@ export function createFilesystemTools({ config, auth }) {
         let engine = "walk";
 
         async function scanFileForQuery(fullPath, relPath, existingMeta = null) {
+          if (Number.isFinite(contentDeadlineMs) && Date.now() >= contentDeadlineMs) {
+            contentTimedOut = true;
+            truncated = true;
+            return;
+          }
+          if (searchOpts.applyDefaultContentTextFilter && !matchesDefaultContentTextFile(path.basename(fullPath))) {
+            skippedNonTextFiles += 1;
+            return;
+          }
           let meta = existingMeta;
           if (!meta || !Number.isFinite(meta.size) || !Number.isFinite(meta.mtimeMs)) {
             let info;
@@ -1300,10 +1379,17 @@ export function createFilesystemTools({ config, auth }) {
 
         const collectedCandidates = [];
         let candidateLimitHit = false;
-        const collectBeforeSort = searchOpts.needsFullSort;
+        const collectBeforeSort = effectiveNeedsFullSort;
 
-        async function visit(currentDir, depth = 1, maxDirs = Infinity) {
+        async function visit(currentDir, depth = 1, maxDirs = Infinity, deadlineMs = Infinity) {
           if (truncated || candidateLimitHit || dirsVisited >= maxDirs) return;
+          if (Number.isFinite(deadlineMs) && Date.now() >= deadlineMs) {
+            if (hasQuery) {
+              contentTimedOut = true;
+              truncated = true;
+            }
+            return;
+          }
           dirsVisited += 1;
           let dirents;
           try {
@@ -1317,6 +1403,13 @@ export function createFilesystemTools({ config, auth }) {
 
           for (const dirent of dirents) {
             if (truncated || candidateLimitHit) return;
+            if (Number.isFinite(deadlineMs) && Date.now() >= deadlineMs) {
+              if (hasQuery) {
+                contentTimedOut = true;
+                truncated = true;
+              }
+              return;
+            }
             if (!includeHidden && dirent.name.startsWith(".")) {
               continue;
             }
@@ -1348,7 +1441,7 @@ export function createFilesystemTools({ config, auth }) {
             }
 
             if ((isDir || isFile) && matchesFileType(isDir, searchOpts.fileType)) {
-              const nameOk = matchesFilePattern(relPath, dirent.name, searchOpts.pattern)
+              const nameOk = matchesFilePatternSpec(relPath, dirent.name, effectivePatternSpec)
                 && matchesExtensions(dirent.name, searchOpts.extensions);
               if (nameOk) {
                 let meta = symlinkMeta;
@@ -1397,7 +1490,7 @@ export function createFilesystemTools({ config, auth }) {
             }
 
             if (isDir && !isSymlink && depth < effectiveMaxDepth && dirsVisited < maxDirs) {
-              await visit(fullPath, depth + 1, maxDirs);
+              await visit(fullPath, depth + 1, maxDirs, deadlineMs);
             }
           }
         }
@@ -1405,9 +1498,10 @@ export function createFilesystemTools({ config, auth }) {
         async function finalizeWalkCandidates() {
           if (!collectBeforeSort || collectedCandidates.length === 0) return;
           const sorted = sortSearchEntries(collectedCandidates, {
-            sortBy: searchOpts.sortBy,
-            sortOrder: searchOpts.sortOrder,
-            pattern: searchOpts.pattern,
+            sortBy: effectiveSortBy,
+            sortOrder: effectiveSortOrder,
+            pattern: effectivePattern,
+            patternSpec: effectivePatternSpec,
           });
           if (!hasQuery) {
             if (sorted.length > offset + maxResults || candidateLimitHit) {
@@ -1429,12 +1523,19 @@ export function createFilesystemTools({ config, auth }) {
           }
         }
 
-        const canUseFastIndex = !hasQuery || Boolean(searchOpts.pattern) || searchOpts.extensions.length > 0;
+        const canUseFastIndex = !hasQuery
+          || Boolean(effectivePattern)
+          || searchOpts.keywords.length > 0
+          || searchOpts.extensions.length > 0;
         const fastRes = canUseFastIndex
           ? await fastSearchCandidateFiles({
               rootDir,
-              pattern: searchOpts.pattern,
+              rootDirs: !hasQuery ? searchRoots : [rootDir],
+              pattern: effectivePattern,
+              keywords: searchOpts.keywords,
+              patternSpec: effectivePatternSpec,
               includeHidden,
+              hasExplicitIncludeHidden: searchOpts.hasExplicitIncludeHidden,
               maxResults,
               offset: hasQuery ? 0 : offset,
               forContentScan: hasQuery,
@@ -1445,9 +1546,9 @@ export function createFilesystemTools({ config, auth }) {
               createdAfterMs: searchOpts.createdAfterMs,
               createdBeforeMs: searchOpts.createdBeforeMs,
               maxDepth: searchOpts.maxDepth,
-              sortBy: searchOpts.sortBy,
-              sortOrder: searchOpts.sortOrder,
-              needsFullSort: searchOpts.needsFullSort,
+              sortBy: effectiveSortBy,
+              sortOrder: effectiveSortOrder,
+              needsFullSort: effectiveNeedsFullSort,
               assertPublicPath: (p) => config.assertPublicPath(p),
               matchesFilePattern,
               skipDirs: activeSkipDirs,
@@ -1455,6 +1556,47 @@ export function createFilesystemTools({ config, auth }) {
               allowedRoots: config.state.allowedRoots,
             })
           : null;
+
+        // Sidecar fast filename lookup when legacy 'query' is used on an explicit path without pattern/keywords/regex
+        let sidecarFileMatches = [];
+        if (
+          hasQuery &&
+          searchOpts.usedLegacyQuery &&
+          !searchOpts.pattern &&
+          searchOpts.keywords.length === 0 &&
+          !args.isRegex
+        ) {
+          const queryAsNameSpec = parseFilePatternSpec(searchOpts.query, { caseSensitive });
+          const sidecarRes = await fastSearchCandidateFiles({
+            rootDir,
+            rootDirs: [rootDir],
+            pattern: searchOpts.query,
+            patternSpec: queryAsNameSpec,
+            includeHidden,
+            hasExplicitIncludeHidden: searchOpts.hasExplicitIncludeHidden,
+            maxResults: Math.min(maxResults, 15),
+            offset: 0,
+            forContentScan: false,
+            fileType: searchOpts.fileType,
+            extensions: searchOpts.extensions,
+            maxDepth: searchOpts.maxDepth,
+            sortBy: "relevance",
+            sortOrder: "desc",
+            needsFullSort: true,
+            assertPublicPath: (p) => config.assertPublicPath(p),
+            matchesFilePattern,
+            skipDirs: activeSkipDirs,
+            artifactDir: config.state.artifactDir,
+            allowedRoots: config.state.allowedRoots,
+          }).catch(() => null);
+          if (sidecarRes && Array.isArray(sidecarRes.matches) && sidecarRes.matches.length > 0) {
+            sidecarFileMatches = sidecarRes.matches.map((item) => ({
+              path: item.path,
+              fullPath: item.fullPath,
+              ...formatSearchMatchMeta(item),
+            }));
+          }
+        }
 
         if (fastRes && (fastRes.matches.length > 0 || (offset > 0 && !fastRes.authoritativeZero && fastRes.truncated === false && !hasQuery))) {
           engine = fastRes.engine;
@@ -1476,7 +1618,7 @@ export function createFilesystemTools({ config, auth }) {
         } else if (
           hasQuery &&
           searchOpts.fileType !== "dir" &&
-          !searchOpts.needsFullSort &&
+          !effectiveNeedsFullSort &&
           !searchOpts.hasTimeFilter &&
           !(fastRes && fastRes.authoritativeZero)
         ) {
@@ -1485,8 +1627,11 @@ export function createFilesystemTools({ config, auth }) {
             query: searchOpts.query,
             isRegex: Boolean(args.isRegex),
             caseSensitive,
-            pattern: searchOpts.pattern,
+            pattern: effectivePattern,
+            keywords: searchOpts.keywords,
+            patternSpec: effectivePatternSpec,
             extensions: searchOpts.extensions,
+            applyDefaultContentTextFilter: searchOpts.applyDefaultContentTextFilter,
             includeHidden,
             maxDepth: searchOpts.maxDepth,
             maxResults,
@@ -1495,10 +1640,12 @@ export function createFilesystemTools({ config, auth }) {
             skipDirs: activeSkipDirs,
             assertPublicPath: (p) => config.assertPublicPath(p),
             matchesFilePattern,
+            timeoutMs: contentBudgetMs,
           });
           if (rgRes) {
             engine = rgRes.engine;
             truncated = rgRes.truncated;
+            if (rgRes.timedOut) contentTimedOut = true;
             filesScanned = rgRes.filesScanned;
             for (const item of rgRes.matches) {
               matches.push({
@@ -1509,21 +1656,23 @@ export function createFilesystemTools({ config, auth }) {
               });
             }
           } else {
-            await visit(rootDir, 1);
+            await visit(rootDir, 1, Infinity, contentDeadlineMs);
             await finalizeWalkCandidates();
           }
         } else if (fastRes && fastRes.matches.length === 0) {
-          const dirCap = fastRes.authoritativeZero ? 150 : Infinity;
-          await visit(rootDir, 1, dirCap);
+          const isAuthZero = Boolean(fastRes.authoritativeZero);
+          const dirCap = isAuthZero ? 60 : Infinity;
+          const probeDeadlineMs = isAuthZero ? Date.now() + 500 : (hasQuery ? contentDeadlineMs : Infinity);
+          await visit(rootDir, 1, dirCap, probeDeadlineMs);
           await finalizeWalkCandidates();
-          if (Number.isFinite(dirCap) && dirsVisited >= dirCap && !truncated) {
+          if (matches.length === 0 && isAuthZero) {
+            engine = fastRes.engine;
+            truncated = false;
+          } else if (Number.isFinite(dirCap) && dirsVisited >= dirCap && !truncated) {
             truncated = true;
           }
-          if (matches.length === 0 && fastRes.authoritativeZero && !truncated) {
-            engine = fastRes.engine;
-          }
         } else {
-          await visit(rootDir, 1);
+          await visit(rootDir, 1, Infinity, hasQuery ? contentDeadlineMs : Infinity);
           await finalizeWalkCandidates();
         }
 
@@ -1532,12 +1681,40 @@ export function createFilesystemTools({ config, auth }) {
         if (unreadableDirs > 0) warnings.push(`Skipped ${unreadableDirs} unreadable subdirectory(s).`);
         if (totalUnreadableFiles > 0) warnings.push(`Skipped ${totalUnreadableFiles} unreadable file(s).`);
         if (skippedLargeFiles > 0) warnings.push(`Skipped ${skippedLargeFiles} file(s) exceeding ${MAX_SEARCH_FILE_BYTES} bytes during content scan.`);
+        if (autoRoutedFromLegacyQuery) {
+          warnings.push("No explicit path/content given; auto-routed legacy 'query' to fast filename/path index across allowed roots to avoid full-disk content scan timeout. Use 'pattern'/'keywords' for files or explicit 'path' + 'content' + 'extensions' for file-body search.");
+        }
+        if (fastRes?.includedHiddenFallback) {
+          warnings.push("No non-hidden matches found; returned matches from safe hidden dot-directories (such as .codex or .github).");
+        }
+        if (contentTimedOut) {
+          warnings.push("Content search reached time budget; narrow path, pass extensions, or use pattern/keywords for fast indexed filename search.");
+        }
+        if (hasQuery && searchOpts.applyDefaultContentTextFilter && (skippedNonTextFiles > 0 || matches.length === 0)) {
+          warnings.push("Content search defaulted to common text/code extensions; pass explicit extensions or ['*'] to include other formats.");
+        }
+        if (sidecarFileMatches.length > 0) {
+          warnings.push(`Also found ${sidecarFileMatches.length} matching filename/path hit(s) via fast index in 'fileMatches'; use 'pattern' or 'keywords' instead of 'query' for instant filename search.`);
+        } else if (hasQuery && searchOpts.usedLegacyQuery && (matches.length === 0 || contentTimedOut)) {
+          warnings.push("Searched file contents via legacy 'query'; use 'pattern' or 'keywords' for fast indexed filename/path search.");
+        }
 
         const payload = {
           root: rootDir,
+          ...(searchRoots.length > 1 && !hasQuery ? { searchedRoots: searchRoots } : {}),
           mode: hasQuery ? "content" : "files",
           engine,
           filterDirs: searchOpts.filterDirs,
+          ...(usedFallbackRoot ? { fallbackRootApplied: true } : {}),
+          ...(autoRoutedFromLegacyQuery ? { autoRoutedFromLegacyQuery: true } : {}),
+          ...(fastRes?.includedHiddenFallback ? { includedHiddenFallback: true } : {}),
+          ...(hasQuery
+            ? {
+                contentExtensionsMode: searchOpts.applyDefaultContentTextFilter
+                  ? "default_text"
+                  : (searchOpts.allowAllContentExtensions ? "all" : "explicit"),
+              }
+            : {}),
           ...(skippedDirs > 0 ? { skippedDirs } : {}),
           filesScanned,
           offset,
@@ -1546,8 +1723,17 @@ export function createFilesystemTools({ config, auth }) {
           hasMore: truncated,
           nextOffset: truncated ? offset + matches.length : null,
           matches,
+          ...(sidecarFileMatches.length > 0 ? { fileMatches: sidecarFileMatches } : {}),
           ...(warnings.length > 0
-            ? { warnings, skipped: { unreadableDirs, unreadableFiles: totalUnreadableFiles, skippedLargeFiles } }
+            ? {
+                warnings,
+                skipped: {
+                  unreadableDirs,
+                  unreadableFiles: totalUnreadableFiles,
+                  skippedLargeFiles,
+                  ...(skippedNonTextFiles > 0 ? { skippedNonTextFiles } : {}),
+                },
+              }
             : {}),
         };
         return okResult(JSON.stringify(payload), payload);

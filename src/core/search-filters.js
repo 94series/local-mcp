@@ -5,6 +5,216 @@ export const VALID_FILE_TYPES = new Set(["file", "dir", "any"]);
 export const VALID_SORT_BY = new Set(["relevance", "mtime", "ctime", "size", "name"]);
 export const VALID_SORT_ORDER = new Set(["asc", "desc"]);
 
+export const DEFAULT_CONTENT_TEXT_EXTENSIONS = new Set([
+  "txt", "md", "markdown", "mdx", "rst", "adoc", "tex", "log", "csv", "tsv",
+  "js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts",
+  "json", "jsonc", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "properties",
+  "xml", "svg", "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "astro",
+  "py", "pyi", "go", "rs", "java", "kt", "kts", "scala",
+  "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "swift", "m", "mm",
+  "rb", "php", "lua", "r", "sql", "graphql", "gql", "proto",
+  "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd",
+  "gradle", "cmake", "mk", "tf", "hcl", "nix",
+  "gitignore", "gitattributes", "editorconfig",
+]);
+
+export const KNOWN_EXTENSIONLESS_TEXT_FILES = new Set([
+  "readme", "license", "licence", "notice", "changelog",
+  "makefile", "dockerfile", "procfile", "gemfile", "rakefile",
+  "vagrantfile", "justfile", "brewfile", "config", "hosts",
+]);
+
+export function matchesDefaultContentTextFile(fileName) {
+  const base = path.basename(String(fileName || "")).toLowerCase();
+  if (!base) return false;
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0) {
+    if (dotIdx === 0 && DEFAULT_CONTENT_TEXT_EXTENSIONS.has(base.slice(1))) return true;
+    return KNOWN_EXTENSIONLESS_TEXT_FILES.has(base);
+  }
+  return DEFAULT_CONTENT_TEXT_EXTENSIONS.has(base.slice(dotIdx + 1));
+}
+
+export function globToRegExp(pattern, caseSensitive = false) {
+  let regex = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        if (pattern[i + 2] === "/") {
+          regex += "(?:.*/)?";
+          i += 2;
+        } else {
+          regex += ".*";
+          i += 1;
+        }
+      } else {
+        regex += "[^/]*";
+      }
+    } else if (ch === "?") {
+      regex += "[^/]";
+    } else if ("\\^$+?.()|[]{}".includes(ch)) {
+      regex += `\\${ch}`;
+    } else {
+      regex += ch;
+    }
+  }
+  regex += "$";
+  return new RegExp(regex, caseSensitive ? "" : "i");
+}
+
+export function normalizeKeywords(rawKeywords) {
+  if (rawKeywords === undefined || rawKeywords === null) return [];
+  const list = Array.isArray(rawKeywords) ? rawKeywords : [rawKeywords];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const cleaned = String(item ?? "").trim().replaceAll("\\", "/");
+    if (!cleaned) continue;
+    const tokens = /[*?]/.test(cleaned) ? [cleaned] : cleaned.split(/\s+/).filter(Boolean);
+    for (const tok of tokens) {
+      const key = tok.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
+const REGEX_META_NO_PIPE_RE = /[\\^$.*+?()[\]{}]/;
+const TERM_EXT_RE = /\.[a-z0-9_-]{1,12}$/i;
+
+function splitAndTerms(rawBranch) {
+  const clean = String(rawBranch || "").replaceAll("\\", "/").trim();
+  if (!clean || clean === "*" || clean === "**" || clean === "**/*") return [];
+  if (/[*?]/.test(clean)) return [clean];
+  return clean.split(/\s+/).filter(Boolean);
+}
+
+export function parseFilePatternSpec(rawPattern, { keywords = [], isRegex = false, caseSensitive = false } = {}) {
+  const cleanPattern = String(rawPattern || "").replaceAll("\\", "/").trim();
+  const normKeywords = normalizeKeywords(keywords);
+  const compiledGlobs = new Map();
+  const compileGlob = (term) => {
+    const key = `${caseSensitive ? "1" : "0"}:${term}`;
+    let re = compiledGlobs.get(key);
+    if (!re) {
+      re = globToRegExp(term, caseSensitive);
+      compiledGlobs.set(key, re);
+    }
+    return re;
+  };
+
+  let regex = null;
+  let branches = [];
+  let pushdownBranches = [];
+
+  if (isRegex && cleanPattern) {
+    regex = new RegExp(cleanPattern, caseSensitive ? "" : "i");
+    if (cleanPattern.includes("|")) {
+      const parts = cleanPattern.split("|").map((p) => p.trim()).filter(Boolean);
+      if (parts.length > 0 && parts.every((p) => !REGEX_META_NO_PIPE_RE.test(p))) {
+        pushdownBranches = parts.map((p) => [p]);
+      }
+    } else if (!REGEX_META_NO_PIPE_RE.test(cleanPattern)) {
+      pushdownBranches = [[cleanPattern]];
+    }
+  } else if (cleanPattern && cleanPattern !== "*" && cleanPattern !== "**" && cleanPattern !== "**/*") {
+    if (cleanPattern.includes("|")) {
+      const rawBranches = cleanPattern.split("|");
+      for (const rb of rawBranches) {
+        const terms = splitAndTerms(rb);
+        if (terms.length > 0) branches.push(terms);
+      }
+    } else {
+      const terms = splitAndTerms(cleanPattern);
+      if (terms.length > 0) branches.push(terms);
+    }
+    pushdownBranches = branches;
+  }
+
+  const allKeywordsSet = new Set();
+  const allKeywords = [];
+  const addKw = (term) => {
+    const clean = String(term || "").replace(/[*?]/g, "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (allKeywordsSet.has(key)) return;
+    allKeywordsSet.add(key);
+    allKeywords.push(clean);
+  };
+  for (const kw of normKeywords) addKw(kw);
+  for (const br of pushdownBranches) {
+    for (const term of br) addKw(term);
+  }
+
+  const isMultiTerm =
+    normKeywords.length > 0 ||
+    branches.length > 1 ||
+    (branches.length === 1 && branches[0].length > 1) ||
+    (pushdownBranches.length > 1);
+  const hasConcreteNeedle = Boolean(regex) || branches.length > 0 || normKeywords.length > 0;
+  const hasExplicitPatternExt =
+    Boolean(cleanPattern && !isRegex && branches.length > 0 && branches.every((br) => br.some((t) => TERM_EXT_RE.test(t))));
+
+  return {
+    rawPattern: cleanPattern,
+    keywords: normKeywords,
+    branches,
+    pushdownBranches,
+    regex,
+    isRegex: Boolean(isRegex && cleanPattern),
+    caseSensitive: Boolean(caseSensitive),
+    isMultiTerm,
+    hasConcreteNeedle,
+    hasExplicitPatternExt,
+    allKeywords,
+    compileGlob,
+  };
+}
+
+function matchesSingleTerm(relPath, fileName, term, spec) {
+  if (!term || term === "*" || term === "**" || term === "**/*") return true;
+  if (/[*?]/.test(term)) {
+    const re = spec.compileGlob(term);
+    return term.includes("/") ? re.test(relPath) : re.test(fileName) || re.test(relPath);
+  }
+  if (spec.caseSensitive) {
+    return relPath.includes(term) || fileName.includes(term);
+  }
+  const lowerTerm = term.toLowerCase();
+  return relPath.toLowerCase().includes(lowerTerm) || fileName.toLowerCase().includes(lowerTerm);
+}
+
+export function matchesFilePatternSpec(relPath, fileName, spec) {
+  if (!spec) return true;
+  if (spec.keywords.length > 0) {
+    for (const kw of spec.keywords) {
+      if (!matchesSingleTerm(relPath, fileName, kw, spec)) return false;
+    }
+  }
+  if (spec.regex) {
+    return spec.regex.test(relPath) || spec.regex.test(fileName);
+  }
+  if (spec.branches.length === 0) return true;
+  for (const branch of spec.branches) {
+    if (branch.every((term) => matchesSingleTerm(relPath, fileName, term, spec))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function matchesFilePattern(relPath, fileName, rawPattern, options = {}) {
+  if (rawPattern && typeof rawPattern === "object" && "branches" in rawPattern) {
+    return matchesFilePatternSpec(relPath, fileName, rawPattern);
+  }
+  if (!rawPattern && (!options.keywords || options.keywords.length === 0)) return true;
+  const spec = parseFilePatternSpec(rawPattern, options);
+  return matchesFilePatternSpec(relPath, fileName, spec);
+}
+
 export const DEFAULT_SKIP_DIRS = new Set([
   "node_modules",
   ".git",
@@ -221,8 +431,29 @@ export function parseTimeFilter(rawValue, fieldName, { boundary = "after", nowMs
 
 export function normalizeSearchOptions(args = {}, { nowMs = Date.now() } = {}) {
   const pattern = typeof args.pattern === "string" && args.pattern.trim() ? args.pattern : "";
-  const query = typeof args.query === "string" && args.query.length > 0 ? args.query : "";
-  const extensions = normalizeExtensions(args.extensions);
+  const keywords = normalizeKeywords(args.keywords);
+  const hasContentArg = typeof args.content === "string" && args.content.length > 0;
+  const hasQueryArg = typeof args.query === "string" && args.query.length > 0;
+  if (hasContentArg && hasQueryArg && args.content !== args.query) {
+    throw new Error('Parameters "content" and legacy alias "query" are mutually exclusive; pass only "content".');
+  }
+  const query = hasContentArg ? args.content : (hasQueryArg ? args.query : "");
+  const usedLegacyQuery = !hasContentArg && hasQueryArg;
+
+  const rawExtList = args.extensions === undefined || args.extensions === null
+    ? []
+    : (Array.isArray(args.extensions) ? args.extensions : [args.extensions]);
+  const allowAllContentExtensions = rawExtList.some((x) => {
+    const v = String(x ?? "").trim().toLowerCase();
+    return v === "*" || v === "all";
+  });
+  const extensions = normalizeExtensions(
+    rawExtList.filter((x) => {
+      const v = String(x ?? "").trim().toLowerCase();
+      return v !== "*" && v !== "all";
+    })
+  );
+
   const fileType = normalizeFileType(args.fileType);
   const hasExplicitFileType = args.fileType !== undefined && args.fileType !== null && args.fileType !== "";
   const filterDirs = args.filterDirs === undefined ? true : Boolean(args.filterDirs);
@@ -261,18 +492,16 @@ export function normalizeSearchOptions(args = {}, { nowMs = Date.now() } = {}) {
     sortOrder = value;
   }
 
-  const effectiveSortBy = sortBy || "name";
-  const effectiveSortOrder = sortOrder
-    || (effectiveSortBy === "name" ? "asc" : "desc");
-
   const hasTimeFilter = modifiedAfterMs !== null
     || modifiedBeforeMs !== null
     || createdAfterMs !== null
     || createdBeforeMs !== null;
 
   const hasAnyCriterion = Boolean(pattern)
+    || keywords.length > 0
     || Boolean(query)
     || extensions.length > 0
+    || allowAllContentExtensions
     || hasExplicitFileType
     || hasTimeFilter
     || maxDepth !== null
@@ -280,26 +509,47 @@ export function normalizeSearchOptions(args = {}, { nowMs = Date.now() } = {}) {
 
   if (!hasAnyCriterion) {
     throw new Error(
-      "Provide at least one search or filter criterion (pattern, query, extensions, fileType, time range, maxDepth, or sortBy)."
+      "Provide at least one search or filter criterion (pattern, keywords, content, extensions, fileType, time range, maxDepth, or sortBy)."
     );
   }
 
   if (query && fileType === "dir") {
-    throw new Error('Cannot combine fileType="dir" with content query.');
+    throw new Error('Cannot combine fileType="dir" with content search.');
   }
 
-  const needsFullSort = sortBy !== null || sortOrder === "desc";
+  const patternSpec = parseFilePatternSpec(pattern, {
+    keywords,
+    isRegex: !query && Boolean(args.isRegex),
+    caseSensitive: Boolean(args.caseSensitive),
+  });
+
+  const autoRelevanceSort = !query && sortBy === null && sortOrder === null && patternSpec.isMultiTerm;
+  const effectiveSortBy = sortBy || (autoRelevanceSort ? "relevance" : "name");
+  const effectiveSortOrder = sortOrder
+    || (effectiveSortBy === "name" ? "asc" : "desc");
+
+  const needsFullSort = sortBy !== null || sortOrder === "desc" || autoRelevanceSort;
   const needsTimeStatForFilter = hasTimeFilter;
   const needsStatForSort = effectiveSortBy === "mtime" || effectiveSortBy === "ctime" || effectiveSortBy === "size";
+  const applyDefaultContentTextFilter = Boolean(query)
+    && extensions.length === 0
+    && !allowAllContentExtensions
+    && !patternSpec.hasExplicitPatternExt;
 
   return {
     pattern,
+    keywords,
+    patternSpec,
     query,
+    usedLegacyQuery,
     extensions,
+    allowAllContentExtensions,
+    applyDefaultContentTextFilter,
     fileType,
     filterDirs,
     excludeDirs,
     skipDirs,
+    hasExplicitIncludeHidden: args.includeHidden !== undefined,
     modifiedAfterMs,
     modifiedBeforeMs,
     createdAfterMs,
@@ -465,17 +715,58 @@ export function formatSearchMatchMeta(entry) {
   };
 }
 
-function computeRelevanceScore(entry, rawPattern) {
+function computeRelevanceScore(entry, rawPattern, patternSpec = null) {
   const relPath = String(entry.path || "");
   const fileName = path.basename(relPath);
   const depth = getRelativeDepth(relPath);
+  const lowerName = fileName.toLowerCase();
+  const lowerRel = relPath.toLowerCase();
+
+  const spec = patternSpec || (rawPattern ? parseFilePatternSpec(rawPattern) : null);
+  if (spec && spec.isMultiTerm && spec.allKeywords.length > 0) {
+    let score = 0;
+    let nameHits = 0;
+    let pathHits = 0;
+    const isMultiKw = spec.allKeywords.length > 1;
+    for (const kw of spec.allKeywords) {
+      const lkw = kw.toLowerCase();
+      if (!lkw) continue;
+      if (lowerName.includes(lkw)) {
+        nameHits += 1;
+        score += 280;
+        if (lowerName === lkw) score += isMultiKw ? 200 : 600;
+        else if (lowerName.startsWith(lkw)) score += 120;
+      } else if (lowerRel.includes(lkw)) {
+        pathHits += 1;
+        score += 160;
+      }
+    }
+    const totalHits = nameHits + pathHits;
+    if (totalHits > 1) {
+      score += (totalHits - 1) * 140;
+    }
+    if (nameHits > 0 && pathHits === 0 && nameHits === spec.allKeywords.length) {
+      score += 400;
+    }
+    if (
+      lowerRel.startsWith("appdata/") ||
+      lowerRel.includes("/appdata/") ||
+      lowerRel.startsWith("library/caches/") ||
+      lowerRel.startsWith("library/application support/")
+    ) {
+      score -= 260;
+    }
+    if (!entry.isDirectory) score += 20;
+    score -= depth * 10;
+    score -= Math.min(relPath.length, 200) * 0.1;
+    return score;
+  }
+
   const pattern = String(rawPattern || "").replaceAll("\\", "/").trim().toLowerCase();
   if (!pattern) {
     return 1000 - depth * 10;
   }
 
-  const lowerName = fileName.toLowerCase();
-  const lowerRel = relPath.toLowerCase();
   const cleanNeedle = pattern.replace(/[*?]/g, "").split("/").pop() || "";
 
   let score = 0;
@@ -495,11 +786,11 @@ function computeRelevanceScore(entry, rawPattern) {
   return score;
 }
 
-export function sortSearchEntries(entries, { sortBy = "name", sortOrder = "asc", pattern = "" } = {}) {
+export function sortSearchEntries(entries, { sortBy = "name", sortOrder = "asc", pattern = "", patternSpec = null } = {}) {
   const dir = sortOrder === "desc" ? -1 : 1;
   const decorated = entries.map((entry) => ({
     entry,
-    score: sortBy === "relevance" ? computeRelevanceScore(entry, pattern) : 0,
+    score: sortBy === "relevance" ? computeRelevanceScore(entry, pattern, patternSpec) : 0,
   }));
 
   decorated.sort((a, b) => {

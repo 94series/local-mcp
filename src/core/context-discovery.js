@@ -602,10 +602,10 @@ export function buildDefaultHints(platform = process.platform, localePref = "aut
   const locale = resolveInstructionLocale(localePref);
   const editHint =
     locale === "en"
-      ? "Prefer edit_file or apply_patch over full-file write_file overwrites; use search_files for indexed lookup (skips worktrees/node_modules/build/caches by default; pass filterDirs: false to disable) and read_file offset/limit for large files."
+      ? "Prefer edit_file or apply_patch over full-file write_file overwrites; find files with search_files(pattern/keywords) via fast index (supports spaces=AND, |=OR; omit path to search across allowed roots; never put filename keywords in query/content; pass content + extensions only to scan file contents; filterDirs:false disables default skips) and read_file offset/limit for large files."
       : locale === "ja"
-      ? "既存ファイルの変更には edit_file または apply_patch を優先し、search_files（既定で worktrees/node_modules/build 等を除外、filterDirs: false で解除）と read_file (offset/limit) を活用してください。"
-      : "改代码优先用 edit_file 或 apply_patch；找文件用 search_files 毫秒索引（默认过滤 worktrees/node_modules/build 等大目录，传 filterDirs: false 可关闭），读大文件用 read_file 分页。";
+      ? "既存ファイルの変更には edit_file または apply_patch を優先し、ファイル検索は必ず search_files の pattern/keywords（スペース AND・| OR 対応の高速索引、path 省略時は許可ルート横断、ファイル名検索語を query/content に入れない、本文検索のみ content + extensions を指定、filterDirs: false で既定除外を解除）と read_file (offset/limit) を活用してください。"
+      : "改代码优先用 edit_file 或 apply_patch；找文件务必用 search_files 传 pattern/keywords 走毫秒索引（支持空格多词与 | 或匹配，省略 path 自动跨授权根目录检索；不要把找文件名的词塞进 query/content；仅明确搜文件正文时再传 content 并配合 extensions；传 filterDirs: false 关闭默认目录过滤），读大文件用 read_file 分页。";
 
   if (isWindowsPowerShellActive(platform, shellInfo)) {
     return [editHint, ...buildWindowsPowerShellRules(locale, shellInfo.shellVersion)];

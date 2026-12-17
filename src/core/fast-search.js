@@ -7,17 +7,23 @@ import { promisify } from "node:util";
 import { isPathInside } from "./config.js";
 import { probeSystemEverythingIpc, querySystemEverythingIpc } from "./everything-ipc.js";
 import {
+  DEFAULT_CONTENT_TEXT_EXTENSIONS,
   DEFAULT_EVERYTHING_PUSHDOWN_SKIP_DIRS,
   DEFAULT_SKIP_DIRS,
+  KNOWN_EXTENSIONLESS_TEXT_FILES,
   enrichEntriesMetadata,
   extractStatMetadata,
   getRelativeDepth,
   isSkippedRelativePath,
+  matchesDefaultContentTextFile,
   matchesExtensions,
+  matchesFilePattern as defaultMatchesFilePattern,
+  matchesFilePatternSpec,
   matchesFileType,
   matchesTimeFilters,
   normalizeExtensions,
   normalizeFileType,
+  parseFilePatternSpec,
   parseNonNegativeInt,
   resolveActiveSkipDirs,
   sortSearchEntries,
@@ -73,6 +79,8 @@ let serviceCheckCache = { checkedAt: 0, running: false };
 let posixToolCache = null;
 let rgBinCache = null;
 let resolvedTempDirsCache = null;
+const localHttpProbeFailureCache = new Map();
+const LOCAL_HTTP_PROBE_FAIL_TTL_MS = 30_000;
 
 function sha256FileSync(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex").toLowerCase();
@@ -133,13 +141,18 @@ function isTempPath(targetPath) {
   return false;
 }
 
-function hasHiddenOrSkippedSegment(relPath, skipDirs, isDirectory = false, includeHidden = false) {
+function hasDotSegment(relPath) {
   const parts = String(relPath || "").replaceAll("\\", "/").split("/");
-  if (!includeHidden) {
-    for (let i = 0; i < parts.length; i += 1) {
-      const seg = parts[i];
-      if (seg && seg.startsWith(".")) return true;
-    }
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (seg && seg.startsWith(".")) return true;
+  }
+  return false;
+}
+
+function hasHiddenOrSkippedSegment(relPath, skipDirs, isDirectory = false, includeHidden = false) {
+  if (!includeHidden && hasDotSegment(relPath)) {
+    return true;
   }
   return isSkippedRelativePath(relPath, isDirectory, skipDirs);
 }
@@ -522,21 +535,41 @@ const MAX_EVERYTHING_PUSHDOWN_EXCLUSIONS = 20;
 const MAX_EVERYTHING_PUSHDOWN_QUERY_CHARS = 800;
 
 export function analyzeEverythingPushdown(rootDir, rawPattern, options = {}) {
-  const rootPrefix = rootDir.endsWith("\\") ? rootDir : `${rootDir}\\`;
+  const rawRoots = Array.isArray(options?.rootDirs) && options.rootDirs.length > 0
+    ? options.rootDirs.filter(Boolean)
+    : [rootDir];
+  const uniqueRoots = [];
+  const seenRootLower = new Set();
+  for (const r of rawRoots) {
+    const clean = String(r || "").trim();
+    if (!clean) continue;
+    const key = clean.replace(/[\\/]+$/, "").toLowerCase();
+    if (seenRootLower.has(key)) continue;
+    seenRootLower.add(key);
+    uniqueRoots.push(clean);
+  }
+  const effectiveRoots = uniqueRoots.length > 0 ? uniqueRoots : [rootDir];
+  const rootPrefixes = effectiveRoots.map((r) => (r.endsWith("\\") ? r : `${r}\\`));
+  const rootPrefix = rootPrefixes[0];
   const fileType = normalizeFileType(options?.fileType);
   const extensions = normalizeExtensions(options?.extensions);
   const skipSet = options?.skipDirs instanceof Set
     ? options.skipDirs
     : resolveActiveSkipDirs({ filterDirs: options?.filterDirs, excludeDirs: options?.excludeDirs });
   const rootSegs = new Set(
-    String(rootDir || "")
-      .split(/[\\/]+/)
-      .filter(Boolean)
-      .map((s) => s.toLowerCase())
+    effectiveRoots.flatMap((r) =>
+      String(r || "")
+        .split(/[\\/]+/)
+        .filter(Boolean)
+        .map((s) => s.toLowerCase())
+    )
   );
-  const rootPrefixLower = rootPrefix.toLowerCase();
+  const rootPrefixLowers = rootPrefixes.map((p) => p.toLowerCase());
 
-  const parts = [`"${rootPrefix}"`];
+  const rootClause = rootPrefixes.length === 1
+    ? `"${rootPrefix}"`
+    : `<${rootPrefixes.map((p) => `"${p}"`).join("|")}>`;
+  const parts = [rootClause];
   if (fileType === "file") {
     parts.push("file:");
   } else if (fileType === "dir") {
@@ -558,8 +591,9 @@ export function analyzeEverythingPushdown(rootDir, rawPattern, options = {}) {
         if (rootSegs.has(lowerKey)) return;
         token = /\s/.test(normDir) ? `!"\\${normDir}\\"` : `!\\${normDir}\\`;
       } else {
+        if (rootPrefixes.length > 1) return;
         const winDir = normDir.replaceAll("/", "\\");
-        if (rootPrefixLower.includes(`\\${winDir.toLowerCase()}\\`)) return;
+        if (rootPrefixLowers.some((rp) => rp.includes(`\\${winDir.toLowerCase()}\\`))) return;
         const fullTarget = `${rootPrefix}${winDir}\\`;
         token = /\s/.test(fullTarget) ? `!"${fullTarget}"` : `!${fullTarget}`;
       }
@@ -602,25 +636,89 @@ export function analyzeEverythingPushdown(rootDir, rawPattern, options = {}) {
     }
   }
 
-  const pattern = String(rawPattern || "").replaceAll("\\", "/").trim();
-  let patternExact = false;
-  if (!pattern || pattern === "*" || pattern === "**" || pattern === "**/*") {
-    patternExact = true;
-  } else if (!/[*?]/.test(pattern)) {
-    const clean = pattern.replaceAll('"', "").replaceAll("/", "\\");
-    if (clean) parts.push(`path:"${clean}"`);
-    patternExact = !pattern.includes('"') && !pattern.includes("/");
-  } else {
-    const baseSeg = pattern.split("/").pop() || "";
-    if (baseSeg && baseSeg !== "*" && baseSeg !== "**" && !baseSeg.includes('"')) {
-      parts.push(`"${baseSeg}"`);
-      patternExact = !pattern.includes("/") && !pattern.includes("?") && !pattern.includes('"');
+  const patternSpec = options?.patternSpec || parseFilePatternSpec(rawPattern, {
+    keywords: options?.keywords,
+    isRegex: Boolean(options?.isRegex),
+  });
+  const termToEverythingToken = (term) => {
+    const cleanTerm = String(term || "").replaceAll("\\", "/").trim();
+    if (!cleanTerm || cleanTerm === "*" || cleanTerm === "**" || cleanTerm === "**/*") {
+      return { token: "", exact: true, safe: true };
     }
+    if (cleanTerm.includes('"')) {
+      return { token: "", exact: false, safe: false };
+    }
+    if (!/[*?]/.test(cleanTerm)) {
+      const winClean = cleanTerm.replaceAll("/", "\\");
+      return {
+        token: winClean ? `path:"${winClean}"` : "",
+        exact: !cleanTerm.includes("/"),
+        safe: true,
+      };
+    }
+    const baseSeg = cleanTerm.split("/").pop() || "";
+    if (baseSeg && baseSeg !== "*" && baseSeg !== "**") {
+      return {
+        token: `"${baseSeg}"`,
+        exact: !cleanTerm.includes("/") && !cleanTerm.includes("?"),
+        safe: true,
+      };
+    }
+    return { token: "", exact: false, safe: true };
+  };
+
+  let patternExact = false;
+  let supersetSafe = true;
+
+  for (const kw of patternSpec.keywords) {
+    const mapped = termToEverythingToken(kw);
+    if (!mapped.safe) supersetSafe = false;
+    if (mapped.token) parts.push(mapped.token);
+  }
+
+  const pushBranches = patternSpec.pushdownBranches || [];
+  if (!patternSpec.hasConcreteNeedle) {
+    patternExact = true;
+  } else if (patternSpec.regex && pushBranches.length === 0) {
+    patternExact = false;
+  } else if (pushBranches.length === 1) {
+    const br = pushBranches[0];
+    let allExact = br.length > 0;
+    for (const term of br) {
+      const mapped = termToEverythingToken(term);
+      if (!mapped.safe) supersetSafe = false;
+      if (!mapped.exact) allExact = false;
+      if (mapped.token) parts.push(mapped.token);
+    }
+    patternExact = allExact && patternSpec.keywords.length === 0 && !patternSpec.regex;
+  } else if (pushBranches.length > 1) {
+    const renderedBranches = [];
+    let allPushable = true;
+    for (const br of pushBranches) {
+      const brTokens = [];
+      for (const term of br) {
+        const mapped = termToEverythingToken(term);
+        if (!mapped.safe) supersetSafe = false;
+        if (mapped.token) brTokens.push(mapped.token);
+      }
+      if (brTokens.length === 0) {
+        allPushable = false;
+        break;
+      }
+      renderedBranches.push(brTokens.length === 1 ? brTokens[0] : `<${brTokens.join(" ")}>`);
+    }
+    if (allPushable && renderedBranches.length > 0) {
+      const orExpr = `<${renderedBranches.join("|")}>`;
+      if (orExpr.length <= MAX_EVERYTHING_PUSHDOWN_QUERY_CHARS) {
+        parts.push(orExpr);
+      }
+    }
+    patternExact = false;
   }
 
   return {
     query: parts.join(" "),
-    supersetSafe: !pattern.includes('"'),
+    supersetSafe,
     patternExact,
     extensionsExact,
   };
@@ -640,7 +738,10 @@ function mapSortByToEverythingParam(sortBy) {
 
 async function createEverythingSession({
   rootDir,
+  rootDirs = null,
   pattern,
+  keywords = [],
+  patternSpec = null,
   fileType = "file",
   extensions = [],
   sortBy = "name",
@@ -652,15 +753,32 @@ async function createEverythingSession({
   let baseUrl = discoverLocalEverythingHttpUrl();
   let useLocalHttp = false;
   if (baseUrl) {
-    const probe = await probeEverythingHttp(baseUrl, 700);
-    if (probe.alive && probe.total > 0) {
-      useLocalHttp = true;
-    } else {
+    const isExplicitEnvHttp = Boolean(String(process.env.EVERYTHING_HTTP_URL || "").trim());
+    const failedAt = !isExplicitEnvHttp ? (localHttpProbeFailureCache.get(baseUrl) || 0) : 0;
+    if (failedAt && Date.now() - failedAt < LOCAL_HTTP_PROBE_FAIL_TTL_MS) {
       baseUrl = "";
+    } else {
+      const probe = await probeEverythingHttp(baseUrl, 700);
+      if (probe.alive && probe.total > 0) {
+        localHttpProbeFailureCache.delete(baseUrl);
+        useLocalHttp = true;
+      } else {
+        if (!isExplicitEnvHttp) {
+          localHttpProbeFailureCache.set(baseUrl, Date.now());
+        }
+        baseUrl = "";
+      }
     }
   }
 
-  const pushdown = analyzeEverythingPushdown(rootDir, pattern, { fileType, extensions, skipDirs });
+  const pushdown = analyzeEverythingPushdown(rootDir, pattern, {
+    rootDirs,
+    keywords,
+    patternSpec,
+    fileType,
+    extensions,
+    skipDirs,
+  });
   const query = pushdown.query;
   const ipcDir = resolvePersistentEverythingDir(artifactDir);
 
@@ -759,12 +877,31 @@ function formatMdfindIso(ms, roundUp = false) {
   return new Date(secMs).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-function extractPatternMdfindClause(rawPattern) {
+function extractPatternMdfindClause(rawPattern, options = {}) {
+  const sanitize = (s) => s.replace(/["\\]/g, "");
+  const spec = options?.patternSpec || parseFilePatternSpec(rawPattern, {
+    keywords: options?.keywords,
+    isRegex: Boolean(options?.isRegex),
+  });
+
+  if (spec.isMultiTerm) {
+    const terms = [];
+    for (const kw of spec.allKeywords) {
+      const clean = sanitize(kw.split("/").pop() || kw);
+      if (clean && !terms.includes(clean)) terms.push(clean);
+    }
+    if (terms.length === 0) return null;
+    const predicates = terms.slice(0, 12).map((t) => `kMDItemFSName == "*${t}*"c`);
+    return {
+      predicate: predicates.length === 1 ? predicates[0] : `(${predicates.join(" || ")})`,
+      authoritativeZero: false,
+    };
+  }
+
   const pattern = String(rawPattern || "").replaceAll("\\", "/").trim();
   if (!pattern || pattern === "*" || pattern === "**" || pattern === "**/*") {
     return null;
   }
-  const sanitize = (s) => s.replace(/["\\]/g, "");
 
   if (!/[*?]/.test(pattern)) {
     const base = sanitize(pattern.split("/").pop() || pattern);
@@ -787,7 +924,7 @@ function extractPatternMdfindClause(rawPattern) {
 }
 
 export function extractMdfindSpec(rawPattern, options = {}) {
-  const patternSpec = extractPatternMdfindClause(rawPattern);
+  const patternSpec = extractPatternMdfindClause(rawPattern, options);
   const extensions = normalizeExtensions(options?.extensions);
   const hasExplicitFileType = options?.fileType !== undefined && options?.fileType !== null && options?.fileType !== "";
   const fileType = normalizeFileType(options?.fileType);
@@ -1206,8 +1343,12 @@ export async function searchViaLocate({
 
 export async function fastSearchCandidateFiles({
   rootDir,
+  rootDirs = null,
   pattern,
+  keywords = [],
+  patternSpec = null,
   includeHidden = false,
+  hasExplicitIncludeHidden = false,
   maxResults = 150,
   offset = 0,
   forContentScan = false,
@@ -1230,11 +1371,19 @@ export async function fastSearchCandidateFiles({
   allowedRoots = [],
 }) {
   if (process.env.LOCAL_MCP_DISABLE_FAST_SEARCH === "1") return null;
-  if (includeHidden) return null;
-  if (process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1" && isTempPath(rootDir)) return null;
+  const effectiveRoots = Array.isArray(rootDirs) && rootDirs.length > 0
+    ? rootDirs.filter(Boolean)
+    : [rootDir];
+  const isMultiRoot = effectiveRoots.length > 1;
+  if (process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1" && effectiveRoots.every((r) => isTempPath(r))) return null;
   if (maxDepth !== null && maxDepth <= 2 && process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1") {
     return null;
   }
+
+  const effectivePatternSpec = patternSpec || parseFilePatternSpec(pattern, { keywords });
+  const matchPatternFn = typeof matchesFilePattern === "function"
+    ? (relPath, fileName) => matchesFilePattern(relPath, fileName, patternSpec ? effectivePatternSpec : pattern)
+    : (relPath, fileName) => matchesFilePatternSpec(relPath, fileName, effectivePatternSpec);
 
   const activeSkipDirs = skipDirs instanceof Set
     ? skipDirs
@@ -1257,29 +1406,40 @@ export async function fastSearchCandidateFiles({
     || sortBy === "mtime"
     || sortBy === "ctime"
     || sortBy === "size";
+  const allowHiddenFallback = !includeHidden
+    && !hasExplicitIncludeHidden
+    && !forContentScan
+    && Boolean(effectivePatternSpec?.hasConcreteNeedle);
 
   const prefilterPath = (candidatePath, isDirectoryHint = null) => {
-    if (!isSubPath(rootDir, candidatePath)) return null;
-    const relPath = relativeSubPath(rootDir, candidatePath);
-    if (!relPath || relPath.startsWith("..")) return null;
-    if (maxDepth !== null && getRelativeDepth(relPath) > maxDepth) return null;
+    const matchedRoot = effectiveRoots.find((r) => isSubPath(r, candidatePath));
+    if (!matchedRoot) return null;
+    const relFromRoot = relativeSubPath(matchedRoot, candidatePath);
+    if (!relFromRoot || relFromRoot.startsWith("..")) return null;
+    if (maxDepth !== null && getRelativeDepth(relFromRoot) > maxDepth) return null;
     if (isDirectoryHint !== null && !matchesFileType(isDirectoryHint, normalizedFileType)) return null;
-    if (hasHiddenOrSkippedSegment(relPath, activeSkipDirs, Boolean(isDirectoryHint), includeHidden)) return null;
+    if (isSkippedRelativePath(relFromRoot, Boolean(isDirectoryHint), activeSkipDirs)) return null;
+    const isHiddenPath = hasDotSegment(relFromRoot);
+    if (isHiddenPath && !includeHidden && !allowHiddenFallback) return null;
     try {
       assertPublicPath(candidatePath);
     } catch {
       return null;
     }
     const fileName = path.basename(candidatePath);
-    if (!matchesFilePattern(relPath, fileName, pattern)) return null;
+    if (!matchPatternFn(relFromRoot, fileName)) return null;
     if (!matchesExtensions(fileName, normalizedExtensions)) return null;
-    return { relPath, fileName };
+    const displayPath = isMultiRoot ? candidatePath.replaceAll("\\", "/") : relFromRoot;
+    return { relPath: displayPath, fileName, isHiddenFallback: isHiddenPath && !includeHidden };
   };
 
   if (process.platform === "win32") {
     const session = await createEverythingSession({
       rootDir,
+      rootDirs: effectiveRoots,
       pattern,
+      keywords,
+      patternSpec: effectivePatternSpec,
       fileType: normalizedFileType,
       extensions: normalizedExtensions,
       sortBy,
@@ -1300,6 +1460,8 @@ export async function fastSearchCandidateFiles({
     const targetCount = forContentScan ? MAX_CONTENT_CANDIDATES + 1 : safeOffset + maxResults + 1;
 
     let candidates = [];
+    let hiddenFallbackCandidates = [];
+    const MAX_HIDDEN_FALLBACK = 2000;
     let rawOffset = 0;
     let rawScanned = 0;
     let pages = 0;
@@ -1341,17 +1503,25 @@ export async function fastSearchCandidateFiles({
       prevSignature = pageSig;
 
       let batchCandidates = [];
+      let batchHidden = [];
       for (const item of rawItems) {
         const metaPath = prefilterPath(item.fullPath, Boolean(item.isDirectory));
         if (!metaPath) continue;
-        batchCandidates.push({
+        const entry = {
           path: metaPath.relPath,
           fullPath: item.fullPath,
           isDirectory: Boolean(item.isDirectory),
           mtimeMs: item.mtimeMs ?? null,
           birthtimeMs: item.birthtimeMs ?? null,
           size: item.size ?? null,
-        });
+        };
+        if (metaPath.isHiddenFallback) {
+          if (hiddenFallbackCandidates.length + batchHidden.length < MAX_HIDDEN_FALLBACK) {
+            batchHidden.push(entry);
+          }
+        } else {
+          batchCandidates.push(entry);
+        }
       }
 
       if (needsStatBeforeSlice && batchCandidates.length > 0) {
@@ -1359,6 +1529,10 @@ export async function fastSearchCandidateFiles({
         if (hasTimeFilter) {
           batchCandidates = batchCandidates.filter((entry) => matchesTimeFilters(entry, timeFilters));
         }
+      }
+
+      for (const entry of batchHidden) {
+        hiddenFallbackCandidates.push(entry);
       }
 
       for (const entry of batchCandidates) {
@@ -1398,6 +1572,20 @@ export async function fastSearchCandidateFiles({
       }
     }
 
+    let includedHiddenFallback = false;
+    if (candidates.length === 0 && hiddenFallbackCandidates.length > 0 && exhausted) {
+      if (needsStatBeforeSlice) {
+        hiddenFallbackCandidates = await enrichEntriesMetadata(hiddenFallbackCandidates, { concurrency: 16 });
+        if (hasTimeFilter) {
+          hiddenFallbackCandidates = hiddenFallbackCandidates.filter((entry) => matchesTimeFilters(entry, timeFilters));
+        }
+      }
+      if (hiddenFallbackCandidates.length > 0) {
+        candidates = hiddenFallbackCandidates;
+        includedHiddenFallback = true;
+      }
+    }
+
     if (forContentScan && !exhausted) {
       return null;
     }
@@ -1409,7 +1597,12 @@ export async function fastSearchCandidateFiles({
     }
 
     if (exhausted || needsFullSort) {
-      candidates = sortSearchEntries(candidates, { sortBy, sortOrder, pattern });
+      candidates = sortSearchEntries(candidates, {
+        sortBy,
+        sortOrder,
+        pattern,
+        patternSpec: effectivePatternSpec,
+      });
     }
 
     const paged = forContentScan ? candidates : candidates.slice(safeOffset, safeOffset + maxResults);
@@ -1425,6 +1618,7 @@ export async function fastSearchCandidateFiles({
       truncated: hasMore,
       hasMore,
       nextOffset: hasMore ? safeOffset + enriched.length : null,
+      includedHiddenFallback,
       authoritativeZero: Boolean(
         safeOffset === 0
         && candidates.length === 0
@@ -1437,6 +1631,11 @@ export async function fastSearchCandidateFiles({
     };
   }
 
+  // macOS Spotlight (mdfind) does not index dot-prefixed hidden directories; fall back to walk only on darwin.
+  if (process.platform === "darwin" && includeHidden) {
+    return null;
+  }
+
   const collectAll = forContentScan || needsFullSort;
   const targetCount = forContentScan ? MAX_CONTENT_CANDIDATES + 1 : safeOffset + maxResults + 1;
   const maxCollect = forContentScan ? MAX_CONTENT_CANDIDATES + 1 : MAX_SORT_CANDIDATES;
@@ -1447,7 +1646,11 @@ export async function fastSearchCandidateFiles({
     targetCount,
     maxCollect,
     maxLines: MAX_STREAM_SCAN_LINES,
-    prefilterPath: (line) => prefilterPath(line, null),
+    prefilterPath: (line) => {
+      const res = prefilterPath(line, null);
+      if (!res || res.isHiddenFallback) return null;
+      return res;
+    },
     matchesTime: (meta) => !hasTimeFilter || matchesTimeFilters(meta, timeFilters),
   };
 
@@ -1479,7 +1682,12 @@ export async function fastSearchCandidateFiles({
   }
 
   if (raw.exhausted || needsFullSort) {
-    candidates = sortSearchEntries(candidates, { sortBy, sortOrder, pattern });
+    candidates = sortSearchEntries(candidates, {
+      sortBy,
+      sortOrder,
+      pattern,
+      patternSpec: effectivePatternSpec,
+    });
   }
 
   const paged = forContentScan ? candidates : candidates.slice(safeOffset, safeOffset + maxResults);
@@ -1491,6 +1699,7 @@ export async function fastSearchCandidateFiles({
     truncated: hasMore,
     hasMore,
     nextOffset: hasMore ? safeOffset + paged.length : null,
+    includedHiddenFallback: false,
     authoritativeZero: Boolean(
       safeOffset === 0
       && candidates.length === 0
@@ -1503,8 +1712,10 @@ export async function fastSearchCandidateFiles({
   };
 }
 
-const RG_TIMEOUT_MS = 8000;
+const RG_TIMEOUT_MS = 10_000;
 const MAX_RG_STREAM_LINES = 200_000;
+const RG_DEFAULT_TEXT_EXT_GLOB = `*.{${Array.from(DEFAULT_CONTENT_TEXT_EXTENSIONS).join(",")}}`;
+const RG_DEFAULT_EXTENSIONLESS_GLOBS = Array.from(KNOWN_EXTENSIONLESS_TEXT_FILES);
 
 export function detectRipgrepBin() {
   const override = String(process.env.LOCAL_MCP_RG_BIN || "").trim();
@@ -1529,6 +1740,7 @@ export function buildRipgrepArgs({
   caseSensitive = false,
   pattern = "",
   extensions = [],
+  applyDefaultContentTextFilter = false,
   includeHidden = false,
   maxDepth = null,
   maxFileBytes = 2 * 1024 * 1024,
@@ -1563,12 +1775,18 @@ export function buildRipgrepArgs({
       const cleanExt = ext.replace(/^\.+/, "");
       if (cleanExt) args.push("--iglob", `*.${cleanExt}`);
     }
+  } else if (applyDefaultContentTextFilter) {
+    args.push("--iglob", RG_DEFAULT_TEXT_EXT_GLOB);
+    for (const baseName of RG_DEFAULT_EXTENSIONLESS_GLOBS) {
+      args.push("--iglob", baseName);
+    }
   } else {
     const cleanPat = String(pattern || "").replaceAll("\\", "/").trim();
     if (
       cleanPat &&
       /[*?]/.test(cleanPat) &&
       !cleanPat.includes("/") &&
+      !cleanPat.includes("|") &&
       !/[[\]{}!]/.test(cleanPat)
     ) {
       args.push("--iglob", cleanPat);
@@ -1596,7 +1814,10 @@ export async function fastSearchContentWithRipgrep({
   isRegex = false,
   caseSensitive = false,
   pattern = "",
+  keywords = [],
+  patternSpec = null,
   extensions = [],
+  applyDefaultContentTextFilter = false,
   includeHidden = false,
   maxDepth = null,
   maxResults = 150,
@@ -1622,12 +1843,14 @@ export async function fastSearchContentWithRipgrep({
   const normExts = normalizeExtensions(extensions);
   const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
   const safeMaxResults = Math.max(1, Math.min(500, Math.trunc(Number(maxResults) || 150)));
+  const effectiveSpec = patternSpec || parseFilePatternSpec(pattern, { keywords });
   const args = buildRipgrepArgs({
     query: queryStr,
     isRegex,
     caseSensitive,
     pattern,
     extensions: normExts,
+    applyDefaultContentTextFilter,
     includeHidden,
     maxDepth,
     maxFileBytes,
@@ -1664,8 +1887,13 @@ export async function fastSearchContentWithRipgrep({
         }
         if (publicOk) {
           const fileName = path.basename(fullPath);
-          const patternOk = typeof matchesFilePattern === "function" ? matchesFilePattern(relPath, fileName, pattern) : true;
-          if (patternOk && matchesExtensions(fileName, normExts)) {
+          const patternOk = typeof matchesFilePattern === "function"
+            ? matchesFilePattern(relPath, fileName, patternSpec ? effectiveSpec : pattern)
+            : defaultMatchesFilePattern(relPath, fileName, effectiveSpec);
+          const extOk = normExts.length > 0
+            ? matchesExtensions(fileName, normExts)
+            : (!applyDefaultContentTextFilter || matchesDefaultContentTextFile(fileName));
+          if (patternOk && extOk) {
             decision = { fullPath, relPath };
           }
         }
@@ -1719,10 +1947,10 @@ export async function fastSearchContentWithRipgrep({
     },
   });
 
-  if (run.spawnError || run.timedOut) {
+  if (run.spawnError) {
     return null;
   }
-  if (!run.stoppedEarly && run.exitCode !== 0 && run.exitCode !== 1) {
+  if (!run.timedOut && !run.stoppedEarly && run.exitCode !== 0 && run.exitCode !== 1) {
     const stderrLower = String(run.stderr || "").toLowerCase();
     const isFatalRgError =
       stderrLower.includes("regex parse error") ||
@@ -1733,7 +1961,7 @@ export async function fastSearchContentWithRipgrep({
       return null;
     }
   }
-  if (run.hitLineCap && !truncated) {
+  if ((run.hitLineCap || run.timedOut) && !truncated) {
     truncated = true;
   }
 
@@ -1761,6 +1989,7 @@ export async function fastSearchContentWithRipgrep({
     engine: "ripgrep",
     matches,
     truncated,
+    timedOut: Boolean(run.timedOut),
     filesScanned: summarySearches > 0 ? summarySearches : uniqueMatchedFiles.size,
   };
 }
