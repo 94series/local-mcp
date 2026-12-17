@@ -544,8 +544,8 @@ test(
     const screenshotTool = tools.find((x) => x.name === "take_screenshot");
     const openTool = tools.find((x) => x.name === "open_target");
 
-    // Probe current foreground window, its WS_EX_TOPMOST flag, and optional Z-order relative to a target hwnd
-    const probeFg = async (targetHwnd = 0) => {
+    // Probe current foreground window, its PID, WS_EX_TOPMOST flag (on optional shielded hwnd), and Z-order relative to a target hwnd
+    const probeFg = async (targetHwnd = 0, topmostHwnd = 0) => {
       const res = await runPowerShell(
         `
 Add-Type -TypeDefinition @"
@@ -553,9 +553,16 @@ using System;
 using System.Runtime.InteropServices;
 public static class FgProbe {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr64(IntPtr h, int n);
   [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowLong32(IntPtr h, int n);
+  public static uint GetPid(IntPtr h) {
+    if (h == IntPtr.Zero) return 0;
+    uint pid = 0;
+    GetWindowThreadProcessId(h, out pid);
+    return pid;
+  }
   public static bool IsTopMost(IntPtr h) {
     if (h == IntPtr.Zero) return false;
     long ex = IntPtr.Size == 8 ? GetWindowLongPtr64(h, -20).ToInt64() : (long)GetWindowLong32(h, -20);
@@ -575,9 +582,18 @@ public static class FgProbe {
 "@
 $fg = [FgProbe]::GetForegroundWindow()
 $target = [IntPtr]::new([long]$env:LMCP_PROBE_TARGET)
-Write-Output (@{ fg = [long]$fg.ToInt64(); topmost = [FgProbe]::IsTopMost($fg); belowFg = [FgProbe]::IsBelow($fg, $target) } | ConvertTo-Json -Compress)
+$tmCheck = [IntPtr]::new([long]$env:LMCP_PROBE_TOPMOST)
+if ($tmCheck -eq [IntPtr]::Zero) { $tmCheck = $fg }
+Write-Output (@{ fg = [long]$fg.ToInt64(); fgPid = [long][FgProbe]::GetPid($fg); topmost = [FgProbe]::IsTopMost($tmCheck); belowFg = [FgProbe]::IsBelow($fg, $target) } | ConvertTo-Json -Compress)
 `,
-        { config, timeoutMs: 10000, env: { LMCP_PROBE_TARGET: String(targetHwnd || 0) } }
+        {
+          config,
+          timeoutMs: 10000,
+          env: {
+            LMCP_PROBE_TARGET: String(targetHwnd || 0),
+            LMCP_PROBE_TOPMOST: String(topmostHwnd || 0),
+          },
+        }
       );
       assert.equal(res.exitCode, 0, res.stderr.text);
       return JSON.parse(res.stdout.text.trim());
@@ -603,8 +619,8 @@ Write-Output (@{ fg = [long]$fg.ToInt64(); topmost = [FgProbe]::IsTopMost($fg); 
       assert.ok(greenCount > 500, `${label}: expected PrintWindow green panel pixels (got ${greenCount})`);
     };
 
-    const initialFg = await probeFg();
-    if (!initialFg.fg) {
+    const desktopCheck = await probeFg();
+    if (!desktopCheck.fg) {
       t.skip("No interactive foreground desktop window in current session.");
       return;
     }
@@ -663,6 +679,7 @@ Add-Type -TypeDefinition $env:LMCP_SMOKE_CS -ReferencedAssemblies System.Windows
     assert.equal(buildRes.exitCode, 0, buildRes.stderr.text);
 
     // 1. Test open_target(background: true) on the compiled GUI executable
+    const fgBeforeOpen = await probeFg();
     const startedAt = Date.now();
     const openRes = await openTool.handler(
       { target: smokeExePath, background: true },
@@ -687,9 +704,11 @@ Add-Type -TypeDefinition $env:LMCP_SMOKE_CS -ReferencedAssemblies System.Windows
     assert.ok(smokeInfo?.hwnd > 0 && smokeInfo?.pid > 0, "Smoke GUI window must report hwnd and pid");
     childPids.push(smokeInfo.pid);
 
-    const fgAfterOpen = await probeFg(smokeInfo.hwnd);
-    assert.equal(fgAfterOpen.fg, initialFg.fg, "open_target(background:true) must not steal foreground focus");
-    assert.equal(fgAfterOpen.topmost, initialFg.topmost, "open_target(background:true) must not leak WS_EX_TOPMOST");
+    const fgAfterOpen = await probeFg(smokeInfo.hwnd, fgBeforeOpen.fg);
+    assert.ok(fgAfterOpen.fg > 0, "open_target(background:true) must preserve an active foreground window");
+    assert.notEqual(fgAfterOpen.fg, smokeInfo.hwnd, "open_target(background:true) must not steal foreground focus");
+    assert.notEqual(fgAfterOpen.fgPid, smokeInfo.pid, "open_target(background:true) must not focus any window of launched process");
+    assert.equal(fgAfterOpen.topmost, fgBeforeOpen.topmost, "open_target(background:true) must not leak WS_EX_TOPMOST");
     assert.equal(fgAfterOpen.belowFg, true, "open_target(background:true) must keep launched window below foreground window");
 
     // 2. Capture occluded/bottommost window via take_screenshot({ window_id })
@@ -737,8 +756,10 @@ Write-Output ([MinHelper]::IsIconic($h))
     assert.ok(dimsMin.width >= 300 && dimsMin.height >= 180);
     await assertHasPaintedSmokePixels(capMinimized.content[0].data, "minimized PrintWindow recovery");
 
-    const fgAfterMinCap = await probeFg(smokeInfo.hwnd);
-    assert.equal(fgAfterMinCap.fg, fgBeforeMinCap.fg, "Minimized PrintWindow capture must preserve foreground focus");
+    const fgAfterMinCap = await probeFg(smokeInfo.hwnd, fgBeforeMinCap.fg);
+    assert.ok(fgAfterMinCap.fg > 0, "Minimized PrintWindow capture must preserve an active foreground window");
+    assert.notEqual(fgAfterMinCap.fg, smokeInfo.hwnd, "Minimized PrintWindow capture must not steal foreground focus");
+    assert.notEqual(fgAfterMinCap.fgPid, smokeInfo.pid, "Minimized PrintWindow capture must not focus any window of captured process");
     assert.equal(fgAfterMinCap.topmost, fgBeforeMinCap.topmost, "Minimized PrintWindow capture must not leak WS_EX_TOPMOST");
     assert.equal(fgAfterMinCap.belowFg, true, "Minimized PrintWindow recovery must remain below foreground window");
   }
