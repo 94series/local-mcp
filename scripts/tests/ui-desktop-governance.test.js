@@ -4375,8 +4375,15 @@ with sync_playwright() as p:
     assert page.locator('#session-action-menu-portal [data-action="session-menu-pin"][data-pin-scope="project"]').count() == 0
     page.keyboard.press("Escape")
 
+    def switch_session_view(target_view):
+        btn_loc = page.locator(f'[data-action="set-session-view"][data-view="{target_view}"]:visible')
+        if btn_loc.count() == 0:
+            page.locator('[data-action="toggle-mobile-filters"]:visible').first.click()
+            page.wait_for_selector(f'[data-action="set-session-view"][data-view="{target_view}"]:visible', timeout=5000)
+        page.locator(f'[data-action="set-session-view"][data-view="{target_view}"]:visible').first.click()
+
     # Switch to Recent view: Beta Older (global pin) MUST be #0, while Alpha Older (project pin) must NOT jump ahead of Alpha Newest / Beta Newest
-    page.locator('[data-action="set-session-view"][data-view="recent"]:visible').first.click()
+    switch_session_view("recent")
     page.wait_for_function("""(bOld) => {
         const first = document.querySelector('#session-list-region .session-item');
         return first && first.dataset.sessionKey === bOld;
@@ -4386,7 +4393,7 @@ with sync_playwright() as p:
     assert recent_order.index(sid_a_new) < recent_order.index(sid_a_old), f"Project pin must stay chronological in global recent view: {recent_order}"
 
     # Reload and confirm persistence in projects view
-    page.locator('[data-action="set-session-view"][data-view="projects"]:visible').first.click()
+    switch_session_view("projects")
     page.reload(wait_until="networkidle")
     page.wait_for_selector('.project-section[data-project-section-key="__pinned__"] .session-item', timeout=10000)
     assert page.locator(f'.session-item[data-session-key="{sid_b_old}"].is-pinned-global').count() == 1
