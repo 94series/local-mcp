@@ -1,162 +1,180 @@
 <div align="center">
 
+<a href="https://localmcp.net">
+  <img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" />
+</a>
+
 <h1>LocalMCP</h1>
 
-<p><strong>Local MCP Desktop for Cloud Gemini &amp; ChatGPT, Multi-Engine Agent Orchestration, and Remote Workbench</strong></p>
+<p><strong>Zero-server LocalMCP — for every local AI.</strong></p>
 
-<p>Zero-Login Tunneling · Multi-Engine Session Orchestration · 5-Breakpoint Remote Workbench · Millisecond Search · Cua Background Control</p>
+<p>Zero central server. Connect ChatGPT & Gemini Web to 30 local system MCP tools, and drive 67+ native local AI sessions across PC, Mac, phone, and headless Linux servers.</p>
 
 <p>
-  <a href="https://localmcp.net"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="Official Website" /></a>
-  <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/version.svg" alt="version" /></a>
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/platform.svg" alt="platform" />
-  <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
+  <a href="https://localmcp.net"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
+  <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="docs/badges/version.svg" alt="version" /></a>
+  <img src="docs/badges/platform.svg" alt="platform" />
+  <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli&color=dfb053&labelColor=151412" alt="npx localmcp-cli" /></a>
   <a href="https://skillhub.cn/skills/localmcp"><img src="https://img.shields.io/badge/SkillHub-localmcp-151412?labelColor=dfb053" alt="SkillHub" /></a>
   <a href="https://clawhub.ai/skills/localmcp"><img src="https://img.shields.io/badge/ClawHub-localmcp-151412" alt="ClawHub" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/license.svg" alt="Apache-2.0 License" /></a>
-  <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053" alt="GitHub Stars" /></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="Apache-2.0 License" /></a>
+  <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
 <p>
-  README: <strong>English</strong> · <a href="docs/README_ZH.md">简体中文</a> · <a href="docs/README_JA.md">日本語</a> · <a href="https://localmcp.net"><strong>localmcp.net</strong></a><br>
-  <sub>App UI (9 Languages + Auto): 简体中文 · 繁體中文 · English · 日本語 · Español · 한국어 · Français · Deutsch · Português</sub>
-</p>
-
-<p>
-  <a href="https://localmcp.net">Website</a> · <a href="https://localmcp.net/llms.txt">AI Docs (<code>llms.txt</code>)</a> · <a href="https://localmcp.net/privacy">Privacy Policy</a> · <a href="#download">Download</a> · <a href="#core-capabilities">Capabilities</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://skillhub.cn/skills/localmcp">SkillHub</a> · <a href="https://clawhub.ai/skills/localmcp">ClawHub</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/ssesweb/local-mcp/issues">Issues</a>
+  <strong>English</strong> · <a href="docs/README_ZH.md">简体中文</a> · <a href="docs/README_ZH_HANT.md">繁體中文</a> · <a href="docs/README_JA.md">日本語</a> · <a href="docs/README_ES.md">Español</a> · <a href="docs/README_KO.md">한국어</a> · <a href="docs/README_FR.md">Français</a> · <a href="docs/README_DE.md">Deutsch</a> · <a href="docs/README_PT.md">Português</a> · <a href="https://localmcp.net"><strong>localmcp.net</strong></a>
 </p>
 
 </div>
 
-<br>
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="820" alt="LocalMCP One-Click Connect and Copy URL Demo" />
+  <a href="https://localmcp.net">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-en-dark.webp" />
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-en-light.webp" />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-en-dark.webp" width="900" alt="One runtime across PC, Mac, Phone & Server" />
+    </picture>
+  </a>
 </p>
-<p align="center"><sub>Step 01 · One-Click Smart Tunnel Connect &amp; Copy URL (Secret Key Masked by Default)</sub></p>
-
+<p align="center"><sub><strong>One runtime across PC, Mac, Phone & Server</strong> — Direct LAN and encrypted tunnels to hardware you own—zero accounts, zero cloud relay.</sub></p>
 
 <br>
 
 ## Download
 
-> **Official Website**: [https://localmcp.net](https://localmcp.net) · **AI Docs Index**: [https://localmcp.net/llms.txt](https://localmcp.net/llms.txt) (machine-readable docs index for AI agents & LLMs)
+> **localmcp.net**: [https://localmcp.net](https://localmcp.net) · **AI Docs (`llms.txt`)**: [https://localmcp.net/llms.txt](https://localmcp.net/llms.txt) · **SHA-256 & Releases**: [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)
 
-### Desktop App (Bundled Runtime, Tunnel & Search Binaries)
-
-| Platform | Type | Direct Download (Always Latest) |
+| Platform | Package | Direct Download |
 | :--- | :--- | :--- |
-| Windows x64 | One-Click Silent MSI Installer | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
-| Windows x64 | Portable ZIP | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
-| macOS Apple Silicon | Disk Image (DMG) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| **Windows x64** | One-Click Silent MSI Installer (Recommended) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
+| **Windows x64** | Portable ZIP (Zero-Install) | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
+| **macOS** | Native Desktop DMG (Apple Silicon) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| **Android** | Pure Kotlin Preview APK (< 500 KB · App Links) | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
 
-> Releases & `SHA256SUMS.txt`: [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · Preview (incl. Android APK): [preview tag](https://github.com/ssesweb/local-mcp/releases/tag/preview) · macOS unsigned: `System Settings > Privacy & Security > Open Anyway`
-
-- **Agent Auto-Setup**: [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md) (`Install > Launch > FRP`)
+- **Agent 1-Prompt Auto-Setup**: [AGENT_SETUP.md](docs/AGENT_SETUP.md)
 
 ```text
 Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md and auto-install & start LocalMCP on this machine (or my Linux host)
 ```
 
-- **CLI (Node >= 24)**: [docs/CLI.md](docs/CLI.md) (`npm i -g localmcp-cli` > `localmcp` > `status / ui / stop`)
+- **Headless CLI & Linux Server (Node >= 24)**: [CLI.md](docs/CLI.md) — `npx localmcp-cli` · `npx localmcp-cli --read-only --root . --tunnel local --daemon` · `localmcp status / ui / stop`
 
 <br>
 
 ## Quick Start
 
-> Full guides & latest downloads: [https://localmcp.net](https://localmcp.net) · Let your AI assistant read [https://localmcp.net/llms.txt](https://localmcp.net/llms.txt) for structured documentation.
+<table>
+  <tr>
+    <td width="33.3%" valign="top">
+      <strong>01 · Start & Copy URL</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Start & Copy URL" /><br>
+      <sub>Click the central ring, then copy the masked `/mcp` connector URL (or scan QR for mobile).</sub>
+    </td>
+    <td width="33.3%" valign="top">
+      <strong>02 · Connect Cloud AI</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Connect Cloud AI" /><br>
+      <sub>Paste the encrypted `/mcp` URL into Gemini Web (`Customize`) or ChatGPT (`Custom MCP`).</sub>
+    </td>
+    <td width="33.3%" valign="top">
+      <strong>03 · Invoke @LocalMCP Live</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Invoke @LocalMCP Live" /><br>
+      <sub>Type `@LocalMCP` in chat to inspect status, search files, or run commands.</sub>
+    </td>
+  </tr>
+</table>
 
-### 1. Start & Copy URL
-
-`Open App > Click Ring > Copy Connector URL` · Mobile: `Workbench > Scan QR`
-
-### 2. Connect Cloud AI
-
-<details open>
-<summary><strong>Gemini</strong> (More > Customize > Paste URL > Confirm)</summary>
+<details>
+<summary><strong>View ChatGPT Web Custom MCP Connection Demo</strong></summary>
 <br>
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="820" alt="Connect LocalMCP in Gemini Web Demo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-en.webp" width="760" alt="ChatGPT Custom MCP Demo" />
 </p>
 </details>
 
 <details>
-<summary><strong>ChatGPT</strong> (Plugins > Add Custom MCP > No Auth)</summary>
-<br>
-<p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-en.webp" width="820" alt="Connect LocalMCP in ChatGPT Web Demo" />
-</p>
-</details>
-
-### 3. Invoke Live in Chat
-
-`Type @LocalMCP > Status / Search / Shell` (stays lightweight in tray on close)
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="820" alt="Invoke @LocalMCP Live in Gemini Chat Demo" />
-</p>
-
-<details>
-<summary><strong>Good to Know (URL Privacy · Lightweight Tray Mode · Permanent Domain · Preset AGENTS.md &amp; Top Skills)</strong></summary>
+<summary><strong>Good to Know (URL Privacy · Lightweight Tray Mode · Permanent Domain · Preset AGENTS.md & Pinned Skills)</strong></summary>
 <br>
 
-- **Keep your connector URL private**: Temporary encrypted URLs expire on disconnect and restrict access to your selected folders, but any URL containing `secret-key` acts as a key to your workspace—paste it only into your own AI client, and click **Random** anytime to revoke old links.
-- **Close the window to save memory**: Clicking `×` while connected keeps the tunnel running lightweight in the system tray and frees the UI renderer memory automatically.
-- **Pin a permanent URL**: Bind a Cloudflare domain or copy the one-click Agent Prompt under **Settings → Custom FRP** so your connector URL never changes across reboots.
-- **Preset instructions &amp; top skills**: Link your global `AGENTS.md` in `05 Guide` and pin up to 10 go-to skills in `06 Skills` so cloud AI applies your preferences immediately on connect.
+- **Keep your connector URL private**: Any URL containing `secret-key` acts as a key to your authorized folders—paste it only into your own AI client, and click **Random** anytime to revoke old links immediately.
+- **Close window to save memory**: Clicking `×` while connected keeps the tunnel running lightweight in the system tray and frees UI renderer memory.
+- **Pin a permanent URL**: Bind a Cloudflare domain or use the 1-click Agent Prompt under **Settings -> FRP** so your connector URL stays fixed across reboots.
+- **Preset instructions & top skills**: Link your global `AGENTS.md` and pin up to 10 go-to skills so cloud AI applies your preferences automatically on connect.
 
 </details>
 
 <br>
 
-## Core Capabilities
+## Outbound Local MCP Switch
 
-### Multi-Engine Cross-Session Orchestration
-Unifies discovery, scheduling, and collaboration across **67+** local outer-shell AI engines—including **Antigravity**, **Codex**, **Claude Code**, **ZCode**, **OpenCode**, **DSH**, **WorkBuddy**, **CodeBuddy**, **Cursor / Grok Build**, **MiniMax Design**, **Claw** derivative shells, and **50** standard ACP CLIs (plus dynamic heuristic discovery)—in a single control plane.
-- **Cross-Session Dispatch & Receipts**: Delegate tasks across engines and workspaces (`agent_dispatch`), track progress, and collect structured results (`agent_result` / `agent_notify`) without switching windows.
-- **Global Quota & Readiness**: Observe engine availability, auth status, and live quota usage across connected engines at a glance.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-light.webp" />
+    <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Expose local power as Standard MCP" />
+  </picture>
+</p>
+<p align="center"><sub>`↖ Cloud AI` · `↙ Local Machine` · `↗ Multi-Agent Mesh` · `↘ Cross-User Peer Link`<br><strong>Expose local power as Standard MCP</strong> — Paste one encrypted /mcp URL to connect—guarded by directory allowlists and one-click key reset.</sub></p>
 
-### Remote Workbench
-A five-breakpoint adaptive web cockpit built for phone, tablet, and desktop browsers—accessible locally or over your encrypted tunnel (`/remote/chat`).
-- **Millisecond Session Search & Workspace**: Filter cross-engine sessions in milliseconds, browse project trees, and preview or edit files directly in the browser.
-- **Media Streaming & Online Terminal**: Adaptive WebP image preview, HTTP `206` range streaming for audio and video, and an interactive web terminal.
-- **One-Tap Mobile Access**: Scan the desktop QR code in `Workbench` to jump straight into Remote Workbench with session authentication ready.
+| Upstream AI Clients (`4 IN`) | Local System Capabilities (`6 OUT · 30 Tools`) |
+| :--- | :--- |
+| **Gemini Web / App** (`Cloud`) — Paste encrypted /mcp URL to drive local apps | **Instant File Search** (`search_files`) — Everything & Spotlight local index |
+| **ChatGPT Web / App** (`Cloud`) — Custom Connector · zero OAuth setup | **Files & Multi-Patch** (`apply_patch`) — Scoped edits inside allowlisted roots |
+| **Claude Desktop / Code** (`Local`) — Direct local or encrypted tunnel link | **Bridge Local Software** (`desktop_act`) — Let cloud AI drive local desktop apps hands-free |
+| **Cursor · Codex · Any MCP** (`Local`) — Local IDE & CLI via standard /mcp | **Guarded Local Shell** (`run_shell`) — Run local builds & scripts under your policy |
+| — | **Local Port Preview** (`expose_port`) — Preview localhost apps over encrypted tunnel |
+| — | **Local Agents & Skills** (`GUIDE.md`) — Relay to local AI sessions & GUIDE.md skills |
+
+<br>
+
+## Multi-Engine Orchestration & Remote Workbench
+
+### Unify 67+ Native AI Engines
+
+Reuse every local subscription inside one workbench. Zero relay, zero middleman tax.
+
+> **Antigravity** · **Claude Code** · **Codex** · **Gemini CLI** · **OpenCode** · **Pi** · **DSH** · **ZCode** · **WorkBuddy** · **CodeBuddy** · **Cursor** · **Windsurf** · **TRAE** · **Kiro** · **Copilot CLI** · **Kimi** · **Qwen Code** · **MiniMax Design** · **OpenClaw** + **50** ACP CLIs
+
+### 5-Breakpoint Adaptive Remote Workbench (`/remote/chat`)
+
+- **Cross-Session Dispatch & Receipts**: Delegate tasks across local engines (`agent_dispatch`), manage projects (`agent_project`), and collect structured receipts (`agent_result` / `agent_notify`).
+- **Millisecond Search & Workspace**: Filter sessions across **67+** engines instantly, browse project trees, and preview or edit files directly in `/remote/chat`.
+- **Media Streaming & Mobile QR**: Adaptive WebP image preview, HTTP `206` range audio/video streaming, interactive web terminal, and 1-scan mobile authentication.
 
 <br>
 
 ## Built-in Tools & Skills
 
-Auto-pruned per OS on connect, syncing `GUIDE.md` rules and local skills (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`); `localmcp-calendar` natively adapts to all 9 UI languages, while `localmcp-mesh` and default `GUIDE.md` hints adapt to `zh` / `en` / `ja` (with automatic fallback for other locales).
+Auto-pruned per OS on connect, syncing `GUIDE.md` rules and local skills (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`); `localmcp-calendar` natively supports all 9 UI languages, while `localmcp-mesh` and default `GUIDE.md` hints adapt to `zh` / `en` / `ja` with automatic fallback.
 
 <details>
-<summary><strong>View full tool &amp; skill list</strong></summary>
+<summary><strong>View all 30 built-in MCP tools & skill packs</strong></summary>
 
 <br>
 
 | Category | Tool / Skill | Description |
 | :--- | :--- | :--- |
-| Files & Search | `list_directory` | List files in authorized roots |
-| Files & Search | `read_file` | Read file contents |
-| Files & Search | `write_file` | Create or overwrite files |
-| Files & Search | `edit_file` | Replace targeted text snippets |
-| Files & Search | `apply_patch` | Apply multi-file patches |
-| Files & Search | `transfer_file` | Transfer files across endpoints |
-| Files & Search | `search_files` | Millisecond search via Windows Everything IPC / macOS Spotlight |
-| Shell & Tunnel | `computer_status` | Inspect host OS and runtime state |
-| Shell & Tunnel | `code_diagnostics` | Collect code diagnostics and errors |
-| Shell & Tunnel | `run_shell` / `run_powershell` / `run_command` | Run guarded shell commands |
-| Shell & Tunnel | `expose_port` | SSH-free local port & reverse sandbox preview over active tunnel |
-| Shell & Tunnel | `localmcp_info` | Metadata, call stats, issue report, live reload & silent upgrade |
-| Desktop Control | `desktop_inspect` | Read accessibility UI tree in background without stealing focus |
-| Desktop Control | `desktop_act` | Background click / type & pointer fallback |
-| Desktop Control | `take_screenshot` | Capture screen or window screenshot |
-| Desktop Control | `open_target` | Open local files, apps, or URLs |
-| Desktop Control | `run_applescript` | Native macOS AppleScript automation |
-| Multi-Agent | `agent_list` / `agent_project` / `agent_register` | Discover agents, create/register projects, and register sessions |
-| Multi-Agent | `agent_dispatch` / `agent_result` / `agent_notify` | Cross-session dispatch, preview links, results, and notifications |
-| Skill Packs | `localmcp-mesh` | Multi-agent collaboration skill pack |
-| Skill Packs | `localmcp-calendar` | Local calendar & reminders skill pack (Windows + macOS) |
+| Files & Search | `list_directory` | Browse files and subfolders inside an authorized directory (depth 1-3) |
+| Files & Search | `read_file` | Read local file contents by line range or byte offset safely |
+| Files & Search | `write_file` | Create, overwrite, or append UTF-8 text or Base64 file contents |
+| Files & Search | `edit_file` | Apply exact string replacement, batch edits, or line-range updates |
+| Files & Search | `apply_patch` | Apply a unified diff or structured patch directly to target files |
+| Files & Search | `transfer_file` | Stat, chunk-read/write, copy, move, delete, or download/upload via HTTP |
+| Files & Search | `search_files` | Instant indexed file search via Windows Everything or macOS Spotlight |
+| Shell & Tunnel | `computer_status` | Return host status, allowed roots, capabilities, GUIDE rules, and skills |
+| Shell & Tunnel | `code_diagnostics` | Run TypeScript (tsc), ESLint, and ruff diagnostics on workspace files |
+| Shell & Tunnel | `run_shell` / `run_powershell` / `run_command` | Execute a shell script inside authorized roots and return output |
+| Shell & Tunnel | `expose_port` | Expose a localhost port or reverse relay over the active tunnel without SSH |
+| Shell & Tunnel | `localmcp_info` | Inspect version, public workbench URL, call stats, updates, or live reload |
+| Desktop Control | `desktop_inspect` | Inspect desktop windows and accessibility UI trees in background without stealing focus |
+| Desktop Control | `desktop_act` | Execute background UI actions on a desktop app without stealing focus |
+| Desktop Control | `take_screenshot` | Capture the current desktop display as a PNG image |
+| Desktop Control | `open_target` | Open a URL, local file path, or application with the OS default handler |
+| Desktop Control | `run_applescript` | Execute AppleScript automation against native macOS applications |
+| Multi-Agent | `agent_list` / `agent_project` / `agent_register` | List or search local AI engines, projects, active sessions, and tasks · List, create, or register workspace projects for multi-agent workflows |
+| Multi-Agent | `agent_dispatch` / `agent_result` / `agent_notify` | Dispatch a task to a local agent or engine with a live workbench preview URL · Query status, report output, or cancel a dispatched agent task |
+| Skill Packs | `localmcp-mesh` | Universal local multi-agent collaboration skill pack |
+| Skill Packs | `localmcp-calendar` | Windows & macOS compatible: create events, set reminders, query upcoming schedules, and export RFC 5545 ICS |
 
 </details>
 
@@ -164,25 +182,25 @@ Auto-pruned per OS on connect, syncing `GUIDE.md` rules and local skills (`~/.ag
 
 ## Community
 
-- **X (Twitter)**: [@sses_alain](https://x.com/sses_alain) — Release updates, workflows, and direct feedback.
-- **GitHub Issues**: [github.com/ssesweb/local-mcp/issues](https://github.com/ssesweb/local-mcp/issues) — Bug reports and feature requests.
-- **LINUX DO**: [linux.do](https://linux.do) — A new ideal tech community for developers and AI builders.
+- **X (Twitter)**: [@sses_alain](https://x.com/sses_alain)
+- **GitHub Issues**: [github.com/ssesweb/local-mcp/issues](https://github.com/ssesweb/local-mcp/issues)
+- **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>WeChat Community Group (微信交流群) &amp; QQ Group (<code>801123215</code>) QR Codes</summary>
+<summary>WeChat Community Group & QQ Group (`801123215`) QR Codes</summary>
 <br>
 <table>
   <tr>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-group-qr.webp" width="156" alt="LocalMCP WeChat Community Group QR" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-group-qr.webp" width="156" alt="WeChat Group (LocalMCP)" /><br />
       <sub>WeChat Group (LocalMCP)</sub>
     </td>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/qq-group-qr.webp" width="156" alt="LocalMCP QQ Group QR (801123215)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/qq-group-qr.webp" width="156" alt="QQ Group (801123215)" /><br />
       <sub>QQ Group (801123215)</sub>
     </td>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-qr.webp" width="156" alt="Author WeChat QR (Quiet_Phoenix)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-qr.webp" width="156" alt="Author WeChat (Quiet_Phoenix)" /><br />
       <sub>Author WeChat (Quiet_Phoenix)</sub>
     </td>
   </tr>

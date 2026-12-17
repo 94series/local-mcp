@@ -44,8 +44,19 @@ if (existsSync(badgePath)) {
   writeFileSync(badgePath, nextSvg, "utf8");
 }
 
-// 3. Sync versioned installer links in README.md, docs/README_ZH.md, docs/README_JA.md
-for (const rel of ["README.md", "docs/README_ZH.md", "docs/README_JA.md"]) {
+// 3. Sync versioned installer links across all 9 localized READMEs
+const README_DOCS = [
+  "README.md",
+  "docs/README_ZH.md",
+  "docs/README_ZH_HANT.md",
+  "docs/README_JA.md",
+  "docs/README_ES.md",
+  "docs/README_KO.md",
+  "docs/README_FR.md",
+  "docs/README_DE.md",
+  "docs/README_PT.md",
+];
+for (const rel of README_DOCS) {
   const full = path.join(ROOT, rel);
   if (!existsSync(full)) continue;
   const prev = readFileSync(full, "utf8");

@@ -47,7 +47,18 @@ if (missingRegisteredTests.length > 0) {
   process.exit(1);
 }
 const ver = String(pkg.version || "").trim();
-for (const doc of ["README.md", "docs/README_ZH.md", "docs/README_JA.md"]) {
+const README_DOCS = [
+  "README.md",
+  "docs/README_ZH.md",
+  "docs/README_ZH_HANT.md",
+  "docs/README_JA.md",
+  "docs/README_ES.md",
+  "docs/README_KO.md",
+  "docs/README_FR.md",
+  "docs/README_DE.md",
+  "docs/README_PT.md",
+];
+for (const doc of README_DOCS) {
   if (!existsSync(doc)) continue;
   const text = readFileSync(doc, "utf8");
   for (const suffix of ["win-x64.msi", "win-x64-portable.zip", "mac-arm64.dmg"]) {

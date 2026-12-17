@@ -45,10 +45,10 @@
 
 - **`main` 分支职责**：承载源码、构建与测试脚本、纯文本核心文档，以及客户端离线运行所需的极小体积永久静态资源（`docs/badges/*.svg`、内置离线字体 `chakra-petch-*.woff2`、内置桌面端兜底二维码 `desktop/renderer-src/assets/{qq-group-qr,wechat-qr}.webp`），保持主线零冗余大体积媒体负担。
 - **独立孤儿分支 `assets`（`origin/assets`）四目录职责与单提交防膨胀规范**：
-  - `demos/`：三语 README 真实界面大屏演示动图（`step*-{zh,en,ja}.webp`）。
+  - `demos/`：README 真实界面大屏演示动图（`step*-{zh,en,ja}.webp`）。
   - `tutorials/`：桌面端快速上手弹窗按语言懒加载的真实界面交互动图（`{connect,domain,context}-{zh,en,ja}.webp` 与 `manifest.json`；9 语界面中 `zh-Hant` 映射 `zh`，其余非中日语种回退 `en`）。
   - `community/`：外部社群媒体（`wechat-group-qr.webp`、`wechat-group-meta.json`、`qq-group-qr.webp`、`wechat-qr.webp`）。
-  - `screenshots/`：三语 README 桌面端真实截图（`desktop-mac-standby.jpg`、`desktop-win-connected.jpg`）。
+  - `screenshots/`：README 深浅色硬件同框与实体光学交换机截图（`surfaces-{zh,en,ja}-{dark,light}.webp`、`mcp-switch-{dark,light}.webp` 及历史兼容桌面截图）。
   - **单提交无历史快照**：更新 `assets` 分支统一使用无父孤儿单提交快照（`git checkout --orphan` + `git push --force-with-lease origin assets`），完整保留 `demos/`、`tutorials/`、`community/`、`screenshots/` 当前最新文件且零历史废弃二进制堆积。
 - **引用、自动化录制与降级机制**：
   - 三语文档统一使用 `https://raw.githubusercontent.com/ssesweb/local-mcp/assets/<path>` 引用 `assets` 分支媒体资源。
@@ -61,7 +61,7 @@
 - `docs/DESIGN.md`：桌面端与 `/remote/chat` 远程工作台共享的 `ZENITH` / `ECLIPSE` 机能工业视觉规范、色彩令牌、模数栅格与设置分组准则。
 - `docs/GROUP_MESH_SPEC.md`：面向三端统一产品定位的群聊协同（Group Mesh）、锁主控语义仲裁、跨用户轻度协作与本地声明式触发器架构规格。
 - `docs/AGENT_SETUP.md`：面向外部 AI Agent 的本机一键静默安装、本地 MCP 回环接入与自定义 FRP 零表单 `desktop-settings.json` 原子热同步执行规范。
-- `README.md`（English 默认主文档）、`docs/README_ZH.md`（简体中文）、`docs/README_JA.md`（日本語）：三语结构对齐的用户下载、三步快速接入与社区联系文档。
+- `README.md`（English 默认主文档）与 `docs/README_{ZH,ZH_HANT,JA,ES,KO,FR,DE,PT}.md`：9 语结构对齐的用户下载、三步快速接入、对外 MCP 与多引擎能力及社区联系文档（媒体资源按 `zh-Hant -> zh`、其余非中日语种 `-> en` 对齐）。
 
 ## 2. 界面与文案实现准则
 
@@ -123,7 +123,7 @@
 - **多任务并行独占隔离**：并发运行的每个会话或子智能体独占一个 Worktree，派发任务时显式指定目标 Worktree 路径；同一时间同一 Worktree 仅由单个智能体写入，保持各自工作目录边界清晰与提交纯净。
 - **合并前强制全仓质量与设计门禁**：在合并回 `main` 之前，必须在当前 Worktree 内全量通过前端构建（`npm run desktop:ui`）、静态一致性门禁（`npm run check`）及自动化回归测试（`npm test`）：
   1. **桌面与远程工作台 UI 模数门禁**：核验大标题、单行小标题与按钮文案完整自解释（消除无意义正文、副标题与说明块）；核验颜色令牌、Lucide 图标、全端字号 `>= 13px`、几何圆角 `<= 3px`，以及桌面设置/关于右侧控件 `U = 64px` 整数倍模数（`32px` / `64px` / `128px` / `262px`、`px-4` 对齐）与网页工作台顶栏/面板按钮整数倍模数（`--btn-mod-w: 128px`、`--btn-icon-mod-w: 32px`、`--pane-resizer-w: 8px`、`--right-pane-default-w`、`ALIGNED_RIGHT_DEFAULT = 416`、`--edge-x`）。
-  2. **三语文档与路由一致性校验**：核验 `README.md`、`docs/README_ZH.md`、`docs/README_JA.md` 徽章（SkillHub、ClawHub）、命令行与工具能力（含 `localmcp_info` 与 `agent_project`）完整同步，统一使用 `/remote/chat` 与远程工作台称谓（保留 `src/ui` 与 `/api/ui` 技术标识）。
+  2. **多语文档与路由一致性校验**：核验 `README.md` 与 `docs/README_{ZH,ZH_HANT,JA,ES,KO,FR,DE,PT}.md` 9 语文档徽章（SkillHub、ClawHub）、命令行与工具能力（含 `localmcp_info` 与 `agent_project`）完整同步，统一使用 `/remote/chat` 与远程工作台称谓（保留 `src/ui` 与 `/api/ui` 技术标识）。
   3. **工具 Schema、描述与防呆门禁**：核验全仓工具顶层 `inputSchema` 及显式声明 `properties` 的 `object` 子节点均配置 `additionalProperties: false`；全部工具 `description` 长度 `<= 140` 字符、以 `.` 结尾且除句尾外不含英文句号；`win32`、`darwin`、`linux` 三平台 `descriptorsFor({ kind: "secret-key" })` 序列化体积严格控制在 `15800` 字节以内；关键文件系统写删操作启用同径自毁拦截、目录子树保护、根路径/用户主目录保护与动作参数互斥校验。
   4. **通用硬不变量与分域读文档哨兵软校验（`.githooks` 五域动态口令机制）**：`npm run check` 与 CI 专责守护永久成立的通用工程不变量（语法、PowerShell AST、`desktop/*.cjs` 打包完整性、工具 Schema 与大小限制、`>= 13px` / `<= 3px` UI 规范底线，以及五域 `[SOFT-CHECK]` 非阻断软提示），同时仓库通过 `.githooks/pre-commit`、`.githooks/commit-msg` 与 `.githooks/pre-push`（由 `package.json` 的 `prepare` 与 `npm run check` 自动幂等配置 `core.hooksPath` 及 POSIX 可执行权限）执行提交与推送治理——提交前按改动域映射至对应规范章节末尾并动态校验 `LOCALMCP_DOC_ACK`（跨多域以英文逗号分隔全部命中域口令），持续支持未来演进新路由与新功能命名。
   5. **推送前本地全量硬门禁（`.githooks/pre-push` 铁律）**：所有分支（含主仓库及全部 `local-mcp-wt-*` Worktree）推送至远端前须完整通过 `.githooks/pre-push` 全量校验（依次验证工作区洁净与前端/桌面构建产物及 `package-lock.json` 依赖一致性、`npm run check`、本地全量 `npm test` 100% 零失败通过）；全绿后按当前 `HEAD` 代码树 SHA 写入共享本地校验印章（`<git-common-dir>/.prepush-verified-<treeSha>`），确保相同代码树跨分支二次推送免重复耗时、任意单字节变更即自动失效重跑；所有开发与子代理全程保持 Git 钩子开启并遵循标准 `git push` 校验链路（始终保留推送门禁，不通过 `--no-verify` 跳过）。
