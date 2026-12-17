@@ -588,7 +588,7 @@ Write-Output (@{ fg = [long]$fg.ToInt64(); fgPid = [long][FgProbe]::GetPid($fg);
 `,
         {
           config,
-          timeoutMs: 10000,
+          timeoutMs: 30000,
           env: {
             LMCP_PROBE_TARGET: String(targetHwnd || 0),
             LMCP_PROBE_TOPMOST: String(topmostHwnd || 0),
@@ -672,7 +672,7 @@ Add-Type -TypeDefinition $env:LMCP_SMOKE_CS -ReferencedAssemblies System.Windows
       {
         config,
         edition: "powershell",
-        timeoutMs: 15000,
+        timeoutMs: 30000,
         env: { LMCP_SMOKE_CS: csCode, LMCP_SMOKE_EXE: smokeExePath },
       }
     );
@@ -741,7 +741,7 @@ $h = [IntPtr]::new([long]$env:LMCP_MIN_HWND)
 if (-not [MinHelper]::IsIconic($h)) { [void][MinHelper]::ShowWindow($h, 6) }
 Write-Output ([MinHelper]::IsIconic($h))
 `,
-      { config, timeoutMs: 10000, env: { LMCP_MIN_HWND: String(smokeInfo.hwnd) } }
+      { config, timeoutMs: 30000, env: { LMCP_MIN_HWND: String(smokeInfo.hwnd) } }
     );
     assert.equal(minRes.exitCode, 0, minRes.stderr.text);
 

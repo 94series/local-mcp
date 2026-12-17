@@ -1,7 +1,7 @@
 "use strict";
 
 const { EventEmitter } = require("node:events");
-const { spawn, execFile } = require("node:child_process");
+const { spawn, execFile, execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
@@ -3858,20 +3858,62 @@ class RuntimeManager extends EventEmitter {
       }
     } catch {}
 
-    const candidates =
+    // 1. Reuse the active Node.js >= 24 runtime directly when not running inside Electron
+    //    (honors actions/setup-node, nvm, fnm, volta, and explicit PATH toolchains).
+    const currentNodeMajor = Number.parseInt(String(process.versions?.node || "0").split(".")[0], 10) || 0;
+    if (!process.versions?.electron && currentNodeMajor >= 24 && process.execPath && fs.existsSync(process.execPath)) {
+      return process.execPath;
+    }
+
+    // 2. Scan PATH before hardcoded OS defaults so active Node >= 24 toolchains win over stale system Node 18/20/22.
+    const nodeExeName = process.platform === "win32" ? "node.exe" : "node";
+    const pathCandidates = String(process.env.PATH || "")
+      .split(path.delimiter)
+      .map((dir) => dir.trim())
+      .filter(Boolean)
+      .map((dir) => path.join(dir, nodeExeName));
+    const fallbackCandidates =
       process.platform === "win32"
         ? [
-            path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "node.exe"),
             process.env.NVM_SYMLINK ? path.join(process.env.NVM_SYMLINK, "node.exe") : "",
             process.env.FNM_MULTISHELL_PATH ? path.join(process.env.FNM_MULTISHELL_PATH, "node.exe") : "",
             process.env.VOLTA_HOME ? path.join(process.env.VOLTA_HOME, "bin", "node.exe") : "",
+            path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "node.exe"),
           ]
         : ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"];
 
-    for (const item of candidates) {
-      if (item && fs.existsSync(item)) return item;
+    const seen = new Set();
+    let firstExisting = "";
+    for (const rawItem of [...pathCandidates, ...fallbackCandidates]) {
+      const item = String(rawItem || "").trim();
+      if (!item) continue;
+      const key = process.platform === "win32" ? item.toLowerCase() : item;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        if (!fs.existsSync(item) || !fs.statSync(item).isFile()) continue;
+      } catch {
+        continue;
+      }
+      if (!firstExisting) firstExisting = item;
+      try {
+        const verOut = execFileSync(item, ["-p", "process.versions.node"], {
+          encoding: "utf8",
+          timeout: 2000,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        const major = Number.parseInt(verOut.split(".")[0], 10) || 0;
+        if (major >= 24) return item;
+      } catch {}
     }
-    return process.platform === "win32" ? "node.exe" : "node";
+
+    // Under Electron (which bundles Node 24+), returning "" when no external Node >= 24 exists
+    // ensures spawnBackend / ensureDesktopWorkbench fall back cleanly to ELECTRON_RUN_AS_NODE=1.
+    if (process.versions?.electron) {
+      return "";
+    }
+    return firstExisting || nodeExeName;
   }
 
   resolveSshBinary() {

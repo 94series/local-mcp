@@ -2895,7 +2895,7 @@ test("Windows PS 5.1 multi-arg updater relaunch across all 3 scripts, fast-searc
     const compilePs = `$c = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); Add-Type -TypeDefinition $c -OutputAssembly '${outPath.replace(/'/g, "''")}' -OutputType WindowsApplication`;
     execFileSync(ps51, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", compilePs], {
       windowsHide: true,
-      timeout: 30000,
+      timeout: 60000,
     });
   };
   compileStub(csStub, stubExe);

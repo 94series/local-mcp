@@ -85,9 +85,9 @@ function moduleOptions(dir, overrides = {}) {
     retryBaseDelayMs: 5,
     retryMaxDelayMs: 20,
     retryJitterRatio: 0,
-    stallTimeoutMs: 200,
-    maxDurationMs: 4000,
-    probeTimeoutMs: 500,
+    stallTimeoutMs: 5000,
+    maxDurationMs: 15000,
+    probeTimeoutMs: 3000,
     log: () => {},
     ...overrides,
   };

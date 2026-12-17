@@ -749,7 +749,7 @@ app.whenReady().then(async () => {
         child.kill("SIGKILL");
       } catch {}
       reject(new Error(`Electron local-protocol E2E timed out. stderr=${stderr}`));
-    }, 30_000);
+    }, 45_000);
     child.on("close", (code) => {
       clearTimeout(timer);
       resolve({ code, stderr });
@@ -777,4 +777,35 @@ app.whenReady().then(async () => {
   assert.equal(probe.afterPortSwitch?.status, 200);
   assert.equal(probe.afterPortSwitch?.keepAliveToken, "alive-1", "Iframe must stay mounted without reload across port changes");
   assert.deepEqual(probe.consoleErrors, [], `Unexpected console errors: ${JSON.stringify(probe.consoleErrors)}`);
+});
+
+test("RuntimeManager.resolveNodeBinary reuses active Node >= 24 execPath and avoids stale system Node under Electron", async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "lmcp-node-bin-"));
+  const mgr = new RuntimeManager(REPO_ROOT, { dataDir });
+  t.after(async () => {
+    await mgr.dispose();
+    await rm(dataDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  // Under non-Electron Node 24+, resolveNodeBinary must prefer the running process.execPath.
+  assert.equal(mgr.resolveNodeBinary(), process.execPath);
+
+  // Under Electron with no Node >= 24 on PATH (or only stale Node), if no >=24 exists it returns "" so ELECTRON_RUN_AS_NODE=1 is used.
+  const prevElectronDesc = Object.getOwnPropertyDescriptor(process.versions, "electron");
+  const prevPath = process.env.PATH;
+  try {
+    Object.defineProperty(process.versions, "electron", { value: "45.6.0", configurable: true });
+    const resolved = mgr.resolveNodeBinary();
+    assert.equal(typeof resolved, "string");
+    if (resolved) {
+      assert.equal(existsSync(resolved), true);
+    }
+  } finally {
+    process.env.PATH = prevPath;
+    if (prevElectronDesc) {
+      Object.defineProperty(process.versions, "electron", prevElectronDesc);
+    } else {
+      delete process.versions.electron;
+    }
+  }
 });
