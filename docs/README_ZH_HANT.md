@@ -69,17 +69,17 @@
     <td width="33.3%" valign="top">
       <strong>01 · 啟動並複製位址</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh.webp" width="100%" alt="01 · 啟動並複製位址" /><br>
-      <sub>點擊中央圓環建立加密通道，一鍵複製預設遮罩保護的 `/mcp` 連線位址（手機端可掃碼直連）。</sub>
+      <sub>點擊中央圓環建立加密通道，一鍵複製預設遮罩保護的 <code>/mcp</code> 連線位址（手機端可掃碼直連）。</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · 接入雲端 AI</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-zh.webp" width="100%" alt="02 · 接入雲端 AI" /><br>
-      <sub>於 Gemini 網頁版（`自訂`）或 ChatGPT（`新增自訂 MCP`）貼上位址即可完成綁定。</sub>
+      <sub>於 Gemini 網頁版（<code>自訂</code>）或 ChatGPT（<code>新增自訂 MCP</code>）貼上位址即可完成綁定。</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>03 · 對話中即時操控</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-zh.webp" width="100%" alt="03 · 對話中即時操控" /><br>
-      <sub>在對話框輸入 `@LocalMCP` 即可讀取本機狀態、毫秒搜檔、改程式碼或執行指令。</sub>
+      <sub>在對話框輸入 <code>@LocalMCP</code> 即可讀取本機狀態、毫秒搜檔、改程式碼或執行指令。</sub>
     </td>
   </tr>
 </table>
@@ -114,7 +114,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="把本機能力封裝為 標準對外 MCP" />
   </picture>
 </p>
-<p align="center"><sub>`↖ 雲端 AI` · `↙ 本機工作站` · `↗ 多代理協同` · `↘ 跨用戶互聯`<br><strong>把本機能力封裝為 標準對外 MCP</strong> — 複製一條加密 /mcp 位址即可接入，全程受目錄白名單與金鑰一鍵作廢保護。</sub></p>
+<p align="center"><sub><code>↖ 雲端 AI</code> · <code>↙ 本機工作站</code> · <code>↗ 多代理協同</code> · <code>↘ 跨用戶互聯</code><br><strong>把本機能力封裝為 標準對外 MCP</strong> — 複製一條加密 /mcp 位址即可接入，全程受目錄白名單與金鑰一鍵作廢保護。</sub></p>
 
 | 上游接入用戶端（`4 IN`） | 本機系統級能力（`6 OUT · 30 項工具`） |
 | :--- | :--- |
@@ -187,7 +187,7 @@
 - **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>微信交流群 · QQ 交流群（`801123215`）· 作者微信 QR Code</summary>
+<summary>微信交流群 · QQ 交流群（<code>801123215</code>）· 作者微信 QR Code</summary>
 <br>
 <table>
   <tr>

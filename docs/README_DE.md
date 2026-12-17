@@ -69,17 +69,17 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <td width="33.3%" valign="top">
       <strong>01 · Starten & URL Kopieren</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Starten & URL Kopieren" /><br>
-      <sub>Klicke auf den zentralen Ring und kopiere die maskierte `/mcp`-URL (oder scanne den QR-Code am Handy).</sub>
+      <sub>Klicke auf den zentralen Ring und kopiere die maskierte <code>/mcp</code>-URL (oder scanne den QR-Code am Handy).</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Cloud-KI Verbinden</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Cloud-KI Verbinden" /><br>
-      <sub>Füge die verschlüsselte `/mcp`-URL in Gemini Web (`Anpassen`) oder ChatGPT (`Custom MCP`) ein.</sub>
+      <sub>Füge die verschlüsselte <code>/mcp</code>-URL in Gemini Web (<code>Anpassen</code>) oder ChatGPT (<code>Custom MCP</code>) ein.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>03 · @LocalMCP Live Nutzen</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · @LocalMCP Live Nutzen" /><br>
-      <sub>Tippe `@LocalMCP` im Chat, um Status zu prüfen, Dateien zu suchen oder Befehle auszuführen.</sub>
+      <sub>Tippe <code>@LocalMCP</code> im Chat, um Status zu prüfen, Dateien zu suchen oder Befehle auszuführen.</sub>
     </td>
   </tr>
 </table>
@@ -114,7 +114,7 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Lokale Power als Standard-MCP" />
   </picture>
 </p>
-<p align="center"><sub>`↖ Cloud-KI` · `↙ Lokale Workstation` · `↗ Multi-Agent-Mesh` · `↘ Nutzerübergreifender Link`<br><strong>Lokale Power als Standard-MCP</strong> — Eine verschlüsselte /mcp-URL einfügen genügt — geschützt durch Ordner-Whitelist und Sofort-Key-Reset.</sub></p>
+<p align="center"><sub><code>↖ Cloud-KI</code> · <code>↙ Lokale Workstation</code> · <code>↗ Multi-Agent-Mesh</code> · <code>↘ Nutzerübergreifender Link</code><br><strong>Lokale Power als Standard-MCP</strong> — Eine verschlüsselte /mcp-URL einfügen genügt — geschützt durch Ordner-Whitelist und Sofort-Key-Reset.</sub></p>
 
 | Uplink-KI-Clients (`4 IN`) | Lokale Systemfunktionen (`6 OUT · 30 Tools`) |
 | :--- | :--- |
@@ -187,7 +187,7 @@ Passt die bereitgestellten Tools je nach Betriebssystem automatisch an und synch
 - **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>QR-Codes für WeChat-Community & QQ-Gruppe (`801123215`)</summary>
+<summary>QR-Codes für WeChat-Community & QQ-Gruppe (<code>801123215</code>)</summary>
 <br>
 <table>
   <tr>

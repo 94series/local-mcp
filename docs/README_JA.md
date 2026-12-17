@@ -69,17 +69,17 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
     <td width="33.3%" valign="top">
       <strong>01 · 起動して URL をコピー</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ja.webp" width="100%" alt="01 · 起動して URL をコピー" /><br>
-      <sub>中央リングをクリックして暗号化トンネルを確立し、マスク保護された `/mcp` URL をコピーします。</sub>
+      <sub>中央リングをクリックして暗号化トンネルを確立し、マスク保護された <code>/mcp</code> URL をコピーします。</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · クラウド AI に連携</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-ja.webp" width="100%" alt="02 · クラウド AI に連携" /><br>
-      <sub>Gemini Web（`カスタマイズ`）または ChatGPT（`カスタム MCP`）に URL を貼り付けて連携します。</sub>
+      <sub>Gemini Web（<code>カスタマイズ</code>）または ChatGPT（<code>カスタム MCP</code>）に URL を貼り付けて連携します。</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>03 · チャットから即時操作</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-ja.webp" width="100%" alt="03 · チャットから即時操作" /><br>
-      <sub>チャット欄で `@LocalMCP` を呼び出し、状態確認・高速ファイル検索・コマンド実行を行います。</sub>
+      <sub>チャット欄で <code>@LocalMCP</code> を呼び出し、状態確認・高速ファイル検索・コマンド実行を行います。</sub>
     </td>
   </tr>
 </table>
@@ -114,7 +114,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="ローカル機能をそのまま 標準外部 MCP へ" />
   </picture>
 </p>
-<p align="center"><sub>`↖ クラウド AI` · `↙ ローカル端末` · `↗ マルチエージェント協調` · `↘ ユーザー間相互接続`<br><strong>ローカル機能をそのまま 標準外部 MCP へ</strong> — 暗号化 /mcp URL を 1 つ貼るだけで接続。許可フォルダ制限と鍵の即時無効化に対応。</sub></p>
+<p align="center"><sub><code>↖ クラウド AI</code> · <code>↙ ローカル端末</code> · <code>↗ マルチエージェント協調</code> · <code>↘ ユーザー間相互接続</code><br><strong>ローカル機能をそのまま 標準外部 MCP へ</strong> — 暗号化 /mcp URL を 1 つ貼るだけで接続。許可フォルダ制限と鍵の即時無効化に対応。</sub></p>
 
 | 上り接続 AI クライアント（`4 IN`） | ローカルシステム機能（`6 OUT · 30 ツール`） |
 | :--- | :--- |
@@ -187,7 +187,7 @@ OS に応じて必要なツールのみを自動公開し、`GUIDE.md` ルール
 - **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>WeChat グループ · QQ グループ（`801123215`）· 開発者 WeChat QR コード</summary>
+<summary>WeChat グループ · QQ グループ（<code>801123215</code>）· 開発者 WeChat QR コード</summary>
 <br>
 <table>
   <tr>

@@ -69,17 +69,17 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <td width="33.3%" valign="top">
       <strong>01 · Start & Copy URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Start & Copy URL" /><br>
-      <sub>Click the central ring, then copy the masked `/mcp` connector URL (or scan QR for mobile).</sub>
+      <sub>Click the central ring, then copy the masked <code>/mcp</code> connector URL (or scan QR for mobile).</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Connect Cloud AI</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Connect Cloud AI" /><br>
-      <sub>Paste the encrypted `/mcp` URL into Gemini Web (`Customize`) or ChatGPT (`Custom MCP`).</sub>
+      <sub>Paste the encrypted <code>/mcp</code> URL into Gemini Web (<code>Customize</code>) or ChatGPT (<code>Custom MCP</code>).</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>03 · Invoke @LocalMCP Live</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Invoke @LocalMCP Live" /><br>
-      <sub>Type `@LocalMCP` in chat to inspect status, search files, or run commands.</sub>
+      <sub>Type <code>@LocalMCP</code> in chat to inspect status, search files, or run commands.</sub>
     </td>
   </tr>
 </table>
@@ -114,7 +114,7 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Expose local power as Standard MCP" />
   </picture>
 </p>
-<p align="center"><sub>`↖ Cloud AI` · `↙ Local Machine` · `↗ Multi-Agent Mesh` · `↘ Cross-User Peer Link`<br><strong>Expose local power as Standard MCP</strong> — Paste one encrypted /mcp URL to connect—guarded by directory allowlists and one-click key reset.</sub></p>
+<p align="center"><sub><code>↖ Cloud AI</code> · <code>↙ Local Machine</code> · <code>↗ Multi-Agent Mesh</code> · <code>↘ Cross-User Peer Link</code><br><strong>Expose local power as Standard MCP</strong> — Paste one encrypted /mcp URL to connect—guarded by directory allowlists and one-click key reset.</sub></p>
 
 | Upstream AI Clients (`4 IN`) | Local System Capabilities (`6 OUT · 30 Tools`) |
 | :--- | :--- |
@@ -187,7 +187,7 @@ Auto-pruned per OS on connect, syncing `GUIDE.md` rules and local skills (`~/.ag
 - **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>WeChat Community Group & QQ Group (`801123215`) QR Codes</summary>
+<summary>WeChat Community Group & QQ Group (<code>801123215</code>) QR Codes</summary>
 <br>
 <table>
   <tr>

@@ -69,17 +69,17 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
     <td width="33.3%" valign="top">
       <strong>01 · 시작 및 URL 복사</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · 시작 및 URL 복사" /><br>
-      <sub>중앙 링을 클릭해 암호화 터널을 열고 마스킹된 `/mcp` 연결 URL을 복사합니다.</sub>
+      <sub>중앙 링을 클릭해 암호화 터널을 열고 마스킹된 <code>/mcp</code> 연결 URL을 복사합니다.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · 클라우드 AI 연결</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · 클라우드 AI 연결" /><br>
-      <sub>Gemini 웹(`맞춤설정`) 또는 ChatGPT(`커스텀 MCP`)에 암호화된 URL을 붙여넣습니다.</sub>
+      <sub>Gemini 웹(<code>맞춤설정</code>) 또는 ChatGPT(<code>커스텀 MCP</code>)에 암호화된 URL을 붙여넣습니다.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>03 · 채팅에서 @LocalMCP 호출</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · 채팅에서 @LocalMCP 호출" /><br>
-      <sub>채팅창에 `@LocalMCP`를 입력해 상태 조회, 초고속 파일 검색, 명령 실행을 수행합니다.</sub>
+      <sub>채팅창에 <code>@LocalMCP</code>를 입력해 상태 조회, 초고속 파일 검색, 명령 실행을 수행합니다.</sub>
     </td>
   </tr>
 </table>
@@ -114,7 +114,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="로컬 시스템 기능을 그대로 표준 외부 MCP로" />
   </picture>
 </p>
-<p align="center"><sub>`↖ 클라우드 AI` · `↙ 로컬 워크스테이션` · `↗ 멀티 에이전트 협업` · `↘ 사용자 간 상호 연결`<br><strong>로컬 시스템 기능을 그대로 표준 외부 MCP로</strong> — 암호화된 /mcp URL 하나로 즉시 연결. 허용 폴더 목록과 원클릭 키 폐기로 안전하게 보호합니다.</sub></p>
+<p align="center"><sub><code>↖ 클라우드 AI</code> · <code>↙ 로컬 워크스테이션</code> · <code>↗ 멀티 에이전트 협업</code> · <code>↘ 사용자 간 상호 연결</code><br><strong>로컬 시스템 기능을 그대로 표준 외부 MCP로</strong> — 암호화된 /mcp URL 하나로 즉시 연결. 허용 폴더 목록과 원클릭 키 폐기로 안전하게 보호합니다.</sub></p>
 
 | 업링크 AI 클라이언트 (`4 IN`) | 로컬 시스템 기능 (`6 OUT · 30개 도구`) |
 | :--- | :--- |
@@ -187,7 +187,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
 - **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>WeChat 커뮤니티 그룹 및 QQ 그룹 (`801123215`) QR 코드</summary>
+<summary>WeChat 커뮤니티 그룹 및 QQ 그룹 (<code>801123215</code>) QR 코드</summary>
 <br>
 <table>
   <tr>

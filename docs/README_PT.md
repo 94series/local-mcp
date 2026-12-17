@@ -69,17 +69,17 @@ Leia https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <td width="33.3%" valign="top">
       <strong>01 · Iniciar e Copiar URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Iniciar e Copiar URL" /><br>
-      <sub>Clique no anel central e copie a URL `/mcp` mascarada (ou escaneie o QR no celular).</sub>
+      <sub>Clique no anel central e copie a URL <code>/mcp</code> mascarada (ou escaneie o QR no celular).</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Conectar IA na Nuvem</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Conectar IA na Nuvem" /><br>
-      <sub>Cole a URL criptografada `/mcp` no Gemini Web (`Personalizar`) ou ChatGPT (`Custom MCP`).</sub>
+      <sub>Cole a URL criptografada <code>/mcp</code> no Gemini Web (<code>Personalizar</code>) ou ChatGPT (<code>Custom MCP</code>).</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>03 · Usar @LocalMCP ao Vivo</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Usar @LocalMCP ao Vivo" /><br>
-      <sub>Digite `@LocalMCP` no chat para ver status, buscar arquivos ou executar comandos.</sub>
+      <sub>Digite <code>@LocalMCP</code> no chat para ver status, buscar arquivos ou executar comandos.</sub>
     </td>
   </tr>
 </table>
@@ -114,7 +114,7 @@ Leia https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Exponha seu computador como MCP Padrão" />
   </picture>
 </p>
-<p align="center"><sub>`↖ IA na Nuvem` · `↙ Estação Local` · `↗ Malha Multi-Agente` · `↘ Conexão entre Usuários`<br><strong>Exponha seu computador como MCP Padrão</strong> — Cole uma URL criptografada /mcp para conectar, protegida por pastas permitidas e revogação em 1 clique.</sub></p>
+<p align="center"><sub><code>↖ IA na Nuvem</code> · <code>↙ Estação Local</code> · <code>↗ Malha Multi-Agente</code> · <code>↘ Conexão entre Usuários</code><br><strong>Exponha seu computador como MCP Padrão</strong> — Cole uma URL criptografada /mcp para conectar, protegida por pastas permitidas e revogação em 1 clique.</sub></p>
 
 | Clientes IA de Entrada (`4 IN`) | Capacidades Locais (`6 OUT · 30 Ferramentas`) |
 | :--- | :--- |
@@ -187,7 +187,7 @@ Ajustado automaticamente por sistema operacional ao conectar, sincronizando regr
 - **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>QR Codes do Grupo WeChat e Grupo QQ (`801123215`)</summary>
+<summary>QR Codes do Grupo WeChat e Grupo QQ (<code>801123215</code>)</summary>
 <br>
 <table>
   <tr>

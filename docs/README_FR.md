@@ -69,17 +69,17 @@ Lis https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md
     <td width="33.3%" valign="top">
       <strong>01 · Démarrer & Copier l'URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Démarrer & Copier l'URL" /><br>
-      <sub>Cliquez sur l'anneau central puis copiez l'URL `/mcp` masquée (ou scannez le QR sur mobile).</sub>
+      <sub>Cliquez sur l'anneau central puis copiez l'URL <code>/mcp</code> masquée (ou scannez le QR sur mobile).</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Connecter l'IA Cloud</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Connecter l'IA Cloud" /><br>
-      <sub>Collez l'URL chiffrée `/mcp` dans Gemini Web (`Personnaliser`) ou ChatGPT (`Custom MCP`).</sub>
+      <sub>Collez l'URL chiffrée <code>/mcp</code> dans Gemini Web (<code>Personnaliser</code>) ou ChatGPT (<code>Custom MCP</code>).</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>03 · Appeler @LocalMCP en Direct</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Appeler @LocalMCP en Direct" /><br>
-      <sub>Tapez `@LocalMCP` dans le chat pour lire l'état, chercher des fichiers ou lancer des commandes.</sub>
+      <sub>Tapez <code>@LocalMCP</code> dans le chat pour lire l'état, chercher des fichiers ou lancer des commandes.</sub>
     </td>
   </tr>
 </table>
@@ -114,7 +114,7 @@ Lis https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Exposez votre poste en MCP Standard" />
   </picture>
 </p>
-<p align="center"><sub>`↖ IA Cloud` · `↙ Poste Local` · `↗ Maillage Multi-Agents` · `↘ Interconnexion Pairs`<br><strong>Exposez votre poste en MCP Standard</strong> — Collez une URL chiffrée /mcp pour connecter, protégée par dossiers autorisés et révocation en un clic.</sub></p>
+<p align="center"><sub><code>↖ IA Cloud</code> · <code>↙ Poste Local</code> · <code>↗ Maillage Multi-Agents</code> · <code>↘ Interconnexion Pairs</code><br><strong>Exposez votre poste en MCP Standard</strong> — Collez une URL chiffrée /mcp pour connecter, protégée par dossiers autorisés et révocation en un clic.</sub></p>
 
 | Clients IA Entrants (`4 IN`) | Capacités Système Locales (`6 OUT · 30 Outils`) |
 | :--- | :--- |
@@ -187,7 +187,7 @@ Adapté automatiquement selon l'OS à la connexion, avec synchronisation de `GUI
 - **LINUX DO**: [linux.do](https://linux.do)
 
 <details>
-<summary>Codes QR du Groupe WeChat et du Groupe QQ (`801123215`)</summary>
+<summary>Codes QR du Groupe WeChat et du Groupe QQ (<code>801123215</code>)</summary>
 <br>
 <table>
   <tr>
