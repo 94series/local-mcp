@@ -33,6 +33,48 @@ export function resolveCliDesktopCapabilities({ platform = process.platform, mod
     ALLOW_OPEN: enabled,
   };
 }
+export function buildCliRuntimeEnv({
+  mode = "read",
+  root = process.cwd(),
+  runtimeDir = home,
+  instanceId = "cli",
+  port = 8787,
+  connectionMode = "local",
+  tunnelMode = "",
+  publicMcpUrl = "",
+  secretKey = "",
+  cliManaged = "1",
+  uiLanguage = "",
+  platform = process.platform,
+  baseEnv = process.env,
+} = {}) {
+  const key = secretKey || randomUUID();
+  const full = mode === "full" ? "1" : "0";
+  const desktopCaps = resolveCliDesktopCapabilities({ platform, mode, env: baseEnv });
+  const envPatch = {
+    PORT: String(port),
+    CONNECTION_MODE: connectionMode,
+    MCP_PATH: "/mcp",
+    PUBLIC_MCP_URL: publicMcpUrl,
+    ...(tunnelMode ? { TUNNEL_MODE: tunnelMode } : {}),
+    DOTENV_CONFIG_PATH: path.join(runtimeDir, "unused-" + key),
+    SECRET_KEY: key,
+    LOCAL_CONTROL_ROOTS: root,
+    LOCALMCP_INSTANCE_ID: instanceId,
+    LOCAL_MCP_CLI_MANAGED: cliManaged,
+    LOCALMCP_RUNTIME_DIR: runtimeDir,
+    ALLOW_WRITES: mode === "read" ? "0" : "1",
+    ALLOW_SHELL: full,
+    ALLOW_UNSAFE_SHELL: full,
+    ALLOW_AGENTS: full,
+    ALLOW_APPLESCRIPT: "0",
+    ...desktopCaps,
+  };
+  if (uiLanguage) {
+    envPatch.UI_LANGUAGE = uiLanguage;
+  }
+  return { ...baseEnv, ...envPatch };
+}
 export function resolveCliHome(profile = "") {
   const slug = sanitizeProfileSlug(profile);
   return slug ? path.join(home, "profiles", slug) : home;
@@ -212,14 +254,22 @@ async function runServer(config, profileHome = home, instanceId = "cli", t = (en
 
   let isLocal = config.tunnel === "local";
   const key = config.secretKey || randomUUID();
-  const full = config.mode === "full" ? "1" : "0";
-  const desktopCaps = resolveCliDesktopCapabilities({ platform: process.platform, mode: config.mode, env: process.env });
-  Object.assign(process.env, { PORT: String(boundPort), CONNECTION_MODE: isLocal ? "local" : "tunnel", MCP_PATH: "/mcp",
-    PUBLIC_MCP_URL: "", DOTENV_CONFIG_PATH: file("unused-" + key, profileHome), SECRET_KEY: key, LOCAL_CONTROL_ROOTS: config.root,
-    LOCALMCP_INSTANCE_ID: instanceId, LOCAL_MCP_CLI_MANAGED: "1",
-    ALLOW_WRITES: config.mode === "read" ? "0" : "1", ALLOW_SHELL: full, ALLOW_UNSAFE_SHELL: full,
-    ALLOW_AGENTS: full, ALLOW_APPLESCRIPT: "0", ...desktopCaps });
-  process.env.LOCALMCP_RUNTIME_DIR = profileHome;
+  Object.assign(
+    process.env,
+    buildCliRuntimeEnv({
+      mode: config.mode,
+      root: config.root,
+      runtimeDir: profileHome,
+      instanceId,
+      port: boundPort,
+      connectionMode: isLocal ? "local" : "tunnel",
+      publicMcpUrl: "",
+      secretKey: key,
+      cliManaged: "1",
+      platform: process.platform,
+      baseEnv: process.env,
+    })
+  );
   process.chdir(config.root);
   const { httpServer, config: serverConfig } = await import("../server.js");
 

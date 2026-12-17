@@ -11,11 +11,16 @@ import { service } from "../src/cli/service.js";
 try {
   const opts = options(process.argv.slice(2));
   const profile = opts.overrides?.profile || "";
-  if (process.send) redirectDaemonLog(path.join(resolveCliHome(profile), "cli.log"));
+  if (process.send && opts.command !== "stdio") redirectDaemonLog(path.join(resolveCliHome(profile), "cli.log"));
   const t = translate(opts.lang);
   if (opts.help) console.log(helpText(t));
   else if (opts.version) console.log(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
-  else if (opts.command.startsWith("mesh ")) {
+  else if (opts.command === "stdio") {
+    const { installStdioOutputGuard } = await import("../src/cli/stdio-guard.js");
+    installStdioOutputGuard();
+    const { startStdio } = await import("../src/cli/stdio.js");
+    await startStdio(opts, opts.lang, t);
+  } else if (opts.command.startsWith("mesh ")) {
     if (opts.command === "mesh install") installMesh();
     else uninstallMesh();
     console.log(t("Done", "已完成", "完了"));

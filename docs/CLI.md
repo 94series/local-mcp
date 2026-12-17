@@ -41,6 +41,13 @@ localmcp --read-only --root . --daemon
 localmcp --foreground
 ```
 
+- **Stdio MCP mode** (direct MCP JSON-RPC 2.0 over stdin/stdout; zero port, zero tunnel, and never conflicts with a running HTTP daemon; inspired by community Go port [x500x/local-mcp-go](https://github.com/ssesweb/local-mcp/issues/32)):
+
+```bash
+localmcp stdio --read-only --root .
+localmcp stdio --full-control --root . --profile work --lang en
+```
+
 ## 3. Instance Management
 
 | Command | Description |

@@ -41,6 +41,13 @@ localmcp --read-only --root . --daemon
 localmcp --foreground
 ```
 
+- **Stdio 標準入出力モード**（stdin/stdout で直接 MCP JSON-RPC 2.0 を通信。ポート・トンネル不要で、稼働中のバックグラウンド HTTP Daemon と競合しません。コミュニティの Go 派生実装 [x500x/local-mcp-go](https://github.com/ssesweb/local-mcp/issues/32) を参考にしています）：
+
+```bash
+localmcp stdio --read-only --root .
+localmcp stdio --full-control --root . --profile work --lang ja
+```
+
 ## 3. 日常管理コマンド
 
 | コマンド | 説明 |

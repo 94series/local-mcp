@@ -14,7 +14,15 @@ test("options, locale precedence and explicit overrides", () => {
   assert.equal(options(["--lang", "en"], { LANG: "zh_TW" }).lang, "en");
   assert.deepEqual(options(["--port", "4321", "--full-control", "--foreground"]).overrides,
     { port: 4321, mode: "full", daemon: false });
+  assert.equal(options(["stdio", "--full-control", "--root", ".", "--profile", "Work_1", "--lang", "zh-Hant"]).command, "stdio");
+  assert.equal(options(["stdio", "--full-control", "--lang", "zh-Hant"]).uiLanguage, "zh-Hant");
+  assert.equal(options(["stdio"]).interactive, false);
   assert.throws(() => options(["--read-only", "--full-control"]));
+  assert.throws(() => options(["stdio", "--daemon"]));
+  assert.throws(() => options(["stdio", "--tunnel", "local"]));
+  assert.throws(() => options(["stdio", "--port", "8787"]));
+  assert.throws(() => options(["stdio", "--local-only"]));
+  assert.throws(() => options(["stdio", "--resume"]));
   assert.throws(() => options(["--port", "65536"]));
 });
 
@@ -79,6 +87,7 @@ test("npm tarball allowlist and manifest", t => {
   assert.equal(pkg.name, "localmcp-cli");
   assert.deepEqual(pkg.bin, { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" });
   assert.ok(paths.includes("src/server.js") && paths.includes("bin/cli.js"));
+  assert.ok(paths.includes("src/cli/stdio.js") && paths.includes("src/cli/stdio-guard.js"));
 });
 test("help and version aliases work in both locales", () => {
   const cli = (...args) => execFileSync(process.execPath, ["bin/cli.js", ...args], { encoding: "utf8" });
@@ -89,6 +98,9 @@ test("help and version aliases work in both locales", () => {
     assert.match(zh, /用法:/);
     assert.match(en, /Usage:/);
     assert.match(ja, /使い方:/);
+    assert.match(zh, /stdio/);
+    assert.match(en, /stdio/);
+    assert.match(ja, /stdio/);
     assert.match(zh, /Quiet_Phoenix/);
     assert.match(zh, /801123215/);
     assert.match(en, /tongfeng5861#foxmail\.com/);

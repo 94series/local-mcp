@@ -25,14 +25,23 @@ const strings = [
   "ts-hostname",
 ];
 export const translate = lang => (en, zh, ja = en) => (lang === "zh" || lang === "zh-Hant") ? zh : lang === "ja" ? ja : en;
-function normalizeCliLang(raw) {
+function normalizeUiLocaleOption(raw) {
   const s = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
   if (!s) return "";
-  if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.startsWith("zh-hant")) return "zh";
+  if (s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s.startsWith("zh-hant")) return "zh-Hant";
   if (/^zh(?:[-@]|$)/.test(s)) return "zh";
   if (/^ja(?:[-@]|$)/.test(s)) return "ja";
-  if (/^(?:en|es|ko|fr|de|pt)(?:[-@]|$)/.test(s)) return "en";
+  for (const loc of ["en", "es", "ko", "fr", "de", "pt"]) {
+    if (new RegExp(`^${loc}(?:[-@]|$)`).test(s)) return loc;
+  }
   return "";
+}
+function normalizeCliLang(raw) {
+  const ui = normalizeUiLocaleOption(raw);
+  if (!ui) return "";
+  if (ui === "zh" || ui === "zh-Hant") return "zh";
+  if (ui === "ja") return "ja";
+  return "en";
 }
 function detectLang(locale) {
   return normalizeCliLang(locale) || "en";
@@ -45,6 +54,7 @@ export function options(args, env = process.env) {
   const { values, positionals } = parseArgs({ args, options: schema, allowPositionals: true });
   const explicitLang = values.lang !== undefined ? normalizeCliLang(values.lang) : null;
   if (values.lang !== undefined && !explicitLang) throw Error("--lang zh|zh-Hant|en|ja|es|ko|fr|de|pt");
+  const uiLanguage = values.lang !== undefined ? normalizeUiLocaleOption(values.lang) : "";
   const lang = explicitLang ?? detectLang(env.LC_ALL || env.LANG || "");
   const t = translate(lang);
   if (values.daemon && values.foreground || values["read-only"] && values["full-control"])
@@ -52,8 +62,27 @@ export function options(args, env = process.env) {
   if (values.tunnel !== undefined && !TUNNEL_PROVIDERS.includes(values.tunnel))
     throw Error(t("Supported tunnels: ", "支持的通道: ", "対応トンネル: ") + TUNNEL_PROVIDERS.join("|"));
   const command = positionals.join(" ") || "start";
-  if (!["start", "status", "url", "ui", "stop", "mesh install", "mesh uninstall", "service install", "service uninstall"].includes(command))
+  if (!["start", "stdio", "status", "url", "ui", "stop", "mesh install", "mesh uninstall", "service install", "service uninstall"].includes(command))
     throw Error(t("Unknown command", "未知命令", "不明なコマンド"));
+  if (
+    command === "stdio" &&
+    (values.daemon ||
+      values.foreground ||
+      values.resume ||
+      values["local-only"] ||
+      values.port !== undefined ||
+      values.tunnel !== undefined ||
+      values["cf-token"] !== undefined ||
+      values["cf-hostname"] !== undefined ||
+      values["frp-server"] !== undefined ||
+      values["frp-port"] !== undefined ||
+      values["frp-token"] !== undefined ||
+      values["frp-domain"] !== undefined ||
+      values["ts-authkey"] !== undefined ||
+      values["ts-hostname"] !== undefined)
+  ) {
+    throw Error(t("Conflicting options", "参数冲突", "オプションが競合しています"));
+  }
   const overrides = {};
   if (values["local-only"]) overrides.tunnel = "local";
   if (values.tunnel) overrides.tunnel = values.tunnel;
@@ -81,7 +110,7 @@ export function options(args, env = process.env) {
     const profileSlug = sanitizeProfileSlug(rawProfile);
     if (profileSlug) overrides.profile = profileSlug;
   }
-  return { command, lang, overrides, resume: values.resume, help: values.help, version: values.version,
+  return { command, lang, uiLanguage, overrides, resume: values.resume, help: values.help, version: values.version,
     interactive: !positionals.length && Object.keys(values).every(key => key === "lang" || key === "profile" || key === "instance") };
 }
 
@@ -91,6 +120,7 @@ export function helpText(t) {
     t("Usage: localmcp [command] [options]", "用法: localmcp [命令] [参数]", "使い方: localmcp [コマンド] [オプション]"),
     "",
     "  start                       " + t("Start MCP", "启动 MCP", "MCP を起動"),
+    "  stdio                       " + t("Run MCP over stdin/stdout (no port or tunnel)", "通过标准输入输出运行 MCP（零端口零隧道）", "標準入出力で MCP を起動（ポート・トンネル不要）"),
     "  status | url | ui | stop    " + t("Show status, URL, Web UI QR, or stop", "查看状态、地址、遥控二维码或停止", "状態・URL・Web UI QR 表示または停止"),
     "  mesh install | mesh uninstall",
     "  service install | service uninstall",

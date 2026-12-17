@@ -41,6 +41,13 @@ localmcp --read-only --root . --daemon
 localmcp --foreground
 ```
 
+- **Stdio 本地标准输入输出模式**（直接通过 stdin/stdout 承载 MCP JSON-RPC 2.0，零端口、零隧道且不抢占后台 HTTP Daemon；灵感借鉴社区 Go 衍生实现 [x500x/local-mcp-go](https://github.com/ssesweb/local-mcp/issues/32)）：
+
+```bash
+localmcp stdio --read-only --root .
+localmcp stdio --full-control --root . --profile work --lang zh
+```
+
 ## 3. 日常管理命令
 
 | 命令 | 说明 |
