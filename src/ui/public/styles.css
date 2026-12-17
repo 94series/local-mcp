@@ -14660,3 +14660,23 @@ html:not(.dark) .global-drop-overlay {
     max-width: 108px;
   }
 }
+
+/* Desktop Electron Embedded Workbench Shell (?embed=desktop) */
+html[data-embed-shell="desktop"] {
+  --topbar-h: 42px;
+}
+
+html[data-embed-shell="desktop"] #desktop-left-rail,
+html[data-embed-shell="desktop"] #mobile-bottom-nav,
+html[data-embed-shell="desktop"] #mobile-app-update-slot,
+html[data-embed-shell="desktop"] .topbar .brand-home-link,
+html[data-embed-shell="desktop"] .topbar .brand-code,
+html[data-embed-shell="desktop"] .topbar .server-name,
+html[data-embed-shell="desktop"] .topbar-open-app-btn {
+  display: none !important;
+}
+
+html[data-embed-shell="desktop"] .topbar {
+  min-height: 42px;
+  padding-top: 0;
+}

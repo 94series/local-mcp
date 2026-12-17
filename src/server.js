@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createAuditLogger } from "./core/audit.js";
-import { createAuthService, isTrustedMobileOrigin } from "./core/auth.js";
+import { createAuthService, isTrustedMobileOrigin, verifyUiSessionToken } from "./core/auth.js";
 import { detectAuthPageLanguage } from "./core/auth-page.js";
 import { createRuntimeConfig } from "./core/config.js";
 import { invalidateDiscoveryCache } from "./core/context-discovery.js";
@@ -341,6 +341,29 @@ const SERVER_SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
 };
 
+function hasVerifiedOwnerUiBearer(req) {
+  const sk = String(config.state.secretKey || "");
+  if (!sk) return false;
+  const raw = String(auth.extractBearerToken?.(req) || "").trim();
+  if (!raw) return false;
+  const verified = verifyUiSessionToken(raw, { secretKey: sk });
+  return Boolean(verified && verified.kind !== "peer");
+}
+
+function isEmbeddableUiOrAssetPath(pathname) {
+  return (
+    pathname === "/remote/chat" ||
+    pathname.startsWith("/remote/chat/") ||
+    pathname === "/assets" ||
+    pathname.startsWith("/assets/") ||
+    FAVICON_ROUTE_PATHS.has(pathname) ||
+    pathname.startsWith("/api/ui/") ||
+    pathname.startsWith("/api/mobile/") ||
+    pathname === "/api/peers" ||
+    pathname.startsWith("/api/peers/")
+  );
+}
+
 function isBrowserHtmlRequest(req) {
   return (
     (req.method === "GET" || req.method === "HEAD") &&
@@ -560,7 +583,12 @@ async function route(req, res) {
   }
   const { mcpPath, port, quickTunnel } = config.state;
   if (config.state.connectionMode === "local") {
-    if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
+    const allowAuthedDesktopEmbed = isEmbeddableUiOrAssetPath(url.pathname) && hasVerifiedOwnerUiBearer(req);
+    if (
+      !auth.isDirectLoopback(req) ||
+      !auth.isLoopbackHostHeader(req) ||
+      (!allowAuthedDesktopEmbed && auth.hasCrossSiteWebOrigin(req))
+    ) {
       return res.writeHead(403).end();
     }
     if (
@@ -575,10 +603,12 @@ async function route(req, res) {
       (req.method === "OPTIONS" ||
         isTrustedMobileOrigin(req.headers.origin) ||
         Boolean(auth.extractBearerToken?.(req)));
+    const isAuthedDesktopEmbedUi = isEmbeddableUiOrAssetPath(url.pathname) && hasVerifiedOwnerUiBearer(req);
     if (
       auth.isDirectLoopback(req) &&
       String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site" &&
-      !isMobileUiCrossOriginRequest
+      !isMobileUiCrossOriginRequest &&
+      !isAuthedDesktopEmbedUi
     ) {
       return sendJson(res, 403, { error: "Invalid origin" });
     }
@@ -909,7 +939,12 @@ httpServer.on("upgrade", (req, socket, head) => {
   if (url.pathname === "/api/ui/ws" || /^\/api\/peers\/[^/]+\/ui\/ws$/.test(url.pathname)) {
     config.reload();
     if (config.state.connectionMode === "local") {
-      if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
+      const allowAuthedDesktopWs = hasVerifiedOwnerUiBearer(req);
+      if (
+        !auth.isDirectLoopback(req) ||
+        !auth.isLoopbackHostHeader(req) ||
+        (!allowAuthedDesktopWs && auth.hasCrossSiteWebOrigin(req))
+      ) {
         try {
           socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
           socket.destroy();

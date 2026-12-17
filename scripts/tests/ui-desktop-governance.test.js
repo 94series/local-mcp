@@ -3699,42 +3699,65 @@ with sync_playwright() as p:
         body_txt = page.evaluate("() => document.body.innerText.slice(0, 500)")
         raise AssertionError(f".hg-connect-panel missing; errors={errors}; body={body_txt!r}") from exc
 
-    # 1. Left Nav Rail: collapsible Advanced group + zero button/aside jump across all tabs and update-dot state change
-    adv_toggle = page.locator('aside button[data-action="toggle-advanced-nav"]')
-    assert adv_toggle.count() == 1, "Expected collapsible Advanced nav toggle in aside"
-    assert adv_toggle.get_attribute("aria-expanded") == "false", "Advanced nav group should default to collapsed"
-    collapsed_count = page.locator("aside button").count()
-    assert collapsed_count == 5, f"Expected 5 nav rail buttons when collapsed, got {collapsed_count}"
-    adv_toggle.click()
-    page.wait_for_timeout(60)
-    assert adv_toggle.get_attribute("aria-expanded") == "true", "Advanced nav group should expand on click"
-
-    nav_snap0 = page.evaluate("""() => {
-        const aside = document.querySelector('aside');
+    # 1. Unified 4-tab Left Nav Rail (Connect / Chats / Contacts / Settings + Theme / About) + Settings Sub-Nav zero jump
+    rail_snap0 = page.evaluate("""() => {
+        const aside = document.querySelector('aside.hg-rail');
         const btns = Array.from(aside.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
         return { aside: aside.getBoundingClientRect(), btns };
     }""")
-    nav_count = len(nav_snap0["btns"])
-    assert nav_count >= 11, f"Expected >=11 nav rail buttons when expanded, got {nav_count}"
-    for idx in list(range(2, nav_count)) + [0]:
-        page.locator("aside button").nth(idx).click()
-        page.wait_for_timeout(40)
-        nav_cur = page.evaluate("""() => {
-            const aside = document.querySelector('aside');
+    nav_count = len(rail_snap0["btns"])
+    assert nav_count == 6, f"Expected 6 unified rail buttons (connect/messages/contacts/settings + theme/about), got {nav_count}"
+    for nav_id in ("messages", "contacts", "settings", "about", "connect"):
+        page.click(f'aside.hg-rail [data-nav-id="{nav_id}"]')
+        page.wait_for_timeout(45)
+        rail_cur = page.evaluate("""() => {
+            const aside = document.querySelector('aside.hg-rail');
             const btns = Array.from(aside.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
             return { aside: aside.getBoundingClientRect(), btns };
         }""")
-        assert_box_same(nav_snap0["aside"], nav_cur["aside"], f"desktop-nav-aside-tab-{idx}", ("width", "height"))
+        assert_box_same(rail_snap0["aside"], rail_cur["aside"], f"desktop-nav-aside-{nav_id}", ("width", "height"))
         for b_idx in range(nav_count):
-            assert_box_same(nav_snap0["btns"][b_idx], nav_cur["btns"][b_idx], f"desktop-nav-btn-{b_idx}-when-tab-{idx}")
+            assert_box_same(rail_snap0["btns"][b_idx], rail_cur["btns"][b_idx], f"desktop-nav-btn-{b_idx}-when-{nav_id}")
 
-    about_before = page.locator("aside button").nth(nav_count - 1).bounding_box()
+    # Verify Settings Hub secondary category sub-nav stability across all 9 categories
+    page.click('aside.hg-rail [data-nav-id="settings"]')
+    page.wait_for_selector('[data-settings-subnav="true"]', timeout=3000)
+    sub_snap0 = page.evaluate("""() => {
+        const sub = document.querySelector('[data-settings-subnav="true"]');
+        const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+        return { sub: sub.getBoundingClientRect(), btns };
+    }""")
+    assert len(sub_snap0["btns"]) == 9, f"Expected 9 settings categories, got {len(sub_snap0['btns'])}"
+    for s_idx in range(len(sub_snap0["btns"])):
+        page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
+        page.wait_for_timeout(35)
+        sub_cur = page.evaluate("""() => {
+            const sub = document.querySelector('[data-settings-subnav="true"]');
+            const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+            return { sub: sub.getBoundingClientRect(), btns };
+        }""")
+        assert_box_same(sub_snap0["sub"], sub_cur["sub"], f"desktop-settings-subnav-{s_idx}", ("width", "height"))
+        for b_idx in range(len(sub_snap0["btns"])):
+            assert_box_same(sub_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-settings-subbtn-{b_idx}-when-{s_idx}")
+
+    about_before = page.locator('aside.hg-rail [data-nav-id="about"]').bounding_box()
     page.evaluate("() => window.__setMockState({ updateInfo: { hasUpdate: true, latestVersion: '9.9.9' } })")
     page.wait_for_timeout(40)
-    about_after = page.locator("aside button").nth(nav_count - 1).bounding_box()
+    about_after = page.locator('aside.hg-rail [data-nav-id="about"]').bounding_box()
     assert_box_same(about_before, about_after, "desktop-nav-about-update-dot")
     page.evaluate("() => window.__setMockState({ updateInfo: { hasUpdate: false, latestVersion: '0.2.10' } })")
     page.wait_for_timeout(30)
+
+    # Clicking topbar status capsule jumps back to 01 Connect stage
+    page.click('[data-status-capsule="true"]')
+    page.wait_for_selector(".hg-connect-panel", timeout=3000)
+    page.wait_for_function("""() => {
+        const sec = document.querySelector('.hg-connect-stage');
+        if (!sec) return false;
+        const anims = typeof sec.getAnimations === 'function' ? sec.getAnimations({ subtree: true }) : [];
+        return anims.every(a => a.playState !== 'running');
+    }""", timeout=3000)
+    page.wait_for_timeout(60)
 
     # 2. 01 Connect panel: outer box & dirs/guide bottom anchors stay steady across tunnel/local/rotateKey/connected
     def snap_connect():
@@ -3782,7 +3805,9 @@ with sync_playwright() as p:
         assert_box_same(conn_base["guide"], cur["guide"], f"desktop-connect-guide-anchor-{label}", ("y", "height"))
 
     # 3. 06 Skills scope pills zero shift
-    page.locator('aside button:has-text("06")').first.click()
+    page.click('aside.hg-rail [data-nav-id="settings"]')
+    page.wait_for_selector('[data-settings-tab="skills"]', timeout=3000)
+    page.click('[data-settings-tab="skills"]')
     page.wait_for_selector("section button.font-mono", timeout=5000)
     page.wait_for_timeout(180)
     scope_rects_0 = page.evaluate("""() => Array.from(document.querySelectorAll('section button.font-mono')).map(b => b.getBoundingClientRect())""")
@@ -3795,7 +3820,7 @@ with sync_playwright() as p:
             assert_box_same(scope_rects_0[k], scope_rects_cur[k], f"desktop-skills-scope-tab-{k}-on-{s_idx}")
 
     # 4. 08 Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot
-    page.locator('aside button:has-text("08")').first.click()
+    page.click('[data-settings-tab="logs"]')
     page.wait_for_selector('section input[type="search"]', timeout=5000)
     page.wait_for_timeout(180)
     search_0 = page.locator('section input[type="search"]').bounding_box()
@@ -3807,7 +3832,7 @@ with sync_playwright() as p:
         assert_box_same(search_0, search_cur, f"desktop-logs-search-on-source-{l_idx}")
 
     # 5. Settings section card widths stay stable when scrolling or toggling
-    page.locator("aside button").nth(nav_count - 2).click()
+    page.click('[data-settings-tab="settings"]')
     page.wait_for_selector('[data-settings-sec="cloudflare"]', timeout=5000)
     page.wait_for_timeout(180)
     cf_box_0 = page.locator('[data-settings-sec="cloudflare"]').bounding_box()
@@ -3816,8 +3841,8 @@ with sync_playwright() as p:
     cf_box_1 = page.locator('[data-settings-sec="cloudflare"]').bounding_box()
     assert_box_same(cf_box_0, cf_box_1, "desktop-settings-cf-width-on-auth", ("width", "x"))
 
-    # Return to 01 Connect
-    page.locator("aside button").nth(0).click()
+    # Return to 01 Connect via status capsule
+    page.click('[data-status-capsule="true"]')
     page.wait_for_selector(".hg-connect-panel", timeout=5000)
 
     # 6. QuickGuideModal: modal outer box, stage aspect ratio box, and footer Next/Done button stay locked
@@ -4413,4 +4438,68 @@ with sync_playwright() as p:
   }
   assert.equal(run.status, 0, `Dual-scope pin E2E failed:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
   assert.match(run.stdout, /DUAL_PIN_E2E_OK/);
+});
+
+test("RuntimeManager ensureDesktopWorkbench boots idle loopback workbench with Bearer auth and loopback-only embed framing", async (t) => {
+  const dataDir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir });
+  t.after(async () => {
+    await manager.dispose();
+  });
+
+  assert.equal(manager.getSnapshot().phase, "idle");
+  assert.equal(manager.getSnapshot().desktopWorkbench.ready, false);
+
+  const wb = await manager.ensureDesktopWorkbench();
+  assert.equal(wb.ok, true);
+  assert.equal(wb.ready, true);
+  assert.equal(wb.mode, "idle_local");
+  assert.ok(wb.port > 0);
+  assert.ok(wb.uiToken.startsWith("lmcp_ui_v3."));
+  assert.equal(manager.getSnapshot().phase, "idle", "Idle workbench must not flip public session phase to connected");
+  assert.equal(manager.getSnapshot().hasConnectorUrl, false);
+  assert.equal(manager.getSnapshot().desktopWorkbench.ready, true);
+
+  // 1. Direct loopback ?embed=desktop with verified Bearer + Sec-Fetch-Site: cross-site serves cockpit shell without X-Frame-Options: DENY
+  const htmlRes = await fetch(wb.url, {
+    headers: {
+      Authorization: `Bearer ${wb.uiToken}`,
+      "Sec-Fetch-Site": "cross-site",
+    },
+  });
+  assert.equal(htmlRes.status, 200);
+  assert.equal(htmlRes.headers.get("x-frame-options"), null);
+  const htmlBody = await htmlRes.text();
+  assert.match(htmlBody, /<script type="module" src="\/assets\/app\.js/);
+
+  // 2. Non-embed /remote/chat STILL enforces X-Frame-Options: DENY, and forwarded/unauthed cross-site requests are blocked (403)
+  const normalChatRes = await fetch(`http://127.0.0.1:${wb.port}/remote/chat`, {
+    headers: { Authorization: `Bearer ${wb.uiToken}` },
+  });
+  assert.equal(normalChatRes.status, 200);
+  assert.equal(normalChatRes.headers.get("x-frame-options"), "DENY");
+
+  const unauthedCrossSiteRes = await fetch(wb.url, {
+    headers: { "Sec-Fetch-Site": "cross-site" },
+  });
+  assert.equal(unauthedCrossSiteRes.status, 403);
+
+  const proxiedRes = await fetch(wb.url, {
+    headers: {
+      Authorization: `Bearer ${wb.uiToken}`,
+      "X-Forwarded-For": "203.0.113.42",
+    },
+  });
+  assert.equal(proxiedRes.status, 403);
+
+  // 3. Cross-site iframe requests (Sec-Fetch-Site: cross-site) authenticate cleanly via Bearer token
+  const policyRes = await fetch(`http://127.0.0.1:${wb.port}/api/ui/policy`, {
+    headers: {
+      Authorization: `Bearer ${wb.uiToken}`,
+      "Sec-Fetch-Site": "cross-site",
+    },
+  });
+  assert.equal(policyRes.status, 200);
+  const policyJson = await policyRes.json();
+  assert.equal(policyJson.ok, true);
 });

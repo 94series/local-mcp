@@ -110,7 +110,8 @@
   --font-mono: "Chakra Petch", "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
 
   --hg-titlebar-h: 40px;
-  --hg-rail-w: 168px;
+  --hg-rail-w: 76px;
+  --hg-settings-subnav-w: 176px;
   --hg-core-size: 268px;
   --hg-disc-size: 182px;
   --hg-ripple-size: 192px;
@@ -128,7 +129,8 @@
 @media (min-width: 1120px) and (min-height: 660px) {
   :root {
     --hg-titlebar-h: 38px;
-    --hg-rail-w: clamp(176px, 11.5vw, 200px);
+    --hg-rail-w: 76px;
+    --hg-settings-subnav-w: clamp(180px, 12vw, 196px);
     --hg-core-size: clamp(288px, min(24vw, 40vh), 360px);
     --hg-disc-size: calc(var(--hg-core-size) * 0.679);
     --hg-ripple-size: calc(var(--hg-core-size) * 0.716);
@@ -308,6 +310,17 @@
 .hg-rail {
   width: var(--hg-rail-w);
   background: var(--rail-bg);
+}
+
+.hg-settings-subnav {
+  width: var(--hg-settings-subnav-w);
+  background: var(--rail-bg);
+}
+
+.is-shell-optical .hg-settings-subnav {
+  background: var(--chrome-glass-rail);
+  backdrop-filter: blur(16px) saturate(1.38);
+  -webkit-backdrop-filter: blur(16px) saturate(1.38);
 }
 
 .hg-rail-nav {

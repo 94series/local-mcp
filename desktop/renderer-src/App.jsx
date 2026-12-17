@@ -20,6 +20,7 @@ import {
   Link2,
   Radar,
   Layers,
+  MessageSquare,
   Minus,
   Monitor,
   MonitorSmartphone,
@@ -2047,7 +2048,17 @@ function LibraryPage({
 export default function App() {
   const [state, setState] = useState(null);
   const [view, setView] = useState("connect");
-  const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
+  const lastSettingsCategoryRef = useRef("settings");
+  const workbenchFrameRef = useRef(null);
+  const [workbenchState, setWorkbenchState] = useState({
+    loading: false,
+    ready: false,
+    port: 0,
+    url: "",
+    uiToken: "",
+    error: "",
+    reloadNonce: 0,
+  });
   const [skillScopeJump, setSkillScopeJump] = useState("");
   const [isDark, setIsDark] = useState(false);
   const [guideText, setGuideText] = useState("");
@@ -2885,6 +2896,133 @@ export default function App() {
       }
     } catch {}
   }, []);
+
+  useEffect(() => {
+    if (["settings", "perms", "dirs", "agents", "guide", "skills", "packs", "logs", "about"].includes(view)) {
+      lastSettingsCategoryRef.current = view;
+    }
+  }, [view]);
+
+  const syncEmbeddedWorkbench = useCallback(
+    (overrideTab = "") => {
+      const win = workbenchFrameRef.current?.contentWindow;
+      if (!win) return;
+      const targetTab =
+        overrideTab === "contacts" || overrideTab === "messages"
+          ? overrideTab
+          : view === "contacts"
+          ? "contacts"
+          : "messages";
+      try {
+        win.postMessage(
+          {
+            type: "lmcp-desktop-sync",
+            tab: targetTab,
+            theme: state?.settings?.theme || "auto",
+            lang: state?.settings?.language || "auto",
+            uiToken: workbenchState.uiToken || "",
+          },
+          "*"
+        );
+      } catch {}
+    },
+    [view, state?.settings?.theme, state?.settings?.language, workbenchState.uiToken]
+  );
+
+  const ensureEmbeddedWorkbench = useCallback(
+    async ({ forceReload = false } = {}) => {
+      if (!api) return;
+      setWorkbenchState((prev) => ({ ...prev, loading: true, error: "" }));
+      try {
+        const res = await api.invoke("ensureDesktopWorkbench");
+        if (res?.ready && res?.url && Number(res?.port) > 0) {
+          setWorkbenchState((prev) => {
+            const portChanged = prev.port !== Number(res.port);
+            return {
+              loading: false,
+              ready: true,
+              port: Number(res.port),
+              url: String(res.url),
+              uiToken: String(res.uiToken || prev.uiToken || ""),
+              error: "",
+              reloadNonce: forceReload || (portChanged && prev.port > 0) ? prev.reloadNonce + 1 : prev.reloadNonce,
+            };
+          });
+        } else {
+          setWorkbenchState((prev) => ({
+            ...prev,
+            loading: false,
+            ready: false,
+            error: res?.error || "",
+          }));
+        }
+      } catch (err) {
+        setWorkbenchState((prev) => ({
+          ...prev,
+          loading: false,
+          ready: false,
+          error: err?.message || String(err),
+        }));
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const isWb = view === "messages" || view === "contacts";
+    const snapWb = state?.desktopWorkbench;
+    if (!isWb && !workbenchState.ready) return;
+    if (snapWb?.ready && Number(snapWb.port) > 0 && snapWb.port !== workbenchState.port) {
+      void ensureEmbeddedWorkbench();
+      return;
+    }
+    if (isWb && (!workbenchState.ready || !snapWb?.ready) && state?.phase !== "disconnecting") {
+      void ensureEmbeddedWorkbench();
+    }
+  }, [
+    view,
+    state?.phase,
+    state?.desktopWorkbench?.ready,
+    state?.desktopWorkbench?.port,
+    workbenchState.ready,
+    workbenchState.port,
+    ensureEmbeddedWorkbench,
+  ]);
+
+  useEffect(() => {
+    if (!workbenchState.ready) return;
+    syncEmbeddedWorkbench();
+  }, [workbenchState.ready, view, state?.settings?.theme, state?.settings?.language, syncEmbeddedWorkbench]);
+
+  useEffect(() => {
+    const onMessage = (event) => {
+      if (!workbenchFrameRef.current || event.source !== workbenchFrameRef.current.contentWindow) {
+        return;
+      }
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "lmcp-workbench-ready") {
+        syncEmbeddedWorkbench();
+        return;
+      }
+      if (msg.type === "lmcp-workbench-state") {
+        if (
+          (view === "messages" || view === "contacts") &&
+          (msg.tab === "messages" || msg.tab === "contacts") &&
+          msg.tab !== view
+        ) {
+          setView(msg.tab);
+        }
+        return;
+      }
+      if (msg.type === "lmcp-desktop-nav") {
+        const nextView = String(msg.view || "settings");
+        setView(nextView);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [view, syncEmbeddedWorkbench]);
 
   useEffect(() => {
     if (view === "settings") {
@@ -3924,10 +4062,8 @@ export default function App() {
       ? state.errorMessage || dCopy.connect.hintError
       : dCopy.connect.hintIdle;
 
-  const primaryNavItems = [
-    { id: "connect", code: "01", label: dCopy.nav.connect, icon: Power },
-  ];
-  const advancedNavItems = [
+  const settingsCategoryItems = [
+    { id: "settings", code: "01", label: dCopy.nav.settings, icon: SlidersHorizontal },
     { id: "perms", code: "02", label: dCopy.nav.perms, icon: Shield },
     { id: "dirs", code: "03", label: dCopy.nav.dirs, icon: Folder },
     { id: "agents", code: "04", label: dCopy.nav.agents, icon: Workflow },
@@ -3935,10 +4071,49 @@ export default function App() {
     { id: "skills", code: "06", label: dCopy.nav.skills, icon: Package },
     { id: "packs", code: "07", label: dCopy.nav.packs, icon: Layers },
     { id: "logs", code: "08", label: dCopy.nav.logs, icon: Terminal },
+    { id: "about", code: "09", label: dCopy.nav.about, icon: Radar },
   ];
-  const isAdvancedViewActive = advancedNavItems.some((it) => it.id === view);
-  const showAdvancedNav = advancedNavOpen || isAdvancedViewActive;
-  const advancedGroupLabel = dCopy.nav.advancedGroup || "Advanced";
+  const isSettingsHubView = settingsCategoryItems.some((it) => it.id === view);
+  const isWorkbenchView = view === "messages" || view === "contacts";
+  const hasUpdateNotice =
+    (state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
+    Boolean(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller);
+  const pendingQuestionsBadge = Number(state?.pendingQuestionCount || 0);
+  const primaryRailItems = [
+    {
+      id: "connect",
+      label: dCopy.nav.connectRail || dCopy.nav.connect,
+      icon: Power,
+      active: view === "connect",
+      dotTone: isSyncingState ? "warn" : state.phase === "connected" ? "ok" : state.phase === "error" ? "err" : "",
+    },
+    {
+      id: "messages",
+      label: UI_COPY.workbench?.rooms?.tabMessages || "Chats",
+      icon: MessageSquare,
+      active: view === "messages",
+      badge: pendingQuestionsBadge,
+    },
+    {
+      id: "contacts",
+      label: UI_COPY.workbench?.rooms?.tabContacts || "Contacts",
+      icon: Users,
+      active: view === "contacts",
+    },
+    {
+      id: "settings",
+      label: dCopy.nav.settingsRail || dCopy.nav.settings,
+      icon: SlidersHorizontal,
+      active: isSettingsHubView,
+      dotTone: hasUpdateNotice ? "gold" : "",
+    },
+  ];
+  const workbenchIframeSrc = (() => {
+    if (!workbenchState.ready || !workbenchState.url) return "";
+    const sep = workbenchState.url.includes("?") ? "&" : "?";
+    const hash = workbenchState.uiToken ? `#ut=${encodeURIComponent(workbenchState.uiToken)}` : "";
+    return `${workbenchState.url}${sep}v=${workbenchState.reloadNonce}${hash}`;
+  })();
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
   const localizedUpdateSummary = pickLocalizedSummary(state.updateInfo, langPref);
@@ -3982,21 +4157,172 @@ export default function App() {
           className="hg-rail flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-border"
           aria-label={dCopy.nav.ariaLabel}
         >
-          <div className="hg-rail-nav flex min-h-0 flex-1 flex-col overflow-y-auto border-b border-border py-1.5">
-            {primaryNavItems.map((item) => {
+          <div
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label={dCopy.nav.ariaLabel}
+            className="hg-rail-nav flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1 py-2"
+          >
+            {primaryRailItems.map((item) => {
+              const Icon = item.icon;
+              const active = item.active;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  data-nav-id={item.id}
+                  aria-selected={active ? "true" : "false"}
+                  aria-current={active ? "page" : undefined}
+                  title={item.label}
+                  className={`relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-[3px] border px-0.5 py-2 text-[13px] leading-[1.15] font-medium transition-colors duration-120 ${
+                    active
+                      ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
+                      : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  }`}
+                  onClick={() => {
+                    if (item.id === "settings") {
+                      setView(isSettingsHubView ? "settings" : lastSettingsCategoryRef.current || "settings");
+                      return;
+                    }
+                    setView(item.id);
+                    if (item.id === "messages" || item.id === "contacts") {
+                      syncEmbeddedWorkbench(item.id);
+                    }
+                  }}
+                >
+                  <span className="relative inline-flex h-5 w-6 items-center justify-center">
+                    <Icon
+                      size={ICON_SIZE.md}
+                      strokeWidth={ICON_STROKE}
+                      className={cn(
+                        ICON_CLS.md,
+                        active && "text-[#b8821e] dark:text-[#dfb053]"
+                      )}
+                    />
+                    {item.badge > 0 ? (
+                      <span className="absolute -top-1.5 -right-2.5 min-w-[18px] rounded-[2px] bg-[var(--hg-err)] px-1 text-center font-mono text-[13px] leading-[16px] font-bold text-white">
+                        {item.badge > 99 ? "99+" : item.badge}
+                      </span>
+                    ) : item.dotTone ? (
+                      <span
+                        className={cn(
+                          "absolute -top-0.5 right-0 size-1.5 rounded-full",
+                          item.dotTone === "ok" && "bg-[var(--hg-ok)]",
+                          item.dotTone === "warn" && "bg-[var(--hg-warn)]",
+                          item.dotTone === "err" && "bg-[var(--hg-err)]",
+                          item.dotTone === "gold" && "bg-[var(--hg-accent)]"
+                        )}
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </span>
+                  <span className="max-w-full truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-auto flex shrink-0 flex-col items-center gap-1 border-t border-border px-1 py-2">
+            {(() => {
+              const themeOrder = ["auto", "light", "dark"];
+              const curTheme = themeOrder.includes(state.settings.theme) ? state.settings.theme : "auto";
+              const nextTheme = themeOrder[(themeOrder.indexOf(curTheme) + 1) % themeOrder.length];
+              const themeLabel =
+                curTheme === "auto"
+                  ? UI_COPY.theme.auto
+                  : curTheme === "light"
+                  ? UI_COPY.theme.light
+                  : UI_COPY.theme.dark;
+              return (
+                <button
+                  type="button"
+                  data-nav-id="theme"
+                  title={themeLabel}
+                  aria-label={themeLabel}
+                  className="flex h-9 w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-[3px] text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
+                  onClick={() => updateSetting({ theme: nextTheme })}
+                >
+                  {curTheme === "auto" ? (
+                    <Monitor size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+                  ) : curTheme === "light" ? (
+                    <Sun size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+                  ) : (
+                    <Moon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+                  )}
+                  <span className="flex items-center gap-1" aria-hidden="true">
+                    {themeOrder.map((mode) => (
+                      <span
+                        key={mode}
+                        className={`size-1.5 rounded-full transition-colors ${
+                          curTheme === mode
+                            ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                            : "bg-foreground/20"
+                        }`}
+                      />
+                    ))}
+                  </span>
+                </button>
+              );
+            })()}
+            <button
+              type="button"
+              data-nav-id="about"
+              title={
+                state.updateInfo?.hasUpdate
+                  ? dCopy.nav.newVersionTip.replace("{ver}", state.updateInfo.latestVersion)
+                  : state.updateInfo?.needsFullInstaller
+                  ? dCopy.nav.needsFullTip
+                  : dCopy.nav.about
+              }
+              aria-label={dCopy.nav.about}
+              aria-current={view === "about" ? "page" : undefined}
+              className={`relative flex h-9 w-full cursor-pointer items-center justify-center rounded-[3px] border transition-colors duration-120 ${
+                view === "about"
+                  ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
+                  : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+              }`}
+              onClick={() => setView("about")}
+            >
+              <span className="relative inline-flex size-5 items-center justify-center">
+                <Radar
+                  size={ICON_SIZE.md}
+                  strokeWidth={ICON_STROKE}
+                  className={cn(ICON_CLS.md, view === "about" && "text-[#b8821e] dark:text-[#dfb053]")}
+                />
+                {hasUpdateNotice && (
+                  <span
+                    className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--hg-accent)]"
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+            </button>
+          </div>
+        </aside>
+
+        {isSettingsHubView && (
+          <nav
+            data-settings-subnav="true"
+            aria-label={dCopy.nav.settingsRail || dCopy.nav.settings}
+            className="hg-settings-subnav flex min-h-0 shrink-0 flex-col overflow-y-auto border-r border-border py-2"
+          >
+            {settingsCategoryItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
+                  data-settings-tab={item.id}
+                  aria-current={active ? "page" : undefined}
+                  className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 px-3 text-[13.5px] font-medium transition-colors duration-120 ${
                     active
                       ? "text-background dark:text-foreground"
                       : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
-                  aria-current={active ? "page" : undefined}
                   onClick={() => {
+                    if (item.id === "skills") setSkillScopeJump("");
                     setView(item.id);
                   }}
                 >
@@ -4021,179 +4347,17 @@ export default function App() {
                     className={`relative z-10 ${ICON_CLS.md}`}
                   />
                   <span className="relative z-10 truncate">{item.label}</span>
+                  {item.id === "about" && hasUpdateNotice && (
+                    <span
+                      className="relative z-10 ml-auto size-2 shrink-0 rounded-full bg-[var(--hg-accent)]"
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               );
             })}
-            <button
-              type="button"
-              className="relative flex h-9 w-full shrink-0 cursor-pointer items-center justify-between gap-2 px-3 text-[13px] font-medium text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
-              aria-expanded={showAdvancedNav ? "true" : "false"}
-              data-action="toggle-advanced-nav"
-              onClick={() => setAdvancedNavOpen((prev) => !prev)}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <SlidersHorizontal size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-                <span className="truncate">{advancedGroupLabel}</span>
-              </span>
-              {showAdvancedNav ? (
-                <ChevronDown size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 opacity-75" />
-              ) : (
-                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 opacity-75" />
-              )}
-            </button>
-            {showAdvancedNav &&
-              advancedNavItems.map((item) => {
-                const Icon = item.icon;
-                const active = view === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 px-3 text-[14px] font-medium transition-colors duration-120 ${
-                      active
-                        ? "text-background dark:text-foreground"
-                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                    }`}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => {
-                      if (item.id === "skills") setSkillScopeJump("");
-                      setView(item.id);
-                    }}
-                  >
-                    {active && (
-                      <span
-                        className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
-                        aria-hidden="true"
-                      >
-                        <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
-                      </span>
-                    )}
-                    <span
-                      className={`relative z-10 w-5 shrink-0 text-left font-mono text-[13px] tabular-nums ${
-                        active ? "text-[#e0ac42] dark:text-[#dfb053]" : "opacity-65"
-                      }`}
-                    >
-                      {item.code}
-                    </span>
-                    <Icon
-                      size={ICON_SIZE.md}
-                      strokeWidth={ICON_STROKE}
-                      className={`relative z-10 ${ICON_CLS.md}`}
-                    />
-                    <span className="relative z-10 truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-          </div>
-
-          <div className="mt-auto flex shrink-0 flex-col border-t border-border py-1.5">
-            {(() => {
-              const themeOrder = ["auto", "light", "dark"];
-              const curTheme = themeOrder.includes(state.settings.theme) ? state.settings.theme : "auto";
-              const nextTheme = themeOrder[(themeOrder.indexOf(curTheme) + 1) % themeOrder.length];
-              const themeLabel =
-                curTheme === "auto"
-                  ? UI_COPY.theme.auto
-                  : curTheme === "light"
-                  ? UI_COPY.theme.light
-                  : UI_COPY.theme.dark;
-              return (
-                <button
-                  type="button"
-                  className="flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-normal text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
-                  onClick={() => updateSetting({ theme: nextTheme })}
-                >
-                  {curTheme === "auto" ? (
-                    <Monitor size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
-                  ) : curTheme === "light" ? (
-                    <Sun size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
-                  ) : (
-                    <Moon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
-                  )}
-                  <span className="truncate">{themeLabel}</span>
-                  <span className="ml-auto flex shrink-0 items-center gap-1" aria-hidden="true">
-                    {themeOrder.map((mode) => (
-                      <span
-                        key={mode}
-                        className={`size-1.5 rounded-full transition-colors ${
-                          curTheme === mode
-                            ? "bg-[#e0ac42] dark:bg-[#dfb053]"
-                            : "bg-foreground/20"
-                        }`}
-                      />
-                    ))}
-                  </span>
-                </button>
-              );
-            })()}
-            <button
-              type="button"
-              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-medium transition-colors duration-120 ${
-                view === "settings"
-                  ? "text-background dark:text-foreground"
-                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-              }`}
-              aria-current={view === "settings" ? "page" : undefined}
-              onClick={() => setView("settings")}
-            >
-              {view === "settings" && (
-                <span
-                  className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
-                  aria-hidden="true"
-                >
-                  <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
-                </span>
-              )}
-              <SlidersHorizontal
-                size={ICON_SIZE.md}
-                strokeWidth={ICON_STROKE}
-                className={`relative z-10 ${ICON_CLS.md}`}
-              />
-              <span className="relative z-10 truncate">{dCopy.nav.settings}</span>
-            </button>
-            <button
-              type="button"
-              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-medium transition-colors duration-120 ${
-                view === "about"
-                  ? "text-background dark:text-foreground"
-                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-              }`}
-              aria-current={view === "about" ? "page" : undefined}
-              onClick={() => setView("about")}
-            >
-              {view === "about" && (
-                <span
-                  className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
-                  aria-hidden="true"
-                >
-                  <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
-                </span>
-              )}
-              <Radar
-                size={ICON_SIZE.md}
-                strokeWidth={ICON_STROKE}
-                className={`relative z-10 ${ICON_CLS.md}`}
-              />
-              <span className="relative z-10 truncate">{dCopy.nav.about}</span>
-              {(state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
-                (state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) ? (
-                <span
-                  className="relative z-10 ml-auto size-2 shrink-0 rounded-full bg-[var(--hg-accent)]"
-                  title={
-                    state.updateInfo?.hasUpdate
-                      ? dCopy.nav.newVersionTip.replace("{ver}", state.updateInfo.latestVersion)
-                      : dCopy.nav.needsFullTip
-                  }
-                />
-              ) : (
-                <span
-                  className="pointer-events-none relative z-10 ml-auto size-2 shrink-0 rounded-full opacity-0"
-                  aria-hidden="true"
-                />
-              )}
-            </button>
-          </div>
-        </aside>
+          </nav>
+        )}
 
         <main
           ref={stageRef}
@@ -4207,6 +4371,54 @@ export default function App() {
           <span ref={crosshairYRef} className="hg-crosshair-y" aria-hidden="true" />
 
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {(isWorkbenchView || workbenchIframeSrc) && (
+              <section
+                data-desktop-workbench-pane="true"
+                className={cn(
+                  "relative z-10 flex h-full min-h-0 flex-1 flex-col bg-background",
+                  !isWorkbenchView && "hidden"
+                )}
+              >
+                {workbenchIframeSrc ? (
+                  <iframe
+                    ref={workbenchFrameRef}
+                    src={workbenchIframeSrc}
+                    title={UI_COPY.brand.cockpitTitle}
+                    className="h-full w-full flex-1 border-0 bg-background"
+                    onLoad={() => syncEmbeddedWorkbench()}
+                  />
+                ) : (
+                  <div className="flex h-full flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                    <div className="hg-panel flex max-w-sm flex-col items-center gap-3 rounded-[3px] border border-border bg-card px-6 py-5">
+                      <RefreshCw
+                        size={ICON_SIZE.md}
+                        strokeWidth={ICON_STROKE}
+                        className={cn(
+                          ICON_CLS.md,
+                          "text-[#b8821e] dark:text-[#dfb053]",
+                          workbenchState.loading && "animate-spin"
+                        )}
+                      />
+                      <span className="text-[14px] font-medium text-foreground">
+                        {workbenchState.error || dCopy.nav.workbenchStarting || "Starting local workbench…"}
+                      </span>
+                      {!workbenchState.loading && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 w-[128px]"
+                          onClick={() => void ensureEmbeddedWorkbench({ forceReload: true })}
+                        >
+                          {dCopy.nav.workbenchRetryBtn || "Reload"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
             {view === "connect" && (
               <section
                 key="connect"
@@ -8142,6 +8354,7 @@ export default function App() {
               )}
           </div>
 
+          {!isWorkbenchView && (
           <footer className="flex h-7 shrink-0 items-center justify-between gap-3 overflow-hidden border-t border-border bg-card px-3.5 font-mono text-[13px] tabular-nums text-muted-foreground">
             <div className="flex min-w-0 flex-1 items-center overflow-hidden">
               <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
@@ -8187,6 +8400,7 @@ export default function App() {
               <span>{state.allowedRoots.length} ROOTS</span>
             </span>
           </footer>
+          )}
         </main>
       </div>
 
@@ -8257,8 +8471,17 @@ export default function App() {
 
             <span className="win-drag-passive h-3.5 w-px shrink-0 bg-border" aria-hidden="true" />
 
-            <span
-              className={`win-drag-passive inline-flex h-6 items-center gap-1.5 font-mono text-[13px] leading-none font-semibold tracking-wide ${
+            <button
+              type="button"
+              data-status-capsule="true"
+              title={dCopy.nav.connect}
+              aria-label={`${dCopy.nav.connect} · ${statusTag}`}
+              onClick={() => setView("connect")}
+              className={`win-no-drag inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[2px] border px-2 font-mono text-[13px] leading-none font-semibold tracking-wide transition-colors ${
+                view === "connect"
+                  ? "border-border/70 bg-accent/45"
+                  : "border-transparent hover:border-border hover:bg-accent/65"
+              } ${
                 isSyncingState
                   ? "text-[var(--hg-warn)]"
                   : state.phase === "connected"
@@ -8280,7 +8503,7 @@ export default function App() {
                 }`}
               />
               <span>[ {statusTag} ]</span>
-            </span>
+            </button>
           </div>
 
           {state.platform !== "darwin" && (

@@ -959,6 +959,11 @@ class RuntimeManager extends EventEmitter {
     this.generation = 0;
 
     this.backendChild = null;
+    this.idleWorkbenchChild = null;
+    this.idleWorkbenchPort = null;
+    this.idleWorkbenchSecret = "";
+    this._idleWorkbenchGen = 0;
+    this._idleWorkbenchStartPromise = null;
     this.backendHotSwapping = false;
     this.hotSwapTimer = null;
     this.activeHotSwapPromise = null;
@@ -5224,6 +5229,15 @@ class RuntimeManager extends EventEmitter {
       webUiUrlMasked: this.getWebUiUrl({ masked: true }),
       webUiEndpoints: this.getWebUiEndpoints(),
       hasConnectorUrl: Boolean(this.phase === "connected" && this.publicOrigin && this.sessionSecret),
+      desktopWorkbench: (() => {
+        const wb = this.getActiveWorkbenchTarget();
+        return {
+          ready: wb.ready,
+          mode: wb.mode,
+          port: wb.port,
+          url: wb.baseUrl,
+        };
+      })(),
       pendingQuestionCount: Number(this.pendingQuestionCount || 0),
       roomCount: Number(this.roomCount || 0),
       permissions: { ...this.settings.permissions },
@@ -5545,6 +5559,7 @@ class RuntimeManager extends EventEmitter {
     this.sessionForcedLocal = false;
     this.generation += 1;
     const gen = this.generation;
+    await this.stopIdleWorkbench();
     this.phase = "connecting";
     this.phaseDetail = "正在启动本地 MCP 服务";
     this.errorMessage = "";
@@ -5857,6 +5872,7 @@ class RuntimeManager extends EventEmitter {
     await Promise.all([
       this.killTunnelOnly(),
       this._terminateChildInstance(backend),
+      this.stopIdleWorkbench(),
     ]);
     unregisterActiveInstancePort({
       coordDir: this.coordDir,
@@ -5880,15 +5896,17 @@ class RuntimeManager extends EventEmitter {
   }
 
   _triggerActiveBackendReload() {
-    if (this.phase !== "connected" || !this.sessionPort || !this.sessionSecret) {
+    const isSessionLive = this.phase === "connected" && this.sessionPort && this.sessionSecret;
+    const isIdleWbLive = !isSessionLive && this.idleWorkbenchChild && this.idleWorkbenchPort && this.idleWorkbenchSecret;
+    if (!isSessionLive && !isIdleWbLive) {
       return Promise.resolve(false);
     }
-    const port = this.sessionPort;
-    const secret = this.sessionSecret;
+    const port = isSessionLive ? this.sessionPort : this.idleWorkbenchPort;
+    const secret = isSessionLive ? this.sessionSecret : this.idleWorkbenchSecret;
     this.writeSessionEnvFile(port, secret);
     const p = this.notifyBackendReload(port, secret)
       .then((ok) => {
-        if (!this.disposed && this.phase === "connected" && this.sessionPort === port && this.sessionSecret === secret) {
+        if (!this.disposed && isSessionLive && this.phase === "connected" && this.sessionPort === port && this.sessionSecret === secret) {
           this.ensureBackendSse(port, secret);
           this.ensurePeerUiSse(port, secret);
         }
@@ -10128,12 +10146,240 @@ class RuntimeManager extends EventEmitter {
     } catch {}
   }
 
+  signOwnerUiSessionToken(secretKey, nowMs = Date.now()) {
+    const sk = String(secretKey || "");
+    if (!sk) return "";
+    const iat = Math.floor(Number(nowMs));
+    const exp = iat + 30 * 24 * 3600 * 1000;
+    const payloadB64 = Buffer.from(JSON.stringify({ v: 3, iat, exp, k: "sk" }), "utf8").toString("base64url");
+    const body = `lmcp_ui_v3.${payloadB64}`;
+    const sig = crypto.createHmac("sha256", `lmcp-ui-session-v3:sk:${sk}`).update(body).digest("base64url");
+    return `${body}.${sig}`;
+  }
+
+  getActiveWorkbenchTarget() {
+    if (!this.disposed && this.backendChild && this.sessionPort > 0 && this.sessionSecret) {
+      const uiToken = this.signOwnerUiSessionToken(this.sessionSecret);
+      return {
+        ready: true,
+        mode: "session",
+        port: Number(this.sessionPort),
+        secret: this.sessionSecret,
+        uiToken,
+        baseUrl: `http://127.0.0.1:${this.sessionPort}/remote/chat?embed=desktop`,
+      };
+    }
+    if (!this.disposed && this.idleWorkbenchChild && this.idleWorkbenchPort > 0 && this.idleWorkbenchSecret) {
+      const uiToken = this.signOwnerUiSessionToken(this.idleWorkbenchSecret);
+      return {
+        ready: true,
+        mode: "idle_local",
+        port: Number(this.idleWorkbenchPort),
+        secret: this.idleWorkbenchSecret,
+        uiToken,
+        baseUrl: `http://127.0.0.1:${this.idleWorkbenchPort}/remote/chat?embed=desktop`,
+      };
+    }
+    return { ready: false, mode: "none", port: 0, secret: "", uiToken: "", baseUrl: "" };
+  }
+
+  async stopIdleWorkbench() {
+    this._idleWorkbenchGen += 1;
+    this._idleWorkbenchStartPromise = null;
+    const child = this.idleWorkbenchChild;
+    this.idleWorkbenchChild = null;
+    this.idleWorkbenchPort = null;
+    this.idleWorkbenchSecret = "";
+    if (child) {
+      await this._terminateChildInstance(child);
+    }
+  }
+
+  async ensureDesktopWorkbench() {
+    if (this.disposed) {
+      return { ok: false, ready: false, url: "", uiToken: "" };
+    }
+    const current = this.getActiveWorkbenchTarget();
+    if (current.ready) {
+      return {
+        ok: true,
+        ready: true,
+        mode: current.mode,
+        port: current.port,
+        url: current.baseUrl,
+        uiToken: current.uiToken,
+      };
+    }
+    if (this.phase === "connecting") {
+      const deadline = Date.now() + 8000;
+      while (!this.disposed && this.phase === "connecting" && Date.now() < deadline) {
+        const live = this.getActiveWorkbenchTarget();
+        if (live.ready) {
+          return {
+            ok: true,
+            ready: true,
+            mode: live.mode,
+            port: live.port,
+            url: live.baseUrl,
+            uiToken: live.uiToken,
+          };
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      const settled = this.getActiveWorkbenchTarget();
+      if (settled.ready) {
+        return {
+          ok: true,
+          ready: true,
+          mode: settled.mode,
+          port: settled.port,
+          url: settled.baseUrl,
+          uiToken: settled.uiToken,
+        };
+      }
+    }
+    if (this._idleWorkbenchStartPromise) {
+      return await this._idleWorkbenchStartPromise;
+    }
+    const wbGen = ++this._idleWorkbenchGen;
+    const promise = (async () => {
+      await this._disposeIdlePeerServices();
+      if (this.disposed || wbGen !== this._idleWorkbenchGen) {
+        return { ok: false, ready: false, url: "", uiToken: "" };
+      }
+      const existing = this.getActiveWorkbenchTarget();
+      if (existing.ready) {
+        return {
+          ok: true,
+          ready: true,
+          mode: existing.mode,
+          port: existing.port,
+          url: existing.baseUrl,
+          uiToken: existing.uiToken,
+        };
+      }
+      const secret =
+        this.settings.persistedSecretKey && this.settings.persistedSecretKey.length >= 8
+          ? this.settings.persistedSecretKey
+          : this.generateShortSecret();
+      let port = await this.resolveStickyLocalPort();
+      const useElectronAsNode =
+        Boolean(process.versions.electron) && (this.isBundled || !fs.existsSync(this.nodeBinary));
+      const bin = useElectronAsNode ? process.execPath : this.nodeBinary;
+      const serverArgs = ["--optimize-for-size", "--max-old-space-size=192", path.join(this.rootDir, "src", "server.js")];
+
+      let launchedChild = null;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (this.disposed || wbGen !== this._idleWorkbenchGen) break;
+        this.writeSessionEnvFile(port, secret, { tunnelMode: "local", publicMcpUrl: "" });
+        const env = {
+          ...process.env,
+          DOTENV_CONFIG_PATH: this.sessionEnvPath,
+          MCP_GUIDE_FILE: this.guidePath,
+          PORT: String(port),
+          HOST: "127.0.0.1",
+          MCP_PATH: "/mcp",
+          CONNECTION_MODE: "local",
+          ...(this.instanceId ? { LOCALMCP_INSTANCE_ID: this.instanceId } : {}),
+          PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
+          DISABLED_SKILLS: (this.settings.disabledSkills || []).join(","),
+          PINNED_SKILLS: (this.settings.pinnedSkills || []).join(","),
+          DISABLED_SESSION_ENGINES: (this.settings.disabledSessionEngines || []).join(","),
+          SECRET_KEY: secret,
+          MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
+          UI_LANGUAGE: String(this.settings.language || "auto").trim(),
+          DEFAULT_SHELL: normalizeDefaultShell(this.settings.defaultShell),
+          LOCAL_CONTROL_ROOTS: this.settings.allowedRoots.join(path.delimiter),
+          ALLOW_WRITES: this.settings.permissions.ALLOW_WRITES ? "1" : "0",
+          ALLOW_SHELL: this.settings.permissions.ALLOW_SHELL ? "1" : "0",
+          ALLOW_UNSAFE_SHELL: this.settings.permissions.ALLOW_SHELL ? "1" : "0",
+          ALLOW_SCREENSHOT: this.settings.permissions.ALLOW_SCREENSHOT ? "1" : "0",
+          ALLOW_OPEN: this.settings.permissions.ALLOW_OPEN ? "1" : "0",
+          ALLOW_GUI: this.settings.permissions.ALLOW_GUI ? "1" : "0",
+          ALLOW_APPLESCRIPT: this.settings.permissions.ALLOW_APPLESCRIPT ? "1" : "0",
+          ALLOW_AGENTS: this.settings.permissions.ALLOW_AGENTS !== false ? "1" : "0",
+          ALLOW_PUBLIC_SHARE: this.settings.allowPublicShare !== false ? "1" : "0",
+          LOCALMCP_AGY_OFFICIAL_ACP_ONLY: this.settings.antigravityOfficialAcpOnly ? "1" : "0",
+          FORCE_COLOR: "0",
+          ...(useElectronAsNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+        };
+        const child = spawn(bin, serverArgs, {
+          cwd: this.dataDir,
+          env,
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+          windowsHide: true,
+        });
+        this.pipeChildLogs("backend", this.generation, child, this.serverLogPath);
+        child.on("message", (msg) => {
+          void this.handleBackendIpcMessage(child, msg);
+        });
+        const ready = await this.waitForHttpReady(`http://127.0.0.1:${port}/health`, 12000, this.generation, child);
+        if (ready && !this.disposed && wbGen === this._idleWorkbenchGen) {
+          launchedChild = child;
+          break;
+        }
+        await this._terminateChildInstance(child);
+        if (attempt < 3 && !this.disposed && wbGen === this._idleWorkbenchGen) {
+          port = await this.pickFreePort({ excludePort: port });
+        }
+      }
+
+      if (!launchedChild || this.disposed || wbGen !== this._idleWorkbenchGen) {
+        if (launchedChild) await this._terminateChildInstance(launchedChild);
+        return { ok: false, ready: false, url: "", uiToken: "" };
+      }
+
+      this.idleWorkbenchChild = launchedChild;
+      this.idleWorkbenchPort = port;
+      this.idleWorkbenchSecret = secret;
+      launchedChild.once("exit", () => {
+        if (this.idleWorkbenchChild === launchedChild) {
+          this.idleWorkbenchChild = null;
+          this.idleWorkbenchPort = null;
+          this.idleWorkbenchSecret = "";
+          if (!this.disposed) this.emitState();
+        }
+      });
+      this.emitState();
+      void this.refreshRoomMeshSummary();
+      const target = this.getActiveWorkbenchTarget();
+      return {
+        ok: true,
+        ready: target.ready,
+        mode: target.mode,
+        port: target.port,
+        url: target.baseUrl,
+        uiToken: target.uiToken,
+      };
+    })();
+
+    this._idleWorkbenchStartPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this._idleWorkbenchStartPromise === promise) {
+        this._idleWorkbenchStartPromise = null;
+      }
+    }
+  }
+
+  _getLivePeerBackendEndpoint() {
+    if (!this.disposed && this.sessionPort > 0 && this.sessionSecret && this.backendChild) {
+      return { port: this.sessionPort, secret: this.sessionSecret };
+    }
+    if (!this.disposed && this.idleWorkbenchPort > 0 && this.idleWorkbenchSecret && this.idleWorkbenchChild) {
+      return { port: this.idleWorkbenchPort, secret: this.idleWorkbenchSecret };
+    }
+    return null;
+  }
+
   _hasLivePeerBackend() {
-    return Boolean(this.sessionPort > 0 && this.sessionSecret && this.backendChild && !this.disposed);
+    return Boolean(this._getLivePeerBackendEndpoint());
   }
 
   async _requestPeerBackend(method, apiPath, body = null, timeoutMs = 8000) {
-    if (!this._hasLivePeerBackend()) {
+    const endpoint = this._getLivePeerBackendEndpoint();
+    if (!endpoint) {
       throw new Error("Local backend session is not active.");
     }
     const controller = new AbortController();
@@ -10141,7 +10387,7 @@ class RuntimeManager extends EventEmitter {
     timer.unref?.();
     try {
       const headers = {
-        "x-secret-key": this.sessionSecret,
+        "x-secret-key": endpoint.secret,
         accept: "application/json",
       };
       const init = {
@@ -10153,7 +10399,7 @@ class RuntimeManager extends EventEmitter {
         headers["content-type"] = "application/json";
         init.body = JSON.stringify(body);
       }
-      const res = await fetch(`http://127.0.0.1:${this.sessionPort}${apiPath}`, init);
+      const res = await fetch(`http://127.0.0.1:${endpoint.port}${apiPath}`, init);
       const data = await res.json().catch(() => ({ ok: res.ok }));
       if (!data || typeof data !== "object") {
         return { ok: res.ok };

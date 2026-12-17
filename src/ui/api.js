@@ -2089,10 +2089,29 @@ export function createUiRouter({
     UI_STATIC_ASSET_DEFS.filter((def) => def.kind !== "html").map((def) => [def.routePath, def.relFile])
   );
 
-  function sendSsrHtml(req, res, html, extraHeaders = null, statusCode = 200) {
+  function isDirectLoopbackDesktopEmbed(req, url) {
+    if (String(url?.searchParams?.get("embed") || "").trim() !== "desktop") {
+      return false;
+    }
+    if (!auth.isDirectLoopback(req)) return false;
+    if (req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.headers["x-real-ip"]) {
+      return false;
+    }
+    const rawHost = String(req.headers.host || "").split(",")[0].trim().toLowerCase();
+    const hostOnly = rawHost.startsWith("[")
+      ? rawHost.slice(0, rawHost.indexOf("]") + 1)
+      : rawHost.split(":")[0];
+    return hostOnly === "127.0.0.1" || hostOnly === "localhost" || hostOnly === "::1" || hostOnly === "[::1]";
+  }
+
+  function buildDesktopEmbedSafeHeaders() {
+    const { "X-Frame-Options": _omitFrameDeny, ...rest } = SECURITY_HEADERS;
+    return rest;
+  }
+  function sendSsrHtml(req, res, html, extraHeaders = null, statusCode = 200, baseSecurityHeaders = SECURITY_HEADERS) {
     const buf = Buffer.from(html, "utf8");
     res.writeHead(statusCode, {
-      ...SECURITY_HEADERS,
+      ...baseSecurityHeaders,
       ...(extraHeaders || {}),
       "Content-Type": "text/html; charset=utf-8",
       "Content-Length": String(buf.length),
@@ -2300,9 +2319,11 @@ export function createUiRouter({
         pathname === "/remote/chat/" ||
         (pathname.startsWith("/remote/chat/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname));
       if (isRemoteChatHtmlRoute) {
+        const allowLoopbackEmbed = isDirectLoopbackDesktopEmbed(req, url);
+        const routeSecurityHeaders = allowLoopbackEmbed ? buildDesktopEmbedSafeHeaders() : SECURITY_HEADERS;
         const topAuth = resolveUiAuth(req, url);
         if (!topAuth.authenticated) {
-          return sendSsrHtml(req, res, renderUnauthPage(req, url));
+          return sendSsrHtml(req, res, renderUnauthPage(req, url), null, 200, routeSecurityHeaders);
         }
         recordUiActivityForMcp({ config, consumeJustUpdated: true });
         const renewal =
@@ -2311,7 +2332,7 @@ export function createUiRouter({
             : { headers: {} };
         const extraHeaders = Object.keys(renewal.headers).length > 0 ? renewal.headers : null;
         staticAssets.serveAsset(req, res, url, "index.html", {
-          securityHeaders: SECURITY_HEADERS,
+          securityHeaders: routeSecurityHeaders,
           extraHeaders,
         });
         return true;

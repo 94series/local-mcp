@@ -143,6 +143,45 @@ let interactionKitMod = null;
 let interactionKitPromise = null;
 let protocolInterceptor = null;
 
+const IS_DESKTOP_EMBED_SHELL = (() => {
+  if (typeof window === "undefined") return false;
+  try {
+    const qs = new URLSearchParams(window.location.search);
+    const isEmbed = String(qs.get("embed") || "").trim() === "desktop";
+    if (isEmbed && typeof document !== "undefined") {
+      document.documentElement.dataset.embedShell = "desktop";
+    }
+    return isEmbed;
+  } catch {
+    return false;
+  }
+})();
+
+let desktopEmbedUiToken = (() => {
+  if (!IS_DESKTOP_EMBED_SHELL || typeof window === "undefined") return "";
+  try {
+    const rawHash = String(window.location.hash || "");
+    if (rawHash.startsWith("#")) {
+      const hp = new URLSearchParams(rawHash.slice(1));
+      const ut = String(hp.get("ut") || "").trim();
+      if (ut) return ut;
+    }
+  } catch {}
+  return "";
+})();
+
+let lastPostedDesktopEmbedTab = "";
+let lastPostedDesktopPendingQ = -1;
+
+function postToDesktopParent(payload) {
+  if (!IS_DESKTOP_EMBED_SHELL || typeof window === "undefined") return;
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, "*");
+    }
+  } catch {}
+}
+
 async function ensureInteractionKit() {
   if (interactionKitMod) return interactionKitMod;
   if (!interactionKitPromise) {
@@ -4095,6 +4134,10 @@ function buildUnifiedRequestHeaders(extraHeaders = {}, { includeJsonContentType 
     out["Content-Type"] = "application/json";
     seen.add("content-type");
   }
+  if (IS_DESKTOP_EMBED_SHELL && desktopEmbedUiToken && !seen.has("authorization")) {
+    out.Authorization = `Bearer ${desktopEmbedUiToken}`;
+    seen.add("authorization");
+  }
   if (getMobileBridge()) {
     if (!seen.has("x-localmcp-client")) {
       out["X-LocalMCP-Client"] = "mobile-app";
@@ -5840,7 +5883,12 @@ function extractUrlSecret() {
   if (!key && url.hash.startsWith("#")) {
     const hashParams = new URLSearchParams(url.hash.slice(1));
     key = (hashParams.get("k") || hashParams.get("secret-key") || hashParams.get("key") || "").trim();
-    if (key) {
+    const ut = (hashParams.get("ut") || "").trim();
+    if (ut && IS_DESKTOP_EMBED_SHELL) {
+      desktopEmbedUiToken = ut;
+      changed = true;
+    }
+    if (key || (ut && IS_DESKTOP_EMBED_SHELL)) {
       url.hash = "";
       changed = true;
     }
@@ -6757,10 +6805,77 @@ function bindMobileSwipeGestureEngine() {
   document.addEventListener("touchcancel", onTouchFinish, { passive: true });
 }
 
+function notifyDesktopEmbedStateIfNeeded() {
+  if (!IS_DESKTOP_EMBED_SHELL) return;
+  if (state.mobileTab === "me") {
+    const sub = state.meSubView || "general";
+    state.mobileTab = "messages";
+    state.meSubView = "";
+    postToDesktopParent({ type: "lmcp-desktop-nav", view: "settings", sub });
+  }
+  const curTab = state.mobileTab || "messages";
+  const curPending = Number(state.pendingQuestionCount || 0);
+  if (curTab !== lastPostedDesktopEmbedTab || curPending !== lastPostedDesktopPendingQ) {
+    lastPostedDesktopEmbedTab = curTab;
+    lastPostedDesktopPendingQ = curPending;
+    postToDesktopParent({
+      type: "lmcp-workbench-state",
+      tab: curTab,
+      pendingQuestionCount: curPending,
+      roomCount: Array.isArray(state.rooms) ? state.rooms.length : 0,
+    });
+  }
+}
+
+function bindDesktopEmbedBridge() {
+  if (!IS_DESKTOP_EMBED_SHELL || typeof window === "undefined" || window.__lmcpDesktopEmbedBound) return;
+  window.__lmcpDesktopEmbedBound = true;
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "lmcp-desktop-sync") {
+      if (typeof msg.uiToken === "string" && msg.uiToken.trim()) {
+        desktopEmbedUiToken = msg.uiToken.trim();
+      }
+      let needsRender = false;
+      if (
+        typeof msg.theme === "string" &&
+        ["auto", "light", "dark"].includes(msg.theme) &&
+        msg.theme !== state.theme
+      ) {
+        applyTheme(msg.theme, { persist: true });
+        needsRender = true;
+      }
+      if (typeof msg.lang === "string" && msg.lang.trim() && msg.lang.trim() !== activeLangPref()) {
+        setLocalStorageIfChanged("lmcp_ui_lang", msg.lang.trim());
+        syncLanguage();
+        needsRender = true;
+      }
+      if (
+        typeof msg.tab === "string" &&
+        ["messages", "contacts"].includes(msg.tab) &&
+        state.mobileTab !== msg.tab
+      ) {
+        state.mobileTab = msg.tab;
+        state.meSubView = "";
+        state.mobileQuickAddOpen = false;
+        lastPostedDesktopEmbedTab = msg.tab;
+        needsRender = true;
+      }
+      if (needsRender) {
+        render();
+      }
+    }
+  });
+  postToDesktopParent({ type: "lmcp-workbench-ready", tab: state.mobileTab || "messages" });
+}
+
 async function bootstrap() {
   applyTheme(state.theme, { persist: false });
   syncLanguage();
   bindThemeSyncEngine();
+  bindDesktopEmbedBridge();
   bindMobileViewportEngine();
   bindOverlayWheelContainment();
   bindMobileSwipeGestureEngine();
@@ -11980,6 +12095,7 @@ function patchMobileBottomNavOnly() {
       rail.replaceWith(tmp.firstElementChild);
     }
   }
+  notifyDesktopEmbedStateIfNeeded();
 }
 
 function handleBrandHomeTap() {
@@ -21376,6 +21492,7 @@ function render({ skipHistorySync = false } = {}) {
     return;
   }
 
+  notifyDesktopEmbedStateIfNeeded();
   const modeCode = isDarkTheme() ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
   const filteredCount = getFilteredSessions().length;
   const bodyClasses = [

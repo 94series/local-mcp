@@ -3353,7 +3353,8 @@ class McpDesktopApplication {
       });
     });
 
-    win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
+    win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (isMainFrame === false) return;
       if (errorCode === -3 || this.quitting || win.isDestroyed()) return;
       if (String(validatedURL || "").startsWith("data:")) return;
       this.loadRecoveryPage(win, `did-fail-load (${errorCode}): ${errorDescription || "Renderer failed to load"}`);
@@ -4556,7 +4557,39 @@ async function doOpenDir(){
     app.exit(0);
   }
 
+  installDesktopWorkbenchAuthHook() {
+    if (this._workbenchAuthHookInstalled || !session?.defaultSession?.webRequest) return;
+    this._workbenchAuthHookInstalled = true;
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: ["http://127.0.0.1/*", "ws://127.0.0.1/*"] },
+      (details, callback) => {
+        try {
+          if (!this.win || this.win.isDestroyed() || details.webContentsId !== this.win.webContents.id) {
+            return callback({});
+          }
+          const target = this.runtime?.getActiveWorkbenchTarget?.();
+          if (!target?.ready || !target.port || !target.uiToken) {
+            return callback({});
+          }
+          const parsed = new URL(details.url);
+          if (parsed.hostname !== "127.0.0.1" || Number(parsed.port) !== Number(target.port)) {
+            return callback({});
+          }
+          const requestHeaders = { ...details.requestHeaders };
+          const hasAuth = Object.keys(requestHeaders).some((k) => k.toLowerCase() === "authorization");
+          if (!hasAuth) {
+            requestHeaders.Authorization = `Bearer ${target.uiToken}`;
+          }
+          return callback({ requestHeaders });
+        } catch {
+          return callback({});
+        }
+      }
+    );
+  }
+
   registerIpcHandlers() {
+    this.installDesktopWorkbenchAuthHook();
     ipcMain.handle("mcp-desktop:invoke", async (_event, action, payload = {}) => {
       switch (action) {
         case "getState":
@@ -4929,6 +4962,8 @@ async function doOpenDir(){
           if (error) throw Error(error);
           return;
         }
+        case "ensureDesktopWorkbench":
+          return await this.runtime.ensureDesktopWorkbench();
         case "openWorkbenchTab": {
           const url = this.buildWorkbenchTabUrl(payload?.tab || "messages", payload?.questionId || "");
           if (url) {
