@@ -2048,7 +2048,8 @@ function LibraryPage({
 export default function App() {
   const [state, setState] = useState(null);
   const [view, setView] = useState("connect");
-  const lastSettingsCategoryRef = useRef("settings");
+  const lastAccessCategoryRef = useRef("access");
+  const lastSystemCategoryRef = useRef("settings");
   const workbenchFrameRef = useRef(null);
   const [workbenchState, setWorkbenchState] = useState({
     loading: false,
@@ -2898,8 +2899,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (["settings", "perms", "dirs", "agents", "guide", "skills", "packs", "logs", "about"].includes(view)) {
-      lastSettingsCategoryRef.current = view;
+    if (["access", "perms", "dirs", "agents", "guide", "skills", "packs"].includes(view)) {
+      lastAccessCategoryRef.current = view;
+    } else if (["settings", "logs", "about"].includes(view)) {
+      lastSystemCategoryRef.current = view;
     }
   }, [view]);
 
@@ -3025,7 +3028,7 @@ export default function App() {
   }, [view, syncEmbeddedWorkbench]);
 
   useEffect(() => {
-    if (view === "settings") {
+    if (view === "access") {
       void loadPublicShareStats();
     }
   }, [view, state?.phase, loadPublicShareStats]);
@@ -3989,20 +3992,30 @@ export default function App() {
     pushToast(label || dCopy.settings.frpImportedPrefix.replace("{name}", found.sourceName || "FRP"));
   };
 
-  const copyFrpAgentPrompt = async () => {
+  const copyAgentSetupPrompt = async (scope = "access") => {
     const fallbackDir =
       state?.platform === "darwin"
         ? "~/Library/Application Support/local-mcp"
         : "%APPDATA%\\local-mcp";
     const dataDir = state?.dataDir || fallbackDir;
-    const prompt = dCopy.settings.frpAgentPrompt.replace("{dataDir}", dataDir);
+    const rawTpl =
+      scope === "frp"
+        ? dCopy.settings.frpAgentPrompt
+        : scope === "cloudflare"
+        ? dCopy.settings.cfAgentPrompt
+        : scope === "tailscale"
+        ? dCopy.settings.tsAgentPrompt
+        : dCopy.settings.accessAgentPrompt;
+    const prompt = String(rawTpl || dCopy.settings.frpAgentPrompt || "").replace("{dataDir}", dataDir);
     try {
       await api.invoke("copyText", { text: prompt });
-      pushToast(dCopy.settings.frpAgentPromptCopiedToast);
+      pushToast(dCopy.settings.agentPromptCopiedToast || dCopy.settings.frpAgentPromptCopiedToast);
     } catch (err) {
       pushToast(err.message || String(err), true);
     }
   };
+
+  const copyFrpAgentPrompt = () => copyAgentSetupPrompt("frp");
 
   const watchdogFailures = Number(state.tunnelWatchdog?.consecutiveFailures) || 0;
   const watchdogMaxStrikes = Number(state.tunnelWatchdog?.maxStrikes) || 3;
@@ -4062,18 +4075,24 @@ export default function App() {
       ? state.errorMessage || dCopy.connect.hintError
       : dCopy.connect.hintIdle;
 
-  const settingsCategoryItems = [
-    { id: "settings", code: "01", label: dCopy.nav.settings, icon: SlidersHorizontal },
-    { id: "perms", code: "02", label: dCopy.nav.perms, icon: Shield },
-    { id: "dirs", code: "03", label: dCopy.nav.dirs, icon: Folder },
-    { id: "agents", code: "04", label: dCopy.nav.agents, icon: Workflow },
-    { id: "guide", code: "05", label: dCopy.nav.guide, icon: FileText },
-    { id: "skills", code: "06", label: dCopy.nav.skills, icon: Package },
-    { id: "packs", code: "07", label: dCopy.nav.packs, icon: Layers },
-    { id: "logs", code: "08", label: dCopy.nav.logs, icon: Terminal },
-    { id: "about", code: "09", label: dCopy.nav.about, icon: Radar },
+  const accessConfigItems = [
+    { id: "access", label: dCopy.nav.accessChannel || dCopy.settings.accessHeading, icon: Link2 },
+    { id: "perms", label: dCopy.nav.perms, icon: Shield },
+    { id: "dirs", label: dCopy.nav.dirs, icon: Folder },
+    { id: "agents", label: dCopy.nav.agents, icon: Workflow },
+    { id: "guide", label: dCopy.nav.guide, icon: FileText },
+    { id: "skills", label: dCopy.nav.skills, icon: Package },
+    { id: "packs", label: dCopy.nav.packs, icon: Layers },
   ];
-  const isSettingsHubView = settingsCategoryItems.some((it) => it.id === view);
+  const systemConfigItems = [
+    { id: "settings", label: dCopy.nav.appearanceStartup || dCopy.nav.settings, icon: SlidersHorizontal },
+    { id: "logs", label: dCopy.nav.logs, icon: Terminal },
+    { id: "about", label: dCopy.nav.about, icon: Radar },
+  ];
+  const isAccessConfigView = accessConfigItems.some((it) => it.id === view);
+  const isSystemConfigView = systemConfigItems.some((it) => it.id === view);
+  const isSettingsHubView = isAccessConfigView || isSystemConfigView;
+  const activeSubnavItems = isAccessConfigView ? accessConfigItems : systemConfigItems;
   const isWorkbenchView = view === "messages" || view === "contacts";
   const hasUpdateNotice =
     (state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
@@ -4101,11 +4120,10 @@ export default function App() {
       active: view === "contacts",
     },
     {
-      id: "settings",
-      label: dCopy.nav.settingsRail || dCopy.nav.settings,
-      icon: SlidersHorizontal,
-      active: isSettingsHubView,
-      dotTone: hasUpdateNotice ? "gold" : "",
+      id: "access",
+      label: dCopy.nav.accessConfigRail || dCopy.nav.settingsRail || dCopy.nav.settings,
+      icon: Link2,
+      active: isAccessConfigView,
     },
   ];
   const workbenchIframeSrc = (() => {
@@ -4181,8 +4199,8 @@ export default function App() {
                       : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
                   onClick={() => {
-                    if (item.id === "settings") {
-                      setView(isSettingsHubView ? "settings" : lastSettingsCategoryRef.current || "settings");
+                    if (item.id === "access") {
+                      setView(isAccessConfigView ? "access" : lastAccessCategoryRef.current || "access");
                       return;
                     }
                     setView(item.id);
@@ -4267,35 +4285,43 @@ export default function App() {
             })()}
             <button
               type="button"
-              data-nav-id="about"
+              data-nav-id="system"
               title={
                 state.updateInfo?.hasUpdate
                   ? dCopy.nav.newVersionTip.replace("{ver}", state.updateInfo.latestVersion)
                   : state.updateInfo?.needsFullInstaller
                   ? dCopy.nav.needsFullTip
-                  : dCopy.nav.about
+                  : dCopy.nav.systemConfigRail || dCopy.nav.settingsRail
               }
-              aria-label={dCopy.nav.about}
-              aria-current={view === "about" ? "page" : undefined}
-              className={`relative flex h-9 w-full cursor-pointer items-center justify-center rounded-[3px] border transition-colors duration-120 ${
-                view === "about"
+              aria-label={dCopy.nav.systemConfigRail || dCopy.nav.settingsRail}
+              aria-current={isSystemConfigView ? "page" : undefined}
+              className={`relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-[3px] border px-0.5 py-2 text-[13px] leading-[1.15] font-medium transition-colors duration-120 ${
+                isSystemConfigView
                   ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
                   : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
-              onClick={() => setView("about")}
+              onClick={() =>
+                setView(isSystemConfigView ? "settings" : lastSystemCategoryRef.current || "settings")
+              }
             >
-              <span className="relative inline-flex size-5 items-center justify-center">
-                <Radar
+              <span className="relative inline-flex h-5 w-6 items-center justify-center">
+                <SlidersHorizontal
                   size={ICON_SIZE.md}
                   strokeWidth={ICON_STROKE}
-                  className={cn(ICON_CLS.md, view === "about" && "text-[#b8821e] dark:text-[#dfb053]")}
+                  className={cn(
+                    ICON_CLS.md,
+                    isSystemConfigView && "text-[#b8821e] dark:text-[#dfb053]"
+                  )}
                 />
                 {hasUpdateNotice && (
                   <span
-                    className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--hg-accent)]"
+                    className="absolute -top-0.5 right-0 size-1.5 rounded-full bg-[var(--hg-accent)]"
                     aria-hidden="true"
                   />
                 )}
+              </span>
+              <span className="max-w-full truncate">
+                {dCopy.nav.systemConfigRail || dCopy.nav.settingsRail}
               </span>
             </button>
           </div>
@@ -4304,10 +4330,15 @@ export default function App() {
         {isSettingsHubView && (
           <nav
             data-settings-subnav="true"
-            aria-label={dCopy.nav.settingsRail || dCopy.nav.settings}
+            data-settings-hub={isAccessConfigView ? "access" : "system"}
+            aria-label={
+              isAccessConfigView
+                ? dCopy.nav.accessConfigRail || dCopy.nav.settingsRail
+                : dCopy.nav.systemConfigRail || dCopy.nav.settingsRail
+            }
             className="hg-settings-subnav flex min-h-0 shrink-0 flex-col overflow-y-auto border-r border-border py-2"
           >
-            {settingsCategoryItems.map((item) => {
+            {activeSubnavItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
               return (
@@ -4316,7 +4347,7 @@ export default function App() {
                   type="button"
                   data-settings-tab={item.id}
                   aria-current={active ? "page" : undefined}
-                  className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 px-3 text-[13.5px] font-medium transition-colors duration-120 ${
+                  className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium transition-colors duration-120 ${
                     active
                       ? "text-background dark:text-foreground"
                       : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -4334,13 +4365,6 @@ export default function App() {
                       <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
                     </span>
                   )}
-                  <span
-                    className={`relative z-10 w-5 shrink-0 text-left font-mono text-[13px] tabular-nums ${
-                      active ? "text-[#e0ac42] dark:text-[#dfb053]" : "opacity-65"
-                    }`}
-                  >
-                    {item.code}
-                  </span>
                   <Icon
                     size={ICON_SIZE.md}
                     strokeWidth={ICON_STROKE}
@@ -5130,13 +5154,22 @@ export default function App() {
                               </Button>
                             </div>
                           ) : (
-                            <div className="flex h-8 items-center gap-2">
+                            <div className="flex h-8 items-center gap-1.5">
                               <span
                                 className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground"
                                 title={dCopy.connect.cfNeedAuth}
                               >
                                 {dCopy.connect.cfNeedAuth}
                               </span>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="h-8 shrink-0 px-2 justify-center"
+                                onClick={() => void copyAgentSetupPrompt("cloudflare")}
+                              >
+                                {dCopy.settings.frpCopyAgentPromptBtn}
+                              </Button>
                               <Button
                                 type="button"
                                 variant="default"
@@ -5172,7 +5205,14 @@ export default function App() {
                               type="button"
                               size="xs"
                               className={getModShortBtnClass(dCopy.connect.goConfigBtn)}
-                              onClick={() => setView("settings")}
+                              onClick={() => {
+                                setView("access");
+                                setTimeout(() => {
+                                  document
+                                    .querySelector('[data-settings-sec="frp"]')
+                                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                                }, 90);
+                              }}
                             >
                               {dCopy.connect.goConfigBtn}
                             </Button>
@@ -5197,6 +5237,15 @@ export default function App() {
                                 ? `${dCopy.connect.tsReadyPrefix}${tsStatus.fqdn}`
                                 : dCopy.connect.tsPendingAuthHint}
                             </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="h-8 shrink-0 px-2 justify-center"
+                              onClick={() => void copyAgentSetupPrompt("tailscale")}
+                            >
+                              {dCopy.settings.frpCopyAgentPromptBtn}
+                            </Button>
                             {!tsStatus.installed ? (
                               <Button
                                 type="button"
@@ -5213,7 +5262,7 @@ export default function App() {
                                 size="xs"
                                 className={getModShortBtnClass(dCopy.connect.tsConfigBtn)}
                                 onClick={() => {
-                                  setView("settings");
+                                  setView("access");
                                   setTimeout(() => {
                                     document
                                       .querySelector('[data-settings-sec="extensions"]')
@@ -6318,7 +6367,9 @@ export default function App() {
                     <span className="font-mono text-[13px] text-muted-foreground">
                       [ SYS // CONFIG ]
                     </span>
-                    <h2 className="text-[16px] font-semibold">{dCopy.settings.heading}</h2>
+                    <h2 className="text-[16px] font-semibold">
+                      {dCopy.nav.appearanceStartup || dCopy.settings.heading}
+                    </h2>
                   </div>
 
                   {/* Block 01: Display & Language */}
@@ -6456,13 +6507,6 @@ export default function App() {
                         />
                       </div>
                       <div className="flex h-12 items-center justify-between">
-                        <span className="text-[14px] text-foreground">{dCopy.settings.allowLanAccessLabel}</span>
-                        <Switch
-                          checked={state.settings.allowLanAccess !== false}
-                          onCheckedChange={(checked) => updateSetting({ allowLanAccess: checked })}
-                        />
-                      </div>
-                      <div className="flex h-12 items-center justify-between">
                         <span className="text-[14px] text-foreground">
                           {dCopy.settings.agyOfficialAcpOnlyLabel}
                         </span>
@@ -6505,13 +6549,43 @@ export default function App() {
                       )}
                     </div>
                   </div>
+                </section>
+              )}
 
-                  {/* Block 03: Access Key */}
+              {view === "access" && (
+                <section
+                  key="access"
+                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
+                >
+                  <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
+                    <div className="flex items-baseline gap-2.5">
+                      <span className="font-mono text-[13px] text-muted-foreground">
+                        [ ACCESS // CHANNELS ]
+                      </span>
+                      <h2 className="text-[16px] font-semibold">
+                        {dCopy.settings.accessHeading || dCopy.nav.accessChannel}
+                      </h2>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      data-agent-config-btn="access"
+                      className="w-[128px] shrink-0 px-2"
+                      onClick={() => void copyAgentSetupPrompt("access")}
+                    >
+                      {dCopy.settings.frpCopyAgentPromptBtn}
+                    </Button>
+                  </div>
+
+                  {/* Block 01: Auth & Network */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2">
-                        <span className="font-mono text-[13px] text-muted-foreground">[ 03 // AUTH ]</span>
-                        <span className="text-[14px] font-semibold text-foreground">{dCopy.settings.secAuth}</span>
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 01 // AUTH ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">
+                          {dCopy.settings.secAuthNetwork || dCopy.settings.secAuth}
+                        </span>
                       </div>
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">
@@ -6578,6 +6652,13 @@ export default function App() {
                         />
                       </div>
                       <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.allowLanAccessLabel}</span>
+                        <Switch
+                          checked={state.settings.allowLanAccess !== false}
+                          onCheckedChange={(checked) => updateSetting({ allowLanAccess: checked })}
+                        />
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
                         <span className="text-[14px] text-foreground">{dCopy.settings.publicShareLabel}</span>
                         <Switch
                           checked={state.settings.allowPublicShare !== false}
@@ -6631,11 +6712,11 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Block 04: Cloudflare Custom Domain */}
+                  {/* Block 02: Cloudflare Custom Domain */}
                   <div data-settings-sec="cloudflare" className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex min-w-0 items-baseline gap-2.5">
-                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 04 // CLOUDFLARE ]</span>
+                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 02 // CLOUDFLARE ]</span>
                         <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">{dCopy.settings.secCloudflare}</span>
                         <span className="hidden shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground min-[940px]:inline">
                           {state.settings.cfAuthAuthorized
@@ -6678,6 +6759,16 @@ export default function App() {
                           </Button>
                         ) : (
                           <>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              data-agent-config-btn="cloudflare"
+                              className="w-[128px] px-2"
+                              onClick={() => void copyAgentSetupPrompt("cloudflare")}
+                            >
+                              {dCopy.settings.frpCopyAgentPromptBtn}
+                            </Button>
                             <Button
                               type="button"
                               variant="outline"
@@ -6771,11 +6862,11 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Block 05: Custom FRP Tunnel */}
-                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                  {/* Block 03: Custom FRP Tunnel */}
+                  <div data-settings-sec="frp" className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex min-w-0 items-baseline gap-2.5">
-                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 05 // FRP ]</span>
+                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 03 // FRP ]</span>
                         <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">
                           {dCopy.settings.secFrp}
                         </span>
@@ -6788,6 +6879,7 @@ export default function App() {
                           type="button"
                           variant="outline"
                           size="xs"
+                          data-agent-config-btn="frp"
                           className="w-[128px] px-2"
                           onClick={() => void copyFrpAgentPrompt()}
                         >
@@ -7002,7 +7094,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Block 06: Tailscale Funnel */}
+                  {/* Block 04: Tailscale Funnel */}
                   <div
                     data-settings-sec="extensions"
                     className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]"
@@ -7010,11 +7102,23 @@ export default function App() {
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex min-w-0 items-baseline gap-2.5">
                         <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                          [ 06 // TAILSCALE ]
+                          [ 04 // TAILSCALE ]
                         </span>
                         <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">
                           {dCopy.settings.secExtensions}
                         </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          data-agent-config-btn="tailscale"
+                          className="w-[128px] px-2"
+                          onClick={() => void copyAgentSetupPrompt("tailscale")}
+                        >
+                          {dCopy.settings.frpCopyAgentPromptBtn}
+                        </Button>
                       </div>
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">
@@ -8593,7 +8697,7 @@ export default function App() {
               if (stepId === "connect") {
                 setView("connect");
               } else if (stepId === "domain") {
-                setView("settings");
+                setView("access");
                 setTimeout(() => {
                   document
                     .querySelector('[data-settings-sec="cloudflare"]')

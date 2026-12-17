@@ -3699,15 +3699,15 @@ with sync_playwright() as p:
         body_txt = page.evaluate("() => document.body.innerText.slice(0, 500)")
         raise AssertionError(f".hg-connect-panel missing; errors={errors}; body={body_txt!r}") from exc
 
-    # 1. Unified 4-tab Left Nav Rail (Connect / Chats / Contacts / Settings + Theme / About) + Settings Sub-Nav zero jump
+    # 1. Unified Left Nav Rail (Connect / Chats / Contacts / Access Config + Theme / System Config) + Split Sub-Nav zero jump
     rail_snap0 = page.evaluate("""() => {
         const aside = document.querySelector('aside.hg-rail');
         const btns = Array.from(aside.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
         return { aside: aside.getBoundingClientRect(), btns };
     }""")
     nav_count = len(rail_snap0["btns"])
-    assert nav_count == 6, f"Expected 6 unified rail buttons (connect/messages/contacts/settings + theme/about), got {nav_count}"
-    for nav_id in ("messages", "contacts", "settings", "about", "connect"):
+    assert nav_count == 6, f"Expected 6 unified rail buttons (connect/messages/contacts/access + theme/system), got {nav_count}"
+    for nav_id in ("messages", "contacts", "access", "system", "connect"):
         page.click(f'aside.hg-rail [data-nav-id="{nav_id}"]')
         page.wait_for_timeout(45)
         rail_cur = page.evaluate("""() => {
@@ -3719,32 +3719,33 @@ with sync_playwright() as p:
         for b_idx in range(nav_count):
             assert_box_same(rail_snap0["btns"][b_idx], rail_cur["btns"][b_idx], f"desktop-nav-btn-{b_idx}-when-{nav_id}")
 
-    # Verify Settings Hub secondary category sub-nav stability across all 9 categories
-    page.click('aside.hg-rail [data-nav-id="settings"]')
-    page.wait_for_selector('[data-settings-subnav="true"]', timeout=3000)
-    sub_snap0 = page.evaluate("""() => {
-        const sub = document.querySelector('[data-settings-subnav="true"]');
-        const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
-        return { sub: sub.getBoundingClientRect(), btns };
-    }""")
-    assert len(sub_snap0["btns"]) == 9, f"Expected 9 settings categories, got {len(sub_snap0['btns'])}"
-    for s_idx in range(len(sub_snap0["btns"])):
-        page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
-        page.wait_for_timeout(35)
-        sub_cur = page.evaluate("""() => {
+    # Verify split secondary sub-nav stability: Access Config (7 items) and System Config (3 items)
+    for hub_nav_id, expected_count in (("access", 7), ("system", 3)):
+        page.click(f'aside.hg-rail [data-nav-id="{hub_nav_id}"]')
+        page.wait_for_selector(f'[data-settings-subnav="true"][data-settings-hub="{hub_nav_id}"]', timeout=3000)
+        sub_snap0 = page.evaluate("""() => {
             const sub = document.querySelector('[data-settings-subnav="true"]');
             const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
             return { sub: sub.getBoundingClientRect(), btns };
         }""")
-        assert_box_same(sub_snap0["sub"], sub_cur["sub"], f"desktop-settings-subnav-{s_idx}", ("width", "height"))
-        for b_idx in range(len(sub_snap0["btns"])):
-            assert_box_same(sub_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-settings-subbtn-{b_idx}-when-{s_idx}")
+        assert len(sub_snap0["btns"]) == expected_count, f"Expected {expected_count} items in {hub_nav_id}, got {len(sub_snap0['btns'])}"
+        for s_idx in range(len(sub_snap0["btns"])):
+            page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
+            page.wait_for_timeout(35)
+            sub_cur = page.evaluate("""() => {
+                const sub = document.querySelector('[data-settings-subnav="true"]');
+                const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+                return { sub: sub.getBoundingClientRect(), btns };
+            }""")
+            assert_box_same(sub_snap0["sub"], sub_cur["sub"], f"desktop-{hub_nav_id}-subnav-{s_idx}", ("width", "height"))
+            for b_idx in range(len(sub_snap0["btns"])):
+                assert_box_same(sub_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-{hub_nav_id}-subbtn-{b_idx}-when-{s_idx}")
 
-    about_before = page.locator('aside.hg-rail [data-nav-id="about"]').bounding_box()
+    sys_before = page.locator('aside.hg-rail [data-nav-id="system"]').bounding_box()
     page.evaluate("() => window.__setMockState({ updateInfo: { hasUpdate: true, latestVersion: '9.9.9' } })")
     page.wait_for_timeout(40)
-    about_after = page.locator('aside.hg-rail [data-nav-id="about"]').bounding_box()
-    assert_box_same(about_before, about_after, "desktop-nav-about-update-dot")
+    sys_after = page.locator('aside.hg-rail [data-nav-id="system"]').bounding_box()
+    assert_box_same(sys_before, sys_after, "desktop-nav-system-update-dot")
     page.evaluate("() => window.__setMockState({ updateInfo: { hasUpdate: false, latestVersion: '0.2.10' } })")
     page.wait_for_timeout(30)
 
@@ -3804,8 +3805,8 @@ with sync_playwright() as p:
         assert_box_same(conn_base["dirs"], cur["dirs"], f"desktop-connect-dirs-anchor-{label}", ("y", "height"))
         assert_box_same(conn_base["guide"], cur["guide"], f"desktop-connect-guide-anchor-{label}", ("y", "height"))
 
-    # 3. 06 Skills scope pills zero shift
-    page.click('aside.hg-rail [data-nav-id="settings"]')
+    # 3. Skills scope pills zero shift (inside Access Config hub)
+    page.click('aside.hg-rail [data-nav-id="access"]')
     page.wait_for_selector('[data-settings-tab="skills"]', timeout=3000)
     page.click('[data-settings-tab="skills"]')
     page.wait_for_selector("section button.font-mono", timeout=5000)
@@ -3819,7 +3820,9 @@ with sync_playwright() as p:
         for k in range(len(scope_rects_0)):
             assert_box_same(scope_rects_0[k], scope_rects_cur[k], f"desktop-skills-scope-tab-{k}-on-{s_idx}")
 
-    # 4. 08 Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot
+    # 4. Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot (inside System Config hub)
+    page.click('aside.hg-rail [data-nav-id="system"]')
+    page.wait_for_selector('[data-settings-tab="logs"]', timeout=3000)
     page.click('[data-settings-tab="logs"]')
     page.wait_for_selector('section input[type="search"]', timeout=5000)
     page.wait_for_timeout(180)
@@ -3831,9 +3834,13 @@ with sync_playwright() as p:
         search_cur = page.locator('section input[type="search"]').bounding_box()
         assert_box_same(search_0, search_cur, f"desktop-logs-search-on-source-{l_idx}")
 
-    # 5. Settings section card widths stay stable when scrolling or toggling
-    page.click('[data-settings-tab="settings"]')
+    # 5. Access channels page: consistent Agent config buttons & stable Cloudflare card width
+    page.click('aside.hg-rail [data-nav-id="access"]')
+    page.wait_for_selector('[data-settings-tab="access"]', timeout=3000)
+    page.click('[data-settings-tab="access"]')
     page.wait_for_selector('[data-settings-sec="cloudflare"]', timeout=5000)
+    for scope in ("access", "cloudflare", "frp", "tailscale"):
+        assert page.locator(f'[data-agent-config-btn="{scope}"]').count() == 1, f"Missing consistent Agent config button for {scope}"
     page.wait_for_timeout(180)
     cf_box_0 = page.locator('[data-settings-sec="cloudflare"]').bounding_box()
     page.evaluate("() => window.__setMockState({ settings: { cfAuthAuthorized: true } })")

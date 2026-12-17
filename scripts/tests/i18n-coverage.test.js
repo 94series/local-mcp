@@ -661,12 +661,17 @@ with sync_playwright() as p:
             page.wait_for_timeout(120)
             check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-connect")
 
-            for nav_id in ("settings", "about"):
+            for nav_id in ("access", "system"):
                 btn = page.locator(f'.hg-rail [data-nav-id="{nav_id}"]').first
                 if btn.count() > 0:
                     btn.click()
                     page.wait_for_timeout(80)
                     check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-{nav_id}")
+            about_tab = page.locator('[data-settings-tab="about"]').first
+            if about_tab.count() > 0:
+                about_tab.click()
+                page.wait_for_timeout(80)
+                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-about")
             ctx.close()
 
     # B. SSR Unauthenticated Gate, Portal, Join, and 404 across long locales on Desktop & Mobile (390x844)
