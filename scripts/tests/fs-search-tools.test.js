@@ -1108,3 +1108,113 @@ test("Registry Ajv returns explicit field errors and edit_file / transfer_file e
   assert.equal(dirtyDelRes.isError, true);
   assert.match(dirtyDelRes.content[0].text, /destination/i);
 });
+
+test("ripgrep content search accelerates search_files, enforces security/dir filters, paginates deterministically, and falls back safely", async (t) => {
+  const { buildRipgrepArgs, detectRipgrepBin } = await import("../../src/core/fast-search.js");
+
+  // Positive include globs must appear before negative exclude globs
+  const argsWithExt = buildRipgrepArgs({
+    query: "needle",
+    extensions: [".js"],
+    skipDirs: new Set(["node_modules", "apps/legacy"]),
+  });
+  const firstIncludeIdx = argsWithExt.indexOf("--iglob");
+  const firstExcludeIdx = argsWithExt.indexOf("--glob");
+  assert.ok(firstIncludeIdx > 0 && firstExcludeIdx > firstIncludeIdx, "include globs must precede exclude globs");
+
+  if (!detectRipgrepBin()) {
+    return;
+  }
+
+  const dir = await realpath(await temporary(t));
+  const files = [
+    ["src/a.js", "const hit1 = 'rg-needle-alpha';\nconst hit2 = 'rg-needle-beta';\n"],
+    ["src/b.js", "export const hit3 = 'rg-needle-gamma';\n"],
+    ["src/c.txt", "plain text rg-needle-delta\n"],
+    ["node_modules/pkg/index.js", "const noise = 'rg-needle-noise';\n"],
+    ["worktrees/wt1/file.js", "const wt = 'rg-needle-wt';\n"],
+    [".github/workflows/ci.yml", "run: echo rg-needle-hidden\n"],
+    [".git/config", "comment = rg-needle-git\n"],
+    [".env", "SECRET_KEY=rg-needle-secret\n"],
+  ];
+  for (const [rel, body] of files) {
+    const abs = path.join(dir, rel);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, body, "utf8");
+  }
+
+  const prevDisableFast = process.env.LOCAL_MCP_DISABLE_FAST_SEARCH;
+  const prevDisableRg = process.env.LOCAL_MCP_DISABLE_RG;
+  delete process.env.LOCAL_MCP_DISABLE_FAST_SEARCH;
+  delete process.env.LOCAL_MCP_DISABLE_RG;
+  t.after(() => {
+    if (prevDisableFast === undefined) delete process.env.LOCAL_MCP_DISABLE_FAST_SEARCH;
+    else process.env.LOCAL_MCP_DISABLE_FAST_SEARCH = prevDisableFast;
+    if (prevDisableRg === undefined) delete process.env.LOCAL_MCP_DISABLE_RG;
+    else process.env.LOCAL_MCP_DISABLE_RG = prevDisableRg;
+  });
+
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_WRITES: "1" },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+  const callSearch = (argumentsObj) =>
+    registry.callTool({ params: { name: "search_files", arguments: argumentsObj } }, { kind: "secret-key" });
+
+  // 1. Default query uses ripgrep, skips node_modules/worktrees/.env/.git
+  const r1 = await callSearch({ path: dir, query: "rg-needle-" });
+  assert.equal(r1.isError, undefined);
+  assert.equal(r1.structuredContent.engine, "ripgrep");
+  assert.deepEqual(
+    r1.structuredContent.matches.map((m) => `${m.path}:${m.line}`),
+    ["src/a.js:1", "src/a.js:2", "src/b.js:1", "src/c.txt:1"]
+  );
+  assert.ok(r1.structuredContent.matches.every((m) => Number.isFinite(m.size) && m.mtime));
+
+  // 2. extensions filter still respects skipDirs (exclude globs win over include globs)
+  const rExt = await callSearch({ path: dir, query: "rg-needle-", extensions: [".js"] });
+  assert.equal(rExt.isError, undefined);
+  assert.equal(rExt.structuredContent.engine, "ripgrep");
+  assert.deepEqual(
+    rExt.structuredContent.matches.map((m) => m.path),
+    ["src/a.js", "src/a.js", "src/b.js"]
+  );
+
+  // 3. Deterministic offset pagination across pages
+  const p1 = await callSearch({ path: dir, query: "rg-needle-", maxResults: 2, offset: 0 });
+  const p2 = await callSearch({ path: dir, query: "rg-needle-", maxResults: 2, offset: p1.structuredContent.nextOffset });
+  assert.equal(p1.structuredContent.engine, "ripgrep");
+  assert.equal(p1.structuredContent.truncated, true);
+  assert.equal(p2.structuredContent.truncated, false);
+  assert.deepEqual(
+    [...p1.structuredContent.matches, ...p2.structuredContent.matches].map((m) => `${m.path}:${m.line}`),
+    ["src/a.js:1", "src/a.js:2", "src/b.js:1", "src/c.txt:1"]
+  );
+
+  // 4. includeHidden surfaces .github while still blocking .env and .git
+  const rHidden = await callSearch({ path: dir, query: "rg-needle-", includeHidden: true });
+  assert.equal(rHidden.structuredContent.engine, "ripgrep");
+  const hiddenPaths = rHidden.structuredContent.matches.map((m) => m.path);
+  assert.ok(hiddenPaths.includes(".github/workflows/ci.yml"));
+  assert.ok(!hiddenPaths.includes(".env"));
+  assert.ok(!hiddenPaths.includes(".git/config"));
+
+  // 5. JS lookahead regex (unsupported by Rust regex) gracefully falls back to walk
+  const rLookahead = await callSearch({ path: dir, query: "rg-needle-(?=beta)", isRegex: true });
+  assert.equal(rLookahead.isError, undefined);
+  assert.equal(rLookahead.structuredContent.engine, "walk");
+  assert.equal(rLookahead.structuredContent.matches.length, 1);
+  assert.equal(rLookahead.structuredContent.matches[0].line, 2);
+
+  // 6. LOCAL_MCP_DISABLE_RG=1 cleanly disables ripgrep and falls back to walk
+  process.env.LOCAL_MCP_DISABLE_RG = "1";
+  const rDisabled = await callSearch({ path: dir, query: "rg-needle-" });
+  assert.equal(rDisabled.structuredContent.engine, "walk");
+  assert.equal(rDisabled.structuredContent.matches.length, 4);
+});

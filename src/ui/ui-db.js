@@ -73,6 +73,24 @@ export function parseSessionFilterValues(raw, { splitComma = false } = {}) {
   return out;
 }
 
+const CJK_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{2,}/g;
+const CJK_PAIR_RE = /^[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{2}$/;
+
+export function extractCjkBigrams(text) {
+  const s = String(text || "");
+  if (s.length < 2) return "";
+  const seen = new Set();
+  CJK_RUN_RE.lastIndex = 0;
+  let m;
+  while ((m = CJK_RUN_RE.exec(s)) !== null) {
+    const run = m[0];
+    for (let i = 0; i < run.length - 1; i += 1) {
+      seen.add(run.slice(i, i + 2));
+    }
+  }
+  return seen.size > 0 ? Array.from(seen).join(" ") : "";
+}
+
 function escapeLike(val) {
   return String(val || "").replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
@@ -83,16 +101,23 @@ function buildFtsMatchExpression(qRaw) {
     .split(/\s+/)
     .filter(Boolean);
   const ftsTokens = [];
+  const cjk2Tokens = [];
+  const cjk2RawTokens = [];
   const shortTokens = [];
   for (const t of tokens) {
     if (t.length >= 3) {
       ftsTokens.push(`"${t.replaceAll('"', '""')}"`);
+    } else if (CJK_PAIR_RE.test(t)) {
+      cjk2Tokens.push(`"${t}"`);
+      cjk2RawTokens.push(t);
     } else {
       shortTokens.push(t.toLowerCase());
     }
   }
   return {
     ftsExpr: ftsTokens.length > 0 ? ftsTokens.join(" AND ") : "",
+    cjk2Expr: cjk2Tokens.length > 0 ? cjk2Tokens.join(" AND ") : "",
+    cjk2RawTokens,
     shortTokens,
     allTokens: tokens.map((t) => t.toLowerCase()),
   };
@@ -356,6 +381,31 @@ export function openUiDb(dbPath) {
     }
   }
 
+  let cjk2Enabled = false;
+  if (ftsMode !== "none") {
+    try {
+      db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS sessions_cjk2_fts USING fts5(
+          cjk2,
+          content='',
+          contentless_delete=1,
+          detail=none,
+          tokenize = 'unicode61'
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS session_turns_cjk2_fts USING fts5(
+          cjk2,
+          content='',
+          contentless_delete=1,
+          detail=none,
+          tokenize = 'unicode61'
+        );
+      `);
+      cjk2Enabled = true;
+    } catch {
+      cjk2Enabled = false;
+    }
+  }
+
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_sessions_unindexed ON sessions(mtime_ms DESC) WHERE turns_populated = 0;
     CREATE TABLE IF NOT EXISTS sessions_fts_map (
@@ -595,6 +645,43 @@ export function openUiDb(dbPath) {
     } catch {}
   }
 
+  if (cjk2Enabled) {
+    try {
+      const cjk2Ver = String(db.prepare("SELECT value FROM ui_meta WHERE key = 'cjk2_fts_ver'").get()?.value || "");
+      if (cjk2Ver !== "1") {
+        const hasSessFts = Number(db.prepare("SELECT COUNT(*) AS cnt FROM sessions_fts").get()?.cnt || 0);
+        const hasTurnFts = Number(db.prepare("SELECT COUNT(*) AS cnt FROM session_turns_fts").get()?.cnt || 0);
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          if (hasSessFts > 0) {
+            db.exec("INSERT INTO sessions_cjk2_fts(sessions_cjk2_fts) VALUES('delete-all');");
+            const insSessCjk2 = db.prepare("INSERT INTO sessions_cjk2_fts (rowid, cjk2) VALUES (?, ?)");
+            for (const r of db
+              .prepare("SELECT rowid, title, preview, cwd, project_name, worktree_name, engine FROM sessions_fts")
+              .all()) {
+              const bg = extractCjkBigrams(
+                [r.title, r.preview, r.cwd, r.project_name, r.worktree_name, r.engine].join(" ")
+              );
+              if (bg) insSessCjk2.run(r.rowid, bg);
+            }
+          }
+          if (hasTurnFts > 0) {
+            db.exec("INSERT INTO session_turns_cjk2_fts(session_turns_cjk2_fts) VALUES('delete-all');");
+            const insTurnCjk2 = db.prepare("INSERT INTO session_turns_cjk2_fts (rowid, cjk2) VALUES (?, ?)");
+            for (const r of db.prepare("SELECT rowid, body FROM session_turns_fts").all()) {
+              const bg = extractCjkBigrams(r.body);
+              if (bg) insTurnCjk2.run(r.rowid, bg);
+            }
+          }
+          db.prepare("INSERT OR REPLACE INTO ui_meta (key, value) VALUES ('cjk2_fts_ver', '1')").run();
+          db.exec("COMMIT");
+        } catch {
+          try { db.exec("ROLLBACK"); } catch {}
+        }
+      }
+    } catch {}
+  }
+
   let closed = false;
   let dirtySinceCheckpoint = false;
   let upsertTransactions = 0;
@@ -692,13 +779,32 @@ export function openUiDb(dbPath) {
       ? db.prepare("INSERT INTO session_turns_fts (session_id, seq, role, body) VALUES (?, ?, ?, ?)")
       : null;
 
+  const stmtSelectSessionFtsRowidsById =
+    cjk2Enabled ? db.prepare("SELECT rowid FROM sessions_fts WHERE id = ?") : null;
+  const stmtDeleteSessionCjk2ByRowid =
+    cjk2Enabled ? db.prepare("DELETE FROM sessions_cjk2_fts WHERE rowid = ?") : null;
+  const stmtInsertSessionCjk2 =
+    cjk2Enabled ? db.prepare("INSERT INTO sessions_cjk2_fts (rowid, cjk2) VALUES (?, ?)") : null;
+  const stmtSelectTurnFtsRowidsBySessionId =
+    cjk2Enabled ? db.prepare("SELECT rowid FROM session_turns_fts WHERE session_id = ?") : null;
+  const stmtDeleteTurnCjk2ByRowid =
+    cjk2Enabled ? db.prepare("DELETE FROM session_turns_cjk2_fts WHERE rowid = ?") : null;
+  const stmtInsertTurnCjk2 =
+    cjk2Enabled ? db.prepare("INSERT INTO session_turns_cjk2_fts (rowid, cjk2) VALUES (?, ?)") : null;
+
   function deleteSessionFtsFast(id) {
     if (!stmtDeleteFtsByRowid || !stmtGetSessionFtsRowid) return;
     const mapped = stmtGetSessionFtsRowid.get(id);
     if (mapped && mapped.fts_rowid !== undefined && mapped.fts_rowid !== null) {
       stmtDeleteFtsByRowid.run(mapped.fts_rowid);
+      stmtDeleteSessionCjk2ByRowid?.run(mapped.fts_rowid);
       stmtDeleteSessionFtsMap?.run(id);
     } else {
+      if (stmtSelectSessionFtsRowidsById && stmtDeleteSessionCjk2ByRowid) {
+        for (const r of stmtSelectSessionFtsRowidsById.all(id)) {
+          stmtDeleteSessionCjk2ByRowid.run(r.rowid);
+        }
+      }
       stmtDeleteFtsById?.run(id);
     }
   }
@@ -708,7 +814,12 @@ export function openUiDb(dbPath) {
     deleteSessionFtsFast(id);
     const info = stmtInsertFts.run(id, title, preview, cwd, projectName, worktreeName, engine);
     if (info && info.lastInsertRowid !== undefined && info.lastInsertRowid !== null) {
-      stmtUpsertSessionFtsMap?.run(id, Number(info.lastInsertRowid));
+      const rowid = Number(info.lastInsertRowid);
+      stmtUpsertSessionFtsMap?.run(id, rowid);
+      if (stmtInsertSessionCjk2) {
+        const bg = extractCjkBigrams([title, preview, cwd, projectName, worktreeName, engine].join(" "));
+        if (bg) stmtInsertSessionCjk2.run(rowid, bg);
+      }
     }
   }
 
@@ -718,12 +829,18 @@ export function openUiDb(dbPath) {
     if (rows.length > 0) {
       for (const r of rows) {
         stmtDeleteTurnFtsByRowid.run(r.fts_rowid);
+        stmtDeleteTurnCjk2ByRowid?.run(r.fts_rowid);
       }
       stmtDeleteTurnFtsMapFromSeq?.run(sessionId, fromSeq);
     } else if (fromSeq <= 1) {
       // Fallback only if legacy DB somehow had unmapped rows when doing a full wipe
       const anyMapped = stmtGetTurnFtsMapFromSeq.all(sessionId, 0);
       if (anyMapped.length === 0) {
+        if (stmtSelectTurnFtsRowidsBySessionId && stmtDeleteTurnCjk2ByRowid) {
+          for (const r of stmtSelectTurnFtsRowidsBySessionId.all(sessionId)) {
+            stmtDeleteTurnCjk2ByRowid.run(r.rowid);
+          }
+        }
         stmtDeleteTurnFtsById?.run(sessionId);
       }
     }
@@ -733,7 +850,12 @@ export function openUiDb(dbPath) {
     if (!stmtInsertTurnFts || !body) return;
     const info = stmtInsertTurnFts.run(sessionId, seq, kind, body);
     if (info && info.lastInsertRowid !== undefined && info.lastInsertRowid !== null) {
-      stmtUpsertTurnFtsMap?.run(sessionId, seq, Number(info.lastInsertRowid));
+      const rowid = Number(info.lastInsertRowid);
+      stmtUpsertTurnFtsMap?.run(sessionId, seq, rowid);
+      if (stmtInsertTurnCjk2) {
+        const bg = extractCjkBigrams(body);
+        if (bg) stmtInsertTurnCjk2.run(rowid, bg);
+      }
     }
   }
 
@@ -1453,11 +1575,22 @@ export function openUiDb(dbPath) {
     const qTrim = String(qRaw || "").trim();
     if (!qTrim || ftsMode === "none") return { clause: "", params: [], usedFts: false, allTokens: [] };
 
-    const { ftsExpr, shortTokens, allTokens } = buildFtsMatchExpression(qTrim);
-    if (ftsMode === "trigram" && ftsExpr) {
-      const clauses = ["session_turns_fts MATCH ?"];
-      const params = [ftsExpr];
-      for (const st of shortTokens) {
+    const { ftsExpr, cjk2Expr, cjk2RawTokens, shortTokens, allTokens } = buildFtsMatchExpression(qTrim);
+    const useCjk2 = cjk2Enabled && Boolean(cjk2Expr);
+    const remainingShortTokens = useCjk2 ? shortTokens : [...cjk2RawTokens, ...shortTokens];
+
+    if ((ftsMode === "trigram" && (ftsExpr || useCjk2)) || (ftsMode === "unicode61" && !ftsExpr && useCjk2)) {
+      const clauses = [];
+      const params = [];
+      if (ftsMode === "trigram" && ftsExpr) {
+        clauses.push("session_turns_fts MATCH ?");
+        params.push(ftsExpr);
+      }
+      if (useCjk2) {
+        clauses.push("rowid IN (SELECT rowid FROM session_turns_cjk2_fts WHERE session_turns_cjk2_fts MATCH ?)");
+        params.push(cjk2Expr);
+      }
+      for (const st of remainingShortTokens) {
         clauses.push("lower(body) LIKE ? ESCAPE '\\'");
         params.push(`%${escapeLike(st)}%`);
       }
@@ -1539,11 +1672,23 @@ export function openUiDb(dbPath) {
     return { hitsBySessionId, usedFts: sub.usedFts };
   }
 
-  function buildSearchWhere(qRaw) {
+  function buildSearchPlan(qRaw) {
     const qTrim = String(qRaw || "").trim();
-    if (!qTrim) return { clause: "", params: [], usedFts: false, allTokens: [] };
+    if (!qTrim) {
+      return {
+        clause: "",
+        params: [],
+        metaClause: "",
+        metaParams: [],
+        turnsSub: { clause: "", params: [], usedFts: false, allTokens: [] },
+        usedFts: false,
+        allTokens: [],
+      };
+    }
 
-    const { ftsExpr, shortTokens, allTokens } = buildFtsMatchExpression(qTrim);
+    const { ftsExpr, cjk2Expr, cjk2RawTokens, shortTokens, allTokens } = buildFtsMatchExpression(qTrim);
+    const useCjk2 = cjk2Enabled && Boolean(cjk2Expr);
+    const remainingShortTokens = useCjk2 ? shortTokens : [...cjk2RawTokens, ...shortTokens];
     const likeHaystack =
       "lower(id || ' ' || title || ' ' || preview || ' ' || cwd || ' ' || project_name || ' ' || worktree_name || ' ' || engine)";
     const turnsSub = buildTurnsSubqueryWhere(qTrim);
@@ -1551,38 +1696,49 @@ export function openUiDb(dbPath) {
       ? `id IN (SELECT DISTINCT session_id FROM (${turnsSub.clause}))`
       : "";
 
-    const combineWithTurns = (metaClause, metaParams, metaUsedFts) => {
-      if (!turnsIdClause) {
-        return { clause: metaClause, params: metaParams, usedFts: metaUsedFts, allTokens };
-      }
+    const finalizePlan = (metaClause, metaParams, metaUsedFts) => {
+      const combinedClause = turnsIdClause ? `((${metaClause}) OR ${turnsIdClause})` : metaClause;
+      const combinedParams = turnsIdClause ? [...metaParams, ...turnsSub.params] : metaParams;
       return {
-        clause: `((${metaClause}) OR ${turnsIdClause})`,
-        params: [...metaParams, ...turnsSub.params],
+        clause: combinedClause,
+        params: combinedParams,
+        metaClause,
+        metaParams,
+        turnsSub,
         usedFts: Boolean(metaUsedFts || turnsSub.usedFts),
         allTokens,
       };
     };
 
-    if (ftsMode === "trigram" && ftsExpr) {
-      const clauses = ["id IN (SELECT id FROM sessions_fts WHERE sessions_fts MATCH ?)"];
-      const params = [ftsExpr];
-      for (const st of shortTokens) {
+    if ((ftsMode === "trigram" && (ftsExpr || useCjk2)) || (ftsMode === "unicode61" && !ftsExpr && useCjk2)) {
+      const ftsSubClauses = [];
+      const params = [];
+      if (ftsMode === "trigram" && ftsExpr) {
+        ftsSubClauses.push("sessions_fts MATCH ?");
+        params.push(ftsExpr);
+      }
+      if (useCjk2) {
+        ftsSubClauses.push("rowid IN (SELECT rowid FROM sessions_cjk2_fts WHERE sessions_cjk2_fts MATCH ?)");
+        params.push(cjk2Expr);
+      }
+      const clauses = [`id IN (SELECT id FROM sessions_fts WHERE ${ftsSubClauses.join(" AND ")})`];
+      for (const st of remainingShortTokens) {
         clauses.push(`${likeHaystack} LIKE ? ESCAPE '\\'`);
         params.push(`%${escapeLike(st)}%`);
       }
       if (/^[a-z0-9:_-]{4,}$/i.test(qTrim)) {
-        return combineWithTurns(
+        return finalizePlan(
           `((${clauses.join(" AND ")}) OR lower(id) LIKE ? ESCAPE '\\')`,
           [...params, `%${escapeLike(qTrim.toLowerCase())}%`],
           true
         );
       }
-      return combineWithTurns(clauses.join(" AND "), params, true);
+      return finalizePlan(clauses.join(" AND "), params, true);
     }
 
     if (ftsMode === "unicode61" && ftsExpr && /^[a-z0-9_\s-]+$/i.test(qTrim)) {
       const prefixTerms = allTokens.map((t) => `"${t.replaceAll('"', '""')}"*`).join(" ");
-      return combineWithTurns(
+      return finalizePlan(
         `(id IN (SELECT id FROM sessions_fts WHERE sessions_fts MATCH ?) OR ${likeHaystack} LIKE ? ESCAPE '\\')`,
         [prefixTerms, `%${escapeLike(qTrim.toLowerCase())}%`],
         true
@@ -1590,7 +1746,7 @@ export function openUiDb(dbPath) {
     }
 
     const likeClauses = allTokens.map(() => `${likeHaystack} LIKE ? ESCAPE '\\'`);
-    return combineWithTurns(
+    return finalizePlan(
       likeClauses.join(" AND "),
       allTokens.map((t) => `%${escapeLike(t)}%`),
       false
@@ -1715,20 +1871,37 @@ export function openUiDb(dbPath) {
       scopeParams.push(...enginesList);
     }
 
-    const searchWhere = buildSearchWhere(q);
+    const searchWhere = buildSearchPlan(q);
+    const metaMatchedIdSet = new Set();
+    const turnHitCountById = new Map();
     if (searchWhere.clause) {
-      // Pre-resolve search matches once so FTS5 subqueries do not re-execute 4x across grpRows/scRows/totalMatching/selectedRows.
-      const matchedIdRows = db.prepare(`SELECT id FROM sessions WHERE ${searchWhere.clause}`).all(...searchWhere.params);
-      if (matchedIdRows.length === 0) {
+      // Split meta and turn index queries to avoid SQLite OR full-table scans and capture turn hit counts in one pass.
+      const metaIdRows = db
+        .prepare(`SELECT id FROM sessions WHERE ${searchWhere.metaClause}`)
+        .all(...searchWhere.metaParams);
+      for (const r of metaIdRows) {
+        if (r.id) metaMatchedIdSet.add(r.id);
+      }
+      if (searchWhere.turnsSub.clause) {
+        const turnAggRows = db
+          .prepare(
+            `SELECT session_id AS id, COUNT(*) AS hit_cnt FROM (${searchWhere.turnsSub.clause}) GROUP BY session_id`
+          )
+          .all(...searchWhere.turnsSub.params);
+        for (const r of turnAggRows) {
+          if (r.id) turnHitCountById.set(r.id, Number(r.hit_cnt || 0));
+        }
+      }
+      const unionIds = Array.from(new Set([...metaMatchedIdSet, ...turnHitCountById.keys()]));
+      if (unionIds.length === 0) {
         whereParts.push("1=0");
         scopeParts.push("1=0");
-      } else if (matchedIdRows.length <= 500) {
-        const ids = matchedIdRows.map((r) => r.id);
-        const inClause = `id IN (${ids.map(() => "?").join(", ")})`;
+      } else if (unionIds.length <= 500) {
+        const inClause = `id IN (${unionIds.map(() => "?").join(", ")})`;
         whereParts.push(inClause);
-        params.push(...ids);
+        params.push(...unionIds);
         scopeParts.push(inClause);
-        scopeParams.push(...ids);
+        scopeParams.push(...unionIds);
       } else {
         whereParts.push(searchWhere.clause);
         params.push(...searchWhere.params);
@@ -1877,6 +2050,53 @@ export function openUiDb(dbPath) {
       };
     };
 
+    const buildSearchRelevanceOrder = () => {
+      const tokens = searchWhere.allTokens || [];
+      if (!qLower || tokens.length === 0) return { expr: orderExpr, params: [] };
+      const relParams = [];
+      const whenClauses = [];
+
+      // Tier 0: exact query substring in title
+      whenClauses.push("WHEN lower(title) LIKE ? ESCAPE '\\' THEN 0");
+      relParams.push(`%${escapeLike(qLower)}%`);
+
+      // Tier 1: all query tokens present in title (multi-token queries)
+      if (tokens.length > 1) {
+        whenClauses.push(`WHEN (${tokens.map(() => "lower(title) LIKE ? ESCAPE '\\'").join(" AND ")}) THEN 1`);
+        for (const t of tokens) relParams.push(`%${escapeLike(t)}%`);
+      }
+
+      // Tier 2: session metadata hit (project/path/preview/engine/id)
+      if (metaMatchedIdSet.size > 0 && metaMatchedIdSet.size <= 500) {
+        const metaIds = Array.from(metaMatchedIdSet);
+        whenClauses.push(`WHEN id IN (${metaIds.map(() => "?").join(", ")}) THEN 2`);
+        relParams.push(...metaIds);
+      } else if (metaMatchedIdSet.size > 500) {
+        const metaHay =
+          "lower(id || ' ' || title || ' ' || preview || ' ' || cwd || ' ' || project_name || ' ' || worktree_name || ' ' || engine)";
+        whenClauses.push(`WHEN (${tokens.map(() => `${metaHay} LIKE ? ESCAPE '\\'`).join(" AND ")}) THEN 2`);
+        for (const t of tokens) relParams.push(`%${escapeLike(t)}%`);
+      }
+
+      // Tier 3: multiple matching turns in body (>= 2 turns)
+      const multiHitTurnIds = [];
+      for (const [sid, cnt] of turnHitCountById.entries()) {
+        if (cnt >= 2 && !metaMatchedIdSet.has(sid)) {
+          multiHitTurnIds.push(sid);
+          if (multiHitTurnIds.length >= 500) break;
+        }
+      }
+      if (multiHitTurnIds.length > 0) {
+        whenClauses.push(`WHEN id IN (${multiHitTurnIds.map(() => "?").join(", ")}) THEN 3`);
+        relParams.push(...multiHitTurnIds);
+      }
+
+      return {
+        expr: `CASE ${whenClauses.join(" ")} ELSE 4 END ASC, ${orderExpr}`,
+        params: relParams,
+      };
+    };
+
     if (cleanView === "projects" && projectsList.length === 0 && !qLower) {
       const maxPerProj = Math.max(1, Number(perProject) || 5);
       const maxUngrouped = Math.max(1, Number(ungroupedLimit) || 20);
@@ -1913,7 +2133,7 @@ export function openUiDb(dbPath) {
       hasMore = sortedGroups.some((g) => (loadedByGroup.get(g.key) || 0) < g.totalCount);
     } else if (cleanView === "recent" || cleanView === "projects") {
       const pageLimit = Math.max(1, Number(limit) || (qLower ? 60 : 20));
-      const elevatedOrder = qLower ? { expr: orderExpr, params: [] } : buildElevatedOrder(projectsList.length > 0);
+      const elevatedOrder = qLower ? buildSearchRelevanceOrder() : buildElevatedOrder(projectsList.length > 0);
       selectedRows = db
         .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${elevatedOrder.expr} LIMIT ? OFFSET ?`)
         .all(...matchParams, ...elevatedOrder.params, pageLimit, safeOffset);
@@ -1924,7 +2144,7 @@ export function openUiDb(dbPath) {
       }
     } else {
       const effectiveLimit = Number(limit) > 0 ? Number(limit) : 0;
-      const elevatedOrder = qLower ? { expr: orderExpr, params: [] } : buildElevatedOrder(projectsList.length > 0);
+      const elevatedOrder = qLower ? buildSearchRelevanceOrder() : buildElevatedOrder(projectsList.length > 0);
       if (effectiveLimit > 0) {
         selectedRows = db
           .prepare(`SELECT * FROM sessions WHERE ${matchingWhere} ORDER BY ${elevatedOrder.expr} LIMIT ? OFFSET ?`)
@@ -2070,7 +2290,7 @@ export function openUiDb(dbPath) {
 
   function getTurnIndexStats() {
     if (closed) {
-      return { totalSessions: 0, indexedSessions: 0, totalIndexedTurns: 0, ftsMode };
+      return { totalSessions: 0, indexedSessions: 0, totalIndexedTurns: 0, ftsMode, cjk2Enabled };
     }
     const row = db
       .prepare(
@@ -2090,6 +2310,7 @@ export function openUiDb(dbPath) {
       indexedSessions: Number(row?.indexed_sessions || 0),
       totalIndexedTurns,
       ftsMode,
+      cjk2Enabled,
     };
   }
 
@@ -2144,6 +2365,18 @@ export function openUiDb(dbPath) {
           .run();
         prunedOrphans += Number(orphanSessMap?.changes || 0) + Number(orphanTurnMap?.changes || 0);
 
+        if (stmtDeleteSessionCjk2ByRowid) {
+          for (const r of db.prepare("SELECT rowid FROM sessions_fts WHERE id NOT IN (SELECT id FROM sessions)").all()) {
+            stmtDeleteSessionCjk2ByRowid.run(r.rowid);
+          }
+        }
+        if (stmtDeleteTurnCjk2ByRowid) {
+          for (const r of db
+            .prepare("SELECT rowid FROM session_turns_fts WHERE session_id NOT IN (SELECT id FROM sessions)")
+            .all()) {
+            stmtDeleteTurnCjk2ByRowid.run(r.rowid);
+          }
+        }
         const orphanFts = db
           .prepare("DELETE FROM sessions_fts WHERE id NOT IN (SELECT id FROM sessions)")
           .run();
@@ -2156,6 +2389,13 @@ export function openUiDb(dbPath) {
           db.prepare("SELECT COUNT(*) AS cnt FROM sessions_fts_map").get()?.cnt || 0
         );
         if (sessMapCount > 0) {
+          if (stmtDeleteSessionCjk2ByRowid) {
+            for (const r of db
+              .prepare("SELECT rowid FROM sessions_fts WHERE rowid NOT IN (SELECT fts_rowid FROM sessions_fts_map)")
+              .all()) {
+              stmtDeleteSessionCjk2ByRowid.run(r.rowid);
+            }
+          }
           const dupSessFts = db
             .prepare("DELETE FROM sessions_fts WHERE rowid NOT IN (SELECT fts_rowid FROM sessions_fts_map)")
             .run();
@@ -2165,6 +2405,15 @@ export function openUiDb(dbPath) {
           db.prepare("SELECT COUNT(*) AS cnt FROM session_turns_fts_map").get()?.cnt || 0
         );
         if (turnMapCount > 0) {
+          if (stmtDeleteTurnCjk2ByRowid) {
+            for (const r of db
+              .prepare(
+                "SELECT rowid FROM session_turns_fts WHERE rowid NOT IN (SELECT fts_rowid FROM session_turns_fts_map)"
+              )
+              .all()) {
+              stmtDeleteTurnCjk2ByRowid.run(r.rowid);
+            }
+          }
           const dupTurnFts = db
             .prepare(
               "DELETE FROM session_turns_fts WHERE rowid NOT IN (SELECT fts_rowid FROM session_turns_fts_map)"
@@ -2200,6 +2449,10 @@ export function openUiDb(dbPath) {
         if (forceVacuum || prunedOrphans > 0 || nowMs - lastFtsOpt >= ftsOptimizeCooldownMs) {
           db.exec("INSERT INTO sessions_fts(sessions_fts) VALUES('optimize');");
           db.exec("INSERT INTO session_turns_fts(session_turns_fts) VALUES('optimize');");
+          if (cjk2Enabled) {
+            db.exec("INSERT INTO sessions_cjk2_fts(sessions_cjk2_fts) VALUES('optimize');");
+            db.exec("INSERT INTO session_turns_cjk2_fts(session_turns_cjk2_fts) VALUES('optimize');");
+          }
           db.prepare("INSERT OR REPLACE INTO ui_meta (key, value) VALUES ('last_fts_optimize_at', ?)").run(
             String(nowMs)
           );
@@ -2279,6 +2532,7 @@ export function openUiDb(dbPath) {
   return {
     dbPath,
     ftsMode,
+    cjk2Enabled,
     rooms: groupMeshRepo,
     chains: sessionChainsRepo,
     countSessions,

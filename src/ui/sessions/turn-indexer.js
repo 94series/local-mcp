@@ -261,7 +261,9 @@ export function createTurnIndexer({
   }
 
   function getStats() {
-    return uiDb ? uiDb.getTurnIndexStats() : { totalSessions: 0, indexedSessions: 0, totalIndexedTurns: 0, ftsMode: "none" };
+    return uiDb
+      ? uiDb.getTurnIndexStats()
+      : { totalSessions: 0, indexedSessions: 0, totalIndexedTurns: 0, ftsMode: "none", cjk2Enabled: false };
   }
 
   return {

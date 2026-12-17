@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -71,6 +71,8 @@ Copyright (c) 1997-2012 University of Cambridge (BSD 3-Clause License)
 let provisionPromise = null;
 let serviceCheckCache = { checkedAt: 0, running: false };
 let posixToolCache = null;
+let rgBinCache = null;
+let resolvedTempDirsCache = null;
 
 function sha256FileSync(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex").toLowerCase();
@@ -99,11 +101,29 @@ function relativeSubPath(rootDir, targetPath) {
   return path.relative(rootDir, targetPath).replaceAll("\\", "/");
 }
 
-function isTempPath(targetPath) {
+function getResolvedTempDirs() {
+  if (resolvedTempDirsCache !== null) return resolvedTempDirsCache;
+  const dirs = [];
   try {
     const tmp = os.tmpdir();
-    if (tmp && isSubPath(tmp, targetPath)) return true;
+    if (tmp) {
+      dirs.push(tmp);
+      try {
+        const realTmp = (realpathSync.native ? realpathSync.native(tmp) : realpathSync(tmp));
+        if (realTmp && realTmp.toLowerCase() !== tmp.toLowerCase()) {
+          dirs.push(realTmp);
+        }
+      } catch {}
+    }
   } catch {}
+  resolvedTempDirsCache = dirs;
+  return dirs;
+}
+
+function isTempPath(targetPath) {
+  for (const tmp of getResolvedTempDirs()) {
+    if (isSubPath(tmp, targetPath)) return true;
+  }
   if (process.platform === "darwin") {
     const norm = String(targetPath || "");
     if (norm.startsWith("/tmp/") || norm.startsWith("/private/tmp/") || norm.startsWith("/private/var/folders/") || norm.startsWith("/var/folders/")) {
@@ -844,7 +864,7 @@ export function extractMdfindSpec(rawPattern, options = {}) {
   };
 }
 
-function streamSpawnLines(bin, args, { timeoutMs = 4000, maxLines = MAX_STREAM_SCAN_LINES, onLine }) {
+function streamSpawnLines(bin, args, { cwd = undefined, timeoutMs = 4000, maxLines = MAX_STREAM_SCAN_LINES, onLine }) {
   return new Promise((resolve) => {
     let settled = false;
     let linesRead = 0;
@@ -858,6 +878,7 @@ function streamSpawnLines(bin, args, { timeoutMs = 4000, maxLines = MAX_STREAM_S
     let child;
     try {
       child = spawn(bin, args, {
+        ...(cwd ? { cwd } : {}),
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -1479,6 +1500,268 @@ export async function fastSearchCandidateFiles({
       && maxDepth === null
     ),
     unreadableFiles: raw.unreadableFiles || 0,
+  };
+}
+
+const RG_TIMEOUT_MS = 8000;
+const MAX_RG_STREAM_LINES = 200_000;
+
+export function detectRipgrepBin() {
+  const override = String(process.env.LOCAL_MCP_RG_BIN || "").trim();
+  if (override) return override;
+  if (rgBinCache !== null) return rgBinCache;
+  try {
+    execFileSync("rg", ["--version"], {
+      timeout: 1500,
+      windowsHide: true,
+      stdio: "ignore",
+    });
+    rgBinCache = "rg";
+  } catch {
+    rgBinCache = "";
+  }
+  return rgBinCache;
+}
+
+export function buildRipgrepArgs({
+  query,
+  isRegex = false,
+  caseSensitive = false,
+  pattern = "",
+  extensions = [],
+  includeHidden = false,
+  maxDepth = null,
+  maxFileBytes = 2 * 1024 * 1024,
+  skipDirs = DEFAULT_SKIP_DIRS,
+} = {}) {
+  const args = [
+    "--json",
+    "--sort",
+    "path",
+    "--no-ignore",
+    "--no-ignore-dot",
+    "--no-ignore-vcs",
+    "--no-follow",
+    "--max-filesize",
+    String(Math.max(1, Number(maxFileBytes) || 2 * 1024 * 1024)),
+  ];
+  if (includeHidden) {
+    args.push("--hidden");
+  }
+  if (maxDepth !== null && Number.isFinite(Number(maxDepth)) && Number(maxDepth) >= 1) {
+    args.push("--max-depth", String(Math.trunc(Number(maxDepth))));
+  }
+  if (!isRegex) {
+    args.push("--fixed-strings");
+  }
+  args.push(caseSensitive ? "--case-sensitive" : "--ignore-case");
+
+  // Positive include globs must come BEFORE negative exclude globs so excludes always take precedence in ripgrep.
+  const normExts = normalizeExtensions(extensions);
+  if (normExts.length > 0) {
+    for (const ext of normExts) {
+      const cleanExt = ext.replace(/^\.+/, "");
+      if (cleanExt) args.push("--iglob", `*.${cleanExt}`);
+    }
+  } else {
+    const cleanPat = String(pattern || "").replaceAll("\\", "/").trim();
+    if (
+      cleanPat &&
+      /[*?]/.test(cleanPat) &&
+      !cleanPat.includes("/") &&
+      !/[[\]{}!]/.test(cleanPat)
+    ) {
+      args.push("--iglob", cleanPat);
+    }
+  }
+
+  const activeSkipDirs = skipDirs instanceof Set ? skipDirs : new Set(Array.isArray(skipDirs) ? skipDirs : []);
+  for (const rawSkip of activeSkipDirs) {
+    const clean = String(rawSkip || "").replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    if (!clean || /[*?[\]{}!]/.test(clean)) continue;
+    if (clean.includes("/")) {
+      args.push("--glob", `!/${clean}/**`, "--glob", `!/${clean}`);
+    } else {
+      args.push("--glob", `!**/${clean}/**`, "--glob", `!${clean}/**`);
+    }
+  }
+
+  args.push("--", String(query || ""), ".");
+  return args;
+}
+
+export async function fastSearchContentWithRipgrep({
+  rootDir,
+  query,
+  isRegex = false,
+  caseSensitive = false,
+  pattern = "",
+  extensions = [],
+  includeHidden = false,
+  maxDepth = null,
+  maxResults = 150,
+  offset = 0,
+  maxFileBytes = 2 * 1024 * 1024,
+  skipDirs,
+  filterDirs = true,
+  excludeDirs = [],
+  assertPublicPath,
+  matchesFilePattern,
+  bin = detectRipgrepBin(),
+  timeoutMs = RG_TIMEOUT_MS,
+} = {}) {
+  if (process.env.LOCAL_MCP_DISABLE_FAST_SEARCH === "1" || process.env.LOCAL_MCP_DISABLE_RG === "1") {
+    return null;
+  }
+  if (!bin || !rootDir) return null;
+  const queryStr = String(query || "");
+  if (!queryStr || queryStr.includes("\n") || queryStr.includes("\r")) return null;
+
+  const activeSkipDirs =
+    skipDirs instanceof Set ? skipDirs : resolveActiveSkipDirs({ filterDirs, excludeDirs });
+  const normExts = normalizeExtensions(extensions);
+  const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
+  const safeMaxResults = Math.max(1, Math.min(500, Math.trunc(Number(maxResults) || 150)));
+  const args = buildRipgrepArgs({
+    query: queryStr,
+    isRegex,
+    caseSensitive,
+    pattern,
+    extensions: normExts,
+    includeHidden,
+    maxDepth,
+    maxFileBytes,
+    skipDirs: activeSkipDirs,
+  });
+
+  const rawMatches = [];
+  const uniqueMatchedFiles = new Set();
+  const pathDecisionCache = new Map();
+  let hitsSeen = 0;
+  let truncated = false;
+  let summarySearches = 0;
+  let sawSummary = false;
+
+  const evaluatePath = (rawRel) => {
+    if (pathDecisionCache.has(rawRel)) return pathDecisionCache.get(rawRel);
+    const fullPath = path.resolve(rootDir, rawRel);
+    let decision = null;
+    if (isSubPath(rootDir, fullPath)) {
+      const relPath = relativeSubPath(rootDir, fullPath);
+      if (
+        relPath &&
+        !relPath.startsWith("..") &&
+        (maxDepth === null || getRelativeDepth(relPath) <= maxDepth) &&
+        !hasHiddenOrSkippedSegment(relPath, activeSkipDirs, false, includeHidden)
+      ) {
+        let publicOk = true;
+        if (typeof assertPublicPath === "function") {
+          try {
+            assertPublicPath(fullPath);
+          } catch {
+            publicOk = false;
+          }
+        }
+        if (publicOk) {
+          const fileName = path.basename(fullPath);
+          const patternOk = typeof matchesFilePattern === "function" ? matchesFilePattern(relPath, fileName, pattern) : true;
+          if (patternOk && matchesExtensions(fileName, normExts)) {
+            decision = { fullPath, relPath };
+          }
+        }
+      }
+    }
+    if (pathDecisionCache.size > 4096) pathDecisionCache.clear();
+    pathDecisionCache.set(rawRel, decision);
+    return decision;
+  };
+
+  const run = await streamSpawnLines(bin, args, {
+    cwd: rootDir,
+    timeoutMs,
+    maxLines: MAX_RG_STREAM_LINES,
+    onLine: (line) => {
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        return true;
+      }
+      if (!msg || typeof msg !== "object") return true;
+      if (msg.type === "summary") {
+        sawSummary = true;
+        summarySearches = Number(msg.data?.stats?.searches || 0);
+        return true;
+      }
+      if (msg.type !== "match") return true;
+      const rawRel = msg.data?.path?.text;
+      if (!rawRel) return true;
+      const evaluated = evaluatePath(rawRel);
+      if (!evaluated) return true;
+      const lineTextRaw = msg.data?.lines?.text;
+      if (typeof lineTextRaw !== "string") return true;
+
+      hitsSeen += 1;
+      if (hitsSeen <= safeOffset) return true;
+      if (rawMatches.length >= safeMaxResults) {
+        truncated = true;
+        return false;
+      }
+      const lineText = lineTextRaw.replace(/\r?\n$/, "");
+      uniqueMatchedFiles.add(evaluated.fullPath);
+      rawMatches.push({
+        path: evaluated.relPath,
+        fullPath: evaluated.fullPath,
+        line: Number(msg.data?.line_number) || 1,
+        text: lineText.length > 300 ? `${lineText.slice(0, 300)}...` : lineText,
+      });
+      return true;
+    },
+  });
+
+  if (run.spawnError || run.timedOut) {
+    return null;
+  }
+  if (!run.stoppedEarly && run.exitCode !== 0 && run.exitCode !== 1) {
+    const stderrLower = String(run.stderr || "").toLowerCase();
+    const isFatalRgError =
+      stderrLower.includes("regex parse error") ||
+      stderrLower.includes("error parsing") ||
+      stderrLower.includes("unrecognized") ||
+      (!sawSummary && rawMatches.length === 0);
+    if (isFatalRgError) {
+      return null;
+    }
+  }
+  if (run.hitLineCap && !truncated) {
+    truncated = true;
+  }
+
+  const fileList = Array.from(uniqueMatchedFiles).map((fullPath) => ({ fullPath }));
+  const enrichedFiles = fileList.length > 0 ? await enrichEntriesMetadata(fileList, { concurrency: 16 }) : [];
+  const metaByFullPath = new Map();
+  for (const item of enrichedFiles) {
+    metaByFullPath.set(item.fullPath, item);
+  }
+
+  const matches = rawMatches.map((m) => {
+    const meta = metaByFullPath.get(m.fullPath) || { isDirectory: false, mtimeMs: null, birthtimeMs: null, size: null };
+    return {
+      path: m.path,
+      line: m.line,
+      text: m.text,
+      isDirectory: false,
+      mtimeMs: meta.mtimeMs ?? null,
+      birthtimeMs: meta.birthtimeMs ?? null,
+      size: meta.size ?? null,
+    };
+  });
+
+  return {
+    engine: "ripgrep",
+    matches,
+    truncated,
+    filesScanned: summarySearches > 0 ? summarySearches : uniqueMatchedFiles.size,
   };
 }
 

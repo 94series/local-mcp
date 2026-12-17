@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { AgentHub } from "../../src/agents/hub.js";
 import { buildMeshSkillFiles } from "../../src/core/mesh.js";
-import { extractTurnSearchText, openUiDb } from "../../src/ui/ui-db.js";
+import { extractCjkBigrams, extractTurnSearchText, openUiDb } from "../../src/ui/ui-db.js";
 
 test("extractTurnSearchText strips base64 blobs and skips tool-only turns", () => {
   assert.equal(extractTurnSearchText({ kind: "tool", text: "raw tool stdout" }), "");
@@ -88,24 +88,193 @@ test("ui-db indexes session turns for full-text search (3+ char trigram and 2-ch
     assert.equal(vocRes.sessions[0].matchSeq, 1);
     assert.ok(vocRes.sessions[0].matchSnippet.includes("VOC"));
 
-    // 2-char CJK keyword only inside body
+    // 2-char CJK keyword only inside body now uses contentless CJK2 FTS5 inverted index
     const cjkRes = db.querySessions([], { q: "差评", view: "recent", limit: 20 });
+    assert.equal(cjkRes.usedFts, true);
     assert.equal(cjkRes.sessions.length, 1);
     assert.equal(cjkRes.sessions[0].id, "antigravity:conv-voc-1");
     assert.equal(cjkRes.sessions[0].matchCount, 2);
     assert.ok(cjkRes.sessions[0].matchSnippet.includes("差评"));
 
+    // Mixed 3+ char ASCII + 2-char CJK query intersects trigram and cjk2 FTS5 indexes
+    const mixedRes = db.querySessions([], { q: "VOC 差评", view: "recent", limit: 20 });
+    assert.equal(mixedRes.usedFts, true);
+    assert.equal(mixedRes.sessions.length, 1);
+    assert.equal(mixedRes.sessions[0].id, "antigravity:conv-voc-1");
+
+    // Multi 2-char CJK tokens intersect inside cjk2 FTS5
+    const multiCjkRes = db.querySessions([], { q: "差评 物流", view: "recent", limit: 20 });
+    assert.equal(multiCjkRes.usedFts, true);
+    assert.equal(multiCjkRes.sessions.length, 1);
+    assert.equal(multiCjkRes.sessions[0].id, "antigravity:conv-voc-1");
+
+    // 2-char CJK in session title also hits sessions_cjk2_fts
+    const titleCjkRes = db.querySessions([], { q: "部署", view: "recent", limit: 20 });
+    assert.equal(titleCjkRes.usedFts, true);
+    assert.equal(titleCjkRes.sessions.length, 1);
+    assert.equal(titleCjkRes.sessions[0].id, "codex:conv-other-2");
+
     // Tool-only turn text is NOT indexed
     const toolRes = db.querySessions([], { q: "reviews_secret_tool_only", view: "recent", limit: 20 });
     assert.equal(toolRes.sessions.length, 0);
 
-    // Deleting session cleans up session_turns_fts as well
+    // Deleting session cleans up both session_turns_fts and session_turns_cjk2_fts
     db.deleteSessions(["antigravity:conv-voc-1"]);
     const afterDel = db.querySessions([], { q: "VOC", view: "recent", limit: 20 });
     assert.equal(afterDel.sessions.length, 0);
+    const afterDelCjk2 = db.querySessions([], { q: "差评", view: "recent", limit: 20 });
+    assert.equal(afterDelCjk2.sessions.length, 0);
     assert.equal(db.getTurnIndexStats().totalIndexedTurns, 0);
   } finally {
     db.close();
+  }
+});
+
+test("extractCjkBigrams deduplicates bigrams and skips pure ASCII text", () => {
+  assert.equal(extractCjkBigrams("pure english 12345"), "");
+  assert.equal(extractCjkBigrams("单"), "");
+  const bg = extractCjkBigrams("差评分析与差评排查");
+  assert.deepEqual(bg.split(" "), ["差评", "评分", "分析", "析与", "与差", "评排", "排查"]);
+});
+
+test("querySessions ranks title > metadata > multi-turn content > single-turn content when searching", () => {
+  const db = openUiDb(":memory:");
+  assert.ok(db && db.cjk2Enabled, "cjk2 FTS5 index should be enabled");
+  try {
+    const now = Date.now();
+    const makeSession = (id, title, preview, ageMs) => ({
+      id,
+      sessionId: id.split(":")[1],
+      engine: "codex",
+      title,
+      preview,
+      cwd: "C:/work/app",
+      projectKey: "c:/work/app",
+      projectPath: "C:/work/app",
+      projectName: "app",
+      status: "ready",
+      mtimeMs: now - ageMs,
+      updatedAt: new Date(now - ageMs).toISOString(),
+      sourcePath: `C:/tmp/${id.replace(":", "-")}.jsonl`,
+      sourceMtimeMs: now - ageMs,
+      sourceSize: 512,
+    });
+
+    db.upsertSessions([
+      // Oldest, but exact phrase in title -> Tier 0
+      makeSession("codex:s-title-exact", "隧道 排查专项", "已恢复", 40_000),
+      // Newer, all tokens in title (non-contiguous) -> Tier 1
+      makeSession("codex:s-title-split", "隧道连接自动排查记录", "完成", 30_000),
+      // Metadata preview match -> Tier 2
+      makeSession("codex:s-meta", "日常巡检", "完成隧道重启", 20_000),
+      // Body-only multi-turn match (2 turns) -> Tier 3
+      makeSession("codex:s-body-multi", "网络优化讨论", "已收敛", 10_000),
+      // Newest, only 1 casual mention in body -> Tier 4
+      makeSession("codex:s-body-single", "UI 按钮边距调整", "已对齐", 1_000),
+    ]);
+
+    db.saveSessionTurns("codex:s-body-multi", {
+      turns: [
+        { kind: "user", text: "隧道握手超时怎么定位" },
+        { kind: "assistant", text: "建议先查隧道保活与重连日志" },
+      ],
+      sourceMtimeMs: now - 10_000,
+      sourceSize: 512,
+      parserVer: 1,
+    });
+    db.saveSessionTurns("codex:s-body-single", {
+      turns: [
+        { kind: "user", text: "改完按钮顺便看一眼隧道状态" },
+      ],
+      sourceMtimeMs: now - 1_000,
+      sourceSize: 512,
+      parserVer: 1,
+    });
+
+    const res = db.querySessions([], { q: "隧道", view: "recent", limit: 20 });
+    assert.equal(res.usedFts, true);
+    assert.deepEqual(
+      res.sessions.map((s) => s.id),
+      [
+        "codex:s-title-split",
+        "codex:s-title-exact",
+        "codex:s-meta",
+        "codex:s-body-multi",
+        "codex:s-body-single",
+      ]
+    );
+
+    // Multi-token query: Tier 0 exact phrase ("隧道 排查") beats newer Tier 1 split tokens
+    const multiTokRes = db.querySessions([], { q: "隧道 排查", view: "recent", limit: 20 });
+    assert.equal(multiTokRes.usedFts, true);
+    assert.deepEqual(
+      multiTokRes.sessions.map((s) => s.id),
+      ["codex:s-title-exact", "codex:s-title-split"]
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("legacy ui-db without cjk2_fts_ver automatically backfills cjk2 index on reopen and cleans orphans on pruneCache", () => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "localmcp-cjk2-mig-"));
+  const dbPath = path.join(tmpDir, "ui.sqlite");
+  try {
+    const db1 = openUiDb(dbPath);
+    const now = Date.now();
+    db1.upsertSessions([
+      {
+        id: "codex:legacy-1",
+        sessionId: "legacy-1",
+        engine: "codex",
+        title: "历史权限复盘",
+        preview: "ok",
+        cwd: tmpDir,
+        projectKey: tmpDir.toLowerCase(),
+        projectPath: tmpDir,
+        projectName: "legacy",
+        status: "ready",
+        mtimeMs: now,
+        updatedAt: new Date(now).toISOString(),
+        sourcePath: path.join(tmpDir, "legacy-1.jsonl"),
+        sourceMtimeMs: now,
+        sourceSize: 256,
+      },
+    ]);
+    db1.saveSessionTurns("codex:legacy-1", {
+      turns: [{ kind: "user", text: "这里讨论了灰度打包策略" }],
+      sourceMtimeMs: now,
+      sourceSize: 256,
+      parserVer: 1,
+    });
+    db1.close();
+
+    // Simulate pre-cjk2 legacy DB state: wipe cjk2 tables and remove cjk2_fts_ver marker
+    const raw = new DatabaseSync(dbPath);
+    raw.exec("INSERT INTO sessions_cjk2_fts(sessions_cjk2_fts) VALUES('delete-all');");
+    raw.exec("INSERT INTO session_turns_cjk2_fts(session_turns_cjk2_fts) VALUES('delete-all');");
+    raw.exec("DELETE FROM ui_meta WHERE key = 'cjk2_fts_ver';");
+    raw.close();
+
+    // Reopening via openUiDb must auto-backfill both cjk2 tables
+    const db2 = openUiDb(dbPath);
+    try {
+      const titleHit = db2.querySessions([], { q: "权限", view: "recent", limit: 10 });
+      assert.equal(titleHit.usedFts, true);
+      assert.equal(titleHit.sessions.length, 1);
+      const bodyHit = db2.querySessions([], { q: "打包", view: "recent", limit: 10 });
+      assert.equal(bodyHit.usedFts, true);
+      assert.equal(bodyHit.sessions.length, 1);
+      assert.equal(bodyHit.sessions[0].matchSource, "content");
+
+      const pruneRes = db2.pruneCache({ compact: true, forceVacuum: true });
+      assert.equal(pruneRes.ftsOptimized, true);
+    } finally {
+      db2.close();
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

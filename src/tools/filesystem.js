@@ -19,7 +19,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta } from "../core/protocol.js";
-import { fastSearchCandidateFiles } from "../core/fast-search.js";
+import { fastSearchCandidateFiles, fastSearchContentWithRipgrep } from "../core/fast-search.js";
 import {
   extractStatMetadata,
   formatSearchMatchMeta,
@@ -1472,6 +1472,45 @@ export function createFilesystemTools({ config, auth }) {
               if (truncated) break;
               await scanFileForQuery(cand.fullPath, cand.path, cand);
             }
+          }
+        } else if (
+          hasQuery &&
+          searchOpts.fileType !== "dir" &&
+          !searchOpts.needsFullSort &&
+          !searchOpts.hasTimeFilter &&
+          !(fastRes && fastRes.authoritativeZero)
+        ) {
+          const rgRes = await fastSearchContentWithRipgrep({
+            rootDir,
+            query: searchOpts.query,
+            isRegex: Boolean(args.isRegex),
+            caseSensitive,
+            pattern: searchOpts.pattern,
+            extensions: searchOpts.extensions,
+            includeHidden,
+            maxDepth: searchOpts.maxDepth,
+            maxResults,
+            offset,
+            maxFileBytes: MAX_SEARCH_FILE_BYTES,
+            skipDirs: activeSkipDirs,
+            assertPublicPath: (p) => config.assertPublicPath(p),
+            matchesFilePattern,
+          });
+          if (rgRes) {
+            engine = rgRes.engine;
+            truncated = rgRes.truncated;
+            filesScanned = rgRes.filesScanned;
+            for (const item of rgRes.matches) {
+              matches.push({
+                path: item.path,
+                line: item.line,
+                text: item.text,
+                ...formatSearchMatchMeta(item),
+              });
+            }
+          } else {
+            await visit(rootDir, 1);
+            await finalizeWalkCandidates();
           }
         } else if (fastRes && fastRes.matches.length === 0) {
           const dirCap = fastRes.authoritativeZero ? 150 : Infinity;
