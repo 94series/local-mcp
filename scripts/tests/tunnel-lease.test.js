@@ -1361,19 +1361,124 @@ test("Cloudflare QUIC fast pre-registration fallback probe, http2 preference mem
     assert.equal(ok, true);
     assert.equal(registeredProbeCalls, 2);
 
-    // 6. Verify desktop/main.cjs showMainWindow() applies Windows top-pulse sequence
+    // 6. Verify desktop/main.cjs activates Windows foreground via restore cycle without setAlwaysOnTop(true)
     const mainCjsSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
     const showMainIdx = mainCjsSrc.indexOf("  showMainWindow() {");
     assert.ok(showMainIdx > 0, "showMainWindow() definition must exist in desktop/main.cjs");
     const showMainSnippet = mainCjsSrc.slice(showMainIdx, showMainIdx + 700);
-    assert.match(showMainSnippet, /_startWinTopPulse\(win\)/);
-    assert.match(showMainSnippet, /win\.moveTop\?\.\(\)/);
-    assert.match(showMainSnippet, /win\.focus\(\)/);
-    const pulseIdx = mainCjsSrc.indexOf("  _startWinTopPulse(win) {");
-    assert.ok(pulseIdx > 0, "_startWinTopPulse(win) definition must exist in desktop/main.cjs");
-    const pulseSnippet = mainCjsSrc.slice(pulseIdx, pulseIdx + 450);
-    assert.match(pulseSnippet, /setAlwaysOnTop\(true\)/);
-    assert.match(pulseSnippet, /setAlwaysOnTop\(false\)/);
+    assert.match(showMainSnippet, /_activateWinWindow\(win\)/);
+    assert.doesNotMatch(showMainSnippet, /setAlwaysOnTop\(true\)/);
+
+    const activateIdx = mainCjsSrc.indexOf("function activateWindowsForegroundWindow(");
+    assert.ok(activateIdx > 0, "activateWindowsForegroundWindow() definition must exist in desktop/main.cjs");
+    const activateSnippet = mainCjsSrc.slice(activateIdx, activateIdx + 1600);
+    assert.match(activateSnippet, /win\.minimize\(\)/);
+    assert.match(activateSnippet, /win\.restore\(\)/);
+    assert.match(activateSnippet, /win\.moveTop\?\.\(\)/);
+    assert.match(activateSnippet, /win\.focus\(\)/);
+    assert.doesNotMatch(activateSnippet, /setAlwaysOnTop\(true\)/);
+
+    const mainMod = await import("../../desktop/main.cjs");
+    const activateWindowsForegroundWindow =
+      mainMod.activateWindowsForegroundWindow || mainMod.default?.activateWindowsForegroundWindow;
+    assert.equal(typeof activateWindowsForegroundWindow, "function");
+    const makeMockWin = (initial = {}) => {
+      const calls = [];
+      const state = {
+        destroyed: false,
+        alwaysOnTop: false,
+        fullScreen: false,
+        visible: false,
+        minimized: false,
+        maximized: false,
+        focused: false,
+        focusBlockedUntilRestore: false,
+        ...initial,
+      };
+      let restoredOnce = false;
+      return {
+        calls,
+        state,
+        isDestroyed: () => state.destroyed,
+        isAlwaysOnTop: () => state.alwaysOnTop,
+        setAlwaysOnTop: (flag) => {
+          calls.push(`top:${flag}`);
+          state.alwaysOnTop = Boolean(flag);
+        },
+        isFullScreen: () => state.fullScreen,
+        isVisible: () => state.visible,
+        isMinimized: () => state.minimized,
+        isMaximized: () => state.maximized,
+        isFocused: () => state.focused,
+        minimize: () => {
+          calls.push("minimize");
+          state.minimized = true;
+          state.maximized = false;
+          state.focused = false;
+        },
+        restore: () => {
+          calls.push("restore");
+          state.minimized = false;
+          state.visible = true;
+          restoredOnce = true;
+        },
+        maximize: () => {
+          calls.push("maximize");
+          state.maximized = true;
+          state.minimized = false;
+          state.visible = true;
+        },
+        show: () => {
+          calls.push("show");
+          state.visible = true;
+        },
+        moveTop: () => {
+          calls.push("moveTop");
+        },
+        focus: () => {
+          calls.push("focus");
+          if (!state.focusBlockedUntilRestore || restoredOnce) {
+            state.focused = true;
+          }
+        },
+      };
+    };
+
+    // 6a. Cold/restart hidden normal window -> minimize -> restore -> show -> moveTop -> focus, alwaysOnTop cleared
+    const coldNormal = makeMockWin({ visible: false, alwaysOnTop: true });
+    const coldNormalRes = activateWindowsForegroundWindow(coldNormal, { maximize: false });
+    assert.deepEqual(coldNormalRes, { activated: true, usedRestoreCycle: true });
+    assert.deepEqual(coldNormal.calls, ["top:false", "minimize", "restore", "show", "moveTop", "focus"]);
+    assert.equal(coldNormal.state.alwaysOnTop, false);
+    assert.equal(coldNormal.state.focused, true);
+
+    // 6b. Cold/restart hidden maximized window -> preserves maximized state
+    const coldMax = makeMockWin({ visible: false });
+    const coldMaxRes = activateWindowsForegroundWindow(coldMax, { maximize: true });
+    assert.deepEqual(coldMaxRes, { activated: true, usedRestoreCycle: true });
+    assert.deepEqual(coldMax.calls, ["minimize", "restore", "maximize", "moveTop", "focus"]);
+    assert.equal(coldMax.state.maximized, true);
+    assert.equal(coldMax.state.focused, true);
+
+    // 6c. Already visible & focused -> no minimize/restore flicker
+    const visFocused = makeMockWin({ visible: true, focused: true });
+    const visFocusedRes = activateWindowsForegroundWindow(visFocused);
+    assert.deepEqual(visFocusedRes, { activated: true, usedRestoreCycle: false });
+    assert.deepEqual(visFocused.calls, ["moveTop", "focus"]);
+
+    // 6d. Visible behind another window, Explorer granted foreground -> direct show + moveTop + focus without minimize
+    const visDirect = makeMockWin({ visible: true, focused: false, focusBlockedUntilRestore: false });
+    const visDirectRes = activateWindowsForegroundWindow(visDirect);
+    assert.deepEqual(visDirectRes, { activated: true, usedRestoreCycle: false });
+    assert.deepEqual(visDirect.calls, ["show", "moveTop", "focus"]);
+
+    // 6e. Visible behind another window, blocked by Windows Foreground Lock -> falls back to restore cycle & keeps maximized
+    const visBlocked = makeMockWin({ visible: true, maximized: true, focused: false, focusBlockedUntilRestore: true });
+    const visBlockedRes = activateWindowsForegroundWindow(visBlocked);
+    assert.deepEqual(visBlockedRes, { activated: true, usedRestoreCycle: true });
+    assert.deepEqual(visBlocked.calls, ["show", "moveTop", "focus", "minimize", "restore", "maximize", "moveTop", "focus"]);
+    assert.equal(visBlocked.state.maximized, true);
+    assert.equal(visBlocked.state.focused, true);
   } finally {
     await manager2.dispose();
   }

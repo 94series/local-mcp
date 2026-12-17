@@ -2295,6 +2295,79 @@ function resolveRuntimePaths() {
   };
 }
 
+/**
+ * Activate a BrowserWindow into the real Windows foreground without a setAlwaysOnTop(true) pulse.
+ * Under Windows Foreground Lock, setAlwaysOnTop(true) -> setAlwaysOnTop(false) drops the window to
+ * HWND_NOTOPMOST while another window still owns GetForegroundWindow(), leaving LocalMCP parked
+ * above the foreground window so clicking that window cannot cover LocalMCP until LocalMCP is
+ * clicked once. A minimize -> restore cycle triggers native SW_RESTORE foreground activation while
+ * keeping WS_EX_TOPMOST false at all times.
+ */
+function activateWindowsForegroundWindow(win, { maximize = false } = {}) {
+  if (!win || win.isDestroyed?.()) {
+    return { activated: false, usedRestoreCycle: false };
+  }
+  if (win.isAlwaysOnTop?.()) {
+    try {
+      win.setAlwaysOnTop(false);
+    } catch {}
+  }
+  const isFullScreen = Boolean(win.isFullScreen?.());
+  const wasVisible = Boolean(win.isVisible?.());
+  const wasMinimized = Boolean(win.isMinimized?.());
+  const wasFocused = Boolean(win.isFocused?.());
+  const shouldMaximize = !isFullScreen && Boolean(maximize || win.isMaximized?.());
+
+  if (isFullScreen) {
+    win.show();
+    try {
+      win.moveTop?.();
+    } catch {}
+    win.focus();
+    return { activated: true, usedRestoreCycle: false };
+  }
+
+  if (wasVisible && !wasMinimized && wasFocused) {
+    try {
+      win.moveTop?.();
+    } catch {}
+    win.focus();
+    return { activated: true, usedRestoreCycle: false };
+  }
+
+  if (wasVisible && !wasMinimized) {
+    if (shouldMaximize && !win.isMaximized?.()) {
+      win.maximize();
+    }
+    win.show();
+    try {
+      win.moveTop?.();
+    } catch {}
+    win.focus();
+    if (win.isFocused?.()) {
+      return { activated: true, usedRestoreCycle: false };
+    }
+  }
+
+  if (!win.isMinimized?.()) {
+    win.minimize();
+  }
+  win.restore();
+  if (shouldMaximize) {
+    win.maximize();
+    if (!win.isVisible?.()) {
+      win.show();
+    }
+  } else {
+    win.show();
+  }
+  try {
+    win.moveTop?.();
+  } catch {}
+  win.focus();
+  return { activated: true, usedRestoreCycle: true };
+}
+
 class McpDesktopApplication {
   constructor({ protocolRouter = null } = {}) {
     this.protocolRouter = protocolRouter;
@@ -2322,7 +2395,7 @@ class McpDesktopApplication {
     this.trayReclaimTimer = null;
     this.gpuHealthyTimer = null;
     this.winDragEndTimer = null;
-    this.winTopPulseTimer = null;
+    this._winActivating = false;
     this.powerResumeTimer = null;
     this.lastPowerCheckAtMs = 0;
     this._onPowerResume = null;
@@ -3228,7 +3301,7 @@ class McpDesktopApplication {
     });
 
     win.on("maximize", () => {
-      if (this.win !== win || win.isDestroyed()) return;
+      if (this.win !== win || win.isDestroyed() || this._winActivating) return;
       clearTimeout(this.winDragEndTimer);
       this.winDragEndTimer = null;
       this.emitWindowActivity({ maximized: true, dragging: false });
@@ -3237,7 +3310,7 @@ class McpDesktopApplication {
     });
 
     win.on("unmaximize", () => {
-      if (this.win !== win || win.isDestroyed()) return;
+      if (this.win !== win || win.isDestroyed() || this._winActivating) return;
       clearTimeout(this.winDragEndTimer);
       this.winDragEndTimer = null;
       this.emitWindowActivity({ maximized: false, dragging: false });
@@ -3275,27 +3348,23 @@ class McpDesktopApplication {
           }
         }
         if (process.platform === "win32" && forceShow) {
-          this._startWinTopPulse(win);
-        }
-        if (shouldStartMaximized) {
-          win.maximize();
-          if (!win.isVisible()) win.show();
+          this._activateWinWindow(win, { maximize: shouldStartMaximized });
         } else {
-          win.show();
+          if (shouldStartMaximized) {
+            win.maximize();
+            if (!win.isVisible()) win.show();
+          } else {
+            win.show();
+          }
+          win.focus();
+          this.syncAdaptiveZoom(win);
+          this.emitWindowActivity({
+            focused: win.isFocused(),
+            visible: win.isVisible(),
+            maximized: win.isMaximized(),
+            dragging: false,
+          });
         }
-        if (process.platform === "win32" && forceShow) {
-          try {
-            win.moveTop?.();
-          } catch {}
-        }
-        win.focus();
-        this.syncAdaptiveZoom(win);
-        this.emitWindowActivity({
-          focused: win.isFocused(),
-          visible: win.isVisible(),
-          maximized: win.isMaximized(),
-          dragging: false,
-        });
         if (!IS_SMOKE_TEST && win.isVisible()) {
           this.runtime?.recordUiOpened?.();
         }
@@ -3361,6 +3430,7 @@ class McpDesktopApplication {
     });
 
     win.on("blur", () => {
+      if (this._winActivating) return;
       this.lastWindowActiveAtMs = Date.now();
       this.emitWindowActivity({ focused: false, dragging: false });
     });
@@ -3386,6 +3456,7 @@ class McpDesktopApplication {
     });
 
     win.on("minimize", () => {
+      if (this._winActivating) return;
       this.emitWindowActivity({ visible: false, focused: false, dragging: false });
     });
 
@@ -3620,22 +3691,23 @@ async function doOpenDir(){
     }
   }
 
-  _startWinTopPulse(win) {
+  _activateWinWindow(win, { maximize = false } = {}) {
     if (process.platform !== "win32" || !win || win.isDestroyed()) return;
-    clearTimeout(this.winTopPulseTimer);
-    this.winTopPulseTimer = null;
+    this._winActivating = true;
     try {
-      win.setAlwaysOnTop(true);
-    } catch {}
-    this.winTopPulseTimer = setTimeout(() => {
-      this.winTopPulseTimer = null;
-      if (!win.isDestroyed()) {
-        try {
-          win.setAlwaysOnTop(false);
-        } catch {}
-      }
-    }, 180);
-    this.winTopPulseTimer.unref?.();
+      activateWindowsForegroundWindow(win, { maximize });
+    } finally {
+      this._winActivating = false;
+    }
+    if (!win.isDestroyed()) {
+      this.syncAdaptiveZoom(win);
+      this.emitWindowActivity({
+        focused: win.isFocused(),
+        visible: win.isVisible(),
+        maximized: win.isMaximized(),
+        dragging: false,
+      });
+    }
   }
 
   showMainWindow() {
@@ -3652,17 +3724,13 @@ async function doOpenDir(){
       } catch {}
     }
     if (process.platform === "win32") {
-      this._startWinTopPulse(win);
+      this._activateWinWindow(win);
+      return;
     }
     if (win.isMinimized()) {
       win.restore();
     }
     win.show();
-    if (process.platform === "win32") {
-      try {
-        win.moveTop?.();
-      } catch {}
-    }
     win.focus();
   }
 
@@ -5292,7 +5360,6 @@ if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
       desktopApp.cleanupPowerMonitorEvents?.();
       clearTimeout(desktopApp.gpuHealthyTimer);
       clearTimeout(desktopApp.winDragEndTimer);
-      clearTimeout(desktopApp.winTopPulseTimer);
       desktopApp.closeCfAuthOverlay?.();
       desktopApp.rendererWatcher?.close?.();
       desktopApp._localAppProtocolHandle?.close?.();
@@ -5309,6 +5376,7 @@ if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
 if (!IS_ELECTRON_MAIN) {
   module.exports = {
     BOOT_RECOVERY_GUARD_MARKER: "BOOT_RECOVERY_GUARD_INSTALLED",
+    activateWindowsForegroundWindow,
     classifyBootFatalError,
     detectBootRecoveryLocale,
     findZeroDepLkgBackup,
