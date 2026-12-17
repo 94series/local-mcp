@@ -30,7 +30,8 @@ data class AndroidUpdateManifest(
     val downloadUrl: String,
     val sha256: String,
     val sizeBytes: Long,
-    val publishedAt: String
+    val publishedAt: String,
+    val mirrors: List<String> = emptyList()
 )
 
 class AppUpdater(
@@ -478,26 +479,36 @@ class AppUpdater(
             }
         }
 
-        val apkCandidates = buildReleaseCandidates(manifest.downloadUrl)
+        val apkCandidates = buildReleaseCandidates(
+            manifest.downloadUrl,
+            extraMirrors = manifest.mirrors,
+            includeCnMirror = true
+        )
         var lastApkErr: Exception? = null
-        for (candidateUrl in apkCandidates) {
+        for ((idx, candidateUrl) in apkCandidates.withIndex()) {
             destFile.delete()
             try {
                 val conn = openAllowlistedGitHubConnection(
                     candidateUrl,
                     accept = "application/vnd.android.package-archive, application/octet-stream",
                     connectTimeoutMs = 10_000,
-                    readTimeoutMs = 30_000
+                    readTimeoutMs = 30_000,
+                    extraMirrors = manifest.mirrors
                 )
                 try {
                     if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                         throw IOException("HTTP ${conn.responseCode}")
                     }
                     streamResponseToFile(conn, destFile, manifest.sizeBytes)
-                    return false
                 } finally {
                     conn.disconnect()
                 }
+                if (idx < apkCandidates.lastIndex && !verifyDownloadedApk(destFile, manifest.sha256)) {
+                    destFile.delete()
+                    lastApkErr = IOException("Mirror SHA-256 verification failed")
+                    continue
+                }
+                return false
             } catch (err: Exception) {
                 destFile.delete()
                 lastApkErr = err
@@ -620,9 +631,10 @@ class AppUpdater(
         initialUrl: String,
         accept: String,
         connectTimeoutMs: Int,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        extraMirrors: List<String> = emptyList()
     ): HttpURLConnection {
-        if (!isAllowedGitHubReleaseUrl(initialUrl, isInitial = true)) {
+        if (!isAllowedGitHubReleaseUrl(initialUrl, isInitial = true, extraMirrors = extraMirrors)) {
             throw IOException("Disallowed update URL")
         }
         var current = initialUrl
@@ -644,7 +656,7 @@ class AppUpdater(
                     throw IOException("Invalid redirect")
                 }
                 val resolved = URL(URL(current), loc).toString()
-                if (!isAllowedGitHubReleaseUrl(resolved, isInitial = false)) {
+                if (!isAllowedGitHubReleaseUrl(resolved, isInitial = false, extraMirrors = extraMirrors)) {
                     throw IOException("Blocked redirect host")
                 }
                 current = resolved
@@ -736,6 +748,17 @@ class AppUpdater(
             throw IOException("Invalid sizeBytes")
         }
         val publishedAt = obj.optString("publishedAt", "").trim()
+        val parsedMirrors = mutableListOf<String>()
+        val mirrorsArr = obj.optJSONArray("mirrors")
+        if (mirrorsArr != null) {
+            val limit = minOf(mirrorsArr.length(), MAX_MIRROR_URLS)
+            for (i in 0 until limit) {
+                val normalized = normalizeMirrorBaseUrl(mirrorsArr.optString(i, ""))
+                if (normalized != null && !parsedMirrors.contains(normalized)) {
+                    parsedMirrors.add(normalized)
+                }
+            }
+        }
         return AndroidUpdateManifest(
             channel = ch,
             versionCode = versionCode,
@@ -744,7 +767,8 @@ class AppUpdater(
             downloadUrl = downloadUrl,
             sha256 = sha256,
             sizeBytes = sizeBytes,
-            publishedAt = publishedAt
+            publishedAt = publishedAt,
+            mirrors = parsedMirrors
         )
     }
 
@@ -823,6 +847,8 @@ class AppUpdater(
         private const val MAX_APK_BYTES = 8L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
 
+        private const val MAX_MIRROR_URLS = 16
+        private const val CN_RELEASE_MIRROR_ORIGIN = "https://dl-cn.localmcp.quietphoenix.top"
         private const val RELEASE_MIRROR_ORIGIN = "https://dl.localmcp.net"
         private const val PREVIEW_MANIFEST_URL =
             "https://github.com/ssesweb/local-mcp/releases/download/preview/android-version.json"
@@ -830,6 +856,7 @@ class AppUpdater(
             "https://github.com/ssesweb/local-mcp/releases/latest/download/android-version.json"
 
         private val ALLOWED_GITHUB_HOSTS = setOf(
+            "dl-cn.localmcp.quietphoenix.top",
             "dl.localmcp.net",
             "github.com",
             "objects.githubusercontent.com",
@@ -838,40 +865,147 @@ class AppUpdater(
         )
         private val APK_NAME_REGEX = Regex("^[A-Za-z0-9._-]{1,120}\\.apk$")
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+        private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
 
         fun normalizeChannel(raw: String?): String {
             return if (raw?.trim()?.lowercase(Locale.US) == CHANNEL_STABLE) CHANNEL_STABLE else CHANNEL_PREVIEW
         }
 
-        fun toMirrorReleaseUrl(rawUrl: String?): String? {
-            val clean = rawUrl?.trim() ?: return null
-            if (!isAllowedGitHubReleaseUrl(clean, isInitial = true)) return null
+        private fun isPrivateOrReservedHost(rawHost: String?): Boolean {
+            val host = rawHost?.trim()?.lowercase(Locale.US)?.removePrefix("[")?.removeSuffix("]")?.trimEnd('.') ?: ""
+            if (host.isEmpty()) return true
+            if (host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host.endsWith(".internal") ||
+                host.endsWith(".lan") ||
+                host.endsWith(".home.arpa")
+            ) {
+                return true
+            }
+            if (host.contains(':')) return true
+            val ipv4 = IPV4_REGEX.matchEntire(host)
+            if (ipv4 != null) {
+                val a = ipv4.groupValues[1].toIntOrNull() ?: return true
+                val b = ipv4.groupValues[2].toIntOrNull() ?: return true
+                val c = ipv4.groupValues[3].toIntOrNull() ?: return true
+                val d = ipv4.groupValues[4].toIntOrNull() ?: return true
+                if (a > 255 || b > 255 || c > 255 || d > 255) return true
+                if (a == 0 || a == 10 || a == 127) return true
+                if (a == 169 && b == 254) return true
+                if (a == 172 && b in 16..31) return true
+                if (a == 192 && b == 168) return true
+                if (a == 100 && b in 64..127) return true
+                if (a == 198 && (b == 18 || b == 19)) return true
+                if (a >= 224) return true
+                return false
+            }
+            return !host.contains('.')
+        }
+
+        fun normalizeMirrorBaseUrl(raw: String?): String? {
+            val clean = raw?.trim() ?: return null
+            if (clean.isEmpty() || clean.length > 2048) return null
+            val lowerClean = clean.lowercase(Locale.US)
+            if (clean.contains('\\') || clean.contains("..") ||
+                lowerClean.contains("%2e%2e") || lowerClean.contains("%2e.") || lowerClean.contains(".%2e")
+            ) {
+                return null
+            }
             val parsed = try {
                 URL(clean)
+            } catch (_: Exception) {
+                return null
+            }
+            if (!parsed.protocol.equals("https", ignoreCase = true)) return null
+            if (!parsed.userInfo.isNullOrEmpty() || !parsed.query.isNullOrEmpty() || !parsed.ref.isNullOrEmpty()) {
+                return null
+            }
+            if (parsed.port != -1 && parsed.port != 443) return null
+            val host = parsed.host?.lowercase(Locale.US) ?: return null
+            if (isPrivateOrReservedHost(host)) return null
+            val rawPath = (parsed.path ?: "").trimEnd('/')
+            if (rawPath.contains('\\') || rawPath.contains("..") || rawPath.lowercase(Locale.US).contains("%2e%2e")) {
+                return null
+            }
+            return if (rawPath.isEmpty()) "https://$host" else "https://$host$rawPath"
+        }
+
+        private fun extractReleaseRelativePath(rawUrl: String): String? {
+            val parsed = try {
+                URL(rawUrl.trim())
             } catch (_: Exception) {
                 return null
             }
             val host = parsed.host?.lowercase(Locale.US) ?: return null
             val path = parsed.path ?: return null
             if (host == "github.com" && path.startsWith("/ssesweb/local-mcp/releases/")) {
-                val rest = path.removePrefix("/ssesweb/local-mcp/releases/")
-                if (rest.isNotEmpty()) {
-                    return "$RELEASE_MIRROR_ORIGIN/releases/$rest"
-                }
+                return path.removePrefix("/ssesweb/local-mcp")
+            }
+            if ((host == "dl.localmcp.net" || host == "dl-cn.localmcp.quietphoenix.top") &&
+                path.startsWith("/releases/") && path.length > "/releases/".length
+            ) {
+                return path
             }
             return null
         }
 
-        fun buildReleaseCandidates(primaryUrl: String): List<String> {
-            val mirror = toMirrorReleaseUrl(primaryUrl)
-            return if (mirror != null && mirror != primaryUrl) {
-                listOf(mirror, primaryUrl)
+        private fun buildUrlFromMirrorBase(base: String, relativePath: String): String {
+            val cleanBase = base.trimEnd('/')
+            return if (cleanBase.lowercase(Locale.US).endsWith("/https://github.com")) {
+                "$cleanBase/ssesweb/local-mcp$relativePath"
             } else {
-                listOf(primaryUrl)
+                "$cleanBase$relativePath"
             }
         }
 
-        fun isAllowedGitHubReleaseUrl(rawUrl: String?, isInitial: Boolean): Boolean {
+        fun toMirrorReleaseUrl(rawUrl: String?, mirrorOrigin: String = RELEASE_MIRROR_ORIGIN): String? {
+            val clean = rawUrl?.trim() ?: return null
+            if (!isAllowedGitHubReleaseUrl(clean, isInitial = true)) return null
+            val relativePath = extractReleaseRelativePath(clean) ?: return null
+            val origin = mirrorOrigin.trimEnd('/')
+            return if (relativePath.startsWith("/releases/")) "$origin$relativePath" else null
+        }
+
+        fun buildReleaseCandidates(
+            primaryUrl: String,
+            extraMirrors: List<String> = emptyList(),
+            includeCnMirror: Boolean = true
+        ): List<String> {
+            val clean = primaryUrl.trim()
+            val relativePath = extractReleaseRelativePath(clean)
+            val isBinaryApk = clean.lowercase(Locale.US).endsWith(".apk")
+            val normalizedMirrors = if (isBinaryApk) {
+                extraMirrors.mapNotNull { normalizeMirrorBaseUrl(it) }.distinct().take(MAX_MIRROR_URLS)
+            } else {
+                emptyList()
+            }
+            val out = mutableListOf<String>()
+            fun addIfAllowed(url: String?) {
+                val candidate = url?.trim() ?: return
+                if (candidate.isEmpty() || out.contains(candidate)) return
+                if (isAllowedGitHubReleaseUrl(candidate, isInitial = true, extraMirrors = normalizedMirrors)) {
+                    out.add(candidate)
+                }
+            }
+            if (relativePath != null) {
+                for (base in normalizedMirrors) {
+                    addIfAllowed(buildUrlFromMirrorBase(base, relativePath))
+                }
+                if (includeCnMirror) {
+                    addIfAllowed(toMirrorReleaseUrl(clean, CN_RELEASE_MIRROR_ORIGIN))
+                }
+                addIfAllowed(toMirrorReleaseUrl(clean, RELEASE_MIRROR_ORIGIN))
+            }
+            addIfAllowed(clean)
+            return if (out.isNotEmpty()) out else listOf(clean)
+        }
+
+        fun isAllowedGitHubReleaseUrl(
+            rawUrl: String?,
+            isInitial: Boolean,
+            extraMirrors: List<String> = emptyList()
+        ): Boolean {
             val clean = rawUrl?.trim() ?: return false
             if (clean.isEmpty() || clean.length > 2048) return false
             val lowerClean = clean.lowercase(Locale.US)
@@ -889,18 +1023,35 @@ class AppUpdater(
             if (!parsed.userInfo.isNullOrEmpty()) return false
             if (parsed.port != -1 && parsed.port != 443) return false
             val host = parsed.host?.lowercase(Locale.US) ?: return false
-            if (!ALLOWED_GITHUB_HOSTS.contains(host)) return false
             val path = parsed.path ?: ""
             if (path.contains('\\') || path.contains("..") || path.lowercase(Locale.US).contains("%2e%2e")) {
                 return false
             }
-            if (host == "github.com") {
-                return path.startsWith("/ssesweb/local-mcp/releases/")
+            if (ALLOWED_GITHUB_HOSTS.contains(host)) {
+                if (host == "github.com") {
+                    return path.startsWith("/ssesweb/local-mcp/releases/")
+                }
+                if (host == "dl.localmcp.net" || host == "dl-cn.localmcp.quietphoenix.top") {
+                    return path.startsWith("/releases/") && path.length > "/releases/".length
+                }
+                return !isInitial
             }
-            if (host == "dl.localmcp.net") {
-                return path.startsWith("/releases/") && path.length > "/releases/".length
+            if (extraMirrors.isNotEmpty() && !isPrivateOrReservedHost(host)) {
+                for (rawBase in extraMirrors) {
+                    val base = normalizeMirrorBaseUrl(rawBase) ?: continue
+                    val baseParsed = try {
+                        URL(base)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    if (!host.equals(baseParsed.host ?: "", ignoreCase = true)) continue
+                    val basePath = (baseParsed.path ?: "").trimEnd('/')
+                    if (basePath.isEmpty() || path == basePath || path.startsWith("$basePath/")) {
+                        return true
+                    }
+                }
             }
-            return !isInitial
+            return false
         }
 
         private fun hexToBytes(hex: String): ByteArray? {

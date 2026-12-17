@@ -348,6 +348,7 @@ jobs:
       - name: Verify APK size (< 8MB), signature & SHA-256
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+          LOCALMCP_UPDATE_MIRRORS: ${{ vars.LOCALMCP_UPDATE_MIRRORS }}
         run: |
           set -euo pipefail
           mkdir -p release-out

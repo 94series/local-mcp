@@ -440,6 +440,7 @@ jobs:
           SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
           VER: ${{ steps.signing.outputs.version_name }}
           VER_CODE: ${{ steps.signing.outputs.version_code }}
+          LOCALMCP_UPDATE_MIRRORS: ${{ vars.LOCALMCP_UPDATE_MIRRORS }}
         run: |
           set -euo pipefail
           mkdir -p release-out

@@ -1,19 +1,25 @@
 import { createHash } from "node:crypto";
 import releaseMirror from "./release-mirror.cjs";
+import systemProxy from "./system-proxy.cjs";
+import updateDownload from "./update-download.cjs";
 
 export const ANDROID_UPDATE_REPO = "ssesweb/local-mcp";
 export const ANDROID_UPDATE_MAX_APK_BYTES = 8 * 1024 * 1024;
 export const ANDROID_UPDATE_MAX_MANIFEST_BYTES = 32 * 1024;
 export const ANDROID_UPDATE_DEFAULT_CACHE_TTL_MS = 60 * 1000;
+export const DEFAULT_CN_RELEASE_MIRROR_ORIGIN = "https://dl-cn.localmcp.quietphoenix.top";
 const MAX_REDIRECTS = 5;
 
 const ALLOWED_GITHUB_REDIRECT_HOSTS = new Set([
+  "dl-cn.localmcp.quietphoenix.top",
   "dl.localmcp.net",
   "github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
   "github-releases.githubusercontent.com",
 ]);
+
+const DEFAULT_PROXY_AWARE_FETCH = systemProxy.createProxyAwareFetch();
 
 export const ANDROID_UPDATE_CHANNELS = Object.freeze({
   preview: Object.freeze({
@@ -99,7 +105,7 @@ export function computeAndroidVersionCode(rawVersion) {
   return computePrereleaseAndroidVersionCode(clean);
 }
 
-export function isAllowedGitHubReleaseUrl(rawUrl, { isInitial = false } = {}) {
+export function isAllowedGitHubReleaseUrl(rawUrl, { isInitial = false, mirrors = [] } = {}) {
   const input = String(rawUrl || "").trim();
   if (!input || input.length > 2048) return false;
   if (input.includes("\\") || /(?:^|[/?#])\.\.(?:[/?#]|$)/.test(input) || /%2e%2e|%2e\.|\.%2e/i.test(input)) {
@@ -115,22 +121,64 @@ export function isAllowedGitHubReleaseUrl(rawUrl, { isInitial = false } = {}) {
   if (parsed.username || parsed.password) return false;
   if (parsed.port && parsed.port !== "443") return false;
   const host = parsed.hostname.toLowerCase();
-  if (!ALLOWED_GITHUB_REDIRECT_HOSTS.has(host)) return false;
 
   const rawPath = parsed.pathname || "";
   if (rawPath.includes("\\") || /(?:^|\/)\.\.(?:\/|$)/.test(rawPath) || /%2e%2e/i.test(rawPath)) {
     return false;
   }
-  if (host === "github.com") {
-    return rawPath.startsWith(`/${ANDROID_UPDATE_REPO}/releases/`);
+  if (ALLOWED_GITHUB_REDIRECT_HOSTS.has(host)) {
+    if (host === "github.com") {
+      return rawPath.startsWith(`/${ANDROID_UPDATE_REPO}/releases/`);
+    }
+    if (host === "dl.localmcp.net" || host === "dl-cn.localmcp.quietphoenix.top") {
+      return rawPath.startsWith("/releases/") && rawPath.length > "/releases/".length;
+    }
+    if (isInitial) {
+      return false;
+    }
+    return true;
   }
-  if (host === "dl.localmcp.net") {
-    return rawPath.startsWith("/releases/") && rawPath.length > "/releases/".length;
+  const safeMirrors = updateDownload.normalizeUpdateMirrorUrls(mirrors, { allowLoopback: false });
+  if (safeMirrors.length > 0) {
+    return updateDownload.isTrustedUpdateUrl(input, { manifestMirrors: safeMirrors, allowLoopback: false });
   }
-  if (isInitial) {
-    return false;
+  return false;
+}
+
+export function buildAndroidReleaseCandidates(primaryUrl, { mirrors = [], includeCnMirror = false } = {}) {
+  const clean = String(primaryUrl || "").trim();
+  if (!clean) return [];
+  const isBinaryApk = updateDownload.isBinaryUpdateAssetUrl(clean);
+  const safeMirrors = isBinaryApk ? updateDownload.normalizeUpdateMirrorUrls(mirrors, { allowLoopback: false }) : [];
+  const out = [];
+  const push = (candidate) => {
+    const u = String(candidate || "").trim();
+    if (!u || out.includes(u)) return;
+    if (!isAllowedGitHubReleaseUrl(u, { isInitial: true, mirrors: safeMirrors })) return;
+    out.push(u);
+  };
+
+  if (safeMirrors.length > 0) {
+    const dynamicCandidates = updateDownload.buildMirrorCandidateUrls({
+      primaryUrl: clean,
+      manifestMirrors: safeMirrors,
+      allowLoopback: false,
+      trustManifestMirrors: true,
+    });
+    for (const candidate of dynamicCandidates) push(candidate);
   }
-  return true;
+  if (includeCnMirror && isBinaryApk) {
+    const cnMirror = releaseMirror.toMirrorReleaseUrl(clean, {
+      mirrorOrigin: DEFAULT_CN_RELEASE_MIRROR_ORIGIN,
+      allowLoopback: false,
+    });
+    if (cnMirror) push(cnMirror);
+  }
+  for (const candidate of releaseMirror.buildReleaseDownloadCandidates(clean)) {
+    push(candidate);
+  }
+  if (out.length === 0) push(clean);
+  return out;
 }
 
 export function hasApkZipMagic(buf) {
@@ -183,6 +231,9 @@ export function validateAndroidVersionManifest(raw, { expectedChannel = "" } = {
   if (!publishedAt || Number.isNaN(Date.parse(publishedAt))) {
     throw new Error(`Invalid manifest publishedAt: "${raw.publishedAt}"`);
   }
+  const mirrors = Array.isArray(raw.mirrors)
+    ? updateDownload.normalizeUpdateMirrorUrls(raw.mirrors, { allowLoopback: false })
+    : [];
   return {
     channel,
     versionCode,
@@ -192,6 +243,7 @@ export function validateAndroidVersionManifest(raw, { expectedChannel = "" } = {
     sha256,
     sizeBytes,
     publishedAt,
+    ...(mirrors.length > 0 ? { mirrors } : {}),
   };
 }
 
@@ -261,16 +313,18 @@ async function readResponseBufferBounded(res, maxBytes) {
 export async function fetchAllowlistedAsset(
   initialUrl,
   {
-    fetchImpl = globalThis.fetch,
+    fetchImpl = DEFAULT_PROXY_AWARE_FETCH,
     timeoutMs = 15_000,
     maxBytes = ANDROID_UPDATE_MAX_MANIFEST_BYTES,
     accept = "*/*",
+    mirrors = [],
   } = {}
 ) {
   if (typeof fetchImpl !== "function") {
     throw new ProxyError("Fetch API unavailable", { code: "FETCH_UNAVAILABLE", statusCode: 502 });
   }
-  if (!isAllowedGitHubReleaseUrl(initialUrl, { isInitial: true })) {
+  const safeMirrors = updateDownload.normalizeUpdateMirrorUrls(mirrors, { allowLoopback: false });
+  if (!isAllowedGitHubReleaseUrl(initialUrl, { isInitial: true, mirrors: safeMirrors })) {
     throw new ProxyError("Disallowed initial update URL", { code: "SSRF_BLOCKED", statusCode: 400 });
   }
 
@@ -313,7 +367,7 @@ export async function fetchAllowlistedAsset(
         } catch {
           throw new ProxyError("Invalid redirect Location URL", { code: "BAD_REDIRECT", statusCode: 502 });
         }
-        if (!isAllowedGitHubReleaseUrl(nextUrl, { isInitial: false })) {
+        if (!isAllowedGitHubReleaseUrl(nextUrl, { isInitial: false, mirrors: safeMirrors })) {
           throw new ProxyError("Blocked disallowed redirect host", { code: "SSRF_BLOCKED", statusCode: 502 });
         }
         try {
@@ -350,19 +404,20 @@ export async function fetchAllowlistedAsset(
 }
 
 export function createAndroidUpdateProxy({
-  fetchImpl = globalThis.fetch,
+  fetchImpl = null,
   manifestCacheTtlMs = ANDROID_UPDATE_DEFAULT_CACHE_TTL_MS,
   now = () => Date.now(),
 } = {}) {
+  const activeFetchImpl = typeof fetchImpl === "function" ? fetchImpl : DEFAULT_PROXY_AWARE_FETCH;
   const manifestCache = new Map();
 
-  async function fetchWithMirrorFallback(primaryUrl, opts) {
-    const candidates = releaseMirror.buildReleaseDownloadCandidates(primaryUrl);
+  async function fetchWithMirrorFallback(primaryUrl, opts, { mirrors = [], includeCnMirror = false } = {}) {
+    const candidates = buildAndroidReleaseCandidates(primaryUrl, { mirrors, includeCnMirror });
     let lastErr = null;
     for (let i = 0; i < candidates.length; i += 1) {
       const candidateUrl = candidates[i];
       try {
-        return await fetchAllowlistedAsset(candidateUrl, opts);
+        return await fetchAllowlistedAsset(candidateUrl, { ...opts, mirrors });
       } catch (err) {
         if (err?.code === "SSRF_BLOCKED" || err?.code === "PAYLOAD_TOO_LARGE" || i === candidates.length - 1) {
           throw err;
@@ -390,12 +445,17 @@ export function createAndroidUpdateProxy({
     }
 
     const cfg = ANDROID_UPDATE_CHANNELS[channel];
-    const { buffer } = await fetchWithMirrorFallback(cfg.manifestUrl, {
-      fetchImpl,
-      timeoutMs: 15_000,
-      maxBytes: ANDROID_UPDATE_MAX_MANIFEST_BYTES,
-      accept: "application/json",
-    });
+    // Strict metadata boundary: android-version.json is fetched ONLY from official dl.localmcp.net / github.com
+    const { buffer } = await fetchWithMirrorFallback(
+      cfg.manifestUrl,
+      {
+        fetchImpl: activeFetchImpl,
+        timeoutMs: 15_000,
+        maxBytes: ANDROID_UPDATE_MAX_MANIFEST_BYTES,
+        accept: "application/json",
+      },
+      { mirrors: [], includeCnMirror: false }
+    );
 
     let parsed;
     try {
@@ -432,20 +492,46 @@ export function createAndroidUpdateProxy({
 
     const downloadAndVerify = async (bypassCache) => {
       const manifest = await fetchManifest(channel, { bypassCache });
-      const { buffer } = await fetchWithMirrorFallback(manifest.downloadUrl, {
-        fetchImpl,
-        timeoutMs: 30_000,
-        maxBytes: ANDROID_UPDATE_MAX_APK_BYTES,
-        accept: "application/vnd.android.package-archive, application/octet-stream",
+      const mirrors = Array.isArray(manifest.mirrors) ? manifest.mirrors : [];
+      const candidates = buildAndroidReleaseCandidates(manifest.downloadUrl, {
+        mirrors,
+        includeCnMirror: true,
       });
-      if (!hasApkZipMagic(buffer)) {
-        throw new ProxyError("Upstream APK failed ZIP/APK magic validation", {
-          code: "INVALID_APK_PAYLOAD",
-          statusCode: 502,
-        });
+      let lastErr = null;
+      let lastMismatch = null;
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidateUrl = candidates[i];
+        try {
+          const { buffer } = await fetchAllowlistedAsset(candidateUrl, {
+            fetchImpl: activeFetchImpl,
+            timeoutMs: 30_000,
+            maxBytes: ANDROID_UPDATE_MAX_APK_BYTES,
+            accept: "application/vnd.android.package-archive, application/octet-stream",
+            mirrors,
+          });
+          if (!hasApkZipMagic(buffer)) {
+            lastErr = new ProxyError("Upstream APK failed ZIP/APK magic validation", {
+              code: "INVALID_APK_PAYLOAD",
+              statusCode: 502,
+            });
+            continue;
+          }
+          const actualSha256 = createHash("sha256").update(buffer).digest("hex");
+          if (actualSha256 === manifest.sha256) {
+            return { manifest, buffer, actualSha256 };
+          }
+          lastMismatch = { manifest, buffer, actualSha256 };
+        } catch (err) {
+          if (err?.code === "SSRF_BLOCKED" || err?.code === "PAYLOAD_TOO_LARGE") {
+            throw err;
+          }
+          lastErr = err;
+        }
       }
-      const actualSha256 = createHash("sha256").update(buffer).digest("hex");
-      return { manifest, buffer, actualSha256 };
+      if (lastMismatch) {
+        return lastMismatch;
+      }
+      throw lastErr || new ProxyError("Upstream APK fetch failed", { code: "UPSTREAM_FETCH_FAILED", statusCode: 502 });
     };
 
     let attempt = await downloadAndVerify(false);

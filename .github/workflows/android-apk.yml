@@ -104,6 +104,7 @@ jobs:
         id: verify_apk
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+          LOCALMCP_UPDATE_MIRRORS: ${{ vars.LOCALMCP_UPDATE_MIRRORS }}
         run: |
           set -euo pipefail
           mkdir -p dist-android

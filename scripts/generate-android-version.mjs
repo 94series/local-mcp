@@ -1,6 +1,7 @@
 import "../src/core/require-node24.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +12,9 @@ import {
   hasApkZipMagic,
   validateAndroidVersionManifest,
 } from "../src/core/android-update-proxy.js";
+
+const require = createRequire(import.meta.url);
+const { normalizeUpdateMirrorUrls } = require("../src/core/update-download.cjs");
 
 function parseArgs(argv) {
   const args = {};
@@ -36,6 +40,7 @@ export function generateAndroidVersionManifestFile({
   apkPath,
   apkName,
   downloadUrl,
+  mirrors = process.env.LOCALMCP_UPDATE_MIRRORS,
   publishedAt = new Date().toISOString(),
   outPath = "",
 } = {}) {
@@ -50,6 +55,7 @@ export function generateAndroidVersionManifestFile({
   const sha256 = createHash("sha256").update(buf).digest("hex");
   const sizeBytes = buf.length;
   const resolvedApkName = String(apkName || path.basename(absApk)).trim();
+  const normalizedMirrors = normalizeUpdateMirrorUrls(mirrors, { allowLoopback: false });
   const manifest = buildAndroidVersionManifest({
     channel,
     versionCode: Number(versionCode),
@@ -59,6 +65,7 @@ export function generateAndroidVersionManifestFile({
     sha256,
     sizeBytes,
     publishedAt,
+    ...(normalizedMirrors.length > 0 ? { mirrors: normalizedMirrors } : {}),
   });
 
   if (outPath) {
@@ -110,6 +117,7 @@ if (isCli) {
       apkPath: args.apk,
       apkName: args["apk-name"],
       downloadUrl: args["download-url"],
+      mirrors: args.mirrors !== undefined ? args.mirrors : process.env.LOCALMCP_UPDATE_MIRRORS,
       publishedAt: args["published-at"] || new Date().toISOString(),
       outPath: args.out || "",
     });

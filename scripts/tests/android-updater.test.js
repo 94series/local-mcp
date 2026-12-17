@@ -12,6 +12,8 @@ import { createAgentHub } from "../../src/agents/hub.js";
 import {
   ANDROID_UPDATE_CHANNELS,
   ANDROID_UPDATE_MAX_APK_BYTES,
+  DEFAULT_CN_RELEASE_MIRROR_ORIGIN,
+  buildAndroidReleaseCandidates,
   buildAndroidVersionManifest,
   computeAndroidVersionCode,
   computePrereleaseAndroidVersionCode,
@@ -788,4 +790,142 @@ print("PLAYWRIGHT_UPDATER_OK")
   });
   assert.equal(result.code, 0, `Playwright updater test failed:\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`);
   assert.match(result.stdout, /PLAYWRIGHT_UPDATER_OK/);
+});
+
+test("Android updater generator, proxy, and Kotlin AppUpdater prioritize dl-cn EdgeOne and dynamic mirrors with SHA-256 failover and SSRF guards", async (t) => {
+  // 1. generateAndroidVersionManifestFile writes sanitized LOCALMCP_UPDATE_MIRRORS while blocking SSRF/HTTP entries
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-android-mirrors-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  const apkBytes = makeFakeApkBuffer("android-edgeone-accelerated-apk");
+  const apkSha = createHash("sha256").update(apkBytes).digest("hex");
+  const apkFile = path.join(tmpDir, "LocalMCP-android-preview.apk");
+  const manifestFile = path.join(tmpDir, "android-version.json");
+  writeFileSync(apkFile, apkBytes);
+
+  const generated = generateAndroidVersionManifestFile({
+    channel: "preview",
+    versionCode: 30065,
+    versionName: "0.3.0-beta.32",
+    apkPath: apkFile,
+    apkName: "LocalMCP-android-preview.apk",
+    downloadUrl: ANDROID_UPDATE_CHANNELS.preview.apkUrl,
+    mirrors: [
+      DEFAULT_CN_RELEASE_MIRROR_ORIGIN,
+      "https://gh-proxy.example/https://github.com",
+      "http://evil.example",
+      "https://169.254.169.254",
+      "https://192.168.1.1",
+      "https://internal.local",
+    ].join(",\n"),
+    outPath: manifestFile,
+  });
+  assert.deepEqual(generated.mirrors, [
+    "https://dl-cn.localmcp.quietphoenix.top",
+    "https://gh-proxy.example/https://github.com",
+  ]);
+  const verified = verifyAndroidVersionManifestAgainstApk(manifestFile, apkFile, { expectedChannel: "preview" });
+  assert.deepEqual(verified.mirrors, generated.mirrors);
+
+  // 2. buildAndroidReleaseCandidates prioritizes dynamic mirrors -> dl-cn -> dl.localmcp.net -> github.com for APK,
+  //    and strictly excludes dynamic mirrors for android-version.json metadata
+  const apkCandidates = buildAndroidReleaseCandidates(ANDROID_UPDATE_CHANNELS.preview.apkUrl, {
+    mirrors: ["https://eo-alt.example", "https://gh-proxy.example/https://github.com", "https://127.0.0.1"],
+    includeCnMirror: true,
+  });
+  assert.deepEqual(apkCandidates, [
+    "https://eo-alt.example/releases/download/preview/LocalMCP-android-preview.apk",
+    "https://gh-proxy.example/https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk",
+    "https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/LocalMCP-android-preview.apk",
+    "https://dl.localmcp.net/releases/download/preview/LocalMCP-android-preview.apk",
+    ANDROID_UPDATE_CHANNELS.preview.apkUrl,
+  ]);
+  const metaCandidates = buildAndroidReleaseCandidates(ANDROID_UPDATE_CHANNELS.preview.manifestUrl, {
+    mirrors: ["https://eo-alt.example"],
+    includeCnMirror: false,
+  });
+  assert.deepEqual(metaCandidates, [
+    "https://dl.localmcp.net/releases/download/preview/android-version.json",
+    ANDROID_UPDATE_CHANNELS.preview.manifestUrl,
+  ]);
+
+  // 3. isAllowedGitHubReleaseUrl allows dl-cn and dynamic public HTTPS mirrors (for APK) while blocking SSRF/HTTP
+  assert.equal(
+    isAllowedGitHubReleaseUrl("https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/LocalMCP-android-preview.apk", {
+      isInitial: true,
+    }),
+    true
+  );
+  assert.equal(
+    isAllowedGitHubReleaseUrl("https://eo-alt.example/releases/download/preview/LocalMCP-android-preview.apk", {
+      isInitial: true,
+      mirrors: ["https://eo-alt.example"],
+    }),
+    true
+  );
+  assert.equal(
+    isAllowedGitHubReleaseUrl("https://169.254.169.254/releases/download/preview/LocalMCP-android-preview.apk", {
+      isInitial: true,
+      mirrors: ["https://169.254.169.254"],
+    }),
+    false
+  );
+
+  // 4. createAndroidUpdateProxy discards tampered APK from CN/dynamic mirror and fails over cleanly to dl.localmcp.net
+  const hits = [];
+  const proxy = createAndroidUpdateProxy({
+    manifestCacheTtlMs: 0,
+    fetchImpl: async (url) => {
+      hits.push(url);
+      if (url === "https://dl.localmcp.net/releases/download/preview/android-version.json") {
+        return makeMockResponse({ status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(generated) });
+      }
+      if (url === "https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/LocalMCP-android-preview.apk") {
+        return makeMockResponse({
+          status: 200,
+          headers: { "content-type": "application/vnd.android.package-archive" },
+          body: makeFakeApkBuffer("tampered-cn-mirror-bytes"),
+        });
+      }
+      if (url === "https://gh-proxy.example/https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk") {
+        return makeMockResponse({ status: 503, body: "upstream busy" });
+      }
+      if (url === "https://dl.localmcp.net/releases/download/preview/LocalMCP-android-preview.apk") {
+        return makeMockResponse({
+          status: 200,
+          headers: { "content-type": "application/vnd.android.package-archive" },
+          body: apkBytes,
+        });
+      }
+      return makeMockResponse({ status: 404, body: "Not Found" });
+    },
+  });
+  const apkRes = await proxy.fetchApk("preview");
+  assert.equal(apkRes.sha256, apkSha);
+  assert.deepEqual(apkRes.buffer, apkBytes);
+  assert.deepEqual(hits, [
+    "https://dl.localmcp.net/releases/download/preview/android-version.json",
+    "https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/LocalMCP-android-preview.apk",
+    "https://gh-proxy.example/https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk",
+    "https://dl.localmcp.net/releases/download/preview/LocalMCP-android-preview.apk",
+  ]);
+
+  // 5. Kotlin AppUpdater and all 3 Android workflows satisfy CN EdgeOne + dynamic mirrors + SSRF contract
+  const updaterKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/AppUpdater.kt");
+  assert.match(updaterKt, /"dl-cn\.localmcp\.quietphoenix\.top"/);
+  assert.match(updaterKt, /CN_RELEASE_MIRROR_ORIGIN\s*=\s*"https:\/\/dl-cn\.localmcp\.quietphoenix\.top"/);
+  assert.match(updaterKt, /val mirrors:\s*List<String>\s*=\s*emptyList\(\)/);
+  assert.match(updaterKt, /private fun isPrivateOrReservedHost\(/);
+  assert.match(updaterKt, /fun normalizeMirrorBaseUrl\(/);
+  assert.match(updaterKt, /extraMirrors:\s*List<String>\s*=\s*emptyList\(\)/);
+  assert.match(updaterKt, /obj\.optJSONArray\("mirrors"\)/);
+  assert.match(updaterKt, /Mirror SHA-256 verification failed/);
+
+  for (const wfPath of [
+    ".github/workflows/preview-release.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/android-apk.yml",
+  ]) {
+    const wf = readRepoFile(wfPath);
+    assert.match(wf, /LOCALMCP_UPDATE_MIRRORS:\s*\$\{\{\s*vars\.LOCALMCP_UPDATE_MIRRORS\s*\}\}/, `${wfPath} must wire LOCALMCP_UPDATE_MIRRORS`);
+  }
 });
