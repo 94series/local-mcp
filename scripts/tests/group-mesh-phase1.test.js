@@ -223,7 +223,9 @@ test("Group Mesh SQLite WAL persistence, Bot Templates with POLICY_ACK, and dual
   });
   const afterAck = service1.getRoomDetail(created.room.id);
   assert.equal(afterAck.room.deviceCount, 2);
-  assert.equal(afterAck.room.memberCount, 3);
+  assert.equal(afterAck.room.humanCount, 1);
+  assert.equal(afterAck.room.botCount, 3);
+  assert.equal(afterAck.room.memberCount, 4);
   assert.equal(afterAck.room.telemetryBadge, "[2 DEV · 3 BOT]");
   assert.equal(afterAck.members.find((m) => m.id === mTpl.id)?.policyAcked, true);
 
@@ -331,7 +333,9 @@ test("Locked Master routing, /handoff anchor recall via agent_notify, and Worker
   );
   assert.equal(readRes.isError, undefined);
   assert.equal(readRes.structuredContent.anchor, postHandoff.message.anchorUri);
-  assert.equal(readRes.structuredContent.roster.length, 2);
+  assert.equal(readRes.structuredContent.roster.length, 3);
+  assert.equal(readRes.structuredContent.roster.filter((m) => m.kind === "human").length, 1);
+  assert.equal(readRes.structuredContent.roster.filter((m) => m.kind !== "human").length, 2);
   assert.ok(readRes.structuredContent.messages.some((m) => m.seq === postHandoff.message.seq));
 
   // 5. Worker completes task -> event bus writes result to ledger & auto reverse-wakes Master!
@@ -1318,11 +1322,18 @@ with sync_playwright() as p:
     kill_box = page.locator('.room-kill-btn').bounding_box()
     assert kill_box and abs(kill_box["width"] - 32) <= 1 and abs(kill_box["height"] - 32) <= 1, f"Kill btn size mismatch: {kill_box}"
 
-    # Verify TG Group Info right pane: profile, members, collapsible Advanced Rules <details>, and Delete button
+    # Verify WeChat-inspired Group Info right pane: 4-col member grid, click-to-expand inspector, info rows, collapsible Group Admin <details>, and danger actions
+    page.wait_for_selector('.room-member-grid', timeout=5000)
     page.wait_for_selector('.room-info-profile', timeout=5000)
     page.wait_for_selector('.room-node-card', timeout=5000)
+    assert page.locator('.room-member-tile.is-human.is-owner').count() == 1, "Expected 1 human owner tile in group grid"
+    # Click an AI member tile to expand inline inspector, verify controls, then close
+    page.locator('.room-member-tile[data-member-kind="bound_session"]').first.click()
+    page.wait_for_selector('.room-member-inspector', timeout=4000)
+    inspect_floor(page, "room-member-inspector-1440")
+    page.click('[data-action="room-close-member-inspector"]')
     page.wait_for_selector('#room-advanced-rules', timeout=5000)
-    assert page.evaluate("() => !document.querySelector('#room-advanced-rules').open"), "Advanced Rules should be collapsed by default"
+    assert page.evaluate("() => !document.querySelector('#room-advanced-rules').open"), "Group Admin should be collapsed by default"
     page.click('#room-advanced-rules > summary')
     page.wait_for_selector('.room-trigger-card', timeout=5000)
     assert page.locator('.room-trigger-card').count() >= 2, "Expected 2 pre-seeded trigger cards"
@@ -1330,6 +1341,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(150)
     inspect_floor(page, "room-triggers-1440")
     page.wait_for_selector('.room-delete-btn', timeout=5000)
+    page.wait_for_selector('.room-clear-btn', timeout=5000)
 
     # Verify @ mention quick chip inserts into composer & send message
     page.click('.room-quick-chip[data-mention="@coder"]')
@@ -2475,4 +2487,174 @@ test("Direct human @mentions yield one reply per mentioned member: dedupes room_
   assert.ok(wakeMsg.text.includes("[WORKER RESULT · @codex (completed)]"));
   assert.ok(wakeMsg.text.includes("src/rooms 单元测试全部通过。"));
   assert.ok(countBeforeRelay >= 4);
+});
+
+test("Human owner membership, multi-device identity, Owner/Admin RBAC, announcement envelope cap, and room prefs/clear history", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-gm-human-rbac-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const delivered = [];
+  const config = createRuntimeConfig({
+    cwd: repoDir,
+    env: { SECRET_KEY: "gm-rbac-secret", LOCAL_CONTROL_ROOTS: repoDir, ALLOW_AGENTS: "1" },
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(tmpRoot, "hub"),
+    defaultCwd: repoDir,
+    getAllowedRoots: () => [repoDir],
+    resolveAllowedCwd: async (p) => p || repoDir,
+    providers: new Map([
+      [
+        "codex",
+        createMockAgentProvider("codex", (p) => {
+          delivered.push({ targetId: p.targetId || p.sessionId, text: p.message || p.prompt });
+        }),
+      ],
+    ]),
+  });
+  const roomService = createRoomService({ config, agentHub: hub, enableScheduleTimer: false });
+  t.after(async () => {
+    roomService.close();
+    await hub.close();
+  });
+
+  // 1. Global owner profile shared across devices + auto human owner on room creation
+  const profile = roomService.saveOwnerProfile({ displayName: "同力" });
+  assert.ok(profile.ownerId.startsWith("usr_"));
+  assert.equal(profile.displayName, "同力");
+
+  const created1 = roomService.createRoom({ title: "开发协同群", cwd: repoDir });
+  const created2 = roomService.createRoom({ title: "日常群", cwd: repoDir });
+  const ownerMember = created1.members.find((m) => m.kind === "human" && m.role === "owner");
+  assert.ok(ownerMember, "Room creation must auto-insert human owner member");
+  assert.equal(ownerMember.ownerId, profile.ownerId);
+  assert.equal(ownerMember.deviceId, "", "Human member must not be tied to a single device");
+  assert.equal(created1.room.memberCount, 1);
+  assert.equal(created1.room.humanCount, 1);
+  assert.equal(created1.room.botCount, 0);
+
+  // Add first AI member -> must become default master AI despite human owner already being member #1
+  const aiLead = roomService.bindExistingSessionMember(created1.room.id, {
+    alias: "codex-lead",
+    engine: "codex",
+    sessionId: "11111111-8888-4888-8888-111111111111",
+  });
+  const aiWorker = roomService.bindExistingSessionMember(created1.room.id, {
+    alias: "codex-w2",
+    engine: "codex",
+    sessionId: "22222222-8888-4888-8888-222222222222",
+  });
+  let detail = roomService.getRoomDetail(created1.room.id);
+  assert.equal(detail.room.masterMemberId, aiLead.id, "First AI must become master, never the human owner");
+  assert.equal(detail.room.memberCount, 3);
+  assert.equal(detail.room.botCount, 2);
+
+  // 2. Group-specific nickname & human-only @mention routing guard
+  roomService.updateMember(created1.room.id, ownerMember.id, { nickname: "凤小幽" }, { actorMemberId: ownerMember.id });
+  const humanGuest = roomService.addHumanMember(created1.room.id, { displayName: "张三", alias: "zhangsan", role: "member" });
+  assert.equal(humanGuest.kind, "human");
+  assert.equal(humanGuest.role, "member");
+
+  // @all only dispatches to AI members, never human members
+  const allRes = await roomService.postHumanMessage(created1.room.id, { content: "@all 同步进度" });
+  assert.equal(allRes.message.senderAlias, "凤小幽", "Human message must use group nickname");
+  assert.equal(allRes.dispatches.length, 2, "@all must dispatch only to AI members");
+  assert.ok(allRes.dispatches.every((d) => d.alias !== ownerMember.alias && d.alias !== "zhangsan"));
+  for (const d of allRes.dispatches) {
+    await hub.getOrUpdateResult({ task_id: d.taskId, action: "complete", result_text: "OK" });
+  }
+
+  // Mentioning ONLY another human does NOT wake AI master
+  const beforeHumanOnly = delivered.length;
+  const onlyHumanRes = await roomService.postHumanMessage(created1.room.id, { content: "@zhangsan 晚上吃啥" });
+  assert.equal(onlyHumanRes.dispatches.length, 0, "Mentioning only a human must not dispatch to AI master");
+  assert.equal(delivered.length, beforeHumanOnly);
+
+  // 3. RBAC: owner vs admin vs regular member
+  assert.throws(
+    () => roomService.updateMember(created1.room.id, ownerMember.id, { setMaster: true }),
+    /Human members cannot be assigned as AI master/i
+  );
+  assert.throws(
+    () => roomService.removeMember(created1.room.id, ownerMember.id),
+    /Group owner cannot be removed/i
+  );
+
+  // Enable onlyManagersEditMeta -> regular member cannot edit room title/announcement or orchestratorOnly
+  roomService.updateRoom(created1.room.id, { managePolicy: { onlyManagersEditMeta: true } }, { actorMemberId: ownerMember.id });
+  assert.throws(
+    () => roomService.updateRoom(created1.room.id, { title: "被篡改的群名" }, { actorMemberId: humanGuest.id }),
+    /Only group owner or admins/i
+  );
+  assert.throws(
+    () => roomService.updateRoom(created1.room.id, { orchestratorOnly: true }, { actorMemberId: humanGuest.id }),
+    /Only group owner or admins/i
+  );
+  // Regular member CAN update their own nickname
+  const guestUpdated = roomService.updateMember(
+    created1.room.id,
+    humanGuest.id,
+    { nickname: "老张" },
+    { actorMemberId: humanGuest.id }
+  );
+  assert.equal(guestUpdated.nickname, "老张");
+
+  // Promote Zhangsan to admin (ownerOnly) -> now admin CAN edit announcement & switch default AI master
+  roomService.updateMember(created1.room.id, humanGuest.id, { role: "admin" }, { actorMemberId: ownerMember.id });
+  const longNotice = `群规则：所有改动先写单测。${"A".repeat(1500)}`;
+  roomService.updateRoom(
+    created1.room.id,
+    { announcement: longNotice, masterMemberId: aiWorker.id },
+    { actorMemberId: humanGuest.id }
+  );
+  detail = roomService.getRoomDetail(created1.room.id);
+  assert.equal(detail.room.masterMemberId, aiWorker.id);
+  assert.equal(detail.room.adminCount, 1);
+
+  // Admin CANNOT promote another human to admin (ownerOnly)
+  const humanThird = roomService.addHumanMember(
+    created1.room.id,
+    { displayName: "李四", alias: "lisi", role: "member" },
+    { actorMemberId: humanGuest.id }
+  );
+  assert.throws(
+    () => roomService.updateMember(created1.room.id, humanThird.id, { role: "admin" }, { actorMemberId: humanGuest.id }),
+    /Only the group owner/i
+  );
+
+  // 4. Announcement injected into AI task envelope with 1200-char cap
+  const beforeNoticeDispatch = delivered.length;
+  const noticeMsg = await roomService.postHumanMessage(created1.room.id, { content: "检查发布清单" });
+  assert.equal(delivered.length, beforeNoticeDispatch + 1);
+  const envText = delivered[delivered.length - 1].text;
+  assert.ok(envText.includes("[ROOM ANNOUNCEMENT]"), "Announcement must be injected into task envelope");
+  assert.ok(envText.includes("群规则：所有改动先写单测。"));
+  assert.ok(envText.includes("..."), "Oversized announcement must be truncated safely");
+  assert.ok(envText.length < 2400, `Task envelope should stay compact, got ${envText.length} chars`);
+  await hub.getOrUpdateResult({ task_id: noticeMsg.dispatches[0].taskId, action: "complete", result_text: "已核对。" });
+
+  // 5. Personal prefs (pin ordering, mute, showMemberNicknames), clear history & leaveRoom
+  roomService.updateRoom(created1.room.id, { pinned: true, muted: true, showMemberNicknames: false });
+  const orderedRooms = roomService.listRooms();
+  assert.equal(orderedRooms[0].id, created1.room.id, "Pinned room must sort first");
+  assert.equal(orderedRooms[0].pinned, true);
+  assert.equal(orderedRooms[0].muted, true);
+  assert.equal(orderedRooms[0].showMemberNicknames, false);
+  assert.ok(created2.room.id);
+
+  const cleared = await roomService.clearRoomMessages(created1.room.id, { actorMemberId: humanGuest.id });
+  assert.equal(cleared.ok, true);
+  assert.ok(cleared.clearedCount >= 2);
+  assert.equal(roomService.getRoomDetail(created1.room.id).messages.length, 0);
+  assert.equal(roomService.getRoomDetail(created1.room.id).members.length, 5, "Clearing history must keep all members");
+
+  const leftRes = roomService.leaveRoom(created1.room.id, { actorMemberId: humanThird.id });
+  assert.equal(leftRes.ok, true);
+  assert.equal(roomService.getRoomDetail(created1.room.id).members.length, 4);
+  assert.throws(
+    () => roomService.leaveRoom(created1.room.id, { actorMemberId: ownerMember.id }),
+    /Group owner cannot leave/i
+  );
 });

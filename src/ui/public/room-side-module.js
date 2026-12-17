@@ -323,6 +323,40 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
   `;
 }
 
+function resolveHumanDisplayLabel(member, { selfMemberId = "", ownerProfile = null, copy = {} } = {}) {
+  if (!member) return copy.defaultSelfName || "Me";
+  const isSelf = Boolean(
+    (selfMemberId && member.id === selfMemberId) ||
+      (ownerProfile?.ownerId && member.ownerId && member.ownerId === ownerProfile.ownerId)
+  );
+  const direct = String(member.nickname || member.displayName || "").trim();
+  if (direct) return direct;
+  if (isSelf) {
+    return String(ownerProfile?.displayName || "").trim() || copy.defaultSelfName || "Me";
+  }
+  return String(member.alias || "").trim() || copy.roleHumanMember || "Member";
+}
+
+function resolveMemberTileMonogram(member, label) {
+  const clean = String(label || member?.alias || "?").trim().replace(/^@+/, "");
+  if (!clean) return "?";
+  const isCjk = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(clean[0]);
+  return isCjk ? clean.slice(0, 1) : clean.slice(0, 2).toUpperCase();
+}
+
+function sortMembersForGrid(members, room) {
+  const rankOf = (m) => {
+    if (m.kind === "human") {
+      if (m.role === "owner") return 0;
+      if (m.role === "admin") return 1;
+      return 2;
+    }
+    if (m.id === room.masterMemberId || m.role === "master") return 3;
+    return 4;
+  };
+  return [...members].sort((a, b) => rankOf(a) - rankOf(b));
+}
+
 export function renderRoomRightPaneMarkup({
   detail,
   modelsByEngine = {},
@@ -331,64 +365,219 @@ export function renderRoomRightPaneMarkup({
   selfDeviceId = "",
   renamingRoomId = "",
   deleteConfirmRoomId = "",
+  clearConfirmRoomId = "",
+  leaveConfirmRoomId = "",
+  selectedMemberId = "",
+  memberSearchQuery = "",
+  membersExpanded = false,
+  editingAnnouncement = false,
+  editingNickname = false,
+  addingHuman = false,
   engineLabel = (e) => e,
   copy = {},
   wbCopy = {},
   icons = {},
 } = {}) {
   const room = detail?.room || {};
-  const members = Array.isArray(detail?.members) ? detail.members : [];
+  const ownerProfile = detail?.ownerProfile || null;
+  const rawMembers = Array.isArray(detail?.members) ? detail.members : [];
+  const members = sortMembersForGrid(rawMembers, room);
+  const aiMembers = members.filter((m) => m.kind !== "human");
+  const humanMembers = members.filter((m) => m.kind === "human");
   const triggers = Array.isArray(detail?.triggers) ? detail.triggers : [];
   const isRenaming = renamingRoomId === room.id;
   const isConfirmingDelete = deleteConfirmRoomId === room.id;
+  const isConfirmingClear = clearConfirmRoomId === room.id;
+  const isConfirmingLeave = leaveConfirmRoomId === room.id;
+  const canManageRoom = room.canManageRoom !== false;
+  const isRoomOwner = room.isRoomOwner !== false;
+  const onlyManagersEditMeta = Boolean(room.managePolicy?.onlyManagersEditMeta);
+  const canEditMeta = canManageRoom || !onlyManagersEditMeta;
+  const selfMember =
+    humanMembers.find((m) => room.selfMemberId && m.id === room.selfMemberId) ||
+    humanMembers.find((m) => m.role === "owner") ||
+    humanMembers[0] ||
+    null;
+  const selfDisplayName = resolveHumanDisplayLabel(selfMember, {
+    selfMemberId: room.selfMemberId,
+    ownerProfile,
+    copy,
+  });
   const memberCountText = (copy.memberCountLabel || "{n} members").replace("{n}", String(members.length));
 
-  const membersHtml =
-    members.length === 0
-      ? `<div class="empty-state"><div class="empty-title">${esc(copy.emptyMembers || "No members yet")}</div></div>`
-      : members
-          .map((m, idx) => {
-            const isMaster = m.id === room.masterMemberId || m.role === "master";
-            const stClass = `status-${esc(m.status || "ready")}`;
-            const engName = engineLabel(m.engine || "auto");
-            const devName = stripDeviceWrapper(m.deviceLabel || m.deviceId || "Local");
-            const modelText = m.model || copy.defaultModelOption || "Default model";
-            const modelOpts = resolveMemberModelOptions(modelsByEngine, m.engine);
-            const hasCurInOpts = !m.model || modelOpts.some((x) => (typeof x === "string" ? x : x.id || x.value) === m.model);
-            const isSelfDev = !m.deviceId || (selfDeviceId && m.deviceId === selfDeviceId);
-            const devProjects =
-              projectsByDevice instanceof Map && m.deviceId && Array.isArray(projectsByDevice.get(m.deviceId))
-                ? projectsByDevice.get(m.deviceId)
-                : isSelfDev
-                ? localProjects
-                : [];
-            const curCwd = String(m.cwd || "").trim();
+  const searchLower = String(memberSearchQuery || "").trim().toLowerCase();
+  const filteredMembers = searchLower
+    ? members.filter((m) => {
+        const isHuman = m.kind === "human";
+        const label = isHuman
+          ? resolveHumanDisplayLabel(m, { selfMemberId: room.selfMemberId, ownerProfile, copy })
+          : m.alias || m.displayName || "";
+        const hay = `${label} ${m.alias || ""} ${m.displayName || ""} ${m.nickname || ""} ${m.engine || ""} ${m.deviceLabel || ""}`.toLowerCase();
+        return hay.includes(searchLower);
+      })
+    : members;
 
-            return `
-              <div class="room-node-card room-member-row${isMaster ? " is-master" : ""}" data-member-tone="${idx % 6}">
-                <div class="room-node-row-top">
-                  <span class="room-node-alias-wrap">
-                    <span class="status-dot ${stClass}"></span>
-                    <strong class="room-node-alias">@${esc(m.alias)}</strong>
-                    ${
-                      isMaster
-                        ? `<span class="room-role-badge is-master">${esc(copy.roleMaster || "Admin")}</span>`
-                        : ""
-                    }
-                  </span>
-                </div>
-                <div class="room-member-subline" title="${esc(`${engName} · ${devName} · ${modelText}`)}">
-                  <strong class="room-member-engine">${esc(engName)}</strong>
-                  <span class="room-member-sep" aria-hidden="true">·</span>
-                  <span class="room-member-device">${esc(devName)}</span>
-                </div>
-                <div class="room-member-cwd-box">
+  const MAX_COMPACT_TILES = 15;
+  const showExpandToggle = !searchLower && filteredMembers.length > MAX_COMPACT_TILES;
+  const visibleMembers =
+    !searchLower && !membersExpanded && filteredMembers.length > MAX_COMPACT_TILES
+      ? filteredMembers.slice(0, MAX_COMPACT_TILES)
+      : filteredMembers;
+
+  const selectedMember = selectedMemberId ? members.find((m) => m.id === selectedMemberId) || null : null;
+
+  const memberTilesHtml = visibleMembers
+    .map((m, idx) => {
+      const isHuman = m.kind === "human";
+      const isOwner = isHuman && m.role === "owner";
+      const isAdmin = isHuman && m.role === "admin";
+      const isMaster = !isHuman && (m.id === room.masterMemberId || m.role === "master");
+      const isSelected = Boolean(selectedMember && selectedMember.id === m.id);
+      const displayLabel = isHuman
+        ? resolveHumanDisplayLabel(m, { selfMemberId: room.selfMemberId, ownerProfile, copy })
+        : `@${m.alias}`;
+      const shortName = isHuman ? displayLabel : m.alias;
+      const mono = resolveMemberTileMonogram(m, shortName);
+      const stClass = `status-${esc(m.status || "ready")}`;
+      const roleTag = isOwner
+        ? copy.roleOwner || "Owner"
+        : isAdmin
+        ? copy.roleAdmin || "Admin"
+        : isMaster
+        ? copy.roleMaster || "Lead"
+        : "";
+      const roleClass = isOwner ? "is-owner" : isAdmin ? "is-admin" : isMaster ? "is-master" : "";
+      const devTip = isHuman
+        ? `${displayLabel}${roleTag ? ` · ${roleTag}` : ""}`
+        : `${displayLabel} · ${engineLabel(m.engine || "auto")} · ${stripDeviceWrapper(m.deviceLabel || m.deviceId || "Local")}`;
+
+      return `
+        <button
+          type="button"
+          class="room-member-tile room-node-card${isSelected ? " is-selected" : ""}${isHuman ? " is-human" : ""}${isOwner ? " is-owner" : ""}${isAdmin ? " is-admin" : ""}${isMaster ? " is-master" : ""}"
+          data-action="room-select-member"
+          data-room-id="${esc(room.id)}"
+          data-member-id="${esc(m.id)}"
+          data-member-kind="${esc(m.kind || "bound_session")}"
+          data-member-tone="${idx % 6}"
+          aria-pressed="${isSelected ? "true" : "false"}"
+          title="${esc(devTip)}"
+        >
+          <span class="room-tile-avatar${isHuman ? " is-human" : ""}${isOwner ? " is-owner" : ""}${isMaster ? " is-master" : ""}">
+            <span class="room-tile-mono">${esc(mono)}</span>
+            ${!isHuman ? `<span class="status-dot room-tile-dot ${stClass}"></span>` : ""}
+          </span>
+          <span class="room-tile-name">${esc(shortName)}</span>
+          ${roleTag ? `<span class="room-tile-role ${roleClass}">${esc(roleTag)}</span>` : ""}
+        </button>
+      `;
+    })
+    .join("");
+
+  const addTileHtml = canManageRoom
+    ? `
+        <button
+          type="button"
+          class="room-member-tile room-member-tile-add"
+          data-action="room-open-add-member-modal"
+          title="${esc(copy.addMemberBtn || "+ Add Member")}"
+          aria-label="${esc(copy.addMemberBtn || "+ Add Member")}"
+        >
+          <span class="room-tile-avatar is-add">${icons.plus || "+"}</span>
+          <span class="room-tile-name">${esc(copy.addShortBtn || "Add")}</span>
+        </button>
+      `
+    : "";
+
+  let inspectorHtml = "";
+  if (selectedMember) {
+    const m = selectedMember;
+    const isHuman = m.kind === "human";
+    const isOwner = isHuman && m.role === "owner";
+    const isAdmin = isHuman && m.role === "admin";
+    const isSelf = Boolean(selfMember && m.id === selfMember.id);
+    const isMaster = !isHuman && (m.id === room.masterMemberId || m.role === "master");
+
+    if (isHuman) {
+      const hName = resolveHumanDisplayLabel(m, { selfMemberId: room.selfMemberId, ownerProfile, copy });
+      const roleLabel = isOwner
+        ? copy.roleOwner || "Owner"
+        : isAdmin
+        ? copy.roleAdmin || "Admin"
+        : copy.roleHumanMember || "Member";
+      const canToggleAdmin = isRoomOwner && !isOwner;
+      const canKickHuman = !isOwner && !isSelf && (isRoomOwner || (canManageRoom && !isAdmin));
+      inspectorHtml = `
+        <div class="room-member-inspector is-human" data-inspector-member="${esc(m.id)}">
+          <div class="room-inspector-head">
+            <div class="room-inspector-title-wrap">
+              <strong class="room-inspector-name">${esc(hName)}</strong>
+              <span class="room-role-badge ${isOwner ? "is-owner" : isAdmin ? "is-admin" : ""}">${esc(roleLabel)}</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-close-member-inspector" aria-label="${esc(wbCopy.toolsClose || "Close")}">${icons.close || "×"}</button>
+          </div>
+          ${
+            isSelf
+              ? `<div class="room-inspector-meta">${esc(copy.multiDeviceSelfHint || "Shared across your devices")}</div>`
+              : ""
+          }
+          <div class="room-node-row-bot room-member-actions">
+            ${
+              isSelf
+                ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-start-edit-nickname" data-room-id="${esc(room.id)}">${esc(copy.myNicknameLabel || "My Alias")}</button>`
+                : ""
+            }
+            ${
+              canToggleAdmin
+                ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-toggle-member-admin" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}" data-next-role="${isAdmin ? "member" : "admin"}">${esc(isAdmin ? copy.unsetAdminBtn || "Remove Admin" : copy.setAdminBtn || "Make Admin")}</button>`
+                : ""
+            }
+            ${
+              canKickHuman
+                ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-remove-member" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}">${esc(copy.removeBtn || "Remove")}</button>`
+                : ""
+            }
+          </div>
+        </div>
+      `;
+    } else {
+      const engName = engineLabel(m.engine || "auto");
+      const devName = stripDeviceWrapper(m.deviceLabel || m.deviceId || "Local");
+      const modelText = m.model || copy.defaultModelOption || "Default model";
+      const modelOpts = resolveMemberModelOptions(modelsByEngine, m.engine);
+      const hasCurInOpts = !m.model || modelOpts.some((x) => (typeof x === "string" ? x : x.id || x.value) === m.model);
+      const isSelfDev = !m.deviceId || (selfDeviceId && m.deviceId === selfDeviceId);
+      const devProjects =
+        projectsByDevice instanceof Map && m.deviceId && Array.isArray(projectsByDevice.get(m.deviceId))
+          ? projectsByDevice.get(m.deviceId)
+          : isSelfDev
+          ? localProjects
+          : [];
+      const curCwd = String(m.cwd || "").trim();
+      inspectorHtml = `
+        <div class="room-member-inspector" data-inspector-member="${esc(m.id)}">
+          <div class="room-inspector-head">
+            <div class="room-inspector-title-wrap">
+              <span class="status-dot status-${esc(m.status || "ready")}"></span>
+              <strong class="room-inspector-name">@${esc(m.alias)}</strong>
+              ${isMaster ? `<span class="room-role-badge is-master">${esc(copy.roleMaster || "Lead")}</span>` : ""}
+            </div>
+            <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-close-member-inspector" aria-label="${esc(wbCopy.toolsClose || "Close")}">${icons.close || "×"}</button>
+          </div>
+          <div class="room-member-subline" title="${esc(`${engName} · ${devName} · ${modelText}`)}">
+            <strong class="room-member-engine">${esc(engName)}</strong>
+            <span class="room-member-sep" aria-hidden="true">·</span>
+            <span class="room-member-device">${esc(devName)}</span>
+          </div>
+          ${
+            canManageRoom
+              ? `<div class="room-member-cwd-box">
                   <select
                     class="field-input room-member-cwd-select"
                     data-action="room-change-member-cwd-select"
                     data-room-id="${esc(room.id)}"
                     data-member-id="${esc(m.id)}"
-                    aria-label="${esc(copy.memberProjectLabel || "工作项目目录")}"
+                    aria-label="${esc(copy.memberProjectLabel || "Working directory")}"
                   >
                     ${renderProjectOptionsHtml(devProjects, curCwd, copy)}
                   </select>
@@ -398,7 +587,7 @@ export function renderRoomRightPaneMarkup({
                       class="field-input room-member-cwd-input"
                       data-member-cwd-input="${esc(m.id)}"
                       value="${esc(curCwd)}"
-                      placeholder="${esc(copy.memberCwdPlaceholder || "手动输入工作项目路径")}"
+                      placeholder="${esc(copy.memberCwdPlaceholder || "Leave blank for default")}"
                     />
                     <button
                       type="button"
@@ -406,50 +595,56 @@ export function renderRoomRightPaneMarkup({
                       data-action="room-save-member-cwd"
                       data-room-id="${esc(room.id)}"
                       data-member-id="${esc(m.id)}"
-                    >${esc(copy.saveCwdBtn || "保存")}</button>
+                    >${esc(copy.saveCwdBtn || "Save")}</button>
                   </div>
-                </div>
-                <div class="room-node-row-bot room-member-actions">
-                  ${
-                    modelOpts.length > 0
-                      ? `<select
-                          class="field-input room-member-model-select"
-                          data-action="room-change-member-model"
-                          data-room-id="${esc(room.id)}"
-                          data-member-id="${esc(m.id)}"
-                          aria-label="${esc(copy.switchModelLabel || "Model")}"
-                        >
-                          <option value=""${!m.model ? " selected" : ""}>${esc(copy.defaultModelOption || "Default model")}</option>
-                          ${!hasCurInOpts ? `<option value="${esc(m.model)}" selected>${esc(m.model)}</option>` : ""}
-                          ${modelOpts
-                            .map((mdl) => {
-                              const mid = typeof mdl === "string" ? mdl : mdl.id || mdl.value || "";
-                              const mlabel = typeof mdl === "string" ? mdl : mdl.label || mdl.name || mid;
-                              if (!mid) return "";
-                              return `<option value="${esc(mid)}"${m.model === mid ? " selected" : ""}>${esc(mlabel)}</option>`;
-                            })
-                            .join("")}
-                        </select>`
-                      : ""
-                  }
-                  <span class="room-node-btns">
-                    ${
-                      !isMaster
-                        ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-set-master" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}">${esc(copy.setMasterBtn || "Set Admin")}</button>`
-                        : ""
-                    }
-                    ${
-                      m.sessionKey
-                        ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-drilldown-session" data-session-key="${esc(m.sessionKey)}" data-device-id="${esc(m.deviceId || "")}">${esc(copy.drilldownBtn || "Open Chat")}</button>`
-                        : ""
-                    }
-                    <button type="button" class="btn btn-ghost btn-compact" data-action="room-remove-member" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}">${esc(copy.removeBtn || "Remove")}</button>
-                  </span>
-                </div>
-              </div>
-            `;
-          })
-          .join("");
+                </div>`
+              : ""
+          }
+          <div class="room-node-row-bot room-member-actions">
+            ${
+              canManageRoom && modelOpts.length > 0
+                ? `<select
+                    class="field-input room-member-model-select"
+                    data-action="room-change-member-model"
+                    data-room-id="${esc(room.id)}"
+                    data-member-id="${esc(m.id)}"
+                    aria-label="${esc(copy.switchModelLabel || "Model")}"
+                  >
+                    <option value=""${!m.model ? " selected" : ""}>${esc(copy.defaultModelOption || "Default model")}</option>
+                    ${!hasCurInOpts ? `<option value="${esc(m.model)}" selected>${esc(m.model)}</option>` : ""}
+                    ${modelOpts
+                      .map((mdl) => {
+                        const mid = typeof mdl === "string" ? mdl : mdl.id || mdl.value || "";
+                        const mlabel = typeof mdl === "string" ? mdl : mdl.label || mdl.name || mid;
+                        if (!mid) return "";
+                        return `<option value="${esc(mid)}"${m.model === mid ? " selected" : ""}>${esc(mlabel)}</option>`;
+                      })
+                      .join("")}
+                  </select>`
+                : ""
+            }
+            <span class="room-node-btns">
+              ${
+                canManageRoom && !isMaster
+                  ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-set-master" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}">${esc(copy.setMasterBtn || "Set Lead")}</button>`
+                  : ""
+              }
+              ${
+                m.sessionKey
+                  ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-drilldown-session" data-session-key="${esc(m.sessionKey)}" data-device-id="${esc(m.deviceId || "")}">${esc(copy.drilldownBtn || "Open Chat")}</button>`
+                  : ""
+              }
+              ${
+                canManageRoom
+                  ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-remove-member" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}">${esc(copy.removeBtn || "Remove")}</button>`
+                  : ""
+              }
+            </span>
+          </div>
+        </div>
+      `;
+    }
+  }
 
   const triggersHtml =
     triggers.length === 0
@@ -490,19 +685,75 @@ export function renderRoomRightPaneMarkup({
           )
           .join("");
 
+  const managerRosterPills = humanMembers
+    .filter((m) => m.role === "owner" || m.role === "admin")
+    .map((m) => {
+      const label = resolveHumanDisplayLabel(m, { selfMemberId: room.selfMemberId, ownerProfile, copy });
+      const roleLabel = m.role === "owner" ? copy.roleOwner || "Owner" : copy.roleAdmin || "Admin";
+      return `<span class="room-mgr-pill${m.role === "owner" ? " is-owner" : " is-admin"}">${esc(label)} · ${esc(roleLabel)}</span>`;
+    })
+    .join("");
+
+  const announcementPreview = String(room.announcement || "").trim();
+
   return `
     <div class="right-pane-head hg-hatch">
       <div class="room-info-pane-title">
         ${icons.users || ""}
         <span>${esc(copy.groupInfoTitle || "Group Info")}</span>
+        <span class="room-info-head-count">${esc(memberCountText)}</span>
       </div>
       <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wbCopy.toolsClose || "Close")}">${icons.close || "×"}</button>
     </div>
     <div class="right-pane-body" data-rendered-tab="room-info">
       <div class="room-side-body room-info-body">
-        <div class="room-info-profile">
-          <span class="room-avatar-grid room-avatar-lg" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
-          <div class="room-info-profile-main">
+        <div class="room-member-search-wrap">
+          <span class="room-member-search-icon" aria-hidden="true">${icons.search || ""}</span>
+          <input
+            type="text"
+            id="room-member-search-input"
+            class="field-input room-member-search-input"
+            data-action="room-member-search"
+            value="${esc(memberSearchQuery || "")}"
+            placeholder="${esc(copy.searchMembersPlaceholder || "Search members")}"
+            autocomplete="off"
+          />
+          ${
+            memberSearchQuery
+              ? `<button type="button" class="btn btn-ghost btn-icon btn-compact room-member-search-clear" data-action="room-member-search-clear" aria-label="${esc(wbCopy.filesSelectClear || "Clear")}">${icons.close || "×"}</button>`
+              : ""
+          }
+        </div>
+
+        <div class="room-member-grid">
+          ${memberTilesHtml}
+          ${addTileHtml}
+        </div>
+
+        ${
+          showExpandToggle
+            ? `<button type="button" class="btn btn-ghost btn-compact room-members-more-btn" data-action="room-toggle-members-expand">
+                <span>${esc(
+                  membersExpanded
+                    ? copy.collapseMembersBtn || "Collapse"
+                    : (copy.showMoreMembersBtn || "Show all ({n})").replace("{n}", String(filteredMembers.length))
+                )}</span>
+              </button>`
+            : ""
+        }
+
+        ${inspectorHtml}
+
+        <div class="room-info-list">
+          <div class="room-info-row room-info-profile">
+            <div class="room-info-row-head">
+              <span class="room-info-row-label">${esc(copy.roomNameRowLabel || "Group Name")}</span>
+              ${
+                !isRenaming && canEditMeta
+                  ? `<button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-start-rename" data-room-id="${esc(room.id)}" title="${esc(copy.renameRoomLabel || "Rename group")}" aria-label="${esc(copy.renameRoomLabel || "Rename group")}">${icons.pencil || ""}</button>`
+                  : ""
+              }
+            </div>
             ${
               isRenaming
                 ? `<form id="room-rename-form" class="room-rename-form" data-room-id="${esc(room.id)}">
@@ -510,68 +761,216 @@ export function renderRoomRightPaneMarkup({
                     <button type="submit" class="btn btn-gold btn-icon btn-compact" title="${esc(copy.saveBtn || "Save")}">${icons.check || "✓"}</button>
                     <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-cancel-rename" title="${esc(copy.cancelBtn || "Cancel")}">${icons.close || "×"}</button>
                   </form>`
-                : `<div class="room-info-title-row">
-                    <strong class="room-info-name">${esc(room.title || room.id)}</strong>
+                : `<div class="room-info-row-val room-info-name">${esc(room.title || room.id)}</div>`
+            }
+          </div>
+
+          <div class="room-info-row">
+            <div class="room-info-row-head">
+              <span class="room-info-row-label">${esc(copy.announcementLabel || "Notice")}</span>
+              ${
+                !editingAnnouncement && canEditMeta
+                  ? `<button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-start-edit-announcement" data-room-id="${esc(room.id)}" title="${esc(copy.announcementLabel || "Notice")}" aria-label="${esc(copy.announcementLabel || "Notice")}">${icons.pencil || ""}</button>`
+                  : ""
+              }
+            </div>
+            ${
+              editingAnnouncement
+                ? `<form id="room-announcement-form" class="room-inline-edit-form" data-room-id="${esc(room.id)}">
+                    <textarea id="room-announcement-input" name="announcement" class="field-input room-announcement-textarea" rows="3" placeholder="${esc(copy.announcementPlaceholder || "Group notice...")}">${esc(announcementPreview)}</textarea>
+                    <div class="room-inline-edit-actions">
+                      <button type="button" class="btn btn-ghost btn-compact" data-action="room-cancel-edit-announcement">${esc(copy.cancelBtn || "Cancel")}</button>
+                      <button type="submit" class="btn btn-gold btn-compact">${esc(copy.saveBtn || "Save")}</button>
+                    </div>
+                  </form>`
+                : `<div class="room-info-row-val room-announcement-preview${announcementPreview ? "" : " is-empty"}">${esc(announcementPreview || copy.announcementEmpty || "Not set")}</div>`
+            }
+          </div>
+
+          <div class="room-info-row">
+            <div class="room-info-row-head">
+              <span class="room-info-row-label">${esc(copy.myNicknameLabel || "My Alias in Group")}</span>
+              ${
+                !editingNickname && selfMember
+                  ? `<button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-start-edit-nickname" data-room-id="${esc(room.id)}" title="${esc(copy.myNicknameLabel || "My Alias")}" aria-label="${esc(copy.myNicknameLabel || "My Alias")}">${icons.pencil || ""}</button>`
+                  : ""
+              }
+            </div>
+            ${
+              editingNickname && selfMember
+                ? `<form id="room-nickname-form" class="room-rename-form" data-room-id="${esc(room.id)}" data-member-id="${esc(selfMember.id)}">
+                    <input id="room-nickname-input" name="nickname" type="text" class="field-input room-rename-input" value="${esc(selfMember.nickname || selfMember.displayName || "")}" placeholder="${esc(copy.myNicknamePlaceholder || "Enter your nickname")}" />
+                    <button type="submit" class="btn btn-gold btn-icon btn-compact" title="${esc(copy.saveBtn || "Save")}">${icons.check || "✓"}</button>
+                    <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-cancel-edit-nickname" title="${esc(copy.cancelBtn || "Cancel")}">${icons.close || "×"}</button>
+                  </form>`
+                : `<div class="room-info-row-val">${esc(selfDisplayName)}</div>`
+            }
+          </div>
+
+          <button type="button" class="room-info-row room-info-row-btn" data-action="room-open-search">
+            <span class="room-info-row-label">${esc(copy.searchChatLabel || "Search Messages")}</span>
+            <span class="room-info-row-chevron" aria-hidden="true">${icons.chevronRight || ""}</span>
+          </button>
+        </div>
+
+        ${
+          canManageRoom
+            ? `<details class="room-advanced-details" id="room-advanced-rules">
+                <summary class="room-advanced-summary">
+                  <span class="room-manage-summary-left">${icons.shield || ""}<span>${esc(copy.groupManageLabel || "Group Admin")}</span></span>
+                  <span class="room-advanced-count">${triggers.length}</span>
+                </summary>
+                <div class="room-advanced-body">
+                  <div class="room-manage-block">
+                    <div class="room-manage-block-head">
+                      <span class="room-manage-label">${esc(copy.managersRowLabel || "Owner & Admins")}</span>
+                      ${
+                        isRoomOwner
+                          ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-toggle-add-human">${esc(copy.addHumanBtn || "+ Add Person")}</button>`
+                          : ""
+                      }
+                    </div>
+                    <div class="room-mgr-pill-list">${managerRosterPills}</div>
+                    ${
+                      addingHuman && isRoomOwner
+                        ? `<form id="room-add-human-form" class="room-rename-form" data-room-id="${esc(room.id)}">
+                            <input id="room-add-human-input" name="displayName" type="text" class="field-input room-rename-input" placeholder="${esc(copy.addHumanPlaceholder || "Person name")}" required />
+                            <button type="submit" class="btn btn-gold btn-compact">${esc(copy.addHumanConfirmBtn || "Add")}</button>
+                            <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-toggle-add-human">${icons.close || "×"}</button>
+                          </form>`
+                        : ""
+                    }
+                  </div>
+
+                  <div class="room-master-orch-row">
+                    <span class="room-master-orch-label">${esc(copy.onlyManagersEditLabel || "Managers only edit info")}</span>
                     <button
                       type="button"
-                      class="btn btn-ghost btn-icon btn-compact"
-                      data-action="room-start-rename"
+                      class="room-switch-btn${onlyManagersEditMeta ? " is-on" : ""}"
+                      data-action="room-toggle-only-managers-edit"
                       data-room-id="${esc(room.id)}"
-                      title="${esc(copy.renameRoomLabel || "Rename group")}"
-                      aria-label="${esc(copy.renameRoomLabel || "Rename group")}"
-                    >${icons.pencil || ""}</button>
-                  </div>`
-            }
-            <div class="room-info-sub">${esc(memberCountText)}</div>
+                      aria-pressed="${onlyManagersEditMeta ? "true" : "false"}"
+                    ><span class="room-switch-knob"></span></button>
+                  </div>
+
+                  ${
+                    aiMembers.length > 0
+                      ? `<div class="room-manage-select-row">
+                          <label class="room-manage-label" for="room-default-master-select">${esc(copy.defaultMasterLabel || "Default Lead AI")}</label>
+                          <select
+                            id="room-default-master-select"
+                            class="field-input room-manage-select"
+                            data-action="room-select-default-master"
+                            data-room-id="${esc(room.id)}"
+                          >
+                            ${aiMembers
+                              .map(
+                                (am) =>
+                                  `<option value="${esc(am.id)}"${am.id === room.masterMemberId ? " selected" : ""}>@${esc(am.alias)} (${esc(engineLabel(am.engine || "auto"))})</option>`
+                              )
+                              .join("")}
+                          </select>
+                        </div>`
+                      : ""
+                  }
+
+                  <div class="room-master-orch-row">
+                    <span class="room-master-orch-label">${esc(copy.orchestratorOnlyLabel || "Orchestrator Only")}</span>
+                    <button
+                      type="button"
+                      class="room-switch-btn${room.orchestratorOnly ? " is-on" : ""}"
+                      data-action="room-toggle-orchestrator-only"
+                      data-room-id="${esc(room.id)}"
+                      aria-pressed="${room.orchestratorOnly ? "true" : "false"}"
+                    ><span class="room-switch-knob"></span></button>
+                  </div>
+
+                  <button type="button" class="btn btn-compact room-side-act-btn" data-action="room-open-trigger-modal">
+                    <span>${esc(copy.newTriggerBtn || "+ New Rule")}</span>
+                  </button>
+                  <div class="room-trigger-list">
+                    ${triggersHtml}
+                  </div>
+                </div>
+              </details>`
+            : ""
+        }
+
+        <div class="room-info-list room-pref-list">
+          <div class="room-pref-row">
+            <span class="room-pref-label">${esc(copy.muteChatLabel || "Mute Alerts")}</span>
+            <button
+              type="button"
+              class="room-switch-btn${room.muted ? " is-on" : ""}"
+              data-action="room-toggle-muted"
+              data-room-id="${esc(room.id)}"
+              aria-pressed="${room.muted ? "true" : "false"}"
+            ><span class="room-switch-knob"></span></button>
+          </div>
+          <div class="room-pref-row">
+            <span class="room-pref-label">${esc(copy.pinChatLabel || "Pin Group")}</span>
+            <button
+              type="button"
+              class="room-switch-btn${room.pinned ? " is-on" : ""}"
+              data-action="room-toggle-pinned"
+              data-room-id="${esc(room.id)}"
+              aria-pressed="${room.pinned ? "true" : "false"}"
+            ><span class="room-switch-knob"></span></button>
+          </div>
+          <div class="room-pref-row">
+            <span class="room-pref-label">${esc(copy.showNicknamesLabel || "Show Nicknames")}</span>
+            <button
+              type="button"
+              class="room-switch-btn${room.showMemberNicknames !== false ? " is-on" : ""}"
+              data-action="room-toggle-show-nicknames"
+              data-room-id="${esc(room.id)}"
+              aria-pressed="${room.showMemberNicknames !== false ? "true" : "false"}"
+            ><span class="room-switch-knob"></span></button>
           </div>
         </div>
-
-        <button type="button" class="btn btn-gold room-side-act-btn" data-action="room-open-add-member-modal">
-          <span>${esc(copy.addMemberBtn || "+ Add Member")}</span>
-        </button>
-
-        <div class="room-node-list">
-          ${membersHtml}
-        </div>
-
-        <details class="room-advanced-details" id="room-advanced-rules">
-          <summary class="room-advanced-summary">
-            <span>${esc(copy.advancedRulesLabel || "Advanced Rules")}</span>
-            <span class="room-advanced-count">${triggers.length}</span>
-          </summary>
-          <div class="room-advanced-body">
-            <div class="room-master-orch-row">
-              <span class="room-master-orch-label">${esc(copy.orchestratorOnlyLabel || "Orchestrator Only")}</span>
-              <button
-                type="button"
-                class="room-switch-btn${room.orchestratorOnly ? " is-on" : ""}"
-                data-action="room-toggle-orchestrator-only"
-                data-room-id="${esc(room.id)}"
-                aria-pressed="${room.orchestratorOnly ? "true" : "false"}"
-              ><span class="room-switch-knob"></span></button>
-            </div>
-            <button type="button" class="btn btn-compact room-side-act-btn" data-action="room-open-trigger-modal">
-              <span>${esc(copy.newTriggerBtn || "+ New Rule")}</span>
-            </button>
-            <div class="room-trigger-list">
-              ${triggersHtml}
-            </div>
-          </div>
-        </details>
 
         <div class="room-danger-zone">
           ${
-            isConfirmingDelete
+            canManageRoom
+              ? isConfirmingClear
+                ? `<div class="room-delete-confirm-box">
+                    <div class="room-delete-confirm-text">${esc(copy.clearHistoryConfirm || "Clear all messages in this group?")}</div>
+                    <div class="room-delete-confirm-actions">
+                      <button type="button" class="btn btn-compact" data-action="room-clear-history-cancel">${esc(copy.cancelBtn || "Cancel")}</button>
+                      <button type="button" class="btn btn-compact room-delete-btn" data-action="room-clear-history-confirm" data-room-id="${esc(room.id)}">${esc(copy.clearHistoryConfirmBtn || "Confirm Clear")}</button>
+                    </div>
+                  </div>`
+                : `<button type="button" class="btn btn-ghost room-side-act-btn room-clear-btn" data-action="room-clear-history-request" data-room-id="${esc(room.id)}">
+                    ${icons.eraser || ""}
+                    <span>${esc(copy.clearHistoryBtn || "Clear Chat History")}</span>
+                  </button>`
+              : ""
+          }
+          ${
+            isRoomOwner
+              ? isConfirmingDelete
+                ? `<div class="room-delete-confirm-box">
+                    <div class="room-delete-confirm-text">${esc(copy.deleteRoomConfirm || "Delete this group and clear all messages?")}</div>
+                    <div class="room-delete-confirm-actions">
+                      <button type="button" class="btn btn-compact" data-action="room-delete-cancel">${esc(copy.cancelBtn || "Cancel")}</button>
+                      <button type="button" class="btn btn-compact room-delete-btn" data-action="room-delete-confirm" data-room-id="${esc(room.id)}">${esc(copy.deleteRoomConfirmBtn || "Confirm Delete")}</button>
+                    </div>
+                  </div>`
+                : `<button type="button" class="btn room-side-act-btn room-delete-btn" data-action="room-delete-request" data-room-id="${esc(room.id)}">
+                    ${icons.trash || ""}
+                    <span>${esc(copy.deleteRoomBtn || "Delete Group")}</span>
+                  </button>`
+              : isConfirmingLeave
               ? `<div class="room-delete-confirm-box">
-                  <div class="room-delete-confirm-text">${esc(copy.deleteRoomConfirm || "Delete this group and clear all messages?")}</div>
+                  <div class="room-delete-confirm-text">${esc(copy.leaveRoomConfirm || "Leave this group?")}</div>
                   <div class="room-delete-confirm-actions">
-                    <button type="button" class="btn btn-compact" data-action="room-delete-cancel">${esc(copy.cancelBtn || "Cancel")}</button>
-                    <button type="button" class="btn btn-compact room-delete-btn" data-action="room-delete-confirm" data-room-id="${esc(room.id)}">${esc(copy.deleteRoomConfirmBtn || "Confirm Delete")}</button>
+                    <button type="button" class="btn btn-compact" data-action="room-leave-cancel">${esc(copy.cancelBtn || "Cancel")}</button>
+                    <button type="button" class="btn btn-compact room-delete-btn" data-action="room-leave-confirm" data-room-id="${esc(room.id)}">${esc(copy.leaveRoomConfirmBtn || "Leave")}</button>
                   </div>
                 </div>`
-              : `<button type="button" class="btn room-side-act-btn room-delete-btn" data-action="room-delete-request" data-room-id="${esc(room.id)}">
-                  ${icons.trash || ""}
-                  <span>${esc(copy.deleteRoomBtn || "Delete Group")}</span>
+              : `<button type="button" class="btn room-side-act-btn room-delete-btn" data-action="room-leave-request" data-room-id="${esc(room.id)}">
+                  ${icons.logout || ""}
+                  <span>${esc(copy.leaveRoomBtn || "Leave Group")}</span>
                 </button>`
           }
         </div>

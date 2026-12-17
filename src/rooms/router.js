@@ -145,6 +145,20 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
         }
       }
 
+      // Global Owner Identity Profile (shared across owned devices)
+      if (pathname === "/api/ui/rooms/profile") {
+        if (req.method === "GET") {
+          sendJson(res, 200, { ok: true, profile: roomService.getOwnerProfile() });
+          return true;
+        }
+        if (req.method === "PATCH" || req.method === "PUT" || req.method === "POST") {
+          const body = await readJsonBody(req);
+          const profile = roomService.saveOwnerProfile(body || {});
+          sendJson(res, 200, { ok: true, profile });
+          return true;
+        }
+      }
+
       // Rooms Collection
       if (pathname === "/api/ui/rooms") {
         if (req.method === "GET") {
@@ -152,6 +166,7 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
             ok: true,
             rooms: roomService.listRooms(),
             templates: roomService.listTemplates(),
+            ownerProfile: roomService.getOwnerProfile(),
           });
           return true;
         }
@@ -205,7 +220,9 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
         const body = await readJsonBody(req);
         const mode = String(body?.mode || body?.kind || "bind").toLowerCase();
         const member =
-          mode === "template" || mode === "template_session" || body?.templateId
+          mode === "human"
+            ? roomService.addHumanMember(roomId, body || {})
+            : mode === "template" || mode === "template_session" || body?.templateId
             ? await roomService.addMemberFromTemplate(roomId, body || {})
             : roomService.bindExistingSessionMember(roomId, body || {});
         const detail = roomService.getRoomDetail(roomId);
@@ -245,6 +262,26 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
           });
           return true;
         }
+      }
+
+      // Clear Room Messages
+      const clearMsgsMatch = pathname.match(/^\/api\/ui\/rooms\/([^/]+)\/messages\/clear$/);
+      if (clearMsgsMatch && req.method === "POST") {
+        const roomId = decodeURIComponent(clearMsgsMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = await roomService.clearRoomMessages(roomId, body || {});
+        sendJson(res, 200, { ...result, ...roomService.getRoomDetail(roomId) });
+        return true;
+      }
+
+      // Leave Room (non-owner human member)
+      const leaveMatch = pathname.match(/^\/api\/ui\/rooms\/([^/]+)\/leave$/);
+      if (leaveMatch && req.method === "POST") {
+        const roomId = decodeURIComponent(leaveMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = roomService.leaveRoom(roomId, body || {});
+        sendJson(res, 200, result);
+        return true;
       }
 
       // Room Messages

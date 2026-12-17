@@ -361,6 +361,7 @@ const ICONS = {
   fileAudio: `<svg width="14" height="14" ${ICON_ATTR}><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>`,
   pin: `<svg width="13" height="13" ${ICON_ATTR}><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`,
   pinOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M12 17v5"></path><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"></path><path d="m2 2 20 20"></path><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"></path></svg>`,
+  bellOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"></path><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path><line x1="2" x2="22" y1="2" y2="22"></line></svg>`,
   archive: `<svg width="13" height="13" ${ICON_ATTR}><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path><path d="M10 12h4"></path></svg>`,
   archiveRestore: `<svg width="13" height="13" ${ICON_ATTR}><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h2"></path><path d="M20 8v11a2 2 0 0 1-2 2h-2"></path><path d="m9 15 3-3 3 3"></path><path d="M12 12v9"></path></svg>`,
   link: `<svg width="13" height="13" ${ICON_ATTR}><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>`,
@@ -1068,6 +1069,17 @@ const state = {
   roomPickerTitle: "",
   roomRenamingId: "",
   roomDeleteConfirmId: "",
+  roomClearConfirmId: "",
+  roomLeaveConfirmId: "",
+  roomSelectedMemberId: "",
+  roomMemberSearch: "",
+  roomMembersExpanded: false,
+  roomEditingAnnouncement: false,
+  roomEditingNickname: false,
+  roomAddingHuman: false,
+  roomSearchOpen: false,
+  roomSearchQuery: "",
+  roomAnnouncementExpanded: false,
   returnToRoomId: "",
   showCreateModal: false,
   creating: false,
@@ -8792,6 +8804,9 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       detail: state.activeRoomDetail,
       pendingQuestions: state.pendingQuestions,
       questionDrafts: state.questionDrafts,
+      searchOpen: state.roomSearchOpen,
+      searchQuery: state.roomSearchQuery,
+      announcementExpanded: state.roomAnnouncementExpanded,
       copy: rCopy,
       icons: ICONS,
       formatRelativeTime,
@@ -12709,6 +12724,17 @@ async function selectRoomById(roomId) {
   state.roomMentionOpen = false;
   state.roomRenamingId = "";
   state.roomDeleteConfirmId = "";
+  state.roomClearConfirmId = "";
+  state.roomLeaveConfirmId = "";
+  state.roomSelectedMemberId = "";
+  state.roomMemberSearch = "";
+  state.roomMembersExpanded = false;
+  state.roomEditingAnnouncement = false;
+  state.roomEditingNickname = false;
+  state.roomAddingHuman = false;
+  state.roomSearchOpen = false;
+  state.roomSearchQuery = "";
+  state.roomAnnouncementExpanded = false;
   state.tabletDrawerOpen = false;
   state.mobileDetailOpen = true;
   const cachedRoom = getRoomDetailCache(cleanId);
@@ -16518,6 +16544,9 @@ function renderDetailPaneMarkup() {
       detail: state.activeRoomDetail,
       pendingQuestions: state.pendingQuestions,
       questionDrafts: state.questionDrafts,
+      searchOpen: state.roomSearchOpen,
+      searchQuery: state.roomSearchQuery,
+      announcementExpanded: state.roomAnnouncementExpanded,
       copy: rCopy,
       icons: ICONS,
       formatRelativeTime,
@@ -18030,6 +18059,14 @@ function renderRightPaneMarkup() {
       selfDeviceId: resolveRoomSelfDeviceId(),
       renamingRoomId: state.roomRenamingId,
       deleteConfirmRoomId: state.roomDeleteConfirmId,
+      clearConfirmRoomId: state.roomClearConfirmId,
+      leaveConfirmRoomId: state.roomLeaveConfirmId,
+      selectedMemberId: state.roomSelectedMemberId,
+      memberSearchQuery: state.roomMemberSearch,
+      membersExpanded: state.roomMembersExpanded,
+      editingAnnouncement: state.roomEditingAnnouncement,
+      editingNickname: state.roomEditingNickname,
+      addingHuman: state.roomAddingHuman,
       engineLabel,
       copy: roomCopy(),
       wbCopy: wbCopy(),
@@ -18345,7 +18382,17 @@ function patchRightPane() {
   }
   const pane = document.getElementById("right-pane-region");
   if (!pane) return;
+  const prevRoomId = state.activeRoomId || "";
+  const prevAdvOpen = Boolean(
+    renderedTab === "room-info" &&
+      prevRoomId &&
+      document.getElementById("room-advanced-rules")?.open
+  );
   pane.innerHTML = renderRightPaneMarkup();
+  if (prevAdvOpen && state.activeRoomId === prevRoomId) {
+    const nextAdv = document.getElementById("room-advanced-rules");
+    if (nextAdv) nextAdv.open = true;
+  }
   bindRightPanePostRender();
 }
 
@@ -23306,6 +23353,243 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "room-select-member") {
+    const mid = actionEl.dataset.memberId || "";
+    if (!mid) return;
+    state.roomSelectedMemberId = state.roomSelectedMemberId === mid ? "" : mid;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-close-member-inspector") {
+    state.roomSelectedMemberId = "";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-member-search-clear") {
+    state.roomMemberSearch = "";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-toggle-members-expand") {
+    state.roomMembersExpanded = !state.roomMembersExpanded;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-start-edit-announcement") {
+    state.roomEditingAnnouncement = true;
+    patchRightPane();
+    requestAnimationFrame(() => {
+      const ta = document.getElementById("room-announcement-input");
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    });
+    return;
+  }
+
+  if (action === "room-cancel-edit-announcement") {
+    state.roomEditingAnnouncement = false;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-toggle-announcement-expand") {
+    state.roomAnnouncementExpanded = !state.roomAnnouncementExpanded;
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-start-edit-nickname") {
+    state.roomEditingNickname = true;
+    patchRightPane();
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("room-nickname-input");
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    });
+    return;
+  }
+
+  if (action === "room-cancel-edit-nickname") {
+    state.roomEditingNickname = false;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-open-search") {
+    state.roomSearchOpen = true;
+    patchDetailPaneOnly();
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("room-chat-search-input");
+      if (inp) inp.focus();
+    });
+    return;
+  }
+
+  if (action === "room-close-search") {
+    state.roomSearchOpen = false;
+    state.roomSearchQuery = "";
+    patchDetailPaneOnly();
+    return;
+  }
+
+  if (action === "room-toggle-only-managers-edit") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const curVal = Boolean(state.activeRoomDetail?.room?.managePolicy?.onlyManagersEditMeta);
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ managePolicy: { onlyManagersEditMeta: !curVal } }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to update group policy", true);
+    }
+    return;
+  }
+
+  if (action === "room-toggle-add-human") {
+    state.roomAddingHuman = !state.roomAddingHuman;
+    patchRightPane();
+    if (state.roomAddingHuman) {
+      requestAnimationFrame(() => {
+        const inp = document.getElementById("room-add-human-input");
+        if (inp) inp.focus();
+      });
+    }
+    return;
+  }
+
+  if (action === "room-toggle-member-admin") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const mid = actionEl.dataset.memberId || "";
+    const nextRole = actionEl.dataset.nextRole === "admin" ? "admin" : "member";
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members/${encodeURIComponent(mid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role: nextRole }),
+    });
+    if (res.ok) {
+      pushToast(roomCopy().memberRoleUpdatedToast || "Role updated");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to update role", true);
+    }
+    return;
+  }
+
+  if (action === "room-toggle-muted") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const curVal = Boolean(state.activeRoomDetail?.room?.muted);
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ muted: !curVal }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+      void refreshRoomsList({ silent: true });
+    }
+    return;
+  }
+
+  if (action === "room-toggle-pinned") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const curVal = Boolean(state.activeRoomDetail?.room?.pinned);
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ pinned: !curVal }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+      await refreshRoomsList({ silent: true });
+    }
+    return;
+  }
+
+  if (action === "room-toggle-show-nicknames") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    const curVal = state.activeRoomDetail?.room?.showMemberNicknames !== false;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ showMemberNicknames: !curVal }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+    }
+    return;
+  }
+
+  if (action === "room-clear-history-request") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid) return;
+    state.roomClearConfirmId = rid;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-clear-history-cancel") {
+    state.roomClearConfirmId = "";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-clear-history-confirm") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/messages/clear`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      state.roomClearConfirmId = "";
+      pushToast(roomCopy().historyClearedToast || "Chat history cleared");
+      await loadRoomDetailById(rid);
+      void refreshRoomsList({ silent: true });
+    } else {
+      pushToast(res.data?.error || "Failed to clear chat history", true);
+    }
+    return;
+  }
+
+  if (action === "room-leave-request") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid) return;
+    state.roomLeaveConfirmId = rid;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-leave-cancel") {
+    state.roomLeaveConfirmId = "";
+    patchRightPane();
+    return;
+  }
+
+  if (action === "room-leave-confirm") {
+    const rid = actionEl.dataset.roomId || state.activeRoomId;
+    if (!rid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/leave`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      state.roomLeaveConfirmId = "";
+      pushToast(roomCopy().roomLeftToast || "Left group");
+      await refreshRoomsList({ silent: true });
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to leave group", true);
+    }
+    return;
+  }
+
   if (action === "room-start-rename") {
     const rid = actionEl.dataset.roomId || state.activeRoomId;
     if (!rid) return;
@@ -23355,6 +23639,9 @@ document.addEventListener("click", async (e) => {
       }
       state.roomRenamingId = "";
       state.roomDeleteConfirmId = "";
+      state.roomClearConfirmId = "";
+      state.roomLeaveConfirmId = "";
+      state.roomSelectedMemberId = "";
       state.rightPanelOpen = false;
       state.mobileDetailOpen = false;
       pushToast(roomCopy().roomDeletedToast || "Group deleted");
@@ -26328,6 +26615,19 @@ document.addEventListener("change", async (e) => {
     const mid = e.target.dataset.memberId || "";
     const cwd = String(e.target.value || "").trim();
     await updateRoomMemberCwd(rid, mid, cwd);
+  } else if (e.target.dataset?.action === "room-select-default-master") {
+    const rid = e.target.dataset.roomId || state.activeRoomId;
+    const mid = String(e.target.value || "").trim();
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ masterMemberId: mid }),
+    });
+    if (res.ok) {
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to switch default lead AI", true);
+    }
   } else if (
     e.target instanceof HTMLInputElement &&
     e.target.name === "memberKey" &&
@@ -26454,6 +26754,28 @@ document.addEventListener("input", async (e) => {
       state.roomMentionOpen = false;
       state.roomMentionQuery = "";
       patchDetailPaneOnly();
+    }
+    return;
+  }
+  if (e.target.id === "room-member-search-input") {
+    const caret = e.target.selectionStart ?? e.target.value.length;
+    state.roomMemberSearch = e.target.value;
+    patchRightPane();
+    const reopened = document.getElementById("room-member-search-input");
+    if (reopened) {
+      reopened.focus();
+      reopened.setSelectionRange(caret, caret);
+    }
+    return;
+  }
+  if (e.target.id === "room-chat-search-input") {
+    const caret = e.target.selectionStart ?? e.target.value.length;
+    state.roomSearchQuery = e.target.value;
+    patchDetailPaneOnly();
+    const reopened = document.getElementById("room-chat-search-input");
+    if (reopened) {
+      reopened.focus();
+      reopened.setSelectionRange(caret, caret);
     }
     return;
   }
@@ -27666,6 +27988,67 @@ document.addEventListener("submit", async (e) => {
       await loadRoomDetailById(rid);
     } else {
       pushToast(res.data?.error || "Failed to rename group", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-announcement-form") {
+    e.preventDefault();
+    const rid = e.target.dataset.roomId || state.activeRoomId;
+    const fd = new FormData(e.target);
+    const announcement = String(fd.get("announcement") || "").trim();
+    if (!rid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ announcement }),
+    });
+    if (res.ok) {
+      state.roomEditingAnnouncement = false;
+      pushToast(roomCopy().announcementSavedToast || "Notice updated");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to update notice", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-nickname-form") {
+    e.preventDefault();
+    const rid = e.target.dataset.roomId || state.activeRoomId;
+    const mid = e.target.dataset.memberId || "";
+    const fd = new FormData(e.target);
+    const nickname = String(fd.get("nickname") || "").trim();
+    if (!rid || !mid) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members/${encodeURIComponent(mid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ nickname }),
+    });
+    if (res.ok) {
+      state.roomEditingNickname = false;
+      pushToast(roomCopy().myNicknameSavedToast || "Nickname updated");
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to update nickname", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "room-add-human-form") {
+    e.preventDefault();
+    const rid = e.target.dataset.roomId || state.activeRoomId;
+    const fd = new FormData(e.target);
+    const displayName = String(fd.get("displayName") || "").trim();
+    if (!rid || !displayName) return;
+    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ mode: "human", kind: "human", displayName, role: "member" }),
+    });
+    if (res.ok) {
+      state.roomAddingHuman = false;
+      pushToast((roomCopy().memberAddedToast || "Added {alias}").replace("{alias}", displayName));
+      await loadRoomDetailById(rid);
+    } else {
+      pushToast(res.data?.error || "Failed to add person", true);
     }
     return;
   }

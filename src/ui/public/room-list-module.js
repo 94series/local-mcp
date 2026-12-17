@@ -53,13 +53,13 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
       ? `${copy.dispatchedPrefix || "▽ Dispatched to"} ${room.lastMessage.mentions[0]}`
       : room.lastMessage?.kind === "kill"
       ? copy.systemTasksStopped || "All active tasks stopped"
-      : room.lastMessage?.summary || (masterLabel ? `${copy.roleMaster || "Admin"}: ${masterLabel}` : memberText);
+      : room.lastMessage?.summary || (masterLabel ? `${copy.roleMaster || "Lead"}: ${masterLabel}` : memberText);
 
   return `
     <div
       role="button"
       tabindex="0"
-      class="session-item room-list-item${selected ? " is-selected" : ""}"
+      class="session-item room-list-item${selected ? " is-selected" : ""}${room.pinned ? " is-pinned" : ""}${room.muted ? " is-muted" : ""}"
       data-action="room-select"
       data-room-id="${esc(room.id)}"
     >
@@ -69,6 +69,8 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
           <div class="session-item-top">
             <span class="session-engine-wrap">
               <span class="room-member-pill">${esc(memberText)}</span>
+              ${room.pinned ? `<span class="room-flag-icon is-pin" title="${esc(copy.pinChatLabel || "Pinned")}">${icons.pin || ""}</span>` : ""}
+              ${room.muted ? `<span class="room-flag-icon is-muted" title="${esc(copy.muteChatLabel || "Muted")}">${icons.bellOff || ""}</span>` : ""}
             </span>
             <span class="session-item-top-right">
               ${

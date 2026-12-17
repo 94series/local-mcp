@@ -174,16 +174,56 @@ export function renderRoomTimelineMarkup({
   detail,
   pendingQuestions = [],
   questionDrafts = new Map(),
+  searchOpen = false,
+  searchQuery = "",
+  announcementExpanded = false,
   copy = {},
   icons = {},
   formatRelativeTime = (x) => x || "",
 } = {}) {
   const room = detail?.room || {};
   const members = Array.isArray(detail?.members) ? detail.members : [];
-  const messages = Array.isArray(detail?.messages) ? detail.messages : [];
+  const allMessages = Array.isArray(detail?.messages) ? detail.messages : [];
+  const showNicknames = room.showMemberNicknames !== false;
+  const searchTerm = searchOpen ? String(searchQuery || "").trim().toLowerCase() : "";
+  const messages = searchTerm
+    ? allMessages.filter((m) => {
+        const hay = `${m.content || ""} ${m.senderAlias || ""} ${m.summary || ""}`.toLowerCase();
+        return hay.includes(searchTerm);
+      })
+    : allMessages;
   const memberById = new Map(members.map((m) => [m.id, m]));
   const questionById = new Map((Array.isArray(pendingQuestions) ? pendingQuestions : []).map((q) => [q.id, q]));
-  const runningMembers = members.filter((m) => m.status === "running" || m.status === "waiting");
+  const runningMembers = members.filter((m) => m.kind !== "human" && (m.status === "running" || m.status === "waiting"));
+
+  const cleanAnnouncement = String(room.announcement || "").trim();
+  const announcementBannerHtml = cleanAnnouncement
+    ? `<button type="button" class="room-announcement-bar${announcementExpanded ? " is-expanded" : ""}" data-action="room-toggle-announcement-expand">
+        <span class="room-announcement-tag">${esc(copy.announcementLabel || "Notice")}</span>
+        <span class="room-announcement-text">${esc(cleanAnnouncement)}</span>
+      </button>`
+    : "";
+
+  const searchBarHtml = searchOpen
+    ? `<div class="room-chat-search-bar">
+        <span class="room-chat-search-icon" aria-hidden="true">${icons.search || ""}</span>
+        <input
+          type="text"
+          id="room-chat-search-input"
+          class="field-input room-chat-search-input"
+          data-action="room-chat-search-input"
+          value="${esc(searchQuery || "")}"
+          placeholder="${esc(copy.searchChatPlaceholder || "Search room messages...")}"
+          autocomplete="off"
+        />
+        ${
+          searchTerm
+            ? `<span class="room-chat-search-count">${esc((copy.searchChatCount || "{n} matches").replace("{n}", String(messages.length)))}</span>`
+            : ""
+        }
+        <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-close-search" aria-label="${esc(copy.cancelBtn || "Close")}">${icons.close || "×"}</button>
+      </div>`
+    : "";
 
   const msgHtml = messages
     .map((m) => {
@@ -213,10 +253,19 @@ export function renderRoomTimelineMarkup({
       }
 
       if (m.senderKind === "human") {
+        const senderMember = memberById.get(m.senderId) || null;
+        const senderLabel =
+          senderMember?.nickname ||
+          senderMember?.displayName ||
+          (m.senderAlias && m.senderAlias !== "User" ? m.senderAlias : "") ||
+          room.selfNickname ||
+          copy.defaultSelfName ||
+          "Me";
         return `
           <div class="turn-item turn-user room-msg-user" data-room-seq="${m.seq}">
             <div class="user-bubble">
               <div class="room-msg-meta-row">
+                ${showNicknames && senderLabel ? `<span class="room-user-sender">${esc(senderLabel)}</span>` : ""}
                 <span class="room-anchor-tag">${esc(`#${m.seq}`)}</span>
                 <span class="room-msg-time">${esc(formatRelativeTime(m.createdAt))}</span>
               </div>
@@ -282,9 +331,9 @@ export function renderRoomTimelineMarkup({
               title="${esc(canDrill ? copy.telemetryClickDrill || "Open native chat stream" : m.senderAlias || "")}"
             >${esc(avatarInitial)}</button>
             <div class="room-agent-meta">
-              <span class="room-agent-alias">@${esc(m.senderAlias || "bot")}</span>
+              ${showNicknames ? `<span class="room-agent-alias">@${esc(m.senderAlias || "bot")}</span>` : ""}
               ${deviceBadge ? `<span class="room-device-pill" title="${esc(deviceLabel || drillDeviceId)}">${esc(deviceBadge)}</span>` : ""}
-              ${isMaster ? `<span class="room-role-badge is-master">${esc(copy.roleMaster || "主控")}</span>` : ""}
+              ${isMaster ? `<span class="room-role-badge is-master">${esc(copy.roleMaster || "Lead")}</span>` : ""}
               ${memberCwdName ? `<span class="room-cwd-pill" title="${esc(member?.cwd || "")}">${esc(memberCwdName)}</span>` : ""}
             </div>
             <div class="room-agent-meta-right">
@@ -331,9 +380,11 @@ export function renderRoomTimelineMarkup({
 
   return `
     <div class="timeline-inner room-timeline-inner" data-room-id="${esc(room.id || "")}">
+      ${announcementBannerHtml}
+      ${searchBarHtml}
       ${
         msgHtml ||
-        `<div class="empty-state"><div class="empty-title">${esc(room.title || "")}</div></div>`
+        `<div class="empty-state"><div class="empty-title">${esc(searchTerm ? copy.searchChatEmpty || "No matching messages" : room.title || "")}</div></div>`
       }
       ${liveBarsHtml}
     </div>
@@ -342,17 +393,25 @@ export function renderRoomTimelineMarkup({
 
 export function renderRoomMentionPopoverMarkup({ detail, open = false, query = "", copy = {}, icons = {} } = {}) {
   if (!open || !detail) return "";
+  const room = detail.room || {};
   const members = Array.isArray(detail.members) ? detail.members : [];
+  const aiMembers = members.filter((m) => m.kind !== "human");
+  const otherHumans = members.filter((m) => m.kind === "human" && m.id !== room.selfMemberId);
   const q = String(query || "").trim().toLowerCase();
   const options = [
     { token: "@master", label: copy.mentionMaster || "@master", meta: detail.room?.masterAlias ? `@${detail.room.masterAlias}` : "" },
-    { token: "@all", label: copy.mentionAll || "@all", meta: `${members.length} BOT` },
-    ...members.map((m) => ({
+    { token: "@all", label: copy.mentionAll || "@all", meta: `${aiMembers.length} BOT` },
+    ...aiMembers.map((m) => ({
       token: `@${m.alias}`,
       label: `@${m.alias}`,
-      meta: `${m.role.toUpperCase()} · ${m.engine || "auto"}`,
+      meta: `${m.role === "master" ? copy.roleMaster || "Lead" : m.role.toUpperCase()} · ${m.engine || "auto"}`,
     })),
-  ].filter((o) => !q || o.token.toLowerCase().includes(q) || o.meta.toLowerCase().includes(q));
+    ...otherHumans.map((m) => ({
+      token: `@${m.alias}`,
+      label: `@${m.nickname || m.displayName || m.alias}`,
+      meta: m.role === "admin" ? copy.roleAdmin || "Admin" : copy.roleHumanMember || "Member",
+    })),
+  ].filter((o) => !q || o.token.toLowerCase().includes(q) || o.label.toLowerCase().includes(q) || o.meta.toLowerCase().includes(q));
 
   return `
     <div class="combo-popover composer-popover room-mention-popover" data-combo-popover="room-mention">
@@ -387,13 +446,21 @@ export function renderRoomComposerMarkup({
 } = {}) {
   const room = detail?.room || {};
   const members = Array.isArray(detail?.members) ? detail.members : [];
+  const aiMembers = members.filter((m) => m.kind !== "human");
+  const otherHumans = members.filter((m) => m.kind === "human" && m.id !== room.selfMemberId);
   const chips = [
     { token: "@master", label: copy.mentionMaster || "@master", tone: -1, badge: "" },
-    ...members.map((m) => ({
+    ...aiMembers.map((m) => ({
       token: `@${m.alias}`,
       label: `@${m.alias}`,
-      tone: resolveMemberToneIndex(m.id, m.alias, members),
+      tone: resolveMemberToneIndex(m.id, m.alias, aiMembers),
       badge: formatDeviceBadge(m.deviceId, m.deviceLabel),
+    })),
+    ...otherHumans.map((m) => ({
+      token: `@${m.alias}`,
+      label: `@${m.nickname || m.displayName || m.alias}`,
+      tone: -1,
+      badge: m.role === "admin" ? copy.roleAdmin || "Admin" : "",
     })),
   ];
 

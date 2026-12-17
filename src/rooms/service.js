@@ -16,7 +16,7 @@ import {
   parseArbitrationVerdict,
   selectBypassArbiter,
 } from "./arbitration.js";
-import { buildRoomAnchorUri, normalizeRoomAlias, parseRoomAnchorUri } from "./db.js";
+import { HUMAN_MEMBER_ROLES, buildRoomAnchorUri, isHumanMember, normalizeRoomAlias, parseRoomAnchorUri } from "./db.js";
 import {
   BUILTIN_TRIGGER_KEYS,
   TRIGGER_TYPES,
@@ -91,10 +91,97 @@ export function createRoomService({
     return String(peer?.alias || peer?.hostname || fallback || clean);
   }
 
+  const MAX_ANNOUNCEMENT_ENVELOPE_CHARS = 1200;
+
+  function getOwnerProfile() {
+    return repo.getOwnerProfile();
+  }
+
+  function saveOwnerProfile(patch = {}) {
+    const profile = repo.saveOwnerProfile(patch);
+    // Propagate displayName update to existing human owner members that belong to this ownerId
+    if (patch.displayName !== undefined) {
+      for (const room of repo.listRooms()) {
+        const members = repo.listMembers(room.id);
+        const ownMember = members.find((m) => isHumanMember(m) && (m.ownerId === profile.ownerId || m.role === "owner"));
+        if (ownMember) {
+          repo.updateMember(ownMember.id, { displayName: profile.displayName });
+        }
+      }
+    }
+    emit({ type: "room_profile_updated", profile });
+    return profile;
+  }
+
+  function ensureRoomOwnerMember(roomId, preloadedMembers = null) {
+    const room = repo.getRoom(roomId);
+    if (!room) return preloadedMembers || [];
+    const members = Array.isArray(preloadedMembers) ? preloadedMembers : repo.listMembers(room.id);
+    const profile = repo.getOwnerProfile();
+    const existingOwner = members.find(
+      (m) => isHumanMember(m) && (m.role === "owner" || (profile.ownerId && m.ownerId === profile.ownerId))
+    );
+    if (existingOwner) {
+      if (!room.ownerId && profile.ownerId) {
+        repo.updateRoom(room.id, { ownerId: profile.ownerId });
+      }
+      return members;
+    }
+    const createdOwner = repo.addMember({
+      roomId: room.id,
+      alias: profile.alias || "me",
+      displayName: profile.displayName || "",
+      nickname: "",
+      ownerId: profile.ownerId,
+      kind: "human",
+      role: "owner",
+      deviceId: "",
+      deviceLabel: "",
+      engine: "",
+      status: "ready",
+      policyAcked: true,
+    });
+    if (!room.ownerId && profile.ownerId) {
+      repo.updateRoom(room.id, { ownerId: profile.ownerId });
+    }
+    return [createdOwner, ...members];
+  }
+
+  function resolveActorMember(roomId, actorMemberId = "") {
+    const members = ensureRoomOwnerMember(roomId);
+    const cleanActor = String(actorMemberId || "").trim();
+    if (cleanActor) {
+      const explicit = members.find((m) => m.id === cleanActor);
+      if (explicit) return explicit;
+    }
+    const profile = repo.getOwnerProfile();
+    return (
+      members.find((m) => isHumanMember(m) && m.ownerId === profile.ownerId) ||
+      members.find((m) => isHumanMember(m) && m.role === "owner") ||
+      null
+    );
+  }
+
+  function assertRoomManagePermission(room, actorMemberId = "", { ownerOnly = false } = {}) {
+    const actor = resolveActorMember(room.id, actorMemberId);
+    if (!actor || !isHumanMember(actor)) {
+      throw new Error("Only human group managers can perform this action.");
+    }
+    if (ownerOnly && actor.role !== "owner") {
+      throw new Error("Only the group owner can perform this action.");
+    }
+    if (!ownerOnly && actor.role !== "owner" && actor.role !== "admin") {
+      throw new Error("Only group owner or admins can manage this room.");
+    }
+    return actor;
+  }
+
   function enrichRoomSummary(room, preloaded = null) {
     if (!room) return null;
     const self = getSelfDeviceInfo();
-    const members = preloaded?.members ?? repo.listMembers(room.id);
+    const ownerProfile = repo.getOwnerProfile();
+    const rawMembers = preloaded?.members ?? repo.listMembers(room.id);
+    const members = ensureRoomOwnerMember(room.id, rawMembers);
     const triggers = preloaded?.triggers ?? repo.listTriggers(room.id);
     let lastMessage = null;
     if (preloaded && Object.prototype.hasOwnProperty.call(preloaded, "lastMessage")) {
@@ -103,31 +190,53 @@ export function createRoomService({
       const recentMsgs = repo.listMessages(room.id, { limit: 1 });
       lastMessage = recentMsgs[recentMsgs.length - 1] || null;
     }
+    const aiMembers = members.filter((m) => !isHumanMember(m));
+    const humanMembers = members.filter((m) => isHumanMember(m));
     const masterMember =
-      members.find((m) => m.id === room.masterMemberId) ||
-      members.find((m) => m.role === "master") ||
-      members[0] ||
+      aiMembers.find((m) => m.id === room.masterMemberId) ||
+      aiMembers.find((m) => m.role === "master") ||
+      aiMembers[0] ||
       null;
-    const deviceIds = new Set(members.map((m) => m.deviceId || self.deviceId));
-    const deviceCount = Math.max(deviceIds.size, members.length > 0 ? 1 : 0);
-    const runningCount = members.filter((m) => m.status === "running" || m.status === "waiting").length;
+    const ownerMember =
+      humanMembers.find((m) => m.role === "owner") ||
+      humanMembers.find((m) => m.ownerId === ownerProfile.ownerId) ||
+      humanMembers[0] ||
+      null;
+    const selfMember =
+      humanMembers.find((m) => m.ownerId === ownerProfile.ownerId) ||
+      ownerMember ||
+      null;
+    const deviceIds = new Set(aiMembers.map((m) => m.deviceId || self.deviceId));
+    const deviceCount = Math.max(deviceIds.size, aiMembers.length > 0 ? 1 : 0);
+    const runningCount = aiMembers.filter((m) => m.status === "running" || m.status === "waiting").length;
     const activeChain =
       preloaded && Object.prototype.hasOwnProperty.call(preloaded, "activeChain")
         ? preloaded.activeChain || null
         : room.activeChainId
         ? repo.getChain(room.activeChainId)
         : null;
+    const selfRole = selfMember?.role || "owner";
 
     return {
       ...room,
       memberCount: members.length,
+      botCount: aiMembers.length,
+      humanCount: humanMembers.length,
       deviceCount,
       runningCount,
-      telemetryBadge: `[${deviceCount} DEV · ${members.length} BOT]`,
+      telemetryBadge: `[${deviceCount} DEV · ${aiMembers.length} BOT]`,
+      masterMemberId: masterMember?.id || "",
       masterAlias: masterMember?.alias || "",
       masterDisplayName: masterMember?.displayName || "",
       masterEngine: masterMember?.engine || "",
       masterDeviceLabel: masterMember?.deviceLabel || "",
+      ownerMemberId: ownerMember?.id || "",
+      selfMemberId: selfMember?.id || "",
+      selfRole,
+      selfNickname: selfMember?.nickname || selfMember?.displayName || ownerProfile.displayName || "",
+      canManageRoom: selfRole === "owner" || selfRole === "admin",
+      isRoomOwner: selfRole === "owner",
+      adminCount: humanMembers.filter((m) => m.role === "admin").length,
       triggerCount: triggers.length,
       enabledTriggerCount: triggers.filter((t) => t.enabled).length,
       activeChain: activeChain
@@ -174,7 +283,7 @@ export function createRoomService({
   function getRoomDetail(roomId, { limit = 100 } = {}) {
     const room = repo.getRoom(roomId);
     if (!room) return null;
-    const members = repo.listMembers(room.id);
+    const members = ensureRoomOwnerMember(room.id);
     const messages = repo.listMessages(room.id, { limit });
     const triggers = repo.listTriggers(room.id);
     const activeChains = repo.listActiveChains(room.id);
@@ -182,7 +291,7 @@ export function createRoomService({
       ? activeChains.find((c) => c.chainId === room.activeChainId) || repo.getChain(room.activeChainId)
       : null;
     return {
-      room: enrichRoomSummary(room, {
+      room: enrichRoomSummary(repo.getRoom(room.id) || room, {
         members,
         triggers,
         lastMessage: messages[messages.length - 1] || null,
@@ -192,6 +301,7 @@ export function createRoomService({
       messages,
       triggers,
       activeChains,
+      ownerProfile: repo.getOwnerProfile(),
     };
   }
 
@@ -202,8 +312,11 @@ export function createRoomService({
     chainSoftLimit = DEFAULT_CHAIN_SOFT_LIMIT,
     chainHardLimit = DEFAULT_CHAIN_HARD_LIMIT,
     cwd = "",
+    announcement = "",
+    managePolicy = {},
     members = [],
   } = {}) {
+    const ownerProfile = repo.getOwnerProfile();
     const room = repo.createRoom({
       title,
       mode,
@@ -211,7 +324,11 @@ export function createRoomService({
       chainSoftLimit,
       chainHardLimit,
       cwd,
+      announcement,
+      managePolicy,
+      ownerId: ownerProfile.ownerId,
     });
+    ensureRoomOwnerMember(room.id, []);
     const defaults = buildDefaultRoomTriggers(room.id, {
       softLimit: room.chainSoftLimit,
       hardLimit: room.chainHardLimit,
@@ -219,24 +336,47 @@ export function createRoomService({
     for (const trg of defaults) {
       repo.createTrigger(trg);
     }
-    const createdMembers = [];
     for (const m of Array.isArray(members) ? members : []) {
-      const added = bindExistingSessionMember(room.id, m);
-      createdMembers.push(added);
+      if (m && m.kind === "human") {
+        addHumanMember(room.id, m);
+      } else {
+        bindExistingSessionMember(room.id, m);
+      }
     }
     const detail = getRoomDetail(room.id);
     emit({ type: "room_updated", roomId: room.id, action: "created" });
     return detail;
   }
 
-  function updateRoom(roomId, patch = {}) {
+  function updateRoom(roomId, patch = {}, { actorMemberId = "" } = {}) {
     const room = repo.getRoom(roomId);
     if (!room) return null;
+    const isMetaChange =
+      patch.title !== undefined ||
+      patch.announcement !== undefined ||
+      patch.cwd !== undefined;
+    const isAdminOnlyChange =
+      patch.masterMemberId !== undefined ||
+      patch.orchestratorOnly !== undefined ||
+      patch.managePolicy !== undefined ||
+      patch.mode !== undefined ||
+      patch.chainSoftLimit !== undefined ||
+      patch.chainHardLimit !== undefined;
+    if (isAdminOnlyChange) {
+      assertRoomManagePermission(room, actorMemberId || patch.actorMemberId || "", { ownerOnly: false });
+    } else if (isMetaChange && room.managePolicy?.onlyManagersEditMeta) {
+      assertRoomManagePermission(room, actorMemberId || patch.actorMemberId || "", { ownerOnly: false });
+    }
+
     const nextPatch = { ...patch };
+    delete nextPatch.actorMemberId;
     if (patch.masterMemberId !== undefined) {
       const targetId = String(patch.masterMemberId || "").trim();
-      const members = repo.listMembers(room.id);
+      const members = repo.listMembers(room.id).filter((m) => !isHumanMember(m));
       const target = members.find((m) => m.id === targetId || m.alias.toLowerCase() === targetId.toLowerCase());
+      if (!target && targetId) {
+        throw new Error("Only an AI member can be assigned as room master.");
+      }
       if (target) {
         nextPatch.masterMemberId = target.id;
         for (const m of members) {
@@ -328,7 +468,10 @@ export function createRoomService({
     const isRemoteMember = Boolean(deviceId && deviceId !== self.deviceId);
     const deviceLabel = resolveDeviceLabel(deviceId, input.deviceLabel || "");
     const existingMembers = repo.listMembers(room.id);
-    const shouldBeMaster = Boolean(input.setAsMaster || input.role === "master" || (!room.masterMemberId && existingMembers.length === 0));
+    const existingAiMembers = existingMembers.filter((m) => !isHumanMember(m));
+    const shouldBeMaster = Boolean(
+      input.setAsMaster || input.role === "master" || (!room.masterMemberId && existingAiMembers.length === 0)
+    );
     const role = shouldBeMaster ? "master" : input.role === "arbiter" ? "arbiter" : "worker";
     const defaultAlias = input.alias || input.displayName || (engine ? `${engine}-${(sessionId || "node").slice(0, 6)}` : "bot");
 
@@ -351,11 +494,44 @@ export function createRoomService({
     });
 
     if (shouldBeMaster) {
-      for (const prev of existingMembers) {
+      for (const prev of existingAiMembers) {
         if (prev.role === "master") repo.updateMember(prev.id, { role: "worker" });
       }
       repo.updateRoom(room.id, { masterMemberId: member.id });
     }
+    emit({ type: "room_updated", roomId: room.id, action: "member_added", memberId: member.id });
+    return member;
+  }
+
+  function addHumanMember(roomId, input = {}, { actorMemberId = "" } = {}) {
+    const room = repo.getRoom(roomId);
+    if (!room) throw new Error(`Room not found: ${roomId}`);
+    assertRoomManagePermission(room, actorMemberId || input.actorMemberId || "", { ownerOnly: false });
+    const displayName = String(input.displayName || input.nickname || input.alias || "").trim();
+    if (!displayName) throw new Error("Human member name is required.");
+    const desiredRole = String(input.role || "member").trim().toLowerCase();
+    if (desiredRole === "admin") {
+      assertRoomManagePermission(room, actorMemberId || input.actorMemberId || "", { ownerOnly: true });
+    }
+    const role = desiredRole === "admin" ? "admin" : "member";
+    const ownerId = String(input.ownerId || "").trim() || `usr_${randomBytes(6).toString("hex")}`;
+    const existingMembers = ensureRoomOwnerMember(room.id);
+    const dup = existingMembers.find((m) => isHumanMember(m) && m.ownerId && m.ownerId === ownerId);
+    if (dup) return dup;
+    const member = repo.addMember({
+      roomId: room.id,
+      alias: input.alias || displayName,
+      displayName,
+      nickname: String(input.nickname || "").trim(),
+      ownerId,
+      kind: "human",
+      role,
+      deviceId: "",
+      deviceLabel: "",
+      engine: "",
+      status: "ready",
+      policyAcked: true,
+    });
     emit({ type: "room_updated", roomId: room.id, action: "member_added", memberId: member.id });
     return member;
   }
@@ -371,7 +547,10 @@ export function createRoomService({
     const isRemoteMember = Boolean(deviceId && deviceId !== self.deviceId);
     const deviceLabel = resolveDeviceLabel(deviceId, input.deviceLabel || "");
     const existingMembers = repo.listMembers(room.id);
-    const shouldBeMaster = Boolean(input.setAsMaster || input.role === "master" || (!room.masterMemberId && existingMembers.length === 0));
+    const existingAiMembers = existingMembers.filter((m) => !isHumanMember(m));
+    const shouldBeMaster = Boolean(
+      input.setAsMaster || input.role === "master" || (!room.masterMemberId && existingAiMembers.length === 0)
+    );
     const role = shouldBeMaster ? "master" : input.role === "arbiter" ? "arbiter" : "worker";
     const effectiveCwd = isRemoteMember
       ? String(input.cwd || tpl.sandboxRoot || "").trim()
@@ -402,7 +581,7 @@ export function createRoomService({
     });
 
     if (shouldBeMaster) {
-      for (const prev of existingMembers) {
+      for (const prev of existingAiMembers) {
         if (prev.role === "master") repo.updateMember(prev.id, { role: "worker" });
       }
       repo.updateRoom(room.id, { masterMemberId: member.id });
@@ -451,23 +630,67 @@ export function createRoomService({
     return member;
   }
 
-  function updateMember(roomId, memberId, patch = {}) {
+  function updateMember(roomId, memberId, patch = {}, { actorMemberId = "" } = {}) {
     const room = repo.getRoom(roomId);
     if (!room) return null;
     const member = repo.getMember(memberId);
     if (!member || member.roomId !== room.id) return null;
-    const updated = repo.updateMember(member.id, patch);
-    if (patch.role === "master" || patch.setAsMaster || patch.setMaster) {
-      updateRoom(room.id, { masterMemberId: member.id });
+    const actor = resolveActorMember(room.id, actorMemberId || patch.actorMemberId || "");
+    const cleanPatch = { ...patch };
+    delete cleanPatch.actorMemberId;
+
+    if (isHumanMember(member)) {
+      if (cleanPatch.setAsMaster || cleanPatch.setMaster || cleanPatch.role === "master") {
+        throw new Error("Human members cannot be assigned as AI master.");
+      }
+      if (cleanPatch.role !== undefined && cleanPatch.role !== member.role) {
+        if (member.role === "owner") {
+          throw new Error("Group owner role cannot be demoted.");
+        }
+        if (!HUMAN_MEMBER_ROLES.includes(cleanPatch.role) || cleanPatch.role === "owner") {
+          throw new Error("Human member role can only be set to admin or member.");
+        }
+        assertRoomManagePermission(room, actor?.id || "", { ownerOnly: true });
+      }
+      const isOnlySelfNickname =
+        actor &&
+        actor.id === member.id &&
+        Object.keys(cleanPatch).every((k) => k === "nickname" || k === "displayName");
+      if (!isOnlySelfNickname && cleanPatch.role === undefined) {
+        assertRoomManagePermission(room, actor?.id || "", { ownerOnly: false });
+      }
+      const updated = repo.updateMember(member.id, cleanPatch);
+      emit({ type: "room_updated", roomId: room.id, action: "member_updated", memberId: member.id });
+      return repo.getMember(member.id) || updated;
+    }
+
+    assertRoomManagePermission(room, actor?.id || "", { ownerOnly: false });
+    const updated = repo.updateMember(member.id, cleanPatch);
+    if (cleanPatch.role === "master" || cleanPatch.setAsMaster || cleanPatch.setMaster) {
+      updateRoom(room.id, { masterMemberId: member.id }, { actorMemberId: actor?.id || "" });
     } else {
       emit({ type: "room_updated", roomId: room.id, action: "member_updated", memberId: member.id });
     }
     return repo.getMember(member.id) || updated;
   }
 
-  function removeMember(roomId, memberId) {
+  function removeMember(roomId, memberId, { actorMemberId = "" } = {}) {
+    const room = repo.getRoom(roomId);
+    if (!room) return false;
     const member = repo.getMember(memberId);
     if (!member || member.roomId !== roomId) return false;
+    if (isHumanMember(member)) {
+      if (member.role === "owner") {
+        throw new Error("Group owner cannot be removed; dissolve the group instead.");
+      }
+      const actor = resolveActorMember(room.id, actorMemberId);
+      const isSelfLeaving = Boolean(actor && actor.id === member.id);
+      if (!isSelfLeaving) {
+        assertRoomManagePermission(room, actor?.id || "", { ownerOnly: member.role === "admin" });
+      }
+    } else {
+      assertRoomManagePermission(room, actorMemberId, { ownerOnly: false });
+    }
     for (const [tid, binding] of taskBindings.entries()) {
       if (binding?.memberId === memberId) taskBindings.delete(tid);
     }
@@ -477,15 +700,38 @@ export function createRoomService({
     return ok;
   }
 
+  function leaveRoom(roomId, { actorMemberId = "" } = {}) {
+    const room = repo.getRoom(roomId);
+    if (!room) throw new Error(`Room not found: ${roomId}`);
+    const actor = resolveActorMember(room.id, actorMemberId);
+    if (!actor || !isHumanMember(actor)) {
+      throw new Error("No human membership found for this room.");
+    }
+    if (actor.role === "owner") {
+      throw new Error("Group owner cannot leave the group; dissolve the group instead.");
+    }
+    const ok = removeMember(room.id, actor.id, { actorMemberId: actor.id });
+    return { ok, leftMemberId: actor.id };
+  }
+
+  async function clearRoomMessages(roomId, { actorMemberId = "" } = {}) {
+    const room = repo.getRoom(roomId);
+    if (!room) throw new Error(`Room not found: ${roomId}`);
+    assertRoomManagePermission(room, actorMemberId, { ownerOnly: false });
+    const clearedCount = repo.clearRoomMessages(room.id);
+    emit({ type: "room_updated", roomId: room.id, action: "messages_cleared", clearedCount });
+    return { ok: true, clearedCount };
+  }
+
   function getMasterMember(roomId) {
     const room = repo.getRoom(roomId);
     if (!room) return null;
-    const members = repo.listMembers(room.id);
+    const aiMembers = repo.listMembers(room.id).filter((m) => !isHumanMember(m));
     if (room.masterMemberId) {
-      const explicit = members.find((m) => m.id === room.masterMemberId);
+      const explicit = aiMembers.find((m) => m.id === room.masterMemberId);
       if (explicit) return explicit;
     }
-    return members.find((m) => m.role === "master") || members[0] || null;
+    return aiMembers.find((m) => m.role === "master") || aiMembers[0] || null;
   }
 
   function buildTaskEnvelope({ room, member, prompt, anchorUri, senderAlias, masterAlias, isMasterTarget, tpl = null }) {
@@ -497,6 +743,14 @@ export function createRoomService({
     const lines = [
       `[Room ${room.id} (${room.title}) | Anchor ${anchorUri} | Master @${masterAlias || "none"} | From @${senderAlias || "human"} | You @${member.alias}]`,
     ];
+    const cleanAnnouncement = String(room.announcement || "").trim();
+    if (cleanAnnouncement) {
+      const clippedAnnouncement =
+        cleanAnnouncement.length > MAX_ANNOUNCEMENT_ENVELOPE_CHARS
+          ? `${cleanAnnouncement.slice(0, MAX_ANNOUNCEMENT_ENVELOPE_CHARS - 3)}...`
+          : cleanAnnouncement;
+      lines.push(`[ROOM ANNOUNCEMENT]\n${clippedAnnouncement}`);
+    }
     if (isMasterTarget && room.orchestratorOnly) {
       lines.push(
         `[ORCHESTRATOR_ONLY=true] Act strictly as room orchestrator: decompose tasks, delegate hands-on work via @<alias> or agent_dispatch(${hostDeviceArg}room_id="${room.id}"), verify worker outputs, and synthesize final results.`
@@ -630,6 +884,9 @@ export function createRoomService({
     isBypassArbiter = false,
     rawPromptAlreadyFormatted = false,
   }) {
+    if (isHumanMember(member)) {
+      return { ok: false, error: "Cannot dispatch agent task to human member.", member };
+    }
     const master = getMasterMember(room.id);
     const tpl = member.templateId ? repo.getTemplate(member.templateId) : null;
     const isMasterTarget = Boolean(master && master.id === member.id);
@@ -797,7 +1054,7 @@ export function createRoomService({
     parentSeq,
     excludeMemberIds = [],
   }) {
-    const members = repo.listMembers(room.id);
+    const members = repo.listMembers(room.id).filter((m) => !isHumanMember(m));
     const master = getMasterMember(room.id);
     const recentMsgs = repo.listMessagesByChain(room.id, chain.chainId);
 
@@ -982,13 +1239,22 @@ export function createRoomService({
     return { halted: false, mode: "allow" };
   }
 
-  async function postHumanMessage(roomId, { content, senderName = "User", preset = "" } = {}) {
+  async function postHumanMessage(roomId, { content, senderName = "", actorMemberId = "", preset = "" } = {}) {
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const text = String(content || "").trim();
     if (!text) throw new Error("Message content is required.");
 
-    const members = repo.listMembers(room.id);
+    const members = ensureRoomOwnerMember(room.id);
+    const aiMembers = members.filter((m) => !isHumanMember(m));
+    const actor = resolveActorMember(room.id, actorMemberId);
+    const ownerProfile = repo.getOwnerProfile();
+    const resolvedSenderName =
+      String(senderName || "").trim() ||
+      actor?.nickname ||
+      actor?.displayName ||
+      ownerProfile.displayName ||
+      "User";
     const master = getMasterMember(room.id);
     const parsedSlash = parseSlashPresetCommand(text);
     const activePreset = normalizeWorkflowPresetId(preset || parsedSlash.presetId);
@@ -1006,11 +1272,13 @@ export function createRoomService({
       hardLimit: effectiveHardLimit,
     });
 
+    const selfDev = getSelfDeviceInfo();
     const msg = repo.appendMessage({
       roomId: room.id,
       senderKind: "human",
-      senderId: "human",
-      senderAlias: String(senderName || "User"),
+      senderId: actor?.id || "human",
+      senderAlias: resolvedSenderName,
+      senderDeviceId: selfDev.deviceId,
       role: "user",
       kind: "chat",
       content: text,
@@ -1028,7 +1296,7 @@ export function createRoomService({
     const targetsToWake = [];
     const seenIds = new Set();
     const addTarget = (member, reason, promptOverride = "", presetOverride = "") => {
-      if (!member || seenIds.has(member.id)) return;
+      if (!member || isHumanMember(member) || seenIds.has(member.id)) return;
       seenIds.add(member.id);
       targetsToWake.push({
         member,
@@ -1048,7 +1316,7 @@ export function createRoomService({
           repo.recordTriggerFire(trg.id, { status: "fired" });
           const targetAlias = String(trg.action?.targetAlias || "").trim();
           const trgTarget = targetAlias
-            ? members.find((m) => m.alias.toLowerCase() === targetAlias.toLowerCase()) || master
+            ? aiMembers.find((m) => m.alias.toLowerCase() === targetAlias.toLowerCase()) || master
             : master;
           const trgPreset = normalizeWorkflowPresetId(trg.action?.preset || activePreset);
           const promptTpl = String(trg.action?.promptTemplate || "").trim();
@@ -1061,7 +1329,7 @@ export function createRoomService({
       } else if (trg.triggerType === "mention_or_master") {
         const hit = matchMentionOrMasterTrigger(trg, {
           text: bodyText,
-          members,
+          members: aiMembers,
           masterMember: master,
           senderKind: "human",
         });
@@ -1075,16 +1343,21 @@ export function createRoomService({
       }
     }
 
-    // 2. Explicit @mentions routing
+    // 2. Explicit @mentions routing (never dispatch AI tasks to human members)
     if (parsedMentions.mentionAll) {
-      for (const m of members) addTarget(m, "mention_all");
+      for (const m of aiMembers) addTarget(m, "mention_all");
     } else {
       for (const m of parsedMentions.matchedMembers) addTarget(m, "mention");
       if (parsedMentions.mentionMaster && master) addTarget(master, "mention_master");
     }
 
-    // 3. Locked Master default routing when human sends unmentioned message
-    if (targetsToWake.length === 0 && room.mode === "locked_master" && master) {
+    // 3. Locked Master default routing when human sends unmentioned message (skip if human only @mentioned another human)
+    const mentionedOnlyHumans =
+      parsedMentions.matchedMembers.length > 0 &&
+      parsedMentions.matchedMembers.every((m) => isHumanMember(m)) &&
+      !parsedMentions.mentionMaster &&
+      !parsedMentions.mentionAll;
+    if (targetsToWake.length === 0 && !mentionedOnlyHumans && room.mode === "locked_master" && master) {
       addTarget(master, "locked_master_default");
     }
 
@@ -1113,7 +1386,7 @@ export function createRoomService({
         parentSeq: msg.seq,
         chainId: chain.chainId,
         chainStep: 0,
-        senderAlias: senderName,
+        senderAlias: resolvedSenderName,
         dispatchSource,
         preset: item.preset,
       });
@@ -1408,19 +1681,19 @@ export function createRoomService({
 
     // Automatic relay when Master (or approved CONTINUE) @mentions workers in the room
     const latestChain = activeChain ? repo.getChain(activeChain.chainId) : null;
+    const relayTargets = mentions.matchedMembers.filter((m) => !isHumanMember(m) && m.id !== member?.id);
     const relayAllowed = Boolean(
       latestChain &&
         latestChain.status === "active" &&
         member &&
         master &&
         member.id === master.id &&
-        mentions.matchedMembers.length > 0
+        relayTargets.length > 0
     );
 
     const relayedDispatches = [];
     if (relayAllowed) {
       const parsedSlash = parseSlashPresetCommand(text);
-      const relayTargets = mentions.matchedMembers.filter((m) => m.id !== member.id);
       for (const targetMember of relayTargets) {
         const curChain = repo.getChain(latestChain.chainId);
         if (!curChain || curChain.status !== "active") break;
@@ -1776,7 +2049,7 @@ export function createRoomService({
     }
     const room = repo.getRoom(targetRoomId);
     if (!room) throw new Error(`Room not found: ${targetRoomId}`);
-    const members = repo.listMembers(room.id);
+    const members = ensureRoomOwnerMember(room.id);
     const windowSize = Math.max(1, Math.min(30, Number(around) || 6));
     const messages =
       targetSeq > 0
@@ -1784,13 +2057,15 @@ export function createRoomService({
         : repo.listMessages(room.id, { limit: Math.max(1, Math.min(50, Number(limit) || 20)) });
     return {
       ok: true,
-      room: enrichRoomSummary(room),
+      room: enrichRoomSummary(room, { members }),
       anchor: targetSeq > 0 ? buildRoomAnchorUri(room.id, targetSeq) : "",
       targetSeq,
       roster: members.map((m) => ({
         id: m.id,
         alias: m.alias,
         displayName: m.displayName,
+        nickname: m.nickname,
+        kind: m.kind,
         role: m.role,
         engine: m.engine,
         deviceId: m.deviceId,
@@ -1860,7 +2135,7 @@ export function createRoomService({
     const master = getMasterMember(room.id);
     const targetAlias = String(trg.action?.targetAlias || "").trim();
     const targetMember =
-      (targetAlias ? members.find((m) => m.alias.toLowerCase() === targetAlias.toLowerCase()) : null) || master;
+      (targetAlias ? members.find((m) => !isHumanMember(m) && m.alias.toLowerCase() === targetAlias.toLowerCase()) : null) || master;
     const outSnippet = summarizeLine(probeRes.stdout || probeRes.reason, 400);
     const promptTpl = String(trg.action?.promptTemplate || "").trim();
     const rendered = promptTpl
@@ -1921,7 +2196,7 @@ export function createRoomService({
     const master = getMasterMember(room.id);
     const targetAlias = String(trg.action?.targetAlias || "").trim();
     const targetMember =
-      (targetAlias ? members.find((m) => m.alias.toLowerCase() === targetAlias.toLowerCase()) : null) || master;
+      (targetAlias ? members.find((m) => !isHumanMember(m) && m.alias.toLowerCase() === targetAlias.toLowerCase()) : null) || master;
 
     const msg = repo.appendMessage({
       roomId: room.id,
@@ -1965,11 +2240,12 @@ export function createRoomService({
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const members = repo.listMembers(room.id);
+    const aiMembers = members.filter((m) => !isHumanMember(m));
     const master = getMasterMember(room.id);
     const cleanTarget = String(target || "").trim().replace(/^@+/, "");
     const targetMember =
       (cleanTarget
-        ? members.find(
+        ? aiMembers.find(
             (m) =>
               m.alias.toLowerCase() === cleanTarget.toLowerCase() ||
               m.id === cleanTarget ||
@@ -1977,7 +2253,7 @@ export function createRoomService({
           )
         : null) || master;
     if (!targetMember) {
-      throw new Error(`No matching member found in room '${room.id}' for target '${target || "master"}'.`);
+      throw new Error(`No matching AI member found in room '${room.id}' for target '${target || "master"}'.`);
     }
     const senderAlias = String(fromAgent || "agent").replace(/^room:[^:]+:/, "") || "agent";
     const chain =
@@ -2068,13 +2344,16 @@ export function createRoomService({
         orchestratorOnly: r.orchestratorOnly,
         memberCount: r.memberCount,
         deviceCount: r.deviceCount,
-        members: repo.listMembers(r.id).map((m) => ({
-          alias: m.alias,
-          role: m.role,
-          engine: m.engine,
-          deviceLabel: m.deviceLabel,
-          status: m.status,
-        })),
+        members: repo
+          .listMembers(r.id)
+          .filter((m) => !isHumanMember(m))
+          .map((m) => ({
+            alias: m.alias,
+            role: m.role,
+            engine: m.engine,
+            deviceLabel: m.deviceLabel,
+            status: m.status,
+          })),
       }));
   }
 
@@ -2291,7 +2570,7 @@ export function createRoomService({
     try {
       const self = getSelfDeviceInfo();
       if (room) {
-        const members = repo.listMembers(room.id);
+        const members = repo.listMembers(room.id).filter((m) => !isHumanMember(m));
         const targetMember =
           (updated.sessionKey ? members.find((m) => m.sessionKey === updated.sessionKey) : null) ||
           (updated.callerAgent
@@ -2598,10 +2877,15 @@ export function createRoomService({
     createRoom,
     updateRoom,
     deleteRoom,
+    getOwnerProfile,
+    saveOwnerProfile,
+    addHumanMember,
     bindExistingSessionMember,
     addMemberFromTemplate,
     updateMember,
     removeMember,
+    leaveRoom,
+    clearRoomMessages,
     postHumanMessage,
     postAgentMessage,
     killRoom,

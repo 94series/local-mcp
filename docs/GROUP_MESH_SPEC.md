@@ -104,7 +104,14 @@ flowchart LR
 | `status` | `TEXT` | `ready` / `running` / `arbitrating` / `tripped` / `killed` |
 | `active_chain_id` | `TEXT` | 当前活跃自动接力链 ID |
 | `cwd` | `TEXT` | 群默认工作目录（可空） |
-| `meta_json` | `TEXT` | JSON 扩展字段（Phase 2/3 预留群主与策略字段） |
+| `announcement` | `TEXT` | 群公告文本（非空时截断至 1200 字内自动注入进群 AI 任务信封） |
+| `announcement_updated_at` | `TEXT` | 群公告最近更新时间 |
+| `manage_policy_json` | `TEXT` | JSON 群管理策略（如 `onlyManagersEditMeta`、`onlyManagersManageMembers`） |
+| `pinned` | `INTEGER` | `0` / `1` 置顶聊天 |
+| `muted` | `INTEGER` | `0` / `1` 消息免打扰 |
+| `show_member_nicknames` | `INTEGER` | `0` / `1` 显示群成员昵称（默认 `1`） |
+| `owner_id` | `TEXT` | 建群人类主体 ID（跨多台自有设备共享同一个「我」） |
+| `meta_json` | `TEXT` | JSON 扩展字段 |
 | `created_at` | `TEXT` | ISO-8601 创建时间 |
 | `updated_at` | `TEXT` | ISO-8601 最近活跃时间（索引排序） |
 
@@ -116,9 +123,11 @@ flowchart LR
 | `room_id` | `TEXT` | 外键指向 `collab_rooms.id`（联合索引 `idx_room_members_room`） |
 | `alias` | `TEXT` | 群内 `@` 提及短名（群内唯一，大小写不敏感匹配） |
 | `display_name` | `TEXT` | 界面展示名 |
-| `kind` | `TEXT` | `bound_session`（绑定已有活会话）或 `template_session`（模板新建专属会话） |
-| `role` | `TEXT` | `master` / `worker` / `arbiter` |
-| `device_id` | `TEXT` | 所属设备 ID（本机为 `selfDeviceId`，远端为 `peer.deviceId`） |
+| `nickname` | `TEXT` | 成员在本群的自定义昵称（如「我在本群的昵称」） |
+| `owner_id` | `TEXT` | 关联人类主体 ID（仅 `kind="human"`，多台自有设备归并为同一位成员） |
+| `kind` | `TEXT` | `human`（人类成员，不绑定单台设备且不接受 AI 派单）、`bound_session`（绑定已有活会话）或 `template_session`（模板新建专属会话） |
+| `role` | `TEXT` | 人类为 `owner`（群主）/ `admin`（管理员）/ `member`（成员）；AI 为 `master`（主控）/ `worker` / `arbiter` |
+| `device_id` | `TEXT` | 所属设备 ID（人类为空；本机 AI 为 `selfDeviceId`，远端 AI 为 `peer.deviceId`） |
 | `device_label` | `TEXT` | 设备可读标签（如本机名或已配对设备别名） |
 | `engine` | `TEXT` | 引擎标识 |
 | `session_id` | `TEXT` | 原始会话 ID（未实例化前可空，创建后回填） |

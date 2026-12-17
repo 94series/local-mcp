@@ -1,8 +1,13 @@
 import { randomBytes } from "node:crypto";
 
 export const ROOM_MODES = Object.freeze(["locked_master", "open_mention"]);
-export const MEMBER_ROLES = Object.freeze(["master", "worker", "arbiter"]);
-export const MEMBER_KINDS = Object.freeze(["bound_session", "template_session"]);
+export const MEMBER_ROLES = Object.freeze(["owner", "admin", "member", "master", "worker", "arbiter"]);
+export const MEMBER_KINDS = Object.freeze(["human", "bound_session", "template_session"]);
+export const HUMAN_MEMBER_ROLES = Object.freeze(["owner", "admin", "member"]);
+
+export function isHumanMember(member) {
+  return Boolean(member && member.kind === "human");
+}
 
 function makeId(prefix) {
   return `${prefix}_${randomBytes(6).toString("hex")}`;
@@ -215,6 +220,15 @@ export function initGroupMeshTables(db) {
   };
   ensureColumn("bot_templates", "restricted_sandbox", "restricted_sandbox INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_room_members", "restricted_sandbox", "restricted_sandbox INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("collab_room_members", "owner_id", "owner_id TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_room_members", "nickname", "nickname TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_rooms", "announcement", "announcement TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_rooms", "announcement_updated_at", "announcement_updated_at TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_rooms", "manage_policy_json", "manage_policy_json TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn("collab_rooms", "pinned", "pinned INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("collab_rooms", "muted", "muted INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("collab_rooms", "show_member_nicknames", "show_member_nicknames INTEGER NOT NULL DEFAULT 1");
+  ensureColumn("collab_rooms", "owner_id", "owner_id TEXT NOT NULL DEFAULT ''");
 }
 
 export const DEFAULT_GLOBAL_POLICY_MD = [
@@ -248,6 +262,7 @@ function rowToTemplate(row) {
 
 function rowToRoom(row) {
   if (!row) return null;
+  const rawManagePolicy = safeJsonParse(row.manage_policy_json, {});
   return {
     id: row.id,
     title: row.title,
@@ -259,6 +274,19 @@ function rowToRoom(row) {
     status: row.status || "ready",
     activeChainId: row.active_chain_id || "",
     cwd: row.cwd || "",
+    announcement: row.announcement || "",
+    announcementUpdatedAt: row.announcement_updated_at || "",
+    managePolicy: {
+      onlyManagersEditMeta: Boolean(rawManagePolicy?.onlyManagersEditMeta),
+      onlyManagersManageMembers: Boolean(rawManagePolicy?.onlyManagersManageMembers),
+    },
+    pinned: Boolean(row.pinned),
+    muted: Boolean(row.muted),
+    showMemberNicknames:
+      row.show_member_nicknames === undefined || row.show_member_nicknames === null
+        ? true
+        : Boolean(row.show_member_nicknames),
+    ownerId: row.owner_id || "",
     meta: safeJsonParse(row.meta_json, {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -271,7 +299,9 @@ function rowToMember(row) {
     id: row.id,
     roomId: row.room_id,
     alias: row.alias,
-    displayName: row.display_name || row.alias,
+    displayName: row.display_name || "",
+    nickname: row.nickname || "",
+    ownerId: row.owner_id || "",
     kind: row.kind || "bound_session",
     role: row.role || "worker",
     deviceId: row.device_id || "",
@@ -393,7 +423,7 @@ export function createGroupMeshRepository(db) {
   const stmtGetTemplate = db.prepare("SELECT * FROM bot_templates WHERE id = ? OR lower(slug) = lower(?) LIMIT 1");
   const stmtDeleteTemplate = db.prepare("DELETE FROM bot_templates WHERE id = ?");
 
-  const stmtListRooms = db.prepare("SELECT * FROM collab_rooms ORDER BY updated_at DESC, id ASC");
+  const stmtListRooms = db.prepare("SELECT * FROM collab_rooms ORDER BY pinned DESC, updated_at DESC, id ASC");
   const stmtGetRoom = db.prepare("SELECT * FROM collab_rooms WHERE id = ?");
   const stmtDeleteRoom = db.prepare("DELETE FROM collab_rooms WHERE id = ?");
 
@@ -531,6 +561,12 @@ export function createGroupMeshRepository(db) {
     chainSoftLimit = 10,
     chainHardLimit = 50,
     cwd = "",
+    announcement = "",
+    managePolicy = {},
+    pinned = false,
+    muted = false,
+    showMemberNicknames = true,
+    ownerId = "",
     meta = {},
   } = {}) {
     const cleanTitle = String(title || "").trim();
@@ -540,14 +576,21 @@ export function createGroupMeshRepository(db) {
     const safeMode = ROOM_MODES.includes(mode) ? mode : "locked_master";
     const hardLimit = Math.max(2, Math.min(50, Number(chainHardLimit) || 50));
     const softLimit = Math.max(2, Math.min(hardLimit, Number(chainSoftLimit) || 10));
+    const cleanAnnouncement = String(announcement || "").trim().slice(0, 4000);
+    const normManagePolicy = {
+      onlyManagersEditMeta: Boolean(managePolicy?.onlyManagersEditMeta),
+      onlyManagersManageMembers: Boolean(managePolicy?.onlyManagersManageMembers),
+    };
 
     db.prepare(`
       INSERT INTO collab_rooms (
         id, title, mode, master_member_id, orchestrator_only, chain_soft_limit, chain_hard_limit,
-        status, active_chain_id, cwd, meta_json, created_at, updated_at
+        status, active_chain_id, cwd, announcement, announcement_updated_at, manage_policy_json,
+        pinned, muted, show_member_nicknames, owner_id, meta_json, created_at, updated_at
       ) VALUES (
         @id, @title, @mode, @master_member_id, @orchestrator_only, @chain_soft_limit, @chain_hard_limit,
-        @status, @active_chain_id, @cwd, @meta_json, @created_at, @updated_at
+        @status, @active_chain_id, @cwd, @announcement, @announcement_updated_at, @manage_policy_json,
+        @pinned, @muted, @show_member_nicknames, @owner_id, @meta_json, @created_at, @updated_at
       )
     `).run({
       id: roomId,
@@ -560,6 +603,13 @@ export function createGroupMeshRepository(db) {
       status: "ready",
       active_chain_id: "",
       cwd: String(cwd || "").trim(),
+      announcement: cleanAnnouncement,
+      announcement_updated_at: cleanAnnouncement ? now : "",
+      manage_policy_json: JSON.stringify(normManagePolicy),
+      pinned: pinned ? 1 : 0,
+      muted: muted ? 1 : 0,
+      show_member_nicknames: showMemberNicknames === false ? 0 : 1,
+      owner_id: String(ownerId || "").trim(),
       meta_json: JSON.stringify(meta && typeof meta === "object" ? meta : {}),
       created_at: now,
       updated_at: now,
@@ -584,6 +634,32 @@ export function createGroupMeshRepository(db) {
     const nextStatus = patch.status !== undefined ? String(patch.status || "ready").trim() : cur.status;
     const nextChain = patch.activeChainId !== undefined ? String(patch.activeChainId || "").trim() : cur.activeChainId;
     const nextCwd = patch.cwd !== undefined ? String(patch.cwd || "").trim() : cur.cwd;
+    const nextAnnouncement =
+      patch.announcement !== undefined ? String(patch.announcement || "").trim().slice(0, 4000) : cur.announcement;
+    const nextAnnouncementUpdatedAt =
+      patch.announcement !== undefined
+        ? nextAnnouncement
+          ? now
+          : ""
+        : cur.announcementUpdatedAt;
+    const nextManagePolicy =
+      patch.managePolicy && typeof patch.managePolicy === "object"
+        ? {
+            onlyManagersEditMeta:
+              patch.managePolicy.onlyManagersEditMeta !== undefined
+                ? Boolean(patch.managePolicy.onlyManagersEditMeta)
+                : Boolean(cur.managePolicy?.onlyManagersEditMeta),
+            onlyManagersManageMembers:
+              patch.managePolicy.onlyManagersManageMembers !== undefined
+                ? Boolean(patch.managePolicy.onlyManagersManageMembers)
+                : Boolean(cur.managePolicy?.onlyManagersManageMembers),
+          }
+        : cur.managePolicy || { onlyManagersEditMeta: false, onlyManagersManageMembers: false };
+    const nextPinned = patch.pinned !== undefined ? Boolean(patch.pinned) : cur.pinned;
+    const nextMuted = patch.muted !== undefined ? Boolean(patch.muted) : cur.muted;
+    const nextShowNicknames =
+      patch.showMemberNicknames !== undefined ? Boolean(patch.showMemberNicknames) : cur.showMemberNicknames;
+    const nextOwnerId = patch.ownerId !== undefined ? String(patch.ownerId || "").trim() : cur.ownerId;
     const nextMeta = patch.meta && typeof patch.meta === "object" ? { ...cur.meta, ...patch.meta } : cur.meta;
 
     db.prepare(`
@@ -597,6 +673,13 @@ export function createGroupMeshRepository(db) {
         status = @status,
         active_chain_id = @active_chain_id,
         cwd = @cwd,
+        announcement = @announcement,
+        announcement_updated_at = @announcement_updated_at,
+        manage_policy_json = @manage_policy_json,
+        pinned = @pinned,
+        muted = @muted,
+        show_member_nicknames = @show_member_nicknames,
+        owner_id = @owner_id,
         meta_json = @meta_json,
         updated_at = @updated_at
       WHERE id = @id
@@ -611,6 +694,13 @@ export function createGroupMeshRepository(db) {
       status: nextStatus,
       active_chain_id: nextChain,
       cwd: nextCwd,
+      announcement: nextAnnouncement,
+      announcement_updated_at: nextAnnouncementUpdatedAt,
+      manage_policy_json: JSON.stringify(nextManagePolicy),
+      pinned: nextPinned ? 1 : 0,
+      muted: nextMuted ? 1 : 0,
+      show_member_nicknames: nextShowNicknames ? 1 : 0,
+      owner_id: nextOwnerId,
       meta_json: JSON.stringify(nextMeta),
       updated_at: now,
     });
@@ -671,12 +761,12 @@ export function createGroupMeshRepository(db) {
 
     db.prepare(`
       INSERT INTO collab_room_members (
-        id, room_id, alias, display_name, kind, role, device_id, device_label,
+        id, room_id, alias, display_name, nickname, owner_id, kind, role, device_id, device_label,
         engine, session_id, session_key, template_id, model, cwd,
         sandbox_roots_json, policy_ack_token, policy_acked, restricted_sandbox, status, current_task_id, telemetry_json,
         joined_at, updated_at
       ) VALUES (
-        @id, @room_id, @alias, @display_name, @kind, @role, @device_id, @device_label,
+        @id, @room_id, @alias, @display_name, @nickname, @owner_id, @kind, @role, @device_id, @device_label,
         @engine, @session_id, @session_key, @template_id, @model, @cwd,
         @sandbox_roots_json, @policy_ack_token, @policy_acked, @restricted_sandbox, @status, @current_task_id, @telemetry_json,
         @joined_at, @updated_at
@@ -685,7 +775,9 @@ export function createGroupMeshRepository(db) {
       id,
       room_id: roomId,
       alias,
-      display_name: String(input.displayName || alias).trim(),
+      display_name: input.displayName !== undefined ? String(input.displayName || "").trim() : kind === "human" ? "" : alias,
+      nickname: String(input.nickname || "").trim().slice(0, 64),
+      owner_id: String(input.ownerId || "").trim(),
       kind,
       role,
       device_id: String(input.deviceId || "").trim(),
@@ -729,6 +821,8 @@ export function createGroupMeshRepository(db) {
       UPDATE collab_room_members SET
         alias = @alias,
         display_name = @display_name,
+        nickname = @nickname,
+        owner_id = @owner_id,
         role = @role,
         device_id = @device_id,
         device_label = @device_label,
@@ -749,7 +843,9 @@ export function createGroupMeshRepository(db) {
     `).run({
       id: cur.id,
       alias: nextAlias,
-      display_name: patch.displayName !== undefined ? String(patch.displayName || nextAlias).trim() : cur.displayName,
+      display_name: patch.displayName !== undefined ? String(patch.displayName || "").trim() : cur.displayName,
+      nickname: patch.nickname !== undefined ? String(patch.nickname || "").trim().slice(0, 64) : cur.nickname,
+      owner_id: patch.ownerId !== undefined ? String(patch.ownerId || "").trim() : cur.ownerId,
       role: nextRole,
       device_id: patch.deviceId !== undefined ? String(patch.deviceId || "").trim() : cur.deviceId,
       device_label: patch.deviceLabel !== undefined ? String(patch.deviceLabel || "").trim() : cur.deviceLabel,
@@ -782,8 +878,8 @@ export function createGroupMeshRepository(db) {
     if (Number(res?.changes || 0) > 0) {
       const room = getRoom(cur.roomId);
       if (room && room.masterMemberId === cur.id) {
-        const remaining = listMembers(cur.roomId);
-        const nextMaster = remaining.find((m) => m.role === "master") || remaining[0] || null;
+        const remainingAi = listMembers(cur.roomId).filter((m) => m.kind !== "human");
+        const nextMaster = remainingAi.find((m) => m.role === "master") || remainingAi[0] || null;
         if (nextMaster) {
           updateMember(nextMaster.id, { role: "master" });
           updateRoom(cur.roomId, { masterMemberId: nextMaster.id });
@@ -794,6 +890,22 @@ export function createGroupMeshRepository(db) {
       return true;
     }
     return false;
+  }
+
+  function clearRoomMessages(roomId) {
+    const id = String(roomId || "").trim();
+    if (!id) return 0;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const res = stmtDeleteRoomMsgs.run(id);
+      stmtDeleteRoomChains.run(id);
+      updateRoom(id, { activeChainId: "", status: "ready" });
+      db.exec("COMMIT");
+      return Number(res?.changes || 0);
+    } catch (err) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw err;
+    }
   }
 
   function appendMessage(input = {}) {
@@ -1276,6 +1388,53 @@ export function createGroupMeshRepository(db) {
     return { ...next, updatedAt: now };
   }
 
+  function getOwnerProfile() {
+    const row = db.prepare("SELECT value_json, updated_at FROM room_kv_settings WHERE key = 'owner_profile'").get();
+    if (row) {
+      const parsed = safeJsonParse(row.value_json, {});
+      if (parsed?.ownerId) {
+        return {
+          ownerId: String(parsed.ownerId).trim(),
+          displayName: String(parsed.displayName || "").trim(),
+          alias: String(parsed.alias || "me").trim() || "me",
+          updatedAt: row.updated_at || "",
+        };
+      }
+    }
+    const fresh = {
+      ownerId: makeId("usr"),
+      displayName: "",
+      alias: "me",
+    };
+    const now = new Date().toISOString();
+    db.prepare(
+      "INSERT OR REPLACE INTO room_kv_settings (key, value_json, updated_at) VALUES ('owner_profile', ?, ?)"
+    ).run(JSON.stringify(fresh), now);
+    return { ...fresh, updatedAt: now };
+  }
+
+  function saveOwnerProfile(patch = {}) {
+    const cur = getOwnerProfile();
+    const now = new Date().toISOString();
+    const nextDisplayName =
+      patch.displayName !== undefined ? String(patch.displayName || "").trim().slice(0, 64) : cur.displayName;
+    const nextAlias =
+      patch.alias !== undefined
+        ? normalizeRoomAlias(patch.alias, cur.alias || "me")
+        : nextDisplayName
+        ? normalizeRoomAlias(nextDisplayName, cur.alias || "me")
+        : cur.alias || "me";
+    const next = {
+      ownerId: String(patch.ownerId || cur.ownerId).trim() || cur.ownerId,
+      displayName: nextDisplayName,
+      alias: nextAlias,
+    };
+    db.prepare(
+      "INSERT OR REPLACE INTO room_kv_settings (key, value_json, updated_at) VALUES ('owner_profile', ?, ?)"
+    ).run(JSON.stringify(next), now);
+    return { ...next, updatedAt: now };
+  }
+
   function listRoomSummariesBatch(rooms = []) {
     const roomIds = (Array.isArray(rooms) ? rooms : []).map((r) => String(r?.id || "").trim()).filter(Boolean);
     const membersByRoom = new Map();
@@ -1354,6 +1513,7 @@ export function createGroupMeshRepository(db) {
     addMember,
     updateMember,
     removeMember,
+    clearRoomMessages,
     appendMessage,
     updateMessageBySeq,
     getMessageBySeq,
@@ -1379,5 +1539,7 @@ export function createGroupMeshRepository(db) {
     dismissPendingQuestion,
     getGlobalPolicy,
     saveGlobalPolicy,
+    getOwnerProfile,
+    saveOwnerProfile,
   };
 }
