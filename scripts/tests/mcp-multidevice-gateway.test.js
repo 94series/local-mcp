@@ -446,6 +446,22 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
   const deviceIdB = healthB.deviceId;
   assert.ok(deviceIdA && deviceIdB && deviceIdA !== deviceIdB);
 
+  // Register unreachable offline device 'router-down' BEFORE pairing B so serverA has no concurrent touchPeer/saveStore writer
+  const offlinePort = await pickFreePort();
+  const offlineStoreA = createPeerStore({
+    artifactDir: path.join(dirA, ".mcp-artifacts"),
+    hubId: deviceIdA,
+  });
+  offlineStoreA.upsertPeer({
+    deviceId: "lnx_off1ine23456",
+    alias: "router-down",
+    hostname: "nas-box",
+    platform: "linux",
+    permission: "full",
+    outboundToken: generatePeerToken(),
+    endpoints: { publicHttpUrl: `http://127.0.0.1:${offlinePort}` },
+  });
+
   // Real Subagent-2 pairing flow: B creates a readonly invite, A joins B via POST /api/peers/join
   const invRes = await fetch(`${originB}/api/peers/invite`, {
     method: "POST",
@@ -466,28 +482,13 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
   assert.equal(joinJson.ok, true);
   assert.equal(joinJson.remotePermission, "readonly");
 
-  // Also register an unreachable offline device 'router-down' into A's store for offline fail-fast verification
-  const offlinePort = await pickFreePort();
-  const offlineStoreA = createPeerStore({
-    artifactDir: path.join(dirA, ".mcp-artifacts"),
-    hubId: deviceIdA,
-  });
-  offlineStoreA.upsertPeer({
-    deviceId: "lnx_off1ine23456",
-    alias: "router-down",
-    hostname: "nas-box",
-    platform: "linux",
-    permission: "full",
-    outboundToken: generatePeerToken(),
-    endpoints: { publicHttpUrl: `http://127.0.0.1:${offlinePort}` },
-  });
-
   // Verify GET /api/peers remains on peersRouter (owner-only pairing API) while GET /api/ui/peers serves UI device selector
   const barePeersRes = await fetch(`${originA}/api/peers`, { headers: { "x-secret-key": secretA } });
   assert.equal(barePeersRes.status, 200);
   const barePeersJson = await barePeersRes.json();
   assert.equal(barePeersJson.self.hubId, deviceIdA);
   assert.equal(Array.isArray(barePeersJson.peers), true);
+  assert.equal(barePeersJson.peers.some((p) => p.alias === "router-down"), true, "router-down must persist across join");
   const unauthBarePeers = await fetch(`${originA}/api/peers`);
   assert.equal(unauthBarePeers.status, 401);
 
@@ -567,7 +568,10 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
   ).result;
   assert.ok(Date.now() - t0 < 2000);
   assert.equal(offlineRes.isError, true);
-  assert.ok(["PEER_OFFLINE", "PEER_RECONNECTING"].includes(offlineRes.structuredContent.code));
+  assert.ok(
+    ["PEER_OFFLINE", "PEER_RECONNECTING"].includes(offlineRes.structuredContent.code),
+    `Expected PEER_OFFLINE/PEER_RECONNECTING, got ${JSON.stringify(offlineRes.structuredContent)}`
+  );
   assert.match(offlineRes.content[0].text, /offline|reconnect/i);
 
   // 7. Web UI proxy while B is 'readonly': list peers, bootstrap, workspace file + Range, SSE, WS, and block mutating POST

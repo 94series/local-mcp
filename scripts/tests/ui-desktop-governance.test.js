@@ -298,9 +298,15 @@ test("unified tool catalog auto-injects mesh skill, cleans up on disable, and pi
 
     manager.saveGuideContent("- 默认中文直答\n- 删除先移回收站");
     const preview = await manager.buildInstructionPreview(undefined, { homedir: home });
+    const firstBreak = preview.instructions.indexOf("\n\n");
     const guideIdx = preview.instructions.indexOf("Priority user guide");
     const defaultIdx = preview.instructions.indexOf("Default working practices:");
-    assert.ok(guideIdx > 0 && guideIdx < 220, `expected GUIDE at top (<220), got ${guideIdx}`);
+    assert.ok(firstBreak > 0, "expected header line break in instructions");
+    assert.equal(
+      guideIdx,
+      firstBreak + 2,
+      `expected GUIDE immediately after header (offset ${firstBreak + 2}), got ${guideIdx}`
+    );
     assert.ok(guideIdx < defaultIdx);
     assert.ok(preview.instructions.includes("- 默认中文直答"));
 

@@ -725,11 +725,20 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
         timeoutErr.code = "PEER_TIMEOUT";
         throw timeoutErr;
       }
+      const causeCodes = [
+        err?.code,
+        err?.cause?.code,
+        ...(Array.isArray(err?.cause?.errors) ? err.cause.errors.map((e) => e?.code) : []),
+      ];
       if (
-        err?.cause?.code === "ECONNREFUSED" ||
-        err?.cause?.code === "ECONNRESET" ||
-        err?.cause?.code === "ETIMEDOUT" ||
-        err?.code === "ECONNREFUSED"
+        causeCodes.some(
+          (c) =>
+            c === "ECONNREFUSED" ||
+            c === "ECONNRESET" ||
+            c === "ETIMEDOUT" ||
+            c === "EHOSTUNREACH" ||
+            c === "ENETUNREACH"
+        )
       ) {
         const offErr = new Error(err.message || "Peer connection refused.");
         offErr.code = "PEER_OFFLINE";
