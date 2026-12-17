@@ -1,6 +1,9 @@
 "use strict";
 
-const electronMod = require("electron");
+const electronMod =
+  process.versions && process.versions.electron && process.type === "browser"
+    ? require("electron")
+    : null;
 const IS_ELECTRON_MAIN = Boolean(electronMod && typeof electronMod === "object" && electronMod.app);
 const {
   app,

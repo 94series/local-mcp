@@ -35,6 +35,15 @@ test("verifyDesktopModuleGraph passes on repo root and catches unguarded require
   assert.ok(repoResult.checkedFiles.includes("desktop/main.cjs"));
   assert.ok(repoResult.checkedFiles.includes("src/server.js"));
 
+  // Plain Node.js requiring desktop/main.cjs must never call require("electron") unconditionally,
+  // because electron@45 spawns install.js to download Electron over the network when dist/ is absent.
+  const mainSrc = await readFile(path.join(REPO_ROOT, "desktop", "main.cjs"), "utf8");
+  assert.match(
+    mainSrc,
+    /process\.versions\s*&&\s*process\.versions\.electron\s*&&\s*process\.type\s*===\s*["']browser["'][\s\S]{0,60}require\(["']electron["']\)/,
+    'desktop/main.cjs must guard require("electron") behind Electron main-process check'
+  );
+
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "lmcp-integrity-"));
   t.after(() => rm(tmpDir, { recursive: true, force: true }));
 
