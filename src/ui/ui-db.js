@@ -223,6 +223,14 @@ export function openUiDb(dbPath) {
   }
 
   const db = new sqlite.DatabaseSync(dbPath);
+  if (dbPath !== ":memory:") {
+    try {
+      const pgCnt = Number(db.prepare("PRAGMA page_count").get()?.page_count || 0);
+      if (pgCnt <= 1) {
+        db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+      }
+    } catch {}
+  }
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
@@ -2101,17 +2109,41 @@ export function openUiDb(dbPath) {
   function pruneCache({
     maxStepDetailSessions = 300,
     maxStepDetailAgeMs = 14 * DAY_MS,
+    compact = true,
+    minVacuumFreeBytes = 16 * 1024 * 1024,
+    minVacuumFreeRatio = 0.12,
+    vacuumCooldownMs = 6 * 60 * 60 * 1000,
+    ftsOptimizeCooldownMs = 2 * 60 * 60 * 1000,
+    forceVacuum = false,
     nowMs = Date.now(),
   } = {}) {
-    if (closed) return { prunedOrphans: 0, prunedSteps: 0 };
+    if (closed) return { prunedOrphans: 0, prunedSteps: 0, ftsOptimized: false, vacuumed: false };
     let prunedOrphans = 0;
     let prunedSteps = 0;
+    let ftsOptimized = false;
+    let vacuumed = false;
     try {
       const orphanTurns = db
         .prepare("DELETE FROM session_turns WHERE session_id NOT IN (SELECT id FROM sessions)")
         .run();
       prunedOrphans += Number(orphanTurns?.changes || 0);
       if (ftsMode !== "none") {
+        const orphanSessMap = db
+          .prepare("DELETE FROM sessions_fts_map WHERE id NOT IN (SELECT id FROM sessions)")
+          .run();
+        const orphanTurnMap = db
+          .prepare(
+            `DELETE FROM session_turns_fts_map
+             WHERE session_id NOT IN (SELECT id FROM sessions)
+                OR NOT EXISTS (
+                  SELECT 1 FROM session_turns t
+                  WHERE t.session_id = session_turns_fts_map.session_id
+                    AND t.seq = session_turns_fts_map.seq
+                )`
+          )
+          .run();
+        prunedOrphans += Number(orphanSessMap?.changes || 0) + Number(orphanTurnMap?.changes || 0);
+
         const orphanFts = db
           .prepare("DELETE FROM sessions_fts WHERE id NOT IN (SELECT id FROM sessions)")
           .run();
@@ -2119,6 +2151,27 @@ export function openUiDb(dbPath) {
           .prepare("DELETE FROM session_turns_fts WHERE session_id NOT IN (SELECT id FROM sessions)")
           .run();
         prunedOrphans += Number(orphanFts?.changes || 0) + Number(orphanTurnFts?.changes || 0);
+
+        const sessMapCount = Number(
+          db.prepare("SELECT COUNT(*) AS cnt FROM sessions_fts_map").get()?.cnt || 0
+        );
+        if (sessMapCount > 0) {
+          const dupSessFts = db
+            .prepare("DELETE FROM sessions_fts WHERE rowid NOT IN (SELECT fts_rowid FROM sessions_fts_map)")
+            .run();
+          prunedOrphans += Number(dupSessFts?.changes || 0);
+        }
+        const turnMapCount = Number(
+          db.prepare("SELECT COUNT(*) AS cnt FROM session_turns_fts_map").get()?.cnt || 0
+        );
+        if (turnMapCount > 0) {
+          const dupTurnFts = db
+            .prepare(
+              "DELETE FROM session_turns_fts WHERE rowid NOT IN (SELECT fts_rowid FROM session_turns_fts_map)"
+            )
+            .run();
+          prunedOrphans += Number(dupTurnFts?.changes || 0);
+        }
       }
       const hasStepTable = db
         .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='step_details'")
@@ -2139,11 +2192,60 @@ export function openUiDb(dbPath) {
           .run(keepCap);
         prunedSteps += Number(delExcessSteps?.changes || 0);
       }
-      if (prunedOrphans > 0 || prunedSteps > 0) {
+
+      if (compact && ftsMode !== "none") {
+        const lastFtsOpt = Number(
+          db.prepare("SELECT value FROM ui_meta WHERE key = 'last_fts_optimize_at'").get()?.value || 0
+        );
+        if (forceVacuum || prunedOrphans > 0 || nowMs - lastFtsOpt >= ftsOptimizeCooldownMs) {
+          db.exec("INSERT INTO sessions_fts(sessions_fts) VALUES('optimize');");
+          db.exec("INSERT INTO session_turns_fts(session_turns_fts) VALUES('optimize');");
+          db.prepare("INSERT OR REPLACE INTO ui_meta (key, value) VALUES ('last_fts_optimize_at', ?)").run(
+            String(nowMs)
+          );
+          ftsOptimized = true;
+        }
+      }
+
+      if (prunedOrphans > 0 || prunedSteps > 0 || ftsOptimized) {
         dirtySinceCheckpoint = true;
       }
+
+      if (compact && dbPath !== ":memory:") {
+        const pageSize = Number(db.prepare("PRAGMA page_size").get()?.page_size || 4096);
+        const pageCount = Number(db.prepare("PRAGMA page_count").get()?.page_count || 0);
+        const freelistCount = Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count || 0);
+        const autoVacuum = Number(db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum || 0);
+        const freeBytes = freelistCount * pageSize;
+        const totalBytes = pageCount * pageSize;
+        const freeRatio = totalBytes > 0 ? freeBytes / totalBytes : 0;
+
+        if (autoVacuum === 2 && (forceVacuum || freeBytes >= 4 * 1024 * 1024)) {
+          db.exec(forceVacuum ? "PRAGMA incremental_vacuum;" : "PRAGMA incremental_vacuum(4096);");
+          dirtySinceCheckpoint = true;
+          vacuumed = true;
+        } else {
+          const lastVacuumAt = Number(
+            db.prepare("SELECT value FROM ui_meta WHERE key = 'last_vacuum_at'").get()?.value || 0
+          );
+          if (
+            forceVacuum ||
+            (freeBytes >= minVacuumFreeBytes &&
+              freeRatio >= minVacuumFreeRatio &&
+              nowMs - lastVacuumAt >= vacuumCooldownMs)
+          ) {
+            db.prepare("INSERT OR REPLACE INTO ui_meta (key, value) VALUES ('last_vacuum_at', ?)").run(
+              String(nowMs)
+            );
+            db.exec("VACUUM;");
+            db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+            dirtySinceCheckpoint = false;
+            vacuumed = true;
+          }
+        }
+      }
     } catch {}
-    return { prunedOrphans, prunedSteps };
+    return { prunedOrphans, prunedSteps, ftsOptimized, vacuumed };
   }
 
   function getWriteStats() {

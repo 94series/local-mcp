@@ -2540,7 +2540,8 @@ class RuntimeManager extends EventEmitter {
       ? Array.from(new Set(scanDirs.filter(Boolean)))
       : Array.from(new Set([this.downloadsDir, os.tmpdir()].filter(Boolean)));
     const installerRe = /^LocalMCP-.*(?:\.msi|\.exe|\.dmg|-portable\.zip|-mac-arm64\.zip|-app\.zip)$/i;
-    const versionRe = /^LocalMCP-v?(\d+\.\d+\.\d+)(?:-|\.)/i;
+    const versionRe =
+      /^LocalMCP-v?(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|preview)[0-9A-Za-z.-]*?)?)(?=-(?:win|mac|portable|app)\b|\.(?:msi|exe|dmg)\b|-setup\.exe$)/i;
     const removed = [];
     const kept = [];
 
@@ -2553,11 +2554,34 @@ class RuntimeManager extends EventEmitter {
         continue;
       }
       const entryNames = new Set(entries.map((e) => e.name));
+      const maxCompletedVerByKind = new Map();
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const name = entry.name;
+        if (
+          name.endsWith(".part") ||
+          name.endsWith(".part.meta.json") ||
+          name.endsWith(".verified.json")
+        ) {
+          continue;
+        }
+        if (!installerRe.test(name)) continue;
+        const vm = name.match(versionRe);
+        if (!vm || !vm[1]) continue;
+        const ver = vm[1];
+        const kindKey = name.slice(vm[0].length).toLowerCase();
+        const prevMax = maxCompletedVerByKind.get(kindKey);
+        if (!prevMax || compareSemver(ver, prevMax) > 0) {
+          maxCompletedVerByKind.set(kindKey, ver);
+        }
+      }
+
       for (const entry of entries) {
         if (!entry.isFile()) continue;
         const name = entry.name;
         let isPart = false;
         let isMeta = false;
+        let isVerifiedSidecar = false;
         let baseName = name;
         if (name.endsWith(".part.meta.json")) {
           isMeta = true;
@@ -2565,6 +2589,9 @@ class RuntimeManager extends EventEmitter {
         } else if (name.endsWith(".part")) {
           isPart = true;
           baseName = name.slice(0, -".part".length);
+        } else if (name.endsWith(".verified.json")) {
+          isVerifiedSidecar = true;
+          baseName = name.slice(0, -".verified.json".length);
         }
         if (!installerRe.test(baseName)) continue;
 
@@ -2578,13 +2605,33 @@ class RuntimeManager extends EventEmitter {
         const ageMs = nowMs - stat.mtimeMs;
         const vm = baseName.match(versionRe);
         const fileVer = vm ? vm[1] : "";
+        const kindKey = vm ? baseName.slice(vm[0].length).toLowerCase() : "";
+        const newestCompletedVer = kindKey ? maxCompletedVerByKind.get(kindKey) || "" : "";
         const isOutdatedVersion = Boolean(fileVer && compareSemver(fileVer, this.appVersion) <= 0);
+        const isSupersededCompleted = Boolean(
+          !isPart &&
+            !isMeta &&
+            fileVer &&
+            newestCompletedVer &&
+            compareSemver(fileVer, newestCompletedVer) < 0
+        );
         const isExpired = ageMs > maxAgeMs;
         const isOrphanMeta = isMeta && !entryNames.has(`${baseName}.part`);
+        const isOrphanVerified = isVerifiedSidecar && !entryNames.has(baseName);
         const isFinishedUnversionedOrWrongDir =
-          !isPart && !isMeta && (!fileVer && path.resolve(dir) !== path.resolve(this.downloadsDir));
+          !isPart &&
+          !isMeta &&
+          !isVerifiedSidecar &&
+          (!fileVer && path.resolve(dir) !== path.resolve(this.downloadsDir));
 
-        if (isOutdatedVersion || isExpired || isOrphanMeta || isFinishedUnversionedOrWrongDir) {
+        if (
+          isOutdatedVersion ||
+          isSupersededCompleted ||
+          isExpired ||
+          isOrphanMeta ||
+          isOrphanVerified ||
+          isFinishedUnversionedOrWrongDir
+        ) {
           try {
             fs.rmSync(fullPath, { force: true });
             removed.push(fullPath);

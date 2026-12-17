@@ -258,6 +258,43 @@ function cleanupLegacyHotUpdateArtifacts(dataDir) {
 }
 
 /**
+ * Remove legacy electron-updater cache directory (e.g. %LOCALAPPDATA%\local-mcp-updater\installer.exe).
+ */
+function cleanupLegacyElectronUpdaterCache({
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+} = {}) {
+  const candidates = [];
+  if (platform === "win32") {
+    const localAppData = env?.LOCALAPPDATA || (homeDir ? path.win32.join(homeDir, "AppData", "Local") : "");
+    if (localAppData) {
+      candidates.push(path.win32.join(localAppData, "local-mcp-updater"));
+    }
+  } else if (platform === "darwin" && homeDir) {
+    candidates.push(
+      path.posix.join(homeDir, "Library", "Caches", "local-mcp-updater"),
+      path.posix.join(homeDir, "Library", "Application Support", "Caches", "local-mcp-updater")
+    );
+  } else if (homeDir) {
+    const xdgCache = env?.XDG_CACHE_HOME || path.posix.join(homeDir, ".cache");
+    candidates.push(path.posix.join(xdgCache, "local-mcp-updater"));
+  }
+
+  const removed = [];
+  for (const target of candidates) {
+    if (!target || !fs.existsSync(target)) continue;
+    const base = (platform === "win32" ? path.win32 : path.posix).basename(target).toLowerCase();
+    if (base !== "local-mcp-updater") continue;
+    if (isProtectedSystemOrUserRoot(target, { platform, env })) continue;
+    if (safeRemoveDirSync(target)) {
+      removed.push(target);
+    }
+  }
+  return { cleaned: removed.length > 0, removed };
+}
+
+/**
  * Clean up LKG backup and temporary staging directories after healthy boot confirmation.
  */
 function cleanupStaleLkgArtifacts({
@@ -4017,6 +4054,7 @@ module.exports = {
   unlinkJunctionOrSymlink,
   detachNestedSymlinks,
   cleanupLegacyHotUpdateArtifacts,
+  cleanupLegacyElectronUpdaterCache,
   cleanupStaleLkgArtifacts,
   isProtectedSystemOrUserRoot,
   validateSafeInstallDir,

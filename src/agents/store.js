@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   renameSync,
@@ -74,14 +75,30 @@ function safeReadJson(filePath, fallback, { backupCorrupt = false } = {}) {
   }
 }
 
+function isTempBaseDir(baseDir) {
+  if (!baseDir) return false;
+  const resolvedBase = path.resolve(String(baseDir));
+  const resolvedTmp = path.resolve(os.tmpdir());
+  if (process.platform === "win32") {
+    const lb = resolvedBase.toLowerCase();
+    const lt = resolvedTmp.toLowerCase().replace(/\\+$/, "");
+    return lb === lt || lb.startsWith(`${lt}\\`);
+  }
+  const ct = resolvedTmp.replace(/\/+$/, "");
+  return resolvedBase === ct || resolvedBase.startsWith(`${ct}/`);
+}
+
 export class AgentStore {
   constructor(baseDir, options = {}) {
     this.baseDir = baseDir;
-    this.homeDir = options?.homeDir || os.homedir();
+    const explicitHome = options?.homeDir || "";
+    this.homeDir = explicitHome || os.homedir();
     const explicitLogsDir = options?.taskLogsDir || process.env.LOCAL_MCP_TASK_LOGS_DIR || "";
     this.taskLogsDir = explicitLogsDir
       ? path.resolve(explicitLogsDir)
-      : path.join(this.homeDir, ".local-mcp", "logs", "tasks");
+      : !explicitHome && isTempBaseDir(baseDir)
+        ? path.join(path.resolve(baseDir), "logs", "tasks")
+        : path.join(this.homeDir, ".local-mcp", "logs", "tasks");
     this.hubDir = path.join(baseDir, "agent-hub");
     this.registryPath = path.join(this.hubDir, "registry.json");
     this.inboxPath = path.join(this.hubDir, "inbox.json");
@@ -208,8 +225,31 @@ export class AgentStore {
     return order;
   }
 
+  _removeTaskFiles(taskId) {
+    if (!/^tsk_[a-f0-9]{16}$/.test(String(taskId || ""))) return;
+    try {
+      const dir = this._taskDir(taskId);
+      rmSync(dir, { recursive: true, force: true });
+      this._knownTaskDirs.delete(dir);
+    } catch {}
+    try {
+      const logPath = this.resolveTaskLogPath(taskId);
+      if (logPath) rmSync(logPath, { force: true });
+    } catch {}
+    this._taskMetaCache.delete(taskId);
+    this._liveTaskPrompts.delete(taskId);
+  }
+
   _saveTasksIndex(order) {
     const trimmed = order.slice(-MAX_TASKS_INDEX);
+    if (order.length > MAX_TASKS_INDEX) {
+      const keepSet = new Set(trimmed);
+      for (const evictedId of order.slice(0, order.length - MAX_TASKS_INDEX)) {
+        if (!keepSet.has(evictedId)) {
+          this._removeTaskFiles(evictedId);
+        }
+      }
+    }
     atomicWriteJson(this.tasksIndexPath, { order: trimmed });
     this._tasksIndexCache = { sig: this._fileSig(this.tasksIndexPath), order: trimmed.slice() };
   }
@@ -664,9 +704,7 @@ export class AgentStore {
         typeof meta.ttlMs === "number" &&
         Date.parse(meta.createdAt) + meta.ttlMs <= now;
       if (expired && TERMINAL_TASK_STATUSES.has(meta.status)) {
-        rmSync(dir, { recursive: true, force: true });
-        this._taskMetaCache.delete(id);
-        this._knownTaskDirs.delete(dir);
+        this._removeTaskFiles(id);
       } else {
         kept.push(id);
       }
@@ -674,6 +712,50 @@ export class AgentStore {
     if (kept.length !== order.length) {
       this._saveTasksIndex(kept);
     }
+    this._pruneOrphanTaskLogs(new Set(kept), now);
+  }
+
+  _pruneOrphanTaskLogs(keptIds = new Set(), now = Date.now()) {
+    if (!this.taskLogsDir || !existsSync(this.taskLogsDir)) return 0;
+    let removed = 0;
+    try {
+      const entries = readdirSync(this.taskLogsDir, { withFileTypes: true });
+      const survivors = [];
+      for (const ent of entries) {
+        if (!ent.isFile()) continue;
+        const m = ent.name.match(/^(tsk_[a-f0-9]{16})\.log$/i);
+        if (!m) continue;
+        const taskId = m[1].toLowerCase();
+        if (keptIds.has(taskId)) continue;
+        const fullPath = path.join(this.taskLogsDir, ent.name);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = statSync(fullPath).mtimeMs;
+        } catch {
+          continue;
+        }
+        if (now - mtimeMs >= DEFAULT_TASK_TTL_MS) {
+          try {
+            rmSync(fullPath, { force: true });
+            removed += 1;
+          } catch {}
+        } else {
+          survivors.push({ fullPath, mtimeMs });
+        }
+      }
+      const maxOrphanKeep = Math.max(0, MAX_TASKS_INDEX - keptIds.size);
+      if (survivors.length > maxOrphanKeep) {
+        survivors.sort((a, b) => a.mtimeMs - b.mtimeMs);
+        const dropCount = survivors.length - maxOrphanKeep;
+        for (let i = 0; i < dropCount; i += 1) {
+          try {
+            rmSync(survivors[i].fullPath, { force: true });
+            removed += 1;
+          } catch {}
+        }
+      }
+    } catch {}
+    return removed;
   }
 
   enqueueMessage({

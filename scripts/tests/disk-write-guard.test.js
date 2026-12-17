@@ -382,3 +382,99 @@ test("SQLite-backed session indexing aligns source_mtime_ms and does not loop in
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("AgentStore isolates temp-dir task logs, prunes expired/orphan task logs, and uiDb.pruneCache compacts FTS & free pages", async () => {
+  const { existsSync, statSync } = await import("node:fs");
+  const { AgentStore } = await import("../../src/agents/store.js");
+  const { pruneStaleEverythingIpcHelpers } = await import("../../src/core/everything-ipc.js");
+  const { openUiDb } = await import("../../src/ui/ui-db.js");
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-storage-hygiene-"));
+  try {
+    // 1. AgentStore with temp baseDir and no homeDir isolates taskLogsDir inside baseDir (never polluting real ~/.local-mcp)
+    const tempHubBase = path.join(tmpRoot, "temp-hub");
+    const store = new AgentStore(tempHubBase);
+    assert.equal(store.taskLogsDir, path.join(tempHubBase, "logs", "tasks"));
+
+    const task = store.createTask({
+      engine: "codex",
+      prompt: "cleanup test",
+      status: "completed",
+      ttlMs: 60_000,
+    });
+    const taskLog = store.resolveTaskLogPath(task.taskId);
+    mkdirSync(path.dirname(taskLog), { recursive: true });
+    writeFileSync(taskLog, "task output\n", "utf8");
+    const orphanLog = path.join(store.taskLogsDir, "tsk_0000000000000001.log");
+    writeFileSync(orphanLog, "orphan output\n", "utf8");
+
+    // Advance clock past 24h TTL to prune both expired terminal task log and orphan log
+    const futureNow = Date.now() + 25 * 60 * 60 * 1000;
+    const realNow = Date.now;
+    Date.now = () => futureNow;
+    try {
+      store.pruneExpiredTasks();
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(existsSync(taskLog), false, "expired terminal task log must be deleted");
+    assert.equal(existsSync(orphanLog), false, "expired orphan task log must be deleted");
+
+    // 2. pruneStaleEverythingIpcHelpers removes older hashes while keeping active hash
+    const evDir = path.join(tmpRoot, "everything");
+    mkdirSync(evDir, { recursive: true });
+    writeFileSync(path.join(evDir, "everything-ipc-oldhash111.exe"), "old");
+    writeFileSync(path.join(evDir, "everything-ipc-oldhash111.cs"), "old");
+    writeFileSync(path.join(evDir, "everything-ipc-active999.exe"), "cur");
+    writeFileSync(path.join(evDir, "everything-ipc-active999.cs"), "cur");
+    const removedHelpers = pruneStaleEverythingIpcHelpers(evDir, "active999");
+    assert.equal(removedHelpers.length, 2);
+    assert.equal(existsSync(path.join(evDir, "everything-ipc-active999.exe")), true);
+    assert.equal(existsSync(path.join(evDir, "everything-ipc-oldhash111.exe")), false);
+
+    // 3. uiDb sets incremental auto_vacuum on new DBs and shrinks disk size after deleting large rows
+    const dbFile = path.join(tmpRoot, "compact.sqlite");
+    const db = openUiDb(dbFile);
+    try {
+      const bigChunk = "A".repeat(4000);
+      const sessions = [];
+      for (let i = 1; i <= 40; i += 1) {
+        sessions.push({
+          id: `codex:s-${i}`,
+          sessionId: `s-${i}`,
+          engine: "codex",
+          title: `Session ${i} ${bigChunk.slice(0, 120)}`,
+          preview: "preview",
+          cwd: tmpRoot,
+          mtimeMs: Date.now(),
+        });
+      }
+      db.upsertSessions(sessions);
+      for (let i = 1; i <= 40; i += 1) {
+        db.saveSessionTurns(`codex:s-${i}`, {
+          turns: Array.from({ length: 12 }, (_, k) => ({
+            role: k % 2 === 0 ? "user" : "assistant",
+            text: `${bigChunk}-${i}-${k}`,
+          })),
+          sourceMtimeMs: Date.now(),
+          sourceSize: 1024,
+          parserVer: 1,
+        });
+      }
+      db.checkpoint({ mode: "TRUNCATE", onlyIfDirty: false });
+      const sizePeak = statSync(dbFile).size;
+      assert.ok(sizePeak > 500_000, `expected populated db > 500KB, got ${sizePeak}`);
+
+      db.deleteSessions(sessions.slice(2).map((s) => s.id));
+      const pruneRes = db.pruneCache({ forceVacuum: true });
+      db.checkpoint({ mode: "TRUNCATE", onlyIfDirty: false });
+      const sizeAfter = statSync(dbFile).size;
+      assert.equal(pruneRes.vacuumed, true);
+      assert.ok(sizeAfter < sizePeak * 0.6, `expected compacted db < 60% of peak (${sizeAfter} vs ${sizePeak})`);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

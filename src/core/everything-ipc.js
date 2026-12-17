@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -255,6 +255,27 @@ function findCscExe() {
   return candidates.find((p) => existsSync(p)) || "";
 }
 
+export function pruneStaleEverythingIpcHelpers(rootDir, activeHash = HELPER_HASH) {
+  if (!rootDir || !existsSync(rootDir)) return [];
+  const removed = [];
+  const keepExe = `everything-ipc-${activeHash}.exe`.toLowerCase();
+  const keepCs = `everything-ipc-${activeHash}.cs`.toLowerCase();
+  try {
+    for (const name of readdirSync(rootDir)) {
+      const lower = name.toLowerCase();
+      if (!lower.startsWith("everything-ipc-")) continue;
+      if (!lower.endsWith(".exe") && !lower.endsWith(".cs") && !lower.endsWith(".pdb")) continue;
+      if (lower === keepExe || lower === keepCs) continue;
+      const fullPath = path.join(rootDir, name);
+      try {
+        rmSync(fullPath, { force: true });
+        removed.push(fullPath);
+      } catch {}
+    }
+  } catch {}
+  return removed;
+}
+
 export function ensureEverythingIpcHelper(baseDir = "") {
   if (process.platform !== "win32") return "";
   if (cachedHelperExe !== null) return cachedHelperExe;
@@ -262,6 +283,7 @@ export function ensureEverythingIpcHelper(baseDir = "") {
   const rootDir = baseDir || path.join(process.env.LOCALAPPDATA || os.tmpdir(), "local-mcp", "everything");
   const exePath = path.join(rootDir, `everything-ipc-${HELPER_HASH}.exe`);
   if (existsSync(exePath)) {
+    pruneStaleEverythingIpcHelpers(rootDir);
     cachedHelperExe = exePath;
     return exePath;
   }
@@ -283,6 +305,7 @@ export function ensureEverythingIpcHelper(baseDir = "") {
       windowsHide: true,
       stdio: "ignore",
     });
+    pruneStaleEverythingIpcHelpers(rootDir);
     cachedHelperExe = existsSync(exePath) ? exePath : "";
   } catch {
     cachedHelperExe = "";

@@ -1505,14 +1505,68 @@ export function buildEverythingLaunchPsCommand() {
   ].join(" ");
 }
 
+export async function retireRedundantEmbeddedEverything(serverDir = "", { execFn = execFileAsync } = {}) {
+  if (process.platform !== "win32" || !serverDir || !existsSync(serverDir)) {
+    return { quitAttempted: false, removedDb: false };
+  }
+  const dbPath = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.db`);
+  const tmpDbPath = `${dbPath}.tmp`;
+  const localExePath = path.join(serverDir, "Everything.exe");
+  const port = Number(process.env.LOCAL_MCP_EVERYTHING_PORT) || EVERYTHING_DEFAULT_PORT;
+  const probe = await probeEverythingHttp(`http://127.0.0.1:${port}/`, 350).catch(() => ({ alive: false }));
+  const hasDb = existsSync(dbPath) || existsSync(tmpDbPath);
+
+  let quitAttempted = false;
+  if ((probe.alive || hasDb) && existsSync(localExePath)) {
+    quitAttempted = true;
+    try {
+      await execFn(localExePath, ["-instance", EVERYTHING_EMBEDDED_INSTANCE, "-quit"], {
+        timeout: 2500,
+        windowsHide: true,
+      });
+    } catch {}
+  }
+
+  let removedDb = false;
+  const maxAttempts = quitAttempted ? 12 : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    let stillPresent = false;
+    for (const target of [dbPath, tmpDbPath]) {
+      if (!existsSync(target)) continue;
+      try {
+        rmSync(target, { force: true });
+        if (!existsSync(target)) {
+          removedDb = true;
+        } else {
+          stillPresent = true;
+        }
+      } catch {
+        stillPresent = true;
+      }
+    }
+    if (!stillPresent) break;
+  }
+  return { quitAttempted, removedDb };
+}
+
 export function warmFastSearchIndex({ artifactDir = "", allowedRoots = [] } = {}) {
   if (process.platform !== "win32" || !artifactDir) return;
   if (process.env.LOCAL_MCP_DISABLE_FAST_SEARCH === "1") return;
   if (process.env.NODE_TEST_CONTEXT || process.env.CI || isTempPath(artifactDir)) return;
   setTimeout(async () => {
+    const serverDir = resolvePersistentEverythingDir(artifactDir);
     const localHttp = discoverLocalEverythingHttpUrl();
-    if (localHttp) return;
-    if (await probeSystemEverythingIpc(resolvePersistentEverythingDir(artifactDir))) return;
+    if (localHttp) {
+      await retireRedundantEmbeddedEverything(serverDir).catch(() => {});
+      return;
+    }
+    if (await probeSystemEverythingIpc(serverDir)) {
+      await retireRedundantEmbeddedEverything(serverDir).catch(() => {});
+      return;
+    }
     void ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }).catch(() => {});
   }, 800).unref?.();
 }

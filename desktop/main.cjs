@@ -1986,6 +1986,7 @@ let buildMacAppMenuKey;
 let buildMacAppMenuTemplate;
 let applyPreparedFullUpdateLocked;
 let cleanupLegacyHotUpdateArtifacts;
+let cleanupLegacyElectronUpdaterCache;
 let cleanupLegacyNsisUserInstall;
 let cleanupLegacyProgramFilesInstall;
 let cleanupStaleLkgArtifacts;
@@ -2048,6 +2049,7 @@ if (IS_ELECTRON_MAIN) {
     ({
       applyPreparedFullUpdateLocked,
       cleanupLegacyHotUpdateArtifacts,
+      cleanupLegacyElectronUpdaterCache,
       cleanupLegacyNsisUserInstall,
       cleanupLegacyProgramFilesInstall,
       cleanupStaleLkgArtifacts,
@@ -2702,6 +2704,7 @@ class McpDesktopApplication {
             execPath: process.execPath,
             dataDir: this.runtimePaths.dataDir,
           });
+          cleanupLegacyElectronUpdaterCache?.();
         } catch {}
       }
       if (process.platform === "darwin") {

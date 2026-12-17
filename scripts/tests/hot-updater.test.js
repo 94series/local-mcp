@@ -526,6 +526,55 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   assert.ok((await stat(keepMeta)).isFile());
   assert.ok((await stat(unrelatedFile)).isFile());
 
+  // 4b. pruneDownloadedUpdates parses SemVer prerelease tags, removes superseded packages & orphan .verified.json, and cleanupLegacyElectronUpdaterCache removes %LOCALAPPDATA%\local-mcp-updater
+  const prevAppVer = probeManager.appVersion;
+  try {
+    probeManager.appVersion = "0.3.0-beta.21";
+    const oldBetaZip = path.join(probeManager.downloadsDir, "LocalMCP-0.3.0-beta.16-win-x64-portable.zip");
+    const oldBetaVerified = `${oldBetaZip}.verified.json`;
+    const orphanVerified = path.join(probeManager.downloadsDir, "LocalMCP-0.3.0-beta.2-win-x64-portable.zip.verified.json");
+    const supersededAppZip = path.join(probeManager.downloadsDir, "LocalMCP-0.3.0-beta.22-app.zip");
+    const newestAppZip = path.join(probeManager.downloadsDir, "LocalMCP-0.3.0-beta.24-app.zip");
+    const newestAppVerified = `${newestAppZip}.verified.json`;
+
+    await writeFile(oldBetaZip, "old-beta");
+    await writeFile(oldBetaVerified, "{}");
+    await writeFile(orphanVerified, "{}");
+    await writeFile(supersededAppZip, "superseded");
+    await writeFile(newestAppZip, "latest-beta");
+    await writeFile(newestAppVerified, "{}");
+
+    const betaPrune = probeManager.pruneDownloadedUpdates({
+      scanDirs: [probeManager.downloadsDir],
+    });
+    assert.ok(betaPrune.removed.includes(oldBetaZip));
+    assert.ok(betaPrune.removed.includes(oldBetaVerified));
+    assert.ok(betaPrune.removed.includes(orphanVerified));
+    assert.ok(betaPrune.removed.includes(supersededAppZip));
+    assert.ok((await stat(newestAppZip)).isFile());
+    assert.ok((await stat(newestAppVerified)).isFile());
+  } finally {
+    probeManager.appVersion = prevAppVer;
+  }
+
+  const fakeLocalAppData = path.join(dir, "FakeLocalAppData");
+  const fakeXdgCache = path.join(dir, "FakeXdgCache");
+  const legacyUpdaterDir =
+    process.platform === "win32"
+      ? path.join(fakeLocalAppData, "local-mcp-updater")
+      : process.platform === "darwin"
+      ? path.join(dir, "Library", "Caches", "local-mcp-updater")
+      : path.join(fakeXdgCache, "local-mcp-updater");
+  await mkdir(legacyUpdaterDir, { recursive: true });
+  await writeFile(path.join(legacyUpdaterDir, "installer.exe"), "legacy-nsis-128mb");
+  const updClean = hotUpdater.cleanupLegacyElectronUpdaterCache({
+    platform: process.platform,
+    env: { LOCALAPPDATA: fakeLocalAppData, XDG_CACHE_HOME: fakeXdgCache },
+    homeDir: dir,
+  });
+  assert.equal(updClean.cleaned, true);
+  await assert.rejects(() => stat(legacyUpdaterDir));
+
   // 5. MSI silent update script forces overwrite of modified unversioned files (REINSTALLMODE=amus) and cleans leftover NSIS entries
   const winSilentScript = hotUpdater.buildWindowsSilentUpdateScript();
   assert.ok(winSilentScript.includes("msiexec.exe") && winSilentScript.includes("'REINSTALLMODE=amus'") && winSilentScript.includes("'/qn'"));
