@@ -2341,3 +2341,56 @@ test("long user message auto-collapse thresholds, stable keys, trilingual copy, 
   assert.match(cssSrc, /\.turn-user-bubble\.is-collapsed\s+\.turn-user-body-wrap\s*\{/);
   assert.match(cssSrc, /\.turn-user-toggle\s*\{/);
 });
+
+test("sidebar session and room cards render compact icon-only status badges with tooltip and in-place sync", async () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
+  const { renderRoomItemMarkup } = await import("../src/ui/public/room-list-module.js");
+
+  // 1) Session cards use compact color-coded dynamic SVG status icons (no redundant inline status text)
+  assert.match(appSrc, /statusRunning:\s*`<svg class="session-status-svg is-spinning"/);
+  assert.match(appSrc, /statusWaitingQuestion:\s*`<svg class="session-status-svg is-breathing"/);
+  assert.match(appSrc, /statusWaiting:\s*`<svg class="session-status-svg is-breathing"/);
+  assert.match(appSrc, /statusReady:\s*`<svg class="session-status-svg"/);
+  assert.match(appSrc, /statusError:\s*`<svg class="session-status-svg"/);
+  assert.match(appSrc, /function sessionStatusIcon\(session\)/);
+  assert.match(
+    appSrc,
+    /<span class="status-pill is-icon-only \$\{stClass\}[\s\S]*?data-tip="\$\{esc\(`\$\{sessionStatusLabel\(s\)\}\$\{queueBadge\}`\)\}" aria-label="\$\{esc\(`\$\{sessionStatusLabel\(s\)\}\$\{queueBadge\}`\)\}">\s*\$\{sessionStatusIcon\(s\)\}/
+  );
+  assert.match(appSrc, /class="session-status-queue">\+\$\{s\.queuedCount\}<\/span>/);
+  // In-place sidebar patcher must keep data-tip and aria-label synchronized on live status changes
+  assert.match(appSrc, /curPill\.setAttribute\("data-tip", nxtTip\)/);
+  assert.match(appSrc, /curPill\.setAttribute\("aria-label", nxtAria\)/);
+
+  // 2) CSS floor: icon-only badge keeps >= 13px queue counter, <= 3px radius, and reduced-motion pause
+  assert.match(cssSrc, /\.status-pill\.is-icon-only\.status-ready\s*\{[\s\S]*?color:\s*var\(--ok\);/);
+  assert.match(cssSrc, /\.session-status-svg\.is-spinning\s*\{[\s\S]*?animation:\s*lmcp-spin/);
+  assert.match(cssSrc, /\.session-status-svg\.is-breathing\s*\{[\s\S]*?animation:\s*session-status-breathe/);
+  assert.match(cssSrc, /\.session-status-queue\s*\{[\s\S]*?font-size:\s*13px;/);
+  assert.match(cssSrc, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.session-status-svg\.is-spinning,[\s\S]*?\.session-status-svg\.is-breathing/);
+
+  // 3) Room cards render icon-only running/error indicators while preserving masterAlias handle when idle
+  const runningRoomHtml = renderRoomItemMarkup(
+    { id: "room-1", title: "Alpha", status: "running", runningCount: 1, memberCount: 3 },
+    { copy: { telemetryLive: "运行中", memberCountLabel: "{n} 成员" } }
+  );
+  assert.match(runningRoomHtml, /status-pill is-icon-only status-running/);
+  assert.match(runningRoomHtml, /data-tip="运行中"/);
+  assert.match(runningRoomHtml, /session-status-svg is-spinning/);
+  assert.equal(runningRoomHtml.includes("<span>运行中</span>"), false);
+
+  const errorRoomHtml = renderRoomItemMarkup(
+    { id: "room-2", title: "Beta", status: "tripped", memberCount: 2 },
+    { copy: { statusError: "异常中断", memberCountLabel: "{n} 成员" } }
+  );
+  assert.match(errorRoomHtml, /status-pill is-icon-only status-error/);
+  assert.match(errorRoomHtml, /data-tip="异常中断"/);
+
+  const idleRoomHtml = renderRoomItemMarkup(
+    { id: "room-3", title: "Gamma", status: "ready", masterAlias: "claude", memberCount: 2 },
+    { copy: { memberCountLabel: "{n} 成员" } }
+  );
+  assert.match(idleRoomHtml, /@claude/);
+});

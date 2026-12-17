@@ -304,6 +304,11 @@ const ICONS = {
   scissors: `<svg width="13" height="13" ${ICON_ATTR}><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" x2="8.12" y1="4" y2="15.88"></line><line x1="14.47" x2="20" y1="14.48" y2="20"></line><line x1="8.12" x2="12" y1="8.12" y2="12"></line></svg>`,
   clipboardPaste: `<svg width="13" height="13" ${ICON_ATTR}><path d="M15 2H9a1 1 0 0 0-1 1v2c0 .6.4 1 1 1h6c.6 0 1-.4 1-1V3c0-.6-.4-1-1-1Z"></path><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2M16 4h2a2 2 0 0 1 2 2v2M11 14h10"></path><path d="m17 10 4 4-4 4"></path></svg>`,
   selectAll: `<svg width="13" height="13" ${ICON_ATTR}><path d="M5 3a2 2 0 0 0-2 2"></path><path d="M19 3a2 2 0 0 1 2 2"></path><path d="M21 19a2 2 0 0 1-2 2"></path><path d="M5 21a2 2 0 0 1-2-2"></path><path d="M9 3h1"></path><path d="M9 21h1"></path><path d="M14 3h1"></path><path d="M14 21h1"></path><path d="M3 9v1"></path><path d="M21 9v1"></path><path d="M3 14v1"></path><path d="M21 14v1"></path><line x1="7" x2="15" y1="8" y2="8"></line><line x1="7" x2="17" y1="12" y2="12"></line><line x1="7" x2="13" y1="16" y2="16"></line></svg>`,
+  statusRunning: `<svg class="session-status-svg is-spinning" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.26"></circle><path d="M12 3a9 9 0 0 1 7.79 13.5"></path></svg>`,
+  statusWaitingQuestion: `<svg class="session-status-svg is-breathing" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.42"></circle><path d="M9.6 9.4a2.5 2.5 0 0 1 4.85.85c0 1.55-2.45 2.05-2.45 3.25"></path><line x1="12" y1="16.6" x2="12.01" y2="16.6"></line></svg>`,
+  statusWaiting: `<svg class="session-status-svg is-breathing" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.42"></circle><polyline points="12 7.5 12 12 15 13.8"></polyline></svg>`,
+  statusReady: `<svg class="session-status-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.36"></circle><path d="m8.75 12.2 2.2 2.2 4.35-4.6"></path></svg>`,
+  statusError: `<svg class="session-status-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.44"></circle><line x1="12" y1="8" x2="12" y2="12.5"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -2815,6 +2820,16 @@ function sessionStatusLabel(session) {
     return UI_COPY.status.waitingQuestion || UI_COPY.status.waiting;
   }
   return statusLabel(session?.status);
+}
+
+function sessionStatusIcon(session) {
+  const st = String(session?.status || "ready");
+  if (st === "running") return ICONS.statusRunning;
+  if (st === "waiting") {
+    return session?.pendingQuestion ? ICONS.statusWaitingQuestion : ICONS.statusWaiting;
+  }
+  if (st === "error") return ICONS.statusError;
+  return ICONS.statusReady;
 }
 
 function toolVariantIcon(variant) {
@@ -13503,12 +13518,12 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
             <span class="session-item-top-right">
               ${
                 !state.batchMode && !isEditing
-                  ? `<button type="button" class="session-inline-action-btn${menuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(s.id)}" title="${esc(UI_COPY.session.moreActions || "More actions")}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">${ICONS.moreHorizontal}</button>`
+                  ? `<button type="button" class="session-inline-action-btn${menuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(s.id)}" data-tip="${esc(UI_COPY.session.moreActions || "More actions")}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">${ICONS.moreHorizontal}</button>`
                   : ""
               }
-              <span class="status-pill ${stClass}${s.status === "waiting" && s.pendingQuestion ? " is-question" : ""}">
-                <span class="status-dot"></span>
-                <span>${esc(sessionStatusLabel(s))}${esc(queueBadge)}</span>
+              <span class="status-pill is-icon-only ${stClass}${s.status === "waiting" && s.pendingQuestion ? " is-question" : ""}${s.queuedCount > 0 ? " has-queue" : ""}" data-tip="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}" aria-label="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}">
+                ${sessionStatusIcon(s)}
+                ${s.queuedCount > 0 ? `<span class="session-status-queue">+${s.queuedCount}</span>` : ""}
               </span>
             </span>
           </div>
@@ -13546,7 +13561,7 @@ function renderSessionListSkeletonMarkup(count = 6) {
             <div class="skel-session-card">
               <div style="display:flex;justify-content:space-between;gap:8px;">
                 <span class="lmcp-skel" style="width:74px;height:14px;"></span>
-                <span class="lmcp-skel" style="width:52px;height:14px;"></span>
+                <span class="lmcp-skel" style="width:16px;height:16px;"></span>
               </div>
               <span class="lmcp-skel" style="width:82%;height:16px;"></span>
               <span class="lmcp-skel" style="width:64%;height:13px;"></span>
@@ -18380,6 +18395,16 @@ function tryPatchSessionListInPlace(listEl, nextHtml) {
     if (curPill && nxtPill) {
       if (curPill.className !== nxtPill.className) curPill.className = nxtPill.className;
       if (curPill.innerHTML !== nxtPill.innerHTML) curPill.innerHTML = nxtPill.innerHTML;
+      const nxtTip = nxtPill.getAttribute("data-tip") || "";
+      if ((curPill.getAttribute("data-tip") || "") !== nxtTip) {
+        if (nxtTip) curPill.setAttribute("data-tip", nxtTip);
+        else curPill.removeAttribute("data-tip");
+      }
+      const nxtAria = nxtPill.getAttribute("aria-label") || "";
+      if ((curPill.getAttribute("aria-label") || "") !== nxtAria) {
+        if (nxtAria) curPill.setAttribute("aria-label", nxtAria);
+        else curPill.removeAttribute("aria-label");
+      }
     }
     const curTitle = cur.querySelector(".session-title");
     const nxtTitle = nxt.querySelector(".session-title");

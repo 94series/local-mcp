@@ -34,7 +34,10 @@ export function renderRoomScopeBarMarkup({ scope = "all", roomCount = 0, copy = 
   `;
 }
 
-export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTime = (x) => x || "", copy = {} } = {}) {
+const ROOM_STATUS_RUNNING_SVG = `<svg class="session-status-svg is-spinning" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.26"></circle><path d="M12 3a9 9 0 0 1 7.79 13.5"></path></svg>`;
+const ROOM_STATUS_ERROR_SVG = `<svg class="session-status-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.44"></circle><line x1="12" y1="8" x2="12" y2="12.5"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`;
+
+export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTime = (x) => x || "", copy = {}, icons = {} } = {}) {
   const selected = room.id === activeRoomId;
   const st = room.runningCount > 0 || room.status === "running" || room.status === "arbitrating"
     ? "running"
@@ -70,7 +73,9 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
             <span class="session-item-top-right">
               ${
                 st === "running"
-                  ? `<span class="status-pill status-running"><span class="status-dot"></span><span>${esc(copy.telemetryLive || "Running")}</span></span>`
+                  ? `<span class="status-pill is-icon-only status-running" data-tip="${esc(copy.telemetryLive || "Running")}" aria-label="${esc(copy.telemetryLive || "Running")}">${icons.statusRunning || ROOM_STATUS_RUNNING_SVG}</span>`
+                  : st === "error"
+                  ? `<span class="status-pill is-icon-only status-error" data-tip="${esc(copy.statusError || "Error")}" aria-label="${esc(copy.statusError || "Error")}">${icons.statusError || ROOM_STATUS_ERROR_SVG}</span>`
                   : masterLabel
                   ? `<span class="status-pill status-ready"><span class="status-dot"></span><span>${esc(masterLabel)}</span></span>`
                   : ""
@@ -154,7 +159,7 @@ export function renderRoomsListSectionMarkup({
             </div>`
           : ""
       }
-      ${filtered.map((r) => renderRoomItemMarkup(r, { activeRoomId, formatRelativeTime, copy: c })).join("")}
+      ${filtered.map((r) => renderRoomItemMarkup(r, { activeRoomId, formatRelativeTime, copy: c, icons })).join("")}
     </div>
   `;
 }

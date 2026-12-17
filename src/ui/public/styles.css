@@ -1286,6 +1286,60 @@ button {
   50% { opacity: 0.36; }
 }
 
+.status-pill.is-icon-only {
+  width: 18px;
+  height: 22px;
+  gap: 3px;
+  justify-content: center;
+  border-radius: 2px;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+
+.status-pill.is-icon-only.has-queue {
+  width: auto;
+  padding: 0 1px;
+}
+
+.status-pill.is-icon-only.status-ready {
+  color: var(--ok);
+  opacity: 0.78;
+}
+
+.session-item:hover .status-pill.is-icon-only.status-ready,
+.session-item.is-selected .status-pill.is-icon-only.status-ready,
+.status-pill.is-icon-only.status-ready:hover {
+  opacity: 1;
+}
+
+.session-status-svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.session-status-svg.is-spinning {
+  animation: lmcp-spin 1.05s linear infinite;
+}
+
+.session-status-svg.is-breathing {
+  animation: session-status-breathe 2.2s ease-in-out infinite;
+}
+
+.session-status-queue {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes session-status-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.48; }
+}
+
 .session-title {
   font-size: 14.5px;
   font-weight: 600;
@@ -8333,6 +8387,8 @@ html:not(.dark) .wb-image-checker {
     background: var(--elevated);
   }
   .spin-glyph,
+  .session-status-svg.is-spinning,
+  .session-status-svg.is-breathing,
   .handoff-divider-tag.is-spinning svg {
     animation: none;
   }
