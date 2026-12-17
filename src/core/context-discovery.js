@@ -2,7 +2,7 @@ import { closeSync, existsSync, lstatSync, openSync, realpathSync, readdirSync, 
 import os from "node:os";
 import path from "node:path";
 import { platformLabel } from "./config.js";
-import { resolveRuntimeLocale } from "../ui/copy.js";
+import { resolveRuntimeLocale } from "./locale.js";
 import { resolveActiveShellInfo } from "./shell-resolve.js";
 import { TOOL_CATALOG, resolveCatalogSkillDir } from "./tool-catalog.js";
 import { scanAgentEcosystem } from "../agents/ecosystem-discovery.js";

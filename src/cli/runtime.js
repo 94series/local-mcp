@@ -188,7 +188,7 @@ export async function start(config, lang, t) {
   fs.mkdirSync(profileHome, { recursive: true, mode: 0o700 });
   if (await state(config.profile)) throw Error(t("Already running", "已有实例运行中", "すでにインスタンスが稼働中です"));
   if (config.daemon && !process.send) {
-    const daemonArgs = [entry, "--lang", lang, ...(config.profile ? ["--profile", config.profile] : [])];
+    const daemonArgs = ["--optimize-for-size", entry, "--lang", lang, ...(config.profile ? ["--profile", config.profile] : [])];
     const child = spawn(process.execPath, daemonArgs, { cwd: process.cwd(), detached: true, windowsHide: true,
         stdio: ["ignore", "ignore", "ignore", "ipc"] });
     const waitMs = config.tunnel === "local" ? 30000 : config.tunnel === "tailscale_funnel" ? 180000 : 60000;

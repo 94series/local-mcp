@@ -2,8 +2,6 @@ import "./core/require-node24.js";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createAgentHub } from "./agents/hub.js";
 import { createAuditLogger } from "./core/audit.js";
 import { createAuthService, isTrustedMobileOrigin } from "./core/auth.js";
 import { detectAuthPageLanguage } from "./core/auth-page.js";
@@ -21,21 +19,57 @@ import { createPeerMcpGateway } from "./peers/mcp-gateway.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createLanDiscovery } from "./peers/lan-discovery.js";
 import { createPeerStore } from "./peers/store.js";
-import { createUiRouter } from "./ui/api.js";
 
 const config = createRuntimeConfig();
 const audit = createAuditLogger({ auditDir: config.state.auditDir });
 const peerStore = createPeerStore({ config });
 const auth = createAuthService({ config, peerStore });
 
-const agentHub = createAgentHub({
-  baseDir: config.state.artifactDir,
-  defaultCwd: config.state.allowedRoots[0] || config.state.cwd,
-  getAllowedRoots: () => config.state.allowedRoots,
-  resolveAllowedCwd: async (candidate, opts = {}) =>
-    config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: opts.mustExist !== false }),
-  config,
-});
+let agentHubInstance = null;
+let agentHubPromise = null;
+async function ensureAgentHub() {
+  if (agentHubInstance) return agentHubInstance;
+  if (!agentHubPromise) {
+    agentHubPromise = import("./agents/hub.js")
+      .then(({ createAgentHub }) => {
+        agentHubInstance = createAgentHub({
+          baseDir: config.state.artifactDir,
+          defaultCwd: config.state.allowedRoots[0] || config.state.cwd,
+          getAllowedRoots: () => config.state.allowedRoots,
+          resolveAllowedCwd: async (candidate, opts = {}) =>
+            config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: opts.mustExist !== false }),
+          config,
+        });
+        return agentHubInstance;
+      })
+      .catch((err) => {
+        agentHubPromise = null;
+        throw err;
+      });
+  }
+  return agentHubPromise;
+}
+
+const agentHub = {
+  get instance() {
+    return agentHubInstance;
+  },
+  get roomService() {
+    return agentHubInstance?.roomService || null;
+  },
+  ensure: ensureAgentHub,
+  close: () => agentHubInstance?.close?.(),
+};
+
+let streamableTransportPromise = null;
+function loadStreamableHttpTransport() {
+  if (!streamableTransportPromise) {
+    streamableTransportPromise = import("@modelcontextprotocol/sdk/server/streamableHttp.js").then(
+      (mod) => mod.StreamableHTTPServerTransport
+    );
+  }
+  return streamableTransportPromise;
+}
 
 function buildTransportPeerConfig(cred) {
   if (!cred?.deviceId) return null;
@@ -197,11 +231,101 @@ function applyHttpServerTimeouts(server) {
   server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
 }
 
+let uiRouterInstance = null;
+let uiRouterPromise = null;
+const lanDiscovery = createLanDiscovery({
+  config,
+  peerStore,
+  onEvent: (ev) => uiRouterInstance?.broadcastEvent?.(ev),
+});
+
+async function ensureUiRouter() {
+  if (uiRouterInstance) return uiRouterInstance;
+  if (!uiRouterPromise) {
+    uiRouterPromise = Promise.all([ensureAgentHub(), import("./ui/api.js")])
+      .then(([hub, { createUiRouter }]) => {
+        const router = createUiRouter({
+          config,
+          auth,
+          audit,
+          agentHub: hub,
+          peerStore,
+          lanDiscovery,
+          peerGateway,
+          getPeerPresence: () => {
+            const map = new Map();
+            const states = peerTransport?.listPeerLinkStates?.() || {};
+            for (const [id, st] of Object.entries(states)) {
+              if (st?.connected) {
+                map.set(id, {
+                  online: true,
+                  directLan: st.tier === "lan" || st.routeMode === "direct",
+                  transportMode: st.routeMode || (st.tier === "relay" ? "relay" : "direct"),
+                  tier: st.tier || "",
+                  rttMs: st.rttMs ?? null,
+                  jitterMs: st.jitterMs ?? null,
+                  bandwidthBps: st.bandwidthBps ?? 0,
+                  rpcCount: st.rpcCount ?? 0,
+                  remoteAddress: st.remoteAddress || "",
+                  localAddress: st.localAddress || "",
+                  connectedAt: st.connectedAt ?? null,
+                  packetLossPct: st.packetLossPct ?? null,
+                  version: st.version || "",
+                  arch: st.arch || "",
+                  osLabel: st.osLabel || "",
+                });
+              }
+            }
+            return map;
+          },
+          pingPeer: (deviceId) => peerTransport.pingPeer(deviceId, { timeoutMs: 3000, reconnectIfOffline: true }),
+        });
+        uiRouterInstance = router;
+        hub.setRoomService?.(router.roomService);
+        peerGateway.attach({ uiRouter: router });
+        return router;
+      })
+      .catch((err) => {
+        uiRouterPromise = null;
+        throw err;
+      });
+  }
+  return uiRouterPromise;
+}
+
+const uiRouter = {
+  handle: async (req, res, url, opts) => (await ensureUiRouter()).handle(req, res, url, opts),
+  handleUpgrade: (req, socket, head, url, opts) => {
+    void ensureUiRouter()
+      .then((router) => router.handleUpgrade(req, socket, head, url, opts))
+      .catch(() => {
+        try {
+          socket.destroy();
+        } catch {}
+      });
+  },
+  attachPeerWsStream: (stream, mappedUrl, opts) => {
+    void ensureUiRouter()
+      .then((router) => router.attachPeerWsStream(stream, mappedUrl, opts))
+      .catch(() => {
+        try {
+          stream.close?.();
+        } catch {}
+      });
+  },
+  broadcastEvent: (ev) => uiRouterInstance?.broadcastEvent?.(ev),
+  getAssetVersion: () => uiRouterInstance?.getAssetVersion?.() || "",
+  close: () => uiRouterInstance?.close?.(),
+};
+
 const registry = createToolRegistry({
   config,
   auth,
   audit,
   agentHub,
+  getAgentHub: ensureAgentHub,
+  getLoadedAgentHub: () => agentHubInstance,
+  ensureRoomService: async () => (await ensureUiRouter()).roomService,
   portProxy,
   peerGateway,
   onToolsChanged: () => {
@@ -209,50 +333,7 @@ const registry = createToolRegistry({
     return broadcastToolsListChanged();
   },
 });
-let uiRouter = null;
-const lanDiscovery = createLanDiscovery({
-  config,
-  peerStore,
-  onEvent: (ev) => uiRouter?.broadcastEvent?.(ev),
-});
-uiRouter = createUiRouter({
-  config,
-  auth,
-  audit,
-  agentHub,
-  peerStore,
-  lanDiscovery,
-  peerGateway,
-  getPeerPresence: () => {
-    const map = new Map();
-    const states = peerTransport?.listPeerLinkStates?.() || {};
-    for (const [id, st] of Object.entries(states)) {
-      if (st?.connected) {
-        map.set(id, {
-          online: true,
-          directLan: st.tier === "lan" || st.routeMode === "direct",
-          transportMode: st.routeMode || (st.tier === "relay" ? "relay" : "direct"),
-          tier: st.tier || "",
-          rttMs: st.rttMs ?? null,
-          jitterMs: st.jitterMs ?? null,
-          bandwidthBps: st.bandwidthBps ?? 0,
-          rpcCount: st.rpcCount ?? 0,
-          remoteAddress: st.remoteAddress || "",
-          localAddress: st.localAddress || "",
-          connectedAt: st.connectedAt ?? null,
-          packetLossPct: st.packetLossPct ?? null,
-          version: st.version || "",
-          arch: st.arch || "",
-          osLabel: st.osLabel || "",
-        });
-      }
-    }
-    return map;
-  },
-  pingPeer: (deviceId) => peerTransport.pingPeer(deviceId, { timeoutMs: 3000, reconnectIfOffline: true }),
-});
 peerGateway.attach({ registry, uiRouter, transportAdapter: peerTransport, lanDiscovery });
-agentHub.setRoomService?.(uiRouter.roomService);
 
 const SERVER_SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",
@@ -337,7 +418,7 @@ function sendNotFoundHtml(req, res, url) {
   res.end(buf);
 }
 
-function handleLocalAdmin(req, res, url) {
+async function handleLocalAdmin(req, res, url) {
   if (!auth.isDirectLoopback(req)) {
     sendNotFoundJson(res);
     return true;
@@ -413,23 +494,23 @@ function handleLocalAdmin(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/__local_admin/quota") {
     const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-    agentHub.quotaService
-      .getOverview({ forceRefresh })
-      .then((quota) => {
-        if (!res.headersSent) {
-          sendJson(res, 200, { ok: true, ...quota });
-        }
-      })
-      .catch((err) => {
-        if (!res.headersSent) {
-          sendJson(res, 500, { ok: false, error: err?.message || "Failed to load quota" });
-        }
-      });
+    try {
+      const hub = await ensureAgentHub();
+      const quota = await hub.quotaService.getOverview({ forceRefresh });
+      if (!res.headersSent) {
+        sendJson(res, 200, { ok: true, ...quota });
+      }
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(res, 500, { ok: false, error: err?.message || "Failed to load quota" });
+      }
+    }
     return true;
   }
 
   if (req.method === "GET" && url.pathname === "/__local_admin/shares") {
-    const stats = uiRouter.shareStore.getStats();
+    const router = await ensureUiRouter();
+    const stats = router.shareStore.getStats();
     sendJson(res, 200, {
       ok: true,
       enabled: config.state.allowPublicShare !== false,
@@ -441,7 +522,8 @@ function handleLocalAdmin(req, res, url) {
   }
 
   if (req.method === "POST" && url.pathname === "/__local_admin/shares/revoke-all") {
-    const result = uiRouter.shareStore.revokeAllShares();
+    const router = await ensureUiRouter();
+    const result = router.shareStore.revokeAllShares();
     audit.record({ tool: "local_admin_share_revoke_all", ...result, ok: true, authKind: "local-admin" });
     sendJson(res, 200, { ok: true, ...result });
     return true;
@@ -530,7 +612,7 @@ async function route(req, res) {
   }
 
   if (url.pathname.startsWith("/__local_admin/")) {
-    handleLocalAdmin(req, res, url);
+    await handleLocalAdmin(req, res, url);
     return;
   }
 
@@ -755,7 +837,10 @@ async function route(req, res) {
         res.setHeader("Mcp-Session-Id", reqSessionId);
       }
     }
-    const server = registry.createStatelessMcpServer(authContext, { includeInstructions: isInitializeRequest });
+    const [server, StreamableHTTPServerTransport] = await Promise.all([
+      registry.createStatelessMcpServer(authContext, { includeInstructions: isInitializeRequest }),
+      loadStreamableHttpTransport(),
+    ]);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

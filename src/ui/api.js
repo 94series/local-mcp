@@ -55,14 +55,6 @@ import {
   MAX_WINDOW_BYTES,
   readWorkspaceTextWindow,
 } from "./file-window.js";
-import {
-  classifyWorkspaceMedia,
-  createImagePreviewCache,
-  handleWorkspaceMediaRequest,
-  resolveWorkspaceMediaDescriptor,
-  resolveWorkspaceOrSessionMediaPath,
-  serveResolvedMediaFile,
-} from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
 import { createLanDiscovery } from "../peers/lan-discovery.js";
 import { createPeersRouter } from "../peers/router.js";
@@ -659,7 +651,18 @@ export function createUiRouter({
   agentHub?.setSessionSearcher?.((opts) => sessionCtl.searchSessions(opts));
   const sessionStream = createSessionStreamManager({ sessionCtl });
   const shellMgr = createShellManager({ config });
-  const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
+  let mediaPreviewModPromise = null;
+  let imgCacheInstance = null;
+  async function getMediaPreview() {
+    if (!mediaPreviewModPromise) {
+      mediaPreviewModPromise = import("./media-preview.js");
+    }
+    const mod = await mediaPreviewModPromise;
+    if (!imgCacheInstance) {
+      imgCacheInstance = mod.createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
+    }
+    return { ...mod, imgCache: imgCacheInstance };
+  }
   const resolvedDistDir =
     publicDistDir !== undefined
       ? publicDistDir
@@ -2448,6 +2451,7 @@ export function createUiRouter({
           );
           return true;
         }
+        const { serveResolvedMediaFile, imgCache } = await getMediaPreview();
         return serveResolvedMediaFile(req, res, url, {
           realPath: resolved.filePath,
           displayName: resolved.artifact.name,
@@ -4120,6 +4124,7 @@ export function createUiRouter({
             mtimeMs,
           };
         });
+        const { classifyWorkspaceMedia } = await getMediaPreview();
         await runWithConcurrency(visibleEntries, 16, async (ent) => {
           if (!ent || ent.kind !== "file") return;
           const extMedia = classifyWorkspaceMedia(ent.name);
@@ -4176,6 +4181,7 @@ export function createUiRouter({
           sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
           return true;
         }
+        const { resolveWorkspaceOrSessionMediaPath, resolveWorkspaceMediaDescriptor } = await getMediaPreview();
         const realPath = await resolveWorkspaceOrSessionMediaPath(config, rawPath, { cwd: rawCwd });
         const st = await stat(realPath);
         if (!st.isFile()) {
@@ -4802,6 +4808,7 @@ export function createUiRouter({
       (req.method === "GET" || req.method === "HEAD") &&
       (pathname === "/api/ui/workspace/file-raw" || pathname === "/api/ui/workspace/download")
     ) {
+      const { handleWorkspaceMediaRequest, imgCache } = await getMediaPreview();
       return handleWorkspaceMediaRequest(req, res, url, {
         config,
         cache: imgCache,

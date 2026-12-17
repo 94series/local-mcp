@@ -254,7 +254,7 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
     scope: "local.control",
     caller: { id: callerId, transport: "stdio" },
   };
-  const server = registry.createStatelessMcpServer(authContext, { includeInstructions: true });
+  const server = await registry.createStatelessMcpServer(authContext, { includeInstructions: true });
   activeServer = server;
 
   if (sessionEnvFile || hostEndpoint) {

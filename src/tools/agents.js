@@ -31,7 +31,15 @@ function requireAgentReadCapability(auth, config, authContext) {
   auth.requireReadAuth(authContext);
 }
 
-export function createAgentTools({ config, auth, agentHub }) {
+export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null }) {
+  const resolveHub = async () => (typeof getAgentHub === "function" ? getAgentHub() : agentHub);
+  const resolveRoomService = async (hub) => {
+    if (hub?.roomService) return hub.roomService;
+    if (typeof ensureRoomService === "function") {
+      return await ensureRoomService();
+    }
+    return null;
+  };
   return [
     {
       name: "agent_list",
@@ -55,14 +63,18 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Listing local agents", "Agent directory ready", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         requireAgentReadCapability(auth, config, authContext);
-        if (args?.room_id && agentHub?.roomService) {
-          const detail = agentHub.roomService.getRoomDetail(args.room_id);
-          if (!detail) throw new Error(`Room not found: ${args.room_id}`);
-          return okResult(JSON.stringify({ ok: true, ...detail }), { ok: true, ...detail });
+        const hub = await resolveHub();
+        if (args?.room_id) {
+          const rs = await resolveRoomService(hub);
+          if (rs) {
+            const detail = rs.getRoomDetail(args.room_id);
+            if (!detail) throw new Error(`Room not found: ${args.room_id}`);
+            return okResult(JSON.stringify({ ok: true, ...detail }), { ok: true, ...detail });
+          }
         }
-        const raw = await agentHub.listAgents(args, { caller: authContext?.caller });
+        const raw = await hub.listAgents(args, { caller: authContext?.caller });
         const links = buildRemoteWorkbenchLinks({ config, authContext });
-        const rooms = agentHub?.roomService ? agentHub.roomService.listRooms() : [];
+        const rooms = hub?.roomService ? hub.roomService.listRooms() : [];
         const result = {
           ...raw,
           ...(rooms.length > 0 ? { rooms } : {}),
@@ -103,7 +115,8 @@ export function createAgentTools({ config, auth, agentHub }) {
         } else {
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         }
-        const result = await agentHub.manageProject(args, { caller: authContext?.caller });
+        const hub = await resolveHub();
+        const result = await hub.manageProject(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
@@ -133,7 +146,8 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Registering agent", "Agent registered", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-        const result = await agentHub.registerAgent(args, { caller: authContext?.caller });
+        const hub = await resolveHub();
+        const result = await hub.registerAgent(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
@@ -176,17 +190,21 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Dispatching agent task", "Agent task dispatched", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-        if (args?.room_id && agentHub?.roomService) {
-          const roomRes = await agentHub.roomService.dispatchRoomFromMcp({
-            roomId: args.room_id,
-            target: args.target || "",
-            prompt: args.prompt,
-            preset: args.preset || "",
-            fromAgent: args.from_agent || authContext?.caller?.id || "",
-          });
-          return okResult(JSON.stringify(roomRes), roomRes);
+        const hub = await resolveHub();
+        if (args?.room_id) {
+          const rs = await resolveRoomService(hub);
+          if (rs) {
+            const roomRes = await rs.dispatchRoomFromMcp({
+              roomId: args.room_id,
+              target: args.target || "",
+              prompt: args.prompt,
+              preset: args.preset || "",
+              fromAgent: args.from_agent || authContext?.caller?.id || "",
+            });
+            return okResult(JSON.stringify(roomRes), roomRes);
+          }
         }
-        const raw = await agentHub.dispatchTask(args, { caller: authContext?.caller });
+        const raw = await hub.dispatchTask(args, { caller: authContext?.caller });
         const result = withTaskRemoteLinks(raw, { config, authContext, fallbackEngine: args?.engine || "" });
         return okResult(JSON.stringify(result), result);
       },
@@ -220,7 +238,8 @@ export function createAgentTools({ config, auth, agentHub }) {
         } else {
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         }
-        const raw = await agentHub.getOrUpdateResult(args, { caller: authContext?.caller });
+        const hub = await resolveHub();
+        const raw = await hub.getOrUpdateResult(args, { caller: authContext?.caller });
         const result = withTaskRemoteLinks(raw, { config, authContext });
         return okResult(JSON.stringify(result), result);
       },
@@ -263,8 +282,10 @@ export function createAgentTools({ config, auth, agentHub }) {
         const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "";
         if (action === "ask_user") {
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-          if (!agentHub?.roomService) throw new Error("Room service is unavailable.");
-          const res = await agentHub.roomService.createPendingQuestion({
+          const hub = await resolveHub();
+          const rs = await resolveRoomService(hub);
+          if (!rs) throw new Error("Room service is unavailable.");
+          const res = await rs.createPendingQuestion({
             roomId: args.room_id || "",
             sessionKey: args.reply_to || args.from_session || "",
             callerAgent: args.from_agent || authContext?.caller?.id || "agent",
@@ -285,8 +306,10 @@ export function createAgentTools({ config, auth, agentHub }) {
             const payload = { ok: true, kind: "handoff_snapshot", handoff: snap };
             return okResult(JSON.stringify(payload), payload);
           }
-          if (!agentHub?.roomService) throw new Error("Room service is unavailable.");
-          const res = agentHub.roomService.readRoomContext({
+          const hub = await resolveHub();
+          const rs = await resolveRoomService(hub);
+          if (!rs) throw new Error("Room service is unavailable.");
+          const res = rs.readRoomContext({
             roomId: args.room_id || "",
             anchor: args.anchor || "",
             limit: args.limit || 20,
@@ -295,8 +318,10 @@ export function createAgentTools({ config, auth, agentHub }) {
         }
         if (action === "room_post") {
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-          if (!agentHub?.roomService) throw new Error("Room service is unavailable.");
-          const res = await agentHub.roomService.postAgentMessage(args.room_id || "", {
+          const hub = await resolveHub();
+          const rs = await resolveRoomService(hub);
+          if (!rs) throw new Error("Room service is unavailable.");
+          const res = await rs.postAgentMessage(args.room_id || "", {
             alias: args.from_agent || authContext?.caller?.id || "agent",
             content: args.message || "",
             taskId: args.task_id || "",
@@ -308,7 +333,8 @@ export function createAgentTools({ config, auth, agentHub }) {
         } else {
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         }
-        const result = await agentHub.notifyOrInbox(args, { caller: authContext?.caller });
+        const hub = await resolveHub();
+        const result = await hub.notifyOrInbox(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
