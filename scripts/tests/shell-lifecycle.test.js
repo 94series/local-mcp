@@ -1511,5 +1511,99 @@ test("desktop_cua: idle timeout, describe alias, Qt/large window compat, focusFi
   assert.equal(gemState.structuredContent._localmcpCompat.geminiDesktop, true);
   assert.match(gemState.structuredContent._localmcpCompat.geminiCuaHint, /问问 Gemini/);
 
+  // 7. Chromium popup Menu/MenuItem triggers popupMenuActive compat hint on inspect & unverifiable background click, then clears once closed
+  let chromeMenuOpen = true;
+  const chromeMockClient = {
+    async callTool(name, args) {
+      if (name === "get_window_state") {
+        const elements = chromeMenuOpen
+          ? [
+              { element_token: "c1:17", role: "Button", label: "“Demo”分组 - 已关闭", actions: ["expand"] },
+              { element_token: "c1:90", role: "Menu", label: "", actions: ["expand"] },
+              { element_token: "c1:94", role: "MenuItem", label: "删除标签页组", actions: ["invoke"] },
+            ]
+          : [
+              { element_token: "c2:17", role: "Button", label: "标签页分组", actions: ["expand"] },
+              { element_token: "c2:18", role: "Button", label: "Gmail", actions: ["invoke"] },
+            ];
+        const payload = {
+          app_name: "chrome.exe",
+          pid: args.pid,
+          window_id: args.window_id,
+          total_element_count: elements.length,
+          elements,
+          tree_markdown: chromeMenuOpen
+            ? '- Window "Chrome"\n  - [90] Menu\n    - [94] MenuItem "删除标签页组"'
+            : '- Window "Chrome"\n  - [17] Button "标签页分组"\n  - [18] Button "Gmail"',
+        };
+        return { structuredContent: payload, content: [{ type: "text", text: JSON.stringify(payload) }] };
+      }
+      if (name === "click") {
+        const payload = {
+          effect: "unverifiable",
+          delivery: { mode: args.delivery_mode || "background" },
+          route: args.delivery_mode === "foreground" ? "global_input" : "synthetic_events",
+          summary: "Sent, effect not verified",
+        };
+        return { structuredContent: payload, content: [{ type: "text", text: JSON.stringify(payload) }] };
+      }
+      return { structuredContent: { ok: true }, content: [{ type: "text", text: "{\"ok\":true}" }] };
+    },
+  };
+  const chromeTools = createDesktopCuaTools({
+    config: { state: { allowGui: true, allowScreenshot: true, platform: "win32" } },
+    auth: { requireCapability() {} },
+    getClient: () => chromeMockClient,
+    sleepFn: async () => {},
+  });
+  const chromeInspect = chromeTools.find((item) => item.name === "desktop_inspect");
+  const chromeAct = chromeTools.find((item) => item.name === "desktop_act");
+
+  const chromeOpenState = await chromeInspect.handler(
+    { action: "window_state", arguments: { pid: 53588, window_id: 48500772 } },
+    { authContext: {} }
+  );
+  assert.equal(chromeOpenState.structuredContent._localmcpCompat.popupMenuActive, true);
+  assert.match(chromeOpenState.structuredContent._localmcpCompat.popupMenuHint, /delivery_mode:'foreground'/);
+
+  const bgMenuClick = await chromeAct.handler(
+    { tool: "click", arguments: { pid: 53588, window_id: 48500772, element_token: "c1:94" } },
+    { authContext: {} }
+  );
+  assert.equal(bgMenuClick.structuredContent._localmcpCompat.popupMenuActive, true);
+  assert.match(bgMenuClick.structuredContent._localmcpCompat.suggestion, /focusFirst:true/);
+  assert.match(bgMenuClick.structuredContent._localmcpCompat.suggestion, /delivery_mode:'foreground'/);
+
+  chromeMenuOpen = false;
+  const chromeClosedState = await chromeInspect.handler(
+    { action: "window_state", arguments: { pid: 53588, window_id: 48500772 } },
+    { authContext: {} }
+  );
+  assert.equal(chromeClosedState.structuredContent._localmcpCompat?.popupMenuActive, undefined);
+
+  const normalBgClick = await chromeAct.handler(
+    { tool: "click", arguments: { pid: 53588, window_id: 48500772, element_token: "c2:18" } },
+    { authContext: {} }
+  );
+  assert.equal(normalBgClick.structuredContent._localmcpCompat, undefined);
+
+  // 8. localmcp-mesh skill docs include trilingual CUA popup menu & foreground fallback rules when ALLOW_GUI is enabled
+  const { buildMeshSkillFiles } = await import("../../src/core/mesh.js");
+  for (const locale of ["zh", "en", "ja"]) {
+    const guiSkill = buildMeshSkillFiles(locale, {
+      skillDir: "/tmp/localmcp-mesh",
+      runtimeSummary: { version: "0.3.0-beta.27", localPort: 24892, platform: "win32", permissions: { ALLOW_GUI: true } },
+    });
+    assert.match(guiSkill["SKILL.md"], /delivery_mode:"foreground"/);
+    assert.match(guiSkill["SKILL.md"], /popupMenuActive/);
+    assert.match(guiSkill["SKILL.md"], /effect:"unverifiable"/);
+
+    const noGuiSkill = buildMeshSkillFiles(locale, {
+      skillDir: "/tmp/localmcp-mesh",
+      runtimeSummary: { version: "0.3.0-beta.27", localPort: 24892, platform: "win32", permissions: { ALLOW_GUI: false } },
+    });
+    assert.doesNotMatch(noGuiSkill["SKILL.md"], /popupMenuActive/);
+  }
+
   disposeCuaClient();
 });

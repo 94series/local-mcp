@@ -290,7 +290,13 @@ ${MESH_MANAGED_MARKER}
    - 跨软件换模上下文快捷读取（当首行看到 \`↪ @handoff/<shortId>\` 时立刻读取前序干净问答对、\`cwd\` 与 Git 状态）：\`${cmd} handoff <@handoff/shortId>\`
    - 策略放行说明：阅读 \`POLICY.md\` 并回执动态 \`POLICY_ACK\` 且未越界时默认放行完整已启用本地能力；仅在显式开启受限沙箱开关时降级只读。${enabled.agents ? `\n\n- 在线工作台深链：\`agent_dispatch\` / \`agent_result\` 会返回无密钥 \`sessionUrl\`，也可以用 \`localmcp_info\` 或 \`list\` 顶层 \`sessionUrlTemplate\` 结合任意会话 \`{ engine, sessionId }\` 拼出预览链接发给用户点击查看。` : ""}${Array.isArray(runtimeSummary?.rooms) && runtimeSummary.rooms.length > 0 ? `\n\n## 当前活跃协同群名册\n${runtimeSummary.rooms.slice(0, 8).map((r) => `- ${r.title} (\`${r.id}\`, Master \`@${r.masterAlias || "none"}\`): ${(r.members || []).map((m) => `@${m.alias}(${m.engine || "auto"})`).join(", ")}`).join("\n")}` : ""}
 
-## ZCode / Claude Code 活会话前台唤醒（\`zcode_inbox\` / \`claude_inbox\`）
+${enabled.gui ? `## 桌面 CUA 操控实操守则（\`desktop_inspect\` / \`desktop_act\`）
+- **先读树、再操作、必验收**：先通过 \`desktop_inspect\`（\`list_windows\` -> \`window_state\`）获取 \`pid\`、\`window_id\` 与最新 \`element_token\`；大窗口（Chrome / Electron / 微信等）后续读树优先传 \`since:"latest"\`、\`query\` 或 \`max_depth\`。
+- **后台点击不可验证 ≠ 已生效（严禁空转循环）**：\`desktop_act\` 默认 \`delivery_mode:"background"\` 不抢焦点；返回 \`effect:"unverifiable"\` 时必须再次调用 \`window_state\` 对比界面是否真实变化，批量操作须先验证单个目标生效并加进度断言，连续无变化立即中止排查。
+- **弹出菜单 / Qt / 自绘控件切前景真实输入**：Chromium / Electron 的右键上下文菜单、工具栏下拉菜单（\`Menu\` / \`MenuItem\`）及部分 Qt/自绘滚动区会静默忽略后台合成点击或按键；遇到弹出菜单点击无反应、\`_localmcpCompat.popupMenuActive\` 提示或 \`background_unavailable\` 时，改用 \`focusFirst:true\` + \`delivery_mode:"foreground"\` 执行前景真实输入并复核结果（最小化窗口先 \`bring_to_front\` 还原）。
+- **批量防误触**：批量点击或删除前按 \`role\`、精确 \`label\` 与坐标区域 \`frame\` 严格过滤目标，避免误触相邻书签或控件。
+
+` : ""}## ZCode / Claude Code 活会话前台唤醒（\`zcode_inbox\` / \`claude_inbox\`）
 - ZCode 桌面端与 Claude Code CLI 均不暴露外部控制端口；如需让外部智能体实时唤醒并连续排队到某条运行中的会话，**目标会话需先用后台 Shell（\`run_in_background\`）挂起监听**：
   - ZCode：\`${watchCmd} --session <ZCODE_SESSION_ID>\`
   - Claude Code：\`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
@@ -362,7 +368,13 @@ ${MESH_MANAGED_MARKER}
    - Cross-engine handoff recall (when a prompt starts with \`↪ @handoff/<shortId>\`, immediately load paired prior turns, \`cwd\`, and Git status): \`${cmd} handoff <@handoff/shortId>\`
    - Policy-Acked capability: reading \`POLICY.md\` and confirming \`POLICY_ACK\` unlocks full enabled local capabilities by default (readonly sandbox is opt-in only).${enabled.agents ? `\n\n- Remote Workbench live links: \`agent_dispatch\` / \`agent_result\` return a key-free \`sessionUrl\`, or combine \`localmcp_info\` / \`list\` top-level \`sessionUrlTemplate\` with \`{ engine, sessionId }\` to share a direct preview link.` : ""}
 
-## ZCode / Claude Code Live Session Wakeup (\`zcode_inbox\` / \`claude_inbox\`)
+${enabled.gui ? `## Desktop CUA Field Guide (\`desktop_inspect\` / \`desktop_act\`)
+- **Inspect, act, then verify**: Fetch \`pid\`, \`window_id\`, and fresh \`element_token\` via \`desktop_inspect\` (\`list_windows\` -> \`window_state\`) first; on large windows (Chrome / Electron / WeChat), prefer \`since:"latest"\`, \`query\`, or \`max_depth\` for follow-up reads.
+- **\`effect:"unverifiable"\` does not prove success (never spin blindly)**: \`desktop_act\` defaults to non-stealing \`delivery_mode:"background"\`. Whenever an action returns \`effect:"unverifiable"\`, re-read \`window_state\` to confirm the UI actually changed; in batch loops, validate on 1 item first and assert progress on every iteration so stalls stop immediately.
+- **Escalate popup menus & Qt/custom surfaces to foreground**: Chromium/Electron context menus and toolbar dropdowns (\`Menu\` / \`MenuItem\`), as well as some Qt/custom scroll views, silently drop background synthetic clicks/keys (or return \`background_unavailable\`). When \`_localmcpCompat.popupMenuActive\` appears or a background click has no effect, retry with \`focusFirst:true\` and \`delivery_mode:"foreground"\` (restore minimized windows with \`bring_to_front\` first) and verify the state change.
+- **Guard batch actions**: Filter batch targets strictly by \`role\`, exact \`label\`, and bounding \`frame\` before clicking or deleting so adjacent controls or bookmarks are never hit.
+
+` : ""}## ZCode / Claude Code Live Session Wakeup (\`zcode_inbox\` / \`claude_inbox\`)
 - Neither ZCode Desktop nor Claude Code CLI exposes an external local control port. To allow external agents to wake and queue messages into an active session, **the target session must first arm the watcher with background Shell (\`run_in_background\`)**:
   - ZCode: \`${watchCmd} --session <ZCODE_SESSION_ID>\`
   - Claude Code: \`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
@@ -429,7 +441,13 @@ ${MESH_MANAGED_MARKER}
    - 通知送信：\`${cmd} notify <TO_AGENT> "<メッセージ>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<タイトル>"] [--task-id <id>]\`
    - 受信箱確認：\`${cmd} inbox <AGENT_ID> [--all]\`${enabled.agents ? `\n\n- リモートワークベンチ直通リンク：\`agent_dispatch\` / \`agent_result\` がキー不要の \`sessionUrl\` を返却します。任意セッションは \`localmcp_info\` / \`list\` の \`sessionUrlTemplate\` と \`{ engine, sessionId }\` から組み立ててユーザーへ共有できます。` : ""}
 
-## ZCode / Claude Code ライブセッション起動（\`zcode_inbox\` / \`claude_inbox\`）
+${enabled.gui ? `## デスクトップ CUA 操作ガイド（\`desktop_inspect\` / \`desktop_act\`）
+- **先に状態取得・操作後に必ず検証**：まず \`desktop_inspect\`（\`list_windows\` -> \`window_state\`）で \`pid\`・\`window_id\`・最新の \`element_token\` を取得し、大規模ウィンドウ（Chrome / Electron / WeChat 等）の追読は \`since:"latest"\`・\`query\`・\`max_depth\` を優先します。
+- **\`effect:"unverifiable"\` は成功確定ではない（空回りループ厳禁）**：\`desktop_act\` の既定 \`delivery_mode:"background"\` で \`effect:"unverifiable"\` が返った場合は必ず \`window_state\` を再取得して UI 変化を確認し、一括処理は 1 件目で成功確認＋毎回の進捗アサートを行い、無変化時は即中断します。
+- **ポップアップメニュー／Qt・独自描画はフォアグラウンド入力へ切替**：Chromium / Electron の右クリックメニューやツールバーのドロップダウン（\`Menu\` / \`MenuItem\`）、一部 Qt / 独自スクロール領域はバックグラウンド合成クリックやキー入力を無視（または \`background_unavailable\`）します。\`_localmcpCompat.popupMenuActive\` が出た場合や無反応時は \`focusFirst:true\` と \`delivery_mode:"foreground"\` で再実行し（最小化時は先に \`bring_to_front\`）、変化を再確認してください。
+- **一括誤操作の防止**：一括操作前に \`role\`・厳密な \`label\`・座標領域 \`frame\` で対象を絞り込み、隣接ボタンやブックマークへの誤クリックを防ぎます。
+
+` : ""}## ZCode / Claude Code ライブセッション起動（\`zcode_inbox\` / \`claude_inbox\`）
 - ZCode デスクトップおよび Claude Code CLI は外部制御ポートを公開していません。稼働中のセッションを外部からリアルタイム起動・キュー投入するには、**対象セッション内でバックグラウンド Shell（\`run_in_background\`）を使って監視プロセスを待機させてください**：
   - ZCode：\`${watchCmd} --session <ZCODE_SESSION_ID>\`
   - Claude Code：\`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`

@@ -28,6 +28,9 @@ const SHELL_OVERLAY_APP_RE =
 const GEMINI_DESKTOP_APP_RE = /^(?:google\s+)?gemini(?:\.exe|\.app)?$/i;
 const GEMINI_DESKTOP_CUA_HINT =
   "Google Gemini desktop app exposes no CLI/CDP prompt API; use CUA by passing query:'edit|问问|提示|发送|停止' (or full_output:true to read latest replies on >400-node chats) in window_state, calling set_value (delivery_mode:'background'; LocalMCP auto-restores prior foreground focus) on Edit ('为 Gemini 输入提示' / '问问 Gemini' / 'Ask Gemini'), re-reading window_state to get the newly rendered Button ('发送' / '发送消息' / 'Send message') token, and calling click (delivery_mode:'background') — or call agent_dispatch/agent_notify with engine:'gemini'.";
+const CHROMIUM_POPUP_MENU_HINT =
+  "Chromium/Electron popup Menu/MenuItem often drops background synthetic clicks; click menu items with focusFirst:true and delivery_mode:'foreground', and verify UI state changed before looping.";
+const POPUP_MENU_TREE_LINE_RE = /^\s*-\s*(?:\[\d+\]\s+)?(?:Menu|MenuItem)(?:\s|$)/m;
 const QT_TREE_MARKER_RE =
   /qt_scrollarea|qt_splithandle|qwidget|qmainwindow|qscrollarea|qt[56]qwindow|mmuirendersubwindow/i;
 const CHROMIUM_TREE_MARKER_RE = /chrome_widgetwin|chrome_renderwidgethost/i;
@@ -104,6 +107,7 @@ function isUninitializedChromiumShellSnapshot(snapshot = {}, profile = {}, toolA
 export function detectWindowProfile(snapshot = {}) {
   const appName = String(snapshot.app_name || snapshot.app || "").trim();
   const treeText = String(snapshot.tree_markdown || "");
+  const diffText = String(snapshot.tree_diff || "");
   const elementList = Array.isArray(snapshot.elements) ? snapshot.elements : [];
   const elementBlob =
     elementList.length > 0
@@ -124,6 +128,22 @@ export function detectWindowProfile(snapshot = {}) {
       totalCount >= 120 ||
       LARGE_WINDOW_APP_RE.test(appName)
   );
+  const openMenuTokens = new Set();
+  let hasMenuElement = false;
+  for (const item of elementList) {
+    const role = String(item?.role || "");
+    if (/^MenuItem$/i.test(role)) {
+      hasMenuElement = true;
+      if (item?.element_token) openMenuTokens.add(String(item.element_token));
+    } else if (/^Menu$/i.test(role)) {
+      hasMenuElement = true;
+    }
+  }
+  const hasFullTreeData = !diffText && (elementList.length > 0 || treeText.length > 0);
+  const hasOpenMenu =
+    hasMenuElement ||
+    POPUP_MENU_TREE_LINE_RE.test(treeText) ||
+    (/^\+\s*(?:\[\d+\]\s+)?(?:Menu|MenuItem)(?:\s|$)/m.test(diffText));
   let framework = "native";
   if (isQtTree || isQtApp) framework = "qt_or_custom";
   else if (isChromiumTree || LARGE_WINDOW_APP_RE.test(appName)) framework = "chromium_or_electron";
@@ -133,6 +153,9 @@ export function detectWindowProfile(snapshot = {}) {
     qtOrCustomScroll,
     largeWindow,
     totalElementCount: totalCount,
+    hasFullTreeData,
+    hasOpenMenu,
+    openMenuTokens,
   };
 }
 
@@ -145,6 +168,10 @@ function rememberWindowProfile(pid, windowId, profile) {
   const key = windowCacheKey(pid, windowId);
   if (!key || !profile) return;
   const prev = windowProfileCache.get(key) || {};
+  const hasFullTreeData = Boolean(profile.hasFullTreeData);
+  const mergedOpenMenuTokens = hasFullTreeData
+    ? new Set(profile.openMenuTokens || [])
+    : new Set([...(prev.openMenuTokens || []), ...(profile.openMenuTokens || [])]);
   const merged = {
     appName: profile.appName || prev.appName || "",
     framework:
@@ -154,6 +181,8 @@ function rememberWindowProfile(pid, windowId, profile) {
     qtOrCustomScroll: Boolean(prev.qtOrCustomScroll || profile.qtOrCustomScroll),
     largeWindow: Boolean(prev.largeWindow || profile.largeWindow),
     totalElementCount: Math.max(Number(prev.totalElementCount || 0), Number(profile.totalElementCount || 0)),
+    hasOpenMenu: hasFullTreeData ? Boolean(profile.hasOpenMenu) : Boolean(prev.hasOpenMenu || profile.hasOpenMenu),
+    openMenuTokens: mergedOpenMenuTokens,
   };
   if (windowProfileCache.has(key)) windowProfileCache.delete(key);
   windowProfileCache.set(key, merged);
@@ -714,12 +743,19 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
           const profile = detectWindowProfile(parsed);
           const geminiDesktop = isGeminiDesktopWindow(parsed);
           rememberWindowProfile(parsed.pid ?? toolArgs.pid, parsed.window_id ?? toolArgs.window_id, profile);
-          if (profile.qtOrCustomScroll || profile.largeWindow || geminiDesktop || chromiumAxAwakened) {
+          const chromiumPopupMenu = profile.framework === "chromium_or_electron" && profile.hasOpenMenu;
+          if (profile.qtOrCustomScroll || profile.largeWindow || geminiDesktop || chromiumAxAwakened || chromiumPopupMenu) {
             const compat = {
               framework: profile.framework,
               qtOrCustomScroll: profile.qtOrCustomScroll,
               largeWindow: profile.largeWindow,
               ...(chromiumAxAwakened ? { chromiumAxAwakened: true } : {}),
+              ...(chromiumPopupMenu
+                ? {
+                    popupMenuActive: true,
+                    popupMenuHint: CHROMIUM_POPUP_MENU_HINT,
+                  }
+                : {}),
               ...(profile.qtOrCustomScroll
                 ? {
                     scrollHint:
@@ -830,6 +866,24 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
               qtOrCustomScroll: true,
               suggestion:
                 "Background input on this Qt/custom window was unverifiable; retry with focusFirst:true and delivery_mode:'foreground'.",
+            });
+          }
+        } else if ((toolName === "click" || toolName === "double_click") && !rawArgs.delivery_mode) {
+          const profile = getRememberedWindowProfile(rawArgs.pid, rawArgs.window_id);
+          const parsed = parseRawResultPayload(raw);
+          const isBackgroundUnverifiable =
+            parsed?.effect === "unverifiable" &&
+            (parsed?.delivery?.mode === "background" || parsed?.route === "synthetic_events");
+          const targetingMenu = Boolean(
+            profile?.hasOpenMenu ||
+              (rawArgs.element_token && profile?.openMenuTokens?.has(String(rawArgs.element_token)))
+          );
+          if (profile?.framework === "chromium_or_electron" && isBackgroundUnverifiable && targetingMenu) {
+            attachCompatHint(forwarded, {
+              framework: profile.framework,
+              popupMenuActive: true,
+              suggestion:
+                "Background click on a Chromium/Electron popup menu (Menu/MenuItem) was unverifiable and is often ignored; verify whether the UI actually changed, and if unchanged retry with focusFirst:true and delivery_mode:'foreground'.",
             });
           }
         }
