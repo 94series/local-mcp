@@ -1,4 +1,5 @@
 import { isPidAlive } from "../../agents/process-utils.js";
+import { hydrateTimelineCollabNodes } from "../collab-nodes.js";
 import { annotateSessionsWithProjects } from "../session-index.js";
 import { stripTimelineStepPayloads } from "../step-details.js";
 import {
@@ -335,11 +336,15 @@ export function createDetailLoader({
         effectiveBefore = tailBaseOffset + resolvedLocal;
       }
       const page = uiDb.getSessionTurnsPage(cleanId, { before: effectiveBefore, limit });
+      const hydratedTimeline = hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
+        currentSessionId: cleanId,
+      });
       return {
         unchanged: false,
         session: {
           ...stripInternalSession(merged),
           ...page,
+          timeline: hydratedTimeline,
           hasMore: Boolean(page.hasOlder),
           version: curVer,
         },
@@ -568,11 +573,15 @@ export function createDetailLoader({
         before: resolvedBefore,
         limit,
       });
+      const hydratedTimeline = hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
+        currentSessionId: cleanId,
+      });
       return {
         unchanged: false,
         session: {
           ...stripInternalSession(merged),
           ...page,
+          timeline: hydratedTimeline,
           hasMore: Boolean(page.hasOlder),
           version: curVer,
         },
@@ -590,11 +599,15 @@ export function createDetailLoader({
       before: resolvedBefore,
       limit,
     });
+    const hydratedTimeline = hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
+      currentSessionId: cleanId,
+    });
     return {
       unchanged: false,
       session: {
         ...stripInternalSession(merged),
         ...page,
+        timeline: hydratedTimeline,
         hasMore: Boolean(page.hasOlder),
         version: curVer,
       },

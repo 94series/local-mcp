@@ -824,12 +824,29 @@ function normalizeEnginePrefix(raw) {
   return e === "ag" ? "antigravity" : e;
 }
 
+const UUID_REF_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function inferEngineFromRef(ref) {
   const s = String(ref || "").trim();
   const idx = s.indexOf(":");
   if (idx <= 0) return "";
   const prefix = s.slice(0, idx).toLowerCase();
   return KNOWN_COLLAB_ENGINES.has(prefix) ? normalizeEnginePrefix(prefix) : "";
+}
+
+function extractSessionIdAndEngineFromRef(ref) {
+  const s = String(ref || "").trim();
+  if (!s) return { engine: "", sessionId: "" };
+  const eng = inferEngineFromRef(s);
+  if (eng) {
+    const idx = s.indexOf(":");
+    const sid = s.slice(idx + 1).trim();
+    return { engine: eng, sessionId: sid };
+  }
+  if (UUID_REF_RE.test(s)) {
+    return { engine: "", sessionId: s };
+  }
+  return { engine: "", sessionId: "" };
 }
 
 function isShellToolKey(c) {
@@ -1270,6 +1287,16 @@ function extractCollabToolMeta(shortName, obj, rawText) {
     }
   }
 
+  const parsedTarget = extractSessionIdAndEngineFromRef(targetRef);
+  const rawExplicitSid = String(
+    obj?.targetSessionId || obj?.target_session_id || obj?.sessionId || obj?.session_id || ""
+  ).trim();
+  const parsedExplicitSid = extractSessionIdAndEngineFromRef(rawExplicitSid);
+  const sessionId = parsedExplicitSid.sessionId || rawExplicitSid || parsedTarget.sessionId || "";
+  if (!engine && (parsedExplicitSid.engine || parsedTarget.engine)) {
+    engine = parsedExplicitSid.engine || parsedTarget.engine;
+  }
+
   const isSubagentDispatch =
     key === "invokesubagent" || key === "spawnagent" || key === "subagent" || key === "subagentfork";
   const direction = actionKind === "inbox" ? "inbound" : "outbound";
@@ -1279,7 +1306,7 @@ function extractCollabToolMeta(shortName, obj, rawText) {
     targetRef,
     fromRef,
     taskId,
-    sessionId: "",
+    sessionId,
     engine,
     title: title.slice(0, 80),
     promptPreview: promptPreview.replace(/\s+/g, " ").slice(0, 140),
@@ -1312,6 +1339,7 @@ export function extractCollabHintsFromCall(toolName, rawArgs) {
     hints.push({
       targetRef,
       peerEngine: item.engine || "",
+      ...(item.title ? { title: item.title } : {}),
       ...(item.isSubagentDispatch ? { isSubagent: true } : {}),
     });
   }
@@ -1362,6 +1390,11 @@ function mergeCollabFromOutput(collab, rawObj, outputText) {
   if (!next.engine && taskObj.engine) next.engine = String(taskObj.engine).trim().toLowerCase();
   if (!next.targetRef && (taskObj.targetAgent || parsed.toAgent)) {
     next.targetRef = String(taskObj.targetAgent || parsed.toAgent).trim();
+  }
+  if ((!next.sessionId || !next.engine) && next.targetRef) {
+    const refMeta = extractSessionIdAndEngineFromRef(next.targetRef);
+    if (!next.sessionId && refMeta.sessionId) next.sessionId = refMeta.sessionId;
+    if (!next.engine && refMeta.engine) next.engine = refMeta.engine;
   }
   if (!next.title && taskObj.title && !String(taskObj.title).startsWith("Task ")) {
     next.title = String(taskObj.title).trim().slice(0, 80);

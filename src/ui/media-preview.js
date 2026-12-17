@@ -884,10 +884,16 @@ const BLOCKED_ATTACHMENT_BASENAMES = new Set([
 export async function resolveWorkspaceOrSessionMediaPath(
   config,
   rawPath,
-  { cwd = "", homeDir = os.homedir() } = {}
+  { cwd = "", homeDir = os.homedir(), extraTrustedAttachmentDirs = [] } = {}
 ) {
-  const raw = String(rawPath || "").trim();
+  let raw = String(rawPath || "").trim();
   if (!raw) throw new Error("Missing path");
+  if (/^file:\/\//i.test(raw)) {
+    raw = raw.replace(/^file:\/\//i, "");
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {}
+  }
   const normalizedRawPath =
     process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(raw) ? raw.slice(1) : raw;
   let targetInput = normalizedRawPath;
@@ -946,6 +952,7 @@ export async function resolveWorkspaceOrSessionMediaPath(
       path.join(realHome, ".codex", "attachments"),
       path.join(realHome, ".codex", "uploads"),
       path.join(realHome, ".codex", "images"),
+      ...(Array.isArray(extraTrustedAttachmentDirs) ? extraTrustedAttachmentDirs.filter(Boolean) : []),
     ];
     for (const dir of trustedAttachmentDirs) {
       const realTrusted = await realpath(dir).catch(() => "");
@@ -961,7 +968,7 @@ export async function handleWorkspaceMediaRequest(
   req,
   res,
   url,
-  { config, cache, securityHeaders, sendJson }
+  { config, cache, securityHeaders, sendJson, homeDir = os.homedir(), extraTrustedAttachmentDirs = [] }
 ) {
   try {
     const rawPath = String(url.searchParams.get("path") || "").trim();
@@ -970,7 +977,11 @@ export async function handleWorkspaceMediaRequest(
       sendJson(res, 400, { ok: false, error: "Missing path" }, securityHeaders);
       return true;
     }
-    const realPath = await resolveWorkspaceOrSessionMediaPath(config, rawPath, { cwd: rawCwd });
+    const realPath = await resolveWorkspaceOrSessionMediaPath(config, rawPath, {
+      cwd: rawCwd,
+      homeDir,
+      extraTrustedAttachmentDirs,
+    });
     return serveResolvedMediaFile(req, res, url, {
       realPath,
       displayName: path.basename(realPath),

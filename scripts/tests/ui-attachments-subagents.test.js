@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { getUiCopy } from "../../src/ui/copy.js";
 import { resolveWorkspaceOrSessionMediaPath } from "../../src/ui/media-preview.js";
-import { buildSessionCollaborationContext, mergeCollabStepsInTurn } from "../../src/ui/collab-nodes.js";
+import { buildSessionCollaborationContext, hydrateTimelineCollabNodes, mergeCollabStepsInTurn } from "../../src/ui/collab-nodes.js";
 import { createSessionController } from "../../src/ui/sessions.js";
 import { parseAntigravityEntries } from "../../src/ui/sessions/antigravity.js";
 import {
@@ -19,6 +19,10 @@ import {
   foldTimelineItems,
   mergeNormalizedAttachments,
   normalizeUserAttachment,
+  stripInjectedXml,
+  stripRoomTaskEnvelope,
+  summarizeTitle,
+  toPreviewText,
 } from "../../src/ui/sessions/io-cache.js";
 import { normalizeToolStep } from "../../src/ui/tool-normalizer.js";
 
@@ -518,4 +522,237 @@ test("Antigravity @[Quote] in ADDITIONAL_METADATA is extracted cleanly without l
   assert.equal(userTurn.quotes?.length, 1);
   assert.equal(userTurn.quotes[0].text, "输入框当前只有 3 行高度，\n粘贴长提示词时看不到完整内容。");
   assert.ok(!String(parsed.title || "").includes("@[Quote]"), "bare @[Quote] must not leak into session title");
+});
+
+test("stripRoomTaskEnvelope and stripInjectedXml hide raw room protocol envelopes while preserving attachments and ordinary messages", () => {
+  const productionEnvelope = [
+    "[Room room_15c9457c6ce7 (测试1) | Anchor room://room_15c9457c6ce7/msg/1 | Master @antigravity | From @User | You @antigravity]",
+    "[ROOM ANNOUNCEMENT]",
+    "群公告第一行",
+    "",
+    "群公告第二段（含空行）",
+    "[ORCHESTRATOR_ONLY=true] Act strictly as room orchestrator: decompose tasks.",
+    "[POLICY.md]",
+    "# 安全规范",
+    "",
+    "- 禁止泄露密钥",
+    "[POLICY_ACKED // FULL CAPABILITY] Policy verified; full enabled local capabilities are unlocked unless restrictedSandbox is enabled.",
+    "[Room Reply & Tools] Keep room replies concise and human-readable. Your final response is automatically posted to this room; reply directly without calling room_post. Only call agent_notify(action=\"room_post\", room_id=\"room_15c9457c6ce7\", message=\"...\") when needed. Call ask_user asynchronously.",
+    "",
+    "[ATTACHED FILES]",
+    "Inspect or read the following attached files/images using read_file at their exact paths:",
+    "- Screenshot_20261217_232921.webp (image/webp, 89.1 KB) [.local-mcp-uploads/att_1e8255e43ae0e6f3-Screenshot_20261217_232921.webp]",
+    "  C:\\Users\\quietphoenix\\Documents\\GitHub\\local-mcp\\.local-mcp-uploads\\att_1e8255e43ae0e6f3-Screenshot_20261217_232921.webp",
+    "",
+    "请帮我排查这几张手机端截图里的布局问题",
+  ].join("\n");
+
+  const extracted = extractAttachmentsFromTextMetadata(productionEnvelope);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].kind, "image");
+  assert.equal(extracted[0].name, "Screenshot_20261217_232921.webp");
+  assert.equal(extracted[0].mimeType, "image/webp");
+  assert.equal(
+    extracted[0].path,
+    "C:\\Users\\quietphoenix\\Documents\\GitHub\\local-mcp\\.local-mcp-uploads\\att_1e8255e43ae0e6f3-Screenshot_20261217_232921.webp"
+  );
+  assert.equal(extracted[0].url, "/api/ui/attachments/file?id=att_1e8255e43ae0e6f3");
+
+  assert.equal(stripInjectedXml(productionEnvelope), "请帮我排查这几张手机端截图里的布局问题");
+  assert.equal(summarizeTitle(productionEnvelope), "请帮我排查这几张手机端截图里的布局问题");
+  assert.equal(toPreviewText(productionEnvelope), "请帮我排查这几张手机端截图里的布局问题");
+
+  // Task-wrapped room envelope with attachment-only body must not leak [Task ...] or [Room ...]
+  const taskWrappedImageOnly = [
+    "[Task tsk_abc123 | from: room:room_15c9457c6ce7:User]",
+    "[Room room_15c9457c6ce7 (测试1) | Anchor room://room_15c9457c6ce7/msg/2 | Master @antigravity | From @User | You @antigravity]",
+    "[POLICY_ACKED // FULL CAPABILITY] Policy verified.",
+    "[Room Reply & Tools] Your final response is automatically posted to this room.",
+    "",
+    "[ATTACHED FILES]",
+    "Inspect or read the following attached files/images using read_file at their exact paths:",
+    "- Screenshot_20261217_232921.webp (image/webp, 89.1 KB) [.local-mcp-uploads/att_1e8255e43ae0e6f3-Screenshot_20261217_232921.webp]",
+    "  C:\\Users\\quietphoenix\\Documents\\GitHub\\local-mcp\\.local-mcp-uploads\\att_1e8255e43ae0e6f3-Screenshot_20261217_232921.webp",
+  ].join("\n");
+
+  assert.equal(extractAttachmentsFromTextMetadata(taskWrappedImageOnly).length, 1);
+  assert.equal(stripInjectedXml(taskWrappedImageOnly), "");
+
+  // Folded Antigravity transcript with task-wrapped room envelope shows clean human text + attachment
+  const taskWrappedWithText = `${taskWrappedImageOnly}\n\n看下顶部导航`;
+  const agLines = [
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: taskWrappedWithText,
+    }),
+    JSON.stringify({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "已检查导航栏。",
+    }),
+  ];
+  const agParsed = parseAntigravityEntries((onLine) => agLines.forEach(onLine), {
+    id: "44444444-4444-4444-8444-444444444444",
+    logFile: "/fake/room-member-transcript.jsonl",
+    mtimeMs: Date.now() - 120_000,
+    size: 512,
+    needFull: true,
+  });
+  const agUserTurn = agParsed.timeline.find((x) => x.kind === "user");
+  assert.ok(agUserTurn);
+  assert.equal(agUserTurn.text, "看下顶部导航");
+  assert.equal(agUserTurn.attachments?.length, 1);
+  assert.equal(agUserTurn.attachments[0].url, "/api/ui/attachments/file?id=att_1e8255e43ae0e6f3");
+  assert.equal(agParsed.title, "看下顶部导航");
+
+  // Ordinary messages mentioning [Room ...] must remain completely untouched
+  const ordinary1 = "[Room 101] Meeting starts at 3pm";
+  const ordinary2 = "请解释为什么日志里出现 [Room room_15c9457c6ce7 (测试1) | Anchor room://room_15c9457c6ce7/msg/1]";
+  assert.equal(stripRoomTaskEnvelope(ordinary1), ordinary1);
+  assert.equal(stripInjectedXml(ordinary1), ordinary1);
+  assert.equal(stripRoomTaskEnvelope(ordinary2), ordinary2);
+  assert.equal(stripInjectedXml(ordinary2), ordinary2);
+});
+
+test("send_message(Recipient=<uuid>) produces navigable subagent card with inferred engine and inherited Role/session title", () => {
+  const parentUuid = "367f52dd-28fe-4d2b-b1e4-02ed45f4fdf3";
+  const childUuid = "5e0a57c4-7e93-42e3-baf8-3dd34f5fdb65";
+  const parentId = `antigravity:${parentUuid}`;
+  const childId = `antigravity:${childUuid}`;
+
+  // 1. Standalone send_message with collabCtx=null (background indexer / newly spawned subagent)
+  const sendStep = normalizeToolStep(
+    {
+      id: "tc_send_1",
+      name: "send_message",
+      arguments: {
+        Recipient: childUuid,
+        Message: "请一并修复子代理协作卡片跳转问题",
+      },
+      time: "2026-12-17T15:54:12Z",
+    },
+    ""
+  );
+  assert.equal(sendStep.collab?.sessionId, childUuid);
+  const mergedWithoutCtx = mergeCollabStepsInTurn([sendStep], null, { currentSessionId: parentId });
+  assert.equal(mergedWithoutCtx.length, 1);
+  assert.equal(mergedWithoutCtx[0].stepKind, "collab");
+  assert.equal(mergedWithoutCtx[0].collab.canNavigate, true);
+  assert.equal(mergedWithoutCtx[0].collab.peerId, childId);
+  assert.equal(mergedWithoutCtx[0].collab.peerEngine, "antigravity");
+  assert.equal(mergedWithoutCtx[0].collab.peerSessionId, childUuid);
+  assert.notEqual(mergedWithoutCtx[0].collab.peerTitle, "agent");
+  assert.equal(mergedWithoutCtx[0].collab.peerTitle, `antigravity:${childUuid.slice(0, 8)}`);
+
+  // 2. Full Antigravity parent transcript: Turn 1 invoke_subagent(Role) + Turn 2 send_message(Recipient=uuid)
+  const parentLines = [
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: "分配前端任务",
+    }),
+    JSON.stringify({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "正在派发前端子代理。",
+      tool_calls: [
+        {
+          id: "tc_spawn_fe",
+          name: "invoke_subagent",
+          args: { TypeName: "self", Role: "Frontend UX Engineer", Prompt: "Fix mobile layout" },
+          status: "DONE",
+        },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: "TOOL_RESPONSE",
+      source: "TOOL",
+      tool_call_id: "tc_spawn_fe",
+      name: "invoke_subagent",
+      content: JSON.stringify({ conversationId: childUuid, status: "running" }),
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: "补充一个协作卡片 bug",
+    }),
+    JSON.stringify({
+      step_index: 4,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "已补充通知前端子代理。",
+      tool_calls: [
+        {
+          id: "tc_send_fe",
+          name: "send_message",
+          args: { Recipient: childUuid, Message: "补充修复详情页" },
+          status: "DONE",
+        },
+      ],
+    }),
+  ];
+
+  // Parse WITHOUT collabCtx (simulates background turn-indexer-worker)
+  const parsedParent = parseAntigravityEntries((onLine) => parentLines.forEach(onLine), {
+    id: parentUuid,
+    logFile: "/fake/parent-transcript.jsonl",
+    mtimeMs: Date.now() - 5000,
+    size: 1024,
+    needFull: true,
+  });
+  const hintEntry = parsedParent.outboundCollabHints?.find((h) => h.targetRef === childId);
+  assert.ok(hintEntry, "outboundCollabHints must record spawned subagent");
+  assert.equal(hintEntry.title, "Frontend UX Engineer");
+
+  // Re-hydrate cached timeline when child session is NOT yet in sessions list (inherits Role from Turn 1 / hintTitleByRef)
+  const ctxHintOnly = buildSessionCollaborationContext({
+    sessions: [parsedParent],
+    tasks: [],
+    registered: [],
+  });
+  const hydratedFromRole = hydrateTimelineCollabNodes(parsedParent.timeline, ctxHintOnly, {
+    currentSessionId: parentId,
+  });
+  const groupsFromRole = hydratedFromRole.filter((x) => x.kind === "process_group");
+  assert.equal(groupsFromRole.length, 2);
+  const sendCollabFromRole = groupsFromRole[1].steps.find((s) => s.stepKind === "collab");
+  assert.ok(sendCollabFromRole);
+  assert.equal(sendCollabFromRole.collab.canNavigate, true);
+  assert.equal(sendCollabFromRole.collab.peerId, childId);
+  assert.equal(sendCollabFromRole.collab.peerTitle, "Frontend UX Engineer");
+
+  // Re-hydrate when live subagent session IS indexed in collabCtx (uses live subagent title)
+  const ctxWithChild = buildSessionCollaborationContext({
+    sessions: [
+      parsedParent,
+      {
+        id: childId,
+        sessionId: childUuid,
+        engine: "antigravity",
+        title: "移动端群聊与布局重构",
+        status: "running",
+        isSubagent: true,
+        parentSessionId: parentId,
+      },
+    ],
+    tasks: [],
+    registered: [],
+  });
+  const hydratedWithChild = hydrateTimelineCollabNodes(parsedParent.timeline, ctxWithChild, {
+    currentSessionId: parentId,
+  });
+  const sendCollabLive = hydratedWithChild.filter((x) => x.kind === "process_group")[1].steps.find((s) => s.stepKind === "collab");
+  assert.equal(sendCollabLive.collab.canNavigate, true);
+  assert.equal(sendCollabLive.collab.peerId, childId);
+  assert.equal(sendCollabLive.collab.peerTitle, "移动端群聊与布局重构");
 });
