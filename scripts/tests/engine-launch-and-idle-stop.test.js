@@ -582,8 +582,10 @@ with sync_playwright() as p:
     page.click('[data-action="stop-engine"][data-engine="cursor"]')
     page.wait_for_selector('[data-action="launch-engine"][data-engine="cursor"]', timeout=6000)
 
-    # 4. Switch to Me tab and set Idle Auto-Stop to 30m -> verify persisted via API
+    # 4. Switch to Me tab -> Collab & Runtime (policy) subview and set Auto-Exit Idle Engine to 30m -> verify persisted via API
     page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="policy"]', timeout=5000)
+    page.click('[data-action="me-open-subview"][data-me-subview="policy"]')
     page.wait_for_selector('[data-action="set-agent-idle-stop"][data-minutes="30"]', timeout=5000)
     page.click('[data-action="set-agent-idle-stop"][data-minutes="30"]')
     page.wait_for_selector('[data-action="set-agent-idle-stop"][data-minutes="30"].is-active', timeout=5000)

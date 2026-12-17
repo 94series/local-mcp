@@ -295,10 +295,20 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
       : "";
   const dur = formatDurationMs(step.durationMs);
 
-  const jumpBtn =
-    c.canNavigate && c.peerId
-      ? `<button type="button" class="collab-jump-btn" data-action="jump-session" data-session-id="${esc(c.peerId)}" title="${esc(cCopy.openSession || "Open session")}"><span>${esc(cCopy.openSession || "Open")}</span><span aria-hidden="true">↗</span></button>`
+  const fallbackPeerId =
+    !c.peerId && c.peerEngine && c.peerSessionId
+      ? `${String(c.peerEngine).trim()}:${String(c.peerSessionId).trim()}`
       : "";
+  const targetSessionId = String(c.peerId || fallbackPeerId || "").trim();
+  const canNavigate = Boolean(
+    c.canNavigate !== false &&
+      targetSessionId &&
+      targetSessionId !== String(detailId || "")
+  );
+
+  const jumpBtn = canNavigate
+    ? `<button type="button" class="collab-jump-btn" data-action="jump-session" data-session-id="${esc(targetSessionId)}" title="${esc(cCopy.openSession || "Open session")}" aria-label="${esc(cCopy.openSession || "Open session")}"><span class="collab-jump-label">${esc(cCopy.openSession || "Open")}</span><span class="collab-jump-arrow" aria-hidden="true">${ICONS.arrowUpRight || ICONS.chevronRight || ""}</span></button>`
+    : "";
 
   const needsFetch = Boolean(hasDetail && !detailEntry?.data && !hasInlineEvents);
   const detailsHtml = open
@@ -313,14 +323,16 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
       })
     : "";
 
+  const mainAttrs = canNavigate
+    ? `class="collab-node-main is-navigable" data-action="jump-session" data-session-id="${esc(targetSessionId)}" title="${esc(cCopy.openSession || "Open session")}"`
+    : hasDetail
+    ? `class="collab-node-main is-expandable" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}"`
+    : `class="collab-node-main" disabled`;
+
   return `
     <div class="collab-node-wrap${open ? " is-open" : ""}${statusKey === "running" ? " is-running" : ""}${statusKey === "error" ? " is-error" : ""}" data-step-key="${esc(stepKey)}">
       <div class="collab-node-row">
-        <button
-          type="button"
-          class="collab-node-main${hasDetail ? " is-expandable" : ""}"
-          ${hasDetail ? `data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}"` : "disabled"}
-        >
+        <button type="button" ${mainAttrs}>
           <span class="tool-icon">${ICONS.agent}</span>
           <span class="collab-dir-label">${esc(dirLabel)}</span>
           <span class="collab-peer-title">${esc(c.peerTitle || step.target || step.summary || "Agent")}</span>
@@ -334,7 +346,7 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
           ${jumpBtn}
           ${
             hasDetail
-              ? `<button type="button" class="tool-expand-btn" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}" aria-label="${esc(open ? sessCopy.collapseSteps : sessCopy.expandSteps)}"><span class="chevron-glyph">${ICONS.chevronRight}</span></button>`
+              ? `<button type="button" class="tool-expand-btn" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}" title="${esc(open ? sessCopy.collapseSteps : sessCopy.expandSteps)}" aria-label="${esc(open ? sessCopy.collapseSteps : sessCopy.expandSteps)}"><span class="chevron-glyph">${ICONS.chevronRight}</span></button>`
               : ""
           }
         </div>

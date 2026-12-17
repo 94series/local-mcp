@@ -326,6 +326,11 @@ function rowToMember(row) {
 
 function rowToMessage(row) {
   if (!row) return null;
+  const meta = safeJsonParse(row.meta_json, {});
+  const attachments = Array.isArray(meta?.attachments) ? meta.attachments : [];
+  const skills = Array.isArray(meta?.skills) ? meta.skills : [];
+  const capabilities = Array.isArray(meta?.capabilities) ? meta.capabilities : [];
+  const presets = Array.isArray(meta?.presets) ? meta.presets : [];
   return {
     roomId: row.room_id,
     seq: Number(row.seq),
@@ -343,12 +348,16 @@ function rowToMessage(row) {
     content: row.content || "",
     summary: row.summary || "",
     mentions: safeJsonParse(row.mentions_json, []),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(skills.length > 0 ? { skills } : {}),
+    ...(capabilities.length > 0 ? { capabilities } : {}),
+    ...(presets.length > 0 ? { presets } : {}),
     chainId: row.chain_id || "",
     chainStep: Number(row.chain_step) || 0,
     taskId: row.task_id || "",
     status: row.status || "ok",
     telemetry: safeJsonParse(row.telemetry_json, {}),
-    meta: safeJsonParse(row.meta_json, {}),
+    meta,
     createdAt: row.created_at,
   };
 }
@@ -920,7 +929,16 @@ export function createGroupMeshRepository(db) {
       insertedSeq = Number(stmtNextSeq.get(roomId)?.next_seq || 1);
       const anchorUri = buildRoomAnchorUri(roomId, insertedSeq);
       const content = String(input.content || "");
-      const summary = String(input.summary || content.replace(/\s+/g, " ").trim().slice(0, 140));
+      const metaAttachments = Array.isArray(input.meta?.attachments) ? input.meta.attachments : [];
+      const attachmentFallbackSummary = metaAttachments
+        .map((a) => String(a?.name || "").trim())
+        .filter(Boolean)
+        .join(", ");
+      const summary = String(
+        input.summary ||
+          content.replace(/\s+/g, " ").trim().slice(0, 140) ||
+          attachmentFallbackSummary.slice(0, 140)
+      );
 
       db.prepare(`
         INSERT INTO collab_room_messages (

@@ -968,9 +968,11 @@ with sync_playwright() as p:
                 assert "/bootstrap" in get_calls()["macUiHits"]
 
                 if label == "desktop":
-                    # Open right panel Files -> should load Mac repo file + HTML preview URL prefixed with /api/peers/mac_peer_2/ui/
+                    # Open right panel -> default blank launcher -> click Files -> loads Mac repo file + HTML preview URL prefixed with /api/peers/mac_peer_2/ui/
                     if page.locator(".right-pane .right-tabs").count() == 0:
                         page.click('[data-action="toggle-right-panel"]', timeout=5000)
+                    if page.locator('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]').count() > 0:
+                        page.click('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]', timeout=5000)
                     page.wait_for_function("() => document.body.innerText.includes('mac_only_file.ts')", timeout=10000)
                     assert "/workspace/files" in get_calls()["macUiHits"]
 

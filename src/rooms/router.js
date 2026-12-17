@@ -288,7 +288,7 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
       const messagesMatch = pathname.match(/^\/api\/ui\/rooms\/([^/]+)\/messages$/);
       if (messagesMatch && req.method === "POST") {
         const roomId = decodeURIComponent(messagesMatch[1]);
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 512 * 1024);
         const clientMsgId = String(body?.clientMsgId || "").trim().slice(0, 128);
         if (clientMsgId) {
           const tsNow = Date.now();

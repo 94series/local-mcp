@@ -1310,17 +1310,10 @@ with sync_playwright() as p:
     page.wait_for_selector(f'.room-list-item[data-room-id="{room_id}"]', timeout=5000)
     page.click(f'.room-list-item[data-room-id="{room_id}"]')
     page.wait_for_selector('.room-header-trigger', timeout=5000)
-    page.wait_for_selector('.room-kill-btn', timeout=5000)
-
-    # Verify 32x32 Kill-Switch geometry (wait for layout settle after async room detail patch)
-    page.wait_for_function("""() => {
-        const el = document.querySelector('.room-kill-btn');
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return r.width >= 30 && r.height >= 30;
-    }""", timeout=5000)
-    kill_box = page.locator('.room-kill-btn').bounding_box()
-    assert kill_box and abs(kill_box["width"] - 32) <= 1 and abs(kill_box["height"] - 32) <= 1, f"Kill btn size mismatch: {kill_box}"
+    # Minimalist WeChat/QQ-clean header: idle room MUST NOT display a permanent red stop button or noisy 0/10 chain counter
+    assert page.locator('.room-kill-btn').count() == 0, "Idle room header must not render a permanent stop button"
+    assert page.locator('.room-quick-chips').count() == 0, "Group composer must not render bulky room-quick-chips strip"
+    assert page.locator('.room-msg-agent .room-telemetry-strip').count() == 0, "Completed agent messages must not render nested telemetry strip"
 
     # Verify WeChat-inspired Group Info right pane: 4-col member grid, click-to-expand inspector, info rows, collapsible Group Admin <details>, and danger actions
     page.wait_for_selector('.room-member-grid', timeout=5000)
@@ -1343,14 +1336,16 @@ with sync_playwright() as p:
     page.wait_for_selector('.room-delete-btn', timeout=5000)
     page.wait_for_selector('.room-clear-btn', timeout=5000)
 
-    # Verify @ mention quick chip inserts into composer & send message
-    page.click('.room-quick-chip[data-mention="@coder"]')
+    # Verify @ mention button & smooth popover inserts @coder into composer without tearing down textarea
+    page.click('#room-composer-form [data-action="room-toggle-mention"]')
+    page.wait_for_selector('[data-combo-popover="room-mention"] [data-mention="@coder"]', timeout=5000)
+    page.click('[data-combo-popover="room-mention"] [data-mention="@coder"]')
     page.wait_for_timeout(80)
     draft_val = page.evaluate("() => document.querySelector('#room-composer-input')?.value || ''")
     assert "@coder" in draft_val, f"Expected @coder in composer, got {draft_val!r}"
 
-    # Verify single-line telemetry strip drilldown to native single-chat, 429 rescue + cross-engine handoff in-thread, then return to room
-    page.click('.room-telemetry-strip.is-clickable')
+    # Verify agent avatar drilldown to native single-chat, 429 rescue + cross-engine handoff in-thread, then return to room
+    page.click('.room-agent-avatar.is-clickable')
     page.wait_for_selector('[data-action="room-return-from-drilldown"]', timeout=8000)
 
     # Verify 429 quota rescue button appears on quota-exhausted turn & opens cross-engine switcher
@@ -2657,4 +2652,194 @@ test("Human owner membership, multi-device identity, Owner/Admin RBAC, announcem
     () => roomService.leaveRoom(created1.room.id, { actorMemberId: ownerMember.id }),
     /Group owner cannot leave/i
   );
+});
+
+test("Group chat POST /api/ui/rooms/:id/messages supports skills, capabilities, presets, attachment-only messages, clean content storage, and strips leaked POLICY_ACK tokens from agent replies", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-gm-att-skills-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  const homeDir = path.join(tmpRoot, "home");
+  const skillDir = path.join(homeDir, ".codex", "skills", "custom-room-audit");
+  mkdirSync(repoDir, { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(
+    path.join(skillDir, "SKILL.md"),
+    "---\nname: custom-room-audit\ndescription: Audit room artifacts cleanly.\n---\n# Room Audit\n",
+    "utf8"
+  );
+
+  const dispatches = [];
+  const config = createRuntimeConfig({
+    cwd: repoDir,
+    env: {
+      SECRET_KEY: "gm-att-secret-99",
+      LOCAL_CONTROL_ROOTS: repoDir,
+      ALLOW_AGENTS: "1",
+      PRIMARY_SKILL_DIR: path.join(homeDir, ".codex", "skills"),
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: path.join(tmpRoot, "hub"),
+    defaultCwd: repoDir,
+    getAllowedRoots: () => [repoDir],
+    resolveAllowedCwd: async (p) => p || repoDir,
+    providers: new Map([
+      [
+        "codex",
+        createMockAgentProvider("codex", (p) => {
+          dispatches.push({ prompt: p.message || p.prompt || "", sessionId: p.targetId || p.sessionId });
+        }),
+      ],
+    ]),
+  });
+
+  const router = createUiRouter({
+    config,
+    auth,
+    audit,
+    agentHub: hub,
+    homeDir,
+    dbPath: path.join(tmpRoot, "ui.db"),
+    attachmentsDir: path.join(tmpRoot, "attachments"),
+    enableRoomScheduleTimer: false,
+  });
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+    const handled = await router.handle(req, res, url);
+    if (!handled) res.writeHead(404).end("Not Found");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const hdrs = { "x-secret-key": "gm-att-secret-99" };
+
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const created = router.roomService.createRoom({ title: "Media & Skills Room", cwd: repoDir });
+  const tpl = router.roomService.upsertTemplate({
+    name: "Audit Bot",
+    engine: "codex",
+    policyMd: "Keep replies clean.",
+    policyAckToken: "policy-ack-deadbeef1234",
+  });
+  const bot = await router.roomService.addMemberFromTemplate(created.room.id, {
+    templateId: tpl.id,
+    alias: "auditor",
+    role: "master",
+    instantiateNow: false,
+  });
+  assert.equal(bot.policyAcked, false);
+
+  // 1. Upload .webp via room:<roomId> session bucket
+  const webpBytes = Buffer.from("RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", "latin1");
+  const upRes = await fetch(
+    `${baseUrl}/api/ui/attachments/upload?sessionId=${encodeURIComponent(`room:${created.room.id}`)}&name=ui-bug.webp&mime=image/webp`,
+    {
+      method: "POST",
+      headers: { ...hdrs, "Content-Type": "image/webp" },
+      body: webpBytes,
+    }
+  );
+  assert.equal(upRes.status, 200);
+  const uploaded = (await upRes.json()).attachment;
+  assert.ok(uploaded.path.includes(".local-mcp-uploads"));
+
+  // 2. Empty content with invalid/forged attachment must still return 400
+  const badRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}/messages`, {
+    method: "POST",
+    headers: { ...hdrs, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      content: "",
+      attachments: [{ id: "att_0000000000000000", path: "C:\\Windows\\win.ini" }],
+    }),
+  });
+  assert.equal(badRes.status, 400);
+
+  // 3. Empty content WITH valid attachment succeeds, stores pure empty content + structured attachments, and dispatches [ATTACHED FILES]
+  const imgOnlyRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}/messages`, {
+    method: "POST",
+    headers: { ...hdrs, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      content: "",
+      senderAlias: "同力",
+      attachments: [{ id: uploaded.id, path: "C:\\Windows\\win.ini" }],
+    }),
+  });
+  assert.equal(imgOnlyRes.status, 200);
+  const imgOnlyJson = await imgOnlyRes.json();
+  assert.equal(imgOnlyJson.ok, true);
+  assert.equal(imgOnlyJson.message.content, "", "Stored content must remain pure text without [ATTACHED FILES] boilerplate");
+  assert.equal(imgOnlyJson.message.senderAlias, "同力");
+  assert.equal(imgOnlyJson.message.attachments?.length, 1);
+  assert.equal(imgOnlyJson.message.attachments[0].id, uploaded.id);
+  assert.equal(imgOnlyJson.message.attachments[0].kind, "image");
+  assert.equal(imgOnlyJson.message.attachments[0].mimeType, "image/webp");
+  assert.equal(imgOnlyJson.message.attachments[0].path, uploaded.path);
+  assert.equal(imgOnlyJson.message.attachments[0].url, `/api/ui/attachments/file?id=${uploaded.id}`);
+  assert.equal(imgOnlyJson.dispatches.length, 1);
+  assert.ok(dispatches[dispatches.length - 1].prompt.includes("[ATTACHED FILES]"));
+  assert.ok(dispatches[dispatches.length - 1].prompt.includes(uploaded.path));
+  assert.ok(!dispatches[dispatches.length - 1].prompt.includes("win.ini"));
+  assert.ok(dispatches[dispatches.length - 1].prompt.includes("Keep room replies concise and human-readable"));
+
+  // Complete task with leaked POLICY_ACK token -> policyAcked flips true, token is stripped from room message!
+  await hub.getOrUpdateResult({
+    task_id: imgOnlyJson.dispatches[0].taskId,
+    action: "complete",
+    result_text: "[POLICY_ACK policy-ack-deadbeef1234] 已确认图片问题，建议调整间距 `policy-ack-deadbeef1234`。",
+  });
+  const detailAfterReply = router.roomService.getRoomDetail(created.room.id);
+  assert.equal(detailAfterReply.members.find((m) => m.id === bot.id)?.policyAcked, true);
+  const botReplyMsg = detailAfterReply.messages.find((m) => m.senderKind === "agent");
+  assert.ok(botReplyMsg);
+  assert.ok(!botReplyMsg.content.includes("policy-ack-deadbeef1234"), `Leaked policy token in reply: ${botReplyMsg.content}`);
+  assert.ok(!botReplyMsg.content.includes("POLICY_ACK"), `Leaked [POLICY_ACK] marker in reply: ${botReplyMsg.content}`);
+  assert.ok(botReplyMsg.content.includes("已确认图片问题，建议调整间距"));
+
+  // 4. Send message with skills + capabilities + presets + attachments
+  const fullRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}/messages`, {
+    method: "POST",
+    headers: { ...hdrs, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      content: "请按规范审查这张截图",
+      skills: ["custom-room-audit"],
+      capabilities: ["code_review"],
+      presets: ["advisor"],
+      attachments: [uploaded.id],
+    }),
+  });
+  assert.equal(fullRes.status, 200);
+  const fullJson = await fullRes.json();
+  assert.equal(fullJson.message.content, "请按规范审查这张截图", "content must stay 100% pure user text");
+  assert.deepEqual(fullJson.message.skills, ["custom-room-audit"]);
+  assert.deepEqual(fullJson.message.capabilities, ["code_review"]);
+  assert.deepEqual(fullJson.message.presets, ["advisor"]);
+  assert.equal(fullJson.message.attachments?.length, 1);
+
+  const dispatchedPrompt = dispatches[dispatches.length - 1].prompt;
+  assert.ok(dispatchedPrompt.includes("[WORKFLOW PRESET: /advisor]"));
+  assert.ok(dispatchedPrompt.includes("[QUICK CAPABILITIES]"));
+  assert.ok(dispatchedPrompt.includes("Code Review"));
+  assert.ok(dispatchedPrompt.includes("[SKILL REFERENCES]"));
+  assert.ok(dispatchedPrompt.includes("custom-room-audit"));
+  assert.ok(dispatchedPrompt.includes("[ATTACHED FILES]"));
+  assert.ok(dispatchedPrompt.includes(uploaded.path));
+  assert.ok(dispatchedPrompt.includes("请按规范审查这张截图"));
+
+  // Verify GET /api/ui/rooms/:id returns serialized attachments & skills cleanly
+  const getDetailRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}`, {
+    headers: hdrs,
+  });
+  assert.equal(getDetailRes.status, 200);
+  const getDetailJson = await getDetailRes.json();
+  const persistedFullMsg = getDetailJson.messages.find((m) => m.seq === fullJson.message.seq);
+  assert.equal(persistedFullMsg.content, "请按规范审查这张截图");
+  assert.deepEqual(persistedFullMsg.skills, ["custom-room-audit"]);
+  assert.equal(persistedFullMsg.attachments?.length, 1);
+  assert.equal(persistedFullMsg.attachments[0].url, `/api/ui/attachments/file?id=${uploaded.id}`);
 });

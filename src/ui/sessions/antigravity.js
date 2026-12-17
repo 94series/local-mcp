@@ -171,6 +171,16 @@ function extractAntigravityEntryTools(e) {
   return EMPTY_ENTRY_TOOLS;
 }
 
+function extractSubagentRoleFromArgs(rawArgs) {
+  if (!rawArgs) return "";
+  if (typeof rawArgs === "object") {
+    return String(rawArgs.Role || rawArgs.role || rawArgs.title || "").trim().slice(0, 80);
+  }
+  const s = String(rawArgs);
+  const m = s.match(/"(?:Role|role)"\s*:\s*"([^"]{1,80})"/);
+  return m ? m[1].trim() : "";
+}
+
 function collectAntigravityOutboundHints(entryTools, target) {
   if (!Array.isArray(entryTools) || entryTools.length === 0) return;
   if (!Array.isArray(target?.outboundCollabHints)) return;
@@ -186,6 +196,11 @@ function collectAntigravityOutboundHints(entryTools, target) {
       }
     }
     if (isSubagentSpawnToolName(tc?.name)) {
+      const role = extractSubagentRoleFromArgs(tc?.args ?? tc?.arguments ?? "");
+      const tcId = String(tc?.id || tc?.call_id || tc?.tool_call_id || "").trim();
+      if (tcId && role && target.toolRoleById) {
+        target.toolRoleById.set(tcId, role);
+      }
       const rawOut = String(tc?.output ?? tc?.result ?? "");
       if (rawOut && rawOut.includes("conversationId")) {
         const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
@@ -193,7 +208,12 @@ function collectAntigravityOutboundHints(entryTools, target) {
           const ref = `antigravity:${m[1]}`;
           if (!seen.has(ref)) {
             seen.add(ref);
-            target.outboundCollabHints.push({ targetRef: ref, peerEngine: "antigravity", isSubagent: true });
+            target.outboundCollabHints.push({
+              targetRef: ref,
+              peerEngine: "antigravity",
+              isSubagent: true,
+              ...(role ? { title: role } : {}),
+            });
           }
         }
       }
@@ -233,6 +253,7 @@ function createAntigravityState({
     rawItems: [],
     toolMap: new Map(),
     toolNameById: new Map(),
+    toolRoleById: new Map(),
     pendingToolIds: new Set(),
     openToolCount: 0,
     pendingAskCall: null,
@@ -302,7 +323,7 @@ function processAntigravityLine(line, state) {
   }
   if (userContent || subagentParentContent || userAttachments.length > 0 || userQuotes.length > 0 || e.type === "PLANNER_RESPONSE" || e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
     const rawPreviewSrc = userContent || subagentParentContent || e.content || "";
-    const strippedPreview = stripInjectedXml(rawPreviewSrc);
+    const strippedPreview = stripInjectedXml(rawPreviewSrc).replace(/^(?:\[(?:Task|from|reply_to)\b[^\]]*\]\s*)+/i, "");
     const c = (userQuotes.length > 0 ? stripResolvedQuoteTokens(strippedPreview, userQuotes) : strippedPreview)
       .replace(/\*\*|__|`/g, "")
       .replace(/^#+\s*/gm, "");
@@ -393,9 +414,15 @@ function processAntigravityLine(line, state) {
       const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
       if (m) {
         const ref = `antigravity:${m[1]}`;
+        const role = tcId ? state.toolRoleById?.get(tcId) || "" : "";
         if (!state.seenOutRefs.has(ref)) {
           state.seenOutRefs.add(ref);
-          state.outboundCollabHints.push({ targetRef: ref, peerEngine: "antigravity", isSubagent: true });
+          state.outboundCollabHints.push({
+            targetRef: ref,
+            peerEngine: "antigravity",
+            isSubagent: true,
+            ...(role ? { title: role } : {}),
+          });
         }
       }
     }

@@ -446,3 +446,187 @@ test("workspace .local-mcp-uploads landing, git exclude idempotency (repo & work
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("uploaded .webp in .local-mcp-uploads serves HTTP 200 image/webp across attachments/file, workspace/file-raw preview+raw, server restart, octet-stream mobile upload, room upload, and peer forwarding", async (t) => {
+  const tmpRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "lmcp-webp-e2e-")));
+  const parentAllowedRoot = path.join(tmpRoot, "GitHub");
+  const repoDir = path.join(parentAllowedRoot, "local-mcp");
+  const homeDir = path.join(tmpRoot, "home");
+  const fallbackDir = path.join(homeDir, ".local-mcp", "attachments");
+  mkdirSync(repoDir, { recursive: true });
+  mkdirSync(homeDir, { recursive: true });
+
+  // Valid minimal RIFF/WEBP payload (VP8X header)
+  const webpPayload = Buffer.concat([
+    Buffer.from("RIFF", "ascii"),
+    Buffer.from([0x24, 0x00, 0x00, 0x00]),
+    Buffer.from("WEBPVP8X", "ascii"),
+    Buffer.from([0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    Buffer.from("VP8L", "ascii"),
+    Buffer.from([0x06, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x00]),
+  ]);
+
+  const makeRouterAndServer = (allowedRoots, extraOpts = {}) => {
+    const router = createUiRouter({
+      config: {
+        state: {
+          secretKey: "webp-test-secret",
+          connectionMode: "tunnel",
+          serverName: "webp-host",
+          deviceId: "dev_self_webp",
+          uiLanguage: "zh",
+          allowedRoots,
+          allowAgents: true,
+          sensitivePathGuard: true,
+          permissions: { ALLOW_AGENTS: true },
+        },
+        getCapabilities: () => ({ agents: true, writes: true, shell: false }),
+        resolveAllowedPath: async (p) => {
+          const resolved = path.resolve(p);
+          if (!allowedRoots.some((r) => {
+            const rel = path.relative(path.resolve(r), resolved);
+            return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+          })) {
+            throw new Error(`Path "${resolved}" is outside LOCAL_CONTROL_ROOTS.`);
+          }
+          return resolved;
+        },
+      },
+      auth: {
+        isDirectLoopback: () => false,
+        hasValidSecretKey: (req) => req.headers["x-secret-key"] === "webp-test-secret",
+        publicOrigin: () => "http://127.0.0.1:0",
+      },
+      audit: { record: async () => {} },
+      agentHub: {
+        probeEngines: () => [],
+        probeAvailability: async () => [],
+        listSessions: () => [],
+        getSession: () => null,
+        store: { listTasks: () => [], listRegistered: () => [], onOutputChunk: () => () => {} },
+        events: { on: () => {}, off: () => {} },
+      },
+      homeDir,
+      dbPath: path.join(tmpRoot, "ui.db"),
+      attachmentsDir: fallbackDir,
+      enableRoomScheduleTimer: false,
+      ...extraOpts,
+    });
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+      const handled = await router.handle(req, res, url);
+      if (!handled) res.writeHead(404).end("Not Found");
+    });
+    return { router, server };
+  };
+
+  // Start server #1 with parentAllowedRoot (simulating LOCAL_CONTROL_ROOTS=~/Documents/GitHub)
+  const inst1 = makeRouterAndServer([parentAllowedRoot]);
+  await new Promise((resolve) => inst1.server.listen(0, "127.0.0.1", resolve));
+  const baseUrl1 = `http://127.0.0.1:${inst1.server.address().port}`;
+  const hdrs = { "x-secret-key": "webp-test-secret" };
+
+  let uploadedWebp = null;
+  let uploadedOctetWebp = null;
+  let roomUploadedWebp = null;
+
+  try {
+    // 1. Standard .webp upload into <repoDir>/.local-mcp-uploads/
+    const up1 = await fetch(
+      `${baseUrl1}/api/ui/attachments/upload?sessionId=antigravity:s1&cwd=${encodeURIComponent(repoDir)}&name=Screenshot_20261217_232921.webp&mime=image/webp`,
+      {
+        method: "POST",
+        headers: { ...hdrs, "Content-Type": "image/webp" },
+        body: webpPayload,
+      }
+    );
+    assert.equal(up1.status, 200);
+    uploadedWebp = (await up1.json()).attachment;
+    assert.ok(uploadedWebp.path.startsWith(path.join(repoDir, WORKSPACE_UPLOADS_DIRNAME)));
+    assert.equal(uploadedWebp.mimeType, "image/webp");
+
+    // 2. Mobile WebView upload where File.type is empty -> application/octet-stream
+    const up2 = await fetch(
+      `${baseUrl1}/api/ui/attachments/upload?sessionId=antigravity:s1&cwd=${encodeURIComponent(repoDir)}&name=Screenshot_20261217_232929.webp&mime=application/octet-stream`,
+      {
+        method: "POST",
+        headers: { ...hdrs, "Content-Type": "application/octet-stream" },
+        body: webpPayload,
+      }
+    );
+    assert.equal(up2.status, 200);
+    uploadedOctetWebp = (await up2.json()).attachment;
+    assert.equal(uploadedOctetWebp.mimeType, "image/webp", "Extension inference must fix empty/octet-stream MIME for .webp");
+
+    // 3. Group chat upload (sessionId=room:<roomId>, no explicit cwd -> resolves room.cwd)
+    const createdRoom = inst1.router.roomService.createRoom({ title: "Media Room", cwd: repoDir });
+    const upRoom = await fetch(
+      `${baseUrl1}/api/ui/attachments/upload?sessionId=${encodeURIComponent(`room:${createdRoom.room.id}`)}&name=room-shot.webp&mime=image/webp`,
+      {
+        method: "POST",
+        headers: { ...hdrs, "Content-Type": "image/webp" },
+        body: webpPayload,
+      }
+    );
+    assert.equal(upRoom.status, 200);
+    roomUploadedWebp = (await upRoom.json()).attachment;
+    assert.ok(roomUploadedWebp.path.startsWith(path.join(repoDir, WORKSPACE_UPLOADS_DIRNAME)));
+
+    // 4. Verify all three fetch paths on live instance #1
+    for (const urlPath of [
+      `/api/ui/attachments/file?id=${encodeURIComponent(uploadedWebp.id)}`,
+      `/api/ui/attachments/file?id=${encodeURIComponent(uploadedOctetWebp.id)}`,
+      `/api/ui/workspace/file-raw?path=${encodeURIComponent(uploadedWebp.path)}&mode=preview&w=1600`,
+      `/api/ui/workspace/file-raw?path=${encodeURIComponent(uploadedWebp.path)}&mode=raw`,
+    ]) {
+      const r = await fetch(`${baseUrl1}${urlPath}`, { headers: hdrs });
+      assert.equal(r.status, 200, `Expected HTTP 200 for ${urlPath}, got ${r.status}`);
+      assert.equal(r.headers.get("content-type"), "image/webp", `Expected image/webp for ${urlPath}`);
+      const bytes = Buffer.from(await r.arrayBuffer());
+      assert.deepEqual(bytes, webpPayload, `Bytes mismatch for ${urlPath}`);
+    }
+  } finally {
+    inst1.router.close();
+    await new Promise((resolve) => inst1.server.close(resolve));
+  }
+
+  // 5. Simulate server restart / reload (fresh in-memory attachmentStore, allowedRoots only has parentAllowedRoot!)
+  const { createPeerMcpGateway } = await import("../src/peers/mcp-gateway.js");
+  const { createPeerStore } = await import("../src/peers/store.js");
+  const peerStore = createPeerStore({
+    config: { state: { deviceId: "dev_self_webp", serverName: "webp-host", secretKey: "webp-test-secret" } },
+    artifactDir: tmpRoot,
+    allowMemoryFallback: true,
+  });
+  const peerGateway = createPeerMcpGateway({
+    config: { state: { deviceId: "dev_self_webp", serverName: "webp-host", secretKey: "webp-test-secret" } },
+    peerStore,
+  });
+  const inst2 = makeRouterAndServer([parentAllowedRoot], { peerGateway, peerStore });
+  peerGateway.attach({ uiRouter: inst2.router });
+  await new Promise((resolve) => inst2.server.listen(0, "127.0.0.1", resolve));
+  const baseUrl2 = `http://127.0.0.1:${inst2.server.address().port}`;
+  t.after(async () => {
+    peerGateway.close();
+    inst2.router.close();
+    await new Promise((resolve) => inst2.server.close(resolve));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  // Also test cold-restart lookup when index.json is deleted (pre-existing uploads found via 1-level child workspace scan!)
+  rmSync(path.join(fallbackDir, "index.json"), { force: true });
+
+  for (const urlPath of [
+    `/api/ui/attachments/file?id=${encodeURIComponent(uploadedWebp.id)}`,
+    `/api/ui/attachments/file?id=${encodeURIComponent(roomUploadedWebp.id)}`,
+    `/api/ui/workspace/file-raw?path=${encodeURIComponent(uploadedWebp.path)}&mode=preview&w=1600`,
+    `/api/ui/workspace/file-raw?path=${encodeURIComponent(uploadedWebp.path)}&mode=raw`,
+    `/api/peers/dev_self_webp/ui/attachments/file?id=${encodeURIComponent(uploadedWebp.id)}`,
+    `/api/peers/dev_self_webp/ui/workspace/file-raw?path=${encodeURIComponent(uploadedWebp.path)}&mode=preview&w=1600`,
+  ]) {
+    const r = await fetch(`${baseUrl2}${urlPath}`, { headers: hdrs });
+    assert.equal(r.status, 200, `Expected HTTP 200 after restart for ${urlPath}, got ${r.status}`);
+    assert.equal(r.headers.get("content-type"), "image/webp", `Expected image/webp after restart for ${urlPath}`);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), webpPayload);
+  }
+});

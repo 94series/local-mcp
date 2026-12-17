@@ -1875,6 +1875,8 @@ test("renderProcessGroupMarkup permanently shows .process-collab-strip when sett
   assert.ok(collapsedHtml.includes("Skill Tags Billing"));
   assert.ok(collapsedHtml.includes("仅执行本地中文 commit，不要推 main"));
   assert.ok(collapsedHtml.includes('data-action="jump-session"'));
+  assert.match(collapsedHtml, /class="collab-node-main is-navigable"[^>]*data-action="jump-session"[^>]*data-session-id="antigravity:cc312a09-c129-4608-9a95-7f6c0e55a42c"/);
+  assert.match(collapsedHtml, /class="tool-expand-btn"[^>]*data-action="toggle-step"/);
   assert.ok(!collapsedHtml.includes('class="process-steps"'));
 
   // 2. Expanded group: .process-collab-strip remains, .process-steps only renders non-collab steps (no duplicate collab card)
@@ -2332,18 +2334,18 @@ test("long user message auto-collapse thresholds, stable keys, trilingual copy, 
     getUserMessageCollapseKey,
   } = await import("../src/ui/public/user-message-collapse.js");
 
-  assert.equal(USER_MSG_COLLAPSE_MAX_LINES, 6);
-  assert.equal(USER_MSG_COLLAPSE_MAX_CHARS, 380);
+  assert.equal(USER_MSG_COLLAPSE_MAX_LINES, 10);
+  assert.equal(USER_MSG_COLLAPSE_MAX_CHARS, 480);
 
   assert.equal(shouldCollapseUserMessage(""), false);
   assert.equal(shouldCollapseUserMessage("short message"), false);
-  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\n\n"), false);
-  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\ng"), true);
-  assert.equal(shouldCollapseUserMessage("x".repeat(380)), false);
-  assert.equal(shouldCollapseUserMessage("x".repeat(381)), true);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n\n"), false);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk"), true);
+  assert.equal(shouldCollapseUserMessage("x".repeat(480)), false);
+  assert.equal(shouldCollapseUserMessage("x".repeat(481)), true);
 
-  const crlfInfo = analyzeUserMessageCollapse("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n");
-  assert.equal(crlfInfo.lineCount, 7);
+  const crlfInfo = analyzeUserMessageCollapse("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n11\r\n");
+  assert.equal(crlfInfo.lineCount, 11);
   assert.equal(crlfInfo.shouldCollapse, true);
 
   assert.equal(getUserMessageCollapseKey("s1", { seq: 12 }, 3), "s1::u::12");

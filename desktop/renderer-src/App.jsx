@@ -7878,21 +7878,21 @@ export default function App() {
                   <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
                       <span className="font-mono text-[13px] text-muted-foreground">
-                        [ COLLAB // POLICY ]
+                        [ COLLAB // RUNTIME ]
                       </span>
                       <h2 className="text-[16px] font-semibold">
-                        {dCopy.nav.policyNav || roomsCopy.mePolicyTag || "Safety Policy"}
+                        {dCopy.nav.policyNav || roomsCopy.mePolicyTag || "Collab & Runtime"}
                       </h2>
                     </div>
                   </div>
 
-                  {/* Block 01: Global POLICY.md & Sandbox */}
+                  {/* Block 01: Collab Rules & Sandbox */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex min-w-0 items-baseline gap-2">
-                        <span className="shrink-0 font-mono text-[13px] text-muted-foreground">[ 01 // POLICY.md ]</span>
+                        <span className="shrink-0 font-mono text-[13px] text-muted-foreground">[ 01 // RULES ]</span>
                         <span className="truncate text-[14px] font-semibold text-foreground">
-                          {roomsCopy.mePolicyTag || "Global POLICY.md"}
+                          {roomsCopy.mePolicyRulesTitle || "Collab Rules"}
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -7904,7 +7904,7 @@ export default function App() {
                           disabled={collabPolicy.saving || collabPolicy.loading}
                           onClick={() => void saveCollabPolicy({ rotateToken: true })}
                         >
-                          {roomsCopy.mePolicyRotateBtn || "Rotate"}
+                          {roomsCopy.mePolicyRotateBtn || "Refresh Code"}
                         </Button>
                         <Button
                           type="button"
@@ -7913,22 +7913,22 @@ export default function App() {
                           disabled={collabPolicy.saving || collabPolicy.loading}
                           onClick={() => void saveCollabPolicy({ rotateToken: false })}
                         >
-                          {roomsCopy.mePolicySaveBtn || "Save Policy"}
+                          {roomsCopy.mePolicySaveBtn || "Save Rules"}
                         </Button>
                       </div>
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">
-                          {roomsCopy.mePolicyTokenLabel || "POLICY_ACK"}
+                          {roomsCopy.mePolicyTokenLabel || "Verify Code"}
                         </span>
-                        <code className="max-w-[320px] truncate rounded-[2px] border border-border bg-muted/40 px-2.5 py-1 font-mono text-[13px] text-foreground select-all">
+                        <code className="w-[262px] truncate rounded-[2px] border border-border bg-muted/40 px-2.5 py-1 font-mono text-[13px] text-foreground select-all">
                           {collabPolicy.policyAckToken || "--"}
                         </code>
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">
-                          {roomsCopy.meRestrictedSandboxLabel || "Restricted read-only sandbox"}
+                          {roomsCopy.meRestrictedSandboxLabel || "Default read-only sandbox"}
                         </span>
                         <Switch
                           checked={Boolean(collabPolicy.defaultRestrictedSandbox)}
@@ -7957,18 +7957,26 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 02 // RUNTIME ]</span>
                         <span className="text-[14px] font-semibold text-foreground">
-                          {dCopy.nav.policySecRuntime || "Session Runtime"}
+                          {dCopy.nav.policySecRuntime || roomsCopy.mePolicyRuntimeTitle || "Session Runtime"}
                         </span>
                       </div>
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">
-                          {roomsCopy.meRunningSendTag || "While Running"}
-                        </span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(96px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                      <div
+                        className="flex h-12 items-center justify-between gap-3"
+                        title={roomsCopy.meRunningSendHint || ""}
+                      >
+                        <div className="flex min-w-0 items-baseline gap-2">
+                          <span className="shrink-0 text-[14px] text-foreground">
+                            {roomsCopy.meRunningSendTag || "Send While Replying"}
+                          </span>
+                          <span className="hidden truncate text-[13px] text-muted-foreground min-[860px]:inline">
+                            {roomsCopy.meRunningSendHint || "Steer live or queue next"}
+                          </span>
+                        </div>
+                        <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-2 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
-                            { id: "steer", label: roomsCopy.meRunningSendSteer || "Live Steer" },
+                            { id: "steer", label: roomsCopy.meRunningSendSteer || "Steer Now" },
                             { id: "queue", label: roomsCopy.meRunningSendQueue || "Queue" },
                           ].map((opt) => (
                             <Button
@@ -7976,7 +7984,7 @@ export default function App() {
                               type="button"
                               variant={collabPrefs.runningSendMode === opt.id ? "default" : "ghost"}
                               size="xs"
-                              className="h-full w-full px-2"
+                              className="h-full w-full min-w-0 truncate px-1.5"
                               onClick={() => void updateCollabPref({ runningSendMode: opt.id })}
                             >
                               {opt.label}
@@ -7984,11 +7992,19 @@ export default function App() {
                           ))}
                         </div>
                       </div>
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">
-                          {roomsCopy.meIdleStopTag || "Idle Auto-Stop"}
-                        </span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(64px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                      <div
+                        className="flex h-12 items-center justify-between gap-3"
+                        title={roomsCopy.meIdleStopHint || ""}
+                      >
+                        <div className="flex min-w-0 items-baseline gap-2">
+                          <span className="shrink-0 text-[14px] text-foreground">
+                            {roomsCopy.meIdleStopTag || "Auto-Exit Idle Engine"}
+                          </span>
+                          <span className="hidden truncate text-[13px] text-muted-foreground min-[860px]:inline">
+                            {roomsCopy.meIdleStopHint || "Frees RAM when idle"}
+                          </span>
+                        </div>
+                        <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-4 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             [0, roomsCopy.meIdleStopOff || "Off"],
                             [30, roomsCopy.meIdleStop30m || "30m"],
@@ -8000,7 +8016,7 @@ export default function App() {
                               type="button"
                               variant={Number(collabPrefs.agentIdleStopMinutes) === mins ? "default" : "ghost"}
                               size="xs"
-                              className="h-full w-full px-2"
+                              className="h-full w-full min-w-0 truncate px-1.5"
                               onClick={() => void updateCollabPref({ agentIdleStopMinutes: mins })}
                             >
                               {lbl}
@@ -8012,18 +8028,18 @@ export default function App() {
                         <span className="text-[14px] text-foreground">
                           {roomsCopy.meNetworkRow || "Network & Route"}
                         </span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(96px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-3 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
-                            { id: "auto", label: roomsCopy.meRouteAutoLabel || "Auto" },
-                            { id: "p2p_prefer", label: roomsCopy.meRouteP2pPreferLabel || "Prefer P2P" },
-                            { id: "relay_only", label: roomsCopy.meRouteRelayOnlyLabel || "Relay Only" },
+                            { id: "auto", label: roomsCopy.meRouteAutoShort || "Auto" },
+                            { id: "p2p_prefer", label: roomsCopy.meRouteP2pShort || "Direct" },
+                            { id: "relay_only", label: roomsCopy.meRouteRelayShort || "Relay" },
                           ].map((opt) => (
                             <Button
                               key={opt.id}
                               type="button"
                               variant={collabPrefs.routePref === opt.id ? "default" : "ghost"}
                               size="xs"
-                              className="h-full w-full px-2"
+                              className="h-full w-full min-w-0 truncate px-1.5"
                               onClick={() => void updateCollabPref({ routePref: opt.id })}
                             >
                               {opt.label}

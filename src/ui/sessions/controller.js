@@ -2184,6 +2184,12 @@ export function createSessionController({
         if (c) out.add(path.resolve(c));
       }
     } catch {}
+    try {
+      for (const s of uiDb?.getAllSessions?.() || []) {
+        const c = String(s?.cwd || "").trim();
+        if (c) out.add(path.resolve(c));
+      }
+    } catch {}
     return Array.from(out);
   }
 

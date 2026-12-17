@@ -47,7 +47,9 @@ import {
 import { getUiCopy } from "./copy.js";
 import {
   AMBIGUOUS_MPEG_TS_EXTS,
+  detectMagicBytes,
   MAGIC_SNIFF_BYTES,
+  readFileHead,
   sniffWorkspaceFile,
 } from "./file-sniff.js";
 import {
@@ -673,7 +675,30 @@ export function createUiRouter({
   const attachmentStore = createAttachmentStore({
     homeDir,
     attachmentsDir,
-    getWorkspaceDirs: () => sessionCtl.getKnownWorkspaces?.() || config.state?.allowedRoots || [],
+    getWorkspaceDirs: () => {
+      const dirs = new Set();
+      for (const r of Array.isArray(config.state?.allowedRoots) ? config.state.allowedRoots : []) {
+        const clean = String(r || "").trim();
+        if (clean) dirs.add(path.resolve(clean));
+      }
+      for (const w of sessionCtl.getKnownWorkspaces?.() || []) {
+        const clean = String(w || "").trim();
+        if (clean) dirs.add(path.resolve(clean));
+      }
+      try {
+        for (const rm of roomService?.listRooms?.() || []) {
+          const clean = String(rm?.cwd || "").trim();
+          if (clean) dirs.add(path.resolve(clean));
+        }
+      } catch {}
+      return Array.from(dirs);
+    },
+    isWorkspaceAllowed: (wsDir) => {
+      const roots = Array.isArray(config.state?.allowedRoots) ? config.state.allowedRoots : [];
+      if (roots.length === 0) return true;
+      const target = path.resolve(String(wsDir || ""));
+      return roots.some((r) => isPathInside(path.resolve(r), target));
+    },
   });
   const shareStore = providedShareStore || createShareStore({ config, rootDir: sharesDir, now });
 
@@ -692,14 +717,31 @@ export function createUiRouter({
     const cleanSessionId = String(sessionId || "").trim();
     const cleanClientCwd = String(clientCwd || "").trim();
     let session = null;
-    if (cleanSessionId) {
+    let roomCwd = "";
+    let isValidRoomUpload = false;
+    if (cleanSessionId.startsWith("room:")) {
+      const roomId = cleanSessionId.slice(5).trim();
+      if (roomId) {
+        try {
+          const roomObj = roomService?.repo?.getRoom?.(roomId) || roomService?.getRoomDetail?.(roomId, { limit: 1 })?.room || null;
+          if (roomObj) {
+            isValidRoomUpload = true;
+            roomCwd = String(roomObj.cwd || "").trim();
+          }
+        } catch {}
+      }
+    } else if (cleanSessionId) {
       try {
         session = sessionCtl.resolveSessionTarget?.(cleanSessionId)?.session || null;
       } catch {
         session = null;
       }
     }
-    const candidate = session?.cwd ? String(session.cwd).trim() : cleanClientCwd;
+    const candidate =
+      (session?.cwd ? String(session.cwd).trim() : "") ||
+      roomCwd ||
+      cleanClientCwd ||
+      (isValidRoomUpload ? String(config.state?.allowedRoots?.[0] || "").trim() : "");
     if (!candidate) return "";
     try {
       const resolved = await config.resolveAllowedPath(candidate, { mustExist: true, accessMode: "write" });
@@ -1548,7 +1590,9 @@ export function createUiRouter({
     if (
       p === "/api/ui/workspace/file" ||
       p === "/api/ui/workspace/file-raw" ||
-      p.startsWith("/api/ui/media/")
+      p === "/api/ui/attachments/file" ||
+      p.startsWith("/api/ui/media/") ||
+      /^\/api\/peers\/[^/]+\/ui\/(?:workspace\/file|workspace\/file-raw|attachments\/file|media\/.*)$/.test(p)
     ) {
       return parsed;
     }
@@ -1874,6 +1918,8 @@ export function createUiRouter({
       peerGateway,
       peerStore,
       sessionCtl,
+      attachmentStore,
+      buildEnhancedPrompt,
       audit,
       onEvent: (ev) => broadcastLiveEvent(ev),
       enableScheduleTimer: enableRoomScheduleTimer,
@@ -1953,7 +1999,17 @@ export function createUiRouter({
     browser_task: "Browser Automation: Use the browser capability to inspect or interact with the live web page directly.",
   };
 
-  function buildEnhancedPrompt({ prompt, skills, capabilities, presets = [], goalMode, attachments = [], snippets = [] }) {
+  function buildEnhancedPrompt({
+    prompt,
+    skills,
+    capabilities,
+    presets = [],
+    profileArg = "",
+    forwardedSkills = [],
+    goalMode,
+    attachments = [],
+    snippets = [],
+  }) {
     const parsedSlash = parseSlashPresetCommand(prompt);
     const basePrompt = parsedSlash.matched ? parsedSlash.remainingPrompt : String(prompt || "").trim();
     const cleanAttachments = Array.isArray(attachments) ? attachments.filter((a) => a && a.path) : [];
@@ -1974,8 +2030,11 @@ export function createUiRouter({
     const parts = [];
     const presetBlock = buildWorkflowPresetInstruction({
       presets: combinedPresets,
-      profileArg: parsedSlash.profileArg,
-      forwardedSkills: parsedSlash.forwardedSkills,
+      profileArg: profileArg || parsedSlash.profileArg,
+      forwardedSkills:
+        Array.isArray(forwardedSkills) && forwardedSkills.length > 0
+          ? forwardedSkills
+          : parsedSlash.forwardedSkills,
     });
     if (presetBlock) {
       parts.push(presetBlock);
@@ -2214,9 +2273,9 @@ export function createUiRouter({
       const proxied = await peerGateway.handleUiProxyRequest(req, res, url, {
         checkSameOriginPost: (r) => checkSameOriginMutation(r, proxyAuth || resolveUiAuth(r, url)),
         isUiAuthenticated: (r, u) =>
-          Boolean(proxyAuth?.authenticated) || isUiAuthenticated(r, u),
+          Boolean(internalP2pAuth) || Boolean(proxyAuth?.authenticated) || isUiAuthenticated(r, u),
         handleLocalUi: (localReq, localRes, localUrl) =>
-          handle(localReq, localRes, localUrl, { peerContext: null, skipPeerProxy: true }),
+          handle(localReq, localRes, localUrl, { peerContext: null, internalP2pAuth, skipPeerProxy: true }),
       });
       if (proxied) return true;
     }
@@ -3382,29 +3441,58 @@ export function createUiRouter({
     if ((req.method === "GET" || req.method === "HEAD") && pathname === "/api/ui/attachments/file") {
       try {
         const id = String(url.searchParams.get("id") || "").trim();
-        const rec = await attachmentStore.getAttachment(id);
+        const extraWorkspaceDirs = [];
+        const rawCwdHint = String(url.searchParams.get("cwd") || "").trim();
+        if (rawCwdHint) {
+          const resolvedHint = await config.resolveAllowedPath(rawCwdHint, { mustExist: true, accessMode: "read" }).catch(() => "");
+          if (resolvedHint) extraWorkspaceDirs.push(resolvedHint);
+        }
+        const rec = await attachmentStore.getAttachment(id, { extraWorkspaceDirs });
         if (!rec) {
           sendJson(res, 404, { ok: false, error: "Attachment not found" }, SECURITY_HEADERS);
           return true;
         }
         const st = await stat(rec.path);
-        const inlineSafe = isSafeInlinePreviewMime(rec.mimeType);
+        let effectiveMime = String(rec.mimeType || "").split(";")[0].trim().toLowerCase();
+        if (!isSafeInlinePreviewMime(effectiveMime) && (!effectiveMime || effectiveMime === "application/octet-stream")) {
+          const head = await readFileHead(rec.path, 64).catch(() => Buffer.alloc(0));
+          const magic = detectMagicBytes(head, path.extname(rec.name || rec.path));
+          if (magic?.mime && isSafeInlinePreviewMime(magic.mime)) {
+            effectiveMime = magic.mime;
+          }
+        }
+        const inlineSafe = isSafeInlinePreviewMime(effectiveMime);
         const headers = {
           ...SECURITY_HEADERS,
           ...(res._lmcpUiHeaders || {}),
           "Cache-Control": "private, max-age=3600",
           "Content-Length": String(st.size),
-          "Content-Type": inlineSafe ? rec.mimeType : "application/octet-stream",
+          "Content-Type": inlineSafe ? effectiveMime : "application/octet-stream",
           ...(inlineSafe
             ? {}
             : { "Content-Disposition": `attachment; filename="${encodeURIComponent(rec.name)}"` }),
         };
         res.writeHead(200, headers);
-        if (req.method === "HEAD") {
+        if (req.method === "HEAD" || st.size === 0) {
           res.end();
           return true;
         }
-        createReadStream(rec.path).pipe(res);
+        const stream = createReadStream(rec.path);
+        const cleanup = () => {
+          if (!stream.destroyed) stream.destroy();
+        };
+        res.once("close", cleanup);
+        stream.once("error", () => {
+          res.removeListener("close", cleanup);
+          try {
+            if (!res.headersSent) res.writeHead(500);
+            if (!res.writableEnded) res.end();
+          } catch {}
+        });
+        stream.once("end", () => {
+          res.removeListener("close", cleanup);
+        });
+        stream.pipe(res);
       } catch (err) {
         sendJson(res, 404, { ok: false, error: err?.message || "Attachment unavailable" }, SECURITY_HEADERS);
       }
@@ -4844,6 +4932,8 @@ export function createUiRouter({
         cache: imgCache,
         securityHeaders: { ...SECURITY_HEADERS, ...(res._lmcpUiHeaders || {}) },
         sendJson,
+        homeDir,
+        extraTrustedAttachmentDirs: attachmentStore?.rootDir ? [attachmentStore.rootDir] : [],
       });
     }
 
