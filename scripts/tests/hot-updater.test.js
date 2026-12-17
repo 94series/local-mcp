@@ -4075,3 +4075,199 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
     await eligibleMgr.dispose();
   }
 });
+
+test("readPackagedBinVersions includes tsfunnel, probeUpdateModeAndSize uses mirror failover and logs hotSkipReason, and cached hot mode survives reload", async (t) => {
+  const dir = await temporary(t);
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const releaseBins = req("../../desktop/build/release-bins.cjs");
+
+  // 1. Repo fallback readPackagedBinVersions({}, root) MUST match getPackagedBinVersions() (including tsfunnel)
+  const expectedBins = releaseBins.getPackagedBinVersions();
+  assert.ok(expectedBins.tsfunnel, "getPackagedBinVersions must include tsfunnel");
+  const fallbackBins = hotUpdater.readPackagedBinVersions({}, root);
+  assert.deepEqual(fallbackBins, expectedBins);
+  const repoAbi = hotUpdater.computeRuntimeAbi({}, "45.6.0", fallbackBins);
+  const packagedAbi = hotUpdater.computeRuntimeAbi({ localmcpRuntime: { bins: expectedBins } }, "45.6.0");
+  assert.equal(repoAbi, packagedAbi);
+
+  // 2. Mirror failover: when primary manifest origin fails (HTTP 503), probeUpdateModeAndSize falls back to mirror candidate
+  const targetVer = "99.6.0-beta.31";
+  const deltaBuf = buildRawTestZipBuffer([
+    { name: "package.json", data: JSON.stringify({ name: "local-mcp", version: targetVer }) },
+    { name: "desktop/main.cjs", data: "// main\n" },
+    { name: "src/server.js", data: "export {};\n" },
+  ]);
+  const deltaSha = createHash("sha256").update(deltaBuf).digest("hex");
+  const fullBuf = Buffer.from("FULL_PORTABLE_ZIP_" + "x".repeat(1024));
+  const deltaName = `LocalMCP-${targetVer}-app.zip`;
+  const fullName = `LocalMCP-${targetVer}-win-x64-portable.zip`;
+  let servedAbi = "";
+  let mirrorManifestMode = "ok";
+  let primaryManifestHits = 0;
+  let mirrorManifestHits = 0;
+
+  const primarySrv = createHttpServer((req, res) => {
+    if (req.url === `/releases/download/v${targetVer}/LocalMCP-app-manifest.json`) {
+      primaryManifestHits += 1;
+      res.writeHead(503, { "Content-Type": "text/plain" });
+      res.end("upstream unavailable");
+      return;
+    }
+    if (req.url === `/releases/download/v${targetVer}/${fullName}`) {
+      res.writeHead(200, { "Content-Length": String(fullBuf.length) });
+      res.end(req.method === "HEAD" ? undefined : fullBuf);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const mirrorSrv = createHttpServer((req, res) => {
+    if (req.url === `/releases/download/v${targetVer}/LocalMCP-app-manifest.json`) {
+      mirrorManifestHits += 1;
+      if (mirrorManifestMode === "fail") {
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("bad gateway");
+        return;
+      }
+      if (mirrorManifestMode === "abi_mismatch") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ version: targetVer, runtimeAbi: "abi-e45-b6-0000000000000000", sha256: deltaSha, size: deltaBuf.length }));
+        return;
+      }
+      if (mirrorManifestMode === "version_mismatch") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ version: "99.6.0-beta.29", runtimeAbi: servedAbi, sha256: deltaSha, size: deltaBuf.length }));
+        return;
+      }
+      if (mirrorManifestMode === "min_hot") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ version: targetVer, runtimeAbi: servedAbi, minHotFromVersion: "99.6.0-beta.25", sha256: deltaSha, size: deltaBuf.length }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ version: targetVer, runtimeAbi: servedAbi, minHotFromVersion: "0.2.0", sha256: deltaSha, size: deltaBuf.length }));
+      return;
+    }
+    if (req.url === `/releases/download/v${targetVer}/${fullName}`) {
+      res.writeHead(200, { "Content-Length": String(fullBuf.length) });
+      res.end(req.method === "HEAD" ? undefined : fullBuf);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => primarySrv.listen(0, "127.0.0.1", r));
+  await new Promise((r) => mirrorSrv.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    primarySrv.closeAllConnections?.();
+    primarySrv.close();
+    mirrorSrv.closeAllConnections?.();
+    mirrorSrv.close();
+  });
+  const primaryOrigin = `http://127.0.0.1:${primarySrv.address().port}`;
+  const mirrorOrigin = `http://127.0.0.1:${mirrorSrv.address().port}`;
+
+  const dataDir = path.join(dir, "rt-mirror-probe");
+  const mgr = new RuntimeManager(root, {
+    dataDir,
+    isBundled: true,
+    mode: "portable",
+    allowLoopbackPatchForTests: true,
+    hotRetryDelaysMs: [10],
+    buildDownloadCandidatesFn: (u) => [u.replace(primaryOrigin, mirrorOrigin), u],
+  });
+  t.after(() => mgr.dispose());
+  servedAbi = mgr.getRuntimeAbi();
+  mgr.appVersion = "99.6.0-beta.30";
+
+  const baseCand = {
+    latestVersion: targetVer,
+    downloadUrl: `${primaryOrigin}/releases/download/v${targetVer}/${fullName}`,
+    appDeltaZip: `${primaryOrigin}/releases/download/v${targetVer}/${deltaName}`,
+    appManifestUrl: `${primaryOrigin}/releases/download/v${targetVer}/LocalMCP-app-manifest.json`,
+    releasePage: `${primaryOrigin}/releases/tag/v${targetVer}`,
+  };
+
+  // 2a. Mirror-first hits mirrorSrv (primary is 503) and resolves updateMode=hot
+  const hotProbe = await mgr.probeUpdateModeAndSize(baseCand);
+  assert.equal(hotProbe.updateMode, "hot");
+  assert.equal(hotProbe.expectedBytes, deltaBuf.length);
+  assert.equal(hotProbe.hotSkipReason, "");
+  assert.equal(mirrorManifestHits, 1);
+  assert.equal(primaryManifestHits, 0);
+
+  // 2b. Verify all structured hotSkipReason codes and log observability
+  const logPath = path.join(dataDir, ".mcp-logs", "desktop-main.log");
+
+  mirrorManifestMode = "abi_mismatch";
+  const abiProbe = await mgr.probeUpdateModeAndSize(baseCand);
+  assert.equal(abiProbe.updateMode, "full");
+  assert.equal(abiProbe.hotSkipReason, "abi_mismatch");
+  assert.equal(abiProbe.expectedBytes, fullBuf.length);
+
+  mirrorManifestMode = "version_mismatch";
+  const verProbe = await mgr.probeUpdateModeAndSize(baseCand);
+  assert.equal(verProbe.updateMode, "full");
+  assert.equal(verProbe.hotSkipReason, "version_mismatch");
+
+  mirrorManifestMode = "fail";
+  const failProbe = await mgr.probeUpdateModeAndSize(baseCand);
+  assert.equal(failProbe.updateMode, "full");
+  assert.equal(failProbe.hotSkipReason, "manifest_fetch_failed");
+  assert.ok(primaryManifestHits >= 1, "when mirror fails, probe must still fail over to primary origin");
+
+  mgr.appVersion = "99.6.0-beta.20";
+  mirrorManifestMode = "min_hot";
+  const minHotProbe = await mgr.probeUpdateModeAndSize(baseCand);
+  assert.equal(minHotProbe.updateMode, "full");
+  assert.equal(minHotProbe.hotSkipReason, "min_hot_version");
+
+  const logText = await readFile(logPath, "utf8");
+  assert.match(logText, /abi_mismatch/);
+  assert.match(logText, /version_mismatch/);
+  assert.match(logText, /manifest_fetch_failed/);
+  assert.match(logText, /minHotFromVersion/);
+
+  // 3. Cached update state preserves updateMode=hot + appDeltaUrl across restart and exposes hotSkipReason on full fallback
+  mgr.appVersion = "99.6.0-beta.30";
+  mgr.settings.updateChannel = "preview";
+  mgr.updateInfo = {
+    ...mgr.updateInfo,
+    latestVersion: targetVer,
+    hasUpdate: true,
+    updateMode: "hot",
+    expectedBytes: deltaBuf.length,
+    downloadUrl: baseCand.downloadUrl,
+    appDeltaUrl: baseCand.appDeltaZip,
+    appDeltaSha256: deltaSha,
+    appManifestUrl: baseCand.appManifestUrl,
+    hotSkipReason: "",
+    checkedAt: new Date().toISOString(),
+  };
+  mgr.saveCachedUpdateState();
+  const reloadedHot = new RuntimeManager(root, { dataDir, isBundled: true, mode: "portable" });
+  t.after(() => reloadedHot.dispose());
+  reloadedHot.appVersion = "99.6.0-beta.30";
+  reloadedHot.settings.updateChannel = "preview";
+  reloadedHot.loadCachedUpdateState();
+  assert.equal(reloadedHot.updateInfo.updateMode, "hot");
+  assert.equal(reloadedHot.updateInfo.appDeltaUrl, baseCand.appDeltaZip);
+  assert.equal(reloadedHot.updateInfo.appDeltaSha256, deltaSha);
+  assert.equal(reloadedHot.updateInfo.hotSkipReason, "");
+  assert.equal(reloadedHot.getSnapshot().updateInfo.updateMode, "hot");
+
+  mgr.updateInfo = {
+    ...mgr.updateInfo,
+    updateMode: "full",
+    expectedBytes: fullBuf.length,
+    hotSkipReason: "abi_mismatch",
+  };
+  mgr.saveCachedUpdateState();
+  const reloadedFull = new RuntimeManager(root, { dataDir, isBundled: true, mode: "portable" });
+  t.after(() => reloadedFull.dispose());
+  reloadedFull.appVersion = "99.6.0-beta.30";
+  reloadedFull.settings.updateChannel = "preview";
+  reloadedFull.loadCachedUpdateState();
+  assert.equal(reloadedFull.updateInfo.updateMode, "full");
+  assert.equal(reloadedFull.updateInfo.hotSkipReason, "abi_mismatch");
+  assert.equal(reloadedFull.getSnapshot().updateInfo.hotSkipReason, "abi_mismatch");
+});

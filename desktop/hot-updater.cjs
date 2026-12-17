@@ -77,11 +77,22 @@ function readPackagedBinVersions(pkg = null, appDir = "") {
     if (fs.existsSync(binsHelper)) {
       try {
         const rb = require(binsHelper);
-        return {
-          cloudflared: String(rb.CLOUDFLARED_VERSION || ""),
-          cuaDriver: String(rb.CUA_DRIVER_VERSION || ""),
-          everything: String(rb.EVERYTHING_VERSION || ""),
-        };
+        const rawBins =
+          typeof rb.getPackagedBinVersions === "function"
+            ? rb.getPackagedBinVersions()
+            : {
+                cloudflared: String(rb.CLOUDFLARED_VERSION || ""),
+                cuaDriver: String(rb.CUA_DRIVER_VERSION || ""),
+                everything: String(rb.EVERYTHING_VERSION || ""),
+                tsfunnel: String(rb.TSFUNNEL_VERSION || ""),
+              };
+        if (rawBins && typeof rawBins === "object" && !Array.isArray(rawBins)) {
+          const out = {};
+          for (const k of Object.keys(rawBins).sort()) {
+            if (rawBins[k]) out[k] = String(rawBins[k]);
+          }
+          if (Object.keys(out).length > 0) return out;
+        }
       } catch {}
     }
   }

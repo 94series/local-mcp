@@ -881,6 +881,7 @@ class RuntimeManager extends EventEmitter {
       mirrors: [],
       checkedAt: "",
       error: "",
+      hotSkipReason: "",
       hotFallbackRecommended: false,
       justUpdated: null,
     };
@@ -1223,16 +1224,35 @@ class RuntimeManager extends EventEmitter {
       const hasUpdate = versionAllowed && compareSemver(rawLatest, this.appVersion) > 0;
       const latestVersion = hasUpdate ? rawLatest : this.appVersion;
       const downloadUrl = String(cached.downloadUrl || "");
+      const cachedAppDeltaUrl = String(cached.appDeltaUrl || "").trim();
+      const cachedAppDeltaSha256 = String(cached.appDeltaSha256 || "").trim().toLowerCase();
+      const cachedAppManifestUrl = String(cached.appManifestUrl || "").trim();
+      const cachedUpdateMode =
+        hasUpdate && cached.updateMode === "hot" && cachedAppDeltaUrl
+          ? "hot"
+          : hasUpdate
+          ? "full"
+          : "";
+      const cachedHotSkipReason =
+        hasUpdate && cachedUpdateMode !== "hot" ? String(cached.hotSkipReason || "").trim() : "";
+      const activeCachedUrl = cachedUpdateMode === "hot" ? cachedAppDeltaUrl : downloadUrl;
       const readyToApply =
         hasUpdate &&
         rolloutGate.allowed &&
         !circuit.blocked &&
-        this.hasVerifiedFullInstaller(latestVersion, downloadUrl, cached.sha256Map);
+        this.hasVerifiedFullInstaller(latestVersion, activeCachedUrl, cached.sha256Map);
       const cachedPath =
-        readyToApply && downloadUrl
-          ? path.join(this.downloadsDir, path.basename(new URL(downloadUrl).pathname))
+        readyToApply && activeCachedUrl
+          ? path.join(this.downloadsDir, path.basename(new URL(activeCachedUrl).pathname))
           : "";
-      const stagedBundle = readyToApply && cachedPath ? this.getVerifiedStagedAppBundlePath(cachedPath) : "";
+      const stagedBundle =
+        readyToApply && cachedPath && cachedUpdateMode !== "hot"
+          ? this.getVerifiedStagedAppBundlePath(cachedPath)
+          : "";
+      const stagedAppDir =
+        readyToApply && cachedPath && cachedUpdateMode === "hot"
+          ? this.getVerifiedStagedAppDirPath(cachedPath)
+          : "";
       const notesI18n = {};
       if (cached.notesI18n && typeof cached.notesI18n === "object") {
         for (const k of RELEASE_NOTE_LOCALES) {
@@ -1256,7 +1276,8 @@ class RuntimeManager extends EventEmitter {
           latestVersion,
           hasUpdate,
           readyToApply,
-          updateMode: hasUpdate ? String(cached.updateMode || "full") : "",
+          updateMode: cachedUpdateMode,
+          hotSkipReason: cachedHotSkipReason,
           expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
           notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
           notesI18n,
@@ -1281,7 +1302,9 @@ class RuntimeManager extends EventEmitter {
         readyToApply,
         stagedInstallerPath: readyToApply ? cachedPath || this.updateInfo.stagedInstallerPath || "" : "",
         stagedAppBundlePath: readyToApply ? stagedBundle : "",
-        updateMode: hasUpdate ? "full" : "",
+        stagedAppDirPath: readyToApply ? stagedAppDir : "",
+        updateMode: cachedUpdateMode,
+        hotSkipReason: cachedHotSkipReason,
         expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
         notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
         notesI18n,
@@ -1290,6 +1313,9 @@ class RuntimeManager extends EventEmitter {
         releaseUrl: String(cached.releaseUrl || cached.releasePage || this.updateInfo.releaseUrl),
         publishedAt: String(cached.publishedAt || ""),
         downloadUrl,
+        appDeltaUrl: hasUpdate ? cachedAppDeltaUrl : "",
+        appDeltaSha256: hasUpdate ? cachedAppDeltaSha256 : "",
+        appManifestUrl: hasUpdate ? cachedAppManifestUrl : "",
         checksumsUrl: String(cached.checksumsUrl || ""),
         sha256Map: cached.sha256Map && typeof cached.sha256Map === "object" ? cached.sha256Map : {},
         killSwitch,
@@ -1367,12 +1393,17 @@ class RuntimeManager extends EventEmitter {
         releasePage: this.updateInfo.releasePage || DEFAULT_RELEASE_URL,
         downloadUrl: this.updateInfo.downloadUrl || "",
         appDeltaUrl: this.updateInfo.appDeltaUrl || "",
+        appDeltaSha256: this.updateInfo.appDeltaSha256 || "",
         appManifestUrl: this.updateInfo.appManifestUrl || "",
         checksumsUrl: this.updateInfo.checksumsUrl || "",
         sha256Map: this.updateInfo.sha256Map || {},
         killSwitch: Boolean(this.updateInfo.killSwitch),
         checkedAt: this.updateInfo.checkedAt || "",
         error: this.updateInfo.error || "",
+        hotSkipReason:
+          this.updateInfo.hasUpdate && this.updateInfo.updateMode !== "hot"
+            ? String(this.updateInfo.hotSkipReason || "")
+            : "",
         hotFallbackRecommended: Boolean(
           this.updateInfo.hasUpdate &&
             !this.updateInfo.readyToApply &&
@@ -1517,7 +1548,7 @@ class RuntimeManager extends EventEmitter {
       if (!electronVer && pkg?.localmcpRuntime?.electronMajor) {
         electronVer = `${pkg.localmcpRuntime.electronMajor}.0.0`;
       }
-      const binVersions = readPackagedBinVersions(pkg, this.rootDir);
+      const binVersions = readPackagedBinVersions(pkg, bundledDir) || readPackagedBinVersions(pkg, this.rootDir);
       return computeRuntimeAbi(pkg, electronVer, binVersions);
     } catch {
       return computeRuntimeAbi({}, electronVer);
@@ -1758,6 +1789,19 @@ class RuntimeManager extends EventEmitter {
       const meta = JSON.parse(fs.readFileSync(verifiedPath, "utf8"));
       const staged = String(meta?.stagedAppBundlePath || "").trim();
       return this.isValidMacStagedBundle(staged) ? staged : "";
+    } catch {
+      return "";
+    }
+  }
+
+  getVerifiedStagedAppDirPath(installerPath) {
+    try {
+      if (!installerPath) return "";
+      const verifiedPath = `${installerPath}.verified.json`;
+      if (!fs.existsSync(verifiedPath)) return "";
+      const meta = JSON.parse(fs.readFileSync(verifiedPath, "utf8"));
+      const staged = String(meta?.stagedAppDirPath || "").trim();
+      return this.isValidStagedAppDir(staged) ? staged : "";
     } catch {
       return "";
     }
@@ -2398,10 +2442,12 @@ class RuntimeManager extends EventEmitter {
         let expectedBytes = 0;
         let appDeltaUrl = best.appDeltaZip || "";
         let appDeltaSha256 = "";
+        let hotSkipReason = "";
         if (hasUpdate) {
           const probe = await this.probeUpdateModeAndSize(best);
           updateMode = probe.updateMode;
           expectedBytes = probe.expectedBytes;
+          hotSkipReason = String(probe.hotSkipReason || "");
           if (probe.appDeltaUrl) appDeltaUrl = probe.appDeltaUrl;
           if (probe.appDeltaSha256) appDeltaSha256 = probe.appDeltaSha256;
           if (probe.sha256Extra) {
@@ -2451,6 +2497,7 @@ class RuntimeManager extends EventEmitter {
           readySinceAt: sameReadyVersion ? this.updateInfo.readySinceAt : readyToApply ? new Date().toISOString() : "",
           updateMode,
           updateType: updateMode === "hot" ? "hot" : "full",
+          hotSkipReason: hasUpdate && updateMode !== "hot" ? hotSkipReason : "",
           requiresRestart: Boolean(hasUpdate),
           summary: hasUpdate ? digest.summary : "",
           summaryI18n: hasUpdate ? digest.summaryI18n : {},
@@ -2517,7 +2564,9 @@ class RuntimeManager extends EventEmitter {
 
       this.updateInfo = {
         ...this.updateInfo,
-        ...(valid.length > 0 ? { hasUpdate: false, readyToApply: false, latestVersion: this.appVersion, stagedInstallerPath: "" } : {}),
+        ...(valid.length > 0
+          ? { hasUpdate: false, readyToApply: false, latestVersion: this.appVersion, stagedInstallerPath: "", hotSkipReason: "" }
+          : {}),
         checking: false,
         verifying: isOwnedByActiveDownload ? Boolean(this.updateInfo.verifying) : false,
         checkedAt: new Date().toISOString(),
@@ -2608,7 +2657,7 @@ class RuntimeManager extends EventEmitter {
     return trustedRe.test(parsed.href);
   }
 
-  getReleaseDownloadCandidates(primaryUrl, { includeManifestMirrors = false } = {}) {
+  getReleaseDownloadCandidates(primaryUrl, { includeManifestMirrors = false, extraMirrors = [] } = {}) {
     const clean = String(primaryUrl || "").trim();
     if (!clean) return [];
     const rawList = this.buildDownloadCandidatesFn
@@ -2620,10 +2669,15 @@ class RuntimeManager extends EventEmitter {
     const list = (Array.isArray(rawList) ? rawList : [clean])
       .map((u) => String(u || "").trim())
       .filter((u) => u && this.isTrustedUpdateDownloadUrl(u));
+    const manifestMirrors = [];
+    if (includeManifestMirrors) {
+      if (Array.isArray(extraMirrors)) manifestMirrors.push(...extraMirrors);
+      if (Array.isArray(this.updateInfo?.mirrors)) manifestMirrors.push(...this.updateInfo.mirrors);
+    }
     const mirrorCandidates = buildMirrorCandidateUrls({
       primaryUrl: clean,
       mirrors: this.getUpdateMirrorUrls(),
-      manifestMirrors: includeManifestMirrors && Array.isArray(this.updateInfo?.mirrors) ? this.updateInfo.mirrors : [],
+      manifestMirrors,
       allowLoopback: this.allowLoopbackPatchForTests,
     }).filter((u) => this.isTrustedUpdateDownloadUrl(u));
     for (const candidate of mirrorCandidates) {
@@ -2632,9 +2686,9 @@ class RuntimeManager extends EventEmitter {
     return Array.from(new Set(list.length > 0 ? list : this.isTrustedUpdateDownloadUrl(clean) ? [clean] : []));
   }
 
-  async fetchContentLengthHead(url, timeoutMs = 3500, signal = null) {
+  async fetchContentLengthHead(url, timeoutMs = 3500, signal = null, { includeManifestMirrors = false, extraMirrors = [] } = {}) {
     if (!url || !/^https?:\/\//i.test(url)) return 0;
-    const candidates = this.getReleaseDownloadCandidates(url);
+    const candidates = this.getReleaseDownloadCandidates(url, { includeManifestMirrors, extraMirrors });
     for (const candidateUrl of candidates) {
       try {
         const timeoutSig = AbortSignal.timeout(timeoutMs);
@@ -2681,45 +2735,147 @@ class RuntimeManager extends EventEmitter {
     return 0;
   }
 
-  async probeUpdateModeAndSize(cand) {
+  async probeUpdateModeAndSize(cand, { signal = null } = {}) {
     const manifestUrl = String(cand?.appManifestUrl || "").trim();
     const deltaUrl = String(cand?.appDeltaZip || "").trim();
-    const trustedRe = this.getTrustedReleaseHostRegex();
-    if (manifestUrl && deltaUrl && trustedRe.test(manifestUrl) && trustedRe.test(deltaUrl)) {
+    const extraMirrors = Array.isArray(cand?.mirrors) ? cand.mirrors : [];
+    const allowProbeUrl = (u) =>
+      this.isTrustedUpdateDownloadUrl(u) || this.isExplicitCustomLoopbackSourceUrl(u);
+    let hotSkipReason = "";
+
+    if (!manifestUrl || !deltaUrl) {
+      hotSkipReason = "missing_manifest_or_delta_url";
+      this.writeAppLog(
+        "info",
+        `App-delta hot update skipped (${hotSkipReason}); falling back to full installer`
+      );
+    } else if (!allowProbeUrl(manifestUrl) || !allowProbeUrl(deltaUrl)) {
+      hotSkipReason = "untrusted_manifest_or_delta_url";
+      this.writeAppLog(
+        "warn",
+        `App-delta hot update skipped (${hotSkipReason}); falling back to full installer`
+      );
+    } else {
+      let manifest = null;
+      let fallbackManifest = null;
+      let parseFailed = false;
+      const fetchErrors = [];
+      const targetVerHint = String(cand?.latestVersion || "").replace(/^v/i, "").trim();
       try {
-        let manifest = null;
         if (this.probeAppManifestFn) {
           manifest = await this.probeAppManifestFn(manifestUrl, cand);
         } else {
-          const fetched = await this.fetchBufferWithRetry(manifestUrl, {
-            accept: "application/json",
-            timeoutMs: 3500,
+          const trustedCandidates = this.getReleaseDownloadCandidates(manifestUrl, {
+            includeManifestMirrors: true,
+            extraMirrors,
           });
-          if (fetched.ok && fetched.buffer) {
-            manifest = JSON.parse(fetched.buffer.toString("utf8"));
+          const manifestCandidates =
+            trustedCandidates.length > 0
+              ? trustedCandidates
+              : this.isExplicitCustomLoopbackSourceUrl(manifestUrl)
+              ? [manifestUrl]
+              : [];
+          const probeRetryDelays = Array.isArray(this.hotRetryDelaysMs)
+            ? this.hotRetryDelaysMs.slice(0, 1)
+            : [500];
+          for (let idx = 0; idx < manifestCandidates.length; idx += 1) {
+            const candidateUrl = manifestCandidates[idx];
+            if (!allowProbeUrl(candidateUrl)) continue;
+            let hostLabel = candidateUrl;
+            try {
+              hostLabel = new URL(candidateUrl).host;
+            } catch {}
+            try {
+              const fetched = await this.fetchBufferWithRetry(candidateUrl, {
+                accept: "application/json",
+                timeoutMs: 7000,
+                retryDelays: probeRetryDelays,
+                signal,
+              });
+              if (fetched.ok && fetched.buffer) {
+                try {
+                  const parsed = JSON.parse(fetched.buffer.toString("utf8"));
+                  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                    const candVer = String(parsed.version || "").replace(/^v/i, "").trim();
+                    const hasMoreSources = idx + 1 < manifestCandidates.length;
+                    if (
+                      hasMoreSources &&
+                      targetVerHint &&
+                      (!candVer || compareSemverStrict(candVer, targetVerHint) !== 0)
+                    ) {
+                      fallbackManifest = fallbackManifest || parsed;
+                      fetchErrors.push(`${hostLabel}: version_mismatch (${candVer || "unknown"} != ${targetVerHint})`);
+                      continue;
+                    }
+                    manifest = parsed;
+                    break;
+                  }
+                  parseFailed = true;
+                  fetchErrors.push(`${hostLabel}: invalid_json_payload`);
+                } catch (parseErr) {
+                  parseFailed = true;
+                  fetchErrors.push(`${hostLabel}: invalid_json (${parseErr?.message || parseErr})`);
+                }
+              } else {
+                const detail = fetched.error?.message || (fetched.status ? `HTTP ${fetched.status}` : "empty");
+                fetchErrors.push(`${hostLabel}: ${detail}`);
+              }
+            } catch (err) {
+              if (signal?.aborted) break;
+              fetchErrors.push(`${hostLabel}: ${err?.message || err}`);
+            }
+          }
+          if (!manifest && fallbackManifest) {
+            manifest = fallbackManifest;
           }
         }
+      } catch (err) {
+        fetchErrors.push(err?.message || String(err));
+      }
+
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+        hotSkipReason = parseFailed ? "manifest_invalid_json" : "manifest_fetch_failed";
+        this.writeAppLog(
+          "warn",
+          `App-delta hot update skipped (${hotSkipReason}: ${fetchErrors.join("; ") || "no manifest"}); falling back to full installer`
+        );
+      } else {
         const curAbi = this.getRuntimeAbi();
-        const remoteVer = String(manifest?.version || "").replace(/^v/i, "").trim();
+        const remoteAbi = String(manifest.runtimeAbi || "").trim();
+        const remoteVer = String(manifest.version || "").replace(/^v/i, "").trim();
         const targetVer = String(cand?.latestVersion || "").replace(/^v/i, "").trim();
-        const manifestSha = String(manifest?.sha256 || "").trim().toLowerCase();
-        const manifestSize = Number(manifest?.size || 0);
-        const minHotFromVersion = String(manifest?.minHotFromVersion || "").replace(/^v/i, "").trim();
+        const manifestSha = String(manifest.sha256 || "").trim().toLowerCase();
+        const manifestSize = Number(manifest.size || 0);
+        const minHotFromVersion = String(manifest.minHotFromVersion || "").replace(/^v/i, "").trim();
         const curAppVer = String(this.appVersion || "").replace(/^v/i, "").trim();
         const meetsMinHot =
           !minHotFromVersion || (curAppVer && compareSemverStrict(curAppVer, minHotFromVersion) >= 0);
-        if (
-          manifest &&
-          manifest.runtimeAbi &&
-          curAbi &&
-          manifest.runtimeAbi === curAbi &&
-          meetsMinHot &&
-          remoteVer &&
-          targetVer &&
-          compareSemverStrict(remoteVer, targetVer) === 0 &&
-          /^[0-9a-f]{64}$/.test(manifestSha) &&
-          manifestSize > 0
-        ) {
+
+        if (!remoteAbi || !curAbi || remoteAbi !== curAbi) {
+          hotSkipReason = "abi_mismatch";
+          this.writeAppLog(
+            "info",
+            `App-delta hot update skipped (abi_mismatch: local=${curAbi || "unknown"} remote=${remoteAbi || "unknown"}); falling back to full installer`
+          );
+        } else if (!meetsMinHot) {
+          hotSkipReason = "min_hot_version";
+          this.writeAppLog(
+            "info",
+            `App-delta hot update skipped (v${curAppVer || "unknown"} < minHotFromVersion v${minHotFromVersion}); falling back to full installer`
+          );
+        } else if (!remoteVer || !targetVer || compareSemverStrict(remoteVer, targetVer) !== 0) {
+          hotSkipReason = "version_mismatch";
+          this.writeAppLog(
+            "warn",
+            `App-delta hot update skipped (version_mismatch: manifest=${remoteVer || "unknown"} target=${targetVer || "unknown"}); falling back to full installer`
+          );
+        } else if (!/^[0-9a-f]{64}$/.test(manifestSha) || !(manifestSize > 0)) {
+          hotSkipReason = "invalid_manifest_payload";
+          this.writeAppLog(
+            "warn",
+            `App-delta hot update skipped (invalid_manifest_payload: shaValid=${/^[0-9a-f]{64}$/.test(manifestSha)} size=${manifestSize}); falling back to full installer`
+          );
+        } else {
           const deltaBase = path.basename(new URL(deltaUrl).pathname);
           return {
             updateMode: "hot",
@@ -2727,15 +2883,10 @@ class RuntimeManager extends EventEmitter {
             appDeltaUrl: deltaUrl,
             appDeltaSha256: manifestSha,
             sha256Extra: { [deltaBase]: manifestSha },
+            hotSkipReason: "",
           };
         }
-        if (manifest && !meetsMinHot) {
-          this.writeAppLog(
-            "info",
-            `App-delta hot update skipped (v${curAppVer || "unknown"} < minHotFromVersion v${minHotFromVersion}); falling back to full installer`
-          );
-        }
-      } catch {}
+      }
     }
 
     const dlUrl = String(cand?.downloadUrl || "").trim();
@@ -2744,11 +2895,12 @@ class RuntimeManager extends EventEmitter {
       cachedBytes > 0
         ? cachedBytes
         : dlUrl && dlUrl !== cand?.releasePage
-        ? await this.fetchContentLengthHead(dlUrl, 3500)
+        ? await this.fetchContentLengthHead(dlUrl, 3500, signal, { includeManifestMirrors: true, extraMirrors })
         : 0;
     return {
       updateMode: "full",
       expectedBytes,
+      hotSkipReason,
     };
   }
 
@@ -2956,8 +3108,12 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  async fetchBufferWithRetry(url, { accept = "*/*", timeoutMs = 15000, onRetry, signal = null } = {}) {
-    const delays = Array.isArray(this.hotRetryDelaysMs) ? this.hotRetryDelaysMs : [600, 1200, 2000];
+  async fetchBufferWithRetry(url, { accept = "*/*", timeoutMs = 15000, retryDelays = null, onRetry, signal = null } = {}) {
+    const delays = Array.isArray(retryDelays)
+      ? retryDelays
+      : Array.isArray(this.hotRetryDelaysMs)
+      ? this.hotRetryDelaysMs
+      : [600, 1200, 2000];
     let lastErr = null;
     for (let attempt = 0; attempt <= delays.length; attempt += 1) {
       if (signal?.aborted) {

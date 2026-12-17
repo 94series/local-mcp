@@ -942,6 +942,7 @@ function buildUnifiedUpdateState({
     activeTaskCount,
     notifyAgentOnUpdate: prefs.notifyAgentOnUpdate,
     lastNotifiedVersion: prefs.lastNotifiedVersion,
+    hotSkipReason: hasUpdate && updateMode !== "hot" ? String(mergedRaw.hotSkipReason || "").trim() : "",
     hotFallbackRecommended: Boolean(hasUpdate && !readyToApply && mergedRaw.hotFallbackRecommended),
     justUpdated,
     ...(error ? { error } : {}),
