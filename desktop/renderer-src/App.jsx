@@ -4247,9 +4247,18 @@ export default function App() {
     { id: "logs", label: dCopy.nav.logs, icon: Terminal },
     { id: "about", label: dCopy.nav.about, icon: Radar },
   ];
-  const isAccessConfigView = ["access", "perms", "dirs", "agents", "guide", "skills", "packs"].includes(view);
+  const isAccessConfigView = [
+    "access-home",
+    "access",
+    "perms",
+    "dirs",
+    "agents",
+    "guide",
+    "skills",
+    "packs",
+  ].includes(view);
   const isSystemConfigView = systemConfigItems.some((it) => it.id === view);
-  const isSettingsRootView = view === "policy" || isSystemConfigView;
+  const isSettingsRootView = view === "settings-home" || view === "policy" || isSystemConfigView;
   const isSettingsHubView = isSettingsRootView || isAccessConfigView;
   const subnavLevel = isAccessConfigView ? "access" : "root";
   const isWorkbenchView = view === "messages" || view === "contacts";
@@ -4332,7 +4341,7 @@ export default function App() {
           ? dCopy.nav.settingsRail || dCopy.nav.systemConfigRail
           : dCopy.nav.connectRail || dCopy.nav.connect,
         currentLabel: dCopy.nav.accessConfigRail || dCopy.nav.menuAccessGroup,
-        onBack: () => setView(fromSettings ? "policy" : "connect"),
+        onBack: () => setView(fromSettings ? "settings-home" : "connect"),
       };
     }
     return {
@@ -4491,7 +4500,7 @@ export default function App() {
                   ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
                   : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
-              onClick={() => setView("policy")}
+              onClick={() => setView("settings-home")}
             >
               <span className="relative inline-flex h-5 w-6 items-center justify-center">
                 <SlidersHorizontal
@@ -4571,7 +4580,7 @@ export default function App() {
                     className="relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
                     onClick={() => {
                       accessEntryOriginRef.current = "settings";
-                      setView(lastAccessCategoryRef.current || "access");
+                      setView("access-home");
                     }}
                   >
                     <Link2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={`relative z-10 ${ICON_CLS.md}`} />
@@ -7645,6 +7654,15 @@ export default function App() {
                   </div>
 
                 </section>
+              )}
+
+              {(view === "settings-home" || view === "access-home") && (
+                <section
+                  key={view}
+                  data-settings-blank="true"
+                  className="flex h-full w-full flex-1"
+                  aria-hidden="true"
+                />
               )}
 
               {view === "policy" && (

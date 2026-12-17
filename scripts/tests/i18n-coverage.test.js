@@ -670,7 +670,11 @@ with sync_playwright() as p:
             if sys_btn.count() > 0:
                 sys_btn.click()
                 page.wait_for_timeout(80)
-                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-policy")
+                pol_tab = page.locator('[data-settings-tab="policy"]').first
+                if pol_tab.count() > 0:
+                    pol_tab.click()
+                    page.wait_for_timeout(80)
+                    check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-policy")
                 set_tab = page.locator('[data-settings-tab="settings"]').first
                 if set_tab.count() > 0:
                     set_tab.click()

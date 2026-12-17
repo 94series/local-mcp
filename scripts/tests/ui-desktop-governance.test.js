@@ -3749,14 +3749,19 @@ with sync_playwright() as p:
     page.wait_for_selector('.hg-connect-panel', timeout=3000)
     assert page.locator('[data-settings-subnav="true"]').count() == 0, "Back breadcrumb from Connect-entered access must restore full-bleed Connect"
 
-    # Level-2 Settings root (policy + access drill-down + appearance/logs/about directly reachable) -> drill into Level-3 Access -> pop back
+    # Level-2 Settings root defaults to blank right stage until an item is actually clicked -> drill into Level-3 Access (blank until clicked) -> pop back
     page.click('aside.hg-rail [data-nav-id="system"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="root"]', timeout=3000)
+    page.wait_for_selector('[data-settings-blank="true"]', timeout=3000)
+    assert page.locator('[data-desktop-policy-view="true"]').count() == 0, "Settings root must keep right stage blank before clicking an item"
+    page.click('[data-settings-tab="policy"]')
     page.wait_for_selector('[data-desktop-policy-view="true"]', timeout=3000)
     page.click('[data-settings-drill="access"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="access"]', timeout=3000)
+    page.wait_for_selector('[data-settings-blank="true"]', timeout=3000)
     page.click('[data-subnav-back="true"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="root"]', timeout=3000)
+    page.wait_for_selector('[data-settings-blank="true"]', timeout=3000)
 
     sys_snap0 = page.evaluate("""() => {
         const sub = document.querySelector('[data-settings-subnav="true"]');
