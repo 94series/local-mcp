@@ -2653,9 +2653,28 @@ class McpDesktopApplication {
           markBootHealthy(this.runtimePaths.dataDir, this.runtime.appVersion);
           recordUpdateApplySuccess(this.runtimePaths.dataDir, this.runtime.appVersion);
           try {
+            const updateInfo = this.runtime.updateInfo || {};
+            const skipStageDirs = Boolean(
+              this._applyingUpdate ||
+                this.runtime.isDownloadActive?.() ||
+                updateInfo.downloading ||
+                updateInfo.verifying ||
+                updateInfo.applying
+            );
+            const preservePaths = [];
+            if (updateInfo.stagedAppDirPath) preservePaths.push(updateInfo.stagedAppDirPath);
+            if (updateInfo.stagedWinDirPath) preservePaths.push(updateInfo.stagedWinDirPath);
+            if (updateInfo.latestVersion && (skipStageDirs || updateInfo.readyToApply)) {
+              const deltaDir = this.runtime.resolveAppDeltaStageDir?.(updateInfo.latestVersion);
+              const fullDir = this.runtime.resolveWinFullStageDir?.(updateInfo.latestVersion);
+              if (deltaDir) preservePaths.push(deltaDir);
+              if (fullDir) preservePaths.push(fullDir);
+            }
             cleanupStaleLkgArtifacts({
               execPath: process.execPath,
               mode: this.runtimePaths.mode,
+              skipStageDirs,
+              preservePaths,
             });
           } catch {}
         }

@@ -260,50 +260,79 @@ function cleanupLegacyHotUpdateArtifacts(dataDir) {
 /**
  * Clean up LKG backup and temporary staging directories after healthy boot confirmation.
  */
-function cleanupStaleLkgArtifacts({ execPath = "", mode = "installed", platform = process.platform, env = process.env } = {}) {
+function cleanupStaleLkgArtifacts({
+  execPath = "",
+  mode = "installed",
+  platform = process.platform,
+  env = process.env,
+  preservePaths = [],
+  skipStageDirs = false,
+} = {}) {
   if (platform !== "win32" || !execPath) return { cleaned: [] };
   const cleaned = [];
   const installDir = path.win32.dirname(path.win32.resolve(String(execPath)));
+  const preservedNorms = (Array.isArray(preservePaths) ? preservePaths : [])
+    .map((p) => normalizeCmpPath(p, platform))
+    .filter(Boolean);
+  const sep = platform === "win32" ? "\\" : "/";
+  const isPreservedTarget = (target) => {
+    const norm = normalizeCmpPath(target, platform);
+    if (!norm || preservedNorms.length === 0) return false;
+    return preservedNorms.some((p) => p === norm || p.startsWith(`${norm}${sep}`));
+  };
   const candidates = [];
   if (mode === "installed") {
     const safeCheck = validateSafeInstallDir(installDir, { expectedMode: "installed", env });
     if (safeCheck.ok) {
       candidates.push(path.win32.join(path.win32.dirname(safeCheck.resolved), "LocalMCP.lkg"));
-      try {
-        for (const entry of fs.readdirSync(path.win32.dirname(safeCheck.resolved), { withFileTypes: true })) {
-          if (entry.isDirectory() && entry.name.startsWith(".LocalMCP-stage-")) {
-            candidates.push(path.win32.join(path.win32.dirname(safeCheck.resolved), entry.name));
+      if (!skipStageDirs) {
+        try {
+          for (const entry of fs.readdirSync(path.win32.dirname(safeCheck.resolved), { withFileTypes: true })) {
+            if (entry.isDirectory() && entry.name.startsWith(".LocalMCP-stage-")) {
+              candidates.push(path.win32.join(path.win32.dirname(safeCheck.resolved), entry.name));
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
   } else if (mode === "portable") {
     const safeCheck = validateSafeInstallDir(installDir, { expectedMode: "portable", env });
     if (safeCheck.ok) {
       candidates.push(path.win32.join(safeCheck.resolved, ".LocalMCP-lkg"));
-      try {
-        for (const entry of fs.readdirSync(safeCheck.resolved, { withFileTypes: true })) {
-          if (entry.isDirectory() && entry.name.startsWith(".LocalMCP-stage-")) {
-            candidates.push(path.win32.join(safeCheck.resolved, entry.name));
+      if (!skipStageDirs) {
+        try {
+          for (const entry of fs.readdirSync(safeCheck.resolved, { withFileTypes: true })) {
+            if (entry.isDirectory() && entry.name.startsWith(".LocalMCP-stage-")) {
+              candidates.push(path.win32.join(safeCheck.resolved, entry.name));
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
   }
   const resDir = path.win32.join(installDir, "resources");
   candidates.push(path.win32.join(resDir, "app.lkg"));
-  try {
-    if (fs.existsSync(resDir)) {
-      for (const entry of fs.readdirSync(resDir, { withFileTypes: true })) {
-        if (entry.isDirectory() && entry.name.startsWith(".app-stage-")) {
-          candidates.push(path.win32.join(resDir, entry.name));
+  if (!skipStageDirs) {
+    try {
+      if (fs.existsSync(resDir)) {
+        for (const entry of fs.readdirSync(resDir, { withFileTypes: true })) {
+          if (entry.isDirectory() && entry.name.startsWith(".app-stage-")) {
+            candidates.push(path.win32.join(resDir, entry.name));
+          }
         }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   for (const target of candidates) {
-    if (!target || !fs.existsSync(target) || isProtectedSystemOrUserRoot(target, { platform, env })) continue;
+    if (
+      !target ||
+      isPreservedTarget(target) ||
+      !fs.existsSync(target) ||
+      isProtectedSystemOrUserRoot(target, { platform, env })
+    ) {
+      continue;
+    }
     try {
       if (safeRemoveDirSync(target)) cleaned.push(target);
     } catch {}
@@ -3055,7 +3084,12 @@ async function extractWinZipWithTarOrPs(
       windowsHide: true,
       maxBuffer: 8 * 1024 * 1024,
     });
-    tarOk = true;
+    if (fs.existsSync(stageDir)) {
+      const extractedEntries = await fs.promises.readdir(stageDir).catch(() => []);
+      if (extractedEntries.length > 0) {
+        tarOk = true;
+      }
+    }
   } catch (err) {
     if (signal?.aborted) throw err;
   }
@@ -3219,7 +3253,16 @@ async function prestageAppDeltaZip({
     const found = await findFileUnderStage(stageDir, ["desktop", "main.cjs"], 2);
     const stagedAppDir = found?.root || "";
     if (!stagedAppDir) {
-      throw new Error("app_delta_invalid: missing desktop/main.cjs in staged delta archive");
+      let hint = "";
+      try {
+        if (!fs.existsSync(stageDir)) {
+          hint = " (stageDir missing)";
+        } else {
+          const top = await fs.promises.readdir(stageDir).catch(() => []);
+          hint = ` (entries=${top.slice(0, 6).join(",") || "empty"})`;
+        }
+      } catch {}
+      throw new Error(`app_delta_invalid: missing desktop/main.cjs in staged delta archive${hint}`);
     }
     if (runSmokeCheck) {
       if (typeof smokeCheckFn === "function") {
@@ -4026,6 +4069,7 @@ module.exports = {
   launchMacUninstallScript,
   assertNoEscapingSymlinks,
   inspectZipEntriesSafe,
+  extractWinZipWithTarOrPs,
   runStagedExecutableSmokeTest,
   prestageMacZipUpdate,
   prestageWinZipUpdate,

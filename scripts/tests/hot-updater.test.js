@@ -3776,3 +3776,100 @@ test("RuntimeManager verifying watchdog aborts hung prestage, clears verifying s
     await mgr.dispose();
   }
 });
+
+test("cleanupStaleLkgArtifacts preserves active/ready staging dirs and extractWinZipWithTarOrPs falls back when tar produces empty dir", async (t) => {
+  const dir = await temporary(t);
+
+  // 1. Verify cleanupStaleLkgArtifacts respects skipStageDirs and preservePaths (including nested child paths)
+  if (process.platform === "win32") {
+    const localApp = path.join(dir, "StageGuardLocalApp");
+    const programsDir = path.join(localApp, "Programs");
+    const installDir = path.join(programsDir, "LocalMCP");
+    const resDir = path.join(installDir, "resources");
+    const lkgDir = path.join(programsDir, "LocalMCP.lkg");
+    const appLkgDir = path.join(resDir, "app.lkg");
+    const activeDeltaStage = path.join(resDir, ".app-stage-0.3.0-beta.25");
+    const nestedStagedApp = path.join(activeDeltaStage, "app-inner");
+    const staleDeltaStage = path.join(resDir, ".app-stage-0.3.0-beta.20");
+    const activeFullStage = path.join(programsDir, ".LocalMCP-stage-0.3.0-beta.25");
+    const staleFullStage = path.join(programsDir, ".LocalMCP-stage-0.3.0-beta.20");
+
+    for (const p of [
+      installDir,
+      lkgDir,
+      appLkgDir,
+      path.join(nestedStagedApp, "desktop"),
+      staleDeltaStage,
+      activeFullStage,
+      staleFullStage,
+    ]) {
+      await mkdir(p, { recursive: true });
+    }
+    await writeFile(path.join(installDir, "LocalMCP.exe"), "bin");
+    await writeFile(path.join(nestedStagedApp, "desktop", "main.cjs"), "// active stage");
+    await writeFile(path.join(lkgDir, "old.txt"), "lkg");
+    await writeFile(path.join(appLkgDir, "old.txt"), "app-lkg");
+
+    const fakeEnv = { ...process.env, LOCALAPPDATA: localApp };
+
+    // Case A: skipStageDirs=true cleans LKG backups while leaving ALL stage dirs untouched (active extraction)
+    const resSkip = hotUpdater.cleanupStaleLkgArtifacts({
+      execPath: path.join(installDir, "LocalMCP.exe"),
+      mode: "installed",
+      env: fakeEnv,
+      skipStageDirs: true,
+    });
+    assert.equal(existsSync(lkgDir), false, "LocalMCP.lkg should still be cleaned when skipStageDirs=true");
+    assert.equal(existsSync(appLkgDir), false, "app.lkg should still be cleaned when skipStageDirs=true");
+    assert.equal(existsSync(activeDeltaStage), true, "active .app-stage dir must survive when skipStageDirs=true");
+    assert.equal(existsSync(staleDeltaStage), true, "all .app-stage dirs are skipped when skipStageDirs=true");
+    assert.equal(existsSync(activeFullStage), true, "active .LocalMCP-stage dir must survive when skipStageDirs=true");
+    assert.ok(resSkip.cleaned.length >= 2);
+
+    // Case B: preservePaths protects exact and ancestor stage dirs while cleaning older stale stage dirs
+    hotUpdater.cleanupStaleLkgArtifacts({
+      execPath: path.join(installDir, "LocalMCP.exe"),
+      mode: "installed",
+      env: fakeEnv,
+      skipStageDirs: false,
+      preservePaths: [nestedStagedApp, activeFullStage],
+    });
+    assert.equal(existsSync(path.join(nestedStagedApp, "desktop", "main.cjs")), true, "preserved nested .app-stage must survive");
+    assert.equal(existsSync(activeFullStage), true, "preserved .LocalMCP-stage must survive");
+    assert.equal(existsSync(staleDeltaStage), false, "unpreserved stale .app-stage must be cleaned");
+    assert.equal(existsSync(staleFullStage), false, "unpreserved stale .LocalMCP-stage must be cleaned");
+  }
+
+  // 2. Verify extractWinZipWithTarOrPs falls back to PowerShell when tar.exe exits 0 with empty stageDir
+  const zipPath = path.join(dir, "delta-empty-tar.zip");
+  const stageDir = path.join(dir, "stage-out");
+  await writeFile(
+    zipPath,
+    buildRawTestZipBuffer([
+      { name: "package.json", data: JSON.stringify({ name: "local-mcp", version: "9.9.9" }) },
+      { name: "desktop/main.cjs", data: "// ok\n" },
+    ])
+  );
+  const calls = [];
+  await hotUpdater.extractWinZipWithTarOrPs(zipPath, stageDir, {
+    execFileFn: async (bin, args) => {
+      calls.push(bin);
+      if (bin === "tar.exe") {
+        // Simulate tar.exe returning 0 without populating stageDir
+        return { stdout: "", stderr: "" };
+      }
+      if (bin === "powershell.exe") {
+        await mkdir(path.join(stageDir, "desktop"), { recursive: true });
+        await writeFile(path.join(stageDir, "desktop", "main.cjs"), "// extracted by ps\n");
+        return { stdout: "", stderr: "" };
+      }
+      throw new Error(`unexpected binary: ${bin} ${args.join(" ")}`);
+    },
+  });
+  assert.deepEqual(calls, ["tar.exe", "powershell.exe"]);
+  assert.equal(existsSync(path.join(stageDir, "desktop", "main.cjs")), true);
+
+  // 3. Static contract: desktop/main.cjs passes skipStageDirs and preservePaths to cleanupStaleLkgArtifacts
+  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  assert.match(mainSrc, /cleanupStaleLkgArtifacts\(\{[\s\S]{0,400}skipStageDirs[\s\S]{0,200}preservePaths/);
+});
