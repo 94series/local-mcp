@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { promisify } from "node:util";
 import { childEnvironment } from "../core/config.js";
 import { okResult } from "../core/protocol.js";
+import { pickBestMatchingWindow } from "./window-capture.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -653,26 +654,7 @@ export function buildLinuxScreenshotCandidates(outFile, env = process.env) {
   return candidates;
 }
 
-export async function captureLinuxScreenshot(
-  outFile,
-  { config = null, env: baseEnv = process.env, execFn = execFileAsync, verifyOutput = true } = {}
-) {
-  const env = await resolveLinuxDisplayEnv(effectiveDesktopEnv(baseEnv, config), { execFn });
-  const enabled = useLinuxDesktop({ config, env });
-  const hasDisplay = Boolean(
-    String(env.WAYLAND_DISPLAY || "").trim() ||
-      String(env.DISPLAY || "").trim() ||
-      String(env.HYPRLAND_INSTANCE_SIGNATURE || "").trim() ||
-      String(env.XDG_CURRENT_DESKTOP || "").trim() ||
-      String(env.XDG_SESSION_TYPE || "").trim()
-  );
-  if (!enabled && !hasDisplay) {
-    throw new Error(
-      "Screenshot capture requires an active Linux display session (DISPLAY or WAYLAND_DISPLAY) or LOCALMCP_LINUX_DESKTOP."
-    );
-  }
-
-  const candidates = buildLinuxScreenshotCandidates(outFile, env);
+async function runLinuxScreenshotCandidates(candidates, outFile, env, execFn, verifyOutput, missingPrefix) {
   const missing = [];
   const failures = [];
 
@@ -698,11 +680,107 @@ export async function captureLinuxScreenshot(
   }
 
   if (missing.length > 0 && failures.length === 0) {
-    throw new Error(
-      `Missing Linux screenshot tool (tried: ${missing.join(", ")}). Install one of them to capture screenshots.`
-    );
+    throw new Error(`${missingPrefix} (tried: ${missing.join(", ")}). Install one of them to capture screenshots.`);
   }
   throw new Error(
     `Linux screenshot capture failed${missing.length ? ` (missing: ${missing.join(", ")})` : ""}: ${failures.join("; ")}`
   );
+}
+
+export async function captureLinuxScreenshot(
+  outFile,
+  { config = null, env: baseEnv = process.env, execFn = execFileAsync, verifyOutput = true, windowId = null, app = "" } = {}
+) {
+  const env = await resolveLinuxDisplayEnv(effectiveDesktopEnv(baseEnv, config), { execFn });
+  const enabled = useLinuxDesktop({ config, env });
+  const hasDisplay = Boolean(
+    String(env.WAYLAND_DISPLAY || "").trim() ||
+      String(env.DISPLAY || "").trim() ||
+      String(env.HYPRLAND_INSTANCE_SIGNATURE || "").trim() ||
+      String(env.XDG_CURRENT_DESKTOP || "").trim() ||
+      String(env.XDG_SESSION_TYPE || "").trim()
+  );
+  if (!enabled && !hasDisplay) {
+    throw new Error(
+      "Screenshot capture requires an active Linux display session (DISPLAY or WAYLAND_DISPLAY) or LOCALMCP_LINUX_DESKTOP."
+    );
+  }
+
+  const appQuery = String(app || "").trim();
+  const hasWindowId = windowId !== undefined && windowId !== null;
+  if (!hasWindowId && !appQuery) {
+    const candidates = buildLinuxScreenshotCandidates(outFile, env);
+    return await runLinuxScreenshotCandidates(
+      candidates,
+      outFile,
+      env,
+      execFn,
+      verifyOutput,
+      "Missing Linux screenshot tool"
+    );
+  }
+
+  const mode = parseLinuxDesktopMode(env);
+  const desktop = String(env?.XDG_CURRENT_DESKTOP || "").trim().toLowerCase();
+  const sessionType = String(env?.XDG_SESSION_TYPE || "").trim().toLowerCase();
+  const isWayland =
+    mode === "hyprland" ||
+    sessionType === "wayland" ||
+    Boolean(String(env?.HYPRLAND_INSTANCE_SIGNATURE || "").trim()) ||
+    desktop.includes("hyprland") ||
+    (Boolean(String(env?.WAYLAND_DISPLAY || "").trim()) && mode !== "x11");
+  if (isWayland && mode !== "x11") {
+    throw new Error(
+      "Single-window screenshot capture by window_id/app is only supported on Linux X11 sessions (Wayland does not support X11 window capture); omit window_id and app for full-screen capture."
+    );
+  }
+  assertX11Session(env);
+
+  let targetId;
+  let matched = null;
+  if (hasWindowId) {
+    targetId = normalizeX11WindowId(windowId);
+    const windows = await listX11Windows(env, execFn).catch(() => []);
+    matched =
+      windows.find((w) => {
+        try {
+          return normalizeX11WindowId(w.window_id).numeric === targetId.numeric;
+        } catch {
+          return false;
+        }
+      }) || null;
+  } else {
+    const windows = await listX11Windows(env, execFn);
+    matched = pickBestMatchingWindow(windows, appQuery);
+    if (!matched) {
+      throw new Error(
+        `No visible X11 window matched app "${appQuery}". Call desktop_inspect(action="list_windows") to inspect available windows.`
+      );
+    }
+    targetId = normalizeX11WindowId(matched.window_id);
+  }
+
+  const singleCandidates = [
+    { cmd: "import", args: ["-window", targetId.hex, outFile] },
+    { cmd: "maim", args: ["-i", targetId.decimal, outFile] },
+  ];
+  const res = await runLinuxScreenshotCandidates(
+    singleCandidates,
+    outFile,
+    env,
+    execFn,
+    verifyOutput,
+    "Missing Linux X11 single-window screenshot tool"
+  );
+  const metaApp = String(matched?.class || matched?.app_name || "").trim();
+  const metaTitle = String(matched?.title || "").trim();
+  const metaWidth = Number(matched?.bounds?.width || 0);
+  const metaHeight = Number(matched?.bounds?.height || 0);
+  return {
+    ...res,
+    window_id: Number(targetId.numeric),
+    ...(metaTitle ? { title: metaTitle } : {}),
+    ...(metaApp ? { app_name: metaApp } : {}),
+    ...(metaWidth > 0 && metaHeight > 0 ? { width: metaWidth, height: metaHeight } : {}),
+  };
 }

@@ -12,6 +12,12 @@ import { buildRemoteWorkbenchLinks } from "../core/remote-links.js";
 import { resolveElectronNodeExecPath, shouldInjectElectronRunAsNode } from "../agents/process-utils.js";
 import { captureLinuxScreenshot, resolveLinuxDisplayEnv } from "./linux-desktop.js";
 import {
+  captureMacWindowScreenshot,
+  captureWin32WindowScreenshot,
+  openWin32TargetBackground,
+  readPngDimensions,
+} from "./window-capture.js";
+import {
   buildMcpRuntimeInfo,
   consumeJustUpdatedForMcp,
   getUnifiedUpdateStatus,
@@ -826,7 +832,17 @@ function buildAuditStats(entries, nowMs = Date.now()) {
   };
 }
 
-export function createSystemTools({ config, auth, audit = null, agentHub = null, getToolMeta = null, onToolsChanged = null, peerGateway = null }) {
+export function createSystemTools({
+  config,
+  auth,
+  audit = null,
+  agentHub = null,
+  getToolMeta = null,
+  onToolsChanged = null,
+  peerGateway = null,
+  execFileFn = execFileAsync,
+  runPowerShellFn = runPowerShell,
+}) {
   const buildRuntime = (authContext) => {
     const meta = typeof getToolMeta === "function" ? getToolMeta(authContext) : { toolCount: 0, toolsHash: "" };
     return buildMcpRuntimeInfo({
@@ -1286,24 +1302,59 @@ export function createSystemTools({ config, auth, audit = null, agentHub = null,
     {
       name: "take_screenshot",
       title: "Take screenshot",
-      description: "Capture screen as PNG.",
+      description: "Capture full screen or a single window as PNG by window_id or app.",
       inputSchema: {
         type: "object",
-        properties: { control_pin: { type: "string" } },
+        properties: {
+          window_id: { type: "integer", minimum: 1 },
+          app: { type: "string", minLength: 1 },
+          control_pin: { type: "string" },
+        },
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: false },
       _meta: toolMeta("Taking screenshot", "Screenshot ready", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_SCREENSHOT", config.state.allowScreenshot, args.control_pin, authContext);
+        const hasWindowId = args?.window_id !== undefined && args?.window_id !== null;
+        const windowId = hasWindowId ? Number(args.window_id) : null;
+        if (hasWindowId && (!Number.isInteger(windowId) || windowId < 1)) {
+          throw new Error("window_id must be a positive integer.");
+        }
+        const hasAppArg = typeof args?.app === "string";
+        const appQuery = hasAppArg ? args.app.trim() : "";
+        if (hasAppArg && !appQuery && !hasWindowId) {
+          throw new Error("app must be a non-empty string.");
+        }
+        const isWindowMode = hasWindowId || Boolean(appQuery);
+
         await mkdir(config.state.artifactDir, { recursive: true });
         const outFile = path.join(config.state.artifactDir, `screenshot-${Date.now()}.png`);
         try {
+          let windowMeta = null;
           if (config.state.platform === "darwin") {
-            await execFileAsync("screencapture", ["-x", outFile], { timeout: 15000, windowsHide: true });
+            if (isWindowMode) {
+              windowMeta = await captureMacWindowScreenshot({
+                outFile,
+                windowId,
+                appQuery,
+                execFn: execFileFn,
+              });
+            } else {
+              await execFileFn("screencapture", ["-x", outFile], { timeout: 15000, windowsHide: true });
+            }
           } else if (config.state.platform === "win32") {
-            const capRes = await runPowerShell(
-              `
+            if (isWindowMode) {
+              windowMeta = await captureWin32WindowScreenshot({
+                outFile,
+                windowId,
+                appQuery,
+                config,
+                runPowerShellFn,
+              });
+            } else {
+              const capRes = await runPowerShellFn(
+                `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -1315,23 +1366,60 @@ $bitmap.Save($env:LOCAL_MCP_SCREENSHOT_PATH, [System.Drawing.Imaging.ImageFormat
 $graphics.Dispose()
 $bitmap.Dispose()
 `,
-              { config, timeoutMs: 15000, sta: true, env: { LOCAL_MCP_SCREENSHOT_PATH: outFile } }
-            );
-            if (capRes.exitCode !== 0) {
-              throw new Error(capRes.stderr.text || "Screenshot PowerShell script failed.");
+                { config, timeoutMs: 15000, sta: true, env: { LOCAL_MCP_SCREENSHOT_PATH: outFile } }
+              );
+              if (capRes.exitCode !== 0) {
+                throw new Error(capRes.stderr.text || "Screenshot PowerShell script failed.");
+              }
             }
           } else if (config.state.platform === "linux") {
-            await captureLinuxScreenshot(outFile, { config });
+            const linuxRes = await captureLinuxScreenshot(outFile, {
+              config,
+              execFn: execFileFn,
+              windowId,
+              app: hasWindowId ? "" : appQuery,
+            });
+            if (isWindowMode) {
+              windowMeta = linuxRes;
+            }
           } else {
             throw new Error(`Screenshot capture is not supported on ${config.state.platform}.`);
           }
           const bytes = await readFile(outFile);
+          if (!isWindowMode) {
+            return {
+              content: [
+                { type: "image", data: bytes.toString("base64"), mimeType: "image/png" },
+                { type: "text", text: `Captured screenshot (${bytes.length} bytes).` },
+              ],
+              structuredContent: { mimeType: "image/png", bytes: bytes.length },
+            };
+          }
+          const pngDims = readPngDimensions(bytes);
+          const resolvedWindowId = Number(windowMeta?.window_id || windowId || 0);
+          const resolvedTitle = String(windowMeta?.title || "").trim();
+          const resolvedAppName = String(windowMeta?.app_name || "").trim();
+          const resolvedWidth = Number(windowMeta?.width || 0) || pngDims.width || 0;
+          const resolvedHeight = Number(windowMeta?.height || 0) || pngDims.height || 0;
+          const structuredContent = {
+            mimeType: "image/png",
+            bytes: bytes.length,
+            window_id: resolvedWindowId,
+            ...(resolvedTitle ? { title: resolvedTitle } : {}),
+            ...(resolvedAppName ? { app_name: resolvedAppName } : {}),
+            ...(resolvedWidth > 0 && resolvedHeight > 0 ? { width: resolvedWidth, height: resolvedHeight } : {}),
+          };
+          const descParts = [
+            `window_id=${resolvedWindowId}`,
+            ...(resolvedAppName ? [`app=${resolvedAppName}`] : []),
+            ...(resolvedTitle ? [`title=${JSON.stringify(resolvedTitle)}`] : []),
+          ];
           return {
             content: [
               { type: "image", data: bytes.toString("base64"), mimeType: "image/png" },
-              { type: "text", text: `Captured screenshot (${bytes.length} bytes).` },
+              { type: "text", text: `Captured window screenshot (${descParts.join(", ")}, ${bytes.length} bytes).` },
             ],
-            structuredContent: { mimeType: "image/png", bytes: bytes.length },
+            structuredContent,
           };
         } finally {
           await rm(outFile, { force: true }).catch(() => {});
@@ -1368,25 +1456,33 @@ $bitmap.Dispose()
 
         if (config.state.platform === "darwin") {
           const openArgs = background ? ["-g", resolvedTarget] : [resolvedTarget];
-          await execFileAsync("open", openArgs, { timeout: 10000, windowsHide: true });
+          await execFileFn("open", openArgs, { timeout: 10000, windowsHide: true });
         } else if (config.state.platform === "win32") {
-          const winStyle = background ? "Minimized" : "Normal";
-          const openRes = await runPowerShell(
-            `$ErrorActionPreference = 'Stop'; Start-Process -FilePath $env:LOCAL_MCP_OPEN_TARGET -WindowStyle ${winStyle}`,
-            {
+          if (background) {
+            await openWin32TargetBackground({
+              target: resolvedTarget,
+              isUrl,
               config,
-              timeoutMs: 10000,
-              startProcessWindowStyle: winStyle,
-              keepBackground: true,
-              env: { LOCAL_MCP_OPEN_TARGET: resolvedTarget },
+              runPowerShellFn,
+            });
+          } else {
+            const openRes = await runPowerShellFn(
+              `$ErrorActionPreference = 'Stop'; Start-Process -FilePath $env:LOCAL_MCP_OPEN_TARGET -WindowStyle Normal`,
+              {
+                config,
+                timeoutMs: 10000,
+                startProcessWindowStyle: "Normal",
+                keepBackground: true,
+                env: { LOCAL_MCP_OPEN_TARGET: resolvedTarget },
+              }
+            );
+            if (openRes.exitCode !== 0) {
+              throw new Error(openRes.stderr.text || "Failed to open target.");
             }
-          );
-          if (openRes.exitCode !== 0) {
-            throw new Error(openRes.stderr.text || "Failed to open target.");
           }
         } else {
           const env = config.state.platform === "linux" ? await resolveLinuxDisplayEnv() : undefined;
-          await execFileAsync("xdg-open", [resolvedTarget], { timeout: 10000, windowsHide: true, ...(env ? { env } : {}) });
+          await execFileFn("xdg-open", [resolvedTarget], { timeout: 10000, windowsHide: true, ...(env ? { env } : {}) });
         }
         const payload = { ok: true, target: resolvedTarget, ...(background ? { background: true } : {}) };
         return okResult(JSON.stringify(payload), payload);

@@ -653,7 +653,8 @@ test("Issue #17: repo-wide windowsHide:true gate, run_command .cmd/bat & Electro
   assert.ok(openStart > 0 && openEnd > openStart);
   const openTargetBlock = systemSrc.slice(openStart, openEnd);
   assert.match(openTargetBlock, /keepBackground:\s*true/);
-  assert.match(openTargetBlock, /background\s*\?\s*"Minimized"\s*:\s*"Normal"/);
+  assert.match(openTargetBlock, /openWin32TargetBackground/);
+  assert.match(openTargetBlock, /-WindowStyle Normal/);
   assert.match(openTargetBlock, /background\s*\?\s*\["-g",\s*resolvedTarget\]\s*:\s*\[resolvedTarget\]/);
   const cuaPushSrc = await readFile(path.join(root, "src", "agents", "cua-push.js"), "utf8");
   assert.doesNotMatch(cuaPushSrc, /windowsHide\s*:\s*false/);
