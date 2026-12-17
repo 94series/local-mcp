@@ -76,12 +76,124 @@ function resolveMeshLocalPort(runtimeSummary = null) {
   return Number.isInteger(raw) && raw > 0 && raw <= 65535 ? raw : 20549;
 }
 
-function renderOpenAiYaml(runtimeSummary = null) {
+const MESH_DESC_LOCALES = Object.freeze({
+  zh: {
+    sep: "、",
+    openParen: "（",
+    closeParen: "）",
+    shortDesc: "通用动态本地 MCP 连接器与多智能体协同网",
+    searchHint: { win32: "Everything 毫秒检索", darwin: "Spotlight 毫秒检索", other: "本地文件快速检索" },
+    gui: "desktop_inspect/desktop_act（Cua 无焦点后台操控）",
+    open: "expose_port（端口预览与反向代理）/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result（跨智能体项目与会话协同）",
+    format: (parts) =>
+      `内置通用动态本地 MCP 连接器，直连本机 LocalMCP /mcp 端点实时拉取工具列表并调用已授权能力（含 ${parts}）。当用户需要查看或调用 LocalMCP 工具、毫秒搜文件、全文搜历史会话、读写代码、后台桌面操控、端口透出或跨会话协同发消息/派发任务时触发。`,
+  },
+  "zh-Hant": {
+    sep: "、",
+    openParen: "（",
+    closeParen: "）",
+    shortDesc: "通用動態本機 MCP 連接器與多智能體協同網",
+    searchHint: { win32: "Everything 毫秒搜尋", darwin: "Spotlight 毫秒搜尋", other: "本機檔案快速搜尋" },
+    gui: "desktop_inspect/desktop_act（Cua 無焦點背景操控）",
+    open: "expose_port（連接埠預覽與反向代理）/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result（跨智能體專案與會話協同）",
+    format: (parts) =>
+      `內建通用動態本機 MCP 連接器，直連本機 LocalMCP /mcp 端點即時拉取工具清單並呼叫已授權能力（含 ${parts}）。當使用者需要檢視或呼叫 LocalMCP 工具、毫秒搜尋檔案、全文搜尋歷史會話、讀寫程式碼、背景桌面操控、連接埠透出或跨會話協同傳訊/派發任務時觸發。`,
+  },
+  en: {
+    sep: ", ",
+    openParen: " (",
+    closeParen: ")",
+    shortDesc: "Universal dynamic local MCP connector & multi-agent mesh",
+    searchHint: { win32: "Everything instant search", darwin: "Spotlight instant search", other: "fast file search" },
+    gui: "desktop_inspect/desktop_act (background Cua)",
+    open: "expose_port (port preview & proxy)/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result (project & session mesh)",
+    format: (parts) =>
+      `Universal dynamic local MCP connector via LocalMCP. Directly connects to the local /mcp endpoint to list live tools and invoke authorized capabilities (${parts}). Trigger when asked to list/call LocalMCP tools, search files or session history, edit code, control desktop UI, expose local ports, message another session, or delegate subtasks.`,
+  },
+  ja: {
+    sep: "、",
+    openParen: "（",
+    closeParen: "）",
+    shortDesc: "汎用ローカル MCP コネクタ＆マルチエージェント連携メッシュ",
+    searchHint: { win32: "Everything 高速検索", darwin: "Spotlight 高速検索", other: "高速ファイル検索" },
+    gui: "desktop_inspect/desktop_act（Cua 背景操作）",
+    open: "expose_port（ポート公開・プロキシ）/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result（プロジェクト・セッション連携）",
+    format: (parts) =>
+      `汎用ローカル MCP コネクタ内蔵スキル。ローカル LocalMCP /mcp エンドポイントへ直結し、リアルタイムのツール一覧取得と認可済み機能の実行（${parts}）を行います。ローカルツール実行、高速ファイル検索、過去セッション全文検索、コード編集、画面操作、ポート公開、別セッション連携時に使用します。`,
+  },
+  es: {
+    sep: ", ",
+    openParen: " (",
+    closeParen: ")",
+    shortDesc: "Conector MCP local dinámico y malla multiagente",
+    searchHint: { win32: "búsqueda instantánea Everything", darwin: "búsqueda instantánea Spotlight", other: "búsqueda rápida de archivos" },
+    gui: "desktop_inspect/desktop_act (Cua en segundo plano)",
+    open: "expose_port (vista previa de puertos y proxy)/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result (malla de proyectos y sesiones)",
+    format: (parts) =>
+      `Conector MCP local dinámico mediante LocalMCP. Se conecta al endpoint local /mcp para listar herramientas en vivo e invocar capacidades autorizadas (${parts}). Úsalo para listar/llamar herramientas de LocalMCP, buscar archivos o historial de sesiones, editar código, controlar la interfaz de escritorio, exponer puertos locales o coordinar otros agentes.`,
+  },
+  ko: {
+    sep: ", ",
+    openParen: " (",
+    closeParen: ")",
+    shortDesc: "범용 동적 로컬 MCP 커넥터 및 멀티 에이전트 메시",
+    searchHint: { win32: "Everything 즉시 검색", darwin: "Spotlight 즉시 검색", other: "빠른 파일 검색" },
+    gui: "desktop_inspect/desktop_act (백그라운드 Cua 제어)",
+    open: "expose_port (포트 미리보기 및 프록시)/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result (프로젝트·세션 협업)",
+    format: (parts) =>
+      `LocalMCP 기반 범용 동적 로컬 MCP 커넥터입니다. 로컬 /mcp 엔드포인트에 직접 연결해 실시간 도구 목록을 조회하고 승인된 기능(${parts})을 실행합니다. LocalMCP 도구 조회/호출, 고속 파일 또는 세션 기록 검색, 코드 편집, 데스크톱 UI 제어, 로컬 포트 노출, 세션 간 메시지 전송 및 작업 위임 시 사용하세요.`,
+  },
+  fr: {
+    sep: ", ",
+    openParen: " (",
+    closeParen: ")",
+    shortDesc: "Connecteur MCP local dynamique et maillage multi-agents",
+    searchHint: { win32: "recherche instantanée Everything", darwin: "recherche instantanée Spotlight", other: "recherche rapide de fichiers" },
+    gui: "desktop_inspect/desktop_act (Cua en arrière-plan)",
+    open: "expose_port (aperçu de port et proxy)/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result (maillage projets et sessions)",
+    format: (parts) =>
+      `Connecteur MCP local dynamique via LocalMCP. Se connecte directement au point de terminaison local /mcp pour lister les outils actifs et exécuter les capacités autorisées (${parts}). À déclencher pour lister/appeler des outils LocalMCP, rechercher des fichiers ou l'historique des sessions, éditer du code, contrôler l'interface bureau, exposer des ports locaux ou coordonner d'autres agents.`,
+  },
+  de: {
+    sep: ", ",
+    openParen: " (",
+    closeParen: ")",
+    shortDesc: "Dynamischer lokaler MCP-Connector & Multi-Agent-Mesh",
+    searchHint: { win32: "Everything-Sofortsuche", darwin: "Spotlight-Sofortsuche", other: "schnelle Dateisuche" },
+    gui: "desktop_inspect/desktop_act (Cua-Hintergrundsteuerung)",
+    open: "expose_port (Port-Vorschau & Proxy)/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result (Projekt- & Sitzungs-Mesh)",
+    format: (parts) =>
+      `Universeller dynamischer lokaler MCP-Connector über LocalMCP. Verbindet sich direkt mit dem lokalen /mcp-Endpunkt, listet verfügbare Tools auf und führt freigegebene Funktionen aus (${parts}). Auslösen beim Auflisten/Aufrufen von LocalMCP-Tools, Suchen von Dateien oder Sitzungsverläufen, Bearbeiten von Code, Steuern der Desktop-UI, Freigeben lokaler Ports oder Koordinieren anderer Agenten.`,
+  },
+  pt: {
+    sep: ", ",
+    openParen: " (",
+    closeParen: ")",
+    shortDesc: "Conector MCP local dinâmico e malha multiagente",
+    searchHint: { win32: "busca instantânea Everything", darwin: "busca instantânea Spotlight", other: "busca rápida de arquivos" },
+    gui: "desktop_inspect/desktop_act (Cua em segundo plano)",
+    open: "expose_port (prévia de porta e proxy)/open_target",
+    agents: "agent_project/agent_list/agent_dispatch/agent_notify/agent_result (malha de projetos e sessões)",
+    format: (parts) =>
+      `Conector MCP local dinâmico via LocalMCP. Conecta-se diretamente ao endpoint local /mcp para listar ferramentas ativas e executar recursos autorizados (${parts}). Acione ao listar/chamar ferramentas LocalMCP, buscar arquivos ou histórico de sessões, editar código, controlar a interface da área de trabalho, expor portas locais ou coordenar outros agentes.`,
+  },
+});
+
+function renderOpenAiYaml(runtimeSummary = null, localeCode = "en") {
   const localPort = resolveMeshLocalPort(runtimeSummary);
   const mcpUrl = `http://127.0.0.1:${localPort}/mcp`;
+  const spec = MESH_DESC_LOCALES[localeCode] || MESH_DESC_LOCALES.en;
   return normalizeLf(`interface:
   display_name: "LocalMCP Mesh"
-  short_description: "Universal dynamic local MCP connector & multi-agent mesh"
+  short_description: ${JSON.stringify(spec.shortDesc)}
   default_prompt: "Use $localmcp-mesh to list live local MCP tools and execute authorized tasks."
 
 dependencies:
@@ -121,81 +233,33 @@ function summarizeRuntimeCapabilities(runtimeSummary = null) {
   if (enabled.open) groups.push("open/proxy");
   if (enabled.agents) groups.push("agents");
   const capTag = runtimeSummary?.permissions ? ` | capabilities: ${groups.join(",")}` : "";
+  const platformKey = platform === "win32" ? "win32" : platform === "darwin" ? "darwin" : "other";
+  const shellNames = ["run_shell", "run_command"];
+  if (enabled.powershell) shellNames.push("run_powershell");
+  if (enabled.applescript) shellNames.push("run_applescript");
 
-  const searchHint =
-    platform === "win32"
-      ? { zh: "Everything 毫秒检索", en: "Everything instant search", ja: "Everything 高速検索" }
-      : platform === "darwin"
-      ? { zh: "Spotlight 毫秒检索", en: "Spotlight instant search", ja: "Spotlight 高速検索" }
-      : { zh: "本地文件快速检索", en: "fast file search", ja: "高速ファイル検索" };
-
-  const zhParts = [
-    "computer_status",
-    `search_files（${searchHint.zh}）`,
-    enabled.writes ? "read_file/write_file/edit_file/apply_patch/transfer_file" : "list_directory/read_file",
-    "code_diagnostics",
-  ];
-  if (enabled.shell) {
-    const shellNames = ["run_shell", "run_command"];
-    if (enabled.powershell) shellNames.push("run_powershell");
-    if (enabled.applescript) shellNames.push("run_applescript");
-    zhParts.push(shellNames.join("/"));
+  const descriptions = {};
+  for (const [loc, spec] of Object.entries(MESH_DESC_LOCALES)) {
+    const parts = [
+      "computer_status",
+      `search_files${spec.openParen}${spec.searchHint[platformKey]}${spec.closeParen}`,
+      enabled.writes ? "read_file/write_file/edit_file/apply_patch/transfer_file" : "list_directory/read_file",
+      "code_diagnostics",
+    ];
+    if (enabled.shell) parts.push(shellNames.join("/"));
+    if (enabled.gui) parts.push(spec.gui);
+    if (enabled.screenshot) parts.push("take_screenshot");
+    if (enabled.open) parts.push(spec.open);
+    if (enabled.agents) parts.push(spec.agents);
+    descriptions[loc] = sanitizeSkillDescription(spec.format(parts.join(spec.sep)));
   }
-  if (enabled.gui) zhParts.push("desktop_inspect/desktop_act（Cua 无焦点后台操控）");
-  if (enabled.screenshot) zhParts.push("take_screenshot");
-  if (enabled.open) zhParts.push("expose_port（端口预览与反向代理）/open_target");
-  if (enabled.agents) zhParts.push("agent_project/agent_list/agent_dispatch/agent_notify/agent_result（跨智能体项目与会话协同）");
-
-  const enParts = [
-    "computer_status",
-    `search_files (${searchHint.en})`,
-    enabled.writes ? "read_file/write_file/edit_file/apply_patch/transfer_file" : "list_directory/read_file",
-    "code_diagnostics",
-  ];
-  if (enabled.shell) {
-    const shellNames = ["run_shell", "run_command"];
-    if (enabled.powershell) shellNames.push("run_powershell");
-    if (enabled.applescript) shellNames.push("run_applescript");
-    enParts.push(shellNames.join("/"));
-  }
-  if (enabled.gui) enParts.push("desktop_inspect/desktop_act (background Cua)");
-  if (enabled.screenshot) enParts.push("take_screenshot");
-  if (enabled.open) enParts.push("expose_port (port preview & proxy)/open_target");
-  if (enabled.agents) enParts.push("agent_project/agent_list/agent_dispatch/agent_notify/agent_result (project & session mesh)");
-
-  const jaParts = [
-    "computer_status",
-    `search_files（${searchHint.ja}）`,
-    enabled.writes ? "read_file/write_file/edit_file/apply_patch/transfer_file" : "list_directory/read_file",
-    "code_diagnostics",
-  ];
-  if (enabled.shell) {
-    const shellNames = ["run_shell", "run_command"];
-    if (enabled.powershell) shellNames.push("run_powershell");
-    if (enabled.applescript) shellNames.push("run_applescript");
-    jaParts.push(shellNames.join("/"));
-  }
-  if (enabled.gui) jaParts.push("desktop_inspect/desktop_act（Cua 背景操作）");
-  if (enabled.screenshot) jaParts.push("take_screenshot");
-  if (enabled.open) jaParts.push("expose_port（ポート公開・プロキシ）/open_target");
-  if (enabled.agents) jaParts.push("agent_project/agent_list/agent_dispatch/agent_notify/agent_result（プロジェクト・セッション連携）");
 
   return {
     version,
     localPort,
     capTag,
     enabled,
-    descriptions: {
-      zh: sanitizeSkillDescription(
-        `内置通用动态本地 MCP 连接器，直连本机 LocalMCP /mcp 端点实时拉取工具列表并调用已授权能力（含 ${zhParts.join("、")}）。当用户需要查看或调用 LocalMCP 工具、毫秒搜文件、全文搜历史会话、读写代码、后台桌面操控、端口透出或跨会话协同发消息/派发任务时触发。`
-      ),
-      en: sanitizeSkillDescription(
-        `Universal dynamic local MCP connector via LocalMCP. Directly connects to the local /mcp endpoint to list live tools and invoke authorized capabilities (${enParts.join(", ")}). Trigger when asked to list/call LocalMCP tools, search files or session history, edit code, control desktop UI, expose local ports, message another session, or delegate subtasks.`
-      ),
-      ja: sanitizeSkillDescription(
-        `汎用ローカル MCP コネクタ内蔵スキル。ローカル LocalMCP /mcp エンドポイントへ直結し、リアルタイムのツール一覧取得と認可済み機能の実行（${jaParts.join("、")}）を行います。ローカルツール実行、高速ファイル検索、過去セッション全文検索、コード編集、画面操作、ポート公開、別セッション連携時に使用します。`
-      ),
-    },
+    descriptions,
   };
 }
 
@@ -221,13 +285,15 @@ function renderMeshSkillDocs(
   cmd,
   watchCmd = "node zcode-inbox-watch.mjs",
   meshWatchCmd = "node mesh-inbox-watch.mjs",
-  runtimeSummary = null
+  runtimeSummary = null,
+  localeCode = "zh"
 ) {
   const { version, capTag, descriptions, enabled } = summarizeRuntimeCapabilities(runtimeSummary);
+  const descFor = (bodyKey) => descriptions[localeCode] || descriptions[bodyKey] || descriptions.en;
   return {
     zh: normalizeLf(`---
 name: localmcp-mesh
-description: ${JSON.stringify(descriptions.zh)}
+description: ${JSON.stringify(descFor("zh"))}
 ---
 ${MESH_MANAGED_MARKER}
 
@@ -307,7 +373,7 @@ ${enabled.gui ? `## 桌面 CUA 操控实操守则（\`desktop_inspect\` / \`desk
 `),
     en: normalizeLf(`---
 name: localmcp-mesh
-description: ${JSON.stringify(descriptions.en)}
+description: ${JSON.stringify(descFor("en"))}
 ---
 ${MESH_MANAGED_MARKER}
 
@@ -385,7 +451,7 @@ ${enabled.gui ? `## Desktop CUA Field Guide (\`desktop_inspect\` / \`desktop_act
 `),
     ja: normalizeLf(`---
 name: localmcp-mesh
-description: ${JSON.stringify(descriptions.ja)}
+description: ${JSON.stringify(descFor("ja"))}
 ---
 ${MESH_MANAGED_MARKER}
 
@@ -1488,7 +1554,8 @@ export function buildMeshSkillFiles(localePref = "auto", { skillDir = "", runtim
     renderMeshCommandPrefix(skillDir),
     renderZCodeWatchCommandPrefix(skillDir),
     renderMeshWatchCommandPrefix(skillDir),
-    runtimeSummary
+    runtimeSummary,
+    code
   );
   return {
     "SKILL.md": normalizeLf(docs[code] || (code === "zh-Hant" ? docs.zh : docs.en) || docs.zh),
@@ -1497,7 +1564,7 @@ export function buildMeshSkillFiles(localePref = "auto", { skillDir = "", runtim
     "zcode-inbox-send.mjs": normalizeLf(ZCODE_INBOX_SEND_SCRIPT),
     "mesh-inbox-watch.mjs": normalizeLf(MESH_INBOX_WATCH_SCRIPT),
     "mesh-inbox-send.mjs": normalizeLf(MESH_INBOX_SEND_SCRIPT),
-    "agents/openai.yaml": renderOpenAiYaml(runtimeSummary),
+    "agents/openai.yaml": renderOpenAiYaml(runtimeSummary, code),
   };
 }
 

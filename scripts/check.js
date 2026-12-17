@@ -202,6 +202,7 @@ if (process.platform === "win32") {
 const { buildMeshSkillFiles } = await import("../src/core/mesh.js");
 const { BUILTIN_SKILL_PACKS } = await import("../src/core/skill-packs.js");
 const { createToolRegistry } = await import("../src/tools/registry.js");
+const { SUPPORTED_UI_LOCALES } = await import("../src/ui/copy.js");
 const {
   GOVERNANCE_DOMAINS,
   collectSoftWarnings,
@@ -297,7 +298,7 @@ function walkSchemaArraysAndRequired(node, trail) {
   }
 }
 
-for (const locale of ["zh", "en", "ja"]) {
+for (const locale of SUPPORTED_UI_LOCALES) {
   const fullFiles = buildMeshSkillFiles(locale, {
     skillDir: "/tmp/localmcp-mesh",
     runtimeSummary: { version: ver, localPort: 20549, platform: "win32", permissions: { ALLOW_GUI: true, ALLOW_WRITES: true, ALLOW_SHELL: true } },

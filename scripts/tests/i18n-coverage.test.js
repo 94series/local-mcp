@@ -256,8 +256,14 @@ test("9-locale copy, catalogs, skill packs, SSR pages, Android resources, and no
     assert.match(calPack.i18n[loc].skillMd, /node calendar\.mjs/);
   }
   assert.equal(listSkillPacks({ locale: "de" })[0].title, calPack.i18n.de.title);
+  assert.match(buildMeshSkillFiles("fr")["SKILL.md"], /Connecteur MCP local dynamique via LocalMCP/);
   assert.match(buildMeshSkillFiles("fr")["SKILL.md"], /# LocalMCP Universal Local MCP Connector/);
+  assert.match(buildMeshSkillFiles("zh-Hant")["SKILL.md"], /內建通用動態本機 MCP 連接器/);
   assert.match(buildMeshSkillFiles("zh-Hant")["SKILL.md"], /多智能体协同/);
+  assert.match(buildMeshSkillFiles("ko")["SKILL.md"], /범용 동적 로컬 MCP 커넥터/);
+  assert.match(buildMeshSkillFiles("de")["SKILL.md"], /Universeller dynamischer lokaler MCP-Connector/);
+  assert.match(buildMeshSkillFiles("es")["SKILL.md"], /Conector MCP local dinámico/);
+  assert.match(buildMeshSkillFiles("pt")["SKILL.md"], /Conector MCP local dinâmico/);
   assert.match(getAcpInstallHint("omp", "de"), /^Install /);
   assert.match(getAcpInstallHint("omp", "zh-Hant"), /^請先安裝/);
   assert.match(buildDefaultHints("win32", "es").join(" "), /Prefer edit_file/);

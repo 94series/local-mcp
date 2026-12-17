@@ -1587,13 +1587,23 @@ test("desktop_cua: idle timeout, describe alias, Qt/large window compat, focusFi
   );
   assert.equal(normalBgClick.structuredContent._localmcpCompat, undefined);
 
-  // 8. localmcp-mesh skill docs include trilingual CUA popup menu & foreground fallback rules when ALLOW_GUI is enabled
+  // 8. localmcp-mesh skill docs provide native 9-locale descriptions & openai.yaml short_description, plus CUA popup menu rules when ALLOW_GUI is enabled
   const { buildMeshSkillFiles } = await import("../../src/core/mesh.js");
-  for (const locale of ["zh", "en", "ja"]) {
+  const { SUPPORTED_UI_LOCALES } = await import("../../src/ui/copy.js");
+  const seenDescs = new Set();
+  const seenShortDescs = new Set();
+  for (const locale of SUPPORTED_UI_LOCALES) {
     const guiSkill = buildMeshSkillFiles(locale, {
       skillDir: "/tmp/localmcp-mesh",
       runtimeSummary: { version: "0.3.0-beta.27", localPort: 24892, platform: "win32", permissions: { ALLOW_GUI: true } },
     });
+    const descMatch = guiSkill["SKILL.md"].match(/^description:\s*(".*")$/m);
+    assert.ok(descMatch, `localmcp-mesh[${locale}] missing YAML description`);
+    const parsedDesc = JSON.parse(descMatch[1]);
+    seenDescs.add(parsedDesc);
+    const shortMatch = guiSkill["agents/openai.yaml"].match(/short_description:\s*(".*")/);
+    assert.ok(shortMatch, `localmcp-mesh[${locale}] missing short_description`);
+    seenShortDescs.add(JSON.parse(shortMatch[1]));
     assert.match(guiSkill["SKILL.md"], /delivery_mode:"foreground"/);
     assert.match(guiSkill["SKILL.md"], /popupMenuActive/);
     assert.match(guiSkill["SKILL.md"], /effect:"unverifiable"/);
@@ -1603,7 +1613,10 @@ test("desktop_cua: idle timeout, describe alias, Qt/large window compat, focusFi
       runtimeSummary: { version: "0.3.0-beta.27", localPort: 24892, platform: "win32", permissions: { ALLOW_GUI: false } },
     });
     assert.doesNotMatch(noGuiSkill["SKILL.md"], /popupMenuActive/);
+    assert.doesNotMatch(noGuiSkill["SKILL.md"], /desktop_inspect/);
   }
+  assert.equal(seenDescs.size, SUPPORTED_UI_LOCALES.length);
+  assert.equal(seenShortDescs.size, SUPPORTED_UI_LOCALES.length);
 
   disposeCuaClient();
 });
