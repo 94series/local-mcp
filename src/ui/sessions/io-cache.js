@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 export const ACTIVE_MTIME_WINDOW_MS = 85_000;
 export const MAX_SESSIONS_PER_ENGINE = 500;
 export const DAY_MS = 86_400_000;
-export const TURNS_PARSER_VERSION = 10;
+export const TURNS_PARSER_VERSION = 11;
 export const DEFAULT_DETAIL_PAGE_LIMIT = 15;
 export const TAIL_FAST_PATH_MIN_BYTES = 512 * 1024;
 export const TAIL_LADDER_BYTES = Object.freeze([64 * 1024, 512 * 1024, 1536 * 1024]);
@@ -255,6 +255,85 @@ function parseAttachedFilesBlocks(rawText) {
   };
 }
 
+const ROOM_ENVELOPE_HEADER_RE =
+  /^\[Room\s+[^\n|\]]+\|\s*Anchor\s+room:\/\/[^\]]+\]\s*$/i;
+const ROOM_ENVELOPE_SINGLE_LINE_SECTION_RE =
+  /^\[(?:ORCHESTRATOR_ONLY=true|POLICY_ACK\s+REQUIRED|POLICY_ACKED\s*\/\/\s*FULL\s+CAPABILITY|RESTRICTED\s+SANDBOX|Room\s+Reply\s*&\s*Tools)\]/i;
+const ROOM_ENVELOPE_MULTILINE_SECTION_RE =
+  /^\[(?:ROOM\s+ANNOUNCEMENT|POLICY\.md)\]\s*$/i;
+const ROOM_ENVELOPE_ANY_SECTION_RE =
+  /^\[(?:ROOM\s+ANNOUNCEMENT|ORCHESTRATOR_ONLY=true|POLICY\.md|POLICY_ACK\s+REQUIRED|POLICY_ACKED\s*\/\/\s*FULL\s+CAPABILITY|RESTRICTED\s+SANDBOX|Room\s+Reply\s*&\s*Tools)\]/i;
+
+export function stripRoomTaskEnvelope(raw) {
+  const text = String(raw || "");
+  if (!text || !text.includes("[Room ")) return text;
+  const lines = text.split(/\r?\n/);
+  let idx = 0;
+  while (idx < lines.length && !lines[idx].trim()) idx += 1;
+  if (idx >= lines.length) return text;
+
+  let leadingPrefixLines = null;
+  if (/^\[(?:Task|from|FROM|reply_to)\b[^\]]*\]\s*$/i.test(lines[idx].trim())) {
+    let probe = idx + 1;
+    while (probe < lines.length && !lines[probe].trim()) probe += 1;
+    if (probe < lines.length && ROOM_ENVELOPE_HEADER_RE.test(lines[probe].trim())) {
+      leadingPrefixLines = lines.slice(idx, idx + 1);
+      idx = probe;
+    }
+  }
+
+  if (!ROOM_ENVELOPE_HEADER_RE.test(lines[idx].trim())) {
+    return text;
+  }
+
+  idx += 1;
+  while (idx < lines.length) {
+    const trimmed = lines[idx].trim();
+    if (!trimmed) {
+      let nextNonEmpty = idx + 1;
+      while (nextNonEmpty < lines.length && !lines[nextNonEmpty].trim()) nextNonEmpty += 1;
+      if (nextNonEmpty < lines.length && ROOM_ENVELOPE_ANY_SECTION_RE.test(lines[nextNonEmpty].trim())) {
+        idx = nextNonEmpty;
+        continue;
+      }
+      idx = nextNonEmpty;
+      break;
+    }
+    if (ROOM_ENVELOPE_SINGLE_LINE_SECTION_RE.test(trimmed)) {
+      idx += 1;
+      if (/^\[Room\s+Reply\s*&\s*Tools\]/i.test(trimmed)) {
+        while (idx < lines.length && !lines[idx].trim()) idx += 1;
+        break;
+      }
+      continue;
+    }
+    if (ROOM_ENVELOPE_MULTILINE_SECTION_RE.test(trimmed)) {
+      let nextSectionIdx = -1;
+      for (let k = idx + 1; k < lines.length; k += 1) {
+        if (ROOM_ENVELOPE_ANY_SECTION_RE.test(lines[k].trim())) {
+          nextSectionIdx = k;
+          break;
+        }
+      }
+      if (nextSectionIdx !== -1) {
+        idx = nextSectionIdx;
+        continue;
+      }
+      idx += 1;
+      while (idx < lines.length && lines[idx].trim()) idx += 1;
+      while (idx < lines.length && !lines[idx].trim()) idx += 1;
+      break;
+    }
+    break;
+  }
+
+  const remaining = lines.slice(idx).join("\n").replace(/^\s*\n+/, "");
+  if (leadingPrefixLines) {
+    return remaining ? `${leadingPrefixLines.join("\n")}\n${remaining}` : "";
+  }
+  return remaining;
+}
+
 export function stripInjectedXml(raw) {
   let text = String(raw || "");
   text = text.replace(
@@ -266,7 +345,12 @@ export function stripInjectedXml(raw) {
   text = text.replace(/^Time sampled while preparing turn \d+[^\n]*(?:\nBrowser time zone[^\n]*)?(?:\nElapsed since[^\n]*)?\s*/i, "");
   const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
   if (reqMatch) text = reqMatch[1];
+  text = stripRoomTaskEnvelope(text);
+  const beforeAttachedStrip = text;
   text = parseAttachedFilesBlocks(text).cleanedText;
+  if (text !== beforeAttachedStrip && /^\[(?:Task|from|FROM|reply_to)\b[^\]]*\]\s*$/i.test(text.trim())) {
+    text = "";
+  }
   return sanitizeSensitiveText(text).trim();
 }
 
@@ -308,7 +392,9 @@ export function extractContentText(content) {
 }
 
 export function toPreviewText(rawText) {
-  return stripMarkdownSummaryTokens(stripInjectedXml(rawText))
+  return stripMarkdownSummaryTokens(
+    stripInjectedXml(rawText).replace(/^(?:\[(?:Task|from|reply_to)\b[^\]]*\]\s*)+/i, "")
+  )
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 140);
@@ -431,7 +517,7 @@ export function normalizeUserAttachment(raw) {
  */
 export function mergeNormalizedAttachments(...lists) {
   const out = [];
-  const seen = new Set();
+  const byKey = new Map();
   for (const list of lists) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
@@ -442,8 +528,19 @@ export function mergeNormalizedAttachments(...lists) {
       const key = norm.path
         ? (isWinPath ? norm.path.replace(/\\/g, "/").toLowerCase() : norm.path)
         : norm.url;
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
+      if (!key) continue;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (!existing.url && norm.url) existing.url = norm.url;
+        if (!existing.mimeType && norm.mimeType) existing.mimeType = norm.mimeType;
+        if (!existing.size && norm.size) existing.size = norm.size;
+        if (existing.kind === "file" && norm.kind !== "file") existing.kind = norm.kind;
+        if ((!existing.name || existing.name === "attachment") && norm.name && norm.name !== "attachment") {
+          existing.name = norm.name;
+        }
+        continue;
+      }
+      byKey.set(key, norm);
       out.push(norm);
     }
   }

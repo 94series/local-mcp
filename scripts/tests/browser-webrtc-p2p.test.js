@@ -944,8 +944,32 @@ test("WebRTC P2P DataChannel direct file & image transport: JSON code file, bina
   assert.equal(p2pRawRes.status, 200);
   assert.deepEqual(p2pRawRes.body, pngBytes, "P2P raw PNG bytes must match source PNG byte-for-byte");
 
+  // (b2) Uploaded attachment binary bytes over P2P DataChannel (/api/ui/attachments/file)
+  const webpSample = Buffer.concat([
+    Buffer.from("RIFF", "ascii"),
+    Buffer.from([0x14, 0x00, 0x00, 0x00]),
+    Buffer.from("WEBPVP8 ", "ascii"),
+    Buffer.from([0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+  ]);
+  const upAttRes = await fetch(
+    `${origin}/api/ui/attachments/upload?sessionId=codex:p2p&cwd=${encodeURIComponent(repo)}&name=p2p-shot.webp&mime=image/webp`,
+    {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: origin, "Content-Type": "image/webp" },
+      body: webpSample,
+    }
+  );
+  assert.equal(upAttRes.status, 200);
+  const upAttJson = await upAttRes.json();
+  const attPathQuery = `/api/ui/attachments/file?id=${encodeURIComponent(upAttJson.attachment.id)}`;
+  const p2pAttRes = await fetchP2pHttpOverDc(dcClient, "req-att-webp", attPathQuery);
+  assert.equal(p2pAttRes.isError, false, `Expected P2P attachment fetch success, got: ${JSON.stringify(p2pAttRes)}`);
+  assert.equal(p2pAttRes.status, 200);
+  assert.equal(p2pAttRes.headers["content-type"], "image/webp");
+  assert.deepEqual(p2pAttRes.body, webpSample, "P2P attachment WebP bytes must match uploaded bytes");
+
   console.log(
-    `[p2p-media-bench] code(${p2pFileRes.totalBytes}B, ${p2pFileRes.chunkCount} chunks)=${p2pFileRes.elapsedMs}ms | preview(${p2pPreviewRes.totalBytes}B)=${p2pPreviewRes.elapsedMs}ms | rawPng(${p2pRawRes.totalBytes}B)=${p2pRawRes.elapsedMs}ms`
+    `[p2p-media-bench] code(${p2pFileRes.totalBytes}B, ${p2pFileRes.chunkCount} chunks)=${p2pFileRes.elapsedMs}ms | preview(${p2pPreviewRes.totalBytes}B)=${p2pPreviewRes.elapsedMs}ms | rawPng(${p2pRawRes.totalBytes}B)=${p2pRawRes.elapsedMs}ms | attWebp(${p2pAttRes.totalBytes}B)=${p2pAttRes.elapsedMs}ms`
   );
 
   // (c) Strict read-only allowlist: reject mutations, non-allowlisted endpoints, and path traversal

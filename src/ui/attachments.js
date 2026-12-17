@@ -18,6 +18,8 @@ const MIME_EXT_MAP = {
   "image/jpeg": ".jpg",
   "image/jpg": ".jpg",
   "image/gif": ".gif",
+  "image/avif": ".avif",
+  "image/bmp": ".bmp",
   "image/svg+xml": ".svg",
   "text/plain": ".txt",
   "text/markdown": ".md",
@@ -31,6 +33,8 @@ const EXT_MIME_MAP = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
   ".svg": "image/svg+xml",
   ".txt": "text/plain",
   ".md": "text/markdown",
@@ -44,6 +48,8 @@ const SAFE_INLINE_IMAGE_MIMES = new Set([
   "image/jpeg",
   "image/jpg",
   "image/gif",
+  "image/avif",
+  "image/bmp",
 ]);
 
 const gitExcludeLocks = new Map();
@@ -161,11 +167,64 @@ export function createAttachmentStore({
   maxBytes = MAX_ATTACHMENT_BYTES,
   ttlMs = DEFAULT_TTL_MS,
   getWorkspaceDirs = null,
+  isWorkspaceAllowed = null,
 } = {}) {
   const rootDir = path.resolve(attachmentsDir || path.join(homeDir || os.homedir(), ".local-mcp", "attachments"));
+  const indexFilePath = path.join(rootDir, "index.json");
+  const MAX_PERSISTED_INDEX_ENTRIES = 2000;
+  const MAX_SUBDIR_SCAN_ENTRIES = 200;
   const registry = new Map();
   const knownWorkspaceDirs = new Set();
+  let persistedIndex = null;
+  let persistWriteChain = Promise.resolve();
   let lastPruneAt = 0;
+
+  async function loadPersistedIndex() {
+    if (persistedIndex) return persistedIndex;
+    persistedIndex = new Map();
+    try {
+      if (!existsSync(indexFilePath)) return persistedIndex;
+      const raw = await readFile(indexFilePath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (/^att_[a-f0-9]{16}$/.test(k) && v && typeof v === "object" && typeof v.path === "string") {
+            persistedIndex.set(k, v);
+          }
+        }
+      }
+    } catch {}
+    return persistedIndex;
+  }
+
+  function persistIndexRecord(record) {
+    if (!record?.id || !record?.path || !record?.workspaceDir) return;
+    persistWriteChain = persistWriteChain
+      .catch(() => {})
+      .then(async () => {
+        const map = await loadPersistedIndex();
+        map.delete(record.id);
+        map.set(record.id, {
+          path: record.path,
+          workspaceDir: record.workspaceDir,
+          name: record.name,
+          mimeType: record.mimeType,
+          size: record.size,
+          kind: record.kind,
+          relativePath: record.relativePath || "",
+          createdAt: record.createdAt || Date.now(),
+        });
+        while (map.size > MAX_PERSISTED_INDEX_ENTRIES) {
+          const oldest = map.keys().next().value;
+          if (!oldest) break;
+          map.delete(oldest);
+        }
+        await mkdir(rootDir, { recursive: true });
+        const payload = JSON.stringify(Object.fromEntries(map.entries()));
+        await writeFile(indexFilePath, payload, "utf8");
+      })
+      .catch(() => {});
+  }
 
   async function pruneExpiredIfNeeded() {
     const now = Date.now();
@@ -199,9 +258,12 @@ export function createAttachmentStore({
 
   function prepareTarget({ sessionId = "", workspaceDir = "", name = "", mimeType = "application/octet-stream" }) {
     const bucket = sanitizeSessionBucket(sessionId);
-    const cleanMime =
+    const rawMime =
       String(mimeType || "application/octet-stream").split(";")[0].trim().toLowerCase() || "application/octet-stream";
-    const safeName = sanitizeAttachmentFileName(name, cleanMime);
+    const safeName = sanitizeAttachmentFileName(name, rawMime);
+    const extMime = EXT_MIME_MAP[path.extname(safeName).toLowerCase()] || "";
+    const cleanMime =
+      rawMime === "application/octet-stream" && extMime ? extMime : rawMime;
     const id = `att_${randomBytes(8).toString("hex")}`;
     const cleanWorkspace = String(workspaceDir || "").trim();
 
@@ -263,6 +325,9 @@ export function createAttachmentStore({
       createdAt: Date.now(),
     };
     registry.set(meta.id, record);
+    if (meta.workspaceDir) {
+      persistIndexRecord(record);
+    }
     return record;
   }
 
@@ -395,7 +460,19 @@ export function createAttachmentStore({
     return null;
   }
 
-  async function getAttachment(rawId) {
+  function isAllowedWorkspaceDir(wsDir) {
+    if (!wsDir) return false;
+    if (typeof isWorkspaceAllowed === "function") {
+      try {
+        return Boolean(isWorkspaceAllowed(wsDir));
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function getAttachment(rawId, { extraWorkspaceDirs = [] } = {}) {
     const id = String(rawId || "").trim();
     if (!/^att_[a-f0-9]{16}$/.test(id)) return null;
     const cached = registry.get(id);
@@ -416,7 +493,10 @@ export function createAttachmentStore({
 
     const extraDirs = typeof getWorkspaceDirs === "function" ? getWorkspaceDirs() : [];
     const candidateWs = new Set(knownWorkspaceDirs);
-    for (const d of Array.isArray(extraDirs) ? extraDirs : []) {
+    for (const d of [
+      ...(Array.isArray(extraWorkspaceDirs) ? extraWorkspaceDirs : []),
+      ...(Array.isArray(extraDirs) ? extraDirs : []),
+    ]) {
       const clean = String(d || "").trim();
       if (clean) candidateWs.add(path.resolve(clean));
     }
@@ -424,7 +504,79 @@ export function createAttachmentStore({
       const uploadsDir = path.resolve(wsRoot, WORKSPACE_UPLOADS_DIRNAME);
       if (!isPathInside(wsRoot, uploadsDir)) continue;
       const found = await findInDirectoryById(uploadsDir, id, { workspaceDir: wsRoot });
-      if (found) return found;
+      if (found) {
+        knownWorkspaceDirs.add(wsRoot);
+        return found;
+      }
+    }
+
+    // Check persisted workspace attachment index across restarts/reloads
+    const idxMap = await loadPersistedIndex();
+    const indexed = idxMap.get(id);
+    if (indexed?.path && indexed?.workspaceDir) {
+      const wsRoot = path.resolve(String(indexed.workspaceDir));
+      const uploadsDir = path.resolve(wsRoot, WORKSPACE_UPLOADS_DIRNAME);
+      const targetPath = path.resolve(String(indexed.path));
+      const baseName = path.basename(targetPath);
+      if (
+        isAllowedWorkspaceDir(wsRoot) &&
+        isPathInside(wsRoot, uploadsDir) &&
+        isPathInside(uploadsDir, targetPath) &&
+        baseName.startsWith(`${id}-`) &&
+        existsSync(targetPath)
+      ) {
+        const st = await stat(targetPath).catch(() => null);
+        if (st && st.isFile()) {
+          const name = baseName.slice(`${id}-`.length) || indexed.name || "attachment";
+          const ext = path.extname(name).toLowerCase();
+          const storedMime = String(indexed.mimeType || "").split(";")[0].trim().toLowerCase();
+          const inferredMime =
+            storedMime && storedMime !== "application/octet-stream"
+              ? storedMime
+              : EXT_MIME_MAP[ext] || "application/octet-stream";
+          const rec = {
+            id,
+            sessionId: "",
+            bucket: "",
+            name,
+            mimeType: inferredMime,
+            size: st.size,
+            kind: classifyAttachmentKind(inferredMime, name),
+            path: targetPath,
+            workspaceDir: wsRoot,
+            relativePath: `${WORKSPACE_UPLOADS_DIRNAME}/${baseName}`,
+            previewUrl: `/api/ui/attachments/file?id=${encodeURIComponent(id)}`,
+            createdAt: st.mtimeMs,
+          };
+          knownWorkspaceDirs.add(wsRoot);
+          registry.set(id, rec);
+          return rec;
+        }
+      }
+    }
+
+    // Bounded 1-level child workspace scan (handles parent allowedRoots like ~/Documents/GitHub)
+    let scannedSubdirs = 0;
+    for (const parentRoot of candidateWs) {
+      if (scannedSubdirs >= MAX_SUBDIR_SCAN_ENTRIES) break;
+      if (!existsSync(parentRoot)) continue;
+      const children = await readdir(parentRoot, { withFileTypes: true }).catch(() => []);
+      for (const ch of children) {
+        if (scannedSubdirs >= MAX_SUBDIR_SCAN_ENTRIES) break;
+        if (!ch.isDirectory()) continue;
+        if (ch.name.startsWith(".") || ch.name === "node_modules") continue;
+        scannedSubdirs += 1;
+        const childWs = path.resolve(parentRoot, ch.name);
+        if (!isPathInside(parentRoot, childWs) || candidateWs.has(childWs)) continue;
+        const uploadsDir = path.resolve(childWs, WORKSPACE_UPLOADS_DIRNAME);
+        if (!existsSync(uploadsDir) || !isPathInside(childWs, uploadsDir)) continue;
+        const found = await findInDirectoryById(uploadsDir, id, { workspaceDir: childWs });
+        if (found) {
+          knownWorkspaceDirs.add(childWs);
+          persistIndexRecord(found);
+          return found;
+        }
+      }
     }
 
     return null;

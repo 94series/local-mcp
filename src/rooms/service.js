@@ -36,6 +36,145 @@ function summarizeLine(raw, maxLen = 160) {
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}...` : clean;
 }
 
+function escapeRegExp(raw) {
+  return String(raw || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function stripInternalPolicyTokens(rawText, knownAckToken = "") {
+  let text = String(rawText || "");
+  if (!text) return "";
+  text = text.replace(/\[POLICY_ACK(?:ED)?(?:\s*[^\]]*)?\]/gi, "");
+  const exactToken = String(knownAckToken || "").trim();
+  if (exactToken) {
+    const escaped = escapeRegExp(exactToken);
+    text = text.replace(new RegExp("`?" + escaped + "`?", "gi"), "");
+  }
+  text = text.replace(/`?\bpolicy-ack-[a-z0-9_-]{4,64}\b`?/gi, "");
+  text = text
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+([.,;!?。，；！？:：])/g, "$1")
+    .replace(/^[ \t]+|[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text;
+}
+
+function normalizeRoomStringList(rawList, { maxItems = 8, lowerCase = false } = {}) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    const val = String(item || "").trim();
+    if (!val) continue;
+    const normalized = lowerCase ? val.toLowerCase() : val;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(normalized);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeStoredRoomAttachment(rec) {
+  if (!rec || typeof rec !== "object") return null;
+  const id = String(rec.id || "").trim();
+  const pathVal = String(rec.path || "").trim();
+  const url = String(
+    rec.previewUrl || rec.url || (id ? `/api/ui/attachments/file?id=${encodeURIComponent(id)}` : "")
+  ).trim();
+  if (!pathVal && !url) return null;
+  const name = String(rec.name || "attachment").trim() || "attachment";
+  const mimeType = String(rec.mimeType || "application/octet-stream").trim();
+  const kind = String(rec.kind || (mimeType.startsWith("image/") ? "image" : "file")).trim() || "file";
+  const size = Number(rec.size || 0);
+  return {
+    ...(id ? { id } : {}),
+    name,
+    kind,
+    mimeType,
+    ...(pathVal ? { path: pathVal } : {}),
+    ...(url ? { url } : {}),
+    ...(Number.isFinite(size) && size > 0 ? { size: Math.round(size) } : {}),
+  };
+}
+
+const FALLBACK_ROOM_CAPABILITY_PROMPTS = {
+  web_search: "Web Search: Use built-in web search / online lookup to verify up-to-date information before answering.",
+  image_gen: "Image Generation: Use your built-in image generation / visual creation capability to produce the requested image.",
+  code_review: "Code Review: Perform a thorough review focusing on correctness, edge cases, regressions, and security.",
+  plan_mode: "Deep Plan: Analyze requirements and outline a clear, step-by-step execution plan before making changes.",
+  browser_task: "Browser Automation: Use the browser capability to inspect or interact with the live web page directly.",
+};
+
+function buildFallbackEnhancedRoomPrompt({
+  prompt = "",
+  skills = [],
+  capabilities = [],
+  presets = [],
+  profileArg = "",
+  forwardedSkills = [],
+  goalMode = false,
+  attachments = [],
+  snippets = [],
+} = {}) {
+  const basePrompt = String(prompt || "").trim();
+  const cleanAttachments = Array.isArray(attachments) ? attachments.filter((a) => a && a.path) : [];
+  const cleanSnippets = Array.isArray(snippets)
+    ? snippets
+        .map((s, idx) => ({
+          title: String(s?.title || `Snippet ${idx + 1}`).trim(),
+          content: String(s?.content || "").trim(),
+        }))
+        .filter((s) => s.content)
+        .slice(0, 8)
+    : [];
+  const parts = [];
+  const presetBlock = buildWorkflowPresetInstruction({
+    presets: Array.isArray(presets) ? presets : [],
+    profileArg,
+    forwardedSkills,
+  });
+  if (presetBlock) parts.push(presetBlock);
+  if (goalMode) {
+    parts.push(
+      "[GOAL MODE]\nWork continuously toward the user's goal: plan, implement, verify with real checks, fix blockers on your own, and summarize concrete verified results before stopping."
+    );
+  }
+  if (Array.isArray(capabilities) && capabilities.length > 0) {
+    const capLines = capabilities
+      .map((k) => FALLBACK_ROOM_CAPABILITY_PROMPTS[String(k || "").trim().toLowerCase()])
+      .filter(Boolean)
+      .map((line) => `- ${line}`);
+    if (capLines.length > 0) {
+      parts.push(`[QUICK CAPABILITIES]\nPrioritize the following requested platform capabilities:\n${capLines.join("\n")}`);
+    }
+  }
+  if (Array.isArray(skills) && skills.length > 0) {
+    const refs = skills.slice(0, 8).map((s) => `- ${s}`);
+    if (refs.length > 0) {
+      parts.push(`[SKILL REFERENCES]\nRead and follow the referenced SKILL.md instructions before acting:\n${refs.join("\n")}`);
+    }
+  }
+  if (cleanAttachments.length > 0) {
+    const attLines = cleanAttachments.map((a) => {
+      const cleanPath = String(a.path || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+      const kb = a.size ? `${Math.max(0.1, a.size / 1024).toFixed(1)} KB` : "";
+      const meta = [a.mimeType || a.kind, kb].filter(Boolean).join(", ");
+      const rel = a.relativePath ? ` [${a.relativePath}]` : "";
+      return `- ${a.name}${meta ? ` (${meta})` : ""}${rel}\n  ${cleanPath}`;
+    });
+    parts.push(
+      `[ATTACHED FILES]\nInspect or read the following attached files/images using read_file at their exact paths:\n${attLines.join("\n")}`
+    );
+  }
+  for (const sn of cleanSnippets) {
+    parts.push(`[PASTED SNIPPET: ${sn.title}]\n${sn.content}`);
+  }
+  if (basePrompt) parts.push(basePrompt);
+  return parts.join("\n\n");
+}
+
 export function createRoomService({
   uiDb = null,
   config = null,
@@ -43,6 +182,8 @@ export function createRoomService({
   peerGateway = null,
   peerStore = null,
   sessionCtl = null,
+  attachmentStore = null,
+  buildEnhancedPrompt = null,
   audit = null,
   onEvent = null,
   fetchFn = globalThis.fetch,
@@ -772,7 +913,7 @@ export function createRoomService({
       lines.push(`[RESTRICTED SANDBOX] Member is explicitly scoped to read-only sandbox mode.`);
     }
     lines.push(
-      `[Room Reply & Tools] Your final response is automatically posted to this room; reply directly without calling room_post. Fetch room history via agent_notify(${hostDeviceArg}action="room_read", anchor="${anchorUri}"). Only call agent_notify(${hostDeviceArg}action="room_post", room_id="${room.id}", message="...") when you must push an explicit message before finishing (doing so suppresses auto-posting your turn-end summary). When user confirmation is required, call agent_notify(${hostDeviceArg}action="ask_user", room_id="${room.id}", title="...", options=[...]) asynchronously instead of blocking.`
+      `[Room Reply & Tools] Keep room replies concise and human-readable (do not dump raw internal task IDs, policy tokens, or verbose absolute filesystem paths unless specifically needed). Your final response is automatically posted to this room; reply directly without calling room_post. Fetch room history via agent_notify(${hostDeviceArg}action="room_read", anchor="${anchorUri}"). Only call agent_notify(${hostDeviceArg}action="room_post", room_id="${room.id}", message="...") when you must push an explicit message before finishing (doing so suppresses auto-posting your turn-end summary). When user confirmation is required, call agent_notify(${hostDeviceArg}action="ask_user", room_id="${room.id}", title="...", options=[...]) asynchronously instead of blocking.`
     );
     lines.push("", String(prompt || "").trim());
     return lines.join("\n");
@@ -1239,27 +1380,60 @@ export function createRoomService({
     return { halted: false, mode: "allow" };
   }
 
-  async function postHumanMessage(roomId, { content, senderName = "", actorMemberId = "", preset = "" } = {}) {
+  async function postHumanMessage(
+    roomId,
+    {
+      content = "",
+      senderAlias = "",
+      senderName = "",
+      actorMemberId = "",
+      preset = "",
+      presets = [],
+      skills = [],
+      capabilities = [],
+      attachments = [],
+      snippets = [],
+      goalMode = false,
+    } = {}
+  ) {
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const text = String(content || "").trim();
-    if (!text) throw new Error("Message content is required.");
+    const resolvedAttachments =
+      Array.isArray(attachments) && attachments.length > 0 && typeof attachmentStore?.resolveAttachments === "function"
+        ? await attachmentStore.resolveAttachments(attachments)
+        : [];
+    const storedAttachments = resolvedAttachments.map(normalizeStoredRoomAttachment).filter(Boolean);
+    if (!text && storedAttachments.length === 0) {
+      throw new Error("Message content is required.");
+    }
 
     const members = ensureRoomOwnerMember(room.id);
     const aiMembers = members.filter((m) => !isHumanMember(m));
     const actor = resolveActorMember(room.id, actorMemberId);
     const ownerProfile = repo.getOwnerProfile();
     const resolvedSenderName =
-      String(senderName || "").trim() ||
+      String(senderAlias || senderName || "").trim() ||
       actor?.nickname ||
       actor?.displayName ||
       ownerProfile.displayName ||
       "User";
     const master = getMasterMember(room.id);
     const parsedSlash = parseSlashPresetCommand(text);
-    const activePreset = normalizeWorkflowPresetId(preset || parsedSlash.presetId);
-    const bodyText = parsedSlash.matched ? parsedSlash.remainingPrompt || text : text;
-    const parsedMentions = parseMessageMentions(bodyText, members);
+    const normalizedPresets = [];
+    const seenPreset = new Set();
+    for (const rawPreset of [preset, ...(Array.isArray(presets) ? presets : []), parsedSlash.presetId]) {
+      const p = normalizeWorkflowPresetId(rawPreset);
+      if (p && !seenPreset.has(p)) {
+        seenPreset.add(p);
+        normalizedPresets.push(p);
+      }
+    }
+    const activePreset = normalizedPresets[0] || "";
+    const normalizedSkills = normalizeRoomStringList(skills, { maxItems: 8 });
+    const normalizedCapabilities = normalizeRoomStringList(capabilities, { maxItems: 6, lowerCase: true });
+    const bodyText = parsedSlash.matched ? parsedSlash.remainingPrompt || "" : text;
+    const parsedMentions = parseMessageMentions(bodyText || text, members);
 
     const arbiterTrg = repo.listTriggers(room.id).find((t) => t.builtinKey === BUILTIN_TRIGGER_KEYS.SOFT_ARBITER);
     const effectiveSoftLimit = Number(arbiterTrg?.config?.softLimit || room.chainSoftLimit || DEFAULT_CHAIN_SOFT_LIMIT);
@@ -1271,6 +1445,12 @@ export function createRoomService({
       softLimit: effectiveSoftLimit,
       hardLimit: effectiveHardLimit,
     });
+
+    const msgMeta = {};
+    if (storedAttachments.length > 0) msgMeta.attachments = storedAttachments;
+    if (normalizedSkills.length > 0) msgMeta.skills = normalizedSkills;
+    if (normalizedCapabilities.length > 0) msgMeta.capabilities = normalizedCapabilities;
+    if (normalizedPresets.length > 0) msgMeta.presets = normalizedPresets;
 
     const selfDev = getSelfDeviceInfo();
     const msg = repo.appendMessage({
@@ -1284,11 +1464,12 @@ export function createRoomService({
       content: text,
       mentions: [
         ...parsedMentions.tokens,
-        ...(activePreset ? [`/${activePreset}`] : []),
+        ...normalizedPresets.map((p) => `/${p}`),
       ],
       chainId: chain.chainId,
       chainStep: 0,
       status: "ok",
+      meta: msgMeta,
     });
     repo.updateRoom(room.id, { activeChainId: chain.chainId, status: "ready" });
     emit({ type: "room_message", roomId: room.id, message: msg });
@@ -1301,7 +1482,7 @@ export function createRoomService({
       targetsToWake.push({
         member,
         reason,
-        prompt: promptOverride || bodyText,
+        prompt: promptOverride !== "" ? promptOverride : bodyText,
         preset: presetOverride || activePreset,
       });
     };
@@ -1310,7 +1491,7 @@ export function createRoomService({
     const roomTriggers = repo.listTriggers(room.id);
     for (const trg of roomTriggers) {
       if (!trg.enabled) continue;
-      if (trg.triggerType === "keyword_regex_slash") {
+      if (trg.triggerType === "keyword_regex_slash" && text) {
         const hit = matchKeywordRegexSlash(trg, text);
         if (hit.matched) {
           repo.recordTriggerFire(trg.id, { status: "fired" });
@@ -1361,16 +1542,40 @@ export function createRoomService({
       addTarget(master, "locked_master_default");
     }
 
+    const promptBuilder =
+      typeof buildEnhancedPrompt === "function" ? buildEnhancedPrompt : buildFallbackEnhancedRoomPrompt;
+    const hasEnhancements =
+      normalizedSkills.length > 0 ||
+      normalizedCapabilities.length > 0 ||
+      resolvedAttachments.length > 0 ||
+      normalizedPresets.length > 0 ||
+      Boolean(goalMode) ||
+      (Array.isArray(snippets) && snippets.length > 0);
+
     const dispatches = [];
     for (const item of targetsToWake) {
+      const targetPresets = [];
+      const seenTargetPreset = new Set();
+      for (const p of [item.preset, ...normalizedPresets]) {
+        const normP = normalizeWorkflowPresetId(p);
+        if (normP && WORKFLOW_PRESETS[normP] && !seenTargetPreset.has(normP)) {
+          seenTargetPreset.add(normP);
+          targetPresets.push(normP);
+        }
+      }
       let promptToSend = item.prompt;
-      if (item.preset && WORKFLOW_PRESETS[item.preset]) {
-        const directive = buildWorkflowPresetInstruction({
-          presets: [item.preset],
+      if (hasEnhancements || targetPresets.length > 0) {
+        promptToSend = promptBuilder({
+          prompt: item.prompt,
+          skills: normalizedSkills,
+          capabilities: normalizedCapabilities,
+          presets: targetPresets,
           profileArg: parsedSlash.profileArg,
           forwardedSkills: parsedSlash.forwardedSkills,
+          goalMode: Boolean(goalMode),
+          attachments: resolvedAttachments,
+          snippets,
         });
-        promptToSend = `${directive}\n\n${item.prompt}`;
       }
       const dispatchSource =
         item.reason === "locked_master_default"
@@ -1564,11 +1769,14 @@ export function createRoomService({
     const effectiveIsArbitration = Boolean(isArbitration || activeBinding?.isArbitration);
     const effectiveIsBypassArbiter = Boolean(isBypassArbiter || activeBinding?.isBypassArbiter);
 
-    const text = String(content || "").trim();
-    const mentions = parseMessageMentions(text, members);
-    if (member && member.policyAckToken && !member.policyAcked && text.includes(member.policyAckToken)) {
+    const rawText = String(content || "").trim();
+    const expectedAckToken = String(member?.policyAckToken || repo.getGlobalPolicy()?.policyAckToken || "").trim();
+    if (member && member.policyAckToken && !member.policyAcked && rawText.includes(member.policyAckToken)) {
       repo.updateMember(member.id, { policyAcked: true });
     }
+    const strippedText = stripInternalPolicyTokens(rawText, expectedAckToken);
+    const text = strippedText || (rawText ? "Confirmed." : "");
+    const mentions = parseMessageMentions(text, members);
 
     const msg = repo.appendMessage({
       roomId: room.id,
@@ -1853,9 +2061,7 @@ export function createRoomService({
       });
     }
 
-    const effectiveSummaryText = suppressDuplicateTerminalPost
-      ? String(postRes?.message?.content || resultText).trim()
-      : resultText;
+    const effectiveSummaryText = String(postRes?.message?.content || resultText).trim();
 
     const eventName = task.status === "failed" ? "on_task_failed" : "on_task_completed";
     void fireOutboundWebhooks(room.id, eventName, {
