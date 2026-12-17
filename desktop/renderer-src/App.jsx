@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -17,6 +18,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Globe,
   Link2,
   Radar,
   Layers,
@@ -36,9 +38,9 @@ import {
   Star,
   Sun,
   Terminal,
-  User,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -2051,6 +2053,31 @@ export default function App() {
   const [view, setView] = useState("connect");
   const lastAccessCategoryRef = useRef("access");
   const lastSystemCategoryRef = useRef("settings");
+  const [geminiMenuOpen, setGeminiMenuOpen] = useState(false);
+  const [geminiSubmenu, setGeminiSubmenu] = useState("");
+  const geminiMenuRef = useRef(null);
+  const geminiTriggerRef = useRef(null);
+  const [collabPrefs, setCollabPrefs] = useState({
+    runningSendMode: "steer",
+    agentIdleStopMinutes: 0,
+    routePref: (() => {
+      try {
+        const saved = localStorage.getItem("lmcp_ui_route_pref") || "auto";
+        return ["auto", "p2p_prefer", "relay_only"].includes(saved) ? saved : "auto";
+      } catch {
+        return "auto";
+      }
+    })(),
+    loaded: false,
+  });
+  const [collabPolicy, setCollabPolicy] = useState({
+    policyMd: "",
+    policyAckToken: "",
+    defaultRestrictedSandbox: false,
+    loading: false,
+    saving: false,
+    loaded: false,
+  });
   const workbenchFrameRef = useRef(null);
   const [workbenchState, setWorkbenchState] = useState({
     loading: false,
@@ -2908,14 +2935,14 @@ export default function App() {
   }, [view]);
 
   const syncEmbeddedWorkbench = useCallback(
-    (overrideTab = "") => {
+    (overrideTab = "", extraPayload = {}) => {
       const win = workbenchFrameRef.current?.contentWindow;
       if (!win) return;
       const targetTab =
-        overrideTab === "contacts" || overrideTab === "messages" || overrideTab === "me"
+        overrideTab === "contacts" || overrideTab === "messages"
           ? overrideTab
-          : view === "contacts" || view === "me"
-          ? view
+          : view === "contacts"
+          ? "contacts"
           : "messages";
       try {
         win.postMessage(
@@ -2925,12 +2952,135 @@ export default function App() {
             theme: state?.settings?.theme || "auto",
             lang: state?.settings?.language || "auto",
             uiToken: workbenchState.uiToken || "",
+            routePref: extraPayload.routePref ?? collabPrefs.routePref,
+            ...(extraPayload.runningSendMode !== undefined ? { runningSendMode: extraPayload.runningSendMode } : {}),
+            ...(extraPayload.agentIdleStopMinutes !== undefined
+              ? { agentIdleStopMinutes: extraPayload.agentIdleStopMinutes }
+              : {}),
           },
           "*"
         );
       } catch {}
     },
-    [view, state?.settings?.theme, state?.settings?.language, workbenchState.uiToken]
+    [view, state?.settings?.theme, state?.settings?.language, workbenchState.uiToken, collabPrefs.routePref]
+  );
+
+  const loadCollabPrefs = useCallback(async () => {
+    if (!api) return;
+    try {
+      const res = await api.invoke("workbenchApi", { method: "GET", pathname: "/api/ui/preferences" });
+      if (res?.ok) {
+        setCollabPrefs((prev) => ({
+          ...prev,
+          runningSendMode: res.runningSendMode === "queue" ? "queue" : "steer",
+          agentIdleStopMinutes: Number(res.agentIdleStopMinutes || 0) || 0,
+          loaded: true,
+        }));
+      }
+    } catch {}
+  }, []);
+
+  const updateCollabPref = useCallback(
+    async (patch = {}) => {
+      if (patch.routePref !== undefined) {
+        const nextPref = ["auto", "p2p_prefer", "relay_only"].includes(patch.routePref) ? patch.routePref : "auto";
+        setCollabPrefs((prev) => ({ ...prev, routePref: nextPref }));
+        try {
+          localStorage.setItem("lmcp_ui_route_pref", nextPref);
+        } catch {}
+        syncEmbeddedWorkbench("", { routePref: nextPref });
+        pushToast(getUiCopy(state?.settings?.language || "auto")?.desktop?.nav?.prefsSavedToast || "Saved");
+        return;
+      }
+      if (!api) return;
+      const prevSnapshot = collabPrefs;
+      setCollabPrefs((prev) => ({ ...prev, ...patch }));
+      try {
+        const res = await api.invoke("workbenchApi", {
+          method: "POST",
+          pathname: "/api/ui/preferences",
+          body: patch,
+        });
+        if (res?.ok) {
+          setCollabPrefs((prev) => ({
+            ...prev,
+            runningSendMode: res.runningSendMode === "queue" ? "queue" : "steer",
+            agentIdleStopMinutes: Number(res.agentIdleStopMinutes || 0) || 0,
+            loaded: true,
+          }));
+          syncEmbeddedWorkbench("", {
+            runningSendMode: res.runningSendMode,
+            agentIdleStopMinutes: res.agentIdleStopMinutes,
+          });
+          pushToast(getUiCopy(state?.settings?.language || "auto")?.desktop?.nav?.prefsSavedToast || "Saved");
+        } else {
+          setCollabPrefs(prevSnapshot);
+          pushToast(res?.error || "Save failed", true);
+        }
+      } catch (err) {
+        setCollabPrefs(prevSnapshot);
+        pushToast(err?.message || String(err), true);
+      }
+    },
+    [collabPrefs, state?.settings?.language, syncEmbeddedWorkbench]
+  );
+
+  const loadCollabPolicy = useCallback(async () => {
+    if (!api) return;
+    setCollabPolicy((prev) => ({ ...prev, loading: true }));
+    try {
+      const res = await api.invoke("workbenchApi", { method: "GET", pathname: "/api/ui/policy" });
+      if (res?.ok && res?.policy) {
+        setCollabPolicy({
+          policyMd: String(res.policy.policyMd || ""),
+          policyAckToken: String(res.policy.policyAckToken || ""),
+          defaultRestrictedSandbox: Boolean(res.policy.defaultRestrictedSandbox),
+          loading: false,
+          saving: false,
+          loaded: true,
+        });
+      } else {
+        setCollabPolicy((prev) => ({ ...prev, loading: false }));
+      }
+    } catch {
+      setCollabPolicy((prev) => ({ ...prev, loading: false }));
+    }
+  }, []);
+
+  const saveCollabPolicy = useCallback(
+    async ({ rotateToken = false } = {}) => {
+      if (!api) return;
+      setCollabPolicy((prev) => ({ ...prev, saving: true }));
+      try {
+        const res = await api.invoke("workbenchApi", {
+          method: "PUT",
+          pathname: "/api/ui/policy",
+          body: {
+            policyMd: collabPolicy.policyMd,
+            defaultRestrictedSandbox: Boolean(collabPolicy.defaultRestrictedSandbox),
+            ...(rotateToken ? { rotateToken: true } : {}),
+          },
+        });
+        if (res?.ok && res?.policy) {
+          setCollabPolicy({
+            policyMd: String(res.policy.policyMd || ""),
+            policyAckToken: String(res.policy.policyAckToken || ""),
+            defaultRestrictedSandbox: Boolean(res.policy.defaultRestrictedSandbox),
+            loading: false,
+            saving: false,
+            loaded: true,
+          });
+          pushToast(getUiCopy(state?.settings?.language || "auto")?.desktop?.nav?.policySavedToast || "Policy saved");
+        } else {
+          setCollabPolicy((prev) => ({ ...prev, saving: false }));
+          pushToast(res?.error || "Failed to save policy", true);
+        }
+      } catch (err) {
+        setCollabPolicy((prev) => ({ ...prev, saving: false }));
+        pushToast(err?.message || String(err), true);
+      }
+    },
+    [collabPolicy.policyMd, collabPolicy.defaultRestrictedSandbox, state?.settings?.language]
   );
 
   const ensureEmbeddedWorkbench = useCallback(
@@ -2973,7 +3123,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    const isWb = view === "messages" || view === "contacts" || view === "me";
+    const isWb = view === "messages" || view === "contacts";
     const snapWb = state?.desktopWorkbench;
     if (!isWb && !workbenchState.ready) return;
     if (snapWb?.ready && Number(snapWb.port) > 0 && snapWb.port !== workbenchState.port) {
@@ -2999,6 +3149,40 @@ export default function App() {
   }, [workbenchState.ready, view, state?.settings?.theme, state?.settings?.language, syncEmbeddedWorkbench]);
 
   useEffect(() => {
+    if (!geminiMenuOpen) return undefined;
+    void loadCollabPrefs();
+    const onPointerDown = (e) => {
+      if (
+        geminiMenuRef.current?.contains(e.target) ||
+        geminiTriggerRef.current?.contains(e.target)
+      ) {
+        return;
+      }
+      setGeminiMenuOpen(false);
+      setGeminiSubmenu("");
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setGeminiMenuOpen(false);
+        setGeminiSubmenu("");
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [geminiMenuOpen, loadCollabPrefs]);
+
+  useEffect(() => {
+    if (view === "policy") {
+      void loadCollabPolicy();
+      void loadCollabPrefs();
+    }
+  }, [view, loadCollabPolicy, loadCollabPrefs]);
+
+  useEffect(() => {
     const onMessage = (event) => {
       if (!workbenchFrameRef.current || event.source !== workbenchFrameRef.current.contentWindow) {
         return;
@@ -3011,8 +3195,8 @@ export default function App() {
       }
       if (msg.type === "lmcp-workbench-state") {
         if (
-          (view === "messages" || view === "contacts" || view === "me") &&
-          (msg.tab === "messages" || msg.tab === "contacts" || msg.tab === "me") &&
+          (view === "messages" || view === "contacts") &&
+          (msg.tab === "messages" || msg.tab === "contacts") &&
           msg.tab !== view
         ) {
           setView(msg.tab);
@@ -4095,7 +4279,7 @@ export default function App() {
   const isSystemConfigView = systemConfigItems.some((it) => it.id === view);
   const isSettingsHubView = isAccessConfigView || isSystemConfigView;
   const activeSubnavItems = isAccessConfigView ? accessConfigItems : systemConfigItems;
-  const isWorkbenchView = view === "messages" || view === "contacts" || view === "me";
+  const isWorkbenchView = view === "messages" || view === "contacts";
   const hasUpdateNotice =
     (state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
     Boolean(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller);
@@ -4126,12 +4310,6 @@ export default function App() {
       icon: Users,
       active: view === "contacts",
     },
-    {
-      id: "me",
-      label: dCopy.nav.meRail || UI_COPY.workbench?.rooms?.tabMe || "Me",
-      icon: User,
-      active: view === "me",
-    },
   ];
   const workbenchIframeSrc = (() => {
     if (!workbenchState.ready || !workbenchState.url) return "";
@@ -4159,6 +4337,21 @@ export default function App() {
   const guideRuleCount = guideText
     .split(/\r?\n/)
     .filter((l) => l.trim()).length;
+
+  const roomsCopy = UI_COPY.workbench?.rooms || {};
+  const languageMenuOptions = [
+    { id: "auto", label: UI_COPY.lang.auto },
+    { id: "zh", label: "简体中文" },
+    { id: "zh-Hant", label: "繁體中文" },
+    { id: "en", label: "English" },
+    { id: "ja", label: "日本語" },
+    { id: "es", label: "Español" },
+    { id: "ko", label: "한국어" },
+    { id: "fr", label: "Français" },
+    { id: "de", label: "Deutsch" },
+    { id: "pt", label: "Português" },
+  ];
+  const curLangNorm = normalizeUiLocale(state.settings.language, "auto") || "auto";
 
   return (
     <div
@@ -4206,8 +4399,10 @@ export default function App() {
                       : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
                   onClick={() => {
+                    setGeminiMenuOpen(false);
+                    setGeminiSubmenu("");
                     setView(item.id);
-                    if (item.id === "messages" || item.id === "contacts" || item.id === "me") {
+                    if (item.id === "messages" || item.id === "contacts") {
                       syncEmbeddedWorkbench(item.id);
                     }
                   }}
@@ -4287,25 +4482,32 @@ export default function App() {
               );
             })()}
             <button
+              ref={geminiTriggerRef}
               type="button"
               data-nav-id="system"
+              aria-haspopup="menu"
+              aria-expanded={geminiMenuOpen ? "true" : "false"}
               title={
                 state.updateInfo?.hasUpdate
                   ? dCopy.nav.newVersionTip.replace("{ver}", state.updateInfo.latestVersion)
                   : state.updateInfo?.needsFullInstaller
                   ? dCopy.nav.needsFullTip
-                  : dCopy.nav.systemConfigRail || dCopy.nav.settingsRail
+                  : dCopy.nav.settingsRail || dCopy.nav.systemConfigRail
               }
-              aria-label={dCopy.nav.systemConfigRail || dCopy.nav.settingsRail}
-              aria-current={isSystemConfigView ? "page" : undefined}
+              aria-label={dCopy.nav.settingsRail || dCopy.nav.systemConfigRail}
+              aria-current={isSystemConfigView || view === "policy" ? "page" : undefined}
               className={`relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-[3px] border px-0.5 py-2 text-[13px] leading-[1.15] font-medium transition-colors duration-120 ${
-                isSystemConfigView
+                geminiMenuOpen || isSystemConfigView || view === "policy"
                   ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
                   : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
-              onClick={() =>
-                setView(isSystemConfigView ? "settings" : lastSystemCategoryRef.current || "settings")
-              }
+              onClick={() => {
+                setGeminiMenuOpen((prev) => {
+                  const next = !prev;
+                  if (!next) setGeminiSubmenu("");
+                  return next;
+                });
+              }}
             >
               <span className="relative inline-flex h-5 w-6 items-center justify-center">
                 <SlidersHorizontal
@@ -4313,7 +4515,8 @@ export default function App() {
                   strokeWidth={ICON_STROKE}
                   className={cn(
                     ICON_CLS.md,
-                    isSystemConfigView && "text-[#b8821e] dark:text-[#dfb053]"
+                    (geminiMenuOpen || isSystemConfigView || view === "policy") &&
+                      "text-[#b8821e] dark:text-[#dfb053]"
                   )}
                 />
                 {hasUpdateNotice && (
@@ -4324,11 +4527,351 @@ export default function App() {
                 )}
               </span>
               <span className="max-w-full truncate">
-                {dCopy.nav.systemConfigRail || dCopy.nav.settingsRail}
+                {dCopy.nav.settingsRail || dCopy.nav.systemConfigRail}
               </span>
             </button>
           </div>
         </aside>
+
+        {geminiMenuOpen && (
+          <div
+            ref={geminiMenuRef}
+            role="menu"
+            data-gemini-settings-menu="true"
+            className="fixed bottom-[10px] left-[calc(var(--hg-rail-w)+6px)] z-50 flex w-[248px] flex-col rounded-[3px] border border-border bg-popover py-1.5 text-[13.5px] text-popover-foreground shadow-xl"
+          >
+            {/* Group 1: Chat & Collab Policy */}
+            <div className="px-3 pt-1 pb-1 font-mono text-[13px] text-muted-foreground">
+              {dCopy.nav.menuCollabGroup || "Chat & Collab"}
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              data-gemini-item="policy"
+              onMouseEnter={() => setGeminiSubmenu("")}
+              onClick={() => {
+                setGeminiMenuOpen(false);
+                setGeminiSubmenu("");
+                setView("policy");
+              }}
+              className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                view === "policy" ? "text-[#b8821e] dark:text-[#dfb053]" : ""
+              }`}
+            >
+              <Shield size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+              <span className="flex-1 truncate">{dCopy.nav.policyNav || roomsCopy.mePolicyTag || "Safety Policy"}</span>
+            </button>
+
+            <div
+              className="relative"
+              onMouseEnter={() => setGeminiSubmenu("sendMode")}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={geminiSubmenu === "sendMode" ? "true" : "false"}
+                data-gemini-item="sendMode"
+                onClick={() => setGeminiSubmenu("sendMode")}
+                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                  geminiSubmenu === "sendMode" ? "bg-accent" : ""
+                }`}
+              >
+                <Zap size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                <span className="flex-1 truncate">{roomsCopy.meRunningSendTag || "While Running"}</span>
+                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+              </button>
+              {geminiSubmenu === "sendMode" && (
+                <div
+                  role="menu"
+                  data-gemini-submenu="sendMode"
+                  className="absolute top-0 left-[calc(100%+4px)] z-50 w-[192px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
+                >
+                  {[
+                    { id: "steer", label: roomsCopy.meRunningSendSteer || "Live Steer" },
+                    { id: "queue", label: roomsCopy.meRunningSendQueue || "Queue" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={collabPrefs.runningSendMode === opt.id ? "true" : "false"}
+                      onClick={() => {
+                        void updateCollabPref({ runningSendMode: opt.id });
+                        setGeminiMenuOpen(false);
+                        setGeminiSubmenu("");
+                      }}
+                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {collabPrefs.runningSendMode === opt.id && (
+                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div
+              className="relative"
+              onMouseEnter={() => setGeminiSubmenu("idleStop")}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={geminiSubmenu === "idleStop" ? "true" : "false"}
+                data-gemini-item="idleStop"
+                onClick={() => setGeminiSubmenu("idleStop")}
+                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                  geminiSubmenu === "idleStop" ? "bg-accent" : ""
+                }`}
+              >
+                <Clock size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                <span className="flex-1 truncate">{roomsCopy.meIdleStopTag || "Idle Auto-Stop"}</span>
+                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+              </button>
+              {geminiSubmenu === "idleStop" && (
+                <div
+                  role="menu"
+                  data-gemini-submenu="idleStop"
+                  className="absolute top-0 left-[calc(100%+4px)] z-50 w-[168px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
+                >
+                  {[
+                    [0, roomsCopy.meIdleStopOff || "Off"],
+                    [30, roomsCopy.meIdleStop30m || "30m"],
+                    [60, roomsCopy.meIdleStop60m || "1h"],
+                    [120, roomsCopy.meIdleStop120m || "2h"],
+                  ].map(([mins, lbl]) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={Number(collabPrefs.agentIdleStopMinutes) === mins ? "true" : "false"}
+                      onClick={() => {
+                        void updateCollabPref({ agentIdleStopMinutes: mins });
+                        setGeminiMenuOpen(false);
+                        setGeminiSubmenu("");
+                      }}
+                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
+                    >
+                      <span className="truncate">{lbl}</span>
+                      {Number(collabPrefs.agentIdleStopMinutes) === mins && (
+                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div
+              className="relative"
+              onMouseEnter={() => setGeminiSubmenu("routePref")}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={geminiSubmenu === "routePref" ? "true" : "false"}
+                data-gemini-item="routePref"
+                onClick={() => setGeminiSubmenu("routePref")}
+                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                  geminiSubmenu === "routePref" ? "bg-accent" : ""
+                }`}
+              >
+                <Radar size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                <span className="flex-1 truncate">{roomsCopy.meNetworkRow || "Network & Route"}</span>
+                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+              </button>
+              {geminiSubmenu === "routePref" && (
+                <div
+                  role="menu"
+                  data-gemini-submenu="routePref"
+                  className="absolute top-0 left-[calc(100%+4px)] z-50 w-[216px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
+                >
+                  {[
+                    { id: "auto", label: roomsCopy.meRouteAutoLabel || "Auto" },
+                    { id: "p2p_prefer", label: roomsCopy.meRouteP2pPreferLabel || "Prefer P2P" },
+                    { id: "relay_only", label: roomsCopy.meRouteRelayOnlyLabel || "Cloud Relay Only" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={collabPrefs.routePref === opt.id ? "true" : "false"}
+                      onClick={() => {
+                        void updateCollabPref({ routePref: opt.id });
+                        setGeminiMenuOpen(false);
+                        setGeminiSubmenu("");
+                      }}
+                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {collabPrefs.routePref === opt.id && (
+                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="my-1.5 border-t border-border" />
+
+            {/* Group 2: External Access */}
+            <div className="px-3 pt-0.5 pb-1 font-mono text-[13px] text-muted-foreground">
+              {dCopy.nav.menuAccessGroup || "External Access"}
+            </div>
+            <div
+              className="relative"
+              onMouseEnter={() => setGeminiSubmenu("access")}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={geminiSubmenu === "access" ? "true" : "false"}
+                data-gemini-item="access"
+                onClick={() => setGeminiSubmenu("access")}
+                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                  geminiSubmenu === "access" ? "bg-accent" : ""
+                }`}
+              >
+                <Link2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                <span className="flex-1 truncate">{dCopy.nav.accessConfigRail || dCopy.nav.accessChannel}</span>
+                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+              </button>
+              {geminiSubmenu === "access" && (
+                <div
+                  role="menu"
+                  data-gemini-submenu="access"
+                  className="absolute bottom-[-88px] left-[calc(100%+4px)] z-50 w-[196px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
+                >
+                  {accessConfigItems.map((sub) => {
+                    const SubIcon = sub.icon;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        role="menuitem"
+                        data-gemini-access-item={sub.id}
+                        onClick={() => {
+                          if (sub.id === "skills") setSkillScopeJump("");
+                          setGeminiMenuOpen(false);
+                          setGeminiSubmenu("");
+                          setView(sub.id);
+                        }}
+                        className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                          view === sub.id ? "text-[#b8821e] dark:text-[#dfb053]" : ""
+                        }`}
+                      >
+                        <SubIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                        <span className="truncate">{sub.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="my-1.5 border-t border-border" />
+
+            {/* Group 3: System Config */}
+            <div className="px-3 pt-0.5 pb-1 font-mono text-[13px] text-muted-foreground">
+              {dCopy.nav.menuSystemGroup || "System"}
+            </div>
+            <div
+              onMouseEnter={() => setGeminiSubmenu("")}
+              className="flex h-9 w-full items-center justify-between gap-2.5 px-3"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Power size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                <span className="truncate">{dCopy.settings.autoConnectLabel}</span>
+              </div>
+              <Switch
+                checked={Boolean(state.settings.autoConnect)}
+                onCheckedChange={(checked) => updateSetting({ autoConnect: checked })}
+              />
+            </div>
+
+            <div
+              className="relative"
+              onMouseEnter={() => setGeminiSubmenu("language")}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={geminiSubmenu === "language" ? "true" : "false"}
+                data-gemini-item="language"
+                onClick={() => setGeminiSubmenu("language")}
+                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                  geminiSubmenu === "language" ? "bg-accent" : ""
+                }`}
+              >
+                <Globe size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                <span className="flex-1 truncate">{dCopy.settings.languageLabel}</span>
+                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+              </button>
+              {geminiSubmenu === "language" && (
+                <div
+                  role="menu"
+                  data-gemini-submenu="language"
+                  className="absolute bottom-[-8px] left-[calc(100%+4px)] z-50 max-h-[340px] w-[184px] overflow-y-auto rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
+                >
+                  {languageMenuOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={curLangNorm === opt.id ? "true" : "false"}
+                      onClick={() => {
+                        void updateSetting({ language: opt.id });
+                        setGeminiMenuOpen(false);
+                        setGeminiSubmenu("");
+                      }}
+                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {curLangNorm === opt.id && (
+                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {systemConfigItems.map((sysItem) => {
+              const SysIcon = sysItem.icon;
+              return (
+                <button
+                  key={sysItem.id}
+                  type="button"
+                  role="menuitem"
+                  data-gemini-item={sysItem.id}
+                  onMouseEnter={() => setGeminiSubmenu("")}
+                  onClick={() => {
+                    setGeminiMenuOpen(false);
+                    setGeminiSubmenu("");
+                    setView(sysItem.id);
+                  }}
+                  className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
+                    view === sysItem.id ? "text-[#b8821e] dark:text-[#dfb053]" : ""
+                  }`}
+                >
+                  <SysIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
+                  <span className="flex-1 truncate">{sysItem.label}</span>
+                  {sysItem.id === "about" && hasUpdateNotice && (
+                    <span className="size-2 shrink-0 rounded-full bg-[var(--hg-accent)]" aria-hidden="true" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {isSettingsHubView && (
           <nav
@@ -7352,6 +7895,173 @@ export default function App() {
                     </div>
                   </div>
 
+                </section>
+              )}
+
+              {view === "policy" && (
+                <section
+                  key="policy"
+                  data-desktop-policy-view="true"
+                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
+                >
+                  <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
+                    <div className="flex items-baseline gap-2.5">
+                      <span className="font-mono text-[13px] text-muted-foreground">
+                        [ COLLAB // POLICY ]
+                      </span>
+                      <h2 className="text-[16px] font-semibold">
+                        {dCopy.nav.policyNav || roomsCopy.mePolicyTag || "Safety Policy"}
+                      </h2>
+                    </div>
+                  </div>
+
+                  {/* Block 01: Global POLICY.md & Sandbox */}
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
+                      <div className="flex min-w-0 items-baseline gap-2">
+                        <span className="shrink-0 font-mono text-[13px] text-muted-foreground">[ 01 // POLICY.md ]</span>
+                        <span className="truncate text-[14px] font-semibold text-foreground">
+                          {roomsCopy.mePolicyTag || "Global POLICY.md"}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="w-[128px] px-2"
+                          disabled={collabPolicy.saving || collabPolicy.loading}
+                          onClick={() => void saveCollabPolicy({ rotateToken: true })}
+                        >
+                          {roomsCopy.mePolicyRotateBtn || "Rotate"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          className="hg-accent-btn w-[128px] px-2 font-semibold"
+                          disabled={collabPolicy.saving || collabPolicy.loading}
+                          onClick={() => void saveCollabPolicy({ rotateToken: false })}
+                        >
+                          {roomsCopy.mePolicySaveBtn || "Save Policy"}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.mePolicyTokenLabel || "POLICY_ACK"}
+                        </span>
+                        <code className="max-w-[320px] truncate rounded-[2px] border border-border bg-muted/40 px-2.5 py-1 font-mono text-[13px] text-foreground select-all">
+                          {collabPolicy.policyAckToken || "--"}
+                        </code>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.meRestrictedSandboxLabel || "Restricted read-only sandbox"}
+                        </span>
+                        <Switch
+                          checked={Boolean(collabPolicy.defaultRestrictedSandbox)}
+                          onCheckedChange={(checked) =>
+                            setCollabPolicy((prev) => ({ ...prev, defaultRestrictedSandbox: checked }))
+                          }
+                        />
+                      </div>
+                      <div className="py-3">
+                        <Textarea
+                          rows={8}
+                          spellCheck={false}
+                          className="w-full rounded-[2px] font-mono text-[13.5px] leading-relaxed"
+                          value={collabPolicy.policyMd}
+                          onChange={(e) =>
+                            setCollabPolicy((prev) => ({ ...prev, policyMd: e.target.value }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Block 02: Session Runtime Preferences */}
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 02 // RUNTIME ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">
+                          {dCopy.nav.policySecRuntime || "Session Runtime"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.meRunningSendTag || "While Running"}
+                        </span>
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(96px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "steer", label: roomsCopy.meRunningSendSteer || "Live Steer" },
+                            { id: "queue", label: roomsCopy.meRunningSendQueue || "Queue" },
+                          ].map((opt) => (
+                            <Button
+                              key={opt.id}
+                              type="button"
+                              variant={collabPrefs.runningSendMode === opt.id ? "default" : "ghost"}
+                              size="xs"
+                              className="h-full w-full px-2"
+                              onClick={() => void updateCollabPref({ runningSendMode: opt.id })}
+                            >
+                              {opt.label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.meIdleStopTag || "Idle Auto-Stop"}
+                        </span>
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(64px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            [0, roomsCopy.meIdleStopOff || "Off"],
+                            [30, roomsCopy.meIdleStop30m || "30m"],
+                            [60, roomsCopy.meIdleStop60m || "1h"],
+                            [120, roomsCopy.meIdleStop120m || "2h"],
+                          ].map(([mins, lbl]) => (
+                            <Button
+                              key={mins}
+                              type="button"
+                              variant={Number(collabPrefs.agentIdleStopMinutes) === mins ? "default" : "ghost"}
+                              size="xs"
+                              className="h-full w-full px-2"
+                              onClick={() => void updateCollabPref({ agentIdleStopMinutes: mins })}
+                            >
+                              {lbl}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.meNetworkRow || "Network & Route"}
+                        </span>
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(96px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "auto", label: roomsCopy.meRouteAutoLabel || "Auto" },
+                            { id: "p2p_prefer", label: roomsCopy.meRouteP2pPreferLabel || "Prefer P2P" },
+                            { id: "relay_only", label: roomsCopy.meRouteRelayOnlyLabel || "Relay Only" },
+                          ].map((opt) => (
+                            <Button
+                              key={opt.id}
+                              type="button"
+                              variant={collabPrefs.routePref === opt.id ? "default" : "ghost"}
+                              size="xs"
+                              className="h-full w-full px-2"
+                              onClick={() => void updateCollabPref({ routePref: opt.id })}
+                            >
+                              {opt.label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </section>
               )}
 

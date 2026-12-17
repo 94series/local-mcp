@@ -10375,6 +10375,37 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  async workbenchApiRequest({ method = "GET", pathname = "", body = null } = {}) {
+    const allowedPaths = new Set(["/api/ui/policy", "/api/ui/preferences", "/api/ui/questions", "/api/ui/rooms"]);
+    const cleanPath = String(pathname || "").trim();
+    if (!allowedPaths.has(cleanPath)) {
+      return { ok: false, error: "Unsupported workbench API path" };
+    }
+    const cleanMethod = ["GET", "POST", "PUT"].includes(String(method || "GET").toUpperCase())
+      ? String(method || "GET").toUpperCase()
+      : "GET";
+    const wb = await this.ensureDesktopWorkbench();
+    if (!wb?.ready || !wb.port || !wb.uiToken) {
+      return { ok: false, error: "Desktop workbench backend is unavailable" };
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${wb.port}${cleanPath}`, {
+        method: cleanMethod,
+        headers: {
+          Authorization: `Bearer ${wb.uiToken}`,
+          Accept: "application/json",
+          ...(cleanMethod !== "GET" ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(cleanMethod !== "GET" && body !== null ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok && data?.ok !== false, status: res.status, ...data };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
   _getLivePeerBackendEndpoint() {
     if (!this.disposed && this.sessionPort > 0 && this.sessionSecret && this.backendChild) {
       return { port: this.sessionPort, secret: this.sessionSecret };

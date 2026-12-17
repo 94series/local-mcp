@@ -3699,15 +3699,15 @@ with sync_playwright() as p:
         body_txt = page.evaluate("() => document.body.innerText.slice(0, 500)")
         raise AssertionError(f".hg-connect-panel missing; errors={errors}; body={body_txt!r}") from exc
 
-    # 1. Unified Left Nav Rail (Connect / Chats / Contacts / Me + Theme / System Config) + Split Sub-Nav zero jump
+    # 1. Unified Left Nav Rail (Connect / Chats / Contacts + Theme / Settings Popover) + Gemini Menu & Submenus zero jump
     rail_snap0 = page.evaluate("""() => {
         const aside = document.querySelector('aside.hg-rail');
         const btns = Array.from(aside.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
         return { aside: aside.getBoundingClientRect(), btns };
     }""")
     nav_count = len(rail_snap0["btns"])
-    assert nav_count == 6, f"Expected 6 unified rail buttons (connect/messages/contacts/me + theme/system), got {nav_count}"
-    for nav_id in ("messages", "contacts", "me", "system", "connect"):
+    assert nav_count == 5, f"Expected 5 unified rail buttons (connect/messages/contacts + theme/system), got {nav_count}"
+    for nav_id in ("messages", "contacts", "connect"):
         page.click(f'aside.hg-rail [data-nav-id="{nav_id}"]')
         page.wait_for_timeout(45)
         rail_cur = page.evaluate("""() => {
@@ -3745,8 +3745,17 @@ with sync_playwright() as p:
     page.wait_for_selector('.hg-connect-panel', timeout=3000)
     assert page.locator('[data-settings-subnav="true"]').count() == 0, "Overview click must restore full-bleed Connect stage"
 
-    # System Config hub (3 items)
+    # Gemini-style bottom-left Settings popover + cascading secondary submenus + native Policy view + System Config hub
     page.click('aside.hg-rail [data-nav-id="system"]')
+    page.wait_for_selector('[data-gemini-settings-menu="true"]', timeout=3000)
+    for sub_key in ("sendMode", "idleStop", "routePref", "access", "language"):
+        page.click(f'[data-gemini-item="{sub_key}"]')
+        page.wait_for_selector(f'[data-gemini-submenu="{sub_key}"]', timeout=2000)
+    page.click('[data-gemini-item="policy"]')
+    page.wait_for_selector('[data-desktop-policy-view="true"]', timeout=3000)
+    page.click('aside.hg-rail [data-nav-id="system"]')
+    page.wait_for_selector('[data-gemini-settings-menu="true"]', timeout=3000)
+    page.click('[data-gemini-item="settings"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="system"]', timeout=3000)
     sys_snap0 = page.evaluate("""() => {
         const sub = document.querySelector('[data-settings-subnav="true"]');
@@ -3845,10 +3854,10 @@ with sync_playwright() as p:
         for k in range(len(scope_rects_0)):
             assert_box_same(scope_rects_0[k], scope_rects_cur[k], f"desktop-skills-scope-tab-{k}-on-{s_idx}")
 
-    # 4. Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot (inside System Config hub)
+    # 4. Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot (opened via Gemini menu)
     page.click('aside.hg-rail [data-nav-id="system"]')
-    page.wait_for_selector('[data-settings-tab="logs"]', timeout=3000)
-    page.click('[data-settings-tab="logs"]')
+    page.wait_for_selector('[data-gemini-item="logs"]', timeout=3000)
+    page.click('[data-gemini-item="logs"]')
     page.wait_for_selector('section input[type="search"]', timeout=5000)
     page.wait_for_timeout(180)
     search_0 = page.locator('section input[type="search"]').bounding_box()

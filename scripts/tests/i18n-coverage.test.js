@@ -670,7 +670,19 @@ with sync_playwright() as p:
             if sys_btn.count() > 0:
                 sys_btn.click()
                 page.wait_for_timeout(80)
-                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-system")
+                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-menu")
+                pol_item = page.locator('[data-gemini-item="policy"]').first
+                if pol_item.count() > 0:
+                    pol_item.click()
+                    page.wait_for_timeout(80)
+                    check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-policy")
+                sys_btn.click()
+                page.wait_for_timeout(80)
+                set_item = page.locator('[data-gemini-item="settings"]').first
+                if set_item.count() > 0:
+                    set_item.click()
+                    page.wait_for_timeout(80)
+                    check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-system")
             about_tab = page.locator('[data-settings-tab="about"]').first
             if about_tab.count() > 0:
                 about_tab.click()

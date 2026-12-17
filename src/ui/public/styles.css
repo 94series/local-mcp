@@ -12535,6 +12535,10 @@ html.dark [data-member-tone="5"] {
   gap: 8px 10px;
 }
 
+.tg-settings-row.is-control-row .tg-settings-row-label {
+  min-width: 112px;
+}
+
 .tg-settings-row.is-control-row:hover {
   background: transparent;
 }

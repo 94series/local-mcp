@@ -3582,6 +3582,9 @@ function renderDesktopNetBadgeMarkup({ stableTelemetry = false } = {}) {
   if (stableTelemetry) {
     return `<!--net-badge:${state.rttPopoverOpen ? state.rttPopoverOrigin : ""}-->`;
   }
+  if (IS_DESKTOP_EMBED_SHELL && !isRemoteDeviceSelected()) {
+    return "";
+  }
   const view = resolveNetworkTelemetryView();
   const isPopoverOpen = Boolean(state.rttPopoverOpen && (!state.rttPopoverOrigin || state.rttPopoverOrigin === "desktop"));
   return `
@@ -3684,6 +3687,10 @@ function patchNetworkStatusPill() {
   const ns = state.netStats;
   const view = resolveNetworkTelemetryView();
 
+  const hideLocalEmbedRtt = IS_DESKTOP_EMBED_SHELL && !isRemoteDeviceSelected();
+  for (const wrap of document.querySelectorAll(".desktop-only-rtt")) {
+    wrap.hidden = hideLocalEmbedRtt;
+  }
   for (const btn of document.querySelectorAll(".desktop-only-rtt .link-rtt-pill")) {
     btn.className = `link-rtt-pill is-desktop-bracket tone-${view.tone}${ns.probing ? " is-probing" : ""}`;
     btn.title = view.title;
@@ -6863,6 +6870,41 @@ function bindDesktopEmbedBridge() {
               patchSessionListOnly({ force: true });
             }
           });
+        }
+      }
+      if (typeof msg.routePref === "string" && ["auto", "p2p_prefer", "relay_only"].includes(msg.routePref)) {
+        const nextPref = normalizeRoutePref(msg.routePref);
+        if (nextPref !== state.routePref) {
+          state.routePref = nextPref;
+          try {
+            localStorage.setItem("lmcp_ui_route_pref", nextPref);
+          } catch {}
+          if (nextPref === "relay_only" && (liveP2p.isActive() || liveP2p.getStatus().state === "connecting")) {
+            liveP2p.downgrade("route_pref_relay_only", { notifyServer: true, scheduleRetry: false });
+          } else if (nextPref !== "relay_only" && liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
+            liveP2p.resetRetries();
+            scheduleWebRtcUpgrade(50);
+          }
+          patchNetworkStatusPill();
+        }
+      }
+      if (typeof msg.runningSendMode === "string") {
+        const nextMode = normalizeRunningSendMode(msg.runningSendMode);
+        if (nextMode !== state.runningSendMode) {
+          state.runningSendMode = nextMode;
+          try {
+            localStorage.setItem("lmcp_ui_running_send_mode", nextMode);
+          } catch {}
+          patchLiveRegions();
+        }
+      }
+      if (msg.agentIdleStopMinutes !== undefined) {
+        const nextMins = normalizeAgentIdleStopMinutesUi(msg.agentIdleStopMinutes);
+        if (nextMins !== state.agentIdleStopMinutes) {
+          state.agentIdleStopMinutes = nextMins;
+          try {
+            localStorage.setItem("lmcp_ui_agent_idle_stop_minutes", String(nextMins));
+          } catch {}
         }
       }
       if (needsRender) {

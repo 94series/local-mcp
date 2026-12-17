@@ -4964,6 +4964,8 @@ async function doOpenDir(){
         }
         case "ensureDesktopWorkbench":
           return await this.runtime.ensureDesktopWorkbench();
+        case "workbenchApi":
+          return await this.runtime.workbenchApiRequest(payload || {});
         case "openWorkbenchTab": {
           const url = this.buildWorkbenchTabUrl(payload?.tab || "messages", payload?.questionId || "");
           if (url) {
