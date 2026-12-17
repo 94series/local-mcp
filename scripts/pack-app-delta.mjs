@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { computeMainProcessHash, computeRuntimeAbi } = require("../desktop/hot-updater.cjs");
+const { compareSemver, computeMainProcessHash, computeRuntimeAbi } = require("../desktop/hot-updater.cjs");
 const { pruneNodeModules } = require("../desktop/build/build-release.cjs");
 const {
   buildBundledPackageManifest,
@@ -29,17 +29,32 @@ const {
   installReproducibleProdDependencies,
 } = require("../desktop/build/release-bins.cjs");
 
+const DEFAULT_MIN_HOT_FROM_VERSION = "0.3.0-beta.25";
+
+export function resolveMinHotFromVersion(targetVersion, override = process.env.LOCALMCP_MIN_HOT_FROM_VERSION) {
+  const explicit = String(override ?? "").replace(/^v/i, "").trim();
+  if (explicit === "none" || explicit === "off" || explicit === "0") return "";
+  if (explicit) return explicit;
+  const ver = String(targetVersion || "").replace(/^v/i, "").trim();
+  if (ver && compareSemver(ver, DEFAULT_MIN_HOT_FROM_VERSION) >= 0) {
+    return DEFAULT_MIN_HOT_FROM_VERSION;
+  }
+  return "";
+}
+
 function parseCliArgs(argv) {
   const opts = {
     appDir: "",
     outDir: path.join(ROOT_DIR, "release-out"),
     electronVersion: "",
+    minHotFromVersion: undefined,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--app-dir" && argv[i + 1]) opts.appDir = path.resolve(argv[++i]);
     else if (a === "--out-dir" && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
     else if (a === "--electron-version" && argv[i + 1]) opts.electronVersion = String(argv[++i]);
+    else if (a === "--min-hot-from" && argv[i + 1]) opts.minHotFromVersion = String(argv[++i]);
   }
   return opts;
 }
@@ -84,6 +99,7 @@ export function buildAppDeltaBundle({
   appDir = "",
   outDir = path.join(ROOT_DIR, "release-out"),
   electronVersion = "",
+  minHotFromVersion = undefined,
 } = {}) {
   mkdirSync(outDir, { recursive: true });
   const stageRoot = mkdtempSync(path.join(os.tmpdir(), "localmcp-app-delta-"));
@@ -137,11 +153,13 @@ export function buildAppDeltaBundle({
     const size = statSync(assetPath).size;
     const runtimeAbi = computeRuntimeAbi(prodPkg, resolvedElectron, bins);
     const mainProcessHash = computeMainProcessHash(stageRoot);
+    const resolvedMinHotFrom = resolveMinHotFromVersion(version, minHotFromVersion);
 
     const manifest = {
       schemaVersion: 1,
       version,
       runtimeAbi,
+      ...(resolvedMinHotFrom ? { minHotFromVersion: resolvedMinHotFrom } : {}),
       mainProcessHash,
       assetName,
       aliasName,
@@ -165,8 +183,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     appDir: opts.appDir,
     outDir: opts.outDir,
     electronVersion: opts.electronVersion,
+    minHotFromVersion: opts.minHotFromVersion,
   });
   console.log(
-    `[pack-app-delta] Built ${path.basename(res.assetPath)} (${res.manifest.size} bytes, abi=${res.manifest.runtimeAbi})`
+    `[pack-app-delta] Built ${path.basename(res.assetPath)} (${res.manifest.size} bytes, abi=${res.manifest.runtimeAbi}${res.manifest.minHotFromVersion ? `, minHotFrom=${res.manifest.minHotFromVersion}` : ""})`
   );
 }

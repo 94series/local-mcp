@@ -7403,6 +7403,75 @@ export default function App() {
                         </div>
                       )}
                       {state.updateInfo?.hasUpdate &&
+                        state.updateInfo?.hotFallbackRecommended &&
+                        !state.updateInfo?.downloading &&
+                        !state.updateInfo?.verifying &&
+                        !state.updateInfo?.readyToApply && (
+                          <div className="flex items-center justify-between gap-3 py-3">
+                            <div className="min-w-0 border-l-2 border-destructive/70 pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                              {dCopy.about.hotFallbackHint}
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="w-[128px] shrink-0 whitespace-nowrap px-2"
+                              onClick={async () => {
+                                try {
+                                  const activeCount = Number(
+                                    state.updateInfo?.activeTaskCount ?? state.activeTaskCount ?? 0
+                                  );
+                                  let confirmedForce = false;
+                                  if (activeCount > 0) {
+                                    const ok = window.confirm(
+                                      dCopy.about.activeTasksConfirm.replace("{n}", String(activeCount))
+                                    );
+                                    if (!ok) return;
+                                    confirmedForce = true;
+                                  }
+                                  const res = await api.invoke("installUpdate", {
+                                    force: confirmedForce,
+                                    confirmed: confirmedForce,
+                                    forceFull: true,
+                                  });
+                                  if (res?.cancelled) {
+                                    return;
+                                  } else if (res?.deferred) {
+                                    pushToast(
+                                      dCopy.about.activeTasksWarning.replace(
+                                        "{n}",
+                                        String(res.activeTaskCount || activeCount)
+                                      ),
+                                      true
+                                    );
+                                  } else if (res?.hotApplied || res?.fastSwap) {
+                                    setApplyingCutoverVer(
+                                      String(state.updateInfo?.latestVersion || state.appVersion || "")
+                                    );
+                                    pushToast(dCopy.about.restartingToast);
+                                  } else if (res?.launchedInstaller) {
+                                    setApplyingCutoverVer(
+                                      String(state.updateInfo?.latestVersion || state.appVersion || "")
+                                    );
+                                    pushToast(
+                                      res?.silent
+                                        ? dCopy.about.silentInstallingToast
+                                        : dCopy.about.autoInstallingToast
+                                    );
+                                  } else {
+                                    pushToast(dCopy.about.openedInstallerToast);
+                                  }
+                                } catch (err) {
+                                  pushToast(err?.message || String(err), true);
+                                }
+                              }}
+                            >
+                              <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                              <span>{dCopy.about.useFullInstallerBtn}</span>
+                            </Button>
+                          </div>
+                        )}
+                      {state.updateInfo?.hasUpdate &&
                         (localizedUpdateHighlights.length > 0 || localizedNotes.length > 0) && (
                           <div className="py-3">
                             <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">

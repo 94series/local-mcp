@@ -815,6 +815,7 @@ class RuntimeManager extends EventEmitter {
       totalBytes: 0,
       checkedAt: "",
       error: "",
+      hotFallbackRecommended: false,
       justUpdated: null,
     };
 
@@ -1226,6 +1227,7 @@ class RuntimeManager extends EventEmitter {
         circuitBlocked: Boolean(circuit.blocked),
         circuitReason: circuit.reason || "",
         checkedAt: String(cached.checkedAt || ""),
+        hotFallbackRecommended: Boolean(hasUpdate && !readyToApply && cached.hotFallbackRecommended),
         justUpdated: unified.justUpdated,
       };
     } catch {}
@@ -1300,6 +1302,12 @@ class RuntimeManager extends EventEmitter {
         killSwitch: Boolean(this.updateInfo.killSwitch),
         checkedAt: this.updateInfo.checkedAt || "",
         error: this.updateInfo.error || "",
+        hotFallbackRecommended: Boolean(
+          this.updateInfo.hasUpdate &&
+            !this.updateInfo.readyToApply &&
+            this.updateInfo.updateMode === "hot" &&
+            this.updateInfo.hotFallbackRecommended
+        ),
         justUpdated: this.updateInfo.justUpdated || existing.justUpdated || null,
       };
       const serialized = JSON.stringify(payload, null, 2) + "\n";
@@ -2343,6 +2351,13 @@ class RuntimeManager extends EventEmitter {
           downloading: isOwnedByActiveDownload ? Boolean(this.updateInfo.downloading) : false,
           verifying: isOwnedByActiveDownload ? Boolean(this.updateInfo.verifying) : false,
           retrying: isOwnedByActiveDownload ? Boolean(this.updateInfo.retrying) : false,
+          hotFallbackRecommended: Boolean(
+            hasUpdate &&
+              !readyToApply &&
+              updateMode === "hot" &&
+              this.updateInfo.latestVersion === best.latestVersion &&
+              this.updateInfo.hotFallbackRecommended
+          ),
           checkedAt: new Date().toISOString(),
           error: "",
         };
@@ -2446,11 +2461,16 @@ class RuntimeManager extends EventEmitter {
         const targetVer = String(cand?.latestVersion || "").replace(/^v/i, "").trim();
         const manifestSha = String(manifest?.sha256 || "").trim().toLowerCase();
         const manifestSize = Number(manifest?.size || 0);
+        const minHotFromVersion = String(manifest?.minHotFromVersion || "").replace(/^v/i, "").trim();
+        const curAppVer = String(this.appVersion || "").replace(/^v/i, "").trim();
+        const meetsMinHot =
+          !minHotFromVersion || (curAppVer && compareSemverStrict(curAppVer, minHotFromVersion) >= 0);
         if (
           manifest &&
           manifest.runtimeAbi &&
           curAbi &&
           manifest.runtimeAbi === curAbi &&
+          meetsMinHot &&
           remoteVer &&
           targetVer &&
           compareSemverStrict(remoteVer, targetVer) === 0 &&
@@ -2465,6 +2485,12 @@ class RuntimeManager extends EventEmitter {
             appDeltaSha256: manifestSha,
             sha256Extra: { [deltaBase]: manifestSha },
           };
+        }
+        if (manifest && !meetsMinHot) {
+          this.writeAppLog(
+            "info",
+            `App-delta hot update skipped (v${curAppVer || "unknown"} < minHotFromVersion v${minHotFromVersion}); falling back to full installer`
+          );
         }
       } catch {}
     }
@@ -2904,6 +2930,7 @@ class RuntimeManager extends EventEmitter {
         downloadProgress: 100,
         downloadedBytes: bytes,
         totalBytes: effectiveTotal,
+        hotFallbackRecommended: false,
         error: "",
       })
     ) {
@@ -3159,6 +3186,7 @@ class RuntimeManager extends EventEmitter {
               downloading: false,
               verifying: true,
               retrying: false,
+              hotFallbackRecommended: false,
               error: "",
             })
           ) {
@@ -3247,6 +3275,7 @@ class RuntimeManager extends EventEmitter {
           downloadProgress: initialPct,
           downloadedBytes: initialPartSize,
           totalBytes: initialTotal,
+          hotFallbackRecommended: false,
           error: "",
         })
       ) {
@@ -3724,6 +3753,13 @@ class RuntimeManager extends EventEmitter {
       if (this.updateInfo?.latestVersion) {
         safeRemoveDirSync(this.resolveAppDeltaStageDir(this.updateInfo.latestVersion));
       }
+      const fullDlUrl = String(this.updateInfo.downloadUrl || "").trim();
+      const canFallbackToFull = Boolean(
+        useHotDelta &&
+          fullDlUrl &&
+          fullDlUrl !== this.updateInfo.releasePage &&
+          trustedHostRe.test(fullDlUrl)
+      );
       if (
         updateSessionInfo({
           readyToApply: false,
@@ -3735,6 +3771,7 @@ class RuntimeManager extends EventEmitter {
           downloading: false,
           verifying: false,
           retrying: false,
+          hotFallbackRecommended: canFallbackToFull,
           error: `下载或预检失败: ${msg}`,
         })
       ) {

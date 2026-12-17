@@ -25,6 +25,7 @@ import { createToolRegistry } from "../../src/tools/registry.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { createAuthService } from "../../src/core/auth.js";
 import { createAuditLogger } from "../../src/core/audit.js";
+import { resolveMinHotFromVersion } from "../pack-app-delta.mjs";
 import { root, temporary, buildRawTestZipBuffer } from "./backend-test-helpers.mjs";
 
 test("hot-updater safely cleans legacy hot-update junctions without harming targets, respects idle/stale-task window, and reloadBackendInPlace preserves tunnel", async t => {
@@ -2542,7 +2543,7 @@ test("10x Windows O(1) swap, App-Layer ABI delta, pre-staging, and foreground vs
     assert.equal(prepHot.updateMode, "hot");
     assert.ok(prepHot.stagedAppDirPath);
 
-    servedAbi = "abi-e99-b5-mismatched";
+    servedAbi = "abi-e99-b6-mismatched";
     const fullCheck = await deltaMgr.checkForUpdates({ silent: true });
     assert.equal(fullCheck.updateMode, "full");
     assert.equal(fullCheck.expectedBytes, fullPayload.length);
@@ -2551,19 +2552,19 @@ test("10x Windows O(1) swap, App-Layer ABI delta, pre-staging, and foreground vs
   }
 });
 
-test("computeRuntimeAbi b5 hashes exact Electron version and bin versions while ignoring direct dependency versions", () => {
+test("computeRuntimeAbi b6 hashes exact Electron version and bin versions while ignoring direct dependency versions", () => {
   const binsA = { cloudflared: "2026.11.2", everything: "1.4.1.1032" };
   const binsB = { cloudflared: "2026.11.2", everything: "1.4.2.1000" };
   const basePkg = { dependencies: { dotenv: "^16.5.0", zod: "^3.25.76" } };
   const changedDepsPkg = { dependencies: { dotenv: "^17.0.0", zod: "^4.0.0" } };
   const abi = hotUpdater.computeRuntimeAbi(basePkg, "45.6.0", binsA);
-  assert.match(abi, /^abi-e45-b5-[0-9a-f]{16}$/);
+  assert.match(abi, /^abi-e45-b6-[0-9a-f]{16}$/);
   assert.equal(hotUpdater.computeRuntimeAbi(changedDepsPkg, "45.6.0", binsA), abi);
   const patchBumped = hotUpdater.computeRuntimeAbi(basePkg, "45.6.1", binsA);
-  assert.match(patchBumped, /^abi-e45-b5-[0-9a-f]{16}$/);
+  assert.match(patchBumped, /^abi-e45-b6-[0-9a-f]{16}$/);
   assert.notEqual(patchBumped, abi);
   const majorBumped = hotUpdater.computeRuntimeAbi(basePkg, "46.0.0", binsA);
-  assert.match(majorBumped, /^abi-e46-b5-/);
+  assert.match(majorBumped, /^abi-e46-b6-/);
   assert.notEqual(majorBumped, abi);
   const binsBumped = hotUpdater.computeRuntimeAbi(basePkg, "45.6.0", binsB);
   assert.notEqual(binsBumped, abi);
@@ -3921,4 +3922,153 @@ test("cleanupStaleLkgArtifacts preserves active/ready staging dirs and extractWi
   // 3. Static contract: desktop/main.cjs passes skipStageDirs and preservePaths to cleanupStaleLkgArtifacts
   const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
   assert.match(mainSrc, /cleanupStaleLkgArtifacts\(\{[\s\S]{0,400}skipStageDirs[\s\S]{0,200}preservePaths/);
+});
+
+test("manifest minHotFromVersion forces older clients to full installer and hot failure recommends forceFull recovery", async (t) => {
+  // 1. resolveMinHotFromVersion defaults for 0.3.0-beta.25+ and stays empty for 0.2.11 stable
+  assert.equal(resolveMinHotFromVersion("0.3.0-beta.27", ""), "0.3.0-beta.25");
+  assert.equal(resolveMinHotFromVersion("0.3.0", ""), "0.3.0-beta.25");
+  assert.equal(resolveMinHotFromVersion("0.2.11", ""), "");
+  assert.equal(resolveMinHotFromVersion("0.3.0-beta.27", "0.3.0-beta.26"), "0.3.0-beta.26");
+  assert.equal(resolveMinHotFromVersion("0.3.0-beta.27", "none"), "");
+
+  // 2. RuntimeManager respects minHotFromVersion and flags hotFallbackRecommended on hot prestage failure
+  const dir = await temporary(t);
+  const deltaBuf = buildRawTestZipBuffer([
+    { name: "package.json", data: JSON.stringify({ name: "local-mcp", version: "0.3.0-beta.27" }) },
+    { name: "desktop/main.cjs", data: "// main\n" },
+    { name: "src/server.js", data: "export {};\n" },
+  ]);
+  const deltaSha = createHash("sha256").update(deltaBuf).digest("hex");
+  const fullExt = process.platform === "darwin" ? "mac-arm64.zip" : "win-x64.msi";
+  const fullName = `LocalMCP-0.3.0-beta.27-${fullExt}`;
+  const fullBuf =
+    process.platform === "darwin"
+      ? buildRawTestZipBuffer([{ name: "LocalMCP.app/Contents/Info.plist", data: "<plist/>" }])
+      : Buffer.from("MSI_FULL_FALLBACK_PAYLOAD_" + "x".repeat(512));
+  const fullSha = createHash("sha256").update(fullBuf).digest("hex");
+  const deltaName = "LocalMCP-0.3.0-beta.27-app.zip";
+  let servedAbi = "";
+  let srvOrigin = "";
+
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "0.3.0-beta.27",
+          channel: "preview",
+          downloads: {
+            winSetup: `${srvOrigin}/${fullName}`,
+            winPortable: `${srvOrigin}/${fullName}`,
+            macZip: `${srvOrigin}/${fullName}`,
+            appDeltaZip: `${srvOrigin}/${deltaName}`,
+            appManifest: `${srvOrigin}/LocalMCP-app-manifest.json`,
+            checksums: `${srvOrigin}/SHA256SUMS.txt`,
+          },
+          sha256Map: { [deltaName]: deltaSha, [fullName]: fullSha },
+        })
+      );
+      return;
+    }
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(`${deltaSha}  ${deltaName}\n${fullSha}  ${fullName}\n`);
+      return;
+    }
+    if (req.url === "/LocalMCP-app-manifest.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          schemaVersion: 1,
+          version: "0.3.0-beta.27",
+          runtimeAbi: servedAbi,
+          minHotFromVersion: "0.3.0-beta.25",
+          assetName: deltaName,
+          sha256: deltaSha,
+          size: deltaBuf.length,
+        })
+      );
+      return;
+    }
+    if (req.url === `/${deltaName}`) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "Content-Length": String(deltaBuf.length) });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": String(deltaBuf.length) });
+      res.end(deltaBuf);
+      return;
+    }
+    if (req.url === `/${fullName}`) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "Content-Length": String(fullBuf.length) });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(fullBuf.length) });
+      res.end(fullBuf);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  srvOrigin = `http://127.0.0.1:${srv.address().port}`;
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+
+  // 2a. Old client (0.3.0-beta.23 < minHotFromVersion 0.3.0-beta.25) auto-downgrades to full installer even with matching ABI
+  const oldMgr = new RuntimeManager(root, {
+    dataDir: path.join(dir, "rt-old-minhot"),
+    isBundled: true,
+    mode: "installed",
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+  });
+  servedAbi = oldMgr.getRuntimeAbi();
+  oldMgr.appVersion = "0.3.0-beta.23";
+  oldMgr.settings.updateChannel = "preview";
+  try {
+    const oldCheck = await oldMgr.checkForUpdates({ silent: true, force: true });
+    assert.equal(oldCheck.hasUpdate, true);
+    assert.equal(oldCheck.updateMode, "full", "client below minHotFromVersion must switch to full installer");
+  } finally {
+    await oldMgr.dispose();
+  }
+
+  // 2b. Eligible client (0.3.0-beta.26 >= minHotFromVersion) picks hot; on hot prestage error it recommends forceFull,
+  //     and forceFull download switches cleanly to full installer and clears hotFallbackRecommended.
+  const eligibleMgr = new RuntimeManager(root, {
+    dataDir: path.join(dir, "rt-hot-fallback"),
+    isBundled: true,
+    mode: "installed",
+    winInstallDir: path.join(dir, "install-root"),
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+    enableAppDeltaPrestage: true,
+    enableMacPrestage: false,
+    prestageAppDeltaFn: async () => {
+      throw new Error("simulated_delta_smoke_failure");
+    },
+  });
+  servedAbi = eligibleMgr.getRuntimeAbi();
+  eligibleMgr.appVersion = "0.3.0-beta.26";
+  eligibleMgr.settings.updateChannel = "preview";
+  try {
+    const check = await eligibleMgr.checkForUpdates({ silent: true, force: true });
+    assert.equal(check.updateMode, "hot");
+    await assert.rejects(() => eligibleMgr.downloadAndPrepareUpdate({ force: true }), /simulated_delta_smoke_failure/);
+    assert.equal(eligibleMgr.updateInfo.hotFallbackRecommended, true);
+    assert.equal(eligibleMgr.getSnapshot().updateInfo.hotFallbackRecommended, true);
+
+    const fullPrep = await eligibleMgr.downloadAndPrepareUpdate({ force: true, forceFull: true });
+    assert.equal(fullPrep.ok, true);
+    assert.equal(fullPrep.updateMode, "full");
+    assert.equal(eligibleMgr.updateInfo.readyToApply, true);
+    assert.equal(eligibleMgr.updateInfo.hotFallbackRecommended, false);
+    assert.equal(eligibleMgr.getSnapshot().updateInfo.hotFallbackRecommended, false);
+  } finally {
+    await eligibleMgr.dispose();
+  }
 });

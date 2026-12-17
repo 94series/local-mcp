@@ -4168,10 +4168,9 @@ async function doOpenDir(){
         throw new Error("安装包二次 SHA-256 校验未通过，已中止应用更新");
       }
 
-      const isHotDelta =
-        prepared?.updateMode === "hot" ||
-        this.runtime.updateInfo?.updateMode === "hot" ||
-        baseName.toLowerCase().endsWith("-app.zip");
+      const isHotDelta = prepared?.updateMode
+        ? prepared.updateMode === "hot"
+        : this.runtime.updateInfo?.updateMode === "hot" || baseName.toLowerCase().endsWith("-app.zip");
       const relaunchArgs = ["--hot-relaunch", forceSilent ? "--silent" : "--show-window"];
       const markConnected = this.runtime.phase === "connected";
       if (markConnected) {

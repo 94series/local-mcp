@@ -88,10 +88,11 @@ function readPackagedBinVersions(pkg = null, appDir = "") {
   return null;
 }
 
-// b5 ABI semantics: app-delta archives always ship node_modules, so direct dependency versions do
+// b6 ABI semantics: app-delta archives always ship node_modules, so direct dependency versions do
 // not affect the runtime ABI. Hash only the exact Electron version plus the resources/bin versions
-// (a patch/major Electron bump or a bundled binary bump must invalidate hot updates). The `pkg`
-// argument is retained for backward-compatible call sites and as the bin-version fallback source.
+// (a patch/major Electron bump or a bundled binary bump must invalidate hot updates). Bumping b5 -> b6
+// also automatically routes older v0.3.0-beta.21..beta.23 clients past their broken smoke-check onto
+// the silent full installer (MSI/Portable/macOS ZIP) on next update check.
 function computeRuntimeAbi(pkg, electronVersion, binVersions = null) {
   const electronExact = String(electronVersion || "")
     .replace(/^[^\d]*/, "")
@@ -111,7 +112,7 @@ function computeRuntimeAbi(pkg, electronVersion, binVersions = null) {
     ...(resolvedBins && Object.keys(resolvedBins).length > 0 ? { bins: resolvedBins } : {}),
   };
   const digest = crypto.createHash("sha256").update(JSON.stringify(hashPayload)).digest("hex").slice(0, 16);
-  return `abi-e${electronMajor}-b5-${digest}`;
+  return `abi-e${electronMajor}-b6-${digest}`;
 }
 
 function computeMainProcessHash(appDir) {

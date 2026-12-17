@@ -35,7 +35,7 @@
 - `desktop/`：跨平台 Electron 桌面客户端：
   - `desktop/main.cjs` 与 `desktop/preload.cjs`：主进程窗口生命周期、系统托盘、macOS DMG 只读运行自动迁入引导与前端安全桥接。
   - `desktop/runtime-manager.cjs`：后端进程守护、智能公网隧道调度（Tunnl.gg、localhost.run、Cloudflare 临时与授权固定域名、自定义 FRP）、`desktop-settings.json` 磁盘热同步与在线更新管理。
-  - `desktop/hot-updater.cjs`：运行时 ABI（当前代际 `b5`）与主进程哈希（`mainProcessHash`）计算、增量热更新包校验、嵌套 Junction/符号链接安全拆解清理与原地热切换或秒级重连引导。
+  - `desktop/hot-updater.cjs`：运行时 ABI（当前代际 `b6`）与主进程哈希（`mainProcessHash`）计算、增量热更新包校验、嵌套 Junction/符号链接安全拆解清理与原地热切换或秒级重连引导。
   - `desktop/build/`（`vite.config.mjs`、`build-release.cjs`、`build-release-mac.cjs`、`build-ico.cjs`、`build-msi-assets.cjs`、`dmg-guide-gen.cjs`、`release-bins.cjs`、`msi-embed-l10n.ps1`、`msi-l10n/`、`render-dmg-bg-mac.swift`）与 `desktop/win-uninstall-cleanup.ps1`：前端构建、Windows WiX 单用户多语种 MSI / 便携版 ZIP 与 macOS `arm64` DMG / ZIP 打包工具及分级卸载清理。
   - `desktop/renderer-src/`：桌面端界面源码，构建产物输出至 `desktop/renderer-dist/`。
 - `bin/cli.js` 与 `scripts/`：命令行入口（含 `localmcp ui` 扫码、`mesh install`、`service install`）、`localmcp-cli` 发布打包（`pack-npm.js`）、双端一行极速安装脚本（`install.ps1`、`install.sh`）、版本直链同步（`sync-version.js`）、真机发版 E2E 门禁（`verify-release-e2e.mjs`）、Release 说明生成与历史旧包清理（`format-release-notes.mjs`、`prune-old-releases.mjs`）及微信群动态二维码更新脚本（`update-wechat-group-qr.mjs`）。

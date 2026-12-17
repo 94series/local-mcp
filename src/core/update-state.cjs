@@ -925,6 +925,7 @@ function buildUnifiedUpdateState({
     activeTaskCount,
     notifyAgentOnUpdate: prefs.notifyAgentOnUpdate,
     lastNotifiedVersion: prefs.lastNotifiedVersion,
+    hotFallbackRecommended: Boolean(hasUpdate && !readyToApply && mergedRaw.hotFallbackRecommended),
     justUpdated,
     ...(error ? { error } : {}),
   };
