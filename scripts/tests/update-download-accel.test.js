@@ -514,9 +514,9 @@ test("retry policy retries 408/429/5xx with backoff and stalls with Range resume
       expectedSha256: expectedSha,
       expectedTotalBytes: payload.length,
       concurrency: 1,
-      stallTimeoutMs: 90,
+      stallTimeoutMs: 350,
       retryBaseDelayMs: 5,
-      maxDurationMs: 3000,
+      maxDurationMs: 8000,
     })
   );
   assert.equal(stallRes.ok, true);

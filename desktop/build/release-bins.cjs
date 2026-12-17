@@ -18,6 +18,45 @@ const EVERYTHING_VERSION = process.env.EVERYTHING_VERSION || "1.4.1.1032";
 const TSFUNNEL_VERSION = process.env.TSFUNNEL_VERSION || TSFUNNEL_RELEASE_TAG;
 const MIN_BINARY_BYTES = 1024 * 1024;
 
+function resolveHostReleaseBinCacheDir() {
+  const override = String(process.env.LOCALMCP_RELEASE_BIN_CACHE || "").trim();
+  if (override) return override;
+  try {
+    const home = os.homedir();
+    if (home) return path.join(home, ".cache", "local-mcp-release-bin");
+  } catch {}
+  return "";
+}
+
+function hydrateBinaryFromHostCache(cacheKey, targetPath, platform, arch) {
+  const hostDir = resolveHostReleaseBinCacheDir();
+  if (!hostDir) return false;
+  const hostPath = path.join(hostDir, cacheKey);
+  if (!isValidBinary(hostPath, platform, arch)) return false;
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.copyFileSync(hostPath, targetPath);
+    if (platform !== "win32") fs.chmodSync(targetPath, 0o755);
+    return isValidBinary(targetPath, platform, arch);
+  } catch {
+    return false;
+  }
+}
+
+function persistBinaryToHostCache(cacheKey, sourcePath) {
+  const hostDir = resolveHostReleaseBinCacheDir();
+  if (!hostDir || !sourcePath || !fs.existsSync(sourcePath)) return;
+  try {
+    const hostPath = path.join(hostDir, cacheKey);
+    fs.mkdirSync(path.dirname(hostPath), { recursive: true });
+    const tmpPath = `${hostPath}.tmp-${process.pid}-${Date.now()}`;
+    fs.copyFileSync(sourcePath, tmpPath);
+    fs.renameSync(tmpPath, hostPath);
+  } catch {
+    // best-effort host cache write-through
+  }
+}
+
 const EVERYTHING_LICENSE_TEXT = `Everything ${EVERYTHING_VERSION}
 
 Copyright (c) 2026 voidtools
@@ -255,8 +294,13 @@ async function ensureCloudflaredBinary({
   }
 
   const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin");
-  const cachedPath = path.join(cacheDir, `cloudflared-${CLOUDFLARED_VERSION}-${platform}-${arch}${ext}`);
+  const cacheKey = `cloudflared-${CLOUDFLARED_VERSION}-${platform}-${arch}${ext}`;
+  const cachedPath = path.join(cacheDir, cacheKey);
   if (isValidBinary(cachedPath, platform, arch)) {
+    return cachedPath;
+  }
+  if (hydrateBinaryFromHostCache(cacheKey, cachedPath, platform, arch)) {
+    console.log(`[release-bins] Reused cached pinned cloudflared ${CLOUDFLARED_VERSION} (${platform}/${arch})`);
     return cachedPath;
   }
 
@@ -291,6 +335,7 @@ async function ensureCloudflaredBinary({
   if (!isValidBinary(cachedPath, platform, arch)) {
     throw new Error(`Invalid cloudflared binary at ${cachedPath}`);
   }
+  persistBinaryToHostCache(cacheKey, cachedPath);
   return cachedPath;
 }
 
@@ -334,8 +379,13 @@ async function ensureReleaseFrpcBinary({
   }
 
   const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin");
-  const cachedPath = path.join(cacheDir, `frpc-${FRP_VERSION}-${platform}-${arch}${ext}`);
+  const cacheKey = `frpc-${FRP_VERSION}-${platform}-${arch}${ext}`;
+  const cachedPath = path.join(cacheDir, cacheKey);
   if (isValidBinary(cachedPath, platform, arch)) {
+    return cachedPath;
+  }
+  if (hydrateBinaryFromHostCache(cacheKey, cachedPath, platform, arch)) {
+    console.log(`[release-bins] Reused cached pinned frpc v${FRP_VERSION} (${platform}/${arch})`);
     return cachedPath;
   }
 
@@ -360,6 +410,7 @@ async function ensureReleaseFrpcBinary({
   if (!isValidBinary(cachedPath, platform, arch)) {
     throw new Error(`Invalid frpc binary at ${cachedPath}`);
   }
+  persistBinaryToHostCache(cacheKey, cachedPath);
   return cachedPath;
 }
 
@@ -410,11 +461,16 @@ async function ensureCuaDriverBinaries({
   arch = process.arch,
 } = {}) {
   const asset = getCuaDriverAssetInfo(platform, arch);
-  const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin", `cua-driver-${CUA_DRIVER_VERSION}-${platform}-${arch}`);
+  const cacheSubDir = `cua-driver-${CUA_DRIVER_VERSION}-${platform}-${arch}`;
+  const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin", cacheSubDir);
   fs.mkdirSync(cacheDir, { recursive: true });
 
   const targets = asset.wantedFiles.map((name) => ({ name, full: path.join(cacheDir, name) }));
   if (targets.every((t) => isValidBinary(t.full, platform, arch))) {
+    return targets;
+  }
+  if (targets.every((t) => hydrateBinaryFromHostCache(path.join(cacheSubDir, t.name), t.full, platform, arch))) {
+    console.log(`[release-bins] Reused cached pinned cua-driver v${CUA_DRIVER_VERSION} (${platform}/${arch})`);
     return targets;
   }
 
@@ -427,6 +483,7 @@ async function ensureCuaDriverBinaries({
       if (!isValidBinary(t.full, platform, arch)) {
         throw new Error(`Invalid cua-driver binary at ${t.full}`);
       }
+      persistBinaryToHostCache(path.join(cacheSubDir, t.name), t.full);
     }
   } finally {
     fs.rmSync(archivePath, { force: true });
@@ -519,15 +576,21 @@ async function ensureReleaseTsfunnelBinary({
       process.env.LOCAL_MCP_TSFUNNEL_BASE_URL ||
       `https://github.com/ssesweb/local-mcp/releases/download/${TSFUNNEL_VERSION}`,
   });
+  const cacheSubDir = `tsfunnel-${TSFUNNEL_VERSION}-${platform}-${arch}`;
   const cacheDir = path.join(
     rootDir,
     ".mcp-artifacts",
     "release-bin",
-    `tsfunnel-${TSFUNNEL_VERSION}-${platform}-${arch}`
+    cacheSubDir
   );
   fs.mkdirSync(cacheDir, { recursive: true });
   const binPath = path.join(cacheDir, asset.exeName);
+  const hostCacheKey = path.join(cacheSubDir, asset.exeName);
   if (isValidBinary(binPath, platform, arch)) {
+    return binPath;
+  }
+  if (hydrateBinaryFromHostCache(hostCacheKey, binPath, platform, arch)) {
+    console.log(`[release-bins] Reused cached pinned localmcp-tsfunnel (${TSFUNNEL_VERSION} ${platform}/${arch})`);
     return binPath;
   }
 
@@ -546,6 +609,7 @@ async function ensureReleaseTsfunnelBinary({
     if (platform !== "win32") {
       fs.chmodSync(binPath, 0o755);
     }
+    persistBinaryToHostCache(hostCacheKey, binPath);
     return binPath;
   } finally {
     fs.rmSync(tempPath, { force: true });
