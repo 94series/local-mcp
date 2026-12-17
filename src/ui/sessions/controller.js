@@ -1986,8 +1986,12 @@ export function createSessionController({
       }
       return true;
     };
-    const readCachedCodexUsage = () =>
-      snapshotStore.getCachedSnapshot()?.sortedList?.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null;
+    const readCachedCodexUsage = () => {
+      const matched = snapshotStore
+        .getCachedSnapshot()
+        ?.sortedList?.find((s) => s.engine === "codex" && s.usage?.rateLimits);
+      return matched?.usage ? { ...matched.usage, updatedAt: matched.updatedAt || "" } : null;
+    };
     const shared = agentHub?.quotaService;
     if (shared && !fetchFn) {
       shared.setProviders({

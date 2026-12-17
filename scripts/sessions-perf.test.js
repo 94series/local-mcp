@@ -2717,3 +2717,208 @@ test("Issue #33: agy quota, model catalog, and background CLI invocations inject
   assert.equal(modelCalls[0].opts.env.NO_UPDATE_NOTIFIER, "1");
   assert.equal("SECRET_KEY" in modelCalls[0].opts.env, false);
 });
+
+test("codex live quota: wham/usage overrides stale rollout, app-server fallback handles 401, and offline prefers newer disk rollout", async (t) => {
+  const {
+    collectCodexOfficialQuota,
+    createQuotaService,
+    formatCompactEngineQuota,
+    parseCodexRateLimits,
+    parseCodexWhamUsage,
+    readLatestCodexRateLimits,
+    resolveCodexWhamUsageUrl,
+  } = await import("../src/ui/engine-quota.js");
+
+  // 1. URL resolution & dual-schema parser (wham/usage + app-server camelCase)
+  assert.equal(resolveCodexWhamUsageUrl(""), "https://chatgpt.com/backend-api/wham/usage");
+  assert.equal(resolveCodexWhamUsageUrl("https://chatgpt.com/backend-api/"), "https://chatgpt.com/backend-api/wham/usage");
+  assert.equal(resolveCodexWhamUsageUrl("https://proxy.example.com"), "https://proxy.example.com/backend-api/wham/usage");
+  assert.equal(
+    resolveCodexWhamUsageUrl("https://proxy.example.com/custom/wham/usage"),
+    "https://proxy.example.com/custom/wham/usage"
+  );
+
+  const whamParsed = parseCodexWhamUsage({
+    plan_type: "prolite",
+    rate_limit: {
+      primary_window: { used_percent: 60, limit_window_seconds: 604800, reset_at: 1797936370 },
+      secondary_window: null,
+    },
+    credits: { has_credits: true, unlimited: false, balance: "46533.3409295000" },
+  });
+  assert.equal(whamParsed?.rateLimits?.planType, "prolite");
+  assert.equal(whamParsed?.rateLimits?.primary?.window, "7d");
+  assert.equal(whamParsed?.rateLimits?.primary?.usedPercent, 60);
+  assert.equal(whamParsed?.rateLimits?.primary?.remainingPercent, 40);
+  assert.equal(whamParsed?.rateLimits?.credits?.balance, "46533.3409295000");
+
+  const rpcParsed = parseCodexRateLimits({
+    planType: "prolite",
+    primary: { usedPercent: 61, windowDurationMins: 10080, resetsAt: 1797936370 },
+    secondary: null,
+    credits: { hasCredits: true, unlimited: false, balance: "46533.3409295000" },
+  });
+  assert.equal(rpcParsed?.rateLimits?.primary?.remainingPercent, 39);
+  assert.equal(rpcParsed?.rateLimits?.credits?.has_credits, true);
+
+  // 2. Live wham/usage overrides stale local rollout JSONL (45% stale -> 40% live)
+  const home = await realpath(await temporary(t));
+  const codexDir = path.join(home, ".codex");
+  const rolloutDir = path.join(codexDir, "sessions", "2026", "12", "17");
+  await mkdir(rolloutDir, { recursive: true });
+  const fakeAccessToken = "eyJhbGciOiJSUzI1NiJ9.fake-codex-live-token.sig";
+  await writeFile(
+    path.join(codexDir, "auth.json"),
+    JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: { access_token: fakeAccessToken, account_id: "acct-live-123" },
+    }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(codexDir, "config.toml"),
+    'chatgpt_base_url = "https://chatgpt.example.test/backend-api/"\n',
+    "utf8"
+  );
+  await writeFile(
+    path.join(rolloutDir, "rollout-2026-12-17T02-00-00-019c9999-0000-7000-8000-000000000001.jsonl"),
+    [
+      JSON.stringify({
+        timestamp: "2026-12-17T02:03:37.000Z",
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          rate_limits: {
+            limit_id: "codex",
+            plan_type: "prolite",
+            primary: { used_percent: 55, window_minutes: 10080, resets_at: 1797936370 },
+            credits: { has_credits: true, unlimited: false, balance: "46533.3409295000" },
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-12-17T02:05:00.000Z",
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          rate_limits: {
+            limit_id: "codex_spark_sub",
+            plan_type: "prolite",
+            primary: { used_percent: 99, window_minutes: 300, resets_at: 1797936370 },
+          },
+        },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // readLatestCodexRateLimits prefers limit_id === "codex" over sub-model limit
+  const latestLocal = readLatestCodexRateLimits(home, 8, { env: {} });
+  assert.equal(latestLocal?.rateLimits?.primary?.remainingPercent, 45);
+
+  const seenRequests = [];
+  const svc = createQuotaService({
+    homeDir: home,
+    env: {},
+    autoStart: false,
+    getProbes: () => [{ engine: "codex", installed: true, available: true, cliInstalled: true, executable: "/fake/codex" }],
+    getCodexSnapshotUsage: () => ({
+      updatedAt: "2026-12-16T00:00:00.000Z",
+      rateLimits: {
+        planType: "prolite",
+        primary: { window: "7d", windowMinutes: 10080, usedPercent: 10, remainingPercent: 90, resetAt: "" },
+      },
+    }),
+    fetchFn: async (url, init) => {
+      seenRequests.push({ url, headers: init?.headers || {} });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          plan_type: "prolite",
+          rate_limit: {
+            primary_window: { used_percent: 60, limit_window_seconds: 604800, reset_at: 1797936370 },
+            secondary_window: null,
+          },
+          credits: { has_credits: true, unlimited: false, balance: "46533.3409295000" },
+        }),
+      };
+    },
+  });
+  t.after(() => svc.close());
+
+  const ov = await svc.getOverview({ refresh: true });
+  const codexItem = ov.engines.find((e) => e.engine === "codex");
+  assert.equal(seenRequests.length, 1);
+  assert.equal(seenRequests[0].url, "https://chatgpt.example.test/backend-api/wham/usage");
+  assert.equal(seenRequests[0].headers.Authorization, `Bearer ${fakeAccessToken}`);
+  assert.equal(seenRequests[0].headers["ChatGPT-Account-Id"], "acct-live-123");
+  assert.equal(codexItem?.quotaStatus, "ok");
+  assert.equal(codexItem?.planType, "prolite");
+  assert.equal(codexItem?.buckets?.[0]?.remainingPercent, 40);
+  assert.equal(JSON.stringify(ov).includes(fakeAccessToken), false);
+
+  const compact = formatCompactEngineQuota(codexItem, { generatedAt: ov.generatedAt });
+  assert.equal(compact.balance, "46,534");
+  assert.equal(compact.tiers?.[0]?.remainingPct, 40);
+
+  // 3. When wham/usage returns 401 (expired token), falls back to codex app-server RPC
+  let appServerCalls = 0;
+  const fallbackRes = await collectCodexOfficialQuota({
+    homeDir: home,
+    env: {},
+    codexProbe: { engine: "codex", installed: true, available: true, cliInstalled: true, executable: "/fake/codex" },
+    fetchFn: async () => ({ ok: false, status: 401, json: async () => ({ detail: "expired" }) }),
+    readAppServerRateLimitsFn: async (opts) => {
+      appServerCalls += 1;
+      assert.equal(opts.codexHome, codexDir);
+      return parseCodexRateLimits({
+        planType: "prolite",
+        primary: { usedPercent: 62, windowDurationMins: 10080, resetsAt: 1797936370 },
+        credits: { hasCredits: true, unlimited: false, balance: "46533.3409295000" },
+      });
+    },
+  });
+  assert.equal(appServerCalls, 1);
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.source, "codex_app_server");
+  assert.equal(fallbackRes.rateLimits?.primary?.remainingPercent, 38);
+
+  // 4. Desktop-only probe (cliInstalled: false) must NOT spawn app-server
+  let desktopRpcCalls = 0;
+  const desktopOnlyRes = await collectCodexOfficialQuota({
+    homeDir: home,
+    env: {},
+    codexProbe: { engine: "codex", installed: true, available: true, cliInstalled: false, executable: "C:\\Codex\\Codex.exe" },
+    fetchFn: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+    readAppServerRateLimitsFn: async (opts) => {
+      if (!opts.executable) return null;
+      desktopRpcCalls += 1;
+      return null;
+    },
+  });
+  assert.equal(desktopRpcCalls, 0);
+  assert.equal(desktopOnlyRes.ok, false);
+
+  // 5. Offline failure falls back to newer disk rollout (45%) over older cached snapshot (90%)
+  const offlineSvc = createQuotaService({
+    homeDir: home,
+    env: {},
+    autoStart: false,
+    getProbes: () => [{ engine: "codex", installed: true, available: true, cliInstalled: false }],
+    getCodexSnapshotUsage: () => ({
+      updatedAt: "2026-12-16T00:00:00.000Z",
+      rateLimits: {
+        planType: "prolite",
+        primary: { window: "7d", windowMinutes: 10080, usedPercent: 10, remainingPercent: 90, resetAt: "" },
+      },
+    }),
+    fetchFn: async () => {
+      throw new Error("network down");
+    },
+  });
+  t.after(() => offlineSvc.close());
+  const offlineOv = await offlineSvc.getOverview({ refresh: true });
+  const offlineCodex = offlineOv.engines.find((e) => e.engine === "codex");
+  assert.equal(offlineCodex?.buckets?.[0]?.remainingPercent, 45);
+});

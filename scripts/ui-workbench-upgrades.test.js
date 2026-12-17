@@ -2394,3 +2394,54 @@ test("sidebar session and room cards render compact icon-only status badges with
   );
   assert.match(idleRoomHtml, /@claude/);
 });
+
+test("codex quota formatting: prolite planType, ceiled creditsBalance, currency preservation, and zero-credits hiding", async () => {
+  const { formatCreditsBalance, localizePlanType } = await import("../src/ui/copy.js");
+  const { mapEngineQuotaToRingModel } = await import("../desktop/renderer-src/lib/quota-rings.js");
+
+  assert.equal(localizePlanType("prolite", "zh"), "Pro Lite");
+  assert.equal(localizePlanType("pro_lite", "en"), "Pro Lite");
+  assert.equal(localizePlanType("go", "zh"), "Go");
+  assert.equal(localizePlanType("business", "en"), "Business");
+  assert.equal(localizePlanType("edu", "ja"), "Edu");
+
+  assert.equal(formatCreditsBalance("46533.3409295000", { has_credits: true, unlimited: false }), "46,534");
+  assert.equal(formatCreditsBalance("1000"), "1,000");
+  assert.equal(formatCreditsBalance("¥2.87"), "¥2.87");
+  assert.equal(formatCreditsBalance("$12.50"), "$12.50");
+  assert.equal(formatCreditsBalance("0", { has_credits: false, unlimited: false }), "");
+  assert.equal(formatCreditsBalance("0", { has_credits: true, unlimited: false }), "0");
+
+  const zh = getUiCopy("zh");
+  const model = mapEngineQuotaToRingModel(
+    {
+      engine: "codex",
+      quotaSupported: true,
+      quotaStatus: "ok",
+      planType: "prolite",
+      credits: { has_credits: true, unlimited: false, balance: "46533.3409295000" },
+      buckets: [
+        {
+          id: "codex-primary",
+          window: "7d",
+          windowMinutes: 10080,
+          usedPercent: 60,
+          remainingPercent: 40,
+          resetAt: "2026-12-22T10:46:10.000Z",
+        },
+      ],
+      usageSummary: { sessionCount: 12, latestModel: "gpt-6-luna", totalTokensObserved: 25_100_000_000 },
+    },
+    {
+      sessionCopy: zh.session,
+      libCopy: zh.desktop.library,
+      engineNames: zh.engines,
+      uiLocale: "zh",
+    }
+  );
+  assert.equal(model.badgeText, "实时");
+  assert.equal(model.planType, "Pro Lite");
+  assert.equal(model.creditsBalance, "46,534");
+  assert.equal(model.centerPrimary, "40%");
+  assert.equal(model.centerSecondary, "7天");
+});

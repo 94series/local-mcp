@@ -7,8 +7,9 @@ import { promisify } from "node:util";
 import { sanitizeSensitiveText } from "../agents/store.js";
 import { discoverOpenCodeLocations } from "../agents/embedded-runtimes.js";
 import { findActiveAntigravityHub, resolveAntigravityDaemonDir } from "../agents/providers/antigravity-transcript.js";
+import { createJsonlRpcProcess } from "../agents/providers/jsonl-rpc.js";
 import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
-import { isPlaceholderModelName } from "./copy.js";
+import { formatCreditsBalance, isPlaceholderModelName } from "./copy.js";
 import { listAllCodexRolloutFiles } from "./session-index.js";
 
 const execFileAsync = promisify(execFile);
@@ -1897,25 +1898,129 @@ export function formatCodexWindowLabel(windowMinutes, fallback = "5h") {
   return `${mins}m`;
 }
 
-export function parseCodexRateLimits(rl) {
-  if (!rl || typeof rl !== "object") return null;
-  const parseBucket = (b, fallbackWindow) => {
-    if (!b || !Number.isFinite(Number(b.used_percent))) return null;
-    const usedPercent = Math.max(0, Math.min(100, Math.round(Number(b.used_percent))));
-    const windowMinutes = Number(b.window_minutes) || 0;
-    const window = formatCodexWindowLabel(windowMinutes, fallbackWindow);
-    const resetSec = Number(b.resets_at) || 0;
-    return {
-      window,
-      windowMinutes,
-      usedPercent,
-      remainingPercent: Math.max(0, 100 - usedPercent),
-      resetAt: resetSec > 0 ? new Date(resetSec * 1000).toISOString() : "",
-    };
+function resolveCodexHome(homeDir = os.homedir(), env = process.env) {
+  return hasNonEmptyString(env?.CODEX_HOME)
+    ? resolveUserPath(env.CODEX_HOME, homeDir)
+    : path.join(homeDir, ".codex");
+}
+
+export function resolveCodexWhamUsageUrl(rawBaseUrl = "") {
+  const clean = String(rawBaseUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return "https://chatgpt.com/backend-api/wham/usage";
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "https://chatgpt.com/backend-api/wham/usage";
+    }
+    const p = parsed.pathname.replace(/\/+$/, "");
+    if (p.endsWith("/wham/usage")) return `${parsed.origin}${p}`;
+    if (!p) return `${parsed.origin}/backend-api/wham/usage`;
+    return `${parsed.origin}${p}/wham/usage`;
+  } catch {
+    return "https://chatgpt.com/backend-api/wham/usage";
+  }
+}
+
+function normalizeCodexCredits(rawCredits) {
+  if (!rawCredits || typeof rawCredits !== "object") return null;
+  const hasCredits = rawCredits.has_credits ?? rawCredits.hasCredits;
+  const unlimited = Boolean(rawCredits.unlimited);
+  const rawBal = rawCredits.balance;
+  const balance =
+    rawBal !== undefined && rawBal !== null && String(rawBal).trim() !== ""
+      ? String(rawBal).trim()
+      : null;
+  if (hasCredits === undefined && !unlimited && balance === null) return null;
+  return {
+    ...(hasCredits !== undefined ? { has_credits: Boolean(hasCredits) } : {}),
+    unlimited,
+    ...(balance !== null ? { balance } : {}),
   };
-  const primary = parseBucket(rl.primary, "5h");
-  const secondary = parseBucket(rl.secondary, "7d");
+}
+
+function parseCodexRateLimitBucket(b, fallbackWindow, nowMs = Date.now()) {
+  if (!b || typeof b !== "object") return null;
+  const rawUsed = b.used_percent ?? b.usedPercent;
+  if (rawUsed === undefined || rawUsed === null || String(rawUsed).trim() === "") return null;
+  const usedNum = Number(rawUsed);
+  if (!Number.isFinite(usedNum)) return null;
+  const usedPercent = Math.max(0, Math.min(100, Math.round(usedNum)));
+  const rawWindowMins = b.window_minutes ?? b.windowMinutes ?? b.windowDurationMins;
+  const rawWindowSecs = b.limit_window_seconds ?? b.limitWindowSeconds;
+  const windowMinutes =
+    Number.isFinite(Number(rawWindowMins)) && Number(rawWindowMins) > 0
+      ? Math.round(Number(rawWindowMins))
+      : Number.isFinite(Number(rawWindowSecs)) && Number(rawWindowSecs) > 0
+      ? Math.max(1, Math.round(Number(rawWindowSecs) / 60))
+      : 0;
+  const window = formatCodexWindowLabel(windowMinutes, fallbackWindow);
+  const rawReset = Number(b.resets_at ?? b.resetsAt ?? b.reset_at ?? b.resetAt) || 0;
+  const rawResetAfterSec = Number(b.reset_after_seconds ?? b.resetAfterSeconds) || 0;
+  const resetMs =
+    rawReset > 0
+      ? rawReset > 1e12
+        ? rawReset
+        : rawReset * 1000
+      : rawResetAfterSec > 0
+      ? nowMs + rawResetAfterSec * 1000
+      : 0;
+  return {
+    window,
+    windowMinutes,
+    usedPercent,
+    remainingPercent: Math.max(0, 100 - usedPercent),
+    resetAt: resetMs > 0 ? new Date(resetMs).toISOString() : "",
+  };
+}
+
+export function parseCodexRateLimits(rl, nowMs = Date.now()) {
+  if (!rl || typeof rl !== "object") return null;
+  const primary = parseCodexRateLimitBucket(rl.primary ?? rl.primary_window ?? rl.primaryWindow, "5h", nowMs);
+  const secondary = parseCodexRateLimitBucket(rl.secondary ?? rl.secondary_window ?? rl.secondaryWindow, "7d", nowMs);
   if (!primary && !secondary) return null;
+  const parts = [];
+  if (primary) parts.push(`${primary.window} ${primary.usedPercent}%`);
+  if (secondary) parts.push(`${secondary.window} ${secondary.usedPercent}%`);
+  const credits = normalizeCodexCredits(rl.credits);
+  const planType = sanitizeQuotaText(rl.plan_type ?? rl.planType ?? "", 48);
+  return {
+    quotaPct: primary ? primary.usedPercent : secondary ? secondary.usedPercent : null,
+    quotaLabel: parts.join(" / "),
+    rateLimits: {
+      planType,
+      ...(primary ? { primary } : {}),
+      ...(secondary ? { secondary } : {}),
+      ...(credits ? { credits } : {}),
+    },
+  };
+}
+
+export function parseCodexWhamUsage(data, nowMs = Date.now()) {
+  if (!data || typeof data !== "object") return null;
+  const rlObj =
+    data.rate_limit && typeof data.rate_limit === "object"
+      ? data.rate_limit
+      : data.rateLimits && typeof data.rateLimits === "object"
+      ? data.rateLimits
+      : data.rate_limits && typeof data.rate_limits === "object"
+      ? data.rate_limits
+      : {};
+  const primary = parseCodexRateLimitBucket(
+    rlObj.primary_window ?? rlObj.primaryWindow ?? rlObj.primary,
+    "5h",
+    nowMs
+  );
+  const secondary = parseCodexRateLimitBucket(
+    rlObj.secondary_window ?? rlObj.secondaryWindow ?? rlObj.secondary,
+    "7d",
+    nowMs
+  );
+  const credits = normalizeCodexCredits(data.credits ?? rlObj.credits);
+  const planType = sanitizeQuotaText(
+    data.plan_type ?? data.planType ?? rlObj.plan_type ?? rlObj.planType ?? "",
+    48
+  );
+  if (!primary && !secondary && !credits) return null;
   const parts = [];
   if (primary) parts.push(`${primary.window} ${primary.usedPercent}%`);
   if (secondary) parts.push(`${secondary.window} ${secondary.usedPercent}%`);
@@ -1923,17 +2028,147 @@ export function parseCodexRateLimits(rl) {
     quotaPct: primary ? primary.usedPercent : secondary ? secondary.usedPercent : null,
     quotaLabel: parts.join(" / "),
     rateLimits: {
-      planType: rl.plan_type ? String(rl.plan_type) : "",
+      planType,
       ...(primary ? { primary } : {}),
       ...(secondary ? { secondary } : {}),
-      ...(rl.credits && typeof rl.credits === "object" ? { credits: rl.credits } : {}),
+      ...(credits ? { credits } : {}),
     },
   };
 }
 
-export function readLatestCodexRateLimits(homeDir = os.homedir(), maxFiles = 8) {
-  const codexRoot = path.join(homeDir, ".codex", "sessions");
+async function readCodexAppServerRateLimits({
+  executable,
+  codexHome,
+  homeDir = os.homedir(),
+  env = process.env,
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+} = {}) {
+  const bin = String(executable || "").trim();
+  if (!bin) return null;
+  const budgetMs = Math.max(800, Number(timeoutMs) || DEFAULT_PROBE_TIMEOUT_MS);
+  const rpcEnv = {
+    ...buildSilentCliEnv(env),
+    ...(codexHome ? { CODEX_HOME: codexHome } : {}),
+  };
+  let rpc = null;
+  try {
+    rpc = createJsonlRpcProcess({
+      bin,
+      args: ["app-server"],
+      cwd: homeDir,
+      env: rpcEnv,
+      diagnosticName: "Codex app-server quota",
+      defaultTimeoutMs: budgetMs,
+    });
+    await rpc.request(
+      "initialize",
+      {
+        clientInfo: { name: "localmcp_quota", version: "1.0.0" },
+        capabilities: {},
+      },
+      Math.min(budgetMs, 3000)
+    );
+    rpc.notify("initialized", {});
+    const res = await rpc.request("account/rateLimits/read", {}, budgetMs);
+    const rawRl = res?.rateLimits || res?.rateLimitsByLimitId?.codex || null;
+    return parseCodexRateLimits(rawRl) || parseCodexWhamUsage(res);
+  } catch {
+    return null;
+  } finally {
+    if (rpc) {
+      await rpc.close().catch(() => {});
+    }
+  }
+}
+
+export async function collectCodexOfficialQuota({
+  homeDir = os.homedir(),
+  env = process.env,
+  fetchFn = globalThis.fetch,
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  codexProbe = null,
+  readAppServerRateLimitsFn = readCodexAppServerRateLimits,
+} = {}) {
+  const codexHome = resolveCodexHome(homeDir, env);
+  const auth = readJsonSafe(path.join(codexHome, "auth.json"));
+  const tomlCfg = parseCodexTomlProviders(readTextSafe(path.join(codexHome, "config.toml")));
+
+  const authMode = String(auth?.auth_mode || "").trim().toLowerCase();
+  const rawAccessToken = auth?.tokens?.access_token;
+  const accessToken =
+    typeof rawAccessToken === "string" && rawAccessToken.trim() && !isEncryptedSecret(rawAccessToken)
+      ? rawAccessToken.trim()
+      : "";
+  const accountId = typeof auth?.tokens?.account_id === "string" ? auth.tokens.account_id.trim() : "";
+  const hasOAuthSignals = Boolean(
+    authMode === "chatgpt" ||
+      hasNonEmptyString(auth?.tokens?.refresh_token) ||
+      hasNonEmptyString(auth?.tokens?.id_token)
+  );
+  const storeMode = String(tomlCfg.authCredentialsStore || "").trim().toLowerCase();
+  const usesKeyring = storeMode === "keyring" || (storeMode === "auto" && !auth);
+
+  let whamErrorCode = "";
+  if (accessToken) {
+    const usageUrl = resolveCodexWhamUsageUrl(tomlCfg.chatgptBaseUrl);
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+      "User-Agent": "codex-cli",
+      ...(accountId ? { "ChatGPT-Account-Id": accountId } : {}),
+    };
+    const res = await fetchJsonWithTimeout(usageUrl, {
+      headers,
+      timeoutMs,
+      fetchFn,
+    });
+    if (res.ok && res.data && typeof res.data === "object") {
+      const parsed = parseCodexWhamUsage(res.data);
+      if (parsed) {
+        return {
+          ok: true,
+          source: "wham_usage",
+          ...parsed,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    } else if (res.errorCode) {
+      whamErrorCode = res.errorCode;
+    }
+  }
+
+  const executable = codexProbe?.cliInstalled !== false ? String(codexProbe?.executable || "").trim() : "";
+  const shouldTryAppServer =
+    typeof readAppServerRateLimitsFn === "function" &&
+    (readAppServerRateLimitsFn !== readCodexAppServerRateLimits || Boolean(executable)) &&
+    (whamErrorCode === "auth_failed" ||
+      (!accessToken && authMode !== "apikey" && (hasOAuthSignals || usesKeyring)));
+
+  if (shouldTryAppServer) {
+    const appRes = await readAppServerRateLimitsFn({
+      executable,
+      codexHome,
+      homeDir,
+      env,
+      timeoutMs: Math.min(4500, Math.max(1200, Number(timeoutMs) || DEFAULT_PROBE_TIMEOUT_MS)),
+    }).catch(() => null);
+    if (appRes?.rateLimits) {
+      return {
+        ok: true,
+        source: "codex_app_server",
+        ...appRes,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  return { ok: false, source: "none", errorCode: whamErrorCode || "" };
+}
+
+export function readLatestCodexRateLimits(homeDir = os.homedir(), maxFiles = 8, { env = process.env } = {}) {
+  const codexRoot = path.join(resolveCodexHome(homeDir, env), "sessions");
   const files = listAllCodexRolloutFiles(codexRoot).slice(0, maxFiles);
+  let fallbackCandidate = null;
   for (const f of files) {
     const slice = readTailByteSlice(f.full, -131072, 131072);
     const lines = slice.text.split(/\r?\n/);
@@ -1949,17 +2184,30 @@ export function readLatestCodexRateLimits(homeDir = os.homedir(), maxFiles = 8) 
             const uuidMatch = String(f.name || "").match(
               /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
             );
-            return {
+            const eventTs =
+              typeof obj.timestamp === "string" && Number.isFinite(Date.parse(obj.timestamp))
+                ? obj.timestamp
+                : new Date(f.mtimeMs).toISOString();
+            const candidate = {
               ...parsed,
               sessionId: uuidMatch ? uuidMatch[0] : "",
-              updatedAt: new Date(f.mtimeMs).toISOString(),
+              updatedAt: eventTs,
             };
+            const limitId = String(obj.payload.rate_limits.limit_id ?? obj.payload.rate_limits.limitId ?? "")
+              .trim()
+              .toLowerCase();
+            if (!limitId || limitId === "codex") {
+              return candidate;
+            }
+            if (!fallbackCandidate) {
+              fallbackCandidate = candidate;
+            }
           }
         }
       } catch {}
     }
   }
-  return null;
+  return fallbackCandidate;
 }
 
 function runWithTimeout(promiseFactory, timeoutMs, fallbackValue) {
@@ -2558,7 +2806,7 @@ function parseDshOfficialSummaryResponse(payload) {
 }
 
 function parseCodexTomlProviders(tomlRaw) {
-  const res = { modelProvider: "", model: "", providers: {} };
+  const res = { modelProvider: "", model: "", chatgptBaseUrl: "", authCredentialsStore: "", providers: {} };
   let curSection = "";
   for (const rawLine of String(tomlRaw || "").split(/\r?\n/)) {
     const trimmed = rawLine.trim();
@@ -2575,6 +2823,8 @@ function parseCodexTomlProviders(tomlRaw) {
     if (!curSection) {
       if (k === "model_provider" && v) res.modelProvider = v;
       if (k === "model" && v) res.model = v;
+      if (k === "chatgpt_base_url" && v) res.chatgptBaseUrl = v;
+      if (k === "cli_auth_credentials_store" && v) res.authCredentialsStore = v;
     } else if (curSection.startsWith("model_providers.")) {
       const pid = curSection.slice("model_providers.".length).trim();
       if (!pid) continue;
@@ -3537,13 +3787,13 @@ export function formatCompactEngineQuota(item, { probe = null, generatedAt = "" 
     ...(Number(u.totalTokensObserved) > 0 ? { totalTokensObserved: Number(u.totalTokensObserved) } : {}),
   };
 
+  const compactBalance = formatCreditsBalance(item?.credits?.balance, item?.credits);
+
   return {
     status,
     updatedAt: String(generatedAt || item?.updatedAt || ""),
     ...(item?.planType ? { planType: sanitizeQuotaText(item.planType, 48) } : {}),
-    ...(item?.credits?.balance !== undefined && item?.credits?.balance !== null
-      ? { balance: sanitizeQuotaText(String(item.credits.balance), 32) }
-      : {}),
+    ...(compactBalance ? { balance: sanitizeQuotaText(compactBalance, 32) } : {}),
     ...(item?.activeProvider
       ? {
           activeProvider: {
@@ -3601,7 +3851,7 @@ export function createQuotaService({
     if (typeof nextShouldRefresh === "function") shouldRefreshPredicate = nextShouldRefresh;
   }
 
-  async function collectSnapshot() {
+  async function collectSnapshot({ force = false } = {}) {
     const currentEnv = typeof getEnv === "function" ? getEnv() : env;
     const probesRaw = probesProvider() || [];
     const probeMap = new Map(probesRaw.map((p) => [p.engine, p]));
@@ -3650,7 +3900,7 @@ export function createQuotaService({
       return wrapped;
     };
 
-    const [agWrapped, zcodeWrapped, opencodeWrapped, dshWrapped, claudeWrapped, codexTpWrapped, geminiWrapped] = await Promise.all([
+    const [agWrapped, zcodeWrapped, opencodeWrapped, dshWrapped, claudeWrapped, codexOfficialWrapped, codexTpWrapped, geminiWrapped] = await Promise.all([
       agNeedProbe
         ? runWithBreaker(
             "antigravity",
@@ -3662,6 +3912,7 @@ export function createQuotaService({
                 timeoutMs: agQuotaTimeoutMs,
                 execFileFn,
                 fetchFn,
+                force,
               }),
             { quotaStatus: "unavailable", groups: [], error: "timeout" },
             agQuotaTimeoutMs
@@ -3753,9 +4004,23 @@ export function createQuotaService({
       codexNeedProbe
         ? runWithTimeout(
             () =>
+              collectCodexOfficialQuota({
+                homeDir,
+                env: currentEnv,
+                fetchFn,
+                timeoutMs: engineFetchTimeoutMs,
+                codexProbe,
+              }),
+            perEngineTimeoutMs,
+            { ok: false, source: "timeout", errorCode: "timeout" }
+          )
+        : Promise.resolve({ value: null }),
+      codexNeedProbe
+        ? runWithTimeout(
+            () =>
               collectCodexThirdPartyProviders({
                 homeDir,
-                env,
+                env: currentEnv,
                 fetchFn,
                 timeoutMs: engineFetchTimeoutMs,
                 ccSwitchProviders: ccSwitchMap.get("codex") || [],
@@ -3791,12 +4056,24 @@ export function createQuotaService({
     const opencodeQuota = opencodeWrapped.value || null;
     const dshQuota = dshWrapped.value || null;
     const claudeQuota = claudeWrapped.value || null;
+    const codexOfficial = codexOfficialWrapped?.value || null;
     const codexThirdParty = Array.isArray(codexTpWrapped.value) ? codexTpWrapped.value : [];
     const geminiQuota = geminiWrapped.value || null;
 
-    const codexSnapUsage = codexUsageProvider ? codexUsageProvider() : null;
-    const codexRateData = !codexSnapUsage?.rateLimits && codexNeedProbe ? readLatestCodexRateLimits(homeDir, 8) : null;
-    const effectiveCodexRl = codexSnapUsage?.rateLimits || codexRateData?.rateLimits || null;
+    let effectiveCodexRl = codexOfficial?.ok && codexOfficial.rateLimits ? codexOfficial.rateLimits : null;
+    if (!effectiveCodexRl && codexNeedProbe) {
+      const codexSnapUsage = codexUsageProvider ? codexUsageProvider() : null;
+      const codexRateData = readLatestCodexRateLimits(homeDir, 8, { env: currentEnv });
+      const snapRl = codexSnapUsage?.rateLimits || null;
+      const diskRl = codexRateData?.rateLimits || null;
+      if (diskRl && snapRl) {
+        const diskMs = Date.parse(codexRateData.updatedAt || "") || 0;
+        const snapMs = Date.parse(codexSnapUsage.updatedAt || "") || 0;
+        effectiveCodexRl = snapMs > diskMs ? snapRl : diskRl;
+      } else {
+        effectiveCodexRl = diskRl || snapRl || null;
+      }
+    }
     const codexBuckets = [];
     if (effectiveCodexRl?.primary) {
       codexBuckets.push({
@@ -3865,9 +4142,17 @@ export function createQuotaService({
         }
 
         if (eng === "codex") {
-          const codexActiveProvider = codexBuckets.length === 0 ? pickActiveProvider(codexThirdParty) : null;
+          const hasCodexCredits = Boolean(
+            effectiveCodexRl?.credits &&
+              (effectiveCodexRl.credits.unlimited === true ||
+                Boolean(formatCreditsBalance(effectiveCodexRl.credits.balance, effectiveCodexRl.credits)))
+          );
+          const codexActiveProvider =
+            codexBuckets.length === 0 && !(codexOfficial?.ok && hasCodexCredits)
+              ? pickActiveProvider(codexThirdParty)
+              : null;
           const codexStatus =
-            codexBuckets.length > 0
+            codexBuckets.length > 0 || (codexOfficial?.ok && hasCodexCredits)
               ? "ok"
               : codexThirdParty.length > 0 && (authIssue === "not_logged_in" || codexActiveProvider)
               ? "third_party_only"
@@ -4002,7 +4287,7 @@ export function createQuotaService({
       return inflight;
     }
     const generation = ++seq;
-    const work = collectSnapshot().then((data) => {
+    const work = collectSnapshot({ force }).then((data) => {
       if (generation === seq && !closed) {
         cache = { at: Date.now(), data };
       }

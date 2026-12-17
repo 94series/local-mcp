@@ -1,4 +1,5 @@
 import {
+  formatCreditsBalance,
   formatQuotaResetLocalized,
   isPlaceholderModelName,
   localizePlanType,
@@ -224,10 +225,7 @@ export function mapEngineQuotaToRingModel(
   });
 
   const liveBadge = sessionCopy.quotaBadgeLive || "实时";
-  const officialBalanceStr =
-    item?.credits?.balance !== undefined && item?.credits?.balance !== null
-      ? String(item.credits.balance).trim()
-      : "";
+  const officialBalanceStr = formatCreditsBalance(item?.credits?.balance, item?.credits);
   const surfacedBalanceStr =
     surfaced && !surfacedHasBuckets && surfaced.quotaText ? String(surfaced.quotaText).trim() : "";
   const activeBalanceDisplay = officialBalanceStr || surfacedBalanceStr;

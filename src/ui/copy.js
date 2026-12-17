@@ -20797,12 +20797,36 @@ export function localizePlanType(rawPlan, copyOrLocale = null) {
   const map = sess.quotaPlanTypes || {};
   const low = clean.toLowerCase();
   if (low === "free") return map.free || clean;
+  if (low === "go") return map.go || "Go";
   if (low === "plus") return map.plus || "Plus";
   if (low === "pro") return map.pro || "Pro";
+  if (low === "prolite" || low === "pro_lite" || low === "pro-lite") return map.proLite || "Pro Lite";
   if (low === "team" || low === "teams") return map.team || clean;
+  if (low === "business") return map.business || "Business";
+  if (low === "edu") return map.edu || "Edu";
   if (low === "enterprise") return map.enterprise || clean;
   if (low === "unlimited") return sess.quotaUnlimited || clean;
   return clean;
+}
+
+export function formatCreditsBalance(raw, credits = null) {
+  if (credits && typeof credits === "object") {
+    const hasCreditsFlag = credits.has_credits ?? credits.hasCredits;
+    if (hasCreditsFlag === false && credits.unlimited !== true) {
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n <= 0) return "";
+    }
+  }
+  if (raw === undefined || raw === null) return "";
+  const str = String(raw).trim();
+  if (!str) return "";
+  if (/^[¥$€£]/.test(str) || !/^-?\d+(?:\.\d+)?$/.test(str)) {
+    return str;
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num)) return str;
+  const ceiled = Math.ceil(num);
+  return (Object.is(ceiled, -0) ? 0 : ceiled).toLocaleString("en-US");
 }
 
 export function formatQuotaResetLocalized(raw, copyOrLocale = null) {

@@ -64,6 +64,7 @@ import {
   stripSensitiveAuthFromUrl,
 } from "/assets/mobile-nav-helpers.js";
 import {
+  formatCreditsBalance,
   formatQuotaResetLocalized,
   getUiCopy,
   isPlaceholderModelName,
@@ -14729,8 +14730,18 @@ function resolveEngineQuotaSummary(engine, detail) {
         }
       } else if (surfaced?.quotaText) {
         statusText = surfaced.name ? `${surfaced.name} · ${surfaced.quotaText}` : surfaced.quotaText;
-      } else if (item.credits?.balance !== undefined && item.credits?.balance !== null && String(item.credits.balance).trim()) {
-        statusText = `${s.quotaBalance || "Balance"}: ${item.credits.balance}`;
+      } else {
+        const fmtBal =
+          typeof formatCreditsBalance === "function"
+            ? formatCreditsBalance(item.credits?.balance, item.credits)
+            : item.credits?.balance !== undefined && item.credits?.balance !== null
+            ? String(item.credits.balance).trim()
+            : "";
+        if (fmtBal) {
+          statusText = /^[¥$€£]/.test(fmtBal)
+            ? `${s.quotaBalance || "Balance"}: ${fmtBal}`
+            : `${s.quotaCredits || "Credits"}: ${fmtBal}`;
+        }
       }
     }
 
@@ -19527,10 +19538,7 @@ function renderQuotaModalMarkup() {
         const surfaced = !hasOfficialBuckets && !hasGroups ? findSurfacedQuotaProvider(item) : null;
         const surfacedHasBuckets = Boolean(surfaced && Array.isArray(surfaced.buckets) && surfaced.buckets.length > 0);
         const liveWord = s.quotaBadgeLive || "LIVE";
-        const officialBalStr =
-          item.credits?.balance !== undefined && item.credits?.balance !== null
-            ? String(item.credits.balance).trim()
-            : "";
+        const officialBalStr = formatCreditsBalance(item.credits?.balance, item.credits);
 
         let badgeClass = "";
         let badgeText = s.quotaNotExposed || "Global quota not exposed";

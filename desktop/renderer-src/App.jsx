@@ -1591,7 +1591,7 @@ function LibraryPage({
                                     key={p.id}
                                     className="flex items-center justify-between gap-2 text-[13px]"
                                   >
-                                    <div className="flex min-w-0 items-center gap-1.5">
+                                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
                                       <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-1 font-mono text-[13px] text-muted-foreground">
                                         {isOfficial
                                           ? sessionCopy.quotaSourceOfficial || "官方"
@@ -1606,13 +1606,14 @@ function LibraryPage({
                                     </div>
                                     <span
                                       className={cn(
-                                        "shrink-0 font-mono text-[13px] tabular-nums",
+                                        "max-w-[56%] shrink-0 truncate font-mono text-[13px] tabular-nums",
                                         statusLive
                                           ? "font-medium text-[#1b8a5a] dark:text-[#3fb984]"
                                           : statusErr
                                           ? "text-destructive"
                                           : "text-muted-foreground"
                                       )}
+                                      title={pStatusText}
                                     >
                                       {pStatusText}
                                     </span>
