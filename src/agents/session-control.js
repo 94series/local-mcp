@@ -168,6 +168,7 @@ export function resolveSessionControlCapabilities({
     normTransport === "zcode_cli" ||
     normTransport === "agy_cli" ||
     normTransport === "codebuddy_cli" ||
+    normTransport === "doubao_cli" ||
     normTransport.endsWith("_cli")
   ) {
     const zcodeAppServerSteer = Boolean(normEngine === "zcode" && probe?.appServerSupported);

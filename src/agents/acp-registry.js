@@ -153,6 +153,36 @@ export const ACP_AGENT_CATALOG = Object.freeze([
     installLink: "https://shittycodingagent.ai/",
   },
   {
+    engine: "doubao",
+    registryId: "doubao",
+    label: "Doubao CLI",
+    binNames: ["doubao"],
+    npmPackages: ["@bytedance/doubao-cli"],
+    acpArgs: ["acp", "serve"],
+    protocolVersion: ACP_PROTOCOL_VERSION,
+    aliases: ["doubao-cli", "doubao_cli", "doubao-acp"],
+    coreEngine: true,
+    env: Object.freeze({
+      DOUBAO_CLI_NO_UPDATE_CHECK: "1",
+    }),
+    installLink: "https://www.npmjs.com/package/@bytedance/doubao-cli",
+    extraPaths({ home, env, platform }) {
+      const localAppData = env?.LOCALAPPDATA || path.join(home, "AppData", "Local");
+      const xdgData = env?.XDG_DATA_HOME || path.join(home, ".local", "share");
+      const dataDir = env?.DOUBAO_DATA_DIR?.trim()
+        ? path.resolve(env.DOUBAO_DATA_DIR.trim())
+        : platform === "win32"
+          ? path.join(localAppData, "doubao_cli")
+          : platform === "darwin"
+            ? path.join(home, "Library", "Application Support", "doubao_cli")
+            : path.join(xdgData, "doubao_cli");
+      return [
+        env?.DOUBAO_BIN?.trim() || "",
+        path.join(dataDir, "app", "current", platform === "win32" ? "doubao.exe" : "doubao"),
+      ].filter(Boolean);
+    },
+  },
+  {
     engine: "omp",
     registryId: "omp",
     label: "Oh My Pi",

@@ -133,6 +133,9 @@ const HEADLESS_ONLY_BASENAMES = new Set([
   "hermes.exe",
   "agy",
   "agy.cmd",
+  "doubao",
+  "doubao.exe",
+  "doubao.cmd",
 ]);
 
 /**

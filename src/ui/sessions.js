@@ -10,6 +10,7 @@ import {
   scanCursorSessionIds,
   scanCursorSessions,
 } from "./sessions/cursor.js";
+import { scanDoubaoSessionIds, scanDoubaoSessions } from "./sessions/doubao.js";
 import { scanDshSessionIds, scanDshSessions } from "./sessions/dsh.js";
 import {
   scanClawShellAndDesktopSessions,
@@ -38,6 +39,7 @@ export {
   loadCursorSessionDetail,
   parseCursorDeepLink,
   buildCursorDeepLink,
+  scanDoubaoSessions,
   scanDshSessions,
   scanFactorySessions,
   scanHermesSessions,
@@ -64,6 +66,7 @@ const SESSION_ID_SCANNERS = {
   zcode: scanZCodeSessionIds,
   workbuddy: scanWorkBuddySessionIds,
   gemini: scanGeminiSessionIds,
+  doubao: scanDoubaoSessionIds,
   accio: scanAccioSessionIds,
   "factory-droid": scanFactorySessionIds,
   hermes: scanHermesSessionIds,

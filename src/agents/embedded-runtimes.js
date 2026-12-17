@@ -34,6 +34,7 @@ const BIN_NAME_TO_ENGINE = Object.freeze({
   auggie: "auggie",
   copilot: "github-copilot-cli",
   agy: "antigravity",
+  doubao: "doubao",
 });
 
 const ENGINE_SELF_APP_PATTERN = Object.freeze({
@@ -62,6 +63,7 @@ const ENGINE_SELF_APP_PATTERN = Object.freeze({
   accio: /^accio$/i,
   traecli: /^trae(?:\s+solo)?(?:\s+cn)?$/i,
   auggie: /^auggie$/i,
+  doubao: /^doubao(?:\s+cli)?$/i,
 });
 
 const IGNORED_HOST_APP_NAMES = new Set([

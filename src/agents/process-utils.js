@@ -21,6 +21,7 @@ const KNOWN_NPM_CLI_PACKAGES = {
   "kimi-code": "@moonshot-ai/kimi-code",
   "qwen-code": "@qwen-code/qwen-code",
   qwen: "@qwen-code/qwen-code",
+  doubao: "@bytedance/doubao-cli",
 };
 
 /**

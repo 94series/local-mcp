@@ -128,6 +128,7 @@ test("providers.js export completeness contract", () => {
     "createAntigravityAdapter",
     "createCodexAdapter",
     "createClaudeAdapter",
+    "createDoubaoAdapter",
     "createGeminiCliAdapter",
     "createOpenCodeAdapter",
     "readDshBrowserSessionSecret",
@@ -146,7 +147,7 @@ test("providers.js export completeness contract", () => {
 
   const map = providersEntry.createDefaultProviders({ homeDir: os.tmpdir(), env: {} });
   assert.ok(map instanceof Map);
-  for (const engine of ["antigravity", "codex", "claude", "gemini", "opencode", "dsh", "workbuddy", "zcode", "cursor", "windsurf", "kimi", "qwen-code"]) {
+  for (const engine of ["antigravity", "codex", "claude", "gemini", "doubao", "opencode", "dsh", "workbuddy", "zcode", "cursor", "windsurf", "kimi", "qwen-code"]) {
     assert.ok(map.has(engine), `default providers should contain ${engine}`);
   }
 });

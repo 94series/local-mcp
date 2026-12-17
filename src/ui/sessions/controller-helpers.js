@@ -20,6 +20,7 @@ import {
   parseCursorDeepLink,
   resolveCursorStoragePaths,
 } from "./cursor.js";
+import { loadDoubaoSessionDetail } from "./doubao.js";
 import { loadDshSessionDetail } from "./dsh.js";
 import {
   loadEcosystemSessionDetail,
@@ -105,6 +106,9 @@ const SESSION_LOOKUP_ENGINE_ALIASES = Object.freeze({
   "openai-codex": "codex",
   "gemini-cli": "gemini",
   gemini_cli: "gemini",
+  "doubao-cli": "doubao",
+  doubao_cli: "doubao",
+  "doubao-acp": "doubao",
   "cursor-agent": "cursor",
   "cursor-cloud": "cursor",
   grokbuild: "cursor",
@@ -230,6 +234,7 @@ export function resolveEngineStopCapability(probe) {
     transport === "zcode_app_server" ||
     transport === "opencode_cli" ||
     transport === "gemini_cli" ||
+    transport === "doubao_cli" ||
     transport === "codebuddy_cli" ||
     transport === "workbuddy_cli" ||
     transport === "agy_cli" ||
@@ -960,6 +965,7 @@ export function loadFullParsedDetailByEngine(
   if (engine === "workbuddy") return loadWorkBuddySessionDetail(homeDir, sid, existing, { collabCtx });
   if (engine === "cursor") return loadCursorSessionDetail(homeDir, sid, existing, { collabCtx, env });
   if (engine === "gemini") return loadGeminiSessionDetail(homeDir, sid, existing);
+  if (engine === "doubao") return loadDoubaoSessionDetail(homeDir, sid, existing, { env });
   if (engine === "accio") return loadAccioSessionDetail(homeDir, sid, existing);
   if (engine === "factory-droid") return loadFactorySessionDetail(homeDir, sid, existing);
   if (engine === "hermes") return loadHermesSessionDetail(homeDir, sid, existing);

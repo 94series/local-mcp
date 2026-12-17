@@ -44,6 +44,7 @@ import {
   scanCodexSessions,
   scanCoPawSessions,
   scanCursorSessions,
+  scanDoubaoSessions,
   scanDshSessions,
   scanFactorySessions,
   scanGeminiSessions,
@@ -142,6 +143,9 @@ function isCanonicalCandidateSessionId(engine, sessionId) {
   if (normEngine === "opencode" || normEngine === "zcode") {
     return !isHexOrUuidPrefix(sid) && !/^ses_[0-9a-z]{4}$/i.test(sid) && !/^ses_[0-9a-f]{4,12}$/i.test(sid);
   }
+  if (normEngine === "doubao") {
+    return /^[1-9]\d{8,}$/.test(sid) || /^conversation-[1-9]\d{8,}$/i.test(sid) || isUuid(sid);
+  }
   return !isHexOrUuidPrefix(sid);
 }
 
@@ -168,6 +172,9 @@ function isShortOrInvalidSessionId(engine, rawId) {
   }
   if (normEngine === "opencode" || normEngine === "zcode") {
     return isHexOrUuidPrefix(clean) || /^ses_[0-9a-z]{4}$/i.test(clean) || /^ses_[0-9a-f]{4,12}$/i.test(clean);
+  }
+  if (normEngine === "doubao") {
+    return !(/^[1-9]\d{8,}$/.test(clean) || /^conversation-[1-9]\d{8,}$/i.test(clean) || isUuid(clean));
   }
   return isHexOrUuidPrefix(clean);
 }
@@ -2046,6 +2053,7 @@ export class AgentHub {
         ["zcode", scanZCodeSessions],
         ["workbuddy", scanWorkBuddySessions],
         ["gemini", scanGeminiSessions],
+        ["doubao", scanDoubaoSessions],
         ["cursor", scanCursorSessions],
         ["accio", scanAccioSessions],
         ["factory-droid", scanFactorySessions],

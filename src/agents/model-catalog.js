@@ -29,12 +29,14 @@ const AGY_VALID_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "ma
 const CLAUDE_VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"];
 const PI_DEFAULT_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh"];
+const DOUBAO_DEFAULT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ANTIGRAVITY_SHORT_ALIASES = new Set(["pro", "flash", "flash_lite"]);
 
 const ENGINE_ENV_PREFIX_ALIASES = Object.freeze({
   workbuddy: ["WORKBUDDY", "CODEBUDDY"],
   "factory-droid": ["FACTORY_DROID", "FACTORY"],
   "qwen-code": ["QWEN_CODE", "QWEN"],
+  doubao: ["DOUBAO", "DOUBAO_CLI"],
 });
 
 function normalizeEngineKeyForLookup(engine) {
@@ -384,6 +386,7 @@ function discoverClaudeCatalog(homeDir, probe, env = process.env) {
 }
 
 const agyModelsCache = new Map();
+const doubaoModelsCache = new Map();
 const agyHubConfigsCache = new Map();
 
 export const ANTIGRAVITY_PLACEHOLDER_MODEL_MAP = Object.freeze({
@@ -1461,6 +1464,140 @@ function discoverWorkBuddyCatalog(homeDir) {
   };
 }
 
+export function parseDoubaoModelListJson(raw) {
+  const models = [];
+  const seen = new Set();
+  let defaultModel = "";
+  let defaultEffort = "";
+  const effortsSet = new Set();
+
+  const text = typeof raw === "string" ? raw.trim() : "";
+  let parsed = typeof raw === "object" && raw !== null ? raw : null;
+  if (!parsed && text.startsWith("{")) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const list = Array.isArray(parsed?.result?.models)
+    ? parsed.result.models
+    : Array.isArray(parsed?.models)
+    ? parsed.models
+    : Array.isArray(parsed)
+    ? parsed
+    : [];
+
+  if (list.length > 0) {
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id || item.modelId || "").trim();
+      if (!id) continue;
+      const label = String(item.name || item.label || id).trim();
+      const itemEfforts = Array.isArray(item.efforts)
+        ? item.efforts.map((e) => normalizeEffortToken(typeof e === "string" ? e : e?.level)).filter(Boolean)
+        : [];
+      for (const ef of itemEfforts) effortsSet.add(ef);
+      const itemDefEffort = normalizeEffortToken(item.default_effort || item.defaultEffort || "");
+      addUniqueModel(models, seen, {
+        id,
+        label,
+        ...(itemEfforts.length > 0 ? { efforts: itemEfforts } : {}),
+        ...(itemDefEffort ? { defaultEffort: itemDefEffort } : {}),
+      });
+      if ((item.is_default || item.isDefault) && !defaultModel) {
+        defaultModel = id;
+        if (itemDefEffort && !defaultEffort) defaultEffort = itemDefEffort;
+      }
+    }
+  } else if (text) {
+    // Text fallback for `doubao model list` lines: "<id>  <name>  (default)  efforts: low, medium, high"
+    for (const line of text.split(/\r?\n/)) {
+      const clean = line.trim();
+      if (!clean || /^no available models/i.test(clean)) continue;
+      const m = clean.match(/^(\S+)\s{2,}(.+?)(?:\s{2,}\(default\))?(?:\s{2,}efforts:\s*(.+))?$/i);
+      if (!m) continue;
+      const id = m[1].trim();
+      const label = m[2].replace(/\s*\(default\)\s*$/i, "").trim() || id;
+      const isDef = /\(default\)/i.test(clean);
+      const itemEfforts = m[3]
+        ? m[3]
+            .split(",")
+            .map((s) => normalizeEffortToken(s))
+            .filter(Boolean)
+        : [];
+      for (const ef of itemEfforts) effortsSet.add(ef);
+      addUniqueModel(models, seen, {
+        id,
+        label,
+        ...(itemEfforts.length > 0 ? { efforts: itemEfforts } : {}),
+      });
+      if (isDef && !defaultModel) defaultModel = id;
+    }
+  }
+
+  return {
+    models,
+    defaultModel: defaultModel || models[0]?.id || "",
+    defaultEffort,
+    efforts: Array.from(effortsSet),
+  };
+}
+
+const DOUBAO_MODELS_FAILURE_COOLDOWN_MS = 30_000;
+
+async function fetchDoubaoModelsCached(
+  doubaoBin,
+  { force = false, timeoutMs = 8000, env = process.env, execFileFn = execFileAsync } = {}
+) {
+  if (!doubaoBin) return null;
+  const now = Date.now();
+  const cached = doubaoModelsCache.get(doubaoBin);
+  if (!force && cached) {
+    const ttl = cached.failed ? DOUBAO_MODELS_FAILURE_COOLDOWN_MS : 120_000;
+    if (now - cached.at < ttl) return cached.data;
+  }
+  try {
+    const { stdout } = await execFileFn(doubaoBin, ["model", "list", "--json"], {
+      encoding: "utf8",
+      timeout: timeoutMs,
+      windowsHide: true,
+      env: { ...buildSilentCliEnv(env), DOUBAO_CLI_NO_UPDATE_CHECK: "1" },
+    });
+    const parsed = parseDoubaoModelListJson(stdout);
+    if (parsed.models.length > 0) {
+      doubaoModelsCache.set(doubaoBin, { at: now, data: parsed, failed: false });
+      return parsed;
+    }
+  } catch {}
+  if (cached?.data?.models?.length > 0) {
+    return cached.data;
+  }
+  doubaoModelsCache.set(doubaoBin, { at: now, data: null, failed: true });
+  return null;
+}
+
+function discoverDoubaoCatalog(probe, cachedDoubaoData = null) {
+  const models = Array.isArray(cachedDoubaoData?.models) ? cachedDoubaoData.models.map((m) => ({ ...m })) : [];
+  const defaultModel = String(cachedDoubaoData?.defaultModel || "").trim();
+  const defaultEffort = normalizeEffortToken(cachedDoubaoData?.defaultEffort || "");
+  const efforts =
+    Array.isArray(cachedDoubaoData?.efforts) && cachedDoubaoData.efforts.length > 0
+      ? [...cachedDoubaoData.efforts]
+      : [...DOUBAO_DEFAULT_EFFORTS];
+  return {
+    engine: "doubao",
+    defaultModel,
+    defaultEffort,
+    models,
+    efforts,
+    supportsEffort: true,
+    effortType: "effort",
+    ...(probe?.cliReady ? { cliReady: true } : {}),
+  };
+}
+
 export function readOpenCodeNativeDefaultModel(homeDir = os.homedir(), env = process.env) {
   const cfgPaths = [];
   const seenCfg = new Set();
@@ -1532,6 +1669,10 @@ export function resolveEngineNativeDefaultModelAndEffort(
   if (eng === "gemini") {
     const c = discoverGeminiCatalog(effectiveHome, null);
     return { model: c.defaultModel || "", effort: "" };
+  }
+  if (eng === "doubao") {
+    const cached = Array.from(doubaoModelsCache.values()).find((e) => e?.data?.defaultModel)?.data || null;
+    return { model: cached?.defaultModel || "", effort: cached?.defaultEffort || "" };
   }
   if (eng === "pi") {
     const c = discoverPiCatalog(effectiveHome);
@@ -1704,8 +1845,13 @@ export function getEngineModelCatalogSync({ homeDir = os.homedir(), env = proces
   const officialAcpOnly = isAntigravityOfficialAcpOnly(env);
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
+  const doubaoProbe = probeMap.get("doubao");
   const agyBin = agyBinOverride || resolveLocalAgyBin(homeDir, agyProbe, env, officialAcpOnly);
   const cachedAgyModels = agyBin ? agyModelsCache.get(agyBin)?.models || [] : [];
+  const doubaoBin = doubaoProbe?.executable || "";
+  const cachedDoubaoData = doubaoBin
+    ? doubaoModelsCache.get(doubaoBin)?.data || null
+    : Array.from(doubaoModelsCache.values()).find((e) => e?.data)?.data || null;
   const cachedHubConfigs = officialAcpOnly ? null : agyHubConfigsCache.get(String(homeDir || os.homedir()))?.data || null;
 
   const catalog = {
@@ -1717,6 +1863,7 @@ export function getEngineModelCatalogSync({ homeDir = os.homedir(), env = proces
     pi: discoverPiCatalog(homeDir),
     zcode: discoverZCodeCatalog(homeDir),
     gemini: discoverGeminiCatalog(homeDir, probeMap.get("gemini")),
+    doubao: discoverDoubaoCatalog(doubaoProbe, cachedDoubaoData),
     workbuddy: discoverWorkBuddyCatalog(homeDir),
   };
 
@@ -1833,6 +1980,7 @@ export async function getEngineModelCatalog({
   acpManager = null,
   force = false,
   findAgyBin = null,
+  findDoubaoBin = null,
   execFileFn = execFileAsync,
   hub = null,
   fetchImpl = null,
@@ -1840,6 +1988,7 @@ export async function getEngineModelCatalog({
   const officialAcpOnly = isAntigravityOfficialAcpOnly(env);
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
+  const doubaoProbe = probeMap.get("doubao");
   let agyBin = typeof findAgyBin === "function" ? findAgyBin() : "";
   if (!agyBin) {
     const allowUnprobedDiscovery = officialAcpOnly || (!agyProbe && !hub && !fetchImpl);
@@ -1849,6 +1998,15 @@ export async function getEngineModelCatalog({
   let cliModels = [];
   if (agyBin) {
     cliModels = await fetchAgyModelsCached(agyBin, { force, env, execFileFn });
+  }
+  const doubaoBin =
+    typeof findDoubaoBin === "function"
+      ? findDoubaoBin()
+      : doubaoProbe?.cliReady && doubaoProbe?.executable
+      ? doubaoProbe.executable
+      : "";
+  if (doubaoBin) {
+    await fetchDoubaoModelsCached(doubaoBin, { force, env, execFileFn });
   }
   const hasCliModels = Array.isArray(cliModels) && cliModels.length > 0;
   if (!officialAcpOnly && !hasCliModels) {

@@ -13774,6 +13774,7 @@ function getEngineFilterItems() {
     "opencode",
     "workbuddy",
     "gemini",
+    "doubao",
     "cursor",
     "kimi",
     "qwen-code",
@@ -15520,6 +15521,12 @@ const ENGINE_DEFAULT_PERM_OPTIONS = {
     { id: "plan", labelKey: "permModePlan", label: "Plan" },
     { id: "default", labelKey: "permModeDefault", label: "Default" },
     { id: "yolo", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
+  doubao: [
+    { id: "ask_always", labelKey: "agPermRequestReview", label: "Request Review" },
+    { id: "ask_risky", labelKey: "permModeDefault", label: "Default" },
+    { id: "always_allow", labelKey: "agPermAuto", label: "Auto" },
+    { id: "bypass", labelKey: "permModeBypass", label: "Full Auto" },
   ],
 };
 
