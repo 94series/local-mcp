@@ -661,12 +661,16 @@ with sync_playwright() as p:
             page.wait_for_timeout(120)
             check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-connect")
 
-            for nav_id in ("access", "system"):
-                btn = page.locator(f'.hg-rail [data-nav-id="{nav_id}"]').first
-                if btn.count() > 0:
-                    btn.click()
-                    page.wait_for_timeout(80)
-                    check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-{nav_id}")
+            acc_btn = page.locator('[data-open-access-config="true"]').first
+            if acc_btn.count() > 0:
+                acc_btn.click()
+                page.wait_for_timeout(80)
+                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-access")
+            sys_btn = page.locator('.hg-rail [data-nav-id="system"]').first
+            if sys_btn.count() > 0:
+                sys_btn.click()
+                page.wait_for_timeout(80)
+                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-system")
             about_tab = page.locator('[data-settings-tab="about"]').first
             if about_tab.count() > 0:
                 about_tab.click()

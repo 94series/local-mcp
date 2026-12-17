@@ -36,6 +36,7 @@ import {
   Star,
   Sun,
   Terminal,
+  User,
   Users,
   X,
 } from "lucide-react";
@@ -2911,10 +2912,10 @@ export default function App() {
       const win = workbenchFrameRef.current?.contentWindow;
       if (!win) return;
       const targetTab =
-        overrideTab === "contacts" || overrideTab === "messages"
+        overrideTab === "contacts" || overrideTab === "messages" || overrideTab === "me"
           ? overrideTab
-          : view === "contacts"
-          ? "contacts"
+          : view === "contacts" || view === "me"
+          ? view
           : "messages";
       try {
         win.postMessage(
@@ -2972,7 +2973,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    const isWb = view === "messages" || view === "contacts";
+    const isWb = view === "messages" || view === "contacts" || view === "me";
     const snapWb = state?.desktopWorkbench;
     if (!isWb && !workbenchState.ready) return;
     if (snapWb?.ready && Number(snapWb.port) > 0 && snapWb.port !== workbenchState.port) {
@@ -3010,8 +3011,8 @@ export default function App() {
       }
       if (msg.type === "lmcp-workbench-state") {
         if (
-          (view === "messages" || view === "contacts") &&
-          (msg.tab === "messages" || msg.tab === "contacts") &&
+          (view === "messages" || view === "contacts" || view === "me") &&
+          (msg.tab === "messages" || msg.tab === "contacts" || msg.tab === "me") &&
           msg.tab !== view
         ) {
           setView(msg.tab);
@@ -4076,6 +4077,7 @@ export default function App() {
       : dCopy.connect.hintIdle;
 
   const accessConfigItems = [
+    { id: "connect", label: dCopy.nav.overview || dCopy.nav.connectRail || dCopy.nav.connect, icon: Power },
     { id: "access", label: dCopy.nav.accessChannel || dCopy.settings.accessHeading, icon: Link2 },
     { id: "perms", label: dCopy.nav.perms, icon: Shield },
     { id: "dirs", label: dCopy.nav.dirs, icon: Folder },
@@ -4089,11 +4091,11 @@ export default function App() {
     { id: "logs", label: dCopy.nav.logs, icon: Terminal },
     { id: "about", label: dCopy.nav.about, icon: Radar },
   ];
-  const isAccessConfigView = accessConfigItems.some((it) => it.id === view);
+  const isAccessConfigView = ["access", "perms", "dirs", "agents", "guide", "skills", "packs"].includes(view);
   const isSystemConfigView = systemConfigItems.some((it) => it.id === view);
   const isSettingsHubView = isAccessConfigView || isSystemConfigView;
   const activeSubnavItems = isAccessConfigView ? accessConfigItems : systemConfigItems;
-  const isWorkbenchView = view === "messages" || view === "contacts";
+  const isWorkbenchView = view === "messages" || view === "contacts" || view === "me";
   const hasUpdateNotice =
     (state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
     Boolean(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller);
@@ -4103,8 +4105,13 @@ export default function App() {
       id: "connect",
       label: dCopy.nav.connectRail || dCopy.nav.connect,
       icon: Power,
-      active: view === "connect",
-      dotTone: isSyncingState ? "warn" : state.phase === "connected" ? "ok" : state.phase === "error" ? "err" : "",
+      active: view === "connect" || isAccessConfigView,
+      dotTone:
+        state.phase === "error"
+          ? "err"
+          : state.phase !== "connected" || isSyncingState
+          ? "warn"
+          : "",
     },
     {
       id: "messages",
@@ -4120,10 +4127,10 @@ export default function App() {
       active: view === "contacts",
     },
     {
-      id: "access",
-      label: dCopy.nav.accessConfigRail || dCopy.nav.settingsRail || dCopy.nav.settings,
-      icon: Link2,
-      active: isAccessConfigView,
+      id: "me",
+      label: dCopy.nav.meRail || UI_COPY.workbench?.rooms?.tabMe || "Me",
+      icon: User,
+      active: view === "me",
     },
   ];
   const workbenchIframeSrc = (() => {
@@ -4199,12 +4206,8 @@ export default function App() {
                       : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
                   onClick={() => {
-                    if (item.id === "access") {
-                      setView(isAccessConfigView ? "access" : lastAccessCategoryRef.current || "access");
-                      return;
-                    }
                     setView(item.id);
-                    if (item.id === "messages" || item.id === "contacts") {
+                    if (item.id === "messages" || item.id === "contacts" || item.id === "me") {
                       syncEmbeddedWorkbench(item.id);
                     }
                   }}
@@ -5429,6 +5432,22 @@ export default function App() {
                       )}
                       <div className="mt-auto" aria-hidden="true" />
                       {!local && <Separator />}
+
+                      <button
+                        type="button"
+                        data-open-access-config="true"
+                        className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
+                        onClick={() => setView("access")}
+                      >
+                        <span className="text-[14px] text-muted-foreground">
+                          {dCopy.nav.accessConfigRail || dCopy.settings.accessHeading}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
+                          {dCopy.nav.accessChannel || dCopy.settings.accessHeading}
+                          <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                        </span>
+                      </button>
+                      <Separator />
 
                       <button
                         type="button"

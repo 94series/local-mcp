@@ -6807,12 +6807,6 @@ function bindMobileSwipeGestureEngine() {
 
 function notifyDesktopEmbedStateIfNeeded() {
   if (!IS_DESKTOP_EMBED_SHELL) return;
-  if (state.mobileTab === "me") {
-    const sub = state.meSubView || "general";
-    state.mobileTab = "messages";
-    state.meSubView = "";
-    postToDesktopParent({ type: "lmcp-desktop-nav", view: "settings", sub });
-  }
   const curTab = state.mobileTab || "messages";
   const curPending = Number(state.pendingQuestionCount || 0);
   if (curTab !== lastPostedDesktopEmbedTab || curPending !== lastPostedDesktopPendingQ) {
@@ -6854,7 +6848,7 @@ function bindDesktopEmbedBridge() {
       }
       if (
         typeof msg.tab === "string" &&
-        ["messages", "contacts"].includes(msg.tab) &&
+        ["messages", "contacts", "me"].includes(msg.tab) &&
         state.mobileTab !== msg.tab
       ) {
         state.mobileTab = msg.tab;
@@ -6862,6 +6856,14 @@ function bindDesktopEmbedBridge() {
         state.mobileQuickAddOpen = false;
         lastPostedDesktopEmbedTab = msg.tab;
         needsRender = true;
+        if (msg.tab === "me" && !state.globalPolicy) {
+          void apiFetch("/api/ui/policy").then((pRes) => {
+            if (pRes.ok && pRes.data?.policy) {
+              state.globalPolicy = pRes.data.policy;
+              patchSessionListOnly({ force: true });
+            }
+          });
+        }
       }
       if (needsRender) {
         render();
@@ -13735,6 +13737,7 @@ function renderSessionListMarkup() {
         policy: state.globalPolicy,
         policyDraft: state.policyDraft,
         isAndroid: isEmbeddedAndroidShell(),
+        isDesktopEmbed: IS_DESKTOP_EMBED_SHELL,
         isAndroidExternalBrowser: isAndroidExternalBrowser(),
         openInAppUrl: isAndroidExternalBrowser() ? buildOpenInAppLaunchUrl(window.location.href) : "",
         preferNativeApp: preferNativeAppState,

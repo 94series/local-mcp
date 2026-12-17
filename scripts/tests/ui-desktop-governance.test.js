@@ -3699,15 +3699,15 @@ with sync_playwright() as p:
         body_txt = page.evaluate("() => document.body.innerText.slice(0, 500)")
         raise AssertionError(f".hg-connect-panel missing; errors={errors}; body={body_txt!r}") from exc
 
-    # 1. Unified Left Nav Rail (Connect / Chats / Contacts / Access Config + Theme / System Config) + Split Sub-Nav zero jump
+    # 1. Unified Left Nav Rail (Connect / Chats / Contacts / Me + Theme / System Config) + Split Sub-Nav zero jump
     rail_snap0 = page.evaluate("""() => {
         const aside = document.querySelector('aside.hg-rail');
         const btns = Array.from(aside.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
         return { aside: aside.getBoundingClientRect(), btns };
     }""")
     nav_count = len(rail_snap0["btns"])
-    assert nav_count == 6, f"Expected 6 unified rail buttons (connect/messages/contacts/access + theme/system), got {nav_count}"
-    for nav_id in ("messages", "contacts", "access", "system", "connect"):
+    assert nav_count == 6, f"Expected 6 unified rail buttons (connect/messages/contacts/me + theme/system), got {nav_count}"
+    for nav_id in ("messages", "contacts", "me", "system", "connect"):
         page.click(f'aside.hg-rail [data-nav-id="{nav_id}"]')
         page.wait_for_timeout(45)
         rail_cur = page.evaluate("""() => {
@@ -3719,27 +3719,52 @@ with sync_playwright() as p:
         for b_idx in range(nav_count):
             assert_box_same(rail_snap0["btns"][b_idx], rail_cur["btns"][b_idx], f"desktop-nav-btn-{b_idx}-when-{nav_id}")
 
-    # Verify split secondary sub-nav stability: Access Config (7 items) and System Config (3 items)
-    for hub_nav_id, expected_count in (("access", 7), ("system", 3)):
-        page.click(f'aside.hg-rail [data-nav-id="{hub_nav_id}"]')
-        page.wait_for_selector(f'[data-settings-subnav="true"][data-settings-hub="{hub_nav_id}"]', timeout=3000)
-        sub_snap0 = page.evaluate("""() => {
+    # Home Connect overview stays full-bleed (no secondary subnav), and clicking right-card Access Config opens 8-item subnav
+    assert page.locator('[data-settings-subnav="true"]').count() == 0, "Full-bleed Connect stage must hide secondary subnav"
+    page.click('[data-open-access-config="true"]')
+    page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="access"]', timeout=3000)
+    acc_snap0 = page.evaluate("""() => {
+        const sub = document.querySelector('[data-settings-subnav="true"]');
+        const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+        return { sub: sub.getBoundingClientRect(), btns };
+    }""")
+    assert len(acc_snap0["btns"]) == 8, f"Expected 8 items in access hub (overview + 7 config tabs), got {len(acc_snap0['btns'])}"
+    for s_idx in range(1, len(acc_snap0["btns"])):
+        page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
+        page.wait_for_timeout(35)
+        sub_cur = page.evaluate("""() => {
             const sub = document.querySelector('[data-settings-subnav="true"]');
             const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
             return { sub: sub.getBoundingClientRect(), btns };
         }""")
-        assert len(sub_snap0["btns"]) == expected_count, f"Expected {expected_count} items in {hub_nav_id}, got {len(sub_snap0['btns'])}"
-        for s_idx in range(len(sub_snap0["btns"])):
-            page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
-            page.wait_for_timeout(35)
-            sub_cur = page.evaluate("""() => {
-                const sub = document.querySelector('[data-settings-subnav="true"]');
-                const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
-                return { sub: sub.getBoundingClientRect(), btns };
-            }""")
-            assert_box_same(sub_snap0["sub"], sub_cur["sub"], f"desktop-{hub_nav_id}-subnav-{s_idx}", ("width", "height"))
-            for b_idx in range(len(sub_snap0["btns"])):
-                assert_box_same(sub_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-{hub_nav_id}-subbtn-{b_idx}-when-{s_idx}")
+        assert_box_same(acc_snap0["sub"], sub_cur["sub"], f"desktop-access-subnav-{s_idx}", ("width", "height"))
+        for b_idx in range(len(acc_snap0["btns"])):
+            assert_box_same(acc_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-access-subbtn-{b_idx}-when-{s_idx}")
+    # Clicking Overview (nth 0) returns cleanly to full-bleed Connect stage
+    page.locator('[data-settings-subnav="true"] button').nth(0).click()
+    page.wait_for_selector('.hg-connect-panel', timeout=3000)
+    assert page.locator('[data-settings-subnav="true"]').count() == 0, "Overview click must restore full-bleed Connect stage"
+
+    # System Config hub (3 items)
+    page.click('aside.hg-rail [data-nav-id="system"]')
+    page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="system"]', timeout=3000)
+    sys_snap0 = page.evaluate("""() => {
+        const sub = document.querySelector('[data-settings-subnav="true"]');
+        const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+        return { sub: sub.getBoundingClientRect(), btns };
+    }""")
+    assert len(sys_snap0["btns"]) == 3, f"Expected 3 items in system hub, got {len(sys_snap0['btns'])}"
+    for s_idx in range(len(sys_snap0["btns"])):
+        page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
+        page.wait_for_timeout(35)
+        sub_cur = page.evaluate("""() => {
+            const sub = document.querySelector('[data-settings-subnav="true"]');
+            const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+            return { sub: sub.getBoundingClientRect(), btns };
+        }""")
+        assert_box_same(sys_snap0["sub"], sub_cur["sub"], f"desktop-system-subnav-{s_idx}", ("width", "height"))
+        for b_idx in range(len(sys_snap0["btns"])):
+            assert_box_same(sys_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-system-subbtn-{b_idx}-when-{s_idx}")
 
     sys_before = page.locator('aside.hg-rail [data-nav-id="system"]').bounding_box()
     page.evaluate("() => window.__setMockState({ updateInfo: { hasUpdate: true, latestVersion: '9.9.9' } })")
@@ -3805,8 +3830,8 @@ with sync_playwright() as p:
         assert_box_same(conn_base["dirs"], cur["dirs"], f"desktop-connect-dirs-anchor-{label}", ("y", "height"))
         assert_box_same(conn_base["guide"], cur["guide"], f"desktop-connect-guide-anchor-{label}", ("y", "height"))
 
-    # 3. Skills scope pills zero shift (inside Access Config hub)
-    page.click('aside.hg-rail [data-nav-id="access"]')
+    # 3. Skills scope pills zero shift (inside Access Config hub opened from Connect card)
+    page.click('[data-open-access-config="true"]')
     page.wait_for_selector('[data-settings-tab="skills"]', timeout=3000)
     page.click('[data-settings-tab="skills"]')
     page.wait_for_selector("section button.font-mono", timeout=5000)
@@ -3835,9 +3860,9 @@ with sync_playwright() as p:
         assert_box_same(search_0, search_cur, f"desktop-logs-search-on-source-{l_idx}")
 
     # 5. Access channels page: consistent Agent config buttons & stable Cloudflare card width
-    page.click('aside.hg-rail [data-nav-id="access"]')
-    page.wait_for_selector('[data-settings-tab="access"]', timeout=3000)
-    page.click('[data-settings-tab="access"]')
+    page.click('aside.hg-rail [data-nav-id="connect"]')
+    page.wait_for_selector('[data-open-access-config="true"]', timeout=3000)
+    page.click('[data-open-access-config="true"]')
     page.wait_for_selector('[data-settings-sec="cloudflare"]', timeout=5000)
     for scope in ("access", "cloudflare", "frp", "tailscale"):
         assert page.locator(f'[data-agent-config-btn="{scope}"]').count() == 1, f"Missing consistent Agent config button for {scope}"

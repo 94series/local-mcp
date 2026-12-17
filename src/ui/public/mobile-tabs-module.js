@@ -557,6 +557,7 @@ export function renderMobileMeTabMarkup({
   policy = null,
   policyDraft = null,
   isAndroid = false,
+  isDesktopEmbed = false,
   isAndroidExternalBrowser = false,
   openInAppUrl = "",
   preferNativeApp = false,
@@ -829,11 +830,15 @@ export function renderMobileMeTabMarkup({
           <span class="tg-settings-row-chev">${chev}</span>
         </button>
 
-        <button type="button" class="tg-settings-row" data-action="open-perms">
+        ${
+          !isDesktopEmbed
+            ? `<button type="button" class="tg-settings-row" data-action="open-perms">
           <span class="tg-settings-row-icon">${icons.shield || ""}</span>
           <span class="tg-settings-row-label">${esc(permsLabel || c.mePermsRow || "Permissions")}</span>
           <span class="tg-settings-row-chev">${chev}</span>
-        </button>
+        </button>`
+            : ""
+        }
 
         <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="policy">
           <span class="tg-settings-row-icon">${icons.fileText || icons.shield || ""}</span>
@@ -857,7 +862,9 @@ export function renderMobileMeTabMarkup({
       </div>
 
       <div class="tg-settings-list">
-        <button type="button" class="tg-settings-row" data-action="toggle-theme">
+        ${
+          !isDesktopEmbed
+            ? `<button type="button" class="tg-settings-row" data-action="toggle-theme">
           <span class="tg-settings-row-icon">${themeMode === "light" ? icons.sun || "" : icons.moon || ""}</span>
           <span class="tg-settings-row-label">${esc(c.meAppearanceTag || "Appearance")}</span>
           <span class="tg-settings-row-val">${esc(themeLabel)}</span>
@@ -869,7 +876,9 @@ export function renderMobileMeTabMarkup({
           <span class="tg-settings-row-label">${esc(c.meLanguageTag || "Language")}</span>
           <span class="tg-settings-row-val">${esc(curLangObj.label)}</span>
           <span class="tg-settings-row-chev">${chev}</span>
-        </button>
+        </button>`
+            : ""
+        }
 
         <div class="tg-settings-row is-control-row">
           <span class="tg-settings-row-icon">${icons.zap || icons.sliders || ""}</span>
@@ -899,7 +908,9 @@ export function renderMobileMeTabMarkup({
         </div>
 
         ${
-          isAndroid
+          isDesktopEmbed
+            ? ""
+            : isAndroid
             ? `<div id="me-app-update-slot" class="me-app-update-slot">${appUpdateSlotHtml || ""}</div>`
             : `<a class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">
                 <span class="tg-settings-row-icon">${icons.download || ""}</span>
@@ -911,7 +922,7 @@ export function renderMobileMeTabMarkup({
       </div>
 
       ${
-        connectionMode !== "local"
+        !isDesktopEmbed && connectionMode !== "local"
           ? `<div class="tg-settings-list">
               <button type="button" class="tg-settings-row is-danger" data-action="logout">
                 <span class="tg-settings-row-icon">${icons.logout || ""}</span>
