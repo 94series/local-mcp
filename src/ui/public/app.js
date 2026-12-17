@@ -306,6 +306,8 @@ const ICONS = {
   cpu: `<svg width="13" height="13" ${ICON_ATTR}><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M15 2v2M9 2v2M15 20v2M9 20v2M2 9h2M2 15h2M20 9h2M20 15h2"></path></svg>`,
   sliders: `<svg width="13" height="13" ${ICON_ATTR}><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>`,
   filter: `<svg width="14" height="14" ${ICON_ATTR}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>`,
+  foldVertical: `<svg width="14" height="14" ${ICON_ATTR}><path d="M12 22v-6"></path><path d="M12 8V2"></path><path d="M4 12H2"></path><path d="M10 12H8"></path><path d="M16 12h-2"></path><path d="M22 12h-2"></path><path d="m15 19-3-3-3 3"></path><path d="m15 5-3 3-3-3"></path></svg>`,
+  unfoldVertical: `<svg width="14" height="14" ${ICON_ATTR}><path d="M12 22v-6"></path><path d="M12 8V2"></path><path d="M4 12H2"></path><path d="M10 12H8"></path><path d="M16 12h-2"></path><path d="M22 12h-2"></path><path d="m15 19-3-3-3 3"></path><path d="m15 5-3-3-3 3"></path></svg>`,
   image: `<svg width="13" height="13" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
   eyeOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`,
   eye: `<svg width="13" height="13" ${ICON_ATTR}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
@@ -846,6 +848,7 @@ const state = {
   pagedSessions: new Set(),
   sessionView: localStorage.getItem("lmcp_ui_session_view") || "projects",
   expandedProjects: new Map(), // projectKey -> boolean
+  projectsDefaultCollapsed: false,
   projectItemWindow: new Map(), // projectKey -> visible cap
   anchoredProjectOrder: [],
   listRefreshPaused: false,
@@ -13650,6 +13653,35 @@ function renderFilterCombosMarkup() {
   `;
 }
 
+function hasExpandedProjectSections() {
+  const groups = Array.isArray(state.stats?.projectGroups) ? state.stats.projectGroups : [];
+  if (state.projectsDefaultCollapsed) {
+    for (const v of state.expandedProjects.values()) {
+      if (v) return true;
+    }
+    return false;
+  }
+  const hasPinned = state.sessions.some((s) => !s?.archived && getSessionPinScope(s) === "global");
+  if (hasPinned) {
+    const pinnedOpen = state.expandedProjects.has("__pinned__")
+      ? Boolean(state.expandedProjects.get("__pinned__"))
+      : true;
+    if (pinnedOpen) return true;
+  }
+  for (const g of groups) {
+    if (!g || (g.totalCount || 0) <= 0) continue;
+    if (state.expandedProjects.has(g.key)) {
+      if (state.expandedProjects.get(g.key)) return true;
+    } else {
+      const hasLoaded = state.sessions.some((s) => !s?.archived && (s.projectKey || "__ungrouped__") === g.key);
+      const activeCount =
+        g.activeCount !== undefined ? Number(g.activeCount || 0) : Number(g.runningCount || 0) + Number(g.waitingCount || 0);
+      if (hasLoaded || activeCount > 0) return true;
+    }
+  }
+  return false;
+}
+
 function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   const selected = s.id === state.selectedId;
   const checked = state.batchMode && state.selectedBatchIds.has(s.id);
@@ -13949,7 +13981,7 @@ function renderSessionListMarkup() {
     }
     const globalPinnedOpen = state.expandedProjects.has("__pinned__")
       ? Boolean(state.expandedProjects.get("__pinned__"))
-      : true;
+      : !state.projectsDefaultCollapsed;
     const pinnedSectionHtml =
       globalPinnedItems.length > 0
         ? `
@@ -13993,7 +14025,7 @@ function renderSessionListMarkup() {
         const grpRunningCount = Number(g.runningCount || 0);
         const grpWaitingCount = Number(g.waitingCount || 0);
         const grpActiveCount = g.activeCount !== undefined ? Number(g.activeCount || 0) : grpRunningCount + grpWaitingCount;
-        const defaultOpen = visibleItems.length > 0 || grpActiveCount > 0;
+        const defaultOpen = state.projectsDefaultCollapsed ? false : visibleItems.length > 0 || grpActiveCount > 0;
         const isOpen = state.expandedProjects.has(g.key) ? Boolean(state.expandedProjects.get(g.key)) : defaultOpen;
         const label = g.isUngrouped ? wbCopy().ungroupedProject || "Other Sessions" : g.name || shortPath(g.path);
         const liftedInGroup = (globalPinnedCountByGroup.get(g.key) || 0) + (archivedCountByGroup.get(g.key) || 0);
@@ -21808,6 +21840,19 @@ function render({ skipHistorySync = false } = {}) {
                         <button type="button" class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}" data-action="set-session-view" data-view="recent">${esc(wbCopy().viewByRecent || "Recent")}</button>
                       </div>
                     </div>
+                    ${(() => {
+                      if (state.sessionView !== "projects") return "";
+                      const canCollapse = hasExpandedProjectSections();
+                      const foldLabel = canCollapse
+                        ? wb.collapseAllProjects || "Collapse all"
+                        : wb.expandAllProjects || "Expand all";
+                      return `<div class="filter-drawer-footer">
+                        <button type="button" class="btn btn-ghost filter-collapse-all-btn" data-action="toggle-all-project-sections" aria-label="${esc(foldLabel)}">
+                          ${canCollapse ? ICONS.foldVertical : ICONS.unfoldVertical}
+                          <span>${esc(foldLabel)}</span>
+                        </button>
+                      </div>`;
+                    })()}
                   </div>
                 </div>
                 ${(() => {
@@ -23161,6 +23206,17 @@ document.addEventListener("click", async (e) => {
       drawer.classList.toggle("is-open", Boolean(state.mobileFilterExpanded));
       actionEl.classList.toggle("is-open", Boolean(state.mobileFilterExpanded));
       actionEl.setAttribute("aria-expanded", state.mobileFilterExpanded ? "true" : "false");
+      if (state.mobileFilterExpanded) {
+        const foldBtn = drawer.querySelector('[data-action="toggle-all-project-sections"]');
+        if (foldBtn) {
+          const canCollapse = hasExpandedProjectSections();
+          const label = canCollapse
+            ? wbCopy().collapseAllProjects || "Collapse all"
+            : wbCopy().expandAllProjects || "Expand all";
+          foldBtn.innerHTML = `${canCollapse ? ICONS.foldVertical : ICONS.unfoldVertical}<span>${esc(label)}</span>`;
+          foldBtn.setAttribute("aria-label", label);
+        }
+      }
       const hasAny =
         state.engineFilters.length > 0 ||
         state.projectFilters.length > 0 ||
@@ -23873,13 +23929,30 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "toggle-all-project-sections") {
+    const shouldCollapse = hasExpandedProjectSections();
+    state.projectsDefaultCollapsed = shouldCollapse;
+    state.expandedProjects.clear();
+    patchLiveRegions({ forceList: true });
+    const btn = document.querySelector('[data-action="toggle-all-project-sections"]');
+    if (btn) {
+      const nextCanCollapse = hasExpandedProjectSections();
+      const label = nextCanCollapse
+        ? wbCopy().collapseAllProjects || "Collapse all"
+        : wbCopy().expandAllProjects || "Expand all";
+      btn.innerHTML = `${nextCanCollapse ? ICONS.foldVertical : ICONS.unfoldVertical}<span>${esc(label)}</span>`;
+      btn.setAttribute("aria-label", label);
+    }
+    return;
+  }
+
   if (action === "toggle-project-section") {
     const key = actionEl.dataset.projectKey || "";
     if (!key) return;
     if (key === "__pinned__") {
       const currentlyOpen = state.expandedProjects.has("__pinned__")
         ? Boolean(state.expandedProjects.get("__pinned__"))
-        : true;
+        : !state.projectsDefaultCollapsed;
       state.expandedProjects.set("__pinned__", !currentlyOpen);
       patchLiveRegions({ forceList: true });
       return;
@@ -23888,6 +23961,8 @@ document.addEventListener("click", async (e) => {
     const loadedItems = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === key);
     const currentlyOpen = state.expandedProjects.has(key)
       ? Boolean(state.expandedProjects.get(key))
+      : state.projectsDefaultCollapsed
+      ? false
       : loadedItems.length > 0 || Boolean(grp?.runningCount);
     const nextOpen = !currentlyOpen;
     state.expandedProjects.set(key, nextOpen);

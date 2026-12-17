@@ -6771,6 +6771,22 @@ html:not(.dark) .wb-image-checker {
   flex-wrap: wrap;
 }
 
+.filter-drawer-footer {
+  display: flex;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.filter-collapse-all-btn {
+  width: 100%;
+  height: 30px;
+  min-height: 30px;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  border-radius: 2px;
+}
+
 @media (max-width: 767px) {
   .desktop-topbar-action,
   .desktop-only-batch-btn,
@@ -10858,9 +10874,9 @@ html:not(.dark) .wb-image-checker {
 
 .room-scope-seg {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
   padding: 0;
   border: 0;
   border-bottom: 1px solid var(--border);
@@ -10877,7 +10893,7 @@ html:not(.dark) .wb-image-checker {
   gap: 4px;
   height: 30px;
   min-width: 0;
-  padding: 0 6px;
+  padding: 0 4px;
   border: 0;
   border-radius: 2px;
   background: transparent;
