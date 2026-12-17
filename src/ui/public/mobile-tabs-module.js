@@ -807,7 +807,7 @@ export function renderMobileContactsTabMarkup({
                         <span class="mobile-contact-avatar">${esc(String(tpl.name || "T").slice(0, 2).toUpperCase())}</span>
                         <span class="mobile-contact-body">
                           <span class="mobile-contact-title">${esc(tpl.name)}</span>
-                          <span class="mobile-contact-meta">${esc(tpl.engine || "auto")} · ${esc(tpl.restrictedSandbox ? c.meRestrictedSandboxTag || "Read-only Sandbox" : c.meFullCapabilityTag || "POLICY_ACK Full")}</span>
+                          <span class="mobile-contact-meta">${esc(tpl.engine || "auto")} · ${esc(tpl.restrictedSandbox ? c.meRestrictedSandboxTag || "Read-only" : c.meFullCapabilityTag || "Full Access")}</span>
                         </span>
                       </div>
                     `
@@ -973,25 +973,64 @@ export function renderMobileMeTabMarkup({
   if (sub === "policy") {
     return `
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="policy">
-        ${renderSettingsSubHeader(c.mePolicyTag || "Global POLICY.md")}
-        <div class="me-policy-card">
-          <div class="me-policy-token-row">
-            <span class="me-policy-token-label">${esc(c.mePolicyTokenLabel || "POLICY_ACK")}</span>
-            <code class="me-policy-token-val">${esc(effPolicy.policyAckToken || "")}</code>
-            <button type="button" class="btn btn-compact" data-action="me-rotate-policy-token">${esc(c.mePolicyRotateBtn || "Rotate")}</button>
-          </div>
-          <textarea
-            id="me-policy-md-input"
-            class="me-policy-textarea"
-            rows="7"
-            spellcheck="false"
-          >${esc(effPolicy.policyMd || "")}</textarea>
-          <div class="me-policy-foot">
+        ${renderSettingsSubHeader(c.mePolicyTag || "Collab & Runtime")}
+        <div class="me-group-block">
+          <div class="me-group-kicker">[ 01 // ${esc(c.mePolicyRulesTitle || "Collab Rules")} ]</div>
+          <div class="me-policy-card">
             <label class="toggle-filter me-sandbox-toggle">
               <input type="checkbox" id="me-restricted-sandbox-chk" ${effPolicy.defaultRestrictedSandbox ? "checked" : ""} />
-              <span>${esc(c.meRestrictedSandboxLabel || "Restricted read-only sandbox")}</span>
+              <span>${esc(c.meRestrictedSandboxLabel || "Default read-only sandbox")}</span>
             </label>
-            <button type="button" class="btn btn-gold btn-compact" data-action="me-save-policy">${esc(c.mePolicySaveBtn || "Save Policy")}</button>
+            <textarea
+              id="me-policy-md-input"
+              class="me-policy-textarea"
+              rows="6"
+              spellcheck="false"
+            >${esc(effPolicy.policyMd || "")}</textarea>
+            <div class="me-policy-token-row">
+              <span class="me-policy-token-label">${esc(c.mePolicyTokenLabel || "Verify Code")}</span>
+              <code class="me-policy-token-val">${esc(effPolicy.policyAckToken || "")}</code>
+              <button type="button" class="btn btn-compact" data-action="me-rotate-policy-token">${esc(c.mePolicyRotateBtn || "Refresh")}</button>
+            </div>
+            <div class="me-policy-foot">
+              <button type="button" class="btn btn-gold me-policy-save-btn" data-action="me-save-policy">${esc(c.mePolicySaveBtn || "Save Rules")}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="me-group-block">
+          <div class="me-group-kicker">[ 02 // ${esc(c.mePolicyRuntimeTitle || "Session Runtime")} ]</div>
+          <div class="me-runtime-card">
+            <div class="me-control-block">
+              <div class="me-control-head">
+                <span class="me-control-title">${esc(c.meRunningSendTag || "Send While Replying")}</span>
+                <span class="me-control-hint">${esc(c.meRunningSendHint || "Steer live or queue next")}</span>
+              </div>
+              <div class="me-seg-control is-cols-2 me-send-mode-seg" role="group" aria-label="${esc(c.meRunningSendTag || "Send While Replying")}">
+                <button type="button" class="lang-seg-btn${runningSendMode !== "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="steer">${esc(c.meRunningSendSteer || "Steer Now")}</button>
+                <button type="button" class="lang-seg-btn${runningSendMode === "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="queue">${esc(c.meRunningSendQueue || "Queue")}</button>
+              </div>
+            </div>
+
+            <div class="me-control-block">
+              <div class="me-control-head">
+                <span class="me-control-title">${esc(c.meIdleStopTag || "Auto-Exit Idle Engine")}</span>
+                <span class="me-control-hint">${esc(c.meIdleStopHint || "Frees RAM when idle")}</span>
+              </div>
+              <div class="me-seg-control is-cols-4 me-idle-stop-seg" role="group" aria-label="${esc(c.meIdleStopTag || "Auto-Exit Idle Engine")}">
+                ${[
+                  [0, c.meIdleStopOff || "Off"],
+                  [30, c.meIdleStop30m || "30m"],
+                  [60, c.meIdleStop60m || "1h"],
+                  [120, c.meIdleStop120m || "2h"],
+                ]
+                  .map(
+                    ([mins, lbl]) =>
+                      `<button type="button" class="lang-seg-btn${Number(agentIdleStopMinutes || 0) === mins ? " is-active" : ""}" data-action="set-agent-idle-stop" data-minutes="${mins}">${esc(lbl)}</button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1038,77 +1077,81 @@ export function renderMobileMeTabMarkup({
     const routeOptions = [
       {
         id: "auto",
-        label: c.meRouteAutoLabel || "Auto (P2P / Local First)",
+        shortLabel: c.meRouteAutoShort || "Auto",
         desc: c.meRouteAutoDesc || "Default mode; auto-upgrades to WebRTC P2P",
       },
       {
         id: "p2p_prefer",
-        label: c.meRouteP2pPreferLabel || "Prefer P2P / Local Direct",
+        shortLabel: c.meRouteP2pShort || "Direct",
         desc: c.meRouteP2pPreferDesc || "Faster P2P retry backoff with Cloud fallback toast",
       },
       {
         id: "relay_only",
-        label: c.meRouteRelayOnlyLabel || "Cloud Relay Only",
+        shortLabel: c.meRouteRelayShort || "Relay",
         desc: c.meRouteRelayOnlyDesc || "Disable WebRTC P2P for deterministic relay mode",
       },
     ];
+    const activeRouteOpt = routeOptions.find((o) => o.id === pref) || routeOptions[0];
     return `
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="network">
         ${renderSettingsSubHeader(c.meNetworkRow || "Network & Route")}
-        <div class="me-net-section-title">${esc(c.meNetworkDiagTag || "Live Route Diagnostics")}</div>
-        <div class="me-net-diag-card" data-net-card="me-network">
-          <div class="me-net-diag-rows">
-            <div class="me-net-diag-row">
-              <span>${esc(wbCopy.rttModeLabel || "Link Path")}</span>
-              <strong class="me-net-diag-route">
-                <span class="status-dot tone-${esc(diag.tone || "muted")}" data-net-diag="tone"></span>
-                <span data-net-diag="route">${esc(diag.routeLabel || wbCopy.netRouteRelay || "Cloud Relay")}</span>
-              </strong>
+        <div class="me-group-block">
+          <div class="me-group-kicker">[ 01 // ${esc(c.meNetworkDiagTag || "Live Route Diagnostics")} ]</div>
+          <div class="me-net-diag-card" data-net-card="me-network">
+            <div class="me-net-diag-rows">
+              <div class="me-net-diag-row">
+                <span>${esc(wbCopy.rttModeLabel || "Link Path")}</span>
+                <strong class="me-net-diag-route">
+                  <span class="status-dot tone-${esc(diag.tone || "muted")}" data-net-diag="tone"></span>
+                  <span data-net-diag="route">${esc(diag.routeLabel || wbCopy.netRouteRelay || "Cloud Relay")}</span>
+                </strong>
+              </div>
+              <div class="me-net-diag-row">
+                <span>${esc(wbCopy.rttLastLabel || "Ping RTT")}</span>
+                <strong data-net-diag="last">${esc(diag.lastText || wbCopy.rttPending || "--ms")}</strong>
+              </div>
+              <div class="me-net-diag-row">
+                <span>${esc(wbCopy.rttAvgLabel || "Avg RTT")}</span>
+                <strong data-net-diag="avg">${esc(diag.avgText || wbCopy.rttPending || "--ms")}</strong>
+              </div>
+              <div class="me-net-diag-row">
+                <span>${esc(wbCopy.rttLastDowngradeLabel || "Last Fallback")}</span>
+                <strong data-net-diag="downgrade">${esc(diag.downgradeText || wbCopy.rttDowngradeNone || "None")}</strong>
+              </div>
             </div>
-            <div class="me-net-diag-row">
-              <span>${esc(wbCopy.rttLastLabel || "Ping RTT")}</span>
-              <strong data-net-diag="last">${esc(diag.lastText || wbCopy.rttPending || "--ms")}</strong>
+            <div class="me-net-diag-actions">
+              <button type="button" class="btn me-net-probe-btn" data-action="probe-link-rtt" ${diag.probing ? "disabled" : ""}>
+                ${icons.activity || ""}
+                <span>${esc(diag.probing ? wbCopy.rttProbing || "Probing…" : wbCopy.netProbeNowBtn || wbCopy.rttTestBtn || "Probe Now")}</span>
+              </button>
+              <button type="button" class="btn" data-action="force-reconnect-p2p" ${pref === "relay_only" ? "disabled" : ""}>
+                ${icons.refresh || ""}
+                <span>${esc(wbCopy.netReconnectP2pBtn || "Reconnect P2P")}</span>
+              </button>
             </div>
-            <div class="me-net-diag-row">
-              <span>${esc(wbCopy.rttAvgLabel || "Avg RTT")}</span>
-              <strong data-net-diag="avg">${esc(diag.avgText || wbCopy.rttPending || "--ms")}</strong>
-            </div>
-            <div class="me-net-diag-row">
-              <span>${esc(wbCopy.rttLastDowngradeLabel || "Last Fallback")}</span>
-              <strong data-net-diag="downgrade">${esc(diag.downgradeText || wbCopy.rttDowngradeNone || "None")}</strong>
-            </div>
-          </div>
-          <div class="me-net-diag-actions">
-            <button type="button" class="btn btn-compact me-net-probe-btn" data-action="probe-link-rtt" ${diag.probing ? "disabled" : ""}>
-              ${icons.activity || ""}
-              <span>${esc(diag.probing ? wbCopy.rttProbing || "Probing…" : wbCopy.netProbeNowBtn || wbCopy.rttTestBtn || "Probe Now")}</span>
-            </button>
-            <button type="button" class="btn btn-compact" data-action="force-reconnect-p2p" ${pref === "relay_only" ? "disabled" : ""}>
-              ${icons.refresh || ""}
-              <span>${esc(wbCopy.netReconnectP2pBtn || "Reconnect P2P")}</span>
-            </button>
           </div>
         </div>
-        <div class="me-net-section-title">${esc(c.meNetworkPrefTag || "Route Priority")}</div>
-        <div class="tg-settings-list">
-          ${routeOptions
-            .map(
-              (opt) => `
-                <button
-                  type="button"
-                  class="tg-settings-row me-route-option-row${pref === opt.id ? " is-selected" : ""}"
-                  data-action="me-set-route-pref"
-                  data-route-pref="${esc(opt.id)}"
-                >
-                  <span class="me-route-option-body">
-                    <span class="me-route-option-label">${esc(opt.label)}</span>
-                    <span class="me-route-option-desc">${esc(opt.desc)}</span>
-                  </span>
-                  <span class="tg-settings-row-val">${pref === opt.id ? icons.check || "✓" : ""}</span>
-                </button>
-              `
-            )
-            .join("")}
+        <div class="me-group-block">
+          <div class="me-group-kicker">[ 02 // ${esc(c.meNetworkPrefTag || "Route Priority")} ]</div>
+          <div class="me-runtime-card">
+            <div class="me-control-block">
+              <div class="me-seg-control is-cols-3 me-route-pref-seg" role="group" aria-label="${esc(c.meNetworkPrefTag || "Route Priority")}">
+                ${routeOptions
+                  .map(
+                    (opt) => `
+                      <button
+                        type="button"
+                        class="lang-seg-btn${pref === opt.id ? " is-active" : ""}"
+                        data-action="me-set-route-pref"
+                        data-route-pref="${esc(opt.id)}"
+                      >${esc(opt.shortLabel)}</button>
+                    `
+                  )
+                  .join("")}
+              </div>
+              <span class="me-control-hint">${esc(activeRouteOpt.desc)}</span>
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -1124,8 +1167,8 @@ export function renderMobileMeTabMarkup({
       : c.meUpToDate || "Up to date";
   const updateHref = upd?.updateInfo?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest";
   const policyStatusShort = effPolicy.defaultRestrictedSandbox
-    ? c.meRestrictedSandboxTag || "Sandbox"
-    : c.meFullCapabilityTag || "POLICY_ACK";
+    ? c.meRestrictedSandboxTag || "Read-only"
+    : c.meFullCapabilityTag || "Full Access";
   const themeLabel = themeDisplayLabel || String(themeMode || "auto").toUpperCase();
   const pendingNum = Number(pendingQuestionCount || 0);
   const externalAppGroupHtml =
@@ -1146,27 +1189,14 @@ export function renderMobileMeTabMarkup({
 
   return `
     <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me">
-      <div class="tg-me-profile">
-        <div class="me-identity-top">
-          <span class="mobile-contact-avatar is-gold">${icons.terminal || esc(String(serverName || "LM").slice(0, 2).toUpperCase())}</span>
-          <div class="mobile-contact-body">
-            <div class="mobile-contact-title">${esc(serverName || "LocalMCP")}</div>
-            <div class="mobile-contact-meta me-profile-net-meta">
-              <span class="status-dot tone-${esc(netTone || "muted")}" data-net-profile="tone" aria-hidden="true"></span>
-              <span data-net-summary="me-profile">${esc(netTelemetryText || deviceId || "")}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
       ${externalAppGroupHtml}
 
       <div class="me-group-block">
         <div class="me-group-kicker">[ 01 // ${esc(c.meGroupCollab || "Chat & Collab")} ]</div>
         <div class="tg-settings-list">
           <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="policy">
-            <span class="tg-settings-row-icon">${icons.fileText || icons.shield || ""}</span>
-            <span class="tg-settings-row-label">${esc(c.mePolicyTag || "Global POLICY.md")}</span>
+            <span class="tg-settings-row-icon">${icons.sliders || icons.shield || ""}</span>
+            <span class="tg-settings-row-label">${esc(c.mePolicyTag || "Collab & Runtime")}</span>
             <span class="tg-settings-row-val">${esc(policyStatusShort)}</span>
             <span class="tg-settings-row-chev">${chev}</span>
           </button>
@@ -1183,33 +1213,6 @@ export function renderMobileMeTabMarkup({
             <span class="tg-settings-row-label">${esc(quotaLabel || c.meQuotaRow || "Quota")}</span>
             <span class="tg-settings-row-chev">${chev}</span>
           </button>
-
-          <div class="tg-settings-row is-control-row">
-            <span class="tg-settings-row-icon">${icons.zap || icons.sliders || ""}</span>
-            <span class="tg-settings-row-label">${esc(c.meRunningSendTag || "While Running")}</span>
-            <div class="lang-seg me-send-mode-seg" role="group" aria-label="${esc(c.meRunningSendTag || "While Running")}">
-              <button type="button" class="lang-seg-btn${runningSendMode !== "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="steer">${esc(c.meRunningSendSteer || "Live Steer")}</button>
-              <button type="button" class="lang-seg-btn${runningSendMode === "queue" ? " is-active" : ""}" data-action="set-running-send-mode" data-mode="queue">${esc(c.meRunningSendQueue || "Queue")}</button>
-            </div>
-          </div>
-
-          <div class="tg-settings-row is-control-row">
-            <span class="tg-settings-row-icon">${icons.clock || icons.sliders || ""}</span>
-            <span class="tg-settings-row-label">${esc(c.meIdleStopTag || "Idle Auto-Stop")}</span>
-            <div class="lang-seg me-send-mode-seg me-idle-stop-seg" role="group" aria-label="${esc(c.meIdleStopTag || "Idle Auto-Stop")}">
-              ${[
-                [0, c.meIdleStopOff || "Off"],
-                [30, c.meIdleStop30m || "30m"],
-                [60, c.meIdleStop60m || "1h"],
-                [120, c.meIdleStop120m || "2h"],
-              ]
-                .map(
-                  ([mins, lbl]) =>
-                    `<button type="button" class="lang-seg-btn${Number(agentIdleStopMinutes || 0) === mins ? " is-active" : ""}" data-action="set-agent-idle-stop" data-minutes="${mins}">${esc(lbl)}</button>`
-                )
-                .join("")}
-            </div>
-          </div>
         </div>
       </div>
 

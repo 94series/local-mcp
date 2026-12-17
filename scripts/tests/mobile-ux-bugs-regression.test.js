@@ -35,6 +35,8 @@ const {
   renderRoomPopoverMarkup,
   renderRoomTimelineMarkup,
 } = await import("../../src/ui/public/room-timeline-module.js");
+const { renderRoomItemMarkup } = await import("../../src/ui/public/room-list-module.js");
+const { renderMobileMeTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
 const { renderCollabNodeMarkup } = await import("../../src/ui/public/turn-timeline.js");
 
 import { createAgentHub } from "../../src/agents/hub.js";
@@ -1117,6 +1119,82 @@ test("Overhaul Unit: minimalist group chat markup omits idle stop/chain noise, c
   assert.doesNotMatch(skillPop, /git-ops/);
 });
 
+test("Settings & List Unit: group card renders member count once and Mobile Settings aligns 1:1 with Desktop with plain copy", () => {
+  const wbCopy = UI_LOCALES.zh.workbench;
+  const copy = wbCopy.rooms;
+
+  for (const roomSample of [
+    { id: "r1", title: "Alpha Group", memberCount: 3, masterAlias: "lead", status: "ready", updatedAt: Date.now() },
+    { id: "r2", title: "Quiet Group", memberCount: 3, status: "ready", updatedAt: Date.now() },
+    {
+      id: "r3",
+      title: "Busy Group",
+      memberCount: 3,
+      masterAlias: "lead",
+      status: "running",
+      runningCount: 1,
+      lastMessage: { kind: "human", summary: "Checking layout" },
+      updatedAt: Date.now(),
+    },
+  ]) {
+    const html = renderRoomItemMarkup(roomSample, { copy, icons: OVERHAUL_MOCK_ICONS });
+    const countMatches = html.match(/3 位成员/g) || [];
+    assert.equal(countMatches.length, 1, `Room card ${roomSample.id} must show member count exactly once: ${html}`);
+  }
+
+  const meRootHtml = renderMobileMeTabMarkup({
+    serverName: "LocalMCP (tongli)",
+    deviceId: "dev_1",
+    devicesCount: 2,
+    netTelemetryText: "云端中转 · 493ms",
+    copy,
+    wbCopy,
+    icons: OVERHAUL_MOCK_ICONS,
+  });
+  assert.doesNotMatch(meRootHtml, /tg-me-profile/, "Mobile Settings root must not render redundant .tg-me-profile");
+  assert.doesNotMatch(meRootHtml, /me-send-mode-seg|me-idle-stop-seg/, "Runtime controls must live in policy subview");
+  assert.doesNotMatch(meRootHtml, /POLICY_ACK|POLICY\.md|远程空闲关闭/, "Settings root must not expose cryptic developer jargon");
+  assert.match(meRootHtml, /协作与运行/);
+  assert.match(meRootHtml, /默认放行/);
+
+  const policySubHtml = renderMobileMeTabMarkup({
+    meSubView: "policy",
+    policy: { policyMd: "# Rules", policyAckToken: "tok_123", defaultRestrictedSandbox: false },
+    runningSendMode: "steer",
+    agentIdleStopMinutes: 60,
+    copy,
+    wbCopy,
+    icons: OVERHAUL_MOCK_ICONS,
+  });
+  assert.match(policySubHtml, /me-seg-control is-cols-2 me-send-mode-seg/);
+  assert.match(policySubHtml, /me-seg-control is-cols-4 me-idle-stop-seg/);
+  assert.match(policySubHtml, /回答中发消息/);
+  assert.match(policySubHtml, /中途插话/);
+  assert.match(policySubHtml, /闲置自动关引擎/);
+  assert.match(policySubHtml, /远程启动闲置后省内存/);
+  assert.doesNotMatch(policySubHtml, /POLICY_ACK|POLICY\.md|远程空闲关闭/);
+
+  const netSubHtml = renderMobileMeTabMarkup({
+    meSubView: "network",
+    routePref: "auto",
+    copy,
+    wbCopy,
+    icons: OVERHAUL_MOCK_ICONS,
+  });
+  assert.match(netSubHtml, /me-seg-control is-cols-3 me-route-pref-seg/);
+  assert.match(netSubHtml, /优先直连/);
+  assert.match(netSubHtml, /仅中转/);
+
+  // Desktop policy view locks all 3 runtime segmented controls to 262px (4U) with uniform h-8 height
+  const desktopAppSrc = readFileSync(fileURLToPath(new URL("../../desktop/renderer-src/App.jsx", import.meta.url)), "utf8");
+  const policySection = desktopAppSrc.match(/data-desktop-policy-view="true"[\s\S]*?\{view === "about"/);
+  assert.ok(policySection, "Expected Desktop policy view section in App.jsx");
+  assert.match(policySection[0], /inline-grid h-8 w-\[262px\] shrink-0 grid-cols-2/);
+  assert.match(policySection[0], /inline-grid h-8 w-\[262px\] shrink-0 grid-cols-4/);
+  assert.match(policySection[0], /inline-grid h-8 w-\[262px\] shrink-0 grid-cols-3/);
+  assert.doesNotMatch(policySection[0], /auto-cols-\[minmax/, "Desktop policy runtime controls must use fixed w-[262px] grids");
+});
+
 test("Overhaul Playwright E2E: mobile single-row icon composer, mid-message / skill trigger, blank right launcher, collab direct jump, image retry & minimalist group chat", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
@@ -1857,6 +1935,50 @@ with sync_playwright() as p:
     assert "@coder" in posted[0].get("content", ""), f"Expected @coder in posted content: {posted[0]}"
     assert posted[0].get("skills") == ["ui-frontend"], f"Expected skills=['ui-frontend'] in room payload: {posted[0]}"
     assert len(posted[0].get("attachments") or []) == 1, f"Expected 1 attachment in room payload: {posted[0]}"
+
+    # 6. Messages list 375x812 search-filter-row exact pixel alignment + group card single member count + Settings alignment
+    page.locator('#detail-header-region [data-action="back-list"]').click()
+    page.wait_for_selector('.search-filter-row .session-pane-more-btn', timeout=8000)
+    row_geom = page.evaluate("""() => {
+        const box = document.querySelector('.search-filter-row > .search-box')?.getBoundingClientRect();
+        const inp = document.querySelector('.search-filter-row .search-input')?.getBoundingClientRect();
+        const flt = document.querySelector('.search-filter-row .mobile-filter-toggle-btn')?.getBoundingClientRect();
+        const more = document.querySelector('.search-filter-row .session-pane-more-btn')?.getBoundingClientRect();
+        const roomText = document.querySelector('.room-list-item[data-room-id="room_ui_test"]')?.textContent || '';
+        const memberOccurrences = (roomText.match(/3 位成员/g) || []).length;
+        return {
+            boxH: box?.height || 0,
+            inpH: inp?.height || 0,
+            fltW: flt?.width || 0, fltH: flt?.height || 0,
+            moreW: more?.width || 0, moreH: more?.height || 0,
+            memberOccurrences,
+        };
+    }""")
+    assert abs(row_geom["boxH"] - 36) <= 0.5 and abs(row_geom["inpH"] - 36) <= 0.5, f"Search input must be 36px on 375px phone: {row_geom}"
+    assert abs(row_geom["fltH"] - 36) <= 0.5 and abs(row_geom["fltW"] - 36) <= 0.5, f"Filter button must be 36x36 on 375px phone: {row_geom}"
+    assert abs(row_geom["moreH"] - 36) <= 0.5 and abs(row_geom["moreW"] - 36) <= 0.5, f"More button must be 36x36 on 375px phone: {row_geom}"
+    assert row_geom["memberOccurrences"] == 1, f"Group card must display member count exactly once: {row_geom}"
+
+    page.locator('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]').click()
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=8000)
+    page.locator('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]').click()
+    page.wait_for_selector('.me-idle-stop-seg', timeout=8000)
+    pol_geom = page.evaluate("""() => {
+        const s = document.querySelector('.me-send-mode-seg')?.getBoundingClientRect();
+        const i = document.querySelector('.me-idle-stop-seg')?.getBoundingClientRect();
+        return { sW: s?.width || 0, sH: s?.height || 0, iW: i?.width || 0, iH: i?.height || 0 };
+    }""")
+    assert abs(pol_geom["sW"] - pol_geom["iW"]) <= 1.0 and abs(pol_geom["sH"] - 36) <= 0.5 and abs(pol_geom["iH"] - 36) <= 0.5, f"Policy segmented controls misaligned: {pol_geom}"
+    page.locator('[data-action="me-subview-back"]').click()
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="network"]', timeout=8000)
+    page.locator('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="network"]').click()
+    page.wait_for_selector('.me-route-pref-seg', timeout=8000)
+    net_geom = page.evaluate("""() => {
+        const r = document.querySelector('.me-route-pref-seg')?.getBoundingClientRect();
+        const btns = Array.from(document.querySelectorAll('.me-route-pref-seg .lang-seg-btn')).map(b => b.getBoundingClientRect().width);
+        return { rW: r?.width || 0, rH: r?.height || 0, btns };
+    }""")
+    assert abs(net_geom["rH"] - 36) <= 0.5 and len(net_geom["btns"]) == 3 and max(net_geom["btns"]) - min(net_geom["btns"]) <= 1.5, f"Network route segmented control misaligned: {net_geom}"
 
     assert not errors, f"Unexpected console/page errors: {errors}"
     ctx.close()

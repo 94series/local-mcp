@@ -53,7 +53,8 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
       ? `${copy.dispatchedPrefix || "▽ Dispatched to"} ${room.lastMessage.mentions[0]}`
       : room.lastMessage?.kind === "kill"
       ? copy.systemTasksStopped || "All active tasks stopped"
-      : room.lastMessage?.summary || (masterLabel ? `${copy.roleMaster || "Lead"}: ${masterLabel}` : memberText);
+      : room.lastMessage?.summary || (masterLabel ? `${copy.roleMaster || "Lead"}: ${masterLabel}` : "");
+  const metaLeftLabel = (st === "running" || st === "error") && masterLabel ? masterLabel : "";
 
   return `
     <div
@@ -85,10 +86,10 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
             </span>
           </div>
           <div class="session-title" data-full-title="${esc(room.title || room.id)}">${esc(room.title || room.id)}</div>
-          <div class="session-preview">${esc(preview)}</div>
+          ${preview ? `<div class="session-preview">${esc(preview)}</div>` : ""}
           <div class="session-meta-row">
             <span class="session-meta-left">
-              <span class="session-cwd">${esc(memberText)}</span>
+              ${metaLeftLabel ? `<span class="session-cwd">${esc(metaLeftLabel)}</span>` : ""}
             </span>
             <span class="session-time">${esc(formatRelativeTime(room.updatedAt))}</span>
           </div>

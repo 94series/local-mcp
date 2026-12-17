@@ -1220,15 +1220,43 @@ with sync_playwright() as p:
     page.wait_for_function("() => Array.from(document.querySelectorAll('#timeline-region .turn-user')).some(el => el.textContent.includes('Live steer check'))", timeout=5000)
     assert page.locator('.queue-banner').count() == 0, "Steer send must NOT fall into queue banner"
 
-    # 2. Switch runningSendMode to 'queue' via Mobile Me panel segmented control
+    # 2. Switch runningSendMode to 'queue' via Mobile Settings -> Collab & Runtime (policy) subview
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_selector('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]', timeout=5000)
     page.click('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=5000)
+    me_root = page.evaluate("""() => ({
+        hasProfileCard: Boolean(document.querySelector('[data-tab-panel="me"] .tg-me-profile')),
+        hasRootSeg: Boolean(document.querySelector('[data-tab-panel="me"] .me-send-mode-seg')),
+        text: document.querySelector('[data-tab-panel="me"]')?.textContent || '',
+    })""")
+    assert not me_root["hasProfileCard"], f"Mobile Settings root must omit redundant .tg-me-profile card: {me_root}"
+    assert not me_root["hasRootSeg"], f"Runtime segmented controls belong in policy subview, not Settings root: {me_root}"
+    for jargon in ("POLICY_ACK", "POLICY.md", "远程空闲关闭"):
+        assert jargon not in me_root["text"], f"Cryptic jargon {jargon!r} leaked into Mobile Settings root: {me_root['text']}"
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
     page.wait_for_selector('.me-send-mode-seg [data-action="set-running-send-mode"][data-mode="queue"]', timeout=5000)
     for vw in (320, 390):
         page.set_viewport_size({"width": vw, "height": 844})
         page.wait_for_timeout(40)
         inspect_layout(page, f"me-tab-send-mode-{vw}")
+        seg_geom = page.evaluate("""() => {
+            const sendSeg = document.querySelector('.me-send-mode-seg');
+            const idleSeg = document.querySelector('.me-idle-stop-seg');
+            const sr = sendSeg?.getBoundingClientRect();
+            const ir = idleSeg?.getBoundingClientRect();
+            const sendBtns = Array.from(sendSeg?.querySelectorAll('.lang-seg-btn') || []).map(b => b.getBoundingClientRect().width);
+            const idleBtns = Array.from(idleSeg?.querySelectorAll('.lang-seg-btn') || []).map(b => b.getBoundingClientRect().width);
+            return {
+                sendW: sr?.width || 0, sendH: sr?.height || 0,
+                idleW: ir?.width || 0, idleH: ir?.height || 0,
+                sendBtns, idleBtns,
+            };
+        }""")
+        assert abs(seg_geom["sendW"] - seg_geom["idleW"]) <= 1.0, f"vw={vw}: segmented bars must have identical width: {seg_geom}"
+        assert abs(seg_geom["sendH"] - 36) <= 1.0 and abs(seg_geom["idleH"] - 36) <= 1.0, f"vw={vw}: segmented bars must be 36px tall: {seg_geom}"
+        assert len(seg_geom["sendBtns"]) == 2 and max(seg_geom["sendBtns"]) - min(seg_geom["sendBtns"]) <= 1.5, f"vw={vw}: 2-col cells unequal: {seg_geom}"
+        assert len(seg_geom["idleBtns"]) == 4 and max(seg_geom["idleBtns"]) - min(seg_geom["idleBtns"]) <= 1.5, f"vw={vw}: 4-col cells unequal: {seg_geom}"
     page.click('.me-send-mode-seg [data-action="set-running-send-mode"][data-mode="queue"]')
     page.wait_for_timeout(120)
 
