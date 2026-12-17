@@ -38,11 +38,22 @@ for (const name of ["src", "bin", "README.md", "LICENSE", "NOTICE"]) {
   });
 }
 fs.chmodSync(path.join(output, "bin/cli.js"), 0o755);
-const { license, author, homepage, bugs, repository, engines, dependencies } = pkg;
+const serverManifestPath = path.join(root, "server.json");
+const serverManifest = fs.existsSync(serverManifestPath)
+  ? JSON.parse(fs.readFileSync(serverManifestPath, "utf8"))
+  : null;
+const mcpName = String(serverManifest?.name || pkg.mcpName || "").trim();
+if (!mcpName) {
+  throw new Error("Missing Official MCP Registry server name in server.json / package.json (mcpName)");
+}
+if (pkg.mcpName && serverManifest?.name && String(pkg.mcpName).trim() !== String(serverManifest.name).trim()) {
+  throw new Error(`mcpName drift: package.json (${pkg.mcpName}) != server.json (${serverManifest.name})`);
+}
+const { description, keywords, license, author, homepage, bugs, repository, engines, dependencies } = pkg;
 const version = String(process.env.LOCALMCP_BUILD_VERSION || pkg.version || "").trim() || pkg.version;
 const bin = { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" };
 fs.writeFileSync(path.join(output, "package.json"), JSON.stringify({
-  name: "localmcp-cli", version, license, author, homepage, bugs, repository, engines, dependencies, type: "module", bin,
+  name: "localmcp-cli", version, mcpName, description, keywords, license, author, homepage, bugs, repository, engines, dependencies, type: "module", bin,
   files: ["bin/", "src/", "README.md", "LICENSE", "NOTICE"]
 }, null, 2) + "\n");
 console.log(output);

@@ -1,0 +1,135 @@
+name: Publish to Official MCP Registry
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Target SemVer already published on npm (empty defaults to package.json version)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Dry run only: validate server.json with pinned mcp-publisher without publishing"
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Target SemVer already published on npm (e.g. 0.2.12 or 0.3.0-beta.29; empty defaults to package.json version)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Dry run only: validate server.json with pinned mcp-publisher without publishing"
+        type: boolean
+        default: true
+
+concurrency:
+  group: mcp-registry-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  MCP_PUBLISHER_VERSION: "v1.8.34"
+
+jobs:
+  publish:
+    name: Validate & Publish Official MCP Registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Resolve target version & render temporary server.json
+        id: manifest
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          RAW_VER="${INPUT_VERSION:-$PKG_VER}"
+          TARGET_VER="${RAW_VER#v}"
+          OUT_PATH="${RUNNER_TEMP}/server.json"
+          node scripts/mcp-registry.mjs render --version "$TARGET_VER" --out "$OUT_PATH"
+          node scripts/mcp-registry.mjs validate --file "$OUT_PATH" --version "$TARGET_VER"
+          echo "target_version=${TARGET_VER}" >> "$GITHUB_OUTPUT"
+          echo "manifest_path=${OUT_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download, verify, and run official mcp-publisher validate
+        env:
+          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          bin_dir="${RUNNER_TEMP}/mcp-publisher-bin"
+          mkdir -p "$bin_dir"
+
+          curl --fail --location --silent --show-error --output "${bin_dir}/${archive}" "${base_url}/${archive}"
+          curl --fail --location --silent --show-error --output "${bin_dir}/${archive}.sigstore.json" "${base_url}/${archive}.sigstore.json"
+          cosign verify-blob \
+            --bundle "${bin_dir}/${archive}.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${bin_dir}/${archive}"
+          tar xzf "${bin_dir}/${archive}" -C "$bin_dir" mcp-publisher
+          rm -f "${bin_dir}/${archive}" "${bin_dir}/${archive}.sigstore.json"
+
+          "${bin_dir}/mcp-publisher" --version
+          "${bin_dir}/mcp-publisher" validate "$MANIFEST_PATH"
+
+      - name: Probe npm package ownership status (dry-run only)
+        if: ${{ inputs.dry_run == true }}
+        env:
+          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
+          TARGET_VER: ${{ steps.manifest.outputs.target_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node scripts/mcp-registry.mjs wait-npm --file "$MANIFEST_PATH" --once; then
+            echo "Dry-run summary: localmcp-cli@${TARGET_VER} is live on npm with matching mcpName and ready to publish."
+          else
+            echo "Dry-run note: server.json schema is valid, but localmcp-cli@${TARGET_VER} is not yet ready on npm with matching mcpName."
+          fi
+
+      - name: Wait for npm package propagation and verify mcpName
+        if: ${{ inputs.dry_run != true }}
+        timeout-minutes: 10
+        env:
+          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/mcp-registry.mjs wait-npm --file "$MANIFEST_PATH" --timeout-sec 600 --poll-sec 15
+
+      - name: Authenticate to Official MCP Registry via GitHub OIDC
+        if: ${{ inputs.dry_run != true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/mcp-publisher-bin/mcp-publisher" login github-oidc
+
+      - name: Publish server.json to Official MCP Registry
+        if: ${{ inputs.dry_run != true }}
+        env:
+          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/mcp-publisher-bin/mcp-publisher" publish --skip-existing "$MANIFEST_PATH"

@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { verifyDesktopModuleGraph } from "./desktop-integrity.mjs";
+import { validateServerManifest } from "./mcp-registry.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -98,6 +99,29 @@ if (existsSync("version.json")) {
       console.error(`Version drift in version.json downloads.${dlKey}: expected /v${ver}/ in ${dlUrl}`);
       process.exit(1);
     }
+  }
+}
+
+if (!existsSync("server.json")) {
+  console.error("Missing Official MCP Registry manifest: server.json");
+  process.exit(1);
+}
+{
+  const serverManifest = JSON.parse(readFileSync("server.json", "utf8"));
+  const expectedMcpName = String(pkg.mcpName || "").trim();
+  if (!expectedMcpName) {
+    console.error("Missing package.json mcpName required for Official MCP Registry ownership consistency.");
+    process.exit(1);
+  }
+  const manifestCheck = validateServerManifest(serverManifest, {
+    expectedVersion: ver,
+    expectedMcpName,
+  });
+  if (!manifestCheck.ok) {
+    console.error(
+      `Official MCP Registry Gate failed (server.json):\n  - ${manifestCheck.issues.join("\n  - ")}`
+    );
+    process.exit(1);
   }
 }
 

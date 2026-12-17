@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildServerManifestForVersion } from "./mcp-registry.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
@@ -66,4 +67,12 @@ for (const rel of README_DOCS) {
   writeFileSync(full, next, "utf8");
 }
 
-console.log(`Synced version v${ver} across version.json, badge, and README download links.`);
+// 4. Sync Official MCP Registry server.json
+const serverJsonPath = path.join(ROOT, "server.json");
+if (existsSync(serverJsonPath)) {
+  const currentServer = JSON.parse(readFileSync(serverJsonPath, "utf8"));
+  const syncedServer = buildServerManifestForVersion(currentServer, ver);
+  writeFileSync(serverJsonPath, JSON.stringify(syncedServer, null, 2) + "\n", "utf8");
+}
+
+console.log(`Synced version v${ver} across version.json, server.json, badge, and README download links.`);

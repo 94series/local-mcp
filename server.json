@@ -1,0 +1,97 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ssesweb/local-mcp",
+  "title": "LocalMCP",
+  "description": "Guarded local MCP server for files, fast search, shell, GUI, and multi-agent orchestration.",
+  "version": "0.2.11",
+  "websiteUrl": "https://localmcp.net",
+  "repository": {
+    "url": "https://github.com/ssesweb/local-mcp",
+    "source": "github",
+    "id": "1481629520"
+  },
+  "icons": [
+    {
+      "src": "https://localmcp.net/favicon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "192x192"
+      ]
+    },
+    {
+      "src": "https://localmcp.net/favicon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "localmcp-cli",
+      "version": "0.2.11",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "stdio",
+          "description": "Start LocalMCP over stdin/stdout with zero HTTP port or tunnel."
+        },
+        {
+          "type": "named",
+          "name": "--root",
+          "description": "Authorized workspace root directory (defaults to current working directory).",
+          "format": "filepath",
+          "isRequired": false,
+          "placeholder": "/path/to/workspace"
+        },
+        {
+          "type": "named",
+          "name": "--profile",
+          "description": "Optional isolated profile slug for stdio runtime artifacts and audit logs.",
+          "format": "string",
+          "isRequired": false,
+          "placeholder": "default"
+        },
+        {
+          "type": "named",
+          "name": "--lang",
+          "description": "CLI and server instruction locale.",
+          "format": "string",
+          "isRequired": false,
+          "placeholder": "en",
+          "choices": [
+            "en",
+            "zh",
+            "zh-Hant",
+            "ja",
+            "es",
+            "ko",
+            "fr",
+            "de",
+            "pt"
+          ]
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "LOCAL_MCP_PROFILE",
+          "description": "Optional isolated profile slug when --profile is not provided.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "LOCAL_MCP_DISABLE_FAST_SEARCH",
+          "description": "Set to 1 to disable platform Everything/Spotlight search and use pure Node traversal.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
