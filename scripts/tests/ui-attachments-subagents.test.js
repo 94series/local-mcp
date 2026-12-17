@@ -423,7 +423,7 @@ test("trilingual copy and frontend attachment + subagent drawer UI contracts hol
   assert.ok(appJs.includes("subagentAbort"));
 
   assert.ok(appJs.includes('data-action="preview-user-image" data-path="${esc(img.path || "")}"'));
-  assert.ok(appJs.includes("if (!isDrawerRightViewport() && imgPath)"));
+  assert.match(appJs, /if \(!isDrawerRightViewport\(\)(?:\s*&&\s*!state\.activeRoomId)?\s*&&\s*imgPath\)/);
 
   const css = readFileSync(path.resolve("src/ui/public/styles.css"), "utf8");
   assert.ok(css.includes(".turn-user-att-gallery"));
