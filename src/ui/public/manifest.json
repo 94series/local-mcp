@@ -4,6 +4,7 @@
   "start_url": "/remote/chat",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "background_color": "#111110",
   "theme_color": "#151412",
   "icons": [

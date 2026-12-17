@@ -725,7 +725,7 @@ with sync_playwright() as p:
                 page.goto(list_url, wait_until="networkidle")
                 page.wait_for_timeout(80)
                 check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-main")
-                for mtab in ("contacts", "me", "messages"):
+                for mtab in ("connect", "contacts", "me", "messages"):
                     tb = page.locator(f'#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="{mtab}"]').first
                     if tb.count() > 0:
                         tb.click()
@@ -759,7 +759,7 @@ with sync_playwright() as p:
                 page.reload(wait_until="networkidle")
                 page.wait_for_timeout(90)
                 check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-main")
-                for mtab in ("contacts", "me", "messages"):
+                for mtab in ("connect", "contacts", "me", "messages"):
                     rb = page.locator(f'#desktop-left-rail .desktop-rail-tab[data-mobile-tab="{mtab}"]').first
                     if rb.count() > 0:
                         rb.click()

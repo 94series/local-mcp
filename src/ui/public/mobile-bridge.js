@@ -270,3 +270,123 @@ export function consumePendingNativeDrop() {
     return null;
   }
 }
+
+export function listSavedMobileDevices() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.listDevicesJson !== "function") return [];
+  try {
+    const raw = String(bridge.listDevicesJson() || "[]").trim();
+    const parsed = JSON.parse(raw || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((d) => d && typeof d === "object" && d.deviceId)
+      .map((d) => ({
+        deviceId: String(d.deviceId || "").trim(),
+        alias: String(d.alias || d.deviceId || "").trim(),
+        origin: String(d.origin || "").trim().replace(/\/+$/, ""),
+        publicUrl: String(d.publicUrl || "").trim().replace(/\/+$/, ""),
+        lanCandidates: Array.isArray(d.lanCandidates) ? d.lanCandidates : [],
+        token: String(d.token || "").trim(),
+        peerToken: String(d.peerToken || "").trim(),
+        lastActiveAt: Number(d.lastActiveAt || 0),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveAndConnectMobileDevice(record) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.saveAndConnectDevice !== "function" || !record || typeof record !== "object") {
+    return false;
+  }
+  try {
+    return Boolean(bridge.saveAndConnectDevice(JSON.stringify(record)));
+  } catch {
+    return false;
+  }
+}
+
+export function removeSavedMobileDevice(deviceId) {
+  const bridge = getNativeBridge();
+  const cleanId = String(deviceId || "").trim();
+  if (!bridge || typeof bridge.removeDevice !== "function" || !cleanId) return false;
+  try {
+    return Boolean(bridge.removeDevice(cleanId));
+  } catch {
+    return false;
+  }
+}
+
+export function startMobileQrScan() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.startQrScan !== "function") return false;
+  try {
+    bridge.startQrScan();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function startMobileLanDiscovery() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.startLanDiscovery !== "function") return false;
+  try {
+    bridge.startLanDiscovery();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function stopMobileLanDiscovery() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.stopLanDiscovery !== "function") return false;
+  try {
+    bridge.stopLanDiscovery();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readMobileLanPeers() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getLanPeersJson !== "function") return [];
+  try {
+    const parsed = JSON.parse(String(bridge.getLanPeersJson() || "[]"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function readAndroidNodeCapabilities() {
+  const bridge = getNativeBridge();
+  if (!bridge) {
+    return {
+      isAndroid: false,
+      keystore: false,
+      lanDiscovery: false,
+      notifications: false,
+      qrScan: false,
+      accessibility: false,
+    };
+  }
+  let a11yReady = false;
+  try {
+    if (typeof bridge.getAccessibilityStatus === "function") {
+      const raw = String(bridge.getAccessibilityStatus() || "").trim().toLowerCase();
+      a11yReady = raw === "ready" || raw === "enabled" || raw === "true";
+    }
+  } catch {}
+  return {
+    isAndroid: true,
+    keystore: typeof bridge.listDevicesJson === "function",
+    lanDiscovery: typeof bridge.startLanDiscovery === "function",
+    notifications: typeof bridge.notify === "function",
+    qrScan: typeof bridge.startQrScan === "function",
+    accessibility: a11yReady,
+  };
+}

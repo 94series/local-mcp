@@ -1072,7 +1072,7 @@ with sync_playwright() as p:
     fresh_shell_ms = (time.monotonic() - t_fresh) * 1000.0
     assert fresh_shell_ms < 1200, f"Fresh boot blocked on SWR bootstrap! Took {fresh_shell_ms:.1f}ms"
     tab_count = page_b.locator("#mobile-bottom-nav [data-action='mobile-switch-tab']").count()
-    assert tab_count == 3, f"Expected 3 bottom nav tabs immediately on fresh boot, got {tab_count}"
+    assert tab_count == 4, f"Expected 4 bottom nav tabs immediately on fresh boot, got {tab_count}"
 
     # Wait for delayed SWR to populate real sessions & snapshot
     page_b.wait_for_selector("#session-list-region .session-item", timeout=6000)
@@ -1145,12 +1145,12 @@ with sync_playwright() as p:
                 lastItemBottom: lastBottom,
             };
         }""")
-        assert len(nav_geom["tabs"]) == 3, f"Expected 3 bottom tabs at {vw}x{vh}, got {nav_geom}"
-        w0, w1, w2 = [t["width"] for t in nav_geom["tabs"]]
-        assert abs(w0 - w1) <= 1.0 and abs(w1 - w2) <= 1.0, f"Unequal 3-tab column widths at {vw}x{vh}: {[w0, w1, w2]}"
+        assert len(nav_geom["tabs"]) == 4, f"Expected 4 bottom tabs at {vw}x{vh}, got {nav_geom}"
+        w0, w1, w2, w3 = [t["width"] for t in nav_geom["tabs"]]
+        assert abs(w0 - w1) <= 1.0 and abs(w1 - w2) <= 1.0 and abs(w2 - w3) <= 1.0, f"Unequal 4-tab column widths at {vw}x{vh}: {[w0, w1, w2, w3]}"
         assert all(t["height"] >= 44 for t in nav_geom["tabs"]), f"Bottom tab height below 44px touch target: {nav_geom['tabs']}"
-        mid_center = nav_geom["tabs"][1]["centerX"]
-        assert abs(mid_center - vw / 2.0) <= 1.0, f"Middle tab off-center at {vw}x{vh}: center={mid_center}, expected={vw / 2.0}"
+        mid_center = (nav_geom["tabs"][1]["centerX"] + nav_geom["tabs"][2]["centerX"]) / 2.0
+        assert abs(mid_center - vw / 2.0) <= 1.0, f"4-tab group off-center at {vw}x{vh}: center={mid_center}, expected={vw / 2.0}"
         assert abs(nav_geom["navRect"]["bottom"] - vh) <= 1.0 and nav_geom["navRect"]["height"] >= 76, f"Bottom nav did not extend across safe-area bottom at {vw}x{vh}: {nav_geom['navRect']}"
         assert nav_geom["listPadBottom"] >= 96, f"Session list bottom padding missing bottom-nav + safe-area clearance: {nav_geom}"
         if nav_geom["lastItemBottom"] > 0:

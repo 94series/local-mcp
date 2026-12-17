@@ -21,17 +21,29 @@ import {
   hasMobileClipboardText,
   isAndroidMobileShell,
   isEmbeddedAndroidShell,
+  listSavedMobileDevices,
   normalizeMobileEndpointOrigin,
   notifyMobileSystem,
   openMobileConnectScreen,
   readActiveMobileDevice,
+  readAndroidNodeCapabilities,
   readMobileClipboardText,
+  readMobileLanPeers,
+  removeSavedMobileDevice,
+  saveAndConnectMobileDevice,
   savePendingMobileRoute,
   selectMobileDeviceEndpoint,
+  startMobileLanDiscovery,
+  startMobileQrScan,
+  stopMobileLanDiscovery,
   syncMobileTheme,
   triggerMobileHapticTick,
   writeMobileClipboardText,
 } from "/assets/mobile-bridge.js";
+import {
+  parseMobileConnectInput,
+  probeBestMobileOrigin,
+} from "/assets/mobile-connect-helpers.js";
 import {
   getUserMessageCollapseKey,
   shouldCollapseUserMessage,
@@ -131,6 +143,8 @@ import {
   renderDesktopLeftRailMarkup,
   renderMobileAutomationTabMarkup,
   renderMobileBottomNavMarkup,
+  renderMobileConnectLanListMarkup,
+  renderMobileConnectTabMarkup,
   renderMobileContactsTabMarkup,
   renderMobileMeTabMarkup,
   renderMobileQuickAddPopoverMarkup,
@@ -264,6 +278,8 @@ const ICONS = {
   plus: `<svg width="15" height="15" ${ICON_ATTR}><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`,
   monitor: `<svg width="15" height="15" ${ICON_ATTR}><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>`,
   laptop: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"></path></svg>`,
+  power: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 2v10"></path><path d="M18.4 6.6a9 9 0 1 1-12.77.04"></path></svg>`,
+  qrCode: `<svg width="15" height="15" ${ICON_ATTR}><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><rect width="6" height="6" x="9" y="9" rx="1"></rect></svg>`,
   smartphone: `<svg width="15" height="15" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
   radio: `<svg width="14" height="14" ${ICON_ATTR}><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"></path><circle cx="12" cy="12" r="2"></circle><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"></path><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path></svg>`,
   pencil: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path></svg>`,
@@ -1079,6 +1095,12 @@ const state = {
   modelsLoading: false,
   uiUpdatePending: false,
   uiUpdateAutoReloading: false,
+  connectLanPeers: [],
+  connectEndpointDraft: "",
+  connectKeyDraft: "",
+  connectBusy: false,
+  connectError: "",
+  connectManualOpen: false,
   toasts: [],
 };
 
@@ -3760,7 +3782,7 @@ function patchNetworkStatusPill() {
   }
 
   const meNetSummary = `${view.protoLabel || ""} · ${view.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "");
-  for (const el of document.querySelectorAll('[data-net-summary="me-row"], [data-net-summary="me-profile"]')) {
+  for (const el of document.querySelectorAll('[data-net-summary="me-row"], [data-net-summary="me-profile"], [data-net-summary="connect-hero"]')) {
     if (el.textContent !== meNetSummary) el.textContent = meNetSummary;
   }
   for (const dot of document.querySelectorAll('[data-net-profile="tone"]')) {
@@ -5834,6 +5856,233 @@ function applyNativeAppUpdateState(rawInput) {
   }
 }
 
+let connectLanDiscoveryRunning = false;
+
+function syncConnectLanDiscoveryLifecycle() {
+  if (!isEmbeddedAndroidShell()) return;
+  const shouldScan = state.mobileTab === "connect" && typeof document !== "undefined" && !document.hidden;
+  if (shouldScan && !connectLanDiscoveryRunning) {
+    connectLanDiscoveryRunning = true;
+    startMobileLanDiscovery();
+    const initialPeers = readMobileLanPeers();
+    if (initialPeers.length > 0) {
+      state.connectLanPeers = initialPeers;
+    }
+  } else if (!shouldScan && connectLanDiscoveryRunning) {
+    connectLanDiscoveryRunning = false;
+    stopMobileLanDiscovery();
+  }
+}
+
+function patchConnectLanListOnly() {
+  const listEl = document.getElementById("connect-lan-list");
+  if (!listEl) return false;
+  listEl.innerHTML = renderMobileConnectLanListMarkup({
+    lanPeers: state.connectLanPeers || [],
+    copy: roomCopy(),
+    icons: ICONS,
+  });
+  return true;
+}
+
+async function switchSavedMobileDeviceInApp(deviceId) {
+  const cleanId = String(deviceId || "").trim();
+  if (!cleanId || !isEmbeddedAndroidShell()) return false;
+  const saved = listSavedMobileDevices().find((d) => d.deviceId === cleanId);
+  if (!saved) return false;
+  const currentActive = readActiveMobileDevice();
+  if (currentActive && currentActive.deviceId === cleanId) {
+    state.mobileTab = "messages";
+    syncConnectLanDiscoveryLifecycle();
+    render({ skipHistorySync: true });
+    return true;
+  }
+  const bestOrigin = await probeBestMobileOrigin(saved.lanCandidates || [], saved.origin || saved.publicUrl || "");
+  const chosenOrigin = bestOrigin || saved.origin || saved.publicUrl || "";
+  if (!chosenOrigin || !selectMobileDeviceEndpoint(cleanId, chosenOrigin)) {
+    return false;
+  }
+  mobileActiveOriginOverride = { deviceId: cleanId, origin: chosenOrigin };
+  bootedMobileOrigin = chosenOrigin;
+  state.mobileTab = "messages";
+  state.meSubView = "";
+  syncConnectLanDiscoveryLifecycle();
+  await resetWorkbenchForNativeOriginSwitch(cleanId);
+  const pCopy = wbCopy().peers || {};
+  pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", saved.alias || state.serverName || cleanId));
+  return true;
+}
+
+async function performInAppMobileConnect(rawEndpoint, rawKey = "") {
+  const rCopy = roomCopy();
+  const parsed = parseMobileConnectInput(rawEndpoint, rawKey, rCopy);
+  if (parsed.error) {
+    state.connectError = parsed.error;
+    state.connectManualOpen = true;
+    if (state.mobileTab !== "connect") state.mobileTab = "connect";
+    render({ skipHistorySync: true });
+    pushToast(parsed.error, true);
+    return false;
+  }
+  state.connectBusy = true;
+  state.connectError = "";
+  patchSessionListOnly({ force: true });
+  try {
+    const chosenOrigin = (await probeBestMobileOrigin(parsed.lanCandidates || [], parsed.origin)) || parsed.origin;
+    let token = "";
+    let deviceId = parsed.deviceId || "";
+    let alias = parsed.alias || "";
+
+    if (parsed.secretKey) {
+      const loginRes = await fetch(`${chosenOrigin}/api/ui/login`, {
+        method: "POST",
+        credentials: "omit",
+        headers: { "Content-Type": "application/json", "X-LocalMCP-Client": "mobile-app" },
+        body: JSON.stringify({ key: parsed.secretKey }),
+      });
+      const loginData = await loginRes.json().catch(() => ({}));
+      if (!loginRes.ok || !loginData?.ok) {
+        throw new Error(loginData?.error || `HTTP ${loginRes.status}`);
+      }
+      token = String(loginData.token || loginRes.headers.get("x-localmcp-renewed-token") || "");
+      if (loginData.deviceId) deviceId = String(loginData.deviceId);
+      if (loginData.serverName) alias = String(loginData.serverName);
+    } else if (parsed.token) {
+      const checkRes = await fetch(`${chosenOrigin}/api/ui/session-check`, {
+        method: "GET",
+        credentials: "omit",
+        headers: { Authorization: `Bearer ${parsed.token}`, "X-LocalMCP-Client": "mobile-app" },
+      });
+      const checkData = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok || !checkData?.authenticated) {
+        state.connectEndpointDraft = chosenOrigin;
+        state.connectManualOpen = true;
+        state.connectError = rCopy.connectNeedKeyHint || "Enter access key to continue";
+        if (state.mobileTab !== "connect") state.mobileTab = "connect";
+        render({ skipHistorySync: true });
+        setTimeout(() => document.getElementById("connect-key-input")?.focus?.(), 40);
+        return false;
+      }
+      token = String(checkRes.headers.get("x-localmcp-renewed-token") || parsed.token);
+      if (checkData.deviceId) deviceId = String(checkData.deviceId);
+      if (checkData.serverName) alias = String(checkData.serverName);
+    } else {
+      const checkRes = await fetch(`${chosenOrigin}/api/ui/session-check`, {
+        method: "GET",
+        credentials: "omit",
+        headers: { "X-LocalMCP-Client": "mobile-app" },
+      });
+      const checkData = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok) throw new Error(`HTTP ${checkRes.status}`);
+      if (checkData.deviceId) deviceId = String(checkData.deviceId);
+      if (checkData.serverName) alias = String(checkData.serverName);
+      if (!checkData.authenticated) {
+        state.connectEndpointDraft = chosenOrigin;
+        state.connectManualOpen = true;
+        state.connectError = rCopy.connectNeedKeyHint || "Enter access key to continue";
+        if (state.mobileTab !== "connect") state.mobileTab = "connect";
+        render({ skipHistorySync: true });
+        setTimeout(() => document.getElementById("connect-key-input")?.focus?.(), 40);
+        return false;
+      }
+    }
+
+    const resolvedDeviceId = deviceId || `dev_${chosenOrigin.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 32)}`;
+    const resolvedAlias = alias || new URL(chosenOrigin).host;
+    const record = {
+      deviceId: resolvedDeviceId,
+      alias: resolvedAlias,
+      origin: chosenOrigin,
+      publicUrl: parsed.publicUrl || (chosenOrigin.startsWith("https://") ? chosenOrigin : ""),
+      lanCandidates: parsed.lanCandidates || [],
+      token,
+      peerToken: "",
+      lastActiveAt: Date.now(),
+    };
+    saveAndConnectMobileDevice(record);
+    mobileActiveOriginOverride = { deviceId: resolvedDeviceId, origin: chosenOrigin };
+    bootedMobileOrigin = chosenOrigin;
+    state.connectEndpointDraft = "";
+    state.connectKeyDraft = "";
+    state.connectError = "";
+    state.connectManualOpen = false;
+    state.mobileTab = "messages";
+    state.meSubView = "";
+    syncConnectLanDiscoveryLifecycle();
+    await resetWorkbenchForNativeOriginSwitch(resolvedDeviceId, { hasPendingRoute: Boolean(parsed.sessionId) });
+    if (parsed.sessionId) {
+      await openRemoteChatByUrlOrTarget({
+        origin: chosenOrigin,
+        deviceId: resolvedDeviceId,
+        engine: parsed.engine || "",
+        sessionId: parsed.sessionId,
+      });
+    }
+    pushToast((rCopy.connectPairSuccess || "Connected to {name}").replace("{name}", resolvedAlias));
+    return true;
+  } catch (err) {
+    const msg = String(err?.message || err || "Failed");
+    state.connectError = msg;
+    state.connectManualOpen = true;
+    pushToast(msg, true);
+    patchSessionListOnly({ force: true });
+    return false;
+  } finally {
+    state.connectBusy = false;
+    if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+  }
+}
+
+function handleInAppQrOrDeepLink(rawInput) {
+  const clean = String(rawInput || "").trim();
+  if (!clean) return;
+  if (!isEmbeddedAndroidShell()) {
+    if (protocolInterceptor?.promptJoin) {
+      protocolInterceptor.promptJoin(clean, { trigger: "deeplink" });
+    }
+    return;
+  }
+  const rCopy = roomCopy();
+  const parsed = parseMobileConnectInput(clean, "", rCopy);
+  if (!parsed || parsed.error) {
+    state.connectEndpointDraft = clean;
+    state.connectManualOpen = true;
+    state.connectError = parsed?.error || rCopy.connectInvalidInput || "Enter a valid pairing code or URL";
+    state.mobileTab = "connect";
+    render({ skipHistorySync: true });
+    syncConnectLanDiscoveryLifecycle();
+    return;
+  }
+  state.connectEndpointDraft = clean;
+  if (parsed.secretKey) state.connectKeyDraft = parsed.secretKey;
+  if (parsed.secretKey || parsed.token) {
+    void performInAppMobileConnect(clean, parsed.secretKey || "");
+    return;
+  }
+  const saved = listSavedMobileDevices().find(
+    (d) => (parsed.deviceId && d.deviceId === parsed.deviceId) || d.origin === parsed.origin || d.publicUrl === parsed.origin
+  );
+  if (saved && (saved.token || saved.peerToken)) {
+    void switchSavedMobileDeviceInApp(saved.deviceId).then((ok) => {
+      if (ok && parsed.sessionId) {
+        void openRemoteChatByUrlOrTarget({
+          origin: saved.origin,
+          deviceId: saved.deviceId,
+          engine: parsed.engine || "",
+          sessionId: parsed.sessionId,
+        });
+      }
+    });
+    return;
+  }
+  state.connectManualOpen = true;
+  state.connectError = rCopy.connectNeedKeyHint || "Enter access key to continue";
+  state.mobileTab = "connect";
+  render({ skipHistorySync: true });
+  syncConnectLanDiscoveryLifecycle();
+  setTimeout(() => document.getElementById("connect-key-input")?.focus?.(), 60);
+}
+
 if (typeof window !== "undefined") {
   window.__lmcpHandleNativeBack = () => {
     if (hasAnyOpenMenu() && closeAllTransientMenus({ patch: true })) {
@@ -5862,9 +6111,45 @@ if (typeof window !== "undefined") {
       triggerMobileHapticTick();
       return true;
     }
+    if (state.mobileTab === "me" && state.meSubView) {
+      state.meSubView = "";
+      patchSessionListOnly({ force: true });
+      triggerMobileHapticTick();
+      return true;
+    }
+    if (isPhoneViewport() && state.mobileTab !== "messages") {
+      state.mobileTab = "messages";
+      state.meSubView = "";
+      syncConnectLanDiscoveryLifecycle();
+      render({ skipHistorySync: true });
+      triggerMobileHapticTick();
+      return true;
+    }
     return false;
   };
-  window.__lmcpOpenConnectScreen = (reason = "") => openMobileConnectScreen(reason);
+  window.__lmcpOnQrScanned = (raw) => handleInAppQrOrDeepLink(raw);
+  window.__lmcpOnDeepLink = (raw) => handleInAppQrOrDeepLink(raw);
+  window.__lmcpOnLanPeersUpdated = (jsonText) => {
+    try {
+      const parsed = JSON.parse(String(jsonText || "[]"));
+      if (Array.isArray(parsed)) {
+        state.connectLanPeers = parsed;
+        if (state.mobileTab === "connect") {
+          patchConnectLanListOnly();
+        }
+      }
+    } catch {}
+  };
+  window.__lmcpOpenConnectScreen = (reason = "") => {
+    if (reason === "auth_expired") {
+      return openMobileConnectScreen(reason);
+    }
+    state.mobileTab = "connect";
+    state.meSubView = "";
+    render({ skipHistorySync: true });
+    syncConnectLanDiscoveryLifecycle();
+    return true;
+  };
   window.__lmcpExportBlobToNative = (blobUrl, fileName, mimeType) =>
     exportBlobUrlToNative(blobUrl, fileName, mimeType);
   window.__lmcpOpenSessionById = async (sid) => {
@@ -10717,6 +11002,7 @@ function bindVisibilitySyncEngine() {
   if (document.documentElement.dataset.visBound === "1") return;
   document.documentElement.dataset.visBound = "1";
   document.addEventListener("visibilitychange", () => {
+    syncConnectLanDiscoveryLifecycle();
     if (document.hidden) {
       captureAndPersistActiveTimelineAnchor();
       persistActiveRightWorkspaceState();
@@ -12154,13 +12440,23 @@ function hasAnyUpdateAvailable() {
   return Boolean(isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable());
 }
 
+function resolveConnectTabDotTone() {
+  if (state.activeDeviceError || state.netStats.online === false) return "err";
+  const view = resolveNetworkTelemetryView();
+  if (view.alertActive) return "warn";
+  return "";
+}
+
 function patchMobileBottomNavOnly() {
+  const connectDotTone = resolveConnectTabDotTone();
+  const themeMeta = getThemeMeta(state.theme);
   const nav = document.getElementById("mobile-bottom-nav");
   if (nav) {
     const html = renderMobileBottomNavMarkup({
       activeTab: state.mobileTab,
       pendingQuestionCount: state.pendingQuestionCount,
       hasUpdateAvailable: hasAnyUpdateAvailable(),
+      connectDotTone,
       copy: roomCopy(),
       icons: ICONS,
     });
@@ -12176,6 +12472,9 @@ function patchMobileBottomNavOnly() {
       activeTab: state.mobileTab,
       pendingQuestionCount: state.pendingQuestionCount,
       hasUpdateAvailable: hasAnyUpdateAvailable(),
+      connectDotTone,
+      themeMode: state.theme || "auto",
+      themeLabel: themeMeta?.label || "",
       copy: roomCopy(),
       icons: ICONS,
     });
@@ -13787,6 +14086,37 @@ function renderSessionListSkeletonMarkup(count = 6) {
 
 function renderSessionListMarkup() {
   if (state.mobileTab !== "messages") {
+    if (state.mobileTab === "connect") {
+      const netView = resolveNetworkTelemetryView();
+      const isAndroid = isEmbeddedAndroidShell();
+      const activeMobile = isAndroid ? readActiveMobileDevice() : null;
+      return renderMobileConnectTabMarkup({
+        serverName: state.serverName || activeMobile?.alias || "LocalMCP",
+        deviceId: state.deviceId || activeMobile?.deviceId || "",
+        activeOrigin: isAndroid ? getMobileApiBaseUrl() || activeMobile?.origin || "" : resolveApiOrigin(),
+        netTelemetryText: netView?.badgeText
+          ? `${netView.protoLabel || ""} · ${netView.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "")
+          : "",
+        netTone: netView?.tone || "muted",
+        isAndroid,
+        isAndroidExternalBrowser: isAndroidExternalBrowser(),
+        openInAppUrl: isAndroidExternalBrowser() ? buildOpenInAppLaunchUrl(window.location.href) : "",
+        preferNativeApp: preferNativeAppState,
+        savedDevices: isAndroid ? listSavedMobileDevices() : [],
+        peerDevices: state.peersDevices || [],
+        activeDeviceId: isAndroid ? activeMobile?.deviceId || state.activeDeviceId || state.deviceId || "" : state.activeDeviceId || state.deviceId || "",
+        lanPeers: state.connectLanPeers || [],
+        manualOpen: Boolean(state.connectManualOpen),
+        endpointDraft: state.connectEndpointDraft || "",
+        keyDraft: state.connectKeyDraft || "",
+        connectBusy: Boolean(state.connectBusy),
+        connectError: state.connectError || "",
+        nodeCaps: isAndroid ? readAndroidNodeCapabilities() : null,
+        copy: roomCopy(),
+        wbCopy: wbCopy(),
+        icons: ICONS,
+      });
+    }
     if (state.mobileTab === "contacts") {
       return renderMobileContactsTabMarkup({
         devices: state.peersDevices || [],
@@ -21632,6 +21962,12 @@ function render({ skipHistorySync = false } = {}) {
           <aside class="skel-boot-side">${renderSessionListSkeletonMarkup(6)}</aside>
           <main style="padding:20px;">${renderTimelineSkeletonMarkup()}</main>
         </div>
+        <div class="skel-boot-bottom-nav" aria-hidden="true">
+          <span class="lmcp-skel" style="width:42px;height:28px;"></span>
+          <span class="lmcp-skel" style="width:42px;height:28px;"></span>
+          <span class="lmcp-skel" style="width:42px;height:28px;"></span>
+          <span class="lmcp-skel" style="width:42px;height:28px;"></span>
+        </div>
       </div>
     `;
     return;
@@ -21753,6 +22089,9 @@ function render({ skipHistorySync = false } = {}) {
               activeTab: state.mobileTab,
               pendingQuestionCount: state.pendingQuestionCount,
               hasUpdateAvailable: hasAnyUpdateAvailable(),
+              connectDotTone: resolveConnectTabDotTone(),
+              themeMode: state.theme || "auto",
+              themeLabel: getThemeMeta(state.theme)?.label || "",
               copy: roomCopy(),
               icons: ICONS,
             })}
@@ -21884,6 +22223,7 @@ function render({ skipHistorySync = false } = {}) {
         activeTab: state.mobileTab,
         pendingQuestionCount: state.pendingQuestionCount,
         hasUpdateAvailable: hasAnyUpdateAvailable(),
+        connectDotTone: resolveConnectTabDotTone(),
         copy: roomCopy(),
         icons: ICONS,
       })}
@@ -22412,14 +22752,19 @@ document.addEventListener("click", async (e) => {
 
   if (action === "mobile-switch-tab") {
     const rawTab = String(actionEl.dataset.mobileTab || "messages");
-    if (!["messages", "contacts", "automation", "me"].includes(rawTab)) return;
+    if (!["connect", "messages", "contacts", "automation", "me"].includes(rawTab)) return;
     const nextTab = rawTab === "automation" ? "me" : rawTab;
+    const changed = state.mobileTab !== nextTab || (rawTab === "automation" && state.meSubView !== "automation");
     state.mobileTab = nextTab;
     state.meSubView = rawTab === "automation" ? "automation" : "";
     state.mobileQuickAddOpen = false;
+    if (isPhoneViewport() && changed) {
+      triggerMobileHapticTick();
+    }
     if (isPhoneViewport() && state.mobileDetailOpen) {
       enterBackToListState({ useRender: false });
     }
+    syncConnectLanDiscoveryLifecycle();
     render();
     if (rawTab === "automation") {
       void refreshPendingQuestions({ silent: true });
@@ -22430,6 +22775,8 @@ document.addEventListener("click", async (e) => {
         state.globalPolicy = pRes.data.policy;
         patchSessionListOnly({ force: true });
       }
+    } else if (nextTab === "connect") {
+      void refreshWebPeers({ silent: true, renderAfter: true });
     }
     return;
   }
@@ -22521,13 +22868,62 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "me-open-connect") {
-    const bridge = getMobileBridge();
-    if (bridge && typeof bridge.openConnectScreen === "function") {
-      bridge.openConnectScreen("");
-    } else {
+    if (IS_DESKTOP_EMBED_SHELL) {
       state.showPeersModal = true;
       render();
+      return;
     }
+    state.mobileTab = "connect";
+    state.meSubView = "";
+    state.mobileQuickAddOpen = false;
+    syncConnectLanDiscoveryLifecycle();
+    render();
+    void refreshWebPeers({ silent: true, renderAfter: true });
+    return;
+  }
+
+  if (action === "connect-start-qr") {
+    state.mobileQuickAddOpen = false;
+    if (!startMobileQrScan()) {
+      state.mobileTab = "connect";
+      state.connectManualOpen = true;
+      render();
+    }
+    return;
+  }
+
+  if (action === "connect-switch-saved-device") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (devId) {
+      void switchSavedMobileDeviceInApp(devId);
+    }
+    return;
+  }
+
+  if (action === "connect-remove-saved-device") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (devId && removeSavedMobileDevice(devId)) {
+      const rCopy = roomCopy();
+      pushToast((rCopy.connectDeviceRemoved || "Removed {name}").replace("{name}", devId));
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+
+  if (action === "connect-lan-peer") {
+    const origin = String(actionEl.dataset.origin || "").trim();
+    if (!origin) return;
+    state.connectEndpointDraft = origin;
+    state.connectError = "";
+    void performInAppMobileConnect(origin, state.connectKeyDraft || "");
+    return;
+  }
+
+  if (action === "connect-open-network") {
+    state.mobileTab = "me";
+    state.meSubView = "network";
+    syncConnectLanDiscoveryLifecycle();
+    render();
     return;
   }
 
@@ -22970,7 +23366,10 @@ document.addEventListener("click", async (e) => {
 
   if (action === "open-mobile-connect") {
     closeAllTransientMenus({ patch: true });
-    openMobileConnectScreen("switch");
+    state.mobileTab = "connect";
+    state.meSubView = "";
+    syncConnectLanDiscoveryLifecycle();
+    render();
     return;
   }
 
@@ -26907,6 +27306,18 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 }
 
 document.addEventListener("submit", async (e) => {
+  if (e.target.id === "connect-manual-form") {
+    e.preventDefault();
+    const epEl = document.getElementById("connect-endpoint-input");
+    const keyEl = document.getElementById("connect-key-input");
+    const epVal = epEl instanceof HTMLInputElement ? epEl.value : state.connectEndpointDraft || "";
+    const keyVal = keyEl instanceof HTMLInputElement ? keyEl.value : state.connectKeyDraft || "";
+    state.connectEndpointDraft = epVal;
+    state.connectKeyDraft = keyVal;
+    await performInAppMobileConnect(epVal, keyVal);
+    return;
+  }
+
   if (e.target.id === "web-peer-join-form") {
     e.preventDefault();
     await submitWebPeerJoin();
@@ -28334,6 +28745,10 @@ document.addEventListener("input", (e) => {
     state.peersJoinInput = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "web-peer-alias-input") {
     state.peersEditingAlias = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "connect-endpoint-input") {
+    state.connectEndpointDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "connect-key-input") {
+    state.connectKeyDraft = el.value;
   }
 });
 
@@ -28473,4 +28888,19 @@ function bindInstantTooltips() {
 }
 
 bindInstantTooltips();
+if (
+  typeof window !== "undefined" &&
+  "serviceWorker" in navigator &&
+  !IS_DESKTOP_EMBED_SHELL &&
+  !isEmbeddedAndroidShell() &&
+  window.location.protocol === "https:"
+) {
+  window.addEventListener(
+    "load",
+    () => {
+      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+    },
+    { once: true }
+  );
+}
 void bootstrap();

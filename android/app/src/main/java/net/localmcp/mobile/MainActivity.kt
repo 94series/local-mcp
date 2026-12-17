@@ -929,7 +929,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         pendingDeepLink = rawUri
         if (!navigateNow) return
         runOnUiThread {
-            if ((webView.url ?: "").contains("connect.html")) {
+            val currentUrl = webView.url ?: ""
+            if (currentUrl.contains("connect.html") || currentUrl.contains("/remote/chat")) {
                 val uriToSend = pendingDeepLink
                 pendingDeepLink = ""
                 dispatchJsCall("window.__lmcpOnDeepLink", uriToSend)

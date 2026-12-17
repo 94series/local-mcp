@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import http from "node:http";
@@ -13,6 +14,7 @@ import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { createUiRouter } from "../../src/ui/api.js";
+import { parseMobileConnectInput } from "../../src/ui/public/mobile-connect-helpers.js";
 import { syncAndroidAssets } from "../sync-android-assets.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -245,6 +247,7 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
   assert.match(mainKt, /requestDisallowInterceptTouchEvent/);
   assert.match(mainKt, /const val JS_BRIDGE_NAME = "mcpMobile"/);
   assert.match(mainKt, /EndpointPolicy\.isAllowedNetworkUrl/);
+  assert.match(mainKt, /currentUrl\.contains\("\/remote\/chat"\)/);
 
   const deepLinkKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/DeepLinkRouter.kt");
   assert.match(deepLinkKt, /object DeepLinkRouter/);
@@ -443,4 +446,230 @@ test("Server supports Android appassets.androidplatform.net CORS, 30-day sliding
     body: JSON.stringify({ key: secret }),
   });
   assert.equal(evilRes.status, 403);
+
+  // 7. Lightweight PWA Service Worker route served with Service-Worker-Allowed header
+  const swRes = await fetch(`${origin}/sw.js`);
+  assert.equal(swRes.status, 200);
+  assert.equal(swRes.headers.get("service-worker-allowed"), "/");
+  assert.match(swRes.headers.get("content-type") || "", /javascript/i);
+  const swText = await swRes.text();
+  assert.match(swText, /lmcp-ui-shell-v1/);
+});
+
+test("parseMobileConnectInput parses localmcp://, HTTPS chat URLs, private LAN HTTP, and blocks public HTTP", () => {
+  const httpsRes = parseMobileConnectInput("https://pc.example.com/remote/chat/dev1/codex/session/s-1#k=sec-123");
+  assert.equal(httpsRes.error, undefined);
+  assert.equal(httpsRes.origin, "https://pc.example.com");
+  assert.equal(httpsRes.deviceId, "dev1");
+  assert.equal(httpsRes.engine, "codex");
+  assert.equal(httpsRes.sessionId, "s-1");
+  assert.equal(httpsRes.secretKey, "sec-123");
+
+  const lanRes = parseMobileConnectInput("http://192.168.1.42:3456?key=lan-key");
+  assert.equal(lanRes.error, undefined);
+  assert.equal(lanRes.origin, "http://192.168.1.42:3456");
+  assert.equal(lanRes.secretKey, "lan-key");
+
+  const blockedPublic = parseMobileConnectInput("http://public.example.com:3456");
+  assert.ok(blockedPublic.error);
+
+  const deepLink = parseMobileConnectInput(
+    "localmcp://open?url=" + encodeURIComponent("https://box.localmcp.net/remote/chat/dev2/claude/session/s-9") + "&token=tok-9"
+  );
+  assert.equal(deepLink.error, undefined);
+  assert.equal(deepLink.origin, "https://box.localmcp.net");
+  assert.equal(deepLink.deviceId, "dev2");
+  assert.equal(deepLink.engine, "claude");
+  assert.equal(deepLink.sessionId, "s-9");
+  assert.equal(deepLink.token, "tok-9");
+});
+
+test("Android embedded SPA 4-tab alignment: in-SPA connect/QR/LAN/node capabilities and 6-level native back stack without reload", async (t) => {
+  const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
+  let pyBin = "";
+  for (const bin of candidates) {
+    const probe = spawnSync(
+      bin,
+      bin === "py" ? ["-3", "-c", "import playwright; print('ok')"] : ["-c", "import playwright; print('ok')"],
+      { encoding: "utf8", windowsHide: true, timeout: 15000 }
+    );
+    if (probe.status === 0 && String(probe.stdout || "").includes("ok")) {
+      pyBin = bin;
+      break;
+    }
+  }
+  if (!pyBin) {
+    t.skip("Python playwright package is unavailable in this environment");
+    return;
+  }
+
+  const { origin, secret } = await startAndroidTestUiServer(t);
+  const pyScript = `
+import json, sys
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
+
+origin = sys.argv[1]
+secret = sys.argv[2]
+
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    ctx = browser.new_context(viewport={"width": 375, "height": 812}, locale="zh-CN")
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+    login_res = page.request.post(
+        origin + "/api/ui/login",
+        data=json.dumps({"key": secret}),
+        headers={"content-type": "application/json", "origin": "https://appassets.androidplatform.net"},
+    )
+    assert login_res.status == 200
+    tok = login_res.json()["token"]
+
+    def serve_embedded(route):
+        parsed = urlparse(route.request.url)
+        req_path = parsed.path or "/"
+        suffix = req_path + (("?" + parsed.query) if parsed.query else "")
+        headers = dict(route.request.headers)
+        headers["origin"] = "https://appassets.androidplatform.net"
+        if not headers.get("authorization") and (req_path.startswith("/remote/chat") or req_path.startswith("/api/")):
+            headers["authorization"] = "Bearer " + tok
+        resp = route.fetch(url=origin + suffix, headers=headers)
+        route.fulfill(response=resp)
+
+    ctx.route("https://appassets.androidplatform.net/**", serve_embedded)
+
+    page.add_init_script(f"""
+      window.__bridgeCalls = [];
+      window.__savedDevices = [
+        {{ deviceId: "dev-android-host-1", alias: "Main-PC", origin: "https://appassets.androidplatform.net", publicUrl: "https://appassets.androidplatform.net", lanCandidates: [], token: {json.dumps(tok)}, lastActiveAt: Date.now() }},
+        {{ deviceId: "dev-studio-2", alias: "Studio-Mac", origin: "https://appassets.androidplatform.net", publicUrl: "https://appassets.androidplatform.net", lanCandidates: [], token: {json.dumps(tok)}, lastActiveAt: Date.now() - 1000 }}
+      ];
+      window.__activeId = "dev-android-host-1";
+      window.mcpMobile = {{
+        getPlatform: () => "android",
+        getAppVersion: () => "0.3.0-preview.100",
+        getAppVersionCode: () => 30100,
+        getApiBaseUrl: () => "https://appassets.androidplatform.net",
+        getAuthToken: () => {json.dumps(tok)},
+        listDevicesJson: () => JSON.stringify(window.__savedDevices),
+        getActiveDeviceJson: () => JSON.stringify(window.__savedDevices.find(d => d.deviceId === window.__activeId) || window.__savedDevices[0]),
+        saveAndConnectDevice: (raw) => {{
+          const rec = JSON.parse(raw);
+          window.__bridgeCalls.push(["saveAndConnectDevice", rec.deviceId]);
+          window.__savedDevices = [rec, ...window.__savedDevices.filter(d => d.deviceId !== rec.deviceId)];
+          window.__activeId = rec.deviceId;
+          return true;
+        }},
+        selectDevice: (id, orig) => {{
+          window.__bridgeCalls.push(["selectDevice", id, orig]);
+          window.__activeId = id;
+          return true;
+        }},
+        removeDevice: (id) => {{
+          window.__bridgeCalls.push(["removeDevice", id]);
+          window.__savedDevices = window.__savedDevices.filter(d => d.deviceId !== id);
+          return true;
+        }},
+        startQrScan: () => {{ window.__bridgeCalls.push(["startQrScan"]); }},
+        startLanDiscovery: () => {{ window.__bridgeCalls.push(["startLanDiscovery"]); }},
+        stopLanDiscovery: () => {{ window.__bridgeCalls.push(["stopLanDiscovery"]); }},
+        getLanPeersJson: () => "[]",
+        openConnectScreen: (r) => {{ window.__bridgeCalls.push(["openConnectScreen", r]); }},
+        syncTheme: () => {{}},
+        hapticTick: () => {{ window.__bridgeCalls.push(["hapticTick"]); }},
+        notify: () => {{}},
+        consumePendingDeepLink: () => "",
+        consumePendingRouteJson: () => "",
+        peekPendingRouteJson: () => "",
+        setPendingRouteJson: () => {{}},
+        getSafeInsetsJson: () => '{{"top":0,"bottom":0,"left":0,"right":0,"imeBottom":0}}'
+      }};
+    """)
+
+    page.goto("https://appassets.androidplatform.net/remote/chat", wait_until="domcontentloaded")
+    page.wait_for_selector("#mobile-bottom-nav", timeout=15000)
+    page.evaluate("() => { window.__spaAliveToken = 'intact'; }")
+
+    # 1. Verify 4 aligned tabs: connect / messages / contacts / me(Settings)
+    tabs = page.evaluate("() => Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.dataset.mobileTab)")
+    assert tabs == ["connect", "messages", "contacts", "me"], f"Unexpected mobile bottom tabs: {tabs}"
+
+    # 2. Tap Connect tab -> auto-starts LAN discovery, renders saved devices & Android Node capability card
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.wait_for_selector('[data-tab-panel="connect"] .connect-node-card', timeout=4000)
+    assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1
+    assert ["startLanDiscovery"] in page.evaluate("() => window.__bridgeCalls")
+
+    # Live LAN peer injection updates in-place without full reload
+    page.evaluate("""() => {
+      window.__lmcpOnLanPeersUpdated(JSON.stringify([
+        { deviceId: "lan-pc-9", serverName: "Office-Rig", origin: "http://192.168.1.99:3456" }
+      ]));
+    }""")
+    page.wait_for_selector('#connect-lan-list [data-action="connect-lan-peer"]', timeout=3000)
+    assert "Office-Rig" in page.locator("#connect-lan-list").inner_text()
+
+    # Tap Scan QR -> invokes native startQrScan WITHOUT calling openConnectScreen
+    page.click('[data-action="connect-start-qr"]')
+    calls_after_qr = page.evaluate("() => window.__bridgeCalls")
+    assert ["startQrScan"] in calls_after_qr
+    assert not any(c[0] == "openConnectScreen" for c in calls_after_qr)
+
+    # Simulate QR result returning valid URL+key -> pairs & switches IN-PLACE with ZERO page reload!
+    page.evaluate("""(sec) => {
+      window.__lmcpOnQrScanned("https://appassets.androidplatform.net/remote/chat#k=" + encodeURIComponent(sec));
+    }""", secret)
+    page.wait_for_function("() => window.__bridgeCalls.some(c => c[0] === 'saveAndConnectDevice')", timeout=8000)
+    assert page.evaluate("() => window.__spaAliveToken") == "intact", "In-SPA QR connect must NOT reload WebView"
+    assert ["stopLanDiscovery"] in page.evaluate("() => window.__bridgeCalls")
+
+    # 3. Settings 3 groups + Devices row switches to Connect tab IN-PLACE (no openConnectScreen!)
+    page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector('[data-tab-panel="me"] .me-group-kicker', timeout=4000)
+    kickers = page.evaluate("""() => Array.from(document.querySelectorAll('[data-tab-panel="me"] .me-group-kicker')).length""")
+    assert kickers == 3, f"Expected 3 settings groups, got {kickers}"
+    page.click('[data-tab-panel="me"] [data-action="me-open-connect"]')
+    page.wait_for_selector('[data-tab-panel="connect"]', timeout=3000)
+    assert not any(c[0] == "openConnectScreen" for c in page.evaluate("() => window.__bridgeCalls"))
+
+    # 4. 6-level Android hardware Back stack: me/network -> me root -> messages -> false
+    page.click('[data-action="connect-open-network"]')
+    page.wait_for_selector('[data-tab-panel="me"][data-me-subview="network"] .tg-settings-crumb-parent', timeout=3000)
+    assert page.evaluate("() => window.__lmcpHandleNativeBack()") is True
+    page.wait_for_selector('[data-tab-panel="me"]:not([data-me-subview])', timeout=3000)
+    assert page.evaluate("() => window.__lmcpHandleNativeBack()") is True
+    assert page.evaluate("() => document.getElementById('cockpit-shell')?.dataset.mobileTab") == "messages"
+    assert page.evaluate("() => window.__lmcpHandleNativeBack()") is False
+
+    assert len(errors) == 0, f"Console page errors: {errors}"
+    browser.close()
+`;
+  const args = pyBin === "py" ? ["-3", "-c", pyScript, origin, secret] : ["-c", pyScript, origin, secret];
+  const res = await new Promise((resolve) => {
+    const child = spawn(pyBin, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const out = [];
+    const err = [];
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      try { child.kill(); } catch {}
+    }, 60000);
+    child.stdout?.on("data", (d) => out.push(d));
+    child.stderr?.on("data", (d) => err.push(d));
+    child.once("error", (e) => {
+      clearTimeout(timer);
+      resolve({ status: 1, stdout: "", stderr: String(e?.message || e) });
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({
+        status: killed ? 124 : Number(code ?? 1),
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      });
+    });
+  });
+  assert.equal(res.status, 0, `Android 4-tab E2E failed:\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`);
 });

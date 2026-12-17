@@ -513,6 +513,10 @@ with sync_playwright() as p:
     assert mob_list_state["drawerHidden"], f"375x812 filter drawer should be collapsed by default: {mob_list_state}"
     assert mob_list_state["visibleRttPills"] == 0, f"375x812 topbar must show zero permanent RTT/weak-net pills when online: {mob_list_state}"
     assert not page.locator('.topbar-actions [data-action="toggle-topbar-menu"]').is_visible(), "375x812 topbar must hide redundant ... menu (consolidated into Me tab)"
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.wait_for_selector('[data-tab-panel="connect"]', timeout=3000)
+    assert not page.locator('.mobile-quick-add-wrap').is_visible(), "375x812 Connect tab must hide quick-add + button in topbar"
+    inspect_common(page, "connect-tab-375x812")
     page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
     page.wait_for_selector('[data-tab-panel="me"]', timeout=3000)
     assert not page.locator('.mobile-quick-add-wrap').is_visible(), "375x812 Me tab must hide quick-add + button in topbar"
@@ -826,13 +830,14 @@ with sync_playwright() as p:
         for idx in range(len(right_0["tabs"])):
             assert_box_same(right_0["tabs"][idx], right_cur["tabs"][idx], f"web-right-tab-{idx}-on-{tab}")
 
-    # 2b. Desktop 3-tab Left Rail zero shift
+    # 2b. Desktop 4-tab Left Rail zero shift
     rail_0 = page.evaluate("""() => ({
         rail: document.getElementById('desktop-left-rail').getBoundingClientRect(),
         detail: document.getElementById('detail-pane-region').getBoundingClientRect(),
         tabs: Array.from(document.querySelectorAll('#desktop-left-rail .desktop-rail-tab')).map(b => b.getBoundingClientRect()),
     })""")
-    for mtab in ("contacts", "me", "messages"):
+    assert len(rail_0["tabs"]) == 4, f"Expected 4 desktop left rail tabs, got {len(rail_0['tabs'])}"
+    for mtab in ("connect", "contacts", "me", "messages"):
         page.click(f'#desktop-left-rail .desktop-rail-tab[data-mobile-tab="{mtab}"]')
         page.wait_for_timeout(60)
         rail_cur = page.evaluate("""() => ({
@@ -980,7 +985,8 @@ with sync_playwright() as p:
         tabs: Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.getBoundingClientRect()),
         shell: document.getElementById('cockpit-shell').getBoundingClientRect(),
     })""")
-    for mtab in ("contacts", "me", "messages"):
+    assert len(mob_0["tabs"]) == 4, f"Expected 4 mobile bottom tabs, got {len(mob_0['tabs'])}"
+    for mtab in ("connect", "contacts", "me", "messages"):
         page.click(f'#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="{mtab}"]')
         page.wait_for_timeout(60)
         overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")

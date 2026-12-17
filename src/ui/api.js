@@ -2265,6 +2265,13 @@ export function createUiRouter({
         staticAssets.serveVersionManifest(req, res, { securityHeaders: SECURITY_HEADERS });
         return true;
       }
+      if (pathname === "/sw.js") {
+        staticAssets.serveAsset(req, res, url, "sw.js", {
+          securityHeaders: SECURITY_HEADERS,
+          extraHeaders: { "Service-Worker-Allowed": "/" },
+        });
+        return true;
+      }
       const mappedRelFile = STATIC_ROUTE_FILES.get(pathname) || staticAssets.resolveRoute?.(pathname);
       if (mappedRelFile) {
         staticAssets.serveAsset(req, res, url, mappedRelFile, { securityHeaders: SECURITY_HEADERS });

@@ -1357,7 +1357,7 @@ with sync_playwright() as p:
     page.click('[data-action="room-return-from-drilldown"]')
     page.wait_for_selector('.room-header-trigger', timeout=8000)
 
-    # Desktop 1440x900 & 2560x1080 Left Vertical 3-Tab Navigation Rail verification (with 3-column live layout + Me drill-downs)
+    # Desktop 1440x900 & 2560x1080 Left Vertical 4-Tab Navigation Rail verification (with 3-column live layout + Connect + Settings drill-downs)
     for vw, vh in ((1440, 900), (2560, 1080)):
         page.set_viewport_size({"width": vw, "height": vh})
         page.wait_for_timeout(120)
@@ -1367,13 +1367,17 @@ with sync_playwright() as p:
             return {
                 railVisible: Boolean(rail && getComputedStyle(rail).display !== 'none' && rail.getBoundingClientRect().width >= 48),
                 railTabs: rail ? rail.querySelectorAll('.desktop-rail-tab').length : 0,
+                hasThemeBtn: Boolean(rail && rail.querySelector('.desktop-rail-theme-btn')),
                 bottomHidden: Boolean(bot && getComputedStyle(bot).display === 'none'),
                 detailVisible: Boolean(document.getElementById('detail-pane-region')?.getBoundingClientRect().width > 300),
             };
         }""")
-        assert rail_diag["railVisible"] and rail_diag["railTabs"] == 3 and rail_diag["bottomHidden"] and rail_diag["detailVisible"], (
-            f"Desktop {vw}x{vh} left 3-tab rail + 3-column check failed: {rail_diag}"
+        assert rail_diag["railVisible"] and rail_diag["railTabs"] == 4 and rail_diag["hasThemeBtn"] and rail_diag["bottomHidden"] and rail_diag["detailVisible"], (
+            f"Desktop {vw}x{vh} left 4-tab rail + 3-column check failed: {rail_diag}"
         )
+        page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="connect"]')
+        page.wait_for_selector('[data-tab-panel="connect"]', timeout=4000)
+        inspect_floor(page, f"desktop-rail-connect-{vw}x{vh}")
         page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="contacts"]')
         page.wait_for_selector('[data-tab-panel="contacts"]', timeout=4000)
         inspect_floor(page, f"desktop-rail-contacts-{vw}x{vh}")
@@ -1418,8 +1422,8 @@ with sync_playwright() as p:
         quickAddVisible: getComputedStyle(document.querySelector('.mobile-quick-add-wrap')).display !== 'none',
         pathBefore: window.location.pathname,
     })""")
-    assert mobile_diag["bottomNavVisible"] and mobile_diag["desktopRailHidden"] and mobile_diag["tabCount"] == 3, (
-        f"Expected 3-tab bottom nav (and hidden desktop rail) on 375px: {mobile_diag}"
+    assert mobile_diag["bottomNavVisible"] and mobile_diag["desktopRailHidden"] and mobile_diag["tabCount"] == 4, (
+        f"Expected 4-tab bottom nav (and hidden desktop rail) on 375px: {mobile_diag}"
     )
     assert mobile_diag["kickerHidden"] and mobile_diag["scopeHidden"] and mobile_diag["quickAddVisible"], (
         f"Expected slim 2-row header on 375px: {mobile_diag}"
@@ -1431,7 +1435,11 @@ with sync_playwright() as p:
     assert "/remote/chat" in page.url, f"brand-home-link must stay on /remote/chat, navigated to {page.url}"
     assert page.locator('#cockpit-shell').is_visible(), "cockpit-shell must remain visible (no black screen)"
 
-    # Switch across all 3 mobile tabs (contacts -> me -> automation drill-down & answer ask_user -> policy drill-down -> messages)
+    # Switch across all 4 mobile tabs (connect -> contacts -> me -> automation drill-down & answer ask_user -> policy drill-down -> messages)
+    page.click('.mobile-bottom-tab[data-mobile-tab="connect"]')
+    page.wait_for_selector('[data-tab-panel="connect"]', timeout=4000)
+    inspect_floor(page, "mobile-tab-connect-375")
+
     page.click('.mobile-bottom-tab[data-mobile-tab="contacts"]')
     page.wait_for_selector('[data-tab-panel="contacts"]', timeout=4000)
     inspect_floor(page, "mobile-tab-contacts-375")
