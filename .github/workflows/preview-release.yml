@@ -803,6 +803,7 @@ jobs:
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           SOURCE_VERSION: ${{ needs.prepare.outputs.source_version }}
+          LOCALMCP_UPDATE_MIRRORS: ${{ vars.LOCALMCP_UPDATE_MIRRORS }}
         shell: bash
         run: |
           set -euo pipefail
@@ -973,10 +974,15 @@ jobs:
           BUILD_TIME="${BUILD_TIME}" \
           REPO_URL="${REPO_URL}" \
           ARCHIVE_DL_BASE="${ARCHIVE_DL_BASE}" \
+          LOCALMCP_UPDATE_MIRRORS="${LOCALMCP_UPDATE_MIRRORS:-}" \
           node --input-type=module -e '
             import { execFileSync } from "node:child_process";
             import fs from "node:fs";
+            import { createRequire } from "node:module";
             import { buildPreviewChangelogNotes } from "./scripts/format-release-notes.mjs";
+            const require = createRequire(import.meta.url);
+            const { normalizeUpdateMirrorUrls } = require("./src/core/update-download.cjs");
+            const configuredMirrors = normalizeUpdateMirrorUrls(process.env.LOCALMCP_UPDATE_MIRRORS || "", { allowLoopback: false });
             const readShaMap = (fp, out = {}) => {
               if (!fs.existsSync(fp)) return out;
               for (const rawLine of fs.readFileSync(fp, "utf8").split(/\r?\n/)) {
@@ -1066,6 +1072,7 @@ jobs:
               publishedAt: new Date().toISOString(),
               buildTime: process.env.BUILD_TIME,
               releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
+              ...(configuredMirrors.length > 0 ? { mirrors: configuredMirrors } : {}),
               downloads: archiveDownloads,
               summary: changelog.summary,
               summaryI18n: changelog.summaryI18n,
@@ -1123,6 +1130,7 @@ jobs:
               publishedAt: archiveManifest.publishedAt,
               buildTime: process.env.BUILD_TIME,
               releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
+              ...(configuredMirrors.length > 0 ? { mirrors: configuredMirrors } : {}),
               downloads: rollingDownloads,
               summary: archiveManifest.summary,
               summaryI18n: archiveManifest.summaryI18n,

@@ -897,14 +897,28 @@ test("RuntimeManager settings default to legacy behavior, normalize mirror/concu
   assert.equal(manager.getUpdateDownloadBandwidthLimitBytesPerSec(), 500000);
 
   const ghRelease = "https://github.com/ssesweb/local-mcp/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi";
-  manager.updateInfo = { ...manager.updateInfo, mirrors: ["https://evil.example", "https://mirror.example"] };
+  manager.updateInfo = {
+    ...manager.updateInfo,
+    mirrors: ["https://eo.localmcp.net", "http://evil.example", "https://169.254.169.254", "https://mirror.example"],
+  };
   const candidates = manager.getReleaseDownloadCandidates(ghRelease, { includeManifestMirrors: true });
   assert.ok(candidates.includes("https://dl.localmcp.net/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi"));
   assert.ok(candidates.includes(ghRelease));
   assert.ok(candidates.includes("https://mirror.example/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi"));
-  assert.equal(candidates.some((u) => u.includes("evil.example")), false);
+  assert.ok(candidates.includes("https://eo.localmcp.net/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi"));
+  assert.equal(candidates.some((u) => u.includes("evil.example") || u.includes("169.254.169.254")), false);
+  const checksumCandidates = manager.getReleaseDownloadCandidates(
+    "https://github.com/ssesweb/local-mcp/releases/download/v9.9.9/SHA256SUMS.txt",
+    { includeManifestMirrors: true }
+  );
+  assert.equal(checksumCandidates.some((u) => u.includes("eo.localmcp.net")), false);
   assert.equal(manager.isTrustedUpdateDownloadUrl("http://mirror.example/x.msi"), false);
   assert.equal(manager.isTrustedUpdateDownloadUrl("https://evil.example/x.msi"), false);
+  assert.equal(manager.isTrustedUpdateDownloadUrl("https://eo.localmcp.net/x.msi"), false);
+  assert.equal(
+    manager.isTrustedUpdateDownloadUrl("https://eo.localmcp.net/x.msi", { allowManifestMirrors: true }),
+    true
+  );
   assert.equal(
     manager.isTrustedUpdateDownloadUrl("https://mirror.example/releases/download/v9.9.9/LocalMCP-9.9.9-win-x64.msi"),
     true
@@ -1175,7 +1189,7 @@ test("hot delta downloads use the same multi-source retry path and keep hot mode
   assert.ok(manager.updateInfo.downloadTriedSources.some((s) => s.url === urlA && s.code === "HTTP_503"));
 });
 
-test("manifest mirrors field is parsed into update state and only trusted mirrors enter candidate list", async (t) => {
+test("manifest mirrors field is parsed into update state, enforces metadata/binary separation, allows official HTTPS mirrors for binaries, and blocks SSRF/private/HTTP mirrors", async (t) => {
   const dir = await tempDir(t);
   const payload = makePayload(2048, 131);
   let origin = "";
@@ -1187,10 +1201,26 @@ test("manifest mirrors field is parsed into update state and only trusted mirror
           version: "9.9.5",
           notes: ["mirror manifest test"],
           releasePage: `${origin}/release`,
-          mirrors: ["https://mirror.example", "https://evil.example"],
+          mirrors: [
+            "https://eo.localmcp.net",
+            "https://gh-mirror.example/https://github.com",
+            "https://gh-repo.example/https://github.com/ssesweb/local-mcp",
+            "http://insecure.example",
+            "https://169.254.169.254",
+            "https://192.168.1.10",
+            "https://10.0.0.5",
+            "https://172.16.0.9",
+            "https://[::1]",
+            "https://internal.local",
+            "https://user:pass@evil.example",
+            "https://evil.example:8443",
+            "https://evil.example/../secret",
+          ],
           downloads: {
-            winSetup: `${origin}/LocalMCP-9.9.5-win-x64.msi`,
-            macZip: `${origin}/LocalMCP-9.9.5-mac-arm64.zip`,
+            winSetup: `${origin}/releases/download/v9.9.5/LocalMCP-9.9.5-win-x64.msi`,
+            macZip: `${origin}/releases/download/v9.9.5/LocalMCP-9.9.5-mac-arm64.zip`,
+            appManifest: `${origin}/releases/download/v9.9.5/LocalMCP-app-manifest.json`,
+            checksums: `${origin}/releases/download/v9.9.5/SHA256SUMS.txt`,
           },
         })
       );
@@ -1209,16 +1239,62 @@ test("manifest mirrors field is parsed into update state and only trusted mirror
     isBundled: true,
     allowLoopbackPatchForTests: true,
     updateSources: [`${origin}/version.json`],
-    updateMirrorUrls: ["https://mirror.example"],
   });
   t.after(() => manager.dispose());
   const info = await manager.checkForUpdates({ silent: false });
   assert.equal(info.hasUpdate, true);
-  assert.deepEqual(info.mirrors, ["https://mirror.example", "https://evil.example"]);
+  assert.ok(info.mirrors.includes("https://eo.localmcp.net"));
+
   const assetName = path.basename(new URL(info.downloadUrl).pathname);
-  const candidates = manager.getReleaseDownloadCandidates(info.downloadUrl, { includeManifestMirrors: true });
-  assert.ok(candidates.includes(`https://mirror.example/${assetName}`));
-  assert.equal(candidates.some((u) => u.includes("evil.example")), false);
+  // 1. Binary asset with includeManifestMirrors=true accepts valid official public HTTPS mirrors (EdgeOne + GitHub prefixes)
+  const binaryCandidates = manager.getReleaseDownloadCandidates(info.downloadUrl, { includeManifestMirrors: true });
+  assert.ok(binaryCandidates.includes(`https://eo.localmcp.net/releases/download/v9.9.5/${assetName}`));
+  assert.ok(binaryCandidates.includes(`https://gh-mirror.example/https://github.com/ssesweb/local-mcp/releases/download/v9.9.5/${assetName}`));
+  assert.ok(binaryCandidates.includes(`https://gh-repo.example/https://github.com/ssesweb/local-mcp/releases/download/v9.9.5/${assetName}`));
+  // SSRF / private / HTTP / non-443 / traversal mirrors are strictly blocked
+  for (const forbidden of [
+    "insecure.example",
+    "169.254.169.254",
+    "192.168.1.10",
+    "10.0.0.5",
+    "172.16.0.9",
+    "::1",
+    "internal.local",
+    "evil.example",
+  ]) {
+    assert.equal(binaryCandidates.some((u) => u.includes(forbidden)), false, `must reject mirror ${forbidden}`);
+  }
+
+  // 2. Trust checks enforce allowManifestMirrors flag
+  assert.equal(
+    manager.isTrustedUpdateDownloadUrl(`https://eo.localmcp.net/releases/download/v9.9.5/${assetName}`),
+    false,
+    "default trust check (metadata mode) must NOT trust manifestMirrors"
+  );
+  assert.equal(
+    manager.isTrustedUpdateDownloadUrl(`https://eo.localmcp.net/releases/download/v9.9.5/${assetName}`, {
+      allowManifestMirrors: true,
+    }),
+    true,
+    "binary mode must trust official HTTPS manifestMirrors"
+  );
+  assert.equal(
+    manager.isTrustedUpdateDownloadUrl("https://unlisted.example/releases/download/v9.9.5/a.msi", {
+      allowManifestMirrors: true,
+    }),
+    false,
+    "unlisted third-party origin must remain untrusted even in binary mode"
+  );
+
+  // 3. Strict metadata vs binary separation: JSON/TXT metadata NEVER includes manifestMirrors even if requested
+  const manifestUrl = "https://github.com/ssesweb/local-mcp/releases/download/v9.9.5/LocalMCP-app-manifest.json";
+  const checksumsUrl = "https://github.com/ssesweb/local-mcp/releases/download/v9.9.5/SHA256SUMS.txt";
+  const manifestCandidates = manager.getReleaseDownloadCandidates(manifestUrl, { includeManifestMirrors: true });
+  const checksumsCandidates = manager.getReleaseDownloadCandidates(checksumsUrl, { includeManifestMirrors: true });
+  assert.equal(manifestCandidates.some((u) => u.includes("eo.localmcp.net") || u.includes("gh-mirror.example")), false);
+  assert.equal(checksumsCandidates.some((u) => u.includes("eo.localmcp.net") || u.includes("gh-mirror.example")), false);
+  assert.ok(manifestCandidates.includes("https://dl.localmcp.net/releases/download/v9.9.5/LocalMCP-app-manifest.json"));
+  assert.ok(checksumsCandidates.includes("https://dl.localmcp.net/releases/download/v9.9.5/SHA256SUMS.txt"));
 });
 
 test("pruneDownloadedUpdates retains live segmented artifacts and removes outdated or orphan segment files", async (t) => {
@@ -2516,4 +2592,358 @@ test("RuntimeManager rejects traversal URLs and downloadUpdatePackage rejects ou
       return true;
     }
   );
+});
+
+test("low-speed circuit breaker switches quickly on BOTH single-stream and segmented downloads, and locks fastest slow source without ping-pong when all sources are slow", async (t) => {
+  // 1. Segmented download (> rangeThresholdBytes): slow Source A trips LOW_SPEED across aggregate segments and switches immediately to fast Source B
+  {
+    const dir = await tempDir(t);
+    const payload = makePayload(64 * 1024, 173);
+    const expected = sha256(payload);
+    let slowSegHits = 0;
+    let fastSegHits = 0;
+    const slowSrv = await listen(t, (req, res) => {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "content-length": String(payload.length), "accept-ranges": "bytes" }).end();
+        return;
+      }
+      slowSegHits += 1;
+      const range = parseRangeHeader(req.headers.range, payload.length);
+      const start = range ? range.start : 0;
+      const end = range ? range.end : payload.length - 1;
+      const slice = payload.subarray(start, end + 1);
+      res.writeHead(range ? 206 : 200, {
+        "content-length": String(slice.length),
+        ...(range ? { "content-range": `bytes ${start}-${end}/${payload.length}` } : {}),
+        "accept-ranges": "bytes",
+      });
+      // Drip tiny bytes slowly so aggregate segmented rate stays far below minSpeedBytesPerSec
+      let off = 0;
+      const iv = setInterval(() => {
+        if (res.destroyed || res.writableEnded) {
+          clearInterval(iv);
+          return;
+        }
+        const chunk = slice.subarray(off, Math.min(slice.length, off + 64));
+        off += chunk.length;
+        res.write(chunk);
+        if (off >= slice.length) {
+          clearInterval(iv);
+          res.end();
+        }
+      }, 60);
+      req.on("close", () => clearInterval(iv));
+    });
+    const fastSrv = await listen(t, (req, res) => {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "content-length": String(payload.length), "accept-ranges": "bytes" }).end();
+        return;
+      }
+      fastSegHits += 1;
+      const range = parseRangeHeader(req.headers.range, payload.length);
+      const start = range ? range.start : 0;
+      const end = range ? range.end : payload.length - 1;
+      const slice = payload.subarray(start, end + 1);
+      res.writeHead(range ? 206 : 200, {
+        "content-length": String(slice.length),
+        ...(range ? { "content-range": `bytes ${start}-${end}/${payload.length}` } : {}),
+        "accept-ranges": "bytes",
+      });
+      res.end(slice);
+    });
+    const switches = [];
+    const res = await downloadUpdatePackage(
+      moduleOptions(dir, {
+        rawUrl: `${slowSrv.origin}/LocalMCP-9.9.9-win-x64-portable.zip`,
+        candidates: [
+          `${slowSrv.origin}/LocalMCP-9.9.9-win-x64-portable.zip`,
+          `${fastSrv.origin}/LocalMCP-9.9.9-win-x64-portable.zip`,
+        ],
+        expectedSha256: expected,
+        expectedTotalBytes: payload.length,
+        rangeThresholdBytes: 16 * 1024,
+        concurrency: 2,
+        minSpeedBytesPerSec: 20 * 1024,
+        lowSpeedWarmupMs: 80,
+        lowSpeedWindowMs: 120,
+        stallTimeoutMs: 5000,
+        onSourceSwitch: (ev) => switches.push(ev),
+      })
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.mode, "segmented");
+    assert.equal(res.currentSource, `${fastSrv.origin}/LocalMCP-9.9.9-win-x64-portable.zip`);
+    assert.ok(slowSegHits >= 1);
+    assert.ok(fastSegHits >= 2);
+    assert.ok(switches.some((s) => s.code === "LOW_SPEED"));
+  }
+
+  // 2. All sources slow (A faster than B, both below threshold): switches A->B, sees B slower than A,
+  //    locks fallback onto A and completes cleanly with ZERO infinite ping-pong!
+  {
+    const dir = await tempDir(t);
+    const payload = makePayload(12 * 1024, 179);
+    const expected = sha256(payload);
+    let hitsA = 0;
+    let hitsB = 0;
+    const makeSlowServer = (bytesPerTick, tickMs, onHit) =>
+      listen(t, (req, res) => {
+        onHit();
+        const range = parseRangeHeader(req.headers.range, payload.length);
+        const start = range ? range.start : 0;
+        const slice = payload.subarray(start);
+        res.writeHead(range ? 206 : 200, {
+          "content-length": String(slice.length),
+          ...(range ? { "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}` } : {}),
+          "accept-ranges": "bytes",
+        });
+        let off = 0;
+        const iv = setInterval(() => {
+          if (res.destroyed || res.writableEnded) {
+            clearInterval(iv);
+            return;
+          }
+          const chunk = slice.subarray(off, Math.min(slice.length, off + bytesPerTick));
+          off += chunk.length;
+          res.write(chunk);
+          if (off >= slice.length) {
+            clearInterval(iv);
+            res.end();
+          }
+        }, tickMs);
+        req.on("close", () => clearInterval(iv));
+      });
+    // Source A ~5 KB/s (100B / 20ms), Source B ~1.5 KB/s (30B / 20ms), threshold 8 KB/s, payload 12 KB (> 8 KB)
+    const srvA = await makeSlowServer(100, 20, () => {
+      hitsA += 1;
+    });
+    const srvB = await makeSlowServer(30, 20, () => {
+      hitsB += 1;
+    });
+    const switches = [];
+    const res = await downloadUpdatePackage(
+      moduleOptions(dir, {
+        rawUrl: `${srvA.origin}/LocalMCP-9.9.9-app.zip`,
+        candidates: [`${srvA.origin}/LocalMCP-9.9.9-app.zip`, `${srvB.origin}/LocalMCP-9.9.9-app.zip`],
+        expectedSha256: expected,
+        expectedTotalBytes: payload.length,
+        concurrency: 1,
+        minSpeedBytesPerSec: 8 * 1024,
+        lowSpeedWarmupMs: 60,
+        lowSpeedWindowMs: 120,
+        stallTimeoutMs: 5000,
+        maxDurationMs: 15_000,
+        onSourceSwitch: (ev) => switches.push(ev),
+      })
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.currentSource, `${srvA.origin}/LocalMCP-9.9.9-app.zip`);
+    assert.equal(hitsA, 2, "must try A once, fail over to B, then lock fallback on A without ping-pong");
+    assert.equal(hitsB, 1, "must try slower B only once before locking onto faster A");
+    assert.ok(switches.some((s) => s.code === "LOW_SPEED"));
+    assert.ok(switches.some((s) => s.code === "LOW_SPEED_FALLBACK"));
+  }
+});
+
+test("update pipeline routes check, manifest, checksums, HEAD, Range segmented download, and manual redirects through system proxy with NO_PROXY and bidirectional fallback", async (t) => {
+  const { createProxyAwareFetch } = require("../../src/core/system-proxy.cjs");
+  const dir = await tempDir(t);
+  const payload = makePayload(48 * 1024, 211);
+  const expected = sha256(payload);
+  const proxyRequests = [];
+
+  // Mock local HTTP forward proxy server (simulating non-TUN Windows/macOS system proxy)
+  const proxySrv = await listen(t, (req, res) => {
+    proxyRequests.push({ method: req.method, url: req.url, range: req.headers.range || "" });
+    const parsedTarget = new URL(req.url);
+    if (parsedTarget.pathname === "/preview-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          channel: "preview",
+          version: "99.7.0-beta.31",
+          mirrors: ["https://dl-cn.localmcp.quietphoenix.top"],
+          releasePage: "http://proxy-updates.example/releases/tag/v99.7.0-beta.31",
+          downloads: {
+            winSetup: "http://proxy-updates.example/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-win-x64.msi",
+            winPortable: "http://proxy-updates.example/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-win-x64-portable.zip",
+            macZip: "http://proxy-updates.example/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-mac-arm64.zip",
+            appDeltaZip: "http://proxy-updates.example/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-app.zip",
+            appManifest: "http://proxy-updates.example/releases/download/v99.7.0-beta.31/LocalMCP-app-manifest.json",
+            checksums: "http://proxy-updates.example/releases/download/v99.7.0-beta.31/SHA256SUMS.txt",
+          },
+        })
+      );
+      return;
+    }
+    if (parsedTarget.pathname === "/releases/download/v99.7.0-beta.31/LocalMCP-app-manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "99.7.0-beta.31",
+          runtimeAbi: "abi-proxy-test",
+          sha256: expected,
+          size: payload.length,
+        })
+      );
+      return;
+    }
+    if (parsedTarget.pathname === "/releases/download/v99.7.0-beta.31/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${expected}  LocalMCP-99.7.0-beta.31-app.zip\n${expected}  LocalMCP-99.7.0-beta.31-win-x64-portable.zip\n`);
+      return;
+    }
+    if (parsedTarget.pathname === "/redir-evil.zip") {
+      res.writeHead(302, { location: "https://169.254.169.254/latest/meta-data/LocalMCP-99.7.0-beta.31-app.zip" }).end();
+      return;
+    }
+    if (parsedTarget.pathname === "/redir-ok.zip") {
+      res.writeHead(302, {
+        location: "http://proxy-updates.example/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-app.zip",
+      }).end();
+      return;
+    }
+    if (parsedTarget.pathname.endsWith(".zip") || parsedTarget.pathname.endsWith(".msi")) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "content-length": String(payload.length), "accept-ranges": "bytes" }).end();
+        return;
+      }
+      const range = parseRangeHeader(req.headers.range, payload.length);
+      if (range) {
+        const slice = payload.subarray(range.start, range.end + 1);
+        res.writeHead(206, {
+          "content-length": String(slice.length),
+          "content-range": `bytes ${range.start}-${range.end}/${payload.length}`,
+          "accept-ranges": "bytes",
+        });
+        res.end(slice);
+        return;
+      }
+      res.writeHead(200, { "content-length": String(payload.length), "accept-ranges": "bytes" });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const proxyInfo = {
+    httpUrl: proxySrv.origin,
+    httpsUrl: proxySrv.origin,
+    preferredHttpUrl: proxySrv.origin,
+    primaryUrl: proxySrv.origin,
+    bypass: ["bypass-me.example", "*.internal.example"],
+    source: "test_proxy",
+  };
+
+  // 1. Segmented Range 206 download + trusted 302 redirect via proxy, plus electronNetFetch bypassed for redirect=manual
+  let electronManualCalls = 0;
+  const proxyFetch = createProxyAwareFetch({
+    detectSystemProxy: async () => proxyInfo,
+    electronNetFetch: async () => {
+      electronManualCalls += 1;
+      throw new Error("electronNetFetch must not be called for redirect=manual");
+    },
+    baseFetch: async (u) => {
+      if (String(u).includes("bypass-me.example")) {
+        return new Response("bypass-direct-ok", { status: 200 });
+      }
+      throw new Error("direct fetch should not run when proxy is active");
+    },
+  });
+
+  const bypassRes = await proxyFetch("http://bypass-me.example/ping", { redirect: "manual" });
+  assert.equal(await bypassRes.text(), "bypass-direct-ok");
+
+  const segDir = path.join(dir, "seg-proxy");
+  const dlRes = await downloadUpdatePackage(
+    moduleOptions(segDir, {
+      rawUrl: "http://proxy-updates.example/redir-ok.zip",
+      candidates: ["http://proxy-updates.example/redir-ok.zip"],
+      expectedSha256: expected,
+      expectedTotalBytes: payload.length,
+      rangeThresholdBytes: 16 * 1024,
+      concurrency: 2,
+      fetchImpl: proxyFetch,
+      isTrustedUrl: (u) => String(u).startsWith("http://proxy-updates.example/"),
+    })
+  );
+  assert.equal(dlRes.ok, true);
+  assert.equal(dlRes.mode, "segmented");
+  assert.equal(dlRes.sha256, expected);
+  assert.equal(electronManualCalls, 0, "redirect=manual must bypass electronNetFetch so Location header is preserved");
+  assert.ok(proxyRequests.some((r) => r.method === "GET" && /^bytes=\d+-\d+$/.test(r.range)), "Range 206 segments must flow through proxy");
+
+  // 2. Manual redirect via proxy to SSRF metadata IP is strictly rejected
+  const ssrfDir = path.join(dir, "ssrf-proxy");
+  await assert.rejects(
+    () =>
+      downloadUpdatePackage(
+        moduleOptions(ssrfDir, {
+          rawUrl: "http://proxy-updates.example/redir-evil.zip",
+          candidates: ["http://proxy-updates.example/redir-evil.zip"],
+          expectedSha256: expected,
+          expectedTotalBytes: payload.length,
+          concurrency: 1,
+          fetchImpl: proxyFetch,
+          isTrustedUrl: (u) => String(u).startsWith("http://proxy-updates.example/"),
+        })
+      ),
+    (err) => err.code === "UNTRUSTED_REDIRECT"
+  );
+
+  // 3. Dead proxy falls back to direct; failed direct falls back to system proxy
+  const deadProxyFetch = createProxyAwareFetch({
+    detectSystemProxy: async () => ({ ...proxyInfo, httpUrl: "http://127.0.0.1:1", preferredHttpUrl: "http://127.0.0.1:1", primaryUrl: "http://127.0.0.1:1" }),
+    baseFetch: async () => new Response("direct-fallback-ok", { status: 200 }),
+  });
+  const directFallbackRes = await deadProxyFetch("http://proxy-updates.example/preview-version.json");
+  assert.equal(await directFallbackRes.text(), "direct-fallback-ok");
+
+  const directFailFallbackFetch = createProxyAwareFetch({
+    detectSystemProxy: async () => null,
+    fallbackDetectSystemProxy: async () => proxyInfo,
+    baseFetch: async () => {
+      throw new Error("ECONNRESET simulated direct blocked");
+    },
+  });
+  const proxyFallbackRes = await directFailFallbackFetch("http://proxy-updates.example/preview-version.json");
+  assert.equal(proxyFallbackRes.status, 200);
+  const proxyFallbackJson = await proxyFallbackRes.json();
+  assert.equal(proxyFallbackJson.version, "99.7.0-beta.31");
+
+  // 4. RuntimeManager routes fetchSingleUpdateSource, fetchBufferWithRetry, and pins domestic EdgeOne mirror first
+  const rtDir = path.join(dir, "rt-proxy");
+  const mgr = new RuntimeManager(REPO_ROOT, {
+    dataDir: rtDir,
+    mode: "portable",
+    isBundled: true,
+    detectSystemProxy: async () => proxyInfo,
+  });
+  t.after(() => mgr.dispose());
+  const parsedSource = await mgr.fetchSingleUpdateSource("http://proxy-updates.example/preview-version.json");
+  assert.equal(parsedSource.latestVersion, "99.7.0-beta.31");
+  assert.deepEqual(parsedSource.mirrors, ["https://dl-cn.localmcp.quietphoenix.top"]);
+  const fetchedManifest = await mgr.fetchBufferWithRetry(
+    "http://proxy-updates.example/releases/download/v99.7.0-beta.31/LocalMCP-app-manifest.json",
+    { accept: "application/json", timeoutMs: 4000 }
+  );
+  assert.equal(fetchedManifest.ok, true);
+  assert.equal(JSON.parse(fetchedManifest.buffer.toString("utf8")).runtimeAbi, "abi-proxy-test");
+
+  mgr.updateInfo = { ...mgr.updateInfo, mirrors: ["https://dl-cn.localmcp.quietphoenix.top"] };
+  const pinnedCandidates = mgr.getReleaseDownloadCandidates(
+    "https://github.com/ssesweb/local-mcp/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-app.zip",
+    { includeManifestMirrors: true }
+  );
+  assert.equal(
+    pinnedCandidates[0],
+    "https://dl-cn.localmcp.quietphoenix.top/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-app.zip",
+    "official EdgeOne mirror from LOCALMCP_UPDATE_MIRRORS must be pinned first for binary downloads"
+  );
+  assert.ok(pinnedCandidates.includes("https://dl.localmcp.net/releases/download/v99.7.0-beta.31/LocalMCP-99.7.0-beta.31-app.zip"));
+  const metaOnlyCandidates = mgr.getReleaseDownloadCandidates(
+    "https://github.com/ssesweb/local-mcp/releases/download/v99.7.0-beta.31/LocalMCP-app-manifest.json",
+    { includeManifestMirrors: true }
+  );
+  assert.equal(metaOnlyCandidates.some((u) => u.includes("dl-cn.localmcp.quietphoenix.top")), false);
 });
