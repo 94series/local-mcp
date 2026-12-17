@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile as execFileCb } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
+const execFile = promisify(execFileCb);
 const require = createRequire(import.meta.url);
 import { createToolRegistry } from "../../src/tools/registry.js";
 import { captureLinuxScreenshot } from "../../src/tools/linux-desktop.js";
@@ -532,6 +535,11 @@ test(
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     });
 
+    if (process.env.CI || process.env.GITHUB_ACTIONS) {
+      t.skip("Headless CI runner has no interactive Windows desktop session for live PrintWindow/focus smoke.");
+      return;
+    }
+
     const { createSystemTools, runPowerShell } = await import("../../src/tools/system.js");
     const ps51 = resolvePowerShellBinary({ prefer: "powershell" });
     if (!ps51.available || !ps51.bin) {
@@ -544,19 +552,19 @@ test(
     const screenshotTool = tools.find((x) => x.name === "take_screenshot");
     const openTool = tools.find((x) => x.name === "open_target");
 
-    // Probe current foreground window, its PID, WS_EX_TOPMOST flag (on optional shielded hwnd), and Z-order relative to a target hwnd
-    const probeFg = async (targetHwnd = 0, topmostHwnd = 0) => {
-      const res = await runPowerShell(
-        `
-Add-Type -TypeDefinition @"
+    // Compile one reusable native Win32 probe/minimize helper so repeated calls avoid invoking csc.exe per call.
+    const probeExePath = path.join(dir, "lmcp-fg-probe.exe");
+    const probeCsCode = `
 using System;
 using System.Runtime.InteropServices;
-public static class FgProbe {
+public static class FgProbeCli {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr64(IntPtr h, int n);
   [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowLong32(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   public static uint GetPid(IntPtr h) {
     if (h == IntPtr.Zero) return 0;
     uint pid = 0;
@@ -578,25 +586,46 @@ public static class FgProbe {
     }
     return false;
   }
+  public static void Main(string[] args) {
+    if (args.Length >= 2 && args[0] == "--minimize") {
+      long rawH = 0;
+      long.TryParse(args[1], out rawH);
+      IntPtr h = new IntPtr(rawH);
+      ShowWindow(h, 7);
+      if (!IsIconic(h)) ShowWindow(h, 6);
+      Console.WriteLine(IsIconic(h) ? "True" : "False");
+      return;
+    }
+    long targetRaw = 0;
+    long tmRaw = 0;
+    if (args.Length >= 1) long.TryParse(args[0], out targetRaw);
+    if (args.Length >= 2) long.TryParse(args[1], out tmRaw);
+    IntPtr fg = GetForegroundWindow();
+    IntPtr target = new IntPtr(targetRaw);
+    IntPtr tmCheck = tmRaw != 0 ? new IntPtr(tmRaw) : fg;
+    Console.WriteLine("{\\"fg\\":" + fg.ToInt64() + ",\\"fgPid\\":" + GetPid(fg) + ",\\"topmost\\":" + (IsTopMost(tmCheck) ? "true" : "false") + ",\\"belowFg\\":" + (IsBelow(fg, target) ? "true" : "false") + "}");
+  }
 }
-"@
-$fg = [FgProbe]::GetForegroundWindow()
-$target = [IntPtr]::new([long]$env:LMCP_PROBE_TARGET)
-$tmCheck = [IntPtr]::new([long]$env:LMCP_PROBE_TOPMOST)
-if ($tmCheck -eq [IntPtr]::Zero) { $tmCheck = $fg }
-Write-Output (@{ fg = [long]$fg.ToInt64(); fgPid = [long][FgProbe]::GetPid($fg); topmost = [FgProbe]::IsTopMost($tmCheck); belowFg = [FgProbe]::IsBelow($fg, $target) } | ConvertTo-Json -Compress)
-`,
-        {
-          config,
-          timeoutMs: 30000,
-          env: {
-            LMCP_PROBE_TARGET: String(targetHwnd || 0),
-            LMCP_PROBE_TOPMOST: String(topmostHwnd || 0),
-          },
-        }
+`;
+    const buildProbeRes = await runPowerShell(
+      `Add-Type -TypeDefinition $env:LMCP_PROBE_CS -OutputType ConsoleApplication -OutputAssembly $env:LMCP_PROBE_EXE`,
+      {
+        config,
+        edition: "powershell",
+        timeoutMs: 60000,
+        env: { LMCP_PROBE_CS: probeCsCode, LMCP_PROBE_EXE: probeExePath },
+      }
+    );
+    assert.equal(buildProbeRes.exitCode, 0, buildProbeRes.stderr.text);
+
+    // Probe current foreground window, its PID, WS_EX_TOPMOST flag (on optional shielded hwnd), and Z-order relative to a target hwnd
+    const probeFg = async (targetHwnd = 0, topmostHwnd = 0) => {
+      const { stdout } = await execFile(
+        probeExePath,
+        [String(targetHwnd || 0), String(topmostHwnd || 0)],
+        { timeout: 15000, windowsHide: true }
       );
-      assert.equal(res.exitCode, 0, res.stderr.text);
-      return JSON.parse(res.stdout.text.trim());
+      return JSON.parse(stdout.trim());
     };
 
     const pngMod = await import("@jsquash/png/decode.js");
@@ -672,7 +701,7 @@ Add-Type -TypeDefinition $env:LMCP_SMOKE_CS -ReferencedAssemblies System.Windows
       {
         config,
         edition: "powershell",
-        timeoutMs: 30000,
+        timeoutMs: 60000,
         env: { LMCP_SMOKE_CS: csCode, LMCP_SMOKE_EXE: smokeExePath },
       }
     );
@@ -733,17 +762,7 @@ Add-Type -TypeDefinition $env:LMCP_SMOKE_CS -ReferencedAssemblies System.Windows
     assert.ok(capByApp.structuredContent.bytes > 500);
 
     // 4. Minimize smoke window without stealing focus, then verify minimized PrintWindow recovery
-    const minRes = await runPowerShell(
-      `
-Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public static class MinHelper { [DllImport(\\"user32.dll\\")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport(\\"user32.dll\\")] public static extern bool IsIconic(IntPtr h); }"
-$h = [IntPtr]::new([long]$env:LMCP_MIN_HWND)
-[void][MinHelper]::ShowWindow($h, 7)
-if (-not [MinHelper]::IsIconic($h)) { [void][MinHelper]::ShowWindow($h, 6) }
-Write-Output ([MinHelper]::IsIconic($h))
-`,
-      { config, timeoutMs: 30000, env: { LMCP_MIN_HWND: String(smokeInfo.hwnd) } }
-    );
-    assert.equal(minRes.exitCode, 0, minRes.stderr.text);
+    await execFile(probeExePath, ["--minimize", String(smokeInfo.hwnd)], { timeout: 15000, windowsHide: true });
 
     const fgBeforeMinCap = await probeFg();
     const capMinimized = await screenshotTool.handler(
