@@ -112,6 +112,7 @@ const {
   DEFAULT_RETRY_MAX_DELAY_MS,
   DEFAULT_RETRY_JITTER_RATIO,
   hasUnsafeUrlPath,
+  isBinaryUpdateAssetUrl,
   normalizeUpdateMirrorUrls,
   normalizeDownloadConcurrency,
   normalizeRangeThresholdBytes,
@@ -776,13 +777,13 @@ class RuntimeManager extends EventEmitter {
     this.downloadMinSpeedBytesPerSec =
       options.downloadMinSpeedBytesPerSec !== undefined && Number(options.downloadMinSpeedBytesPerSec) >= 0
         ? Number(options.downloadMinSpeedBytesPerSec)
-        : 64 * 1024;
+        : 128 * 1024;
     this.downloadLowSpeedWarmupMs =
       options.downloadLowSpeedWarmupMs !== undefined && Number(options.downloadLowSpeedWarmupMs) >= 0
         ? Number(options.downloadLowSpeedWarmupMs)
-        : 6000;
+        : 4000;
     this.downloadLowSpeedWindowMs =
-      Number(options.downloadLowSpeedWindowMs) > 0 ? Number(options.downloadLowSpeedWindowMs) : 8000;
+      Number(options.downloadLowSpeedWindowMs) > 0 ? Number(options.downloadLowSpeedWindowMs) : 6000;
     this.execPath = String(options.execPath || process.execPath || "").trim();
     this.hotRetryDelaysMs = Array.isArray(options.hotRetryDelaysMs)
       ? options.hotRetryDelaysMs
@@ -1075,6 +1076,7 @@ class RuntimeManager extends EventEmitter {
       typeof options.createEdgeRelay === "function" ? options.createEdgeRelay : createCloudflareEdgeProxyRelay;
     this._publicFetch = createProxyAwareFetch({
       detectSystemProxy: (opts) => this.detectActiveSystemProxy(opts),
+      fallbackDetectSystemProxy: (opts) => this.detectFallbackSystemProxy(opts),
       electronNetFetch: this.electronNetFetchFn,
     });
     this._downloadInFlight = null;
@@ -1877,7 +1879,7 @@ class RuntimeManager extends EventEmitter {
     }
     const timer = setTimeout(() => ctrl.abort(), 6000);
     try {
-      const res = await fetch(url, {
+      const res = await this.fetchPublicUrl(url, {
         signal: ctrl.signal,
         headers: {
           Accept: "application/json",
@@ -2087,7 +2089,7 @@ class RuntimeManager extends EventEmitter {
             res = null;
             break;
           }
-          res = await fetch(currentUrl, {
+          res = await this.fetchPublicUrl(currentUrl, {
             method: "HEAD",
             redirect: "manual",
             signal: timeoutSig,
@@ -2635,7 +2637,7 @@ class RuntimeManager extends EventEmitter {
     return normalizeBandwidthLimitBytesPerSec(source, 0);
   }
 
-  isTrustedUpdateDownloadUrl(rawUrl) {
+  isTrustedUpdateDownloadUrl(rawUrl, { allowManifestMirrors = false, extraManifestMirrors = [] } = {}) {
     const input = String(rawUrl || "").trim();
     if (!input || hasUnsafeUrlPath(input)) return false;
     let parsed;
@@ -2645,9 +2647,15 @@ class RuntimeManager extends EventEmitter {
       return false;
     }
     if (parsed.username || parsed.password) return false;
+    const manifestMirrors = [];
+    if (allowManifestMirrors) {
+      if (Array.isArray(extraManifestMirrors)) manifestMirrors.push(...extraManifestMirrors);
+      if (Array.isArray(this.updateInfo?.mirrors)) manifestMirrors.push(...this.updateInfo.mirrors);
+    }
     if (
       isTrustedUpdateUrl(input, {
         mirrors: this.getUpdateMirrorUrls(),
+        manifestMirrors,
         allowLoopback: this.allowLoopbackPatchForTests,
       })
     ) {
@@ -2660,6 +2668,13 @@ class RuntimeManager extends EventEmitter {
   getReleaseDownloadCandidates(primaryUrl, { includeManifestMirrors = false, extraMirrors = [] } = {}) {
     const clean = String(primaryUrl || "").trim();
     if (!clean) return [];
+    // Strict metadata vs binary separation: manifest-supplied mirrors may ONLY download binary payloads
+    // (.zip/.msi/.dmg/.exe/.apk) verified against official SHA-256, NEVER version/manifest/checksums metadata.
+    const allowManifestMirrors = Boolean(includeManifestMirrors) && isBinaryUpdateAssetUrl(clean);
+    const trustOpts = {
+      allowManifestMirrors,
+      extraManifestMirrors: allowManifestMirrors ? extraMirrors : [],
+    };
     const rawList = this.buildDownloadCandidatesFn
       ? this.buildDownloadCandidatesFn(clean)
       : buildReleaseDownloadCandidates(clean, {
@@ -2668,9 +2683,9 @@ class RuntimeManager extends EventEmitter {
         });
     const list = (Array.isArray(rawList) ? rawList : [clean])
       .map((u) => String(u || "").trim())
-      .filter((u) => u && this.isTrustedUpdateDownloadUrl(u));
+      .filter((u) => u && this.isTrustedUpdateDownloadUrl(u, trustOpts));
     const manifestMirrors = [];
-    if (includeManifestMirrors) {
+    if (allowManifestMirrors) {
       if (Array.isArray(extraMirrors)) manifestMirrors.push(...extraMirrors);
       if (Array.isArray(this.updateInfo?.mirrors)) manifestMirrors.push(...this.updateInfo.mirrors);
     }
@@ -2679,16 +2694,22 @@ class RuntimeManager extends EventEmitter {
       mirrors: this.getUpdateMirrorUrls(),
       manifestMirrors,
       allowLoopback: this.allowLoopbackPatchForTests,
-    }).filter((u) => this.isTrustedUpdateDownloadUrl(u));
-    for (const candidate of mirrorCandidates) {
-      if (!list.includes(candidate)) list.push(candidate);
-    }
-    return Array.from(new Set(list.length > 0 ? list : this.isTrustedUpdateDownloadUrl(clean) ? [clean] : []));
+      trustManifestMirrors: allowManifestMirrors,
+    }).filter((u) => this.isTrustedUpdateDownloadUrl(u, trustOpts));
+    // Pin explicit user mirrors and official dynamic mirrors (e.g. domestic EdgeOne CDN) ahead of global defaults;
+    // rankReleaseDownloadCandidates still races all candidates so the fastest healthy POP always wins.
+    const ordered = [...mirrorCandidates, ...list];
+    return Array.from(new Set(ordered.length > 0 ? ordered : this.isTrustedUpdateDownloadUrl(clean, trustOpts) ? [clean] : []));
   }
 
   async fetchContentLengthHead(url, timeoutMs = 3500, signal = null, { includeManifestMirrors = false, extraMirrors = [] } = {}) {
     if (!url || !/^https?:\/\//i.test(url)) return 0;
-    const candidates = this.getReleaseDownloadCandidates(url, { includeManifestMirrors, extraMirrors });
+    const allowManifestMirrors = Boolean(includeManifestMirrors) && isBinaryUpdateAssetUrl(url);
+    const trustOpts = {
+      allowManifestMirrors,
+      extraManifestMirrors: allowManifestMirrors ? extraMirrors : [],
+    };
+    const candidates = this.getReleaseDownloadCandidates(url, { includeManifestMirrors: allowManifestMirrors, extraMirrors });
     for (const candidateUrl of candidates) {
       try {
         const timeoutSig = AbortSignal.timeout(timeoutMs);
@@ -2696,11 +2717,11 @@ class RuntimeManager extends EventEmitter {
         let currentUrl = candidateUrl;
         let res = null;
         for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-          if (!this.isTrustedUpdateDownloadUrl(currentUrl)) {
+          if (!this.isTrustedUpdateDownloadUrl(currentUrl, trustOpts)) {
             res = null;
             break;
           }
-          res = await fetch(currentUrl, {
+          res = await this.fetchPublicUrl(currentUrl, {
             method: "HEAD",
             redirect: "manual",
             signal: combinedSig,
@@ -2716,7 +2737,7 @@ class RuntimeManager extends EventEmitter {
               break;
             }
             const nextUrl = new URL(loc, currentUrl).toString();
-            if (!this.isTrustedUpdateDownloadUrl(nextUrl)) {
+            if (!this.isTrustedUpdateDownloadUrl(nextUrl, trustOpts)) {
               res = null;
               break;
             }
@@ -2765,9 +2786,9 @@ class RuntimeManager extends EventEmitter {
         if (this.probeAppManifestFn) {
           manifest = await this.probeAppManifestFn(manifestUrl, cand);
         } else {
+          // Metadata (LocalMCP-app-manifest.json) MUST only be fetched from official sources, never manifestMirrors.
           const trustedCandidates = this.getReleaseDownloadCandidates(manifestUrl, {
-            includeManifestMirrors: true,
-            extraMirrors,
+            includeManifestMirrors: false,
           });
           const manifestCandidates =
             trustedCandidates.length > 0
@@ -3126,7 +3147,7 @@ class RuntimeManager extends EventEmitter {
       }
       const timer = setTimeout(() => ctrl.abort(new Error("Request timeout")), timeoutMs);
       try {
-        const res = await fetch(url, {
+        const res = await this.fetchPublicUrl(url, {
           redirect: "follow",
           signal: ctrl.signal,
           headers: { Accept: accept, "User-Agent": `LocalMCP/${this.appVersion}` },
@@ -3751,6 +3772,7 @@ class RuntimeManager extends EventEmitter {
       if (rawCandidates.length >= 2) {
         try {
           const ranked = await rankReleaseDownloadCandidates(rawCandidates, {
+            fetchImpl: (candidateUrl, init) => this.fetchPublicUrl(candidateUrl, init),
             signal: sessionAbortCtrl.signal,
             timeoutMs: this.downloadRaceTimeoutMs,
             graceMs: this.downloadRaceGraceMs,
@@ -3805,7 +3827,8 @@ class RuntimeManager extends EventEmitter {
           candidates: downloadCandidates,
           expectedSha256: expectedSha,
           expectedTotalBytes: knownTotal,
-          isTrustedUrl: (candidateUrl) => this.isTrustedUpdateDownloadUrl(candidateUrl),
+          isTrustedUrl: (candidateUrl) =>
+            this.isTrustedUpdateDownloadUrl(candidateUrl, { allowManifestMirrors: isBinaryUpdateAssetUrl(rawUrl) }),
           rangeThresholdBytes: this.getUpdateDownloadRangeThresholdBytes(),
           concurrency: this.getUpdateDownloadConcurrency(),
           maxConcurrency: MAX_DOWNLOAD_CONCURRENCY,
@@ -3819,8 +3842,8 @@ class RuntimeManager extends EventEmitter {
           bandwidthLimitBytesPerSec: this.getUpdateDownloadBandwidthLimitBytesPerSec(),
           minSpeedBytesPerSec: Number(this.downloadMinSpeedBytesPerSec || 0),
           lowSpeedWarmupMs: Number(this.downloadLowSpeedWarmupMs || 0),
-          lowSpeedWindowMs: Number(this.downloadLowSpeedWindowMs || 8000),
-          fetchImpl: fetch,
+          lowSpeedWindowMs: Number(this.downloadLowSpeedWindowMs || 6000),
+          fetchImpl: (candidateUrl, init) => this.fetchPublicUrl(candidateUrl, init),
           signal: sessionAbortCtrl.signal,
           userAgent: `LocalMCP/${this.appVersion}`,
           segmentRetryLimit: this.downloadSegmentRetryLimit,
@@ -6700,6 +6723,21 @@ class RuntimeManager extends EventEmitter {
       return await detectSystemProxy({
         ...options,
         electronResolveProxy: this.resolveElectronProxyFn,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async detectFallbackSystemProxy(options = {}) {
+    if (this.detectSystemProxyFn) {
+      return null;
+    }
+    try {
+      return await detectSystemProxy({
+        ...options,
+        electronResolveProxy: this.resolveElectronProxyFn,
+        force: true,
       });
     } catch {
       return null;

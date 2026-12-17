@@ -288,3 +288,33 @@ test("buildPreviewReleaseNotesMarkdown renders language-neutral table without ma
   assert.ok(partialArchiveMd.includes("**修复**：修复 Windows 安装包边界场景"));
   assert.ok(partialArchiveMd.includes("**修正**：Windows インストーラーの境界ケースを修正"));
 });
+
+test("sync-version.js and release workflows emit dynamic LOCALMCP_UPDATE_MIRRORS while filtering insecure/SSRF entries", async () => {
+  const { applyVersionManifestMirrors, resolveConfiguredUpdateMirrors } = await import("../sync-version.js");
+  const rawEnv = [
+    "https://eo.localmcp.net/",
+    "https://gh-proxy.example/https://github.com/ssesweb/local-mcp",
+    "http://insecure.example",
+    "https://169.254.169.254",
+    "https://192.168.1.1",
+    "https://eo.localmcp.net",
+  ].join(",\n");
+  assert.deepEqual(resolveConfiguredUpdateMirrors(rawEnv), [
+    "https://eo.localmcp.net",
+    "https://gh-proxy.example/https://github.com/ssesweb/local-mcp",
+  ]);
+  const updated = applyVersionManifestMirrors({ version: "0.2.11" }, rawEnv);
+  assert.deepEqual(updated.mirrors, [
+    "https://eo.localmcp.net",
+    "https://gh-proxy.example/https://github.com/ssesweb/local-mcp",
+  ]);
+  const cleared = applyVersionManifestMirrors(updated, "");
+  assert.equal("mirrors" in cleared, false);
+  const preserved = applyVersionManifestMirrors(updated, undefined);
+  assert.deepEqual(preserved.mirrors, updated.mirrors);
+
+  const previewWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "preview-release.yml"), "utf8");
+  const releaseWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8");
+  assert.match(previewWf, /LOCALMCP_UPDATE_MIRRORS:\s*\$\{\{\s*vars\.LOCALMCP_UPDATE_MIRRORS\s*\}\}/);
+  assert.match(releaseWf, /LOCALMCP_UPDATE_MIRRORS:\s*\$\{\{\s*vars\.LOCALMCP_UPDATE_MIRRORS\s*\}\}/);
+});

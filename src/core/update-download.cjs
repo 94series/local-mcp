@@ -52,8 +52,80 @@ function hasUnsafeUrlPath(raw) {
 }
 
 function isLoopbackHost(hostname) {
-  const host = String(hostname || "").toLowerCase();
-  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "127.0.0.1" || host === "localhost" || host === "::1";
+}
+
+function isPrivateOrReservedHost(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  // Reject all IPv6 literals for public mirrors (prevents ULA/link-local/::ffff: mapped SSRF tricks).
+  if (host.includes(":")) return true;
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    const c = Number(ipv4[3]);
+    const d = Number(ipv4[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  // Reject single-label non-FQDN hostnames (e.g. "metadata", "intranet").
+  if (!host.includes(".")) return true;
+  return false;
+}
+
+function isBinaryUpdateAssetUrl(rawUrl) {
+  const input = String(rawUrl || "").trim();
+  if (!input || hasUnsafeUrlPath(input)) return false;
+  let parsed;
+  try {
+    parsed = new URL(input);
+  } catch {
+    return false;
+  }
+  const base = path.posix.basename(parsed.pathname || "").toLowerCase();
+  return /\.(?:zip|msi|dmg|exe|apk)$/.test(base);
+}
+
+function isGithubProxyRootBase(base) {
+  return /\/https?:\/\/github\.com$/i.test(String(base || "").replace(/\/+$/, ""));
+}
+
+function buildUrlFromMirrorBase(base, primaryUrl, relativePath) {
+  const cleanBase = String(base || "").replace(/\/+$/, "");
+  if (!cleanBase || !relativePath) return "";
+  if (isGithubProxyRootBase(cleanBase)) {
+    let ghPath = "";
+    try {
+      const parsedPrimary = new URL(String(primaryUrl || "").trim());
+      if (parsedPrimary.hostname.toLowerCase() === "github.com" && parsedPrimary.pathname) {
+        ghPath = parsedPrimary.pathname;
+      }
+    } catch {}
+    if (!ghPath) {
+      ghPath = relativePath.startsWith("/releases/") ? `/ssesweb/local-mcp${relativePath}` : relativePath;
+    }
+    return `${cleanBase}${ghPath}`;
+  }
+  return `${cleanBase}${relativePath}`;
 }
 
 function normalizeMirrorBaseUrl(raw, { allowLoopback = false } = {}) {
@@ -70,6 +142,7 @@ function normalizeMirrorBaseUrl(raw, { allowLoopback = false } = {}) {
   const host = parsed.hostname.toLowerCase();
   if (parsed.protocol === "https:") {
     if (parsed.port && parsed.port !== "443") return "";
+    if (isPrivateOrReservedHost(host) && !(allowLoopback && isLoopbackHost(host))) return "";
   } else if (allowLoopback && parsed.protocol === "http:" && isLoopbackHost(host)) {
     // Loopback HTTP is only permitted for local test harnesses.
   } else {
@@ -162,7 +235,7 @@ function isTrustedMirrorCandidate(rawUrl, mirrors) {
   return false;
 }
 
-function isTrustedUpdateUrl(rawUrl, { mirrors = [], allowLoopback = false } = {}) {
+function isTrustedUpdateUrl(rawUrl, { mirrors = [], manifestMirrors = [], allowLoopback = false } = {}) {
   const input = String(rawUrl || "").trim();
   if (!input || input.length > 2048) return false;
   if (hasUnsafeUrlPath(input)) return false;
@@ -178,8 +251,12 @@ function isTrustedUpdateUrl(rawUrl, { mirrors = [], allowLoopback = false } = {}
   if (parsed.port && parsed.port !== "443") return false;
   if (hasUnsafeUrlPath(parsed.pathname || "")) return false;
   if (isBuiltInTrustedUpdateUrl(parsed)) return true;
+  if (isPrivateOrReservedHost(parsed.hostname) && !(allowLoopback && isLoopbackHost(parsed.hostname))) {
+    return false;
+  }
   const normalizedMirrors = normalizeUpdateMirrorUrls(mirrors, { allowLoopback });
-  return isTrustedMirrorCandidate(input, normalizedMirrors);
+  const normalizedManifestMirrors = normalizeUpdateMirrorUrls(manifestMirrors, { allowLoopback });
+  return isTrustedMirrorCandidate(input, [...normalizedMirrors, ...normalizedManifestMirrors]);
 }
 
 function extractReleaseRelativePath(primaryUrl) {
@@ -203,25 +280,41 @@ function buildMirrorCandidateUrls({
   mirrors = [],
   manifestMirrors = [],
   allowLoopback = false,
+  trustManifestMirrors = false,
 } = {}) {
   const primary = String(primaryUrl || "").trim();
   if (!primary) return [];
   const relativePath = extractReleaseRelativePath(primary);
   if (!relativePath || relativePath === "/") return [];
   const safeMirrors = normalizeUpdateMirrorUrls(mirrors, { allowLoopback });
+  const rawManifest = Array.isArray(manifestMirrors) ? manifestMirrors : [];
+  const safeManifestMirrors = trustManifestMirrors
+    ? normalizeUpdateMirrorUrls(
+        rawManifest.map((entry) =>
+          typeof entry === "string" ? entry : entry && typeof entry === "object" ? String(entry.url || "") : ""
+        ),
+        { allowLoopback }
+      )
+    : [];
   const out = [];
   const push = (candidate) => {
     if (!candidate) return;
-    if (!isTrustedUpdateUrl(candidate, { mirrors: safeMirrors, allowLoopback })) return;
+    if (!isTrustedUpdateUrl(candidate, { mirrors: safeMirrors, manifestMirrors: safeManifestMirrors, allowLoopback })) {
+      return;
+    }
     if (!out.includes(candidate)) out.push(candidate);
   };
   for (const base of safeMirrors) {
-    push(`${base}${relativePath}`);
+    push(buildUrlFromMirrorBase(base, primary, relativePath));
   }
   const primaryBase = path.posix.basename(relativePath);
-  const rawManifest = Array.isArray(manifestMirrors) ? manifestMirrors : [];
   for (const entry of rawManifest.slice(0, MAX_MIRROR_URLS)) {
-    const text = typeof entry === "string" ? entry.trim() : entry && typeof entry === "object" ? String(entry.url || "").trim() : "";
+    const text =
+      typeof entry === "string"
+        ? entry.trim()
+        : entry && typeof entry === "object"
+        ? String(entry.url || "").trim()
+        : "";
     if (!text || text.length > 2048) continue;
     if (/^https?:\/\//i.test(text)) {
       let parsed;
@@ -231,17 +324,19 @@ function buildMirrorCandidateUrls({
         continue;
       }
       const entryBase = path.posix.basename(parsed.pathname || "");
-      if (entryBase && primaryBase && entryBase !== primaryBase) continue;
-      if (!entryBase && primaryBase) {
-        const base = normalizeMirrorBaseUrl(text, { allowLoopback });
-        if (base) push(`${base}${relativePath}`);
+      if (entryBase && primaryBase && entryBase === primaryBase) {
+        push(text);
         continue;
       }
-      push(text);
+      if (entryBase && /\.(?:zip|msi|dmg|exe|apk|json|txt)$/i.test(entryBase)) {
+        continue;
+      }
+      const base = normalizeMirrorBaseUrl(text, { allowLoopback });
+      if (base) push(buildUrlFromMirrorBase(base, primary, relativePath));
       continue;
     }
     const base = normalizeMirrorBaseUrl(text, { allowLoopback });
-    if (base) push(`${base}${relativePath}`);
+    if (base) push(buildUrlFromMirrorBase(base, primary, relativePath));
   }
   return out;
 }
@@ -301,7 +396,7 @@ function formatDurationLimitMs(ms) {
 function createAttemptError(
   code,
   message,
-  { httpStatus = 0, retryable = true, switchSource = true, fatal = false, cause = null } = {}
+  { httpStatus = 0, retryable = true, switchSource = true, fatal = false, cause = null, observedBps = null } = {}
 ) {
   const err = new Error(message);
   err.name = "UpdateDownloadError";
@@ -310,6 +405,9 @@ function createAttemptError(
   err.retryable = Boolean(retryable);
   err.switchSource = switchSource !== false;
   err.fatal = Boolean(fatal);
+  if (observedBps !== null && observedBps !== undefined && Number.isFinite(Number(observedBps))) {
+    err.observedBps = Math.max(0, Number(observedBps));
+  }
   if (cause) err.cause = cause;
   return err;
 }
@@ -380,6 +478,9 @@ function classifyDownloadFailure(err, { cancelled = false } = {}) {
       retryable: err.retryable !== false,
       switchSource: err.switchSource !== false,
       fatal: Boolean(err.fatal),
+      ...(err.observedBps !== undefined && Number.isFinite(Number(err.observedBps))
+        ? { observedBps: Math.max(0, Number(err.observedBps)) }
+        : {}),
     };
   }
   const httpStatus = Number(err && err.httpStatus) || 0;
@@ -939,8 +1040,83 @@ async function downloadUpdatePackage(options = {}) {
     });
   }
 
+  const lowSpeedObserved = new Map();
+  let lowSpeedFallbackLocked = false;
+
   function hasOtherUsableSource(sourceUrl) {
     return trustedList.some((u) => u !== sourceUrl && !hardFailed.has(u) && !checksumFailed.has(u));
+  }
+
+  function startLowSpeedGuard({ sourceUrl, getReceived, getRemainingBytes, isAborted, onAbort }) {
+    const minSpeedBps = Number(minSpeedBytesPerSec) || 0;
+    if (lowSpeedFallbackLocked || minSpeedBps <= 0 || !hasOtherUsableSource(sourceUrl)) {
+      return () => {};
+    }
+    const others = usableSources().filter((u) => u !== sourceUrl);
+    if (others.length === 0) return () => {};
+    const hasUntriedOther = others.some((u) => !lowSpeedObserved.has(u));
+    let bestOtherObservedBps = 0;
+    for (const u of others) {
+      if (lowSpeedObserved.has(u)) {
+        const bps = Number(lowSpeedObserved.get(u)) || 0;
+        if (bps > bestOtherObservedBps) bestOtherObservedBps = bps;
+      }
+    }
+    const thresholdBps = hasUntriedOther ? minSpeedBps : Math.min(minSpeedBps, bestOtherObservedBps);
+    if (!(thresholdBps > 0)) {
+      if (!hasUntriedOther) lowSpeedFallbackLocked = true;
+      return () => {};
+    }
+    const remainingAtStart = getRemainingBytes();
+    if (remainingAtStart > 0 && remainingAtStart <= minSpeedBps) {
+      return () => {};
+    }
+    const warmup = Math.max(0, Number(lowSpeedWarmupMs) || 0);
+    const windowMs = Math.max(50, Number(lowSpeedWindowMs) || 8000);
+    const streamStartAt = now();
+    let windowStartAt = streamStartAt;
+    let windowStartBytes = getReceived();
+    const intervalMs = Math.max(50, Math.min(1000, Math.floor(windowMs / 2)));
+    const timer = setInterval(() => {
+      if (isCancelled() || isAborted()) return;
+      const curReceived = getReceived();
+      const rem = getRemainingBytes();
+      if (rem > 0 && rem <= minSpeedBps) {
+        clearInterval(timer);
+        return;
+      }
+      const t = now();
+      if (t - streamStartAt < warmup) {
+        windowStartAt = t;
+        windowStartBytes = curReceived;
+        return;
+      }
+      const elapsed = t - windowStartAt;
+      if (elapsed < windowMs) return;
+      const delta = Math.max(0, curReceived - windowStartBytes);
+      const avgBps = (delta * 1000) / Math.max(1, elapsed);
+      if (avgBps < thresholdBps) {
+        clearInterval(timer);
+        onAbort(
+          createAttemptError(
+            "LOW_SPEED",
+            `下载速度过慢 (${Math.round(avgBps / 1024)} KB/s < ${Math.round(thresholdBps / 1024)} KB/s)，切换更优下载源`,
+            { retryable: true, switchSource: true, observedBps: avgBps }
+          )
+        );
+        return;
+      }
+      if (!hasUntriedOther) {
+        // Already at least as fast as the best previously observed slow source; stay on it stably.
+        lowSpeedFallbackLocked = true;
+        clearInterval(timer);
+        return;
+      }
+      windowStartAt = t;
+      windowStartBytes = curReceived;
+    }, intervalMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
   }
 
   async function fetchWithTrustedRedirects(startUrl, init = {}) {
@@ -1431,44 +1607,18 @@ async function downloadUpdatePackage(options = {}) {
       downloadedNow = received;
       emitProgress({ force: true, retrying: false, downloadMode: "single", totalBytes: totalBytesKnown || totalBytes || received });
 
-      const hasFallback = hasOtherUsableSource(sourceUrl);
-      const minSpeedBps = Number(minSpeedBytesPerSec) || 0;
-      const warmup = Math.max(0, Number(lowSpeedWarmupMs) || 0);
-      const windowMs = Math.max(50, Number(lowSpeedWindowMs) || 8000);
-      const streamStartAt = now();
-      let windowStartAt = streamStartAt;
-      let windowStartBytes = received;
-      if (hasFallback && minSpeedBps > 0 && (totalBytesKnown === 0 || totalBytesKnown - received > minSpeedBps)) {
-        const intervalMs = Math.max(50, Math.min(1000, Math.floor(windowMs / 2)));
-        lowSpeedTimer = setInterval(() => {
-          if (isCancelled() || ctrl.signal.aborted) return;
-          const t = now();
-          if (t - streamStartAt < warmup) {
-            windowStartAt = t;
-            windowStartBytes = received;
-            return;
-          }
-          const elapsed = t - windowStartAt;
-          if (elapsed < windowMs) return;
-          const delta = Math.max(0, received - windowStartBytes);
-          const avgBps = (delta * 1000) / Math.max(1, elapsed);
-          if (avgBps < minSpeedBps) {
-            try {
-              ctrl.abort(
-                createAttemptError(
-                  "LOW_SPEED",
-                  `下载速度过慢 (${Math.round(avgBps / 1024)} KB/s < ${Math.round(minSpeedBps / 1024)} KB/s)，切换更优下载源`,
-                  { retryable: true, switchSource: true }
-                )
-              );
-            } catch {}
-            return;
-          }
-          windowStartAt = t;
-          windowStartBytes = received;
-        }, intervalMs);
-        lowSpeedTimer.unref?.();
-      }
+      const stopLowSpeedGuard = startLowSpeedGuard({
+        sourceUrl,
+        getReceived: () => received,
+        getRemainingBytes: () => (totalBytesKnown > 0 ? Math.max(0, totalBytesKnown - received) : 0),
+        isAborted: () => ctrl.signal.aborted,
+        onAbort: (abortErr) => {
+          try {
+            ctrl.abort(abortErr);
+          } catch {}
+        },
+      });
+      lowSpeedTimer = stopLowSpeedGuard;
 
       await pumpResponseBody({
         res,
@@ -1506,7 +1656,8 @@ async function downloadUpdatePackage(options = {}) {
       if (remainingMs() <= 0) throw deadlineError();
       throw err;
     } finally {
-      if (lowSpeedTimer) clearInterval(lowSpeedTimer);
+      if (typeof lowSpeedTimer === "function") lowSpeedTimer();
+      else if (lowSpeedTimer) clearInterval(lowSpeedTimer);
       timers.cleanup();
       unlinkExternal();
     }
@@ -1787,6 +1938,19 @@ async function downloadUpdatePackage(options = {}) {
       }
     }
 
+    const stopSegmentedLowSpeedGuard = startLowSpeedGuard({
+      sourceUrl,
+      getReceived: () => downloadedNow,
+      getRemainingBytes: () => Math.max(0, total - downloadedNow),
+      isAborted: () => groupCtrl.signal.aborted,
+      onAbort: (abortErr) => {
+        if (!groupCtrl.signal.aborted) {
+          try {
+            groupCtrl.abort(abortErr);
+          } catch {}
+        }
+      },
+    });
     const workers = segs.map((seg) =>
       runSegment(seg).catch((err) => {
         if (!groupCtrl.signal.aborted) {
@@ -1800,6 +1964,7 @@ async function downloadUpdatePackage(options = {}) {
     try {
       await Promise.all(workers);
     } catch (err) {
+      stopSegmentedLowSpeedGuard();
       try {
         if (!groupCtrl.signal.aborted) groupCtrl.abort(err);
       } catch {}
@@ -1808,11 +1973,11 @@ async function downloadUpdatePackage(options = {}) {
       persistSegmentedMeta(sourceUrl, total, segs);
       if (isCancelled()) throw cancelledError();
       const reason = groupCtrl.signal.reason;
-      const firstErr = err || reason;
+      const firstErr = reason && reason.downloadCode === "LOW_SPEED" ? reason : err || reason;
       const firstFailure = classifyDownloadFailure(firstErr);
       const isDeadlineAbort = Boolean(firstErr && firstErr.downloadCode === "TOTAL_DURATION_EXCEEDED");
       // Hard failures (untrusted redirect, source changed, disk write failure, ...) must not
-      // leave a meta file or partial segments behind; timeout/cancel keep them for resume.
+      // leave a meta file or partial segments behind; timeout/cancel/LOW_SPEED keep them for resume.
       if (
         firstErr &&
         (firstErr.downloadCode === "RANGE_UNSUPPORTED" ||
@@ -1823,6 +1988,7 @@ async function downloadUpdatePackage(options = {}) {
       if (isDeadlineAbort) throw firstErr;
       throw firstErr;
     }
+    stopSegmentedLowSpeedGuard();
     if (signal) signal.removeEventListener("abort", onExternalAbort);
 
     if (isCancelled()) throw cancelledError();
@@ -2081,6 +2247,66 @@ async function downloadUpdatePackage(options = {}) {
     }
     const usable = usableSources();
     if (usable.length === 0) return { done: true };
+    if (failure.code === "LOW_SPEED") {
+      lowSpeedObserved.set(sourceUrl, Math.max(0, Number(failure.observedBps) || 0));
+      roundAttempted.add(sourceUrl);
+      const startIdx = trustedList.indexOf(sourceUrl);
+      let untriedNext = "";
+      for (let offset = 1; offset <= trustedList.length; offset += 1) {
+        const cand = trustedList[(startIdx + offset) % trustedList.length];
+        if (!usable.includes(cand)) continue;
+        if (!lowSpeedObserved.has(cand)) {
+          untriedNext = cand;
+          break;
+        }
+      }
+      if (untriedNext) {
+        lastSwitchReason = failure.message || failure.code;
+        activeSource = untriedNext;
+        resetSpeedSample(downloadedNow);
+        emitProgress({ force: true, retrying: true });
+        try {
+          onSourceSwitch?.({
+            from: sourceUrl,
+            to: untriedNext,
+            reason: lastSwitchReason,
+            code: failure.code,
+            triedSources: triedSnapshot(),
+          });
+        } catch {}
+        log?.("warn", `Switching update download source to ${untriedNext} (${failure.code})`);
+        return { done: false, switched: true };
+      }
+      // Every usable source has been measured below threshold: lock fallback to the fastest observed source
+      // so we finish stably without ping-ponging between slow mirrors.
+      lowSpeedFallbackLocked = true;
+      let bestSlowSource = usable[0];
+      let bestSlowBps = -1;
+      for (const cand of usable) {
+        const bps = lowSpeedObserved.has(cand) ? Number(lowSpeedObserved.get(cand)) || 0 : 0;
+        if (bps > bestSlowBps) {
+          bestSlowBps = bps;
+          bestSlowSource = cand;
+        }
+      }
+      if (bestSlowSource !== activeSource) {
+        lastSwitchReason = `所有下载源均偏慢，回退最优可用源 (${Math.round(bestSlowBps / 1024)} KB/s)`;
+        activeSource = bestSlowSource;
+        resetSpeedSample(downloadedNow);
+        emitProgress({ force: true, retrying: true });
+        try {
+          onSourceSwitch?.({
+            from: sourceUrl,
+            to: bestSlowSource,
+            reason: lastSwitchReason,
+            code: "LOW_SPEED_FALLBACK",
+            triedSources: triedSnapshot(),
+          });
+        } catch {}
+      }
+      log?.("info", `All update sources below speed threshold; locking fallback to fastest observed source ${bestSlowSource} (${Math.round(bestSlowBps / 1024)} KB/s)`);
+      return { done: false, switched: bestSlowSource !== sourceUrl };
+    }
     roundAttempted.add(sourceUrl);
     const startIdx = trustedList.indexOf(sourceUrl);
     let nextSource = "";
@@ -2338,6 +2564,8 @@ module.exports = {
   DEFAULT_RETRY_MAX_DELAY_MS,
   DEFAULT_RETRY_JITTER_RATIO,
   hasUnsafeUrlPath,
+  isPrivateOrReservedHost,
+  isBinaryUpdateAssetUrl,
   normalizeMirrorBaseUrl,
   normalizeUpdateMirrorUrls,
   normalizeDownloadConcurrency,

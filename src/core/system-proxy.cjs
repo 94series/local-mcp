@@ -499,6 +499,7 @@ function openHttpConnectSocket({ proxyEndpoint, targetHost, targetPort, timeoutM
     const timer = setTimeout(() => {
       const err = new Error(`Proxy CONNECT timeout (${proxyEndpoint.host}:${proxyEndpoint.port})`);
       err.code = "ETIMEDOUT";
+      err.isProxyDialError = true;
       finish(err, socket);
     }, timeoutMs);
 
@@ -605,6 +606,7 @@ function openSocks5Socket({ proxyEndpoint, targetHost, targetPort, timeoutMs = 1
     const timer = setTimeout(() => {
       const err = new Error(`SOCKS5 CONNECT timeout (${proxyEndpoint.host}:${proxyEndpoint.port})`);
       err.code = "ETIMEDOUT";
+      err.isProxyDialError = true;
       finish(err, socket);
     }, timeoutMs);
 
@@ -863,7 +865,12 @@ async function fetchViaProxy(input, init = {}, proxyInfo = null, depth = 0) {
           },
           (res) => resolve(res)
         );
-        req.once("error", reject);
+        req.once("error", (err) => {
+          if (err && typeof err === "object" && !signal?.aborted) {
+            err.isProxyDialError = true;
+          }
+          reject(err);
+        });
         if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf);
         req.end();
       });
@@ -1010,6 +1017,8 @@ async function fetchViaProxy(input, init = {}, proxyInfo = null, depth = 0) {
 function createProxyAwareFetch(options = {}) {
   const detectFn =
     typeof options.detectSystemProxy === "function" ? options.detectSystemProxy : detectSystemProxy;
+  const fallbackDetectFn =
+    typeof options.fallbackDetectSystemProxy === "function" ? options.fallbackDetectSystemProxy : null;
   const electronNetFetch = typeof options.electronNetFetch === "function" ? options.electronNetFetch : null;
   const baseFetch = typeof options.baseFetch === "function" ? options.baseFetch : null;
 
@@ -1033,7 +1042,11 @@ function createProxyAwareFetch(options = {}) {
       return await globalThis.fetch(input, init);
     }
 
-    if (electronNetFetch) {
+    const isManualRedirect = String(init?.redirect || "").toLowerCase() === "manual";
+
+    // Electron net.fetch returns opaqueredirect (status 0, hidden Location) for redirect="manual".
+    // Bypass electronNetFetch for manual-redirect requests so hop-by-hop SSRF validation can inspect Location.
+    if (electronNetFetch && !isManualRedirect) {
       try {
         const normalizedInput = input instanceof URL ? input.toString() : input;
         return await electronNetFetch(normalizedInput, init);
@@ -1048,13 +1061,28 @@ function createProxyAwareFetch(options = {}) {
 
     const proxyInfo = await detectFn({ targetUrl: urlStr });
     if (!proxyInfo || shouldBypassProxy(urlStr, proxyInfo)) {
-      return await activeBaseFetch(input, init);
+      try {
+        return await activeBaseFetch(input, init);
+      } catch (directErr) {
+        if (!init?.signal?.aborted && fallbackDetectFn) {
+          const fbProxy = await fallbackDetectFn({ targetUrl: urlStr }).catch(() => null);
+          if (fbProxy && !shouldBypassProxy(urlStr, fbProxy)) {
+            try {
+              return await fetchViaProxy(input, init, fbProxy);
+            } catch (proxyErr) {
+              if (proxyErr?.isProxyDialError) throw directErr;
+              throw proxyErr;
+            }
+          }
+        }
+        throw directErr;
+      }
     }
 
     try {
       return await fetchViaProxy(input, init, proxyInfo);
     } catch (err) {
-      // Only fall back to direct fetch if the local proxy server itself could not be dialed.
+      // Fall back to direct fetch if the local proxy server itself could not be dialed.
       if (err?.isProxyDialError && !init?.signal?.aborted) {
         return await activeBaseFetch(input, init);
       }
