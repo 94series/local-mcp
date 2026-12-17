@@ -3933,21 +3933,24 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
   assert.equal(resolveMinHotFromVersion("0.3.0-beta.27", "none"), "");
 
   // 2. RuntimeManager respects minHotFromVersion and flags hotFallbackRecommended on hot prestage failure
+  // Use a synthetic future prerelease (99.5.0-beta.27) so preview feed discovery never collides with real GitHub/R2 releases.
+  const targetVer = "99.5.0-beta.27";
+  const minHotVer = "99.5.0-beta.25";
   const dir = await temporary(t);
   const deltaBuf = buildRawTestZipBuffer([
-    { name: "package.json", data: JSON.stringify({ name: "local-mcp", version: "0.3.0-beta.27" }) },
+    { name: "package.json", data: JSON.stringify({ name: "local-mcp", version: targetVer }) },
     { name: "desktop/main.cjs", data: "// main\n" },
     { name: "src/server.js", data: "export {};\n" },
   ]);
   const deltaSha = createHash("sha256").update(deltaBuf).digest("hex");
   const fullExt = process.platform === "darwin" ? "mac-arm64.zip" : "win-x64.msi";
-  const fullName = `LocalMCP-0.3.0-beta.27-${fullExt}`;
+  const fullName = `LocalMCP-${targetVer}-${fullExt}`;
   const fullBuf =
     process.platform === "darwin"
       ? buildRawTestZipBuffer([{ name: "LocalMCP.app/Contents/Info.plist", data: "<plist/>" }])
       : Buffer.from("MSI_FULL_FALLBACK_PAYLOAD_" + "x".repeat(512));
   const fullSha = createHash("sha256").update(fullBuf).digest("hex");
-  const deltaName = "LocalMCP-0.3.0-beta.27-app.zip";
+  const deltaName = `LocalMCP-${targetVer}-app.zip`;
   let servedAbi = "";
   let srvOrigin = "";
 
@@ -3956,7 +3959,7 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
-          version: "0.3.0-beta.27",
+          version: targetVer,
           channel: "preview",
           downloads: {
             winSetup: `${srvOrigin}/${fullName}`,
@@ -3981,9 +3984,9 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
       res.end(
         JSON.stringify({
           schemaVersion: 1,
-          version: "0.3.0-beta.27",
+          version: targetVer,
           runtimeAbi: servedAbi,
-          minHotFromVersion: "0.3.0-beta.25",
+          minHotFromVersion: minHotVer,
           assetName: deltaName,
           sha256: deltaSha,
           size: deltaBuf.length,
@@ -4018,7 +4021,7 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
   srvOrigin = `http://127.0.0.1:${srv.address().port}`;
   t.after(() => { srv.closeAllConnections?.(); srv.close(); });
 
-  // 2a. Old client (0.3.0-beta.23 < minHotFromVersion 0.3.0-beta.25) auto-downgrades to full installer even with matching ABI
+  // 2a. Old client (99.5.0-beta.23 < minHotFromVersion 99.5.0-beta.25) auto-downgrades to full installer even with matching ABI
   const oldMgr = new RuntimeManager(root, {
     dataDir: path.join(dir, "rt-old-minhot"),
     isBundled: true,
@@ -4027,7 +4030,7 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
     allowLoopbackPatchForTests: true,
   });
   servedAbi = oldMgr.getRuntimeAbi();
-  oldMgr.appVersion = "0.3.0-beta.23";
+  oldMgr.appVersion = "99.5.0-beta.23";
   oldMgr.settings.updateChannel = "preview";
   try {
     const oldCheck = await oldMgr.checkForUpdates({ silent: true, force: true });
@@ -4037,7 +4040,7 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
     await oldMgr.dispose();
   }
 
-  // 2b. Eligible client (0.3.0-beta.26 >= minHotFromVersion) picks hot; on hot prestage error it recommends forceFull,
+  // 2b. Eligible client (99.5.0-beta.26 >= minHotFromVersion) picks hot; on hot prestage error it recommends forceFull,
   //     and forceFull download switches cleanly to full installer and clears hotFallbackRecommended.
   const eligibleMgr = new RuntimeManager(root, {
     dataDir: path.join(dir, "rt-hot-fallback"),
@@ -4053,7 +4056,7 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
     },
   });
   servedAbi = eligibleMgr.getRuntimeAbi();
-  eligibleMgr.appVersion = "0.3.0-beta.26";
+  eligibleMgr.appVersion = "99.5.0-beta.26";
   eligibleMgr.settings.updateChannel = "preview";
   try {
     const check = await eligibleMgr.checkForUpdates({ silent: true, force: true });
