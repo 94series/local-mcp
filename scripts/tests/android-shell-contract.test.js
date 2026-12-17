@@ -530,6 +530,9 @@ with sync_playwright() as p:
     def serve_embedded(route):
         parsed = urlparse(route.request.url)
         req_path = parsed.path or "/"
+        if req_path.startswith("/api/ui/events") or req_path.startswith("/api/ui/stream"):
+            route.abort()
+            return
         suffix = req_path + (("?" + parsed.query) if parsed.query else "")
         headers = dict(route.request.headers)
         headers["origin"] = "https://appassets.androidplatform.net"

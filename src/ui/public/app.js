@@ -20420,7 +20420,7 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
       state.activeDeviceId !== state.hostDeviceId &&
       !norm.devices.some((d) => d.deviceId === state.activeDeviceId)
     ) {
-      await switchActiveDevice(state.hostDeviceId);
+      await switchActiveDevice(state.hostDeviceId, { preserveTab: true });
       return true;
     }
 
@@ -20792,12 +20792,12 @@ async function probeDirectNativeDeviceSwitch(deviceId) {
   }
 }
 
-async function switchActiveDevice(nextDeviceId) {
+async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
   const cleanId = String(nextDeviceId || "").trim();
   if (!cleanId) return;
   const curId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
   state.deviceSelectorOpen = false;
-  if (state.mobileTab !== "messages") {
+  if (!preserveTab && state.mobileTab !== "messages") {
     state.mobileTab = "messages";
     state.meSubView = "";
   }

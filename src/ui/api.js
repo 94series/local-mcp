@@ -2660,6 +2660,8 @@ export function createUiRouter({
                 ttlSeconds: issued.ttlSeconds,
               }
             : {}),
+          serverName: config.state.serverName,
+          deviceId: config.state.deviceId || "",
         },
         responseHeaders
       );
