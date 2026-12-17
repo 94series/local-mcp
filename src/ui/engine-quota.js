@@ -15,8 +15,8 @@ import { listAllCodexRolloutFiles } from "./session-index.js";
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
 const DEFAULT_PROBE_TIMEOUT_MS = 3500;
-export const DEFAULT_QUOTA_CACHE_TTL_MS = 120_000;
-export const DEFAULT_QUOTA_REFRESH_INTERVAL_MS = 120_000;
+export const DEFAULT_QUOTA_CACHE_TTL_MS = 300_000;
+export const DEFAULT_QUOTA_REFRESH_INTERVAL_MS = 300_000;
 export const DEFAULT_ENGINE_QUOTA_TIMEOUT_MS = 6_000;
 export const DEFAULT_AGY_QUOTA_TIMEOUT_MS = 12_000;
 export const DEFAULT_AGENT_LIST_QUOTA_WAIT_MS = 3_000;
@@ -2109,6 +2109,7 @@ export async function collectCodexOfficialQuota({
   const usesKeyring = storeMode === "keyring" || (storeMode === "auto" && !auth);
 
   let whamErrorCode = "";
+  let whamHttpStatus = 0;
   if (accessToken) {
     const usageUrl = resolveCodexWhamUsageUrl(tomlCfg.chatgptBaseUrl);
     const headers = {
@@ -2134,6 +2135,7 @@ export async function collectCodexOfficialQuota({
       }
     } else if (res.errorCode) {
       whamErrorCode = res.errorCode;
+      whamHttpStatus = Number(res.status) || 0;
     }
   }
 
@@ -2162,7 +2164,12 @@ export async function collectCodexOfficialQuota({
     }
   }
 
-  return { ok: false, source: "none", errorCode: whamErrorCode || "" };
+  return {
+    ok: false,
+    source: "none",
+    errorCode: whamErrorCode || "",
+    ...(whamHttpStatus ? { httpStatus: whamHttpStatus } : {}),
+  };
 }
 
 export function readLatestCodexRateLimits(homeDir = os.homedir(), maxFiles = 8, { env = process.env } = {}) {
@@ -3879,16 +3886,26 @@ export function createQuotaService({
     const runWithBreaker = async (engineKey, fn, fallbackValue, timeoutOverrideMs = perEngineTimeoutMs) => {
       const nowMs = Date.now();
       const breaker = collectorBreakers.get(engineKey);
-      if (breaker && breaker.openUntilMs > nowMs) {
+      if (!force && breaker && breaker.openUntilMs > nowMs) {
         return { value: breaker.lastValue ?? fallbackValue, timedOut: false, skippedByBreaker: true };
       }
       const wrapped = await runWithTimeout(fn, timeoutOverrideMs, fallbackValue);
       const val = wrapped?.value;
       const errStr = String(val?.error || "").toLowerCase();
-      const failed = Boolean(wrapped?.timedOut || (errStr && errStr.includes("timeout")));
+      const errCode = String(val?.errorCode || "").toLowerCase();
+      const httpStatus = Number(val?.httpStatus || val?.status || 0);
+      const failed = Boolean(
+        wrapped?.timedOut ||
+          (errStr && errStr.includes("timeout")) ||
+          errCode === "timeout" ||
+          httpStatus === 429
+      );
       if (failed) {
         const nextFails = Math.min((breaker?.failures || 0) + 1, 5);
-        const backoffMs = Math.min(30 * 60_000, Math.max(refreshIntervalMs, 120_000) * Math.pow(2, nextFails - 1));
+        const backoffMs = Math.min(
+          30 * 60_000,
+          Math.max(refreshIntervalMs, DEFAULT_QUOTA_REFRESH_INTERVAL_MS) * Math.pow(2, nextFails - 1)
+        );
         collectorBreakers.set(engineKey, {
           failures: nextFails,
           openUntilMs: nowMs + Math.round(backoffMs * (0.85 + Math.random() * 0.3)),
@@ -4002,7 +4019,8 @@ export function createQuotaService({
           )
         : Promise.resolve({ value: null }),
       codexNeedProbe
-        ? runWithTimeout(
+        ? runWithBreaker(
+            "codex-official",
             () =>
               collectCodexOfficialQuota({
                 homeDir,
@@ -4011,7 +4029,6 @@ export function createQuotaService({
                 timeoutMs: engineFetchTimeoutMs,
                 codexProbe,
               }),
-            perEngineTimeoutMs,
             { ok: false, source: "timeout", errorCode: "timeout" }
           )
         : Promise.resolve({ value: null }),

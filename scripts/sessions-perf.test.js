@@ -2722,12 +2722,17 @@ test("codex live quota: wham/usage overrides stale rollout, app-server fallback 
   const {
     collectCodexOfficialQuota,
     createQuotaService,
+    DEFAULT_QUOTA_CACHE_TTL_MS,
+    DEFAULT_QUOTA_REFRESH_INTERVAL_MS,
     formatCompactEngineQuota,
     parseCodexRateLimits,
     parseCodexWhamUsage,
     readLatestCodexRateLimits,
     resolveCodexWhamUsageUrl,
   } = await import("../src/ui/engine-quota.js");
+
+  assert.equal(DEFAULT_QUOTA_CACHE_TTL_MS, 300_000);
+  assert.equal(DEFAULT_QUOTA_REFRESH_INTERVAL_MS, 300_000);
 
   // 1. URL resolution & dual-schema parser (wham/usage + app-server camelCase)
   assert.equal(resolveCodexWhamUsageUrl(""), "https://chatgpt.com/backend-api/wham/usage");
@@ -2921,4 +2926,38 @@ test("codex live quota: wham/usage overrides stale rollout, app-server fallback 
   const offlineOv = await offlineSvc.getOverview({ refresh: true });
   const offlineCodex = offlineOv.engines.find((e) => e.engine === "codex");
   assert.equal(offlineCodex?.buckets?.[0]?.remainingPercent, 45);
+
+  // 6. HTTP 429 trips backoff breaker for background/non-forced refreshes, while manual forceRefresh still retries
+  let rlCalls = 0;
+  const rlSvc = createQuotaService({
+    homeDir: home,
+    env: {},
+    cacheTtlMs: 1,
+    refreshIntervalMs: 300_000,
+    autoStart: false,
+    getProbes: () => [{ engine: "codex", installed: true, available: true, cliInstalled: false }],
+    fetchFn: async () => {
+      rlCalls += 1;
+      if (rlCalls === 1) {
+        return { ok: false, status: 429, json: async () => ({ detail: "rate limited" }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          plan_type: "prolite",
+          rate_limit: { primary_window: { used_percent: 61, limit_window_seconds: 604800, reset_at: 1797936370 } },
+        }),
+      };
+    },
+  });
+  t.after(() => rlSvc.close());
+  await rlSvc.getOverview({ refresh: false });
+  assert.equal(rlCalls, 1);
+  await new Promise((r) => setTimeout(r, 15));
+  await rlSvc.getOverview({ refresh: false });
+  assert.equal(rlCalls, 1, "non-forced refresh must respect 429 backoff breaker");
+  const forcedOv = await rlSvc.getOverview({ forceRefresh: true });
+  assert.equal(rlCalls, 2, "manual forceRefresh must bypass breaker and retry");
+  assert.equal(forcedOv.engines.find((e) => e.engine === "codex")?.buckets?.[0]?.remainingPercent, 39);
 });
