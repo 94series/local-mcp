@@ -1,12 +1,119 @@
 // Inspired by community Go port x500x/local-mcp-go (https://github.com/ssesweb/local-mcp/issues/32)
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { installStdioOutputGuard } from "./stdio-guard.js";
 import { buildCliRuntimeEnv, resolveCliHome } from "./runtime.js";
 
+const HOST_BRIDGED_AGENT_TOOLS = new Set([
+  "agent_list",
+  "agent_project",
+  "agent_register",
+  "agent_dispatch",
+  "agent_result",
+  "agent_notify",
+]);
+
+const READ_ONLY_SAFE_REMOTE_TOOLS = new Set([
+  "computer_status",
+  "localmcp_info",
+  "code_diagnostics",
+  "list_directory",
+  "read_file",
+  "search_files",
+]);
+
+export function parseTrustedLoopbackMcpUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return null;
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== "http:") return null;
+    const rawHost = u.hostname.toLowerCase();
+    if (rawHost !== "127.0.0.1" && rawHost !== "localhost" && rawHost !== "::1" && rawHost !== "[::1]") {
+      return null;
+    }
+    const port = Number(u.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const hostname = rawHost === "localhost" ? "127.0.0.1" : u.hostname.replace(/^\[|\]$/g, "");
+    return {
+      hostname,
+      port,
+      path: `${u.pathname || "/mcp"}${u.search || ""}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function forwardToolCallToHostLoopback(endpoint, { secretKey = "", callerId = "", toolName, args, timeoutMs = 45000 }) {
+  return new Promise((resolve, reject) => {
+    const bodyBuf = Buffer.from(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: toolName, arguments: args },
+      }),
+      "utf8"
+    );
+    const req = http.request(
+      {
+        hostname: endpoint.hostname,
+        port: endpoint.port,
+        path: endpoint.path,
+        method: "POST",
+        agent: false,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "content-length": String(bodyBuf.length),
+          ...(secretKey ? { "x-secret-key": secretKey } : {}),
+          ...(callerId ? { "x-localmcp-caller": callerId } : {}),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        let total = 0;
+        res.on("data", (chunk) => {
+          total += chunk.length;
+          if (total <= 8 * 1024 * 1024) chunks.push(chunk);
+        });
+        res.on("end", () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            reject(new Error(`Host MCP bridge returned HTTP ${res.statusCode}`));
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            if (parsed?.error) {
+              reject(new Error(parsed.error.message || "Host MCP bridge RPC error"));
+              return;
+            }
+            if (!parsed?.result || typeof parsed.result !== "object") {
+              reject(new Error("Invalid Host MCP bridge response"));
+              return;
+            }
+            resolve(parsed.result);
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error("Host MCP bridge request timed out"));
+    });
+    req.on("error", reject);
+    req.end(bodyBuf);
+  });
+}
+
 /**
  * Run LocalMCP over standard input/output (MCP JSON-RPC 2.0) with zero HTTP port, zero tunnel, and zero daemon state collision.
+ * When launched by LocalMCP's internal chat (`LOCALMCP_INTERNAL_CHAT=1`), hot-syncs per-session permissions and bridges
+ * stateful room/agent/port-preview calls back to the live host over proxy-free loopback HTTP.
  */
 export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}) {
   const input = io.input || process.stdin;
@@ -15,6 +122,24 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
   const shouldGuardStdout = rawOutput === process.stdout && io.guardStdout !== false;
   const outputGuard = shouldGuardStdout ? installStdioOutputGuard({ stdout: rawOutput, stderr: errOutput }) : null;
   const protocolStdout = outputGuard ? outputGuard.protocolStdout : rawOutput;
+
+  const sourceEnv = io.env || process.env;
+  const isInternalChat = String(sourceEnv.LOCALMCP_INTERNAL_CHAT || "").trim() === "1";
+  const rawSessionEnvFile = isInternalChat ? String(sourceEnv.LOCALMCP_SESSION_ENV_FILE || "").trim() : "";
+  const sessionEnvFile = rawSessionEnvFile ? path.resolve(rawSessionEnvFile) : "";
+  const hostEndpoint = parseTrustedLoopbackMcpUrl(sourceEnv.LOCALMCP_HOST_MCP_URL);
+  const hostSecretKey = hostEndpoint ? String(sourceEnv.LOCALMCP_HOST_SECRET_KEY || "").trim() : "";
+  const callerId = String(sourceEnv.LOCALMCP_CALLER_ID || "stdio").trim().slice(0, 160) || "stdio";
+
+  // Scrub internal bridge secrets from live process.env so user shell tools never inherit them.
+  if (sourceEnv === process.env) {
+    delete process.env.LOCALMCP_HOST_SECRET_KEY;
+    delete process.env.LOCALMCP_SESSION_ENV_FILE;
+  }
+
+  const sanitizedBaseEnv = { ...sourceEnv };
+  delete sanitizedBaseEnv.LOCALMCP_HOST_SECRET_KEY;
+  delete sanitizedBaseEnv.LOCALMCP_SESSION_ENV_FILE;
 
   const mode = opts?.overrides?.mode || "read";
   const root = opts?.overrides?.root || process.cwd();
@@ -50,23 +175,30 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
     cliManaged: "0",
     uiLanguage: opts?.uiLanguage || "",
     platform: process.platform,
-    baseEnv: io.env || process.env,
+    baseEnv: sanitizedBaseEnv,
   });
+  if (sessionEnvFile) {
+    runtimeEnv.DOTENV_CONFIG_PATH = sessionEnvFile;
+  }
 
   const [
     { StdioServerTransport },
+    { CallToolRequestSchema, ListToolsRequestSchema },
     { createAgentHub },
     { createAuditLogger },
     { createAuthService },
     { createRuntimeConfig },
+    { errorResult },
     { flushUiEngagementForMcp },
     { createToolRegistry },
   ] = await Promise.all([
     import("@modelcontextprotocol/sdk/server/stdio.js"),
+    import("@modelcontextprotocol/sdk/types.js"),
     import("../agents/hub.js"),
     import("../core/audit.js"),
     import("../core/auth.js"),
     import("../core/config.js"),
+    import("../core/protocol.js"),
     import("../core/updater-client.js"),
     import("../tools/registry.js"),
   ]);
@@ -89,6 +221,23 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
   let activeServer = null;
   let clientSawInitialize = false;
   let shuttingDown = false;
+  let lastAllowAgents = Boolean(config.state.allowAgents);
+
+  const emitToolsListChanged = () => {
+    if (!activeServer || shuttingDown || !clientSawInitialize || !activeServer.transport) return 0;
+    void activeServer.sendToolListChanged().catch(() => {});
+    return 1;
+  };
+
+  const syncLiveSessionPolicy = () => {
+    if (!sessionEnvFile) return;
+    config.reload({ force: true });
+    const nextAllowAgents = Boolean(config.state.allowAgents);
+    if (nextAllowAgents !== lastAllowAgents) {
+      lastAllowAgents = nextAllowAgents;
+      emitToolsListChanged();
+    }
+  };
 
   const registry = createToolRegistry({
     config,
@@ -97,20 +246,80 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
     agentHub,
     portProxy: null,
     peerGateway: null,
-    onToolsChanged: () => {
-      if (!activeServer || shuttingDown || !clientSawInitialize || !activeServer.transport) return 0;
-      void activeServer.sendToolListChanged().catch(() => {});
-      return 1;
-    },
+    onToolsChanged: emitToolsListChanged,
   });
 
   const authContext = {
     kind: "secret-key",
     scope: "local.control",
-    caller: { id: "stdio", transport: "stdio" },
+    caller: { id: callerId, transport: "stdio" },
   };
   const server = registry.createStatelessMcpServer(authContext, { includeInstructions: true });
   activeServer = server;
+
+  if (sessionEnvFile || hostEndpoint) {
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      syncLiveSessionPolicy();
+      return { tools: registry.descriptorsFor(authContext) };
+    });
+
+    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      syncLiveSessionPolicy();
+      const toolName = String(request.params?.name || "");
+      const args =
+        request.params?.arguments && typeof request.params.arguments === "object"
+          ? request.params.arguments
+          : {};
+
+      if (hostEndpoint) {
+        const hasRemoteDevice = typeof args.device === "string" && args.device.trim().length > 0;
+        const shouldBridge =
+          toolName === "expose_port" || HOST_BRIDGED_AGENT_TOOLS.has(toolName) || hasRemoteDevice;
+
+        if (shouldBridge) {
+          if (toolName === "expose_port") {
+            const action = String(args.action || "open").trim().toLowerCase();
+            if (action !== "list" && !config.state.allowOpen) {
+              return errorResult(new Error("ALLOW_OPEN is disabled in LocalMCP settings."));
+            }
+          } else if (HOST_BRIDGED_AGENT_TOOLS.has(toolName)) {
+            if (!config.state.allowAgents) {
+              return errorResult(new Error("ALLOW_AGENTS is disabled in LocalMCP settings."));
+            }
+            if (!config.state.allowWrites) {
+              const projAction = String(args.action || "list").trim().toLowerCase();
+              if (
+                toolName === "agent_dispatch" ||
+                (toolName === "agent_project" && (projAction === "create" || projAction === "register"))
+              ) {
+                return errorResult(
+                  new Error("ALLOW_WRITES is disabled in this read-only chat session.")
+                );
+              }
+            }
+          } else if (hasRemoteDevice && !config.state.allowWrites && !READ_ONLY_SAFE_REMOTE_TOOLS.has(toolName)) {
+            return errorResult(new Error("ALLOW_WRITES is disabled in this read-only chat session."));
+          }
+
+          try {
+            return await forwardToolCallToHostLoopback(hostEndpoint, {
+              secretKey: hostSecretKey,
+              callerId,
+              toolName,
+              args,
+            });
+          } catch (bridgeErr) {
+            if (!/ECONNREFUSED|ECONNRESET|socket hang up|timed out/i.test(String(bridgeErr?.message || bridgeErr))) {
+              return errorResult(bridgeErr);
+            }
+          }
+        }
+      }
+
+      return registry.callTool(request, authContext);
+    });
+  }
+
   const transport = new StdioServerTransport(input, protocolStdout);
 
   const pendingRequestCounts = new Map();

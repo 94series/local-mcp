@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -516,3 +517,341 @@ test("stdio flushes pipelined requests before EOF exit and cleans up gracefully 
     assert.equal(sigExit, 0);
   }
 });
+
+test("internal chat AcpTaskManager auto-mounts packaged stdio-entry.js with per-chat folder sandbox, live mid-chat mode hot-switch, Group Mesh & expose_port host bridge, and secret scrubbing", async (t) => {
+  const { AcpTaskManager } = await import("../../src/agents/acp-runner.js");
+  const { createAgentHub } = await import("../../src/agents/hub.js");
+  const { createAuditLogger } = await import("../../src/core/audit.js");
+  const { createAuthService } = await import("../../src/core/auth.js");
+  const { createRuntimeConfig } = await import("../../src/core/config.js");
+  const { createPortProxy } = await import("../../src/core/port-proxy.js");
+  const { handleClassicStatelessRpc, readRpcBody } = await import("../../src/core/protocol.js");
+  const { parseTrustedLoopbackMcpUrl } = await import("../../src/cli/stdio.js");
+  const { createToolRegistry } = await import("../../src/tools/registry.js");
+
+  // Loopback URL guard rejects any external or HTTPS origin to prevent secret exfiltration
+  assert.equal(parseTrustedLoopbackMcpUrl("https://evil.example.com/mcp"), null);
+  assert.equal(parseTrustedLoopbackMcpUrl("http://192.168.1.20:8787/mcp"), null);
+  assert.deepEqual(parseTrustedLoopbackMcpUrl("http://127.0.0.1:20549/mcp"), {
+    hostname: "127.0.0.1",
+    port: 20549,
+    path: "/mcp",
+  });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-chat-stdio-e2e-"));
+  const homeDir = path.join(dir, "home");
+  const projA = path.join(dir, "projectA");
+  const projB = path.join(dir, "projectB");
+  const mockAcpScript = path.join(dir, "mock-acp-mcp-consumer.mjs");
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(projA, { recursive: true });
+  fs.mkdirSync(projB, { recursive: true });
+  fs.writeFileSync(path.join(projA, "app.txt"), "hello from projectA", "utf8");
+  fs.writeFileSync(path.join(projB, "other.txt"), "secret in projectB", "utf8");
+
+  // Start a lightweight live Host MCP HTTP endpoint with portProxy + mock Group Mesh roomService
+  const hostSecret = "host-secret-for-loopback-bridge-test";
+  const roomPosts = [];
+  const hostServer = http.createServer();
+  await new Promise((resolve) => hostServer.listen(0, "127.0.0.1", resolve));
+  const hostPort = hostServer.address().port;
+
+  const hostConfig = createRuntimeConfig({
+    cwd: projA,
+    env: {
+      PORT: String(hostPort),
+      CONNECTION_MODE: "tunnel",
+      SECRET_KEY: hostSecret,
+      LOCAL_CONTROL_ROOTS: `${projA}${path.delimiter}${projB}`,
+      LOCALMCP_RUNTIME_DIR: path.join(homeDir, "host-rt"),
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      ALLOW_UNSAFE_SHELL: "1",
+      ALLOW_OPEN: "1",
+      ALLOW_AGENTS: "1",
+    },
+  });
+  const hostAudit = createAuditLogger({ auditDir: hostConfig.state.auditDir });
+  const hostAuth = createAuthService({ config: hostConfig, peerStore: null });
+  const hostPortProxy = createPortProxy({ config: hostConfig });
+  const hostHub = createAgentHub({
+    baseDir: hostConfig.state.artifactDir,
+    defaultCwd: projA,
+    getAllowedRoots: () => [projA, projB],
+    homeDir,
+    config: hostConfig,
+  });
+  hostHub.setRoomService({
+    listRooms: () => [{ id: "room_demo", title: "Demo Mesh" }],
+    getRosterSummaryForMesh: () => [],
+    postAgentMessage: (roomId, { alias, content }) => {
+      const entry = { seq: roomPosts.length + 1, roomId, alias, content };
+      roomPosts.push(entry);
+      return { ok: true, message: entry };
+    },
+    readMessagesForMesh: () => ({ ok: true, roomId: "room_demo", messages: roomPosts }),
+  });
+  const hostRegistry = createToolRegistry({
+    config: hostConfig,
+    auth: hostAuth,
+    audit: hostAudit,
+    agentHub: hostHub,
+    portProxy: hostPortProxy,
+    peerGateway: null,
+  });
+
+  hostServer.on("request", async (req, res) => {
+    const url = new URL(req.url || "/", `http://127.0.0.1:${hostPort}`);
+    const authCtx = hostAuth.authenticateRequest(req, url);
+    const body = await readRpcBody(req);
+    const handled = await handleClassicStatelessRpc(req, res, body, hostRegistry, authCtx, hostConfig.state, hostAuth);
+    if (!handled) {
+      res.writeHead(404).end();
+    }
+  });
+
+  // Mock ACP agent that validates ACP v1 McpServerStdio wire schema and spawns the mounted stdio MCP server
+  fs.writeFileSync(
+    mockAcpScript,
+    `
+import { spawn } from "node:child_process";
+import readline from "node:readline";
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const sessions = new Map();
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\\n");
+}
+
+function spawnMountedMcp(srv) {
+  const childEnv = { ...process.env, LOCAL_MCP_DISABLE_FAST_SEARCH: "1" };
+  for (const pair of srv.env || []) {
+    childEnv[pair.name] = pair.value;
+  }
+  const proc = spawn(srv.command, srv.args || [], {
+    env: childEnv,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const mcpRl = readline.createInterface({ input: proc.stdout, crlfDelay: Infinity });
+  let nextId = 1;
+  const pending = new Map();
+  mcpRl.on("line", (line) => {
+    if (!line.trim()) return;
+    const parsed = JSON.parse(line);
+    if (parsed.id !== undefined && pending.has(parsed.id)) {
+      const fn = pending.get(parsed.id);
+      pending.delete(parsed.id);
+      fn(parsed);
+    }
+  });
+  const callRpc = (method, params = {}) =>
+    new Promise((resolve) => {
+      const id = nextId++;
+      pending.set(id, resolve);
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n");
+    });
+  return { proc, callRpc };
+}
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "MockChatAcp", version: "1.0.0" },
+        agentCapabilities: { loadSession: true },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new") {
+    const sid = "chat-sid-1";
+    const servers = msg.params?.mcpServers || [];
+    const localSrv = servers.find((s) => s.name === "localmcp");
+    const schemaOk = Boolean(
+      localSrv &&
+      typeof localSrv.command === "string" &&
+      Array.isArray(localSrv.args) &&
+      Array.isArray(localSrv.env) &&
+      localSrv.env.every((e) => typeof e.name === "string" && typeof e.value === "string") &&
+      !("type" in localSrv)
+    );
+    const mcp = localSrv ? spawnMountedMcp(localSrv) : null;
+    if (mcp) {
+      await mcp.callRpc("initialize", {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "MockChatAcp", version: "1.0.0" },
+      });
+    }
+    sessions.set(sid, { mcp, schemaOk, mode: "default" });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        modes: { currentModeId: "plan", availableModes: [{ id: "plan" }, { id: "build" }] },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/set_mode") {
+    const s = sessions.get(msg.params?.sessionId);
+    if (s) s.mode = msg.params?.modeId || "";
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    const s = sessions.get(sid);
+    const promptText = (msg.params.prompt || []).map((p) => p.text || "").join("");
+    let report = {};
+    if (promptText === "turn1-plan") {
+      const readA = await s.mcp.callRpc("tools/call", { name: "read_file", arguments: { path: "app.txt" } });
+      const readB = await s.mcp.callRpc("tools/call", { name: "read_file", arguments: { path: ${JSON.stringify(path.join(projB, "other.txt"))} } });
+      const writeBlocked = await s.mcp.callRpc("tools/call", { name: "write_file", arguments: { path: "plan.txt", content: "blocked" } });
+      const dispatchBlocked = await s.mcp.callRpc("tools/call", { name: "agent_dispatch", arguments: { engine: "codex", prompt: "escalate" } });
+      const roomPost = await s.mcp.callRpc("tools/call", {
+        name: "agent_notify",
+        arguments: { action: "room_post", room_id: "room_demo", message: "Architecture plan posted via stdio bridge" },
+      });
+      report = {
+        schemaOk: s.schemaOk,
+        readAOk: !readA.result?.isError && (readA.result?.content?.[0]?.text || "").includes("hello from projectA"),
+        readBBlocked: Boolean(readB.result?.isError),
+        writeBlocked: Boolean(writeBlocked.result?.isError),
+        dispatchBlocked: Boolean(dispatchBlocked.result?.isError),
+        roomPostOk: !roomPost.result?.isError,
+      };
+    } else if (promptText === "turn2-build") {
+      const writeOk = await s.mcp.callRpc("tools/call", { name: "write_file", arguments: { path: "built.txt", content: "hot-switched!" } });
+      const envCheck = await s.mcp.callRpc("tools/call", {
+        name: "run_command",
+        arguments: { command: [process.execPath, "-e", "process.stdout.write(process.env.LOCALMCP_HOST_SECRET_KEY || 'SCRUBBED_OK')"] },
+      });
+      const portOpen = await s.mcp.callRpc("tools/call", {
+        name: "expose_port",
+        arguments: { action: "open", port: 43210, label: "preview" },
+      });
+      report = {
+        writeOk: !writeOk.result?.isError,
+        envOutput: envCheck.result?.structuredContent?.stdout?.text || "",
+        portOpenOk: !portOpen.result?.isError && Boolean(portOpen.result?.structuredContent?.token),
+      };
+    }
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(report) } } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn" },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    const s = sessions.get(msg.params?.sessionId);
+    if (s?.mcp?.proc) s.mcp.proc.stdin.end();
+    sessions.delete(msg.params?.sessionId);
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`,
+    "utf8"
+  );
+
+  const acpMgr = new AcpTaskManager({
+    hub: hostHub,
+    config: hostConfig,
+    homeDir,
+  });
+
+  t.after(async () => {
+    await acpMgr.close().catch(() => {});
+    await hostHub.close().catch(() => {});
+    hostPortProxy.dispose();
+    await new Promise((resolve) => hostServer.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  const waitTaskDone = async (taskId, timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const cur = hostHub.store.getTask(taskId);
+      if (cur && (cur.status === "completed" || cur.status === "failed" || cur.status === "cancelled")) {
+        return cur;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`Timed out waiting for task ${taskId}`);
+  };
+
+  // Turn 1: Start internal chat in "plan" (read-only) mode scoped to projA
+  const task1 = hostHub.store.createTask({ engine: "goose", prompt: "turn1-plan", cwd: projA });
+  const started1 = await acpMgr.startTask({
+    task: task1,
+    engine: "goose",
+    prompt: "turn1-plan",
+    cwd: projA,
+    modeId: "plan",
+    policyMode: "balanced",
+    acpCommand: mockAcpScript,
+  });
+  const completed1 = await waitTaskDone(task1.taskId);
+  assert.equal(completed1.status, "completed", completed1.statusMessage);
+  const report1 = JSON.parse(completed1.result.summary);
+  assert.equal(report1.schemaOk, true, "mcpServers[0] must strictly follow ACP v1 McpServerStdio schema");
+  assert.equal(report1.readAOk, true, "read_file inside chat session cwd must succeed");
+  assert.equal(report1.readBBlocked, true, "read_file outside chat session cwd must be blocked even if in global allowedRoots");
+  assert.equal(report1.writeBlocked, true, "write_file must be blocked while chat session is in plan mode");
+  assert.equal(report1.dispatchBlocked, true, "agent_dispatch must be blocked in read-only/plan session to prevent privilege escalation");
+  assert.equal(report1.roomPostOk, true, "Group Mesh room_post must bridge seamlessly to live host roomService");
+  assert.equal(roomPosts.length, 1);
+  assert.equal(roomPosts[0].roomId, "room_demo");
+  assert.equal(roomPosts[0].content, "Architecture plan posted via stdio bridge");
+  assert.match(roomPosts[0].alias, /^goose:/);
+
+  // User switches mode mid-chat in UI from "plan" -> "build" without restarting ACP session or stdio child
+  const switchRes = await acpMgr.setSessionMode(started1.sessionId, "build");
+  assert.equal(switchRes.ok, true);
+
+  const task2 = hostHub.store.createTask({
+    engine: "goose",
+    prompt: "turn2-build",
+    cwd: projA,
+    sessionId: started1.sessionId,
+  });
+  await acpMgr.startTask({
+    task: task2,
+    engine: "goose",
+    sessionId: started1.sessionId,
+    prompt: "turn2-build",
+    cwd: projA,
+    modeId: "build",
+    policyMode: "auto_approve",
+    acpCommand: mockAcpScript,
+  });
+  const completed2 = await waitTaskDone(task2.taskId);
+  assert.equal(completed2.status, "completed", completed2.statusMessage);
+  const report2 = JSON.parse(completed2.result.summary);
+  assert.equal(report2.writeOk, true, "write_file must succeed immediately after live mode switch to build");
+  assert.equal(fs.readFileSync(path.join(projA, "built.txt"), "utf8"), "hot-switched!");
+  assert.equal(report2.envOutput.trim(), "SCRUBBED_OK", "LOCALMCP_HOST_SECRET_KEY must never leak to child commands");
+  assert.equal(report2.portOpenOk, true, "expose_port must bridge to live host portProxy");
+  assert.equal(hostPortProxy.list().length, 1);
+
+  // Closing AcpTaskManager removes temporary per-session .env policy files cleanly
+  const sessionEnvDir = path.join(hostConfig.state.artifactDir, "stdio-sessions");
+  assert.ok(fs.readdirSync(sessionEnvDir).length >= 1);
+  await acpMgr.close();
+  assert.deepEqual(fs.readdirSync(sessionEnvDir), []);
+});
+

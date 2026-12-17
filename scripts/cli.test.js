@@ -87,7 +87,11 @@ test("npm tarball allowlist and manifest", t => {
   assert.equal(pkg.name, "localmcp-cli");
   assert.deepEqual(pkg.bin, { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" });
   assert.ok(paths.includes("src/server.js") && paths.includes("bin/cli.js"));
-  assert.ok(paths.includes("src/cli/stdio.js") && paths.includes("src/cli/stdio-guard.js"));
+  assert.ok(
+    paths.includes("src/cli/stdio.js") &&
+      paths.includes("src/cli/stdio-guard.js") &&
+      paths.includes("src/cli/stdio-entry.js")
+  );
 });
 test("help and version aliases work in both locales", () => {
   const cli = (...args) => execFileSync(process.execPath, ["bin/cli.js", ...args], { encoding: "utf8" });
