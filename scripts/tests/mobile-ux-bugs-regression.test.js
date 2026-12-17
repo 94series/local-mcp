@@ -1,11 +1,41 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("/assets/")) {
+      return {
+        shortCircuit: true,
+        url: new URL(`../../src/ui/public/${specifier.slice("/assets/".length)}`, import.meta.url).href,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+import { UI_LOCALES } from "../../src/ui/copy.js";
+import {
+  USER_MSG_COLLAPSE_MAX_CHARS,
+  USER_MSG_COLLAPSE_MAX_LINES,
+  analyzeUserMessageCollapse,
+} from "../../src/ui/public/user-message-collapse.js";
+
+const {
+  rankLocalSkills,
+  renderRoomComposerMarkup,
+  renderRoomHeaderMarkup,
+  renderRoomPopoverMarkup,
+  renderRoomTimelineMarkup,
+} = await import("../../src/ui/public/room-timeline-module.js");
+const { renderCollabNodeMarkup } = await import("../../src/ui/public/turn-timeline.js");
 
 import { createAgentHub } from "../../src/agents/hub.js";
 import { findBundledAppExecutable, findBundledZCodeCandidates } from "../../src/agents/providers/bin-resolve.js";
@@ -871,4 +901,976 @@ with sync_playwright() as p:
   assert.match(pyRes.stdout, /MOBILE_CREATE_MODAL_E2E_OK/);
   assert.equal(createdCount, 1);
   assert.match(String(lastCreatedPayload?.message || ""), /Line 12:/);
+});
+
+const OVERHAUL_DIR = path.dirname(fileURLToPath(import.meta.url));
+const OVERHAUL_REPO_ROOT = path.resolve(OVERHAUL_DIR, "..", "..");
+const OVERHAUL_PUBLIC_DIST_DIR = path.join(OVERHAUL_REPO_ROOT, "src", "ui", "public-dist");
+const OVERHAUL_PUBLIC_SRC_DIR = path.join(OVERHAUL_REPO_ROOT, "src", "ui", "public");
+
+const OVERHAUL_PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
+);
+
+const OVERHAUL_MOCK_ICONS = {
+  back: "<svg></svg>",
+  stop: "<svg></svg>",
+  info: "<svg></svg>",
+  moreHorizontal: "<svg></svg>",
+  plus: "<svg></svg>",
+  atSign: "<svg></svg>",
+  send: "<svg></svg>",
+  paperclip: "<svg></svg>",
+  sparkles: "<svg></svg>",
+  close: "<svg></svg>",
+  file: "<svg></svg>",
+  arrowUpRight: "<svg></svg>",
+  chevronRight: "<svg></svg>",
+  agent: "<svg></svg>",
+  upload: "<svg></svg>",
+  loader: "<svg></svg>",
+};
+
+test("Overhaul Unit: user-message collapse thresholds avoid truncating short 4-6 line messages", () => {
+  assert.ok(USER_MSG_COLLAPSE_MAX_LINES >= 10);
+  assert.ok(USER_MSG_COLLAPSE_MAX_CHARS >= 420);
+  const sixLines = ["L1", "L2", "L3", "L4", "L5", "L6"].join("\n");
+  assert.equal(analyzeUserMessageCollapse(sixLines).shouldCollapse, false);
+  const elevenLines = Array.from({ length: 11 }, (_, i) => `Line ${i + 1}`).join("\n");
+  assert.equal(analyzeUserMessageCollapse(elevenLines).shouldCollapse, true);
+  assert.equal(analyzeUserMessageCollapse("a".repeat(USER_MSG_COLLAPSE_MAX_CHARS + 20)).shouldCollapse, true);
+});
+
+test("Overhaul Unit: collab card main area navigates directly to peer session while expand chevron stays independent", () => {
+  const ctx = {
+    UI_COPY: UI_LOCALES.zh,
+    ICONS: OVERHAUL_MOCK_ICONS,
+    engineLabel: (e) => String(e || "").toUpperCase(),
+    formatDurationMs: () => "1.2s",
+    expandedStepDetails: new Set(),
+    stepDetailCache: new Map(),
+    expandedCodeBlocks: new Set(),
+    renderAnsiHtml: (s) => s,
+  };
+
+  const navHtml = renderCollabNodeMarkup(
+    "codex:parent-1",
+    {
+      id: "step_collab_1",
+      stepKind: "collab",
+      status: "ok",
+      hasDetail: true,
+      durationMs: 1200,
+      collab: {
+        direction: "dispatch",
+        peerEngine: "codex",
+        peerSessionId: "sub-77",
+        peerTitle: "Frontend Subagent",
+        canNavigate: true,
+        promptPreview: "Fix mobile composer",
+      },
+    },
+    "codex:parent-1::step_collab_1",
+    ctx
+  );
+  assert.match(navHtml, /class="collab-node-main is-navigable" data-action="jump-session" data-session-id="codex:sub-77"/);
+  assert.match(navHtml, /class="tool-expand-btn" data-action="toggle-step"/);
+
+  const nonNavHtml = renderCollabNodeMarkup(
+    "codex:parent-1",
+    {
+      id: "step_collab_2",
+      stepKind: "collab",
+      status: "ok",
+      hasDetail: true,
+      collab: {
+        direction: "dispatch",
+        peerTitle: "External Worker",
+        canNavigate: false,
+      },
+    },
+    "codex:parent-1::step_collab_2",
+    ctx
+  );
+  assert.match(nonNavHtml, /class="collab-node-main is-expandable" data-action="toggle-step"/);
+  assert.doesNotMatch(nonNavHtml, /data-action="jump-session"/);
+});
+
+test("Overhaul Unit: minimalist group chat markup omits idle stop/chain noise, collapses duplicate system pills, and removes completed telemetry strips", () => {
+  const copy = UI_LOCALES.zh.rooms;
+  const wbCopy = UI_LOCALES.zh.workbench;
+  const members = [
+    { id: "m_human", kind: "human", alias: "tongli", displayName: "TongLi", role: "owner", status: "idle" },
+    { id: "m_lead", kind: "agent", alias: "lead", engine: "codex", sessionId: "s_lead", role: "master", status: "idle" },
+    { id: "m_qa", kind: "agent", alias: "qa", engine: "claude", sessionId: "s_qa", role: "worker", status: "idle" },
+  ];
+  const idleDetail = {
+    room: { id: "room_1", title: "UI Squad", runningCount: 0, maxSteps: 10, masterMemberId: "m_lead", status: "ready" },
+    members,
+    messages: [
+      { id: "sys1", seq: 1, senderKind: "system", content: "已停止当前群内任务", createdAt: 1700000001000 },
+      { id: "sys2", seq: 2, senderKind: "system", content: "已停止当前群内任务", createdAt: 1700000002000 },
+      {
+        id: "h1",
+        seq: 3,
+        senderKind: "human",
+        senderAlias: "tongli",
+        content: "检查一下这张图",
+        skills: ["ui-frontend"],
+        attachments: [{ id: "att_1", name: "shot.png", kind: "image", url: "/api/ui/attachments/file?id=att_1" }],
+        createdAt: 1700000003000,
+      },
+      {
+        id: "a1",
+        seq: 4,
+        senderKind: "agent",
+        senderId: "m_lead",
+        senderAlias: "lead",
+        senderSessionKey: "codex:s_lead",
+        engine: "codex",
+        sessionId: "s_lead",
+        content: "已检查完成。",
+        status: "completed",
+        createdAt: 1700000004000,
+      },
+    ],
+    activeChain: { stepCount: 0, maxSteps: 10 },
+  };
+
+  const idleHeader = renderRoomHeaderMarkup({ detail: idleDetail, rightPanelOpen: false, copy, wbCopy, icons: OVERHAUL_MOCK_ICONS });
+  assert.doesNotMatch(idleHeader, /room-kill-btn/, "Idle header must not show stop button");
+  assert.doesNotMatch(idleHeader, /0\/10/, "Idle header must not show 0/10 chain pill");
+  assert.match(idleHeader, /UI Squad/);
+
+  const activeHeader = renderRoomHeaderMarkup({
+    detail: {
+      ...idleDetail,
+      room: { ...idleDetail.room, runningCount: 1, activeChain: { stepCount: 2, softLimit: 10 } },
+      members: members.map((m) => (m.id === "m_lead" ? { ...m, status: "running" } : m)),
+    },
+    rightPanelOpen: false,
+    copy,
+    wbCopy,
+    icons: OVERHAUL_MOCK_ICONS,
+  });
+  assert.match(activeHeader, /room-kill-btn/, "Active running header should show stop button");
+  assert.match(activeHeader, /2\/10/);
+
+  const timelineHtml = renderRoomTimelineMarkup({
+    detail: idleDetail,
+    copy,
+    icons: OVERHAUL_MOCK_ICONS,
+    engineLabel: (e) => e,
+    renderAttachments: (atts) => `<div class="turn-user-att-gallery">${atts.length}</div>`,
+  });
+  const sysMatches = timelineHtml.match(/class="room-system-pill /g) || [];
+  assert.equal(sysMatches.length, 1, "Adjacent duplicate system messages must collapse to 1 caption");
+  assert.doesNotMatch(timelineHtml, /room-telemetry-strip/, "Completed agent messages must not render telemetry strip");
+  assert.doesNotMatch(timelineHtml, /#3|#4/, "Human and agent messages must omit raw #seq clutter");
+  assert.match(timelineHtml, /room-msg-skill-tag">\/ui-frontend</);
+  assert.match(timelineHtml, /turn-user-att-gallery/);
+  assert.match(timelineHtml, /data-action="room-drilldown-session"/);
+
+  const composerHtml = renderRoomComposerMarkup({
+    detail: idleDetail,
+    draft: "",
+    sending: false,
+    selectedSkills: ["ui-frontend"],
+    attachments: [{ id: "a1", name: "p.png", kind: "image", previewUrl: "blob:x" }],
+    copy,
+    wbCopy,
+    icons: OVERHAUL_MOCK_ICONS,
+  });
+  assert.doesNotMatch(composerHtml, /room-quick-chips/, "Group composer must not render bulky room-quick-chips");
+  assert.match(composerHtml, /data-action="room-toggle-plus"/);
+  assert.match(composerHtml, /data-action="room-toggle-mention"/);
+  assert.match(composerHtml, /id="room-composer-file-input"/);
+  assert.match(composerHtml, /id="room-composer-popover-region"/);
+  assert.match(composerHtml, /id="room-composer-chips-region"/);
+
+  const ranked = rankLocalSkills(
+    [
+      { name: "deploy-helper", description: "Deploy ui tools" },
+      { name: "ui-frontend", description: "Frontend UI craft" },
+      { name: "ui-audit", description: "UI audit" },
+    ],
+    "ui"
+  );
+  assert.equal(ranked[0].name, "ui-audit");
+  assert.equal(ranked[1].name, "ui-frontend");
+  assert.equal(ranked[2].name, "deploy-helper");
+
+  const skillPop = renderRoomPopoverMarkup({
+    detail: idleDetail,
+    mode: "skills",
+    skillQuery: "ui",
+    skills: [
+      { name: "ui-frontend", description: "Frontend UI craft" },
+      { name: "git-ops", description: "Git helper" },
+    ],
+    copy,
+    wbCopy,
+    icons: OVERHAUL_MOCK_ICONS,
+  });
+  assert.match(skillPop, /ui-frontend/);
+  assert.doesNotMatch(skillPop, /git-ops/);
+});
+
+test("Overhaul Playwright E2E: mobile single-row icon composer, mid-message / skill trigger, blank right launcher, collab direct jump, image retry & minimalist group chat", async (t) => {
+  const pyBin = resolvePythonPlaywrightBin();
+  if (!pyBin) {
+    t.skip("Python playwright not available in this environment");
+    return;
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-mobile-overhaul-"));
+  t.after(() => {
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    } catch {}
+  });
+
+  const postedRoomMessages = [];
+  let retryImageReady = false;
+  let uploadCounter = 0;
+
+  const parentSession = {
+    id: "codex:parent-session-1",
+    engine: "codex",
+    sessionId: "parent-session-1",
+    title: "Mobile UX Overhaul Parent",
+    cwd: "C:/work/demo-app",
+    projectKey: "C:/work/demo-app",
+    projectName: "demo-app",
+    status: "ready",
+    canReply: true,
+    updatedAt: Date.now(),
+    model: "gpt-5.4",
+    timeline: [
+      {
+        seq: 1,
+        kind: "user",
+        text: "请看这两张截图",
+        time: new Date().toISOString(),
+        attachments: [
+          {
+            id: "att_fallback",
+            name: "fallback-ok.png",
+            kind: "image",
+            mimeType: "image/png",
+            path: "C:/work/demo-app/fallback-ok.png",
+            url: "/api/ui/attachments/file?id=att_fallback_broken",
+          },
+          {
+            id: "att_retry",
+            name: "retry-img.png",
+            kind: "image",
+            mimeType: "image/png",
+            path: "C:/work/demo-app/retry-img.png",
+            url: "/api/ui/attachments/file?id=att_retry",
+          },
+        ],
+      },
+      {
+        seq: 2,
+        kind: "process_group",
+        id: "pg_collab_1",
+        time: new Date().toISOString(),
+        steps: [
+          {
+            id: "step_sub_1",
+            stepKind: "collab",
+            status: "ok",
+            hasDetail: true,
+            durationMs: 920,
+            detail: { input: { prompt: "Inspect layout" }, output: "Done" },
+            collab: {
+              direction: "dispatch",
+              peerEngine: "codex",
+              peerSessionId: "sub-child-1",
+              peerTitle: "Frontend Subagent",
+              canNavigate: true,
+              promptPreview: "Fix mobile layout",
+            },
+          },
+        ],
+      },
+      {
+        seq: 3,
+        kind: "assistant",
+        text: "已派发子代理处理。",
+        time: new Date().toISOString(),
+      },
+    ],
+  };
+
+  const subSession = {
+    id: "codex:sub-child-1",
+    engine: "codex",
+    sessionId: "sub-child-1",
+    parentSessionId: "codex:parent-session-1",
+    isSubagent: true,
+    title: "Frontend Subagent",
+    cwd: "C:/work/demo-app",
+    projectKey: "C:/work/demo-app",
+    projectName: "demo-app",
+    status: "ready",
+    canReply: true,
+    updatedAt: Date.now(),
+    model: "gpt-5.4",
+    timeline: [
+      {
+        seq: 1,
+        kind: "user",
+        text: "Fix mobile layout",
+        time: new Date().toISOString(),
+      },
+      {
+        seq: 2,
+        kind: "assistant",
+        text: "SUBAGENT_CONVERSATION_OPENED_OK",
+        time: new Date().toISOString(),
+      },
+    ],
+  };
+
+  const mockRoomDetail = {
+    room: {
+      id: "room_ui_test",
+      title: "Frontend Guild",
+      status: "ready",
+      runningCount: 0,
+      maxSteps: 10,
+      masterMemberId: "rm_lead",
+      memberCount: 3,
+      cwd: "C:/work/demo-app",
+    },
+    members: [
+      { id: "rm_owner", kind: "human", alias: "tongli", displayName: "TongLi", role: "owner", status: "idle" },
+      { id: "rm_lead", kind: "agent", alias: "lead", engine: "codex", sessionId: "parent-session-1", role: "master", status: "idle" },
+      { id: "rm_coder", kind: "agent", alias: "coder", engine: "claude", sessionId: "sub-child-1", role: "worker", status: "idle" },
+    ],
+    messages: [
+      { id: "m_sys_1", seq: 1, senderKind: "system", content: "已停止当前群内任务", createdAt: Date.now() - 50000 },
+      { id: "m_sys_2", seq: 2, senderKind: "system", content: "已停止当前群内任务", createdAt: Date.now() - 40000 },
+      {
+        id: "m_h_1",
+        seq: 3,
+        senderKind: "human",
+        senderAlias: "tongli",
+        content: "先看下规范",
+        skills: ["ui-frontend"],
+        attachments: [{ id: "att_ok_room", name: "spec.png", kind: "image", mimeType: "image/png", url: "/api/ui/attachments/file?id=att_ok_room" }],
+        createdAt: Date.now() - 30000,
+      },
+      {
+        id: "m_a_1",
+        seq: 4,
+        senderKind: "agent",
+        senderId: "rm_lead",
+        senderAlias: "lead",
+        senderSessionKey: "codex:parent-session-1",
+        engine: "codex",
+        sessionId: "parent-session-1",
+        content: "收到，已按极简规范处理完成。",
+        status: "completed",
+        createdAt: Date.now() - 20000,
+      },
+    ],
+    activeChain: { stepCount: 0, maxSteps: 10 },
+  };
+
+  const server = http.createServer((req, res) => {
+    const urlObj = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = urlObj.pathname;
+
+    const sendJson = (obj, code = 200) => {
+      const body = JSON.stringify(obj);
+      res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(body);
+    };
+
+    const readBody = () =>
+      new Promise((resolve) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => resolve(Buffer.concat(chunks)));
+      });
+
+    if (pathname === "/__test/enable-retry-img" && req.method === "POST") {
+      retryImageReady = true;
+      sendJson({ ok: true });
+      return;
+    }
+
+    if (pathname === "/__test/posted-room-messages") {
+      sendJson({ ok: true, items: postedRoomMessages });
+      return;
+    }
+
+    if (pathname === "/remote/chat" || pathname === "/remote/chat/") {
+      const htmlPath = existsSync(path.join(OVERHAUL_PUBLIC_DIST_DIR, "index.html"))
+        ? path.join(OVERHAUL_PUBLIC_DIST_DIR, "index.html")
+        : path.join(OVERHAUL_PUBLIC_SRC_DIR, "index.html");
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(readFileSync(htmlPath));
+      return;
+    }
+
+    if (pathname.startsWith("/assets/")) {
+      const rel = pathname.slice("/assets/".length);
+      const distCandidate = path.join(OVERHAUL_PUBLIC_DIST_DIR, rel);
+      const srcCandidate = path.join(OVERHAUL_PUBLIC_SRC_DIR, rel);
+      const filePath = existsSync(distCandidate) ? distCandidate : srcCandidate;
+      if (!existsSync(filePath)) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      const ct =
+        ext === ".js" || ext === ".mjs"
+          ? "application/javascript; charset=utf-8"
+          : ext === ".css"
+          ? "text/css; charset=utf-8"
+          : ext === ".woff2"
+          ? "font/woff2"
+          : ext === ".svg"
+          ? "image/svg+xml"
+          : "application/octet-stream";
+      res.writeHead(200, { "Content-Type": ct });
+      res.end(readFileSync(filePath));
+      return;
+    }
+
+    const enginesList = [
+      {
+        engine: "antigravity",
+        label: "Antigravity",
+        available: true,
+        canCreate: true,
+        canReply: true,
+        defaultModel: "gemini-4-pro-exp",
+      },
+      {
+        engine: "codex",
+        label: "Codex",
+        available: true,
+        canCreate: true,
+        canReply: true,
+        defaultModel: "gpt-5.4",
+      },
+    ];
+    const modelsByEngine = {
+      antigravity: {
+        engine: "antigravity",
+        defaultModel: "gemini-4-pro-exp",
+        models: [
+          { id: "gemini-4-pro-exp", label: "Gemini 4.0 Pro Experimental" },
+          { id: "gemini-3-flash", label: "Gemini 3 Flash" },
+        ],
+      },
+      codex: {
+        engine: "codex",
+        defaultModel: "gpt-5.4",
+        models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+      },
+    };
+    const sessionsList = [
+      {
+        id: parentSession.id,
+        engine: parentSession.engine,
+        sessionId: parentSession.sessionId,
+        title: parentSession.title,
+        cwd: parentSession.cwd,
+        projectKey: parentSession.projectKey,
+        projectName: parentSession.projectName,
+        status: parentSession.status,
+        canReply: true,
+        updatedAt: parentSession.updatedAt,
+        preview: "已派发子代理处理。",
+      },
+    ];
+    const projectsList = [{ key: "C:/work/demo-app", name: "demo-app", cwd: "C:/work/demo-app", count: 1 }];
+
+    if (pathname === "/api/ui/bootstrap" || pathname === "/api/ui/auth/status") {
+      sendJson({
+        ok: true,
+        authenticated: true,
+        host: "test-host",
+        serverName: "LocalPC",
+        deviceId: "dev_local",
+        version: "0.2.11",
+        platform: "win32",
+        capabilities: { agents: true, writes: true, shell: true, rooms: true },
+        allowedRoots: ["C:/work/demo-app"],
+        selfDevice: { deviceId: "dev_local", name: "LocalPC", platform: "win32" },
+        engines: enginesList,
+        modelsByEngine,
+        sessions: sessionsList,
+        projects: projectsList,
+        rooms: [mockRoomDetail.room],
+      });
+      return;
+    }
+
+    if (pathname === "/api/ui/models") {
+      sendJson({ ok: true, modelsByEngine });
+      return;
+    }
+
+    if (pathname === "/api/ui/engines") {
+      sendJson({ ok: true, engines: enginesList });
+      return;
+    }
+
+    if (pathname === "/api/ui/sessions" && req.method === "GET") {
+      const detailId = urlObj.searchParams.get("detail") || "";
+      const stepId = urlObj.searchParams.get("step") || "";
+      if (detailId && stepId) {
+        sendJson({
+          ok: true,
+          step: {
+            id: stepId,
+            stepKind: "collab",
+            input: { prompt: "Inspect layout" },
+            output: "Done",
+          },
+        });
+        return;
+      }
+      if (detailId === parentSession.id) {
+        sendJson({ ok: true, session: parentSession });
+        return;
+      }
+      if (detailId === subSession.id) {
+        sendJson({ ok: true, session: subSession });
+        return;
+      }
+      sendJson({ ok: true, sessions: sessionsList, projects: projectsList });
+      return;
+    }
+
+    if (pathname === "/api/ui/sessions/permission-mode") {
+      sendJson({
+        ok: true,
+        available: true,
+        live: true,
+        mode: "turbo",
+        options: [
+          { id: "turbo", label: "全自动" },
+          { id: "ask", label: "按需确认" },
+        ],
+      });
+      return;
+    }
+
+    if (pathname === "/api/ui/skills") {
+      sendJson({
+        ok: true,
+        skills: [
+          { name: "deploy-flow", description: "Deploy helper mention ui" },
+          { name: "ui-frontend", description: "Occam razor frontend UI system" },
+          { name: "git-helper", description: "Git helper" },
+        ],
+      });
+      return;
+    }
+
+    if (pathname === "/api/ui/rooms" && req.method === "GET") {
+      sendJson({ ok: true, rooms: [mockRoomDetail.room] });
+      return;
+    }
+
+    if (pathname === "/api/ui/rooms/room_ui_test" && req.method === "GET") {
+      sendJson({ ok: true, ...mockRoomDetail });
+      return;
+    }
+
+    if (pathname === "/api/ui/rooms/room_ui_test/messages" && req.method === "POST") {
+      void readBody().then((buf) => {
+        let payload = {};
+        try {
+          payload = JSON.parse(buf.toString("utf8") || "{}");
+        } catch {}
+        postedRoomMessages.push(payload);
+        const msg = {
+          id: `m_posted_${postedRoomMessages.length}`,
+          seq: mockRoomDetail.messages.length + 1,
+          senderKind: "human",
+          senderAlias: "tongli",
+          content: String(payload.content || ""),
+          skills: Array.isArray(payload.skills) ? payload.skills : [],
+          attachments: Array.isArray(payload.attachments) ? payload.attachments : [],
+          createdAt: Date.now(),
+        };
+        mockRoomDetail.messages.push(msg);
+        sendJson({ ok: true, message: msg, dispatches: [] });
+      });
+      return;
+    }
+
+    if (pathname === "/api/ui/attachments/upload" && req.method === "POST") {
+      void readBody().then(() => {
+        uploadCounter += 1;
+        const id = `att_up_${uploadCounter}`;
+        sendJson({
+          ok: true,
+          attachment: {
+            id,
+            name: `upload-${uploadCounter}.png`,
+            kind: "image",
+            mimeType: "image/png",
+            size: OVERHAUL_PNG_1X1.length,
+            path: `C:/work/demo-app/uploads/upload-${uploadCounter}.png`,
+            url: `/api/ui/attachments/file?id=${id}`,
+            previewUrl: `/api/ui/attachments/file?id=${id}`,
+          },
+        });
+      });
+      return;
+    }
+
+    if (pathname === "/api/ui/attachments/file") {
+      const id = urlObj.searchParams.get("id") || "";
+      if (id === "att_fallback_broken") {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      if (id === "att_retry" && !retryImageReady) {
+        res.writeHead(404);
+        res.end("not ready");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
+      res.end(OVERHAUL_PNG_1X1);
+      return;
+    }
+
+    if (pathname === "/api/ui/workspace/file-raw") {
+      const p = String(urlObj.searchParams.get("path") || "");
+      if (p.includes("retry-img.png") && !retryImageReady) {
+        res.writeHead(404);
+        res.end("not ready");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
+      res.end(OVERHAUL_PNG_1X1);
+      return;
+    }
+
+    if (pathname === "/api/ui/workspace/files") {
+      sendJson({
+        ok: true,
+        cwd: "C:/work/demo-app",
+        sub: "",
+        entries: [
+          { name: "README.md", relPath: "README.md", path: "C:/work/demo-app/README.md", type: "file", size: 120 },
+          { name: "src", relPath: "src", path: "C:/work/demo-app/src", type: "dir" },
+        ],
+      });
+      return;
+    }
+
+    if (pathname === "/api/ui/workspace/file") {
+      sendJson({
+        ok: true,
+        kind: "text",
+        path: "C:/work/demo-app/README.md",
+        relPath: "README.md",
+        name: "README.md",
+        content: "# Demo App\n",
+        totalLines: 1,
+      });
+      return;
+    }
+
+    if (pathname === "/api/ui/events" || pathname === "/api/ui/stream" || pathname.endsWith("/stream")) {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.write(": ok\n\n");
+      req.on("close", () => {
+        try {
+          res.end();
+        } catch {}
+      });
+      return;
+    }
+
+    sendJson({ ok: true });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(() => resolve())));
+  const addr = server.address();
+  const origin = `http://127.0.0.1:${addr.port}`;
+
+  const samplePng1 = path.join(tmpRoot, "sample-1.png");
+  const samplePng2 = path.join(tmpRoot, "sample-2.png");
+  const samplePng3 = path.join(tmpRoot, "sample-3.png");
+  writeFileSync(samplePng1, OVERHAUL_PNG_1X1);
+  writeFileSync(samplePng2, OVERHAUL_PNG_1X1);
+  writeFileSync(samplePng3, OVERHAUL_PNG_1X1);
+
+  const pyScriptPath = path.join(tmpRoot, "verify_overhaul.py");
+  writeFileSync(
+    pyScriptPath,
+    `
+import sys
+from playwright.sync_api import sync_playwright
+
+origin = sys.argv[1]
+png_paths = sys.argv[2:5]
+png_path = png_paths[0]
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("NO_BROWSER")
+        sys.exit(0)
+
+    errors = []
+    ctx = browser.new_context(viewport={"width": 375, "height": 812}, has_touch=True, is_mobile=True)
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" and "404" not in m.text and "Failed to load resource" not in m.text and "WebSocket connection" not in m.text else None)
+
+    page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
+    page.evaluate("() => { localStorage.clear(); localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_session_view', 'recent'); }")
+    page.goto(origin + "/remote/chat", wait_until="networkidle")
+    page.wait_for_selector('.session-item[data-id="codex:parent-session-1"]', timeout=10000)
+
+    # 1. Open New Draft Session -> verify mobile single-row icon composer + generous model button
+    page.locator('.mobile-quick-add-btn[data-action="toggle-mobile-quick-add"]').click()
+    page.wait_for_selector('[data-action="open-create"]:visible', timeout=8000)
+    page.locator('[data-action="open-create"]:visible').first.click()
+    page.wait_for_selector('#composer-form .composer-model-btn', timeout=10000)
+    page.wait_for_timeout(150)
+
+    bar_metrics = page.evaluate("""() => {
+        const bar = document.querySelector('#composer-form .composer-bar');
+        const plus = document.querySelector('#composer-form .composer-plus-btn');
+        const perm = document.querySelector('#composer-form .composer-ag-perm-btn');
+        const eng = document.querySelector('#composer-form .composer-engine-btn');
+        const model = document.querySelector('#composer-form .composer-model-btn');
+        const send = document.querySelector('#composer-form .composer-send-btn');
+        const btns = [plus, perm, eng, model, send].filter(Boolean);
+        const rects = btns.map(el => {
+            const r = el.getBoundingClientRect();
+            return { cls: el.className, w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top), right: Math.round(r.right) };
+        });
+        const permTextDisp = perm ? getComputedStyle(perm.querySelector('.composer-ag-perm-btn-text')).display : null;
+        const engTextDisp = eng ? getComputedStyle(eng.querySelector('.composer-engine-btn-text')).display : null;
+        const modelTextDisp = model ? getComputedStyle(model.querySelector('.composer-model-btn-text')).display : null;
+        return {
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            barRight: Math.round(bar.getBoundingClientRect().right),
+            rects,
+            permTextDisp,
+            engTextDisp,
+            modelTextDisp,
+            modelWidth: model ? Math.round(model.getBoundingClientRect().width) : 0,
+            iconWidths: [plus, perm, eng, send].filter(Boolean).map(el => Math.round(el.getBoundingClientRect().width)),
+        };
+    }""")
+    assert not bar_metrics["overflow"], f"Horizontal overflow on 375px draft composer: {bar_metrics}"
+    tops = [r["top"] for r in bar_metrics["rects"]]
+    assert max(tops) - min(tops) <= 4, f"Mobile composer bar wrapped to multiple rows: {bar_metrics}"
+    assert bar_metrics["permTextDisp"] == "none", f"Permission label must be hidden on mobile: {bar_metrics}"
+    assert bar_metrics["engTextDisp"] == "none", f"Engine label must be hidden on mobile: {bar_metrics}"
+    assert bar_metrics["modelTextDisp"] != "none", f"Model label must stay visible on mobile: {bar_metrics}"
+    assert bar_metrics["modelWidth"] >= 120, f"Model button crushed too narrow on 375px: {bar_metrics}"
+    assert all(34 <= w <= 38 for w in bar_metrics["iconWidths"]), f"Icon buttons must be uniform ~36px: {bar_metrics}"
+
+    # 2. Compact horizontal 56x56 pending image strip (3 attached images)
+    page.locator('#composer-file-input').set_input_files(png_paths)
+    page.wait_for_function("() => document.querySelectorAll('#composer-form .composer-att-chip.is-image-tile:not(.is-uploading)').length === 3", timeout=10000)
+    strip_metrics = page.evaluate("""() => {
+        const strip = document.querySelector('#composer-form .composer-att-strip');
+        const tiles = Array.from(document.querySelectorAll('#composer-form .composer-att-chip.is-image-tile'));
+        return {
+            stripH: strip ? Math.round(strip.getBoundingClientRect().height) : 0,
+            tiles: tiles.map(t => ({ w: Math.round(t.getBoundingClientRect().width), h: Math.round(t.getBoundingClientRect().height), top: Math.round(t.getBoundingClientRect().top) })),
+        };
+    }""")
+    assert strip_metrics["stripH"] <= 82, f"Pending image tiles must stay compact single row: {strip_metrics}"
+    assert all(50 <= t["w"] <= 64 and 50 <= t["h"] <= 64 for t in strip_metrics["tiles"]), f"Expected ~56x56 tiles: {strip_metrics}"
+    assert len(set(t["top"] for t in strip_metrics["tiles"])) == 1, f"Tiles must align in one horizontal row: {strip_metrics}"
+
+    # 3. Mid-message inline / skill trigger without recreating #composer-input + local skills ranked first
+    page.evaluate("() => { window.__savedComposerInput = document.getElementById('composer-input'); }")
+    page.locator('#composer-input').click()
+    page.locator('#composer-input').fill("请帮我优化按钮 /ui")
+    page.wait_for_selector('#composer-popover-region [data-combo-popover="skills"] [data-action="toggle-skill-item"]', timeout=8000)
+    skill_pop_info = page.evaluate("""() => {
+        const sameNode = window.__savedComposerInput === document.getElementById('composer-input');
+        const items = Array.from(document.querySelectorAll('#composer-popover-region [data-combo-popover="skills"] .combo-item')).map(el => ({
+            action: el.dataset.action || '',
+            name: el.dataset.skill || el.dataset.preset || el.dataset.capability || '',
+            text: (el.textContent || '').trim(),
+        }));
+        const pop = document.querySelector('#composer-popover-region [data-combo-popover="skills"]').getBoundingClientRect();
+        const hdr = document.getElementById('detail-header-region').getBoundingClientRect();
+        return { sameNode, items, popTop: Math.round(pop.top), popH: Math.round(pop.height), hdrBottom: Math.round(hdr.bottom) };
+    }""")
+    assert skill_pop_info["sameNode"], "Typing / in composer must NOT recreate #composer-input DOM node"
+    assert skill_pop_info["items"][0]["action"] == "toggle-skill-item" and skill_pop_info["items"][0]["name"] == "ui-frontend", f"Local skill ui-frontend must rank FIRST: {skill_pop_info}"
+    assert skill_pop_info["popTop"] >= skill_pop_info["hdrBottom"] - 1, f"Skill popover overlapped detail header: {skill_pop_info}"
+    assert skill_pop_info["popH"] <= 320, f"Skill popover too tall on phone: {skill_pop_info}"
+
+    page.locator('#composer-popover-region [data-action="toggle-skill-item"][data-skill="ui-frontend"]').click()
+    page.wait_for_timeout(120)
+    after_pick = page.evaluate("""() => ({
+        sameNode: window.__savedComposerInput === document.getElementById('composer-input'),
+        val: document.getElementById('composer-input')?.value || '',
+        hasChip: Boolean(document.querySelector('#composer-form [data-action="remove-skill-chip"][data-skill="ui-frontend"]')),
+    })""")
+    assert after_pick["sameNode"], "Picking skill should keep #composer-input intact"
+    assert "/ui" not in after_pick["val"] and "请帮我优化按钮" in after_pick["val"], f"/ui token must be stripped: {after_pick}"
+    assert after_pick["hasChip"], f"Selected skill chip missing: {after_pick}"
+
+    # 4. Open Parent Session -> test blank right workspace launcher, image fallback+retry, and collab direct jump + back stack
+    page.locator('#detail-header-region [data-action="back-list"]').click()
+    page.wait_for_selector('.session-item[data-id="codex:parent-session-1"]', timeout=8000)
+    page.locator('.session-item[data-id="codex:parent-session-1"]').click()
+    page.wait_for_selector('#timeline-region .turn-user-att-img-btn', timeout=10000)
+    if page.locator('#timeline-region .collab-node-main.is-navigable').count() == 0:
+        page.locator('#timeline-region [data-action="toggle-process"]').first.click()
+    page.wait_for_selector('#timeline-region .collab-node-main.is-navigable', timeout=10000)
+
+    # 4a. Blank Right Workspace Launcher
+    page.locator('#detail-header-region [data-action="toggle-right-panel"]').click()
+    page.wait_for_selector('#right-pane-region .wb-launcher.is-blank-stage', timeout=8000)
+    launcher_idle = page.evaluate("""() => ({
+        hasFiles: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]')),
+        hasShell: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="shell"]')),
+        hasDiff: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="diff"]')),
+        hasSubagents: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="subagents"]')),
+        rawFileRows: document.querySelectorAll('#wb-launcher-list [data-action="launcher-open-file"]').length,
+    })""")
+    assert launcher_idle["hasFiles"] and launcher_idle["hasShell"] and launcher_idle["hasDiff"] and launcher_idle["hasSubagents"], f"Missing launcher entry cards: {launcher_idle}"
+    assert launcher_idle["rawFileRows"] == 0, f"Blank launcher must not dump raw workspace file rows before searching: {launcher_idle}"
+
+    # Type query in launcher search -> files load & filter; open README.md then close tab -> returns to blank launcher
+    page.locator('#wb-launcher-search').fill("README")
+    page.wait_for_selector('#wb-launcher-list [data-action="launcher-open-file"]', timeout=8000)
+    page.locator('#wb-launcher-list [data-action="launcher-open-file"]').first.click()
+    page.wait_for_selector('#right-pane-region .right-tab-item.is-file-tab .right-tab-close', timeout=8000)
+    page.locator('#right-pane-region .right-tab-item.is-file-tab .right-tab-close').first.click()
+    page.wait_for_selector('#right-pane-region .wb-launcher.is-blank-stage', timeout=8000)
+    page.locator('#right-pane-region [data-action="toggle-right-panel"]').click()
+    page.wait_for_timeout(120)
+
+    # 4b. Image Preview Fallback Chain + Broken Image In-Place Retry
+    page.wait_for_function("""() => {
+        const btns = Array.from(document.querySelectorAll('#timeline-region .turn-user-att-img-btn'));
+        if (btns.length < 2) return false;
+        const img0 = btns[0].querySelector('img.turn-user-att-thumb');
+        return Boolean(img0 && img0.complete && img0.naturalWidth > 0 && !btns[0].classList.contains('is-broken') && btns[1].classList.contains('is-broken'));
+    }""", timeout=10000)
+
+    page.evaluate("async (o) => { await fetch(o + '/__test/enable-retry-img', { method: 'POST' }); }", origin)
+    page.locator('#timeline-region .turn-user-att-img-btn.is-broken').first.click()
+    page.wait_for_function("""() => {
+        const btns = Array.from(document.querySelectorAll('#timeline-region .turn-user-att-img-btn'));
+        const img1 = btns[1]?.querySelector('img.turn-user-att-thumb');
+        return Boolean(img1 && img1.complete && img1.naturalWidth > 0 && !btns[1].classList.contains('is-broken'));
+    }""", timeout=10000)
+
+    # 4c. Collab Card Direct Navigation + Mobile Return Stack + Independent Chevron Expand
+    page.locator('#timeline-region .collab-node-main.is-navigable').first.click()
+    page.wait_for_function("() => (document.getElementById('timeline-region')?.textContent || '').includes('SUBAGENT_CONVERSATION_OPENED_OK')", timeout=10000)
+    page.locator('#detail-header-region [data-action="back-list"]').click()
+    page.wait_for_selector('#timeline-region .turn-user-att-img-btn', timeout=10000)
+    if page.locator('#timeline-region .collab-node-main.is-navigable').count() == 0:
+        page.locator('#timeline-region [data-action="toggle-process"]').first.click()
+    page.wait_for_selector('#timeline-region .collab-node-main.is-navigable', timeout=10000)
+    page.locator('#timeline-region .collab-node-wrap .tool-expand-btn').first.click()
+    page.wait_for_selector('#timeline-region .collab-node-wrap.is-open', timeout=8000)
+
+    # 5. Minimalist Group Chat & Composer (+ add area, @ mention, / local skill, file upload & send payload)
+    page.locator('#detail-header-region [data-action="back-list"]').click()
+    page.wait_for_selector('[data-room-id="room_ui_test"]', timeout=10000)
+    page.locator('[data-room-id="room_ui_test"]').first.click()
+    page.wait_for_selector('#room-composer-input', timeout=10000)
+
+    room_audit = page.evaluate("""() => ({
+        hasKillBtn: Boolean(document.querySelector('#detail-header-region .room-kill-btn')),
+        hasQuickChips: Boolean(document.querySelector('.room-quick-chips')),
+        hasTelemetryStrip: Boolean(document.querySelector('#timeline-region .room-telemetry-strip')),
+        sysPillCount: document.querySelectorAll('#timeline-region .room-system-pill').length,
+        hasPlusBtn: Boolean(document.querySelector('#room-composer-form [data-action="room-toggle-plus"]')),
+        hasAtBtn: Boolean(document.querySelector('#room-composer-form [data-action="room-toggle-mention"]')),
+    })""")
+    assert not room_audit["hasKillBtn"], f"Idle group header must hide stop button: {room_audit}"
+    assert not room_audit["hasQuickChips"], f"Group composer must remove bulky quick chips: {room_audit}"
+    assert not room_audit["hasTelemetryStrip"], f"Completed agent message must omit telemetry strip: {room_audit}"
+    assert room_audit["sysPillCount"] == 1, f"Duplicate system pills must collapse to 1: {room_audit}"
+    assert room_audit["hasPlusBtn"] and room_audit["hasAtBtn"], f"Group composer missing + or @ trigger: {room_audit}"
+
+    page.locator('#room-composer-form [data-action="room-toggle-plus"]').click()
+    page.wait_for_selector('#room-composer-popover-region [data-action="room-plus-upload-file"]', timeout=6000)
+    assert page.locator('#room-composer-popover-region [data-action="room-plus-open-skills"]').count() == 1
+    assert page.locator('#room-composer-popover-region [data-action="room-plus-open-mention"]').count() == 1
+
+    page.evaluate("() => { window.__savedRoomInput = document.getElementById('room-composer-input'); }")
+    page.locator('#room-composer-input').click()
+    page.locator('#room-composer-input').fill("帮忙看下 @co")
+    page.wait_for_selector('#room-composer-popover-region [data-action="room-insert-mention"][data-mention="@coder"]', timeout=6000)
+    assert page.evaluate("() => window.__savedRoomInput === document.getElementById('room-composer-input')"), "Typing @ in room composer must NOT recreate textarea"
+    page.locator('#room-composer-popover-region [data-action="room-insert-mention"][data-mention="@coder"]').click()
+    page.wait_for_timeout(80)
+    assert "@coder " in (page.locator('#room-composer-input').input_value() or "")
+
+    cur_val = page.locator('#room-composer-input').input_value()
+    page.locator('#room-composer-input').fill(cur_val + "/ui")
+    page.wait_for_selector('#room-composer-popover-region [data-action="room-pick-skill"][data-skill="ui-frontend"]', timeout=6000)
+    assert page.evaluate("() => window.__savedRoomInput === document.getElementById('room-composer-input')"), "Typing / in room composer must NOT recreate textarea"
+    page.locator('#room-composer-popover-region [data-action="room-pick-skill"][data-skill="ui-frontend"]').click()
+    page.wait_for_selector('#room-composer-chips-region [data-action="room-remove-skill"][data-skill="ui-frontend"]', timeout=6000)
+    assert "/ui" not in (page.locator('#room-composer-input').input_value() or "")
+
+    page.locator('#room-composer-file-input').set_input_files([png_path])
+    page.wait_for_function("() => document.querySelectorAll('#room-composer-chips-region .composer-att-chip.is-image-tile:not(.is-uploading)').length === 1", timeout=8000)
+    page.locator('#room-composer-form [data-action="room-send"], #room-composer-form button[type="submit"]').first.click()
+    page.wait_for_function("""async (o) => {
+        const res = await fetch(o + '/__test/posted-room-messages');
+        const d = await res.json();
+        return Array.isArray(d.items) && d.items.length >= 1;
+    }""", arg=origin, timeout=10000)
+
+    posted = page.evaluate("async (o) => (await (await fetch(o + '/__test/posted-room-messages')).json()).items", origin)
+    assert len(posted) == 1, f"Expected 1 posted room message: {posted}"
+    assert "@coder" in posted[0].get("content", ""), f"Expected @coder in posted content: {posted[0]}"
+    assert posted[0].get("skills") == ["ui-frontend"], f"Expected skills=['ui-frontend'] in room payload: {posted[0]}"
+    assert len(posted[0].get("attachments") or []) == 1, f"Expected 1 attachment in room payload: {posted[0]}"
+
+    assert not errors, f"Unexpected console/page errors: {errors}"
+    ctx.close()
+    browser.close()
+    print("PASS_MOBILE_CHAT_GROUP_OVERHAUL")
+`,
+    "utf8"
+  );
+
+  const run = await runPythonAsync(pyBin, [pyScriptPath, origin, samplePng1, samplePng2, samplePng3], 90000);
+  if (run.stdout.includes("NO_BROWSER")) {
+    t.skip("No headless Chromium/Edge binary available");
+    return;
+  }
+  assert.equal(run.status, 0, `Playwright overhaul E2E failed (code=${run.status}):\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
+  assert.ok(run.stdout.includes("PASS_MOBILE_CHAT_GROUP_OVERHAUL"), `Missing pass marker:\n${run.stdout}`);
 });

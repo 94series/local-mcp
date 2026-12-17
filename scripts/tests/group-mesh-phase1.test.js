@@ -1310,17 +1310,10 @@ with sync_playwright() as p:
     page.wait_for_selector(f'.room-list-item[data-room-id="{room_id}"]', timeout=5000)
     page.click(f'.room-list-item[data-room-id="{room_id}"]')
     page.wait_for_selector('.room-header-trigger', timeout=5000)
-    page.wait_for_selector('.room-kill-btn', timeout=5000)
-
-    # Verify 32x32 Kill-Switch geometry (wait for layout settle after async room detail patch)
-    page.wait_for_function("""() => {
-        const el = document.querySelector('.room-kill-btn');
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return r.width >= 30 && r.height >= 30;
-    }""", timeout=5000)
-    kill_box = page.locator('.room-kill-btn').bounding_box()
-    assert kill_box and abs(kill_box["width"] - 32) <= 1 and abs(kill_box["height"] - 32) <= 1, f"Kill btn size mismatch: {kill_box}"
+    # Minimalist WeChat/QQ-clean header: idle room MUST NOT display a permanent red stop button or noisy 0/10 chain counter
+    assert page.locator('.room-kill-btn').count() == 0, "Idle room header must not render a permanent stop button"
+    assert page.locator('.room-quick-chips').count() == 0, "Group composer must not render bulky room-quick-chips strip"
+    assert page.locator('.room-msg-agent .room-telemetry-strip').count() == 0, "Completed agent messages must not render nested telemetry strip"
 
     # Verify WeChat-inspired Group Info right pane: 4-col member grid, click-to-expand inspector, info rows, collapsible Group Admin <details>, and danger actions
     page.wait_for_selector('.room-member-grid', timeout=5000)
@@ -1343,14 +1336,16 @@ with sync_playwright() as p:
     page.wait_for_selector('.room-delete-btn', timeout=5000)
     page.wait_for_selector('.room-clear-btn', timeout=5000)
 
-    # Verify @ mention quick chip inserts into composer & send message
-    page.click('.room-quick-chip[data-mention="@coder"]')
+    # Verify @ mention button & smooth popover inserts @coder into composer without tearing down textarea
+    page.click('#room-composer-form [data-action="room-toggle-mention"]')
+    page.wait_for_selector('[data-combo-popover="room-mention"] [data-mention="@coder"]', timeout=5000)
+    page.click('[data-combo-popover="room-mention"] [data-mention="@coder"]')
     page.wait_for_timeout(80)
     draft_val = page.evaluate("() => document.querySelector('#room-composer-input')?.value || ''")
     assert "@coder" in draft_val, f"Expected @coder in composer, got {draft_val!r}"
 
-    # Verify single-line telemetry strip drilldown to native single-chat, 429 rescue + cross-engine handoff in-thread, then return to room
-    page.click('.room-telemetry-strip.is-clickable')
+    # Verify agent avatar drilldown to native single-chat, 429 rescue + cross-engine handoff in-thread, then return to room
+    page.click('.room-agent-avatar.is-clickable')
     page.wait_for_selector('[data-action="room-return-from-drilldown"]', timeout=8000)
 
     # Verify 429 quota rescue button appears on quota-exhausted turn & opens cross-engine switcher

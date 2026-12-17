@@ -1,5 +1,5 @@
-export const USER_MSG_COLLAPSE_MAX_LINES = 6;
-export const USER_MSG_COLLAPSE_MAX_CHARS = 380;
+export const USER_MSG_COLLAPSE_MAX_LINES = 10;
+export const USER_MSG_COLLAPSE_MAX_CHARS = 480;
 
 export function analyzeUserMessageCollapse(text) {
   const normalized = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");

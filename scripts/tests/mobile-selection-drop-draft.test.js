@@ -602,9 +602,11 @@ with sync_playwright() as p:
     page.wait_for_timeout(80)
     assert page.input_value("#composer-input") == "alpha beta gamma", f"Paste failed: {page.input_value('#composer-input')}"
 
-    # 5. Right sidebar file preview selection -> Ask closes mobile drawer & cites @demo.js:L... in composer!
+    # 5. Right sidebar opens to blank launcher by default -> click Files -> file preview selection -> Ask closes mobile drawer & cites @demo.js:L... in composer!
     page.fill("#composer-input", "")
     page.click('.detail-header-actions [data-action="toggle-right-panel"]')
+    page.wait_for_selector('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]', timeout=5000)
+    page.click('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]')
     page.wait_for_selector('.wb-file-row[data-name="demo.js"]', timeout=5000)
     page.click('.wb-file-row[data-name="demo.js"]')
     page.wait_for_selector('.wb-file-preview-pre code', timeout=5000)

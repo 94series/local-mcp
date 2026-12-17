@@ -798,10 +798,12 @@ with sync_playwright() as p:
         portal_lang_cur = page.locator('#js-lang-select').bounding_box()
         assert_box_same(portal_lang_0, portal_lang_cur, f"portal-lang-btn-on-{plang}", ("width", "height"), tol=0.5)
 
-    # 2. Web Desktop (1440x900) cockpit switches
+    # 2. Web Desktop (1440x900) cockpit switches (right pane opens on blank launcher by default)
     page.goto(session_url, wait_until="networkidle")
-    page.evaluate("() => { localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_right_open', '1'); }")
+    page.evaluate("() => { localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.removeItem('lmcp_ui_right_tab'); localStorage.setItem('lmcp_ui_right_open', '1'); }")
     page.reload(wait_until="networkidle")
+    page.wait_for_selector('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]', timeout=10000)
+    page.click('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]')
     page.wait_for_selector('#right-pane-region .right-tab-btn', timeout=10000)
 
     # 2a. Right-pane tabs (open diff & shell via + Launcher, then switch files <-> diff <-> shell with zero width/height shift)

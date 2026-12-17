@@ -130,8 +130,12 @@ import {
   renderRoomsListSectionMarkup,
 } from "/assets/room-list-module.js";
 import {
+  buildRoomMentionOptions,
+  rankLocalSkills,
+  renderRoomComposerChipsMarkup,
   renderRoomComposerMarkup,
   renderRoomHeaderMarkup,
+  renderRoomPopoverMarkup,
   renderRoomTimelineMarkup,
 } from "/assets/room-timeline-module.js";
 import {
@@ -295,6 +299,9 @@ const ICONS = {
   stop: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="1.5"></rect></svg>`,
   eraser: `<svg width="14" height="14" ${ICON_ATTR}><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"></path><path d="M22 21H7"></path><path d="m5 11 9 9"></path></svg>`,
   shield: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>`,
+  shieldCheck: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>`,
+  bot: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg>`,
+  arrowUpRight: `<svg width="13" height="13" ${ICON_ATTR}><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></svg>`,
   logout: `<svg width="15" height="15" ${ICON_ATTR}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>`,
   close: `<svg width="15" height="15" ${ICON_ATTR}><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`,
   search: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`,
@@ -706,10 +713,18 @@ function loadHiddenSessionSet() {
 const TOGGLED_GROUPS_STORAGE_KEY = "lmcp_ui_toggled_groups";
 
 function normalizeRightTab(raw) {
-  return raw === "diff" || raw === "shell" || raw === "subagents" || raw === "launcher" ? raw : "files";
+  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "launcher"
+    ? raw
+    : "launcher";
 }
 
 function normalizePersistedRightTab(raw) {
+  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "launcher"
+    ? raw
+    : "launcher";
+}
+
+function normalizeRightPanelName(raw) {
   return raw === "diff" || raw === "shell" || raw === "subagents" ? raw : "files";
 }
 
@@ -891,6 +906,7 @@ const state = {
   sessionMenuOpenedAt: 0,
   suppressSessionClickId: "",
   suppressSessionClickUntil: 0,
+  sessionReturnStack: [],
   showArchived: false,
   engineFilters: [],
   projectFilters: [],
@@ -912,12 +928,14 @@ const state = {
   leftWidth: readStoredWidth(LEFT_W_STORAGE_KEY),
   rightWidth: readStoredWidth(RIGHT_W_STORAGE_KEY),
   rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
-  rightTab: normalizePersistedRightTab(localStorage.getItem("lmcp_ui_right_tab") || "files"),
+  rightTab: normalizePersistedRightTab(localStorage.getItem("lmcp_ui_right_tab") || "launcher"),
   rightTabs: [],
   activeRightTabId: "",
   launcherQuery: "",
   openCombo: "",
   openComboFromPlus: false,
+  skillInlineTriggered: false,
+  skillPopoverActiveIndex: 0,
   comboQuery: "",
   mentionCwd: "",
   mentionSub: "",
@@ -1023,8 +1041,12 @@ const state = {
   activeRoomDetail: null,
   roomRightTab: "nodes",
   roomMasterMenuOpen: false,
+  roomComposerPopover: "",
+  roomPopoverFromPlus: false,
   roomMentionOpen: false,
   roomMentionQuery: "",
+  roomSkillQuery: "",
+  roomPopoverActiveIndex: 0,
   mobileTab: (() => {
     try {
       const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
@@ -1055,6 +1077,9 @@ const state = {
   policyDraft: null,
   allRoomsTriggers: new Map(),
   roomDraftById: new Map(),
+  roomSkillsById: new Map(),
+  roomAttachmentsById: new Map(),
+  roomOptimisticMsgsById: new Map(),
   pendingRoomClientMsgById: new Map(),
   roomSending: false,
   roomSendingId: "",
@@ -1684,7 +1709,10 @@ function markLocalMdImageFailed(img) {
     const btn = img.closest(".turn-user-att-img-btn");
     if (btn) {
       btn.classList.add("is-broken");
-      btn.innerHTML = `<span class="turn-user-att-broken">${ICONS.fileRead || ""}<span>${esc(formatTruncatedAttachmentName(fileName, 16))}</span></span>`;
+      const retryTip = wbCopy().imageRetryLoad || "Tap to retry image";
+      btn.title = `${fileName} · ${retryTip}`;
+      btn.setAttribute("aria-label", `${fileName} · ${retryTip}`);
+      btn.innerHTML = `<span class="turn-user-att-broken">${ICONS.refresh || ICONS.fileRead || ""}<span>${esc(formatTruncatedAttachmentName(fileName, 16))}</span></span>`;
       return;
     }
   }
@@ -1711,22 +1739,94 @@ function storeLocalImageBlobCache(key, blobUrl) {
     if (!oldestKey) break;
     const oldestUrl = localMdImgBlobCache.get(oldestKey);
     localMdImgBlobCache.delete(oldestKey);
-    try {
-      URL.revokeObjectURL(oldestUrl);
-    } catch {}
+    let stillReferenced = false;
+    if (oldestUrl) {
+      for (const v of localMdImgBlobCache.values()) {
+        if (v === oldestUrl) {
+          stillReferenced = true;
+          break;
+        }
+      }
+    }
+    if (oldestUrl && !stillReferenced) {
+      try {
+        URL.revokeObjectURL(oldestUrl);
+      } catch {}
+    }
   }
+}
+
+function purgeBrokenBlobFromCache(blobUrl) {
+  const target = String(blobUrl || "").trim();
+  if (!target || !target.startsWith("blob:")) return;
+  for (const [k, v] of localMdImgBlobCache.entries()) {
+    if (v === target) localMdImgBlobCache.delete(k);
+  }
+}
+
+function lookupCachedImageBlobUrl(...candidates) {
+  const resolveSafe = (p) => (typeof resolveApiUrl === "function" ? resolveApiUrl(p) : p);
+  for (const raw of candidates) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    const variants = [clean];
+    if (clean.startsWith("/")) {
+      const resolved = resolveSafe(clean);
+      if (resolved && resolved !== clean) variants.push(resolved);
+    }
+    for (const key of variants) {
+      const hit = localMdImgBlobCache.get(key);
+      if (hit) {
+        localMdImgBlobCache.delete(key);
+        localMdImgBlobCache.set(key, hit);
+        return hit;
+      }
+    }
+  }
+  return "";
+}
+
+function cacheUploadedImagePreview(att, localPreviewUrl, cwd = "") {
+  if (!att || !localPreviewUrl) return false;
+  const resolveSafe = (p) => (typeof resolveApiUrl === "function" ? resolveApiUrl(p) : p);
+  const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
+  const keys = new Set();
+  const addKey = (k) => {
+    const s = String(k || "").trim();
+    if (!s || /^(?:blob:|data:)/i.test(s)) return;
+    keys.add(s);
+    if (s.startsWith("/")) {
+      const r = resolveSafe(s);
+      if (r) keys.add(r);
+    }
+  };
+  addKey(att.serverPreviewUrl);
+  addKey(att.previewUrl);
+  addKey(att.url);
+  if (att.id) {
+    const idUrl = `/api/ui/attachments/file?id=${encodeURIComponent(att.id)}`;
+    addKey(idUrl);
+    addKey(toPeerUrl(idUrl));
+  }
+  if (att.path) {
+    addKey(att.path);
+    const built = buildMarkdownLocalImageUrl(att.path, cwd);
+    if (built?.src) addKey(built.src);
+    if (built?.rawSrc) addKey(built.rawSrc);
+  }
+  if (keys.size === 0) return false;
+  for (const k of keys) {
+    storeLocalImageBlobCache(k, localPreviewUrl);
+  }
+  return true;
 }
 
 function fetchHydratedImageBlobUrl(srcUrl) {
   const cleanSrc = String(srcUrl || "").trim();
   if (!cleanSrc) return Promise.reject(new Error("Empty image source"));
   if (/^(?:blob:|data:)/i.test(cleanSrc)) return Promise.resolve(cleanSrc);
-  const cachedBlob = localMdImgBlobCache.get(cleanSrc);
-  if (cachedBlob) {
-    localMdImgBlobCache.delete(cleanSrc);
-    localMdImgBlobCache.set(cleanSrc, cachedBlob);
-    return Promise.resolve(cachedBlob);
-  }
+  const cachedBlob = lookupCachedImageBlobUrl(cleanSrc);
+  if (cachedBlob) return Promise.resolve(cachedBlob);
   let promise = localMdImgInFlight.get(cleanSrc);
   if (!promise) {
     promise = p2pMediaFetch(cleanSrc)
@@ -1745,6 +1845,26 @@ function fetchHydratedImageBlobUrl(srcUrl) {
   return promise;
 }
 
+async function fetchFirstHydratedImageBlob(candidates = []) {
+  const seen = new Set();
+  const ordered = [];
+  for (const raw of candidates) {
+    const s = String(raw || "").trim();
+    if (!s || /^(?:blob:|data:)/i.test(s) || seen.has(s)) continue;
+    seen.add(s);
+    ordered.push(s);
+  }
+  let lastErr = new Error("No valid image source");
+  for (const url of ordered) {
+    try {
+      return await fetchHydratedImageBlobUrl(url);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
 function hydrateLocalMarkdownImages(container) {
   if (!container || typeof container.querySelectorAll !== "function") return;
   const imgs = container.querySelectorAll(
@@ -1752,23 +1872,17 @@ function hydrateLocalMarkdownImages(container) {
   );
   for (const img of imgs) {
     if (!(img instanceof HTMLImageElement)) continue;
-    const deferredSrc = img.dataset.localSrc || "";
+    const deferredSrc = img.dataset.localSrc || img.dataset.primarySrc || "";
     const fallbackSrc = img.dataset.fallbackSrc || "";
+    const rawSrc = img.dataset.rawSrc || "";
+    const fallbackRawSrc = img.dataset.fallbackRawSrc || "";
     if (!deferredSrc || img.getAttribute("src")) continue;
-    const cachedBlob = localMdImgBlobCache.get(deferredSrc);
+    const cachedBlob = lookupCachedImageBlobUrl(deferredSrc, fallbackSrc, rawSrc, fallbackRawSrc, img.dataset.localPath);
     if (cachedBlob) {
-      localMdImgBlobCache.delete(deferredSrc);
-      localMdImgBlobCache.set(deferredSrc, cachedBlob);
       img.src = cachedBlob;
       continue;
     }
-    void fetchHydratedImageBlobUrl(deferredSrc)
-      .catch((err) => {
-        if (fallbackSrc && fallbackSrc !== deferredSrc) {
-          return fetchHydratedImageBlobUrl(fallbackSrc);
-        }
-        throw err;
-      })
+    void fetchFirstHydratedImageBlob([deferredSrc, fallbackSrc, rawSrc, fallbackRawSrc])
       .then((blobUrl) => {
         if (img.isConnected && img.dataset.localFailed !== "1") {
           img.src = blobUrl;
@@ -2207,14 +2321,17 @@ function getWorkflowPresets() {
 
 function resolveComposerPopoverLayout({
   vw,
+  vh = 812,
   cardRect,
   paneRect = null,
+  headerBottom = 0,
   triggerRect = null,
   kind = "",
   alignRight = false,
   safe = 8,
 }) {
   const safeVw = Math.max(200, Number(vw) || 390);
+  const safeVh = Math.max(300, Number(vh) || 812);
   const cardLeft = Number(cardRect?.left) || 0;
   const cardRight = Number.isFinite(Number(cardRect?.right))
     ? Number(cardRect.right)
@@ -2223,8 +2340,14 @@ function resolveComposerPopoverLayout({
 
   const hasPane = Boolean(paneRect && Number(paneRect.width) > 40);
   const paneTop = hasPane ? Number(paneRect.top) || 0 : 0;
-  const minTop = Math.max(safe, Math.ceil(paneTop) + 6);
-  const maxHeight = Math.max(88, Math.min(460, Math.floor(cardTop - 6 - minTop)));
+  const headerFloor = Number.isFinite(Number(headerBottom)) && Number(headerBottom) > 0 ? Math.ceil(Number(headerBottom)) + 8 : 0;
+  const minTop = Math.max(safe, Math.ceil(paneTop) + 6, headerFloor);
+  const availAboveCard = Math.floor(cardTop - 8 - minTop);
+  const mobileCap = Math.min(300, Math.round(safeVh * 0.44));
+  const maxHeight =
+    safeVw <= 639
+      ? Math.max(96, Math.min(mobileCap, availAboveCard > 0 ? availAboveCard : mobileCap))
+      : Math.max(88, Math.min(460, availAboveCard > 0 ? availAboveCard : 360));
 
   const vpLeft = safe;
   const vpRight = Math.max(safe, safeVw - safe);
@@ -2251,7 +2374,12 @@ function resolveComposerPopoverLayout({
     };
   }
 
-  const idealW = kind === "plus" ? 248 : kind === "skills" || kind === "mention" ? 392 : 368;
+  const idealW =
+    kind === "plus" || kind === "room-plus"
+      ? 248
+      : kind === "skills" || kind === "room-skills" || kind === "mention" || kind === "room-mention"
+      ? 392
+      : 368;
   const targetW = Math.min(idealW, availW);
   const desiredViewportLeft = triggerRect
     ? alignRight
@@ -2278,12 +2406,13 @@ function resolveComposerPopoverLayout({
 }
 
 function positionComposerPopovers() {
-  const card = document.getElementById("composer-form");
+  const card = document.getElementById("composer-form") || document.getElementById("room-composer-form");
   const pop = card?.querySelector(
-    '[data-combo-popover="composer-model"], [data-combo-popover="composer-ag-perm"], [data-combo-popover="draft-engine"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
+    '[data-combo-popover="composer-model"], [data-combo-popover="composer-ag-perm"], [data-combo-popover="draft-engine"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"], [data-combo-popover="room-plus"], [data-combo-popover="room-mention"], [data-combo-popover="room-skills"]'
   );
   if (card && pop) {
     const vw = document.documentElement.clientWidth || window.innerWidth || 390;
+    const vh = document.documentElement.clientHeight || window.innerHeight || 812;
     const SAFE = 8;
     pop.style.left = "";
     pop.style.right = "";
@@ -2291,10 +2420,16 @@ function positionComposerPopovers() {
     const cardRect = card.getBoundingClientRect();
     const detailPane = card.closest(".detail-pane");
     const paneRect = detailPane ? detailPane.getBoundingClientRect() : null;
+    const detailHeader = document.getElementById("detail-header-region");
+    const headerBottom = detailHeader ? detailHeader.getBoundingClientRect().bottom : 0;
     const kind = pop.getAttribute("data-combo-popover") || "";
     const triggerSel =
       kind === "skills" || kind === "mention" || kind === "plus"
         ? '[data-action="toggle-combo"][data-combo="plus"]'
+        : kind === "room-plus" || kind === "room-skills"
+        ? '[data-action="room-toggle-plus"]'
+        : kind === "room-mention"
+        ? '[data-action="room-toggle-mention"]'
         : `[data-action="toggle-combo"][data-combo="${kind}"]`;
     const trigger = card.querySelector(triggerSel);
     const triggerRect = trigger ? trigger.getBoundingClientRect() : null;
@@ -2305,8 +2440,10 @@ function positionComposerPopovers() {
       Boolean(trigger?.closest(".composer-bar-right"));
     const layout = resolveComposerPopoverLayout({
       vw,
+      vh,
       cardRect,
       paneRect,
+      headerBottom,
       triggerRect,
       kind,
       alignRight,
@@ -4926,7 +5063,8 @@ function hasAnyOpenMenu() {
       state.openCombo ||
       state.deviceSelectorOpen ||
       state.roomMasterMenuOpen ||
-      state.roomMentionOpen
+      state.roomMentionOpen ||
+      Boolean(state.roomComposerPopover)
   );
 }
 
@@ -5009,11 +5147,20 @@ function closeAllTransientMenus({ patch = true } = {}) {
     state.deviceSelectorOpen = false;
     if (patch) patchDeviceSwitcherOnly();
   }
-  if (state.roomMasterMenuOpen || state.roomMentionOpen) {
+  if (state.roomMasterMenuOpen || state.roomMentionOpen || state.roomComposerPopover) {
     changed = true;
+    const hadMaster = state.roomMasterMenuOpen;
     state.roomMasterMenuOpen = false;
     state.roomMentionOpen = false;
-    if (patch) patchDetailPaneOnly({ skipHistorySync: true });
+    state.roomComposerPopover = "";
+    state.roomPopoverFromPlus = false;
+    state.roomMentionQuery = "";
+    state.roomSkillQuery = "";
+    state.roomPopoverActiveIndex = 0;
+    if (patch) {
+      if (hadMaster) patchDetailPaneOnly({ skipHistorySync: true });
+      else patchRoomComposerPopoverOnly();
+    }
   }
   return changed;
 }
@@ -8784,6 +8931,8 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
   );
   if (sameRenderedRoom) {
     const rCopy = roomCopy();
+    const wCopy = wbCopy();
+    const roomCwd = state.activeRoomDetail?.room?.cwd || "";
     const nextHeaderHtml = renderRoomHeaderMarkup({
       detail: state.activeRoomDetail,
       rightPanelOpen: state.rightPanelOpen,
@@ -8792,7 +8941,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       killing: state.roomKilling,
       copy: rCopy,
       navCopy: UI_COPY.nav || {},
-      wbCopy: wbCopy(),
+      wbCopy: wCopy,
       icons: ICONS,
     });
     const nextHeaderSig = hashTextFnv1a(nextHeaderHtml);
@@ -8802,14 +8951,19 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     }
     const nextRoomTimelineHtml = renderRoomTimelineMarkup({
       detail: state.activeRoomDetail,
+      optimisticMessages: getRoomOptimisticMessages(state.activeRoomId),
       pendingQuestions: state.pendingQuestions,
       questionDrafts: state.questionDrafts,
       searchOpen: state.roomSearchOpen,
       searchQuery: state.roomSearchQuery,
       announcementExpanded: state.roomAnnouncementExpanded,
       copy: rCopy,
+      wbCopy: wCopy,
       icons: ICONS,
       formatRelativeTime,
+      renderAttachments: renderUserTurnAttachmentsMarkup,
+      resolveLocalImageUrl: (fp) => buildMarkdownLocalImageUrl(fp, roomCwd),
+      copyCodeLabel: UI_COPY.session?.copyCode || "",
     });
     const nextRoomTimelineSig = hashTextFnv1a(nextRoomTimelineHtml);
     if (existingTimeline.dataset.roomTimelineSig !== nextRoomTimelineSig) {
@@ -8817,6 +8971,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       const prevTop = existingTimeline.scrollTop;
       existingTimeline.innerHTML = nextRoomTimelineHtml;
       existingTimeline.dataset.roomTimelineSig = nextRoomTimelineSig;
+      hydrateLocalMarkdownImages(existingTimeline);
       existingTimeline.scrollTop = nearBottom ? existingTimeline.scrollHeight : prevTop;
     }
     const composerRegion = document.getElementById("composer-region");
@@ -8827,12 +8982,23 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
         detail: state.activeRoomDetail,
         draft: state.roomDraftById.get(state.activeRoomId) || "",
         sending: state.roomSending,
+        popoverMode: state.roomComposerPopover || (state.roomMentionOpen ? "mention" : ""),
+        popoverFromPlus: state.roomPopoverFromPlus,
         mentionOpen: state.roomMentionOpen,
         mentionQuery: state.roomMentionQuery,
+        skillQuery: state.roomSkillQuery,
+        activeIndex: state.roomPopoverActiveIndex,
+        skills: state.skills || [],
+        selectedSkills: getRoomSkills(state.activeRoomId),
+        attachments: getRoomAttachments(state.activeRoomId),
         copy: rCopy,
+        wbCopy: wCopy,
+        sessionCopy: UI_COPY.session || {},
         icons: ICONS,
+        localizeSkill: (name, desc) => localizeCommandOrSkillMeta(name, desc, UI_COPY),
       });
       patchRegionHtmlIfChanged(composerRegion, nextComposerHtml);
+      if (state.roomComposerPopover) positionComposerPopovers();
     }
     patchLoadingBarsOnly();
     if (!skipHistorySync) mobileHistory.scheduleSync();
@@ -8853,6 +9019,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     if (composerEl) autoResizeComposer(composerEl);
     bindTimelineScrollTracker();
     const timeline = document.getElementById("timeline-region");
+    if (timeline) hydrateLocalMarkdownImages(timeline);
     if (timeline && state.activeDetail) {
       const savedAnchor = getSessionReadingAnchor(state.activeDetail.id);
       if (state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.activeDetail.id) {
@@ -8917,14 +9084,24 @@ async function selectSessionById(id) {
     state.returnToRoomId = "";
   }
   state._keepingReturnToRoom = false;
+  if (!state._preservingReturnStack) {
+    state.sessionReturnStack = [];
+  }
+  state._preservingReturnStack = false;
   state.activeRoomId = "";
   state.activeRoomDetail = null;
   state.roomMasterMenuOpen = false;
   state.roomMentionOpen = false;
+  state.roomComposerPopover = "";
+  state.roomPopoverFromPlus = false;
+  state.roomMentionQuery = "";
+  state.roomSkillQuery = "";
+  state.roomPopoverActiveIndex = 0;
   state.openedSessions.add(id);
   state.hasUnreadBelow = false;
   state.tabletDrawerOpen = false;
   state.openCombo = "";
+  state.skillInlineTriggered = false;
   state.mobileTopMenuOpen = false;
   state.rttPopoverOpen = false;
   state.rttPopoverOrigin = "";
@@ -9499,7 +9676,7 @@ function hasComposerPayload(sid) {
 function clearSessionComposerExtras(sid) {
   if (!sid) return;
   const atts = state.attachmentsBySession.get(sid) || [];
-  const previewUrls = atts.map((a) => a?.localPreviewUrl).filter(Boolean);
+  const previewUrls = atts.filter((a) => a?.localPreviewUrl && !a?.cacheOwnedPreviewUrl).map((a) => a.localPreviewUrl);
   if (previewUrls.length > 0 && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
     setTimeout(() => {
       for (const u of previewUrls) {
@@ -9613,9 +9790,12 @@ async function handleComposerFiles(fileList, sid) {
       if (nextAtt.previewUrl) nextAtt.previewUrl = rawServerPreviewUrl;
       if (nextAtt.url) nextAtt.url = toActiveDeviceUiUrl(nextAtt.url);
       let cacheOwnedPreviewUrl = false;
-      if (localPreviewUrl && rawServerPreviewUrl) {
-        storeLocalImageBlobCache(rawServerPreviewUrl, localPreviewUrl);
-        cacheOwnedPreviewUrl = true;
+      if (localPreviewUrl) {
+        cacheOwnedPreviewUrl = cacheUploadedImagePreview(
+          { ...nextAtt, serverPreviewUrl: rawServerPreviewUrl },
+          localPreviewUrl,
+          sessionCwd
+        );
       }
       updateJobItem(localId, (item) => ({
         ...item,
@@ -9684,7 +9864,7 @@ function syncCodeEditorScroll(textarea) {
 const MAX_RIGHT_FILE_TABS = 8;
 
 function rightPanelTabId(panel) {
-  return `panel:${normalizePersistedRightTab(panel)}`;
+  return `panel:${normalizeRightPanelName(panel)}`;
 }
 
 function rightFileTabId(filePath) {
@@ -9692,7 +9872,7 @@ function rightFileTabId(filePath) {
 }
 
 function ensureRightPanelTab(panel, { activate = true } = {}) {
-  const normalized = normalizePersistedRightTab(panel);
+  const normalized = normalizeRightPanelName(panel);
   const id = rightPanelTabId(normalized);
   if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
   if (!state.rightTabs.some((t) => t.id === id)) {
@@ -12722,6 +12902,11 @@ async function selectRoomById(roomId) {
   state.returnToRoomId = "";
   state.roomMasterMenuOpen = false;
   state.roomMentionOpen = false;
+  state.roomComposerPopover = "";
+  state.roomPopoverFromPlus = false;
+  state.roomMentionQuery = "";
+  state.roomSkillQuery = "";
+  state.roomPopoverActiveIndex = 0;
   state.roomRenamingId = "";
   state.roomDeleteConfirmId = "";
   state.roomClearConfirmId = "";
@@ -12758,27 +12943,292 @@ async function selectRoomById(roomId) {
   await loadRoomDetailById(cleanId);
 }
 
+function getRoomSkills(rid) {
+  return rid ? state.roomSkillsById.get(rid) || [] : [];
+}
+
+function getRoomAttachments(rid) {
+  return rid ? state.roomAttachmentsById.get(rid) || [] : [];
+}
+
+function getRoomOptimisticMessages(rid) {
+  return rid ? state.roomOptimisticMsgsById.get(rid) || [] : [];
+}
+
+function patchRoomComposerSendButton() {
+  const rid = state.activeRoomId;
+  const sendBtn = document.querySelector('#room-composer-form button[type="submit"]');
+  if (!sendBtn || !rid) return;
+  const draft = String(state.roomDraftById.get(rid) || "").trim();
+  const atts = getRoomAttachments(rid);
+  const hasUploading = atts.some((a) => a && a.uploading);
+  sendBtn.disabled = state.roomSending || hasUploading || (!draft && atts.length === 0);
+}
+
+function patchRoomComposerChipsOnly() {
+  const rid = state.activeRoomId;
+  const region = document.getElementById("room-composer-chips-region");
+  if (!region || !rid) return;
+  const atts = getRoomAttachments(rid);
+  const skills = getRoomSkills(rid);
+  region.innerHTML = renderRoomComposerChipsMarkup({
+    attachments: atts,
+    skills,
+    allSkills: state.skills || [],
+    wbCopy: wbCopy(),
+    icons: ICONS,
+    localizeSkill: (name, desc) => localizeCommandOrSkillMeta(name, desc, UI_COPY),
+  });
+  const plusBtn = document.querySelector('#room-composer-form [data-action="room-toggle-plus"]');
+  if (plusBtn) {
+    const hasExtras = atts.length > 0 || skills.length > 0;
+    const mode = state.roomComposerPopover || "";
+    plusBtn.classList.toggle("is-active", mode === "plus" || mode === "skills" || hasExtras);
+    let dot = plusBtn.querySelector(".composer-plus-dot");
+    if (hasExtras && !dot) {
+      plusBtn.insertAdjacentHTML("beforeend", '<span class="composer-plus-dot" aria-hidden="true"></span>');
+    } else if (!hasExtras && dot) {
+      dot.remove();
+    }
+  }
+  patchRoomComposerSendButton();
+}
+
+function patchRoomComposerPopoverOnly() {
+  const rid = state.activeRoomId;
+  const region = document.getElementById("room-composer-popover-region");
+  if (!region || !rid || !state.activeRoomDetail) return;
+  const mode = state.roomComposerPopover || (state.roomMentionOpen ? "mention" : "");
+  region.innerHTML = renderRoomPopoverMarkup({
+    detail: state.activeRoomDetail,
+    mode,
+    fromPlus: state.roomPopoverFromPlus,
+    mentionQuery: state.roomMentionQuery,
+    skillQuery: state.roomSkillQuery,
+    activeIndex: state.roomPopoverActiveIndex,
+    skills: state.skills || [],
+    selectedSkills: getRoomSkills(rid),
+    copy: roomCopy(),
+    wbCopy: wbCopy(),
+    icons: ICONS,
+    localizeSkill: (name, desc) => localizeCommandOrSkillMeta(name, desc, UI_COPY),
+  });
+  const plusBtn = document.querySelector('#room-composer-form [data-action="room-toggle-plus"]');
+  const atBtn = document.querySelector('#room-composer-form [data-action="room-toggle-mention"]');
+  const hasExtras = getRoomAttachments(rid).length > 0 || getRoomSkills(rid).length > 0;
+  if (plusBtn) plusBtn.classList.toggle("is-active", mode === "plus" || mode === "skills" || hasExtras);
+  if (atBtn) atBtn.classList.toggle("is-active", mode === "mention");
+  if (mode) positionComposerPopovers();
+}
+
+function closeRoomComposerPopoverOnly() {
+  state.roomComposerPopover = "";
+  state.roomPopoverFromPlus = false;
+  state.roomMentionOpen = false;
+  state.roomMentionQuery = "";
+  state.roomSkillQuery = "";
+  state.roomPopoverActiveIndex = 0;
+  patchRoomComposerPopoverOnly();
+}
+
 function insertRoomMentionToken(token) {
   const roomId = state.activeRoomId;
   if (!roomId || !token) return;
   const inp = document.getElementById("room-composer-input");
   const cur = String(inp ? inp.value : state.roomDraftById.get(roomId) || "");
-  let next = "";
-  if (/(?:^|\s)@[^\s]*$/.test(cur)) {
-    next = cur.replace(/@[^\s]*$/, `${token} `);
+  const caret = inp && typeof inp.selectionStart === "number" ? inp.selectionStart : cur.length;
+  const before = cur.slice(0, caret);
+  const after = cur.slice(caret);
+  let nextBefore = "";
+  if (/(?:^|[\s\n])@[^\s@]{0,32}$/.test(before)) {
+    nextBefore = before.replace(/@[^\s@]{0,32}$/, `${token} `);
   } else {
-    next = `${cur}${cur && !/\s$/.test(cur) ? " " : ""}${token} `;
+    nextBefore = `${before}${before && !/[\s\n]$/.test(before) ? " " : ""}${token} `;
   }
-  state.roomDraftById.set(roomId, next);
-  state.roomMentionOpen = false;
-  state.roomMentionQuery = "";
-  patchDetailPaneOnly();
-  const nextInp = document.getElementById("room-composer-input");
-  if (nextInp) {
-    nextInp.value = next;
-    nextInp.focus();
-    nextInp.setSelectionRange(next.length, next.length);
+  const nextVal = `${nextBefore}${after}`;
+  state.roomDraftById.set(roomId, nextVal);
+  closeRoomComposerPopoverOnly();
+  if (inp) {
+    inp.value = nextVal;
+    autoResizeComposer(inp);
+    try {
+      inp.focus({ preventScroll: true });
+    } catch {
+      try { inp.focus(); } catch {}
+    }
+    inp.setSelectionRange(nextBefore.length, nextBefore.length);
   }
+  patchRoomComposerSendButton();
+}
+
+function pickRoomSkillItem(skillName) {
+  const roomId = state.activeRoomId;
+  const sk = String(skillName || "").trim();
+  if (!roomId || !sk) return;
+  const inp = document.getElementById("room-composer-input");
+  const isInline = !state.roomPopoverFromPlus && state.roomComposerPopover === "skills";
+  if (inp && isInline) {
+    const cur = String(inp.value || "");
+    const caret = typeof inp.selectionStart === "number" ? inp.selectionStart : cur.length;
+    const before = cur.slice(0, caret);
+    const after = cur.slice(caret);
+    if (/(?:^|[\s\n])\/[a-z0-9_:-]{0,32}$/i.test(before)) {
+      const strippedBefore = before.replace(/\/[a-z0-9_:-]{0,32}$/i, "");
+      const nextVal = `${strippedBefore}${after}`;
+      state.roomDraftById.set(roomId, nextVal);
+      inp.value = nextVal;
+      autoResizeComposer(inp);
+      inp.setSelectionRange(strippedBefore.length, strippedBefore.length);
+    }
+  }
+  const prev = getRoomSkills(roomId);
+  const next = isInline
+    ? prev.includes(sk)
+      ? prev
+      : [...prev, sk]
+    : prev.includes(sk)
+    ? prev.filter((x) => x !== sk)
+    : [...prev, sk];
+  state.roomSkillsById.set(roomId, next);
+  patchRoomComposerChipsOnly();
+  if (isInline) {
+    closeRoomComposerPopoverOnly();
+    if (inp) {
+      try {
+        inp.focus({ preventScroll: true });
+      } catch {
+        try { inp.focus(); } catch {}
+      }
+    }
+  } else {
+    patchRoomComposerPopoverOnly();
+  }
+}
+
+async function handleRoomComposerFiles(fileList, rid) {
+  if (!rid || !state.capabilities?.agents) return;
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (files.length === 0) return;
+  const existing = [...getRoomAttachments(rid)];
+  const slots = Math.max(0, 12 - existing.length);
+  const batch = files.slice(0, slots);
+  if (batch.length === 0) return;
+
+  const roomCwd = state.activeRoomDetail?.room?.id === rid ? String(state.activeRoomDetail.room.cwd || "").trim() : "";
+  const jobs = batch.map((rawFile, idx) => {
+    const localId = `rloc_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    const isImg = String(rawFile.type || "").startsWith("image/");
+    const pendingItem = {
+      localId,
+      id: "",
+      name: rawFile.name || "attachment",
+      mimeType: rawFile.type || "application/octet-stream",
+      size: Number(rawFile.size || 0),
+      kind: isImg ? "image" : "file",
+      localPreviewUrl: "",
+      previewUrl: "",
+      compressed: false,
+      originalSize: Number(rawFile.size || 0),
+      uploading: true,
+    };
+    return { localId, rawFile, pendingItem };
+  });
+
+  state.roomAttachmentsById.set(rid, [...existing, ...jobs.map((j) => j.pendingItem)]);
+  patchRoomComposerChipsOnly();
+
+  const updateJobItem = (localId, updater) => {
+    const listNow = getRoomAttachments(rid);
+    const next = listNow
+      .map((item) => (item.localId === localId ? updater(item) : item))
+      .filter(Boolean);
+    state.roomAttachmentsById.set(rid, next);
+    if (state.activeRoomId === rid) patchRoomComposerChipsOnly();
+  };
+
+  await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
+    let processed;
+    try {
+      processed = await compressImageFileForUpload(rawFile);
+    } catch {
+      processed = { file: rawFile, compressed: false, originalSize: rawFile.size, finalSize: rawFile.size };
+    }
+    const uploadFile = processed.file;
+    if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
+      updateJobItem(localId, () => null);
+      pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
+      return;
+    }
+    const isImg = String(uploadFile.type || "").startsWith("image/");
+    const localPreviewUrl = isImg ? URL.createObjectURL(uploadFile) : "";
+    const nextName = uploadFile.name || rawFile.name || "attachment";
+    const nextMime = uploadFile.type || "application/octet-stream";
+
+    updateJobItem(localId, (item) => ({
+      ...item,
+      name: nextName,
+      mimeType: nextMime,
+      size: uploadFile.size,
+      kind: isImg ? "image" : "file",
+      localPreviewUrl,
+      previewUrl: localPreviewUrl,
+      compressed: Boolean(processed.compressed),
+      originalSize: processed.originalSize || rawFile.size,
+      uploading: true,
+    }));
+
+    try {
+      const qs = new URLSearchParams({
+        sessionId: `room:${rid}`,
+        name: nextName,
+        mime: nextMime,
+      });
+      if (roomCwd) qs.set("cwd", roomCwd);
+      const headers = {
+        "Content-Type": nextMime,
+        "X-Session-Id": `room:${rid}`,
+        "X-Attachment-Name": encodeURIComponent(nextName),
+      };
+      if (roomCwd) headers["X-Workspace-Cwd"] = encodeURIComponent(roomCwd);
+      const resp = await unifiedFetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
+        method: "POST",
+        headers,
+        body: uploadFile,
+        skipDefaultJsonContentType: true,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok || !data?.attachment?.id) {
+        throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
+      }
+      const nextAtt = { ...data.attachment };
+      const rawServerPreviewUrl = nextAtt.previewUrl ? toActiveDeviceUiUrl(nextAtt.previewUrl) : "";
+      if (nextAtt.previewUrl) nextAtt.previewUrl = rawServerPreviewUrl;
+      if (nextAtt.url) nextAtt.url = toActiveDeviceUiUrl(nextAtt.url);
+      let cacheOwnedPreviewUrl = false;
+      if (localPreviewUrl) {
+        cacheOwnedPreviewUrl = cacheUploadedImagePreview(
+          { ...nextAtt, serverPreviewUrl: rawServerPreviewUrl },
+          localPreviewUrl,
+          roomCwd
+        );
+      }
+      updateJobItem(localId, (item) => ({
+        ...item,
+        ...nextAtt,
+        serverPreviewUrl: rawServerPreviewUrl,
+        localPreviewUrl,
+        cacheOwnedPreviewUrl,
+        previewUrl: localPreviewUrl || rawServerPreviewUrl,
+        uploading: false,
+      }));
+    } catch (err) {
+      if (localPreviewUrl) {
+        try { URL.revokeObjectURL(localPreviewUrl); } catch {}
+      }
+      updateJobItem(localId, () => null);
+      pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
+    }
+  });
 }
 
 function closeActiveSocketsOnly() {
@@ -13756,38 +14206,78 @@ function renderComboListMarkup(kind) {
         c.desc.toLowerCase().includes(q) ||
         c.id.toLowerCase().includes(q)
     );
-    const skills = (state.skills || [])
-      .map((s) => {
-        const meta = localizeCommandOrSkillMeta(s.name, s.description || "", UI_COPY);
-        return {
-          ...s,
-          localizedLabel: meta.localized && meta.label && meta.label.toLowerCase() !== String(s.name || "").toLowerCase() ? meta.label : "",
-          localizedDescription: meta.description || s.description || "",
-        };
-      })
-      .filter(
-        (s) =>
-          !q ||
-          String(s.name || "").toLowerCase().includes(q) ||
-          String(s.description || "").toLowerCase().includes(q) ||
-          String(s.localizedLabel || "").toLowerCase().includes(q) ||
-          String(s.localizedDescription || "").toLowerCase().includes(q)
-      );
+    const skills = rankLocalSkills(state.skills || [], q, (name, desc) => {
+      const meta = localizeCommandOrSkillMeta(name, desc || "", UI_COPY);
+      return {
+        localized: Boolean(meta.localized && meta.label && meta.label.toLowerCase() !== String(name || "").toLowerCase()),
+        label: meta.label || "",
+        description: meta.description || desc || "",
+      };
+    });
     const w = wbCopy();
-    const parts = [];
-    if (presets.length > 0) {
-      parts.push(`
+    const prioritizeSkills = Boolean(state.skillInlineTriggered || q.length > 0);
+    if (q.length > 0 && skills.length === 0 && presets.length === 0 && caps.length === 0) {
+      return `<div class="combo-empty">${esc(w.skillNoMatch || "No matching skills")}</div>`;
+    }
+    const highlightIdx = state.skillInlineTriggered ? Math.max(0, Number(state.skillPopoverActiveIndex || 0)) : -1;
+    let runningOptIdx = 0;
+
+    const buildSkillsSection = () => {
+      if (q.length > 0 && skills.length === 0) return "";
+      const skillOverflowHtml =
+        skills.length > 80
+          ? `<div class="combo-empty" style="padding:6px 10px;font-size:13px;">${esc((w.skillOverflowHint || "+{n} more (type to filter)").replace("{n}", String(skills.length - 80)))}</div>`
+          : "";
+      const skillRows =
+        skills.length > 0
+          ? skills
+              .slice(0, 80)
+              .map((s) => {
+                const isHl = highlightIdx >= 0 && runningOptIdx === highlightIdx;
+                runningOptIdx += 1;
+                return `
+                <button type="button" class="combo-item${pickedSkills.has(s.name) ? " is-active" : ""}${isHl ? " is-highlighted" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}" title="${esc(s.localizedDescription || s.name)}">
+                  <div class="combo-item-top">
+                    <span class="combo-item-name">/${esc(s.name)}</span>
+                    ${
+                      s.localizedLabel || pickedSkills.has(s.name)
+                        ? `<span class="combo-item-meta">${s.localizedLabel ? `<span class="combo-item-tag">${esc(s.localizedLabel)}</span>` : ""}${pickedSkills.has(s.name) ? ICONS.check : ""}</span>`
+                        : ""
+                    }
+                  </div>
+                  ${s.localizedDescription ? `<div class="combo-item-sub">${esc(s.localizedDescription)}</div>` : ""}
+                </button>
+              `;
+              })
+              .join("") + skillOverflowHtml
+          : `<div class="combo-empty">${esc(w.skillEmpty || "No local skills")}</div>`;
+      return `
+        <div class="composer-popover-section">
+          <div class="composer-section-head">
+            <span class="composer-section-label">${esc(w.skillsSectionTitle || "Local Skills")}</span>
+            ${skills.length > 0 ? `<span class="composer-section-badge">${skills.length}</span>` : ""}
+          </div>
+          <div class="composer-skills-items">${skillRows}</div>
+        </div>
+      `;
+    };
+
+    const buildPresetsSection = () => {
+      if (presets.length === 0) return "";
+      return `
         <div class="composer-popover-section">
           <div class="composer-section-head">
             <span class="composer-section-label">${esc(w.presetsTitle || "Workflow Presets")}</span>
           </div>
           <div class="composer-preset-list">
             ${presets
-              .map(
-                (p) => `
+              .map((p) => {
+                const isHl = highlightIdx >= 0 && runningOptIdx === highlightIdx;
+                runningOptIdx += 1;
+                return `
                   <button
                     type="button"
-                    class="combo-item composer-preset-item${pickedPresets.has(p.id) ? " is-active" : ""}"
+                    class="combo-item composer-preset-item${pickedPresets.has(p.id) ? " is-active" : ""}${isHl ? " is-highlighted" : ""}"
                     data-action="toggle-preset-item"
                     data-preset="${esc(p.id)}"
                     title="${esc(p.desc || p.label)}"
@@ -13798,15 +14288,17 @@ function renderComboListMarkup(kind) {
                     </div>
                     ${p.desc ? `<div class="combo-item-sub">${esc(p.desc)}</div>` : ""}
                   </button>
-                `
-              )
+                `;
+              })
               .join("")}
           </div>
         </div>
-      `);
-    }
-    if (caps.length > 0) {
-      parts.push(`
+      `;
+    };
+
+    const buildCapsSection = () => {
+      if (caps.length === 0) return "";
+      return `
         <div class="composer-popover-section">
           <div class="composer-section-head">
             <span class="composer-section-label">${esc(w.capabilitiesTitle || "Quick Capabilities")}</span>
@@ -13814,11 +14306,13 @@ function renderComboListMarkup(kind) {
           </div>
           <div class="composer-cap-grid">
             ${caps
-              .map(
-                (c) => `
+              .map((c) => {
+                const isHl = highlightIdx >= 0 && runningOptIdx === highlightIdx;
+                runningOptIdx += 1;
+                return `
                   <button
                     type="button"
-                    class="composer-cap-btn${pickedCaps.has(c.id) ? " is-active" : ""}"
+                    class="composer-cap-btn${pickedCaps.has(c.id) ? " is-active" : ""}${isHl ? " is-highlighted" : ""}"
                     data-action="toggle-capability-item"
                     data-cap="${esc(c.id)}"
                     title="${esc(c.desc || c.label)}"
@@ -13826,48 +14320,18 @@ function renderComboListMarkup(kind) {
                     <span class="composer-cap-head">${c.icon}<span>${esc(c.label)}</span></span>
                     ${c.desc ? `<span class="composer-cap-desc">${esc(c.desc)}</span>` : ""}
                   </button>
-                `
-              )
+                `;
+              })
               .join("")}
           </div>
         </div>
-      `);
-    }
-    const skillOverflowHtml =
-      skills.length > 80
-        ? `<div class="combo-empty" style="padding:6px 10px;font-size:13px;">${esc((w.skillOverflowHint || "+{n} more (type to filter)").replace("{n}", String(skills.length - 80)))}</div>`
-        : "";
-    const skillRows =
-      skills.length > 0
-        ? skills
-            .slice(0, 80)
-            .map(
-              (s) => `
-                <button type="button" class="combo-item${pickedSkills.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}" title="${esc(s.localizedDescription || s.name)}">
-                  <div class="combo-item-top">
-                    <span class="combo-item-name">${s.pinned ? "★ " : ""}/${esc(s.name)}</span>
-                    ${
-                      s.localizedLabel || pickedSkills.has(s.name)
-                        ? `<span class="combo-item-meta">${s.localizedLabel ? `<span class="combo-item-tag">${esc(s.localizedLabel)}</span>` : ""}${pickedSkills.has(s.name) ? ICONS.check : ""}</span>`
-                        : ""
-                    }
-                  </div>
-                  ${s.localizedDescription ? `<div class="combo-item-sub">${esc(s.localizedDescription)}</div>` : ""}
-                </button>
-              `
-            )
-            .join("") + skillOverflowHtml
-        : `<div class="combo-empty">${esc(w.skillEmpty || "No local skills")}</div>`;
-    parts.push(`
-      <div class="composer-popover-section">
-        <div class="composer-section-head">
-          <span class="composer-section-label">${esc(w.skillsSectionTitle || "Local Skills")}</span>
-          ${skills.length > 0 ? `<span class="composer-section-badge">${skills.length}</span>` : ""}
-        </div>
-        <div class="composer-skills-items">${skillRows}</div>
-      </div>
-    `);
-    return parts.join("");
+      `;
+    };
+
+    const parts = prioritizeSkills
+      ? [buildSkillsSection(), buildPresetsSection(), buildCapsSection()]
+      : [buildPresetsSection(), buildCapsSection(), buildSkillsSection()];
+    return parts.filter(Boolean).join("");
   }
 
   if (kind === "mention") {
@@ -15568,81 +16032,91 @@ function renderComposerChipsMarkup(detail) {
   if (totalCount === 0) return "";
 
   const expandedSnip = snippets.find((sn) => sn.expanded) || null;
+  const imageAtts = attachments.filter((att) => att && att.kind === "image");
+  const fileAtts = attachments.filter((att) => att && att.kind !== "image");
+  const imgStripHtml =
+    imageAtts.length > 0
+      ? `<div class="composer-att-strip">${imageAtts
+          .map((att) => {
+            const sizeText = att.uploading ? wb.uploadingFile || "Uploading..." : formatBytes(att.size);
+            return `
+              <span class="composer-chip composer-att-chip is-image-tile${att.uploading ? " is-uploading" : ""}" title="${esc(att.name)} · ${esc(sizeText)}">
+                ${
+                  att.previewUrl
+                    ? `<img class="composer-att-thumb" src="${esc(att.previewUrl)}" alt="${esc(att.name)}" />`
+                    : `<span class="composer-att-icon">${ICONS.image}</span>`
+                }
+                ${att.uploading ? `<span class="composer-att-tile-spin" aria-hidden="true">${ICONS.loader}</span>` : ""}
+                <button type="button" class="composer-chip-remove composer-att-tile-remove" data-action="remove-attachment" data-local-id="${esc(att.localId)}" aria-label="Remove attachment">${ICONS.close}</button>
+              </span>
+            `;
+          })
+          .join("")}</div>`
+      : "";
+  const metaChipsHtml = [
+    ...fileAtts.map((att) => {
+      const sizeText = att.uploading ? wb.uploadingFile || "Uploading..." : formatBytes(att.size);
+      return `
+        <span class="composer-chip composer-att-chip${att.uploading ? " is-uploading" : ""}" title="${esc(att.name)} · ${esc(sizeText)}">
+          <span class="composer-att-icon">${ICONS.paperclip}</span>
+          <span class="composer-att-name">${esc(att.name)}</span>
+          <span class="composer-att-meta">${esc(sizeText)}</span>
+          <button type="button" class="composer-chip-remove" data-action="remove-attachment" data-local-id="${esc(att.localId)}" aria-label="Remove attachment">${ICONS.close}</button>
+        </span>
+      `;
+    }),
+    ...snippets.map((sn) => {
+      const statStr = String(wb.snippetStats || "{chars} chars · {lines} lines")
+        .replace("{chars}", String(sn.charCount))
+        .replace("{lines}", String(sn.lineCount));
+      return `
+        <span class="composer-chip composer-snippet-chip${sn.expanded ? " is-active" : ""}">
+          <button type="button" class="composer-chip-toggle" data-action="toggle-snippet-preview" data-snippet-id="${esc(sn.id)}" title="${esc(wb.snippetToggle || "Toggle snippet")}">
+            ${ICONS.fileText}
+            <span>${esc(wb.snippetLabel || "Snippet")} · ${esc(statStr)}</span>
+          </button>
+          <button type="button" class="composer-chip-remove" data-action="remove-snippet" data-snippet-id="${esc(sn.id)}" aria-label="Remove snippet">${ICONS.close}</button>
+        </span>
+      `;
+    }),
+    ...pickedPresets.map((presetId) => {
+      const pre = presetDefs.get(presetId) || { id: presetId, slash: `/${presetId}`, label: `/${presetId}`, desc: "", icon: ICONS.layers };
+      return `
+        <span class="composer-chip is-preset" title="${esc(pre.desc || pre.label || pre.slash)}">
+          ${pre.icon}
+          <span>${esc(pre.label || pre.slash)}</span>
+          <button type="button" class="composer-chip-remove" data-action="remove-preset-chip" data-preset="${esc(presetId)}" aria-label="Remove preset">${ICONS.close}</button>
+        </span>
+      `;
+    }),
+    ...pickedCaps.map((capId) => {
+      const cap = capDefs.get(capId) || { id: capId, label: capId, desc: "", icon: ICONS.sparkles };
+      return `
+        <span class="composer-chip is-cap" title="${esc(cap.desc || cap.label)}">
+          ${cap.icon}
+          <span>${esc(cap.label)}</span>
+          <button type="button" class="composer-chip-remove" data-action="remove-capability-chip" data-cap="${esc(capId)}" aria-label="Remove capability">${ICONS.close}</button>
+        </span>
+      `;
+    }),
+    ...pickedSkills.map((sk) => {
+      const rawSkill = (state.skills || []).find((item) => item.name === sk);
+      const meta = localizeCommandOrSkillMeta(sk, rawSkill?.description || "", UI_COPY);
+      const tip = meta.description
+        ? `${meta.localized && meta.label ? `${meta.label} — ` : ""}${meta.description}`
+        : `/${sk}`;
+      return `
+        <span class="composer-chip" title="${esc(tip)}">
+          <span>/${esc(sk)}</span>
+          <button type="button" class="composer-chip-remove" data-action="remove-skill-chip" data-skill="${esc(sk)}" aria-label="Remove skill">${ICONS.close}</button>
+        </span>
+      `;
+    }),
+  ].join("");
   return `
     <div class="composer-chips" id="composer-chips-region">
-      ${attachments
-        .map((att) => {
-          const isImg = att.kind === "image" && att.previewUrl;
-          const sizeText = att.uploading ? wb.uploadingFile || "Uploading..." : formatBytes(att.size);
-          return `
-            <span class="composer-chip composer-att-chip${att.uploading ? " is-uploading" : ""}" title="${esc(att.name)} · ${esc(sizeText)}">
-              ${
-                isImg
-                  ? `<img class="composer-att-thumb" src="${esc(att.previewUrl)}" alt="${esc(att.name)}" />`
-                  : `<span class="composer-att-icon">${ICONS.paperclip}</span>`
-              }
-              <span class="composer-att-name">${esc(att.name)}</span>
-              <span class="composer-att-meta">${esc(sizeText)}</span>
-              <button type="button" class="composer-chip-remove" data-action="remove-attachment" data-local-id="${esc(att.localId)}" aria-label="Remove attachment">${ICONS.close}</button>
-            </span>
-          `;
-        })
-        .join("")}
-      ${snippets
-        .map((sn) => {
-          const statStr = String(wb.snippetStats || "{chars} chars · {lines} lines")
-            .replace("{chars}", String(sn.charCount))
-            .replace("{lines}", String(sn.lineCount));
-          return `
-            <span class="composer-chip composer-snippet-chip${sn.expanded ? " is-active" : ""}">
-              <button type="button" class="composer-chip-toggle" data-action="toggle-snippet-preview" data-snippet-id="${esc(sn.id)}" title="${esc(wb.snippetToggle || "Toggle snippet")}">
-                ${ICONS.fileText}
-                <span>${esc(wb.snippetLabel || "Snippet")} · ${esc(statStr)}</span>
-              </button>
-              <button type="button" class="composer-chip-remove" data-action="remove-snippet" data-snippet-id="${esc(sn.id)}" aria-label="Remove snippet">${ICONS.close}</button>
-            </span>
-          `;
-        })
-        .join("")}
-      ${pickedPresets
-        .map((presetId) => {
-          const pre = presetDefs.get(presetId) || { id: presetId, slash: `/${presetId}`, label: `/${presetId}`, desc: "", icon: ICONS.layers };
-          return `
-            <span class="composer-chip is-preset" title="${esc(pre.desc || pre.label || pre.slash)}">
-              ${pre.icon}
-              <span>${esc(pre.label || pre.slash)}</span>
-              <button type="button" class="composer-chip-remove" data-action="remove-preset-chip" data-preset="${esc(presetId)}" aria-label="Remove preset">${ICONS.close}</button>
-            </span>
-          `;
-        })
-        .join("")}
-      ${pickedCaps
-        .map((capId) => {
-          const cap = capDefs.get(capId) || { id: capId, label: capId, desc: "", icon: ICONS.sparkles };
-          return `
-            <span class="composer-chip is-cap" title="${esc(cap.desc || cap.label)}">
-              ${cap.icon}
-              <span>${esc(cap.label)}</span>
-              <button type="button" class="composer-chip-remove" data-action="remove-capability-chip" data-cap="${esc(capId)}" aria-label="Remove capability">${ICONS.close}</button>
-            </span>
-          `;
-        })
-        .join("")}
-      ${pickedSkills
-        .map((sk) => {
-          const rawSkill = (state.skills || []).find((item) => item.name === sk);
-          const meta = localizeCommandOrSkillMeta(sk, rawSkill?.description || "", UI_COPY);
-          const tip = meta.description
-            ? `${meta.localized && meta.label ? `${meta.label} — ` : ""}${meta.description}`
-            : `/${sk}`;
-          return `
-            <span class="composer-chip" title="${esc(tip)}">
-              <span>/${esc(sk)}</span>
-              <button type="button" class="composer-chip-remove" data-action="remove-skill-chip" data-skill="${esc(sk)}" aria-label="Remove skill">${ICONS.close}</button>
-            </span>
-          `;
-        })
-        .join("")}
+      ${imgStripHtml}
+      ${metaChipsHtml ? `<div class="composer-meta-chips">${metaChipsHtml}</div>` : ""}
     </div>
     ${
       expandedSnip
@@ -16040,15 +16514,17 @@ function renderDraftEngineSelectorMarkup(detail) {
   const eng = detail.engine || state.createEngine || "";
   if (!eng) return "";
   const wb = wbCopy();
+  const engTitle = `${wb.draftEngineLabel || "Select engine"}: ${engineLabel(eng)}`;
   return `
     <button
       type="button"
       class="composer-tool-btn composer-engine-btn${state.openCombo === "draft-engine" ? " is-active" : ""}"
       data-action="toggle-combo"
       data-combo="draft-engine"
-      title="${esc(wb.draftEngineLabel || "Select engine")}: ${esc(engineLabel(eng))}"
+      title="${esc(engTitle)}"
+      aria-label="${esc(engTitle)}"
     >
-      ${ICONS.agent}
+      ${ICONS.bot}
       <span class="composer-engine-btn-text">${esc(engineLabel(eng))}</span>
       <span class="composer-btn-caret">${ICONS.chevronDown}</span>
     </button>
@@ -16120,6 +16596,7 @@ function renderComposerModelSelectorsMarkup(detail) {
       data-action="toggle-combo"
       data-combo="composer-model"
       title="${esc(titleParts.join(" · "))}"
+      aria-label="${esc(titleParts.join(" · "))}"
     >
       ${ICONS.cpu}
       <span class="composer-model-btn-text">${esc(displayTrigger)}</span>
@@ -16192,8 +16669,9 @@ function renderComposerAgPermSelectorMarkup(detail) {
       data-action="toggle-combo"
       data-combo="composer-ag-perm"
       title="${esc(title)}"
+      aria-label="${esc(title)}"
     >
-      ${ICONS.shield}
+      ${isFullAuto ? ICONS.shieldCheck : ICONS.shield}
       <span class="composer-ag-perm-btn-text">${esc(label)}</span>
       <span class="composer-btn-caret">${ICONS.chevronDown}</span>
     </button>
@@ -16529,6 +17007,8 @@ function renderDetailPaneMarkup() {
   const topProgressHtml = '<div class="lmcp-top-progress" aria-hidden="true"></div>';
   if (state.activeRoomId && state.activeRoomDetail) {
     const rCopy = roomCopy();
+    const wCopy = wbCopy();
+    const roomCwd = state.activeRoomDetail?.room?.cwd || "";
     const headerHtml = renderRoomHeaderMarkup({
       detail: state.activeRoomDetail,
       rightPanelOpen: state.rightPanelOpen,
@@ -16537,28 +17017,43 @@ function renderDetailPaneMarkup() {
       killing: state.roomKilling,
       copy: rCopy,
       navCopy: UI_COPY.nav || {},
-      wbCopy: wbCopy(),
+      wbCopy: wCopy,
       icons: ICONS,
     });
     const timelineHtml = renderRoomTimelineMarkup({
       detail: state.activeRoomDetail,
+      optimisticMessages: getRoomOptimisticMessages(state.activeRoomId),
       pendingQuestions: state.pendingQuestions,
       questionDrafts: state.questionDrafts,
       searchOpen: state.roomSearchOpen,
       searchQuery: state.roomSearchQuery,
       announcementExpanded: state.roomAnnouncementExpanded,
       copy: rCopy,
+      wbCopy: wCopy,
       icons: ICONS,
       formatRelativeTime,
+      renderAttachments: renderUserTurnAttachmentsMarkup,
+      resolveLocalImageUrl: (fp) => buildMarkdownLocalImageUrl(fp, roomCwd),
+      copyCodeLabel: UI_COPY.session?.copyCode || "",
     });
     const composerHtml = renderRoomComposerMarkup({
       detail: state.activeRoomDetail,
       draft: state.roomDraftById.get(state.activeRoomId) || "",
       sending: state.roomSending,
+      popoverMode: state.roomComposerPopover || (state.roomMentionOpen ? "mention" : ""),
+      popoverFromPlus: state.roomPopoverFromPlus,
       mentionOpen: state.roomMentionOpen,
       mentionQuery: state.roomMentionQuery,
+      skillQuery: state.roomSkillQuery,
+      activeIndex: state.roomPopoverActiveIndex,
+      skills: state.skills || [],
+      selectedSkills: getRoomSkills(state.activeRoomId),
+      attachments: getRoomAttachments(state.activeRoomId),
       copy: rCopy,
+      wbCopy: wCopy,
+      sessionCopy: UI_COPY.session || {},
       icons: ICONS,
+      localizeSkill: (name, desc) => localizeCommandOrSkillMeta(name, desc, UI_COPY),
     });
     return `
       ${topProgressHtml}
@@ -16663,23 +17158,7 @@ function renderSessionComposerState(detail) {
   const placeholder = resolveComposerPlaceholder(detail);
   const chipsHtml = renderComposerChipsMarkup(detail);
   const plusOpen = state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills";
-  const skillsPopoverHtml =
-    state.openCombo === "skills"
-      ? `<div class="combo-popover composer-popover skill-popover" data-combo-popover="skills">
-          <div class="composer-popover-head">
-            ${
-              state.openComboFromPlus
-                ? `<button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="plus-back-menu" aria-label="${esc(wbCopy().backLabel || "Back")}">${ICONS.back}</button>`
-                : ""
-            }
-            <div class="combo-search-wrap">
-              <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().skillSearchPlaceholder || "Search capabilities & skills...")}" autocomplete="off" />
-            </div>
-            <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
-          </div>
-          <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
-        </div>`
-      : "";
+  const popoversHtml = renderComposerActivePopoverMarkup(detail);
   return {
     mode: "editable",
     html: `
@@ -16692,12 +17171,7 @@ function renderSessionComposerState(detail) {
           <span>${esc(wbCopy().dropHint || "Drop files or images to attach")}</span>
         </div>
         <input type="file" id="composer-file-input" multiple hidden />
-        ${renderComposerPlusPopoverMarkup(detail)}
-        ${renderComposerMentionPopoverMarkup()}
-        ${skillsPopoverHtml}
-        ${renderDraftEnginePopoverMarkup(detail)}
-        ${renderComposerModelPopoverMarkup(detail)}
-        ${renderComposerAgPermPopoverMarkup(detail)}
+        <div id="composer-popover-region">${popoversHtml}</div>
         ${chipsHtml}
         <textarea
           id="composer-input"
@@ -16729,6 +17203,97 @@ function renderSessionComposerState(detail) {
       </form>
     `,
   };
+}
+
+function renderComposerSkillsPopoverMarkup() {
+  if (state.openCombo !== "skills") return "";
+  const wb = wbCopy();
+  const isInline = Boolean(state.skillInlineTriggered);
+  const headCenterHtml = isInline
+    ? `<span class="composer-inline-hint-wrap">
+        <span class="composer-inline-query">/${esc(state.comboQuery || "")}</span>
+        <span class="composer-inline-hint">${esc(wb.skillInlineHint || "Type to filter · Enter or tap to attach")}</span>
+      </span>`
+    : `<div class="combo-search-wrap">
+        <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wb.skillSearchPlaceholder || "Search capabilities & skills...")}" autocomplete="off" />
+      </div>`;
+  return `
+    <div class="combo-popover composer-popover skill-popover" data-combo-popover="skills">
+      <div class="composer-popover-head">
+        ${
+          state.openComboFromPlus
+            ? `<button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="plus-back-menu" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>`
+            : ""
+        }
+        ${headCenterHtml}
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wb.closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
+    </div>
+  `;
+}
+
+function renderComposerActivePopoverMarkup(detail) {
+  if (!detail || !state.openCombo) return "";
+  return (
+    renderComposerPlusPopoverMarkup(detail) +
+    renderComposerMentionPopoverMarkup() +
+    renderComposerSkillsPopoverMarkup() +
+    renderDraftEnginePopoverMarkup(detail) +
+    renderComposerModelPopoverMarkup(detail) +
+    renderComposerAgPermPopoverMarkup(detail)
+  );
+}
+
+function patchComposerPopoverOnly() {
+  const detail = state.activeDetail;
+  const region = document.getElementById("composer-popover-region");
+  if (!region || !detail) return false;
+  region.innerHTML = renderComposerActivePopoverMarkup(detail);
+  const plusBtn = document.querySelector("#composer-form .composer-plus-btn");
+  if (plusBtn) {
+    const sid = detail.id;
+    const hasTools =
+      (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
+      (state.selectedCapabilitiesBySession.get(sid) || []).length > 0 ||
+      (state.selectedPresetsBySession.get(sid) || []).length > 0 ||
+      getSessionAttachments(sid).length > 0 ||
+      getSessionSnippets(sid).length > 0;
+    const plusOpen = state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills";
+    plusBtn.classList.toggle("is-active", plusOpen || hasTools);
+  }
+  if (state.openCombo) {
+    positionComposerPopovers();
+  }
+  return true;
+}
+
+function stripInlineSlashTokenFromComposer(sid) {
+  const inp = document.getElementById("composer-input");
+  const cur = String(inp ? inp.value : state.draftBySession.get(sid) || "");
+  const caret = inp && typeof inp.selectionStart === "number" ? inp.selectionStart : cur.length;
+  const before = cur.slice(0, caret);
+  const after = cur.slice(caret);
+  if (/(?:^|[\s\n])\/[a-z0-9_:-]{0,32}$/i.test(before)) {
+    const strippedBefore = before.replace(/\/[a-z0-9_:-]{0,32}$/i, "");
+    const nextVal = `${strippedBefore}${after}`;
+    state.draftBySession.set(sid, nextVal);
+    if (inp) {
+      inp.value = nextVal;
+      autoResizeComposer(inp);
+      inp.setSelectionRange(strippedBefore.length, strippedBefore.length);
+    }
+    return true;
+  }
+  if (cur.trim() === "/") {
+    state.draftBySession.set(sid, "");
+    if (inp) {
+      inp.value = "";
+      autoResizeComposer(inp);
+    }
+    return true;
+  }
+  return false;
 }
 
 function renderPermissionAndAskBannerMarkup(detail) {
@@ -17493,6 +18058,7 @@ let subagentReqSeq = 0;
 function resolveAttachmentUrls(att, cwd = "") {
   const pathVal = String(att?.path || "").trim();
   const explicitUrl = String(att?.url || "").trim();
+  const idVal = String(att?.id || "").trim();
   const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
   const resolveSafe = (p) => (typeof resolveApiUrl === "function" ? resolveApiUrl(p) : p);
   const deferAuth = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
@@ -17513,11 +18079,12 @@ function resolveAttachmentUrls(att, cwd = "") {
       (deferAuth ? fallbackRawPath : resolveSafe(fallbackRawPath));
   }
 
-  if (explicitUrl) {
-    if (/^(?:blob:|data:)/i.test(explicitUrl)) {
-      return { thumbSrc: explicitUrl, rawSrc: explicitUrl, fallbackThumbSrc: pathPreview, fallbackRawSrc: pathRaw, deferSrc: false };
+  const primaryUrl = explicitUrl || (idVal ? `/api/ui/attachments/file?id=${encodeURIComponent(idVal)}` : "");
+  if (primaryUrl) {
+    if (/^(?:blob:|data:)/i.test(primaryUrl)) {
+      return { thumbSrc: primaryUrl, rawSrc: primaryUrl, fallbackThumbSrc: pathPreview, fallbackRawSrc: pathRaw, deferSrc: false };
     }
-    const peerExplicit = toPeerUrl(explicitUrl);
+    const peerExplicit = toPeerUrl(primaryUrl);
     const resolvedExplicit = deferAuth ? peerExplicit : resolveSafe(peerExplicit);
     return {
       thumbSrc: resolvedExplicit,
@@ -17532,8 +18099,8 @@ function resolveAttachmentUrls(att, cwd = "") {
   return {
     thumbSrc: pathPreview,
     rawSrc: pathRaw || pathPreview,
-    fallbackThumbSrc: "",
-    fallbackRawSrc: "",
+    fallbackThumbSrc: pathRaw && pathRaw !== pathPreview ? pathRaw : "",
+    fallbackRawSrc: pathRaw,
     deferSrc: deferAuth,
   };
 }
@@ -17653,22 +18220,32 @@ function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
   const images = [];
   const files = [];
   for (const att of attachments) {
-    if (!att || (!att.path && !att.url)) continue;
-    if (att.kind === "image") images.push(att);
+    if (!att || (!att.path && !att.url && !att.id)) continue;
+    if (att.kind === "image" || String(att.mimeType || "").startsWith("image/")) images.push(att);
     else files.push(att);
   }
   const galleryHtml =
     images.length > 0
       ? `<div class="turn-user-att-gallery${images.length === 1 ? " is-single" : ""}">${images
           .map((img) => {
-            const { thumbSrc, rawSrc, fallbackThumbSrc, deferSrc } = resolveAttachmentUrls(img, cwd);
+            const { thumbSrc, rawSrc, fallbackThumbSrc, fallbackRawSrc, deferSrc } = resolveAttachmentUrls(img, cwd);
             if (!thumbSrc) return "";
             const alt = img.name || wb.attachmentKindImage || "Image";
-            const cachedBlob = deferSrc ? localMdImgBlobCache.get(thumbSrc) || (fallbackThumbSrc ? localMdImgBlobCache.get(fallbackThumbSrc) : "") || "" : "";
+            const idFallbackUrl = img.id ? `/api/ui/attachments/file?id=${encodeURIComponent(img.id)}` : "";
+            const cachedBlob = lookupCachedImageBlobUrl(
+              thumbSrc,
+              rawSrc,
+              fallbackThumbSrc,
+              fallbackRawSrc,
+              img.url,
+              img.path,
+              idFallbackUrl
+            );
+            const effectiveSrc = cachedBlob || thumbSrc;
             const imgSrcAttr = deferSrc
-              ? `${cachedBlob ? `src="${esc(cachedBlob)}" ` : ""}data-local-image="1" data-local-src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}`
-              : `src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}`;
-            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-path="${esc(img.path || "")}" data-src="${esc(rawSrc || thumbSrc)}" data-fallback-src="${esc(fallbackThumbSrc || "")}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" ${imgSrcAttr} data-local-path="${esc(img.path || "")}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
+              ? `${cachedBlob ? `src="${esc(cachedBlob)}" ` : ""}data-local-image="1" data-local-src="${esc(thumbSrc)}" data-primary-src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}${fallbackRawSrc ? ` data-fallback-raw-src="${esc(fallbackRawSrc)}"` : ""}`
+              : `src="${esc(effectiveSrc)}" data-primary-src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}${fallbackRawSrc ? ` data-fallback-raw-src="${esc(fallbackRawSrc)}"` : ""}`;
+            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-path="${esc(img.path || "")}" data-primary-src="${esc(thumbSrc)}" data-src="${esc(rawSrc || thumbSrc)}" data-fallback-src="${esc(fallbackThumbSrc || "")}" data-fallback-raw-src="${esc(fallbackRawSrc || "")}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" ${imgSrcAttr} data-local-path="${esc(img.path || "")}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
           })
           .filter(Boolean)
           .join("")}</div>`
@@ -17907,30 +18484,30 @@ function renderLauncherListInnerMarkup() {
       tab: "files",
       icon: ICONS.folder,
       label: wb.launcherOpenFiles || wb.tabFiles || "Files",
+      meta: "",
       keywords: "files explorer tree 文件 管理 目录",
-    },
-    {
-      tab: "diff",
-      icon: ICONS.gitBranch,
-      label: wb.launcherOpenDiff || wb.tabDiff || "Git Changes",
-      keywords: "git diff changes 变更 差异",
     },
     {
       tab: "shell",
       icon: ICONS.terminal,
       label: wb.launcherOpenShell || wb.tabShell || "Terminal",
+      meta: "",
       keywords: "terminal shell console 终端 命令行",
     },
-    ...(detailSubagents.length > 0
-      ? [
-          {
-            tab: "subagents",
-            icon: ICONS.users,
-            label: `${wb.launcherOpenSubagents || wb.tabSubagents || "Subagents"} (${detailSubagents.length})`,
-            keywords: "subagents agents 子代理 助手",
-          },
-        ]
-      : []),
+    {
+      tab: "diff",
+      icon: ICONS.gitBranch,
+      label: wb.launcherOpenDiff || wb.tabDiff || "Git Changes",
+      meta: "",
+      keywords: "git diff changes 变更 差异",
+    },
+    {
+      tab: "subagents",
+      icon: ICONS.users,
+      label: wb.launcherOpenSubagents || wb.tabSubagents || "Subagents",
+      meta: detailSubagents.length > 0 ? String(detailSubagents.length) : "",
+      keywords: "subagents agents 子代理 助手",
+    },
   ];
 
   const matchedPanels = panels.filter(
@@ -17938,36 +18515,42 @@ function renderLauncherListInnerMarkup() {
   );
 
   const openFileTabs = (state.rightTabs || []).filter((t) => t.kind === "file");
-  const matchedRecent = openFileTabs.filter(
-    (t) =>
-      !q ||
-      String(t.name || "").toLowerCase().includes(q) ||
-      String(t.relPath || "").toLowerCase().includes(q)
-  );
+  const matchedRecent = openFileTabs
+    .filter(
+      (t) =>
+        !q ||
+        String(t.name || "").toLowerCase().includes(q) ||
+        String(t.relPath || "").toLowerCase().includes(q)
+    )
+    .slice(0, q ? 8 : 3);
 
   const recentPaths = new Set(openFileTabs.map((t) => t.path));
-  const workspaceFiles = (Array.isArray(state.filesEntries) ? state.filesEntries : [])
-    .filter((ent) => ent && ent.path && !recentPaths.has(ent.path))
-    .filter(
-      (ent) =>
-        !q ||
-        String(ent.name || "").toLowerCase().includes(q) ||
-        String(ent.relPath || "").toLowerCase().includes(q)
-    )
-    .slice(0, q ? 16 : 6);
+  // Keep default idle launcher clean & blank (Antigravity / Codex style): only show workspace files when searching
+  const workspaceFiles = q
+    ? (Array.isArray(state.filesEntries) ? state.filesEntries : [])
+        .filter((ent) => ent && ent.path && !recentPaths.has(ent.path))
+        .filter(
+          (ent) =>
+            String(ent.name || "").toLowerCase().includes(q) ||
+            String(ent.relPath || "").toLowerCase().includes(q)
+        )
+        .slice(0, 16)
+    : [];
 
   const sections = [];
 
   if (matchedPanels.length > 0) {
     sections.push(`
-      <div class="wb-launcher-section">
-        <div class="wb-launcher-section-title">${esc(wb.launcherPanelsTitle || "Panels")}</div>
+      <div class="wb-launcher-section wb-launcher-cards">
+        ${q ? `<div class="wb-launcher-section-title">${esc(wb.launcherPanelsTitle || "Panels")}</div>` : ""}
         ${matchedPanels
           .map(
             (p) => `
-              <button type="button" class="wb-launcher-row" data-action="set-right-tab" data-tab="${esc(p.tab)}" data-from-launcher="1">
+              <button type="button" class="wb-launcher-row is-panel-card" data-action="set-right-tab" data-tab="${esc(p.tab)}" data-from-launcher="1">
                 <span class="wb-launcher-row-icon">${p.icon}</span>
                 <span class="wb-launcher-row-label">${esc(p.label)}</span>
+                ${p.meta ? `<span class="wb-launcher-row-badge">${esc(p.meta)}</span>` : ""}
+                <span class="wb-launcher-row-arrow" aria-hidden="true">${ICONS.chevronRight}</span>
               </button>
             `
           )
@@ -18023,27 +18606,30 @@ function renderLauncherListInnerMarkup() {
 
 function renderRightLauncherMarkup() {
   const wb = wbCopy();
+  const hasQuery = Boolean(String(state.launcherQuery || "").trim());
   return `
-    <div class="wb-launcher">
-      <div class="wb-launcher-search-wrap">
-        <span class="wb-launcher-search-icon" aria-hidden="true">${ICONS.search}</span>
-        <input
-          id="wb-launcher-search"
-          type="text"
-          class="wb-launcher-search-input"
-          value="${esc(state.launcherQuery || "")}"
-          placeholder="${esc(wb.launcherPlaceholder || "Search files or open panel...")}"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        ${
-          state.launcherQuery
-            ? `<button type="button" class="wb-launcher-clear-btn" data-action="launcher-clear-query" aria-label="${esc(wb.filesSelectClear || "Clear")}">${ICONS.close}</button>`
-            : ""
-        }
-      </div>
-      <div class="wb-launcher-list" id="wb-launcher-list">
-        ${renderLauncherListInnerMarkup()}
+    <div class="wb-launcher${hasQuery ? " is-searching" : " is-blank-stage"}">
+      <div class="wb-launcher-stage">
+        <div class="wb-launcher-search-wrap">
+          <span class="wb-launcher-search-icon" aria-hidden="true">${ICONS.search}</span>
+          <input
+            id="wb-launcher-search"
+            type="text"
+            class="wb-launcher-search-input"
+            value="${esc(state.launcherQuery || "")}"
+            placeholder="${esc(wb.launcherPlaceholder || "Search files or open panel...")}"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          ${
+            state.launcherQuery
+              ? `<button type="button" class="wb-launcher-clear-btn" data-action="launcher-clear-query" aria-label="${esc(wb.filesSelectClear || "Clear")}">${ICONS.close}</button>`
+              : ""
+          }
+        </div>
+        <div class="wb-launcher-list" id="wb-launcher-list">
+          ${renderLauncherListInnerMarkup()}
+        </div>
       </div>
     </div>
   `;
@@ -18291,6 +18877,23 @@ function bindRightPanePostRender() {
     launcherInput.dataset.launcherBound = "1";
     launcherInput.addEventListener("input", () => {
       state.launcherQuery = launcherInput.value;
+      const rootEl = launcherInput.closest(".wb-launcher");
+      const hasQuery = Boolean(String(state.launcherQuery || "").trim());
+      if (rootEl) {
+        rootEl.classList.toggle("is-searching", hasQuery);
+        rootEl.classList.toggle("is-blank-stage", !hasQuery);
+      }
+      if (hasQuery && state.filesEntries.length === 0 && !state.filesLoading) {
+        const targetCwd = state.filesCwd || getActiveWorkspaceCwd();
+        if (targetCwd) {
+          void loadWorkspaceFiles(targetCwd, state.filesSub || "").then(() => {
+            if (state.rightTab === "launcher") {
+              const listEl = document.getElementById("wb-launcher-list");
+              if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
+            }
+          });
+        }
+      }
       const listEl = document.getElementById("wb-launcher-list");
       if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
       const wrap = launcherInput.closest(".wb-launcher-search-wrap");
@@ -22567,7 +23170,7 @@ function render({ skipHistorySync = false } = {}) {
     }
   }
   bindSessionListSentinelObserver(sessListEl);
-  const composerEl = document.getElementById("composer-input");
+  const composerEl = document.getElementById("composer-input") || document.getElementById("room-composer-input");
   if (composerEl) autoResizeComposer(composerEl);
   const createPromptEl = document.getElementById("create-prompt");
   if (createPromptEl) autoResizeFieldTextarea(createPromptEl);
@@ -22585,8 +23188,8 @@ function render({ skipHistorySync = false } = {}) {
   }
   hydrateLocalMarkdownImages(tl);
   bindRightPanePostRender();
-  if (state.openCombo || state.ringPopoverOpen || state.rttPopoverOpen) {
-    if (state.openCombo && !isPhoneViewport()) {
+  if (state.openCombo || state.roomComposerPopover || state.ringPopoverOpen || state.rttPopoverOpen) {
+    if (state.openCombo && !state.skillInlineTriggered && !isPhoneViewport()) {
       document.getElementById("combo-search-input")?.focus();
     }
     positionComposerPopovers();
@@ -22643,14 +23246,18 @@ function dismissOpenComboInPlace({ skipHistorySync = false } = {}) {
   const closedCombo = state.openCombo;
   state.openCombo = "";
   state.openComboFromPlus = false;
+  state.skillInlineTriggered = false;
+  state.skillPopoverActiveIndex = 0;
   state.comboQuery = "";
-  document.querySelectorAll("[data-combo-popover]").forEach((el) => el.remove());
+  const composerPopRegion = document.getElementById("composer-popover-region");
+  if (composerPopRegion) composerPopRegion.innerHTML = "";
+  document.querySelectorAll('[data-combo-popover]:not([data-combo-popover^="room-"])').forEach((el) => el.remove());
   document.querySelectorAll(".combo-trigger.is-open").forEach((el) => el.classList.remove("is-open"));
   if ((closedCombo === "engine" || closedCombo === "project") && !isLeftListRefreshFrozen()) {
     scheduleDeferredListFlush(60);
   }
   const sid = state.activeDetail?.id || "";
-  const plusBtn = document.querySelector(".composer-plus-btn");
+  const plusBtn = document.querySelector("#composer-form .composer-plus-btn");
   if (plusBtn) {
     const hasPicked =
       (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
@@ -22735,6 +23342,14 @@ document.addEventListener("click", async (e) => {
     !clickTarget?.closest('[data-action="toggle-combo"]')
   ) {
     dismissOpenComboInPlace();
+  }
+  if (
+    (state.roomComposerPopover || state.roomMentionOpen) &&
+    !clickTarget?.closest("[data-combo-popover]") &&
+    !clickTarget?.closest('[data-action="room-toggle-plus"]') &&
+    !clickTarget?.closest('[data-action="room-toggle-mention"]')
+  ) {
+    closeRoomComposerPopoverOnly();
   }
   if (state.ringPopoverOpen && !clickTarget?.closest("#composer-ring-wrap")) {
     state.ringPopoverOpen = false;
@@ -23283,22 +23898,112 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "room-toggle-mention") {
-    state.roomMentionOpen = !state.roomMentionOpen;
+  if (action === "room-toggle-plus") {
+    const nextMode = state.roomComposerPopover === "plus" || state.roomComposerPopover === "skills" ? "" : "plus";
+    state.roomComposerPopover = nextMode;
+    state.roomPopoverFromPlus = false;
+    state.roomMentionOpen = false;
     state.roomMentionQuery = "";
-    patchDetailPaneOnly();
+    state.roomSkillQuery = "";
+    state.roomPopoverActiveIndex = 0;
+    patchRoomComposerPopoverOnly();
     return;
   }
 
-  if (action === "room-close-mention") {
+  if (action === "room-toggle-mention") {
+    const opening = state.roomComposerPopover !== "mention";
+    state.roomComposerPopover = opening ? "mention" : "";
+    state.roomPopoverFromPlus = false;
+    state.roomMentionOpen = opening;
+    state.roomMentionQuery = "";
+    state.roomSkillQuery = "";
+    state.roomPopoverActiveIndex = 0;
+    patchRoomComposerPopoverOnly();
+    return;
+  }
+
+  if (action === "room-close-mention" || action === "room-close-popover") {
+    closeRoomComposerPopoverOnly();
+    return;
+  }
+
+  if (action === "room-plus-back") {
+    state.roomComposerPopover = "plus";
+    state.roomPopoverFromPlus = false;
     state.roomMentionOpen = false;
     state.roomMentionQuery = "";
-    patchDetailPaneOnly();
+    state.roomSkillQuery = "";
+    state.roomPopoverActiveIndex = 0;
+    patchRoomComposerPopoverOnly();
+    return;
+  }
+
+  if (action === "room-plus-upload-file") {
+    closeRoomComposerPopoverOnly();
+    const inp = document.getElementById("room-composer-file-input");
+    if (inp) {
+      inp.value = "";
+      inp.click();
+    }
+    return;
+  }
+
+  if (action === "room-plus-open-skills") {
+    state.roomComposerPopover = "skills";
+    state.roomPopoverFromPlus = true;
+    state.roomMentionOpen = false;
+    state.roomSkillQuery = "";
+    state.roomPopoverActiveIndex = 0;
+    patchRoomComposerPopoverOnly();
+    if (!state.skillsLoaded) {
+      await ensureSkillsLoaded();
+      if (state.roomComposerPopover === "skills") patchRoomComposerPopoverOnly();
+    }
+    return;
+  }
+
+  if (action === "room-plus-open-mention") {
+    state.roomComposerPopover = "mention";
+    state.roomPopoverFromPlus = true;
+    state.roomMentionOpen = true;
+    state.roomMentionQuery = "";
+    state.roomPopoverActiveIndex = 0;
+    patchRoomComposerPopoverOnly();
     return;
   }
 
   if (action === "room-insert-mention") {
     insertRoomMentionToken(actionEl.dataset.mention || "");
+    return;
+  }
+
+  if (action === "room-pick-skill") {
+    pickRoomSkillItem(actionEl.dataset.skill || "");
+    return;
+  }
+
+  if (action === "room-remove-skill") {
+    const sk = actionEl.dataset.skill || "";
+    const rid = state.activeRoomId || "";
+    if (!sk || !rid) return;
+    const prev = getRoomSkills(rid);
+    state.roomSkillsById.set(rid, prev.filter((x) => x !== sk));
+    patchRoomComposerChipsOnly();
+    if (state.roomComposerPopover === "skills") patchRoomComposerPopoverOnly();
+    return;
+  }
+
+  if (action === "room-remove-attachment") {
+    const localId = actionEl.dataset.localId || "";
+    const rid = state.activeRoomId || "";
+    if (!localId || !rid) return;
+    const prev = getRoomAttachments(rid);
+    const target = prev.find((a) => a.localId === localId);
+    if (target?.localPreviewUrl && !target?.cacheOwnedPreviewUrl) {
+      try { URL.revokeObjectURL(target.localPreviewUrl); } catch {}
+    }
+    state.roomAttachmentsById.set(rid, prev.filter((a) => a.localId !== localId));
+    patchRoomComposerChipsOnly();
     return;
   }
 
@@ -24200,6 +24905,11 @@ document.addEventListener("click", async (e) => {
     if (inp) {
       inp.value = "";
       inp.focus();
+      const rootEl = inp.closest(".wb-launcher");
+      if (rootEl) {
+        rootEl.classList.remove("is-searching");
+        rootEl.classList.add("is-blank-stage");
+      }
     }
     const listEl = document.getElementById("wb-launcher-list");
     if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
@@ -24259,6 +24969,7 @@ document.addEventListener("click", async (e) => {
       state.activeRightTabId = "";
       state.rightTab = "launcher";
       state.launcherQuery = "";
+      localStorage.setItem("lmcp_ui_right_tab", "launcher");
       patchRightPane();
       requestAnimationFrame(() => document.getElementById("wb-launcher-search")?.focus());
       return;
@@ -24282,7 +24993,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "set-right-tab") {
-    const tab = normalizePersistedRightTab(actionEl.dataset.tab || "files");
+    const tab = normalizeRightPanelName(actionEl.dataset.tab || "files");
     if (state.rightTab !== tab) {
       persistActiveRightTabScroll();
     }
@@ -24310,12 +25021,20 @@ document.addEventListener("click", async (e) => {
     if (state.openCombo === combo || isPlusGroup) {
       state.openCombo = "";
       state.openComboFromPlus = false;
+      state.skillInlineTriggered = false;
+      state.skillPopoverActiveIndex = 0;
       state.comboQuery = "";
-      render();
+      if (["plus", "mention", "skills", "composer-model", "composer-ag-perm", "draft-engine"].includes(combo)) {
+        patchComposerPopoverOnly();
+      } else {
+        render();
+      }
       return;
     }
     state.openCombo = combo;
     state.openComboFromPlus = false;
+    state.skillInlineTriggered = false;
+    state.skillPopoverActiveIndex = 0;
     state.comboQuery = "";
     state.ringPopoverOpen = false;
     state.ringPopoverPinned = false;
@@ -24344,6 +25063,13 @@ document.addEventListener("click", async (e) => {
       ) {
         void refreshModelsCatalog({ refresh: false });
       }
+    }
+    if (
+      ["plus", "mention", "skills", "composer-model", "composer-ag-perm", "draft-engine"].includes(combo) &&
+      patchComposerPopoverOnly()
+    ) {
+      if (!isPhoneViewport()) document.getElementById("combo-search-input")?.focus();
+      return;
     }
     render();
     return;
@@ -24405,8 +25131,9 @@ document.addEventListener("click", async (e) => {
   if (action === "plus-open-mention") {
     state.openCombo = "mention";
     state.openComboFromPlus = true;
+    state.skillInlineTriggered = false;
     state.comboQuery = "";
-    render();
+    if (!patchComposerPopoverOnly()) render();
     await loadMentionFiles(getActiveWorkspaceCwd(), "");
     return;
   }
@@ -24414,9 +25141,14 @@ document.addEventListener("click", async (e) => {
   if (action === "plus-open-skills") {
     state.openCombo = "skills";
     state.openComboFromPlus = true;
+    state.skillInlineTriggered = false;
+    state.skillPopoverActiveIndex = 0;
     state.comboQuery = "";
-    if (!state.skillsLoaded) await ensureSkillsLoaded();
-    render();
+    if (!patchComposerPopoverOnly()) render();
+    if (!state.skillsLoaded) {
+      await ensureSkillsLoaded();
+      if (state.openCombo === "skills") patchComposerPopoverOnly();
+    }
     return;
   }
 
@@ -25044,17 +25776,40 @@ document.addEventListener("click", async (e) => {
     const sk = actionEl.dataset.skill || "";
     const sid = state.activeDetail?.id || "";
     if (!sk || !sid) return;
+    const isInline = Boolean(state.skillInlineTriggered);
     const prev = state.selectedSkillsBySession.get(sid) || [];
-    const next = prev.includes(sk) ? prev.filter((x) => x !== sk) : [...prev, sk];
+    const next = isInline
+      ? prev.includes(sk)
+        ? prev
+        : [...prev, sk]
+      : prev.includes(sk)
+      ? prev.filter((x) => x !== sk)
+      : [...prev, sk];
     state.selectedSkillsBySession.set(sid, next);
+    if (isInline) {
+      stripInlineSlashTokenFromComposer(sid);
+      dismissOpenComboInPlace();
+      patchComposerAttachmentTray();
+      patchComposerSendButton();
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        try { inp.focus({ preventScroll: true }); } catch { try { inp.focus(); } catch {} }
+      }
+      return;
+    }
     if (String(state.draftBySession.get(sid) || "").trim() === "/") {
       state.draftBySession.set(sid, "");
     }
     const listEl = document.getElementById("combo-list-region");
     const prevTop = listEl ? listEl.scrollTop : 0;
-    render();
-    const nextList = document.getElementById("combo-list-region");
-    if (nextList) nextList.scrollTop = prevTop;
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    if (listEl) {
+      listEl.innerHTML = renderComboListMarkup("skills");
+      listEl.scrollTop = prevTop;
+    } else {
+      render();
+    }
     return;
   }
 
@@ -25062,14 +25817,37 @@ document.addEventListener("click", async (e) => {
     const capId = actionEl.dataset.cap || "";
     const sid = state.activeDetail?.id || "";
     if (!capId || !sid) return;
+    const isInline = Boolean(state.skillInlineTriggered);
     const prev = state.selectedCapabilitiesBySession.get(sid) || [];
-    const next = prev.includes(capId) ? prev.filter((x) => x !== capId) : [...prev, capId];
+    const next = isInline
+      ? prev.includes(capId)
+        ? prev
+        : [...prev, capId]
+      : prev.includes(capId)
+      ? prev.filter((x) => x !== capId)
+      : [...prev, capId];
     state.selectedCapabilitiesBySession.set(sid, next);
+    if (isInline) {
+      stripInlineSlashTokenFromComposer(sid);
+      dismissOpenComboInPlace();
+      patchComposerAttachmentTray();
+      patchComposerSendButton();
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        try { inp.focus({ preventScroll: true }); } catch { try { inp.focus(); } catch {} }
+      }
+      return;
+    }
     const listEl = document.getElementById("combo-list-region");
     const prevTop = listEl ? listEl.scrollTop : 0;
-    render();
-    const nextList = document.getElementById("combo-list-region");
-    if (nextList) nextList.scrollTop = prevTop;
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    if (listEl) {
+      listEl.innerHTML = renderComboListMarkup("skills");
+      listEl.scrollTop = prevTop;
+    } else {
+      render();
+    }
     return;
   }
 
@@ -25079,7 +25857,12 @@ document.addEventListener("click", async (e) => {
     if (!sk || !sid) return;
     const prev = state.selectedSkillsBySession.get(sid) || [];
     state.selectedSkillsBySession.set(sid, prev.filter((x) => x !== sk));
-    render();
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    if (state.openCombo === "skills") {
+      const listEl = document.getElementById("combo-list-region");
+      if (listEl) listEl.innerHTML = renderComboListMarkup("skills");
+    }
     return;
   }
 
@@ -25089,7 +25872,12 @@ document.addEventListener("click", async (e) => {
     if (!capId || !sid) return;
     const prev = state.selectedCapabilitiesBySession.get(sid) || [];
     state.selectedCapabilitiesBySession.set(sid, prev.filter((x) => x !== capId));
-    render();
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    if (state.openCombo === "skills") {
+      const listEl = document.getElementById("combo-list-region");
+      if (listEl) listEl.innerHTML = renderComboListMarkup("skills");
+    }
     return;
   }
 
@@ -25097,14 +25885,37 @@ document.addEventListener("click", async (e) => {
     const presetId = actionEl.dataset.preset || "";
     const sid = state.activeDetail?.id || "";
     if (!presetId || !sid) return;
+    const isInline = Boolean(state.skillInlineTriggered);
     const prev = state.selectedPresetsBySession.get(sid) || [];
-    const next = prev.includes(presetId) ? prev.filter((x) => x !== presetId) : [...prev, presetId];
+    const next = isInline
+      ? prev.includes(presetId)
+        ? prev
+        : [...prev, presetId]
+      : prev.includes(presetId)
+      ? prev.filter((x) => x !== presetId)
+      : [...prev, presetId];
     state.selectedPresetsBySession.set(sid, next);
+    if (isInline) {
+      stripInlineSlashTokenFromComposer(sid);
+      dismissOpenComboInPlace();
+      patchComposerAttachmentTray();
+      patchComposerSendButton();
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        try { inp.focus({ preventScroll: true }); } catch { try { inp.focus(); } catch {} }
+      }
+      return;
+    }
     const listEl = document.getElementById("combo-list-region");
     const prevTop = listEl ? listEl.scrollTop : 0;
-    render();
-    const nextList = document.getElementById("combo-list-region");
-    if (nextList) nextList.scrollTop = prevTop;
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    if (listEl) {
+      listEl.innerHTML = renderComboListMarkup("skills");
+      listEl.scrollTop = prevTop;
+    } else {
+      render();
+    }
     return;
   }
 
@@ -25114,7 +25925,12 @@ document.addEventListener("click", async (e) => {
     if (!presetId || !sid) return;
     const prev = state.selectedPresetsBySession.get(sid) || [];
     state.selectedPresetsBySession.set(sid, prev.filter((x) => x !== presetId));
-    render();
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    if (state.openCombo === "skills") {
+      const listEl = document.getElementById("combo-list-region");
+      if (listEl) listEl.innerHTML = renderComboListMarkup("skills");
+    }
     return;
   }
 
@@ -25772,8 +26588,44 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "preview-user-image") {
+    const primarySrc = actionEl.dataset.primarySrc || actionEl.dataset.src || "";
+    const rawSrc = actionEl.dataset.src || primarySrc;
+    const fallbackSrc = actionEl.dataset.fallbackSrc || "";
+    const fallbackRawSrc = actionEl.dataset.fallbackRawSrc || "";
     const imgPath = actionEl.dataset.path || "";
-    if (!isDrawerRightViewport() && imgPath) {
+    const alt = actionEl.dataset.alt || "";
+    if (actionEl.classList.contains("is-broken")) {
+      actionEl.classList.remove("is-broken");
+      actionEl.title = alt;
+      actionEl.setAttribute("aria-label", alt);
+      const bust = (u) => {
+        const s = String(u || "").trim();
+        if (!s || /^(?:blob:|data:)/i.test(s)) return s;
+        return `${s}${s.includes("?") ? "&" : "?"}_retry=${Date.now()}`;
+      };
+      const needsAuthFetch = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
+      const imgEl = document.createElement("img");
+      imgEl.className = "turn-user-att-thumb";
+      imgEl.alt = alt;
+      imgEl.loading = "eager";
+      imgEl.decoding = "async";
+      imgEl.dataset.localPath = imgPath;
+      if (primarySrc) imgEl.dataset.primarySrc = bust(primarySrc);
+      if (fallbackSrc) imgEl.dataset.fallbackSrc = bust(fallbackSrc);
+      if (rawSrc) imgEl.dataset.rawSrc = bust(rawSrc);
+      if (fallbackRawSrc) imgEl.dataset.fallbackRawSrc = bust(fallbackRawSrc);
+      actionEl.innerHTML = "";
+      actionEl.appendChild(imgEl);
+      if (needsAuthFetch) {
+        imgEl.dataset.localImage = "1";
+        imgEl.dataset.localSrc = bust(primarySrc || fallbackSrc || rawSrc);
+        hydrateLocalMarkdownImages(actionEl);
+      } else {
+        imgEl.src = bust(primarySrc || fallbackSrc || rawSrc || fallbackRawSrc);
+      }
+      return;
+    }
+    if (!isDrawerRightViewport() && !state.activeRoomId && imgPath) {
       await openWorkspaceFile(imgPath, "", { openRightPanel: true });
       return;
     }
@@ -25782,33 +26634,25 @@ document.addEventListener("click", async (e) => {
       innerImg instanceof HTMLImageElement && innerImg.dataset.localFailed !== "1"
         ? innerImg.currentSrc || innerImg.getAttribute("src") || ""
         : "";
-    const rawSrc = actionEl.dataset.src || "";
-    const fallbackSrc = actionEl.dataset.fallbackSrc || "";
-    const alt = actionEl.dataset.alt || "";
     const needsAuthFetch = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
-    const initialSrc = needsAuthFetch ? hydratedSrc : rawSrc || hydratedSrc;
+    const initialSrc = needsAuthFetch ? hydratedSrc : hydratedSrc || rawSrc || primarySrc;
     if (initialSrc) {
       state.lightboxImage = { src: initialSrc, alt };
       render();
       return;
     }
-    if (rawSrc) {
-      try {
-        const blobUrl = await fetchHydratedImageBlobUrl(rawSrc).catch((err) => {
-          if (fallbackSrc && fallbackSrc !== rawSrc) return fetchHydratedImageBlobUrl(fallbackSrc);
-          throw err;
-        });
-        state.lightboxImage = { src: blobUrl, alt };
-        render();
-      } catch {}
-    }
+    try {
+      const blobUrl = await fetchFirstHydratedImageBlob([rawSrc, primarySrc, fallbackSrc, fallbackRawSrc]);
+      state.lightboxImage = { src: blobUrl, alt };
+      render();
+    } catch {}
     return;
   }
 
   if (action === "open-user-attachment") {
     const filePath = actionEl.dataset.path || "";
     const fileUrl = actionEl.dataset.url || "";
-    if (filePath) {
+    if (filePath && !state.activeRoomId) {
       await openWorkspaceFile(filePath, "", { openRightPanel: true });
     } else if (fileUrl) {
       window.open(fileUrl, "_blank", "noopener,noreferrer");
@@ -25874,14 +26718,28 @@ document.addEventListener("click", async (e) => {
 
   if (action === "jump-session") {
     const targetId = actionEl.dataset.sessionId || "";
-    const preferDrawer =
-      actionEl.dataset.subagentDrawer === "1" ||
-      (Boolean(actionEl.closest(".process-collab-strip")) && isChildSubagentOfActive(targetId));
+    const preferDrawer = !isPhoneViewport() && actionEl.dataset.subagentDrawer === "1";
     if (targetId && preferDrawer) {
       await openSubagentInDrawer(targetId);
       return;
     }
-    if (targetId) await selectSessionById(targetId);
+    if (targetId) {
+      const currentSid = state.activeDetail?.id || state.selectedId || "";
+      if (currentSid && currentSid !== targetId && !actionEl.classList.contains("detail-parent-link")) {
+        if (!Array.isArray(state.sessionReturnStack)) state.sessionReturnStack = [];
+        if (state.sessionReturnStack[state.sessionReturnStack.length - 1] !== currentSid) {
+          state.sessionReturnStack.push(currentSid);
+        }
+        state._preservingReturnStack = true;
+      } else if (actionEl.classList.contains("detail-parent-link") && Array.isArray(state.sessionReturnStack)) {
+        const idx = state.sessionReturnStack.lastIndexOf(targetId);
+        if (idx >= 0) {
+          state.sessionReturnStack = state.sessionReturnStack.slice(0, idx);
+          state._preservingReturnStack = state.sessionReturnStack.length > 0;
+        }
+      }
+      await selectSessionById(targetId);
+    }
     return;
   }
 
@@ -25892,6 +26750,18 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "back-list") {
+    if (Array.isArray(state.sessionReturnStack) && state.sessionReturnStack.length > 0) {
+      const parentId = state.sessionReturnStack.pop();
+      if (parentId && parentId !== state.selectedId) {
+        state._preservingReturnStack = state.sessionReturnStack.length > 0;
+        await selectSessionById(parentId);
+        return;
+      }
+    }
+    if (state.activeDetail?.isSubagent && state.activeDetail?.parentSessionId && state.activeDetail.parentSessionId !== state.selectedId) {
+      await selectSessionById(state.activeDetail.parentSessionId);
+      return;
+    }
     enterBackToListState({ useRender: true });
     return;
   }
@@ -26566,6 +27436,12 @@ document.addEventListener("change", async (e) => {
       await handleComposerFiles(files, state.activeDetail.id);
     }
     e.target.value = "";
+  } else if (e.target.id === "room-composer-file-input" && state.activeRoomId) {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      await handleRoomComposerFiles(files, state.activeRoomId);
+    }
+    e.target.value = "";
   } else if (e.target.id === "running-only-toggle") {
     state.runningOnly = Boolean(e.target.checked);
     state.statusFilter = "";
@@ -26736,24 +27612,58 @@ document.addEventListener("input", async (e) => {
     const val = e.target.value;
     state.roomDraftById.set(state.activeRoomId, val);
     autoResizeComposer(e.target);
-    const sendBtn = document.querySelector('#room-composer-form button[type="submit"]');
-    if (sendBtn) sendBtn.disabled = state.roomSending || !val.trim();
+    patchRoomComposerSendButton();
     const caret = e.target.selectionStart ?? val.length;
     const before = val.slice(0, caret);
-    const mentionMatch = before.match(/(?:^|\s)@([^\s]*)$/);
+    const mentionMatch = before.match(/(?:^|[\s\n])@([^\s@]{0,32})$/);
+    const skillMatch = !mentionMatch ? before.match(/(?:^|[\s\n])\/([a-z0-9_:-]{0,32})$/i) : null;
     if (mentionMatch) {
+      state.roomComposerPopover = "mention";
+      state.roomPopoverFromPlus = false;
       state.roomMentionOpen = true;
       state.roomMentionQuery = mentionMatch[1] || "";
-      patchDetailPaneOnly();
-      const reopened = document.getElementById("room-composer-input");
-      if (reopened) {
-        reopened.focus();
-        reopened.setSelectionRange(caret, caret);
-      }
-    } else if (state.roomMentionOpen) {
+      state.roomSkillQuery = "";
+      state.roomPopoverActiveIndex = 0;
+      patchRoomComposerPopoverOnly();
+    } else if (skillMatch) {
+      state.roomComposerPopover = "skills";
+      state.roomPopoverFromPlus = false;
       state.roomMentionOpen = false;
       state.roomMentionQuery = "";
-      patchDetailPaneOnly();
+      state.roomSkillQuery = skillMatch[1] || "";
+      state.roomPopoverActiveIndex = 0;
+      patchRoomComposerPopoverOnly();
+      if (!state.skillsLoaded) {
+        void ensureSkillsLoaded().then(() => {
+          if (state.roomComposerPopover === "skills") patchRoomComposerPopoverOnly();
+        });
+      }
+    } else if (!state.roomPopoverFromPlus && (state.roomComposerPopover === "mention" || state.roomComposerPopover === "skills" || state.roomMentionOpen)) {
+      closeRoomComposerPopoverOnly();
+    }
+    return;
+  }
+  if (e.target.id === "room-skill-search-input" && state.activeRoomId) {
+    state.roomSkillQuery = e.target.value;
+    state.roomPopoverActiveIndex = 0;
+    const listEl = document.getElementById("room-skill-list-region");
+    if (listEl) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = renderRoomPopoverMarkup({
+        detail: state.activeRoomDetail,
+        mode: "skills",
+        fromPlus: state.roomPopoverFromPlus,
+        skillQuery: state.roomSkillQuery,
+        activeIndex: state.roomPopoverActiveIndex,
+        skills: state.skills || [],
+        selectedSkills: getRoomSkills(state.activeRoomId),
+        copy: roomCopy(),
+        wbCopy: wbCopy(),
+        icons: ICONS,
+        localizeSkill: (name, desc) => localizeCommandOrSkillMeta(name, desc, UI_COPY),
+      });
+      const nextList = tmp.querySelector("#room-skill-list-region");
+      if (nextList) listEl.innerHTML = nextList.innerHTML;
     }
     return;
   }
@@ -26790,29 +27700,43 @@ document.addEventListener("input", async (e) => {
     patchComposerSecretBanner();
     const caret = e.target.selectionStart ?? e.target.value.length;
     const before = e.target.value.slice(0, caret);
-    if (e.target.value === "/" && state.openCombo !== "skills") {
-      state.openCombo = "skills";
-      state.openComboFromPlus = false;
-      state.comboQuery = "";
-      if (!state.skillsLoaded) await ensureSkillsLoaded();
-      render();
-    } else if (/^\/[a-z0-9_-]{1,32}$/i.test(e.target.value)) {
-      state.comboQuery = e.target.value.slice(1);
+    const slashMatch = before.match(/(?:^|[\s\n])\/([a-z0-9_:-]{0,32})$/i);
+    const atMatch = !slashMatch ? before.match(/(?:^|[\s\n])@([^\s@]{0,48})$/) : null;
+    if (slashMatch) {
+      const nextQuery = slashMatch[1] || "";
+      state.comboQuery = nextQuery;
+      state.skillInlineTriggered = true;
+      state.skillPopoverActiveIndex = 0;
       if (state.openCombo !== "skills") {
         state.openCombo = "skills";
         state.openComboFromPlus = false;
-        if (!state.skillsLoaded) await ensureSkillsLoaded();
-        render();
+        patchComposerPopoverOnly();
+        if (!state.skillsLoaded) {
+          void ensureSkillsLoaded().then(() => {
+            if (state.openCombo === "skills") patchComposerPopoverOnly();
+          });
+        }
       } else {
-        const listEl = document.getElementById("combo-list-region");
-        if (listEl) listEl.innerHTML = renderComboListMarkup("skills");
+        patchComposerPopoverOnly();
       }
-    } else if (/(?:^|\s)@$/.test(before) && getActiveWorkspaceCwd() && state.openCombo !== "mention") {
-      state.openCombo = "mention";
-      state.openComboFromPlus = false;
-      state.comboQuery = "";
-      render();
-      await loadMentionFiles(getActiveWorkspaceCwd(), "");
+    } else if (atMatch && getActiveWorkspaceCwd()) {
+      const nextAtQuery = atMatch[1] || "";
+      state.comboQuery = nextAtQuery;
+      state.skillInlineTriggered = false;
+      if (state.openCombo !== "mention") {
+        state.openCombo = "mention";
+        state.openComboFromPlus = false;
+        patchComposerPopoverOnly();
+        void loadMentionFiles(getActiveWorkspaceCwd(), "").then(() => {
+          if (state.openCombo === "mention") patchComposerPopoverOnly();
+        });
+      } else {
+        patchComposerPopoverOnly();
+      }
+    } else if (state.openCombo === "skills" && state.skillInlineTriggered) {
+      dismissOpenComboInPlace();
+    } else if (state.openCombo === "mention" && !state.openComboFromPlus && !atMatch) {
+      dismissOpenComboInPlace();
     }
   } else if (e.target.id === "drop-target-search") {
     state.dropTargetSearch = e.target.value;
@@ -27032,6 +27956,63 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (
+    e.target.id === "room-composer-input" &&
+    (state.roomComposerPopover === "mention" || state.roomComposerPopover === "skills")
+  ) {
+    const items = Array.from(document.querySelectorAll("#room-composer-popover-region .combo-item"));
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeRoomComposerPopoverOnly();
+      return;
+    }
+    if (items.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      const curIdx = Math.max(0, Math.min(state.roomPopoverActiveIndex || 0, items.length - 1));
+      const nextIdx = (curIdx + delta + items.length) % items.length;
+      state.roomPopoverActiveIndex = nextIdx;
+      items.forEach((el, idx) => el.classList.toggle("is-highlighted", idx === nextIdx));
+      items[nextIdx]?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    if (items.length > 0 && (e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+      e.preventDefault();
+      const idx = Math.max(0, Math.min(state.roomPopoverActiveIndex || 0, items.length - 1));
+      items[idx]?.click();
+      return;
+    }
+  }
+  if (
+    e.target.id === "composer-input" &&
+    state.openCombo === "skills" &&
+    state.skillInlineTriggered
+  ) {
+    const items = Array.from(
+      document.querySelectorAll("#composer-popover-region .combo-item, #composer-popover-region .composer-cap-btn")
+    );
+    if (e.key === "Escape") {
+      e.preventDefault();
+      dismissOpenComboInPlace();
+      return;
+    }
+    if (items.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      const curIdx = Math.max(0, Math.min(state.skillPopoverActiveIndex || 0, items.length - 1));
+      const nextIdx = (curIdx + delta + items.length) % items.length;
+      state.skillPopoverActiveIndex = nextIdx;
+      items.forEach((el, idx) => el.classList.toggle("is-highlighted", idx === nextIdx));
+      items[nextIdx]?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    if (items.length > 0 && (e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+      e.preventDefault();
+      const idx = Math.max(0, Math.min(state.skillPopoverActiveIndex || 0, items.length - 1));
+      items[idx]?.click();
+      return;
+    }
+  }
+  if (
     (e.target.id === "composer-input" || e.target.id === "room-composer-input") &&
     e.key === "Enter" &&
     !e.shiftKey &&
@@ -27048,6 +28029,8 @@ document.addEventListener("keydown", (e) => {
       patchRingWrapOnly();
     } else if (state.openCombo) {
       dismissOpenComboInPlace();
+    } else if (state.roomComposerPopover || state.roomMentionOpen) {
+      closeRoomComposerPopoverOnly();
     } else if (state.deviceSelectorOpen) {
       state.deviceSelectorOpen = false;
       patchDeviceSwitcherOnly();
@@ -27085,15 +28068,68 @@ document.addEventListener(
   "error",
   (ev) => {
     const target = ev.target;
-    if (target instanceof HTMLImageElement) {
-      if (target.dataset.fallbackSrc && target.dataset.fallbackTried !== "1") {
-        target.dataset.fallbackTried = "1";
-        target.src = target.dataset.fallbackSrc;
+    if (!(target instanceof HTMLImageElement)) return;
+    const isManaged =
+      target.dataset.localImage === "1" ||
+      target.classList.contains("turn-user-att-thumb") ||
+      Boolean(target.dataset.fallbackSrc || target.dataset.rawSrc || target.dataset.primarySrc);
+    if (!isManaged) return;
+
+    const curSrc = String(target.getAttribute("src") || "").trim();
+    if (curSrc.startsWith("blob:")) {
+      purgeBrokenBlobFromCache(curSrc);
+    }
+
+    const tried = new Set(
+      String(target.dataset.triedSrcs || "")
+        .split("\n")
+        .filter(Boolean)
+    );
+    if (curSrc) tried.add(curSrc);
+    const candidates = [
+      target.dataset.primarySrc,
+      target.dataset.fallbackSrc,
+      target.dataset.rawSrc,
+      target.dataset.fallbackRawSrc,
+    ]
+      .map((s) => String(s || "").trim())
+      .filter((s) => s && !tried.has(s));
+
+    if (candidates.length > 0) {
+      const nextSrc = candidates[0];
+      tried.add(nextSrc);
+      target.dataset.triedSrcs = Array.from(tried).join("\n");
+      target.dataset.fallbackTried = "1";
+      target.src = nextSrc;
+      return;
+    }
+
+    if (target.dataset.blobFallbackTried !== "1") {
+      target.dataset.blobFallbackTried = "1";
+      const fetchCandidates = [
+        target.dataset.primarySrc,
+        target.dataset.fallbackSrc,
+        target.dataset.rawSrc,
+        target.dataset.fallbackRawSrc,
+      ].filter(Boolean);
+      if (fetchCandidates.length > 0) {
+        void fetchFirstHydratedImageBlob(fetchCandidates)
+          .then((blobUrl) => {
+            if (target.isConnected && target.dataset.localFailed !== "1") {
+              target.src = blobUrl;
+            }
+          })
+          .catch(() => {
+            if (target.isConnected && (target.dataset.localImage === "1" || target.classList.contains("turn-user-att-thumb"))) {
+              markLocalMdImageFailed(target);
+            }
+          });
         return;
       }
-      if (target.dataset.localImage === "1" || target.classList.contains("turn-user-att-thumb")) {
-        markLocalMdImageFailed(target);
-      }
+    }
+
+    if (target.dataset.localImage === "1" || target.classList.contains("turn-user-att-thumb")) {
+      markLocalMdImageFailed(target);
     }
   },
   true
@@ -27464,7 +28500,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       state.rawSegmentViewBySession.delete(sid);
       if (includeComposerExtras && prevAtts) {
         for (const a of prevAtts) {
-          if (a?.localPreviewUrl) {
+          if (a?.localPreviewUrl && !a?.cacheOwnedPreviewUrl) {
             try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
           }
         }
@@ -27786,21 +28822,75 @@ document.addEventListener("submit", async (e) => {
     e.preventDefault();
     const rid = state.activeRoomId;
     const text = String(state.roomDraftById.get(rid) || "").trim();
-    if (!text || state.roomSending) return;
+    const prevSkills = [...getRoomSkills(rid)];
+    const prevAtts = [...getRoomAttachments(rid)];
+    if (prevAtts.some((a) => a && a.uploading)) {
+      pushToast(wbCopy().uploadingFile || "Uploading...", false);
+      return;
+    }
+    if ((!text && prevAtts.length === 0) || state.roomSending) return;
+    const readyAtts = prevAtts
+      .filter((a) => a && (a.id || a.path || a.url))
+      .map((a) => ({
+        id: a.id || "",
+        name: a.name || "attachment",
+        kind: a.kind || (String(a.mimeType || "").startsWith("image/") ? "image" : "file"),
+        mimeType: a.mimeType || "application/octet-stream",
+        path: a.path || "",
+        url: a.url || (a.id ? `/api/ui/attachments/file?id=${encodeURIComponent(a.id)}` : ""),
+        size: Number(a.size || 0),
+      }));
+    const sigKey = JSON.stringify([text, prevSkills, readyAtts.map((a) => a.id || a.name)]);
     const pendingRoomEntry = state.pendingRoomClientMsgById.get(rid);
     const clientMsgId =
-      pendingRoomEntry && pendingRoomEntry.text === text ? pendingRoomEntry.clientMsgId : createClientMsgId();
+      pendingRoomEntry && pendingRoomEntry.sig === sigKey ? pendingRoomEntry.clientMsgId : createClientMsgId();
     const myRoomSeq = ++roomSendInflightSeq;
     state.roomSending = true;
     state.roomSendingId = rid;
-    state.roomMentionOpen = false;
+    closeRoomComposerPopoverOnly();
+
+    const optMsg = {
+      seq: `opt_${Date.now()}`,
+      clientMsgId,
+      senderKind: "human",
+      senderId: state.activeRoomDetail?.room?.selfMemberId || "",
+      content: text,
+      skills: prevSkills,
+      attachments: prevAtts.map((a) => ({
+        id: a.id || "",
+        name: a.name || "attachment",
+        kind: a.kind || (String(a.mimeType || "").startsWith("image/") ? "image" : "file"),
+        mimeType: a.mimeType || "",
+        path: a.path || "",
+        url: a.localPreviewUrl || a.previewUrl || a.url || (a.id ? `/api/ui/attachments/file?id=${encodeURIComponent(a.id)}` : ""),
+      })),
+      createdAt: new Date().toISOString(),
+      _optimistic: true,
+    };
+    state.roomOptimisticMsgsById.set(rid, [...getRoomOptimisticMessages(rid), optMsg]);
+    state.roomDraftById.set(rid, "");
+    state.roomSkillsById.set(rid, []);
+    state.roomAttachmentsById.set(rid, []);
+    const roomInp = document.getElementById("room-composer-input");
+    if (roomInp) {
+      roomInp.value = "";
+      autoResizeComposer(roomInp);
+    }
+    patchRoomComposerChipsOnly();
     patchDetailPaneOnly();
+
+    const payloadBody = {
+      content: text,
+      clientMsgId,
+      ...(prevSkills.length > 0 ? { skills: prevSkills } : {}),
+      ...(readyAtts.length > 0 ? { attachments: readyAtts } : {}),
+    };
     let res = { ok: false, data: {} };
     try {
       res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/messages`, {
         method: "POST",
         timeoutMs: HTTP_WRITE_TIMEOUT_MS,
-        body: JSON.stringify({ content: text, clientMsgId }),
+        body: JSON.stringify(payloadBody),
       });
     } catch (err) {
       res = { ok: false, data: { error: err?.message || "Failed to send room message" } };
@@ -27810,13 +28900,27 @@ document.addEventListener("submit", async (e) => {
         state.roomSendingId = "";
       }
     }
+    const remainingOpts = getRoomOptimisticMessages(rid).filter((m) => m.clientMsgId !== clientMsgId);
+    state.roomOptimisticMsgsById.set(rid, remainingOpts);
     if (res.ok) {
       state.pendingRoomClientMsgById.delete(rid);
-      state.roomDraftById.set(rid, "");
+      for (const a of prevAtts) {
+        if (a?.localPreviewUrl && !a?.cacheOwnedPreviewUrl) {
+          try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
+        }
+      }
       await loadRoomDetailById(rid);
     } else {
-      state.pendingRoomClientMsgById.set(rid, { clientMsgId, text });
+      state.pendingRoomClientMsgById.set(rid, { clientMsgId, sig: sigKey });
+      state.roomDraftById.set(rid, text);
+      state.roomSkillsById.set(rid, prevSkills);
+      state.roomAttachmentsById.set(rid, prevAtts);
+      if (roomInp && state.activeRoomId === rid) {
+        roomInp.value = text;
+        autoResizeComposer(roomInp);
+      }
       pushToast(res.data?.error || "Failed to send room message", true);
+      patchRoomComposerChipsOnly();
       patchDetailPaneOnly();
     }
     return;
@@ -28470,7 +29574,17 @@ document.addEventListener("mouseout", (e) => {
 });
 
 document.addEventListener("paste", (e) => {
-  if (e.target?.id !== "composer-input" || !state.activeDetail?.canReply || !state.capabilities?.agents) return;
+  if (!state.capabilities?.agents) return;
+  if (e.target?.id === "room-composer-input" && state.activeRoomId) {
+    const files = extractClipboardFiles(e.clipboardData);
+    const plainText = e.clipboardData?.getData?.("text/plain") || "";
+    if (files.length > 0 && !plainText) {
+      e.preventDefault();
+      void handleRoomComposerFiles(files, state.activeRoomId);
+    }
+    return;
+  }
+  if (e.target?.id !== "composer-input" || !state.activeDetail?.canReply) return;
   const sid = state.activeDetail.id;
   const files = extractClipboardFiles(e.clipboardData);
   const plainText = e.clipboardData?.getData?.("text/plain") || "";
@@ -28488,6 +29602,50 @@ document.addEventListener("paste", (e) => {
     patchComposerSendButton();
   }
 });
+
+// Direct drag-and-drop file/image upload onto group chat composer card
+document.addEventListener(
+  "dragover",
+  (e) => {
+    const form = e.target instanceof Element ? e.target.closest("#room-composer-form") : null;
+    if (!form || !state.activeRoomId || !state.capabilities?.agents) return;
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    form.classList.add("is-drag-over");
+  },
+  true
+);
+
+document.addEventListener(
+  "dragleave",
+  (e) => {
+    const form = e.target instanceof Element ? e.target.closest("#room-composer-form") : null;
+    if (!form) return;
+    const rel = e.relatedTarget;
+    if (!rel || !(rel instanceof Node) || !form.contains(rel)) {
+      form.classList.remove("is-drag-over");
+    }
+  },
+  true
+);
+
+document.addEventListener(
+  "drop",
+  (e) => {
+    const form = e.target instanceof Element ? e.target.closest("#room-composer-form") : null;
+    if (!form || !state.activeRoomId || !state.capabilities?.agents) return;
+    form.classList.remove("is-drag-over");
+    const files = Array.from(e.dataTransfer?.files || []).filter(Boolean);
+    if (files.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dropIntakeCtl?.hideOverlay?.();
+    void handleRoomComposerFiles(files, state.activeRoomId);
+  },
+  true
+);
 
 // Global drag-and-drop is handled by dropIntakeCtl (src/ui/public/drop-intake.js).
 
