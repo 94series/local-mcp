@@ -6912,7 +6912,6 @@ function bindDesktopEmbedBridge() {
       }
     }
   });
-  postToDesktopParent({ type: "lmcp-workbench-ready", tab: state.mobileTab || "messages" });
 }
 
 async function bootstrap() {
@@ -7039,6 +7038,16 @@ async function bootstrap() {
   state.booting = false;
   state.listLoading = !hydratedFromSnapshot;
   render();
+  if (IS_DESKTOP_EMBED_SHELL) {
+    const notifyReady = () => {
+      postToDesktopParent({ type: "lmcp-workbench-ready", tab: state.mobileTab || "messages" });
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => window.requestAnimationFrame(notifyReady));
+    } else {
+      setTimeout(notifyReady, 32);
+    }
+  }
 
   if (document.documentElement.dataset.pagehideBound !== "1") {
     document.documentElement.dataset.pagehideBound = "1";

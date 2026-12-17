@@ -2077,8 +2077,11 @@ export default function App() {
     loaded: false,
   });
   const workbenchFrameRef = useRef(null);
-  const workbenchLoadFallbackRef = useRef(null);
+  const workbenchTimeoutRef = useRef(null);
+  const workbenchThemePrefRef = useRef("auto");
+  const workbenchInitialThemeRef = useRef("auto");
   const [workbenchFrameReady, setWorkbenchFrameReady] = useState(false);
+  const [workbenchLoadTimedOut, setWorkbenchLoadTimedOut] = useState(false);
   const [workbenchState, setWorkbenchState] = useState({
     loading: false,
     ready: false,
@@ -3085,9 +3088,15 @@ export default function App() {
     [collabPolicy.policyMd, collabPolicy.defaultRestrictedSandbox, state?.settings?.language]
   );
 
+  workbenchThemePrefRef.current =
+    state?.settings?.theme ||
+    (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "auto");
+
   const ensureEmbeddedWorkbench = useCallback(
     async ({ forceReload = false } = {}) => {
       if (!api) return;
+      workbenchInitialThemeRef.current = workbenchThemePrefRef.current || "auto";
+      setWorkbenchLoadTimedOut(false);
       setWorkbenchState((prev) => ({ ...prev, loading: true, error: "" }));
       try {
         const res = await api.invoke("ensureDesktopWorkbench");
@@ -3127,28 +3136,18 @@ export default function App() {
   useEffect(() => {
     const isWb = view === "messages" || view === "contacts";
     const snapWb = state?.desktopWorkbench;
-    if (!isWb && !workbenchState.ready) {
-      if (snapWb?.ready && Number(snapWb.port) > 0 && state?.phase !== "disconnecting") {
-        let cancelled = false;
-        let idleHandle = null;
-        const timer = setTimeout(() => {
-          if (cancelled) return;
-          const run = () => {
-            if (!cancelled) void ensureEmbeddedWorkbench();
-          };
-          if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
-            idleHandle = window.requestIdleCallback(run, { timeout: 1200 });
-          } else {
-            run();
-          }
-        }, 400);
-        return () => {
-          cancelled = true;
-          clearTimeout(timer);
-          if (idleHandle !== null && typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
-            window.cancelIdleCallback(idleHandle);
-          }
-        };
+    if (!isWb) {
+      if (workbenchState.ready && snapWb?.ready && Number(snapWb.port) > 0 && snapWb.port !== workbenchState.port) {
+        setWorkbenchFrameReady(false);
+        setWorkbenchLoadTimedOut(false);
+        setWorkbenchState((prev) => ({
+          ...prev,
+          loading: false,
+          ready: false,
+          port: 0,
+          url: "",
+          error: "",
+        }));
       }
       return undefined;
     }
@@ -3156,7 +3155,7 @@ export default function App() {
       void ensureEmbeddedWorkbench();
       return undefined;
     }
-    if (isWb && (!workbenchState.ready || !snapWb?.ready) && state?.phase !== "disconnecting") {
+    if ((!workbenchState.ready || !snapWb?.ready) && state?.phase !== "disconnecting") {
       void ensureEmbeddedWorkbench();
     }
     return undefined;
@@ -3171,12 +3170,37 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (workbenchLoadFallbackRef.current) {
-      clearTimeout(workbenchLoadFallbackRef.current);
-      workbenchLoadFallbackRef.current = null;
-    }
     setWorkbenchFrameReady(false);
+    setWorkbenchLoadTimedOut(false);
   }, [workbenchState.url, workbenchState.port, workbenchState.reloadNonce]);
+
+  useEffect(() => {
+    if (workbenchTimeoutRef.current) {
+      clearTimeout(workbenchTimeoutRef.current);
+      workbenchTimeoutRef.current = null;
+    }
+    const isWb = view === "messages" || view === "contacts";
+    if (!isWb || !workbenchState.ready || !workbenchState.url || workbenchFrameReady || workbenchState.error) {
+      return undefined;
+    }
+    workbenchTimeoutRef.current = setTimeout(() => {
+      workbenchTimeoutRef.current = null;
+      setWorkbenchLoadTimedOut(true);
+    }, 10000);
+    return () => {
+      if (workbenchTimeoutRef.current) {
+        clearTimeout(workbenchTimeoutRef.current);
+        workbenchTimeoutRef.current = null;
+      }
+    };
+  }, [
+    view,
+    workbenchState.ready,
+    workbenchState.url,
+    workbenchState.reloadNonce,
+    workbenchState.error,
+    workbenchFrameReady,
+  ]);
 
   useEffect(() => {
     if (!workbenchState.ready) return;
@@ -3198,10 +3222,11 @@ export default function App() {
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "lmcp-workbench-ready") {
-        if (workbenchLoadFallbackRef.current) {
-          clearTimeout(workbenchLoadFallbackRef.current);
-          workbenchLoadFallbackRef.current = null;
+        if (workbenchTimeoutRef.current) {
+          clearTimeout(workbenchTimeoutRef.current);
+          workbenchTimeoutRef.current = null;
         }
+        setWorkbenchLoadTimedOut(false);
         syncEmbeddedWorkbench();
         setWorkbenchFrameReady(true);
         return;
@@ -4336,8 +4361,9 @@ export default function App() {
   const workbenchIframeSrc = (() => {
     if (!workbenchState.ready || !workbenchState.url) return "";
     const sep = workbenchState.url.includes("?") ? "&" : "?";
+    const themeParam = encodeURIComponent(workbenchInitialThemeRef.current || "auto");
     const hash = workbenchState.uiToken ? `#ut=${encodeURIComponent(workbenchState.uiToken)}` : "";
-    return `${workbenchState.url}${sep}v=${workbenchState.reloadNonce}${hash}`;
+    return `${workbenchState.url}${sep}theme=${themeParam}&v=${workbenchState.reloadNonce}${hash}`;
   })();
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
@@ -4735,10 +4761,8 @@ export default function App() {
                 data-desktop-workbench-pane="true"
                 aria-hidden={!isWorkbenchView ? "true" : undefined}
                 className={cn(
-                  "flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background",
-                  isWorkbenchView
-                    ? "relative z-10"
-                    : "pointer-events-none invisible absolute inset-0 z-0"
+                  "relative z-10 flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background",
+                  !isWorkbenchView && "hidden"
                 )}
               >
                 {workbenchIframeSrc && (
@@ -4746,22 +4770,8 @@ export default function App() {
                     ref={workbenchFrameRef}
                     src={workbenchIframeSrc}
                     title={UI_COPY.brand.cockpitTitle}
-                    className={cn(
-                      "h-full w-full flex-1 border-0 bg-background transition-opacity duration-150",
-                      workbenchFrameReady ? "opacity-100" : "opacity-0"
-                    )}
-                    onLoad={() => {
-                      syncEmbeddedWorkbench();
-                      if (!workbenchFrameReady) {
-                        if (workbenchLoadFallbackRef.current) {
-                          clearTimeout(workbenchLoadFallbackRef.current);
-                        }
-                        workbenchLoadFallbackRef.current = setTimeout(() => {
-                          workbenchLoadFallbackRef.current = null;
-                          setWorkbenchFrameReady(true);
-                        }, 450);
-                      }
-                    }}
+                    className="h-full w-full flex-1 border-0 bg-background opacity-100"
+                    onLoad={() => syncEmbeddedWorkbench()}
                   />
                 )}
                 {(!workbenchIframeSrc || !workbenchFrameReady) && (
@@ -4816,7 +4826,7 @@ export default function App() {
                         <div className="h-7 w-[112px] animate-pulse rounded-[3px] bg-[#e0ac42]/25 dark:bg-[#dfb053]/20" />
                       </div>
                       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-                        {!workbenchIframeSrc && !workbenchState.loading && workbenchState.error ? (
+                        {((!workbenchIframeSrc && !workbenchState.loading && workbenchState.error) || workbenchLoadTimedOut) ? (
                           <div className="hg-panel flex max-w-sm flex-col items-center gap-3 rounded-[3px] border border-border bg-card px-6 py-5">
                             <RefreshCw
                               size={ICON_SIZE.md}
@@ -4824,14 +4834,17 @@ export default function App() {
                               className={cn(ICON_CLS.md, "text-[#b8821e] dark:text-[#dfb053]")}
                             />
                             <span className="text-[14px] font-medium text-foreground">
-                              {workbenchState.error}
+                              {workbenchState.error || dCopy.nav.workbenchStarting || "Starting local workbench…"}
                             </span>
                             <Button
                               type="button"
                               variant="outline"
                               size="sm"
                               className="h-8 w-[128px]"
-                              onClick={() => void ensureEmbeddedWorkbench({ forceReload: true })}
+                              onClick={() => {
+                                setWorkbenchLoadTimedOut(false);
+                                void ensureEmbeddedWorkbench({ forceReload: true });
+                              }}
                             >
                               {dCopy.nav.workbenchRetryBtn || "Reload"}
                             </Button>

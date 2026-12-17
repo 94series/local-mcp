@@ -1,6 +1,16 @@
 (() => {
   try {
-    var raw = localStorage.getItem("lmcp_ui_theme");
+    var themeSp = new URLSearchParams(window.location.search || "");
+    var queryTheme = String(themeSp.get("theme") || "").trim().toLowerCase();
+    if (queryTheme === "auto" || queryTheme === "light" || queryTheme === "dark") {
+      try {
+        localStorage.setItem("lmcp_ui_theme", queryTheme);
+      } catch {}
+    }
+    var raw =
+      queryTheme === "auto" || queryTheme === "light" || queryTheme === "dark"
+        ? queryTheme
+        : localStorage.getItem("lmcp_ui_theme");
     var mode = raw === "auto" || raw === "light" || raw === "dark" ? raw : "auto";
     var mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
     var isDark = mode === "dark" || (mode === "auto" && Boolean(mq && mq.matches));
