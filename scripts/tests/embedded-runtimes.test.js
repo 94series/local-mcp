@@ -193,7 +193,7 @@ test("Host-embedded agent discovery without global CLI detects MiniMax Design an
     manageServer: false,
     spawnCli: (opts) => {
       spawned.push(opts);
-      return { pid: 9011 };
+      return { pid: null };
     },
   });
   const probe = adapter.probe();
@@ -394,7 +394,7 @@ test("Dual OpenCode coexistence merges global and host DBs and aligns resume env
     manageServer: false,
     spawnCli: (opts) => {
       spawned.push(opts);
-      return { pid: 9022 + spawned.length };
+      return { pid: null };
     },
   });
   const acpCalls = [];
@@ -459,7 +459,7 @@ test("Dual OpenCode coexistence merges global and host DBs and aligns resume env
   assert.equal(directSessions.length, 2);
 
   // Resume host session via CLI -> must use host binary + @hilo XDG_DATA_HOME & XDG_CONFIG_HOME
-  await hub.dispatchTask({
+  const hostCliRes = await hub.dispatchTask({
     target: "opencode:ses_host_dual_1",
     prompt: "continue inside host",
   });
@@ -468,9 +468,14 @@ test("Dual OpenCode coexistence merges global and host DBs and aligns resume env
   assert.equal(spawned[0].cwd, hostProj);
   assert.equal(spawned[0].env?.XDG_DATA_HOME, hostDataHome);
   assert.equal(spawned[0].env?.XDG_CONFIG_HOME, hostConfigHome);
+  // Settle the mocked CLI task explicitly instead of relying on an unallocated OS PID
+  // (on Windows, OpenProcess masks the low 2 PID bits so fake PIDs like 9023 can match live PID 9020).
+  const hostTaskId = hostCliRes?.task?.taskId || hostCliRes?.taskId || spawned[0]?.taskId;
+  assert.ok(hostTaskId, "expected host CLI dispatch taskId");
+  hub.store.updateTask(hostTaskId, { status: "completed", pid: null });
 
   // Resume global session via CLI -> must use global binary & MUST NOT leak @hilo XDG_DATA_HOME
-  await hub.dispatchTask({
+  const globalCliRes = await hub.dispatchTask({
     target: "opencode:ses_global_dual_1",
     prompt: "continue inside global",
   });
@@ -478,13 +483,18 @@ test("Dual OpenCode coexistence merges global and host DBs and aligns resume env
   assert.equal(spawned[1].bin, globalBin);
   assert.equal(spawned[1].cwd, globalProj);
   assert.notEqual(spawned[1].env?.XDG_DATA_HOME, hostDataHome);
+  const globalTaskId = globalCliRes?.task?.taskId || globalCliRes?.taskId || spawned[1]?.taskId;
+  assert.ok(globalTaskId, "expected global CLI dispatch taskId");
+  hub.store.updateTask(globalTaskId, { status: "completed", pid: null });
 
   // Resume host session via ACP (profile: "acp") -> must spawn host binary with host XDG env
-  await hub.dispatchTask({
+  const acpRes = await hub.dispatchTask({
     target: "opencode:ses_host_dual_1",
     prompt: "continue host via acp",
     profile: "acp",
   });
+  assert.equal(acpRes.delivery, "push");
+  assert.notEqual(acpRes.queued, true);
   assert.equal(acpCalls.length, 1);
   assert.equal(acpCalls[0].command, hostBin);
   assert.equal(acpCalls[0].env?.XDG_DATA_HOME, hostDataHome);
@@ -622,7 +632,7 @@ test("Host-embedded discovery & env forwarding work on current OS without global
     manageServer: false,
     spawnCli: (opts) => {
       spawned.push(opts);
-      return { pid: 9501 };
+      return { pid: null };
     },
   });
   const probe = adapter.probe();
@@ -837,7 +847,7 @@ test("Multi-DataDir OpenCode aggregation deduplicates overlapping paths/sessions
     manageServer: false,
     spawnCli: (opts) => {
       spawned.push(opts);
-      return { pid: 9600 + spawned.length };
+      return { pid: null };
     },
   });
 
