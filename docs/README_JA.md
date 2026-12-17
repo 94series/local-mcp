@@ -19,7 +19,8 @@
 </p>
 
 <p>
-  <a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <strong>日本語</strong> · <a href="https://localmcp.net"><strong>公式サイト localmcp.net</strong></a>
+  README：<a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <strong>日本語</strong> · <a href="https://localmcp.net"><strong>公式サイト localmcp.net</strong></a><br>
+  <sub>アプリ UI（9 言語＋自動）：简体中文 · 繁體中文 · English · 日本語 · Español · 한국어 · Français · Deutsch · Português</sub>
 </p>
 
 <p>
@@ -126,7 +127,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 
 ## 内蔵ツールとスキル
 
-OS に応じて必要なツールのみを自動公開し、`GUIDE.md` ルールと多言語ローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動同期します。
+OS に応じて必要なツールのみを自動公開し、`GUIDE.md` ルールとローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動同期します。内蔵スキル `localmcp-calendar` は全 9 言語のドキュメントにネイティブ対応し、`localmcp-mesh` および既定の `GUIDE.md` ヒントは日・英・中（その他言語は自動フォールバック）で切り替わります。
 
 <details>
 <summary><strong>内蔵ツール・スキル一覧を見る</strong></summary>

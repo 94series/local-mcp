@@ -14,7 +14,7 @@
 ## 2. 代码瘦身与模块化重构（持续推进）
 - [ ] **前端模块拆分**：以 Phase 1 群聊与时间线模块预解耦为起点，将 `src/ui/public/app.js` 按域拆入独立前端模块（群组/会话列表、群时间线/点名输入、右栏协同面板、状态、API、布局、预览），同步拆分 `src/ui/public/styles.css`。
 - [ ] **桌面主进程解耦**：将 `desktop/runtime-manager.cjs` 拆分为 `updater-service.cjs`、`tunnel-service.cjs`、`mcp-process.cjs` 与薄协调层。
-- [ ] **测试与文案拆分**：将 `scripts/backend.test.js` 按领域拆到 `scripts/tests/*.test.js` 提升定位效率；将 `src/ui/copy.js` 按语言拆为 `locales/{zh,en,ja}.js`。
+- [ ] **测试与文案拆分**：将 `scripts/backend.test.js` 按领域拆到 `scripts/tests/*.test.js` 提升定位效率；将 `src/ui/copy.js` 按语言拆为 `locales/<lang>.js`（9 语）。
 
 ## 3. 多端同步与发版（按指令触发）
 - [ ] 同步 MacBook Air 本地安装版（`/Applications/LocalMCP.app`）至最新稳定分支。

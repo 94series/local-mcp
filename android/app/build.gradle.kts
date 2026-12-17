@@ -18,7 +18,7 @@ android {
             .lowercase()
             .let { if (it == "stable") "stable" else "preview" }
         resValue("string", "app_update_channel", updateChannel)
-        resourceConfigurations += listOf("en", "zh", "ja")
+        resourceConfigurations += listOf("en", "zh", "b+zh+Hant", "ja", "es", "ko", "fr", "de", "pt")
     }
 
     signingConfigs {

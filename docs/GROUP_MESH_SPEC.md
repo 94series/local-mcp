@@ -43,7 +43,7 @@ flowchart LR
 
 ### 1.1 Phase 1（当前交付基线）
 
-- **前端轻量预解耦**：从 `src/ui/public/app.js` 拆出群组列表、群时间线与点名输入、群右栏协同面板与三端统一导航独立前端 ES 模块，并在 `src/ui/static-assets.js` 注册统一构建与指纹缓存；三语精炼自解释词条统一先定稿于 `src/ui/copy.js`。
+- **前端轻量预解耦**：从 `src/ui/public/app.js` 拆出群组列表、群时间线与点名输入、群右栏协同面板与三端统一导航独立前端 ES 模块，并在 `src/ui/static-assets.js` 注册统一构建与指纹缓存；9 语精炼自解释词条统一先定稿于 `src/ui/copy.js`。
 - **单人单机 / 多机虚拟协同群（Virtual Collab Room）与 Policy-Acked 全能力**：单用户可在同一群房间内混合拉入本机与已配对远端设备（复用 `src/peers/store.js` 与 `src/peers/mcp-gateway.js`）上的多个智能体节点，支持「直接绑定已有活会话」与「基于可复用 Bot 模板新建群专属会话」两种接入方式；默认 `restrictedSandbox = false`，Agent 阅读 `POLICY.md` 并确认动态 `POLICY_ACK` 后自动放行完整已启用本地能力，受限只读沙箱作为可选显式降级开关保留。
 - **异步持久化 `ask_user` 提问与回推唤醒**：MCP 工具 `agent_notify(action="ask_user")` 保持即时异步响应，持久化待答卡片到 `pending_questions` 表并返回 `queued_async`，用户稍后在 `消息` 置顶提醒、时间线卡片或 `设置` 内自动化收件箱点击回答后自动唤醒原会话续跑。
 - **锁主控编排与软阈值语义仲裁（方案 A）**：支持锁定任意群内 Bot 为 `Master`、配置 `orchestratorOnly` 开关（默认关闭以允许主控兼顾编排与实操），提供顶栏一键全局急停（Room Kill-Switch）；人类无 `@` 消息仅定向唤醒 `Master`；`@节点名`（兼容 `/handoff`、`/advisor`、`/committee`）推送精炼任务包与群消息锚点 URI（`room://<roomId>/msg/<seq>`）；Worker 完结后由本地事件总线反向唤醒 `Master` 验收汇总；自动接力链达到软阈值（默认 `10` 步）时打包阶段增量快照唤醒 `Master` 仲裁（`CONTINUE +N` / `FINALIZE` / `TRIP_BREAKER`），检测到主控连续重复相同派单（状态哈希振荡）时自动升级至旁路独立裁判或触发熔断提醒，并以 `50` 步作为物理硬上限保底。

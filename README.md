@@ -19,7 +19,8 @@
 </p>
 
 <p>
-  <strong>English</strong> · <a href="docs/README_ZH.md">简体中文</a> · <a href="docs/README_JA.md">日本語</a> · <a href="https://localmcp.net"><strong>localmcp.net</strong></a>
+  README: <strong>English</strong> · <a href="docs/README_ZH.md">简体中文</a> · <a href="docs/README_JA.md">日本語</a> · <a href="https://localmcp.net"><strong>localmcp.net</strong></a><br>
+  <sub>App UI (9 Languages + Auto): 简体中文 · 繁體中文 · English · 日本語 · Español · 한국어 · Français · Deutsch · Português</sub>
 </p>
 
 <p>
@@ -126,7 +127,7 @@ A five-breakpoint adaptive web cockpit built for phone, tablet, and desktop brow
 
 ## Built-in Tools & Skills
 
-Auto-pruned per OS on connect, with `GUIDE.md` rules and localized local skills synced (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`).
+Auto-pruned per OS on connect, syncing `GUIDE.md` rules and local skills (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`); `localmcp-calendar` natively adapts to all 9 UI languages, while `localmcp-mesh` and default `GUIDE.md` hints adapt to `zh` / `en` / `ja` (with automatic fallback for other locales).
 
 <details>
 <summary><strong>View full tool &amp; skill list</strong></summary>

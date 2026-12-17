@@ -20,7 +20,7 @@ import { buildMeshSkillFiles } from "../../src/core/mesh.js";
 import { renderNotFoundPageHtml } from "../../src/core/not-found-page.js";
 import { renderPortalPageHtml } from "../../src/core/portal-page.js";
 import { BUILTIN_SKILL_PACKS, listSkillPacks } from "../../src/core/skill-packs.js";
-import { options as parseCliOptions } from "../../src/cli/options.js";
+import { helpText as renderCliHelpText, options as parseCliOptions, translate as cliTranslate } from "../../src/cli/options.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import {
   COMMAND_I18N_CATALOG,
@@ -265,6 +265,7 @@ test("9-locale copy, catalogs, skill packs, SSR pages, Android resources, and no
   assert.equal(parseCliOptions(["--lang", "es"]).lang, "en");
   assert.equal(parseCliOptions([], { LANG: "de_DE.UTF-8" }).lang, "en");
   assert.throws(() => parseCliOptions(["--lang", "invalid_lang"]));
+  assert.match(renderCliHelpText(cliTranslate("en")), /--lang zh\|zh-Hant\|en\|ja\|es\|ko\|fr\|de\|pt/);
 
   // 6. SSR & Share pages 9-locale embedded dict + HTML rendering
   const ssrChecks = [
@@ -324,8 +325,18 @@ test("9-locale copy, catalogs, skill packs, SSR pages, Android resources, and no
     assert.deepEqual(Object.keys(pickerCopy[loc].presets).sort(), Object.keys(pickerCopy.zh.presets).sort());
   }
 
-  // 9. Android res strings.xml & shell-src/connect.html 9-locale parity
+  // 9. Android res strings.xml, build.gradle.kts resourceConfigurations & shell-src/connect.html 9-locale parity
   assert.equal(existsSync(path.join(REPO_ROOT, "android", "app", "src", "main", "res", "values-zh-rTW")), false, "Must use values-b+zh+Hant, not values-zh-rTW");
+  const androidGradle = readFileSync(path.join(REPO_ROOT, "android", "app", "build.gradle.kts"), "utf8");
+  const resCfgMatch = androidGradle.match(/(?:resourceConfigurations|localeFilters)\s*(?:\+=|\.addAll\()\s*listOf\(([^)]+)\)/);
+  assert.ok(resCfgMatch, "android/app/build.gradle.kts missing resourceConfigurations/localeFilters listOf(...)");
+  const configuredAndroidLocales = Array.from(resCfgMatch[1].matchAll(/"([^"]+)"/g), (m) => m[1]);
+  assert.equal(configuredAndroidLocales.includes("zh-rTW"), false, "android/app/build.gradle.kts must use b+zh+Hant, not zh-rTW");
+  assert.deepEqual(
+    [...configuredAndroidLocales].sort(),
+    ["en", "zh", "b+zh+Hant", "ja", "es", "ko", "fr", "de", "pt"].sort(),
+    "android/app/build.gradle.kts resourceConfigurations must include all 9 locales so AAPT2 does not strip them"
+  );
   const androidFiles = [
     ["en", "values"],
     ["zh", "values-zh"],

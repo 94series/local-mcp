@@ -109,7 +109,7 @@ export function helpText(t) {
     "  --local-only                " + t("Local loopback only (alias for --tunnel local)", "仅本机回环运行（--tunnel local 别名）", "ローカルのみ起動（--tunnel local の別名）"),
     "  --daemon | --foreground",
     "  --resume                    " + t("Use saved settings", "使用保存的配置", "保存済み設定で起動"),
-    "  --lang zh|en|ja",
+    "  --lang zh|zh-Hant|en|ja|es|ko|fr|de|pt",
     "  -h, --help                  " + t("Show help", "查看帮助", "ヘルプを表示"),
     "  -v, --version               " + t("Show version", "查看版本", "バージョンを表示"),
     "",

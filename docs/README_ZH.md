@@ -19,7 +19,8 @@
 </p>
 
 <p>
-  <a href="../README.md">English</a> · <strong>简体中文</strong> · <a href="README_JA.md">日本語</a> · <a href="https://localmcp.net"><strong>官网 localmcp.net</strong></a>
+  文档：<a href="../README.md">English</a> · <strong>简体中文</strong> · <a href="README_JA.md">日本語</a> · <a href="https://localmcp.net"><strong>官网 localmcp.net</strong></a><br>
+  <sub>应用界面（9 语 + 自动跟随系统）：简体中文 · 繁體中文 · English · 日本語 · Español · 한국어 · Français · Deutsch · Português</sub>
 </p>
 
 <p>
@@ -126,7 +127,7 @@
 
 ## 内置工具与技能
 
-按运行平台自动精简暴露，同时注入 `GUIDE.md` 规则与本机技能索引（同步 `~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`，随语言切换中/英/日文档）。
+按运行平台自动精简暴露，同时注入 `GUIDE.md` 规则与本机技能索引（同步 `~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）；内置技能 `localmcp-calendar` 原生支持全部 9 语文档，`localmcp-mesh` 与默认 `GUIDE.md` 提示按中/英/日自动切换（繁体中文回退简体中文，其余语种回退英文）。
 
 <details>
 <summary><strong>查看全部内置工具与技能清单</strong></summary>
