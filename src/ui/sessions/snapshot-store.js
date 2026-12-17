@@ -18,6 +18,7 @@ import {
   resolveSessionTaskCalibration,
 } from "./controller-helpers.js";
 import { scanCursorSessions } from "./cursor.js";
+import { scanDoubaoSessions } from "./doubao.js";
 import { scanDshSessions } from "./dsh.js";
 import {
   scanClawShellAndDesktopSessions,
@@ -556,6 +557,7 @@ export function createSnapshotStore({
       ["zcode", disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")],
       ["workbuddy", disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)],
       ["gemini", disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)],
+      ["doubao", disabledSet.has("doubao") ? [] : scanDoubaoSessions(homeDir, "", { env: agentHub?.env })],
       ["cursor", disabledSet.has("cursor") ? [] : scanCursorSessions(homeDir, "", { env: agentHub?.env })],
       ["accio", disabledSet.has("accio") ? [] : scanAccioSessions(homeDir, "")],
       ["factory-droid", disabledSet.has("factory-droid") ? [] : scanFactorySessions(homeDir, "")],

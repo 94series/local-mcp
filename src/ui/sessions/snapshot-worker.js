@@ -7,6 +7,7 @@ import { scanAntigravitySessions } from "./antigravity.js";
 import { scanClaudeSessions } from "./claude.js";
 import { scanCodexSessions } from "./codex.js";
 import { scanCursorSessions } from "./cursor.js";
+import { scanDoubaoSessions } from "./doubao.js";
 import { scanDshSessions } from "./dsh.js";
 import {
   scanClawShellAndDesktopSessions,
@@ -84,6 +85,7 @@ function runScan(req = {}) {
     ["zcode", runEngineScannerWithBreaker("zcode", disabledSet, () => scanZCodeSessions(homeDir, ""))],
     ["workbuddy", runEngineScannerWithBreaker("workbuddy", disabledSet, () => scanWorkBuddySessions(homeDir))],
     ["gemini", runEngineScannerWithBreaker("gemini", disabledSet, () => scanGeminiSessions(homeDir))],
+    ["doubao", runEngineScannerWithBreaker("doubao", disabledSet, () => scanDoubaoSessions(homeDir, "", { env: effectiveEnv }))],
     ["cursor", runEngineScannerWithBreaker("cursor", disabledSet, () => scanCursorSessions(homeDir, "", { env: effectiveEnv }))],
     ["accio", runEngineScannerWithBreaker("accio", disabledSet, () => scanAccioSessions(homeDir, ""))],
     ["factory-droid", runEngineScannerWithBreaker("factory-droid", disabledSet, () => scanFactorySessions(homeDir, ""))],

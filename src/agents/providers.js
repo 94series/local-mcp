@@ -10,10 +10,12 @@ import {
   findBundledAppExecutable,
   findBundledClaudeCandidates,
   findBundledCodexCandidates,
+  findBundledDoubaoCandidates,
   findBundledDshCandidates,
   findBundledZCodeCandidates,
   inspectMacAppQuarantine,
   isUuid,
+  resolveDoubaoDataDir,
 } from "./providers/bin-resolve.js";
 import {
   buildAgentApiEnv,
@@ -23,6 +25,7 @@ import { createAntigravityAdapter } from "./providers/antigravity.js";
 import { createClaudeAdapter } from "./providers/claude.js";
 import { createCodexAdapter } from "./providers/codex.js";
 import { createDesktopIdeAdapter, discoveryProvider } from "./providers/desktop-ide.js";
+import { createDoubaoAdapter } from "./providers/doubao.js";
 import {
   createDshAdapter,
   mintDshAuthCookie,
@@ -41,9 +44,11 @@ export {
   isUuid,
   findBundledCodexCandidates,
   findBundledClaudeCandidates,
+  findBundledDoubaoCandidates,
   findBundledZCodeCandidates,
   findBundledDshCandidates,
   findBundledAppExecutable,
+  resolveDoubaoDataDir,
   extractMacAppBundlePath,
   inspectMacAppQuarantine,
   createMacQuarantineError,
@@ -52,6 +57,7 @@ export {
   createAntigravityAdapter,
   createCodexAdapter,
   createClaudeAdapter,
+  createDoubaoAdapter,
   createGeminiCliAdapter,
   createOpenCodeAdapter,
   createPiAdapter,
@@ -72,6 +78,7 @@ export function createDefaultProviders(options = {}) {
     createCodexAdapter(options),
     createClaudeAdapter(options),
     createGeminiCliAdapter(options),
+    createDoubaoAdapter(options),
     createOpenCodeAdapter(options),
     createPiAdapter(options),
     createDshAdapter(options),

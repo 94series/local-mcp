@@ -122,6 +122,17 @@ export const ENGINE_PERMISSION_SPECS = Object.freeze({
       Object.freeze({ id: "yolo", labelKey: "permModeBypass", label: "Full Auto" }),
     ]),
   }),
+  doubao: Object.freeze({
+    engine: "doubao",
+    defaultMode: "ask_risky",
+    allowed: Object.freeze(["ask_always", "ask_risky", "always_allow", "bypass"]),
+    options: Object.freeze([
+      Object.freeze({ id: "ask_always", labelKey: "agPermRequestReview", label: "Request Review" }),
+      Object.freeze({ id: "ask_risky", labelKey: "permModeDefault", label: "Default" }),
+      Object.freeze({ id: "always_allow", labelKey: "agPermAuto", label: "Auto" }),
+      Object.freeze({ id: "bypass", labelKey: "permModeBypass", label: "Full Auto" }),
+    ]),
+  }),
 });
 
 export function isAcpPolicyMode(mode = "") {
@@ -182,6 +193,17 @@ export function resolveCursorPermissionArgs(mode = "") {
   return [];
 }
 
+export function resolveDoubaoPermissionArgs(mode = "") {
+  const clean = String(mode || "").trim().toLowerCase();
+  if (clean === "ask_always" || clean === "default") return ["--permission-mode", "ask_always"];
+  if (clean === "ask_risky" || clean === "auto") return ["--permission-mode", "ask_risky"];
+  if (clean === "always_allow") return ["--permission-mode", "always_allow"];
+  if (clean === "bypass" || clean === "yolo" || clean === "bypass_permissions" || clean === "dangerously-bypass") {
+    return ["--dangerously-bypass-approvals-and-sandbox"];
+  }
+  return [];
+}
+
 export function resolveAcpDispatchModeAndPolicy({ engine = "", mode = "", profile = "" } = {}) {
   const cleanEngine = String(engine || "").trim().toLowerCase();
   const cleanMode = String(mode || "").trim();
@@ -194,6 +216,21 @@ export function resolveAcpDispatchModeAndPolicy({ engine = "", mode = "", profil
   if (cleanEngine === "cursor") {
     if (cleanMode === "yolo") return { modeId: "", policyMode: "auto_approve" };
     if (cleanMode === "default") return { modeId: "", policyMode: profilePolicy || "balanced" };
+  }
+  if (cleanEngine === "doubao") {
+    const low = cleanMode.toLowerCase();
+    if (low === "ask_always" || low === "default") {
+      return { modeId: "default", policyMode: profilePolicy || "prompt_all" };
+    }
+    if (low === "ask_risky" || low === "auto") {
+      return { modeId: "auto", policyMode: profilePolicy || "balanced" };
+    }
+    if (low === "plan") {
+      return { modeId: "plan", policyMode: profilePolicy || "balanced" };
+    }
+    if (low === "always_allow" || low === "bypass" || low === "yolo" || low === "bypass_permissions") {
+      return { modeId: "bypass_permissions", policyMode: "auto_approve" };
+    }
   }
   return {
     modeId: cleanMode,

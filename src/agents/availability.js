@@ -161,6 +161,7 @@ const OFFICIAL_INSTALL_HINTS = Object.freeze({
   arkclaw: "请先安装 ArkClaw 桌面端。",
   cherrystudio: "请先安装 Cherry Studio 桌面端。",
   grokbot: "请先安装 Grok Bot 桌面端。",
+  doubao: "请先安装豆包 CLI：npm install -g @bytedance/doubao-cli（安装后运行 doubao login 完成登录）。",
 });
 
 function readJsonSafe(filePath) {
@@ -1439,6 +1440,131 @@ export function inspectClaudeAuth({
   return result;
 }
 
+function resolveDoubaoStorageRoot({ home = os.homedir(), env = process.env, platform = PLATFORM } = {}) {
+  if (hasNonEmptyString(env?.DOUBAO_DATA_DIR)) {
+    return resolveUserPath(env.DOUBAO_DATA_DIR, home);
+  }
+  if (platform === "win32") {
+    const localAppData = env?.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    return path.join(localAppData, "doubao_cli");
+  }
+  if (platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "doubao_cli");
+  }
+  const xdgData = env?.XDG_DATA_HOME || path.join(home, ".local", "share");
+  return path.join(xdgData, "doubao_cli");
+}
+
+function hasNonEmptyFile(filePath) {
+  try {
+    if (!existsSync(filePath)) return false;
+    const raw = readFileSync(filePath);
+    return raw.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function inspectDoubaoAuth({
+  bin = "",
+  home = os.homedir(),
+  env = process.env,
+  platform = PLATFORM,
+  authStatusFn,
+  skipLiveAuthCommand = false,
+} = {}) {
+  const dataDir = resolveDoubaoStorageRoot({ home, env, platform });
+  const loginDir = path.join(dataDir, "doubao-cli-pc-login");
+
+  // Stored DPAPI / OS-protected login session file (note: `device` alone exists even before login).
+  if (hasNonEmptyFile(path.join(loginDir, "session"))) {
+    return { loggedIn: true, reason: "stored_session" };
+  }
+
+  for (const rel of ["account", "accounts"]) {
+    const candidate = path.join(loginDir, rel);
+    if (!existsSync(candidate)) continue;
+    try {
+      const entries = readdirSync(candidate, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isFile() && entry.name.toLowerCase() !== "device" && hasNonEmptyFile(path.join(candidate, entry.name))) {
+          return { loggedIn: true, reason: "account_storage" };
+        }
+        if (entry.isDirectory()) {
+          const subDir = path.join(candidate, entry.name);
+          if (
+            hasNonEmptyFile(path.join(subDir, "session")) ||
+            hasNonEmptyFile(path.join(subDir, "db_storage.json")) ||
+            hasNonEmptyFile(path.join(subDir, "local_storage.json"))
+          ) {
+            return { loggedIn: true, reason: "account_storage" };
+          }
+        }
+      }
+    } catch {
+      if (hasNonEmptyFile(candidate)) {
+        return { loggedIn: true, reason: "account_index" };
+      }
+    }
+  }
+
+  // Also check top-level account storage under dataDir (e.g. account/<uid>/db_storage.json).
+  for (const rel of ["accounts", "account"]) {
+    const accRoot = path.join(dataDir, rel);
+    if (!existsSync(accRoot)) continue;
+    try {
+      for (const entry of readdirSync(accRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const subDir = path.join(accRoot, entry.name);
+        if (
+          hasNonEmptyFile(path.join(subDir, "session")) ||
+          hasNonEmptyFile(path.join(subDir, "db_storage.json")) ||
+          hasNonEmptyFile(path.join(subDir, "local_storage.json"))
+        ) {
+          return { loggedIn: true, reason: "account_storage" };
+        }
+      }
+    } catch {}
+  }
+
+  if (typeof authStatusFn === "function") {
+    try {
+      const res = authStatusFn(bin);
+      if (res && typeof res === "object") {
+        return { loggedIn: Boolean(res.loggedIn), reason: res.loggedIn ? "auth_status" : "not_logged_in" };
+      }
+    } catch {
+      return { loggedIn: false, reason: "auth_status_error" };
+    }
+  }
+
+  if (!bin || skipLiveAuthCommand) {
+    return { loggedIn: false, reason: "no_credentials" };
+  }
+
+  const cacheKey = `doubao:${bin}`;
+  const cached = authStatusCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 15_000) return cached.value;
+
+  let result = { loggedIn: false, reason: "auth_status_unknown" };
+  try {
+    const out = execFileSync(bin, ["auth", "status"], {
+      encoding: "utf8",
+      timeout: 4000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...buildSilentCliEnv(env), DOUBAO_CLI_NO_UPDATE_CHECK: "1" },
+    });
+    const text = String(out || "").trim();
+    const notLoggedIn = /login_required|未登录|not logged in|please run.*doubao login/i.test(text);
+    result = { loggedIn: !notLoggedIn, reason: notLoggedIn ? "not_logged_in" : "auth_status" };
+  } catch {
+    result = { loggedIn: false, reason: "not_logged_in" };
+  }
+  authStatusCache.set(cacheKey, { at: Date.now(), value: result });
+  return result;
+}
+
 export function inspectHermesAuth({ home = os.homedir(), env = process.env } = {}) {
   const hermesDir = path.join(home, ".hermes");
   if (hasNonEmptyString(env?.OPENROUTER_API_KEY) || hasNonEmptyString(env?.OPENAI_API_KEY) || hasNonEmptyString(env?.ANTHROPIC_API_KEY)) {
@@ -1557,6 +1683,7 @@ const DESKTOP_OPEN_LABELS = Object.freeze({
   cherrystudio: "Cherry Studio",
   grokbot: "Grok Bot",
   kiro: "Kiro",
+  doubao: "Doubao CLI",
 });
 
 export function isBlockingAvailabilityIssue(issue) {
@@ -1667,6 +1794,7 @@ export function evaluateEngineAvailability(
     opencodeAuth,
     geminiAuth,
     piAuth,
+    doubaoAuth,
     skipLiveAuthCommand = false,
   } = {}
 ) {
@@ -1847,6 +1975,29 @@ export function evaluateEngineAvailability(
       return {
         issue: ISSUE_CODES.NOT_LOGGED_IN,
         nextStep: "Pi CLI 尚未配置模型凭据，请运行 pi /login 或配置 ~/.pi/agent/auth.json 或对应 API Key。",
+      };
+    }
+    if (onPath === false) {
+      return buildNotOnPathHint(probe.engine, bin, probe.hostLabel || "");
+    }
+    return { issue: null, nextStep: "" };
+  }
+
+  if (engine === "doubao" && bin && /^doubao_/i.test(String(probe?.transport || ""))) {
+    const auth =
+      doubaoAuth ||
+      inspectDoubaoAuth({
+        bin,
+        home,
+        env,
+        platform,
+        skipLiveAuthCommand,
+      });
+    if (!auth.loggedIn) {
+      const loginCmd = onPath ? "doubao login" : `"${bin}" login`;
+      return {
+        issue: ISSUE_CODES.NOT_LOGGED_IN,
+        nextStep: `豆包 CLI 尚未登录，请先在终端运行 ${loginCmd} 完成扫码登录。`,
       };
     }
     if (onPath === false) {

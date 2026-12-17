@@ -306,6 +306,38 @@ export function findBundledDshCandidates({
   return [];
 }
 
+export function resolveDoubaoDataDir({
+  platform = PLATFORM,
+  home = os.homedir(),
+  env = process.env,
+} = {}) {
+  if (env?.DOUBAO_DATA_DIR?.trim()) {
+    return path.resolve(env.DOUBAO_DATA_DIR.trim());
+  }
+  if (platform === "win32") {
+    const localAppData = env?.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    return path.join(localAppData, "doubao_cli");
+  }
+  if (platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "doubao_cli");
+  }
+  const xdgData = env?.XDG_DATA_HOME || path.join(home, ".local", "share");
+  return path.join(xdgData, "doubao_cli");
+}
+
+export function findBundledDoubaoCandidates({
+  platform = PLATFORM,
+  home = os.homedir(),
+  env = process.env,
+} = {}) {
+  const dataDir = resolveDoubaoDataDir({ platform, home, env });
+  const binName = platform === "win32" ? "doubao.exe" : "doubao";
+  return [
+    env?.DOUBAO_BIN?.trim() || "",
+    path.join(dataDir, "app", "current", binName),
+  ].filter(Boolean);
+}
+
 export function findBundledAppExecutable(engine, { platform = PLATFORM, home = os.homedir(), env = process.env } = {}) {
   const localAppData = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   const progFiles = env.ProgramFiles || "C:\\Program Files";
@@ -422,6 +454,7 @@ const MAC_STANDALONE_CLI_HINTS = Object.freeze({
   codex: "npm i -g @openai/codex",
   claude: "npm i -g @anthropic-ai/claude-code",
   gemini: "npm i -g @google/gemini-cli",
+  doubao: "npm i -g @bytedance/doubao-cli",
   opencode: "npm i -g opencode-ai",
   antigravity: "安装独立 agy CLI 或先手动打开 Antigravity.app",
   dsh: "先手动打开 DeepSeek Harness.app 或将独立 dsh CLI 加入 PATH",
