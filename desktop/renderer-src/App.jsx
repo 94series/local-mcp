@@ -2077,6 +2077,8 @@ export default function App() {
     loaded: false,
   });
   const workbenchFrameRef = useRef(null);
+  const workbenchLoadFallbackRef = useRef(null);
+  const [workbenchFrameReady, setWorkbenchFrameReady] = useState(false);
   const [workbenchState, setWorkbenchState] = useState({
     loading: false,
     ready: false,
@@ -3125,14 +3127,39 @@ export default function App() {
   useEffect(() => {
     const isWb = view === "messages" || view === "contacts";
     const snapWb = state?.desktopWorkbench;
-    if (!isWb && !workbenchState.ready) return;
+    if (!isWb && !workbenchState.ready) {
+      if (snapWb?.ready && Number(snapWb.port) > 0 && state?.phase !== "disconnecting") {
+        let cancelled = false;
+        let idleHandle = null;
+        const timer = setTimeout(() => {
+          if (cancelled) return;
+          const run = () => {
+            if (!cancelled) void ensureEmbeddedWorkbench();
+          };
+          if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+            idleHandle = window.requestIdleCallback(run, { timeout: 1200 });
+          } else {
+            run();
+          }
+        }, 400);
+        return () => {
+          cancelled = true;
+          clearTimeout(timer);
+          if (idleHandle !== null && typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
+            window.cancelIdleCallback(idleHandle);
+          }
+        };
+      }
+      return undefined;
+    }
     if (snapWb?.ready && Number(snapWb.port) > 0 && snapWb.port !== workbenchState.port) {
       void ensureEmbeddedWorkbench();
-      return;
+      return undefined;
     }
     if (isWb && (!workbenchState.ready || !snapWb?.ready) && state?.phase !== "disconnecting") {
       void ensureEmbeddedWorkbench();
     }
+    return undefined;
   }, [
     view,
     state?.phase,
@@ -3142,6 +3169,14 @@ export default function App() {
     workbenchState.port,
     ensureEmbeddedWorkbench,
   ]);
+
+  useEffect(() => {
+    if (workbenchLoadFallbackRef.current) {
+      clearTimeout(workbenchLoadFallbackRef.current);
+      workbenchLoadFallbackRef.current = null;
+    }
+    setWorkbenchFrameReady(false);
+  }, [workbenchState.url, workbenchState.port, workbenchState.reloadNonce]);
 
   useEffect(() => {
     if (!workbenchState.ready) return;
@@ -3163,7 +3198,12 @@ export default function App() {
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "lmcp-workbench-ready") {
+        if (workbenchLoadFallbackRef.current) {
+          clearTimeout(workbenchLoadFallbackRef.current);
+          workbenchLoadFallbackRef.current = null;
+        }
         syncEmbeddedWorkbench();
+        setWorkbenchFrameReady(true);
         return;
       }
       if (msg.type === "lmcp-workbench-state") {
@@ -4693,45 +4733,128 @@ export default function App() {
             {(isWorkbenchView || workbenchIframeSrc) && (
               <section
                 data-desktop-workbench-pane="true"
+                aria-hidden={!isWorkbenchView ? "true" : undefined}
                 className={cn(
-                  "relative z-10 flex h-full min-h-0 flex-1 flex-col bg-background",
-                  !isWorkbenchView && "hidden"
+                  "flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background",
+                  isWorkbenchView
+                    ? "relative z-10"
+                    : "pointer-events-none invisible absolute inset-0 z-0"
                 )}
               >
-                {workbenchIframeSrc ? (
+                {workbenchIframeSrc && (
                   <iframe
                     ref={workbenchFrameRef}
                     src={workbenchIframeSrc}
                     title={UI_COPY.brand.cockpitTitle}
-                    className="h-full w-full flex-1 border-0 bg-background"
-                    onLoad={() => syncEmbeddedWorkbench()}
+                    className={cn(
+                      "h-full w-full flex-1 border-0 bg-background transition-opacity duration-150",
+                      workbenchFrameReady ? "opacity-100" : "opacity-0"
+                    )}
+                    onLoad={() => {
+                      syncEmbeddedWorkbench();
+                      if (!workbenchFrameReady) {
+                        if (workbenchLoadFallbackRef.current) {
+                          clearTimeout(workbenchLoadFallbackRef.current);
+                        }
+                        workbenchLoadFallbackRef.current = setTimeout(() => {
+                          workbenchLoadFallbackRef.current = null;
+                          setWorkbenchFrameReady(true);
+                        }, 450);
+                      }
+                    }}
                   />
-                ) : (
-                  <div className="flex h-full flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-                    <div className="hg-panel flex max-w-sm flex-col items-center gap-3 rounded-[3px] border border-border bg-card px-6 py-5">
-                      <RefreshCw
-                        size={ICON_SIZE.md}
-                        strokeWidth={ICON_STROKE}
-                        className={cn(
-                          ICON_CLS.md,
-                          "text-[#b8821e] dark:text-[#dfb053]",
-                          workbenchState.loading && "animate-spin"
+                )}
+                {(!workbenchIframeSrc || !workbenchFrameReady) && (
+                  <div
+                    data-workbench-skeleton="true"
+                    className="absolute inset-0 z-20 flex h-full min-h-0 w-full overflow-hidden bg-background"
+                  >
+                    <div className="flex w-[320px] shrink-0 flex-col border-r border-border bg-card/40">
+                      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
+                        <div className="h-6 w-6 animate-pulse rounded-[3px] bg-muted/70" />
+                        <div className="h-4 w-16 animate-pulse rounded-[3px] bg-muted/60" />
+                      </div>
+                      <div className="flex shrink-0 flex-col gap-2 border-b border-border/70 px-3 py-2.5">
+                        <div className="h-8 w-full animate-pulse rounded-[3px] border border-border/60 bg-muted/50" />
+                        <div className="flex items-center gap-2">
+                          <div className="h-6 w-16 animate-pulse rounded-[3px] bg-[#e0ac42]/25 dark:bg-[#dfb053]/20" />
+                          <div className="h-6 w-16 animate-pulse rounded-[3px] bg-muted/60" />
+                        </div>
+                      </div>
+                      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3">
+                        {[0, 1, 2, 3, 4, 5].map((idx) => (
+                          <div
+                            key={idx}
+                            className="flex shrink-0 flex-col gap-2 rounded-[3px] border border-border/70 bg-card/70 px-3 py-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div
+                                className={cn(
+                                  "h-3.5 animate-pulse rounded-[2px] bg-muted/80",
+                                  idx % 2 === 0 ? "w-2/3" : "w-1/2"
+                                )}
+                              />
+                              <div className="h-3 w-10 animate-pulse rounded-[2px] bg-muted/50" />
+                            </div>
+                            <div
+                              className={cn(
+                                "h-3 animate-pulse rounded-[2px] bg-muted/55",
+                                idx % 3 === 0 ? "w-4/5" : "w-3/5"
+                              )}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex min-w-0 flex-1 flex-col bg-background">
+                      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-4">
+                        <div className="flex items-center gap-2.5">
+                          <div className="h-4 w-36 animate-pulse rounded-[3px] bg-muted/75" />
+                          <div className="h-3.5 w-20 animate-pulse rounded-[3px] bg-muted/50" />
+                        </div>
+                        <div className="h-7 w-[112px] animate-pulse rounded-[3px] bg-[#e0ac42]/25 dark:bg-[#dfb053]/20" />
+                      </div>
+                      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                        {!workbenchIframeSrc && !workbenchState.loading && workbenchState.error ? (
+                          <div className="hg-panel flex max-w-sm flex-col items-center gap-3 rounded-[3px] border border-border bg-card px-6 py-5">
+                            <RefreshCw
+                              size={ICON_SIZE.md}
+                              strokeWidth={ICON_STROKE}
+                              className={cn(ICON_CLS.md, "text-[#b8821e] dark:text-[#dfb053]")}
+                            />
+                            <span className="text-[14px] font-medium text-foreground">
+                              {workbenchState.error}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 w-[128px]"
+                              onClick={() => void ensureEmbeddedWorkbench({ forceReload: true })}
+                            >
+                              {dCopy.nav.workbenchRetryBtn || "Reload"}
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="flex w-full max-w-xl flex-col gap-3">
+                            <div className="h-14 w-3/4 animate-pulse rounded-[3px] border border-border/60 bg-card/55" />
+                            <div className="ml-auto h-10 w-2/5 animate-pulse rounded-[3px] border border-border/60 bg-[#e0ac42]/12 dark:bg-[#dfb053]/12" />
+                            <div className="h-20 w-4/5 animate-pulse rounded-[3px] border border-border/60 bg-card/55" />
+                            <div className="mt-2 flex items-center justify-center gap-2 text-[13px] text-muted-foreground">
+                              <RefreshCw
+                                size={ICON_SIZE.sm}
+                                strokeWidth={ICON_STROKE}
+                                className={cn(ICON_CLS.sm, "animate-spin text-[#b8821e] dark:text-[#dfb053]")}
+                              />
+                              <span>{dCopy.nav.workbenchStarting || "Starting local workbench…"}</span>
+                            </div>
+                          </div>
                         )}
-                      />
-                      <span className="text-[14px] font-medium text-foreground">
-                        {workbenchState.error || dCopy.nav.workbenchStarting || "Starting local workbench…"}
-                      </span>
-                      {!workbenchState.loading && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-8 w-[128px]"
-                          onClick={() => void ensureEmbeddedWorkbench({ forceReload: true })}
-                        >
-                          {dCopy.nav.workbenchRetryBtn || "Reload"}
-                        </Button>
-                      )}
+                      </div>
+                      <div className="shrink-0 border-t border-border px-4 py-3">
+                        <div className="h-12 w-full animate-pulse rounded-[3px] border border-border/70 bg-card/50" />
+                      </div>
                     </div>
                   </div>
                 )}
