@@ -14,6 +14,17 @@ export function enqueueToastItem(queue, item, maxCount = MAX_TOAST_COUNT) {
   if (cap === 0) {
     return { queue: [], evictedIds: next.map((t) => t.id).filter(Boolean) };
   }
+  const dedupMsg = String(item?.message || "").trim();
+  const dedupErr = Boolean(item?.isError);
+  if (dedupMsg) {
+    for (let i = next.length - 1; i >= 0; i -= 1) {
+      const cur = next[i];
+      if (!cur?.leaving && String(cur?.message || "").trim() === dedupMsg && Boolean(cur?.isError) === dedupErr) {
+        const [removed] = next.splice(i, 1);
+        if (removed?.id) evictedIds.push(removed.id);
+      }
+    }
+  }
   next.push(item);
   while (next.length > cap) {
     const activeIdx = next.findIndex((t) => !t.leaving);

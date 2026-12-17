@@ -7,6 +7,8 @@ import test from "node:test";
 import {
   buildAntigravityInteractionPayload,
   extractAntigravityLiveInteraction,
+  formatAntigravityRpcErrorMessage,
+  isAntigravityInputNotRegisteredError,
   normalizeAntigravityPresetFromEnum,
   resolveAntigravityPresetToEnum,
 } from "../../src/agents/providers/antigravity-interactions.js";
@@ -986,6 +988,168 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
     assert.equal(hubReadCount, 0);
     assert.equal(rpcCallCount, 0);
     assert.equal(agentApiCallCount, 0);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("extractAntigravityLiveInteraction ignores stale WAITING step when cascade runStatus is terminal IDLE", () => {
+  const staleTraj = {
+    status: "CASCADE_RUN_STATUS_IDLE",
+    trajectory: {
+      trajectoryId: "traj-idle-1",
+      steps: [
+        {
+          type: "CORTEX_STEP_TYPE_VIEW_FILE",
+          status: "CORTEX_STEP_STATUS_WAITING",
+          requestedInteraction: {
+            permission: {
+              resource: { action: "read_file", target: "/tmp/package.json" },
+            },
+          },
+        },
+      ],
+    },
+  };
+  const live = extractAntigravityLiveInteraction(staleTraj, "b18cfe98-22ae-4122-a823-e59b4cff16d8");
+  assert.equal(live.waiting, false);
+  assert.equal(live.running, false);
+  assert.equal(live.idle, true);
+  assert.equal(live.stepIndex, -1);
+  assert.equal(live.pendingPermission, null);
+  assert.equal(live.pendingQuestion, null);
+});
+
+test("formatAntigravityRpcErrorMessage strips raw ConnectRPC JSON envelope and error ID", () => {
+  const rawErr = new Error(
+    'ConnectRPC HandleCascadeUserInteraction HTTP 500: {"code":"unknown","message":"input not registered for step 6 (error ID: f2ccec40eb994939a9e3d7358e9c2e94)"}'
+  );
+  assert.equal(isAntigravityInputNotRegisteredError(rawErr), true);
+  assert.equal(formatAntigravityRpcErrorMessage(rawErr), "input not registered for step 6");
+});
+
+test("respondToInteraction gracefully recovers on HTTP 500 input not registered for step N", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ag-stale-int-test-"));
+  const daemonDir = path.join(tmpHome, ".gemini", "antigravity", "daemon");
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(daemonDir, "hub_test.json"),
+    JSON.stringify({ httpPort: 54322, csrfToken: "test-csrf", pid: process.pid })
+  );
+
+  const sid = "b18cfe98-22ae-4122-a823-e59b4cff16d8";
+  const trajId = "1a12fec2-7c34-423d-a7ab-a8e939e63817";
+  let scenario = "canceled";
+  let cancelCalls = 0;
+
+  const fetchImpl = async (url) => {
+    if (url.endsWith("/HandleCascadeUserInteraction")) {
+      return {
+        ok: false,
+        status: 500,
+        text: async () =>
+          '{"code":"unknown","message":"input not registered for step 6 (error ID: f2ccec40eb994939a9e3d7358e9c2e94)"}',
+      };
+    }
+    if (url.endsWith("/CancelCascadeInvocation")) {
+      cancelCalls += 1;
+      return { ok: true, status: 200, text: async () => "{}" };
+    }
+    if (url.endsWith("/GetCascadeTrajectory")) {
+      const steps = Array.from({ length: 7 }, () => ({
+        type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        status: "CORTEX_STEP_STATUS_DONE",
+      }));
+      if (scenario === "canceled") {
+        steps[6] = { type: "CORTEX_STEP_TYPE_VIEW_FILE", status: "CORTEX_STEP_STATUS_CANCELED" };
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ status: "CASCADE_RUN_STATUS_IDLE", trajectory: { trajectoryId: trajId, steps } }),
+        };
+      }
+      if (scenario === "done") {
+        steps[6] = { type: "CORTEX_STEP_TYPE_VIEW_FILE", status: "CORTEX_STEP_STATUS_DONE" };
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ status: "CASCADE_RUN_STATUS_RUNNING", trajectory: { trajectoryId: trajId, steps } }),
+        };
+      }
+      steps[6] = {
+        type: "CORTEX_STEP_TYPE_VIEW_FILE",
+        status: "CORTEX_STEP_STATUS_WAITING",
+        requestedInteraction: { permission: { resource: { action: "read_file", target: "/tmp/package.json" } } },
+      };
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ status: "CASCADE_RUN_STATUS_RUNNING", trajectory: { trajectoryId: trajId, steps } }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const adapter = createAntigravityAdapter({ homeDir: tmpHome, fetchImpl });
+
+    // 1. Step 6 already canceled / cascade idle -> clean stale result without raw HTTP 500 JSON
+    scenario = "canceled";
+    const resCanceled = await adapter.respondToInteraction({
+      sessionId: sid,
+      trajectoryId: trajId,
+      stepIndex: 6,
+      interactionType: "permission",
+      optionId: "allow_once",
+      allow: true,
+    });
+    assert.equal(resCanceled.ok, false);
+    assert.equal(resCanceled.stale, true);
+    assert.equal(resCanceled.code, "interaction_expired");
+    assert.equal(resCanceled.error.includes("HTTP 500"), false);
+    assert.equal(resCanceled.error.includes("error ID"), false);
+
+    // 2. Step 6 already accepted/done -> treat as alreadyResolved success
+    scenario = "done";
+    const resDone = await adapter.respondToInteraction({
+      sessionId: sid,
+      trajectoryId: trajId,
+      stepIndex: 6,
+      interactionType: "permission",
+      optionId: "allow_once",
+      allow: true,
+    });
+    assert.equal(resDone.ok, true);
+    assert.equal(resDone.alreadyResolved, true);
+
+    // 3. Step 6 orphaned WAITING + Allow -> clean stale error (must not fake approval or cancel)
+    scenario = "orphaned_waiting";
+    cancelCalls = 0;
+    const resOrphanAllow = await adapter.respondToInteraction({
+      sessionId: sid,
+      trajectoryId: trajId,
+      stepIndex: 6,
+      interactionType: "permission",
+      optionId: "allow_once",
+      allow: true,
+    });
+    assert.equal(resOrphanAllow.ok, false);
+    assert.equal(resOrphanAllow.stale, true);
+    assert.equal(resOrphanAllow.code, "input_not_registered");
+    assert.equal(cancelCalls, 0);
+
+    // 4. Step 6 orphaned WAITING + Deny/Cancel -> falls back cleanly to CancelCascadeInvocation
+    const resOrphanDeny = await adapter.respondToInteraction({
+      sessionId: sid,
+      trajectoryId: trajId,
+      stepIndex: 6,
+      interactionType: "permission",
+      optionId: "deny",
+      allow: false,
+    });
+    assert.equal(resOrphanDeny.ok, true);
+    assert.equal(resOrphanDeny.cancelledViaFallback, true);
+    assert.equal(cancelCalls, 1);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

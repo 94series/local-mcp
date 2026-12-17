@@ -2674,15 +2674,28 @@ function dismissToast(id, { immediate = false } = {}) {
 function pushToast(message, isError = false, opts = {}) {
   const text = String(message || "").trim();
   if (!text) return "";
-  const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const maxVisible = Math.max(1, MAX_TOAST_COUNT - (state.uiUpdatePending ? 1 : 0));
+  const errFlag = Boolean(isError);
   const durationMs =
     Number.isFinite(Number(opts?.durationMs)) && Number(opts.durationMs) > 0
       ? Number(opts.durationMs)
-      : resolveToastDuration(Boolean(isError));
+      : resolveToastDuration(errFlag);
+  const existingActive = state.toasts.find(
+    (t) => t && !t.leaving && String(t.message || "").trim() === text && Boolean(t.isError) === errFlag
+  );
+  if (existingActive) {
+    clearToastTimers(existingActive.id);
+    const hideTimer = setTimeout(() => {
+      dismissToast(existingActive.id);
+    }, durationMs);
+    toastTimers.set(existingActive.id, { hideTimer, removeTimer: null });
+    renderToasts();
+    return existingActive.id;
+  }
+  const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const maxVisible = Math.max(1, MAX_TOAST_COUNT - (state.uiUpdatePending ? 1 : 0));
   const { queue, evictedIds } = enqueueToastItem(
     state.toasts,
-    { id, message: text, isError: Boolean(isError), leaving: false },
+    { id, message: text, isError: errFlag, leaving: false },
     maxVisible
   );
   for (const oldId of evictedIds) {
@@ -21772,25 +21785,72 @@ function renderToasts() {
     stack.className = "toast-stack";
     document.body.appendChild(stack);
   }
-  const items = [];
+  const desired = [];
   if (state.uiUpdatePending) {
     const uCopy = UI_COPY.uiUpdate || {};
     const text = state.uiUpdateAutoReloading
       ? (uCopy.autoReloading || "UI updated, refreshing")
       : (uCopy.ready || "UI update ready");
     const btnLabel = uCopy.reloadNow || "Refresh now";
-    items.push(
-      `<div class="toast-item is-update" role="status" aria-live="polite"><span class="toast-dot"></span><span class="toast-msg">${esc(text)}</span><button type="button" class="toast-action-btn" data-action="reload-ui-version">${esc(btnLabel)}</button></div>`
-    );
+    desired.push({ key: "__ui_update__", kind: "update", text, btnLabel });
   }
   const maxRegular = Math.max(0, MAX_TOAST_COUNT - (state.uiUpdatePending ? 1 : 0));
   const visibleToasts = state.toasts.slice(-maxRegular);
   for (const t of visibleToasts) {
-    items.push(
-      `<button type="button" class="toast-item${t.isError ? " is-error" : ""}${t.leaving ? " is-leaving" : ""}" data-action="dismiss-toast" data-toast-id="${esc(t.id)}" role="${t.isError ? "alert" : "status"}" aria-live="${t.isError ? "assertive" : "polite"}"><span class="toast-dot" aria-hidden="true"></span><span class="toast-msg">${esc(t.message)}</span><span class="toast-close" aria-hidden="true">${ICONS.close}</span></button>`
-    );
+    desired.push({ key: t.id, kind: "toast", toast: t });
   }
-  stack.innerHTML = items.join("");
+
+  const desiredKeys = new Set(desired.map((d) => d.key));
+  const existingByKey = new Map();
+  for (const child of Array.from(stack.children)) {
+    const key = child.dataset?.toastKey || "";
+    if (!key || !desiredKeys.has(key)) {
+      child.remove();
+    } else {
+      existingByKey.set(key, child);
+    }
+  }
+
+  desired.forEach((entry, idx) => {
+    let el = existingByKey.get(entry.key);
+    if (entry.kind === "update") {
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "toast-item is-update";
+        el.dataset.toastKey = entry.key;
+        el.setAttribute("role", "status");
+        el.setAttribute("aria-live", "polite");
+        el.innerHTML = `<span class="toast-dot"></span><span class="toast-msg">${esc(entry.text)}</span><button type="button" class="toast-action-btn" data-action="reload-ui-version">${esc(entry.btnLabel)}</button>`;
+      } else {
+        const msgEl = el.querySelector(".toast-msg");
+        if (msgEl && msgEl.textContent !== entry.text) msgEl.textContent = entry.text;
+        const btnEl = el.querySelector(".toast-action-btn");
+        if (btnEl && btnEl.textContent !== entry.btnLabel) btnEl.textContent = entry.btnLabel;
+      }
+    } else {
+      const t = entry.toast;
+      if (!el) {
+        el = document.createElement("button");
+        el.type = "button";
+        el.className = `toast-item${t.isError ? " is-error" : ""}${t.leaving ? " is-leaving" : ""}`;
+        el.dataset.toastKey = entry.key;
+        el.dataset.action = "dismiss-toast";
+        el.dataset.toastId = t.id;
+        el.setAttribute("role", t.isError ? "alert" : "status");
+        el.setAttribute("aria-live", t.isError ? "assertive" : "polite");
+        el.innerHTML = `<span class="toast-dot" aria-hidden="true"></span><span class="toast-msg">${esc(t.message)}</span><span class="toast-close" aria-hidden="true">${ICONS.close}</span>`;
+      } else {
+        el.classList.toggle("is-error", Boolean(t.isError));
+        el.classList.toggle("is-leaving", Boolean(t.leaving));
+        const msgEl = el.querySelector(".toast-msg");
+        if (msgEl && msgEl.textContent !== t.message) msgEl.textContent = t.message;
+      }
+    }
+    const curAtIdx = stack.children[idx];
+    if (curAtIdx !== el) {
+      stack.insertBefore(el, curAtIdx || null);
+    }
+  });
 }
 
 function renderTopbarMorePopoverMarkup() {
@@ -25731,10 +25791,19 @@ document.addEventListener("click", async (e) => {
             ...state.activeDetail,
             status: "ready",
             canStop: false,
+            pendingPermission: null,
+            pendingQuestion: null,
             queuedCount: 0,
             queuedItems: [],
           };
           putDetailCache(sid, { session: state.activeDetail });
+        }
+        if (Array.isArray(state.sessions) && state.sessions.length > 0) {
+          state.sessions = state.sessions.map((s) =>
+            s && s.id === sid
+              ? { ...s, status: "ready", canStop: false, pendingPermission: null, pendingQuestion: null, queuedCount: 0 }
+              : s
+          );
         }
       } else if (cleared > 0) {
         pushToast(String(UI_COPY.session.stopQueueClearedToast || "Cleared {n} queued message(s)").replace("{n}", String(cleared)));
@@ -25854,6 +25923,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "acp-permission") {
     if (state.permissionBusy) return;
+    const targetSid = actionEl.dataset.sessionId || state.activeDetail?.id || "";
     const denyInputEl = document.getElementById("permission-deny-input");
     const denyInstruction = denyInputEl ? String(denyInputEl.value || "").trim() : "";
     const allowAttr = actionEl.dataset.allow;
@@ -25862,29 +25932,38 @@ document.addEventListener("click", async (e) => {
     const stepIndexVal = stepIndexRaw !== undefined && stepIndexRaw !== "" ? Number(stepIndexRaw) : undefined;
     state.permissionBusy = true;
     patchLiveRegions();
-    const res = await apiFetch("/api/ui/sessions/permission", {
-      method: "POST",
-      body: JSON.stringify({
-        id: actionEl.dataset.sessionId || state.activeDetail?.id || "",
-        taskId: actionEl.dataset.taskId || "",
-        requestId: actionEl.dataset.requestId || "",
-        optionId: actionEl.dataset.optionId || "",
-        ...(allowVal !== undefined ? { allow: allowVal } : {}),
-        cancelled: actionEl.dataset.cancelled === "1",
-        ...(actionEl.dataset.interactionType ? { interactionType: actionEl.dataset.interactionType } : {}),
-        ...(actionEl.dataset.trajectoryId ? { trajectoryId: actionEl.dataset.trajectoryId } : {}),
-        ...(Number.isInteger(stepIndexVal) ? { stepIndex: stepIndexVal } : {}),
-        ...(actionEl.dataset.scope ? { scope: actionEl.dataset.scope } : {}),
-        ...(actionEl.dataset.absUri ? { absolutePathUri: actionEl.dataset.absUri } : {}),
-        ...(actionEl.dataset.proposedCmd ? { proposedCommandLine: actionEl.dataset.proposedCmd } : {}),
-        ...(allowVal === false && denyInstruction ? { userDenyInstruction: denyInstruction } : {}),
-      }),
-    });
-    state.permissionBusy = false;
+    let res = { ok: false, data: {} };
+    try {
+      res = await apiFetch("/api/ui/sessions/permission", {
+        method: "POST",
+        body: JSON.stringify({
+          id: targetSid,
+          taskId: actionEl.dataset.taskId || "",
+          requestId: actionEl.dataset.requestId || "",
+          optionId: actionEl.dataset.optionId || "",
+          ...(allowVal !== undefined ? { allow: allowVal } : {}),
+          cancelled: actionEl.dataset.cancelled === "1",
+          ...(actionEl.dataset.interactionType ? { interactionType: actionEl.dataset.interactionType } : {}),
+          ...(actionEl.dataset.trajectoryId ? { trajectoryId: actionEl.dataset.trajectoryId } : {}),
+          ...(Number.isInteger(stepIndexVal) ? { stepIndex: stepIndexVal } : {}),
+          ...(actionEl.dataset.scope ? { scope: actionEl.dataset.scope } : {}),
+          ...(actionEl.dataset.absUri ? { absolutePathUri: actionEl.dataset.absUri } : {}),
+          ...(actionEl.dataset.proposedCmd ? { proposedCommandLine: actionEl.dataset.proposedCmd } : {}),
+          ...(allowVal === false && denyInstruction ? { userDenyInstruction: denyInstruction } : {}),
+        }),
+      });
+    } catch (err) {
+      res = { ok: false, data: { error: err?.message || UI_COPY.session.permissionFailed || "Permission failed" } };
+    } finally {
+      state.permissionBusy = false;
+    }
     if (!res.ok) {
       pushToast(res.data?.error || UI_COPY.session.permissionFailed || "Permission failed", true);
     }
     await loadCockpitData();
+    if (targetSid && state.selectedId === targetSid) {
+      await fetchSessionDetail(targetSid, { silent: true, forceFresh: true }).catch(() => null);
+    }
     render();
     return;
   }

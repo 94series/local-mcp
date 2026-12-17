@@ -122,16 +122,22 @@ export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "")
   const trajectoryId = String(trajectory.trajectoryId || "").trim();
   const steps = Array.isArray(trajectory.steps) ? trajectory.steps : [];
 
+  const isTerminalRunStatus =
+    !/WAITING|RUNNING|IN_PROGRESS/i.test(runStatus) &&
+    /IDLE|COMPLETED|DONE|CANCEL/i.test(runStatus);
+
   let waitingStep = null;
   let waitingIndex = -1;
-  for (let i = 0; i < steps.length; i += 1) {
-    const st = steps[i];
-    if (!st || typeof st !== "object") continue;
-    const stStatus = String(st.status || "").trim().toUpperCase();
-    if (stStatus === "CORTEX_STEP_STATUS_WAITING" && st.requestedInteraction && typeof st.requestedInteraction === "object") {
-      waitingStep = st;
-      waitingIndex = i;
-      break;
+  if (!isTerminalRunStatus) {
+    for (let i = 0; i < steps.length; i += 1) {
+      const st = steps[i];
+      if (!st || typeof st !== "object") continue;
+      const stStatus = String(st.status || "").trim().toUpperCase();
+      if (stStatus === "CORTEX_STEP_STATUS_WAITING" && st.requestedInteraction && typeof st.requestedInteraction === "object") {
+        waitingStep = st;
+        waitingIndex = i;
+        break;
+      }
     }
   }
 
@@ -504,4 +510,33 @@ export function buildAntigravityInteractionPayload({
     ...base,
     [fieldName]: { confirm: isAllow },
   };
+}
+
+export function isAntigravityInputNotRegisteredError(err) {
+  const raw = err instanceof Error ? err.message : String(err || "");
+  return /input\s+not\s+registered/i.test(raw);
+}
+
+export function formatAntigravityRpcErrorMessage(err, fallback = "Antigravity interaction failed") {
+  const raw = String(err instanceof Error ? err.message : err || "").trim();
+  if (!raw) return fallback;
+  const jsonStart = raw.indexOf("{");
+  if (jsonStart >= 0) {
+    const candidate = raw.slice(jsonStart);
+    try {
+      const parsed = JSON.parse(candidate);
+      const msg = String(parsed?.message || parsed?.error || "").trim();
+      if (msg) {
+        const cleaned = msg.replace(/\s*\(error\s+ID:\s*[^)]+\)\s*$/i, "").trim();
+        if (cleaned) return sanitizeSensitiveText(cleaned);
+      }
+    } catch {
+      // Fall through to plain message sanitization below.
+    }
+  }
+  const cleanedRaw = raw
+    .replace(/^ConnectRPC\s+\w+\s+HTTP\s+\d+:\s*/i, "")
+    .replace(/\s*\(error\s+ID:\s*[^)]+\)\s*$/i, "")
+    .trim();
+  return sanitizeSensitiveText(cleanedRaw || fallback);
 }

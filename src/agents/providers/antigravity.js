@@ -30,6 +30,8 @@ import {
   ANTIGRAVITY_PERMISSION_PRESETS,
   buildAntigravityInteractionPayload,
   extractAntigravityLiveInteraction,
+  formatAntigravityRpcErrorMessage,
+  isAntigravityInputNotRegisteredError,
   normalizeAntigravityPresetFromEnum,
   resolveAntigravityPresetToEnum,
 } from "./antigravity-interactions.js";
@@ -1100,15 +1102,81 @@ export function createAntigravityAdapter({
         responses: resolvedResponses,
       });
 
-      await callConnectRpc(
-        activeHub,
-        "HandleCascadeUserInteraction",
-        {
-          cascadeId: cleanSid,
-          interaction,
-        },
-        15_000
-      );
+      try {
+        await callConnectRpc(
+          activeHub,
+          "HandleCascadeUserInteraction",
+          {
+            cascadeId: cleanSid,
+            interaction,
+          },
+          15_000
+        );
+      } catch (err) {
+        if (isAntigravityInputNotRegisteredError(err)) {
+          const trajRes = await callConnectRpc(activeHub, "GetCascadeTrajectory", { cascadeId: cleanSid }, 5_000).catch(
+            () => null
+          );
+          const steps = Array.isArray(trajRes?.trajectory?.steps) ? trajRes.trajectory.steps : [];
+          const targetStep = resolvedStepIndex >= 0 && resolvedStepIndex < steps.length ? steps[resolvedStepIndex] : null;
+          const targetStatus = String(targetStep?.status || "").trim().toUpperCase();
+          const live = trajRes ? extractAntigravityLiveInteraction(trajRes, cleanSid) : null;
+
+          if (targetStatus === "CORTEX_STEP_STATUS_DONE" || targetStatus === "CORTEX_STEP_STATUS_RUNNING") {
+            return {
+              ok: true,
+              alreadyResolved: true,
+              engine: "antigravity",
+              sessionId: cleanSid,
+              trajectoryId: resolvedTrajId,
+              stepIndex: resolvedStepIndex,
+              interactionType: resolvedType,
+            };
+          }
+
+          const cleanOpt = String(optionId || "").trim().toLowerCase();
+          const isDenyOrCancel =
+            Boolean(cancelled) || allow === false || cleanOpt === "deny" || cleanOpt.startsWith("reject");
+
+          if (targetStatus === "CORTEX_STEP_STATUS_WAITING" && isDenyOrCancel) {
+            try {
+              await callConnectRpc(activeHub, "CancelCascadeInvocation", { cascadeId: cleanSid }, 10_000);
+              return {
+                ok: true,
+                cancelledViaFallback: true,
+                engine: "antigravity",
+                sessionId: cleanSid,
+                trajectoryId: resolvedTrajId,
+                stepIndex: resolvedStepIndex,
+                interactionType: resolvedType,
+              };
+            } catch {
+              // Fall through to stale error response below.
+            }
+          }
+
+          if (
+            targetStatus === "CORTEX_STEP_STATUS_CANCELED" ||
+            targetStatus === "CORTEX_STEP_STATUS_ERROR" ||
+            (live && !live.waiting)
+          ) {
+            return {
+              ok: false,
+              stale: true,
+              code: "interaction_expired",
+              error: "当前审批请求已失效或已被中断，已刷新会话状态",
+            };
+          }
+
+          return {
+            ok: false,
+            stale: true,
+            code: "input_not_registered",
+            error: "该审批通道已在 Antigravity 中失效，请中断会话或在桌面端继续",
+          };
+        }
+        throw new Error(formatAntigravityRpcErrorMessage(err, "Antigravity 交互审批失败"));
+      }
 
       return {
         ok: true,

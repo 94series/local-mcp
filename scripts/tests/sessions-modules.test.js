@@ -3228,3 +3228,156 @@ test("Status accuracy: steer-only task never supersedes active turn, calibration
   const activeOnly = ctl.listSessions({ view: "legacy", runningOnly: true });
   assert.equal(activeOnly.sessions.length, 2, "runningOnly must include both running and waiting sessions");
 });
+
+test("stopSession and stale respondToPermission invalidate both Antigravity live caches immediately", async (t) => {
+  const ctlHome = await makeTempDir(t, "ag-cache-inval-");
+  const ctlRepo = path.join(ctlHome, "repo");
+  await mkdir(path.join(ctlRepo, ".git"), { recursive: true });
+  const waitSid = "b18cfe98-22ae-4122-a823-e59b4cff16d8";
+  const lp = path.join(ctlHome, ".gemini", "antigravity", "brain", waitSid, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(lp), { recursive: true });
+  await writeFile(
+    lp,
+    [
+      JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Sync engine count" }),
+      JSON.stringify({ source: "MODEL", type: "GENERIC", status: "DONE", content: "waiting approval" }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  let remoteWaiting = true;
+  const fakeAgProvider = {
+    probe: () => ({ engine: "antigravity", installed: true, available: true, running: true }),
+    getAllLiveStatuses: async () => ({
+      fetchedAt: Date.now(),
+      bySessionId: new Map([
+        [
+          waitSid,
+          remoteWaiting
+            ? {
+                sessionId: waitSid,
+                trajectoryId: "traj-wait-1",
+                stepIndex: 6,
+                running: false,
+                waiting: true,
+                idle: false,
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                pendingPermission: {
+                  engine: "antigravity",
+                  requestId: "traj-wait-1:6",
+                  trajectoryId: "traj-wait-1",
+                  stepIndex: 6,
+                  interactionType: "permission",
+                  title: "Allow read access to this path?",
+                },
+              }
+            : {
+                sessionId: waitSid,
+                running: false,
+                waiting: false,
+                idle: true,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+              },
+        ],
+      ]),
+    }),
+    getLiveInteraction: async () =>
+      remoteWaiting
+        ? {
+            sessionId: waitSid,
+            trajectoryId: "traj-wait-1",
+            stepIndex: 6,
+            running: false,
+            waiting: true,
+            idle: false,
+            runStatus: "CASCADE_RUN_STATUS_RUNNING",
+            pendingPermission: {
+              engine: "antigravity",
+              requestId: "traj-wait-1:6",
+              trajectoryId: "traj-wait-1",
+              stepIndex: 6,
+              interactionType: "permission",
+              title: "Allow read access to this path?",
+            },
+          }
+        : {
+            sessionId: waitSid,
+            running: false,
+            waiting: false,
+            idle: true,
+            runStatus: "CASCADE_RUN_STATUS_IDLE",
+            pendingPermission: null,
+            pendingQuestion: null,
+          },
+    cancel: async () => {
+      remoteWaiting = false;
+      return { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" };
+    },
+    respondToInteraction: async () => {
+      remoteWaiting = false;
+      return { ok: false, stale: true, code: "interaction_expired", error: "当前审批请求已失效或已被中断，已刷新会话状态" };
+    },
+  };
+
+  const ctlCfg = createRuntimeConfig({ cwd: ctlRepo, env: { SECRET_KEY: "test-secret", ALLOW_AGENTS: "1" } });
+  const ctlHub = createAgentHub({
+    baseDir: path.join(ctlHome, "hub"),
+    defaultCwd: ctlRepo,
+    homeDir: ctlHome,
+    providers: new Map([["antigravity", fakeAgProvider]]),
+  });
+  const { openUiDb } = await import("../../src/ui/ui-db.js");
+  const ctlDb = openUiDb(path.join(ctlHome, "ui.sqlite"));
+  const ctl = sessionsEntry.createSessionController({
+    config: ctlCfg,
+    agentHub: ctlHub,
+    homeDir: ctlHome,
+    uiDb: ctlDb,
+    enableTurnIndexer: false,
+  });
+  t.after(async () => {
+    ctl.close?.();
+    ctlDb?.close();
+    await ctlHub.close?.();
+  });
+
+  // 1. Prime antigravityAllLiveCache with waiting permission on step 6
+  await ctl.ensureFreshLiveStatuses({ maxWaitMs: 500, force: true });
+  let listed = ctl.listSessions({ view: "legacy" });
+  let item = listed.sessions.find((s) => s.sessionId === waitSid);
+  assert.equal(item?.status, "waiting");
+  assert.equal(item?.pendingPermission?.stepIndex, 6);
+
+  // 2. Stale respondToPermission must clear BOTH live caches and refresh immediately
+  await assert.rejects(
+    () =>
+      ctl.respondToPermission({
+        id: `antigravity:${waitSid}`,
+        trajectoryId: "traj-wait-1",
+        stepIndex: 6,
+        interactionType: "permission",
+        optionId: "allow_once",
+        allow: true,
+      }),
+    /已失效/
+  );
+  listed = ctl.listSessions({ view: "legacy" });
+  item = listed.sessions.find((s) => s.sessionId === waitSid);
+  assert.equal(item?.status, "ready");
+  assert.equal(item?.pendingPermission ?? null, null);
+
+  // 3. Re-prime waiting state and verify stopSession immediately clears batch cache & pendingPermission
+  remoteWaiting = true;
+  await ctl.ensureFreshLiveStatuses({ maxWaitMs: 500, force: true });
+  listed = ctl.listSessions({ view: "legacy" });
+  item = listed.sessions.find((s) => s.sessionId === waitSid);
+  assert.equal(item?.status, "waiting");
+  assert.equal(item?.pendingPermission?.stepIndex, 6);
+
+  const stopRes = await ctl.stopSession({ id: `antigravity:${waitSid}` });
+  assert.equal(stopRes.stopped, true);
+  listed = ctl.listSessions({ view: "legacy" });
+  item = listed.sessions.find((s) => s.sessionId === waitSid);
+  assert.equal(item?.status, "ready");
+  assert.equal(item?.pendingPermission ?? null, null);
+});

@@ -258,6 +258,35 @@ test("toast-queue caps at 3 items, evicts oldest, supports leaving/remove, and e
     removed.map((x) => x.id),
     ["t3", "t5"]
   );
+
+  // Deduplicates identical active toasts (same message + severity) while preserving leaving ones
+  const dedup1 = enqueueToastItem(
+    [
+      { id: "d1", message: "Permission expired", isError: true, leaving: false },
+      { id: "d2", message: "Saved", isError: false, leaving: false },
+    ],
+    { id: "d3", message: "Permission expired", isError: true, leaving: false }
+  );
+  assert.deepEqual(
+    dedup1.queue.map((x) => x.id),
+    ["d2", "d3"]
+  );
+  assert.deepEqual(dedup1.evictedIds, ["d1"]);
+
+  // Web workbench toast reconciliation & leaving animation hygiene contracts
+  const webAppSrc = readFileSync(path.join(process.cwd(), "src/ui/public/app.js"), "utf8");
+  const webCssSrc = readFileSync(path.join(process.cwd(), "src/ui/public/styles.css"), "utf8");
+  const renderToastsBlock = webAppSrc.slice(
+    webAppSrc.indexOf("function renderToasts()"),
+    webAppSrc.indexOf("function renderTopbarMorePopoverMarkup()")
+  );
+  assert.equal(
+    renderToastsBlock.includes("stack.innerHTML ="),
+    false,
+    "renderToasts must reconcile DOM nodes in place instead of wiping stack.innerHTML on every render()"
+  );
+  assert.match(renderToastsBlock, /dataset\.toastKey/);
+  assert.match(webCssSrc, /\.toast-item\.is-leaving\s*\{[^}]*animation:\s*none;/);
 });
 
 test("SSE /api/ui/stream?sessionId=... emits deduplicated session_delta on file append and forwards CLI stdout chunks", async (t) => {

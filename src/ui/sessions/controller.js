@@ -413,6 +413,40 @@ export function createSessionController({
     };
   }
 
+  function clearAntigravityLiveCaches(idOrSid) {
+    const cleanSid = extractAntigravitySid(idOrSid);
+    if (!cleanSid) return;
+    antigravityLiveCache.delete(cleanSid);
+    antigravityAllLiveCache?.bySessionId?.delete?.(cleanSid);
+  }
+
+  function markAntigravityLiveIdle(idOrSid) {
+    const cleanSid = extractAntigravitySid(idOrSid);
+    if (!cleanSid) return;
+    antigravityAllLiveCache?.bySessionId?.delete?.(cleanSid);
+    antigravityLiveCache.set(
+      cleanSid,
+      buildAntigravityLiveEntry(
+        {
+          sessionId: cleanSid,
+          runStatus: "CASCADE_RUN_STATUS_IDLE",
+          running: false,
+          waiting: false,
+          idle: true,
+          stepIndex: -1,
+          pendingPermission: null,
+          pendingQuestion: null,
+        },
+        Date.now()
+      )
+    );
+    snapshotStore.applyLiveOverlayNow?.();
+    const refreshTimer = setTimeout(() => {
+      void refreshAntigravityInteraction(cleanSid, { force: true });
+    }, 450);
+    refreshTimer.unref?.();
+  }
+
   function resolveAntigravityLiveRecord(sid) {
     const now = Date.now();
     const direct = antigravityLiveCache.get(sid);
@@ -1580,6 +1614,9 @@ export function createSessionController({
       const remoteStopSupported = Boolean(res?.remoteStopSupported || res?.processKilled);
       const stopped = Boolean(res?.processKilled || (remoteStopSupported && res?.task?.status === "cancelled"));
       const stopMode = stopped || remoteStopSupported ? "hard" : clearedQueueCount > 0 ? "queue_only" : "unsupported";
+      if (stopped && session.engine === "antigravity" && session.sessionId) {
+        markAntigravityLiveIdle(session.sessionId);
+      }
       if (stopped || clearedQueueCount > 0) {
         emitChange({ type: stopped ? "session_stopped" : "queue_cleared", sessionId: id });
       }
@@ -1595,6 +1632,9 @@ export function createSessionController({
 
     if (session.pid && isPidAlive(session.pid)) {
       const killed = await killProcessTree(session.pid);
+      if (killed && session.engine === "antigravity" && session.sessionId) {
+        markAntigravityLiveIdle(session.sessionId);
+      }
       emitChange({ type: "session_stopped", sessionId: id });
       return {
         ok: true,
@@ -1622,6 +1662,9 @@ export function createSessionController({
         cancelRes?.remoteStopSupported !== undefined ? Boolean(cancelRes.remoteStopSupported) : stopped;
       const stopMode =
         stopped || remoteStopSupported ? "hard" : clearedQueueCount > 0 ? "queue_only" : "unsupported";
+      if (stopped && session.engine === "antigravity") {
+        markAntigravityLiveIdle(session.sessionId);
+      }
       if (stopped || clearedQueueCount > 0) {
         emitChange({ type: stopped ? "session_stopped" : "queue_cleared", sessionId: id });
       }
@@ -1696,24 +1739,41 @@ export function createSessionController({
       if (!provider || typeof provider.respondToInteraction !== "function") {
         throw new Error("当前 Antigravity 适配器不支持远程交互审批");
       }
-      const res = await provider.respondToInteraction({
-        sessionId: resolvedSessionId,
-        trajectoryId,
-        stepIndex,
-        interactionType,
-        optionId,
-        allow,
-        scope,
-        cancelled: Boolean(cancelled),
-        userDenyInstruction,
-        absolutePathUri,
-        proposedCommandLine,
-        responses,
-      });
+      let res = null;
+      try {
+        res = await provider.respondToInteraction({
+          sessionId: resolvedSessionId,
+          trajectoryId,
+          stepIndex,
+          interactionType,
+          optionId,
+          allow,
+          scope,
+          cancelled: Boolean(cancelled),
+          userDenyInstruction,
+          absolutePathUri,
+          proposedCommandLine,
+          responses,
+        });
+      } catch (err) {
+        clearAntigravityLiveCaches(resolvedSessionId);
+        void refreshAntigravityInteraction(resolvedSessionId, { force: true });
+        throw err;
+      }
+      clearAntigravityLiveCaches(resolvedSessionId);
       if (!res?.ok) {
+        if (res?.stale) {
+          await refreshAntigravityInteraction(resolvedSessionId, { force: true }).catch(() => null);
+        } else {
+          void refreshAntigravityInteraction(resolvedSessionId, { force: true });
+        }
+        emitChange({
+          type: "session_live_interaction",
+          sessionId: id || `antigravity:${resolvedSessionId}`,
+          taskId: resolvedTaskId,
+        });
         throw new Error(res?.error || "未找到待审批的 Antigravity 交互请求");
       }
-      antigravityLiveCache.delete(resolvedSessionId);
       emitChange({
         type: "session_permission_resolved",
         sessionId: id || `antigravity:${resolvedSessionId}`,

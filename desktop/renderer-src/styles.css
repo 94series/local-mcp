@@ -1199,6 +1199,7 @@
 }
 
 .hg-toast-item.is-leaving {
+  animation: none;
   opacity: 0;
   transform: translate(0, -6px);
   pointer-events: none;
