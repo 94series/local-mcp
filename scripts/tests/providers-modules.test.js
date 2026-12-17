@@ -69,6 +69,7 @@ import { resolveElectronNodeExecPath, shouldInjectElectronRunAsNode } from "../.
 import { createAgentHub } from "../../src/agents/hub.js";
 import { scanZCodeSessions } from "../../src/ui/sessions/zcode.js";
 import {
+  createDshAdapter,
   decodeBase64Url,
   encodeBase64Url,
   findDshSessionCanonicalId,
@@ -2218,5 +2219,123 @@ test("Codex RPC returns only the final agentMessage when Stop Hook or commentary
     task2.result?.summary,
     "排查完成，一切正常。",
     "Summary must pick final_answer instead of concatenating commentary + final_answer"
+  );
+});
+
+test("DSH inspect unwraps nested session/events envelopes and requests wider history window for approvals and replies", async (t) => {
+  const dir = await makeTempDir(t);
+  let mode = "approval";
+  const eventsRequests = [];
+
+  const dsh = createDshAdapter({
+    homeDir: dir,
+    dshHome: path.join(dir, ".dsh"),
+    env: {},
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "dsh-auth-test=ok" }),
+    fetchImpl: async (url, init = {}) => {
+      const rpcName = String(url).split("/api/")[1] || "";
+      const envelope = init.body ? JSON.parse(String(init.body)) : {};
+      const args = envelope?.payload?.args || {};
+      const okRpc = (value) =>
+        new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+      if (rpcName === "session/state") {
+        if (mode === "approval") {
+          return okRpc({ running: true, pendingInput: ["approval"], queue: [] });
+        }
+        return okRpc({ running: false, pendingInput: [], queue: [] });
+      }
+      if (rpcName === "session/events") {
+        const maxMessages = args?.request?.maxMessages;
+        eventsRequests.push({ mode, maxMessages });
+        if (mode === "approval") {
+          return okRpc({
+            records: [
+              {
+                event: {
+                  type: "approval/asked",
+                  data: {
+                    id: "apr_nested_1",
+                    toolName: "bash",
+                    command: "git status",
+                    reason: "Inspect git working tree",
+                  },
+                },
+              },
+            ],
+          });
+        }
+        if (mode === "completed_array") {
+          const trailingEvents = Array.from({ length: 8 }, (_, idx) => ({
+            event: { type: "tool/output", data: { step: idx + 1 } },
+          }));
+          return okRpc({
+            records: [
+              {
+                event: {
+                  type: "assistant/message",
+                  data: {
+                    message: {
+                      role: "assistant",
+                      content: [{ type: "text", text: "DSH 嵌套信封正文已成功提取" }],
+                    },
+                  },
+                },
+              },
+              ...trailingEvents,
+            ],
+          });
+        }
+        return okRpc({
+          records: [
+            {
+              event: {
+                type: "assistant/message",
+                data: {
+                  message: {
+                    role: "assistant",
+                    content: "  字符串格式正文也能正常提取  ",
+                  },
+                },
+              },
+            },
+          ],
+        });
+      }
+      return okRpc({});
+    },
+  });
+
+  const task = {
+    taskId: "t_dsh_nested",
+    status: "working",
+    transport: "dsh_http",
+    sessionId: "dsh-sess-nested-1",
+  };
+
+  mode = "approval";
+  const paused = await dsh.inspect(task);
+  assert.equal(paused?.status, "input_required");
+  assert.equal(paused?.inputRequests?.dsh_approval?.requestId, "apr_nested_1");
+  assert.equal(paused?.inputRequests?.dsh_approval?.toolName, "bash");
+  assert.equal(paused?.inputRequests?.dsh_approval?.command, "git status");
+  assert.equal(paused?.inputRequests?.dsh_approval?.summary, "bash: git status");
+
+  mode = "completed_array";
+  const doneArray = await dsh.inspect(task);
+  assert.equal(doneArray?.status, "completed");
+  assert.equal(doneArray?.result?.summary, "DSH 嵌套信封正文已成功提取");
+
+  mode = "completed_string";
+  const doneString = await dsh.inspect(task);
+  assert.equal(doneString?.status, "completed");
+  assert.equal(doneString?.result?.summary, "字符串格式正文也能正常提取");
+
+  assert.ok(
+    eventsRequests.some((r) => r.mode === "approval" && r.maxMessages >= 16),
+    "approval inspect should request maxMessages >= 16"
+  );
+  assert.ok(
+    eventsRequests.some((r) => r.mode === "completed_array" && r.maxMessages >= 64),
+    "completed inspect should request maxMessages >= 64"
   );
 });

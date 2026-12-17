@@ -304,11 +304,13 @@ function buildDshApprovalRequest(pendingList = [], records = []) {
   if (Array.isArray(records) && (!requestId || !toolName || !command || !reason)) {
     for (let i = records.length - 1; i >= 0; i -= 1) {
       const rec = records[i];
-      if (rec?.type === "approval/asked" && rec.data) {
-        if (!requestId) requestId = String(rec.data.id || rec.data.callId || rec.data.requestId || "").trim();
-        if (!toolName) toolName = String(rec.data.toolName || "").trim();
-        if (!command) command = String(rec.data.command || rec.data.cmd || rec.data.arguments?.command || "").trim();
-        if (!reason) reason = String(rec.data.reason || rec.data.message || "").trim();
+      const evtType = rec?.event?.type || rec?.type;
+      const evtData = rec?.event?.data || rec?.data;
+      if (evtType === "approval/asked" && evtData) {
+        if (!requestId) requestId = String(evtData.id || evtData.callId || evtData.requestId || "").trim();
+        if (!toolName) toolName = String(evtData.toolName || "").trim();
+        if (!command) command = String(evtData.command || evtData.cmd || evtData.arguments?.command || "").trim();
+        if (!reason) reason = String(evtData.reason || evtData.message || "").trim();
         break;
       }
     }
@@ -845,7 +847,7 @@ export function createDshAdapter({
                   const page = await callDshRpc(
                     server,
                     "session/events",
-                    { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 6 } },
+                    { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 16 } },
                     runFetch
                   );
                   records = Array.isArray(page?.records) ? page.records : [];
@@ -864,16 +866,21 @@ export function createDshAdapter({
                 const page = await callDshRpc(
                   server,
                   "session/events",
-                  { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 6 } },
+                  { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 64 } },
                   runFetch
                 );
                 const records = Array.isArray(page?.records) ? page.records : [];
                 for (let i = records.length - 1; i >= 0; i -= 1) {
                   const rec = records[i];
-                  const msg = rec?.message || rec?.data?.message || rec;
-                  if (msg?.role === "assistant" || rec?.type === "assistant/message") {
+                  const evtType = rec?.event?.type || rec?.type;
+                  const evtData = rec?.event?.data || rec?.data;
+                  const msg = rec?.message || evtData?.message || rec;
+                  if (msg?.role === "assistant" || evtType === "assistant/message") {
                     const parts = Array.isArray(msg?.content) ? msg.content : [];
-                    const textPart = parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
+                    const textPart =
+                      typeof msg?.content === "string"
+                        ? msg.content.trim()
+                        : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
                     if (textPart) {
                       summary = textPart.slice(0, 1200);
                       break;
