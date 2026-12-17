@@ -370,6 +370,7 @@ export function createSessionController({
   const ANTIGRAVITY_LIVE_OVERLAY_MAX_AGE_MS = 30_000;
   let antigravityAllLiveCache = null; // { fetchedAt, bySessionId: Map<sid, entry> }
   let antigravityAllLiveInflight = null;
+  let antigravityLiveSeq = 0;
   const ANTIGRAVITY_ALL_LIVE_TTL_MS = 2000;
   const ANTIGRAVITY_ALL_LIVE_MAX_AGE_MS = 25_000;
 
@@ -401,6 +402,7 @@ export function createSessionController({
     const sig = `${waiting ? 1 : 0}:${running ? 1 : 0}:${idle ? 1 : 0}:${permId}:${qId}`;
     return {
       fetchedAt,
+      seq: ++antigravityLiveSeq,
       waiting,
       running,
       idle,
@@ -456,7 +458,10 @@ export function createSessionController({
         ? antigravityAllLiveCache.bySessionId.get(sid) || null
         : null;
     if (directValid && batchEntry) {
-      return directValid.fetchedAt >= batchEntry.fetchedAt ? directValid : batchEntry;
+      if (directValid.fetchedAt !== batchEntry.fetchedAt) {
+        return directValid.fetchedAt > batchEntry.fetchedAt ? directValid : batchEntry;
+      }
+      return (directValid.seq || 0) >= (batchEntry.seq || 0) ? directValid : batchEntry;
     }
     return directValid || batchEntry || null;
   }
