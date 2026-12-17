@@ -2053,10 +2053,8 @@ export default function App() {
   const [view, setView] = useState("connect");
   const lastAccessCategoryRef = useRef("access");
   const lastSystemCategoryRef = useRef("settings");
-  const [geminiMenuOpen, setGeminiMenuOpen] = useState(false);
-  const [geminiSubmenu, setGeminiSubmenu] = useState("");
-  const geminiMenuRef = useRef(null);
-  const geminiTriggerRef = useRef(null);
+  const lastMainViewRef = useRef("connect");
+  const accessEntryOriginRef = useRef("connect");
   const [collabPrefs, setCollabPrefs] = useState({
     runningSendMode: "steer",
     agentIdleStopMinutes: 0,
@@ -2927,7 +2925,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (["access", "perms", "dirs", "agents", "guide", "skills", "packs"].includes(view)) {
+    if (["connect", "messages", "contacts"].includes(view)) {
+      lastMainViewRef.current = view;
+    } else if (["access", "perms", "dirs", "agents", "guide", "skills", "packs"].includes(view)) {
       lastAccessCategoryRef.current = view;
     } else if (["settings", "logs", "about"].includes(view)) {
       lastSystemCategoryRef.current = view;
@@ -3147,33 +3147,6 @@ export default function App() {
     if (!workbenchState.ready) return;
     syncEmbeddedWorkbench();
   }, [workbenchState.ready, view, state?.settings?.theme, state?.settings?.language, syncEmbeddedWorkbench]);
-
-  useEffect(() => {
-    if (!geminiMenuOpen) return undefined;
-    void loadCollabPrefs();
-    const onPointerDown = (e) => {
-      if (
-        geminiMenuRef.current?.contains(e.target) ||
-        geminiTriggerRef.current?.contains(e.target)
-      ) {
-        return;
-      }
-      setGeminiMenuOpen(false);
-      setGeminiSubmenu("");
-    };
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") {
-        setGeminiMenuOpen(false);
-        setGeminiSubmenu("");
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [geminiMenuOpen, loadCollabPrefs]);
 
   useEffect(() => {
     if (view === "policy") {
@@ -4261,7 +4234,6 @@ export default function App() {
       : dCopy.connect.hintIdle;
 
   const accessConfigItems = [
-    { id: "connect", label: dCopy.nav.overview || dCopy.nav.connectRail || dCopy.nav.connect, icon: Power },
     { id: "access", label: dCopy.nav.accessChannel || dCopy.settings.accessHeading, icon: Link2 },
     { id: "perms", label: dCopy.nav.perms, icon: Shield },
     { id: "dirs", label: dCopy.nav.dirs, icon: Folder },
@@ -4277,8 +4249,9 @@ export default function App() {
   ];
   const isAccessConfigView = ["access", "perms", "dirs", "agents", "guide", "skills", "packs"].includes(view);
   const isSystemConfigView = systemConfigItems.some((it) => it.id === view);
-  const isSettingsHubView = isAccessConfigView || isSystemConfigView;
-  const activeSubnavItems = isAccessConfigView ? accessConfigItems : systemConfigItems;
+  const isSettingsRootView = view === "policy";
+  const isSettingsHubView = isSettingsRootView || isAccessConfigView || isSystemConfigView;
+  const subnavLevel = isSettingsRootView ? "root" : isAccessConfigView ? "access" : "system";
   const isWorkbenchView = view === "messages" || view === "contacts";
   const hasUpdateNotice =
     (state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
@@ -4289,7 +4262,7 @@ export default function App() {
       id: "connect",
       label: dCopy.nav.connectRail || dCopy.nav.connect,
       icon: Power,
-      active: view === "connect" || isAccessConfigView,
+      active: view === "connect" || (isAccessConfigView && accessEntryOriginRef.current === "connect"),
       dotTone:
         state.phase === "error"
           ? "err"
@@ -4339,19 +4312,48 @@ export default function App() {
     .filter((l) => l.trim()).length;
 
   const roomsCopy = UI_COPY.workbench?.rooms || {};
-  const languageMenuOptions = [
-    { id: "auto", label: UI_COPY.lang.auto },
-    { id: "zh", label: "简体中文" },
-    { id: "zh-Hant", label: "繁體中文" },
-    { id: "en", label: "English" },
-    { id: "ja", label: "日本語" },
-    { id: "es", label: "Español" },
-    { id: "ko", label: "한국어" },
-    { id: "fr", label: "Français" },
-    { id: "de", label: "Deutsch" },
-    { id: "pt", label: "Português" },
-  ];
-  const curLangNorm = normalizeUiLocale(state.settings.language, "auto") || "auto";
+  const isSettingsRailActive =
+    isSettingsRootView ||
+    isSystemConfigView ||
+    (isAccessConfigView && accessEntryOriginRef.current === "settings");
+
+  const mainOriginLabel =
+    lastMainViewRef.current === "messages"
+      ? UI_COPY.workbench?.rooms?.tabMessages || "Chats"
+      : lastMainViewRef.current === "contacts"
+      ? UI_COPY.workbench?.rooms?.tabContacts || "Contacts"
+      : dCopy.nav.connectRail || dCopy.nav.connect;
+
+  const subnavBreadcrumb = (() => {
+    if (subnavLevel === "root") {
+      return {
+        parentLabel: mainOriginLabel,
+        currentLabel: dCopy.nav.settingsRail || dCopy.nav.systemConfigRail,
+        onBack: () => {
+          const target = lastMainViewRef.current || "connect";
+          setView(target);
+          if (target === "messages" || target === "contacts") {
+            syncEmbeddedWorkbench(target);
+          }
+        },
+      };
+    }
+    if (subnavLevel === "access") {
+      const fromSettings = accessEntryOriginRef.current === "settings";
+      return {
+        parentLabel: fromSettings
+          ? dCopy.nav.settingsRail || dCopy.nav.systemConfigRail
+          : dCopy.nav.connectRail || dCopy.nav.connect,
+        currentLabel: dCopy.nav.accessConfigRail || dCopy.nav.menuAccessGroup,
+        onBack: () => setView(fromSettings ? "policy" : "connect"),
+      };
+    }
+    return {
+      parentLabel: dCopy.nav.settingsRail || dCopy.nav.systemConfigRail,
+      currentLabel: dCopy.nav.menuSystemGroup || dCopy.nav.systemConfigRail,
+      onBack: () => setView("policy"),
+    };
+  })();
 
   return (
     <div
@@ -4399,8 +4401,6 @@ export default function App() {
                       : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
                   onClick={() => {
-                    setGeminiMenuOpen(false);
-                    setGeminiSubmenu("");
                     setView(item.id);
                     if (item.id === "messages" || item.id === "contacts") {
                       syncEmbeddedWorkbench(item.id);
@@ -4482,11 +4482,8 @@ export default function App() {
               );
             })()}
             <button
-              ref={geminiTriggerRef}
               type="button"
               data-nav-id="system"
-              aria-haspopup="menu"
-              aria-expanded={geminiMenuOpen ? "true" : "false"}
               title={
                 state.updateInfo?.hasUpdate
                   ? dCopy.nav.newVersionTip.replace("{ver}", state.updateInfo.latestVersion)
@@ -4495,19 +4492,13 @@ export default function App() {
                   : dCopy.nav.settingsRail || dCopy.nav.systemConfigRail
               }
               aria-label={dCopy.nav.settingsRail || dCopy.nav.systemConfigRail}
-              aria-current={isSystemConfigView || view === "policy" ? "page" : undefined}
+              aria-current={isSettingsRailActive ? "page" : undefined}
               className={`relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-[3px] border px-0.5 py-2 text-[13px] leading-[1.15] font-medium transition-colors duration-120 ${
-                geminiMenuOpen || isSystemConfigView || view === "policy"
+                isSettingsRailActive
                   ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
                   : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
-              onClick={() => {
-                setGeminiMenuOpen((prev) => {
-                  const next = !prev;
-                  if (!next) setGeminiSubmenu("");
-                  return next;
-                });
-              }}
+              onClick={() => setView("policy")}
             >
               <span className="relative inline-flex h-5 w-6 items-center justify-center">
                 <SlidersHorizontal
@@ -4515,8 +4506,7 @@ export default function App() {
                   strokeWidth={ICON_STROKE}
                   className={cn(
                     ICON_CLS.md,
-                    (geminiMenuOpen || isSystemConfigView || view === "policy") &&
-                      "text-[#b8821e] dark:text-[#dfb053]"
+                    isSettingsRailActive && "text-[#b8821e] dark:text-[#dfb053]"
                   )}
                 />
                 {hasUpdateNotice && (
@@ -4533,399 +4523,131 @@ export default function App() {
           </div>
         </aside>
 
-        {geminiMenuOpen && (
-          <div
-            ref={geminiMenuRef}
-            role="menu"
-            data-gemini-settings-menu="true"
-            className="fixed bottom-[10px] left-[calc(var(--hg-rail-w)+6px)] z-50 flex w-[248px] flex-col rounded-[3px] border border-border bg-popover py-1.5 text-[13.5px] text-popover-foreground shadow-xl"
-          >
-            {/* Group 1: Chat & Collab Policy */}
-            <div className="px-3 pt-1 pb-1 font-mono text-[13px] text-muted-foreground">
-              {dCopy.nav.menuCollabGroup || "Chat & Collab"}
-            </div>
-            <button
-              type="button"
-              role="menuitem"
-              data-gemini-item="policy"
-              onMouseEnter={() => setGeminiSubmenu("")}
-              onClick={() => {
-                setGeminiMenuOpen(false);
-                setGeminiSubmenu("");
-                setView("policy");
-              }}
-              className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                view === "policy" ? "text-[#b8821e] dark:text-[#dfb053]" : ""
-              }`}
-            >
-              <Shield size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-              <span className="flex-1 truncate">{dCopy.nav.policyNav || roomsCopy.mePolicyTag || "Safety Policy"}</span>
-            </button>
-
-            <div
-              className="relative"
-              onMouseEnter={() => setGeminiSubmenu("sendMode")}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={geminiSubmenu === "sendMode" ? "true" : "false"}
-                data-gemini-item="sendMode"
-                onClick={() => setGeminiSubmenu("sendMode")}
-                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                  geminiSubmenu === "sendMode" ? "bg-accent" : ""
-                }`}
-              >
-                <Zap size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                <span className="flex-1 truncate">{roomsCopy.meRunningSendTag || "While Running"}</span>
-                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-              </button>
-              {geminiSubmenu === "sendMode" && (
-                <div
-                  role="menu"
-                  data-gemini-submenu="sendMode"
-                  className="absolute top-0 left-[calc(100%+4px)] z-50 w-[192px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
-                >
-                  {[
-                    { id: "steer", label: roomsCopy.meRunningSendSteer || "Live Steer" },
-                    { id: "queue", label: roomsCopy.meRunningSendQueue || "Queue" },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={collabPrefs.runningSendMode === opt.id ? "true" : "false"}
-                      onClick={() => {
-                        void updateCollabPref({ runningSendMode: opt.id });
-                        setGeminiMenuOpen(false);
-                        setGeminiSubmenu("");
-                      }}
-                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
-                    >
-                      <span className="truncate">{opt.label}</span>
-                      {collabPrefs.runningSendMode === opt.id && (
-                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div
-              className="relative"
-              onMouseEnter={() => setGeminiSubmenu("idleStop")}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={geminiSubmenu === "idleStop" ? "true" : "false"}
-                data-gemini-item="idleStop"
-                onClick={() => setGeminiSubmenu("idleStop")}
-                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                  geminiSubmenu === "idleStop" ? "bg-accent" : ""
-                }`}
-              >
-                <Clock size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                <span className="flex-1 truncate">{roomsCopy.meIdleStopTag || "Idle Auto-Stop"}</span>
-                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-              </button>
-              {geminiSubmenu === "idleStop" && (
-                <div
-                  role="menu"
-                  data-gemini-submenu="idleStop"
-                  className="absolute top-0 left-[calc(100%+4px)] z-50 w-[168px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
-                >
-                  {[
-                    [0, roomsCopy.meIdleStopOff || "Off"],
-                    [30, roomsCopy.meIdleStop30m || "30m"],
-                    [60, roomsCopy.meIdleStop60m || "1h"],
-                    [120, roomsCopy.meIdleStop120m || "2h"],
-                  ].map(([mins, lbl]) => (
-                    <button
-                      key={mins}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={Number(collabPrefs.agentIdleStopMinutes) === mins ? "true" : "false"}
-                      onClick={() => {
-                        void updateCollabPref({ agentIdleStopMinutes: mins });
-                        setGeminiMenuOpen(false);
-                        setGeminiSubmenu("");
-                      }}
-                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
-                    >
-                      <span className="truncate">{lbl}</span>
-                      {Number(collabPrefs.agentIdleStopMinutes) === mins && (
-                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div
-              className="relative"
-              onMouseEnter={() => setGeminiSubmenu("routePref")}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={geminiSubmenu === "routePref" ? "true" : "false"}
-                data-gemini-item="routePref"
-                onClick={() => setGeminiSubmenu("routePref")}
-                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                  geminiSubmenu === "routePref" ? "bg-accent" : ""
-                }`}
-              >
-                <Radar size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                <span className="flex-1 truncate">{roomsCopy.meNetworkRow || "Network & Route"}</span>
-                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-              </button>
-              {geminiSubmenu === "routePref" && (
-                <div
-                  role="menu"
-                  data-gemini-submenu="routePref"
-                  className="absolute top-0 left-[calc(100%+4px)] z-50 w-[216px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
-                >
-                  {[
-                    { id: "auto", label: roomsCopy.meRouteAutoLabel || "Auto" },
-                    { id: "p2p_prefer", label: roomsCopy.meRouteP2pPreferLabel || "Prefer P2P" },
-                    { id: "relay_only", label: roomsCopy.meRouteRelayOnlyLabel || "Cloud Relay Only" },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={collabPrefs.routePref === opt.id ? "true" : "false"}
-                      onClick={() => {
-                        void updateCollabPref({ routePref: opt.id });
-                        setGeminiMenuOpen(false);
-                        setGeminiSubmenu("");
-                      }}
-                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
-                    >
-                      <span className="truncate">{opt.label}</span>
-                      {collabPrefs.routePref === opt.id && (
-                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="my-1.5 border-t border-border" />
-
-            {/* Group 2: External Access */}
-            <div className="px-3 pt-0.5 pb-1 font-mono text-[13px] text-muted-foreground">
-              {dCopy.nav.menuAccessGroup || "External Access"}
-            </div>
-            <div
-              className="relative"
-              onMouseEnter={() => setGeminiSubmenu("access")}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={geminiSubmenu === "access" ? "true" : "false"}
-                data-gemini-item="access"
-                onClick={() => setGeminiSubmenu("access")}
-                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                  geminiSubmenu === "access" ? "bg-accent" : ""
-                }`}
-              >
-                <Link2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                <span className="flex-1 truncate">{dCopy.nav.accessConfigRail || dCopy.nav.accessChannel}</span>
-                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-              </button>
-              {geminiSubmenu === "access" && (
-                <div
-                  role="menu"
-                  data-gemini-submenu="access"
-                  className="absolute bottom-[-88px] left-[calc(100%+4px)] z-50 w-[196px] rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
-                >
-                  {accessConfigItems.map((sub) => {
-                    const SubIcon = sub.icon;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        role="menuitem"
-                        data-gemini-access-item={sub.id}
-                        onClick={() => {
-                          if (sub.id === "skills") setSkillScopeJump("");
-                          setGeminiMenuOpen(false);
-                          setGeminiSubmenu("");
-                          setView(sub.id);
-                        }}
-                        className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                          view === sub.id ? "text-[#b8821e] dark:text-[#dfb053]" : ""
-                        }`}
-                      >
-                        <SubIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                        <span className="truncate">{sub.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div className="my-1.5 border-t border-border" />
-
-            {/* Group 3: System Config */}
-            <div className="px-3 pt-0.5 pb-1 font-mono text-[13px] text-muted-foreground">
-              {dCopy.nav.menuSystemGroup || "System"}
-            </div>
-            <div
-              onMouseEnter={() => setGeminiSubmenu("")}
-              className="flex h-9 w-full items-center justify-between gap-2.5 px-3"
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <Power size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                <span className="truncate">{dCopy.settings.autoConnectLabel}</span>
-              </div>
-              <Switch
-                checked={Boolean(state.settings.autoConnect)}
-                onCheckedChange={(checked) => updateSetting({ autoConnect: checked })}
-              />
-            </div>
-
-            <div
-              className="relative"
-              onMouseEnter={() => setGeminiSubmenu("language")}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={geminiSubmenu === "language" ? "true" : "false"}
-                data-gemini-item="language"
-                onClick={() => setGeminiSubmenu("language")}
-                className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                  geminiSubmenu === "language" ? "bg-accent" : ""
-                }`}
-              >
-                <Globe size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                <span className="flex-1 truncate">{dCopy.settings.languageLabel}</span>
-                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-              </button>
-              {geminiSubmenu === "language" && (
-                <div
-                  role="menu"
-                  data-gemini-submenu="language"
-                  className="absolute bottom-[-8px] left-[calc(100%+4px)] z-50 max-h-[340px] w-[184px] overflow-y-auto rounded-[3px] border border-border bg-popover py-1 text-[13.5px] text-popover-foreground shadow-xl"
-                >
-                  {languageMenuOptions.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={curLangNorm === opt.id ? "true" : "false"}
-                      onClick={() => {
-                        void updateSetting({ language: opt.id });
-                        setGeminiMenuOpen(false);
-                        setGeminiSubmenu("");
-                      }}
-                      className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-accent"
-                    >
-                      <span className="truncate">{opt.label}</span>
-                      {curLangNorm === opt.id && (
-                        <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={`${ICON_CLS.sm} shrink-0 text-[#b8821e] dark:text-[#dfb053]`} />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {systemConfigItems.map((sysItem) => {
-              const SysIcon = sysItem.icon;
-              return (
-                <button
-                  key={sysItem.id}
-                  type="button"
-                  role="menuitem"
-                  data-gemini-item={sysItem.id}
-                  onMouseEnter={() => setGeminiSubmenu("")}
-                  onClick={() => {
-                    setGeminiMenuOpen(false);
-                    setGeminiSubmenu("");
-                    setView(sysItem.id);
-                  }}
-                  className={`flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left transition-colors hover:bg-accent ${
-                    view === sysItem.id ? "text-[#b8821e] dark:text-[#dfb053]" : ""
-                  }`}
-                >
-                  <SysIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`} />
-                  <span className="flex-1 truncate">{sysItem.label}</span>
-                  {sysItem.id === "about" && hasUpdateNotice && (
-                    <span className="size-2 shrink-0 rounded-full bg-[var(--hg-accent)]" aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
         {isSettingsHubView && (
           <nav
             data-settings-subnav="true"
-            data-settings-hub={isAccessConfigView ? "access" : "system"}
-            aria-label={
-              isAccessConfigView
-                ? dCopy.nav.accessConfigRail || dCopy.nav.settingsRail
-                : dCopy.nav.systemConfigRail || dCopy.nav.settingsRail
-            }
-            className="hg-settings-subnav flex min-h-0 shrink-0 flex-col overflow-y-auto border-r border-border py-2"
+            data-settings-hub={subnavLevel}
+            aria-label={subnavBreadcrumb.currentLabel}
+            className="hg-settings-subnav flex min-h-0 shrink-0 flex-col overflow-y-auto border-r border-border"
           >
-            {activeSubnavItems.map((item) => {
-              const Icon = item.icon;
-              const active = view === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-settings-tab={item.id}
-                  aria-current={active ? "page" : undefined}
-                  className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium transition-colors duration-120 ${
-                    active
-                      ? "text-background dark:text-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                  }`}
-                  onClick={() => {
-                    if (item.id === "skills") setSkillScopeJump("");
-                    setView(item.id);
-                  }}
-                >
-                  {active && (
-                    <span
-                      className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
-                      aria-hidden="true"
-                    >
-                      <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+            <button
+              type="button"
+              data-subnav-back="true"
+              title={`${subnavBreadcrumb.parentLabel} / ${subnavBreadcrumb.currentLabel}`}
+              onClick={subnavBreadcrumb.onBack}
+              className="flex h-10 w-full shrink-0 cursor-pointer items-center gap-1.5 border-b border-border px-3 text-left text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+            >
+              <ChevronLeft size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0`} />
+              <span className="shrink-0 truncate font-medium text-foreground/85">
+                {subnavBreadcrumb.parentLabel}
+              </span>
+              <span className="shrink-0 opacity-45" aria-hidden="true">/</span>
+              <span className="min-w-0 flex-1 truncate">{subnavBreadcrumb.currentLabel}</span>
+            </button>
+
+            <div className="flex flex-1 flex-col py-1.5">
+              {subnavLevel === "root" ? (
+                <>
+                  <button
+                    type="button"
+                    data-settings-tab="policy"
+                    aria-current={view === "policy" ? "page" : undefined}
+                    className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium transition-colors duration-120 ${
+                      view === "policy"
+                        ? "text-background dark:text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    }`}
+                    onClick={() => setView("policy")}
+                  >
+                    {view === "policy" && (
+                      <span
+                        className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
+                        aria-hidden="true"
+                      >
+                        <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+                      </span>
+                    )}
+                    <Shield size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={`relative z-10 ${ICON_CLS.md}`} />
+                    <span className="relative z-10 flex-1 truncate text-left">
+                      {dCopy.nav.menuCollabGroup || dCopy.nav.policyNav}
                     </span>
-                  )}
-                  <Icon
-                    size={ICON_SIZE.md}
-                    strokeWidth={ICON_STROKE}
-                    className={`relative z-10 ${ICON_CLS.md}`}
-                  />
-                  <span className="relative z-10 truncate">{item.label}</span>
-                  {item.id === "about" && hasUpdateNotice && (
-                    <span
-                      className="relative z-10 ml-auto size-2 shrink-0 rounded-full bg-[var(--hg-accent)]"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              );
-            })}
+                  </button>
+                  <button
+                    type="button"
+                    data-settings-drill="access"
+                    className="relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
+                    onClick={() => {
+                      accessEntryOriginRef.current = "settings";
+                      setView(lastAccessCategoryRef.current || "access");
+                    }}
+                  >
+                    <Link2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={`relative z-10 ${ICON_CLS.md}`} />
+                    <span className="relative z-10 flex-1 truncate text-left">
+                      {dCopy.nav.menuAccessGroup || dCopy.nav.accessConfigRail}
+                    </span>
+                    <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`relative z-10 ${ICON_CLS.sm} opacity-65`} />
+                  </button>
+                  <button
+                    type="button"
+                    data-settings-drill="system"
+                    className="relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
+                    onClick={() => setView(lastSystemCategoryRef.current || "settings")}
+                  >
+                    <SlidersHorizontal size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={`relative z-10 ${ICON_CLS.md}`} />
+                    <span className="relative z-10 flex-1 truncate text-left">
+                      {dCopy.nav.menuSystemGroup || dCopy.nav.systemConfigRail}
+                    </span>
+                    {hasUpdateNotice && (
+                      <span className="relative z-10 size-2 shrink-0 rounded-full bg-[var(--hg-accent)]" aria-hidden="true" />
+                    )}
+                    <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`relative z-10 ${ICON_CLS.sm} opacity-65`} />
+                  </button>
+                </>
+              ) : (
+                (subnavLevel === "access" ? accessConfigItems : systemConfigItems).map((item) => {
+                  const Icon = item.icon;
+                  const active = view === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-settings-tab={item.id}
+                      aria-current={active ? "page" : undefined}
+                      className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium transition-colors duration-120 ${
+                        active
+                          ? "text-background dark:text-foreground"
+                          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                      }`}
+                      onClick={() => {
+                        if (item.id === "skills") setSkillScopeJump("");
+                        setView(item.id);
+                      }}
+                    >
+                      {active && (
+                        <span
+                          className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
+                          aria-hidden="true"
+                        >
+                          <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+                        </span>
+                      )}
+                      <Icon
+                        size={ICON_SIZE.md}
+                        strokeWidth={ICON_STROKE}
+                        className={`relative z-10 ${ICON_CLS.md}`}
+                      />
+                      <span className="relative z-10 truncate">{item.label}</span>
+                      {item.id === "about" && hasUpdateNotice && (
+                        <span
+                          className="relative z-10 ml-auto size-2 shrink-0 rounded-full bg-[var(--hg-accent)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </nav>
         )}
 
@@ -5980,7 +5702,10 @@ export default function App() {
                         type="button"
                         data-open-access-config="true"
                         className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
-                        onClick={() => setView("access")}
+                        onClick={() => {
+                          accessEntryOriginRef.current = "connect";
+                          setView("access");
+                        }}
                       >
                         <span className="text-[14px] text-muted-foreground">
                           {dCopy.nav.accessConfigRail || dCopy.settings.accessHeading}
@@ -5995,7 +5720,10 @@ export default function App() {
                       <button
                         type="button"
                         className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
-                        onClick={() => setView("dirs")}
+                        onClick={() => {
+                          accessEntryOriginRef.current = "connect";
+                          setView("dirs");
+                        }}
                       >
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.dirsLabel}</span>
                         <span className="inline-flex items-center gap-1 font-mono text-[13.5px] tabular-nums text-foreground">
@@ -6008,7 +5736,10 @@ export default function App() {
                       <button
                         type="button"
                         className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
-                        onClick={() => setView("guide")}
+                        onClick={() => {
+                          accessEntryOriginRef.current = "connect";
+                          setView("guide");
+                        }}
                       >
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.guideLabel}</span>
                         <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">

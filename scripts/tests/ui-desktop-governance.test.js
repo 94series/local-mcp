@@ -3699,7 +3699,7 @@ with sync_playwright() as p:
         body_txt = page.evaluate("() => document.body.innerText.slice(0, 500)")
         raise AssertionError(f".hg-connect-panel missing; errors={errors}; body={body_txt!r}") from exc
 
-    # 1. Unified Left Nav Rail (Connect / Chats / Contacts + Theme / Settings Popover) + Gemini Menu & Submenus zero jump
+    # 1. Unified Left Nav Rail (Connect / Chats / Contacts + Theme / Settings) + 3-level drill-down subnav & back breadcrumb zero jump
     rail_snap0 = page.evaluate("""() => {
         const aside = document.querySelector('aside.hg-rail');
         const btns = Array.from(aside.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
@@ -3707,7 +3707,7 @@ with sync_playwright() as p:
     }""")
     nav_count = len(rail_snap0["btns"])
     assert nav_count == 5, f"Expected 5 unified rail buttons (connect/messages/contacts + theme/system), got {nav_count}"
-    for nav_id in ("messages", "contacts", "connect"):
+    for nav_id in ("messages", "contacts", "system", "connect"):
         page.click(f'aside.hg-rail [data-nav-id="{nav_id}"]')
         page.wait_for_timeout(45)
         rail_cur = page.evaluate("""() => {
@@ -3719,56 +3719,59 @@ with sync_playwright() as p:
         for b_idx in range(nav_count):
             assert_box_same(rail_snap0["btns"][b_idx], rail_cur["btns"][b_idx], f"desktop-nav-btn-{b_idx}-when-{nav_id}")
 
-    # Home Connect overview stays full-bleed (no secondary subnav), and clicking right-card Access Config opens 8-item subnav
+    # Home Connect overview stays full-bleed (no secondary subnav), clicking right-card Access Config opens Level-3 access (7 tabs + back breadcrumb)
     assert page.locator('[data-settings-subnav="true"]').count() == 0, "Full-bleed Connect stage must hide secondary subnav"
     page.click('[data-open-access-config="true"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="access"]', timeout=3000)
     acc_snap0 = page.evaluate("""() => {
         const sub = document.querySelector('[data-settings-subnav="true"]');
-        const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
-        return { sub: sub.getBoundingClientRect(), btns };
+        const btns = Array.from(sub.querySelectorAll('[data-settings-tab]')).map((b) => b.getBoundingClientRect());
+        const back = sub.querySelector('[data-subnav-back="true"]')?.getBoundingClientRect() || null;
+        return { sub: sub.getBoundingClientRect(), btns, back };
     }""")
-    assert len(acc_snap0["btns"]) == 8, f"Expected 8 items in access hub (overview + 7 config tabs), got {len(acc_snap0['btns'])}"
-    for s_idx in range(1, len(acc_snap0["btns"])):
-        page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
+    assert acc_snap0["back"] is not None, "Missing back breadcrumb bar in access subnav"
+    assert len(acc_snap0["btns"]) == 7, f"Expected 7 items in access hub, got {len(acc_snap0['btns'])}"
+    for s_idx in range(len(acc_snap0["btns"])):
+        page.locator('[data-settings-subnav="true"] [data-settings-tab]').nth(s_idx).click()
         page.wait_for_timeout(35)
         sub_cur = page.evaluate("""() => {
             const sub = document.querySelector('[data-settings-subnav="true"]');
-            const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
-            return { sub: sub.getBoundingClientRect(), btns };
+            const btns = Array.from(sub.querySelectorAll('[data-settings-tab]')).map((b) => b.getBoundingClientRect());
+            const back = sub.querySelector('[data-subnav-back="true"]')?.getBoundingClientRect() || null;
+            return { sub: sub.getBoundingClientRect(), btns, back };
         }""")
         assert_box_same(acc_snap0["sub"], sub_cur["sub"], f"desktop-access-subnav-{s_idx}", ("width", "height"))
+        assert_box_same(acc_snap0["back"], sub_cur["back"], f"desktop-access-back-{s_idx}")
         for b_idx in range(len(acc_snap0["btns"])):
             assert_box_same(acc_snap0["btns"][b_idx], sub_cur["btns"][b_idx], f"desktop-access-subbtn-{b_idx}-when-{s_idx}")
-    # Clicking Overview (nth 0) returns cleanly to full-bleed Connect stage
-    page.locator('[data-settings-subnav="true"] button').nth(0).click()
+    # Clicking top back breadcrumb (< Connect / Access Config) returns cleanly to full-bleed Connect stage
+    page.click('[data-subnav-back="true"]')
     page.wait_for_selector('.hg-connect-panel', timeout=3000)
-    assert page.locator('[data-settings-subnav="true"]').count() == 0, "Overview click must restore full-bleed Connect stage"
+    assert page.locator('[data-settings-subnav="true"]').count() == 0, "Back breadcrumb from Connect-entered access must restore full-bleed Connect"
 
-    # Gemini-style bottom-left Settings popover + cascading secondary submenus + native Policy view + System Config hub
+    # Level-2 Settings root -> drill into Level-3 Access & Level-3 System -> pop back via breadcrumb
     page.click('aside.hg-rail [data-nav-id="system"]')
-    page.wait_for_selector('[data-gemini-settings-menu="true"]', timeout=3000)
-    for sub_key in ("sendMode", "idleStop", "routePref", "access", "language"):
-        page.click(f'[data-gemini-item="{sub_key}"]')
-        page.wait_for_selector(f'[data-gemini-submenu="{sub_key}"]', timeout=2000)
-    page.click('[data-gemini-item="policy"]')
+    page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="root"]', timeout=3000)
     page.wait_for_selector('[data-desktop-policy-view="true"]', timeout=3000)
-    page.click('aside.hg-rail [data-nav-id="system"]')
-    page.wait_for_selector('[data-gemini-settings-menu="true"]', timeout=3000)
-    page.click('[data-gemini-item="settings"]')
+    page.click('[data-settings-drill="access"]')
+    page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="access"]', timeout=3000)
+    page.click('[data-subnav-back="true"]')
+    page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="root"]', timeout=3000)
+
+    page.click('[data-settings-drill="system"]')
     page.wait_for_selector('[data-settings-subnav="true"][data-settings-hub="system"]', timeout=3000)
     sys_snap0 = page.evaluate("""() => {
         const sub = document.querySelector('[data-settings-subnav="true"]');
-        const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+        const btns = Array.from(sub.querySelectorAll('[data-settings-tab]')).map((b) => b.getBoundingClientRect());
         return { sub: sub.getBoundingClientRect(), btns };
     }""")
     assert len(sys_snap0["btns"]) == 3, f"Expected 3 items in system hub, got {len(sys_snap0['btns'])}"
     for s_idx in range(len(sys_snap0["btns"])):
-        page.locator('[data-settings-subnav="true"] button').nth(s_idx).click()
+        page.locator('[data-settings-subnav="true"] [data-settings-tab]').nth(s_idx).click()
         page.wait_for_timeout(35)
         sub_cur = page.evaluate("""() => {
             const sub = document.querySelector('[data-settings-subnav="true"]');
-            const btns = Array.from(sub.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+            const btns = Array.from(sub.querySelectorAll('[data-settings-tab]')).map((b) => b.getBoundingClientRect());
             return { sub: sub.getBoundingClientRect(), btns };
         }""")
         assert_box_same(sys_snap0["sub"], sub_cur["sub"], f"desktop-system-subnav-{s_idx}", ("width", "height"))
@@ -3854,10 +3857,12 @@ with sync_playwright() as p:
         for k in range(len(scope_rects_0)):
             assert_box_same(scope_rects_0[k], scope_rects_cur[k], f"desktop-skills-scope-tab-{k}-on-{s_idx}")
 
-    # 4. Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot (opened via Gemini menu)
+    # 4. Logs source switcher: search input X/Y/W/H locked via reserved agentsOnly slot (drilled via Settings -> System)
     page.click('aside.hg-rail [data-nav-id="system"]')
-    page.wait_for_selector('[data-gemini-item="logs"]', timeout=3000)
-    page.click('[data-gemini-item="logs"]')
+    page.wait_for_selector('[data-settings-drill="system"]', timeout=3000)
+    page.click('[data-settings-drill="system"]')
+    page.wait_for_selector('[data-settings-tab="logs"]', timeout=3000)
+    page.click('[data-settings-tab="logs"]')
     page.wait_for_selector('section input[type="search"]', timeout=5000)
     page.wait_for_timeout(180)
     search_0 = page.locator('section input[type="search"]').bounding_box()
