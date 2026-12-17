@@ -4502,4 +4502,11 @@ test("RuntimeManager ensureDesktopWorkbench boots idle loopback workbench with B
   assert.equal(policyRes.status, 200);
   const policyJson = await policyRes.json();
   assert.equal(policyJson.ok, true);
+
+  // 4. Sticky port + persistedSecretKey continuity and live settings reload during idle mode
+  assert.equal(Number(manager.settings.preferredLocalPort), Number(wb.port));
+  assert.ok(manager.settings.persistedSecretKey && manager.settings.persistedSecretKey.length >= 8);
+  assert.equal(manager.idleWorkbenchSecret, manager.settings.persistedSecretKey);
+  const reloadedIdle = await manager.notifyActiveBackendReload();
+  assert.equal(reloadedIdle, true, "notifyActiveBackendReload must reload idle desktop workbench in-place");
 });

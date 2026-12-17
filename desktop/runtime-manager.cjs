@@ -4496,19 +4496,19 @@ class RuntimeManager extends EventEmitter {
       return false;
     }
     this.settings = next;
+    const isSessionLive = this.phase === "connected" && this.sessionPort && this.sessionSecret;
+    const isIdleWbLive = !isSessionLive && Boolean(this.idleWorkbenchChild && this.idleWorkbenchPort && this.idleWorkbenchSecret);
     if (
       prevSecret !== next.persistedSecretKey &&
-      this.phase === "connected" &&
-      this.sessionPort &&
-      !next.rotateKeyEachSession
+      !next.rotateKeyEachSession &&
+      (isSessionLive || isIdleWbLive)
     ) {
-      this.sessionSecret = next.persistedSecretKey;
+      if (isSessionLive) this.sessionSecret = next.persistedSecretKey;
+      else this.idleWorkbenchSecret = next.persistedSecretKey;
       void this._triggerActiveBackendReload();
     } else if (
       (prevDefaultShell !== next.defaultShell || prevLanguage !== next.language) &&
-      this.phase === "connected" &&
-      this.sessionPort &&
-      this.sessionSecret
+      (isSessionLive || isIdleWbLive)
     ) {
       void this._triggerActiveBackendReload();
     }
@@ -4743,19 +4743,19 @@ class RuntimeManager extends EventEmitter {
       }
     }
 
+    const isSessionLive = this.phase === "connected" && this.sessionPort && this.sessionSecret;
+    const isIdleWbLive = !isSessionLive && Boolean(this.idleWorkbenchChild && this.idleWorkbenchPort && this.idleWorkbenchSecret);
     if (
       prevAllowLanAccess !== nextAllowLanAccess &&
-      this.phase === "connected" &&
-      this.sessionPort &&
-      this.sessionSecret
+      isSessionLive
     ) {
       void this.reloadBackendInPlace().catch(() => {});
     } else if (
       (partial.customSecretKey !== undefined || partial.randomizeSecretKey) &&
-      this.phase === "connected" &&
-      this.sessionPort
+      (isSessionLive || isIdleWbLive)
     ) {
-      this.sessionSecret = this.settings.persistedSecretKey;
+      if (isSessionLive) this.sessionSecret = this.settings.persistedSecretKey;
+      else this.idleWorkbenchSecret = this.settings.persistedSecretKey;
       void this._triggerActiveBackendReload();
     } else if (
       (partial.deviceName !== undefined ||
@@ -4766,9 +4766,7 @@ class RuntimeManager extends EventEmitter {
         partial.guideSourceFile !== undefined ||
         partial.allowPublicShare !== undefined ||
         partial.antigravityOfficialAcpOnly !== undefined) &&
-      this.phase === "connected" &&
-      this.sessionPort &&
-      this.sessionSecret
+      (isSessionLive || isIdleWbLive)
     ) {
       void this._triggerActiveBackendReload();
     }
@@ -5007,6 +5005,7 @@ class RuntimeManager extends EventEmitter {
       }
     }
     this.cancelCloudflareAuth();
+    await this.stopIdleWorkbench();
     if (this.phase !== "idle" || this.backendChild || this.tunnelChild) {
       await this.stopSession();
     }
@@ -5903,7 +5902,11 @@ class RuntimeManager extends EventEmitter {
     }
     const port = isSessionLive ? this.sessionPort : this.idleWorkbenchPort;
     const secret = isSessionLive ? this.sessionSecret : this.idleWorkbenchSecret;
-    this.writeSessionEnvFile(port, secret);
+    this.writeSessionEnvFile(
+      port,
+      secret,
+      isIdleWbLive ? { tunnelMode: "local", publicMcpUrl: "" } : {}
+    );
     const p = this.notifyBackendReload(port, secret)
       .then((ok) => {
         if (!this.disposed && isSessionLive && this.phase === "connected" && this.sessionPort === port && this.sessionSecret === secret) {
@@ -10258,10 +10261,15 @@ class RuntimeManager extends EventEmitter {
           uiToken: existing.uiToken,
         };
       }
-      const secret =
+      let secret =
         this.settings.persistedSecretKey && this.settings.persistedSecretKey.length >= 8
           ? this.settings.persistedSecretKey
-          : this.generateShortSecret();
+          : "";
+      if (!secret) {
+        secret = this.generateShortSecret();
+        this.settings = { ...this.settings, persistedSecretKey: secret };
+        this.writeSettingsAtomic(this.settings);
+      }
       let port = await this.resolveStickyLocalPort();
       const useElectronAsNode =
         Boolean(process.versions.electron) && (this.isBundled || !fs.existsSync(this.nodeBinary));
@@ -10332,6 +10340,10 @@ class RuntimeManager extends EventEmitter {
       this.idleWorkbenchChild = launchedChild;
       this.idleWorkbenchPort = port;
       this.idleWorkbenchSecret = secret;
+      if (Number(this.settings.preferredLocalPort) !== Number(port)) {
+        this.settings = { ...this.settings, preferredLocalPort: Number(port) };
+        this.writeSettingsAtomic(this.settings);
+      }
       launchedChild.once("exit", () => {
         if (this.idleWorkbenchChild === launchedChild) {
           this.idleWorkbenchChild = null;
@@ -10789,14 +10801,22 @@ class RuntimeManager extends EventEmitter {
   }
 
   async notifyActiveBackendReload() {
-    if (this.phase !== "connected" || !this.sessionPort || !this.sessionSecret) {
+    const isSessionLive = this.phase === "connected" && this.sessionPort && this.sessionSecret;
+    const isIdleWbLive = !isSessionLive && Boolean(this.idleWorkbenchChild && this.idleWorkbenchPort && this.idleWorkbenchSecret);
+    if (!isSessionLive && !isIdleWbLive) {
       return false;
     }
-    this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
+    const port = isSessionLive ? this.sessionPort : this.idleWorkbenchPort;
+    const secret = isSessionLive ? this.sessionSecret : this.idleWorkbenchSecret;
+    this.writeSessionEnvFile(
+      port,
+      secret,
+      isIdleWbLive ? { tunnelMode: "local", publicMcpUrl: "" } : {}
+    );
     try {
-      const res = await fetch(`http://127.0.0.1:${this.sessionPort}/__local_admin/reload`, {
+      const res = await fetch(`http://127.0.0.1:${port}/__local_admin/reload`, {
         method: "POST",
-        headers: { "x-secret-key": this.sessionSecret },
+        headers: { "x-secret-key": secret },
         signal: AbortSignal.timeout(2000),
       });
       return res.ok;
