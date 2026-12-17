@@ -1183,10 +1183,10 @@ button {
   position: relative;
   width: 100%;
   text-align: left;
-  padding: 12px var(--edge-x);
+  padding: 10px var(--edge-x);
   border: 0;
+  border-radius: 2px;
   contain: layout style;
-  border-bottom: 1px solid var(--border);
   background: transparent;
   cursor: pointer;
   display: flex;
@@ -1197,7 +1197,7 @@ button {
 
 @media (hover: hover) {
   .session-item:hover {
-    background: var(--elevated);
+    background: color-mix(in srgb, var(--elevated) 68%, transparent);
   }
 }
 
@@ -1209,9 +1209,10 @@ button {
   content: "";
   position: absolute;
   left: 0;
-  top: 0;
-  bottom: 0;
+  top: 4px;
+  bottom: 4px;
   width: 3px;
+  border-radius: 1px;
   background: var(--gold);
 }
 
@@ -6614,14 +6615,79 @@ html:not(.dark) .wb-image-checker {
 
 .topbar-menu-wrap,
 .mobile-detail-more-wrap,
-.mobile-filter-toggle-btn,
-.mobile-filter-drawer-actions,
 .toggle-filter-label-mobile {
   display: none;
 }
 
-.mobile-filter-drawer {
-  display: block;
+.session-pane .pane-kicker {
+  display: none !important;
+}
+
+.session-pane-toprow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  min-height: 40px;
+  padding: 4px var(--edge-x) 0;
+  flex-shrink: 0;
+}
+
+.session-pane-toprow-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-pane-collapse-btn,
+.session-pane-more-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  position: relative;
+}
+
+.session-pane-more-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.session-pane-more-btn.has-active-state::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gold);
+}
+
+.session-pane-more-popover {
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  width: max-content;
+  min-width: 172px;
+  max-width: min(220px, calc(100vw - 24px));
+  z-index: 60;
+}
+
+.session-pane-create-btn {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.filter-search-popover-root {
+  position: relative;
 }
 
 .search-filter-row {
@@ -6636,34 +6702,73 @@ html:not(.dark) .wb-image-checker {
 }
 
 .mobile-filter-toggle-btn {
-  height: 40px;
-  min-width: 40px;
-  padding: 0 9px;
+  position: relative;
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  padding: 0;
   border-radius: 2px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg);
+  border: 1px solid var(--border);
+  background: transparent;
   color: var(--muted);
   align-items: center;
   justify-content: center;
-  gap: 5px;
   flex-shrink: 0;
 }
 
-.mobile-filter-toggle-btn.is-active {
-  border-color: var(--gold);
+.mobile-filter-toggle-btn:hover,
+.mobile-filter-toggle-btn.is-open {
+  border-color: var(--border-strong);
   color: var(--fg);
-  background: var(--gold-soft);
+  background: var(--elevated);
 }
 
-.mobile-filter-badge {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
-  padding: 0 5px;
-  border-radius: 2px;
+.mobile-filter-toggle-btn.is-active,
+.mobile-filter-toggle-btn.has-active-filter {
+  border-color: color-mix(in srgb, var(--gold) 55%, var(--border));
+  color: var(--fg);
+  background: color-mix(in srgb, var(--gold) 10%, transparent);
+}
+
+.filter-active-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: var(--gold);
-  color: var(--gold-ink);
+  pointer-events: none;
+}
+
+.mobile-filter-drawer {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 48;
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-top: 2px solid var(--gold);
+  border-radius: 3px;
+  background: var(--card);
+  box-shadow: var(--shadow-modal);
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mobile-filter-drawer.is-open {
+  display: flex;
+}
+
+.mobile-filter-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 767px) {
@@ -6698,22 +6803,21 @@ html:not(.dark) .wb-image-checker {
 
   .mobile-filter-toggle-btn {
     display: inline-flex;
+    height: 38px;
+    width: 38px;
+    min-width: 38px;
   }
 
   .mobile-filter-drawer {
-    display: none;
-    padding-top: 6px;
-  }
-
-  .mobile-filter-drawer.is-open {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    position: static;
+    box-shadow: none;
+    margin-top: 6px;
   }
 
   .mobile-filter-drawer-actions {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 6px;
     flex-wrap: wrap;
   }
@@ -7580,7 +7684,8 @@ html:not(.dark) .wb-image-checker {
 }
 
 .project-section {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 0;
+  padding-bottom: 4px;
 }
 
 .project-section-head {
@@ -7589,13 +7694,13 @@ html:not(.dark) .wb-image-checker {
   justify-content: space-between;
   gap: 4px;
   padding: 0 var(--edge-x) 0 calc(var(--edge-x) - 6px);
-  min-height: 36px;
-  background: var(--bg);
-  border-bottom: 1px solid transparent;
+  min-height: 34px;
+  background: transparent;
+  border-bottom: 0;
 }
 
 .project-section.is-open > .project-section-head {
-  border-bottom-color: var(--border);
+  border-bottom-color: transparent;
 }
 
 .project-section-toggle {
@@ -7716,6 +7821,36 @@ html:not(.dark) .wb-image-checker {
   border-color: var(--gold);
   background: var(--gold-soft);
   color: var(--fg);
+}
+
+.status-waiting-banner {
+  width: 100%;
+  height: 30px;
+  justify-content: space-between;
+  padding: 0 10px;
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--gold) 48%, var(--border));
+  background: color-mix(in srgb, var(--gold) 12%, var(--surface));
+  color: var(--fg);
+}
+
+.status-waiting-banner:hover {
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 18%, var(--surface));
+}
+
+.status-waiting-banner-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.status-waiting-banner-tail {
+  display: inline-flex;
+  align-items: center;
+  color: var(--gold);
+  flex-shrink: 0;
 }
 
 .status-summary-num {
@@ -10717,28 +10852,30 @@ html:not(.dark) .wb-image-checker {
 .room-scope-strip {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 6px;
+  gap: 4px;
+  margin-bottom: 2px;
 }
 
 .room-scope-seg {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: stretch;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 2px;
-  background: var(--rail);
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
 }
 
 .room-scope-btn {
+  position: relative;
   flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 28px;
+  height: 30px;
   min-width: 0;
   padding: 0 6px;
   border: 0;
@@ -10751,11 +10888,28 @@ html:not(.dark) .wb-image-checker {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
+  transition: color 100ms linear;
+}
+
+.room-scope-btn:hover {
+  color: var(--fg);
 }
 
 .room-scope-btn.is-active {
+  background: transparent;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.room-scope-btn.is-active::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
   background: var(--gold);
-  color: var(--gold-ink);
 }
 
 .room-scope-btn.is-reserved {
@@ -14667,20 +14821,19 @@ html:not(.dark) .global-drop-overlay {
 
 /* Desktop Electron Embedded Workbench Shell (?embed=desktop) */
 html[data-embed-shell="desktop"] {
-  --topbar-h: 42px;
+  --topbar-h: 0px;
 }
 
 html[data-embed-shell="desktop"] #desktop-left-rail,
 html[data-embed-shell="desktop"] #mobile-bottom-nav,
 html[data-embed-shell="desktop"] #mobile-app-update-slot,
-html[data-embed-shell="desktop"] .topbar .brand-home-link,
-html[data-embed-shell="desktop"] .topbar .brand-code,
-html[data-embed-shell="desktop"] .topbar .server-name,
+html[data-embed-shell="desktop"] .topbar,
 html[data-embed-shell="desktop"] .topbar-open-app-btn {
   display: none !important;
 }
 
-html[data-embed-shell="desktop"] .topbar {
-  min-height: 42px;
-  padding-top: 0;
+html[data-embed-shell="desktop"] .filter-bar {
+  padding-top: 6px;
+  padding-bottom: 8px;
+  gap: 6px;
 }

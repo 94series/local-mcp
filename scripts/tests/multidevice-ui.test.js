@@ -400,7 +400,7 @@ with sync_playwright() as p:
             assert abs(base_metrics["trigRight"] - base_metrics["wbRight"]) <= 1.0, f"[{lang_code}] peer trigger & workbench right edges misaligned: {base_metrics}"
         assert base_metrics["trigRight"] <= base_metrics["hatchRight"] - 10.0, f"[{lang_code}] peer trigger clipped at right edge of .hg-hatch: {base_metrics}"
         assert base_metrics["hatchOverflow"] <= 1.0, f"[{lang_code}] .hg-hatch overflowed horizontally: {base_metrics}"
-        assert base_metrics["hasGroupInBar"], f"[{lang_code}] group trigger must fit cleanly in topbar: {base_metrics}"
+        assert not base_metrics["hasGroupInBar"], f"[{lang_code}] duplicate group trigger must not clutter topbar: {base_metrics}"
 
         # Before opening modal, lease & stop must both be 0
         calls_before = page.evaluate("() => window.__peerCalls")

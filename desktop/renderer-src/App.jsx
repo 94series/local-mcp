@@ -9147,37 +9147,6 @@ export default function App() {
 
         <div className={`flex h-full items-center ${state.platform === "darwin" ? "pr-1" : ""}`}>
           <div className={`flex h-full items-center gap-2 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
-            {(() => {
-              const pendingQ = Number(state?.pendingQuestionCount || 0);
-              return (
-                <button
-                  type="button"
-                  data-group-mesh-trigger="true"
-                  onClick={() => {
-                    setGroupMeshTab(pendingQ > 0 ? "ask" : "templates");
-                    setGroupMeshModalOpen(true);
-                  }}
-                  className={`win-no-drag inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 font-mono text-[13px] leading-none tracking-wide transition-colors ${
-                    pendingQ > 0
-                      ? "border-[#dfb053] bg-[#dfb053]/15 text-foreground hover:bg-[#dfb053]/25"
-                      : "border-transparent text-muted-foreground hover:border-border hover:bg-accent/65 hover:text-foreground"
-                  }`}
-                >
-                  <Users
-                    size={ICON_SIZE.xs}
-                    strokeWidth={ICON_STROKE}
-                    className={`${ICON_CLS.xs} text-[#b8821e]/90 dark:text-[#dfb053]/90`}
-                  />
-                  <span>{UI_COPY.workbench?.rooms?.scopeGroups || "Groups"}</span>
-                  {pendingQ > 0 && (
-                    <span className="rounded-[2px] bg-[#dfb053] px-1 text-[13px] font-bold leading-[16px] text-[#16130d]">
-                      {pendingQ}
-                    </span>
-                  )}
-                </button>
-              );
-            })()}
-
             <button
               type="button"
               data-quick-guide-trigger="true"

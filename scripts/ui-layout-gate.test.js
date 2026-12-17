@@ -557,13 +557,15 @@ with sync_playwright() as p:
             assert not desk_leak, f"{lang} {vw}x{vh}: desktop-only-rtt must never leak below 960px"
             inspect_common(page, f"responsive-{lang}-{vw}x{vh}")
 
-    # 5. Left pane pause-refresh button width (32px) & hover-freeze DOM preservation
+    # 5. Left pane overflow menu (32px) pause-refresh toggle & hover-freeze DOM preservation
     page.set_viewport_size({"width": 1440, "height": 900})
     page.evaluate("() => localStorage.setItem('lmcp_ui_lang', 'zh')")
     page.goto(session_url, wait_until="networkidle")
-    page.wait_for_selector("#list-pause-btn", timeout=10000)
-    pause_box = page.locator("#list-pause-btn").bounding_box()
-    assert pause_box is not None and abs(pause_box["width"] - 32) <= 1, f"pause btn width={pause_box}"
+    page.wait_for_selector('[data-action="toggle-session-pane-menu"]', timeout=10000)
+    more_box = page.locator('[data-action="toggle-session-pane-menu"]').bounding_box()
+    assert more_box is not None and abs(more_box["width"] - 32) <= 1, f"session pane more btn width={more_box}"
+    page.click('[data-action="toggle-session-pane-menu"]')
+    page.wait_for_selector("#list-pause-btn", timeout=5000)
     assert not page.locator("#list-pause-btn").evaluate("el => el.classList.contains('is-active')")
     page.click("#list-pause-btn")
     page.wait_for_timeout(80)
@@ -571,6 +573,8 @@ with sync_playwright() as p:
     page.click("#list-pause-btn")
     page.wait_for_timeout(80)
     assert not page.locator("#list-pause-btn").evaluate("el => el.classList.contains('is-active')")
+    page.click('[data-action="toggle-session-pane-menu"]')
+    page.wait_for_timeout(60)
 
     # Mark first child node inside session list, hover pane, and verify scroll preserves without wiping node
     page.evaluate("() => { const n = document.querySelector('#session-list-region > *'); if (n) n.dataset.keepAlive = '1'; }")

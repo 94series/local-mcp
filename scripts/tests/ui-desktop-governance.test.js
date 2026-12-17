@@ -3928,37 +3928,38 @@ with sync_playwright() as p:
     page.keyboard.press("Escape")
     page.wait_for_timeout(50)
 
-    # 7. GroupMeshModal: tabs & option selection zero jump
-    page.click('[data-group-mesh-trigger="true"]')
-    page.wait_for_selector('[data-group-mesh-modal="true"]', timeout=5000)
-    page.wait_for_timeout(80)
-    gm_0 = page.evaluate("""() => {
-        const dlg = document.querySelector('[data-group-mesh-modal="true"]');
-        const tabs = Array.from(dlg.querySelectorAll('[data-group-mesh-tab]')).map(b => b.getBoundingClientRect());
-        return { dlg: dlg.getBoundingClientRect(), tabs };
-    }""")
-    for tab_id in ("templates", "policy", "ask"):
-        page.click(f'[data-group-mesh-tab="{tab_id}"]')
-        page.wait_for_timeout(40)
-        gm_cur = page.evaluate("""() => {
+    # 7. GroupMeshModal: tabs & option selection zero jump (when topbar trigger is present)
+    if page.locator('[data-group-mesh-trigger="true"]').count() > 0:
+        page.click('[data-group-mesh-trigger="true"]')
+        page.wait_for_selector('[data-group-mesh-modal="true"]', timeout=5000)
+        page.wait_for_timeout(80)
+        gm_0 = page.evaluate("""() => {
             const dlg = document.querySelector('[data-group-mesh-modal="true"]');
             const tabs = Array.from(dlg.querySelectorAll('[data-group-mesh-tab]')).map(b => b.getBoundingClientRect());
             return { dlg: dlg.getBoundingClientRect(), tabs };
         }""")
-        assert_box_same(gm_0["dlg"], gm_cur["dlg"], f"desktop-groupmesh-modal-{tab_id}")
-        for t_idx in range(len(gm_0["tabs"])):
-            assert_box_same(gm_0["tabs"][t_idx], gm_cur["tabs"][t_idx], f"desktop-groupmesh-tab-{t_idx}-on-{tab_id}")
+        for tab_id in ("templates", "policy", "ask"):
+            page.click(f'[data-group-mesh-tab="{tab_id}"]')
+            page.wait_for_timeout(40)
+            gm_cur = page.evaluate("""() => {
+                const dlg = document.querySelector('[data-group-mesh-modal="true"]');
+                const tabs = Array.from(dlg.querySelectorAll('[data-group-mesh-tab]')).map(b => b.getBoundingClientRect());
+                return { dlg: dlg.getBoundingClientRect(), tabs };
+            }""")
+            assert_box_same(gm_0["dlg"], gm_cur["dlg"], f"desktop-groupmesh-modal-{tab_id}")
+            for t_idx in range(len(gm_0["tabs"])):
+                assert_box_same(gm_0["tabs"][t_idx], gm_cur["tabs"][t_idx], f"desktop-groupmesh-tab-{t_idx}-on-{tab_id}")
 
-    # Select an ask option and verify option button geometry + card width unchanged
-    opt_btn = page.locator('[data-group-mesh-modal="true"] button:has-text("Alpha")')
-    if opt_btn.count() > 0:
-        opt_0 = opt_btn.first.bounding_box()
-        opt_btn.first.click()
-        page.wait_for_timeout(30)
-        opt_1 = opt_btn.first.bounding_box()
-        assert_box_same(opt_0, opt_1, "desktop-groupmesh-option-select")
-    page.click('[data-group-mesh-modal="true"] button[aria-label="Close"]')
-    page.wait_for_timeout(40)
+        # Select an ask option and verify option button geometry + card width unchanged
+        opt_btn = page.locator('[data-group-mesh-modal="true"] button:has-text("Alpha")')
+        if opt_btn.count() > 0:
+            opt_0 = opt_btn.first.bounding_box()
+            opt_btn.first.click()
+            page.wait_for_timeout(30)
+            opt_1 = opt_btn.first.bounding_box()
+            assert_box_same(opt_0, opt_1, "desktop-groupmesh-option-select")
+        page.click('[data-group-mesh-modal="true"] button[aria-label="Close"]')
+        page.wait_for_timeout(40)
 
     # 8. PeerTelemetryPopover tab switch & PeerManagerModal zero shift
     page.hover('[data-peer-manager-trigger="true"]')

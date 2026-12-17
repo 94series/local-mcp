@@ -305,6 +305,7 @@ const ICONS = {
   gauge: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 14l4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path></svg>`,
   cpu: `<svg width="13" height="13" ${ICON_ATTR}><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M15 2v2M9 2v2M15 20v2M9 20v2M2 9h2M2 15h2M20 9h2M20 15h2"></path></svg>`,
   sliders: `<svg width="13" height="13" ${ICON_ATTR}><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>`,
+  filter: `<svg width="14" height="14" ${ICON_ATTR}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>`,
   image: `<svg width="13" height="13" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
   eyeOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`,
   eye: `<svg width="13" height="13" ${ICON_ATTR}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
@@ -792,6 +793,7 @@ const state = {
   visibleProjectGroupLimit: 20,
   sessionListScrollTop: 0,
   mobileFilterExpanded: false,
+  sessionPaneMenuOpen: false,
   mobileTopMenuOpen: false,
   detailMoreMenuOpen: false,
   rttPopoverOpen: false,
@@ -4861,6 +4863,8 @@ function hasAnyOpenModal() {
 function hasAnyOpenMenu() {
   return Boolean(
     state.mobileTopMenuOpen ||
+      state.sessionPaneMenuOpen ||
+      state.mobileFilterExpanded ||
       state.detailMoreMenuOpen ||
       state.rttPopoverOpen ||
       state.ringPopoverOpen ||
@@ -4887,6 +4891,27 @@ function closeAllTransientMenus({ patch = true } = {}) {
     state.ringPopoverOpen = false;
     state.ringPopoverPinned = false;
     if (patch) patchRingWrapOnly({ skipHistorySync: true });
+  }
+  const staleSessionPaneMenuEl = patch ? document.querySelector(".session-pane-more-popover") : null;
+  if (state.sessionPaneMenuOpen || staleSessionPaneMenuEl) {
+    changed = true;
+    state.sessionPaneMenuOpen = false;
+    if (patch) {
+      patchSessionPaneMenuOnly();
+    }
+  }
+  if (state.mobileFilterExpanded) {
+    changed = true;
+    state.mobileFilterExpanded = false;
+    if (patch) {
+      const drawer = document.getElementById("mobile-filter-drawer");
+      if (drawer) drawer.classList.remove("is-open");
+      const togBtn = document.querySelector('[data-action="toggle-mobile-filters"]');
+      if (togBtn) {
+        togBtn.setAttribute("aria-expanded", "false");
+        togBtn.classList.remove("is-open");
+      }
+    }
   }
   const staleTopMenuEl = patch ? document.querySelector(".topbar-more-popover") : null;
   if (state.mobileTopMenuOpen || staleTopMenuEl) {
@@ -7039,11 +7064,15 @@ async function bootstrap() {
   state.listLoading = !hydratedFromSnapshot;
   render();
   if (IS_DESKTOP_EMBED_SHELL) {
+    let sentReady = false;
     const notifyReady = () => {
+      if (sentReady) return;
+      sentReady = true;
       postToDesktopParent({ type: "lmcp-workbench-ready", tab: state.mobileTab || "messages" });
     };
     if (typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => window.requestAnimationFrame(notifyReady));
+      setTimeout(notifyReady, 180);
     } else {
       setTimeout(notifyReady, 32);
     }
@@ -7800,14 +7829,19 @@ function anchorOrderedProjectGroups(rawGroups) {
 }
 
 function patchListPauseButtonOnly() {
-  const btn = document.getElementById("list-pause-btn");
-  if (!btn) return;
   const paused = Boolean(state.listRefreshPaused);
   const tip = paused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh";
-  btn.classList.toggle("is-active", paused);
-  btn.title = tip;
-  btn.setAttribute("aria-label", tip);
-  btn.innerHTML = paused ? ICONS.play : ICONS.pause;
+  const btn = document.getElementById("list-pause-btn");
+  if (btn) {
+    btn.classList.toggle("is-active", paused);
+    btn.title = tip;
+    btn.setAttribute("aria-label", tip);
+    btn.innerHTML = `<span class="topbar-more-item-main">${paused ? ICONS.play : ICONS.pause}<span>${esc(tip)}</span></span>`;
+  }
+  const moreBtn = document.querySelector('[data-action="toggle-session-pane-menu"]');
+  if (moreBtn) {
+    moreBtn.classList.toggle("has-active-state", paused || Boolean(state.batchMode));
+  }
 }
 
 function flushPendingListUpdates({ force = false } = {}) {
@@ -12835,42 +12869,14 @@ function getStatusCounts() {
 function renderStatusSummaryBarMarkup() {
   const sc = getStatusCounts();
   if (!sc || (sc.all || 0) <= 0) return "";
-  const activeKey = state.statusFilter || (state.runningOnly ? "active" : "");
-  const chips = [
-    {
-      key: "running",
-      cls: "status-running",
-      label: UI_COPY.status.running,
-      count: Number(sc.running || 0),
-    },
-    {
-      key: "waiting",
-      cls: "status-waiting",
-      label: UI_COPY.status.waitingQuestion || UI_COPY.status.waiting,
-      count: Number(sc.waiting || 0),
-    },
-    {
-      key: "ready",
-      cls: "status-ready",
-      label: UI_COPY.status.completed || UI_COPY.status.ready,
-      count: Number(sc.ready || 0),
-    },
-  ];
-  if (Number(sc.error || 0) > 0 || activeKey === "error") {
-    chips.push({
-      key: "error",
-      cls: "status-error",
-      label: UI_COPY.status.error,
-      count: Number(sc.error || 0),
-    });
+  const waitingCount = Number(sc.waiting || 0);
+  const activeKey = state.statusFilter || "";
+  if (waitingCount <= 0 && activeKey !== "waiting") {
+    return "";
   }
-  return chips
-    .map((c) => {
-      const isSelected = activeKey === c.key;
-      const hasCount = c.count > 0;
-      return `<button type="button" class="status-summary-chip ${c.cls}${isSelected ? " is-active" : ""}${hasCount ? " has-count" : ""}" data-action="toggle-status-filter" data-status="${esc(c.key)}" aria-pressed="${isSelected ? "true" : "false"}"><span class="status-dot"></span><span>${esc(c.label)}</span><span class="status-summary-num">${c.count}</span></button>`;
-    })
-    .join("");
+  const isSelected = activeKey === "waiting";
+  const label = UI_COPY.status.waitingQuestion || UI_COPY.status.waiting || "Waiting";
+  return `<button type="button" class="status-summary-chip status-waiting status-waiting-banner${isSelected ? " is-active" : ""}${waitingCount > 0 ? " has-count" : ""}" data-action="toggle-status-filter" data-status="waiting" aria-pressed="${isSelected ? "true" : "false"}"><span class="status-waiting-banner-main"><span class="status-dot"></span><span>${esc(label)}</span><span class="status-summary-num">${waitingCount}</span></span><span class="status-waiting-banner-tail">${isSelected ? ICONS.close : ICONS.chevronRight}</span></button>`;
 }
 
 function getSessionCountLabel() {
@@ -15970,10 +15976,16 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
         }
         <div class="detail-sub">
           <span>${esc(engineLabel(detail.engine))}</span>
-          <span class="status-pill ${stClass}">
-            <span class="status-dot"></span>
-            <span>${esc(state.stopping && detail.id === state.activeDetail?.id ? wbCopy().stoppingShort || UI_COPY.session.stopping : sessionStatusLabel(detail))}</span>
-          </span>
+          ${(() => {
+            const st = String(detail.status || "ready").toLowerCase();
+            const isStoppingCur = Boolean(state.stopping && detail.id === state.activeDetail?.id);
+            const showDetailStatusBadge = isStoppingCur || st === "running" || st === "waiting" || st === "error";
+            if (!showDetailStatusBadge) return "";
+            return `<span class="status-pill ${stClass}">
+              <span class="status-dot"></span>
+              <span>${esc(isStoppingCur ? wbCopy().stoppingShort || UI_COPY.session.stopping : sessionStatusLabel(detail))}</span>
+            </span>`;
+          })()}
           ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
           ${renderDesktopNetBadgeMarkup({ stableTelemetry })}
         </div>
@@ -15985,7 +15997,7 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
       ${subagentsBtnHtml}
       ${
         state.capabilities?.publicShare !== false
-          ? `<button type="button" class="btn btn-icon detail-share-btn" data-action="open-share-modal" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.share?.btn || "Share")}" aria-label="${esc(UI_COPY.share?.btn || "Share")}">${ICONS.share}</button>`
+          ? `<button type="button" class="btn btn-icon detail-share-btn" data-action="open-share-modal" data-id="${esc(detail.id)}" data-tip="${esc(UI_COPY.share?.title || UI_COPY.share?.btn || "Share")}" aria-label="${esc(UI_COPY.share?.title || UI_COPY.share?.btn || "Share")}">${ICONS.share}</button>`
           : ""
       }
       ${stopBtnHtml}
@@ -21463,6 +21475,58 @@ function renderTopbarMorePopoverMarkup() {
   </div>`;
 }
 
+function renderSessionPaneMorePopoverMarkup() {
+  if (!state.sessionPaneMenuOpen) return "";
+  const paused = Boolean(state.listRefreshPaused);
+  const pauseLabel = paused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh";
+  const batchLabel = state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select";
+  return `<div class="combo-popover session-pane-more-popover" id="session-pane-more-popover" role="menu">
+    <button
+      type="button"
+      id="list-pause-btn"
+      class="topbar-more-item${paused ? " is-active" : ""}"
+      data-action="toggle-list-pause"
+      aria-label="${esc(pauseLabel)}"
+    >
+      <span class="topbar-more-item-main">${paused ? ICONS.play : ICONS.pause}<span>${esc(pauseLabel)}</span></span>
+    </button>
+    <button
+      type="button"
+      class="topbar-more-item${state.batchMode ? " is-active" : ""}"
+      data-action="toggle-batch-mode"
+      aria-label="${esc(batchLabel)}"
+    >
+      <span class="topbar-more-item-main">${state.batchMode ? ICONS.check : ICONS.checkSquare}<span>${esc(batchLabel)}</span></span>
+    </button>
+    ${
+      state.hiddenSessionIds.size > 0
+        ? `<div class="topbar-more-divider"></div>
+          <button type="button" class="topbar-more-item" data-action="batch-unhide-all">
+            <span class="topbar-more-item-main">${ICONS.eye}<span>${esc(
+              (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
+            )}</span></span>
+          </button>`
+        : ""
+    }
+  </div>`;
+}
+
+function patchSessionPaneMenuOnly() {
+  const wrap = document.querySelector('[data-combo-root="session-pane-more"]');
+  if (!wrap) return false;
+  for (const el of wrap.querySelectorAll(".session-pane-more-popover")) el.remove();
+  const btn = wrap.querySelector('[data-action="toggle-session-pane-menu"]');
+  if (btn) {
+    btn.classList.toggle("is-open", Boolean(state.sessionPaneMenuOpen));
+    btn.classList.toggle("has-active-state", Boolean(state.listRefreshPaused || state.batchMode));
+    btn.setAttribute("aria-expanded", state.sessionPaneMenuOpen ? "true" : "false");
+  }
+  if (state.sessionPaneMenuOpen) {
+    wrap.insertAdjacentHTML("beforeend", renderSessionPaneMorePopoverMarkup());
+  }
+  return true;
+}
+
 function patchTopbarMenuOnly({ skipHistorySync = false } = {}) {
   const wrap = document.querySelector('[data-combo-root="topbar-more"]');
   if (!wrap) return false;
@@ -21560,12 +21624,25 @@ function render({ skipHistorySync = false } = {}) {
     .join(" ");
 
   const wb = wbCopy();
-  const activeFilterCount =
-    state.engineFilters.length +
-    state.projectFilters.length +
-    (state.statusFilter ? 1 : 0) +
-    (state.batchMode ? 1 : 0) +
-    (state.hiddenSessionIds.size > 0 ? 1 : 0);
+  const hasNonDefaultFilters =
+    state.engineFilters.length > 0 ||
+    state.projectFilters.length > 0 ||
+    Boolean(state.runningOnly) ||
+    Boolean(state.statusFilter) ||
+    state.sessionView !== "projects";
+  const sessionPaneMoreMarkup = `
+    <div class="session-pane-more-wrap" data-combo-root="session-pane-more">
+      <button
+        type="button"
+        class="btn btn-icon session-pane-more-btn${state.sessionPaneMenuOpen ? " is-open" : ""}${state.listRefreshPaused || state.batchMode ? " has-active-state" : ""}"
+        data-action="toggle-session-pane-menu"
+        data-tip="${esc(wb.moreMenuLabel || "More")}"
+        aria-label="${esc(wb.moreMenuLabel || "More")}"
+        aria-expanded="${state.sessionPaneMenuOpen ? "true" : "false"}"
+      >${ICONS.moreHorizontal}</button>
+      ${renderSessionPaneMorePopoverMarkup()}
+    </div>
+  `;
 
   root.innerHTML = `
     <div id="cockpit-shell" class="cockpit-shell${state.mobileDetailOpen ? " is-mobile-detail" : ""}" data-mobile-tab="${esc(state.mobileTab || "messages")}">
@@ -21648,116 +21725,89 @@ function render({ skipHistorySync = false } = {}) {
               icons: ICONS,
             })}
             <div class="session-pane-body">
-              <div class="pane-kicker hg-hatch">
+              <div class="pane-kicker hg-hatch" hidden aria-hidden="true">
                 <span class="pane-kicker-tag">[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
                 <div class="pane-kicker-right">
                   <span id="session-count-region" class="pane-kicker-count">${esc(getSessionCountLabel())}</span>
-                  <button
-                    type="button"
-                    id="list-pause-btn"
-                    class="pane-kicker-btn pane-kicker-icon-btn${state.listRefreshPaused ? " is-active" : ""}"
-                    data-action="toggle-list-pause"
-                    data-tip="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
-                    aria-label="${esc(state.listRefreshPaused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh")}"
-                  >${state.listRefreshPaused ? ICONS.play : ICONS.pause}</button>
-                  <button
-                    type="button"
-                    class="pane-kicker-btn pane-kicker-icon-btn desktop-only-batch-btn${state.batchMode ? " is-active" : ""}"
-                    data-action="toggle-batch-mode"
-                    data-tip="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
-                    aria-label="${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}"
-                  >${state.batchMode ? ICONS.check : ICONS.checkSquare}</button>
                 </div>
               </div>
+              ${
+                IS_DESKTOP_EMBED_SHELL
+                  ? `<div class="session-pane-toprow" data-session-pane-toprow="true">
+                      <button
+                        type="button"
+                        class="btn btn-icon session-pane-collapse-btn"
+                        data-action="toggle-pc-sidebar"
+                        data-tip="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
+                        aria-label="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
+                      >${ICONS.sidebar}</button>
+                      <div class="session-pane-toprow-actions">
+                        ${sessionPaneMoreMarkup}
+                        ${
+                          state.capabilities?.agents
+                            ? `<button type="button" class="btn btn-gold session-pane-create-btn" data-action="open-create" data-tip="${esc(UI_COPY.nav.newSession)}" aria-label="${esc(UI_COPY.nav.newSession)}">
+                                ${ICONS.plus}
+                                <span>${esc(UI_COPY.nav.newSession)}</span>
+                              </button>`
+                            : ""
+                        }
+                      </div>
+                    </div>`
+                  : ""
+              }
               <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
               <div id="peer-status-banner-slot">${renderActivePeerBannerMarkup()}</div>
               <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
               <div class="filter-bar">
                 <div id="room-scope-slot">${renderRoomScopeBarMarkup({ scope: state.listScope, roomCount: state.rooms.length, copy: roomCopy(), icons: ICONS })}</div>
-                <div class="search-filter-row">
-                  <div class="search-box">
-                    <span class="search-icon">${ICONS.search}</span>
-                    <input
-                      type="search"
-                      id="session-search-input"
-                      class="search-input"
-                      value="${esc(state.searchQuery)}"
-                      placeholder="${esc(UI_COPY.nav.searchPlaceholder)}"
-                      autocomplete="off"
-                    />
-                    <button
-                      type="button"
-                      id="session-search-clear"
-                      class="search-clear"
-                      data-action="clear-search"
-                      aria-label="${esc(UI_COPY.nav.clearSearch)}"
-                      ${state.searchQuery ? "" : "hidden"}
-                    >${ICONS.close}</button>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn mobile-filter-toggle-btn${state.mobileFilterExpanded || activeFilterCount > 0 ? " is-active" : ""}"
-                    data-action="toggle-mobile-filters"
-                    title="${esc(wb.filterToggleLabel || "Filters")}"
-                    aria-expanded="${state.mobileFilterExpanded ? "true" : "false"}"
-                  >
-                    ${ICONS.sliders}
-                    ${activeFilterCount > 0 ? `<span class="mobile-filter-badge">${activeFilterCount}</span>` : ""}
-                  </button>
-                </div>
-                <div class="mobile-filter-drawer${state.mobileFilterExpanded ? " is-open" : ""}" id="mobile-filter-drawer">
-                  <div id="filter-combos-region">
-                    ${renderFilterCombosMarkup()}
-                  </div>
-                  <div class="mobile-filter-drawer-actions">
-                    <label class="toggle-filter">
-                      <input type="checkbox" data-action="toggle-running-only-mobile" ${state.runningOnly ? "checked" : ""} />
-                      <span>${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
-                    </label>
-                    <div class="view-switch" role="group">
-                      <button type="button" class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}" data-action="set-session-view" data-view="projects">${esc(wbCopy().viewByProject || "Projects")}</button>
-                      <button type="button" class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}" data-action="set-session-view" data-view="recent">${esc(wbCopy().viewByRecent || "Recent")}</button>
+                <div class="filter-search-popover-root" data-filter-popover-root="true">
+                  <div class="search-filter-row">
+                    <div class="search-box">
+                      <span class="search-icon">${ICONS.search}</span>
+                      <input
+                        type="search"
+                        id="session-search-input"
+                        class="search-input"
+                        value="${esc(state.searchQuery)}"
+                        placeholder="${esc(UI_COPY.nav.searchPlaceholder)}"
+                        autocomplete="off"
+                      />
+                      <button
+                        type="button"
+                        id="session-search-clear"
+                        class="search-clear"
+                        data-action="clear-search"
+                        aria-label="${esc(UI_COPY.nav.clearSearch)}"
+                        ${state.searchQuery ? "" : "hidden"}
+                      >${ICONS.close}</button>
                     </div>
                     <button
                       type="button"
-                      class="pane-kicker-btn${state.batchMode ? " is-active" : ""}"
-                      data-action="toggle-batch-mode"
-                    >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
-                    ${
-                      state.hiddenSessionIds.size > 0
-                        ? `<button type="button" class="btn btn-ghost restore-hidden-btn" data-action="batch-unhide-all">${esc(
-                            (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
-                          )}</button>`
-                        : ""
-                    }
+                      class="btn btn-icon mobile-filter-toggle-btn${state.mobileFilterExpanded ? " is-open" : ""}${hasNonDefaultFilters ? " is-active has-active-filter" : ""}"
+                      data-action="toggle-mobile-filters"
+                      data-tip="${esc(wb.filterToggleLabel || "Filters")}"
+                      aria-label="${esc(wb.filterToggleLabel || "Filters")}"
+                      aria-expanded="${state.mobileFilterExpanded ? "true" : "false"}"
+                    >
+                      ${ICONS.filter}
+                      ${hasNonDefaultFilters ? `<span class="filter-active-dot" aria-hidden="true"></span>` : ""}
+                    </button>
+                    ${!IS_DESKTOP_EMBED_SHELL ? sessionPaneMoreMarkup : ""}
                   </div>
-                </div>
-                <div class="filter-subrow">
-                  <label class="toggle-filter">
-                    <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
-                    <span class="toggle-filter-label-desktop">${esc(UI_COPY.nav.runningOnly)}</span>
-                    <span class="toggle-filter-label-mobile">${esc(wb.runningShort || UI_COPY.nav.runningOnly)}</span>
-                  </label>
-                  ${
-                    state.hiddenSessionIds.size > 0
-                      ? `<button type="button" class="btn btn-ghost restore-hidden-btn desktop-only-restore-btn" data-action="batch-unhide-all">${esc(
-                          (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
-                        )}</button>`
-                      : ""
-                  }
-                  <div class="view-switch" role="group">
-                    <button
-                      type="button"
-                      class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}"
-                      data-action="set-session-view"
-                      data-view="projects"
-                    >${esc(wbCopy().viewByProject || "Projects")}</button>
-                    <button
-                      type="button"
-                      class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}"
-                      data-action="set-session-view"
-                      data-view="recent"
-                    >${esc(wbCopy().viewByRecent || "Recent")}</button>
+                  <div class="mobile-filter-drawer${state.mobileFilterExpanded ? " is-open" : ""}" id="mobile-filter-drawer" role="dialog" aria-label="${esc(wb.filterToggleLabel || "Filters")}">
+                    <div id="filter-combos-region">
+                      ${renderFilterCombosMarkup()}
+                    </div>
+                    <div class="mobile-filter-drawer-actions">
+                      <label class="toggle-filter">
+                        <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
+                        <span>${esc(UI_COPY.nav.runningOnly)}</span>
+                      </label>
+                      <div class="view-switch" role="group">
+                        <button type="button" class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}" data-action="set-session-view" data-view="projects">${esc(wbCopy().viewByProject || "Projects")}</button>
+                        <button type="button" class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}" data-action="set-session-view" data-view="recent">${esc(wbCopy().viewByRecent || "Recent")}</button>
+                      </div>
+                    </div>
                   </div>
                 </div>
                 ${(() => {
@@ -22178,6 +22228,25 @@ document.addEventListener("click", async (e) => {
     }
     mobileHistory.scheduleSync();
   }
+  if (state.sessionPaneMenuOpen && !clickTarget?.closest('[data-combo-root="session-pane-more"]')) {
+    state.sessionPaneMenuOpen = false;
+    patchSessionPaneMenuOnly();
+  }
+  if (
+    state.mobileFilterExpanded &&
+    !clickTarget?.closest('[data-filter-popover-root]') &&
+    !clickTarget?.closest('[data-combo-popover="engine"]') &&
+    !clickTarget?.closest('[data-combo-popover="project"]')
+  ) {
+    state.mobileFilterExpanded = false;
+    const drawer = document.getElementById("mobile-filter-drawer");
+    if (drawer) drawer.classList.remove("is-open");
+    const togBtn = document.querySelector('[data-action="toggle-mobile-filters"]');
+    if (togBtn) {
+      togBtn.classList.remove("is-open");
+      togBtn.setAttribute("aria-expanded", "false");
+    }
+  }
   if (state.detailMoreMenuOpen && !clickTarget?.closest('[data-combo-root="detail-more"]')) {
     state.detailMoreMenuOpen = false;
     patchDetailMoreMenuOnly();
@@ -22232,6 +22301,10 @@ document.addEventListener("click", async (e) => {
 
   if (state.mobileTopMenuOpen && action !== "toggle-topbar-menu" && action !== "probe-link-rtt") {
     state.mobileTopMenuOpen = false;
+  }
+  if (state.sessionPaneMenuOpen && action !== "toggle-session-pane-menu" && action !== "toggle-list-pause") {
+    state.sessionPaneMenuOpen = false;
+    patchSessionPaneMenuOnly();
   }
   if (state.detailMoreMenuOpen && action !== "toggle-detail-more-menu") {
     state.detailMoreMenuOpen = false;
@@ -23066,15 +23139,36 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "toggle-session-pane-menu") {
+    state.sessionPaneMenuOpen = !state.sessionPaneMenuOpen;
+    if (state.sessionPaneMenuOpen && state.mobileFilterExpanded) {
+      state.mobileFilterExpanded = false;
+      const drawer = document.getElementById("mobile-filter-drawer");
+      if (drawer) drawer.classList.remove("is-open");
+    }
+    if (!patchSessionPaneMenuOnly()) render();
+    return;
+  }
+
   if (action === "toggle-mobile-filters") {
     state.mobileFilterExpanded = !state.mobileFilterExpanded;
+    if (state.mobileFilterExpanded && state.sessionPaneMenuOpen) {
+      state.sessionPaneMenuOpen = false;
+      patchSessionPaneMenuOnly();
+    }
     const drawer = document.getElementById("mobile-filter-drawer");
     if (drawer) {
       drawer.classList.toggle("is-open", Boolean(state.mobileFilterExpanded));
+      actionEl.classList.toggle("is-open", Boolean(state.mobileFilterExpanded));
       actionEl.setAttribute("aria-expanded", state.mobileFilterExpanded ? "true" : "false");
       const hasAny =
-        state.engineFilters.length + state.projectFilters.length + (state.batchMode ? 1 : 0) + (state.hiddenSessionIds.size > 0 ? 1 : 0) > 0;
-      actionEl.classList.toggle("is-active", Boolean(state.mobileFilterExpanded || hasAny));
+        state.engineFilters.length > 0 ||
+        state.projectFilters.length > 0 ||
+        Boolean(state.runningOnly) ||
+        Boolean(state.statusFilter) ||
+        state.sessionView !== "projects";
+      actionEl.classList.toggle("is-active", Boolean(hasAny));
+      actionEl.classList.toggle("has-active-filter", Boolean(hasAny));
     } else {
       render();
     }
