@@ -65,6 +65,7 @@ const CORE_SHORTCUT_PATTERNS = Object.freeze({
   cursor: [/^cursor$/i, /^grok\s*build$/i],
   windsurf: [/^windsurf$/i],
   opencode: [/^opencode$/i],
+  gemini: [/^gemini$/i, /^google\s+gemini$/i],
   accio: [/^accio$/i],
   "factory-droid": [/^factory(?:\s+desktop)?$/i],
   grokbot: [/^grok\s*bot$/i],
@@ -89,12 +90,18 @@ const WINDOWS_GUI_CANDIDATES = Object.freeze({
     path.win32.join(localAppData, "Programs", "antigravity", "Antigravity.exe"),
     path.win32.join(progFiles, "Antigravity", "Antigravity.exe"),
   ],
+  gemini: (localAppData, progFiles) => [
+    path.win32.join(localAppData, "Google", "Gemini", "Gemini.exe"),
+    path.win32.join(localAppData, "Programs", "Google", "Gemini", "Gemini.exe"),
+    path.win32.join(progFiles, "Google", "Gemini", "Gemini.exe"),
+  ],
 });
 
 const MAC_GUI_CANDIDATES = Object.freeze({
   cursor: ["/Applications/Grok Build.app", "/Applications/Cursor.app"],
   windsurf: ["/Applications/Windsurf.app"],
   antigravity: ["/Applications/Antigravity.app"],
+  gemini: ["/Applications/Google Gemini.app", "/Applications/Gemini.app"],
 });
 
 const HEADLESS_ONLY_BASENAMES = new Set([

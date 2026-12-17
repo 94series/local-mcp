@@ -7,10 +7,12 @@ import {
   evaluateEngineAvailability,
   inspectGeminiAuth,
 } from "../availability.js";
-import { pushViaCua, stopViaCua } from "../cua-push.js";
+import { launchDesktopAppWindow, pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { isCuaDriverAvailable } from "../../tools/desktop-cua.js";
 import {
   createBinResolver,
+  findBundledAppExecutable,
   guardMacAppQuarantine,
   resolveCwdPath,
 } from "./bin-resolve.js";
@@ -34,7 +36,11 @@ export function parseGeminiLine(line, state) {
 
 export function createGeminiCliAdapter({
   findBin: findBinOverride,
+  findBundled: findBundledOverride,
   spawnCli: spawnCliOverride,
+  launchApp: launchAppOverride,
+  openWindowWaitMs,
+  sleepFn,
   cuaClient,
   checkQuarantine,
   env: envOverride,
@@ -50,7 +56,20 @@ export function createGeminiCliAdapter({
     home: effectiveHome,
   });
   const findBin = () => resolveGeminiBin().path;
+  const findBundled = () =>
+    typeof findBundledOverride === "function"
+      ? findBundledOverride()
+      : typeof findBinOverride === "function"
+      ? ""
+      : findBundledAppExecutable("gemini", { home: effectiveHome, env: effectiveEnv });
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
+  const isCliReady = (bin) => Boolean(bin && inspectGeminiAuth({ home: effectiveHome, env: effectiveEnv })?.loggedIn);
+  const buildLaunchFn = (desktopExe) =>
+    typeof launchAppOverride === "function"
+      ? launchAppOverride
+      : desktopExe && (cuaClient || isCuaDriverAvailable())
+      ? () => launchDesktopAppWindow({ executable: desktopExe, env: effectiveEnv })
+      : undefined;
 
   return {
     name: "gemini",
@@ -61,12 +80,13 @@ export function createGeminiCliAdapter({
     probe() {
       const binRes = resolveGeminiBin();
       const bin = binRes.path;
+      const desktopExe = findBundled();
       const dataDir = path.join(effectiveHome, ".gemini");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const browserWindowDetected = Boolean(windowDetected && win.isBrowser);
       const desktopRunning = Boolean(windowDetected && !win.isBrowser);
-      const desktopInstalled = desktopRunning;
+      const desktopInstalled = Boolean(desktopRunning || desktopExe);
       const geminiAuth = bin ? inspectGeminiAuth({ home: effectiveHome, env: effectiveEnv }) : undefined;
       const cliReady = Boolean(bin && geminiAuth?.loggedIn);
       const transport = cliReady
@@ -86,33 +106,38 @@ export function createGeminiCliAdapter({
         cliReady,
         desktopInstalled,
         desktopRunning,
+        desktopExecutable: desktopExe || "",
         browserWindowDetected,
         supportsPush: available,
         foregroundPush: windowDetected,
         queueSupported: false,
-        bundledBin: Boolean(bin),
+        bundledBin: Boolean(bin || desktopExe),
         windowDetected,
         transport,
         foregroundHint: cliReady
           ? "Background resume via gemini --resume"
           : browserWindowDetected
-          ? "Gemini browser tab open (CUA foreground push only; @google/gemini-cli not installed)"
+          ? "Gemini browser tab open (CUA UI push via agent_dispatch/desktop_act; @google/gemini-cli not installed)"
           : desktopRunning
-          ? "Gemini window ready (CUA UI)"
-          : "Gemini CLI not installed",
-        executable: bin || "",
+          ? "Gemini desktop window ready (CUA UI; send via agent_dispatch/agent_notify or desktop_inspect + desktop_act)"
+          : desktopInstalled
+          ? "Open Google Gemini desktop window for CUA UI delivery (no native CLI/CDP prompt flag)"
+          : "Open Google Gemini desktop/browser for CUA UI delivery or install @google/gemini-cli",
+        executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail:
           transport === "cua_ui"
             ? browserWindowDetected
               ? "Gemini browser tab open (CUA UI; Gemini CLI not installed)"
-              : "Gemini window ready (CUA UI)"
+              : "Gemini desktop window ready (CUA UI)"
             : bin
             ? `Gemini CLI detected (${path.basename(bin)})`
-            : "Gemini CLI not installed",
+            : desktopInstalled
+            ? "Google Gemini desktop installed; open window to enable CUA UI delivery"
+            : "Gemini CLI not installed (open Gemini desktop/browser to use CUA UI)",
       };
       const availability = evaluateEngineAvailability(baseProbe, {
-        onPath: binRes.onPath,
+        onPath: bin ? binRes.onPath : true,
         cliEntry: bin,
         home: effectiveHome,
         env: effectiveEnv,
@@ -122,15 +147,32 @@ export function createGeminiCliAdapter({
     },
     async dispatch({ prompt, cwd, model, mode = "", foreground = false, title = "", taskId, store }) {
       const bin = findBin();
+      const cliReady = isCliReady(bin);
+      const desktopExe = findBundled();
       const normalizedCwd = resolveCwdPath(cwd);
-      if (foreground || !bin) {
+      if (foreground || !cliReady) {
         await winState.refresh();
-        if (winState.get().detected) {
-          const cuaRes = await pushViaCua({ engine: "gemini", message: prompt, title, cwd: normalizedCwd, newSession: true, cuaClient });
+        const launchFn = buildLaunchFn(desktopExe);
+        if (winState.get().detected || launchFn) {
+          const cuaRes = await pushViaCua({
+            engine: "gemini",
+            message: prompt,
+            title,
+            cwd: normalizedCwd,
+            newSession: true,
+            cuaClient,
+            launchApp: launchFn,
+            openWindowWaitMs,
+            sleepFn,
+          });
           return formatCuaDispatchResult(cuaRes);
         }
       }
-      if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
+      if (!bin) {
+        throw new Error(
+          "Gemini desktop window is not open and Gemini CLI is not installed; open Google Gemini desktop for CUA UI delivery (or use desktop_inspect/desktop_act), or install @google/gemini-cli."
+        );
+      }
       await guardMacAppQuarantine({ engine: "gemini", bin, checkQuarantine, allowCuaFallback: false });
       const { model: effectiveModel } = resolveEngineDispatchDefaults("gemini", {
         model,
@@ -166,19 +208,23 @@ export function createGeminiCliAdapter({
     },
     async steer({ targetId = "", message, title = "", cwd } = {}) {
       const bin = findBin();
-      if (!bin || !targetId) {
+      const cliReady = isCliReady(bin);
+      if (!cliReady || !targetId) {
         await winState.refresh();
         if (winState.get().detected) {
-          return await pushViaCua({ engine: "gemini", message, title, cwd, mode: "steer", cuaClient });
+          return await pushViaCua({ engine: "gemini", message, title, cwd, mode: "steer", cuaClient, sleepFn });
         }
       }
       return { supported: false, reason: "gemini_cli_oneshot_no_steer" };
     },
     async pushMessage({ targetId, message, cwd, model, mode = "", deliveryMode = "auto", foreground = false, title = "", taskId, store }) {
       const bin = findBin();
-      if (foreground || !bin || !targetId) {
+      const cliReady = isCliReady(bin);
+      const desktopExe = findBundled();
+      if (foreground || !cliReady || !targetId) {
         await winState.refresh();
-        if (winState.get().detected && (foreground || !bin || !targetId)) {
+        const launchFn = buildLaunchFn(desktopExe);
+        if ((winState.get().detected || launchFn) && (foreground || !cliReady || !targetId)) {
           return await pushViaCua({
             engine: "gemini",
             message,
@@ -186,10 +232,17 @@ export function createGeminiCliAdapter({
             cwd,
             mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
             cuaClient,
+            launchApp: launchFn,
+            openWindowWaitMs,
+            sleepFn,
           });
         }
       }
-      if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
+      if (!bin) {
+        throw new Error(
+          "Gemini desktop window is not open and Gemini CLI is not installed; open Google Gemini desktop for CUA UI delivery (or use desktop_inspect/desktop_act), or install @google/gemini-cli."
+        );
+      }
       const guard = await guardMacAppQuarantine({
         engine: "gemini",
         bin,

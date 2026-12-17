@@ -381,6 +381,15 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
       : platform === "darwin"
       ? ["/Applications/OpenCode.app", "/Applications/OpenCode.app/Contents/Resources/bin/opencode"]
       : [],
+    gemini: platform === "win32"
+      ? [
+          path.join(localAppData, "Google", "Gemini", "Gemini.exe"),
+          path.join(localAppData, "Programs", "Google", "Gemini", "Gemini.exe"),
+          path.join(progFiles, "Google", "Gemini", "Gemini.exe"),
+        ]
+      : platform === "darwin"
+      ? ["/Applications/Google Gemini.app", "/Applications/Gemini.app"]
+      : [],
     accio: platform === "win32"
       ? [path.join(localAppData, "Programs", "Accio", "Accio.exe")]
       : platform === "darwin"

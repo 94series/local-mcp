@@ -924,7 +924,13 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
         : instrLocale === "ja"
         ? `クロスエンジン引継ぎ：メッセージ先頭が '↪ @handoff/<shortId>' の場合、回答前に agent_notify(action="room_read", anchor="@handoff/<shortId>") で履歴スナップショットを取得してください。`
         : `跨软件无感交接：若用户首行带有 '↪ @handoff/<shortId>'，请先调用 agent_notify(action="room_read", anchor="@handoff/<shortId>") 毫秒级读取前序配对上下文快照再继续回答。`;
-    lines.push(`- ${handoffHint}`);
+    const cuaCallbackHint =
+      instrLocale === "en"
+        ? `Bidirectional CUA & MCP reply loop: reach desktop-only apps without CLI/CDP flags (such as Google Gemini Desktop) via CUA (agent_dispatch / agent_notify with engine="gemini" and reply_to="<your_session_id>", or desktop_inspect + desktop_act when GUI is enabled); whenever an inbound message carries '[... | reply_to: <target>]', prefer a Stable LocalMCP connector when multiple are mounted (name containing 'Stable' / '稳定' to avoid re-authorization prompts after daily updates) and directly call agent_notify(to_agent="<target>", message="<your_reply>") (plus task_id if present) back to the caller session.`
+        : instrLocale === "ja"
+        ? `双方向 CUA・MCP 返信ループ：Google Gemini デスクトップ版など CLI/CDP 非対応アプリへは CUA（engine="gemini" と reply_to="<自セッションID>" を指定した agent_dispatch / agent_notify）で送信します。受信メッセージに '[... | reply_to: <target>]' が含まれる場合は、複数接続時は安定版 LocalMCP コネクタ（名前に Stable / 稳定 を含むもの。更新時の再承認ポップアップを回避）を優先して agent_notify(to_agent="<target>", message="<返信内容>") を呼び出し、送信元セッションへ直接返信してください。`
+        : `双向 CUA 与 MCP 直回闭环：向桌面端 Google Gemini 等无 CLI/CDP 接口应用发消息时走 CUA 无障碍通道（调用 agent_dispatch / agent_notify 传 engine="gemini" 与 reply_to="<当前会话ID>"）；若收到带有 '[... | reply_to: <target>]' 的消息，作答时请优先选用稳定版 LocalMCP 连接器（名称含 Stable / stable / 稳定，避免日常更新触发重新点授权；未配置稳定版时再用常规 LocalMCP）直接调用 agent_notify(to_agent="<target>", message="<你的回复>")（若带 Task ID 可一并传 task_id）将回复实时推回发起方会话。`;
+    lines.push(`- ${handoffHint}`, `- ${cuaCallbackHint}`);
   }
 
   if (skills.skills.length > 0) {

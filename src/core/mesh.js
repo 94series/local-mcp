@@ -240,8 +240,8 @@ ${MESH_MANAGED_MARKER}
    - \`activationMode\`（细粒度状态枚举）：
      - \`native_live\`：原生实时服务或活会话 \`*_inbox\` 已在线（如 \`agentapi\`、\`dsh_http\`、\`opencode_http\`、\`zcode_inbox\`、\`claude_inbox\`），优先无焦点直发。
      - \`cli_ready\`：CLI 已安装且凭据/模型就绪（\`cliReady: true\`），默认优先调用 CLI 后台执行/续跑，不因桌面窗口开启而抢焦点。
-     - \`desktop_ui_ready\`：无可用 CLI 但桌面/目标窗口已打开（\`windowDetected: true\`），走 CUA 前台注入。
-     - \`needs_desktop_open\`：仅桌面版已安装（\`desktopInstalled: true\`）且窗口未打开，必须提示用户手动打开对应桌面版。
+     - \`desktop_ui_ready\`：无可用 CLI 但桌面/目标窗口已打开（\`windowDetected: true\`，含桌面端 Google Gemini 等无 CLI/CDP 接口客户端），走 CUA 无障碍通道注入。
+     - \`needs_desktop_open\`：仅桌面版已安装（\`desktopInstalled: true\`）且窗口未打开，需先打开对应桌面版以启用 CUA 通道。
      - \`needs_cli_login\`：CLI 已安装但尚未登录/配置（\`available: false\`），按 \`nextStep\` 完成登录后调用。
      - \`not_installed\`：CLI 与桌面版均未安装。
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：区分 CLI 与桌面程序安装/运行事实。
@@ -314,8 +314,8 @@ ${MESH_MANAGED_MARKER}
    - \`activationMode\`:
      - \`native_live\`: native live RPC or armed \`*_inbox\` online (\`agentapi\`, \`dsh_http\`, \`opencode_http\`, \`zcode_inbox\`, \`claude_inbox\`).
      - \`cli_ready\`: CLI installed with valid credentials/config (\`cliReady: true\`); preferred over CUA so background CLI calls do not steal focus even when a desktop window is open.
-     - \`desktop_ui_ready\`: no ready CLI, but desktop/target window is open (\`windowDetected: true\`) for CUA foreground delivery.
-     - \`needs_desktop_open\`: desktop app installed (\`desktopInstalled: true\`) with no CLI; user must manually open the desktop app first.
+     - \`desktop_ui_ready\`: no ready CLI, but desktop/target window is open (\`windowDetected: true\`, including Google Gemini Desktop without CLI/CDP flags) for CUA UI delivery.
+     - \`needs_desktop_open\`: desktop app installed (\`desktopInstalled: true\`) with no CLI; open the desktop app first to enable CUA UI delivery.
      - \`needs_cli_login\`: CLI installed without login/model config (\`available: false\`); follow \`nextStep\` to sign in.
      - \`not_installed\`: neither CLI nor desktop app is installed.
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`: exact installation and runtime facts per channel.
@@ -386,8 +386,8 @@ ${MESH_MANAGED_MARKER}
    - \`activationMode\`：
      - \`native_live\`：ネイティブライブ RPC または監視中 \`*_inbox\` が稼働中（\`agentapi\` / \`dsh_http\` / \`opencode_http\` / \`zcode_inbox\` / \`claude_inbox\`）。
      - \`cli_ready\`：CLI 導入済みかつ認証・設定完了（\`cliReady: true\`）。ウィンドウが開いていてもフォーカスを奪わない CLI 呼び出しを優先します。
-     - \`desktop_ui_ready\`：CLI 不可でウィンドウが開いており（\`windowDetected: true\`）、CUA フォアグラウンド送信に対応。
-     - \`needs_desktop_open\`：デスクトップ版のみ導入済み（\`desktopInstalled: true\`）で未起動。先に手動でデスクトップ版を開く必要があります。
+     - \`desktop_ui_ready\`：CLI 不可でウィンドウが開いており（\`windowDetected: true\`、Google Gemini デスクトップ版など CLI/CDP 非対応アプリを含む）、CUA フォアグラウンド送信に対応。
+     - \`needs_desktop_open\`：デスクトップ版のみ導入済み（\`desktopInstalled: true\`）で未起動。先にデスクトップ版を開いて CUA 送信を有効化する必要があります。
      - \`needs_cli_login\`：CLI 導入済み・未ログイン/未設定（\`available: false\`）。\`nextStep\` に従ってログインしてください。
      - \`not_installed\`：CLI・デスクトップ版ともに未導入。
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：チャネル別の導入・稼働状態。

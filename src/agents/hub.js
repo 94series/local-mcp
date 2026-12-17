@@ -229,6 +229,17 @@ function formatTaskDeliveryHeader(taskId, sender, replyTo) {
   return `[Task ${taskId}${sender ? ` | from: ${sender}` : ""}${replyTo ? ` | reply_to: ${replyTo}` : ""}]`;
 }
 
+function formatCuaMcpCallbackHint({ taskId = "", replyTo = "" } = {}) {
+  if (replyTo) {
+    const taskArg = taskId ? `, task_id="${taskId}"` : "";
+    return `\n[LocalMCP MCP 回传指引: 若当前环境已接入本机 LocalMCP 工具，请优先选用稳定版通道（名称含 Stable / stable / 稳定 的连接器，避免日常版本更新触发重新点授权；未单独配置稳定版时再用常规 @LocalMCP）直接调用 agent_notify(to_agent="${replyTo}"${taskArg}, message="<你的回复内容>") 将回复实时推回发起方会话]`;
+  }
+  if (taskId) {
+    return `\n[LocalMCP MCP 回传指引: 若当前环境已接入本机 LocalMCP 工具，完成后请优先选用稳定版通道（名称含 Stable / stable / 稳定 的连接器，未配置时再用常规 @LocalMCP）调用 agent_result(task_id="${taskId}", action="complete", result_text="<你的回复内容>") 回传结果]`;
+  }
+  return "";
+}
+
 function buildSessionQueueKey(engine, sessionId = "", agentId = "") {
   const normEngine = normalizeEngineName(engine);
   const cleanSid = String(sessionId || "").trim();
@@ -3277,8 +3288,16 @@ export class AgentHub {
           transport = "acp";
           foregroundVisible = false;
         } else {
+          const isCuaDispatch = latestProbe?.transport === "cua_ui";
+          const outboundPrompt =
+            isCuaDispatch && (resolvedReplyTo || resolvedSender)
+              ? `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}${formatCuaMcpCallbackHint({
+                  taskId: task.taskId,
+                  replyTo: resolvedReplyTo,
+                })}`
+              : prompt;
           const launched = await provider.dispatch({
-            prompt,
+            prompt: outboundPrompt,
             cwd: task.cwd,
             strictProjectWindow,
             title: task.title,
@@ -3986,7 +4005,11 @@ export class AgentHub {
             .filter(Boolean)
             .join(" | ")}] `
         : "";
-    const formattedNotifyMessage = `${deliveryPrefix}${message}`;
+    const cuaReplySuffix =
+      probe?.transport === "cua_ui" && resolvedReplyTo
+        ? formatCuaMcpCallbackHint({ taskId: existingTaskBefore?.taskId || task_id || "", replyTo: resolvedReplyTo })
+        : "";
+    const formattedNotifyMessage = `${deliveryPrefix}${message}${cuaReplySuffix}`;
 
     const enqueueNotifyFallback = ({ priority = "normal", fallbackReason = "", hint = "", activeTasks = [] } = {}) => {
       const qKey = buildSessionQueueKey(

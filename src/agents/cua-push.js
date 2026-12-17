@@ -2,11 +2,16 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getCuaClient, isCuaDriverAvailable } from "../tools/desktop-cua.js";
+import {
+  getCuaClient,
+  isCuaDriverAvailable,
+  pickTopmostUserWindow,
+  shouldAutoRestoreCuaFocus,
+} from "../tools/desktop-cua.js";
 
 const PLATFORM = os.platform();
 const WINDOW_CACHE_TTL_MS = 4000;
-const INPUT_ELEMENT_QUERY = "chat|prompt|message|ask|input|reply|composer|edit|textarea|document|stop|cancel|abort|steer|queue|send|submit|发送|提问|输入|对话|追问|停止|中止|取消|引导|插队";
+const INPUT_ELEMENT_QUERY = "chat|prompt|message|ask|input|reply|composer|edit|textarea|document|stop|cancel|abort|steer|queue|send|submit|问问|提示|发送|提问|输入|对话|追问|停止|中止|取消|引导|插队";
 const DEFAULT_STOP_HOTKEYS = [["escape"]];
 
 export const DESKTOP_WINDOW_SPECS = Object.freeze({
@@ -75,7 +80,7 @@ export const DESKTOP_WINDOW_SPECS = Object.freeze({
     newChatHotkeys: [],
   },
   gemini: {
-    appPatterns: [/^gemini$/i],
+    appPatterns: [/^gemini(?:\.exe|\.app)?$/i, /^google\s*gemini(?:\.exe|\.app)?$/i],
     titlePatterns: [/^google gemini(?:\s*[-—|]|$)/i, /^gemini\s*[-—|]/i, /gemini\.google\.com/i],
     allowBrowserTitleMatch: true,
     projectWindowed: false,
@@ -203,8 +208,8 @@ export const DESKTOP_WINDOW_SPECS = Object.freeze({
   },
 });
 
-const BROWSER_APP_RE = /^(?:google\s*chrome|chrome|msedge|microsoft\s*edge|edge|firefox|safari|arc|brave|opera|vivaldi)$/i;
-const IDE_OR_TERMINAL_APP_RE = /^(?:code|visual studio code|cursor|grok\s*build|windsurf|antigravity|zcode|windowsterminal|windows terminal|powershell|pwsh|cmd|terminal|iterm2?|warp|wezterm|alacritty)$/i;
+const BROWSER_APP_RE = /^(?:google\s*chrome|chrome|msedge|microsoft\s*edge|edge|firefox|safari|arc|brave|opera|vivaldi)(?:\.exe|\.app)?$/i;
+const IDE_OR_TERMINAL_APP_RE = /^(?:code|visual studio code|cursor|grok\s*build|windsurf|antigravity|zcode|windowsterminal|windows terminal|powershell|pwsh|cmd|terminal|iterm2?|warp|wezterm|alacritty)(?:\.exe|\.app)?$/i;
 
 export function isBrowserAppWindow(win) {
   const appName = String(win?.app_name || win?.app || "").trim();
@@ -232,13 +237,19 @@ function extractPayloadFromCuaResult(raw) {
 }
 
 function isBackgroundUnavailableError(rawOrErr) {
+  const code = String(
+    rawOrErr?.structuredContent?.code || rawOrErr?.structuredContent?.error_code || rawOrErr?.code || ""
+  );
+  if (/background_unavailable/i.test(code)) return true;
   const msg =
     rawOrErr instanceof Error
       ? rawOrErr.message
       : Array.isArray(rawOrErr?.content)
       ? rawOrErr.content.map((c) => c?.text || "").join(" ")
       : JSON.stringify(rawOrErr || "");
-  return /background_unavailable|cannot deliver in background|postmessage.*drop|requires foreground/i.test(msg);
+  return /background_unavailable|background delivery is not available|cannot deliver in background|postmessage.*drop|requires foreground|retry this action with delivery_mode\s*:\s*["']?foreground/i.test(
+    msg
+  );
 }
 
 function parseWindowRecords(raw) {
@@ -344,6 +355,43 @@ export function launchProjectIdeWindow({ executable = "", cwd = "" } = {}) {
   }
 }
 
+export function launchDesktopAppWindow({ executable = "", env = process.env } = {}) {
+  const exe = String(executable || "").trim();
+  if (!exe) return false;
+  const cleanEnv = { ...(env || {}) };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  delete cleanEnv.ELECTRON_NO_ASAR;
+  delete cleanEnv.ELECTRON_ENABLE_LOGGING;
+  delete cleanEnv.ELECTRON_NO_ATTACH_CONSOLE;
+  delete cleanEnv.LOCAL_MCP_BUNDLED_APP_DIR;
+  delete cleanEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+  delete cleanEnv.NODE_OPTIONS;
+  try {
+    if (PLATFORM === "darwin" && /\.app$/i.test(exe)) {
+      const child = spawn("open", ["-a", exe], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: cleanEnv,
+      });
+      child.unref?.();
+      return Boolean(child?.pid || true);
+    }
+    const useShell = PLATFORM === "win32" && /\.(?:cmd|bat)$/i.test(exe);
+    const child = spawn(exe, [], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: cleanEnv,
+      ...(useShell ? { shell: true } : {}),
+    });
+    child.unref?.();
+    return Boolean(child?.pid || true);
+  } catch {
+    return false;
+  }
+}
+
 export function openDesktopDeepLink({ executable = "", deeplink = "" } = {}) {
   const link = String(deeplink || "").trim();
   if (!link || !/^[a-z][a-z0-9+.-]*:\/\//i.test(link)) return false;
@@ -411,11 +459,12 @@ export function matchDesktopWindow(engine, windows = [], { cwd = "", strictProje
   if (!spec || !Array.isArray(windows) || windows.length === 0) return null;
   const matches = windows.filter((w) => {
     const appName = String(w?.app_name || w?.app || "").trim();
+    const appBase = appName.replace(/\.(?:exe|app)$/i, "");
     const title = String(w?.title || "").trim();
     const bounds = w?.bounds || {};
     const area = (Number(bounds.width) || 0) * (Number(bounds.height) || 0);
     if (bounds.width !== undefined && area > 0 && area < 40_000) return false;
-    const appMatch = spec.appPatterns.some((re) => re.test(appName));
+    const appMatch = spec.appPatterns.some((re) => re.test(appName) || (appBase !== appName && re.test(appBase)));
     if (appMatch) return true;
     if (IDE_OR_TERMINAL_APP_RE.test(appName)) return false;
     if (BROWSER_APP_RE.test(appName) && !spec.allowBrowserTitleMatch) return false;
@@ -462,41 +511,63 @@ export function matchDesktopWindow(engine, windows = [], { cwd = "", strictProje
   return matches[0];
 }
 
-function scoreInputElement(el, windowHeight = 800) {
+export function scoreInputElement(el, windowBoundsOrHeight = 800) {
+  const windowBounds =
+    windowBoundsOrHeight && typeof windowBoundsOrHeight === "object"
+      ? windowBoundsOrHeight
+      : { height: Number(windowBoundsOrHeight) || 800 };
+  const windowHeight = Number(windowBounds.height ?? windowBounds.h) || 800;
+  const windowTop = Number(windowBounds.y) || 0;
   const role = String(el?.role || el?.control_type || "").toLowerCase();
   const label = String(el?.name || el?.title || el?.label || el?.placeholder || el?.automation_id || "").trim();
-  const actions = Array.isArray(el?.actions) ? el.actions.map((a) => String(a).toLowerCase()) : [];
+  const value = String(el?.value || "").trim();
+  const actions = Array.isArray(el?.actions)
+    ? el.actions.map((a) => String(a).toLowerCase().replace(/_/g, ""))
+    : [];
   const frame = el?.frame || {};
-  const width = Number(frame.width) || 0;
-  const height = Number(frame.height) || 0;
+  const width = Number(frame.width ?? frame.w) || 0;
+  const height = Number(frame.height ?? frame.h) || 0;
 
+  if (/^(?:hyperlink|link|axlink|button|axbutton|slider|axslider|checkbox|radiobutton|menuitem|tabitem)$/.test(role)) {
+    return -1;
+  }
   const isEditableRole =
     /edit|document|textarea|textbox|combobox|axtextarea|axtextfield/.test(role) ||
     actions.includes("setvalue");
   if (!isEditableRole) return -1;
   if ((width > 0 && width < 48) || (height > 0 && height < 14)) return -1;
-  if (/search|filter|find|address|url|branch|commit|搜索|查找|筛选|过滤/i.test(label) && !/chat|ask|prompt|对话|提问/i.test(label)) {
+  if (
+    role === "document" &&
+    ((windowHeight > 0 && height > windowHeight * 0.6) ||
+      /^(?:https?|app|file):\/\//i.test(value) ||
+      /^(?:https?|app|file):\/\//i.test(label))
+  ) {
+    return -1;
+  }
+  if (/search|filter|find|address|url|branch|commit|搜索|查找|筛选|过滤/i.test(label) && !/chat|ask|prompt|问问|提示|对话|提问/i.test(label)) {
     return 1;
   }
 
   let score = 20;
-  if (/ask|chat|prompt|message|reply|follow.?up|composer|type|send|instruction|anything|对话|提问|追问|发送|输入|消息|指令/i.test(label)) {
+  if (/ask|chat|prompt|message|reply|follow.?up|composer|type|send|instruction|anything|问问|提示|对话|提问|追问|发送|输入|消息|指令/i.test(label)) {
     score += 60;
   }
-  if (/textarea|document|edit/.test(role)) score += 10;
-  if (windowHeight > 0 && Number(frame.y) > windowHeight * 0.45) {
+  if (/textarea|edit|textbox/.test(role)) score += 15;
+  else if (/document/.test(role)) score += 10;
+  const rawY = Number(frame.y);
+  const relY = Number.isFinite(rawY) ? (windowTop > 0 && rawY >= windowTop ? rawY - windowTop : rawY) : NaN;
+  if (windowHeight > 0 && Number.isFinite(relY) && relY > windowHeight * 0.45) {
     score += 20;
   }
   if (width >= 200) score += 10;
   return score;
 }
 
-function pickBestInputElement(elements = [], windowBounds = {}) {
-  const h = Number(windowBounds?.height) || 800;
+export function pickBestInputElement(elements = [], windowBounds = {}) {
   let best = null;
   let bestScore = -1;
   for (const el of elements) {
-    const score = scoreInputElement(el, h);
+    const score = scoreInputElement(el, windowBounds);
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -505,14 +576,14 @@ function pickBestInputElement(elements = [], windowBounds = {}) {
   return bestScore > 0 ? best : null;
 }
 
-function pickStopButtonElement(elements = []) {
+export function pickStopButtonElement(elements = []) {
   return (
     elements.find((el) => {
       const role = String(el?.role || el?.control_type || "").toLowerCase();
       const label = String(el?.name || el?.title || el?.label || el?.automation_id || "").trim();
       return (
         /button|axbutton/.test(role) &&
-        /^(?:stop(?:\s+generating|\s+responding|\s+agent)?|cancel(?:\s+generation|\s+turn)?|abort|interrupt|停止(?:生成|回复|运行)?|中止|取消生成)$/i.test(
+        /^(?:stop(?:\s+generating|\s+responding|\s+response|\s+agent)?|cancel(?:\s+generation|\s+turn)?|abort|interrupt|停止(?:生成|回复|回答|响应|运行)?|中止|取消生成)$/i.test(
           label
         )
       );
@@ -520,7 +591,7 @@ function pickStopButtonElement(elements = []) {
   );
 }
 
-function pickSendButtonElement(elements = [], { preferSteer = false } = {}) {
+export function pickSendButtonElement(elements = [], { preferSteer = false } = {}) {
   if (preferSteer) {
     const steerBtn = elements.find((el) => {
       const role = String(el?.role || el?.control_type || "").toLowerCase();
@@ -533,7 +604,7 @@ function pickSendButtonElement(elements = [], { preferSteer = false } = {}) {
     elements.find((el) => {
       const role = String(el?.role || el?.control_type || "").toLowerCase();
       const label = String(el?.name || el?.title || el?.label || "").trim();
-      return /button|axbutton/.test(role) && /^(send|submit|发送|提交)$/i.test(label);
+      return /button|axbutton/.test(role) && /^(?:send(?:\s+message|\s+prompt)?|submit|发送(?:消息)?|提交)$/i.test(label);
     }) || null
   );
 }
@@ -660,7 +731,11 @@ export async function pushViaCua({
   cuaClient,
   launchApp,
   openWindowWaitMs = 5000,
+  restoreFocus,
+  sleepFn,
 } = {}) {
+  const wait = typeof sleepFn === "function" ? sleepFn : (ms) => new Promise((r) => setTimeout(r, ms));
+  const autoRestoreFocus = shouldAutoRestoreCuaFocus(restoreFocus);
   const cleanEngine = String(engine || "").toLowerCase();
   const cleanMode = String(mode || "send").trim().toLowerCase();
   const payloadText = String(message || "").trim();
@@ -674,14 +749,16 @@ export async function pushViaCua({
   const enforceProject =
     strictProjectWindow !== undefined ? Boolean(strictProjectWindow && spec?.projectWindowed) : Boolean(cwd && spec?.projectWindowed);
   let windows = await listAllDesktopWindows({ cuaClient: client, force: true });
+  const priorTopWin = pickTopmostUserWindow(windows);
   let win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
 
-  if (!win && cwd && enforceProject && typeof launchApp === "function") {
+  const canAutoLaunch = typeof launchApp === "function" && (spec?.projectWindowed ? Boolean(cwd && enforceProject) : true);
+  if (!win && canAutoLaunch) {
     const launched = await launchApp(cwd);
     if (launched) {
       const deadline = Date.now() + Math.max(300, Number(openWindowWaitMs) || 5000);
       while (Date.now() < deadline && !win) {
-        await new Promise((r) => setTimeout(r, 300));
+        await wait(300);
         windows = await listAllDesktopWindows({ cuaClient: client, force: true });
         win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
       }
@@ -703,7 +780,7 @@ export async function pushViaCua({
       window_id: win.window_id,
       keys: openKeys,
     }).catch(() => {});
-    await new Promise((r) => setTimeout(r, 250));
+    await wait(250);
   }
 
   let state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
@@ -730,72 +807,175 @@ export async function pushViaCua({
     inputEl = pickBestInputElement(state.elements, win.bounds);
   }
 
+  // Chromium/Electron apps (e.g. Google Gemini Desktop) lazily initialize their UIA AXTree
+  // asynchronously on the first WM_GETOBJECT query (initially returning only 3 titlebar buttons).
+  if (!inputEl && state.elements.length > 0 && state.elements.length <= 5) {
+    await wait(320);
+    state = await readWindowElements(client, win, "");
+    inputEl = pickBestInputElement(state.elements, win.bounds);
+  }
+
   if (!inputEl && spec?.chatHotkeys?.length) {
     await callWithBackgroundFallback(client, "hotkey", {
       pid: win.pid,
       window_id: win.window_id,
       keys: spec.chatHotkeys[0],
     });
-    await new Promise((r) => setTimeout(r, 250));
+    await wait(250);
     state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
     inputEl = pickBestInputElement(state.elements, win.bounds);
   }
 
-  const useAsciiTyping = /^[\x20-\x7e]+$/.test(payloadText) && !payloadText.includes("\n");
-  const targetRef = inputEl?.element_token
-    ? {
-        element_token: inputEl.element_token,
-        ...(state.revision !== undefined ? { ui_tree_revision: state.revision } : {}),
+  const inputActions = Array.isArray(inputEl?.actions)
+    ? inputEl.actions.map((a) => String(a).toLowerCase().replace(/_/g, ""))
+    : [];
+  const supportsUiaSetValue = Boolean(inputEl?.element_token && inputActions.includes("setvalue"));
+  let setValueAccepted = false;
+  let sendBtn = null;
+
+  if (supportsUiaSetValue) {
+    // UIA ValuePattern write avoids clipboard & Ctrl+V; note Chromium internally calls SetFocus on its HWND,
+    // so immediately snap focus back to the user's prior top window before waiting for DOM/send button updates.
+    const svRaw = await client
+      .callTool(
+        "set_value",
+        {
+          element_token: inputEl.element_token,
+          value: payloadText,
+          delivery_mode: "background",
+        },
+        10_000
+      )
+      .catch(() => ({ isError: true }));
+    if (
+      !svRaw?.isError &&
+      autoRestoreFocus &&
+      priorTopWin &&
+      Number(priorTopWin.window_id) !== Number(win.window_id)
+    ) {
+      await client
+        .callTool(
+          "bring_to_front",
+          {
+            pid: Number(priorTopWin.pid),
+            window_id: Number(priorTopWin.window_id),
+          },
+          4000
+        )
+        .catch(() => {});
+    }
+    if (!svRaw?.isError) {
+      await wait(280);
+      const afterSetState = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+      if (afterSetState.elements.length > 0) {
+        sendBtn = pickSendButtonElement(afterSetState.elements, { preferSteer: cleanMode === "steer" });
+        const afterInput = pickBestInputElement(afterSetState.elements, win.bounds);
+        const probeSnippet = payloadText.slice(0, Math.min(16, payloadText.length)).trim();
+        const valueEchoed =
+          Boolean(probeSnippet) &&
+          (String(afterInput?.value || "").includes(probeSnippet) ||
+            afterSetState.elements.some((e) => String(e?.label || "").includes(probeSnippet)));
+        if (sendBtn?.element_token || valueEchoed) {
+          setValueAccepted = true;
+          state = afterSetState;
+          inputEl = afterInput || inputEl;
+        }
       }
-    : {
-        pid: win.pid,
-        window_id: win.window_id,
-        x: Math.max(40, Math.round((Number(win.bounds?.width) || 960) * 0.65)),
-        y: Math.max(40, Math.round((Number(win.bounds?.height) || 720) - 68)),
-      };
-
-  await callWithBackgroundFallback(client, "click", targetRef);
-
-  if (useAsciiTyping) {
-    await callWithBackgroundFallback(client, "type_text", {
-      pid: win.pid,
-      window_id: win.window_id,
-      text: payloadText,
-      literal: true,
-    });
-  } else {
-    let previousClipboard = "";
-    try {
-      const prevRaw = await client.callTool("clipboard_read", { include_text: true }, 3000);
-      const prevSc = extractPayloadFromCuaResult(prevRaw);
-      if (typeof prevSc?.text === "string") previousClipboard = prevSc.text;
-    } catch {}
-
-    await client.callTool("clipboard_write", { text: payloadText }, 4000);
-    await callWithBackgroundFallback(client, "hotkey", {
-      pid: win.pid,
-      window_id: win.window_id,
-      keys: [PLATFORM === "darwin" ? "cmd" : "ctrl", "v"],
-    });
-
-    if (previousClipboard) {
-      setTimeout(() => {
-        client.callTool("clipboard_write", { text: previousClipboard }, 3000).catch(() => {});
-      }, 200).unref?.();
     }
   }
 
-  const sendBtn = pickSendButtonElement(state.elements, { preferSteer: cleanMode === "steer" });
+  if (!setValueAccepted) {
+    const useAsciiTyping = /^[\x20-\x7e]+$/.test(payloadText) && !payloadText.includes("\n");
+    const targetRef = inputEl?.element_token
+      ? {
+          element_token: inputEl.element_token,
+          ...(state.revision !== undefined ? { ui_tree_revision: state.revision } : {}),
+        }
+      : {
+          pid: win.pid,
+          window_id: win.window_id,
+          x: Math.max(40, Math.round((Number(win.bounds?.width) || 960) * 0.65)),
+          y: Math.max(40, Math.round((Number(win.bounds?.height) || 720) - 68)),
+        };
+
+    await callWithBackgroundFallback(client, "click", targetRef);
+
+    if (useAsciiTyping) {
+      await callWithBackgroundFallback(client, "type_text", {
+        pid: win.pid,
+        window_id: win.window_id,
+        text: payloadText,
+        literal: true,
+      });
+    } else {
+      let previousClipboard = "";
+      try {
+        const prevRaw = await client.callTool("clipboard_read", { include_text: true }, 3000);
+        const prevSc = extractPayloadFromCuaResult(prevRaw);
+        if (typeof prevSc?.text === "string") previousClipboard = prevSc.text;
+      } catch {}
+
+      await client.callTool("clipboard_write", { text: payloadText }, 4000);
+      await callWithBackgroundFallback(client, "hotkey", {
+        pid: win.pid,
+        window_id: win.window_id,
+        keys: [PLATFORM === "darwin" ? "cmd" : "ctrl", "v"],
+      });
+
+      if (previousClipboard) {
+        setTimeout(() => {
+          client.callTool("clipboard_write", { text: previousClipboard }, 3000).catch(() => {});
+        }, 200).unref?.();
+      }
+    }
+
+    sendBtn = pickSendButtonElement(state.elements, { preferSteer: cleanMode === "steer" });
+    if (!sendBtn && inputEl?.element_token) {
+      // Web chat UIs (e.g. Google Gemini Desktop) render the Send button only after the input becomes non-empty.
+      await wait(160);
+      const afterInputState = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+      if (afterInputState.elements.length > 0) {
+        sendBtn = pickSendButtonElement(afterInputState.elements, { preferSteer: cleanMode === "steer" });
+      }
+    }
+  }
+
+  let escalatedForegroundSubmit = false;
   if (sendBtn?.element_token) {
+    let clickedSend = true;
     await callWithBackgroundFallback(client, "click", {
       element_token: sendBtn.element_token,
     }).catch(async () => {
+      clickedSend = false;
       await callWithBackgroundFallback(client, "press_key", {
         pid: win.pid,
         window_id: win.window_id,
         key: "return",
       });
     });
+    // Web chat UIs may occasionally ignore background click; give the renderer ~450ms to transition
+    // Send -> Stop before ever escalating to a focus-swapping foreground Return key.
+    if (clickedSend && inputEl?.in_web_content === true) {
+      await wait(450);
+      const verifyState = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+      const stillHasSend = Boolean(pickSendButtonElement(verifyState.elements, { preferSteer: cleanMode === "steer" }));
+      const nowBusy = Boolean(pickStopButtonElement(verifyState.elements));
+      if (stillHasSend && !nowBusy) {
+        escalatedForegroundSubmit = true;
+        await client
+          .callTool(
+            "press_key",
+            {
+              pid: win.pid,
+              window_id: win.window_id,
+              key: "return",
+              delivery_mode: "foreground",
+            },
+            10_000
+          )
+          .catch(() => {});
+      }
+    }
   } else {
     await callWithBackgroundFallback(client, "press_key", {
       pid: win.pid,
@@ -806,15 +986,16 @@ export async function pushViaCua({
 
   const label = win.app_name || cleanEngine;
   const winTitle = win.title ? ` (${win.title})` : "";
+  const pureBackground = Boolean(setValueAccepted && !escalatedForegroundSubmit);
   return {
     delivered: true,
     transport: "cua_ui",
-    foregroundVisible: true,
+    foregroundVisible: !pureBackground,
     pid: win.pid,
     windowId: win.window_id,
     ...(wasBusy ? { wasBusy: true } : {}),
     ...(cleanMode === "steer" ? { steered: true, steerStrategy: "cua_live_inject" } : {}),
     ...(interruptedBeforeSend ? { interrupted: true } : {}),
-    output: `Injected${title ? ` [${title}]` : ""} into ${label} foreground window${winTitle}`,
+    output: `Injected${title ? ` [${title}]` : ""} into ${label} ${pureBackground ? "background" : "foreground"} window${winTitle}`,
   };
 }

@@ -308,7 +308,7 @@ export function formatCuaDispatchResult(cuaRes) {
     statusMessage: cuaRes.output,
     remoteStopSupported: false,
     transport: "cua_ui",
-    foregroundVisible: true,
+    foregroundVisible: cuaRes?.foregroundVisible !== undefined ? Boolean(cuaRes.foregroundVisible) : true,
     initialOutput: cuaRes.output,
   };
 }

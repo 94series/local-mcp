@@ -1434,5 +1434,81 @@ test("desktop_cua: idle timeout, describe alias, Qt/large window compat, focusFi
     ["bring_to_front", "press_key", "press_key", "press_key", "get_window_state"]
   );
   assert.equal(paced.structuredContent.observation.ok, true);
+
+  // 6. Gemini.exe desktop window triggers _localmcpCompat CUA guidance and cold-start Chromium AXTree auto-wake
+  let geminiStateReads = 0;
+  const geminiWaits = [];
+  const geminiMockClient = {
+    async callTool(name, args) {
+      if (name === "list_windows") {
+        const payload = {
+          windows: [
+            {
+              window_id: 14878376,
+              pid: 10340,
+              app_name: "Gemini.exe",
+              title: "Gemini",
+              bounds: { x: 480, y: 229, width: 1504, height: 921 },
+            },
+          ],
+        };
+        return { structuredContent: payload, content: [{ type: "text", text: JSON.stringify(payload) }] };
+      }
+      if (name === "get_window_state") {
+        geminiStateReads += 1;
+        if (geminiStateReads === 1) {
+          const shellOnly = {
+            app_name: "Gemini.exe",
+            pid: args.pid,
+            window_id: args.window_id,
+            total_element_count: 3,
+            elements: [
+              { element_token: "s1:0", role: "Button", label: "最小化", actions: ["invoke"] },
+              { element_token: "s1:1", role: "Button", label: "最大化", actions: ["invoke"] },
+              { element_token: "s1:2", role: "Button", label: "关闭", actions: ["invoke"] },
+            ],
+          };
+          return { structuredContent: shellOnly, content: [{ type: "text", text: JSON.stringify(shellOnly) }] };
+        }
+        const awakened = {
+          app_name: "Gemini.exe",
+          pid: args.pid,
+          window_id: args.window_id,
+          total_element_count: 306,
+          elements: [
+            { element_token: "s2:3", role: "Document", label: "Google Gemini", value: "https://gemini.google.com/app", in_web_content: true },
+            { element_token: "s2:298", role: "Edit", label: "问问 Gemini", actions: ["set_value", "text"], in_web_content: true },
+            { element_token: "s2:301", role: "Button", label: "发送消息", actions: ["invoke"], in_web_content: true },
+          ],
+        };
+        return { structuredContent: awakened, content: [{ type: "text", text: JSON.stringify(awakened) }] };
+      }
+      return { structuredContent: { ok: true }, content: [{ type: "text", text: "{\"ok\":true}" }] };
+    },
+  };
+  const geminiTools = createDesktopCuaTools({
+    config: { state: { allowGui: true, allowScreenshot: true, platform: "win32" } },
+    auth: { requireCapability() {} },
+    getClient: () => geminiMockClient,
+    sleepFn: async (ms) => {
+      geminiWaits.push(ms);
+    },
+  });
+  const geminiInspect = geminiTools.find((item) => item.name === "desktop_inspect");
+  const gemList = await geminiInspect.handler({ action: "list_windows", arguments: {} }, { authContext: {} });
+  assert.equal(gemList.structuredContent._localmcpCompat.geminiDesktopDetected, true);
+  assert.match(gemList.structuredContent._localmcpCompat.geminiCuaHint, /CUA/);
+
+  const gemState = await geminiInspect.handler(
+    { action: "window_state", arguments: { pid: 10340, window_id: 14878376 } },
+    { authContext: {} }
+  );
+  assert.equal(geminiStateReads, 2);
+  assert.deepEqual(geminiWaits, [320]);
+  assert.equal(gemState.structuredContent.total_element_count, 306);
+  assert.equal(gemState.structuredContent._localmcpCompat.chromiumAxAwakened, true);
+  assert.equal(gemState.structuredContent._localmcpCompat.geminiDesktop, true);
+  assert.match(gemState.structuredContent._localmcpCompat.geminiCuaHint, /问问 Gemini/);
+
   disposeCuaClient();
 });

@@ -131,7 +131,8 @@ const OFFICIAL_INSTALL_HINTS = Object.freeze({
     "请先安装 Claude Code CLI：npm install -g @anthropic-ai/claude-code（参考官方文档 https://docs.anthropic.com/en/docs/claude-code ）。",
   codex:
     "请先安装 Codex CLI：npm install -g @openai/codex（或安装 Codex 桌面端 https://openai.com/codex ）。",
-  gemini: "请先安装 Gemini CLI：npm install -g @google/gemini-cli。",
+  gemini:
+    "请先打开 Google Gemini 桌面端（或浏览器 gemini.google.com 窗口）以通过 CUA 无障碍操控（agent_dispatch / agent_notify 或 desktop_inspect + desktop_act），或安装 Gemini CLI：npm install -g @google/gemini-cli。",
   opencode: "请先安装 OpenCode：npm install -g opencode-ai（参考 https://opencode.ai ）。",
   zcode:
     '请先安装 ZCode 桌面端（https://zcode.bigmodel.cn ）；安装后内置 CLI 入口通常位于 C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs 或 ~/.zcode/cli-shim/entry.cjs。',
@@ -1821,13 +1822,23 @@ export function evaluateEngineAvailability(
       const loginCmd = onPath ? "gemini" : `"${bin}"`;
       return {
         issue: ISSUE_CODES.NOT_LOGGED_IN,
-        nextStep: `Gemini CLI 尚未登录，请先交互运行 ${loginCmd} 完成登录，或配置环境变量 GEMINI_API_KEY。`,
+        nextStep: `Gemini CLI 尚未登录，请先交互运行 ${loginCmd} 完成登录（或配置环境变量 GEMINI_API_KEY），也可直接打开 Google Gemini 桌面端改走 CUA 无障碍通道调度。`,
       };
     }
     if (onPath === false) {
       return buildNotOnPathHint(probe.engine, bin, probe.hostLabel || "");
     }
     return { issue: null, nextStep: "" };
+  }
+
+  if (engine === "gemini" && probe?.desktopInstalled && !probe?.available && !probe?.cliInstalled) {
+    return {
+      issue: ISSUE_CODES.NOT_RUNNING,
+      nextStep: buildDesktopOpenHint(
+        "gemini",
+        "桌面端无 CLI/CDP 发消息接口，打开窗口后自动走 CUA 无障碍通道收发消息"
+      ),
+    };
   }
 
   if (engine === "pi" && bin && /^pi_/i.test(String(probe?.transport || ""))) {

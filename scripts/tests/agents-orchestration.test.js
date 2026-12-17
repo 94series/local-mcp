@@ -3394,6 +3394,177 @@ test("Channel semantics alignment: no phantom dataDir installs, L1 > L2 > L3 rou
   assert.equal(gemBrowserProbe.activationMode, "desktop_ui_ready");
   assert.match(gemBrowserProbe.detail, /browser/i);
 
+  // 4b. Native Windows Gemini.exe desktop client: closed -> needs_desktop_open with CUA guidance; open -> cua_ui push with lazy AXTree wake
+  const gemDesktopClosed = createGeminiCliAdapter({
+    findBin: () => "",
+    findBundled: () => "C:\\Users\\test\\AppData\\Local\\Google\\Gemini\\Gemini.exe",
+    homeDir: dir,
+    env: cleanEnv,
+    cuaClient: ideAndDocsCua,
+  });
+  await gemDesktopClosed.refreshProbe({ force: true });
+  const gemClosedProbe = gemDesktopClosed.probe();
+  assert.equal(gemClosedProbe.installed, true);
+  assert.equal(gemClosedProbe.desktopInstalled, true);
+  assert.equal(gemClosedProbe.desktopRunning, false);
+  assert.equal(gemClosedProbe.available, false);
+  assert.equal(gemClosedProbe.issue, "not_running");
+  assert.equal(gemClosedProbe.activationMode, "needs_desktop_open");
+  assert.equal(gemClosedProbe.canLaunch, true);
+  assert.match(gemClosedProbe.nextStep, /CUA/);
+
+  const gemDesktopCalls = [];
+  let gemTreeReads = 0;
+  let gemWinOpen = false;
+  const nativeGeminiDesktopCua = {
+    async callTool(name, args) {
+      gemDesktopCalls.push({ name, args });
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: gemWinOpen
+              ? [
+                  {
+                    window_id: 5899888,
+                    pid: 2222,
+                    app_name: "Antigravity.exe",
+                    title: "local-mcp - Antigravity",
+                    bounds: { x: 0, y: 0, width: 1600, height: 1000 },
+                    is_on_screen: true,
+                    minimized: false,
+                    z_index: 9,
+                  },
+                  {
+                    window_id: 14878376,
+                    pid: 10340,
+                    app_name: "Gemini.exe",
+                    title: "Gemini",
+                    bounds: { x: 480, y: 229, width: 1504, height: 921 },
+                    is_on_screen: true,
+                    minimized: false,
+                    z_index: 7,
+                  },
+                ]
+              : [
+                  {
+                    window_id: 5899888,
+                    pid: 2222,
+                    app_name: "Antigravity.exe",
+                    title: "local-mcp - Antigravity",
+                    bounds: { x: 0, y: 0, width: 1600, height: 1000 },
+                    is_on_screen: true,
+                    minimized: false,
+                    z_index: 9,
+                  },
+                ],
+          },
+        };
+      }
+      if (name === "get_window_state") {
+        gemTreeReads += 1;
+        if (gemTreeReads <= 2) {
+          return {
+            structuredContent: {
+              ui_tree_revision: 11,
+              elements: [
+                { element_token: "s1:0", role: "Button", label: "最小化", actions: ["invoke"], frame: { x: 1811, y: 230, w: 57, h: 44 } },
+                { element_token: "s1:1", role: "Button", label: "最大化", actions: ["invoke"], frame: { x: 1868, y: 230, w: 58, h: 44 } },
+                { element_token: "s1:2", role: "Button", label: "关闭", actions: ["invoke"], frame: { x: 1925, y: 230, w: 58, h: 44 } },
+              ],
+            },
+          };
+        }
+        return {
+          structuredContent: {
+            ui_tree_revision: 12,
+            elements: [
+              { element_token: "s2:3", role: "Document", label: "Google Gemini", value: "https://gemini.google.com/agent", actions: ["set_value", "text", "scroll"], frame: { x: 480, y: 274, w: 1503, h: 875 } },
+              { element_token: "s2:13", role: "Hyperlink", label: "发起新对话", value: "https://gemini.google.com/app", actions: ["invoke", "set_value"], frame: { x: 490, y: 389, w: 340, h: 40 } },
+              { element_token: "s2:298", role: "Edit", label: "问问 Gemini", actions: ["set_value", "text"], frame: { x: 1069, y: 1064, w: 620, h: 30 } },
+              { element_token: "s2:301", role: "Button", label: "发送消息", actions: ["invoke"], frame: { x: 1764, y: 1056, w: 45, h: 46 } },
+            ],
+          },
+        };
+      }
+      return { structuredContent: { ok: true } };
+    },
+  };
+  let gemLaunchedCount = 0;
+  const gemDesktop = createGeminiCliAdapter({
+    findBin: () => "/mock/unauth-gemini",
+    findBundled: () => "C:\\Users\\test\\AppData\\Local\\Google\\Gemini\\Gemini.exe",
+    homeDir: dir,
+    env: cleanEnv,
+    cuaClient: nativeGeminiDesktopCua,
+    openWindowWaitMs: 900,
+    sleepFn: async () => {},
+    launchApp: async () => {
+      gemLaunchedCount += 1;
+      gemWinOpen = true;
+      return true;
+    },
+  });
+  const gemDispatchRes = await gemDesktop.dispatch({ prompt: "hello desktop gemini" });
+  assert.equal(gemLaunchedCount, 1);
+  assert.equal(gemDispatchRes.transport, "cua_ui");
+  await gemDesktop.refreshProbe({ force: true });
+  const gemOpenProbe = gemDesktop.probe();
+  assert.equal(gemOpenProbe.desktopRunning, true);
+  assert.equal(gemOpenProbe.browserWindowDetected, false);
+  assert.equal(gemOpenProbe.transport, "cua_ui");
+  assert.equal(gemOpenProbe.activationMode, "desktop_ui_ready");
+  assert.ok(gemDesktopCalls.some((c) => c.name === "set_value" && c.args.element_token === "s2:298" && c.args.value === "hello desktop gemini" && c.args.delivery_mode === "background"));
+  assert.ok(gemDesktopCalls.some((c) => c.name === "bring_to_front" && c.args.pid === 2222 && c.args.window_id === 5899888));
+  assert.ok(gemDesktopCalls.some((c) => c.name === "click" && c.args.element_token === "s2:301" && c.args.delivery_mode === "background"));
+  assert.equal(gemDispatchRes.foregroundVisible, false);
+
+  // 4c. AgentHub CUA notify/dispatch appends MCP agent_notify callback guidance when reply_to is set, and buildServerInstructions documents the bidirectional loop
+  gemDesktopCalls.length = 0;
+  const cuaCallbackHub = createAgentHub({
+    baseDir: path.join(dir, "gem-cua-hub"),
+    homeDir: dir,
+    env: cleanEnv,
+    providers: new Map([["gemini", gemDesktop]]),
+  });
+  await cuaCallbackHub.listAgents({ include_sessions: false });
+  const cuaNotifyRes = await cuaCallbackHub.notifyOrInbox({
+    action: "send",
+    to_agent: "gemini",
+    from_agent: "ag:0c401567",
+    reply_to: "ag:0c401567",
+    message: "ping gemini via cua",
+  });
+  assert.equal(cuaNotifyRes.delivery, "push");
+  assert.equal(cuaNotifyRes.transport, "cua_ui");
+  assert.equal(cuaNotifyRes.foregroundVisible, false);
+  const setValCall = gemDesktopCalls.find((c) => c.name === "set_value");
+  assert.ok(setValCall, "expected pure background UIA set_value without clipboard or focus steal");
+  assert.equal(gemDesktopCalls.some((c) => c.name === "clipboard_write" || c.name === "hotkey"), false);
+  assert.match(setValCall.args.value, /\[from: ag:0c401567 \| reply_to: ag:0c401567\] ping gemini via cua/);
+  assert.match(setValCall.args.value, /Stable \/ stable \/ 稳定/);
+  assert.match(setValCall.args.value, /agent_notify\(to_agent="ag:0c401567"/);
+  await cuaCallbackHub.dispose?.();
+
+  const { buildServerInstructions } = await import("../../src/core/context-discovery.js");
+  const serverInstrZh = buildServerInstructions({
+    config: {
+      state: {
+        serverName: "LocalMCP",
+        version: "0.2.11",
+        platform: "win32",
+        allowedRoots: [dir],
+        guideFilePath: path.join(dir, "GUIDE.md"),
+        primarySkillDir: path.join(dir, "skills"),
+        uiLanguage: "zh",
+        allowAgents: true,
+      },
+    },
+  });
+  assert.match(serverInstrZh, /双向 CUA 与 MCP 直回闭环/);
+  assert.match(serverInstrZh, /Stable \/ stable \/ 稳定/);
+  assert.match(serverInstrZh, /engine="gemini"/);
+  assert.match(serverInstrZh, /agent_notify\(to_agent=/);
+
   // 5. localmcp-mesh SKILL.md documents activationMode and L1 > L2 > L3 routing
   const meshFiles = buildMeshSkillFiles("zh", { skillDir: dir });
   assert.ok(meshFiles["SKILL.md"].includes("activationMode"));

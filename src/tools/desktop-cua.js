@@ -22,7 +22,12 @@ const WINDOW_PROFILE_CACHE_LIMIT = 64;
 const QT_OR_CUSTOM_APP_RE =
   /^(weixin|wechat|qq|tim|telegram|feishu|lark|dingtalk|obsidian|clash[-_a-z0-9]*|qbittorrent|vlc|obs64|wireshark|virtualbox)(\.exe)?$/i;
 const LARGE_WINDOW_APP_RE =
-  /^(chrome|msedge|brave|firefox|code|antigravity|cursor|localmcp|weixin|wechat|feishu|lark|dingtalk|obsidian|electron)(\.exe)?$/i;
+  /^(chrome|msedge|brave|firefox|code|antigravity|cursor|gemini|localmcp|weixin|wechat|feishu|lark|dingtalk|obsidian|electron)(\.exe)?$/i;
+const SHELL_OVERLAY_APP_RE =
+  /^(?:explorer|textinputhost|microsoft\.cmdpal\.ui|powertoys\.[a-z0-9._-]+|searchhost|startmenuexperiencehost|shellexperiencehost|lockapp)(?:\.exe)?$/i;
+const GEMINI_DESKTOP_APP_RE = /^(?:google\s+)?gemini(?:\.exe|\.app)?$/i;
+const GEMINI_DESKTOP_CUA_HINT =
+  "Google Gemini desktop app exposes no CLI/CDP prompt API; use CUA by passing query:'edit|问问|提示|发送|停止' (or full_output:true to read latest replies on >400-node chats) in window_state, calling set_value (delivery_mode:'background'; LocalMCP auto-restores prior foreground focus) on Edit ('为 Gemini 输入提示' / '问问 Gemini' / 'Ask Gemini'), re-reading window_state to get the newly rendered Button ('发送' / '发送消息' / 'Send message') token, and calling click (delivery_mode:'background') — or call agent_dispatch/agent_notify with engine:'gemini'.";
 const QT_TREE_MARKER_RE =
   /qt_scrollarea|qt_splithandle|qwidget|qmainwindow|qscrollarea|qt[56]qwindow|mmuirendersubwindow/i;
 const CHROMIUM_TREE_MARKER_RE = /chrome_widgetwin|chrome_renderwidgethost/i;
@@ -51,6 +56,49 @@ export function resolveInspectToolAlias(name) {
   const key = String(name || "").trim();
   if (!key || key === "describe" || key === "list_tools") return key;
   return INSPECT_ACTION_TO_TOOL[key] || key;
+}
+
+export function isGeminiDesktopWindow(snapshot = {}) {
+  const appName = String(snapshot?.app_name || snapshot?.app || "").trim();
+  return GEMINI_DESKTOP_APP_RE.test(appName);
+}
+
+export function shouldAutoRestoreCuaFocus(explicitFlag, env = process.env) {
+  if (explicitFlag !== undefined && explicitFlag !== null) return Boolean(explicitFlag);
+  const raw = String(env?.LOCAL_MCP_CUA_RESTORE_FOCUS ?? "1").trim().toLowerCase();
+  return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
+}
+
+export function pickTopmostUserWindow(windows = []) {
+  if (!Array.isArray(windows) || windows.length === 0) return null;
+  const candidates = windows.filter(
+    (w) =>
+      w &&
+      w.is_on_screen !== false &&
+      !w.minimized &&
+      Number.isFinite(Number(w.pid)) &&
+      Number.isFinite(Number(w.window_id)) &&
+      !SHELL_OVERLAY_APP_RE.test(String(w.app_name || w.app || "").trim())
+  );
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => (Number(b.z_index) || 0) - (Number(a.z_index) || 0));
+  return candidates[0];
+}
+
+function isUninitializedChromiumShellSnapshot(snapshot = {}, profile = {}, toolArgs = {}) {
+  if (profile?.framework !== "chromium_or_electron") return false;
+  if (toolArgs?.include_accessibility_tree === false || toolArgs?.display_only === true || toolArgs?.since) {
+    return false;
+  }
+  if (Number.isFinite(Number(toolArgs?.max_depth)) && Number(toolArgs.max_depth) <= 2) {
+    return false;
+  }
+  const totalCount = Number(snapshot?.total_element_count ?? snapshot?.element_count ?? 0);
+  if (totalCount <= 0 || totalCount > 5) return false;
+  const elements = Array.isArray(snapshot?.elements) ? snapshot.elements : [];
+  return !elements.some(
+    (el) => el?.in_web_content === true || /document|edit|textarea|textbox/i.test(String(el?.role || ""))
+  );
 }
 
 export function detectWindowProfile(snapshot = {}) {
@@ -631,21 +679,47 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
         if (!cuaTool) {
           throw new Error(`Unsupported desktop_inspect action: ${action}`);
         }
-        const raw = await client.callTool(cuaTool, toolArgs);
+        let raw = await client.callTool(cuaTool, toolArgs);
+        let parsed = parseRawResultPayload(raw);
+        let chromiumAxAwakened = false;
+        if (action === "window_state" && parsed) {
+          const initialProfile = detectWindowProfile(parsed);
+          if (isUninitializedChromiumShellSnapshot(parsed, initialProfile, toolArgs)) {
+            await wait(320);
+            const retryRaw = await client.callTool(cuaTool, toolArgs);
+            if (!retryRaw?.isError) {
+              const retryParsed = parseRawResultPayload(retryRaw);
+              const retryCount = Number(retryParsed?.total_element_count ?? retryParsed?.element_count ?? 0);
+              const prevCount = Number(parsed?.total_element_count ?? parsed?.element_count ?? 0);
+              raw = retryRaw;
+              parsed = retryParsed || parsed;
+              chromiumAxAwakened = retryCount > prevCount;
+            }
+          }
+        }
         const forwarded = forwardMcpResult(raw, { action, ok: true });
-        const parsed = parseRawResultPayload(raw);
         if (action === "list_windows" && Array.isArray(parsed?.windows)) {
+          let hasGeminiDesktop = false;
           for (const win of parsed.windows) {
             rememberWindowProfile(win?.pid, win?.window_id, detectWindowProfile(win));
+            if (isGeminiDesktopWindow(win)) hasGeminiDesktop = true;
+          }
+          if (hasGeminiDesktop) {
+            attachCompatHint(forwarded, {
+              geminiDesktopDetected: true,
+              geminiCuaHint: GEMINI_DESKTOP_CUA_HINT,
+            });
           }
         } else if (action === "window_state" && parsed) {
           const profile = detectWindowProfile(parsed);
+          const geminiDesktop = isGeminiDesktopWindow(parsed);
           rememberWindowProfile(parsed.pid ?? toolArgs.pid, parsed.window_id ?? toolArgs.window_id, profile);
-          if (profile.qtOrCustomScroll || profile.largeWindow) {
+          if (profile.qtOrCustomScroll || profile.largeWindow || geminiDesktop || chromiumAxAwakened) {
             const compat = {
               framework: profile.framework,
               qtOrCustomScroll: profile.qtOrCustomScroll,
               largeWindow: profile.largeWindow,
+              ...(chromiumAxAwakened ? { chromiumAxAwakened: true } : {}),
               ...(profile.qtOrCustomScroll
                 ? {
                     scrollHint:
@@ -656,6 +730,12 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
                 ? {
                     inspectHint:
                       "Large UIA tree detected; prefer since:'latest', query, or max_depth for faster follow-up reads.",
+                  }
+                : {}),
+              ...(geminiDesktop
+                ? {
+                    geminiDesktop: true,
+                    geminiCuaHint: GEMINI_DESKTOP_CUA_HINT,
                   }
                 : {}),
             };
@@ -697,7 +777,9 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
         const client = getClient();
         const rawArgs = args.arguments && typeof args.arguments === "object" ? { ...args.arguments } : {};
         const focusFirst = rawArgs.focusFirst === true;
+        const restoreFocusOpt = rawArgs.restoreFocus;
         delete rawArgs.focusFirst;
+        delete rawArgs.restoreFocus;
         if (focusFirst && Number.isFinite(Number(rawArgs.pid))) {
           const focusArgs = { pid: Number(rawArgs.pid) };
           if (Number.isFinite(Number(rawArgs.window_id))) {
@@ -714,7 +796,30 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
           return await runPacedSteps(client, rawArgs, { sleepFn: wait });
         }
 
+        let priorTopWin = null;
+        const autoRestoreSetValueFocus =
+          toolName === "set_value" &&
+          !focusFirst &&
+          rawArgs.delivery_mode !== "foreground" &&
+          shouldAutoRestoreCuaFocus(restoreFocusOpt);
+        if (autoRestoreSetValueFocus) {
+          const beforeWinsRaw = await client.callTool("list_windows", { on_screen_only: true }).catch(() => null);
+          priorTopWin = pickTopmostUserWindow(parseRawResultPayload(beforeWinsRaw)?.windows);
+        }
+
         const raw = await callToolWithScreenshotRecovery(client, toolName, rawArgs);
+        if (priorTopWin && !raw?.isError) {
+          const afterWinsRaw = await client.callTool("list_windows", { on_screen_only: true }).catch(() => null);
+          const afterTopWin = pickTopmostUserWindow(parseRawResultPayload(afterWinsRaw)?.windows);
+          if (afterTopWin && Number(afterTopWin.window_id) !== Number(priorTopWin.window_id)) {
+            await client
+              .callTool("bring_to_front", {
+                pid: Number(priorTopWin.pid),
+                window_id: Number(priorTopWin.window_id),
+              })
+              .catch(() => {});
+          }
+        }
         const forwarded = forwardMcpResult(raw, { tool: toolName, ok: true });
         if ((toolName === "scroll" || toolName === "press_key") && !rawArgs.delivery_mode) {
           const profile = getRememberedWindowProfile(rawArgs.pid, rawArgs.window_id);
