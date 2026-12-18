@@ -21,6 +21,11 @@ const PREVIEW_ROLLING_KEY_RE = /^releases\/download\/preview\/(.+)$/;
 
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=86400";
 const MUTABLE_CACHE_CONTROL = "public, max-age=60, must-revalidate";
+const DEFAULT_EDGEONE_PURGE_BASE_URL = "https://dl-cn.localmcp.quietphoenix.top";
+const DEFAULT_EDGEONE_API_ENDPOINT = "https://teo.tencentcloudapi.com";
+const EDGEONE_API_SERVICE = "teo";
+const EDGEONE_API_ACTION = "CreatePurgeTask";
+const EDGEONE_API_VERSION = "2022-09-01";
 
 function sha256Hex(input) {
   return createHash("sha256").update(input).digest("hex");
@@ -1471,6 +1476,173 @@ export async function runR2MirrorSync({
   }
 }
 
+export function buildEdgeOnePurgePlan({
+  channel = "all",
+  baseUrl = DEFAULT_EDGEONE_PURGE_BASE_URL,
+} = {}) {
+  const origin = String(baseUrl || DEFAULT_EDGEONE_PURGE_BASE_URL).trim().replace(/\/+$/, "");
+  const cleanChannel = String(channel || "all").toLowerCase();
+  const prefixes = [];
+  const urls = [];
+
+  if (cleanChannel === "preview" || cleanChannel === "all") {
+    prefixes.push(`${origin}/releases/download/preview/`);
+  }
+  if (cleanChannel === "stable" || cleanChannel === "all") {
+    prefixes.push(`${origin}/releases/latest/`);
+    prefixes.push(`${origin}/scripts/`);
+    urls.push(`${origin}/version.json`);
+  }
+
+  const tasks = [];
+  if (prefixes.length > 0) {
+    tasks.push({ type: "purge_prefix", targets: prefixes });
+  }
+  if (urls.length > 0) {
+    tasks.push({ type: "purge_url", targets: urls });
+  }
+  return tasks;
+}
+
+export function signTencentCloudTc3Request({
+  secretId,
+  secretKey,
+  service = EDGEONE_API_SERVICE,
+  host = "teo.tencentcloudapi.com",
+  action = EDGEONE_API_ACTION,
+  version = EDGEONE_API_VERSION,
+  payload = "{}",
+  now = new Date(),
+} = {}) {
+  const timestamp = Math.floor(now.getTime() / 1000);
+  const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
+  const contentType = "application/json; charset=utf-8";
+  const lowerHost = String(host || "teo.tencentcloudapi.com").trim().toLowerCase();
+  const lowerAction = String(action || EDGEONE_API_ACTION).trim().toLowerCase();
+
+  const canonicalHeaders =
+    `content-type:${contentType}\n` +
+    `host:${lowerHost}\n` +
+    `x-tc-action:${lowerAction}\n`;
+  const signedHeaders = "content-type;host;x-tc-action";
+  const hashedPayload = sha256Hex(payload);
+  const canonicalRequest = [
+    "POST",
+    "/",
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    hashedPayload,
+  ].join("\n");
+
+  const credentialScope = `${date}/${service}/tc3_request`;
+  const stringToSign = [
+    "TC3-HMAC-SHA256",
+    String(timestamp),
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const secretDate = hmacSha256(`TC3${secretKey}`, date);
+  const secretService = hmacSha256(secretDate, service);
+  const secretSigning = hmacSha256(secretService, "tc3_request");
+  const signature = createHmac("sha256", secretSigning).update(stringToSign).digest("hex");
+  const authorization = `TC3-HMAC-SHA256 Credential=${secretId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  return {
+    timestamp,
+    date,
+    authorization,
+    headers: {
+      Authorization: authorization,
+      "Content-Type": contentType,
+      Host: lowerHost,
+      "X-TC-Action": action,
+      "X-TC-Timestamp": String(timestamp),
+      "X-TC-Version": version,
+    },
+  };
+}
+
+export async function purgeEdgeOneCache({
+  zoneId = "",
+  secretId = "",
+  secretKey = "",
+  channel = "all",
+  baseUrl = DEFAULT_EDGEONE_PURGE_BASE_URL,
+  endpoint = DEFAULT_EDGEONE_API_ENDPOINT,
+  fetchImpl = globalThis.fetch,
+  now = new Date(),
+  log = (msg) => console.log(msg),
+} = {}) {
+  const cleanZoneId = String(zoneId || "").trim();
+  const cleanSecretId = String(secretId || "").trim();
+  const cleanSecretKey = String(secretKey || "").trim();
+  if (!cleanZoneId || !cleanSecretId || !cleanSecretKey) {
+    log("[r2-mirror] EdgeOne purge skipped (credentials not configured)");
+    return { ok: true, skipped: true, reason: "missing_credentials", tasks: [] };
+  }
+
+  const plan = buildEdgeOnePurgePlan({ channel, baseUrl });
+  const endpointUrl = new URL(String(endpoint || DEFAULT_EDGEONE_API_ENDPOINT).trim());
+  const results = [];
+
+  for (const step of plan) {
+    const bodyObj = {
+      ZoneId: cleanZoneId,
+      Type: step.type,
+      Targets: step.targets,
+    };
+    const payload = JSON.stringify(bodyObj);
+    const signed = signTencentCloudTc3Request({
+      secretId: cleanSecretId,
+      secretKey: cleanSecretKey,
+      host: endpointUrl.host,
+      action: EDGEONE_API_ACTION,
+      version: EDGEONE_API_VERSION,
+      payload,
+      now,
+    });
+
+    try {
+      const res = await fetchImpl(endpointUrl.toString(), {
+        method: "POST",
+        headers: signed.headers,
+        body: payload,
+      });
+      const text = await res.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+      const apiError = parsed?.Response?.Error || null;
+      if (!res.ok || apiError) {
+        const errMsg = apiError
+          ? `${apiError.Code || "EdgeOneError"}: ${apiError.Message || "unknown"}`
+          : `HTTP ${res.status}`;
+        log(`[r2-mirror] WARN: EdgeOne ${step.type} purge failed (${errMsg})`);
+        results.push({ type: step.type, targets: step.targets, ok: false, error: errMsg });
+      } else {
+        const jobId = String(parsed?.Response?.JobId || "").trim();
+        log(`[r2-mirror] EdgeOne purged (${step.type}, job=${jobId || "ok"}): ${step.targets.join(", ")}`);
+        results.push({ type: step.type, targets: step.targets, ok: true, jobId });
+      }
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      log(`[r2-mirror] WARN: EdgeOne ${step.type} purge request error (${errMsg})`);
+      results.push({ type: step.type, targets: step.targets, ok: false, error: errMsg });
+    }
+  }
+
+  return {
+    ok: results.every((r) => r.ok),
+    skipped: false,
+    tasks: results,
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const channel = String(args.channel || "all").toLowerCase();
@@ -1559,6 +1731,17 @@ async function main() {
     cacheDir,
     githubToken,
   });
+
+  if (!dryRun) {
+    const edgeOnePurge = await purgeEdgeOneCache({
+      zoneId: String(args["edgeone-zone-id"] || process.env.EDGEONE_ZONE_ID || "").trim(),
+      secretId: String(args["tencentcloud-secret-id"] || process.env.TENCENTCLOUD_SECRET_ID || "").trim(),
+      secretKey: String(args["tencentcloud-secret-key"] || process.env.TENCENTCLOUD_SECRET_KEY || "").trim(),
+      channel,
+      baseUrl: String(args["edgeone-base-url"] || process.env.EDGEONE_PURGE_BASE_URL || DEFAULT_EDGEONE_PURGE_BASE_URL).trim(),
+    });
+    summary.edgeOnePurge = edgeOnePurge;
+  }
 
   console.log(JSON.stringify(summary, null, 2));
 }

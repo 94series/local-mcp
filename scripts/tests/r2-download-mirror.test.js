@@ -16,11 +16,14 @@ import {
   isAllowedGitHubReleaseUrl,
 } from "../../src/core/android-update-proxy.js";
 import {
+  buildEdgeOnePurgePlan,
   computeKeysToDelete,
   createR2Client,
   extractReferencedPreviewKeys,
+  purgeEdgeOneCache,
   resolveCacheControlForKey,
   runR2MirrorSync,
+  signTencentCloudTc3Request,
   sortUploadEntriesForZeroDowntime,
 } from "../sync-r2-mirror.mjs";
 
@@ -762,4 +765,118 @@ test("RuntimeManager fails over from throttled slow-drip source to fast fallback
   assert.equal(res.sha256, sha);
   assert.match(fastRangeSeen, /^bytes=\d+-$/, "Low-speed failover should resume partial bytes via Range 206");
 });
+
+test("EdgeOne TC3-HMAC-SHA256 cache purge signs requests cleanly, skips without creds, and never throws on API failure", async () => {
+  // 1. Plan generation for preview, stable, and all channels
+  const previewPlan = buildEdgeOnePurgePlan({ channel: "preview" });
+  assert.deepEqual(previewPlan, [
+    {
+      type: "purge_prefix",
+      targets: ["https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/"],
+    },
+  ]);
+
+  const stablePlan = buildEdgeOnePurgePlan({ channel: "stable", baseUrl: "https://dl-cn.example.com/" });
+  assert.deepEqual(stablePlan, [
+    {
+      type: "purge_prefix",
+      targets: [
+        "https://dl-cn.example.com/releases/latest/",
+        "https://dl-cn.example.com/scripts/",
+      ],
+    },
+    {
+      type: "purge_url",
+      targets: ["https://dl-cn.example.com/version.json"],
+    },
+  ]);
+
+  // 2. TC3-HMAC-SHA256 signature header format
+  const fixedNow = new Date("2026-12-18T10:00:00Z");
+  const signed = signTencentCloudTc3Request({
+    secretId: "AKIDtest123",
+    secretKey: "SecretKeyTest456",
+    payload: JSON.stringify({ ZoneId: "zone-abc", Type: "purge_prefix", Targets: ["https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/"] }),
+    now: fixedNow,
+  });
+  assert.equal(signed.date, "2026-12-18");
+  assert.equal(signed.headers["X-TC-Action"], "CreatePurgeTask");
+  assert.equal(signed.headers["X-TC-Version"], "2022-09-01");
+  assert.equal(signed.headers["X-TC-Timestamp"], String(Math.floor(fixedNow.getTime() / 1000)));
+  assert.match(
+    signed.authorization,
+    /^TC3-HMAC-SHA256 Credential=AKIDtest123\/2026-12-18\/teo\/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=[0-9a-f]{64}$/
+  );
+
+  // 3. Graceful skip when credentials are absent
+  const skipLogs = [];
+  const skipRes = await purgeEdgeOneCache({
+    zoneId: "zone-abc",
+    secretId: "",
+    secretKey: "",
+    channel: "preview",
+    log: (m) => skipLogs.push(m),
+  });
+  assert.equal(skipRes.ok, true);
+  assert.equal(skipRes.skipped, true);
+  assert.equal(skipRes.reason, "missing_credentials");
+  assert.equal(skipLogs.some((m) => m.includes("skipped")), true);
+
+  // 4. Successful API purge call + payload & headers check
+  const seenCalls = [];
+  const okRes = await purgeEdgeOneCache({
+    zoneId: "zone-3k4xb8b8yi6i",
+    secretId: "AKIDtest123",
+    secretKey: "SecretKeyTest456",
+    channel: "preview",
+    now: fixedNow,
+    log: () => {},
+    fetchImpl: async (url, init) => {
+      seenCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ Response: { JobId: "job-12345", RequestId: "req-1" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.skipped, false);
+  assert.equal(seenCalls.length, 1);
+  assert.equal(seenCalls[0].url, "https://teo.tencentcloudapi.com/");
+  assert.equal(seenCalls[0].headers["X-TC-Action"], "CreatePurgeTask");
+  assert.deepEqual(seenCalls[0].body, {
+    ZoneId: "zone-3k4xb8b8yi6i",
+    Type: "purge_prefix",
+    Targets: ["https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/"],
+  });
+  assert.equal(okRes.tasks[0].jobId, "job-12345");
+
+  // 5. Non-blocking warning on EdgeOne API error
+  const warnLogs = [];
+  const errRes = await purgeEdgeOneCache({
+    zoneId: "zone-3k4xb8b8yi6i",
+    secretId: "AKIDtest123",
+    secretKey: "SecretKeyTest456",
+    channel: "preview",
+    now: fixedNow,
+    log: (m) => warnLogs.push(m),
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ Response: { Error: { Code: "AuthFailure", Message: "Invalid key" } } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  });
+  assert.equal(errRes.ok, false);
+  assert.equal(errRes.tasks[0].error, "AuthFailure: Invalid key");
+  assert.equal(warnLogs.some((m) => m.includes("WARN")), true);
+
+  // 6. All three workflows pass EdgeOne secrets to sync-r2-mirror.mjs
+  for (const wfName of ["release.yml", "preview-release.yml", "sync-r2-mirror.yml"]) {
+    const text = await readFile(path.join(REPO_ROOT, ".github", "workflows", wfName), "utf8");
+    assert.match(text, /EDGEONE_ZONE_ID:\s*\$\{\{\s*secrets\.EDGEONE_ZONE_ID\s*\}\}/, `${wfName} should pass EDGEONE_ZONE_ID`);
+    assert.match(text, /TENCENTCLOUD_SECRET_ID:\s*\$\{\{\s*secrets\.TENCENTCLOUD_SECRET_ID\s*\}\}/, `${wfName} should pass TENCENTCLOUD_SECRET_ID`);
+    assert.match(text, /TENCENTCLOUD_SECRET_KEY:\s*\$\{\{\s*secrets\.TENCENTCLOUD_SECRET_KEY\s*\}\}/, `${wfName} should pass TENCENTCLOUD_SECRET_KEY`);
+  }
+});
+
 
