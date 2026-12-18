@@ -5491,9 +5491,13 @@ export default function App() {
                               title={
                                 local || showUrlSecret
                                   ? state.connectorUrl || state.publicOrigin || ""
-                                  : state.connectorUrlMasked || state.publicOrigin || ""
+                                  : state.connectorUrlMasked || "••••••••••••••••••••••••"
                               }
-                              className={`min-w-0 flex-1 font-mono text-[13px] leading-[1.45] font-medium text-foreground select-text ${
+                              className={`min-w-0 flex-1 text-[13px] leading-[1.45] font-medium text-foreground select-text ${
+                                !local && !showUrlSecret && state.settings.urlMaskMode === "full"
+                                  ? "font-sans tracking-wider"
+                                  : "font-mono"
+                              } ${
                                 !local && showUrlSecret
                                   ? "overflow-x-auto whitespace-nowrap [&::-webkit-scrollbar]:h-1"
                                   : "truncate"
@@ -5501,7 +5505,7 @@ export default function App() {
                             >
                               {local || showUrlSecret
                                 ? state.connectorUrl || state.publicOrigin
-                                : state.connectorUrlMasked || state.publicOrigin || ""}
+                                : state.connectorUrlMasked || "••••••••••••••••••••••••"}
                             </div>
                             {!local && (
                               <button
@@ -7174,6 +7178,27 @@ export default function App() {
                             </Button>
                           ))}
                         </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.urlMaskModeLabel}</span>
+                        <Select
+                          value={state.settings.urlMaskMode || "secret"}
+                          onValueChange={(value) => updateSetting({ urlMaskMode: value })}
+                        >
+                          <SelectTrigger
+                            size="default"
+                            aria-label={dCopy.settings.urlMaskModeLabel}
+                            data-url-mask-mode-select="true"
+                            className="h-8 w-[262px] shrink-0 rounded-[2px] font-sans text-[13.5px]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent align="end" className="rounded-[2px]">
+                            <SelectItem value="full">{dCopy.settings.urlMaskFull}</SelectItem>
+                            <SelectItem value="prefix">{dCopy.settings.urlMaskPrefix}</SelectItem>
+                            <SelectItem value="secret">{dCopy.settings.urlMaskSecret}</SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
                     </div>
                   </div>
@@ -10284,7 +10309,11 @@ export default function App() {
                           {ep.label}
                         </span>
                         <span
-                          className={`min-w-0 flex-1 truncate font-mono text-[13px] ${
+                          className={`min-w-0 flex-1 truncate text-[13px] ${
+                            !isDisabled && ep.key === "public" && state.settings.urlMaskMode === "full"
+                              ? "font-sans tracking-wider"
+                              : "font-mono"
+                          } ${
                             isDisabled ? "text-muted-foreground" : "text-foreground"
                           }`}
                           title={isDisabled ? ep.disabledText : ep.maskedUrl}

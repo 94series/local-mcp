@@ -18,6 +18,9 @@ import {
   parseCloudflaredMetricsOrigin,
   probeLoopbackHttpHealth,
   readLastNonEmptyLogLine,
+  URL_FULL_MASK,
+  normalizeUrlMaskMode,
+  formatMaskedPublicUrl,
 } from "../desktop/runtime-manager.cjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -1353,5 +1356,91 @@ test("server keepAliveTimeout/headersTimeout survive >5.5s idle keep-alive socke
     assert.equal(fallbackRes.headers.get("mcp-session-id"), issuedSid);
   } finally {
     await manager.dispose();
+  }
+});
+
+test("desktop urlMaskMode: masks public connector and workbench URLs across secret/prefix/full modes and persists settings", async (t) => {
+  assert.equal(normalizeUrlMaskMode("full"), "full");
+  assert.equal(normalizeUrlMaskMode(" PREFIX "), "prefix");
+  assert.equal(normalizeUrlMaskMode("secret"), "secret");
+  assert.equal(normalizeUrlMaskMode("invalid"), "secret");
+  assert.equal(normalizeUrlMaskMode(null), "secret");
+
+  const fixedOrigin = "https://mcp-4060-29bh.localmcp.net";
+  assert.equal(
+    formatMaskedPublicUrl(fixedOrigin, { kind: "mcp", mode: "secret" }),
+    "https://mcp-4060-29bh.localmcp.net/mcp?secret-key=••••••••"
+  );
+  assert.equal(
+    formatMaskedPublicUrl(fixedOrigin, { kind: "mcp", mode: "prefix" }),
+    "https://mcp-4060-29bh.••••••••"
+  );
+  assert.equal(
+    formatMaskedPublicUrl(fixedOrigin, { kind: "mcp", mode: "full" }),
+    URL_FULL_MASK
+  );
+  assert.equal(
+    formatMaskedPublicUrl(fixedOrigin, { kind: "webui", mode: "secret" }),
+    "https://mcp-4060-29bh.localmcp.net/remote/chat#k=••••••••"
+  );
+  assert.equal(
+    formatMaskedPublicUrl(fixedOrigin, { kind: "webui", mode: "prefix" }),
+    "https://mcp-4060-29bh.••••••••"
+  );
+  assert.equal(
+    formatMaskedPublicUrl(fixedOrigin, { kind: "webui", mode: "full" }),
+    URL_FULL_MASK
+  );
+
+  // Apex domains, short domains, IPv4, and IPv6 should not expose full host in prefix mode
+  assert.equal(formatMaskedPublicUrl("https://localmcp.net", { mode: "prefix" }), "https://loca••••••");
+  assert.equal(formatMaskedPublicUrl("https://my.io", { mode: "prefix" }), "https://m••••••");
+  assert.equal(formatMaskedPublicUrl("http://203.0.113.10:18080", { mode: "prefix" }), "http://203.••••••");
+  assert.equal(formatMaskedPublicUrl("http://[2001:db8::1]:8443", { mode: "prefix" }), "http://[2001:••••••]");
+
+  const dataDir = await temporary(t);
+  const rm = new RuntimeManager(root, { bundledAppDir: root, dataDir, mode: "dev" });
+  try {
+    rm.phase = "connected";
+    rm.publicOrigin = fixedOrigin;
+    rm.sessionSecret = "sec-fixed-domain-test-1234";
+    rm.sessionPort = 20549;
+    rm.settings.connectionMode = "tunnel";
+
+    assert.equal(rm.getSnapshot().settings.urlMaskMode, "secret");
+    assert.equal(rm.getConnectorUrl({ masked: true }), `${fixedOrigin}/mcp?secret-key=••••••••`);
+    assert.equal(rm.getConnectorUrl({ masked: false }), `${fixedOrigin}/mcp?secret-key=sec-fixed-domain-test-1234`);
+    assert.equal(rm.getWebUiEndpoints().public.maskedUrl, `${fixedOrigin}/remote/chat#k=••••••••`);
+
+    rm.saveSettings({ urlMaskMode: "prefix" });
+    assert.equal(rm.getSnapshot().settings.urlMaskMode, "prefix");
+    assert.equal(rm.getConnectorUrl({ masked: true }), "https://mcp-4060-29bh.••••••••");
+    assert.equal(rm.getWebUiUrl({ masked: true }), "https://mcp-4060-29bh.••••••••");
+    assert.equal(rm.getWebUiEndpoints().public.maskedUrl, "https://mcp-4060-29bh.••••••••");
+    assert.equal(rm.getConnectorUrl({ masked: false }), `${fixedOrigin}/mcp?secret-key=sec-fixed-domain-test-1234`);
+
+    rm.saveSettings({ urlMaskMode: "full" });
+    assert.equal(rm.getSnapshot().settings.urlMaskMode, "full");
+    assert.equal(rm.getConnectorUrl({ masked: true }), URL_FULL_MASK);
+    assert.equal(rm.getWebUiUrl({ masked: true }), URL_FULL_MASK);
+    assert.equal(rm.getWebUiEndpoints().public.maskedUrl, URL_FULL_MASK);
+    assert.equal(rm.getConnectorUrl({ masked: false }), `${fixedOrigin}/mcp?secret-key=sec-fixed-domain-test-1234`);
+
+    // Persists across reload and supports hot disk sync
+    const rmReloaded = new RuntimeManager(root, { bundledAppDir: root, dataDir, mode: "dev" });
+    try {
+      assert.equal(rmReloaded.getSnapshot().settings.urlMaskMode, "full");
+      const rawSettings = JSON.parse(await readFile(rmReloaded.settingsPath, "utf8"));
+      rawSettings.urlMaskMode = "prefix";
+      await writeFile(rmReloaded.settingsPath, JSON.stringify(rawSettings, null, 2), "utf8");
+      const futureTime = new Date(Date.now() + 2000);
+      await utimes(rmReloaded.settingsPath, futureTime, futureTime);
+      assert.equal(rmReloaded.syncSettingsFromDiskIfChanged({ emit: false }), true);
+      assert.equal(rmReloaded.getSnapshot().settings.urlMaskMode, "prefix");
+    } finally {
+      await rmReloaded.dispose();
+    }
+  } finally {
+    await rm.dispose();
   }
 });
