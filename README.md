@@ -50,7 +50,7 @@
 | **Windows x64** | One-Click Silent MSI Installer (Recommended) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | **Windows x64** | Portable ZIP (Zero-Install) | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | **macOS** | Native Desktop DMG (Apple Silicon) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| **Android** | Pure Kotlin Preview APK (< 500 KB · App Links) | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
+| **Android** | Pure Kotlin Preview APK (App Links) | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
 
 - **Agent 1-Prompt Auto-Setup**: [AGENT_SETUP.md](docs/AGENT_SETUP.md)
 

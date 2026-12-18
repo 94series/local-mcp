@@ -50,7 +50,7 @@
 | **Windows x64** | Windows インストーラー版（MSI サイレント更新対応・推奨） | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | **Windows x64** | Windows ポータブル版（ZIP 解凍してすぐ起動） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | **macOS** | macOS ネイティブ版（Apple Silicon DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| **Android** | Android ネイティブアプリ Preview（純 Kotlin APK · < 500 KB） | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
+| **Android** | Android ネイティブアプリ Preview（純 Kotlin APK） | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
 
 - **AI エージェント自動セットアップ**: [AGENT_SETUP.md](AGENT_SETUP.md)
 

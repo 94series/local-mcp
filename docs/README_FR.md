@@ -50,7 +50,7 @@
 | **Windows x64** | Installateur MSI Silencieux Windows (Recommandé) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | **Windows x64** | Archive Portable Windows ZIP (Sans installation) | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | **macOS** | Application Native macOS DMG (Apple Silicon) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| **Android** | Client Android Natif Aperçu (APK Kotlin pur · < 500 Ko) | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
+| **Android** | Client Android Natif Aperçu (APK Kotlin pur) | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
 
 - **Auto-Installation en 1 Prompt par Agent IA**: [AGENT_SETUP.md](AGENT_SETUP.md)
 
