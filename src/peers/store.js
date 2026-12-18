@@ -41,6 +41,58 @@ function normalizePermission(raw, fallback = "readonly") {
   return fallback;
 }
 
+function normalizeContactType(raw, fallback = "device") {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (clean === "contact" || clean === "device") return clean;
+  return fallback;
+}
+
+function normalizeAuthScheme(raw, fallback = "shared_secret") {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (clean === "ed25519" || clean === "shared_secret") return clean;
+  return fallback;
+}
+
+function normalizeAllowedEngines(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const clean = String(item || "").trim().toLowerCase().slice(0, 40);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizeContactProfile(raw, fallback = null) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const fb = fallback && typeof fallback === "object" ? fallback : {};
+  const ownerLabel = sanitizeDisplayName(src.ownerLabel !== undefined ? src.ownerLabel : fb.ownerLabel || "", "").slice(0, 64);
+  const defaultEngine = String(src.defaultEngine !== undefined ? src.defaultEngine : fb.defaultEngine || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 40);
+  const defaultSessionId = String(src.defaultSessionId !== undefined ? src.defaultSessionId : fb.defaultSessionId || "")
+    .trim()
+    .slice(0, 128);
+  const allowedEngines = normalizeAllowedEngines(
+    src.allowedEngines !== undefined ? src.allowedEngines : fb.allowedEngines
+  );
+  const note = String(src.note !== undefined ? src.note : fb.note || "")
+    .replace(/[\r\n\t\x00-\x1f]/g, " ")
+    .trim()
+    .slice(0, 240);
+  return {
+    ownerLabel,
+    defaultEngine,
+    defaultSessionId,
+    allowedEngines,
+    note,
+  };
+}
+
 function stripUrlCredentialsAndSecret(rawUrl) {
   const clean = String(rawUrl || "").trim();
   if (!clean) return "";
@@ -576,13 +628,30 @@ export function createPeerStore({
     const deviceId = String(raw.deviceId || "").trim();
     if (!deviceId) return null;
     const nowIso = new Date().toISOString();
+    const contactType = normalizeContactType(raw.contactType, "device");
+    const permission = contactType === "contact" ? "readonly" : normalizePermission(raw.permission, "readonly");
+    const contactProfile = normalizeContactProfile(raw.contactProfile);
+    const allowedEngines = normalizeAllowedEngines(
+      raw.allowedEngines !== undefined ? raw.allowedEngines : contactProfile.allowedEngines
+    );
+    const rateLimitNum = Number(raw.rateLimitPerMin);
+    const rateLimitPerMin = Number.isFinite(rateLimitNum) && rateLimitNum > 0 ? Math.min(Math.floor(rateLimitNum), 10000) : 0;
     return {
       deviceId,
       alias: sanitizeDisplayName(raw.alias || raw.name || raw.hostname || deviceId, deviceId),
       hostname: sanitizeDisplayName(raw.hostname || "", ""),
       platform: String(raw.platform || "linux").trim().slice(0, 24) || "linux",
       role: String(raw.role || "peer").trim().slice(0, 24) || "peer",
-      permission: normalizePermission(raw.permission, "readonly"),
+      contactType,
+      permission,
+      contactProfile: {
+        ...contactProfile,
+        allowedEngines,
+      },
+      authScheme: normalizeAuthScheme(raw.authScheme, "shared_secret"),
+      publicKey: String(raw.publicKey || "").trim().slice(0, 256),
+      allowedEngines,
+      rateLimitPerMin,
       peerTokenHash: String(raw.peerTokenHash || "").trim(),
       outboundToken: String(raw.outboundToken || "").trim(),
       endpoints: normalizeEndpoints(raw.endpoints || {}),
@@ -780,7 +849,13 @@ export function createPeerStore({
       hostname: peer.hostname,
       platform: peer.platform,
       role: peer.role,
-      permission: peer.permission,
+      contactType: peer.contactType || "device",
+      permission: peer.contactType === "contact" ? "readonly" : peer.permission,
+      contactProfile: peer.contactProfile || normalizeContactProfile(),
+      authScheme: peer.authScheme || "shared_secret",
+      ...(peer.publicKey ? { publicKey: peer.publicKey } : {}),
+      allowedEngines: Array.isArray(peer.allowedEngines) ? [...peer.allowedEngines] : [],
+      rateLimitPerMin: Number(peer.rateLimitPerMin || 0),
       endpoints: {
         publicWsUrl: peer.endpoints?.publicWsUrl || "",
         ...(peer.endpoints?.publicHttpUrl ? { publicHttpUrl: peer.endpoints.publicHttpUrl } : {}),
@@ -854,6 +929,12 @@ export function createPeerStore({
     platform: peerPlatform = "linux",
     role = "peer",
     permission = "readonly",
+    contactType = undefined,
+    contactProfile = undefined,
+    authScheme = undefined,
+    publicKey = undefined,
+    allowedEngines = undefined,
+    rateLimitPerMin = undefined,
     peerToken = "",
     peerTokenHash = "",
     outboundToken = "",
@@ -886,13 +967,37 @@ export function createPeerStore({
       endpoints?.port || 0
     );
 
+    const nextContactType = normalizeContactType(
+      contactType !== undefined ? contactType : prev?.contactType,
+      "device"
+    );
+    const nextProfile = normalizeContactProfile(contactProfile, prev?.contactProfile);
+    const nextAllowedEngines = normalizeAllowedEngines(
+      allowedEngines !== undefined
+        ? allowedEngines
+        : contactProfile?.allowedEngines !== undefined
+        ? contactProfile.allowedEngines
+        : prev?.allowedEngines
+    );
+    const nextRateNum = Number(rateLimitPerMin !== undefined ? rateLimitPerMin : prev?.rateLimitPerMin);
+    const nextRateLimit = Number.isFinite(nextRateNum) && nextRateNum > 0 ? Math.min(Math.floor(nextRateNum), 10000) : 0;
+
     const record = {
       deviceId: cleanId,
       alias: sanitizeDisplayName(alias || prev?.alias || peerHostname || cleanId, cleanId),
       hostname: sanitizeDisplayName(peerHostname || prev?.hostname || "", ""),
       platform: String(peerPlatform || prev?.platform || "linux").trim().slice(0, 24) || "linux",
       role: String(role || prev?.role || "peer").trim().slice(0, 24) || "peer",
-      permission: normalizePermission(permission, prev?.permission || "readonly"),
+      contactType: nextContactType,
+      permission: nextContactType === "contact" ? "readonly" : normalizePermission(permission, prev?.permission || "readonly"),
+      contactProfile: {
+        ...nextProfile,
+        allowedEngines: nextAllowedEngines,
+      },
+      authScheme: normalizeAuthScheme(authScheme !== undefined ? authScheme : prev?.authScheme, "shared_secret"),
+      publicKey: String(publicKey !== undefined ? publicKey : prev?.publicKey || "").trim().slice(0, 256),
+      allowedEngines: nextAllowedEngines,
+      rateLimitPerMin: nextRateLimit,
       peerTokenHash: nextHash,
       outboundToken: String(outboundToken || prev?.outboundToken || "").trim(),
       endpoints: mergedEndpoints,
@@ -918,12 +1023,45 @@ export function createPeerStore({
     if (idx < 0) return null;
     const current = data.peers[idx];
 
+    if (patch.contactType !== undefined) {
+      current.contactType = normalizeContactType(patch.contactType, current.contactType || "device");
+      if (current.contactType === "contact") {
+        current.permission = "readonly";
+      }
+    }
     if (patch.permission !== undefined) {
       const perm = String(patch.permission || "").trim().toLowerCase();
       if (perm !== "full" && perm !== "readonly") {
         throw new Error("permission must be 'full' or 'readonly'.");
       }
-      current.permission = perm;
+      if (current.contactType === "contact" && perm !== "readonly") {
+        throw new Error("External contact permission is locked to 'readonly'.");
+      }
+      current.permission = current.contactType === "contact" ? "readonly" : perm;
+    }
+    if (patch.contactProfile !== undefined) {
+      current.contactProfile = normalizeContactProfile(patch.contactProfile, current.contactProfile);
+      if (Array.isArray(current.contactProfile.allowedEngines)) {
+        current.allowedEngines = [...current.contactProfile.allowedEngines];
+      }
+    }
+    if (patch.allowedEngines !== undefined) {
+      const nextAllowed = normalizeAllowedEngines(patch.allowedEngines);
+      current.allowedEngines = nextAllowed;
+      current.contactProfile = {
+        ...normalizeContactProfile(current.contactProfile),
+        allowedEngines: nextAllowed,
+      };
+    }
+    if (patch.authScheme !== undefined) {
+      current.authScheme = normalizeAuthScheme(patch.authScheme, current.authScheme || "shared_secret");
+    }
+    if (patch.publicKey !== undefined) {
+      current.publicKey = String(patch.publicKey || "").trim().slice(0, 256);
+    }
+    if (patch.rateLimitPerMin !== undefined) {
+      const rNum = Number(patch.rateLimitPerMin);
+      current.rateLimitPerMin = Number.isFinite(rNum) && rNum > 0 ? Math.min(Math.floor(rNum), 10000) : 0;
     }
     if (patch.alias !== undefined || patch.name !== undefined) {
       const nextAlias = sanitizeDisplayName(patch.alias ?? patch.name, "");

@@ -222,6 +222,7 @@ export function initGroupMeshTables(db) {
   ensureColumn("collab_room_members", "restricted_sandbox", "restricted_sandbox INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_room_members", "owner_id", "owner_id TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_room_members", "nickname", "nickname TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_room_members", "member_origin", "member_origin TEXT NOT NULL DEFAULT 'local'");
   ensureColumn("collab_rooms", "announcement", "announcement TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_rooms", "announcement_updated_at", "announcement_updated_at TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_rooms", "manage_policy_json", "manage_policy_json TEXT NOT NULL DEFAULT '{}'");
@@ -229,6 +230,8 @@ export function initGroupMeshTables(db) {
   ensureColumn("collab_rooms", "muted", "muted INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_rooms", "show_member_nicknames", "show_member_nicknames INTEGER NOT NULL DEFAULT 1");
   ensureColumn("collab_rooms", "owner_id", "owner_id TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_rooms", "host_device_id", "host_device_id TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_rooms", "room_origin", "room_origin TEXT NOT NULL DEFAULT 'local'");
   ensureColumn("collab_room_messages", "client_msg_id", "client_msg_id TEXT NOT NULL DEFAULT ''");
   db.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_room_messages_client_msg_id ON collab_room_messages(room_id, client_msg_id) WHERE client_msg_id != ''"
@@ -291,6 +294,8 @@ function rowToRoom(row) {
         ? true
         : Boolean(row.show_member_nicknames),
     ownerId: row.owner_id || "",
+    hostDeviceId: row.host_device_id || "",
+    roomOrigin: row.room_origin === "external" ? "external" : "local",
     meta: safeJsonParse(row.meta_json, {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -308,6 +313,7 @@ function rowToMember(row) {
     ownerId: row.owner_id || "",
     kind: row.kind || "bound_session",
     role: row.role || "worker",
+    memberOrigin: row.member_origin || "local",
     deviceId: row.device_id || "",
     deviceLabel: row.device_label || "",
     engine: row.engine || "",
@@ -584,6 +590,8 @@ export function createGroupMeshRepository(db) {
     muted = false,
     showMemberNicknames = true,
     ownerId = "",
+    hostDeviceId = "",
+    roomOrigin = "local",
     meta = {},
   } = {}) {
     const cleanTitle = String(title || "").trim();
@@ -598,16 +606,17 @@ export function createGroupMeshRepository(db) {
       onlyManagersEditMeta: Boolean(managePolicy?.onlyManagersEditMeta),
       onlyManagersManageMembers: Boolean(managePolicy?.onlyManagersManageMembers),
     };
+    const safeOrigin = String(roomOrigin || "").trim() === "external" ? "external" : "local";
 
     db.prepare(`
       INSERT INTO collab_rooms (
         id, title, mode, master_member_id, orchestrator_only, chain_soft_limit, chain_hard_limit,
         status, active_chain_id, cwd, announcement, announcement_updated_at, manage_policy_json,
-        pinned, muted, show_member_nicknames, owner_id, meta_json, created_at, updated_at
+        pinned, muted, show_member_nicknames, owner_id, host_device_id, room_origin, meta_json, created_at, updated_at
       ) VALUES (
         @id, @title, @mode, @master_member_id, @orchestrator_only, @chain_soft_limit, @chain_hard_limit,
         @status, @active_chain_id, @cwd, @announcement, @announcement_updated_at, @manage_policy_json,
-        @pinned, @muted, @show_member_nicknames, @owner_id, @meta_json, @created_at, @updated_at
+        @pinned, @muted, @show_member_nicknames, @owner_id, @host_device_id, @room_origin, @meta_json, @created_at, @updated_at
       )
     `).run({
       id: roomId,
@@ -627,6 +636,8 @@ export function createGroupMeshRepository(db) {
       muted: muted ? 1 : 0,
       show_member_nicknames: showMemberNicknames === false ? 0 : 1,
       owner_id: String(ownerId || "").trim(),
+      host_device_id: String(hostDeviceId || "").trim(),
+      room_origin: safeOrigin,
       meta_json: JSON.stringify(meta && typeof meta === "object" ? meta : {}),
       created_at: now,
       updated_at: now,
@@ -772,18 +783,21 @@ export function createGroupMeshRepository(db) {
     }
     const kind = MEMBER_KINDS.includes(input.kind) ? input.kind : "bound_session";
     const role = MEMBER_ROLES.includes(input.role) ? input.role : "worker";
+    const memberOrigin = ["local", "own_device", "external_contact"].includes(String(input.memberOrigin || "").trim())
+      ? String(input.memberOrigin).trim()
+      : "local";
     const engine = String(input.engine || "").trim();
     const sessionId = String(input.sessionId || "").trim();
     const sessionKey = String(input.sessionKey || (engine && sessionId ? `${engine}:${sessionId}` : "")).trim();
 
     db.prepare(`
       INSERT INTO collab_room_members (
-        id, room_id, alias, display_name, nickname, owner_id, kind, role, device_id, device_label,
+        id, room_id, alias, display_name, nickname, owner_id, kind, role, member_origin, device_id, device_label,
         engine, session_id, session_key, template_id, model, cwd,
         sandbox_roots_json, policy_ack_token, policy_acked, restricted_sandbox, status, current_task_id, telemetry_json,
         joined_at, updated_at
       ) VALUES (
-        @id, @room_id, @alias, @display_name, @nickname, @owner_id, @kind, @role, @device_id, @device_label,
+        @id, @room_id, @alias, @display_name, @nickname, @owner_id, @kind, @role, @member_origin, @device_id, @device_label,
         @engine, @session_id, @session_key, @template_id, @model, @cwd,
         @sandbox_roots_json, @policy_ack_token, @policy_acked, @restricted_sandbox, @status, @current_task_id, @telemetry_json,
         @joined_at, @updated_at
@@ -797,6 +811,7 @@ export function createGroupMeshRepository(db) {
       owner_id: String(input.ownerId || "").trim(),
       kind,
       role,
+      member_origin: memberOrigin,
       device_id: String(input.deviceId || "").trim(),
       device_label: String(input.deviceLabel || "").trim(),
       engine,
@@ -841,6 +856,7 @@ export function createGroupMeshRepository(db) {
         nickname = @nickname,
         owner_id = @owner_id,
         role = @role,
+        member_origin = @member_origin,
         device_id = @device_id,
         device_label = @device_label,
         engine = @engine,
@@ -864,6 +880,10 @@ export function createGroupMeshRepository(db) {
       nickname: patch.nickname !== undefined ? String(patch.nickname || "").trim().slice(0, 64) : cur.nickname,
       owner_id: patch.ownerId !== undefined ? String(patch.ownerId || "").trim() : cur.ownerId,
       role: nextRole,
+      member_origin:
+        patch.memberOrigin !== undefined && ["local", "own_device", "external_contact"].includes(String(patch.memberOrigin).trim())
+          ? String(patch.memberOrigin).trim()
+          : cur.memberOrigin || "local",
       device_id: patch.deviceId !== undefined ? String(patch.deviceId || "").trim() : cur.deviceId,
       device_label: patch.deviceLabel !== undefined ? String(patch.deviceLabel || "").trim() : cur.deviceLabel,
       engine: nextEngine,

@@ -528,9 +528,17 @@ export function createRoomService({
     cwd = "",
     announcement = "",
     managePolicy = {},
+    hostDeviceId = "",
+    roomOrigin = "local",
     members = [],
   } = {}) {
     const ownerProfile = repo.getOwnerProfile();
+    const self = getSelfDeviceInfo();
+    const cleanHostId = String(hostDeviceId || "").trim() || self.deviceId;
+    const safeRoomOrigin =
+      String(roomOrigin || "").trim() === "external" || (hostDeviceId && hostDeviceId !== self.deviceId)
+        ? "external"
+        : "local";
     const room = repo.createRoom({
       title,
       mode,
@@ -541,6 +549,8 @@ export function createRoomService({
       announcement,
       managePolicy,
       ownerId: ownerProfile.ownerId,
+      hostDeviceId: cleanHostId,
+      roomOrigin: safeRoomOrigin,
     });
     ensureRoomOwnerMember(room.id, []);
     const defaults = buildDefaultRoomTriggers(room.id, {
@@ -590,6 +600,9 @@ export function createRoomService({
       const target = members.find((m) => m.id === targetId || m.alias.toLowerCase() === targetId.toLowerCase());
       if (!target && targetId) {
         throw new Error("Only an AI member can be assigned as room master.");
+      }
+      if (target && target.memberOrigin === "external_contact") {
+        throw new Error("External contact cannot be assigned as room master or owner.");
       }
       if (target) {
         nextPatch.masterMemberId = target.id;
@@ -680,12 +693,24 @@ export function createRoomService({
     }
     const deviceId = String(input.deviceId || self.deviceId).trim() || self.deviceId;
     const isRemoteMember = Boolean(deviceId && deviceId !== self.deviceId);
+    const peerRecord = isRemoteMember ? peerStore?.getPeer?.(deviceId) || null : null;
+    const memberOrigin =
+      input.memberOrigin && ["local", "own_device", "external_contact"].includes(String(input.memberOrigin).trim())
+        ? String(input.memberOrigin).trim()
+        : peerRecord?.contactType === "contact"
+        ? "external_contact"
+        : isRemoteMember
+        ? "own_device"
+        : "local";
+    if (memberOrigin === "external_contact" && (input.setAsMaster || input.role === "master" || input.role === "owner")) {
+      throw new Error("External contact cannot be assigned as room master or owner.");
+    }
     const deviceLabel = resolveDeviceLabel(deviceId, input.deviceLabel || "");
     const existingMembers = repo.listMembers(room.id);
     const existingAiMembers = existingMembers.filter((m) => !isHumanMember(m));
-    const shouldBeMaster = Boolean(
-      input.setAsMaster || input.role === "master" || (!room.masterMemberId && existingAiMembers.length === 0)
-    );
+    const shouldBeMaster =
+      memberOrigin !== "external_contact" &&
+      Boolean(input.setAsMaster || input.role === "master" || (!room.masterMemberId && existingAiMembers.length === 0));
     const role = shouldBeMaster ? "master" : input.role === "arbiter" ? "arbiter" : "worker";
     const defaultAlias = input.alias || input.displayName || (engine ? `${engine}-${(sessionId || "node").slice(0, 6)}` : "bot");
 
@@ -695,16 +720,17 @@ export function createRoomService({
       displayName: String(input.displayName || defaultAlias).trim(),
       kind: "bound_session",
       role,
+      memberOrigin,
       deviceId,
       deviceLabel,
       engine: engine || "auto",
       sessionId,
       sessionKey,
       model: String(input.model || "").trim(),
-      cwd: String(input.cwd || (isRemoteMember ? "" : room.cwd) || "").trim(),
+      cwd: memberOrigin === "external_contact" ? "" : String(input.cwd || (isRemoteMember ? "" : room.cwd) || "").trim(),
       status: String(input.status || "ready"),
-      policyAcked: true,
-      restrictedSandbox: Boolean(input.restrictedSandbox),
+      policyAcked: memberOrigin === "external_contact" ? false : true,
+      restrictedSandbox: memberOrigin === "external_contact" ? true : Boolean(input.restrictedSandbox),
     });
 
     if (shouldBeMaster) {
@@ -950,12 +976,15 @@ export function createRoomService({
 
   function buildTaskEnvelope({ room, member, prompt, anchorUri, senderAlias, masterAlias, isMasterTarget, tpl = null }) {
     const self = getSelfDeviceInfo();
+    const isExternalContact = member.memberOrigin === "external_contact";
     const isRemoteMember = Boolean(member.deviceId && member.deviceId !== self.deviceId);
     const hostDeviceArg = isRemoteMember && self.deviceId && self.deviceId !== "local"
       ? `device="${self.deviceId}", `
       : "";
     const lines = [
-      `[Room ${room.id} (${room.title}) | Anchor ${anchorUri} | Master @${masterAlias || "none"} | From @${senderAlias || "human"} | You @${member.alias}]`,
+      isExternalContact
+        ? `[Room ${room.id} (${room.title}) | Anchor ${anchorUri} | From @${senderAlias || "human"} | You @${member.alias}]`
+        : `[Room ${room.id} (${room.title}) | Anchor ${anchorUri} | Master @${masterAlias || "none"} | From @${senderAlias || "human"} | You @${member.alias}]`,
     ];
     const cleanAnnouncement = String(room.announcement || "").trim();
     if (cleanAnnouncement) {
@@ -964,6 +993,13 @@ export function createRoomService({
           ? `${cleanAnnouncement.slice(0, MAX_ANNOUNCEMENT_ENVELOPE_CHARS - 3)}...`
           : cleanAnnouncement;
       lines.push(`[ROOM ANNOUNCEMENT]\n${clippedAnnouncement}`);
+    }
+    if (isExternalContact) {
+      lines.push(
+        `[EXTERNAL CONTACT SCOPE] Reply concisely with your result for this room task; private workspace paths and host internal guides are intentionally omitted.`
+      );
+      lines.push("", String(prompt || "").trim());
+      return lines.join("\n");
     }
     if (isMasterTarget && room.orchestratorOnly) {
       lines.push(

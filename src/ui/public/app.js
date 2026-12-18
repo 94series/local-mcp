@@ -834,6 +834,8 @@ const state = {
   peersIsTempTunnel: false,
   deviceSelectorOpen: false,
   showPeersModal: false,
+  showAddExternalContactModal: false,
+  addingExternalContact: false,
   peersModalLoading: false,
   peersDiscovery: { active: false, nearby: [], pendingRequests: [] },
   peersInvitePerm: "full",
@@ -4241,8 +4243,31 @@ function getActiveDeviceRecord() {
   return list.find((d) => d.deviceId === activeId) || list.find((d) => d.isSelf) || list[0] || null;
 }
 
+function isExternalContactTarget() {
+  if (!isRemoteDeviceSelected()) return false;
+  const dev = getActiveDeviceRecord();
+  return Boolean(dev && !dev.isSelf && dev.contactType === "contact");
+}
+
+function getTargetAllowedEngines() {
+  if (!isExternalContactTarget()) return [];
+  const dev = getActiveDeviceRecord();
+  if (!dev) return [];
+  const allowed = Array.isArray(dev.allowedEngines) && dev.allowedEngines.length > 0
+    ? dev.allowedEngines
+    : Array.isArray(dev.contactProfile?.allowedEngines) && dev.contactProfile.allowedEngines.length > 0
+    ? dev.contactProfile.allowedEngines
+    : dev.contactProfile?.defaultEngine
+    ? [dev.contactProfile.defaultEngine]
+    : [];
+  return allowed.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
+}
+
 function hasMultiDeviceSwitcher() {
-  return Array.isArray(state.peersDevices) && state.peersDevices.length >= 2;
+  const ownDevices = (Array.isArray(state.peersDevices) ? state.peersDevices : []).filter(
+    (d) => d && d.contactType !== "contact"
+  );
+  return ownDevices.length >= 2;
 }
 
 function toActiveDeviceUiUrl(rawUrl) {
@@ -5155,6 +5180,7 @@ function hasAnyOpenModal() {
       state.showQuotaModal ||
       state.showEnvSecretModal ||
       state.showPeersModal ||
+      state.showAddExternalContactModal ||
       state.showAppInstallModal ||
       state.roomModal ||
       state.filesDeleteModal ||
@@ -5286,6 +5312,8 @@ function closeActiveModal({ patch = true } = {}) {
   state.showPermsModal = false;
   state.showQuotaModal = false;
   state.showPeersModal = false;
+  state.showAddExternalContactModal = false;
+  state.addingExternalContact = false;
   state.showAppInstallModal = false;
   state.roomModal = "";
   state.roomPickerActiveDeviceId = "";
@@ -10221,7 +10249,10 @@ function rightFileTabId(filePath) {
 }
 
 function ensureRightPanelTab(panel, { activate = true } = {}) {
-  const normalized = normalizeRightPanelName(panel);
+  let normalized = normalizeRightPanelName(panel);
+  if (isExternalContactTarget() && (normalized === "shell" || normalized === "diff")) {
+    normalized = "files";
+  }
   const id = rightPanelTabId(normalized);
   if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
   if (!state.rightTabs.some((t) => t.id === id)) {
@@ -10273,6 +10304,15 @@ function ensureRightFileTab({ path, relPath, name, cwd }, { activate = true } = 
 
 function syncRightTabsInvariant() {
   if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
+  if (isExternalContactTarget()) {
+    state.rightTabs = state.rightTabs.filter(
+      (t) => !(t.kind === "panel" && (t.panel === "shell" || t.panel === "diff"))
+    );
+    if (state.rightTab === "shell" || state.rightTab === "diff") {
+      state.rightTab = "launcher";
+      state.activeRightTabId = "";
+    }
+  }
   if (state.rightTab === "launcher") {
     state.activeRightTabId = "";
     return;
@@ -14379,8 +14419,10 @@ function renderComboListMarkup(kind) {
   }
 
   if (kind === "create-engine" || kind === "draft-engine") {
-    const launchable = (state.engines || []).filter((e) => e.available);
-    const stoppedLaunchable = (state.engines || []).filter((e) => !e.available && e.canLaunch);
+    const allowedSet = new Set(getTargetAllowedEngines());
+    const filterAllowed = (e) => allowedSet.size === 0 || allowedSet.has(String(e?.engine || "").toLowerCase());
+    const launchable = (state.engines || []).filter((e) => e.available && filterAllowed(e));
+    const stoppedLaunchable = (state.engines || []).filter((e) => !e.available && e.canLaunch && filterAllowed(e));
     const matchQ = (e) =>
       !q || engineLabel(e.engine).toLowerCase().includes(q) || e.engine.toLowerCase().includes(q);
     const items = launchable.filter(matchQ);
@@ -18161,7 +18203,7 @@ function renderRightFilesMarkup() {
   }
 
   const crumb = state.filesSub ? `${shortPath(state.filesCwd)}/${state.filesSub}` : shortPath(state.filesCwd) || "—";
-  const canWrite = Boolean(state.capabilities?.writes);
+  const canWrite = Boolean(state.capabilities?.writes) && !isExternalContactTarget();
   const canCreateHere = canWrite && Boolean(state.filesCwd) && !state.filesError;
   const selectMode = Boolean(state.filesSelectMode);
   const selectedCount = state.filesSelectedPaths.size;
@@ -19150,6 +19192,7 @@ function renderLauncherListInnerMarkup() {
   const wb = wbCopy();
   const q = String(state.launcherQuery || "").trim().toLowerCase();
   const detailSubagents = resolveActiveDetailSubagents(state.activeDetail);
+  const hideDevTools = isExternalContactTarget();
   const panels = [
     {
       tab: "files",
@@ -19158,20 +19201,24 @@ function renderLauncherListInnerMarkup() {
       meta: "",
       keywords: "files explorer tree 文件 管理 目录",
     },
-    {
-      tab: "shell",
-      icon: ICONS.terminal,
-      label: wb.launcherOpenShell || wb.tabShell || "Terminal",
-      meta: "",
-      keywords: "terminal shell console 终端 命令行",
-    },
-    {
-      tab: "diff",
-      icon: ICONS.gitBranch,
-      label: wb.launcherOpenDiff || wb.tabDiff || "Git Changes",
-      meta: "",
-      keywords: "git diff changes 变更 差异",
-    },
+    ...(hideDevTools
+      ? []
+      : [
+          {
+            tab: "shell",
+            icon: ICONS.terminal,
+            label: wb.launcherOpenShell || wb.tabShell || "Terminal",
+            meta: "",
+            keywords: "terminal shell console 终端 命令行",
+          },
+          {
+            tab: "diff",
+            icon: ICONS.gitBranch,
+            label: wb.launcherOpenDiff || wb.tabDiff || "Git Changes",
+            meta: "",
+            keywords: "git diff changes 变更 差异",
+          },
+        ]),
     {
       tab: "subagents",
       icon: ICONS.users,
@@ -19355,6 +19402,7 @@ function renderRightPaneMarkup() {
   };
 
   const tabsHtml = (state.rightTabs || [])
+    .filter((tab) => !(isExternalContactTarget() && tab.kind === "panel" && (tab.panel === "shell" || tab.panel === "diff")))
     .map((tab) => {
       const isActive = state.rightTab !== "launcher" && state.activeRightTabId === tab.id;
       if (tab.kind === "panel") {
@@ -22304,15 +22352,15 @@ function getPeerLinkLabel(dev, pCopy) {
 }
 
 function renderDeviceSwitcherMarkup() {
-  const multi = hasMultiDeviceSwitcher() || isRemoteDeviceSelected();
+  const multi = hasMultiDeviceSwitcher() || (isRemoteDeviceSelected() && !isExternalContactTarget());
   if (!multi && !state.deviceSelectorOpen) return "";
   const pCopy = wbCopy().peers || {};
-  const rawDevices = state.peersDevices || [];
+  const rawDevices = (state.peersDevices || []).filter((d) => d && d.contactType !== "contact");
   const devices =
     rawDevices.length > 0
       ? rawDevices
       : [{ deviceId: state.deviceId || "local", alias: state.serverName || "LocalMCP", isSelf: true, online: true }];
-  const activeDev = getActiveDeviceRecord() || devices[0];
+  const activeDev = rawDevices.find((d) => d.deviceId === (state.activeDeviceId || state.hostDeviceId)) || devices[0];
   const activeName = formatCleanDeviceName(
     activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "",
     ""
@@ -23090,6 +23138,56 @@ function renderModalsMarkup() {
 
   if (state.showPeersModal) {
     return renderPeersModalMarkup();
+  }
+
+  if (state.showAddExternalContactModal) {
+    const rc = roomCopy();
+    const enginesList = (state.engines || []).filter((e) => e && e.engine).map((e) => e.engine);
+    const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", ...enginesList]));
+    return `
+      <div class="modal-backdrop" data-action="close-modals">
+        <div class="modal-card" id="external-contact-modal" data-stop-prop="1" role="dialog" aria-modal="true">
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(rc.externalContactModalTag || "CONTACTS // EXTERNAL")} ]</span>
+              <h3 class="modal-title">${esc(rc.externalContactModalTitle || "Add External Agent")}</h3>
+            </div>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(rc.cancelBtn || "Cancel")}">${ICONS.close}</button>
+          </div>
+          <form id="external-contact-form" class="modal-form">
+            <div class="modal-body">
+              <div class="field-group">
+                <label class="field-label" for="ext-contact-uri">${esc(rc.externalContactUriLabel || "Invite Link or Code")}</label>
+                <input id="ext-contact-uri" name="uri" type="text" class="field-input" placeholder="${esc(rc.externalContactUriPlaceholder || "Paste localmcp:// invite link or 8-char code")}" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="ext-contact-alias">${esc(rc.externalContactAliasLabel || "Alias (Optional)")}</label>
+                <input id="ext-contact-alias" name="alias" type="text" class="field-input" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="ext-contact-owner">${esc(rc.externalContactOwnerLabel || "Owner (Optional)")}</label>
+                <input id="ext-contact-owner" name="ownerLabel" type="text" class="field-input" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="ext-contact-engine">${esc(rc.externalContactEngineLabel || "Default / Allowed Engine (Optional)")}</label>
+                <select id="ext-contact-engine" name="defaultEngine" class="field-input">
+                  <option value="">${esc(rc.defaultModelOption || "Auto")}</option>
+                  ${engineOpts.map((eng) => `<option value="${esc(eng)}">${esc(engineLabel(eng))}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="ext-contact-note">${esc(rc.externalContactNoteLabel || "Note (Optional)")}</label>
+                <input id="ext-contact-note" name="note" type="text" class="field-input" />
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="close-modals">${esc(rc.cancelBtn || "Cancel")}</button>
+              <button type="submit" class="btn btn-gold" ${state.addingExternalContact ? "disabled" : ""}>${esc(rc.externalContactSaveBtn || "Add to Contacts")}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
   }
 
   if (state.shareModal) {
@@ -25280,6 +25378,64 @@ document.addEventListener("click", async (e) => {
 
   if (action === "open-peers-modal") {
     openWebPeersModal();
+    return;
+  }
+
+  if (action === "open-add-external-contact-modal") {
+    state.showAddExternalContactModal = true;
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "contact-direct-chat") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (!devId) return;
+    const contact = (state.peersDevices || []).find((d) => d && d.deviceId === devId);
+    const defEngine = String(contact?.contactProfile?.defaultEngine || contact?.allowedEngines?.[0] || "").trim();
+    const defSessionId = String(contact?.contactProfile?.defaultSessionId || "").trim();
+    await switchActiveDevice(devId);
+    if (defSessionId) {
+      await selectSessionById(defSessionId);
+    } else {
+      if (defEngine) state.createEngine = defEngine;
+      openDraftComposer({ engine: defEngine || state.createEngine || "auto" });
+    }
+    return;
+  }
+
+  if (action === "contact-add-to-room") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (!devId) return;
+    const contact = (state.peersDevices || []).find((d) => d && d.deviceId === devId);
+    const defEngine = String(contact?.contactProfile?.defaultEngine || contact?.allowedEngines?.[0] || "").trim();
+    state.roomPickerActiveDeviceId = devId;
+    state.roomPickerSelected = new Map();
+    state.roomPickerModels = new Map();
+    state.roomPickerCwds = new Map();
+    state.roomPickerTitle = "";
+    if (contact && defEngine) {
+      const key = `${devId}::${defEngine}`;
+      state.roomPickerSelected.set(key, {
+        key,
+        deviceId: devId,
+        deviceLabel: contact.alias || contact.name || contact.hostname || devId,
+        contactType: "contact",
+        engine: defEngine,
+        engineName: engineLabel(defEngine),
+        model: "",
+        cwd: "",
+      });
+    }
+    state.roomModal = "create-room";
+    render();
+    void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
+    void refreshWebPeers({ silent: true, renderAfter: true });
+    return;
+  }
+
+  if (action === "remove-external-contact") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (devId) await removeWebPeerDevice(devId);
     return;
   }
 
@@ -29950,6 +30106,11 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     const usedAliases = new Set();
+    const firstNonExternalIdx = checkedDomItems.findIndex((item) => {
+      if (item.contactType === "contact") return false;
+      const p = (state.peersDevices || []).find((d) => d && d.deviceId === item.deviceId);
+      return p?.contactType !== "contact";
+    });
     const members = checkedDomItems.map((item, idx) => {
       const engine = item.engine || "auto";
       const engineName = item.engineName || engineLabel(engine);
@@ -29959,6 +30120,7 @@ document.addEventListener("submit", async (e) => {
         alias = `${engine}-${suffix++}`;
       }
       usedAliases.add(alias.toLowerCase());
+      const isMaster = firstNonExternalIdx >= 0 && idx === firstNonExternalIdx;
       return {
         deviceId: item.deviceId || "",
         deviceLabel: item.deviceLabel || "",
@@ -29967,8 +30129,8 @@ document.addEventListener("submit", async (e) => {
         cwd: String(item.cwd || "").trim(),
         alias,
         displayName: engineName,
-        role: idx === 0 ? "master" : "worker",
-        setAsMaster: idx === 0,
+        role: isMaster ? "master" : "worker",
+        setAsMaster: isMaster,
       };
     });
     let title = String(fd.get("title") || state.roomPickerTitle || "").trim();
@@ -29992,6 +30154,50 @@ document.addEventListener("submit", async (e) => {
       await selectRoomById(res.data.room.id);
     } else {
       pushToast(res.data?.error || "Failed to create room", true);
+    }
+    return;
+  }
+
+  if (e.target.id === "external-contact-form") {
+    e.preventDefault();
+    if (state.addingExternalContact) return;
+    const fd = new FormData(e.target);
+    const uri = String(fd.get("uri") || "").trim();
+    const alias = String(fd.get("alias") || "").trim();
+    const ownerLabel = String(fd.get("ownerLabel") || "").trim();
+    const defaultEngine = String(fd.get("defaultEngine") || "").trim().toLowerCase();
+    const note = String(fd.get("note") || "").trim();
+    if (!uri) return;
+    state.addingExternalContact = true;
+    render({ skipHistorySync: true });
+    try {
+      const res = await unifiedFetch("/api/peers/join", {
+        method: "POST",
+        body: JSON.stringify({
+          uri,
+          ...(alias ? { alias } : {}),
+          contactType: "contact",
+          ...(defaultEngine ? { allowedEngines: [defaultEngine] } : {}),
+          contactProfile: {
+            ownerLabel,
+            defaultEngine,
+            allowedEngines: defaultEngine ? [defaultEngine] : [],
+            note,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        pushToast(data?.error || wbCopy().peers?.pairError || "Failed", true);
+        return;
+      }
+      state.showAddExternalContactModal = false;
+      const name = data?.peer?.alias || data?.peer?.hostname || data?.peer?.deviceId || "";
+      pushToast((roomCopy().externalContactAddedToast || "Added external agent: {name}").replace("{name}", name));
+      await refreshWebPeers({ silent: true, renderAfter: false });
+    } finally {
+      state.addingExternalContact = false;
+      render({ skipHistorySync: true });
     }
     return;
   }

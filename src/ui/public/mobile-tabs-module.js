@@ -714,15 +714,18 @@ export function renderMobileContactsTabMarkup({
   };
   const activeEngineCount = readyEngines.length + stoppedEngines.length;
 
+  const myDevices = devList.filter((d) => d?.contactType !== "contact");
+  const externalContacts = devList.filter((d) => d?.contactType === "contact");
+
   return `
     <div class="mobile-tab-panel" data-tab-panel="contacts">
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.contactsDevicesTag || "Connected Devices")} · ${devList.length} ]</span>
+          <span class="room-section-tag">[ ${esc(c.contactsDevicesTag || "Connected Devices")} · ${myDevices.length} ]</span>
           <button type="button" class="btn btn-compact" data-action="mobile-switch-tab" data-mobile-tab="connect">${icons.plus || "+"}</button>
         </div>
         <div class="mobile-tab-cards">
-          ${devList
+          ${myDevices
             .map((dev) => {
               const name = formatCleanDeviceName(dev.alias || dev.name || dev.hostname || dev.deviceId || "Device", "Device");
               const online = Boolean(dev.isSelf || dev.online || dev.status === "online");
@@ -754,6 +757,54 @@ export function renderMobileContactsTabMarkup({
 
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
+          <span class="room-section-tag">[ ${esc(c.contactsExternalTag || "External Agents")} · ${externalContacts.length} ]</span>
+          <button type="button" class="btn btn-gold btn-compact" data-action="open-add-external-contact-modal">${icons.plus || "+"}<span>${esc(c.addExternalContactBtn || "Add")}</span></button>
+        </div>
+        <div class="mobile-tab-cards">
+          ${
+            externalContacts.length === 0
+              ? `<div class="mobile-tab-empty">${esc(c.emptyExternalContacts || "No external agents yet")}</div>`
+              : externalContacts
+                  .map((contact) => {
+                    const name = formatCleanDeviceName(contact.alias || contact.name || contact.hostname || contact.deviceId || "Agent", "Agent");
+                    const online = Boolean(contact.online || contact.status === "online");
+                    const profile = contact.contactProfile || {};
+                    const ownerLabel = String(profile.ownerLabel || "").trim();
+                    const defEngine = String(profile.defaultEngine || "").trim();
+                    const metaParts = [
+                      online ? c.contactsOnlineTag || "Online" : c.contactsOfflineTag || "Offline",
+                      ownerLabel,
+                      defEngine ? engineLabel(defEngine) : "",
+                    ].filter(Boolean);
+                    return `
+                      <div class="mobile-contact-row is-split${contact.deviceId === activeDeviceId ? " is-active" : ""}">
+                        <button
+                          type="button"
+                          class="mobile-contact-main-btn"
+                          data-action="contact-direct-chat"
+                          data-device-id="${esc(contact.deviceId || "")}"
+                        >
+                          <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+                          <span class="mobile-contact-body">
+                            <span class="mobile-contact-title">${esc(name)}</span>
+                            <span class="mobile-contact-meta">${esc(metaParts.join(" · "))}</span>
+                          </span>
+                        </button>
+                        <div class="mobile-contact-actions">
+                          <button type="button" class="btn btn-gold btn-compact" data-action="contact-direct-chat" data-device-id="${esc(contact.deviceId || "")}">${esc(c.directChatBtn || "Chat")}</button>
+                          <button type="button" class="btn btn-ghost btn-compact" data-action="contact-add-to-room" data-device-id="${esc(contact.deviceId || "")}">${esc(c.addToRoomBtn || "To Room")}</button>
+                          <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="remove-external-contact" data-device-id="${esc(contact.deviceId || "")}" title="${esc(c.deleteBtn || "Delete")}" aria-label="${esc(c.deleteBtn || "Delete")}">${icons.trash || "×"}</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")
+          }
+        </div>
+      </section>
+
+      <section class="mobile-tab-section">
+        <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsRoomsTag || "Collab Rooms")} · ${rooms.length} ]</span>
           <button type="button" class="btn btn-gold btn-compact" data-action="room-open-create-modal">${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
         </div>
@@ -765,12 +816,13 @@ export function renderMobileContactsTabMarkup({
                   .map((r) => {
                     const mCount = Number(r.memberCount || 0);
                     const mText = (c.memberCountLabel || "{n} members").replace("{n}", String(mCount));
+                    const isExtRoom = r.roomOrigin === "external";
                     return `
                       <button type="button" class="mobile-contact-row" data-action="room-select" data-room-id="${esc(r.id)}">
                         <span class="room-avatar-grid" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
                         <span class="mobile-contact-body">
                           <span class="mobile-contact-title">${esc(r.title || r.id)}</span>
-                          <span class="mobile-contact-meta">${esc(mText)}</span>
+                          <span class="mobile-contact-meta">${isExtRoom ? `${esc(c.externalRoomTag || "External Group")} · ` : ""}${esc(mText)}</span>
                         </span>
                         <span class="btn btn-ghost btn-compact">${esc(c.openRoomBtn || "Open")}</span>
                       </button>

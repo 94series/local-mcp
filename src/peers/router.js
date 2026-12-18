@@ -521,13 +521,18 @@ export function createPeersRouter({
       }
 
       const remoteHub = remoteResp.hub;
+      const contactType = String(body.contactType || "").trim().toLowerCase() === "contact" ? "contact" : "device";
+      const effectivePermission = contactType === "contact" ? "readonly" : localPermission;
       const savedPeer = peerStore.upsertPeer({
         deviceId: remoteHub.hubId,
         alias: body.alias || remoteHub.displayName || parsed.name || remoteHub.hubId,
         hostname: remoteHub.hostname || "",
         platform: remoteHub.platform || parsed.platform || "linux",
         role: "peer",
-        permission: localPermission,
+        contactType,
+        permission: effectivePermission,
+        ...(body.contactProfile && typeof body.contactProfile === "object" ? { contactProfile: body.contactProfile } : {}),
+        ...(Array.isArray(body.allowedEngines) ? { allowedEngines: body.allowedEngines } : {}),
         peerToken: inboundTokenForRemote,
         outboundToken: remoteResp.peerToken,
         endpoints: remoteHub.endpoints || parsed.endpoints || {},
@@ -723,6 +728,12 @@ export function createPeersRouter({
             ...(body.alias !== undefined ? { alias: body.alias } : {}),
             ...(body.name !== undefined ? { name: body.name } : {}),
             ...(body.permission !== undefined ? { permission: body.permission } : {}),
+            ...(body.contactType !== undefined ? { contactType: body.contactType } : {}),
+            ...(body.contactProfile !== undefined ? { contactProfile: body.contactProfile } : {}),
+            ...(body.allowedEngines !== undefined ? { allowedEngines: body.allowedEngines } : {}),
+            ...(body.authScheme !== undefined ? { authScheme: body.authScheme } : {}),
+            ...(body.publicKey !== undefined ? { publicKey: body.publicKey } : {}),
+            ...(body.rateLimitPerMin !== undefined ? { rateLimitPerMin: body.rateLimitPerMin } : {}),
             ...(body.endpoints !== undefined ? { endpoints: body.endpoints } : {}),
           });
           if (!updated) {

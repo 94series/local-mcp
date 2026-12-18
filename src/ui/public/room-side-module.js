@@ -102,11 +102,13 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
       deviceId: dev.deviceId,
       label: dev.label,
       isSelf: Boolean(dev.isSelf),
+      contactType: dev.contactType === "contact" ? "contact" : "device",
       online: Boolean(online),
       items: engs.map((eng) => ({
         key: `${dev.deviceId}::${eng.engine}`,
         deviceId: dev.deviceId,
         deviceLabel: dev.label,
+        contactType: dev.contactType === "contact" ? "contact" : "device",
         engine: eng.engine,
         engineName: engineLabel(eng.engine),
         models: resolveMemberModelOptions(state?.modelsByEngine, eng.engine),
@@ -119,34 +121,43 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
       deviceId: selfId,
       label: selfLabel,
       isSelf: true,
+      contactType: "device",
       engines: installedEngines,
     },
     true
   );
 
-  const onlinePeerEntries = onlinePeers.map((d) =>
-    mapDevice(
+  const mapRemotePeer = (d, online) => {
+    const cType = d.contactType === "contact" ? "contact" : "device";
+    let engs = online ? normalizeDeviceEngines(d.engines, fallbackEngines) : [];
+    if (online && cType === "contact") {
+      const allowed = Array.isArray(d.allowedEngines) && d.allowedEngines.length > 0
+        ? d.allowedEngines
+        : Array.isArray(d.contactProfile?.allowedEngines) && d.contactProfile.allowedEngines.length > 0
+        ? d.contactProfile.allowedEngines
+        : d.contactProfile?.defaultEngine
+        ? [d.contactProfile.defaultEngine]
+        : [];
+      if (allowed.length > 0) {
+        const allowSet = new Set(allowed.map((x) => String(x || "").trim().toLowerCase()));
+        const filtered = engs.filter((e) => allowSet.has(String(e.engine || "").toLowerCase()));
+        engs = filtered.length > 0 ? filtered : allowed.map((eng) => ({ engine: eng }));
+      }
+    }
+    return mapDevice(
       {
         deviceId: d.deviceId,
         label: stripDeviceWrapper(d.alias || d.name || d.hostname || d.deviceId),
         isSelf: false,
-        engines: normalizeDeviceEngines(d.engines, fallbackEngines),
+        contactType: cType,
+        engines: engs,
       },
-      true
-    )
-  );
+      online
+    );
+  };
 
-  const offlinePeerEntries = offlinePeers.map((d) =>
-    mapDevice(
-      {
-        deviceId: d.deviceId,
-        label: stripDeviceWrapper(d.alias || d.name || d.hostname || d.deviceId),
-        isSelf: false,
-        engines: [],
-      },
-      false
-    )
-  );
+  const onlinePeerEntries = onlinePeers.map((d) => mapRemotePeer(d, true));
+  const offlinePeerEntries = offlinePeers.map((d) => mapRemotePeer(d, false));
 
   return [selfEntry, ...onlinePeerEntries, ...offlinePeerEntries];
 }
@@ -205,35 +216,41 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
   }
 
   const selfBadge = copy.pickerLocalBadge || wbCopy?.peers?.thisDeviceTag || "Local";
-  const leftDevicesHtml = devices
-    .map((dev) => {
-      const displayName = dev.isSelf ? `${selfBadge} · ${dev.label}` : dev.label;
-      if (!dev.online) {
-        return `
-          <button type="button" class="room-picker-dev-btn is-offline" disabled title="${esc(dev.label)}">
-            <span class="status-dot"></span>
-            <span class="room-picker-dev-name">${esc(displayName)}</span>
-            <span class="room-picker-offline-badge">${esc(copy.pickerOfflineBadge || "Offline")}</span>
-          </button>
-        `;
-      }
-      const isActive = activeDevice && dev.deviceId === activeDevice.deviceId;
-      const count = selectedCountByDevice.get(dev.deviceId) || 0;
+  const renderDeviceRow = (dev) => {
+    const displayName = dev.isSelf ? `${selfBadge} · ${dev.label}` : dev.label;
+    if (!dev.online) {
       return `
-        <button
-          type="button"
-          class="room-picker-dev-btn${isActive ? " is-active" : ""}"
-          data-action="room-picker-select-device"
-          data-device-id="${esc(dev.deviceId)}"
-          title="${esc(dev.label)}"
-        >
-          <span class="status-dot is-online"></span>
+        <button type="button" class="room-picker-dev-btn is-offline" disabled title="${esc(dev.label)}">
+          <span class="status-dot"></span>
           <span class="room-picker-dev-name">${esc(displayName)}</span>
-          ${count > 0 ? `<span class="room-picker-count-pill">${count}</span>` : ""}
+          <span class="room-picker-offline-badge">${esc(copy.pickerOfflineBadge || "Offline")}</span>
         </button>
       `;
-    })
-    .join("");
+    }
+    const isActive = activeDevice && dev.deviceId === activeDevice.deviceId;
+    const count = selectedCountByDevice.get(dev.deviceId) || 0;
+    return `
+      <button
+        type="button"
+        class="room-picker-dev-btn${isActive ? " is-active" : ""}"
+        data-action="room-picker-select-device"
+        data-device-id="${esc(dev.deviceId)}"
+        title="${esc(dev.label)}"
+      >
+        <span class="status-dot is-online"></span>
+        <span class="room-picker-dev-name">${esc(displayName)}</span>
+        ${count > 0 ? `<span class="room-picker-count-pill">${count}</span>` : ""}
+      </button>
+    `;
+  };
+
+  const ownDevices = devices.filter((d) => d.contactType !== "contact");
+  const externalContacts = devices.filter((d) => d.contactType === "contact");
+  const leftDevicesHtml = ownDevices.map(renderDeviceRow).join("");
+  const leftContactsHtml =
+    externalContacts.length > 0
+      ? `<div class="room-picker-dev-list">${externalContacts.map(renderDeviceRow).join("")}</div>`
+      : `<div class="room-picker-contacts-empty">${esc(copy.pickerNoContactsHint || "No external contacts")}</div>`;
 
   const rightItems = activeDevice ? activeDevice.items : [];
   const activeDeviceProjects = activeDevice
@@ -260,6 +277,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
                         value="${esc(item.key)}"
                         data-device-id="${esc(item.deviceId)}"
                         data-device-label="${esc(item.deviceLabel)}"
+                        data-contact-type="${esc(item.contactType || "device")}"
                         data-engine="${esc(item.engine)}"
                         data-engine-name="${esc(item.engineName)}"
                         ${isChecked ? "checked" : ""}
@@ -314,7 +332,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
         <div class="room-picker-section-head">${esc(copy.pickerDevicesHeading || "Devices")}</div>
         <div class="room-picker-dev-list">${leftDevicesHtml}</div>
         <div class="room-picker-section-head">${esc(copy.pickerContactsHeading || "Contacts")}</div>
-        <div class="room-picker-contacts-empty">${esc(copy.pickerNoContactsHint || "No external contacts")}</div>
+        ${leftContactsHtml}
       </div>
       <div class="room-picker-right">
         ${rightHtml}
@@ -570,7 +588,7 @@ export function renderRoomRightPaneMarkup({
             <span class="room-member-device">${esc(devName)}</span>
           </div>
           ${
-            canManageRoom
+            canManageRoom && m.memberOrigin !== "external_contact"
               ? `<div class="room-member-cwd-box">
                   <select
                     class="field-input room-member-cwd-select"
@@ -625,7 +643,7 @@ export function renderRoomRightPaneMarkup({
             }
             <span class="room-node-btns">
               ${
-                canManageRoom && !isMaster
+                canManageRoom && !isMaster && m.memberOrigin !== "external_contact"
                   ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-set-master" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}">${esc(copy.setMasterBtn || "Set Lead")}</button>`
                   : ""
               }
