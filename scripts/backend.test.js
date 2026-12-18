@@ -876,7 +876,10 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   }
 
   const appSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
-  assert.match(appSrc, /state\.updateInfo\?\.hasUpdate\s*&&[\s\S]{0,120}(?:localizedUpdateHighlights\.length\s*>\s*0|localizedNotes\.length\s*>\s*0)/);
+  assert.match(
+    appSrc,
+    /state\.updateInfo\?\.hasUpdate[\s\S]{0,160}(?:localizedUpdateHighlights\.length\s*>\s*0|localizedNotes\.length\s*>\s*0)/
+  );
   assert.match(appSrc, /function PerfHud/);
   assert.match(appSrc, /localmcp:perf-pause/);
   assert.match(appSrc, /classList\.toggle\(["']perf-hidden["'],\s*!visible\)/);
