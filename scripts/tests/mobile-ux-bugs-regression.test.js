@@ -1829,22 +1829,31 @@ with sync_playwright() as p:
         page.locator('#timeline-region [data-action="toggle-process"]').first.click()
     page.wait_for_selector('#timeline-region .collab-node-main.is-navigable', timeout=10000)
 
-    # 4a. Blank Right Workspace Launcher
+    # 4a. Blank Right Workspace Launcher (top-anchored, zero vertical shift on search)
     page.locator('#detail-header-region [data-action="toggle-right-panel"]').click()
     page.wait_for_selector('#right-pane-region .wb-launcher.is-blank-stage', timeout=8000)
-    launcher_idle = page.evaluate("""() => ({
-        hasFiles: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]')),
-        hasShell: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="shell"]')),
-        hasDiff: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="diff"]')),
-        hasSubagents: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="subagents"]')),
-        rawFileRows: document.querySelectorAll('#wb-launcher-list [data-action="launcher-open-file"]').length,
-    })""")
+    launcher_idle = page.evaluate("""() => {
+        const head = document.querySelector('#right-pane-region .right-pane-head').getBoundingClientRect();
+        const search = document.querySelector('#right-pane-region .wb-launcher-search-wrap').getBoundingClientRect();
+        return {
+            hasFiles: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]')),
+            hasShell: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="shell"]')),
+            hasDiff: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="diff"]')),
+            hasSubagents: Boolean(document.querySelector('#wb-launcher-list [data-action="set-right-tab"][data-tab="subagents"]')),
+            rawFileRows: document.querySelectorAll('#wb-launcher-list [data-action="launcher-open-file"]').length,
+            headBottom: Math.round(head.bottom),
+            searchTop: Math.round(search.top),
+        };
+    }""")
     assert launcher_idle["hasFiles"] and launcher_idle["hasShell"] and launcher_idle["hasDiff"] and launcher_idle["hasSubagents"], f"Missing launcher entry cards: {launcher_idle}"
     assert launcher_idle["rawFileRows"] == 0, f"Blank launcher must not dump raw workspace file rows before searching: {launcher_idle}"
+    assert 0 <= launcher_idle["searchTop"] - launcher_idle["headBottom"] <= 36, f"Mobile blank launcher must anchor near top below right-pane-head: {launcher_idle}"
 
-    # Type query in launcher search -> files load & filter; open README.md then close tab -> returns to blank launcher
+    # Type query in launcher search -> files load & filter without search-box jump; open README.md then close tab -> returns to blank launcher
     page.locator('#wb-launcher-search').fill("README")
     page.wait_for_selector('#wb-launcher-list [data-action="launcher-open-file"]', timeout=8000)
+    search_top_after = page.evaluate("() => Math.round(document.querySelector('#right-pane-region .wb-launcher-search-wrap').getBoundingClientRect().top)")
+    assert abs(search_top_after - launcher_idle["searchTop"]) <= 2, f"Launcher search bar must not jump vertically when typing: before={launcher_idle['searchTop']} after={search_top_after}"
     page.locator('#wb-launcher-list [data-action="launcher-open-file"]').first.click()
     page.wait_for_selector('#right-pane-region .right-tab-item.is-file-tab .right-tab-close', timeout=8000)
     page.locator('#right-pane-region .right-tab-item.is-file-tab .right-tab-close').first.click()

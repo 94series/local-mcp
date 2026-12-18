@@ -11576,6 +11576,22 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
       if (handoffShort && turnShort && turnShort === handoffShort) {
         return true;
       }
+      if (withinResetWindow && hasOptAtts && hasTurnAtts) {
+        const optAttKeys = new Set(
+          opt.attachments
+            .map((a) => String(a?.path || a?.url || "").trim().replace(/\\/g, "/").toLowerCase())
+            .filter(Boolean)
+        );
+        if (optAttKeys.size > 0) {
+          const attMatched = turn.attachments.some((a) => {
+            const k = String(a?.path || a?.url || "").trim().replace(/\\/g, "/").toLowerCase();
+            return Boolean(k && optAttKeys.has(k));
+          });
+          if (attMatched) {
+            return true;
+          }
+        }
+      }
       if (
         withinResetWindow &&
         normOpt &&
@@ -11804,7 +11820,7 @@ function applyOptimisticHandoffState(sid, promptText = "", pendingHandoff = null
   return { optId, dividerSeq, targetLabel };
 }
 
-function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayload = null) {
+function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayload = null, opts = null) {
   const cur = state.activeDetail;
   if (!cur || cur.id !== sid) return "";
   const eng = String(cur.engine || "").toLowerCase();
@@ -11826,36 +11842,62 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
       : stopMode === "hard" || Number(cur.queuedCount || 0) > 0;
   const prevRealTimeline = (Array.isArray(cur.timeline) ? cur.timeline : []).filter((t) => !t?._optimistic);
   const lastRealSeq = prevRealTimeline.reduce((acc, it) => (Number(it?.seq) > acc ? Number(it.seq) : acc), 0);
+  const effBaseLastSeq =
+    opts && Number.isFinite(Number(opts.baseLastSeq)) ? Number(opts.baseLastSeq) : lastRealSeq;
+  const effCreatedAtMs =
+    opts && Number.isFinite(Number(opts.createdAtMs)) && Number(opts.createdAtMs) > 0
+      ? Number(opts.createdAtMs)
+      : Date.now();
+  const effClientMsgId = String(opts?.clientMsgId || rawPayload?.clientMsgId || "").trim();
+  const existingOptId = String(opts?.existingOptId || "").trim();
+  const isAckUpdate = Boolean(opts?.isAckUpdate);
   const cleanPrompt = String(promptText || "").trim();
   const normPrompt = normalizeOptimisticCompareText(cleanPrompt);
   const optAttachments = buildOptimisticAttachmentsSnapshot(rawPayload);
   const existingOpts = [...getSessionOptimisticMessages(sid)];
   let optId = "";
   if (cleanPrompt || optAttachments.length > 0) {
-    const tailOpt = existingOpts[existingOpts.length - 1];
-    const sameAttCount = (tailOpt?.attachments?.length || 0) === optAttachments.length;
-    if (tailOpt && tailOpt.status === "sending" && tailOpt.normText === normPrompt && sameAttCount) {
-      optId = tailOpt.id;
-      if (sendData?.taskId) tailOpt.taskId = sendData.taskId;
-      if (rawPayload) tailOpt.rawPayload = rawPayload;
-      if (optAttachments.length > 0) tailOpt.attachments = optAttachments;
+    const matchedOpt =
+      (existingOptId ? existingOpts.find((o) => o && o.id === existingOptId) : null) ||
+      (effClientMsgId ? existingOpts.find((o) => o && o.clientMsgId === effClientMsgId) : null) ||
+      (() => {
+        const tailOpt = existingOpts[existingOpts.length - 1];
+        const sameAttCount = (tailOpt?.attachments?.length || 0) === optAttachments.length;
+        return tailOpt && tailOpt.status === "sending" && tailOpt.normText === normPrompt && sameAttCount
+          ? tailOpt
+          : null;
+      })();
+    if (matchedOpt) {
+      optId = matchedOpt.id;
+      if (sendData?.taskId) matchedOpt.taskId = sendData.taskId;
+      if (rawPayload) matchedOpt.rawPayload = rawPayload;
+      if (optAttachments.length > 0) matchedOpt.attachments = optAttachments;
+      setSessionOptimisticMessages(sid, existingOpts);
+    } else if (isAckUpdate && existingOptId) {
+      // Pre-POST optimistic bubble was already confirmed and pruned by SSE/poll while HTTP POST was in flight;
+      // keep send acknowledgement strictly idempotent instead of resurrecting a duplicate "sending" bubble.
+      optId = "";
     } else {
-      optId = `opt_${Date.now().toString(36)}_${nextOptimisticMsgSeq++}`;
-      existingOpts.push({
-        id: optId,
+      const candidateOpt = {
+        id: `opt_${Date.now().toString(36)}_${nextOptimisticMsgSeq++}`,
+        clientMsgId: effClientMsgId,
         text: cleanPrompt,
         normText: normPrompt,
         attachments: optAttachments,
-        baseLastSeq: lastRealSeq,
-        createdAtMs: Date.now(),
-        createdAtIso: new Date().toISOString(),
+        baseLastSeq: effBaseLastSeq,
+        createdAtMs: effCreatedAtMs,
+        createdAtIso: new Date(effCreatedAtMs).toISOString(),
         taskId: sendData?.taskId || "",
         status: "sending",
         errorMessage: "",
         rawPayload: rawPayload || { prompt: cleanPrompt },
-      });
+      };
+      if (!isOptimisticConfirmedByServer(candidateOpt, prevRealTimeline, cur.status || "running")) {
+        optId = candidateOpt.id;
+        existingOpts.push(candidateOpt);
+        setSessionOptimisticMessages(sid, existingOpts);
+      }
     }
-    setSessionOptimisticMessages(sid, existingOpts);
   }
 
   const baseUpdated = {
@@ -18929,6 +18971,11 @@ function bindRightPanePostRender() {
         if (state.launcherQuery) {
           state.launcherQuery = "";
           launcherInput.value = "";
+          const rootEl = launcherInput.closest(".wb-launcher");
+          if (rootEl) {
+            rootEl.classList.remove("is-searching");
+            rootEl.classList.add("is-blank-stage");
+          }
           const listEl = document.getElementById("wb-launcher-list");
           if (listEl) listEl.innerHTML = renderLauncherListInnerMarkup();
           launcherInput.closest(".wb-launcher-search-wrap")?.querySelector(".wb-launcher-clear-btn")?.remove();
@@ -26801,7 +26848,8 @@ document.addEventListener("click", async (e) => {
     else state.expandedStepDetails.delete(key);
     patchLiveRegions({ timelineChanged: true, preserveScroll: true });
     if (willOpen && needsFetch && sessionId && stepId) {
-      void fetchStepDetail(sessionId, stepId);
+      const cached = state.stepDetailCache.get(`${sessionId}::${stepId}`);
+      void fetchStepDetail(sessionId, stepId, { force: Boolean(cached?.error) });
     }
     return;
   }
@@ -27062,6 +27110,14 @@ document.addEventListener("click", async (e) => {
     const curItems = Array.isArray(state.activeDetail.queuedItems) ? state.activeDetail.queuedItems : [];
     const targetItem =
       (entryId ? curItems.find((it) => it && it.id === entryId) : null) || curItems[0] || null;
+    const preSteerRealTimeline = (Array.isArray(state.activeDetail.timeline) ? state.activeDetail.timeline : []).filter(
+      (t) => !t?._optimistic
+    );
+    const preSteerBaseLastSeq = preSteerRealTimeline.reduce(
+      (acc, it) => (Number(it?.seq) > acc ? Number(it.seq) : acc),
+      0
+    );
+    const preSteerCreatedAtMs = Date.now();
     state.steeringQueue = true;
     patchLiveRegions();
     let res = { ok: false, data: {} };
@@ -27092,7 +27148,10 @@ document.addEventListener("click", async (e) => {
         };
         const steeredPrompt = String(ack.prompt || targetItem?.prompt || "").trim();
         if (steeredPrompt) {
-          applyOptimisticSendState(sid, steeredPrompt, ack);
+          applyOptimisticSendState(sid, steeredPrompt, ack, null, {
+            baseLastSeq: preSteerBaseLastSeq,
+            createdAtMs: preSteerCreatedAtMs,
+          });
         } else {
           putDetailCache(sid, { session: state.activeDetail });
         }
@@ -28643,6 +28702,14 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     patchComposerAttachmentTray();
   }
 
+  const preSendRealTimeline = (Array.isArray(state.activeDetail?.timeline) ? state.activeDetail.timeline : []).filter(
+    (t) => !t?._optimistic
+  );
+  const preSendBaseLastSeq = preSendRealTimeline.reduce(
+    (acc, it) => (Number(it?.seq) > acc ? Number(it.seq) : acc),
+    0
+  );
+  const preSendCreatedAtMs = Date.now();
   let createdOptId = "";
   if (likelyQueue) {
     const prevQItems = Array.isArray(state.activeDetail.queuedItems) ? state.activeDetail.queuedItems : [];
@@ -28653,7 +28720,11 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     };
     patchLiveRegions({ timelineChanged: false });
   } else {
-    createdOptId = applyOptimisticSendState(sid, optimisticText, null, rawSendPayload);
+    createdOptId = applyOptimisticSendState(sid, optimisticText, null, rawSendPayload, {
+      clientMsgId,
+      baseLastSeq: preSendBaseLastSeq,
+      createdAtMs: preSendCreatedAtMs,
+    });
     patchLiveRegions({ timelineChanged: true });
     scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
   }
@@ -28728,8 +28799,14 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
             queuedItems: Array.isArray(prevDetail.queuedItems) ? prevDetail.queuedItems : [],
           };
         }
-        applyOptimisticSendState(sid, optimisticText, ack, rawSendPayload);
-        patchLiveRegions({ timelineChanged: likelyQueue });
+        applyOptimisticSendState(sid, optimisticText, ack, rawSendPayload, {
+          existingOptId: createdOptId,
+          isAckUpdate: true,
+          clientMsgId,
+          baseLastSeq: preSendBaseLastSeq,
+          createdAtMs: preSendCreatedAtMs,
+        });
+        patchLiveRegions({ timelineChanged: true });
         if (state.stickyBottom) {
           scheduleStickyBottomSettle({ smooth: false, persist: false, settleDelayMs: 120 });
         }

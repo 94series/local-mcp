@@ -2570,7 +2570,19 @@ export function createSessionController({
     updateAntigravityPermissionSettings,
     getPermissionMode,
     setPermissionMode,
-    getSessionStepDetail: detailLoader.getSessionStepDetail,
+    getSessionStepDetail: (id, stepId) => {
+      const direct = detailLoader.getSessionStepDetail(id, stepId);
+      if (direct) return direct;
+      const chain = sessionChains?.getChainForSession?.(id);
+      if (chain && Array.isArray(chain.allSessionKeys) && chain.allSessionKeys.length > 1) {
+        for (const segKey of chain.allSessionKeys) {
+          if (!segKey || segKey === id) continue;
+          const hit = detailLoader.getSessionStepDetail(segKey, stepId);
+          if (hit) return { ...hit, sessionId: id };
+        }
+      }
+      return null;
+    },
     resolveSessionTarget,
     getKnownWorkspaces,
     getSessionSourceInfo,

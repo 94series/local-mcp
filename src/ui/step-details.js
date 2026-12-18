@@ -16,7 +16,8 @@ function getSqliteSync() {
 }
 
 const THINKING_INLINE_LIMIT = 180;
-const COMMENTARY_INLINE_LIMIT = 600;
+const COMMENTARY_INLINE_LIMIT = 1200;
+const COMMENTARY_ACTIVE_INLINE_LIMIT = 1600;
 
 /**
  * Strip heavyweight input/output/diff/events payloads from a timeline while extracting
@@ -62,9 +63,9 @@ export function stripTimelineStepPayloads(timeline) {
       if (step.stepKind === "commentary") {
         const fullText = String(step.text || "");
         const payloadBytes = Buffer.byteLength(fullText, "utf8");
-        const inlineLimit = isSettledGroup ? 200 : COMMENTARY_INLINE_LIMIT;
-        const previewCap = isSettledGroup ? 240 : 520;
-        const minNlBreak = isSettledGroup ? 90 : 180;
+        const inlineLimit = isSettledGroup ? COMMENTARY_INLINE_LIMIT : COMMENTARY_ACTIVE_INLINE_LIMIT;
+        const previewCap = 520;
+        const minNlBreak = 180;
         const isLarge = fullText.length > inlineLimit;
         let excerpt = fullText.slice(0, previewCap);
         if (fullText.length > previewCap) {
@@ -427,7 +428,13 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
     if (closed || !sessionId || !(detailsByStepId instanceof Map)) return;
     const verStr = String(version || "");
     const existing = memCache.get(sessionId);
-    if (existing && verStr && existing.version === verStr && existing.steps.size === detailsByStepId.size) {
+    if (
+      existing &&
+      verStr &&
+      existing.version === verStr &&
+      existing.steps.size === detailsByStepId.size &&
+      Array.from(detailsByStepId.keys()).every((k) => existing.steps.has(k))
+    ) {
       touchMemoryEntry(sessionId, existing);
       return;
     }
@@ -484,9 +491,18 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
         const row = sqlDb
           .prepare("SELECT version, detail_json FROM step_details WHERE session_id = ? AND step_id = ?")
           .get(sessionId, stepId);
-        if (!row || (verStr && row.version && row.version !== verStr)) return null;
+        if (!row) return null;
+        if (verStr && row.version && row.version !== verStr) {
+          // Unchanged steps intentionally keep their earlier row.version to avoid write amplification;
+          // accept the row when the session's latest flushed step version already matches expectedVersion.
+          const latestRow = sqlDb
+            .prepare("SELECT version FROM step_details WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1")
+            .get(sessionId);
+          const sessionVer = String(latestRow?.version || "");
+          if (sessionVer !== verStr) return null;
+        }
         const parsed = JSON.parse(row.detail_json);
-        return parsed && typeof parsed === "object" ? { parsed, version: row.version } : null;
+        return parsed && typeof parsed === "object" ? { parsed, version: verStr || row.version } : null;
       });
       if (hit?.parsed) {
         const bucket = memCache.get(sessionId) || { version: hit.version || verStr, steps: new Map() };
@@ -509,7 +525,9 @@ export function createStepDetailStore({ dbPath = "", maxMemorySessions = 160 } =
     if (mem?.version) return mem.version;
     if (dbPath) {
       const ver = withDb((sqlDb) => {
-        const row = sqlDb.prepare("SELECT version FROM step_details WHERE session_id = ? LIMIT 1").get(sessionId);
+        const row = sqlDb
+          .prepare("SELECT version FROM step_details WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1")
+          .get(sessionId);
         return String(row?.version || "");
       });
       if (ver) return ver;

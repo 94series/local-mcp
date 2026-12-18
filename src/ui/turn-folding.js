@@ -284,7 +284,10 @@ export function foldTimelineItems(rawItems, opts = {}) {
         const prevStep = rawSteps[rawSteps.length - 1];
         if (prevStep && prevStep.stepKind === "commentary") {
           prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 64000);
-          prevStep.preview = summarizeCommentaryPreview(prevStep.text);
+          prevStep.preview = prevStep.text.slice(0, 520);
+          prevStep.headline = summarizeCommentaryPreview(prevStep.text);
+          prevStep.hasDetail = prevStep.text.length > 220;
+          prevStep.payloadBytes = Buffer.byteLength(prevStep.text, "utf8");
         } else {
           const textVal = pItem.text.slice(0, 64000);
           rawSteps.push({
