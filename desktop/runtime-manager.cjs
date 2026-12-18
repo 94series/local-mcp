@@ -162,6 +162,60 @@ function normalizeDefaultShell(value) {
   return VALID_DEFAULT_SHELLS.has(clean) ? clean : "auto";
 }
 
+const VALID_URL_MASK_MODES = new Set(["full", "prefix", "secret"]);
+const URL_FULL_MASK = "••••••••••••••••••••••••";
+
+function normalizeUrlMaskMode(value) {
+  const clean = String(value ?? "").trim().toLowerCase();
+  return VALID_URL_MASK_MODES.has(clean) ? clean : "secret";
+}
+
+function maskUrlHostPrefix(origin) {
+  const raw = String(origin || "").trim();
+  if (!raw) return URL_FULL_MASK;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return URL_FULL_MASK;
+  }
+  const proto = `${parsed.protocol}//`;
+  const host = String(parsed.hostname || "").trim();
+  if (!host) return URL_FULL_MASK;
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const inner = host.slice(1, -1);
+    const firstGroup = inner.split(":")[0] || inner.slice(0, 4);
+    return `${proto}[${firstGroup}:••••••]`;
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    const firstOctet = host.split(".")[0];
+    return `${proto}${firstOctet}.••••••`;
+  }
+  const labels = host.split(".").filter(Boolean);
+  if (labels.length >= 3) {
+    return `${proto}${labels[0]}.••••••••`;
+  }
+  const head = labels[0] || host;
+  const keepLen = head.length <= 2 ? 1 : head.length <= 4 ? 2 : Math.min(4, Math.floor(head.length / 2));
+  return `${proto}${head.slice(0, keepLen)}••••••`;
+}
+
+function formatMaskedPublicUrl(origin, { kind = "mcp", mode = "secret", hasSecret = true } = {}) {
+  const cleanOrigin = String(origin || "").trim().replace(/\/+$/, "");
+  if (!cleanOrigin) return "";
+  const normalizedMode = normalizeUrlMaskMode(mode);
+  if (normalizedMode === "full") {
+    return URL_FULL_MASK;
+  }
+  if (normalizedMode === "prefix") {
+    return maskUrlHostPrefix(cleanOrigin);
+  }
+  if (kind === "webui") {
+    return `${cleanOrigin}/remote/chat${hasSecret ? "#k=••••••••" : ""}`;
+  }
+  return `${cleanOrigin}/mcp?secret-key=••••••••`;
+}
+
 function normalizePreferredLocalPort(value) {
   if (value === null || value === undefined || value === "" || value === 0) return null;
   const num = Number(value);
@@ -4202,6 +4256,7 @@ class RuntimeManager extends EventEmitter {
       language: "auto",
       defaultShell: normalizeDefaultShell(seed.DEFAULT_SHELL || "auto"),
       liteUiMode: "auto",
+      urlMaskMode: "secret",
       tunnelProvider: "auto",
       preferredLocalPort: null,
       deviceName: String(seed.MCP_SERVER_NAME || "").trim(),
@@ -4333,6 +4388,7 @@ class RuntimeManager extends EventEmitter {
           ...saved,
           defaultShell: normalizeDefaultShell(saved.defaultShell),
           liteUiMode: normalizeLiteUiMode(saved.liteUiMode),
+          urlMaskMode: normalizeUrlMaskMode(saved.urlMaskMode),
           windowMaximized: Boolean(saved.windowMaximized),
           windowBounds: normalizeWindowBounds(saved.windowBounds),
           preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
@@ -4598,6 +4654,9 @@ class RuntimeManager extends EventEmitter {
     if (has("liteUiMode")) {
       next.liteUiMode = normalizeLiteUiMode(diskObj.liteUiMode);
     }
+    if (has("urlMaskMode")) {
+      next.urlMaskMode = normalizeUrlMaskMode(diskObj.urlMaskMode);
+    }
     if (has("defaultShell")) {
       next.defaultShell = normalizeDefaultShell(diskObj.defaultShell);
     }
@@ -4798,6 +4857,9 @@ class RuntimeManager extends EventEmitter {
     }
     if (rest.liteUiMode !== undefined) {
       rest.liteUiMode = normalizeLiteUiMode(rest.liteUiMode);
+    }
+    if (rest.urlMaskMode !== undefined) {
+      rest.urlMaskMode = normalizeUrlMaskMode(rest.urlMaskMode);
     }
     if (rest.windowMaximized !== undefined) {
       rest.windowMaximized = Boolean(rest.windowMaximized);
@@ -5262,8 +5324,13 @@ class RuntimeManager extends EventEmitter {
       return "";
     }
     if (this.isSessionLocalMode()) return this.publicOrigin + "/mcp";
-    const key = masked ? "••••••••" : this.sessionSecret;
-    return `${this.publicOrigin}/mcp?secret-key=${key}`;
+    if (masked) {
+      return formatMaskedPublicUrl(this.publicOrigin, {
+        kind: "mcp",
+        mode: this.settings.urlMaskMode,
+      });
+    }
+    return `${this.publicOrigin}/mcp?secret-key=${this.sessionSecret}`;
   }
 
   getWebUiUrl({ masked = false } = {}) {
@@ -5271,8 +5338,13 @@ class RuntimeManager extends EventEmitter {
       return "";
     }
     if (this.isSessionLocalMode()) return `${this.publicOrigin}/remote/chat`;
-    const key = masked ? "••••••••" : encodeURIComponent(this.sessionSecret);
-    return `${this.publicOrigin}/remote/chat#k=${key}`;
+    if (masked) {
+      return formatMaskedPublicUrl(this.publicOrigin, {
+        kind: "webui",
+        mode: this.settings.urlMaskMode,
+      });
+    }
+    return `${this.publicOrigin}/remote/chat#k=${encodeURIComponent(this.sessionSecret)}`;
   }
 
   getWebUiEndpoints() {
@@ -5302,7 +5374,11 @@ class RuntimeManager extends EventEmitter {
         ? {
             available: true,
             url: `${this.publicOrigin}/remote/chat${hash}`,
-            maskedUrl: `${this.publicOrigin}/remote/chat${maskedHash}`,
+            maskedUrl: formatMaskedPublicUrl(this.publicOrigin, {
+              kind: "webui",
+              mode: this.settings.urlMaskMode,
+              hasSecret: Boolean(!localMode && secret),
+            }),
             reason: "",
           }
         : {
@@ -5510,6 +5586,7 @@ class RuntimeManager extends EventEmitter {
         language: this.settings.language || "auto",
         defaultShell: normalizeDefaultShell(this.settings.defaultShell),
         liteUiMode: normalizeLiteUiMode(this.settings.liteUiMode),
+        urlMaskMode: normalizeUrlMaskMode(this.settings.urlMaskMode),
         tunnelProvider: this.settings.tunnelProvider || "auto",
         preferredLocalPort: normalizePreferredLocalPort(this.settings.preferredLocalPort),
         deviceName: this.settings.deviceName || "",
@@ -12275,4 +12352,8 @@ module.exports = {
   generateTunnelSubdomainPrefix,
   probeLoopbackHttpHealth,
   readLastNonEmptyLogLine,
+  URL_FULL_MASK,
+  normalizeUrlMaskMode,
+  maskUrlHostPrefix,
+  formatMaskedPublicUrl,
 };
