@@ -595,9 +595,9 @@ with sync_playwright() as p:
     page.wait_for_selector("#mobile-bottom-nav", timeout=15000)
     page.evaluate("() => { window.__spaAliveToken = 'intact'; }")
 
-    # 1. Verify 4 aligned tabs: connect / messages / contacts / me(Settings)
+    # 1. Verify 4 aligned tabs: messages / contacts / connect / me(Settings)
     tabs = page.evaluate("() => Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.dataset.mobileTab)")
-    assert tabs == ["connect", "messages", "contacts", "me"], f"Unexpected mobile bottom tabs: {tabs}"
+    assert tabs == ["messages", "contacts", "connect", "me"], f"Unexpected mobile bottom tabs: {tabs}"
 
     # 2. Tap Connect tab -> auto-starts LAN discovery, renders saved devices & Android Node capability card
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
