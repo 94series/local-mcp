@@ -203,15 +203,31 @@ export function mapEffortForAgy(raw) {
   return AGY_VALID_EFFORTS.has(norm) ? norm : "";
 }
 
+function normalizeModelTag(rawTag) {
+  const clean = String(rawTag || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.slice(0, 24);
+}
+
+function normalizeModelDescription(rawDesc) {
+  const clean = String(rawDesc || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.length > 120 ? `${clean.slice(0, 117).trimEnd()}...` : clean;
+}
+
 function addUniqueModel(list, seen, entry) {
   const id = String(entry?.id || "").trim();
   if (!id || seen.has(id)) return;
   seen.add(id);
+  const tag = normalizeModelTag(entry?.tag);
+  const description = normalizeModelDescription(entry?.description);
   list.push({
     id,
     label: String(entry?.label || id).trim() || id,
     ...(Array.isArray(entry?.efforts) ? { efforts: [...entry.efforts] } : {}),
     ...(entry?.defaultEffort ? { defaultEffort: String(entry.defaultEffort) } : {}),
+    ...(tag ? { tag } : {}),
+    ...(description ? { description } : {}),
   });
 }
 
@@ -262,11 +278,15 @@ function discoverCodexCatalog(homeDir, env = process.env) {
           .map((r) => normalizeEffortToken(typeof r === "string" ? r : r?.effort))
           .filter(Boolean)
       : [];
+    const codexTag = m.is_new === true ? "new" : normalizeModelTag(m.tag || m.badge || m.tagTitle || "");
+    const codexDesc = normalizeModelDescription(m.description || m.short_description || "");
     addUniqueModel(models, seen, {
       id: slug,
       label: m.display_name || slug,
       efforts: supported.length > 0 ? supported : enabledEfforts.length > 0 ? enabledEfforts : CODEX_DEFAULT_EFFORTS,
       defaultEffort: normalizeEffortToken(m.default_reasoning_level) || defaultEffort,
+      ...(codexTag ? { tag: codexTag } : {}),
+      ...(codexDesc ? { description: codexDesc } : {}),
     });
   }
 
@@ -353,6 +373,20 @@ function discoverClaudeCatalog(homeDir, probe, env = process.env) {
       addUniqueModel(models, seen, {
         id: val,
         label: val,
+        efforts: CLAUDE_VALID_EFFORTS,
+        defaultEffort,
+      });
+    }
+  }
+
+  const statsCache = readJsonSafe(path.join(claudeDir, "stats-cache.json"));
+  if (statsCache?.modelUsage && typeof statsCache.modelUsage === "object") {
+    for (const observedId of Object.keys(statsCache.modelUsage)) {
+      const cleanId = String(observedId || "").trim();
+      if (!cleanId || /\s/.test(cleanId)) continue;
+      addUniqueModel(models, seen, {
+        id: cleanId,
+        label: cleanId,
         efforts: CLAUDE_VALID_EFFORTS,
         defaultEffort,
       });
@@ -934,10 +968,14 @@ export function parseAntigravityHubCatalogPayload(raw) {
       const famEff = familyEfforts.get(family) || (labelBase ? labelFamilyEfforts.get(labelBase) : null);
       const labelKey = label.toLowerCase();
       const sortRank = labelKey && sortRankByLabel.has(labelKey) ? sortRankByLabel.get(labelKey) : 100_000 + idx;
+      const tag = normalizeModelTag(cfg?.tagTitle || cfg?.badge || "");
+      const description = normalizeModelDescription(cfg?.description || "");
       collected.push({
         id: slug,
         label: label || slug,
         ...(Array.isArray(famEff) ? { efforts: famEff } : {}),
+        ...(tag ? { tag } : {}),
+        ...(description ? { description } : {}),
         _sortRank: sortRank,
         _idx: idx,
       });
@@ -1067,13 +1105,27 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfig
   const models = [];
   const seen = new Set();
   const seenNorm = new Set();
+  const modelsByNormId = new Map();
   const pushAgModel = (m) => {
     const id = String(m?.id || "").trim();
     if (!id) return;
     const norm = id.toLowerCase().replace(/-tiered-/g, "-");
-    if (seenNorm.has(norm)) return;
+    if (seenNorm.has(norm)) {
+      const existing = modelsByNormId.get(norm);
+      if (existing) {
+        const tag = normalizeModelTag(m?.tag);
+        const description = normalizeModelDescription(m?.description);
+        if (tag && !existing.tag) existing.tag = tag;
+        if (description && !existing.description) existing.description = description;
+      }
+      return;
+    }
     seenNorm.add(norm);
     addUniqueModel(models, seen, m);
+    const added = models[models.length - 1];
+    if (added && added.id === id) {
+      modelsByNormId.set(norm, added);
+    }
   };
   const hubModels = Array.isArray(hubConfigs?.models) ? hubConfigs.models : [];
   const cliByLabel = new Map();
@@ -1482,7 +1534,8 @@ function discoverZCodeCatalog(homeDir) {
 }
 
 function discoverGeminiCatalog(homeDir, probe) {
-  const settings = readJsonSafe(path.join(homeDir, ".gemini", "settings.json")) || {};
+  const geminiDir = path.join(homeDir, ".gemini");
+  const settings = readJsonSafe(path.join(geminiDir, "settings.json")) || {};
   const rawModel = typeof settings.model === "string" ? settings.model : settings.model?.name || settings.defaultModel || "";
   const defaultModel = String(rawModel || "").trim();
   const models = [];
@@ -1490,7 +1543,33 @@ function discoverGeminiCatalog(homeDir, probe) {
   if (defaultModel) {
     addUniqueModel(models, seen, { id: defaultModel, label: defaultModel });
   }
-  if (probe?.cliInstalled || probe?.installed || probe?.available || existsSync(path.join(homeDir, ".gemini"))) {
+  const pushGeminiEntries = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (typeof item === "string") {
+        const id = item.trim();
+        if (id) addUniqueModel(models, seen, { id, label: id });
+      } else if (item && typeof item === "object") {
+        const id = String(item.id || item.name || item.slug || "").trim();
+        if (!id) continue;
+        addUniqueModel(models, seen, {
+          id,
+          label: String(item.displayName || item.label || id).trim(),
+          tag: item.isNew === true ? "new" : item.tag || item.badge || "",
+          description: item.description || "",
+        });
+      }
+    }
+  };
+  pushGeminiEntries(settings.models);
+  pushGeminiEntries(settings.availableModels);
+  const modelsCache = readJsonSafe(path.join(geminiDir, "models_cache.json"));
+  pushGeminiEntries(Array.isArray(modelsCache) ? modelsCache : modelsCache?.models);
+
+  if (
+    models.length <= (defaultModel ? 1 : 0) &&
+    (probe?.cliInstalled || probe?.installed || probe?.available || existsSync(geminiDir))
+  ) {
     for (const [id, label] of [
       ["gemini-2.5-pro", "Gemini 2.5 Pro"],
       ["gemini-2.5-flash", "Gemini 2.5 Flash"],

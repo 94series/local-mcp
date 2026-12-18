@@ -1500,6 +1500,154 @@ test("Antigravity dynamic placeholderMeta joins Hub without modelId and agy CLI 
   assert.deepEqual(helpers.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M777"), ["low", "high"]);
 });
 
+test("Cross-engine dynamic model catalog surfaces Codex descriptions, Claude stats-cache, Gemini models_cache, and localized New tag badges", async (t) => {
+  const tmpHome = mkdtempSync(path.join(os.tmpdir(), "lmcp-multi-engine-meta-"));
+  t.after(() => rmSync(tmpHome, { recursive: true, force: true }));
+
+  mkdirSync(path.join(tmpHome, ".codex"), { recursive: true });
+  writeFileSync(
+    path.join(tmpHome, ".codex", "models_cache.json"),
+    JSON.stringify({
+      models: [
+        {
+          slug: "gpt-6.3-astra",
+          display_name: "GPT-6.3-Astra",
+          visibility: "list",
+          is_new: true,
+          description: "Our most capable and intuitive model.",
+          supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }],
+        },
+      ],
+    }),
+    "utf8"
+  );
+
+  mkdirSync(path.join(tmpHome, ".claude"), { recursive: true });
+  writeFileSync(
+    path.join(tmpHome, ".claude", "stats-cache.json"),
+    JSON.stringify({ modelUsage: { "claude-opus-4-6": { inputTokens: 100 } } }),
+    "utf8"
+  );
+
+  mkdirSync(path.join(tmpHome, ".gemini"), { recursive: true });
+  writeFileSync(
+    path.join(tmpHome, ".gemini", "models_cache.json"),
+    JSON.stringify({
+      models: [
+        {
+          id: "gemini-3-pro",
+          displayName: "Gemini 3 Pro",
+          isNew: true,
+          description: "Next-gen flagship Gemini model.",
+        },
+      ],
+    }),
+    "utf8"
+  );
+
+  const fakeHub = { pid: process.pid, httpPort: 59993, csrfToken: "tok-meta" };
+  const fakeFetch = async () => ({
+    ok: true,
+    json: async () => ({
+      clientModelConfigs: [
+        { label: "Gemini Helium (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M556" }, tagTitle: "New" },
+      ],
+    }),
+  });
+  await fetchAgyHubModelConfigsCached(tmpHome, { hub: fakeHub, fetchImpl: fakeFetch, force: true });
+
+  const catalog = await getEngineModelCatalog({
+    homeDir: tmpHome,
+    probes: [
+      { engine: "codex", available: true, installed: true },
+      { engine: "claude", available: true, installed: true, cliInstalled: true },
+      { engine: "gemini", available: true, installed: true, cliInstalled: true },
+      { engine: "antigravity", available: true, installed: true, hasAgyCli: true },
+    ],
+    findAgyBin: () => path.join(tmpHome, "mock-agy-meta"),
+    execFileFn: async () => ({ stdout: "gemini-helium-high\tGemini Helium (High)\n" }),
+    force: true,
+  });
+
+  assert.equal(catalog.codex.models[0].tag, "new");
+  assert.equal(catalog.codex.models[0].description, "Our most capable and intuitive model.");
+  assert.ok(catalog.claude.models.some((m) => m.id === "claude-opus-4-6"));
+  assert.equal(catalog.gemini.models.length, 1);
+  assert.equal(catalog.gemini.models[0].id, "gemini-3-pro");
+  assert.equal(catalog.gemini.models[0].tag, "new");
+  assert.equal(catalog.antigravity.models[0].tag, "New");
+
+  // Frontend renders localized New badge and single-line description
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
+  const comboMatch = appSrc.match(/function renderComboListMarkup\(kind\)[\s\S]*?if \(kind === "create-effort"\)/);
+  assert.ok(modelMatch && comboMatch);
+  const zhCopy = getUiCopy("zh");
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const uiState = {
+    comboQuery: "",
+    modelByEngine: {},
+    effortByEngine: {},
+    modelsByEngine: catalog,
+    activeDetail: null,
+    createEngine: "codex",
+    createModel: "",
+  };
+  const combinedCode = `
+    ${modelMatch[0].replace(/function getEngineQuickCapabilities$/, "")}
+    ${comboMatch[0].replace(/if \(kind === "create-effort"\)$/, "return ''; }")}
+  `;
+  const loadModelUi = new Function(
+    "state",
+    "UI_COPY",
+    "ICONS",
+    "wbCopy",
+    "esc",
+    "writeJsonStorage",
+    "MODEL_PREFS_KEY",
+    "EFFORT_PREFS_KEY",
+    "getSavedModelPref",
+    "getSavedEffortPref",
+    "getEngineFilterItems",
+    "isAllEnginesSelected",
+    "isAllProjectsSelected",
+    "shortPath",
+    "getCreateProjectOptions",
+    `${combinedCode}; return { renderComboListMarkup };`
+  );
+  const mUi = loadModelUi(
+    uiState,
+    zhCopy,
+    { check: "V" },
+    () => zhCopy.workbench || {},
+    esc,
+    () => {},
+    "m",
+    "e",
+    () => "",
+    () => "",
+    () => [],
+    () => true,
+    () => true,
+    (p) => p,
+    () => []
+  );
+  const codexHtml = mUi.renderComboListMarkup("create-model");
+  assert.match(codexHtml, /combo-item-badge is-tag">新</);
+  assert.match(codexHtml, /Our most capable and intuitive model\./);
+
+  uiState.createEngine = "antigravity";
+  const agHtml = mUi.renderComboListMarkup("create-model");
+  assert.match(agHtml, /Gemini Helium/);
+  assert.match(agHtml, /combo-item-badge is-tag">新</);
+});
+
 test("UI contract: composer-model popover right-aligns and clamps within detail-pane across 3/2/1-pane, narrow, and mobile layouts; sync-gitee forces tag updates", () => {
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");

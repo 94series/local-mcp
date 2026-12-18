@@ -1092,6 +1092,12 @@ button {
   line-height: 1;
 }
 
+.combo-item-badge.is-tag {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
 .combo-item-sub {
   font-family: var(--font-mono);
   font-size: 13px;

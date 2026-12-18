@@ -14534,6 +14534,12 @@ function renderComboListMarkup(kind) {
     const defaultLabel =
       defaultSub && defaultSub !== baseDefaultLabel ? `${baseDefaultLabel} · ${defaultSub}` : baseDefaultLabel;
     const defaultTag = UI_COPY.session.quotaDefaultTag || "默认";
+    const formatModelTagBadge = (rawTag) => {
+      const clean = String(rawTag || "").trim();
+      if (!clean) return "";
+      if (/^new$/i.test(clean)) return UI_COPY.session.modelNewTag || "New";
+      return clean;
+    };
     const rawQuery = String(state.comboQuery || "").trim();
     const stripAgTierId = (rawId) => String(rawId || "").trim().replace(/-tiered-/gi, "-").replace(/-(max|xhigh|high|medium|low|none)$/i, "");
     const stripAgTierLabel = (rawLbl) => String(rawLbl || "").trim().replace(/\s*\((max|xhigh|high|medium|low|none)\)\s*$/i, "").trim();
@@ -14556,14 +14562,18 @@ function renderComboListMarkup(kind) {
         );
         const isCurExact = Boolean(curVal && (curVal === m.id || normalizeModelIdForCatalog(engine, curVal).toLowerCase() === normItemLow));
         const hasTierSuffix = normId.toLowerCase() !== famKey;
+        const itemTag = formatModelTagBadge(m.tag);
+        const itemDesc = String(m.description || "").trim();
+        const fallbackSub = hasTierSuffix ? (famId !== stripAgTierLabel(pretty) ? famId : "") : m.id !== pretty ? m.id : "";
         const existing = familyGroups.get(famKey);
         if (!existing) {
           familyGroups.set(famKey, {
             id: m.id,
             familyKey: famKey,
             label: hasTierSuffix ? stripAgTierLabel(pretty) || pretty : pretty,
-            sub: hasTierSuffix ? (famId !== stripAgTierLabel(pretty) ? famId : "") : m.id !== pretty ? m.id : "",
+            sub: itemDesc || fallbackSub,
             badge: isEngineDefault ? defaultTag : "",
+            tagBadge: itemTag,
             isDefaultMatch: isEngineDefault,
             isActive: isCurExact || Boolean(curValFamilyLow && curValFamilyLow === famKey),
             hasTierSuffix,
@@ -14574,6 +14584,12 @@ function renderComboListMarkup(kind) {
           if (prio > existing._priority) {
             existing.id = m.id;
             existing._priority = prio;
+          }
+          if (itemTag && !existing.tagBadge) {
+            existing.tagBadge = itemTag;
+          }
+          if (itemDesc && (!existing.sub || existing.sub === fallbackSub)) {
+            existing.sub = itemDesc;
           }
           if (isEngineDefault) {
             existing.isDefaultMatch = true;
@@ -14601,11 +14617,13 @@ function renderComboListMarkup(kind) {
             (m.id === defaultRaw ||
               (normalizedDefaultId && (m.id === normalizedDefaultId || normItemLow === normalizedDefaultLow)))
         );
+        const itemDesc = String(m.description || "").trim();
         return {
           id: m.id,
           label: pretty,
-          sub: m.id !== pretty ? m.id : "",
+          sub: itemDesc || (m.id !== pretty ? m.id : ""),
           badge: isEngineDefault ? defaultTag : "",
+          tagBadge: formatModelTagBadge(m.tag),
           isDefaultMatch: isEngineDefault,
           isActive: curVal === m.id,
         };
@@ -14618,6 +14636,7 @@ function renderComboListMarkup(kind) {
         label: defaultLabel,
         sub: defaultRaw && defaultRaw !== defaultSub ? defaultRaw : "",
         badge: "",
+        tagBadge: "",
         isDefaultMatch: false,
         isActive: curVal === "",
       },
@@ -14627,7 +14646,8 @@ function renderComboListMarkup(kind) {
         !q ||
         it.label.toLowerCase().includes(q) ||
         String(it.id || "").toLowerCase().includes(q) ||
-        String(it.sub || "").toLowerCase().includes(q)
+        String(it.sub || "").toLowerCase().includes(q) ||
+        String(it.tagBadge || "").toLowerCase().includes(q)
     );
     const hasExactMatch = Boolean(
       rawQuery &&
@@ -14701,8 +14721,8 @@ function renderComboListMarkup(kind) {
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
               ${
-                it.badge || (!pendingHandoff && it.isActive)
-                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${!pendingHandoff && it.isActive ? ICONS.check : ""}</span>`
+                it.tagBadge || it.badge || (!pendingHandoff && it.isActive)
+                  ? `<span class="combo-item-meta">${it.tagBadge ? `<span class="combo-item-badge is-tag">${esc(it.tagBadge)}</span>` : ""}${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${!pendingHandoff && it.isActive ? ICONS.check : ""}</span>`
                   : ""
               }
             </div>
