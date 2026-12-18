@@ -1092,6 +1092,14 @@ const state = {
     } catch {}
     return "";
   })(),
+  meParentView: "",
+  connectAddOpen: false,
+  inflightSendSessions: new Set(),
+  inflightRoomSends: new Set(),
+  pendingCreateClientMsg: null,
+  pendingSubagentClientMsg: null,
+  pendingAskClientMsg: null,
+  confirmedClientMsgIdsBySession: new Map(),
   highlightedQuestionId: (() => {
     try {
       return String(new URLSearchParams(window.location.search).get("questionId") || "").trim();
@@ -3738,45 +3746,55 @@ function resolveNetworkTelemetryView() {
     lan: wb.netRouteLan || "LAN Direct",
     p2p: wb.netRouteP2p || "P2P Direct",
   };
+  const shortLabels = {
+    relay: wb.netShortRelay || "Remote",
+    local: wb.netShortLocal || "Local",
+    lan: wb.netShortLan || "LAN",
+    p2p: wb.netShortP2p || "Direct",
+  };
   const routeLabel = routeLabels[linkRoute] || routeLabels.relay;
+  const shortRouteLabel = shortLabels[linkRoute] || shortLabels.relay;
   const healthyText = wb.netHealthy || "Connected";
   const alertActive = shouldShowNetworkAlert();
 
   let tone = "muted";
   let protoLabel = routeLabel;
-  let badgeText = `[ ${routeLabel} ]`;
+  let shortLabel = shortRouteLabel;
+  let badgeText = shortRouteLabel;
   let statusText = wb.rttPending || "--ms";
 
   if (ns.probing) {
     tone = "gold";
     statusText = wb.rttProbing || "Probing…";
-    badgeText = `[ ${routeLabel} · ${statusText} ]`;
+    badgeText = `${shortRouteLabel} · ${statusText}`;
   } else if (ns.online === false) {
     tone = "err";
     statusText = wb.rttOffline || "Offline";
     protoLabel = statusText;
-    badgeText = `[ ${statusText} ]`;
+    shortLabel = statusText;
+    badgeText = statusText;
   } else if (alertActive) {
     tone = "err";
     statusText = wb.rttReconnecting || "Reconnecting";
     protoLabel = statusText;
-    badgeText = `[ ${statusText} ]`;
+    shortLabel = statusText;
+    badgeText = statusText;
   } else if (ns.lastRttMs !== null) {
     const ms = ns.lastRttMs;
     tone = ms >= 180 ? "gold" : "ok";
     statusText = (wb.rttGood || "{ms}ms").replace("{ms}", String(ms));
-    badgeText = `[ ${routeLabel} · ${statusText} ]`;
+    badgeText = `${shortRouteLabel} · ${statusText}`;
   } else if (state.transportState === "open") {
     tone = "ok";
     statusText = healthyText;
-    badgeText = `[ ${routeLabel} ]`;
+    badgeText = shortRouteLabel;
   }
 
   const connectedCalm = state.transportState === "open" && ns.online !== false && !alertActive;
   return {
     tone,
     linkRoute,
-    protoShort: routeLabel,
+    protoShort: shortLabel,
     protoLabel,
     badgeText,
     statusText,
@@ -5993,6 +6011,47 @@ function renderMobileMoreUpdateItemsMarkup({ variant = "popover" } = {}) {
     channel === "stable" ? wb.appUpdateChannelStable || "Stable" : wb.appUpdateChannelPreview || "Preview";
 
   if (variant === "me") {
+    const langCode = resolveUiLocale(activeLangPref());
+    const pickI18n = (map, fb) => {
+      if (map && typeof map === "object") {
+        const val = map[langCode] ?? (langCode === "zh-Hant" ? map.zh : undefined) ?? map[langCode.split("-")[0]] ?? map.en ?? map.zh;
+        if (Array.isArray(val) && val.length > 0) return val;
+        if (typeof val === "string" && val.trim()) return val.trim();
+      }
+      return fb;
+    };
+    const rCopy = roomCopy();
+    const summary = String(pickI18n(upd.summaryI18n, upd.summary) || "").trim();
+    const rawNotes = pickI18n(
+      upd.notesI18n,
+      Array.isArray(upd.highlights) && upd.highlights.length > 0 ? upd.highlights : upd.notes
+    );
+    const notes = Array.isArray(rawNotes)
+      ? rawNotes.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const relRaw = String(upd.releasePage || "").trim();
+    const releasePage = /^https?:\/\//i.test(relRaw) ? relRaw : "";
+    const verLabel = isAvailable && upd.latestVersionName
+      ? `v${upd.latestVersionName}`
+      : curVer
+        ? `v${curVer}`
+        : "";
+    const notesMarkup =
+      summary || notes.length > 0 || releasePage
+        ? `<div class="me-release-box">
+            <div class="me-release-head">
+              <span class="me-release-kicker">${esc(rCopy.meWhatsNewTag || "What's New")}</span>
+              ${verLabel ? `<span class="me-release-ver">${esc(verLabel)}</span>` : ""}
+            </div>
+            ${summary ? `<p class="me-release-summary">${esc(summary)}</p>` : ""}
+            ${notes.length > 0 ? `<ul class="me-release-list">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+            ${
+              releasePage
+                ? `<a class="me-release-link" href="${esc(releasePage)}" target="_blank" rel="noopener noreferrer">${esc(rCopy.meFullChangelogBtn || "Full Changelog")}</a>`
+                : ""
+            }
+          </div>`
+        : "";
     return `
       <button type="button" class="tg-settings-row${isAvailable ? " is-highlight" : ""}" data-action="${actionName}"${isBusy ? " disabled" : ""}>
         <span class="tg-settings-row-icon">${ICONS.download}</span>
@@ -6006,6 +6065,7 @@ function renderMobileMoreUpdateItemsMarkup({ variant = "popover" } = {}) {
         <span class="tg-settings-row-val">${esc(channelLabel)}</span>
         <span class="tg-settings-row-chev">${ICONS.chevronRight || ""}</span>
       </button>
+      ${notesMarkup}
     `;
   }
 
@@ -6328,6 +6388,28 @@ if (typeof window !== "undefined") {
         return true;
       }
     }
+    if (state.rightPanelOpen && isDrawerRightViewport()) {
+      persistActiveRightTabScroll();
+      state.rightPanelOpen = false;
+      try { localStorage.setItem("lmcp_ui_right_open", "0"); } catch {}
+      patchDrawerClassesOnly({ skipHistorySync: true });
+      restoreLockedTimelinePosition({ releaseLock: true });
+      triggerMobileHapticTick();
+      mobileHistory.scheduleSync();
+      return true;
+    }
+    if (
+      state.mobileTab === "me" &&
+      state.meSubView &&
+      ((isPhoneViewport() && !state.mobileDetailOpen) || state.tabletDrawerOpen)
+    ) {
+      const parent = state.meParentView || "";
+      state.meSubView = parent;
+      state.meParentView = "";
+      patchSessionListOnly({ force: true });
+      triggerMobileHapticTick();
+      return true;
+    }
     if (closeActiveDrawer({ patch: true })) {
       triggerMobileHapticTick();
       mobileHistory.scheduleSync();
@@ -6339,7 +6421,9 @@ if (typeof window !== "undefined") {
       return true;
     }
     if (state.mobileTab === "me" && state.meSubView) {
-      state.meSubView = "";
+      const parent = state.meParentView || "";
+      state.meSubView = parent;
+      state.meParentView = "";
       patchSessionListOnly({ force: true });
       triggerMobileHapticTick();
       return true;
@@ -6750,7 +6834,7 @@ function bindMobileViewportEngine() {
       nativeInsets && (nativeImeFlag === "0" || nativeImeFlag === "1")
         ? nativeImeFlag === "1"
         : isInputFocused;
-    document.documentElement.classList.toggle("is-mobile-keyboard-open", Boolean(isKeyboardActive && isPhoneViewport()));
+    document.documentElement.classList.toggle("is-mobile-keyboard-open", Boolean(isKeyboardActive && (isPhoneViewport() || mqShortLandscape.matches)));
     if (!isInputFocused && !isKeyboardActive) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
@@ -6868,17 +6952,27 @@ function bindMobileViewportEngine() {
     void mobileHistory.handlePopstate(ev);
   });
 
-  mqPhone.addEventListener("change", () => {
-    state.tabletDrawerOpen = false;
+  const handleViewportTierChange = () => {
+    if (isPhoneViewport()) {
+      state.tabletDrawerOpen = false;
+      if (state.mobileTab !== "messages") {
+        state.mobileDetailOpen = false;
+      }
+    } else if (isTabletViewport()) {
+      // Preserve active Settings/Contacts/Connect tab inside tablet drawer on rotation across breakpoints
+      state.tabletDrawerOpen = state.mobileTab !== "messages";
+    } else {
+      state.tabletDrawerOpen = false;
+    }
     render();
-  });
-  mqTablet.addEventListener("change", () => {
-    state.tabletDrawerOpen = false;
-    render();
-  });
-  mqNarrow.addEventListener("change", () => {
-    state.tabletDrawerOpen = false;
-    render();
+  };
+
+  mqPhone.addEventListener("change", handleViewportTierChange);
+  mqTablet.addEventListener("change", handleViewportTierChange);
+  mqNarrow.addEventListener("change", handleViewportTierChange);
+  window.addEventListener("orientationchange", () => {
+    scheduleUpdate();
+    setTimeout(scheduleUpdate, 160);
   });
   mqUltrawide.addEventListener("change", () => {
     applyEffectivePaneWidths();
@@ -7442,12 +7536,14 @@ function bindDesktopEmbedBridge() {
         lastPostedDesktopEmbedTab = msg.tab;
         needsRender = true;
         if (msg.tab === "me" && !state.globalPolicy) {
-          void apiFetch("/api/ui/policy").then((pRes) => {
-            if (pRes.ok && pRes.data?.policy) {
-              state.globalPolicy = pRes.data.policy;
-              patchSessionListOnly({ force: true });
-            }
-          });
+          void apiFetch("/api/ui/policy")
+            .then((pRes) => {
+              if (pRes.ok && pRes.data?.policy) {
+                state.globalPolicy = pRes.data.policy;
+                patchSessionListOnly({ force: true });
+              }
+            })
+            .catch(() => {});
         }
       }
       if (typeof msg.routePref === "string" && ["auto", "p2p_prefer", "relay_only"].includes(msg.routePref)) {
@@ -7926,6 +8022,7 @@ async function refreshModelsCatalog({ refresh = false } = {}) {
         }
       }
     }
+  } catch {
   } finally {
     state.modelsLoading = false;
     if (state.showCreateModal && state.openCombo === "create-model") {
@@ -9138,10 +9235,8 @@ async function selectSessionById(id) {
     state.sessionListScrollTop = listEl.scrollTop || 0;
   }
   if (prevSelectedId && prevSelectedId !== id) {
-    if (state.sending && state.sendingSessionId && state.sendingSessionId !== id) {
-      state.sending = false;
-      state.sendingSessionId = "";
-    }
+    state.sending = state.inflightSendSessions.has(id);
+    state.sendingSessionId = state.sending ? id : "";
     if (detailAbort) {
       try { detailAbort.abort(); } catch {}
       detailAbort = null;
@@ -11005,7 +11100,9 @@ function insertTextAtShellCursor(rawInsert) {
     void apiFetch("/api/ui/shell/input", {
       method: "POST",
       body: JSON.stringify({ id: state.activeShellId, data: head, echo: true }),
-    }).then(() => fetchShellOutput(state.activeShellId));
+    })
+      .then(() => fetchShellOutput(state.activeShellId))
+      .catch(() => {});
     setShellDraftAndCaret(tail, lines[lines.length - 1].length);
     return;
   }
@@ -11617,8 +11714,54 @@ function removeOptimisticMessage(sid, optId) {
   return removed;
 }
 
-function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus) {
-  if (!opt || !Array.isArray(serverTimeline) || serverTimeline.length === 0) return false;
+function recordConfirmedClientMsgIds(sid, rawIds) {
+  if (!sid || !Array.isArray(rawIds) || rawIds.length === 0) return;
+  let set = state.confirmedClientMsgIdsBySession.get(sid);
+  if (!set) {
+    set = new Set();
+    state.confirmedClientMsgIdsBySession.set(sid, set);
+  }
+  const pendingEntry = state.pendingClientMsgBySession.get(sid);
+  for (const rawId of rawIds) {
+    const cid = String(rawId || "").trim();
+    if (!cid) continue;
+    set.add(cid);
+    if (pendingEntry && pendingEntry.clientMsgId === cid) {
+      state.pendingClientMsgBySession.delete(sid);
+    }
+  }
+  while (set.size > 50) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+function collectDeltaClientMsgIds(delta) {
+  if (!delta || typeof delta !== "object") return [];
+  const out = [];
+  if (delta.clientMsgId) out.push(delta.clientMsgId);
+  if (Array.isArray(delta.clientMsgIds)) out.push(...delta.clientMsgIds);
+  if (Array.isArray(delta.tailItems)) {
+    for (const t of delta.tailItems) {
+      if (t && !t._optimistic && t.clientMsgId) out.push(t.clientMsgId);
+    }
+  }
+  return out;
+}
+
+function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus, confirmedSet = null) {
+  if (!opt) return false;
+  const optClientMsgId = String(opt.clientMsgId || "").trim();
+  if (
+    optClientMsgId &&
+    ((confirmedSet && confirmedSet.has(optClientMsgId)) ||
+      (Array.isArray(serverTimeline) &&
+        serverTimeline.some((t) => t && !t._optimistic && String(t.clientMsgId || "").trim() === optClientMsgId)))
+  ) {
+    return true;
+  }
+  if (!Array.isArray(serverTimeline) || serverTimeline.length === 0) return false;
   const baseSeq = Number(opt.baseLastSeq || 0);
   const normOpt = opt.normText || normalizeOptimisticCompareText(opt.text);
   const handoffShort = String(opt.handoff?.shortId || opt.handoffShortId || "").trim().toLowerCase();
@@ -11725,8 +11868,9 @@ function reconcileOptimisticWithServer(sid, detail) {
   const serverErrTaskId = String(detail.lastErrorTaskId || detail.activeTaskId || "").trim();
   const now = Date.now();
   const remaining = [];
+  const confirmedSet = state.confirmedClientMsgIdsBySession.get(sid) || null;
   for (const opt of list) {
-    if (isOptimisticConfirmedByServer(opt, rawServerTimeline, serverStatus)) {
+    if (isOptimisticConfirmedByServer(opt, rawServerTimeline, serverStatus, confirmedSet)) {
       continue;
     }
     if (opt.status === "sending" && serverStatus === "error" && !(opt.handoff && !opt.handoff.dividerConfirmed)) {
@@ -12024,7 +12168,40 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
 }
 
 function applySessionDelta(delta) {
-  if (!delta || !delta.sessionId || delta.sessionId !== state.selectedId) return;
+  if (!delta || !delta.sessionId) return;
+  const deltaClientIds = collectDeltaClientMsgIds(delta);
+  if (deltaClientIds.length > 0) {
+    recordConfirmedClientMsgIds(delta.sessionId, deltaClientIds);
+  }
+  if (delta.sessionId !== state.selectedId) {
+    const idx = state.sessions.findIndex((s) => s.id === delta.sessionId);
+    if (idx >= 0) {
+      const existing = state.sessions[idx];
+      const nextSt = delta.status || existing.status;
+      const nextQueued = delta.queuedCount !== undefined ? Number(delta.queuedCount) : existing.queuedCount;
+      const nextCanStop = delta.canStop !== undefined ? Boolean(delta.canStop) : existing.canStop;
+      if (
+        existing.status !== nextSt ||
+        Number(existing.queuedCount || 0) !== Number(nextQueued || 0) ||
+        Boolean(existing.canStop) !== Boolean(nextCanStop)
+      ) {
+        state.sessions[idx] = {
+          ...existing,
+          status: nextSt,
+          canStop: nextCanStop,
+          queuedCount: nextQueued,
+          ...(delta.stopMode ? { stopMode: delta.stopMode } : {}),
+          ...(delta.updatedAt ? { updatedAt: delta.updatedAt } : {}),
+        };
+        if (!state.listRefreshPaused) {
+          patchSessionListOnly();
+        } else {
+          state.pendingListPatch = true;
+        }
+      }
+    }
+    return;
+  }
   clearTimeout(postSendFallbackTimer);
   postSendFallbackTimer = null;
   const cur = state.activeDetail;
@@ -12593,6 +12770,36 @@ async function handleLiveServerMessage(msg) {
       void refreshRoomsList({ silent: true });
       return;
     }
+    if (msg.type === "room_message" && msg.roomId) {
+      const sseCid = String(msg.clientMsgId || msg.message?.clientMsgId || "").trim();
+      if (sseCid) {
+        const curOpts = getRoomOptimisticMessages(msg.roomId);
+        if (curOpts.some((m) => m && m.clientMsgId === sseCid)) {
+          state.roomOptimisticMsgsById.set(
+            msg.roomId,
+            curOpts.filter((m) => m && m.clientMsgId !== sseCid)
+          );
+        }
+        const pendingEntry = state.pendingRoomClientMsgById.get(msg.roomId);
+        if (pendingEntry && pendingEntry.clientMsgId === sseCid) {
+          state.pendingRoomClientMsgById.delete(msg.roomId);
+        }
+      }
+      if (msg.message && state.activeRoomId === msg.roomId && state.activeRoomDetail?.room) {
+        const curMsgs = Array.isArray(state.activeRoomDetail.messages) ? state.activeRoomDetail.messages : [];
+        const msgSeq = msg.message.seq;
+        const already = curMsgs.some(
+          (m) => (msgSeq !== undefined && m.seq === msgSeq) || (sseCid && String(m.clientMsgId || "").trim() === sseCid)
+        );
+        if (!already) {
+          state.activeRoomDetail = {
+            ...state.activeRoomDetail,
+            messages: [...curMsgs, msg.message],
+          };
+          patchDetailPaneOnly();
+        }
+      }
+    }
     void refreshRoomsList({ silent: true });
     if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
       void loadRoomDetailById(state.activeRoomId, { silent: true });
@@ -13000,6 +13207,17 @@ async function loadRoomDetailById(roomId, { silent = false } = {}) {
   };
   putRoomDetailCache(cleanId, detailObj);
   if (state.activeRoomId === cleanId) {
+    const serverMsgs = Array.isArray(detailObj.messages) ? detailObj.messages : [];
+    const confirmedRoomCids = new Set(
+      serverMsgs.map((m) => String(m?.clientMsgId || "").trim()).filter(Boolean)
+    );
+    if (confirmedRoomCids.size > 0) {
+      const curOpts = getRoomOptimisticMessages(cleanId);
+      const nextOpts = curOpts.filter((m) => !m?.clientMsgId || !confirmedRoomCids.has(String(m.clientMsgId).trim()));
+      if (nextOpts.length !== curOpts.length) {
+        state.roomOptimisticMsgsById.set(cleanId, nextOpts);
+      }
+    }
     state.activeRoomDetail = detailObj;
     const idx = state.rooms.findIndex((r) => r.id === cleanId);
     if (idx >= 0 && res.data.room) state.rooms[idx] = res.data.room;
@@ -14777,9 +14995,7 @@ function renderSessionListMarkup() {
         serverName: state.serverName || activeMobile?.alias || "LocalMCP",
         deviceId: state.deviceId || activeMobile?.deviceId || "",
         activeOrigin: isAndroid ? getMobileApiBaseUrl() || activeMobile?.origin || "" : resolveApiOrigin(),
-        netTelemetryText: netView?.badgeText
-          ? `${netView.protoLabel || ""} · ${netView.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "")
-          : "",
+        netTelemetryText: netView?.badgeText || "",
         netTone: netView?.tone || "muted",
         isAndroid,
         isAndroidExternalBrowser: isAndroidExternalBrowser(),
@@ -14789,12 +15005,12 @@ function renderSessionListMarkup() {
         peerDevices: state.peersDevices || [],
         activeDeviceId: isAndroid ? activeMobile?.deviceId || state.activeDeviceId || state.deviceId || "" : state.activeDeviceId || state.deviceId || "",
         lanPeers: state.connectLanPeers || [],
+        addOpen: Boolean(state.connectAddOpen),
         manualOpen: Boolean(state.connectManualOpen),
         endpointDraft: state.connectEndpointDraft || "",
         keyDraft: state.connectKeyDraft || "",
         connectBusy: Boolean(state.connectBusy),
         connectError: state.connectError || "",
-        nodeCaps: isAndroid ? readAndroidNodeCapabilities() : null,
         copy: roomCopy(),
         wbCopy: wbCopy(),
         icons: ICONS,
@@ -14833,29 +15049,35 @@ function renderSessionListMarkup() {
             })
           : "";
       const themeMeta = getThemeMeta(state.theme);
+      const isAndroid = isEmbeddedAndroidShell();
+      const bridge = isAndroid ? getMobileBridge() : null;
+      const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
       return renderMobileMeTabMarkup({
         serverName: state.serverName || "LocalMCP",
         deviceId: state.deviceId || "",
         policy: state.globalPolicy,
         policyDraft: state.policyDraft,
-        isAndroid: isEmbeddedAndroidShell(),
+        isAndroid,
         isDesktopEmbed: IS_DESKTOP_EMBED_SHELL,
         isAndroidExternalBrowser: isAndroidExternalBrowser(),
         openInAppUrl: isAndroidExternalBrowser() ? buildOpenInAppLaunchUrl(window.location.href) : "",
         preferNativeApp: preferNativeAppState,
-        appUpdateSlotHtml: isEmbeddedAndroidShell() ? renderMobileMoreUpdateItemsMarkup({ variant: "me" }) : "",
+        appUpdateSlotHtml: isAndroid ? renderMobileMoreUpdateItemsMarkup({ variant: "me" }) : "",
+        appVersionName: appVer,
+        nodeCaps: isAndroid ? readAndroidNodeCapabilities() : null,
         themeMode: state.theme || "auto",
         themeDisplayLabel: themeMeta?.label || "",
         langPref: normalizeUiLocale(localStorage.getItem("lmcp_ui_lang") || "auto", "auto") || "auto",
         runningSendMode: normalizeRunningSendMode(state.runningSendMode),
         agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
         meSubView: state.meSubView || "",
+        meParentView: state.meParentView || "",
         devicesCount: Math.max(1, (state.peersDevices || []).length),
         pendingQuestionCount: state.pendingQuestionCount || 0,
         updateStatus: state.updateStatus || null,
         currentVersion: state.serverVersion || state.version || "",
         connectionMode: state.connectionMode || "",
-        netTelemetryText: netView?.badgeText ? `${netView.protoLabel || ""} · ${netView.lastText || ""}`.replace(/^\s*·\s*|\s*·\s*$/g, "") : "",
+        netTelemetryText: netView?.badgeText || "",
         netTone: netView?.tone || "muted",
         routePref: state.routePref || "auto",
         netDiag: {
@@ -16515,7 +16737,7 @@ function renderComposerSendButtonMarkup(detail) {
   const hasPayload = typeof hasComposerPayload === "function" ? hasComposerPayload(detail?.id) : false;
   const stopCap = resolveClientStopCapability(detail);
 
-  if (state.sending) {
+  if (state.sending || state.inflightSendSessions.has(detail?.id)) {
     return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" disabled title="${esc(UI_COPY.session.sending)}" aria-label="${esc(UI_COPY.session.sending)}"><span class="spin-glyph" style="display:inline-flex;">${ICONS.loader}</span></button>`;
   }
   if (isStoppable && detail?.canStop && !hasPayload) {
@@ -21768,7 +21990,10 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
 }
 
 function getPeerLinkLabel(dev, pCopy) {
-  if (!dev || dev.isSelf || dev.transportMode === "local") return pCopy.linkLocal || "Local";
+  if (!dev || dev.isSelf || dev.transportMode === "local") {
+    if (isEmbeddedAndroidShell()) return pCopy.currentDeviceTag || "Active";
+    return pCopy.linkLocal || "Local";
+  }
   if (dev.transportMode === "direct" || dev.directLan) return pCopy.linkDirect || "Direct";
   return pCopy.linkRelay || "Relay";
 }
@@ -22990,7 +23215,6 @@ function render({ skipHistorySync = false } = {}) {
             <span class="brand-mark">${ICONS.terminal}</span>
             <span class="brand-title">${esc(UI_COPY.brand.name)}</span>
           </a>
-          <span class="brand-code" data-tip="${esc(`LocalMCP · ${modeCode}`)}">// ${esc(modeCode)}</span>
           ${(() => {
             const rawHost = String(state.serverName || "").trim();
             if (!rawHost) return "";
@@ -23731,6 +23955,7 @@ document.addEventListener("click", async (e) => {
     const nextTab = rawTab === "automation" ? "me" : rawTab;
     const changed = state.mobileTab !== nextTab || (rawTab === "automation" && state.meSubView !== "automation");
     state.mobileTab = nextTab;
+    state.meParentView = rawTab === "automation" ? "policy" : "";
     state.meSubView = rawTab === "automation" ? "automation" : "";
     state.mobileQuickAddOpen = false;
     if (isPhoneViewport() && changed) {
@@ -23758,18 +23983,21 @@ document.addEventListener("click", async (e) => {
 
   if (action === "me-open-subview") {
     const nextSub = String(actionEl.dataset.meSubview || "").trim();
-    if (!["policy", "language", "automation", "network"].includes(nextSub)) return;
+    if (!["policy", "general", "about", "language", "automation", "network"].includes(nextSub)) return;
+    state.meParentView = String(actionEl.dataset.meParent || "").trim();
     state.meSubView = nextSub;
     patchSessionListOnly({ force: true });
     if (nextSub === "automation") {
       void refreshPendingQuestions({ silent: true });
       void loadAllRoomTriggersForAutomation();
     } else if (nextSub === "policy" && !state.globalPolicy) {
-      const pRes = await apiFetch("/api/ui/policy");
-      if (pRes.ok && pRes.data?.policy) {
-        state.globalPolicy = pRes.data.policy;
-        patchSessionListOnly({ force: true });
-      }
+      try {
+        const pRes = await apiFetch("/api/ui/policy");
+        if (pRes.ok && pRes.data?.policy) {
+          state.globalPolicy = pRes.data.policy;
+          patchSessionListOnly({ force: true });
+        }
+      } catch {}
     }
     return;
   }
@@ -23814,7 +24042,14 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "me-subview-back") {
-    state.meSubView = "";
+    state.meSubView = state.meParentView || "";
+    state.meParentView = "";
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "connect-toggle-add") {
+    state.connectAddOpen = !state.connectAddOpen;
     patchSessionListOnly({ force: true });
     return;
   }
@@ -23896,6 +24131,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "connect-open-network") {
     state.mobileTab = "me";
+    state.meParentView = "";
     state.meSubView = "network";
     syncConnectLanDiscoveryLifecycle();
     render();
@@ -26899,7 +27135,12 @@ document.addEventListener("click", async (e) => {
     const targetId = actionEl.dataset.sessionId || state.subagentSelectedId || "";
     const prompt = String(state.subagentDraft || "").trim();
     if (!targetId || !prompt || state.subagentSending) return;
-    const clientMsgId = createClientMsgId();
+    const subSig = `${targetId}::${prompt}`;
+    const clientMsgId =
+      state.pendingSubagentClientMsg?.sig === subSig
+        ? state.pendingSubagentClientMsg.clientMsgId
+        : createClientMsgId();
+    state.pendingSubagentClientMsg = { sig: subSig, clientMsgId };
     state.subagentSending = true;
     patchRightPane();
     let res = { ok: false, error: "" };
@@ -26907,6 +27148,7 @@ document.addEventListener("click", async (e) => {
       res = await apiFetch("/api/ui/sessions/send", {
         method: "POST",
         timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        headers: { "X-Idempotency-Key": clientMsgId },
         body: JSON.stringify({ id: targetId, prompt, clientMsgId }),
       });
     } catch (err) {
@@ -26915,6 +27157,7 @@ document.addEventListener("click", async (e) => {
       state.subagentSending = false;
     }
     if (res.ok) {
+      state.pendingSubagentClientMsg = null;
       state.subagentDraft = "";
       await loadSubagentDrawerDetail(targetId, { silent: true });
     } else {
@@ -27131,7 +27374,12 @@ document.addEventListener("click", async (e) => {
           skipped: selectedOptionIds.length === 0 && !writeIn,
         };
       });
+      const askSig = JSON.stringify([sid, pq.taskId || "", pq.requestId || "", pq.trajectoryId || "", responses]);
+      const askClientMsgId =
+        state.pendingAskClientMsg?.sig === askSig ? state.pendingAskClientMsg.clientMsgId : createClientMsgId();
+      state.pendingAskClientMsg = { sig: askSig, clientMsgId: askClientMsgId };
       const mySeq = ++sendInflightSeq;
+      state.inflightSendSessions.add(sid);
       state.sending = true;
       state.sendingSessionId = sid;
       patchLiveRegions();
@@ -27140,8 +27388,10 @@ document.addEventListener("click", async (e) => {
         res = await apiFetch("/api/ui/sessions/permission", {
           method: "POST",
           timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+          headers: { "X-Idempotency-Key": askClientMsgId },
           body: JSON.stringify({
             id: sid,
+            clientMsgId: askClientMsgId,
             taskId: pq.taskId || state.activeDetail.activeTaskId || "",
             requestId: pq.requestId || "",
             allow: true,
@@ -27154,12 +27404,14 @@ document.addEventListener("click", async (e) => {
       } catch (err) {
         res = { ok: false, data: { error: err?.message || UI_COPY.session.permissionFailed || "Failed to submit answer" } };
       } finally {
-        if (sendInflightSeq === mySeq) {
-          state.sending = false;
-          state.sendingSessionId = "";
+        state.inflightSendSessions.delete(sid);
+        if (sendInflightSeq === mySeq || state.selectedId === sid) {
+          state.sending = state.inflightSendSessions.has(state.selectedId);
+          state.sendingSessionId = state.sending ? state.selectedId : "";
         }
       }
       if (res.ok) {
+        state.pendingAskClientMsg = null;
         state.selectedAskOptionsBySession.delete(sid);
         await loadCockpitData();
       } else {
@@ -28461,12 +28713,33 @@ async function submitDraftNewSession(
       ? String(cachedDraftPerm.mode).trim()
       : "";
 
+  const createSig = JSON.stringify([
+    chosenEngine,
+    chosenCwd,
+    chosenModel,
+    resolvedEffort,
+    explicitDraftMode,
+    prompt,
+    skills,
+    capabilities,
+    presets,
+    atts.map((a) => a.id || a.name),
+    snips.map((s) => s.title),
+  ]);
+  const nextCreateClientMsgId =
+    state.pendingCreateClientMsg?.sig === createSig
+      ? state.pendingCreateClientMsg.clientMsgId
+      : createClientMsgId();
+  state.pendingCreateClientMsg = { sig: createSig, clientMsgId: nextCreateClientMsgId };
+
   let res;
   try {
     res = await apiFetch("/api/ui/sessions/create", {
       method: "POST",
       timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+      headers: { "X-Idempotency-Key": nextCreateClientMsgId },
       body: JSON.stringify({
+        clientMsgId: nextCreateClientMsgId,
         engine: chosenEngine,
         cwd: chosenCwd,
         newSession: true,
@@ -28487,6 +28760,7 @@ async function submitDraftNewSession(
   state.creating = false;
 
   if (res.ok) {
+    state.pendingCreateClientMsg = null;
     state.draftBySession.delete(DRAFT_SESSION_ID);
     state.selectedSkillsBySession.delete(DRAFT_SESSION_ID);
     state.selectedCapabilitiesBySession.delete(DRAFT_SESSION_ID);
@@ -28689,6 +28963,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       hRes = await apiFetch("/api/ui/sessions/handoff", {
         method: "POST",
         timeoutMs: HTTP_HANDOFF_TIMEOUT_MS,
+        headers: { "X-Idempotency-Key": clientMsgId },
         body: JSON.stringify({
           fromSessionId: sid,
           targetEngine: prevPendingHandoff.engine,
@@ -28830,6 +29105,8 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   }
 
   const mySeq = ++sendInflightSeq;
+  state.inflightSendSessions.add(sid);
+  state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
   state.sending = true;
   state.sendingSessionId = sid;
   state.stickyBottom = true;
@@ -28889,6 +29166,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     res = await apiFetch("/api/ui/sessions/send", {
       method: "POST",
       timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+      headers: { "X-Idempotency-Key": clientMsgId },
       body: JSON.stringify({
         id: sid,
         clientMsgId,
@@ -28907,9 +29185,10 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   } catch (err) {
     res = { ok: false, data: { error: err?.message || UI_COPY.session.sendFailed || "Send failed" } };
   } finally {
-    if (sendInflightSeq === mySeq) {
-      state.sending = false;
-      state.sendingSessionId = "";
+    state.inflightSendSessions.delete(sid);
+    if (sendInflightSeq === mySeq || state.selectedId === sid) {
+      state.sending = state.inflightSendSessions.has(state.selectedId);
+      state.sendingSessionId = state.sending ? state.selectedId : "";
     }
   }
 
@@ -29146,9 +29425,12 @@ document.addEventListener("submit", async (e) => {
         size: Number(a.size || 0),
       }));
     const sigKey = JSON.stringify([text, prevSkills, readyAtts.map((a) => a.id || a.name)]);
+    if (state.inflightRoomSends.has(rid)) return;
     const pendingRoomEntry = state.pendingRoomClientMsgById.get(rid);
     const clientMsgId =
       pendingRoomEntry && pendingRoomEntry.sig === sigKey ? pendingRoomEntry.clientMsgId : createClientMsgId();
+    state.pendingRoomClientMsgById.set(rid, { clientMsgId, sig: sigKey });
+    state.inflightRoomSends.add(rid);
     const myRoomSeq = ++roomSendInflightSeq;
     state.roomSending = true;
     state.roomSendingId = rid;
@@ -29195,14 +29477,16 @@ document.addEventListener("submit", async (e) => {
       res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(rid)}/messages`, {
         method: "POST",
         timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        headers: { "X-Idempotency-Key": clientMsgId },
         body: JSON.stringify(payloadBody),
       });
     } catch (err) {
       res = { ok: false, data: { error: err?.message || "Failed to send room message" } };
     } finally {
-      if (roomSendInflightSeq === myRoomSeq) {
-        state.roomSending = false;
-        state.roomSendingId = "";
+      state.inflightRoomSends.delete(rid);
+      if (roomSendInflightSeq === myRoomSeq || state.activeRoomId === rid) {
+        state.roomSending = state.inflightRoomSends.has(state.activeRoomId);
+        state.roomSendingId = state.roomSending ? state.activeRoomId : "";
       }
     }
     const remainingOpts = getRoomOptimisticMessages(rid).filter((m) => m.clientMsgId !== clientMsgId);

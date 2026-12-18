@@ -363,12 +363,12 @@ export function renderMobileConnectTabMarkup({
   peerDevices = [],
   activeDeviceId = "",
   lanPeers = [],
+  addOpen = false,
   manualOpen = false,
   endpointDraft = "",
   keyDraft = "",
   connectBusy = false,
   connectError = "",
-  nodeCaps = null,
   copy = {},
   wbCopy = {},
   icons = {},
@@ -383,7 +383,7 @@ export function renderMobileConnectTabMarkup({
       ? peerDevices
       : [{ deviceId: activeDevId || "local", alias: serverName || "LocalMCP", origin: activeOrigin, isSelf: true, online: true }];
   const toneCls = netTone === "err" ? "tone-err" : netTone === "gold" ? "tone-gold" : netTone === "ok" ? "tone-ok" : "tone-muted";
-  const heroSubtitle = netTelemetryText || (activeOrigin ? activeOrigin.replace(/^https?:\/\//i, "") : deviceId);
+  const heroSubtitle = netTelemetryText || "";
   const externalAppGroupHtml =
     isAndroidExternalBrowser && openInAppUrl
       ? `<div class="tg-settings-list">
@@ -399,16 +399,6 @@ export function renderMobileConnectTabMarkup({
           </button>
         </div>`
       : "";
-
-  const caps = nodeCaps || {};
-  const nodeItems = isAndroid
-    ? [
-        { label: c.connectCapKeystore || "Keystore Vault", ready: Boolean(caps.keystore) },
-        { label: c.connectCapLan || "LAN Discovery", ready: Boolean(caps.lanDiscovery) },
-        { label: c.connectCapNotify || "Notifications", ready: Boolean(caps.notifications) },
-        { label: c.connectCapA11y || "Accessibility", ready: Boolean(caps.accessibility) },
-      ]
-    : [];
 
   const activeSavedOrigin =
     displayDevices.find((d) => d && activeDevId && d.deviceId === activeDevId)?.origin ||
@@ -427,6 +417,8 @@ export function renderMobileConnectTabMarkup({
       hostOriginText.toLowerCase() !== heroTitle.toLowerCase() &&
       hostOriginText.toLowerCase() !== String(heroSubtitle || "").trim().toLowerCase()
   );
+  const showSwitchList = displayDevices.length > 1;
+  const isAddExpanded = Boolean(addOpen || manualOpen || connectError || (Array.isArray(lanPeers) && lanPeers.length > 0));
 
   return `
     <div class="mobile-tab-panel connect-tab-panel" data-tab-panel="connect">
@@ -447,17 +439,16 @@ export function renderMobileConnectTabMarkup({
             }
           </div>
           <div class="connect-hero-actions">
-            ${
-              isAndroid
-                ? `<button type="button" class="btn btn-gold connect-hero-btn" data-action="connect-start-qr">
-                    ${icons.qrCode || icons.smartphone || ""}<span>${esc(c.connectScanBtn || "Scan QR")}</span>
-                  </button>`
-                : `<button type="button" class="btn btn-gold connect-hero-btn" data-action="open-peers-modal">
-                    ${icons.plus || "+"}<span>${esc(c.connectAddHostBtn || "Add Host")}</span>
-                  </button>`
-            }
+            <button
+              type="button"
+              class="btn btn-gold connect-hero-btn"
+              data-action="${isAndroid ? "connect-toggle-add" : "open-peers-modal"}"
+              aria-expanded="${isAndroid ? (isAddExpanded ? "true" : "false") : "false"}"
+            >
+              ${icons.plus || "+"}<span>${esc(c.connectAddComputerBtn || c.connectAddHostBtn || "Add Computer")}</span>
+            </button>
             <button type="button" class="btn connect-hero-btn" data-action="connect-open-network">
-              ${icons.activity || icons.radio || ""}<span>${esc(c.meNetworkRow || "Network & Route")}</span>
+              ${icons.activity || icons.radio || ""}<span>${esc(c.connectNetworkBtn || c.meNetworkRow || "Network")}</span>
             </button>
           </div>
         </div>
@@ -465,82 +456,100 @@ export function renderMobileConnectTabMarkup({
 
       ${externalAppGroupHtml}
 
-      <section class="mobile-tab-section">
-        <div class="mobile-tab-sec-head">
-          <span class="connect-sec-kicker">${esc(c.connectDevicesTag || "My Computers")} · ${displayDevices.length}</span>
-          ${
-            !isAndroid
-              ? `<button type="button" class="btn btn-compact" data-action="open-peers-modal">${icons.plus || "+"}</button>`
-              : ""
-          }
-        </div>
-        <div class="mobile-tab-cards">
-          ${displayDevices
-            .map((dev) => {
-              const rawName = formatCleanDeviceName(dev.alias || dev.name || dev.hostname || dev.deviceId || "Device", "Device");
-              const isActive = isAndroid
-                ? Boolean(activeDevId && dev.deviceId === activeDevId) || (!activeDevId && displayDevices.length === 1)
-                : !activeDevId
-                  ? Boolean(dev.isSelf)
-                  : dev.deviceId === activeDevId;
-              const sub = String(dev.origin || dev.publicUrl || dev.deviceId || "")
-                .replace(/^https?:\/\//i, "")
-                .replace(/\/+$/, "");
-              const sameAsSub = Boolean(sub && rawName.toLowerCase() === sub.toLowerCase());
-              const name =
-                isActive && sameAsSub && heroTitle && heroTitle.toLowerCase() !== sub.toLowerCase()
-                  ? heroTitle
-                  : rawName;
-              const showSub = Boolean(sub && sub.toLowerCase() !== name.toLowerCase());
-              if (isAndroid) {
-                return `
-                  <div class="mobile-contact-row is-split${isActive ? " is-active" : ""}">
-                    <button
-                      type="button"
-                      class="mobile-contact-main-btn"
-                      data-action="connect-switch-saved-device"
-                      data-device-id="${esc(dev.deviceId || "")}"
-                      ${isActive ? "disabled" : ""}
-                    >
-                      ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
-                      <span class="mobile-contact-body">
-                        <span class="mobile-contact-title">${esc(name)}</span>
-                        ${showSub ? `<span class="mobile-contact-meta">${esc(sub)}</span>` : ""}
-                      </span>
-                    </button>
-                    <span class="mobile-contact-actions">
-                      ${
-                        isActive
-                          ? `<span class="connect-active-tag"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectActiveBadge || "Active")}</span></span>`
-                          : `<button type="button" class="btn btn-compact btn-gold" data-action="connect-switch-saved-device" data-device-id="${esc(dev.deviceId || "")}">${esc(c.connectSwitchBtn || "Switch")}</button>
-                             <button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(dev.deviceId || "")}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>`
-                      }
-                    </span>
-                  </div>
-                `;
-              }
-              const online = Boolean(dev.isSelf || dev.online || dev.status === "online");
-              return `
-                <button
-                  type="button"
-                  class="mobile-contact-row${isActive ? " is-active" : ""}"
-                  data-action="select-peer-device"
-                  data-device-id="${esc(dev.deviceId || "")}"
-                >
-                  ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
-                  <span class="mobile-contact-body">
-                    <span class="mobile-contact-title">${esc(name)}</span>
-                    ${showSub ? `<span class="mobile-contact-meta">${esc(sub)}</span>` : ""}
-                  </span>
-                  <span class="status-pill ${online ? "status-ready" : "status-waiting"}"><span class="status-dot"></span></span>
+      ${
+        showSwitchList
+          ? `<section class="mobile-tab-section">
+              <div class="mobile-tab-sec-head">
+                <span class="connect-sec-kicker">${esc(c.connectDevicesTag || "My Computers")} · ${displayDevices.length}</span>
+              </div>
+              <div class="mobile-tab-cards">
+                ${displayDevices
+                  .map((dev) => {
+                    const rawName = formatCleanDeviceName(dev.alias || dev.name || dev.hostname || dev.deviceId || "Device", "Device");
+                    const isActive = isAndroid
+                      ? Boolean(activeDevId && dev.deviceId === activeDevId) || (!activeDevId && displayDevices.length === 1)
+                      : !activeDevId
+                        ? Boolean(dev.isSelf)
+                        : dev.deviceId === activeDevId;
+                    const sub = String(dev.origin || dev.publicUrl || "")
+                      .replace(/^https?:\/\//i, "")
+                      .replace(/\/+$/, "");
+                    const sameAsSub = Boolean(sub && rawName.toLowerCase() === sub.toLowerCase());
+                    const name =
+                      isActive && sameAsSub && heroTitle && heroTitle.toLowerCase() !== sub.toLowerCase()
+                        ? heroTitle
+                        : rawName;
+                    const online = Boolean(dev.isSelf || dev.online || dev.status === "online");
+                    const statusSub = sub && sub.toLowerCase() !== name.toLowerCase()
+                      ? sub
+                      : online
+                        ? (c.contactsOnlineTag || "Online")
+                        : (c.contactsOfflineTag || "Offline");
+                    if (isAndroid) {
+                      return `
+                        <div class="mobile-contact-row is-split${isActive ? " is-active" : ""}">
+                          <button
+                            type="button"
+                            class="mobile-contact-main-btn"
+                            data-action="connect-switch-saved-device"
+                            data-device-id="${esc(dev.deviceId || "")}"
+                            ${isActive ? "disabled" : ""}
+                          >
+                            ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
+                            <span class="mobile-contact-body">
+                              <span class="mobile-contact-title">${esc(name)}</span>
+                              <span class="mobile-contact-meta">${esc(statusSub)}</span>
+                            </span>
+                          </button>
+                          <span class="mobile-contact-actions">
+                            ${
+                              isActive
+                                ? `<span class="connect-active-tag"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectActiveBadge || "Active")}</span></span>`
+                                : `<button type="button" class="btn btn-compact btn-gold" data-action="connect-switch-saved-device" data-device-id="${esc(dev.deviceId || "")}">${esc(c.connectSwitchBtn || "Switch")}</button>
+                                   <button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(dev.deviceId || "")}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>`
+                            }
+                          </span>
+                        </div>
+                      `;
+                    }
+                    return `
+                      <button
+                        type="button"
+                        class="mobile-contact-row${isActive ? " is-active" : ""}"
+                        data-action="select-peer-device"
+                        data-device-id="${esc(dev.deviceId || "")}"
+                      >
+                        ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
+                        <span class="mobile-contact-body">
+                          <span class="mobile-contact-title">${esc(name)}</span>
+                          <span class="mobile-contact-meta">${esc(statusSub)}</span>
+                        </span>
+                        <span class="status-pill ${online ? "status-ready" : "status-waiting"}"><span class="status-dot"></span></span>
+                      </button>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </section>`
+          : ""
+      }
+
+      ${
+        isAndroid && isAddExpanded
+          ? `<section class="mobile-tab-section connect-add-panel" id="connect-add-panel">
+              <div class="connect-add-methods">
+                <button type="button" class="btn btn-gold connect-hero-btn" data-action="connect-start-qr">
+                  ${icons.qrCode || icons.smartphone || ""}<span>${esc(c.connectScanBtn || "Scan QR")}</span>
                 </button>
-              `;
-            })
-            .join("")}
-        </div>
-        ${
-          isAndroid
-            ? `<details class="connect-manual-details" id="connect-manual-details"${manualOpen ? " open" : ""}>
+              </div>
+              <div class="mobile-tab-sec-head">
+                <span class="connect-sec-kicker">${esc(c.connectNearbyTag || "Nearby Computers")}</span>
+                <span class="connect-lan-badge"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectLanScanning || "Scanning")}</span></span>
+              </div>
+              <div class="mobile-tab-cards" id="connect-lan-list">
+                ${renderMobileConnectLanListMarkup({ lanPeers, copy: c, icons })}
+              </div>
+              <details class="connect-manual-details" id="connect-manual-details"${manualOpen || connectError ? " open" : ""}>
                 <summary class="connect-manual-summary">${esc(c.connectManualSummary || "Manual Pair / Paste Link")}</summary>
                 <form id="connect-manual-form" class="connect-manual-form" autocomplete="off">
                   ${connectError ? `<div class="connect-inline-err" role="alert">${esc(connectError)}</div>` : ""}
@@ -570,44 +579,7 @@ export function renderMobileConnectTabMarkup({
                     </button>
                   </div>
                 </form>
-              </details>`
-            : ""
-        }
-      </section>
-
-      ${
-        isAndroid
-          ? `<section class="mobile-tab-section">
-              <div class="mobile-tab-sec-head">
-                <span class="connect-sec-kicker">${esc(c.connectNearbyTag || "Nearby Computers")}</span>
-                <span class="connect-lan-badge"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectLanScanning || "Scanning")}</span></span>
-              </div>
-              <div class="mobile-tab-cards" id="connect-lan-list">
-                ${renderMobileConnectLanListMarkup({ lanPeers, copy: c, icons })}
-              </div>
-            </section>
-
-            <section class="mobile-tab-section">
-              <div class="mobile-tab-sec-head">
-                <span class="connect-sec-kicker">${esc(c.connectNodeTag || "This Device")}</span>
-              </div>
-              <div class="connect-node-card">
-                <div class="connect-node-list">
-                  ${nodeItems
-                    .map(
-                      (cap) => `
-                        <div class="connect-node-cap">
-                          <span class="connect-node-cap-label">${esc(cap.label)}</span>
-                          <span class="connect-node-cap-state${cap.ready ? " is-ready" : ""}">
-                            <span class="status-dot ${cap.ready ? "tone-ok" : "tone-muted"}" aria-hidden="true"></span>
-                            <span>${esc(cap.ready ? c.connectCapReady || "Ready" : c.connectCapPlanned || "Planned")}</span>
-                          </span>
-                        </div>
-                      `
-                    )
-                    .join("")}
-                </div>
-              </div>
+              </details>
             </section>`
           : ""
       }
@@ -658,7 +630,7 @@ export function renderMobileContactsTabMarkup({
       ? idleMinutes > 0
         ? (c.remoteLaunchedIdleMeta || "Remotely started · Auto-stop {m}").replace("{m}", formatIdleLabel(idleMinutes))
         : c.remoteLaunchedMeta || "Remotely started"
-      : eng.engine;
+      : c.contactsReadyTag || "Ready";
     if (showStop) {
       return `
         <div class="mobile-contact-row is-split">
@@ -755,6 +727,11 @@ export function renderMobileContactsTabMarkup({
               const name = formatCleanDeviceName(dev.alias || dev.name || dev.hostname || dev.deviceId || "Device", "Device");
               const online = Boolean(dev.isSelf || dev.online || dev.status === "online");
               const active = !activeDeviceId ? Boolean(dev.isSelf) : dev.deviceId === activeDeviceId;
+              const statusText = active
+                ? `${c.connectActiveBadge || "Active"} · ${online ? c.contactsOnlineTag || "Online" : c.contactsOfflineTag || "Offline"}`
+                : online
+                  ? c.contactsOnlineTag || "Online"
+                  : c.contactsOfflineTag || "Offline";
               return `
                 <button
                   type="button"
@@ -765,7 +742,7 @@ export function renderMobileContactsTabMarkup({
                   ${renderDeviceAvatarMarkup(dev, { icons, active })}
                   <span class="mobile-contact-body">
                     <span class="mobile-contact-title">${esc(name)}</span>
-                    <span class="mobile-contact-meta">${esc(dev.deviceId || "")}</span>
+                    <span class="mobile-contact-meta">${esc(statusText)}</span>
                   </span>
                   <span class="status-pill ${online ? "status-ready" : "status-waiting"}"><span class="status-dot"></span></span>
                 </button>
@@ -952,12 +929,15 @@ export function renderMobileMeTabMarkup({
   openInAppUrl = "",
   preferNativeApp = false,
   appUpdateSlotHtml = "",
+  appVersionName = "",
+  nodeCaps = null,
   themeMode = "auto",
   themeDisplayLabel = "",
   langPref = "auto",
   runningSendMode = "steer",
   agentIdleStopMinutes = 0,
   meSubView = "",
+  meParentView = "",
   devicesCount = 1,
   pendingQuestionCount = 0,
   updateStatus = null,
@@ -977,8 +957,9 @@ export function renderMobileMeTabMarkup({
 } = {}) {
   const c = copy || {};
   const effPolicy = policyDraft || policy || { policyMd: "", policyAckToken: "", defaultRestrictedSandbox: false };
+  const autoLangLabel = c.meRouteAutoShort || wbCopy.langAuto || "Auto";
   const langs = [
-    { id: "auto", label: wbCopy.langAuto || "Auto" },
+    { id: "auto", label: autoLangLabel },
     { id: "zh", label: "简体中文" },
     { id: "zh-Hant", label: "繁體中文" },
     { id: "en", label: "English" },
@@ -995,23 +976,61 @@ export function renderMobileMeTabMarkup({
   const sub = String(meSubView || "");
 
   const rootLabel = c.tabMe || "Settings";
+  const parentLabel =
+    meParentView === "general"
+      ? c.meGeneralTag || "General"
+      : meParentView === "policy"
+        ? c.mePolicyTag || "Collab & Runtime"
+        : meParentView === "about"
+          ? c.meAboutTag || "About LocalMCP"
+          : rootLabel;
   const renderSettingsSubHeader = (title) => `
     <div class="tg-settings-header">
       <button type="button" class="tg-settings-back" data-action="me-subview-back" aria-label="${esc(c.meBackLabel || "Back")}">
         ${backIcon}
-        <span class="tg-settings-crumb-parent">${esc(rootLabel)}</span>
+        <span class="tg-settings-crumb-parent">${esc(parentLabel)}</span>
         <span class="tg-settings-crumb-sep" aria-hidden="true">/</span>
         <span class="tg-settings-crumb-cur">${esc(title)}</span>
       </button>
     </div>
   `;
 
+  const policyStatusShort = effPolicy.defaultRestrictedSandbox
+    ? c.meRestrictedSandboxTag || "Read-only"
+    : c.meFullCapabilityTag || "Full Access";
+  const themeLabel = themeDisplayLabel || String(themeMode || "auto").toUpperCase();
+  const pendingNum = Number(pendingQuestionCount || 0);
+  const upd = updateStatus;
+  const hasDesktopUpdate =
+    Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
+  const resolvedVer = isAndroid ? appVersionName || currentVersion : currentVersion;
+  const updateValueText = hasDesktopUpdate
+    ? `v${upd?.updateInfo?.latestVersion || ""}`
+    : resolvedVer
+      ? `v${String(resolvedVer).replace(/^v/i, "")}`
+      : c.meUpToDate || "Up to date";
+  const updateHref = upd?.updateInfo?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest";
+
   if (sub === "policy") {
     return `
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="policy">
         ${renderSettingsSubHeader(c.mePolicyTag || "Collab & Runtime")}
+        <div class="tg-settings-list">
+          <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="automation" data-me-parent="policy">
+            <span class="tg-settings-row-icon">${icons.zap || icons.sliders || ""}</span>
+            <span class="tg-settings-row-label">${esc(c.meAutomationRow || c.tabAutomation || "Automation")}</span>
+            ${pendingNum > 0 ? `<span class="tg-settings-row-badge">${pendingNum > 99 ? "99+" : pendingNum}</span>` : ""}
+            <span class="tg-settings-row-chev">${chev}</span>
+          </button>
+          <button type="button" class="tg-settings-row" data-action="open-quota">
+            <span class="tg-settings-row-icon">${icons.gauge || ""}</span>
+            <span class="tg-settings-row-label">${esc(quotaLabel || c.meQuotaRow || "Quota")}</span>
+            <span class="tg-settings-row-chev">${chev}</span>
+          </button>
+        </div>
+
         <div class="me-group-block">
-          <div class="me-group-kicker">[ 01 // ${esc(c.mePolicyRulesTitle || "Collab Rules")} ]</div>
+          <div class="me-net-section-title">${esc(c.mePolicyRulesTitle || "Collab Rules")}</div>
           <div class="me-policy-card">
             <label class="toggle-filter me-sandbox-toggle">
               <input type="checkbox" id="me-restricted-sandbox-chk" ${effPolicy.defaultRestrictedSandbox ? "checked" : ""} />
@@ -1035,7 +1054,7 @@ export function renderMobileMeTabMarkup({
         </div>
 
         <div class="me-group-block">
-          <div class="me-group-kicker">[ 02 // ${esc(c.mePolicyRuntimeTitle || "Session Runtime")} ]</div>
+          <div class="me-net-section-title">${esc(c.mePolicyRuntimeTitle || "Session Runtime")}</div>
           <div class="me-runtime-card">
             <div class="me-control-block">
               <div class="me-control-head">
@@ -1069,6 +1088,89 @@ export function renderMobileMeTabMarkup({
             </div>
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  if (sub === "general") {
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="general">
+        ${renderSettingsSubHeader(c.meGeneralTag || "General")}
+        <div class="tg-settings-list">
+          <button type="button" class="tg-settings-row" data-action="toggle-theme">
+            <span class="tg-settings-row-icon">${themeMode === "light" ? icons.sun || "" : icons.moon || ""}</span>
+            <span class="tg-settings-row-label">${esc(c.meAppearanceTag || "Appearance")}</span>
+            <span class="tg-settings-row-val">${esc(themeLabel)}</span>
+            <span class="tg-settings-row-chev">${chev}</span>
+          </button>
+
+          <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="language" data-me-parent="general">
+            <span class="tg-settings-row-icon">${icons.globe || ""}</span>
+            <span class="tg-settings-row-label">${esc(c.meLanguageTag || "Language")}</span>
+            <span class="tg-settings-row-val">${esc(curLangObj.label)}</span>
+            <span class="tg-settings-row-chev">${chev}</span>
+          </button>
+
+          <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="network" data-me-parent="general">
+            <span class="tg-settings-row-icon">${icons.radio || icons.activity || ""}</span>
+            <span class="tg-settings-row-label">${esc(c.meNetworkRow || "Network & Route")}</span>
+            <span class="tg-settings-row-val" data-net-summary="me-row">${esc(netTelemetryText || "")}</span>
+            <span class="tg-settings-row-chev">${chev}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (sub === "about") {
+    const caps = nodeCaps || {};
+    const nodeItems = isAndroid
+      ? [
+          { label: c.connectCapKeystore || "Keystore Vault", ready: Boolean(caps.keystore) },
+          { label: c.connectCapLan || "LAN Discovery", ready: Boolean(caps.lanDiscovery) },
+          { label: c.connectCapNotify || "Notifications", ready: Boolean(caps.notifications) },
+          { label: c.connectCapA11y || "Accessibility", ready: Boolean(caps.accessibility) },
+        ]
+      : [];
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="about">
+        ${renderSettingsSubHeader(c.meAboutTag || "About LocalMCP")}
+        <div class="tg-settings-list">
+          ${
+            isAndroid
+              ? `<div id="me-app-update-slot" class="me-app-update-slot">${appUpdateSlotHtml || ""}</div>`
+              : `<a class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">
+                  <span class="tg-settings-row-icon">${icons.download || ""}</span>
+                  <span class="tg-settings-row-label">${esc(c.meVersionRow || c.meUpdateTag || "Updates")}</span>
+                  <span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>
+                  <span class="tg-settings-row-chev">${chev}</span>
+                </a>`
+          }
+        </div>
+        ${
+          nodeItems.length > 0
+            ? `<div class="me-group-block">
+                <div class="me-net-section-title">${esc(c.meDiagnosticsTag || c.connectNodeTag || "Device Status")}</div>
+                <div class="connect-node-card">
+                  <div class="connect-node-list">
+                    ${nodeItems
+                      .map(
+                        (cap) => `
+                          <div class="connect-node-cap">
+                            <span class="connect-node-cap-label">${esc(cap.label)}</span>
+                            <span class="connect-node-cap-state${cap.ready ? " is-ready" : ""}">
+                              <span class="status-dot ${cap.ready ? "tone-ok" : "tone-muted"}" aria-hidden="true"></span>
+                              <span>${esc(cap.ready ? c.connectCapReady || "Ready" : c.connectCapPlanned || "Planned")}</span>
+                            </span>
+                          </div>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                </div>
+              </div>`
+            : ""
+        }
       </div>
     `;
   }
@@ -1132,7 +1234,7 @@ export function renderMobileMeTabMarkup({
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="network">
         ${renderSettingsSubHeader(c.meNetworkRow || "Network & Route")}
         <div class="me-group-block">
-          <div class="me-group-kicker">[ 01 // ${esc(c.meNetworkDiagTag || "Live Route Diagnostics")} ]</div>
+          <div class="me-net-section-title">${esc(c.meNetworkDiagTag || "Live Route Diagnostics")}</div>
           <div class="me-net-diag-card" data-net-card="me-network">
             <div class="me-net-diag-rows">
               <div class="me-net-diag-row">
@@ -1168,7 +1270,7 @@ export function renderMobileMeTabMarkup({
           </div>
         </div>
         <div class="me-group-block">
-          <div class="me-group-kicker">[ 02 // ${esc(c.meNetworkPrefTag || "Route Priority")} ]</div>
+          <div class="me-net-section-title">${esc(c.meNetworkPrefTag || "Route Priority")}</div>
           <div class="me-runtime-card">
             <div class="me-control-block">
               <div class="me-seg-control is-cols-3 me-route-pref-seg" role="group" aria-label="${esc(c.meNetworkPrefTag || "Route Priority")}">
@@ -1193,20 +1295,6 @@ export function renderMobileMeTabMarkup({
     `;
   }
 
-  const upd = updateStatus;
-  const hasDesktopUpdate =
-    Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
-  const updateValueText = hasDesktopUpdate
-    ? `v${upd?.updateInfo?.latestVersion || ""}`
-    : currentVersion
-      ? `v${currentVersion}`
-      : c.meUpToDate || "Up to date";
-  const updateHref = upd?.updateInfo?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest";
-  const policyStatusShort = effPolicy.defaultRestrictedSandbox
-    ? c.meRestrictedSandboxTag || "Read-only"
-    : c.meFullCapabilityTag || "Full Access";
-  const themeLabel = themeDisplayLabel || String(themeMode || "auto").toUpperCase();
-  const pendingNum = Number(pendingQuestionCount || 0);
   const externalAppGroupHtml =
     isAndroidExternalBrowser && openInAppUrl
       ? `<div class="tg-settings-list">
@@ -1227,94 +1315,40 @@ export function renderMobileMeTabMarkup({
     <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me">
       ${externalAppGroupHtml}
 
-      <div class="me-group-block">
-        <div class="me-group-kicker">[ 01 // ${esc(c.meGroupCollab || "Chat & Collab")} ]</div>
-        <div class="tg-settings-list">
-          <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="policy">
-            <span class="tg-settings-row-icon">${icons.sliders || icons.shield || ""}</span>
-            <span class="tg-settings-row-label">${esc(c.mePolicyTag || "Collab & Runtime")}</span>
-            <span class="tg-settings-row-val">${esc(policyStatusShort)}</span>
-            <span class="tg-settings-row-chev">${chev}</span>
-          </button>
+      <div class="tg-settings-list">
+        <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="policy">
+          <span class="tg-settings-row-icon">${icons.sliders || icons.shield || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.mePolicyTag || "Collab & Runtime")}</span>
+          ${pendingNum > 0 ? `<span class="tg-settings-row-badge">${pendingNum > 99 ? "99+" : pendingNum}</span>` : `<span class="tg-settings-row-val">${esc(policyStatusShort)}</span>`}
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
 
-          <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="automation">
-            <span class="tg-settings-row-icon">${icons.zap || icons.sliders || ""}</span>
-            <span class="tg-settings-row-label">${esc(c.meAutomationRow || c.tabAutomation || "Automation")}</span>
-            ${pendingNum > 0 ? `<span class="tg-settings-row-badge">${pendingNum > 99 ? "99+" : pendingNum}</span>` : ""}
-            <span class="tg-settings-row-chev">${chev}</span>
-          </button>
-
-          <button type="button" class="tg-settings-row" data-action="open-quota">
-            <span class="tg-settings-row-icon">${icons.gauge || ""}</span>
-            <span class="tg-settings-row-label">${esc(quotaLabel || c.meQuotaRow || "Quota")}</span>
-            <span class="tg-settings-row-chev">${chev}</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="me-group-block">
-        <div class="me-group-kicker">[ 02 // ${esc(c.meGroupAccess || "Access & Perms")} ]</div>
-        <div class="tg-settings-list">
-          <button
-            type="button"
-            class="tg-settings-row"
-            data-action="${isDesktopEmbed ? "open-peers-modal" : "me-open-connect"}"
-          >
-            <span class="tg-settings-row-icon">${isAndroid ? icons.smartphone || "" : icons.laptop || ""}</span>
-            <span class="tg-settings-row-label">${esc(c.meDevicesRow || "Devices")}</span>
-            <span class="tg-settings-row-val">${esc(String(Math.max(1, Number(devicesCount || 1))))}</span>
-            <span class="tg-settings-row-chev">${chev}</span>
-          </button>
-
-          <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="network">
-            <span class="tg-settings-row-icon">${icons.radio || icons.activity || ""}</span>
-            <span class="tg-settings-row-label">${esc(c.meNetworkRow || "Network & Route")}</span>
-            <span class="tg-settings-row-val" data-net-summary="me-row">${esc(netTelemetryText || "")}</span>
-            <span class="tg-settings-row-chev">${chev}</span>
-          </button>
-
-          ${
-            !isDesktopEmbed
-              ? `<button type="button" class="tg-settings-row" data-action="open-perms">
-            <span class="tg-settings-row-icon">${icons.shield || ""}</span>
-            <span class="tg-settings-row-label">${esc(permsLabel || c.mePermsRow || "Permissions")}</span>
-            <span class="tg-settings-row-chev">${chev}</span>
-          </button>`
-              : ""
-          }
-        </div>
+        ${
+          !isDesktopEmbed
+            ? `<button type="button" class="tg-settings-row" data-action="open-perms">
+          <span class="tg-settings-row-icon">${icons.shield || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.mePermsRow || permsLabel || "Permissions")}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>`
+            : ""
+        }
       </div>
 
       ${
         !isDesktopEmbed
-          ? `<div class="me-group-block">
-              <div class="me-group-kicker">[ 03 // ${esc(c.meGroupSystem || "Appearance & System")} ]</div>
-              <div class="tg-settings-list">
-                <button type="button" class="tg-settings-row" data-action="toggle-theme">
-                  <span class="tg-settings-row-icon">${themeMode === "light" ? icons.sun || "" : icons.moon || ""}</span>
-                  <span class="tg-settings-row-label">${esc(c.meAppearanceTag || "Appearance")}</span>
-                  <span class="tg-settings-row-val">${esc(themeLabel)}</span>
-                  <span class="tg-settings-row-chev">${chev}</span>
-                </button>
+          ? `<div class="tg-settings-list">
+              <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="general">
+                <span class="tg-settings-row-icon">${icons.globe || icons.sun || ""}</span>
+                <span class="tg-settings-row-label">${esc(c.meGeneralTag || "General")}</span>
+                <span class="tg-settings-row-chev">${chev}</span>
+              </button>
 
-                <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="language">
-                  <span class="tg-settings-row-icon">${icons.globe || ""}</span>
-                  <span class="tg-settings-row-label">${esc(c.meLanguageTag || "Language")}</span>
-                  <span class="tg-settings-row-val">${esc(curLangObj.label)}</span>
-                  <span class="tg-settings-row-chev">${chev}</span>
-                </button>
-
-                ${
-                  isAndroid
-                    ? `<div id="me-app-update-slot" class="me-app-update-slot">${appUpdateSlotHtml || ""}</div>`
-                    : `<a class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">
-                        <span class="tg-settings-row-icon">${icons.download || ""}</span>
-                        <span class="tg-settings-row-label">${esc(c.meVersionRow || c.meUpdateTag || "Updates")}</span>
-                        <span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>
-                        <span class="tg-settings-row-chev">${chev}</span>
-                      </a>`
-                }
-              </div>
+              <button type="button" class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" data-action="me-open-subview" data-me-subview="about">
+                <span class="tg-settings-row-icon">${icons.download || icons.terminal || ""}</span>
+                <span class="tg-settings-row-label">${esc(c.meAboutTag || "About LocalMCP")}</span>
+                ${updateValueText ? `<span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>` : ""}
+                <span class="tg-settings-row-chev">${chev}</span>
+              </button>
             </div>`
           : ""
       }
