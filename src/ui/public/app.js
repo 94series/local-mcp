@@ -1737,9 +1737,39 @@ function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
   };
 }
 
+function syncManagedImageState(img, nextState) {
+  if (!(img instanceof HTMLImageElement)) return;
+  img.dataset.imgState = nextState;
+  const host = img.closest(".turn-user-att-img-btn, figure.md-figure, .wb-image-checker");
+  if (host) {
+    host.dataset.imgState = nextState;
+  }
+}
+
+function syncAllManagedImagesInContainer(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  const managed = container.querySelectorAll(
+    "img.md-img, img.turn-user-att-thumb, img.composer-att-thumb, .wb-image-checker img, img.lightbox-img"
+  );
+  for (const img of managed) {
+    if (!(img instanceof HTMLImageElement)) continue;
+    if (img.dataset.localFailed === "1") {
+      syncManagedImageState(img, "error");
+      continue;
+    }
+    const hasSrc = Boolean(String(img.getAttribute("src") || "").trim());
+    if (hasSrc && img.complete && img.naturalWidth > 0) {
+      syncManagedImageState(img, "loaded");
+    } else if (img.dataset.imgState !== "loaded") {
+      syncManagedImageState(img, "loading");
+    }
+  }
+}
+
 function markLocalMdImageFailed(img) {
   if (!(img instanceof HTMLImageElement) || img.dataset.localFailed === "1") return;
   img.dataset.localFailed = "1";
+  syncManagedImageState(img, "error");
   const localPath = img.dataset.localPath || "";
   const altText = img.getAttribute("alt") || "";
   const fileName = shortPath(localPath) || localPath || altText || "image";
@@ -1747,6 +1777,7 @@ function markLocalMdImageFailed(img) {
     const btn = img.closest(".turn-user-att-img-btn");
     if (btn) {
       btn.classList.add("is-broken");
+      btn.dataset.imgState = "error";
       const retryTip = wbCopy().imageRetryLoad || "Tap to retry image";
       btn.title = `${fileName} · ${retryTip}`;
       btn.setAttribute("aria-label", `${fileName} · ${retryTip}`);
@@ -1905,6 +1936,7 @@ async function fetchFirstHydratedImageBlob(candidates = []) {
 
 function hydrateLocalMarkdownImages(container) {
   if (!container || typeof container.querySelectorAll !== "function") return;
+  syncAllManagedImagesInContainer(container);
   const imgs = container.querySelectorAll(
     'img.md-img[data-local-image="1"], img.turn-user-att-thumb[data-local-image="1"], img.composer-att-thumb[data-local-image="1"]'
   );
@@ -1915,15 +1947,22 @@ function hydrateLocalMarkdownImages(container) {
     const rawSrc = img.dataset.rawSrc || "";
     const fallbackRawSrc = img.dataset.fallbackRawSrc || "";
     if (!deferredSrc || img.getAttribute("src")) continue;
+    syncManagedImageState(img, "loading");
     const cachedBlob = lookupCachedImageBlobUrl(deferredSrc, fallbackSrc, rawSrc, fallbackRawSrc, img.dataset.localPath);
     if (cachedBlob) {
       img.src = cachedBlob;
+      if (img.complete && img.naturalWidth > 0) {
+        syncManagedImageState(img, "loaded");
+      }
       continue;
     }
     void fetchFirstHydratedImageBlob([deferredSrc, fallbackSrc, rawSrc, fallbackRawSrc])
       .then((blobUrl) => {
         if (img.isConnected && img.dataset.localFailed !== "1") {
           img.src = blobUrl;
+          if (img.complete && img.naturalWidth > 0) {
+            syncManagedImageState(img, "loaded");
+          }
         }
       })
       .catch(() => {
@@ -8795,23 +8834,15 @@ async function fetchSessionDetail(sessionId, opts = {}) {
 
   if (!silent && !cachedEntry?.session) {
     state.loadingDetailFor = sessionId;
-    if (isPhoneViewport() || isTabletViewport()) {
-      state.showDetailSkeleton = sessionId;
-      const tl = document.getElementById("timeline-region");
-      if (tl && state.activeDetail?.id === sessionId && !(state.activeDetail.timeline || []).length) {
-        tl.innerHTML = renderTimelineSkeletonMarkup();
-      }
-    } else {
-      detailSkeletonTimer = setTimeout(() => {
-        if (state.selectedId === sessionId && state.loadingDetailFor === sessionId && !ctl.signal.aborted) {
-          state.showDetailSkeleton = sessionId;
-          const tl = document.getElementById("timeline-region");
-          if (tl && state.activeDetail?.id === sessionId && !(state.activeDetail.timeline || []).length) {
-            tl.innerHTML = renderTimelineSkeletonMarkup();
-          }
+    detailSkeletonTimer = setTimeout(() => {
+      if (state.selectedId === sessionId && state.loadingDetailFor === sessionId && !ctl.signal.aborted) {
+        state.showDetailSkeleton = sessionId;
+        const tl = document.getElementById("timeline-region");
+        if (tl && state.activeDetail?.id === sessionId && !(state.activeDetail.timeline || []).length) {
+          tl.innerHTML = renderTimelineSkeletonMarkup();
         }
-      }, 80);
-    }
+      }
+    }, 90);
     patchLoadingBarsOnly();
   }
 
@@ -8998,7 +9029,9 @@ async function loadOlderTurns(sessionId, { manual = false } = {}) {
       const delta = tl.scrollHeight - prevHeight;
       const nextTop = manual && delta > 0 ? Math.max(0, prevTop + delta - 12) : prevTop + Math.max(0, delta);
       tl.scrollTop = nextTop;
+      markProgrammaticTimelineScroll(tl, { targetTop: nextTop, durationMs: 120, mode: "instant" });
       if (typeof tl.__setLastTop === "function") tl.__setLastTop(nextTop);
+      hydrateLocalMarkdownImages(tl);
       const savedAnchor = captureTimelineReadingAnchor(tl, { stickyBottom: state.stickyBottom });
       persistSessionReadingAnchor(sessionId, savedAnchor);
     }
@@ -9049,16 +9082,84 @@ function setBoundedShellChunks(shellId, chunks) {
   }
 }
 
-async function fetchStepDetail(sessionId, stepId, { force = false } = {}) {
+function disengageStickyBottomForUserInspect() {
+  cancelStickyBottomSettle();
+  if (state.stickyBottom) {
+    state.stickyBottom = false;
+    updateScrollBottomPill();
+  }
+}
+
+function resolveTimelineAnchorSelector(el) {
+  if (!(el instanceof Element)) return "";
+  const stepWrap = el.closest("[data-step-key]");
+  if (stepWrap?.dataset?.stepKey) {
+    return `[data-step-key="${escapeAttrSelectorValue(stepWrap.dataset.stepKey)}"]`;
+  }
+  const groupWrap = el.closest("[data-group-key]");
+  if (groupWrap?.dataset?.groupKey) {
+    return `[data-group-key="${escapeAttrSelectorValue(groupWrap.dataset.groupKey)}"]`;
+  }
+  const codeBtn = el.closest("[data-code-key]");
+  if (codeBtn?.dataset?.codeKey) {
+    return `[data-code-key="${escapeAttrSelectorValue(codeBtn.dataset.codeKey)}"]`;
+  }
+  const userBubble = el.closest(".turn-user-bubble[data-user-msg-key]");
+  if (userBubble?.dataset?.userMsgKey) {
+    return `.turn-user-bubble[data-user-msg-key="${escapeAttrSelectorValue(userBubble.dataset.userMsgKey)}"]`;
+  }
+  return "";
+}
+
+function captureTimelineElementAnchor(elOrSelector) {
+  const tl = document.getElementById("timeline-region");
+  if (!tl || !isElementLaidOut(tl)) return null;
+  const selector =
+    typeof elOrSelector === "string" ? elOrSelector : resolveTimelineAnchorSelector(elOrSelector);
+  if (!selector) return null;
+  const target = tl.querySelector(selector);
+  if (!target) return null;
+  const tlRect = tl.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  return {
+    selector,
+    offsetTop: targetRect.top - tlRect.top,
+  };
+}
+
+function restoreTimelineElementAnchor(anchor) {
+  if (!anchor?.selector) return;
+  const tl = document.getElementById("timeline-region");
+  if (!tl || !isElementLaidOut(tl)) return;
+  const target = tl.querySelector(anchor.selector);
+  if (!target) return;
+  const tlRect = tl.getBoundingClientRect();
+  const afterOffsetTop = target.getBoundingClientRect().top - tlRect.top;
+  const delta = afterOffsetTop - anchor.offsetTop;
+  if (Math.abs(delta) > 0.5) {
+    const nextTop = Math.max(0, tl.scrollTop + delta);
+    tl.scrollTop = nextTop;
+    markProgrammaticTimelineScroll(tl, { targetTop: nextTop, durationMs: 120, mode: "instant" });
+    if (typeof tl.__setLastTop === "function") tl.__setLastTop(nextTop);
+  }
+}
+
+async function fetchStepDetail(sessionId, stepId, { force = false, anchorKey = "" } = {}) {
   if (!sessionId || !stepId) return;
   const cacheKey = `${sessionId}::${stepId}`;
   const cur = state.stepDetailCache.get(cacheKey);
   if (!force && (cur?.loading || cur?.data)) return;
+  const anchorSelector = anchorKey
+    ? `[data-step-key="${escapeAttrSelectorValue(anchorKey)}"]`
+    : `[data-step-id="${escapeAttrSelectorValue(stepId)}"]`;
+  const preLoadAnchor = captureTimelineElementAnchor(anchorSelector);
   setBoundedStepDetailCache(cacheKey, { loading: true, error: "", data: null });
   patchLiveRegions({ timelineChanged: true, preserveScroll: true });
+  restoreTimelineElementAnchor(preLoadAnchor);
   const res = await apiFetch(
     `/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&step=${encodeURIComponent(stepId)}`
   );
+  const preDoneAnchor = captureTimelineElementAnchor(anchorSelector);
   if (res.ok && res.data?.step) {
     setBoundedStepDetailCache(cacheKey, { loading: false, error: "", data: res.data.step });
   } else {
@@ -9069,6 +9170,7 @@ async function fetchStepDetail(sessionId, stepId, { force = false } = {}) {
     });
   }
   patchLiveRegions({ timelineChanged: true, preserveScroll: true });
+  restoreTimelineElementAnchor(preDoneAnchor);
 }
 
 function escapeAttrSelectorValue(val) {
@@ -9086,16 +9188,19 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     return;
   }
   const shell = document.getElementById("cockpit-shell") || document.querySelector(".cockpit-shell");
-  if (shell) {
-    shell.classList.toggle("is-mobile-detail", Boolean(state.mobileDetailOpen));
-    shell.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
-  }
   const bodyEl = document.getElementById("cockpit-body") || document.querySelector(".cockpit-body");
-  if (bodyEl) {
-    bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
-    bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
-  }
-  patchMobileActiveReturnSlot();
+  const syncMobileVisibilityClasses = () => {
+    if (shell) {
+      shell.classList.toggle("is-mobile-detail", Boolean(state.mobileDetailOpen));
+      shell.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
+    }
+    if (bodyEl) {
+      bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
+      bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
+    }
+    patchMobileActiveReturnSlot();
+  };
+
   const listEl = document.getElementById("session-list-region");
   if (listEl) {
     for (const item of listEl.querySelectorAll(".session-item.is-selected")) {
@@ -9104,6 +9209,13 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     if (state.selectedId) {
       const targetBtn = listEl.querySelector(`.session-item[data-id="${escapeAttrSelectorValue(state.selectedId)}"]`);
       if (targetBtn) targetBtn.classList.add("is-selected");
+    }
+    for (const roomItem of listEl.querySelectorAll(".room-item.is-selected")) {
+      if (roomItem.dataset.roomId !== state.activeRoomId) roomItem.classList.remove("is-selected");
+    }
+    if (state.activeRoomId) {
+      const targetRoomBtn = listEl.querySelector(`.room-item[data-room-id="${escapeAttrSelectorValue(state.activeRoomId)}"]`);
+      if (targetRoomBtn) targetRoomBtn.classList.add("is-selected");
     }
   }
   const existingHeader = document.getElementById("detail-header-region");
@@ -9115,6 +9227,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       existingTimeline
   );
   if (sameRenderedRoom) {
+    syncMobileVisibilityClasses();
     const rCopy = roomCopy();
     const wCopy = wbCopy();
     const roomCwd = state.activeRoomDetail?.room?.cwd || "";
@@ -9190,22 +9303,38 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     return;
   }
   const existingInner = existingTimeline?.querySelector(".timeline-inner");
-  const sameRenderedDetail = Boolean(
-    state.activeDetail &&
-      !state.showDetailSkeleton &&
+  const sameMountedSession = Boolean(
+    !state.activeRoomId &&
+      state.activeDetail &&
+      existingHeader &&
       existingTimeline &&
+      !existingHeader.dataset.roomId &&
+      (existingInner?.dataset.sessionId === state.activeDetail.id ||
+        detailPane.dataset.sessionId === state.activeDetail.id)
+  );
+  const sameRenderedDetail = Boolean(
+    sameMountedSession &&
+      !state.showDetailSkeleton &&
       existingInner?.dataset.sessionId === state.activeDetail.id &&
       existingTimeline.dataset.renderedSig === computeTimelineSignature(state.activeDetail)
   );
-  if (!sameRenderedDetail) {
-    detailPane.innerHTML = renderDetailPaneMarkup();
+  if (sameMountedSession && !sameRenderedDetail) {
+    syncMobileVisibilityClasses();
+    patchLiveRegions({ timelineChanged: true });
     patchLoadingBarsOnly();
-    const composerEl = document.getElementById("composer-input");
+  } else if (!sameRenderedDetail) {
+    detailPane.innerHTML = renderDetailPaneMarkup();
+    detailPane.dataset.sessionId = state.activeRoomId ? "" : state.activeDetail?.id || "";
+    detailPane.dataset.roomId = state.activeRoomId || "";
+    patchLoadingBarsOnly();
+    const composerEl = document.getElementById("composer-input") || document.getElementById("room-composer-input");
     if (composerEl) autoResizeComposer(composerEl);
     bindTimelineScrollTracker();
     const timeline = document.getElementById("timeline-region");
     if (timeline) hydrateLocalMarkdownImages(timeline);
-    if (timeline && state.activeDetail) {
+    if (timeline && state.activeRoomId && state.activeRoomDetail) {
+      timeline.scrollTop = timeline.scrollHeight;
+    } else if (timeline && state.activeDetail) {
       const savedAnchor = getSessionReadingAnchor(state.activeDetail.id);
       if (state.drawerTimelineLock && state.drawerTimelineLock.sessionId === state.activeDetail.id) {
         restoreTimelineToSnapshot(timeline, state.drawerTimelineLock, { forceAnchor: true });
@@ -9216,7 +9345,9 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       }
       updateScrollBottomPill();
     }
+    syncMobileVisibilityClasses();
   } else {
+    syncMobileVisibilityClasses();
     patchLoadingBarsOnly();
   }
   if (!skipHistorySync) {
@@ -9328,8 +9459,7 @@ async function selectSessionById(id) {
   };
   syncSessionUrl(optimisticSeed);
   state.loadingDetailFor = id;
-  state.showDetailSkeleton =
-    (isPhoneViewport() || isTabletViewport()) && !inflightPrefetchPromises.has(id) ? id : "";
+  state.showDetailSkeleton = "";
   if (!state.activeDetail || state.activeDetail.id !== id || (state.activeDetail.timeline || []).length === 0) {
     state.activeDetail = reconcileOptimisticWithServer(id, {
       ...optimisticSeed,
@@ -13273,7 +13403,7 @@ async function selectRoomById(roomId) {
   const cachedRoom = getRoomDetailCache(cleanId);
   if (cachedRoom) {
     state.activeRoomDetail = cachedRoom;
-    render();
+    patchDetailPaneOnly();
     await loadRoomDetailById(cleanId, { silent: true });
     return;
   }
@@ -13287,7 +13417,7 @@ async function selectRoomById(roomId) {
       activeChains: [],
     };
   }
-  render();
+  patchDetailPaneOnly();
   await loadRoomDetailById(cleanId);
 }
 
@@ -18635,7 +18765,7 @@ function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
             const imgSrcAttr = deferSrc
               ? `${cachedBlob ? `src="${esc(cachedBlob)}" ` : ""}data-local-image="1" data-local-src="${esc(thumbSrc)}" data-primary-src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}${fallbackRawSrc ? ` data-fallback-raw-src="${esc(fallbackRawSrc)}"` : ""}`
               : `src="${esc(effectiveSrc)}" data-primary-src="${esc(thumbSrc)}"${fallbackThumbSrc ? ` data-fallback-src="${esc(fallbackThumbSrc)}"` : ""}${fallbackRawSrc ? ` data-fallback-raw-src="${esc(fallbackRawSrc)}"` : ""}`;
-            return `<button type="button" class="turn-user-att-img-btn" data-action="preview-user-image" data-path="${esc(img.path || "")}" data-primary-src="${esc(thumbSrc)}" data-src="${esc(rawSrc || thumbSrc)}" data-fallback-src="${esc(fallbackThumbSrc || "")}" data-fallback-raw-src="${esc(fallbackRawSrc || "")}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" ${imgSrcAttr} data-local-path="${esc(img.path || "")}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
+            return `<button type="button" class="turn-user-att-img-btn" data-img-state="loading" data-action="preview-user-image" data-path="${esc(img.path || "")}" data-primary-src="${esc(thumbSrc)}" data-src="${esc(rawSrc || thumbSrc)}" data-fallback-src="${esc(fallbackThumbSrc || "")}" data-fallback-raw-src="${esc(fallbackRawSrc || "")}" data-alt="${esc(alt)}" title="${esc(alt)}"><img class="turn-user-att-thumb" data-img-state="loading" ${imgSrcAttr} data-local-path="${esc(img.path || "")}" data-raw-src="${esc(rawSrc || thumbSrc)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></button>`;
           })
           .filter(Boolean)
           .join("")}</div>`
@@ -19508,6 +19638,7 @@ function patchRightPane() {
     const nextAdv = document.getElementById("room-advanced-rules");
     if (nextAdv) nextAdv.open = true;
   }
+  syncAllManagedImagesInContainer(pane);
   bindRightPanePostRender();
 }
 
@@ -19712,6 +19843,10 @@ function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDel
     if (isOverlayDrawerActive() || isHorizontalSwipeActive || state.drawerTimelineLock) return;
     const tl = document.getElementById("timeline-region");
     if (!tl || !isElementLaidOut(tl)) return;
+    if (checkUserScrollAway && nowPerfMs() - Number(tl.__lastUserInteractMs || 0) < 600) {
+      cancelStickyBottomSettle();
+      return;
+    }
     if (checkUserScrollAway && didUserScrollAwayFromSticky(tl, lastAppliedTop, lastAppliedCh, lastAppliedSh)) {
       state.stickyBottom = false;
       cancelStickyBottomSettle();
@@ -19778,6 +19913,10 @@ function observeTimelineResize(tl) {
       lastObservedClientHeight = curCh;
       lastObservedScrollHeight = curSh;
       if (state.stickyBottom && !isOverlayDrawerActive() && !isHorizontalSwipeActive && !state.drawerTimelineLock) {
+        if (nowPerfMs() - Number(liveTl.__lastUserInteractMs || 0) < 600) {
+          updateScrollBottomPill();
+          return;
+        }
         if (
           !viewportHeightChanged &&
           !contentShrank &&
@@ -19846,6 +19985,7 @@ function bindTimelineScrollTracker() {
     }
   };
   const clearProgrammaticScroll = () => {
+    tl.__lastUserInteractMs = nowPerfMs();
     cancelStickyBottomSettle();
     tl.__programmaticScrollUntil = 0;
     tl.__programmaticScrollMode = "";
@@ -19923,8 +20063,11 @@ function bindTimelineScrollTracker() {
       cancelPendingDrawerRestoreVerify();
       if (e.deltaY < 0) {
         clearProgrammaticScroll();
-        if (tl.scrollTop <= 2) {
+        if (state.stickyBottom) {
           state.stickyBottom = false;
+          updateScrollBottomPill();
+        }
+        if (tl.scrollTop <= 2) {
           maybeLoadOlder(true);
         }
       }
@@ -23524,7 +23667,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-room-id="${esc(state.activeRoomId || "")}">
           ${renderDetailPaneMarkup()}
         </main>
 
@@ -23556,6 +23699,7 @@ function render({ skipHistorySync = false } = {}) {
 
   bindTimelineScrollTracker();
   bindPaneResizers();
+  syncAllManagedImagesInContainer(root);
   const sessPaneEl = document.querySelector(".session-pane");
   if (sessPaneEl && !sessPaneEl.dataset.freezeBound) {
     sessPaneEl.dataset.freezeBound = "1";
@@ -27172,6 +27316,7 @@ document.addEventListener("click", async (e) => {
     const alt = actionEl.dataset.alt || "";
     if (actionEl.classList.contains("is-broken")) {
       actionEl.classList.remove("is-broken");
+      actionEl.dataset.imgState = "loading";
       actionEl.title = alt;
       actionEl.setAttribute("aria-label", alt);
       const bust = (u) => {
@@ -27182,6 +27327,7 @@ document.addEventListener("click", async (e) => {
       const needsAuthFetch = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
       const imgEl = document.createElement("img");
       imgEl.className = "turn-user-att-thumb";
+      imgEl.dataset.imgState = "loading";
       imgEl.alt = alt;
       imgEl.loading = "eager";
       imgEl.decoding = "async";
@@ -27366,7 +27512,7 @@ document.addEventListener("click", async (e) => {
       await selectSessionById(state.activeDetail.parentSessionId);
       return;
     }
-    enterBackToListState({ useRender: true });
+    enterBackToListState({ useRender: false });
     return;
   }
 
@@ -27379,12 +27525,15 @@ document.addEventListener("click", async (e) => {
     const key = actionEl.dataset.key || "";
     const wrap = actionEl.closest(".process-group");
     const currentlyOpen = wrap ? wrap.classList.contains("is-open") : false;
+    disengageStickyBottomForUserInspect();
+    const anchor = captureTimelineElementAnchor(actionEl);
     state.userToggledGroups.set(key, {
       open: !currentlyOpen,
       updatedAt: Date.now(),
     });
     saveUserToggledGroups(state.userToggledGroups);
     patchLiveRegions({ timelineChanged: true, preserveScroll: true });
+    restoreTimelineElementAnchor(anchor);
     return;
   }
 
@@ -27394,12 +27543,15 @@ document.addEventListener("click", async (e) => {
     const stepId = actionEl.dataset.stepId || "";
     const needsFetch = actionEl.dataset.needsFetch !== "0";
     const willOpen = !state.expandedStepDetails.has(key);
+    disengageStickyBottomForUserInspect();
+    const anchor = captureTimelineElementAnchor(actionEl);
     if (willOpen) state.expandedStepDetails.add(key);
     else state.expandedStepDetails.delete(key);
     patchLiveRegions({ timelineChanged: true, preserveScroll: true });
+    restoreTimelineElementAnchor(anchor);
     if (willOpen && needsFetch && sessionId && stepId) {
       const cached = state.stepDetailCache.get(`${sessionId}::${stepId}`);
-      void fetchStepDetail(sessionId, stepId, { force: Boolean(cached?.error) });
+      void fetchStepDetail(sessionId, stepId, { force: Boolean(cached?.error), anchorKey: key });
     }
     return;
   }
@@ -27407,8 +27559,10 @@ document.addEventListener("click", async (e) => {
   if (action === "retry-step-detail") {
     const sessionId = actionEl.dataset.sessionId || state.activeDetail?.id || "";
     const stepId = actionEl.dataset.stepId || "";
+    const key = actionEl.dataset.key || "";
     if (sessionId && stepId) {
-      void fetchStepDetail(sessionId, stepId, { force: true });
+      disengageStickyBottomForUserInspect();
+      void fetchStepDetail(sessionId, stepId, { force: true, anchorKey: key });
     }
     return;
   }
@@ -27416,15 +27570,20 @@ document.addEventListener("click", async (e) => {
   if (action === "toggle-code-fold") {
     const codeKey = actionEl.dataset.codeKey || "";
     if (!codeKey) return;
+    disengageStickyBottomForUserInspect();
+    const anchor = captureTimelineElementAnchor(actionEl);
     if (state.expandedCodeBlocks.has(codeKey)) state.expandedCodeBlocks.delete(codeKey);
     else state.expandedCodeBlocks.add(codeKey);
     patchLiveRegions({ timelineChanged: true, preserveScroll: true });
+    restoreTimelineElementAnchor(anchor);
     return;
   }
 
   if (action === "toggle-user-msg") {
     const userMsgKey = actionEl.dataset.userMsgKey || "";
     if (!userMsgKey) return;
+    disengageStickyBottomForUserInspect();
+    const anchor = captureTimelineElementAnchor(actionEl);
     const wasExpanded = state.expandedUserMessages.has(userMsgKey);
     if (wasExpanded) state.expandedUserMessages.delete(userMsgKey);
     else state.expandedUserMessages.add(userMsgKey);
@@ -27441,8 +27600,9 @@ document.addEventListener("click", async (e) => {
           : UI_COPY.session.expandUserMessage || "Show more"
       )}</span>${nowExpanded ? ICONS.chevronUp : ICONS.chevronDown}`;
     } else {
-      patchLiveRegions({ forceTimeline: true });
+      patchLiveRegions({ forceTimeline: true, preserveScroll: true });
     }
+    restoreTimelineElementAnchor(anchor);
     return;
   }
 
@@ -28692,6 +28852,18 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener(
+  "load",
+  (ev) => {
+    const target = ev.target;
+    if (!(target instanceof HTMLImageElement)) return;
+    if (target.naturalWidth > 0) {
+      syncManagedImageState(target, "loaded");
+    }
+  },
+  true
+);
+
+document.addEventListener(
   "error",
   (ev) => {
     const target = ev.target;
@@ -28699,6 +28871,8 @@ document.addEventListener(
     const isManaged =
       target.dataset.localImage === "1" ||
       target.classList.contains("turn-user-att-thumb") ||
+      target.classList.contains("md-img") ||
+      Boolean(target.closest(".wb-image-checker")) ||
       Boolean(target.dataset.fallbackSrc || target.dataset.rawSrc || target.dataset.primarySrc);
     if (!isManaged) return;
 
@@ -28723,6 +28897,7 @@ document.addEventListener(
       .filter((s) => s && !tried.has(s));
 
     if (candidates.length > 0) {
+      syncManagedImageState(target, "loading");
       const nextSrc = candidates[0];
       tried.add(nextSrc);
       target.dataset.triedSrcs = Array.from(tried).join("\n");
@@ -28740,14 +28915,23 @@ document.addEventListener(
         target.dataset.fallbackRawSrc,
       ].filter(Boolean);
       if (fetchCandidates.length > 0) {
+        syncManagedImageState(target, "loading");
         void fetchFirstHydratedImageBlob(fetchCandidates)
           .then((blobUrl) => {
             if (target.isConnected && target.dataset.localFailed !== "1") {
               target.src = blobUrl;
+              if (target.complete && target.naturalWidth > 0) {
+                syncManagedImageState(target, "loaded");
+              }
             }
           })
           .catch(() => {
-            if (target.isConnected && (target.dataset.localImage === "1" || target.classList.contains("turn-user-att-thumb"))) {
+            if (
+              target.isConnected &&
+              (target.dataset.localImage === "1" ||
+                target.classList.contains("turn-user-att-thumb") ||
+                target.classList.contains("md-img"))
+            ) {
               markLocalMdImageFailed(target);
             }
           });
@@ -28755,8 +28939,14 @@ document.addEventListener(
       }
     }
 
-    if (target.dataset.localImage === "1" || target.classList.contains("turn-user-att-thumb")) {
+    if (
+      target.dataset.localImage === "1" ||
+      target.classList.contains("turn-user-att-thumb") ||
+      target.classList.contains("md-img")
+    ) {
       markLocalMdImageFailed(target);
+    } else {
+      syncManagedImageState(target, "error");
     }
   },
   true

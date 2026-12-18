@@ -428,8 +428,8 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
     } else {
       const imgSrc = activeSrc || (mode === "raw" ? rawUrl : previewUrl);
       stageHtml = `
-        <div class="wb-image-checker">
-          <img src="${esc(imgSrc)}" alt="${esc(file.name)}" decoding="async" />
+        <div class="wb-image-checker" data-img-state="loading">
+          <img src="${esc(imgSrc)}" alt="${esc(file.name)}" decoding="async" data-img-state="loading" />
         </div>
       `;
     }

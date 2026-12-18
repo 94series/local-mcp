@@ -2465,13 +2465,6 @@ html.dark .turn-user-toggle {
   gap: 6px;
 }
 
-.turn-user:not(:nth-last-child(-n + 6)),
-.turn-assistant:not(:nth-last-child(-n + 6)),
-.process-group:not(:nth-last-child(-n + 6)) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-}
-
 .turn-assistant.is-stage {
   padding-left: 12px;
   border-left: 2px solid var(--border-strong);
@@ -3151,9 +3144,17 @@ html.dark .sh-bool {
 }
 
 .md-figure {
+  position: relative;
   margin: 10px 0 12px;
   padding: 0;
   max-width: 100%;
+}
+
+.md-figure[data-img-state="loading"],
+.md-figure:has(> .md-img[data-img-state="loading"]) {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: min(220px, 72vw);
 }
 
 .md-figcaption {
@@ -3171,11 +3172,55 @@ html.dark .sh-bool {
   max-height: 360px;
   height: auto;
   object-fit: contain;
-  border-radius: 2px;
+  border-radius: 3px;
   border: 1px solid var(--border);
   background: var(--rail);
   margin: 8px 0;
   cursor: zoom-in;
+  transition: opacity 160ms ease;
+}
+
+.md-img[data-img-state="loading"],
+.md-img[data-local-image="1"]:not([src]) {
+  min-width: min(220px, 72vw);
+  min-height: 132px;
+  opacity: 0;
+  color: transparent;
+  font-size: 0;
+}
+
+.md-img[data-img-state="loaded"] {
+  opacity: 1;
+}
+
+.md-figure[data-img-state="loading"]::before,
+.md-figure:has(> .md-img[data-img-state="loading"])::before {
+  content: "";
+  display: block;
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: linear-gradient(
+    90deg,
+    #ffffff 25%,
+    #f3f4f6 50%,
+    #ffffff 75%
+  );
+  background-size: 220% 100%;
+  animation: lmcp-shimmer 1.35s ease-in-out infinite;
+  pointer-events: none;
+}
+
+html.dark .md-figure[data-img-state="loading"]::before,
+html.dark .md-figure:has(> .md-img[data-img-state="loading"])::before {
+  background: linear-gradient(
+    90deg,
+    var(--elevated) 25%,
+    color-mix(in srgb, var(--elevated) 78%, var(--fg) 8%) 50%,
+    var(--elevated) 75%
+  );
+  background-size: 220% 100%;
 }
 
 .md-figure .md-img {
@@ -3187,6 +3232,11 @@ html.dark .sh-bool {
   vertical-align: middle;
   margin: 2px 4px 2px 0;
   max-width: 100%;
+}
+
+.md-img-inline[data-img-state="loading"] {
+  min-width: 96px;
+  min-height: 64px;
 }
 
 .wb-md-preview .md-img {
@@ -3205,14 +3255,19 @@ html.dark .sh-bool {
   align-items: center;
   gap: 8px;
   max-width: 100%;
+  min-height: 44px;
   margin: 8px 0;
-  padding: 8px 10px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 2px;
-  background: var(--rail);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: #ffffff;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.45;
+}
+
+html.dark .md-img-fallback {
+  background: var(--elevated);
 }
 
 .md-img-fallback-icon {
@@ -3223,7 +3278,6 @@ html.dark .sh-bool {
 }
 
 .md-img-fallback-alt {
-  font-style: italic;
   word-break: break-word;
 }
 
@@ -5962,6 +6016,7 @@ html.dark .sh-bool {
 }
 
 .wb-image-checker {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5987,6 +6042,25 @@ html:not(.dark) .wb-image-checker {
     linear-gradient(-45deg, transparent 75%, #e5e5e1 75%);
 }
 
+.wb-image-checker[data-img-state="loading"] {
+  min-width: 220px;
+  min-height: 160px;
+  background-image: linear-gradient(
+    90deg,
+    var(--elevated) 25%,
+    color-mix(in srgb, var(--elevated) 78%, var(--fg) 8%) 50%,
+    var(--elevated) 75%
+  );
+  background-size: 220% 100%;
+  animation: lmcp-shimmer 1.35s ease-in-out infinite;
+}
+
+html:not(.dark) .wb-image-checker[data-img-state="loading"] {
+  background-color: #ffffff;
+  background-image: linear-gradient(90deg, #ffffff 25%, #f3f4f6 50%, #ffffff 75%);
+  background-size: 220% 100%;
+}
+
 .wb-image-wrap img {
   display: block;
   max-width: 100%;
@@ -5994,6 +6068,13 @@ html:not(.dark) .wb-image-checker {
   width: auto;
   height: auto;
   object-fit: contain;
+  transition: opacity 160ms ease;
+}
+
+.wb-image-wrap img[data-img-state="loading"] {
+  opacity: 0;
+  color: transparent;
+  font-size: 0;
 }
 
 .wb-media-status {
@@ -15784,13 +15865,14 @@ html.dark [data-member-tone="5"] {
 }
 
 .turn-user-att-img-btn {
+  position: relative;
   width: 104px;
   height: 104px;
   aspect-ratio: 1 / 1;
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 3px;
-  background: var(--elevated);
+  background: #ffffff;
   overflow: hidden;
   cursor: zoom-in;
   display: inline-flex;
@@ -15800,12 +15882,32 @@ html.dark [data-member-tone="5"] {
   transition: border-color 120ms ease;
 }
 
+html.dark .turn-user-att-img-btn {
+  background: var(--elevated);
+}
+
+.turn-user-att-img-btn[data-img-state="loading"] {
+  background: linear-gradient(90deg, #ffffff 25%, #f3f4f6 50%, #ffffff 75%);
+  background-size: 220% 100%;
+  animation: lmcp-shimmer 1.35s ease-in-out infinite;
+}
+
+html.dark .turn-user-att-img-btn[data-img-state="loading"] {
+  background: linear-gradient(
+    90deg,
+    var(--elevated) 25%,
+    color-mix(in srgb, var(--elevated) 78%, var(--fg) 8%) 50%,
+    var(--elevated) 75%
+  );
+  background-size: 220% 100%;
+}
+
 .turn-user-att-gallery.is-single .turn-user-att-img-btn {
   width: auto;
   height: auto;
   aspect-ratio: auto;
-  min-width: 72px;
-  min-height: 72px;
+  min-width: 104px;
+  min-height: 104px;
   max-width: min(228px, 68vw);
   max-height: 228px;
 }
@@ -15818,10 +15920,17 @@ html.dark [data-member-tone="5"] {
   width: auto;
   height: auto;
   aspect-ratio: auto;
-  min-width: 0;
-  min-height: 34px;
-  padding: 6px 10px;
+  min-width: 104px;
+  min-height: 44px;
+  padding: 8px 12px;
+  background: #ffffff;
+  border-color: var(--border);
+  animation: none;
   cursor: pointer;
+}
+
+html.dark .turn-user-att-img-btn.is-broken {
+  background: var(--elevated);
 }
 
 .turn-user-att-broken {
@@ -15838,6 +15947,20 @@ html.dark [data-member-tone="5"] {
   height: 100%;
   object-fit: cover;
   background: transparent;
+  transition: opacity 160ms ease;
+}
+
+.turn-user-att-thumb[data-img-state="loading"],
+.turn-user-att-thumb[data-local-image="1"]:not([src]) {
+  opacity: 0;
+  color: transparent;
+  font-size: 0;
+  min-width: 104px;
+  min-height: 104px;
+}
+
+.turn-user-att-thumb[data-img-state="loaded"] {
+  opacity: 1;
 }
 
 .turn-user-att-gallery.is-single .turn-user-att-thumb {
@@ -15846,12 +15969,6 @@ html.dark [data-member-tone="5"] {
   max-width: 100%;
   max-height: 226px;
   object-fit: contain;
-}
-
-.turn-user-att-thumb[data-local-image="1"]:not([src]) {
-  min-width: 104px;
-  min-height: 104px;
-  background: var(--elevated);
 }
 
 .turn-user-att-chips {

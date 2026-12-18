@@ -249,7 +249,7 @@ function renderImageSpec(spec, { standalone = false } = {}) {
     return spec?.alt ? `<span class="md-img-alt">${escHtml(spec.alt)}</span>` : "";
   }
   const cls = standalone ? "md-img" : "md-img md-img-inline";
-  const attrs = [`class="${cls}"`];
+  const attrs = [`class="${cls}"`, 'data-img-state="loading"'];
   if (spec.deferSrc) {
     attrs.push(`data-local-src="${escHtml(spec.src)}"`);
   } else {
