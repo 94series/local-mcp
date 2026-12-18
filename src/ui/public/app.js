@@ -22039,7 +22039,7 @@ function renderModalsMarkup() {
             }
             <a class="btn btn-gold app-install-download-btn" href="${esc(ANDROID_PREVIEW_APK_URL)}" target="_blank" rel="noopener noreferrer" data-action="download-android-apk">
               ${ICONS.download}
-              <span>${esc(wb.openInAppInstallDownloadBtn || "Download Android App (~480 KB)")}</span>
+              <span>${esc(wb.openInAppInstallDownloadBtn || "Download Android App")}</span>
             </a>
             <div class="app-install-secondary-row">
               <button type="button" class="btn" data-action="copy-app-session-url">
