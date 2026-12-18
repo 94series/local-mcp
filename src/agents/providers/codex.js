@@ -25,6 +25,8 @@ import {
   findBundledAppExecutable,
   findBundledCodexCandidates,
   guardMacAppQuarantine,
+  isUuid,
+  pickNewestCodexBin,
   resolveCwdPath,
 } from "./bin-resolve.js";
 import {
@@ -63,22 +65,29 @@ export function createCodexAdapter({
   onApprovalRequired,
   cuaClient,
   checkQuarantine,
+  desktopDispatch: desktopDispatchOverride,
   env: envOverride,
   homeDir: homeDirOverride,
 } = {}) {
   const winState = createWindowProbeState("codex", { cuaClient });
   const effectiveEnv = envOverride || process.env;
   const effectiveHome = homeDirOverride || os.homedir();
-  const resolveCodexBin = createBinResolver({
+  const codexExtraCandidates = () => [
+    ...findBundledCodexCandidates({ home: effectiveHome, env: effectiveEnv }),
+    path.join(effectiveHome, ".codex", "bin", PLATFORM === "win32" ? "codex.exe" : "codex"),
+  ];
+  const resolveBaseCodexBin = createBinResolver({
     findBinOverride,
     names: ["codex"],
-    extraCandidates: () => [
-      ...findBundledCodexCandidates({ home: effectiveHome, env: effectiveEnv }),
-      path.join(effectiveHome, ".codex", "bin", PLATFORM === "win32" ? "codex.exe" : "codex"),
-    ],
+    extraCandidates: codexExtraCandidates,
     env: effectiveEnv,
     home: effectiveHome,
   });
+  const resolveCodexBin = () => {
+    const base = resolveBaseCodexBin();
+    if (typeof findBinOverride === "function" || !base?.path) return base;
+    return pickNewestCodexBin(base, codexExtraCandidates(), { env: effectiveEnv });
+  };
   const findBin = () => resolveCodexBin().path;
   const runExecCli = typeof execCliOverride === "function" ? execCliOverride : execCliCommand;
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
@@ -150,7 +159,9 @@ export function createCodexAdapter({
     return supported;
   };
 
-  const desktop = createDesktopDispatch({ config, env: effectiveEnv, homeDir: effectiveHome, findBin });
+  const desktop =
+    desktopDispatchOverride ||
+    createDesktopDispatch({ config, env: effectiveEnv, homeDir: effectiveHome, findBin });
   const baseInspector = createCliProcessInspector("Codex process");
   const baseCanceller = createCliProcessCanceller({ remoteStopFromPid: true });
 
@@ -464,6 +475,17 @@ export function createCodexAdapter({
             store,
           });
         } catch (err) {
+          if (err?.code === "CODEX_ACTIVE_WRITER" && isUuid(targetId)) {
+            const queued = await desktop.pushExisting({
+              threadId: targetId,
+              cwd: resolvedPushCwd || cwd,
+              prompt: message,
+              taskId,
+              store,
+            });
+            if (!queued?.fallbackReason) return queued;
+            throw err;
+          }
           if (
             profile === "rpc" ||
             appServerOption === true ||
@@ -477,14 +499,15 @@ export function createCodexAdapter({
 
       const cleanEffort = normalizeEffortToken(effort);
       const cleanApproval = resolveCodexApprovalPolicy(mode);
+      const effectivePushCwd = resolvedPushCwd || cwd;
       if (detectQueueSupport(bin)) {
         const queueArgs = ["queue", "--thread", targetId, "--message", message, "--resume"];
         if (model) queueArgs.push("-c", `model=${JSON.stringify(model)}`);
         if (cleanEffort) queueArgs.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
         if (cleanApproval) queueArgs.push("-c", `approval_policy=${JSON.stringify(cleanApproval)}`);
-        if (cwd) queueArgs.push("-C", cwd);
+        if (effectivePushCwd) queueArgs.push("-C", effectivePushCwd);
         try {
-          const { stdout, stderr } = await runExecCli(bin, queueArgs, { cwd, timeoutMs: 15_000, env: effectiveEnv });
+          const { stdout, stderr } = await runExecCli(bin, queueArgs, { cwd: effectivePushCwd, timeoutMs: 15_000, env: effectiveEnv });
           const output = `${stdout}\n${stderr}`.trim().slice(0, 400);
           if (taskId && store) {
             store.updateTask(taskId, {
@@ -511,7 +534,7 @@ export function createCodexAdapter({
       if (cleanEffort) args.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
       if (cleanApproval) args.push("-c", `approval_policy=${JSON.stringify(cleanApproval)}`);
       args.push(targetId, "--json", message);
-      const child = runSpawnCli({ bin, args, cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
+      const child = runSpawnCli({ bin, args, cwd: effectivePushCwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
       return {
         delivered: true,
         transport: "codex_exec_resume",

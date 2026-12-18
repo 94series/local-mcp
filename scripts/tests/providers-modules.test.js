@@ -2807,3 +2807,170 @@ test("Codex desktop recovery follows the saved receipt and never interrupts on q
   assert.equal(resumed.store.readTaskOutput(task.taskId).text, "recovered");
   assert.deepEqual(requests, []);
 });
+
+test("Windows verbatim prefix stripping, SemVer Codex binary ranking, and active-writer desktop queue handoff", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { stripWindowsVerbatimPrefix, expandHome, createRuntimeConfig } = await import("../../src/core/config.js");
+  const {
+    resolveCwdPath,
+    compareCliSemver,
+    pickNewestCodexBin,
+  } = await import("../../src/agents/providers/bin-resolve.js");
+  const { extractCodexHeadMeta } = await import("../../src/ui/sessions/codex.js");
+  const { createDesktopDispatch, DESKTOP_WAKE } = await import("../../src/agents/providers/codex-desktop.js");
+
+  const dir = await makeTempDir(t);
+  const projDir = path.join(dir, "proj-verbatim");
+  await mkdir(projDir, { recursive: true });
+
+  // 1. Verbatim prefix stripping across config, resolveAllowedPath, resolveCwdPath, and Codex rollout metadata
+  assert.equal(stripWindowsVerbatimPrefix("\\\\?\\C:\\Users\\alice\\repo"), "C:\\Users\\alice\\repo");
+  assert.equal(stripWindowsVerbatimPrefix("\\\\?\\UNC\\srv\\share\\repo"), "\\\\srv\\share\\repo");
+  assert.equal(expandHome("\\\\?\\C:\\Users\\alice\\repo"), "C:\\Users\\alice\\repo");
+  if (process.platform === "win32") {
+    const verbatimProj = `\\\\?\\${projDir}`;
+    assert.equal(resolveCwdPath(verbatimProj).startsWith("\\\\?\\"), false);
+    const cfg = createRuntimeConfig({ env: { LOCAL_CONTROL_ROOTS: dir, SECRET_KEY: "test-key" }, cwd: dir });
+    const allowed = await cfg.resolveAllowedPath(verbatimProj);
+    assert.equal(allowed.startsWith("\\\\?\\"), false);
+  }
+  const fakeRollout = path.join(dir, "rollout-2026-12-18T16-00-00-01234567-89ab-cdef-0123-456789abcdef.jsonl");
+  await writeFile(
+    fakeRollout,
+    JSON.stringify({
+      type: "session_meta",
+      payload: { id: "01234567-89ab-cdef-0123-456789abcdef", cwd: "\\\\?\\C:\\Users\\alice\\repo" },
+    }) + "\n",
+    "utf8"
+  );
+  const head = extractCodexHeadMeta(fakeRollout, path.basename(fakeRollout));
+  assert.equal(head.cwd, "C:\\Users\\alice\\repo");
+
+  // 2. SemVer comparison & pickNewestCodexBin prefer newer bundled 0.177.4 over stale PATH 0.173.0-alpha.4.1
+  assert.ok(compareCliSemver("0.177.4", "0.173.0-alpha.4.1") > 0);
+  assert.ok(compareCliSemver("0.177.4", "0.177.4-alpha.1") > 0);
+  const oldBin = path.join(dir, "old-codex.exe");
+  const newBin = path.join(dir, "new-codex.exe");
+  await writeFile(oldBin, "old", "utf8");
+  await writeFile(newBin, "new", "utf8");
+  const upgraded = pickNewestCodexBin(
+    { path: oldBin, onPath: true, source: "path" },
+    [newBin],
+    {
+      probeVersionFn: (p) => (p === newBin ? { major: 0, minor: 177, patch: 4, prerelease: [] } : { major: 0, minor: 173, patch: 0, prerelease: ["alpha", "4", "1"] }),
+    }
+  );
+  assert.equal(upgraded.path, newBin);
+  assert.equal(upgraded.source, "host_bundled_newer");
+  const unchanged = pickNewestCodexBin(
+    { path: oldBin, onPath: true, source: "path" },
+    [newBin],
+    { probeVersionFn: (p) => (p === newBin ? null : { major: 0, minor: 173, patch: 0, prerelease: [] }) }
+  );
+  assert.equal(unchanged.path, oldBin);
+
+  // 3. codex-rpc surfaces CODEX_ACTIVE_WRITER instead of misleading "thread not found" and pushMessage queues to desktop
+  const threadUuid = "01234567-89ab-cdef-0123-456789abcdef";
+  const mockActiveWriterJs = path.join(dir, "mock-active-writer-codex.mjs");
+  await writeFile(
+    mockActiveWriterJs,
+    [
+      "import readline from 'node:readline';",
+      "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
+      "rl.on('line', (line) => {",
+      "  const t = line.trim(); if (!t) return;",
+      "  const msg = JSON.parse(t);",
+      "  if (msg.method === 'initialize') {",
+      "    process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'Codex/0.177.4' } }) + '\\n');",
+      "  } else if (msg.method === 'thread/resume') {",
+      "    process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32600, message: `thread ${msg.params.threadId} already has an active writer` } }) + '\\n');",
+      "  } else if (msg.method === 'turn/start') {",
+      "    process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32600, message: `thread not found: ${msg.params.threadId}` } }) + '\\n');",
+      "  }",
+      "});",
+    ].join("\n"),
+    "utf8"
+  );
+  const queuedTrace = [];
+  let desktopTurn = null;
+  const desktop = createDesktopDispatch({
+    homeDir: os.homedir(),
+    env: {},
+    platform: "win32",
+    findBin: () => mockActiveWriterJs,
+    online: async () => true,
+    read: () => desktopTurn,
+    server: async (_, fn) =>
+      fn({
+        async request(method, params) {
+          if (method === "thread/queue/add" && !params.threadId) {
+            throw Object.assign(new Error("missing field 'threadId'"), { code: -32600 });
+          }
+          queuedTrace.push({ method, threadId: params.threadId, text: params.input?.[0]?.text || "" });
+          return { queuedSubmission: { id: "q_live_1" } };
+        },
+      }),
+    wake: async (tid) => {
+      queuedTrace.push({ method: "wake", threadId: tid });
+    },
+  });
+  await mkdir(path.join(dir, ".codex"), { recursive: true });
+  await writeFile(path.join(dir, ".codex", "auth.json"), JSON.stringify({ tokens: { access_token: "tok" } }), "utf8");
+  const codex = createCodexAdapter({
+    findBin: () => mockActiveWriterJs,
+    homeDir: dir,
+    env: {},
+    appServer: true,
+    desktopDispatch: desktop,
+    spawnAppServer: ({ cwd, env }) =>
+      spawn(process.execPath, [mockActiveWriterJs], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }),
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: projDir,
+    homeDir: dir,
+    providers: new Map([["codex", codex]]),
+  });
+  t.after(() => hub.close());
+
+  const pushed = await hub.dispatchTask({
+    target: `codex:${threadUuid}`,
+    prompt: "Direct reply to open desktop session",
+    cwd: projDir,
+  });
+  assert.equal(pushed.transport, DESKTOP_WAKE);
+  assert.equal(pushed.task.sessionId, threadUuid);
+  assert.equal(queuedTrace.length, 2);
+  assert.equal(queuedTrace[0].method, "thread/queue/add");
+  assert.equal(queuedTrace[0].threadId, threadUuid);
+  assert.match(queuedTrace[0].text, /Direct reply to open desktop session/);
+  assert.deepEqual(queuedTrace[1], { method: "wake", threadId: threadUuid });
+  desktopTurn = { id: "turn_live_1", status: "completed", text: "LIVE_DESKTOP_ACK" };
+  const result = await hub.getOrUpdateResult({ task_id: pushed.task.taskId });
+  assert.equal(result.task.status, "completed");
+  assert.equal(result.task.result.summary, "LIVE_DESKTOP_ACK");
+
+  // When desktop queue is unavailable, surface honest "already has an active writer" instead of lying "thread not found"
+  const offlineDesktop = createDesktopDispatch({
+    homeDir: os.homedir(),
+    env: {},
+    platform: "linux",
+    findBin: () => mockActiveWriterJs,
+    online: async () => false,
+    read: () => null,
+  });
+  const codexOffline = createCodexAdapter({
+    findBin: () => mockActiveWriterJs,
+    homeDir: dir,
+    env: {},
+    appServer: true,
+    desktopDispatch: offlineDesktop,
+    spawnAppServer: ({ cwd, env }) =>
+      spawn(process.execPath, [mockActiveWriterJs], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }),
+  });
+  t.after(() => codexOffline.close());
+  await assert.rejects(
+    codexOffline.pushMessage({ targetId: threadUuid, message: "ping", cwd: projDir }),
+    /already has an active writer/i
+  );
+});

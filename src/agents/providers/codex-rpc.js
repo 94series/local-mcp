@@ -971,7 +971,14 @@ export function createCodexAppServerPool({
           threadId: cleanThreadId,
           ...(resolvedProjectCwd ? { cwd: resolvedProjectCwd } : {}),
         });
-      } catch {
+      } catch (resumeErr) {
+        const msg = resumeErr instanceof Error ? resumeErr.message : String(resumeErr || "");
+        if (/already has an active writer/i.test(msg)) {
+          const activeWriterErr = new Error(msg || `thread ${cleanThreadId} already has an active writer`);
+          activeWriterErr.code = "CODEX_ACTIVE_WRITER";
+          activeWriterErr.threadId = cleanThreadId;
+          throw activeWriterErr;
+        }
         // Thread may already be active in memory.
       }
     }
