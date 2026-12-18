@@ -10108,6 +10108,8 @@ async function ensureSkillsLoaded({ force = false, background = false } = {}) {
           }
         }
       }
+    } catch {
+      // Ignore transient/offline skill preheat errors so weak networks never emit unhandled rejections.
     } finally {
       if (skillsInFlightKey === key) {
         skillsInFlightPromise = null;
