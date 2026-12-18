@@ -714,6 +714,31 @@ function defaultLog(line) {
  * 3) npm test (100% pass)
  * Caches a tree-SHA verification stamp in git common-dir so identical verified trees push instantaneously.
  */
+const BROWSER_IMPACT_FILE_RE =
+  /^(?:src\/ui\/|desktop\/|android\/|src\/rooms\/|src\/server\.js$|package\.json$|package-lock\.json$|scripts\/run-tests\.mjs$)/;
+const BROWSER_TEST_CONTENT_RE = /\b(?:playwright|chromium|findBrowserExecutable|launchBrowser)\b/i;
+
+export function shouldRunBrowserTestsInPrePush(changedFiles = [], { rootDir = REPO_ROOT, forceVerify = false, env = process.env } = {}) {
+  if (forceVerify || Boolean(env?.CI)) return true;
+  if (!Array.isArray(changedFiles) || changedFiles.length === 0) return true;
+  for (const rel of changedFiles) {
+    const clean = String(rel || "").replace(/\\/g, "/").trim();
+    if (!clean) continue;
+    if (BROWSER_IMPACT_FILE_RE.test(clean)) return true;
+    if (clean.endsWith(".test.js")) {
+      try {
+        const abs = path.join(rootDir, clean);
+        if (existsSync(abs) && BROWSER_TEST_CONTENT_RE.test(readFileSync(abs, "utf8"))) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function checkPrePushGate({
   rootDir = REPO_ROOT,
   stdinText = "",
@@ -912,8 +937,20 @@ export function checkPrePushGate({
 
   // Step 3: npm test
   if (pkg.scripts?.test) {
-    log("[pre-push] [3/3] 执行本地全量自动化测试: npm test");
-    const testRes = runNpmScriptSync(rootDir, "test", { env, stdio });
+    const callerPool = String(env?.LOCALMCP_TEST_POOL || "").trim().toLowerCase();
+    const needsBrowserPool = shouldRunBrowserTestsInPrePush(changedFiles, {
+      rootDir,
+      forceVerify,
+      env,
+    });
+    const effectivePool = callerPool || (needsBrowserPool ? "all" : "fast");
+    const testEnv = { ...env, LOCALMCP_TEST_POOL: effectivePool };
+    if (effectivePool === "fast") {
+      log("[pre-push] [3/3] 变更未涉及前端/桌面UI/浏览器用例，启用快速 Node 全量池（远端 CI 仍跑完整 Playwright）: npm test");
+    } else {
+      log("[pre-push] [3/3] 执行本地全量自动化测试: npm test");
+    }
+    const testRes = runNpmScriptSync(rootDir, "test", { env: testEnv, stdio });
     if (testRes.status !== 0) {
       return {
         ok: false,

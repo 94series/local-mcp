@@ -22,7 +22,9 @@ import {
   resolveGitCommonDir,
   resolveGitTreeSha,
   runPostCommitMergeNotify,
+  shouldRunBrowserTestsInPrePush,
 } from "../git-hook.mjs";
+import { partitionTestFiles } from "../run-tests.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -396,4 +398,19 @@ test("checkMergeMasterGuard hard-blocks non-master AI sessions on protected bran
   );
   const cfgDisabled = checkPreCommitGate({ rootDir: workDir, env: nonMasterEnv, stagedFiles: [] });
   assert.equal(cfgDisabled.ok, true);
+});
+
+test("shouldRunBrowserTestsInPrePush and partitionTestFiles route UI changes to full suite and backend-only changes to fast pool", () => {
+  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs", "src/peers/mcp-gateway.js"], { env: {} }), false);
+  assert.equal(shouldRunBrowserTestsInPrePush(["src/ui/public/app.js"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["desktop/runtime-manager.cjs"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["android/app/src/main/res/values/strings.xml"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/ui-layout-gate.test.js"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { forceVerify: true, env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { env: { CI: "true" } }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush([], { env: {} }), true);
+
+  const split = partitionTestFiles(["scripts/tests/pre-push-gate.test.js", "scripts/ui-layout-gate.test.js"], REPO_ROOT);
+  assert.deepEqual(split.fastFiles, ["scripts/tests/pre-push-gate.test.js"]);
+  assert.deepEqual(split.browserFiles, ["scripts/ui-layout-gate.test.js"]);
 });
