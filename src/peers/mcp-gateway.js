@@ -169,6 +169,31 @@ export function classifyToolPermission(toolName, args = {}) {
   };
 }
 
+function classifyExternalContactToolCall(toolName, safeArgs) {
+  const name = String(toolName || "").trim();
+
+  if (name === "agent_notify") {
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+    if (action === "send" || action === "room_read" || action === "room_post") {
+      delete safeArgs.cwd;
+      delete safeArgs.workspace;
+      return { allowed: true, reason: "" };
+    }
+    return {
+      allowed: false,
+      reason: `agent_notify action '${action || "unknown"}' is blocked for external contacts.`,
+    };
+  }
+
+  if (name === "agent_dispatch") {
+    delete safeArgs.cwd;
+    delete safeArgs.workspace;
+    return { allowed: true, reason: "" };
+  }
+
+  return { allowed: false, reason: "" };
+}
+
 export function isUiRequestAllowedInReadonly(method, pathname) {
   const cleanMethod = String(method || "GET").trim().toUpperCase();
   const cleanPath = String(pathname || "").trim();
@@ -1797,9 +1822,16 @@ export function createPeerMcpGateway({
     const safeArgs = args && typeof args === "object" && !Array.isArray(args) ? { ...args } : {};
     delete safeArgs.device;
 
+    let effectiveAuthContext = resolved.authContext;
     if (resolved.permission === "readonly") {
       const check = classifyToolPermission(toolName, safeArgs);
-      if (!check.allowedInReadonly) {
+      const extAllowed =
+        !check.allowedInReadonly &&
+        resolved.localRecord?.contactType === "contact" &&
+        !config?.state?.readOnly
+          ? classifyExternalContactToolCall(toolName, safeArgs, resolved.localRecord)
+          : null;
+      if (!check.allowedInReadonly && !extAllowed?.allowed) {
         await audit?.record?.({
           tool: toolName,
           peerDeviceId: resolved.peerDeviceId || undefined,
@@ -1808,17 +1840,25 @@ export function createPeerMcpGateway({
           ok: false,
           authKind: "peer",
         });
-        return buildStructuredErrorResult("PEER_PERMISSION_DENIED", check.reason, {
+        return buildStructuredErrorResult("PEER_PERMISSION_DENIED", extAllowed?.reason || check.reason, {
           permission: "readonly",
           tool: toolName,
           deviceId: config?.state?.deviceId || "",
         });
       }
+      if (extAllowed?.allowed) {
+        effectiveAuthContext = {
+          ...resolved.authContext,
+          permission: "readwrite",
+          scope: "local.control",
+          contactType: "contact",
+        };
+      }
     }
 
     return boundRegistry.callTool(
       { params: { name: toolName, arguments: safeArgs } },
-      resolved.authContext
+      effectiveAuthContext
     );
   }
 
@@ -2434,7 +2474,13 @@ export function createPeerMcpGateway({
     }
     if (resolved.permission === "readonly") {
       const check = isUiRequestAllowedInReadonly(req.method, url.pathname);
-      if (!check.allowed) {
+      const extRoomPostAllowed =
+        !check.allowed &&
+        resolved.localRecord?.contactType === "contact" &&
+        !config?.state?.readOnly &&
+        req.method === "POST" &&
+        /^\/api\/ui\/rooms\/[^/]+\/messages$/.test(url.pathname);
+      if (!check.allowed && !extRoomPostAllowed) {
         sendJson(res, 403, {
           ok: false,
           code: "PEER_PERMISSION_DENIED",

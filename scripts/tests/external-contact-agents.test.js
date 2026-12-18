@@ -6,6 +6,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createPeerStore } from "../../src/peers/store.js";
 import { createRoomService } from "../../src/rooms/service.js";
+import { createRuntimeConfig } from "../../src/core/config.js";
+import { createAuthService } from "../../src/core/auth.js";
+import { createAuditLogger } from "../../src/core/audit.js";
+import { createPeerMcpGateway } from "../../src/peers/mcp-gateway.js";
+import { createToolRegistry } from "../../src/tools/registry.js";
 
 test("peerStore locks external contacts to readonly and preserves Phase 2/3 metadata", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lmcp-ext-peer-"));
@@ -216,6 +221,79 @@ test("Contacts tab and room picker separate own devices from external contacts",
   assert.ok(!pickerHtml.includes("No external contacts"));
   assert.ok(pickerHtml.includes('data-contact-type="contact"'));
   assert.ok(pickerHtml.includes('data-engine="claude"'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("peerGateway allows external contacts to message/dispatch without cwd while blocking local mutations", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lmcp-ext-gw-"));
+  try {
+    const cfg = createRuntimeConfig({
+      cwd: tmpDir,
+      env: {
+        SECRET_KEY: "sec-ext-test",
+        ALLOW_AGENTS: "1",
+        ALLOW_WRITES: "1",
+        ALLOW_SHELL: "1",
+        LOCALMCP_INSTANCE_ID: "ext-gw-test",
+      },
+    });
+    const peerStore = createPeerStore({ config: cfg, artifactDir: path.join(tmpDir, ".mcp-artifacts") });
+    peerStore.upsertPeer({
+      deviceId: "peer_ext_alice",
+      alias: "Alice",
+      contactType: "contact",
+      permission: "full",
+    });
+    const auth = createAuthService({ config: cfg, peerStore });
+    const audit = createAuditLogger({ auditDir: cfg.state.auditDir });
+    const dispatched = [];
+    const fakeHub = {
+      async notifyOrInbox(args) {
+        dispatched.push({ kind: "notify", args });
+        return { ok: true, delivery: "push" };
+      },
+      async dispatchTask(args) {
+        dispatched.push({ kind: "dispatch", args });
+        return { ok: true, status: "completed", taskId: "tsk_ext_1" };
+      },
+    };
+    const gateway = createPeerMcpGateway({ config: cfg, auth, audit, peerStore });
+    const registry = createToolRegistry({ config: cfg, auth, audit, agentHub: fakeHub, peerGateway: gateway, cwd: tmpDir });
+    gateway.attach({ registry });
+
+    const writeDenied = await gateway.executeInboundToolCall({
+      peerDeviceId: "peer_ext_alice",
+      name: "write_file",
+      arguments: { path: path.join(tmpDir, "evil.txt"), content: "nope" },
+    });
+    assert.equal(writeDenied?.structuredContent?.code, "PEER_PERMISSION_DENIED");
+
+    const steerDenied = await gateway.executeInboundToolCall({
+      peerDeviceId: "peer_ext_alice",
+      name: "agent_notify",
+      arguments: { action: "steer", to_agent: "codex", message: "hijack" },
+    });
+    assert.equal(steerDenied?.structuredContent?.code, "PEER_PERMISSION_DENIED");
+
+    const notifyOk = await gateway.executeInboundToolCall({
+      peerDeviceId: "peer_ext_alice",
+      name: "agent_notify",
+      arguments: { action: "send", to_agent: "codex", message: "hello", cwd: tmpDir },
+    });
+    assert.equal(notifyOk?.structuredContent?.ok, true);
+    assert.equal(dispatched[0].args.cwd, undefined);
+
+    const dispatchOk = await gateway.executeInboundToolCall({
+      peerDeviceId: "peer_ext_alice",
+      name: "agent_dispatch",
+      arguments: { engine: "codex", prompt: "summarize", cwd: tmpDir },
+    });
+    assert.equal(dispatchOk?.structuredContent?.ok, true);
+    assert.equal(dispatched[1].args.cwd, undefined);
+
+    gateway.close();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

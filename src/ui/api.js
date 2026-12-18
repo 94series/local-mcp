@@ -2631,7 +2631,16 @@ export function createUiRouter({
 
     if (isEarlyPeerReadonly) {
       const cleanMethod = String(req.method || "GET").toUpperCase();
-      if (cleanMethod !== "GET" && cleanMethod !== "HEAD" && !(cleanMethod === "POST" && pathname === "/api/ui/stream/subscribe")) {
+      const isExtContactRoomPost =
+        peerContext?.localRecord?.contactType === "contact" &&
+        cleanMethod === "POST" &&
+        /^\/api\/ui\/rooms\/[^/]+\/messages$/.test(pathname);
+      if (
+        cleanMethod !== "GET" &&
+        cleanMethod !== "HEAD" &&
+        !(cleanMethod === "POST" && pathname === "/api/ui/stream/subscribe") &&
+        !isExtContactRoomPost
+      ) {
         sendJson(
           res,
           403,
