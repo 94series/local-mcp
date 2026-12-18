@@ -1170,8 +1170,8 @@ test("Settings & List Unit: group card renders member count once and Mobile Sett
   assert.match(policySubHtml, /me-seg-control is-cols-4 me-idle-stop-seg/);
   assert.match(policySubHtml, /回答中发消息/);
   assert.match(policySubHtml, /中途插话/);
-  assert.match(policySubHtml, /闲置自动关引擎/);
-  assert.match(policySubHtml, /远程启动闲置后省内存/);
+  assert.match(policySubHtml, /闲置休眠远程 AI/);
+  assert.match(policySubHtml, /超时停用远程拉起的 AI 省内存/);
   assert.doesNotMatch(policySubHtml, /POLICY_ACK|POLICY\.md|远程空闲关闭/);
 
   const netSubHtml = renderMobileMeTabMarkup({

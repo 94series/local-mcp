@@ -83,6 +83,7 @@
   --radius: 3px;
 
   --hg-accent: #e0ac42;
+  --hg-accent-text: #b8821e;
   --hg-accent-ink: #16130d;
   --hg-accent-dim: rgba(224, 172, 66, 0.18);
   --hg-ok: #178254;
@@ -171,6 +172,7 @@
   --ring: rgba(223, 176, 83, 0.58);
 
   --hg-accent: #dfb053;
+  --hg-accent-text: #dfb053;
   --hg-accent-ink: #16130d;
   --hg-accent-dim: rgba(223, 176, 83, 0.16);
   --hg-ok: #3fb984;
@@ -413,6 +415,23 @@
     8px 0 28px -14px rgba(0, 0, 0, 0.62);
 }
 
+/* Seamless surface alignment on Messages / Contacts workbench views */
+.is-shell-optical.is-workbench-view .win-dragbar {
+  background: var(--wb-header-bg, var(--rail-bg));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom-color: var(--border);
+  box-shadow: none;
+}
+
+.is-shell-optical.is-workbench-view .hg-rail {
+  background: var(--wb-chrome-bg, var(--rail-bg));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-right-color: var(--border);
+  box-shadow: none;
+}
+
 .hg-stage::before {
   content: "";
   position: absolute;
@@ -542,14 +561,14 @@
 }
 
 .is-optical-stage .hg-panel {
-  background: rgba(255, 254, 251, 0.80);
+  background: color-mix(in srgb, var(--card) 86%, transparent);
   backdrop-filter: blur(12px) saturate(1.22);
   -webkit-backdrop-filter: blur(12px) saturate(1.22);
   border-top-color: var(--glass-edge);
 }
 
 .dark .is-optical-stage .hg-panel {
-  background: rgba(20, 19, 16, 0.78);
+  background: color-mix(in srgb, var(--card) 84%, transparent);
   border-color: rgba(255, 244, 218, 0.11);
   border-top-color: rgba(255, 244, 218, 0.20);
 }
@@ -557,17 +576,20 @@
 /* Apple Liquid Glass / Glisse optical slab surface + beveled specular rim (zero extra GPU pass) */
 .is-connect-optical .hg-connect-panel,
 .is-connect-optical .hg-signal-badge {
-  background: linear-gradient(
-    152deg,
-    rgba(255, 255, 255, 0.56) 0%,
-    rgba(244, 249, 255, 0.34) 46%,
-    rgba(235, 243, 252, 0.46) 100%
+  background: var(
+    --tuner-panel-bg,
+    linear-gradient(
+      152deg,
+      rgba(255, 255, 255, 0.56) 0%,
+      rgba(244, 249, 255, 0.34) 46%,
+      rgba(235, 243, 252, 0.46) 100%
+    )
   );
   border-color: rgba(15, 23, 42, 0.14);
   border-top-color: rgba(255, 255, 255, 0.98);
   border-left-color: rgba(255, 255, 255, 0.80);
-  backdrop-filter: blur(10px) saturate(1.55) brightness(1.03);
-  -webkit-backdrop-filter: blur(10px) saturate(1.55) brightness(1.03);
+  backdrop-filter: var(--tuner-panel-backdrop, blur(10px) saturate(1.55) brightness(1.03));
+  -webkit-backdrop-filter: var(--tuner-panel-backdrop, blur(10px) saturate(1.55) brightness(1.03));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.96),
     inset 1px 0 0 rgba(255, 255, 255, 0.68),
@@ -644,21 +666,24 @@
 
 .dark .is-connect-optical .hg-connect-panel,
 .dark .is-connect-optical .hg-signal-badge {
-  background: linear-gradient(
-    152deg,
-    rgba(34, 30, 23, 0.56) 0%,
-    rgba(16, 15, 12, 0.38) 46%,
-    rgba(24, 21, 16, 0.50) 100%
+  background: var(
+    --tuner-panel-bg,
+    linear-gradient(
+      152deg,
+      rgba(34, 30, 23, 0.56) 0%,
+      rgba(16, 15, 12, 0.38) 46%,
+      rgba(24, 21, 16, 0.50) 100%
+    )
   );
   border-color: rgba(255, 244, 218, 0.15);
   border-top-color: rgba(255, 244, 218, 0.38);
   border-left-color: rgba(255, 244, 218, 0.22);
-  backdrop-filter: blur(11px) saturate(1.55) brightness(1.04);
-  -webkit-backdrop-filter: blur(11px) saturate(1.55) brightness(1.04);
+  backdrop-filter: var(--tuner-panel-backdrop, blur(11px) saturate(1.55) brightness(1.04));
+  -webkit-backdrop-filter: var(--tuner-panel-backdrop, blur(11px) saturate(1.55) brightness(1.04));
   box-shadow:
     inset 0 1px 0 rgba(255, 246, 224, 0.24),
     inset 1px 0 0 rgba(255, 246, 224, 0.12),
-    0 0 0 1px rgba(223, 176, 83, 0.10),
+    0 0 0 1px color-mix(in srgb, var(--hg-accent) 14%, transparent),
     0 32px 76px -18px rgba(0, 0, 0, 0.84);
 }
 
@@ -707,30 +732,30 @@
 .is-connect-optical .hg-core-frame::before {
   content: "";
   position: absolute;
-  inset: 3.5%;
+  inset: var(--tuner-bezel-inset, 3.5%);
   border-radius: 50%;
-  border: 1px solid rgba(15, 20, 28, 0.20);
+  border: 1px solid rgba(15, 20, 28, calc(0.20 * var(--tuner-bezel-rim-alpha, 1)));
   border-top-color: rgba(255, 255, 255, 0.98);
   background: radial-gradient(
     circle at 28% 22%,
-    rgba(255, 255, 255, 0.52) 0%,
-    rgba(232, 236, 242, 0.12) 50%,
-    rgba(15, 20, 28, 0.08) 100%
+    rgba(255, 255, 255, var(--tuner-bezel-gloss, 0.52)) 0%,
+    rgba(232, 236, 242, 0.10) 50%,
+    rgba(15, 20, 28, calc(0.08 * var(--tuner-bezel-rim-alpha, 1))) 100%
   );
   /* Keep blur razor-light (1.5px) so the real WebGL toroidal lens refraction curves stay crystal sharp! */
-  backdrop-filter: blur(1.5px) saturate(1.16);
-  -webkit-backdrop-filter: blur(1.5px) saturate(1.16);
+  backdrop-filter: blur(var(--tuner-bezel-blur, 1.5px)) saturate(var(--tuner-bezel-sat, 1.16));
+  -webkit-backdrop-filter: blur(var(--tuner-bezel-blur, 1.5px)) saturate(var(--tuner-bezel-sat, 1.16));
   box-shadow:
     inset 0 1.5px 1.5px rgba(255, 255, 255, 0.98),
-    inset 0 -5px 14px rgba(15, 20, 28, 0.14),
-    0 18px 42px -12px rgba(14, 18, 24, 0.28),
+    inset 0 -5px 14px rgba(15, 20, 28, calc(0.14 * var(--tuner-bezel-rim-alpha, 1))),
+    0 18px 42px -12px rgba(14, 18, 24, 0.24),
     0 0 22px -6px rgba(255, 255, 255, 0.65);
   pointer-events: none;
   transition: border-color 280ms var(--ease-expo), box-shadow 360ms var(--ease-expo);
 }
 
 .dark .is-connect-optical .hg-core-frame::before {
-  border-color: rgba(255, 228, 168, 0.22);
+  border-color: color-mix(in srgb, var(--hg-accent) calc(24% * var(--tuner-bezel-rim-alpha, 1)), transparent);
   border-top-color: rgba(255, 244, 212, 0.56);
   background: radial-gradient(
     circle at 30% 22%,
@@ -738,12 +763,12 @@
     rgba(210, 156, 62, 0.04) 48%,
     rgba(10, 9, 7, 0.24) 100%
   );
-  backdrop-filter: blur(1.5px) saturate(1.24);
-  -webkit-backdrop-filter: blur(1.5px) saturate(1.24);
+  backdrop-filter: blur(var(--tuner-bezel-blur, 1.5px)) saturate(var(--tuner-bezel-sat, 1.24));
+  -webkit-backdrop-filter: blur(var(--tuner-bezel-blur, 1.5px)) saturate(var(--tuner-bezel-sat, 1.24));
   box-shadow:
     inset 0 1px 1px rgba(255, 242, 206, 0.40),
-    inset 0 -5px 14px rgba(223, 176, 83, 0.18),
-    0 0 28px -6px rgba(223, 176, 83, 0.28),
+    inset 0 -5px 14px color-mix(in srgb, var(--hg-accent) 18%, transparent),
+    0 0 28px -6px color-mix(in srgb, var(--hg-accent) 28%, transparent),
     0 18px 42px -10px rgba(0, 0, 0, 0.86);
   transition: border-color 280ms var(--ease-expo), box-shadow 360ms var(--ease-expo);
 }
@@ -752,7 +777,7 @@
 .is-connect-optical .hg-core-frame.is-connected::after {
   content: "";
   position: absolute;
-  inset: 3.5%;
+  inset: var(--tuner-bezel-inset, 3.5%);
   border-radius: 50%;
   background: conic-gradient(
     from 0deg,
@@ -760,7 +785,7 @@
     rgba(255, 244, 214, 0.22) 38deg,
     transparent 88deg,
     transparent 210deg,
-    rgba(223, 176, 83, 0.16) 248deg,
+    color-mix(in srgb, var(--hg-accent) 22%, transparent) 248deg,
     transparent 300deg
   );
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px), #000 100%);
@@ -877,8 +902,16 @@
 }
 
 .hg-core-frame.is-connected .hg-comet-arc {
-  opacity: 0.92;
+  opacity: var(--tuner-comet-opacity, 0.92);
   animation: hg-spin 7.6s linear infinite;
+}
+
+.hg-comet-arc-solid {
+  opacity: var(--tuner-comet-solid, 1);
+}
+
+.hg-comet-arc-gradient {
+  opacity: var(--tuner-comet-grad, 0);
 }
 
 .hg-core-frame.is-connecting .hg-comet-arc {
@@ -896,6 +929,14 @@
   color: var(--foreground);
 }
 
+.hg-ring-outer-circle {
+  opacity: calc(0.18 * var(--tuner-outer-ring-opacity, 1));
+}
+
+.hg-ring-crosshairs {
+  opacity: var(--tuner-crosshair-opacity, 1);
+}
+
 .hg-ring-gimbal {
   position: absolute;
   inset: 0;
@@ -904,6 +945,15 @@
   pointer-events: none;
   transform: rotate(-45deg);
   transform-origin: center center;
+  opacity: var(--tuner-gimbal-opacity, 1);
+}
+
+.hg-ring-gimbal-arrow {
+  opacity: var(--tuner-gimbal-arrow, 1);
+}
+
+.hg-ring-gimbal-dot {
+  opacity: var(--tuner-gimbal-dot, 0);
 }
 
 .hg-ring-vernier {
@@ -913,29 +963,29 @@
   height: 100%;
   pointer-events: none;
   color: var(--muted-foreground);
-  opacity: 0.5;
+  opacity: calc(0.5 * var(--tuner-vernier-opacity, 1));
   transform-origin: center center;
   transition: color 220ms ease, opacity 200ms ease;
 }
 
 .hg-core-frame.is-dial-hovered .hg-ring-vernier {
-  opacity: 0.85;
+  opacity: calc(0.85 * var(--tuner-vernier-opacity, 1));
 }
 
 .hg-core-frame.is-connected .hg-ring-vernier {
   color: var(--foreground);
-  opacity: 0.55;
+  opacity: calc(0.55 * var(--tuner-vernier-opacity, 1));
   animation: hg-spin-rev 28s linear infinite;
 }
 
 .dark .hg-core-frame.is-connected .hg-ring-vernier {
   color: var(--hg-accent);
-  opacity: 0.5;
+  opacity: calc(0.5 * var(--tuner-vernier-opacity, 1));
 }
 
 .hg-core-frame.is-connected.is-dial-hovered .hg-ring-vernier,
 .dark .hg-core-frame.is-connected.is-dial-hovered .hg-ring-vernier {
-  opacity: 0.85;
+  opacity: calc(0.85 * var(--tuner-vernier-opacity, 1));
 }
 
 .hg-ring-caliper {
@@ -945,7 +995,7 @@
   height: 100%;
   pointer-events: none;
   color: var(--foreground);
-  opacity: 0.72;
+  opacity: calc(0.72 * var(--tuner-caliper-opacity, 1));
   transform: scale(1) rotate(0deg);
   transform-origin: center center;
   transition: color 220ms ease, opacity 200ms ease;
@@ -953,12 +1003,12 @@
 
 .hg-core-frame.is-connected .hg-ring-caliper {
   color: var(--foreground);
-  opacity: 0.9;
+  opacity: calc(0.9 * var(--tuner-caliper-opacity, 1));
 }
 
 .dark .hg-core-frame.is-connected .hg-ring-caliper {
   color: rgba(236, 239, 244, 0.52);
-  opacity: 0.9;
+  opacity: calc(0.9 * var(--tuner-caliper-opacity, 1));
 }
 
 .hg-core-frame.is-error .hg-ring-caliper {
@@ -968,7 +1018,7 @@
 
 .hg-core-frame.is-dial-hovered .hg-ring-caliper,
 .dark .hg-core-frame.is-connected.is-dial-hovered .hg-ring-caliper {
-  opacity: 1;
+  opacity: var(--tuner-caliper-opacity, 1);
 }
 
 .hg-core-disc-shell {
@@ -1037,13 +1087,19 @@
   background: var(--core-active-bg);
   color: var(--core-active-fg);
   border-color: var(--hg-accent);
-  box-shadow: 0 16px 36px -14px rgba(18, 17, 15, 0.46), 0 0 28px -8px rgba(224, 172, 66, 0.34), inset 0 0 0 2.5px var(--hg-accent);
+  box-shadow:
+    0 16px 36px -14px rgba(18, 17, 15, 0.46),
+    0 0 28px -8px color-mix(in srgb, var(--hg-accent) 42%, transparent),
+    inset 0 0 0 var(--tuner-disc-border-w, 2.5px) var(--hg-accent);
   animation: hg-core-pulse 4.2s var(--ease-spring) infinite;
 }
 
 .dark .hg-core-frame.is-connected .hg-core-disc {
-  border-color: rgba(223, 176, 83, 0.72);
-  box-shadow: 0 18px 42px -14px rgba(0, 0, 0, 0.88), 0 0 34px -6px rgba(223, 176, 83, 0.28), inset 0 0 0 2px rgba(235, 192, 104, 0.82);
+  border-color: color-mix(in srgb, var(--hg-accent) 72%, transparent);
+  box-shadow:
+    0 18px 42px -14px rgba(0, 0, 0, 0.88),
+    0 0 34px -6px color-mix(in srgb, var(--hg-accent) 36%, transparent),
+    inset 0 0 0 var(--tuner-disc-border-w, 2px) color-mix(in srgb, var(--hg-accent) 88%, #ffffff 12%);
 }
 
 .hg-core-frame.is-error .hg-core-disc {
@@ -1121,13 +1177,15 @@
 }
 
 .hg-accent-btn:hover:not(:disabled) {
-  background: #d39d31;
-  box-shadow: 0 10px 26px -10px rgba(166, 112, 12, 0.42);
+  background: color-mix(in srgb, var(--hg-accent) 90%, #000000 10%);
+  box-shadow: 0 10px 26px -10px color-mix(in srgb, var(--hg-accent) 48%, transparent);
 }
 
 .dark .hg-accent-btn:hover:not(:disabled) {
-  background: #e7be6a;
-  box-shadow: 0 0 26px -4px rgba(223, 176, 83, 0.36), 0 10px 24px -10px rgba(0, 0, 0, 0.78);
+  background: color-mix(in srgb, var(--hg-accent) 90%, #ffffff 10%);
+  box-shadow:
+    0 0 26px -4px color-mix(in srgb, var(--hg-accent) 42%, transparent),
+    0 10px 24px -10px rgba(0, 0, 0, 0.78);
 }
 
 .hg-fps-hud {

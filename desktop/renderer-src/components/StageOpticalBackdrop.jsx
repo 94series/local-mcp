@@ -36,6 +36,52 @@ uniform vec3 uWaveCol0;
 uniform vec3 uWaveCol1;
 uniform vec3 uWaveCol2;
 
+// Real-time color tuner uniforms
+uniform vec3 uLightBaseA;
+uniform vec3 uLightBaseB;
+uniform vec3 uLightShadow;
+uniform vec3 uLightSky;
+uniform vec3 uLightPeak;
+uniform vec3 uLightWarm;
+uniform vec3 uDarkBaseA;
+uniform vec3 uDarkBaseB;
+uniform vec3 uDarkGold;
+uniform vec3 uDarkChampagne;
+uniform float uGradeHue;
+uniform float uGradeSat;
+uniform float uGradeBright;
+uniform float uGradeContrast;
+uniform float uGradeTemp;
+uniform float uGradeTint;
+uniform float uFluteDepthScale;
+
+// Toroidal Liquid-Glass Bezel Optics uniforms
+uniform float uBezelIor;
+uniform float uBezelFluteWarp;
+uniform float uBezelCurve;
+uniform float uBezelDispersion;
+uniform float uBezelSpecular;
+uniform float uBezelEdgeShade;
+uniform float uBezelOuterR;
+uniform float uBezelCaustic;
+
+vec3 applyColorGrade(vec3 c) {
+  c.r += uGradeTemp * 0.42 + uGradeTint * 0.24;
+  c.g -= uGradeTint * 0.22;
+  c.b -= uGradeTemp * 0.42 - uGradeTint * 0.16;
+  if (abs(uGradeHue) > 0.0001) {
+    vec3 k = vec3(0.57735027);
+    float cosA = cos(uGradeHue);
+    float sinA = sin(uGradeHue);
+    c = c * cosA + cross(k, c) * sinA + k * dot(k, c) * (1.0 - cosA);
+  }
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(lum), c, uGradeSat);
+  c = (c - 0.5) * uGradeContrast + 0.5;
+  c *= uGradeBright;
+  return c;
+}
+
 float hash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
@@ -140,10 +186,10 @@ vec3 opticalScene(vec2 uv, float waveLift, vec3 waveTint, float prismSplit) {
   float energyScale = mix(0.72, 1.0, uEnergy) * heroPresence;
 
   // ECLIPSE (Dark)
-  vec3 darkBaseA = vec3(0.026, 0.025, 0.022);
-  vec3 darkBaseB = vec3(0.105, 0.076, 0.038);
-  vec3 darkGold = vec3(0.910, 0.655, 0.245);
-  vec3 darkChampagne = vec3(0.985, 0.875, 0.620);
+  vec3 darkBaseA = uDarkBaseA;
+  vec3 darkBaseB = uDarkBaseB;
+  vec3 darkGold = uDarkGold;
+  vec3 darkChampagne = uDarkChampagne;
   vec3 darkCol = mix(darkBaseA, darkBaseB, silk * mix(0.68, 0.32, uSubtle));
   float goldMix = min(1.05, ribbonPool * 0.34 + dialBezelGlow * 0.28 + dialHalo * 0.12 + ptrHalo * 0.14);
   vec3 coreMixRgb = min(vec3(0.85), ribbonCoreRgb * 0.26 + vec3(pow(dialBezelGlow, 2.5) * 0.18 + pow(ptrCore, 2.6) * 0.16 + moteNoise * 0.32));
@@ -156,12 +202,12 @@ vec3 opticalScene(vec2 uv, float waveLift, vec3 waveTint, float prismSplit) {
   float waveL = sin((p.x * 1.24 - p.y * 0.88) * 2.40 + fieldA * 3.0 - t * 1.50);
   float causticL = pow(clamp(0.5 + 0.5 * waveL, 0.0, 1.0), 2.8) * smoothstep(1.65, 0.04, r);
   float titaniumBand = beam(pathB + 0.14, 4.4) * 0.82 + smoothstep(0.62, 0.0, uv.x) * (0.30 + 0.30 * silk);
-  vec3 lightBaseA = vec3(0.805, 0.828, 0.858);
-  vec3 lightBaseB = vec3(0.555, 0.598, 0.656);
-  vec3 lightTitaniumShadow = vec3(0.468, 0.520, 0.590);
-  vec3 lightSkySheen = vec3(0.685, 0.810, 0.945);
-  vec3 lightCeramicPeak = vec3(0.965, 0.980, 0.996);
-  vec3 lightWarmWhisper = vec3(0.915, 0.715, 0.300);
+  vec3 lightBaseA = uLightBaseA;
+  vec3 lightBaseB = uLightBaseB;
+  vec3 lightTitaniumShadow = uLightShadow;
+  vec3 lightSkySheen = uLightSky;
+  vec3 lightCeramicPeak = uLightPeak;
+  vec3 lightWarmWhisper = uLightWarm;
 
   vec3 lightCol = mix(lightBaseA, lightBaseB, silk * mix(0.94, 0.46, uSubtle));
   lightCol = mix(lightCol, lightTitaniumShadow, clamp(titaniumBand * 0.34 * mix(1.0, 0.40, uSubtle), 0.0, 0.44));
@@ -236,16 +282,20 @@ void main() {
   float totalWaveLift = clamp(ambCrest * 0.36 + pulseCrest * 1.15, 0.0, 1.45);
   vec3 waveTint = uWaveCol0 * pW0.y + uWaveCol1 * pW1.y + uWaveCol2 * pW2.y;
 
-  // 3. Low-compute Toroidal Liquid-Glass Lens Refraction on the circular dial bezel ring
+  // 3. Toroidal Liquid-Glass Lens Refraction on the circular dial bezel ring (live IOR / curvature / dispersion)
   float dialNormR = dialDist / max(0.05, uDial.z);
+  float bInner = 0.665;
+  float bOuter = clamp(uBezelOuterR, 0.82, 1.08);
   float bezelMask =
-    smoothstep(0.64, 0.70, dialNormR) *
-    (1.0 - smoothstep(0.905, 0.962, dialNormR)) *
+    smoothstep(bInner - 0.025, bInner + 0.035, dialNormR) *
+    (1.0 - smoothstep(bOuter - 0.040, bOuter + 0.017, dialNormR)) *
     (1.0 - uSubtle);
-  float bezelU = clamp((dialNormR - 0.665) / (0.945 - 0.665), 0.0, 1.0) * 2.0 - 1.0;
-  float bezelDome = sqrt(max(0.06, 1.0 - 0.86 * bezelU * bezelU));
+  float bezelU = clamp((dialNormR - bInner) / max(0.08, bOuter - bInner), 0.0, 1.0) * 2.0 - 1.0;
+  float curveK = clamp(uBezelCurve, 0.25, 0.96);
+  float bezelDome = sqrt(max(0.05, 1.0 - curveK * bezelU * bezelU));
+  float iorScale = clamp((uBezelIor - 1.0) / 0.45, 0.0, 3.6);
   float bezelSlope = (bezelU / bezelDome) * bezelMask;
-  vec2 bezelRefract = -dialDir * bezelSlope * 0.042;
+  vec2 bezelRefract = -dialDir * bezelSlope * 0.042 * iorScale;
   bezelRefract.x /= aspect;
   float bezelRim = pow(abs(bezelU), 2.4) * bezelMask;
 
@@ -279,7 +329,7 @@ void main() {
   float ca = cos(uAngle);
   float sa = sin(uAngle);
   float waveBendBoost = ambSlope * mix(0.135, 0.095, uDark) + (pW0.x + pW1.x + pW2.x) * 0.25 + panelRim * 0.09;
-  vec2 refractedCp = cp - dialDir * bezelSlope * 0.068 - panelNormal * (panelRim * 0.022);
+  vec2 refractedCp = cp - dialDir * bezelSlope * 0.068 * iorScale * uBezelFluteWarp - panelNormal * (panelRim * 0.022);
   float across = ca * refractedCp.x - sa * refractedCp.y + waveBendBoost * 0.085;
   float bend = fract(across * uFlutes) * 2.0 - 1.0;
 
@@ -289,43 +339,53 @@ void main() {
   off.x /= aspect;
 
   // Single-pass optical scene evaluation (3x less GPU cost than 3-pass RGB sampling)
-  float prismSplit = mix(0.004, 0.007, uDark) + pulseCrest * 0.010 + bezelRim * 0.012 + panelRim * 0.009;
+  float prismSplit = mix(0.004, 0.007, uDark) + pulseCrest * 0.010 + bezelRim * 0.012 * uBezelDispersion + panelRim * 0.009;
   vec3 col = opticalScene(uv + off, totalWaveLift, waveTint, prismSplit);
 
-  // Analytical prism tint at steep bezel/panel/flute edges
-  float edgePrism = (bezelRim * 0.78 + pulseCrest * 0.50 + panelRim * 0.52) * sign(bezelU + bend * 0.35 + (panelNormal.x - panelNormal.y) * 0.45);
+  // Analytical prism tint + chromatic dispersion at steep bezel/panel/flute edges
+  float bezelDispTerm = bezelRim * 0.78 * uBezelDispersion;
+  float edgePrism = (bezelDispTerm + pulseCrest * 0.50 + panelRim * 0.52) * sign(bezelU + bend * 0.35 + (panelNormal.x - panelNormal.y) * 0.45);
   col.r *= 1.0 + edgePrism * mix(0.055, 0.045, uDark);
   col.b *= 1.0 - edgePrism * mix(0.060, 0.045, uDark);
+  if (bezelMask > 0.001 && uBezelDispersion > 0.02) {
+    float chromaEdge = pow(abs(bezelU), 3.0) * bezelMask * uBezelDispersion;
+    float dispSign = sign(bezelU);
+    col.r += chromaEdge * dispSign * mix(0.032, 0.026, uDark);
+    col.b -= chromaEdge * dispSign * mix(0.036, 0.028, uDark);
+  }
 
   // Sculpted cylindrical glass flute shading + luminous ripple-excited specular ridges
-  float fluteDepth = mix(1.0, 0.46, uSubtle);
+  float fluteDepth = mix(1.0, 0.46, uSubtle) * uFluteDepthScale;
   float valley = bend * bend;
-  vec3 valleyTint = mix(vec3(0.955, 0.968, 0.988), vec3(1.000, 1.000, 1.000), uDark);
+  float shadowLum = max(0.001, dot(uLightShadow, vec3(0.2126, 0.7152, 0.0722)));
+  vec3 normShadowTint = clamp(uLightShadow / shadowLum, vec3(0.90), vec3(1.06));
+  vec3 valleyTint = mix(mix(vec3(0.985), normShadowTint * 0.985, 0.45), vec3(1.000, 1.000, 1.000), uDark);
   col *= mix(vec3(1.0), valleyTint * (1.0 - mix(0.165, 0.26, uDark) * fluteDepth), valley);
   float ridge = pow(max(0.0, 1.0 - abs(bend)), 6.6);
   float seamGlint = pow(max(0.0, 1.0 - abs(bend + 0.52)), 11.5);
   float ridgeShimmer = 0.84 + 0.16 * sin(across * 4.5 + p.y * 2.8 - uTime * 0.85);
-  float ridgeBoost = 1.0 + ambCrest * 1.55 + pulseCrest * 1.85 + bezelMask * 0.45;
-  vec3 baseRidgeCol = mix(vec3(1.00, 1.00, 1.00), vec3(1.0, 0.92, 0.74), uDark);
+  float ridgeBoost = 1.0 + ambCrest * 1.55 + pulseCrest * 1.85 + bezelMask * 0.45 * clamp(iorScale, 0.5, 1.8);
+  vec3 baseRidgeCol = mix(uLightPeak, vec3(1.0, 0.92, 0.74), uDark);
   vec3 ridgeColor = mix(baseRidgeCol, mix(vec3(1.0, 0.98, 0.94), waveTint + vec3(0.35), 0.55), clamp(pulseCrest, 0.0, 0.75));
   col += vec3(mix(0.128, 0.088, uDark)) * fluteDepth * ridgeShimmer * ridgeBoost * (ridge + 0.35 * seamGlint * uDark) * ridgeColor;
 
-  // Toroidal crystal lens Fresnel rim
+  // Toroidal crystal lens Fresnel rim & internal caustic focus
   if (bezelMask > 0.001) {
     float topLeftSpec = pow(max(0.0, dot(dialDir, normalize(vec2(-0.66, 0.75)))), 2.2);
     float botRightBounce = pow(max(0.0, dot(dialDir, normalize(vec2(0.68, -0.73)))), 2.6);
-    float innerEdge = exp(-pow((dialNormR - 0.685) / 0.022, 2.0)) * bezelMask;
-    float outerEdge = exp(-pow((dialNormR - 0.938) / 0.020, 2.0)) * bezelMask;
-    col *= 1.0 - bezelMask * mix(0.105, 0.10, uDark) * (1.0 - bezelDome);
-    col -= vec3(0.11, 0.12, 0.14) * (outerEdge * (1.0 - uDark) * (0.62 - 0.45 * topLeftSpec));
+    float innerEdge = exp(-pow((dialNormR - (bInner + 0.020)) / 0.022, 2.0)) * bezelMask;
+    float outerEdge = exp(-pow((dialNormR - (bOuter - 0.007)) / 0.020, 2.0)) * bezelMask;
+    col *= 1.0 - bezelMask * mix(0.105, 0.10, uDark) * (1.0 - bezelDome) * uBezelEdgeShade;
+    col -= vec3(0.10, 0.10, 0.10) * (outerEdge * (1.0 - uDark) * (0.62 - 0.45 * topLeftSpec) * uBezelEdgeShade);
     vec3 specCol = mix(vec3(1.0, 1.0, 1.0), vec3(1.0, 0.93, 0.76), uDark);
-    col += specCol * ((outerEdge * (0.24 + 0.42 * topLeftSpec) + innerEdge * (0.16 + 0.26 * botRightBounce)) * mix(1.0, 1.0, uDark));
-    col += vec3(0.95, 0.72, 0.28) * (bezelRim * botRightBounce * mix(0.12, 0.16, uDark));
+    col += specCol * ((outerEdge * (0.24 + 0.42 * topLeftSpec) + innerEdge * (0.16 + 0.26 * botRightBounce)) * uBezelSpecular);
+    vec3 warmBounceCol = mix(uLightWarm, uDarkGold, uDark);
+    col += warmBounceCol * (bezelRim * botRightBounce * mix(0.12, 0.16, uDark) * uBezelCaustic);
   }
 
-  // Softly refract flutes behind frosted sidebar & titlebar
+  // Softly refract flutes behind frosted sidebar & titlebar (strictly theme-matched, zero blue cast)
   float leftCalm = smoothstep(0.28, 0.0, uv.x) * smoothstep(0.10, 0.92, uv.y);
-  vec3 calmTint = mix(vec3(0.815, 0.832, 0.855), vec3(0.028, 0.026, 0.023), uDark);
+  vec3 calmTint = mix(uLightBaseA, uDarkBaseA, uDark);
   col = mix(col, calmTint, leftCalm * mix(0.14, 0.26, uDark));
 
   // Subtle ~12% dark-mode exposure trim so obsidian depth and glowing ripples pop even more clearly
@@ -335,17 +395,17 @@ void main() {
   float darkEdge = smoothstep(0.44, 1.04, length((uv - vec2(0.49, 0.50)) * vec2(0.96, 1.08)));
   col = mix(col, vec3(0.024, 0.023, 0.020), darkEdge * uDark * mix(0.42, 0.58, uSubtle));
 
-  // 3D Liquid Water-Ripple Highlight & Refraction Trough (zero artificial wireframe line)
+  // 3D Liquid Water-Ripple Highlight & Refraction Trough (theme-adaptive, zero hard-coded blue grey)
   float ripplePresence = mix(1.0, 0.18, uSubtle);
   float ambSpec = clamp(ambW1.z + ambW2.z, 0.0, 1.0) * outsideDial * ripplePresence;
   float ambTrough = clamp(ambW1.w + ambW2.w, 0.0, 1.0) * outsideDial * ripplePresence;
   float waveLightDir = 0.64 + 0.36 * dot(dialDir, normalize(vec2(-0.55, 0.72)));
-  // In light mode, carve a crisp cool-slate refractive shadow trough right behind the crest so the water wave pops clearly
-  vec3 lightTroughCol = col * vec3(0.68, 0.74, 0.83);
-  col = mix(col, lightTroughCol, ambTrough * (1.0 - uDark) * 0.72);
+  vec3 troughTint = mix(vec3(0.82), clamp(normShadowTint * 0.82, vec3(0.72), vec3(0.90)), 0.55);
+  vec3 lightTroughCol = col * troughTint;
+  col = mix(col, lightTroughCol, ambTrough * (1.0 - uDark) * 0.54);
   col *= 1.0 - ambTrough * uDark * 0.18;
   // Subtle luminous caustic wash across the water wave band
-  vec3 ambWashCol = mix(vec3(0.94, 0.98, 1.0), vec3(0.96, 0.76, 0.36), uDark);
+  vec3 ambWashCol = mix(mix(uLightPeak, uLightWarm, 0.12), uDarkGold, uDark);
   col += ambWashCol * (ambCrest * ripplePresence * mix(0.085, 0.095, uDark) * waveLightDir);
   // Crisp refined liquid specular highlight gliding along the leading water-ripple ridge
   vec3 ambSpecCol = mix(vec3(1.0, 1.0, 1.0), vec3(1.0, 0.935, 0.740), uDark);
@@ -374,6 +434,9 @@ void main() {
     vec3 pHighlight = mix(mix(pSpecCol, vec3(1.0), 0.36), mix(pSpecCol, vec3(1.0, 0.96, 0.88), 0.48), uDark);
     col += pHighlight * clamp(pulseSpecSum, 0.0, 1.0) * pFade * mix(0.42, 0.50, uDark);
   }
+
+  // Real-time color tuner grading pass
+  col = applyColorGrade(col);
 
   // Fine static dither
   float grain = (hash(gl_FragCoord.xy + fract(uTime) * 19.0) - 0.5) * mix(0.015, 0.020, uDark);
@@ -510,6 +573,84 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
       gl.getUniformLocation(prog, "uWaveCol1"),
       gl.getUniformLocation(prog, "uWaveCol2"),
     ];
+    const uLightBaseA = gl.getUniformLocation(prog, "uLightBaseA");
+    const uLightBaseB = gl.getUniformLocation(prog, "uLightBaseB");
+    const uLightShadow = gl.getUniformLocation(prog, "uLightShadow");
+    const uLightSky = gl.getUniformLocation(prog, "uLightSky");
+    const uLightPeak = gl.getUniformLocation(prog, "uLightPeak");
+    const uLightWarm = gl.getUniformLocation(prog, "uLightWarm");
+    const uDarkBaseA = gl.getUniformLocation(prog, "uDarkBaseA");
+    const uDarkBaseB = gl.getUniformLocation(prog, "uDarkBaseB");
+    const uDarkGold = gl.getUniformLocation(prog, "uDarkGold");
+    const uDarkChampagne = gl.getUniformLocation(prog, "uDarkChampagne");
+    const uGradeHue = gl.getUniformLocation(prog, "uGradeHue");
+    const uGradeSat = gl.getUniformLocation(prog, "uGradeSat");
+    const uGradeBright = gl.getUniformLocation(prog, "uGradeBright");
+    const uGradeContrast = gl.getUniformLocation(prog, "uGradeContrast");
+    const uGradeTemp = gl.getUniformLocation(prog, "uGradeTemp");
+    const uGradeTint = gl.getUniformLocation(prog, "uGradeTint");
+    const uFluteDepthScale = gl.getUniformLocation(prog, "uFluteDepthScale");
+    const uBezelIor = gl.getUniformLocation(prog, "uBezelIor");
+    const uBezelFluteWarp = gl.getUniformLocation(prog, "uBezelFluteWarp");
+    const uBezelCurve = gl.getUniformLocation(prog, "uBezelCurve");
+    const uBezelDispersion = gl.getUniformLocation(prog, "uBezelDispersion");
+    const uBezelSpecular = gl.getUniformLocation(prog, "uBezelSpecular");
+    const uBezelEdgeShade = gl.getUniformLocation(prog, "uBezelEdgeShade");
+    const uBezelOuterR = gl.getUniformLocation(prog, "uBezelOuterR");
+    const uBezelCaustic = gl.getUniformLocation(prog, "uBezelCaustic");
+
+    const defaultTuner = {
+      lightBaseA: [0.805, 0.828, 0.858],
+      lightBaseB: [0.555, 0.598, 0.656],
+      lightShadow: [0.468, 0.520, 0.590],
+      lightSky: [0.685, 0.810, 0.945],
+      lightPeak: [0.965, 0.980, 0.996],
+      lightWarm: [0.915, 0.715, 0.300],
+      darkBaseA: [0.026, 0.025, 0.022],
+      darkBaseB: [0.105, 0.076, 0.038],
+      darkGold: [0.910, 0.655, 0.245],
+      darkChampagne: [0.985, 0.875, 0.620],
+      lightGrade: {
+        hue: 0,
+        sat: 1,
+        bright: 1,
+        contrast: 1,
+        temp: 0,
+        tint: 0,
+        fluteScale: 1,
+        fluteDepthScale: 1,
+        angleRad: (26 * Math.PI) / 180,
+        bezelIor: 1.45,
+        bezelFluteWarp: 1.0,
+        bezelCurve: 0.86,
+        bezelDispersion: 1.0,
+        bezelSpecular: 1.0,
+        bezelEdgeShade: 1.0,
+        bezelOuterR: 0.945,
+        bezelCaustic: 1.0,
+      },
+      darkGrade: {
+        hue: 0,
+        sat: 1,
+        bright: 1,
+        contrast: 1,
+        temp: 0,
+        tint: 0,
+        fluteScale: 1,
+        fluteDepthScale: 1,
+        angleRad: (26 * Math.PI) / 180,
+        bezelIor: 1.45,
+        bezelFluteWarp: 1.0,
+        bezelCurve: 0.86,
+        bezelDispersion: 1.0,
+        bezelSpecular: 1.0,
+        bezelEdgeShade: 1.0,
+        bezelOuterR: 0.945,
+        bezelCaustic: 1.0,
+      },
+    };
+    let tunerState = window.__localMcpColorTunerShader || defaultTuner;
+    let baseFlutes = 9.2;
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -589,8 +730,7 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
         canvas.height = height;
         gl.viewport(0, 0, width, height);
         gl.uniform2f(uRes, width, height);
-        gl.uniform1f(uFlutes, rect.width < 860 ? 7.0 : 9.2);
-        gl.uniform1f(uAngle, (26 * Math.PI) / 180);
+        baseFlutes = rect.width < 860 ? 7.0 : 9.2;
       }
       const dialEl = dialRef?.current || null;
       if (ro && dialEl !== observedDialEl) {
@@ -690,6 +830,48 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
         gl.uniform3f(uWaveCols[i], w.col[0], w.col[1], w.col[2]);
       }
 
+      const lg = tunerState?.lightGrade || defaultTuner.lightGrade;
+      const dg = tunerState?.darkGrade || defaultTuner.darkGrade;
+      const mixNum = (a, b, t) => a + (b - a) * t;
+      const v3 = (arr, fb) => (Array.isArray(arr) && arr.length === 3 ? arr : fb);
+      const lBaseA = v3(tunerState?.lightBaseA, defaultTuner.lightBaseA);
+      const lBaseB = v3(tunerState?.lightBaseB, defaultTuner.lightBaseB);
+      const lShadow = v3(tunerState?.lightShadow, defaultTuner.lightShadow);
+      const lSky = v3(tunerState?.lightSky, defaultTuner.lightSky);
+      const lPeak = v3(tunerState?.lightPeak, defaultTuner.lightPeak);
+      const lWarm = v3(tunerState?.lightWarm, defaultTuner.lightWarm);
+      const dBaseA = v3(tunerState?.darkBaseA, defaultTuner.darkBaseA);
+      const dBaseB = v3(tunerState?.darkBaseB, defaultTuner.darkBaseB);
+      const dGold = v3(tunerState?.darkGold, defaultTuner.darkGold);
+      const dChamp = v3(tunerState?.darkChampagne, defaultTuner.darkChampagne);
+      gl.uniform3f(uLightBaseA, lBaseA[0], lBaseA[1], lBaseA[2]);
+      gl.uniform3f(uLightBaseB, lBaseB[0], lBaseB[1], lBaseB[2]);
+      gl.uniform3f(uLightShadow, lShadow[0], lShadow[1], lShadow[2]);
+      gl.uniform3f(uLightSky, lSky[0], lSky[1], lSky[2]);
+      gl.uniform3f(uLightPeak, lPeak[0], lPeak[1], lPeak[2]);
+      gl.uniform3f(uLightWarm, lWarm[0], lWarm[1], lWarm[2]);
+      gl.uniform3f(uDarkBaseA, dBaseA[0], dBaseA[1], dBaseA[2]);
+      gl.uniform3f(uDarkBaseB, dBaseB[0], dBaseB[1], dBaseB[2]);
+      gl.uniform3f(uDarkGold, dGold[0], dGold[1], dGold[2]);
+      gl.uniform3f(uDarkChampagne, dChamp[0], dChamp[1], dChamp[2]);
+      gl.uniform1f(uGradeHue, mixNum(lg.hue, dg.hue, currentDark));
+      gl.uniform1f(uGradeSat, mixNum(lg.sat, dg.sat, currentDark));
+      gl.uniform1f(uGradeBright, mixNum(lg.bright, dg.bright, currentDark));
+      gl.uniform1f(uGradeContrast, mixNum(lg.contrast, dg.contrast, currentDark));
+      gl.uniform1f(uGradeTemp, mixNum(lg.temp, dg.temp, currentDark));
+      gl.uniform1f(uGradeTint, mixNum(lg.tint, dg.tint, currentDark));
+      gl.uniform1f(uFluteDepthScale, mixNum(lg.fluteDepthScale, dg.fluteDepthScale, currentDark));
+      gl.uniform1f(uFlutes, baseFlutes * mixNum(lg.fluteScale, dg.fluteScale, currentDark));
+      gl.uniform1f(uAngle, mixNum(lg.angleRad, dg.angleRad, currentDark));
+      gl.uniform1f(uBezelIor, mixNum(lg.bezelIor ?? 1.45, dg.bezelIor ?? 1.45, currentDark));
+      gl.uniform1f(uBezelFluteWarp, mixNum(lg.bezelFluteWarp ?? 1.0, dg.bezelFluteWarp ?? 1.0, currentDark));
+      gl.uniform1f(uBezelCurve, mixNum(lg.bezelCurve ?? 0.86, dg.bezelCurve ?? 0.86, currentDark));
+      gl.uniform1f(uBezelDispersion, mixNum(lg.bezelDispersion ?? 1.0, dg.bezelDispersion ?? 1.0, currentDark));
+      gl.uniform1f(uBezelSpecular, mixNum(lg.bezelSpecular ?? 1.0, dg.bezelSpecular ?? 1.0, currentDark));
+      gl.uniform1f(uBezelEdgeShade, mixNum(lg.bezelEdgeShade ?? 1.0, dg.bezelEdgeShade ?? 1.0, currentDark));
+      gl.uniform1f(uBezelOuterR, mixNum(lg.bezelOuterR ?? 0.945, dg.bezelOuterR ?? 0.945, currentDark));
+      gl.uniform1f(uBezelCaustic, mixNum(lg.bezelCaustic ?? 1.0, dg.bezelCaustic ?? 1.0, currentDark));
+
       gl.uniform1f(uTime, still ? 12.0 : elapsed);
       gl.uniform2f(uPointer, px, py);
       gl.uniform1f(uDark, currentDark);
@@ -781,7 +963,11 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
     const onPointerDown = (e) => {
       if (paused || reducedMotion.matches || targetSubtleRef.current > 0.5) return;
       const target = e.target;
-      if (target && target.closest && target.closest(".hg-panel, .hg-rail, .win-dragbar, button:not(.hg-core-disc)")) {
+      if (
+        target &&
+        target.closest &&
+        target.closest(".hg-panel, .hg-rail, .win-dragbar, .hg-color-tuner, button:not(.hg-core-disc)")
+      ) {
         return;
       }
       const rect = canvas.getBoundingClientRect();
@@ -861,12 +1047,20 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
     resize();
     drawFrame(performance.now());
 
+    const onColorTunerShader = (e) => {
+      if (e?.detail) {
+        tunerState = e.detail;
+        if (!raf) drawFrame(performance.now());
+      }
+    };
+
     window.addEventListener("resize", onResize, { passive: true });
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerleave", onPointerLeave, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     window.addEventListener("localmcp:optical-pulse", onOpticalPulse);
     window.addEventListener("localmcp:perf-pause", onPerfPause);
+    window.addEventListener("localmcp:color-tuner-shader", onColorTunerShader);
     reducedMotion.addEventListener?.("change", onMotionChange);
 
     if (!paused && !reducedMotion.matches) {
@@ -885,6 +1079,7 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("localmcp:optical-pulse", onOpticalPulse);
       window.removeEventListener("localmcp:perf-pause", onPerfPause);
+      window.removeEventListener("localmcp:color-tuner-shader", onColorTunerShader);
       reducedMotion.removeEventListener?.("change", onMotionChange);
       try {
         gl.deleteBuffer(buf);

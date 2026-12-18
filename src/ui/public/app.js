@@ -7367,6 +7367,15 @@ function bindDesktopEmbedBridge() {
     if (event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "lmcp-tuner-vars" && msg.vars && typeof msg.vars === "object") {
+      const rootEl = document.documentElement;
+      for (const [k, v] of Object.entries(msg.vars)) {
+        if (typeof k === "string" && k.startsWith("--") && typeof v === "string") {
+          rootEl.style.setProperty(k, v);
+        }
+      }
+      return;
+    }
     if (msg.type === "lmcp-desktop-sync") {
       if (typeof msg.uiToken === "string" && msg.uiToken.trim()) {
         desktopEmbedUiToken = msg.uiToken.trim();
