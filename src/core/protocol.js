@@ -168,7 +168,11 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
       result = { supportedVersions, capabilities: { tools: { listChanged: true } }, instructions: registry.getInstructions() };
       break;
     case "tools/list":
-      result = { tools: registry.descriptorsFor ? registry.descriptorsFor(authContext) : registry.descriptors };
+      // 2026-07-28 协议把 tools/list 列为可缓存结果：客户端（ZCode 等）按
+      // ListToolsResultSchema 强校验，缺 ttlMs（int >= 0）和 cacheScope 会报
+      // "Invalid result for tools/list: ... path: [ttlMs]" 拒绝整条连接。
+      // 工具表按 authContext 过滤，且不缓存（ttlMs: 0），所以标记 private。
+      result = { ttlMs: 0, cacheScope: "private", tools: registry.descriptorsFor ? registry.descriptorsFor(authContext) : registry.descriptors };
       break;
     case "tools/call":
       result = await registry.callTool(body, authContext);
@@ -184,6 +188,9 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
       icons: buildServerIcons(state),
     },
   };
+  // 2026-07-28 协议的客户端（ZCode 等）要求每个 result 顶层带 resultType；
+  // 缺了会报 missing required resultType 并拒绝整条连接（2026-12-18 实测）。
+  result.resultType = "complete";
   sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result }, sessionHeaders, req);
   return true;
 }
