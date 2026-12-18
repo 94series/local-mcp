@@ -3,7 +3,11 @@ export const COMPRESS_MAX_LONG_EDGE = 1920;
 export const COMPRESS_QUALITY = 0.82;
 export const UPLOAD_CONCURRENCY = 4;
 export const SNIPPET_AUTO_COLLAPSE_CHARS = 3000;
-export const MAX_CLIENT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_CLIENT_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024;
+export const LARGE_UPLOAD_CONFIRM_BYTES = 50 * 1024 * 1024;
+export const CHUNKED_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024;
+export const CHUNK_SIZE_NORMAL = 2 * 1024 * 1024;
+export const CHUNK_SIZE_WEAK_NET = 512 * 1024;
 
 const STATIC_COMPRESSIBLE_MIMES = new Set(["image/png", "image/jpeg", "image/jpg"]);
 const STATIC_COMPRESSIBLE_EXTS = /\.(png|jpe?g)$/i;
@@ -269,4 +273,165 @@ export async function compressImageFileForUpload(
   } finally {
     decoded.close?.();
   }
+}
+
+export function shouldConfirmLargeUpload(file, thresholdBytes = LARGE_UPLOAD_CONFIRM_BYTES) {
+  const size = Number(file?.size || 0);
+  return Number.isFinite(size) && size > thresholdBytes;
+}
+
+export function buildUploadFingerprint(file) {
+  const name = String(file?.name || "attachment");
+  const size = Number(file?.size || 0);
+  const mtime = Number(file?.lastModified || 0);
+  const mime = String(file?.type || "");
+  return `${name}:${size}:${mtime}:${mime}`;
+}
+
+function isNonRetryableUploadStatus(status) {
+  return status === 400 || status === 401 || status === 403 || status === 404 || status === 413;
+}
+
+export async function uploadFileWithChunks({
+  file,
+  sessionId = "",
+  cwd = "",
+  weakNet = false,
+  toUrl = (p) => p,
+  fetchFn = fetch,
+  onProgress = null,
+  signal = undefined,
+  chunkSizeOverride = 0,
+  maxChunkRetries = 3,
+} = {}) {
+  if (!file || typeof file.slice !== "function") {
+    throw new Error("Invalid file for chunked upload");
+  }
+  const totalSize = Number(file.size || 0);
+  const chunkSize =
+    Number(chunkSizeOverride) > 0
+      ? Number(chunkSizeOverride)
+      : weakNet
+        ? CHUNK_SIZE_WEAK_NET
+        : CHUNK_SIZE_NORMAL;
+  const nextName = file.name || "attachment";
+  const nextMime = file.type || "application/octet-stream";
+
+  const initResp = await fetchFn(toUrl("/api/ui/attachments/upload/init"), {
+    method: "POST",
+    signal,
+    body: JSON.stringify({
+      sessionId,
+      cwd,
+      name: nextName,
+      mimeType: nextMime,
+      totalSize,
+      chunkSize,
+      fingerprint: buildUploadFingerprint(file),
+    }),
+  });
+  const initData = await initResp.json().catch(() => ({}));
+  if (!initResp.ok || !initData?.ok || !initData?.uploadId) {
+    const err = new Error(initData?.error || "Chunk upload init failed");
+    err.statusCode = initResp.status;
+    throw err;
+  }
+
+  const uploadId = initData.uploadId;
+  const effectiveChunkSize = Number(initData.chunkSize || chunkSize);
+  const totalChunks = Number(initData.totalChunks || Math.ceil(totalSize / effectiveChunkSize));
+  const receivedSet = new Set(Array.isArray(initData.receivedChunks) ? initData.receivedChunks : []);
+
+  const chunkBytes = (idx) => {
+    const start = idx * effectiveChunkSize;
+    const end = Math.min(totalSize, start + effectiveChunkSize);
+    return Math.max(0, end - start);
+  };
+
+  let uploadedBytes = 0;
+  for (const idx of receivedSet) {
+    uploadedBytes += chunkBytes(idx);
+  }
+  const reportProgress = () => {
+    if (typeof onProgress !== "function") return;
+    const percent = totalSize > 0 ? Math.min(99, Math.round((uploadedBytes / totalSize) * 100)) : 0;
+    onProgress({ loaded: uploadedBytes, total: totalSize, percent, totalChunks });
+  };
+  reportProgress();
+
+  const missingIndices = [];
+  for (let i = 0; i < totalChunks; i += 1) {
+    if (!receivedSet.has(i)) missingIndices.push(i);
+  }
+
+  const concurrency = weakNet ? 1 : 2;
+  await runWithConcurrency(missingIndices, concurrency, async (idx) => {
+    const start = idx * effectiveChunkSize;
+    const end = Math.min(totalSize, start + effectiveChunkSize);
+    const sliceBlob = file.slice(start, end);
+    const qs = new URLSearchParams({
+      uploadId,
+      chunkIndex: String(idx),
+    });
+
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxChunkRetries; attempt += 1) {
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      try {
+        const chunkResp = await fetchFn(toUrl(`/api/ui/attachments/upload/chunk?${qs.toString()}`), {
+          method: "POST",
+          signal,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Upload-Id": uploadId,
+            "X-Chunk-Index": String(idx),
+          },
+          body: sliceBlob,
+          skipDefaultJsonContentType: true,
+        });
+        const chunkData = await chunkResp.json().catch(() => ({}));
+        if (!chunkResp.ok || !chunkData?.ok) {
+          const err = new Error(chunkData?.error || `Chunk ${idx} upload failed`);
+          err.statusCode = chunkResp.status;
+          if (isNonRetryableUploadStatus(chunkResp.status)) {
+            err.noRetry = true;
+          }
+          throw err;
+        }
+        uploadedBytes += end - start;
+        reportProgress();
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (err?.noRetry || err?.name === "AbortError" || attempt >= maxChunkRetries) {
+          throw err;
+        }
+        const delayMs = 400 * (2 ** attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+    throw lastErr || new Error(`Chunk ${idx} upload failed`);
+  });
+
+  const completeResp = await fetchFn(toUrl("/api/ui/attachments/upload/complete"), {
+    method: "POST",
+    signal,
+    body: JSON.stringify({
+      uploadId,
+      sessionId,
+      cwd,
+    }),
+  });
+  const completeData = await completeResp.json().catch(() => ({}));
+  if (!completeResp.ok || !completeData?.ok || !completeData?.attachment?.id) {
+    const err = new Error(completeData?.error || "Chunk upload complete failed");
+    err.statusCode = completeResp.status;
+    throw err;
+  }
+  if (typeof onProgress === "function") {
+    onProgress({ loaded: totalSize, total: totalSize, percent: 100, totalChunks });
+  }
+  return completeData.attachment;
 }

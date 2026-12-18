@@ -178,16 +178,28 @@ test("UI router /api/ui/attachments/upload enforces auth, size limit, and inject
     assert.equal(forbidRes.status, 403);
     agentsEnabled = true;
 
-    // 3. Rejects oversized upload (413)
-    const bigRes = await fetch(`${baseUrl}/api/ui/attachments/upload?name=huge.bin`, {
-      method: "POST",
-      headers: {
-        "x-secret-key": "test-secret-xyz",
-        "Content-Type": "application/octet-stream",
-      },
-      body: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1024),
+    // 3. Rejects oversized upload (413) via Content-Length check without allocating 2 GiB in memory
+    const bigResStatus = await new Promise((resolve, reject) => {
+      const req = http.request(
+        `${baseUrl}/api/ui/attachments/upload?name=huge.bin`,
+        {
+          method: "POST",
+          headers: {
+            "x-secret-key": "test-secret-xyz",
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(MAX_ATTACHMENT_BYTES + 1024),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        }
+      );
+      req.on("error", reject);
+      req.write(Buffer.from("x"));
+      req.end();
     });
-    assert.equal(bigRes.status, 413);
+    assert.equal(bigResStatus, 413);
 
     // 4. Accepts valid raw binary upload & serves safe preview
     const upRes = await fetch(`${baseUrl}/api/ui/attachments/upload?sessionId=codex:s1&name=shot.webp&mime=image/webp`, {

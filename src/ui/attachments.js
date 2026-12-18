@@ -1,16 +1,19 @@
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { createWriteStream, existsSync } from "node:fs";
-import { appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { isPathInside } from "../core/config.js";
 
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MiB
+export const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+export const MAX_JSON_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20 MiB cap for legacy Base64 JSON payloads
+export const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MiB per chunk safety cap
 export const MAX_ATTACHMENTS_PER_MESSAGE = 12;
 export const WORKSPACE_UPLOADS_DIRNAME = ".local-mcp-uploads";
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+const CHUNK_BUCKET_DIR = "_chunks";
 
 const MIME_EXT_MAP = {
   "image/webp": ".webp",
@@ -21,6 +24,17 @@ const MIME_EXT_MAP = {
   "image/avif": ".avif",
   "image/bmp": ".bmp",
   "image/svg+xml": ".svg",
+  "video/mp4": ".mp4",
+  "video/webm": ".webm",
+  "video/quicktime": ".mov",
+  "video/x-matroska": ".mkv",
+  "video/x-msvideo": ".avi",
+  "video/ogg": ".ogv",
+  "audio/mpeg": ".mp3",
+  "audio/mp4": ".m4a",
+  "audio/wav": ".wav",
+  "audio/ogg": ".ogg",
+  "audio/webm": ".weba",
   "text/plain": ".txt",
   "text/markdown": ".md",
   "application/json": ".json",
@@ -36,6 +50,17 @@ const EXT_MIME_MAP = {
   ".avif": "image/avif",
   ".bmp": "image/bmp",
   ".svg": "image/svg+xml",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".ogv": "video/ogg",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
   ".txt": "text/plain",
   ".md": "text/markdown",
   ".json": "application/json",
@@ -597,10 +622,256 @@ export function createAttachmentStore({
     return resolved;
   }
 
+  async function resolveChunkUploadDir(uploadId) {
+    const cleanId = String(uploadId || "").trim();
+    if (!/^up_[a-f0-9]{16,32}$/.test(cleanId)) {
+      throw new Error("Invalid chunk upload ID.");
+    }
+    const chunksRoot = path.resolve(rootDir, CHUNK_BUCKET_DIR);
+    const dir = path.resolve(chunksRoot, cleanId);
+    if (!isPathInside(chunksRoot, dir)) {
+      const err = new Error("Chunk upload path escapes sandbox.");
+      err.statusCode = 403;
+      throw err;
+    }
+    return { cleanId, chunksRoot, dir };
+  }
+
+  function expectedChunkSize(meta, chunkIndex) {
+    if (chunkIndex === meta.totalChunks - 1) {
+      return meta.totalSize - chunkIndex * meta.chunkSize;
+    }
+    return meta.chunkSize;
+  }
+
+  async function listCompletedChunkIndices(dir, meta) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const indices = [];
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      const m = /^chunk_(\d+)\.part$/.exec(ent.name);
+      if (!m) continue;
+      const idx = Number(m[1]);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= meta.totalChunks) continue;
+      const st = await stat(path.join(dir, ent.name)).catch(() => null);
+      if (st && st.size === expectedChunkSize(meta, idx)) {
+        indices.push(idx);
+      }
+    }
+    indices.sort((a, b) => a - b);
+    return indices;
+  }
+
+  async function initChunkUpload({
+    sessionId = "",
+    workspaceDir = "",
+    name = "",
+    mimeType = "application/octet-stream",
+    totalSize = 0,
+    chunkSize = 2 * 1024 * 1024,
+    fingerprint = "",
+  }) {
+    const cleanTotal = Number(totalSize);
+    const cleanChunk = Number(chunkSize);
+    if (!Number.isFinite(cleanTotal) || cleanTotal <= 0) {
+      throw new Error("Attachment payload is empty.");
+    }
+    if (cleanTotal > maxBytes) {
+      const err = new RangeError(`Attachment exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+      err.statusCode = 413;
+      throw err;
+    }
+    if (!Number.isFinite(cleanChunk) || cleanChunk <= 0 || cleanChunk > MAX_CHUNK_BYTES) {
+      throw new Error("Invalid chunk size.");
+    }
+    const bucket = sanitizeSessionBucket(sessionId);
+    const rawMime =
+      String(mimeType || "application/octet-stream").split(";")[0].trim().toLowerCase() || "application/octet-stream";
+    const safeName = sanitizeAttachmentFileName(name, rawMime);
+    const extMime = EXT_MIME_MAP[path.extname(safeName).toLowerCase()] || "";
+    const cleanMime = rawMime === "application/octet-stream" && extMime ? extMime : rawMime;
+    const totalChunks = Math.ceil(cleanTotal / cleanChunk);
+    const cleanFp = String(fingerprint || "").trim();
+    const uploadId = cleanFp
+      ? `up_${createHash("sha256").update(`${bucket}\0${String(workspaceDir || "").trim()}\0${cleanFp}`, "utf8").digest("hex").slice(0, 24)}`
+      : `up_${randomBytes(12).toString("hex")}`;
+    const { dir } = await resolveChunkUploadDir(uploadId);
+    const metaPath = path.join(dir, "meta.json");
+
+    if (existsSync(metaPath)) {
+      try {
+        const existing = JSON.parse(await readFile(metaPath, "utf8"));
+        if (
+          existing &&
+          existing.bucket === bucket &&
+          existing.totalSize === cleanTotal &&
+          existing.chunkSize === cleanChunk &&
+          existing.totalChunks === totalChunks
+        ) {
+          const receivedChunks = await listCompletedChunkIndices(dir, existing);
+          return {
+            uploadId,
+            chunkSize: cleanChunk,
+            totalChunks,
+            totalSize: cleanTotal,
+            receivedChunks,
+            resumed: true,
+          };
+        }
+      } catch {}
+    }
+
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await mkdir(dir, { recursive: true });
+    const meta = {
+      uploadId,
+      sessionId: String(sessionId || ""),
+      bucket,
+      workspaceDir: String(workspaceDir || "").trim(),
+      name: safeName,
+      mimeType: cleanMime,
+      totalSize: cleanTotal,
+      chunkSize: cleanChunk,
+      totalChunks,
+      createdAt: Date.now(),
+    };
+    await writeFile(metaPath, JSON.stringify(meta), "utf8");
+    return {
+      uploadId,
+      chunkSize: cleanChunk,
+      totalChunks,
+      totalSize: cleanTotal,
+      receivedChunks: [],
+      resumed: false,
+    };
+  }
+
+  async function saveUploadChunk({ uploadId = "", chunkIndex = -1, stream, contentLength = 0 }) {
+    if (!stream || typeof stream[Symbol.asyncIterator] !== "function") {
+      throw new Error("Missing chunk stream.");
+    }
+    const idx = Number(chunkIndex);
+    const { dir } = await resolveChunkUploadDir(uploadId);
+    const metaPath = path.join(dir, "meta.json");
+    if (!existsSync(metaPath)) {
+      const err = new Error("Chunk upload session not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    const meta = JSON.parse(await readFile(metaPath, "utf8"));
+    if (!Number.isInteger(idx) || idx < 0 || idx >= meta.totalChunks) {
+      throw new Error("Invalid chunk index.");
+    }
+    const expected = expectedChunkSize(meta, idx);
+    if (Number.isFinite(contentLength) && contentLength > 0 && contentLength > expected) {
+      const err = new RangeError("Chunk exceeds expected size.");
+      err.statusCode = 413;
+      throw err;
+    }
+
+    const partPath = path.join(dir, `chunk_${idx}.part`);
+    const tmpPath = path.join(dir, `chunk_${idx}.tmp.${randomBytes(4).toString("hex")}`);
+    const ws = createWriteStream(tmpPath, { flags: "wx" });
+    const openErrorPromise = new Promise((_, reject) => {
+      ws.once("error", reject);
+    });
+    let received = 0;
+
+    try {
+      for await (const rawChunk of stream) {
+        const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        if (buf.length === 0) continue;
+        received += buf.length;
+        if (received > expected) {
+          const err = new RangeError("Chunk exceeds expected size.");
+          err.statusCode = 413;
+          throw err;
+        }
+        if (!ws.write(buf)) {
+          await Promise.race([once(ws, "drain"), openErrorPromise]);
+        }
+      }
+      ws.end();
+      await Promise.race([once(ws, "finish"), openErrorPromise]);
+      if (received !== expected) {
+        throw new Error(`Incomplete chunk: expected ${expected} bytes, got ${received}.`);
+      }
+      await rename(tmpPath, partPath);
+      return { ok: true, uploadId, chunkIndex: idx, size: received };
+    } catch (err) {
+      try { ws.destroy(); } catch {}
+      await rm(tmpPath, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  async function completeChunkUpload({ uploadId = "", sessionId = "", workspaceDir = "" }) {
+    const { dir } = await resolveChunkUploadDir(uploadId);
+    const metaPath = path.join(dir, "meta.json");
+    if (!existsSync(metaPath)) {
+      const err = new Error("Chunk upload session not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    const meta = JSON.parse(await readFile(metaPath, "utf8"));
+    const targetSessionId = String(sessionId || meta.sessionId || "").trim();
+    const targetWorkspace = String(workspaceDir || meta.workspaceDir || "").trim();
+    const target = prepareTarget({
+      sessionId: targetSessionId,
+      workspaceDir: targetWorkspace,
+      name: meta.name,
+      mimeType: meta.mimeType,
+    });
+    await mkdir(target.targetDir, { recursive: true });
+    const excludePromise = target.workspaceDir
+      ? ensureGitExcludeEntry(target.workspaceDir).catch(() => {})
+      : Promise.resolve();
+
+    const ws = createWriteStream(target.targetPath, { flags: "wx" });
+    const openErrorPromise = new Promise((_, reject) => {
+      ws.once("error", reject);
+    });
+    let mergedBytes = 0;
+
+    try {
+      for (let i = 0; i < meta.totalChunks; i += 1) {
+        const partPath = path.join(dir, `chunk_${i}.part`);
+        const expected = expectedChunkSize(meta, i);
+        const st = await stat(partPath).catch(() => null);
+        if (!st || st.size !== expected) {
+          throw new Error(`Missing or incomplete chunk ${i}.`);
+        }
+        const rs = createReadStream(partPath, { highWaterMark: 256 * 1024 });
+        for await (const buf of rs) {
+          mergedBytes += buf.length;
+          if (!ws.write(buf)) {
+            await Promise.race([once(ws, "drain"), openErrorPromise]);
+          }
+        }
+      }
+      if (mergedBytes !== meta.totalSize) {
+        throw new Error(`Merged size mismatch: expected ${meta.totalSize}, got ${mergedBytes}.`);
+      }
+      ws.end();
+      await Promise.race([once(ws, "finish"), openErrorPromise]);
+      await excludePromise;
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      if (!target.workspaceDir) void pruneExpiredIfNeeded();
+      return registerSavedRecord(target, { sessionId: targetSessionId, size: mergedBytes });
+    } catch (err) {
+      try { ws.destroy(); } catch {}
+      await rm(target.targetPath, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
   return {
     rootDir,
     saveAttachment,
     saveAttachmentStream,
+    initChunkUpload,
+    saveUploadChunk,
+    completeChunkUpload,
     getAttachment,
     resolveAttachments,
   };

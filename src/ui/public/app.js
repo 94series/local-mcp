@@ -1,11 +1,14 @@
 import {
   buildPastedSnippet,
+  CHUNKED_UPLOAD_THRESHOLD_BYTES,
   compressImageFileForUpload,
   extractClipboardFiles,
   MAX_CLIENT_ATTACHMENT_BYTES,
   runWithConcurrency,
   shouldCollapsePastedText,
+  shouldConfirmLargeUpload,
   UPLOAD_CONCURRENCY,
+  uploadFileWithChunks,
 } from "/assets/composer-attachments.js";
 import {
   clearBootSnapshot,
@@ -10008,13 +10011,82 @@ function clearSessionComposerExtras(sid) {
   state.pastedSnippetsBySession.delete(sid);
 }
 
+function filterBatchWithLargeFileConfirm(batch) {
+  const wb = wbCopy();
+  const weakNet = isWeakOrSaveDataNetwork();
+  const accepted = [];
+  for (const f of batch) {
+    if (!shouldConfirmLargeUpload(f)) {
+      accepted.push(f);
+      continue;
+    }
+    const sizeText = formatBytes(Number(f.size || 0));
+    const baseMsg = String(
+      wb.uploadLargeConfirm || "File {name} is {size} (over 50 MB). Continue uploading?"
+    )
+      .replace("{name}", f.name || "attachment")
+      .replace("{size}", sizeText);
+    const fullMsg = weakNet
+      ? `${baseMsg}\n${wb.uploadLargeWeakHint || "Slow network detected; uploading may take a while."}`
+      : baseMsg;
+    if (typeof window.confirm !== "function" || window.confirm(fullMsg)) {
+      accepted.push(f);
+    }
+  }
+  return accepted;
+}
+
+async function uploadSingleOrChunkedAttachment({
+  uploadFile,
+  sessionId,
+  cwd = "",
+  onProgress = null,
+}) {
+  const nextName = uploadFile.name || "attachment";
+  const nextMime = uploadFile.type || "application/octet-stream";
+  if (Number(uploadFile.size || 0) > CHUNKED_UPLOAD_THRESHOLD_BYTES && typeof uploadFile.slice === "function") {
+    return uploadFileWithChunks({
+      file: uploadFile,
+      sessionId,
+      cwd,
+      weakNet: isWeakOrSaveDataNetwork(),
+      toUrl: toActiveDeviceUiUrl,
+      fetchFn: unifiedFetch,
+      onProgress,
+    });
+  }
+  const qs = new URLSearchParams({
+    sessionId,
+    name: nextName,
+    mime: nextMime,
+  });
+  if (cwd) qs.set("cwd", cwd);
+  const headers = {
+    "Content-Type": nextMime,
+    "X-Session-Id": sessionId,
+    "X-Attachment-Name": encodeURIComponent(nextName),
+  };
+  if (cwd) headers["X-Workspace-Cwd"] = encodeURIComponent(cwd);
+  const resp = await unifiedFetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
+    method: "POST",
+    headers,
+    body: uploadFile,
+    skipDefaultJsonContentType: true,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data?.ok || !data?.attachment?.id) {
+    throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
+  }
+  return data.attachment;
+}
+
 async function handleComposerFiles(fileList, sid) {
   if (!sid || !state.capabilities?.agents || !state.activeDetail?.canReply) return;
   const files = Array.from(fileList || []).filter(Boolean);
   if (files.length === 0) return;
   const existing = [...(state.attachmentsBySession.get(sid) || [])];
   const slots = Math.max(0, 12 - existing.length);
-  const batch = files.slice(0, slots);
+  const batch = filterBatchWithLargeFileConfirm(files.slice(0, slots));
   if (batch.length === 0) return;
 
   const sessionCwd = state.activeDetail?.id === sid ? String(state.activeDetail.cwd || "").trim() : "";
@@ -10061,7 +10133,7 @@ async function handleComposerFiles(fileList, sid) {
     const uploadFile = processed.file;
     if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
       updateJobItem(localId, () => null);
-      pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
+      pushToast(wbCopy().uploadTooLarge || "File exceeds size limit", true);
       return;
     }
     const isImg = String(uploadFile.type || "").startsWith("image/");
@@ -10080,32 +10152,22 @@ async function handleComposerFiles(fileList, sid) {
       compressed: Boolean(processed.compressed),
       originalSize: processed.originalSize || rawFile.size,
       uploading: true,
+      uploadProgress: 0,
     }));
 
     try {
-      const qs = new URLSearchParams({
+      const savedAttachment = await uploadSingleOrChunkedAttachment({
+        uploadFile,
         sessionId: sid,
-        name: nextName,
-        mime: nextMime,
+        cwd: sessionCwd,
+        onProgress: ({ percent }) => {
+          updateJobItem(localId, (item) => ({
+            ...item,
+            uploadProgress: percent,
+          }));
+        },
       });
-      if (sessionCwd) qs.set("cwd", sessionCwd);
-      const headers = {
-        "Content-Type": nextMime,
-        "X-Session-Id": sid,
-        "X-Attachment-Name": encodeURIComponent(nextName),
-      };
-      if (sessionCwd) headers["X-Workspace-Cwd"] = encodeURIComponent(sessionCwd);
-      const resp = await unifiedFetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
-        method: "POST",
-        headers,
-        body: uploadFile,
-        skipDefaultJsonContentType: true,
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.ok || !data?.attachment?.id) {
-        throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
-      }
-      const nextAtt = { ...data.attachment };
+      const nextAtt = { ...savedAttachment };
       const rawServerPreviewUrl = nextAtt.previewUrl ? toActiveDeviceUiUrl(nextAtt.previewUrl) : "";
       if (nextAtt.previewUrl) nextAtt.previewUrl = rawServerPreviewUrl;
       if (nextAtt.url) nextAtt.url = toActiveDeviceUiUrl(nextAtt.url);
@@ -13596,7 +13658,7 @@ async function handleRoomComposerFiles(fileList, rid) {
   if (files.length === 0) return;
   const existing = [...getRoomAttachments(rid)];
   const slots = Math.max(0, 12 - existing.length);
-  const batch = files.slice(0, slots);
+  const batch = filterBatchWithLargeFileConfirm(files.slice(0, slots));
   if (batch.length === 0) return;
 
   const roomCwd = state.activeRoomDetail?.room?.id === rid ? String(state.activeRoomDetail.room.cwd || "").trim() : "";
@@ -13641,7 +13703,7 @@ async function handleRoomComposerFiles(fileList, rid) {
     const uploadFile = processed.file;
     if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
       updateJobItem(localId, () => null);
-      pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
+      pushToast(wbCopy().uploadTooLarge || "File exceeds size limit", true);
       return;
     }
     const isImg = String(uploadFile.type || "").startsWith("image/");
@@ -13660,32 +13722,22 @@ async function handleRoomComposerFiles(fileList, rid) {
       compressed: Boolean(processed.compressed),
       originalSize: processed.originalSize || rawFile.size,
       uploading: true,
+      uploadProgress: 0,
     }));
 
     try {
-      const qs = new URLSearchParams({
+      const savedAttachment = await uploadSingleOrChunkedAttachment({
+        uploadFile,
         sessionId: `room:${rid}`,
-        name: nextName,
-        mime: nextMime,
+        cwd: roomCwd,
+        onProgress: ({ percent }) => {
+          updateJobItem(localId, (item) => ({
+            ...item,
+            uploadProgress: percent,
+          }));
+        },
       });
-      if (roomCwd) qs.set("cwd", roomCwd);
-      const headers = {
-        "Content-Type": nextMime,
-        "X-Session-Id": `room:${rid}`,
-        "X-Attachment-Name": encodeURIComponent(nextName),
-      };
-      if (roomCwd) headers["X-Workspace-Cwd"] = encodeURIComponent(roomCwd);
-      const resp = await unifiedFetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
-        method: "POST",
-        headers,
-        body: uploadFile,
-        skipDefaultJsonContentType: true,
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.ok || !data?.attachment?.id) {
-        throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
-      }
-      const nextAtt = { ...data.attachment };
+      const nextAtt = { ...savedAttachment };
       const rawServerPreviewUrl = nextAtt.previewUrl ? toActiveDeviceUiUrl(nextAtt.previewUrl) : "";
       if (nextAtt.previewUrl) nextAtt.previewUrl = rawServerPreviewUrl;
       if (nextAtt.url) nextAtt.url = toActiveDeviceUiUrl(nextAtt.url);
@@ -16571,7 +16623,11 @@ function renderComposerChipsMarkup(detail) {
       : "";
   const metaChipsHtml = [
     ...fileAtts.map((att) => {
-      const sizeText = att.uploading ? wb.uploadingFile || "Uploading..." : formatBytes(att.size);
+      const sizeText = att.uploading
+        ? Number.isFinite(att.uploadProgress) && att.uploadProgress > 0
+          ? `${att.uploadProgress}% · ${formatBytes(att.size)}`
+          : wb.uploadingFile || "Uploading..."
+        : formatBytes(att.size);
       return `
         <span class="composer-chip composer-att-chip${att.uploading ? " is-uploading" : ""}" title="${esc(att.name)} · ${esc(sizeText)}">
           <span class="composer-att-icon">${ICONS.paperclip}</span>

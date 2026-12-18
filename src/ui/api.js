@@ -39,6 +39,7 @@ import {
   createAttachmentStore,
   isSafeInlinePreviewMime,
   MAX_ATTACHMENT_BYTES,
+  MAX_JSON_ATTACHMENT_BYTES,
 } from "./attachments.js";
 import {
   buildWorkflowPresetInstruction,
@@ -3412,7 +3413,7 @@ export function createUiRouter({
         let mimeType = String(url.searchParams.get("mime") || ctype || "application/octet-stream").split(";")[0].trim();
         let saved;
         if (ctype.includes("application/json")) {
-          const body = await readJsonBody(req, Math.ceil(MAX_ATTACHMENT_BYTES * 1.4) + 8192);
+          const body = await readJsonBody(req, Math.ceil(MAX_JSON_ATTACHMENT_BYTES * 1.4) + 8192);
           sessionId = String(body.sessionId || sessionId || "").trim();
           clientCwd = String(body.cwd || clientCwd || "").trim();
           fileName = String(body.name || fileName || "").trim();
@@ -3457,6 +3458,105 @@ export function createUiRouter({
           try { req.resume(); } catch {}
         }
         sendJson(res, status, { ok: false, error: err?.message || "Attachment upload failed" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/attachments/upload/init") {
+      try {
+        if (!config.getCapabilities().agents) {
+          sendJson(res, 403, { ok: false, error: "Agent dispatch is disabled in LocalMCP permissions." }, SECURITY_HEADERS);
+          return true;
+        }
+        const body = await readJsonBody(req, 64 * 1024);
+        const sessionId = String(body.sessionId || url.searchParams.get("sessionId") || "").trim();
+        const clientCwd = String(body.cwd || url.searchParams.get("cwd") || "").trim();
+        const workspaceDir = await resolveUploadWorkspaceDir({ sessionId, clientCwd });
+        const initRes = await attachmentStore.initChunkUpload({
+          sessionId,
+          workspaceDir,
+          name: String(body.name || "").trim(),
+          mimeType: String(body.mimeType || "application/octet-stream").trim(),
+          totalSize: Number(body.totalSize || 0),
+          chunkSize: Number(body.chunkSize || 2 * 1024 * 1024),
+          fingerprint: String(body.fingerprint || "").trim(),
+        });
+        sendJson(res, 200, { ok: true, ...initRes }, SECURITY_HEADERS);
+      } catch (err) {
+        const status = err?.statusCode === 413 || err instanceof RangeError ? 413 : err?.statusCode === 403 ? 403 : 400;
+        sendJson(res, status, { ok: false, error: err?.message || "Chunk upload init failed" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/attachments/upload/chunk") {
+      try {
+        if (!config.getCapabilities().agents) {
+          sendJson(res, 403, { ok: false, error: "Agent dispatch is disabled in LocalMCP permissions." }, SECURITY_HEADERS);
+          return true;
+        }
+        const uploadId = String(url.searchParams.get("uploadId") || req.headers["x-upload-id"] || "").trim();
+        const chunkIndex = Number(url.searchParams.get("chunkIndex") ?? req.headers["x-chunk-index"] ?? -1);
+        const contentLength = Number(req.headers["content-length"] || 0);
+        const savedChunk = await attachmentStore.saveUploadChunk({
+          uploadId,
+          chunkIndex,
+          stream: req,
+          contentLength,
+        });
+        sendJson(res, 200, savedChunk, SECURITY_HEADERS);
+      } catch (err) {
+        const status =
+          err?.statusCode === 413 || err instanceof RangeError
+            ? 413
+            : err?.statusCode === 404
+              ? 404
+              : err?.statusCode === 403
+                ? 403
+                : 400;
+        if (status === 413) {
+          try { req.resume(); } catch {}
+        }
+        sendJson(res, status, { ok: false, error: err?.message || "Chunk upload failed" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/attachments/upload/complete") {
+      try {
+        if (!config.getCapabilities().agents) {
+          sendJson(res, 403, { ok: false, error: "Agent dispatch is disabled in LocalMCP permissions." }, SECURITY_HEADERS);
+          return true;
+        }
+        const body = await readJsonBody(req, 64 * 1024);
+        const uploadId = String(body.uploadId || "").trim();
+        const sessionId = String(body.sessionId || "").trim();
+        const clientCwd = String(body.cwd || "").trim();
+        const workspaceDir = clientCwd ? await resolveUploadWorkspaceDir({ sessionId, clientCwd }) : "";
+        const saved = await attachmentStore.completeChunkUpload({
+          uploadId,
+          sessionId,
+          workspaceDir,
+        });
+        await audit.record({
+          tool: "ui_attachment_upload",
+          name: saved.name,
+          size: saved.size,
+          workspaceDir: saved.workspaceDir || undefined,
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, { ok: true, attachment: saved }, SECURITY_HEADERS);
+      } catch (err) {
+        const status =
+          err?.statusCode === 413 || err instanceof RangeError
+            ? 413
+            : err?.statusCode === 404
+              ? 404
+              : err?.statusCode === 403
+                ? 403
+                : 400;
+        sendJson(res, status, { ok: false, error: err?.message || "Chunk upload complete failed" }, SECURITY_HEADERS);
       }
       return true;
     }
