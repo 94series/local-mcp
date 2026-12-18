@@ -8981,17 +8981,39 @@ export default function App() {
                             </Button>
                           </div>
                         )}
-                      {state.updateInfo?.hasUpdate &&
-                        (localizedUpdateHighlights.length > 0 || localizedNotes.length > 0) && (
-                          <div className="py-3">
+                      {(state.updateInfo?.hasUpdate || !(state.updateInfo?.justUpdated || state.justUpdated)) &&
+                        (localizedNotes.length > 0 || localizedUpdateHighlights.length > 0) && (
+                          <div className="py-3" data-update-release-notes>
                             <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                              <div className="mb-1 font-mono text-[13px] text-foreground/85">
-                                v{state.updateInfo.latestVersion}
-                                {localizedUpdateSummary ? ` · ${localizedUpdateSummary}` : ""}
+                              <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[13px] text-foreground/85">
+                                <span className="min-w-0 truncate">
+                                  v
+                                  {state.updateInfo?.hasUpdate
+                                    ? state.updateInfo.latestVersion
+                                    : state.updateInfo?.currentVersion || state.version}
+                                  {localizedUpdateSummary ? ` · ${localizedUpdateSummary}` : ""}
+                                </span>
+                                {(state.updateInfo?.releasePage || state.updateInfo?.releaseUrl) && (
+                                  <button
+                                    type="button"
+                                    aria-label="Release Notes"
+                                    title={state.updateInfo?.releasePage || state.updateInfo?.releaseUrl}
+                                    className="inline-flex shrink-0 cursor-pointer items-center text-[13px] text-muted-foreground transition-colors hover:text-foreground"
+                                    onClick={() => {
+                                      const targetUrl =
+                                        state.updateInfo?.releasePage || state.updateInfo?.releaseUrl || "";
+                                      if (targetUrl) {
+                                        void api.invoke("openExternalUrl", { url: targetUrl }).catch(() => {});
+                                      }
+                                    }}
+                                  >
+                                    <ArrowUpRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                                  </button>
+                                )}
                               </div>
-                              {(localizedUpdateHighlights.length > 0
-                                ? localizedUpdateHighlights
-                                : localizedNotes.slice(0, 3)
+                              {(localizedNotes.length > 0
+                                ? localizedNotes.slice(0, 6)
+                                : localizedUpdateHighlights
                               ).map((line, i) => (
                                 <div key={i}>- {line}</div>
                               ))}

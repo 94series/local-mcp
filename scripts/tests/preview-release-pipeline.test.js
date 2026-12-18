@@ -318,3 +318,99 @@ test("sync-version.js and release workflows emit dynamic LOCALMCP_UPDATE_MIRRORS
   assert.match(previewWf, /LOCALMCP_UPDATE_MIRRORS:\s*\$\{\{\s*vars\.LOCALMCP_UPDATE_MIRRORS\s*\}\}/);
   assert.match(releaseWf, /LOCALMCP_UPDATE_MIRRORS:\s*\$\{\{\s*vars\.LOCALMCP_UPDATE_MIRRORS\s*\}\}/);
 });
+
+test("preview notes align with mainline: pure language <details>, separate Build Metadata, cycle rollup, and Android notes manifest", async () => {
+  const { buildPreviewChangelogNotes, buildPreviewReleaseNotesMarkdown } = await import("../format-release-notes.mjs");
+  const { buildAndroidVersionManifest } = await import("../../src/core/android-update-proxy.js");
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const { extractReleaseDigest } = require("../../src/core/update-state.cjs");
+
+  const rollup = buildPreviewChangelogNotes({
+    commits: [{ sha: "a2c1538", subject: "fix(desktop): TUN 多信号隧道自愈与保活" }],
+    cycleCommits: [
+      { sha: "a2c1538", subject: "fix(desktop): TUN 多信号隧道自愈与保活" },
+      { sha: "d57b816", subject: "feat(ui): 手机端底部栏顺位与设备线性图标升级" },
+      { sha: "1c0230f", subject: "feat(desktop): 新增连接后自动复制地址开关" },
+      { sha: "9999999", subject: "Merge branch 'feat/tmp' into main" },
+    ],
+    stableTag: "v0.2.11",
+    previewVersion: "0.3.0-beta.38",
+    shortSha: "6d0f216",
+    prevTag: "v0.3.0-beta.37",
+  });
+  assert.equal(rollup.notesI18n.zh.length, 3);
+  assert.match(rollup.summary, /较 v0\.3\.0-beta\.37 新增 1 项，相对 v0\.2\.11 共 3 项核心更新/);
+  assert.match(rollup.summaryI18n.en, /1 new since v0\.3\.0-beta\.37; 3 key updates since v0\.2\.11/);
+
+  const md = buildPreviewReleaseNotesMarkdown({
+    variant: "rolling",
+    tagName: "preview",
+    versionMeta: {
+      version: "0.3.0-beta.38",
+      stage: "beta",
+      archiveTag: "v0.3.0-beta.38",
+      targets: ["android", "win", "mac", "npm"],
+      sourceVersion: "0.2.11",
+      shortSha: "6d0f216",
+      commitSha: "6d0f216fcce4d692c6d78d21b9bd59ca74510709",
+      buildTime: "2026-12-18 05:40:00 UTC",
+      summary: rollup.summary,
+      summaryI18n: rollup.summaryI18n,
+      notes: rollup.notes,
+      notesI18n: rollup.notesI18n,
+    },
+    androidVersionCode: "601038",
+    runNumber: "140",
+    runUrl: "https://github.com/ssesweb/local-mcp/actions/runs/50233925888",
+  });
+
+  const zhBlock = md.match(/<summary><b>简体中文 — 预览版说明与更新内容<\/b><\/summary>([\s\S]*?)<\/details>/)?.[1] || "";
+  assert.doesNotMatch(zhBlock, /构建信息|Android versionCode|Commit SHA/i);
+  assert.ok(zhBlock.includes("TUN 多信号隧道自愈与保活"));
+  assert.ok(zhBlock.includes("手机端底部栏顺位与设备线性图标升级"));
+  assert.ok(md.includes("<summary><b>Build Metadata</b></summary>"));
+  assert.ok(md.includes("**Android versionCode**: `601038`"));
+
+  // Legacy preview markdown with #### 构建信息 inside <details> must not pollute highlights
+  const legacyBody = [
+    "<details>",
+    "<summary><b>简体中文 — 预览版说明与更新内容</b></summary>",
+    "#### 构建信息",
+    "- **预览版本**：`0.3.0-beta.24`",
+    "- **Android versionCode**：`30057`",
+    "#### 更新内容",
+    "- **修复(updater)**：修复校验卡死问题",
+    "</details>",
+  ].join("\n");
+  const digest = extractReleaseDigest({ rawBody: legacyBody, uiLanguage: "zh" });
+  assert.deepEqual(digest.highlights, ["修复(updater)：修复校验卡死问题"]);
+
+  const androidManifest = buildAndroidVersionManifest({
+    channel: "preview",
+    versionCode: 601038,
+    versionName: "0.3.0-beta.38",
+    apkName: "LocalMCP-android-preview.apk",
+    downloadUrl: "https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk",
+    sha256: "a".repeat(64),
+    sizeBytes: 847182,
+    publishedAt: "2026-12-18T05:43:01.383Z",
+    releasePage: "https://github.com/ssesweb/local-mcp/releases/tag/v0.3.0-beta.38",
+    summary: rollup.summary,
+    summaryI18n: rollup.summaryI18n,
+    highlights: rollup.highlights,
+    notes: rollup.notes,
+    notesI18n: rollup.notesI18n,
+  });
+  assert.equal(androidManifest.summary, rollup.summary);
+  assert.equal(androidManifest.notesI18n.zh.length, 3);
+  assert.equal(androidManifest.releasePage, "https://github.com/ssesweb/local-mcp/releases/tag/v0.3.0-beta.38");
+
+  const appUpdaterKt = readFileSync(
+    path.join(REPO_ROOT, "android", "app", "src", "main", "java", "net", "localmcp", "mobile", "AppUpdater.kt"),
+    "utf8"
+  );
+  assert.match(appUpdaterKt, /put\(\s*"notesI18n"/);
+  assert.match(appUpdaterKt, /put\(\s*"summaryI18n"/);
+  assert.match(appUpdaterKt, /put\(\s*"releasePage"/);
+});

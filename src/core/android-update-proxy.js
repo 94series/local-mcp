@@ -240,6 +240,51 @@ export function validateAndroidVersionManifest(raw, { expectedChannel = "" } = {
   const mirrors = Array.isArray(raw.mirrors)
     ? updateDownload.normalizeUpdateMirrorUrls(raw.mirrors, { allowLoopback: false })
     : [];
+  const cleanNoteLine = (val, maxLen = 300) => {
+    const s = String(val ?? "").replace(/[\r\n\t\x00-\x1f]+/g, " ").trim();
+    return s ? s.slice(0, maxLen) : "";
+  };
+  const cleanNoteArray = (arr, maxItems = 12, maxLen = 300) => {
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    for (const item of arr) {
+      const cleaned = cleanNoteLine(item, maxLen);
+      if (cleaned) out.push(cleaned);
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+  const cleanSummaryI18n = (obj) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (!/^[a-z]{2}(?:-[A-Za-z]{2,4})?$/.test(k)) continue;
+      const cleaned = cleanNoteLine(v, 240);
+      if (cleaned) out[k] = cleaned;
+      if (Object.keys(out).length >= 12) break;
+    }
+    return out;
+  };
+  const cleanNotesI18n = (obj) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (!/^[a-z]{2}(?:-[A-Za-z]{2,4})?$/.test(k)) continue;
+      const cleaned = cleanNoteArray(v, 12, 300);
+      if (cleaned.length > 0) out[k] = cleaned;
+      if (Object.keys(out).length >= 12) break;
+    }
+    return out;
+  };
+  const rawReleasePage = String(raw.releasePage || "").trim();
+  const releasePage = /^https:\/\/(?:github\.com\/ssesweb\/local-mcp\/|localmcp\.net\/)/i.test(rawReleasePage)
+    ? rawReleasePage.slice(0, 260)
+    : "";
+  const summary = cleanNoteLine(raw.summary, 240);
+  const summaryI18n = cleanSummaryI18n(raw.summaryI18n);
+  const highlights = cleanNoteArray(raw.highlights, 10, 300);
+  const notes = cleanNoteArray(raw.notes, 12, 300);
+  const notesI18n = cleanNotesI18n(raw.notesI18n);
   return {
     channel,
     versionCode,
@@ -250,6 +295,12 @@ export function validateAndroidVersionManifest(raw, { expectedChannel = "" } = {
     sizeBytes,
     publishedAt,
     ...(mirrors.length > 0 ? { mirrors } : {}),
+    ...(releasePage ? { releasePage } : {}),
+    ...(summary ? { summary } : {}),
+    ...(Object.keys(summaryI18n).length > 0 ? { summaryI18n } : {}),
+    ...(highlights.length > 0 ? { highlights } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
+    ...(Object.keys(notesI18n).length > 0 ? { notesI18n } : {}),
   };
 }
 
