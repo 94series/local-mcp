@@ -710,6 +710,9 @@ const DEFAULT_DETAIL_LIMIT = 15;
 const MAX_MD_CACHE = 800;
 const MODEL_PREFS_KEY = "lmcp_ui_model_prefs";
 const EFFORT_PREFS_KEY = "lmcp_ui_effort_prefs";
+const SESSION_MODEL_PREFS_KEY = "lmcp_ui_session_model_prefs";
+const SESSION_EFFORT_PREFS_KEY = "lmcp_ui_session_effort_prefs";
+const MAX_SESSION_MODEL_PREFS = 200;
 const HIDDEN_SESSIONS_KEY = "lmcp_ui_hidden_sessions";
 
 function readJsonStorage(key, fallback) {
@@ -991,6 +994,8 @@ const state = {
   ringPopoverPinned: false,
   modelByEngine: readJsonStorage(MODEL_PREFS_KEY, {}),
   effortByEngine: readJsonStorage(EFFORT_PREFS_KEY, {}),
+  modelBySession: readJsonStorage(SESSION_MODEL_PREFS_KEY, {}),
+  effortBySession: readJsonStorage(SESSION_EFFORT_PREFS_KEY, {}),
   modelsAutoRefreshed: false,
   agPermPreset: "",
   agPermAvailable: false,
@@ -2090,6 +2095,52 @@ function setSavedEffortPref(engine, effort) {
   writeJsonStorage(EFFORT_PREFS_KEY, next);
 }
 
+function trimSessionPrefMap(mapObj, maxEntries = MAX_SESSION_MODEL_PREFS) {
+  const keys = Object.keys(mapObj || {});
+  if (keys.length <= maxEntries) return mapObj || {};
+  const trimmed = {};
+  for (const k of keys.slice(keys.length - maxEntries)) {
+    trimmed[k] = mapObj[k];
+  }
+  return trimmed;
+}
+
+function getSessionModelPref(sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return "";
+  return String(state.modelBySession?.[sid] || "").trim();
+}
+
+function setSessionModelPref(sessionId, model) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return;
+  const val = String(model || "").trim();
+  const next = { ...(state.modelBySession || {}) };
+  delete next[sid];
+  if (val) next[sid] = val;
+  const trimmed = trimSessionPrefMap(next);
+  state.modelBySession = trimmed;
+  writeJsonStorage(SESSION_MODEL_PREFS_KEY, trimmed);
+}
+
+function getSessionEffortPref(sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return "";
+  return String(state.effortBySession?.[sid] || "").trim();
+}
+
+function setSessionEffortPref(sessionId, effort) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return;
+  const val = String(effort || "").trim();
+  const next = { ...(state.effortBySession || {}) };
+  delete next[sid];
+  if (val) next[sid] = val;
+  const trimmed = trimSessionPrefMap(next);
+  state.effortBySession = trimmed;
+  writeJsonStorage(SESSION_EFFORT_PREFS_KEY, trimmed);
+}
+
 function resolveEngineCatalog(engine) {
   return state.modelsByEngine?.[engine] || null;
 }
@@ -2337,11 +2388,41 @@ function getPendingHandoffTarget(detail) {
   return target;
 }
 
+function isDraftDetailLike(detail) {
+  return Boolean(detail && (detail.isDraft || detail.id === "__draft_new__"));
+}
+
+function getComposerSavedModelPref(detail) {
+  const eng = detail?.engine || "";
+  if (!eng) return "";
+  if (isDraftDetailLike(detail)) {
+    return String(state.createModel || getSavedModelPref(eng) || "").trim();
+  }
+  const sid = String(detail?.id || "").trim();
+  if (sid && state.modelBySession && typeof state.modelBySession === "object") {
+    return String(state.modelBySession[sid] || "").trim();
+  }
+  return "";
+}
+
+function getComposerSavedEffortPref(detail) {
+  const eng = detail?.engine || "";
+  if (!eng) return "";
+  if (isDraftDetailLike(detail)) {
+    return String(state.createEffort || getSavedEffortPref(eng) || "").trim();
+  }
+  const sid = String(detail?.id || "").trim();
+  if (sid && state.effortBySession && typeof state.effortBySession === "object") {
+    return String(state.effortBySession[sid] || "").trim();
+  }
+  return "";
+}
+
 function resolveComposerModelState(detail) {
   const eng = detail?.engine || "";
   const cat = resolveEngineCatalog(eng);
   const models = resolveModelOptionsForEngine(eng);
-  const savedModel = getSavedModelPref(eng);
+  const savedModel = getComposerSavedModelPref(detail);
   const observedModel = String(detail?.usage?.model || "").trim();
   const catalogDefault = String(cat?.defaultModel || "").trim();
   const activeModelId = savedModel || observedModel || catalogDefault;
@@ -2350,7 +2431,7 @@ function resolveComposerModelState(detail) {
     : UI_COPY.session.modelDefault || "Default";
   const efforts = resolveEffortOptionsForEngine(eng, savedModel || activeModelId);
   const showEffort = Boolean(cat?.supportsEffort && efforts.length > 0);
-  const rawSavedEff = getSavedEffortPref(eng);
+  const rawSavedEff = getComposerSavedEffortPref(detail);
   const curEffort = rawSavedEff && efforts.includes(rawSavedEff) ? rawSavedEff : "";
   const activeNorm = normalizeModelIdForCatalog(eng, activeModelId).toLowerCase();
   const matchedModel = activeNorm
@@ -15047,7 +15128,7 @@ function renderComboListMarkup(kind) {
   if (kind === "create-model" || kind === "composer-model") {
     const isCreate = kind === "create-model";
     const engine = isCreate ? state.createEngine : state.activeDetail?.engine || "";
-    const curVal = isCreate ? state.createModel : getSavedModelPref(engine);
+    const curVal = isCreate ? state.createModel : getComposerSavedModelPref(state.activeDetail);
     const cat = resolveEngineCatalog(engine);
     const models = resolveModelOptionsForEngine(engine);
     const defaultRaw = isCreate
@@ -27291,18 +27372,31 @@ document.addEventListener("click", async (e) => {
 
   if (action === "pick-composer-model" && state.activeDetail) {
     const eng = state.activeDetail.engine;
+    const sid = state.activeDetail.id;
+    const isDraft = isDraftSessionDetail(state.activeDetail);
     const nextModel = actionEl.dataset.model || "";
-    state.pendingHandoffTargetBySession.delete(state.activeDetail.id);
-    setSavedModelPref(eng, nextModel);
-    if (eng === "antigravity") setSavedEffortPref(eng, "");
-    const efforts = resolveEffortOptionsForEngine(eng, nextModel);
-    const curEff = getSavedEffortPref(eng);
-    if (curEff && !efforts.includes(curEff)) {
-      setSavedEffortPref(eng, "");
-    }
-    if (isDraftSessionDetail(state.activeDetail)) {
+    state.pendingHandoffTargetBySession.delete(sid);
+    if (isDraft) {
+      setSavedModelPref(eng, nextModel);
+      if (eng === "antigravity") setSavedEffortPref(eng, "");
+      const efforts = resolveEffortOptionsForEngine(eng, nextModel || resolveEngineCatalog(eng)?.defaultModel || "");
+      const curEff = getSavedEffortPref(eng);
+      if (curEff && !efforts.includes(curEff)) {
+        setSavedEffortPref(eng, "");
+      }
       state.createModel = nextModel;
       state.createEffort = getSavedEffortPref(eng);
+    } else {
+      setSessionModelPref(sid, nextModel);
+      if (eng === "antigravity") setSessionEffortPref(sid, "");
+      const efforts = resolveEffortOptionsForEngine(
+        eng,
+        nextModel || state.activeDetail?.usage?.model || resolveEngineCatalog(eng)?.defaultModel || ""
+      );
+      const curEff = getSessionEffortPref(sid);
+      if (curEff && !efforts.includes(curEff)) {
+        setSessionEffortPref(sid, "");
+      }
     }
     state.openCombo = "";
     state.comboQuery = "";
@@ -27409,6 +27503,8 @@ document.addEventListener("click", async (e) => {
 
   if (action === "pick-composer-effort" && state.activeDetail) {
     const eng = state.activeDetail.engine;
+    const sid = state.activeDetail.id;
+    const isDraft = isDraftSessionDetail(state.activeDetail);
     const nextEff = actionEl.dataset.effort || "";
     if (eng === "antigravity" && nextEff) {
       const ms = resolveComposerModelState(state.activeDetail);
@@ -27416,13 +27512,26 @@ document.addEventListener("click", async (e) => {
       const baseId = normId.replace(/-(max|xhigh|high|medium|low|none)$/i, "");
       const sibling = ms.models.find((m) => normalizeModelIdForCatalog(eng, m?.id) === `${baseId}-${nextEff}`);
       if (sibling) {
-        setSavedModelPref(eng, sibling.id);
-        setSavedEffortPref(eng, "");
-      } else {
+        if (isDraft) {
+          state.createModel = sibling.id;
+          state.createEffort = "";
+          setSavedModelPref(eng, sibling.id);
+          setSavedEffortPref(eng, "");
+        } else {
+          setSessionModelPref(sid, sibling.id);
+          setSessionEffortPref(sid, "");
+        }
+      } else if (isDraft) {
+        state.createEffort = nextEff;
         setSavedEffortPref(eng, nextEff);
+      } else {
+        setSessionEffortPref(sid, nextEff);
       }
-    } else {
+    } else if (isDraft) {
+      state.createEffort = nextEff;
       setSavedEffortPref(eng, nextEff);
+    } else {
+      setSessionEffortPref(sid, nextEff);
     }
     const pop = document.querySelector('[data-combo-popover="composer-model"]');
     if (pop) {
@@ -30012,6 +30121,7 @@ async function submitDraftNewSession(
     status: "running",
     canReply: true,
     canStop: false,
+    ...(chosenModel ? { usage: { model: chosenModel } } : {}),
     updatedAt: new Date().toISOString(),
     timeline: [
       {
@@ -30098,6 +30208,8 @@ async function submitDraftNewSession(
     clearSessionComposerExtras(DRAFT_SESSION_ID);
     if (res.data?.sessionKey) {
       const nextKey = res.data.sessionKey;
+      if (chosenModel) setSessionModelPref(nextKey, chosenModel);
+      if (resolvedEffort) setSessionEffortPref(nextKey, resolvedEffort);
       const stillOnTemp = state.selectedId === tempId;
       state.sessions = state.sessions.map((s) => (s.id === tempId ? { ...s, id: nextKey } : s));
       if (stillOnTemp) {
@@ -30170,9 +30282,9 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   }
   if (!prompt && presets.length === 0 && atts.length === 0 && snips.length === 0) return false;
   const eng = detail.engine || "";
-  const model = overrideExtras?.model !== undefined ? overrideExtras.model : getSavedModelPref(eng);
+  const model = overrideExtras?.model !== undefined ? overrideExtras.model : getComposerSavedModelPref(detail);
   const effOpts = resolveEffortOptionsForEngine(eng, model || detail?.usage?.model || resolveEngineCatalog(eng)?.defaultModel || "");
-  const rawEffort = overrideExtras?.effort !== undefined ? overrideExtras.effort : getSavedEffortPref(eng);
+  const rawEffort = overrideExtras?.effort !== undefined ? overrideExtras.effort : getComposerSavedEffortPref(detail);
   const effort = rawEffort && effOpts.includes(rawEffort) ? rawEffort : "";
   if (isDraftSessionId(sid)) {
     return submitDraftNewSession(prompt, { atts, snips, skills, capabilities, presets, model, effort });
@@ -30526,6 +30638,16 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     state.pendingClientMsgBySession.delete(sid);
     // Server acknowledged receipt: clear clientMsgId so any subsequent post-ACK task-failure retry runs as a new attempt.
     delete rawSendPayload.clientMsgId;
+    const lastUsedModel = String(model || detail?.usage?.model || "").trim();
+    if (eng) {
+      if (lastUsedModel) {
+        setSavedModelPref(eng, lastUsedModel);
+        const nextEffOpts = resolveEffortOptionsForEngine(eng, lastUsedModel);
+        setSavedEffortPref(eng, effort && nextEffOpts.includes(effort) ? effort : "");
+      } else if (effort) {
+        setSavedEffortPref(eng, effort);
+      }
+    }
     if (includeComposerExtras && prevAtts) {
       for (const a of prevAtts) {
         if (a?.localPreviewUrl && !a?.cacheOwnedPreviewUrl) {
@@ -30536,6 +30658,8 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     const ack = res.data || {};
     const nextSid = String(ack.nextSessionKey || (ack.sessionKey && ack.sessionKey !== sid ? ack.sessionKey : "") || "").trim();
     if (nextSid && nextSid !== sid) {
+      if (model) setSessionModelPref(nextSid, model);
+      if (effort) setSessionEffortPref(nextSid, effort);
       state.rawSegmentViewBySession.delete(sid);
       if (createdOptId) {
         const transferred = removeOptimisticMessage(sid, createdOptId);
@@ -31411,6 +31535,7 @@ document.addEventListener("submit", async (e) => {
       status: "running",
       canReply: true,
       canStop: false,
+      ...(chosenModel ? { usage: { model: chosenModel } } : {}),
       updatedAt: new Date().toISOString(),
       timeline: [
         {
@@ -31455,6 +31580,8 @@ document.addEventListener("submit", async (e) => {
     if (res.ok) {
       if (res.data?.sessionKey) {
         const nextKey = res.data.sessionKey;
+        if (chosenModel) setSessionModelPref(nextKey, chosenModel);
+        if (effort) setSessionEffortPref(nextKey, effort);
         const stillOnTemp = state.selectedId === tempId;
         state.sessions = state.sessions.map((s) => (s.id === tempId ? { ...s, id: nextKey } : s));
         if (stillOnTemp) {

@@ -1105,6 +1105,8 @@ test("Antigravity per-family effort filtering excludes unsupported none/max acro
   const state = {
     modelByEngine: {},
     effortByEngine: {},
+    modelBySession: {},
+    effortBySession: {},
     modelsByEngine: { antigravity: agFull },
   };
   const code = `
@@ -1148,16 +1150,20 @@ test("Antigravity per-family effort filtering excludes unsupported none/max acro
   assert.deepEqual(tieredBtns, ["", "low", "medium", "high", "xhigh"]);
 
   // Carbon model -> 3 efforts + Default = 4 buttons
-  state.modelByEngine.antigravity = "gemini-4-carbon-high";
+  state.modelBySession["antigravity:1"] = "gemini-4-carbon-high";
   const carbonBtns = [
     ...h.renderComposerEffortSegmentedMarkup({ id: "antigravity:1", engine: "antigravity" }).matchAll(/data-effort="([^"]*)"/g),
   ].map((m) => m[1]);
   assert.deepEqual(carbonBtns, ["", "low", "medium", "high"]);
 
   // Orchestrator -> 0 efforts, section omitted
-  state.modelByEngine.antigravity = "gemini-pro-orchestrator-neon";
+  state.modelBySession["antigravity:1"] = "gemini-pro-orchestrator-neon";
   assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "gemini-pro-orchestrator-neon"), []);
   assert.equal(h.renderComposerEffortSegmentedMarkup({ id: "antigravity:1", engine: "antigravity" }), "");
+
+  // Per-session isolation: overriding antigravity:1 must NOT leak to antigravity:2
+  assert.equal(h.resolveComposerModelState(tieredDetail).activeModelId, "gemini-4-hydrogen-tiered-xhigh");
+  assert.equal(h.resolveComposerModelState(tieredDetail).savedModel, "");
 
   // Placeholder ID fallback even if models list has no efforts metadata
   state.modelsByEngine.antigravity = { ...agFull, models: [{ id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" }] };
@@ -2706,4 +2712,137 @@ test("codex quota formatting: prolite planType, ceiled creditsBalance, currency 
   assert.equal(model.creditsBalance, "46,534");
   assert.equal(model.centerPrimary, "40%");
   assert.equal(model.centerSecondary, "7天");
+});
+
+test("Composer model and effort overrides are isolated per session without leaking across sessions", () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+
+  // Source-level contract: non-draft composer picks and sends use per-session prefs, not global engine prefs
+  const pickModelBlock = appSrc.match(/if \(action === "pick-composer-model" && state\.activeDetail\) \{[\s\S]*?return;\s*\}/);
+  assert.ok(pickModelBlock, "Expected pick-composer-model handler in app.js");
+  assert.match(pickModelBlock[0], /setSessionModelPref\(sid, nextModel\)/);
+  assert.match(pickModelBlock[0], /setSessionEffortPref\(sid,/);
+
+  const pickEffortBlock = appSrc.match(/if \(action === "pick-composer-effort" && state\.activeDetail\) \{[\s\S]*?return;\s*\}/);
+  assert.ok(pickEffortBlock, "Expected pick-composer-effort handler in app.js");
+  assert.match(pickEffortBlock[0], /setSessionEffortPref\(sid,/);
+
+  const sendBlock = appSrc.match(/async function sendSessionPrompt\([\s\S]*?if \(isDraftSessionId\(sid\)\)/);
+  assert.ok(sendBlock, "Expected sendSessionPrompt in app.js");
+  assert.match(sendBlock[0], /getComposerSavedModelPref\(detail\)/);
+  assert.match(sendBlock[0], /getComposerSavedEffortPref\(detail\)/);
+
+  const sendAckBlock = appSrc.match(/const lastUsedModel = String\(model \|\| detail\?\.usage\?\.model \|\| ""\)\.trim\(\);[\s\S]*?setSavedEffortPref\(eng,/);
+  assert.ok(sendAckBlock, "Expected sendSessionPrompt ACK to record last-used engine model for future new sessions");
+  assert.match(sendAckBlock[0], /setSavedModelPref\(eng, lastUsedModel\)/);
+
+  const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
+  const comboMatch = appSrc.match(/function renderComboListMarkup\(kind\) \{[\s\S]*?if \(kind === "create-effort"\)/);
+  assert.ok(modelMatch && comboMatch, "Expected model catalog and combo list helpers in app.js");
+
+  const zhCopy = getUiCopy("zh");
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const sessA = { id: "codex:sess-a", engine: "codex", usage: { model: "gpt-5.3-codex" } };
+  const sessB = { id: "codex:sess-b", engine: "codex", usage: { model: "gpt-5.4" } };
+  const sessC = { id: "codex:sess-c", engine: "codex" };
+  const draftSess = { id: "__draft_new__", isDraft: true, engine: "codex" };
+
+  const state = {
+    comboQuery: "",
+    modelByEngine: { codex: "o3" },
+    effortByEngine: { codex: "xhigh" },
+    modelBySession: { "codex:sess-a": "gpt-5.4-mini" },
+    effortBySession: { "codex:sess-a": "high" },
+    modelsByEngine: {
+      codex: {
+        engine: "codex",
+        defaultModel: "gpt-5.3-codex",
+        defaultEffort: "medium",
+        supportsEffort: true,
+        efforts: ["low", "medium", "high", "xhigh"],
+        models: [
+          { id: "gpt-5.3-codex", label: "GPT-5.3 Codex" },
+          { id: "gpt-5.4", label: "GPT-5.4" },
+          { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
+          { id: "o3", label: "o3" },
+        ],
+      },
+    },
+    activeDetail: sessA,
+    createEngine: "codex",
+    createModel: "o3",
+    createEffort: "xhigh",
+  };
+
+  const combinedCode = `
+    ${modelMatch[0].replace(/function getEngineQuickCapabilities$/, "")}
+    ${comboMatch[0].replace(/if \(kind === "create-effort"\)$/, "return ''; }")}
+  `;
+  const loadUi = new Function(
+    "state",
+    "UI_COPY",
+    "ICONS",
+    "wbCopy",
+    "esc",
+    "getSavedModelPref",
+    "getSavedEffortPref",
+    "getEngineFilterItems",
+    "isAllEnginesSelected",
+    "isAllProjectsSelected",
+    "shortPath",
+    "getCreateProjectOptions",
+    `${combinedCode}; return { resolveComposerModelState, renderComboListMarkup };`
+  );
+  const ui = loadUi(
+    state,
+    zhCopy,
+    { check: "V" },
+    () => zhCopy.workbench || {},
+    esc,
+    (eng) => state.modelByEngine[eng] || "",
+    (eng) => state.effortByEngine[eng] || "",
+    () => [],
+    () => true,
+    () => true,
+    (p) => p,
+    () => []
+  );
+
+  // Session A uses its own per-session override
+  const msA = ui.resolveComposerModelState(sessA);
+  assert.equal(msA.savedModel, "gpt-5.4-mini");
+  assert.equal(msA.activeModelId, "gpt-5.4-mini");
+  assert.equal(msA.curEffort, "high");
+
+  // Switching to Session B must show Session B's own observed model (gpt-5.4), NOT Session A's override or global modelByEngine (o3)
+  state.activeDetail = sessB;
+  const msB = ui.resolveComposerModelState(sessB);
+  assert.equal(msB.savedModel, "");
+  assert.equal(msB.activeModelId, "gpt-5.4");
+  assert.equal(msB.curEffort, "");
+  assert.equal(msB.effectiveEffort, "medium");
+
+  // Combo list on Session B marks Default (gpt-5.4) active, not gpt-5.4-mini
+  const comboB = ui.renderComboListMarkup("composer-model");
+  assert.match(comboB, /data-model="gpt-5\.4"[^>]*data-default-model="true"/);
+  assert.doesNotMatch(comboB, /class="combo-item is-active"[^>]*data-model="gpt-5\.4-mini"/);
+
+  // Session C without observed model falls back to engine catalog default, NOT Session A or modelByEngine
+  const msC = ui.resolveComposerModelState(sessC);
+  assert.equal(msC.savedModel, "");
+  assert.equal(msC.activeModelId, "gpt-5.3-codex");
+  assert.equal(msC.curEffort, "");
+
+  // Draft new session still honors createModel / modelByEngine
+  const msDraft = ui.resolveComposerModelState(draftSess);
+  assert.equal(msDraft.savedModel, "o3");
+  assert.equal(msDraft.activeModelId, "o3");
+  assert.equal(msDraft.curEffort, "xhigh");
 });
