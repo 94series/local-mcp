@@ -1,12 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { createAgentHub } from "../../src/agents/hub.js";
+import { createAuditLogger } from "../../src/core/audit.js";
+import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
-import { getUiCopy } from "../../src/ui/copy.js";
+import { createUiRouter } from "../../src/ui/api.js";
+import { getUiCopy, UI_LOCALES } from "../../src/ui/copy.js";
 import { resolveWorkspaceOrSessionMediaPath } from "../../src/ui/media-preview.js";
 import { buildSessionCollaborationContext, hydrateTimelineCollabNodes, mergeCollabStepsInTurn } from "../../src/ui/collab-nodes.js";
 import { createSessionController } from "../../src/ui/sessions.js";
@@ -755,4 +761,357 @@ test("send_message(Recipient=<uuid>) produces navigable subagent card with infer
   assert.equal(sendCollabLive.collab.canNavigate, true);
   assert.equal(sendCollabLive.collab.peerId, childId);
   assert.equal(sendCollabLive.collab.peerTitle, "移动端群聊与布局重构");
+});
+
+function resolveSubagentPlaywrightPython() {
+  const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
+  for (const bin of candidates) {
+    const probeArgs = bin === "py" ? ["-3", "-c", "import playwright; print('ok')"] : ["-c", "import playwright; print('ok')"];
+    const probe = spawnSync(bin, probeArgs, {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 15000,
+    });
+    if (probe.status === 0 && String(probe.stdout || "").includes("ok")) {
+      return bin;
+    }
+  }
+  return "";
+}
+
+function runPythonCheck(bin, args, timeoutMs = 90000) {
+  return new Promise((resolve) => {
+    const finalArgs = bin === "py" ? ["-3", ...args] : args;
+    const child = spawn(bin, finalArgs, {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const out = [];
+    const err = [];
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      try { child.kill(); } catch {}
+    }, timeoutMs);
+    child.stdout?.on("data", (d) => out.push(d));
+    child.stderr?.on("data", (d) => err.push(d));
+    child.once("error", (e) => {
+      clearTimeout(timer);
+      resolve({ status: 1, stdout: "", stderr: String(e?.message || e) });
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({
+        status: killed ? 124 : Number(code ?? 1),
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      });
+    });
+  });
+}
+
+test("subagents right panel contract enforces vertical list drill-down and 9-locale back copy", () => {
+  const appSrc = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
+  const cssSrc = readFileSync(path.resolve("src/ui/public/styles.css"), "utf8");
+
+  assert.equal(appSrc.includes("subagent-switcher-list"), false, "horizontal subagent pill switcher must be removed");
+  assert.equal(cssSrc.includes(".subagent-switcher-list"), false, "horizontal subagent pill CSS must be removed");
+  assert.match(appSrc, /class="subagent-list-view"/);
+  assert.match(appSrc, /data-action="back-subagent-list"/);
+  assert.match(appSrc, /data-action="promote-subagent-main"/);
+  assert.match(cssSrc, /\.subagent-list-view\s*\{/);
+  assert.match(cssSrc, /\.subagent-list-row\s*\{/);
+
+  for (const [locale, data] of Object.entries(UI_LOCALES)) {
+    const label = data?.workbench?.subagentBackList;
+    assert.equal(typeof label, "string", `missing workbench.subagentBackList for locale ${locale}`);
+    assert.ok(label.trim().length > 0, `empty workbench.subagentBackList for locale ${locale}`);
+  }
+});
+
+test("subagents drawer opens as vertical list without auto-loading, drills into side chat, and opens as main session", async (t) => {
+  const pyBin = resolveSubagentPlaywrightPython();
+  if (!pyBin) {
+    t.skip("Python Playwright not available in this environment");
+    return;
+  }
+
+  const tmpRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "lmcp-subagent-e2e-")));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+
+  const parentUuid = "11111111-1111-4111-8111-111111111111";
+  const runningChildUuid = "22222222-2222-4222-8222-222222222222";
+  const doneChildUuid = "33333333-3333-4333-8333-333333333333";
+  const now = Date.now();
+
+  const makeAgTranscript = (sid, entries, ageMs = 0) => {
+    const dir = path.join(home, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs");
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "transcript.jsonl");
+    writeFileSync(file, entries.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+    if (ageMs > 0) {
+      const ts = (now - ageMs) / 1000;
+      utimesSync(file, ts, ts);
+    }
+    return file;
+  };
+
+  makeAgTranscript(
+    doneChildUuid,
+    [
+      {
+        step_index: 0,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-18T09:50:00Z sender=${parentUuid} priority=MESSAGE_PRIORITY_HIGH content=Audit schema constraints\n</SYSTEM_MESSAGE>`,
+        created_at: new Date(now - 120_000).toISOString(),
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Schema audit passed cleanly.",
+        created_at: new Date(now - 100_000).toISOString(),
+      },
+    ],
+    100_000
+  );
+
+  makeAgTranscript(runningChildUuid, [
+    {
+      step_index: 0,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-18T10:00:00Z sender=${parentUuid} priority=MESSAGE_PRIORITY_HIGH content=Verify live worker\n</SYSTEM_MESSAGE>`,
+      created_at: new Date(now - 5000).toISOString(),
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "RUNNING",
+      content: "Checking live worker progress now.",
+      tool_calls: [{ id: "tc_live_1", name: "run_command", args: { CommandLine: "echo ok" }, status: "RUNNING" }],
+      created_at: new Date(now - 2000).toISOString(),
+    },
+  ]);
+
+  makeAgTranscript(parentUuid, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      content: "Parent Coordinator Session",
+      created_at: new Date(now - 150_000).toISOString(),
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Spawned two subagents to verify everything.",
+      tool_calls: [
+        {
+          id: "tc_spawn_done",
+          name: "invoke_subagent",
+          args: { Role: "Schema Auditor", TypeName: "self", Prompt: "Audit schema constraints" },
+          status: "DONE",
+        },
+        {
+          id: "tc_spawn_live",
+          name: "invoke_subagent",
+          args: { Role: "Live Verifier", TypeName: "self", Prompt: "Verify live worker" },
+          status: "DONE",
+        },
+      ],
+      created_at: new Date(now - 140_000).toISOString(),
+    },
+    {
+      step_index: 2,
+      source: "TOOL",
+      type: "TOOL_RESPONSE",
+      tool_call_id: "tc_spawn_done",
+      name: "invoke_subagent",
+      content: JSON.stringify({ conversationId: doneChildUuid }),
+      created_at: new Date(now - 135_000).toISOString(),
+    },
+    {
+      step_index: 3,
+      source: "TOOL",
+      type: "TOOL_RESPONSE",
+      tool_call_id: "tc_spawn_live",
+      name: "invoke_subagent",
+      content: JSON.stringify({ conversationId: runningChildUuid }),
+      created_at: new Date(now - 130_000).toISOString(),
+    },
+  ]);
+
+  const secret = "subagent-e2e-secret-2026";
+  const config = createRuntimeConfig({
+    cwd: repo,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: repo,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      MCP_SERVER_NAME: "SubagentE2EHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({ engine: "antigravity", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true }),
+        },
+      ],
+    ]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const detailRequests = [];
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname === "/api/ui/sessions" && u.searchParams.has("detail")) {
+      detailRequests.push(u.searchParams.get("detail") || "");
+    }
+    void router.handle(req, res, u);
+  });
+  srv.on("upgrade", (req, socket, head) => {
+    router.handleUpgrade(req, socket, head);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const parentUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${parentUuid}`;
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+  assert.ok(cookiePair.includes("="));
+
+  const pyScript = `
+import sys
+from playwright.sync_api import sync_playwright
+
+origin, parent_url, cookie_pair, done_id, live_id = sys.argv[1:6]
+ck_name, ck_val = cookie_pair.split("=", 1)
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("NO_BROWSER")
+        sys.exit(0)
+
+    for label, vp, expect_overlay_close in [
+        ("desktop", {"width": 1440, "height": 900}, False),
+        ("tablet", {"width": 768, "height": 1024}, True),
+        ("phone", {"width": 375, "height": 812}, True),
+    ]:
+        ctx = browser.new_context(viewport=vp, locale="zh-CN")
+        ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin}])
+        page = ctx.new_page()
+        sub_fetches = []
+        page.on("request", lambda req: sub_fetches.append(req.url) if "/api/ui/sessions?detail=" in req.url and (done_id in req.url or live_id in req.url) else None)
+        page.goto(parent_url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_selector('[data-action="open-subagents-drawer"]', timeout=15000)
+
+        # 1. Open subagents panel -> vertical list ONLY, zero auto-loading
+        page.click('[data-action="open-subagents-drawer"]')
+        page.wait_for_selector('.subagent-list-view .subagent-list-row', timeout=10000)
+        page.wait_for_timeout(250)
+        assert page.locator('.subagent-switcher-list').count() == 0, f"{label}: horizontal switcher must not exist"
+        assert page.locator('.subagent-drawer-feed').count() == 0, f"{label}: must not auto-open chat feed on list entry"
+        assert len(sub_fetches) == 0, f"{label}: opening list must not auto-fetch subagent detail, got {sub_fetches}"
+        rows = page.locator('.subagent-list-row')
+        assert rows.count() == 2, f"{label}: expected 2 subagent rows, got {rows.count()}"
+        first_row_text = rows.nth(0).inner_text()
+        assert "Verify live worker" in first_row_text, f"{label}: running subagent should sort first, got {first_row_text!r}"
+        second_row_text = rows.nth(1).inner_text()
+        assert "Audit schema constraints" in second_row_text, f"{label}: done subagent should appear second, got {second_row_text!r}"
+
+        # Check zero horizontal overflow in list view
+        ov_list = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        assert ov_list <= 1, f"{label}: list view horizontal overflow {ov_list}px"
+
+        # 2. Click done subagent row -> drills into side chat
+        page.locator(f'.subagent-list-row-main[data-session-id="antigravity:{done_id}"]').click()
+        page.wait_for_selector('.subagent-drawer-feed', timeout=10000)
+        page.wait_for_function("() => (document.querySelector('.subagent-drawer-feed')?.innerText || '').includes('Schema audit passed cleanly.')", timeout=10000)
+        assert page.locator('.subagent-drawer-back').count() == 1, f"{label}: back button missing in side chat"
+        ov_chat = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        assert ov_chat <= 1, f"{label}: side chat horizontal overflow {ov_chat}px"
+
+        # 3. Click back button -> returns to vertical list
+        page.click('.subagent-drawer-back')
+        page.wait_for_selector('.subagent-list-view', timeout=10000)
+        assert page.locator('.subagent-drawer-feed').count() == 0, f"{label}: back should leave side chat"
+
+        # 4. Promote directly from vertical list row -> opens as main session + breadcrumb back to parent
+        page.locator(f'.subagent-list-open-main[data-session-id="antigravity:{done_id}"]').click()
+        page.wait_for_function("() => (document.querySelector('#timeline-region')?.innerText || '').includes('Schema audit passed cleanly.')", timeout=10000)
+        page.wait_for_selector('.detail-parent-link', timeout=10000)
+        if expect_overlay_close:
+            right_open = page.evaluate("() => document.querySelector('.app-shell')?.classList.contains('is-right-open') || false")
+            assert not right_open, f"{label}: overlay right drawer must auto-close after promoting to main"
+
+        # 5. Click breadcrumb -> returns to parent session
+        page.click('.detail-parent-link')
+        page.wait_for_function("() => (document.querySelector('#timeline-region')?.innerText || '').includes('Parent Coordinator Session')", timeout=10000)
+
+        # 6. Drill into live subagent side chat and promote from header button
+        page.click('[data-action="open-subagents-drawer"]')
+        page.wait_for_selector('.subagent-list-view', timeout=10000)
+        page.locator(f'.subagent-list-row-main[data-session-id="antigravity:{live_id}"]').click()
+        page.wait_for_function("() => (document.querySelector('.subagent-drawer-feed')?.innerText || '').includes('Checking live worker progress now.')", timeout=10000)
+        page.locator('.subagent-drawer-meta [data-action="promote-subagent-main"]').click()
+        page.wait_for_function("() => (document.querySelector('#timeline-region')?.innerText || '').includes('Checking live worker progress now.')", timeout=10000)
+        page.wait_for_selector('.detail-parent-link', timeout=10000)
+        ctx.close()
+    browser.close()
+print("ALL_SUBAGENT_E2E_OK")
+`;
+
+  const pyFile = path.join(tmpRoot, "verify_subagents.py");
+  writeFileSync(pyFile, pyScript, "utf8");
+  const runRes = await runPythonCheck(pyBin, [pyFile, origin, parentUrl, cookiePair, doneChildUuid, runningChildUuid], 90000);
+  if (runRes.stdout.includes("NO_BROWSER")) {
+    t.skip("Chromium/Edge browser unavailable for Playwright");
+    return;
+  }
+  assert.equal(
+    runRes.status,
+    0,
+    `Subagents Playwright E2E failed (code=${runRes.status}):\nSTDOUT:\n${runRes.stdout}\nSTDERR:\n${runRes.stderr}`
+  );
+  assert.match(runRes.stdout, /ALL_SUBAGENT_E2E_OK/);
 });

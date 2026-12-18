@@ -16037,7 +16037,7 @@ html.dark [data-member-tone="5"] {
   font-variant-numeric: tabular-nums;
 }
 
-/* Right-pane subagents inspector drawer */
+/* Right-pane subagents vertical list & drill-down side chat */
 .subagent-drawer-wrap {
   flex: 1;
   min-height: 0;
@@ -16045,52 +16045,121 @@ html.dark [data-member-tone="5"] {
   flex-direction: column;
 }
 
-.subagent-switcher-list {
+.subagent-list-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px calc(12px + var(--safe-area-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overscroll-behavior: contain;
+}
+
+.subagent-list-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  scrollbar-width: none;
-  flex-shrink: 0;
-}
-
-.subagent-switcher-list::-webkit-scrollbar {
-  display: none;
-}
-
-.subagent-switcher-item {
-  min-height: 32px;
-  max-width: 210px;
-  padding: 4px 9px;
+  gap: 4px;
   border: 1px solid var(--border);
   border-radius: 2px;
   background: var(--elevated);
-  color: var(--muted);
-  font-size: 13px;
-  display: inline-flex;
+  min-width: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.subagent-list-row:hover {
+  border-color: var(--border-strong);
+  background: var(--card);
+}
+
+.subagent-list-row.is-running {
+  border-left: 2px solid var(--gold);
+}
+
+.subagent-list-row-main {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 6px 9px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.subagent-list-row-top {
+  display: flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
-  flex-shrink: 0;
+  min-width: 0;
 }
 
-.subagent-switcher-item:hover {
+.subagent-list-row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
   color: var(--fg);
-  border-color: var(--border-strong);
-}
-
-.subagent-switcher-item.is-active {
-  background: var(--gold-soft);
-  border-color: var(--gold);
-  color: var(--fg);
-}
-
-.subagent-switcher-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.subagent-list-row-time {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-list-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.subagent-list-row-engine,
+.subagent-list-row-status,
+.subagent-list-row-sep {
+  flex-shrink: 0;
+}
+
+.subagent-list-row-sub {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-list-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  flex-shrink: 0;
+}
+
+.subagent-list-open-main {
+  color: var(--muted);
+}
+
+.subagent-list-open-main:hover {
+  color: var(--fg);
+}
+
+.subagent-list-row-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  pointer-events: none;
 }
 
 .subagent-drawer-meta {
@@ -16109,7 +16178,37 @@ html.dark [data-member-tone="5"] {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex: 1;
+}
+
+.subagent-drawer-back {
+  flex-shrink: 0;
+}
+
+.subagent-drawer-heading {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.subagent-drawer-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-drawer-submeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
 }
 
 .subagent-drawer-meta-actions {
@@ -16220,6 +16319,7 @@ html.dark [data-member-tone="5"] {
   #right-pane-region .wb-csv-wrap,
   #right-pane-region .wb-diff-section,
   #right-pane-region #shell-output-view,
+  #right-pane-region .subagent-list-view,
   #right-pane-region .subagent-drawer-feed,
   .composer-textarea,
   .wb-file-editor,

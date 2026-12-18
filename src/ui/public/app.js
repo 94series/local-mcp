@@ -9414,7 +9414,7 @@ function getRightPaneScrollEl(tab = state.rightTab) {
   const pane = document.getElementById("right-pane-region");
   if (!pane) return null;
   if (tab === "shell") return document.getElementById("shell-output-view");
-  if (tab === "subagents") return pane.querySelector(".subagent-drawer-feed");
+  if (tab === "subagents") return pane.querySelector(".subagent-drawer-feed, .subagent-list-view");
   if (tab === "diff") return pane.querySelector(".wb-scroll");
   return pane.querySelector(".wb-file-preview, .wb-md-preview, .wb-csv-wrap, .wb-svg-wrap, .wb-image-wrap, .wb-media-stage, .wb-scroll");
 }
@@ -11172,9 +11172,9 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
   } else if (state.rightTab === "subagents") {
     const subs = resolveActiveDetailSubagents(state.activeDetail);
     const chosenId =
-      subs.some((c) => c.id === state.subagentSelectedId)
+      state.subagentSelectedId && subs.some((c) => c.id === state.subagentSelectedId)
         ? state.subagentSelectedId
-        : subs[0]?.id || "";
+        : "";
     if (chosenId) {
       await loadSubagentDrawerDetail(chosenId, { silent: Boolean(state.subagentDetail?.id === chosenId) });
     } else {
@@ -17211,19 +17211,30 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
         </button>
       `
       : "";
-  const hierarchyBarHtml =
-    detail.isSubagent && detail.parentSessionId
-      ? `
+  const returnStackParentId =
+    Array.isArray(state.sessionReturnStack) && state.sessionReturnStack.length > 0
+      ? state.sessionReturnStack[state.sessionReturnStack.length - 1]
+      : "";
+  const hierarchyParentId =
+    (detail.isSubagent && detail.parentSessionId) ||
+    (returnStackParentId && returnStackParentId !== detail.id ? returnStackParentId : "");
+  const hierarchyParentTitle =
+    (detail.isSubagent && detail.parentTitle) ||
+    state.sessions.find((s) => s.id === hierarchyParentId)?.title ||
+    wb.subagentParentLabel ||
+    "Parent";
+  const hierarchyBarHtml = hierarchyParentId
+    ? `
         <div class="detail-hierarchy-bar">
-          <button type="button" class="detail-parent-link" data-action="jump-session" data-session-id="${esc(detail.parentSessionId)}" data-tip="${esc(wb.subagentBackParent || "Back to parent")}">
+          <button type="button" class="detail-parent-link" data-action="jump-session" data-session-id="${esc(hierarchyParentId)}" data-tip="${esc(wb.subagentBackParent || "Back to parent")}">
             ${ICONS.back}
-            <span>${esc(detail.parentTitle || wb.subagentParentLabel || "Parent")}</span>
+            <span>${esc(hierarchyParentTitle)}</span>
           </button>
           <span class="detail-hierarchy-sep" aria-hidden="true">/</span>
           <span class="detail-hierarchy-cur">${esc(detail.title || detail.sessionId || "")}</span>
         </div>
       `
-      : "";
+    : "";
 
   return `
     <div class="detail-header-left">
@@ -18720,9 +18731,26 @@ async function loadSubagentDrawerDetail(subId, { silent = false } = {}) {
   }
 }
 
+function returnToSubagentList() {
+  persistActiveRightTabScroll("subagents");
+  subagentReqSeq += 1;
+  if (subagentAbort) {
+    try { subagentAbort.abort(); } catch {}
+    subagentAbort = null;
+  }
+  state.subagentSelectedId = "";
+  state.subagentDetail = null;
+  state.subagentLoading = false;
+  state.subagentError = "";
+  state.subagentDraft = "";
+  state.subagentSending = false;
+  if (state.rightPanelOpen && state.rightTab === "subagents") {
+    patchRightPane();
+  }
+}
+
 async function openSubagentInDrawer(subId = "") {
-  const subs = resolveActiveDetailSubagents(state.activeDetail);
-  const chosenId = subId || (subs.some((c) => c.id === state.subagentSelectedId) ? state.subagentSelectedId : subs[0]?.id || "");
+  const cleanSubId = String(subId || "").trim();
   if (!state.rightPanelOpen) {
     state.rightPanelOpen = true;
     localStorage.setItem("lmcp_ui_right_open", "1");
@@ -18731,23 +18759,69 @@ async function openSubagentInDrawer(subId = "") {
   }
   state.rightTab = "subagents";
   localStorage.setItem("lmcp_ui_right_tab", "subagents");
-  patchRightPane();
-  if (chosenId) {
-    await loadSubagentDrawerDetail(chosenId, { silent: Boolean(state.subagentDetail?.id === chosenId) });
+  if (!cleanSubId) {
+    subagentReqSeq += 1;
+    if (subagentAbort) {
+      try { subagentAbort.abort(); } catch {}
+      subagentAbort = null;
+    }
+    state.subagentSelectedId = "";
+    state.subagentDetail = null;
+    state.subagentLoading = false;
+    state.subagentError = "";
+    state.subagentDraft = "";
+    state.subagentSending = false;
+    patchRightPane();
+    return;
   }
+  patchRightPane();
+  await loadSubagentDrawerDetail(cleanSubId, { silent: Boolean(state.subagentDetail?.id === cleanSubId) });
 }
 
-function resolveSubagentChipLabel(sub) {
-  if (!sub) return "";
-  const explicit = String(sub.role || sub.agentLabel || sub.peerAgentLabel || "").trim();
-  if (explicit && explicit.length <= 28) return explicit;
-  const rawTitle = String(sub.title || "").replace(/\s+/g, " ").trim();
-  if (rawTitle) {
-    const firstClause = rawTitle.split(/[。！？!?\n；;]/)[0].trim() || rawTitle;
-    return firstClause.length > 22 ? `${firstClause.slice(0, 21)}…` : firstClause;
+function isSubagentActiveStatus(status) {
+  const st = String(status || "").toLowerCase();
+  return st === "running" || st === "busy" || st === "streaming" || st === "waiting";
+}
+
+function sortSubagentsForList(subs) {
+  return subs
+    .map((sub, index) => ({ sub, index }))
+    .sort((a, b) => {
+      const aActive = isSubagentActiveStatus(a.sub.status) ? 1 : 0;
+      const bActive = isSubagentActiveStatus(b.sub.status) ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      const aTs = Date.parse(a.sub.updatedAt || "") || 0;
+      const bTs = Date.parse(b.sub.updatedAt || "") || 0;
+      if (aTs !== bTs) return bTs - aTs;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.sub);
+}
+
+function resolveSubagentDisplayMeta(sub) {
+  if (!sub) return { primaryTitle: "", subtitle: "", fullTip: "" };
+  const sessionHit = state.sessions.find((s) => s.id === sub.id) || null;
+  const cachedDetail = getDetailCache(sub.id)?.session || null;
+  const explicitRole = String(sub.role || sub.agentLabel || sub.peerAgentLabel || "").replace(/\s+/g, " ").trim();
+  const rawTitle = String(sub.title || cachedDetail?.title || sessionHit?.title || "").replace(/\s+/g, " ").trim();
+  const rawPreview = String(sub.preview || cachedDetail?.preview || sessionHit?.preview || "").replace(/\s+/g, " ").trim();
+  const sid = String(sub.sessionId || sub.id || "").trim();
+  const primaryTitle = explicitRole || rawTitle || sid;
+  let subtitle = "";
+  if (explicitRole && rawTitle && rawTitle !== explicitRole) {
+    subtitle = rawTitle;
+  } else if (rawPreview && rawPreview !== primaryTitle) {
+    subtitle = rawPreview;
   }
-  const sid = String(sub.sessionId || sub.id || "");
-  return sid.length > 12 ? sid.slice(0, 12) : sid;
+  const fullTip = subtitle ? `${primaryTitle} — ${subtitle}` : primaryTitle;
+  return {
+    primaryTitle,
+    subtitle,
+    fullTip,
+    updatedAt: sub.updatedAt || cachedDetail?.updatedAt || sessionHit?.updatedAt || "",
+    engine: sub.engine || cachedDetail?.engine || sessionHit?.engine || "",
+    status: sub.status || cachedDetail?.status || sessionHit?.status || "ready",
+  };
 }
 
 function renderRightSubagentsMarkup() {
@@ -18756,39 +18830,94 @@ function renderRightSubagentsMarkup() {
   if (subs.length === 0) {
     return `<div class="wb-empty">${esc(wb.subagentsEmpty || "No subagents in this session")}</div>`;
   }
-  const activeId = subs.some((c) => c.id === state.subagentSelectedId) ? state.subagentSelectedId : subs[0].id;
-  const switcherHtml = `
-    <div class="subagent-switcher-list" role="tablist">
-      ${subs
-        .map((sub) => {
-          const stClass = `status-${esc(sub.status || "ready")}`;
-          const activeClass = sub.id === activeId ? " is-active" : "";
-          const chipLabel = resolveSubagentChipLabel(sub);
-          const fullTip = sub.role && sub.title && sub.role !== sub.title ? `${sub.role} — ${sub.title}` : sub.title || chipLabel;
-          return `
-            <button type="button" class="subagent-switcher-item${activeClass}" data-action="select-subagent-drawer" data-session-id="${esc(sub.id)}" title="${esc(fullTip)}">
-              <span class="status-pill ${stClass}"><span class="status-dot"></span></span>
-              <span class="subagent-switcher-title">${esc(chipLabel)}</span>
+  const activeId =
+    state.subagentSelectedId && subs.some((c) => c.id === state.subagentSelectedId)
+      ? state.subagentSelectedId
+      : "";
+  const openMainLabel = wb.subagentOpenMain || "Open main";
+
+  if (!activeId) {
+    const orderedSubs = sortSubagentsForList(subs);
+    const rowsHtml = orderedSubs
+      .map((sub) => {
+        const meta = resolveSubagentDisplayMeta(sub);
+        const st = meta.status || "ready";
+        const stClass = `status-${esc(st)}`;
+        const isRunning = isSubagentActiveStatus(st);
+        const timeText = meta.updatedAt ? formatRelativeTime(meta.updatedAt) : "";
+        const engText = engineLabel(meta.engine || "");
+        return `
+          <div class="subagent-list-row${isRunning ? " is-running" : ""}" role="listitem">
+            <button
+              type="button"
+              class="subagent-list-row-main"
+              data-action="select-subagent-drawer"
+              data-session-id="${esc(sub.id)}"
+              title="${esc(meta.fullTip)}"
+            >
+              <div class="subagent-list-row-top">
+                <span class="status-pill ${stClass}"><span class="status-dot"></span></span>
+                <span class="subagent-list-row-title">${esc(meta.primaryTitle)}</span>
+                ${timeText ? `<span class="subagent-list-row-time">${esc(timeText)}</span>` : ""}
+              </div>
+              <div class="subagent-list-row-meta">
+                ${engText ? `<span class="subagent-list-row-engine">${esc(engText)}</span><span class="subagent-list-row-sep" aria-hidden="true">·</span>` : ""}
+                <span class="subagent-list-row-status">${esc(statusLabel(st))}</span>
+                ${meta.subtitle ? `<span class="subagent-list-row-sep" aria-hidden="true">·</span><span class="subagent-list-row-sub">${esc(meta.subtitle)}</span>` : ""}
+              </div>
             </button>
-          `;
-        })
-        .join("")}
-    </div>
-  `;
+            <div class="subagent-list-row-actions">
+              <button
+                type="button"
+                class="btn btn-icon btn-compact btn-ghost subagent-list-open-main"
+                data-action="promote-subagent-main"
+                data-session-id="${esc(sub.id)}"
+                data-tip="${esc(openMainLabel)}"
+                title="${esc(openMainLabel)}"
+                aria-label="${esc(openMainLabel)}"
+              >${ICONS.externalLink}</button>
+              <span class="subagent-list-row-chev" aria-hidden="true">${ICONS.chevronRight}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+    return `
+      <div class="subagent-drawer-wrap">
+        <div class="subagent-list-view" role="list">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
   const subDetail = state.subagentDetail?.id === activeId ? state.subagentDetail : null;
   const selectedMeta = subs.find((s) => s.id === activeId) || subs[0];
-  const st = subDetail?.status || selectedMeta?.status || "ready";
+  const displayMeta = resolveSubagentDisplayMeta(selectedMeta);
+  const st = subDetail?.status || displayMeta.status || "ready";
   const stClass = `status-${esc(st)}`;
   const isSettledStatus = st !== "running" && st !== "busy" && st !== "streaming";
+  const backListLabel = wb.subagentBackList || "Back to subagents";
   const metaBarHtml = `
     <div class="subagent-drawer-meta">
       <div class="subagent-drawer-meta-left">
-        <span>${esc(engineLabel(subDetail?.engine || selectedMeta?.engine || ""))}</span>
-        <span class="status-pill ${stClass}"><span class="status-dot"></span><span>${esc(statusLabel(st))}</span></span>
+        <button
+          type="button"
+          class="btn btn-icon btn-compact btn-ghost subagent-drawer-back"
+          data-action="back-subagent-list"
+          data-tip="${esc(backListLabel)}"
+          title="${esc(backListLabel)}"
+          aria-label="${esc(backListLabel)}"
+        >${ICONS.back}</button>
+        <div class="subagent-drawer-heading">
+          <div class="subagent-drawer-title" title="${esc(displayMeta.fullTip)}">${esc(displayMeta.primaryTitle)}</div>
+          <div class="subagent-drawer-submeta">
+            <span>${esc(engineLabel(subDetail?.engine || displayMeta.engine || ""))}</span>
+            <span class="status-pill ${stClass}"><span class="status-dot"></span><span>${esc(statusLabel(st))}</span></span>
+          </div>
+        </div>
       </div>
       <div class="subagent-drawer-meta-actions">
         <button type="button" class="btn btn-icon btn-compact btn-ghost" data-action="refresh-subagent-drawer" data-tip="${esc(wb.filesRefresh || "Refresh")}" aria-label="${esc(wb.filesRefresh || "Refresh")}">${ICONS.refresh}</button>
-        <button type="button" class="btn btn-compact" data-action="promote-subagent-main" data-session-id="${esc(activeId)}">${ICONS.externalLink}<span>${esc(wb.subagentOpenMain || "Open main")}</span></button>
+        <button type="button" class="btn btn-compact" data-action="promote-subagent-main" data-session-id="${esc(activeId)}">${ICONS.externalLink}<span>${esc(openMainLabel)}</span></button>
       </div>
     </div>
   `;
@@ -18846,7 +18975,6 @@ function renderRightSubagentsMarkup() {
     : "";
   return `
     <div class="subagent-drawer-wrap">
-      ${switcherHtml}
       ${metaBarHtml}
       <div class="subagent-drawer-feed">${feedHtml}</div>
       ${followupHtml}
@@ -19321,7 +19449,7 @@ function bindRightPanePostRender() {
       }
     });
   }
-  const hScrollBars = document.querySelectorAll("#right-pane-region .right-tabs, #right-pane-region .subagent-switcher-list");
+  const hScrollBars = document.querySelectorAll("#right-pane-region .right-tabs");
   for (const bar of hScrollBars) {
     if (bar.dataset.wheelBound === "1") continue;
     bar.dataset.wheelBound = "1";
@@ -25441,6 +25569,10 @@ document.addEventListener("click", async (e) => {
     if (state.rightTab !== tab) {
       persistActiveRightTabScroll();
     }
+    if (tab === "subagents" && state.rightTab === "subagents" && state.subagentSelectedId) {
+      returnToSubagentList();
+      return;
+    }
     if (tab === "files") {
       cancelPendingWorkspaceFileLoad();
       wkDisposeMedia(state.openFile);
@@ -27109,9 +27241,15 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "back-subagent-list") {
+    returnToSubagentList();
+    return;
+  }
+
   if (action === "select-subagent-drawer") {
     const targetId = actionEl.dataset.sessionId || "";
     if (targetId) {
+      persistActiveRightTabScroll("subagents");
       state.subagentDraft = "";
       await loadSubagentDrawerDetail(targetId);
     }
@@ -27127,7 +27265,22 @@ document.addEventListener("click", async (e) => {
 
   if (action === "promote-subagent-main") {
     const targetId = actionEl.dataset.sessionId || state.subagentSelectedId || "";
-    if (targetId) await selectSessionById(targetId);
+    if (targetId) {
+      const currentSid = state.activeDetail?.id || state.selectedId || "";
+      if (currentSid && currentSid !== targetId) {
+        if (!Array.isArray(state.sessionReturnStack)) state.sessionReturnStack = [];
+        if (state.sessionReturnStack[state.sessionReturnStack.length - 1] !== currentSid) {
+          state.sessionReturnStack.push(currentSid);
+        }
+        state._preservingReturnStack = true;
+      }
+      if (state.rightPanelOpen && isDrawerRightViewport()) {
+        state.rightPanelOpen = false;
+        localStorage.setItem("lmcp_ui_right_open", "0");
+        patchDrawerClassesOnly();
+      }
+      await selectSessionById(targetId);
+    }
     return;
   }
 
@@ -28527,6 +28680,8 @@ document.addEventListener("keydown", (e) => {
     } else if (state.tabletDrawerOpen) {
       state.tabletDrawerOpen = false;
       patchDrawerClassesOnly();
+    } else if (state.rightPanelOpen && state.rightTab === "subagents" && state.subagentSelectedId) {
+      returnToSubagentList();
     } else if (state.rightPanelOpen && isDrawerRightViewport()) {
       persistActiveRightWorkspaceState();
       state.rightPanelOpen = false;
