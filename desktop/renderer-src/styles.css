@@ -193,7 +193,7 @@
   --core-bg: #13120f;
   --core-active-bg: #0e0d0b;
   --core-active-fg: #f5f3ee;
-  --panel-shadow: 0 32px 72px -20px rgba(0, 0, 0, 0.90), 0 0 0 1px rgba(223, 176, 83, 0.07), inset 0 1px 0 var(--panel-inset);
+  --panel-shadow: 0 32px 72px -20px rgba(0, 0, 0, 0.90), 0 0 0 1px color-mix(in srgb, var(--hg-accent) 7%, transparent), inset 0 1px 0 var(--panel-inset);
 }
 
 @layer base {
@@ -646,9 +646,9 @@
   background: linear-gradient(
     134deg,
     rgba(255, 244, 214, 0.14) 0%,
-    rgba(223, 176, 83, 0.05) 26%,
+    color-mix(in srgb, var(--hg-accent) 5%, transparent) 26%,
     rgba(255, 244, 214, 0) 50%,
-    rgba(223, 176, 83, 0.04) 84%,
+    color-mix(in srgb, var(--hg-accent) 4%, transparent) 84%,
     rgba(255, 244, 214, 0.10) 100%
   );
 }
@@ -657,9 +657,9 @@
   background: linear-gradient(
     160deg,
     rgba(255, 244, 214, 0.48) 0%,
-    rgba(223, 176, 83, 0.18) 22%,
+    color-mix(in srgb, var(--hg-accent) 18%, transparent) 22%,
     rgba(255, 244, 214, 0.02) 48%,
-    rgba(223, 176, 83, 0.14) 80%,
+    color-mix(in srgb, var(--hg-accent) 14%, transparent) 80%,
     rgba(255, 244, 214, 0.34) 100%
   );
 }
@@ -840,15 +840,15 @@
   width: var(--hg-ripple-size);
   height: var(--hg-ripple-size);
   border-radius: 50%;
-  border: 1.5px solid rgba(196, 134, 24, 0.62);
-  box-shadow: 0 0 10px rgba(224, 172, 66, 0.22);
+  border: 1.5px solid color-mix(in srgb, var(--hg-accent) 62%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--hg-accent) 22%, transparent);
   opacity: 0;
   pointer-events: none;
 }
 
 .dark .hg-ripple-ring {
-  border-color: rgba(235, 192, 98, 0.48);
-  box-shadow: 0 0 12px rgba(223, 176, 83, 0.22);
+  border-color: color-mix(in srgb, var(--hg-accent) 48%, transparent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--hg-accent) 22%, transparent);
 }
 
 .hg-core-frame.is-connected .hg-ripple-ring {

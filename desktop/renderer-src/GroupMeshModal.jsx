@@ -151,7 +151,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
           <div className="flex items-center gap-2 font-mono text-[13px] font-semibold">
             <span>[ GROUP MESH ]</span>
             {pendingCount > 0 && (
-              <span className="rounded-[2px] bg-[#dfb053] px-1.5 py-0.5 text-[13px] font-bold text-[#16130d]">
+              <span className="rounded-[2px] bg-[var(--hg-accent)] px-1.5 py-0.5 text-[13px] font-bold text-[var(--hg-accent-ink)]">
                 {pendingCount}
               </span>
             )}
@@ -195,7 +195,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                 onClick={() => setTab(item.id)}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-[2px] border px-3 text-[13px] font-medium tabular-nums transition-colors ${
                   active
-                    ? "border-[#dfb053] bg-[#dfb053] text-[#16130d]"
+                    ? "border-[var(--hg-accent)] bg-[var(--hg-accent)] text-[var(--hg-accent-ink)]"
                     : "border-border bg-background text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -223,7 +223,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                     <div
                       key={q.id}
                       className={`flex flex-col gap-2 rounded-[3px] border p-3 ${
-                        isPending ? "border-border bg-background shadow-[inset_3px_0_0_#dfb053]" : "border-border bg-muted/30 opacity-80"
+                        isPending ? "border-border bg-background shadow-[inset_3px_0_0_var(--hg-accent)]" : "border-border bg-muted/30 opacity-80"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 text-[13px]">
@@ -249,7 +249,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                                     onClick={() => toggleOption(q, opt)}
                                     className={`h-8 rounded-[2px] border px-2.5 text-[13px] font-medium ${
                                       active
-                                        ? "border-[#dfb053] bg-[#dfb053] text-[#16130d]"
+                                        ? "border-[var(--hg-accent)] bg-[var(--hg-accent)] text-[var(--hg-accent-ink)]"
                                         : "border-border bg-card text-foreground hover:border-foreground/40"
                                     }`}
                                   >
@@ -268,7 +268,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                           <div className="flex items-center gap-2">
                             <Button
                               size="xs"
-                              className="h-8 rounded-[2px] bg-[#dfb053] text-[13px] font-semibold text-[#16130d] hover:bg-[#e7bc66]"
+                              className="h-8 rounded-[2px] bg-[var(--hg-accent)] text-[13px] font-semibold text-[var(--hg-accent-ink)] hover:brightness-105"
                               onClick={() => void handleSubmitAnswer(q)}
                             >
                               {rCopy.askSubmitBtn || "Submit & Wake"}
@@ -378,7 +378,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                   <Button
                     type="submit"
                     size="xs"
-                    className="h-8 rounded-[2px] bg-[#dfb053] text-[13px] font-semibold text-[#16130d] hover:bg-[#e7bc66]"
+                    className="h-8 rounded-[2px] bg-[var(--hg-accent)] text-[13px] font-semibold text-[var(--hg-accent-ink)] hover:brightness-105"
                   >
                     {rCopy.addTemplateBtn || "Save Template"}
                   </Button>
@@ -409,7 +409,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                 </label>
                 <Button
                   size="xs"
-                  className="h-8 shrink-0 rounded-[2px] bg-[#dfb053] text-[13px] font-semibold text-[#16130d] hover:bg-[#e7bc66]"
+                  className="h-8 shrink-0 rounded-[2px] bg-[var(--hg-accent)] text-[13px] font-semibold text-[var(--hg-accent-ink)] hover:brightness-105"
                   onClick={() => void handleSavePolicy(false)}
                 >
                   {rCopy.mePolicySaveBtn || "Save Policy"}

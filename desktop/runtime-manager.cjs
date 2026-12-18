@@ -155,6 +155,16 @@ function isExcludedStickyPort(port) {
   return port === 22083 || (port >= 20241 && port <= 20249);
 }
 
+function hasConfiguredFixedDomain(settings = {}) {
+  const cfHost = String(settings?.cfAuthHostname || "").trim();
+  const frpPublic = String(settings?.frpPublicUrl || "").trim();
+  const frpCustom = String(settings?.frpCustomDomain || "").trim();
+  const frpSub = String(settings?.frpSubdomain || "").trim();
+  const frpAddr = String(settings?.frpServerAddr || "").trim();
+  const tsFqdn = String(settings?.tailscaleLastFqdn || "").trim();
+  return Boolean(cfHost || frpPublic || frpCustom || (frpSub && frpAddr) || tsFqdn);
+}
+
 const VALID_DEFAULT_SHELLS = new Set(["auto", "pwsh", "powershell", "cmd", "gitbash"]);
 
 function normalizeDefaultShell(value) {
@@ -4226,6 +4236,8 @@ class RuntimeManager extends EventEmitter {
       tailscaleAuthKey: "",
       tailscaleLastFqdn: "",
       autoConnect: false,
+      autoCopyOnConnect: !hasConfiguredFixedDomain({ cfAuthHostname: seedCfHost }),
+      autoCopyOnConnectExplicit: false,
       autoUpdate: true,
       updatePolicy: DEFAULT_UPDATE_POLICY,
       updateChannel: normalizeUpdateChannel("", this.appVersion),
@@ -4328,6 +4340,13 @@ class RuntimeManager extends EventEmitter {
 
         const loadedPolicy = normalizeUpdatePolicy(saved.updatePolicy, saved.autoUpdate);
         const loadedChannel = normalizeUpdateChannel(saved.updateChannel, this.appVersion);
+        const mergedFixedCandidate = { ...defaults, ...saved };
+        const hasSavedExplicit =
+          saved.autoCopyOnConnectExplicit === true ||
+          (saved.autoCopyOnConnectExplicit === undefined && saved.autoCopyOnConnect === false);
+        const loadedAutoCopy = hasSavedExplicit
+          ? saved.autoCopyOnConnect !== false
+          : !hasConfiguredFixedDomain(mergedFixedCandidate);
         return {
           ...defaults,
           ...saved,
@@ -4337,6 +4356,8 @@ class RuntimeManager extends EventEmitter {
           windowBounds: normalizeWindowBounds(saved.windowBounds),
           preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
           autoConnect: Boolean(saved.autoConnect),
+          autoCopyOnConnect: loadedAutoCopy,
+          autoCopyOnConnectExplicit: hasSavedExplicit,
           updatePolicy: loadedPolicy,
           updateChannel: loadedChannel,
           autoUpdate: isAutoUpdateEnabledForPolicy(loadedPolicy),
@@ -4604,6 +4625,8 @@ class RuntimeManager extends EventEmitter {
     for (const boolKey of [
       "tailscaleEnabled",
       "autoConnect",
+      "autoCopyOnConnect",
+      "autoCopyOnConnectExplicit",
       "autoUpdate",
       "notifyAgentOnUpdate",
       "autoScanDrives",
@@ -4624,6 +4647,14 @@ class RuntimeManager extends EventEmitter {
       if (has(boolKey)) {
         next[boolKey] = Boolean(diskObj[boolKey]);
       }
+    }
+    if (has("autoCopyOnConnect") && !has("autoCopyOnConnectExplicit")) {
+      if (Boolean(diskObj.autoCopyOnConnect) !== Boolean(this.settings.autoCopyOnConnect)) {
+        next.autoCopyOnConnectExplicit = true;
+      }
+    }
+    if (!next.autoCopyOnConnectExplicit) {
+      next.autoCopyOnConnect = !hasConfiguredFixedDomain(next);
     }
     if (has("updatePolicy") || has("autoUpdate")) {
       const syncedPolicy = normalizeUpdatePolicy(
@@ -4906,19 +4937,29 @@ class RuntimeManager extends EventEmitter {
     if (rest.allowLanAccess !== undefined) {
       rest.allowLanAccess = Boolean(rest.allowLanAccess);
     }
+    if (rest.autoCopyOnConnect !== undefined) {
+      rest.autoCopyOnConnect = Boolean(rest.autoCopyOnConnect);
+      if (rest.autoCopyOnConnectExplicit === undefined) {
+        rest.autoCopyOnConnectExplicit = true;
+      }
+    }
 
     const prevPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     const prevChannel = normalizeUpdateChannel(this.settings.updateChannel, this.appVersion);
     const prevAutoUpdate = this.settings.autoUpdate !== false;
     const prevNotifyAgent = this.settings.notifyAgentOnUpdate !== false;
     const prevAllowLanAccess = this.settings.allowLanAccess !== false;
-    this.settings = {
+    const mergedSettings = {
       ...this.settings,
       ...rest,
       persistedSecretKey: nextSecret || this.generateShortSecret(),
       permissions: nextPerms,
       allowedRoots: nextRoots,
     };
+    if (rest.autoCopyOnConnect === undefined && !mergedSettings.autoCopyOnConnectExplicit) {
+      mergedSettings.autoCopyOnConnect = !hasConfiguredFixedDomain(mergedSettings);
+    }
+    this.settings = mergedSettings;
     this.writeSettingsAtomic(this.settings);
     const nextAllowLanAccess = this.settings.allowLanAccess !== false;
     if (prevAllowLanAccess !== nextAllowLanAccess) {
@@ -5563,6 +5604,7 @@ class RuntimeManager extends EventEmitter {
         tailscaleDefaultHostname: this.getDefaultTsfunnelHostname(),
         tailscaleLastFqdn: this.settings.tailscaleLastFqdn || "",
         autoConnect: Boolean(this.settings.autoConnect),
+        autoCopyOnConnect: this.settings.autoCopyOnConnect !== false,
         autoUpdate: unified.autoUpdate,
         updatePolicy: unified.policy,
         updateChannel: unified.channel,
@@ -12261,6 +12303,7 @@ module.exports = {
   STICKY_PORT_MIN,
   STICKY_PORT_MAX,
   isExcludedStickyPort,
+  hasConfiguredFixedDomain,
   normalizePreferredLocalPort,
   hasActiveTunInterface,
   pickPreferredLanIpv4,
