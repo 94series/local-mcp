@@ -630,6 +630,8 @@ with sync_playwright() as p:
             page_m.wait_for_selector(".session-item", timeout=12000)
             page_m.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.state === 'open' && window.__lmcpNetMetrics.lastRttMs !== null", timeout=6000)
             page_m.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+            page_m.wait_for_selector('[data-action="me-open-subview"][data-me-subview="general"]', timeout=3000)
+            page_m.click('[data-action="me-open-subview"][data-me-subview="general"]')
             page_m.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
             page_m.click('[data-action="me-open-subview"][data-me-subview="network"]')
             page_m.wait_for_selector('[data-net-card="me-network"]', timeout=3000)

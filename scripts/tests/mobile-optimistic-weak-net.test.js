@@ -462,6 +462,8 @@ with sync_playwright() as p:
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_timeout(40)
     page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="general"]', timeout=3000)
+    page.click('[data-action="me-open-subview"][data-me-subview="general"]')
     page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
     page.click('[data-action="me-open-subview"][data-me-subview="network"]')
     page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)

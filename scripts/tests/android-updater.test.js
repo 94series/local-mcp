@@ -733,6 +733,8 @@ with sync_playwright() as p:
     assert not page.locator(".topbar-more-btn").is_visible(), "Phone topbar must hide redundant ... menu"
 
     page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="about"]', timeout=5000)
+    page.click('[data-action="me-open-subview"][data-me-subview="about"]')
     page.wait_for_selector("#me-app-update-slot", timeout=5000)
     assert not page.locator(".mobile-quick-add-wrap").is_visible(), "Me tab topbar must hide quick-add +"
     me_upd_text = page.locator("#me-app-update-slot").inner_text()
