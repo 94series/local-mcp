@@ -881,14 +881,32 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
       };
     };
 
-    const cliQuota = await collectAntigravityQuota({
+    // --- D. Light-first: when local Hub is live (normal mode), uses lightweight Hub HTTP without spawning heavy agy.exe ---
+    const hubFirstQuota = await collectAntigravityQuota({
       homeDir: tmpHome,
       agProbe: { hasAgyCli: true, executable: "mock-agy-quota" },
       fetchFn: mockFetchHubQuota,
+      execFileFn: async () => {
+        quotaCliCalls += 1;
+        throw new Error("should not spawn agy CLI while local Hub is healthy");
+      },
+    });
+    assert.equal(quotaHubCalls, 1, "lightweight local Hub HTTP should be preferred when live in normal mode");
+    assert.equal(quotaCliCalls, 0, "heavy agy usage --json must not spawn when Hub succeeds");
+    assert.equal(hubFirstQuota.quotaStatus, "ok");
+    assert.equal(hubFirstQuota.groups[0].buckets[0].remainingPercent, 50);
+
+    // --- E. Fallback to agy usage --json when local Hub fails (using isolated temp cwd) ---
+    let cliCwdSeen = "";
+    const cliFallbackQuota = await collectAntigravityQuota({
+      homeDir: tmpHome,
+      agProbe: { hasAgyCli: true, executable: "mock-agy-quota-fallback" },
+      fetchFn: async () => ({ ok: false, status: 503, text: async () => "" }),
       execFileFn: async (_bin, args, opts) => {
         quotaCliCalls += 1;
         assert.deepEqual(args, ["usage", "--json"]);
         assert.equal(opts.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+        cliCwdSeen = opts.cwd || "";
         return {
           stdout: JSON.stringify({
             command: {
@@ -906,22 +924,9 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
       },
     });
     assert.equal(quotaCliCalls, 1);
-    assert.equal(quotaHubCalls, 0, "hub_*.json / ConnectRPC must not be called when agy usage --json succeeds");
-    assert.equal(cliQuota.quotaStatus, "ok");
-    assert.equal(cliQuota.groups[0].buckets[0].remainingPercent, 85);
-
-    // --- E. Quota fallback to hub_*.json when agy usage --json fails ---
-    const hubFallbackQuota = await collectAntigravityQuota({
-      homeDir: tmpHome,
-      agProbe: { hasAgyCli: true, executable: "mock-agy-quota-fail" },
-      fetchFn: mockFetchHubQuota,
-      execFileFn: async () => {
-        throw new Error("agy usage timeout");
-      },
-    });
-    assert.ok(quotaHubCalls >= 1, "should fall back to hub quota when agy usage fails");
-    assert.equal(hubFallbackQuota.quotaStatus, "ok");
-    assert.equal(hubFallbackQuota.groups[0].buckets[0].remainingPercent, 50);
+    assert.ok(cliCwdSeen.includes("localmcp-agy-probe"), `expected isolated temp cwd, got ${cliCwdSeen}`);
+    assert.equal(cliFallbackQuota.quotaStatus, "ok");
+    assert.equal(cliFallbackQuota.groups[0].buckets[0].remainingPercent, 85);
 
     // --- F. Quota in Pure Official ACP Mode: zero hub_*.json / ConnectRPC ---
     quotaHubCalls = 0;

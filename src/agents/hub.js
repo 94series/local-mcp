@@ -477,6 +477,9 @@ export class AgentHub {
         env: effectiveEnv,
         getEnv: () => this._getEffectiveEnv(),
         getProbes: () => this.probeEngines(),
+        getDisabledEngines: () => this.config?.state?.disabledSessionEngines || [],
+        isAgentsAllowed: () => this.config?.state?.allowAgents !== false,
+        autoStart: false,
       });
     this.reconcileStaleTasks({ atStartup: true });
   }

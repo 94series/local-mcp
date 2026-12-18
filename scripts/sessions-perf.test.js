@@ -2306,49 +2306,58 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(hubOnly.groups[1].name, "Claude and GPT models");
   assert.equal(hubOnly.groups[1].buckets[0].remainingPercent, 90);
 
-  // 2. With agy CLI installed and succeeding, prefers official agy usage --json (weekly/5h dual windows) without hitting hub ConnectRPC
+  // 2. With both local Hub online and agy CLI installed (normal mode), prefers lightweight local Hub HTTP without spawning heavy agy.exe
   const fakeAgy = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
   await writeFile(fakeAgy, "", "utf8");
-  const combined = await collectAntigravityQuota({
-    agProbe: { engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgy },
-    homeDir: home,
-    env: { AGY_BIN: fakeAgy },
-    timeoutMs: 2000,
-    execFileFn: async () => ({
-      stdout: JSON.stringify({
-        command: {
-          data: {
-            groups: [
-              {
-                name: "Gemini Models",
-                buckets: [
-                  { id: "gw", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.42 },
-                  { id: "g5", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.96 },
-                ],
-              },
-            ],
-          },
-        },
-      }),
-    }),
-  });
-  assert.equal(combined.quotaStatus, "ok");
-  assert.equal(combined.groups[0].buckets.length, 2);
-  assert.equal(combined.groups[0].buckets[0].window, "weekly");
-  assert.equal(combined.groups[0].buckets[1].window, "5h");
-
-  // 3. When agy CLI errors, cleanly falls back to GetUserStatus
-  const cliFailedFallback = await collectAntigravityQuota({
+  let agyCliCallsWhenHubLive = 0;
+  const hubPreferred = await collectAntigravityQuota({
     agProbe: { engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgy },
     homeDir: home,
     env: { AGY_BIN: fakeAgy },
     timeoutMs: 2000,
     execFileFn: async () => {
-      throw new Error("agy cli missing");
+      agyCliCallsWhenHubLive += 1;
+      throw new Error("should not spawn agy CLI when local Hub is healthy");
     },
   });
-  assert.equal(cliFailedFallback.quotaStatus, "ok");
-  assert.equal(cliFailedFallback.planType, "Pro");
+  assert.equal(agyCliCallsWhenHubLive, 0);
+  assert.equal(hubPreferred.quotaStatus, "ok");
+  assert.equal(hubPreferred.planType, "Pro");
+
+  // 3. In officialAcpOnly mode (or when Hub is offline/failing), falls back to agy usage --json using an isolated temp cwd
+  let seenAgyCwd = "";
+  const cliInAcpMode = await collectAntigravityQuota({
+    agProbe: { engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgy },
+    homeDir: home,
+    env: { AGY_BIN: fakeAgy, LOCALMCP_AGY_OFFICIAL_ACP_ONLY: "1" },
+    timeoutMs: 2000,
+    execFileFn: async (_bin, args, opts) => {
+      assert.deepEqual(args, ["usage", "--json"]);
+      seenAgyCwd = opts?.cwd || "";
+      return {
+        stdout: JSON.stringify({
+          command: {
+            data: {
+              groups: [
+                {
+                  name: "Gemini Models",
+                  buckets: [
+                    { id: "gw", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.42 },
+                    { id: "g5", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.96 },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+      };
+    },
+  });
+  assert.equal(cliInAcpMode.quotaStatus, "ok");
+  assert.equal(cliInAcpMode.groups[0].buckets.length, 2);
+  assert.equal(cliInAcpMode.groups[0].buckets[0].window, "weekly");
+  assert.equal(cliInAcpMode.groups[0].buckets[1].window, "5h");
+  assert.ok(seenAgyCwd && seenAgyCwd.includes("localmcp-agy-probe"), `expected isolated temp cwd, got ${seenAgyCwd}`);
 
   // 4. GetCommandModelConfigs fallback when GetUserStatus returns 501
   useFallbackOnly = true;

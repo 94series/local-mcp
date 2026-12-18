@@ -5200,6 +5200,15 @@ class RuntimeManager extends EventEmitter {
       void this._triggerActiveBackendReload();
     }
 
+    if (
+      partial.disabledSessionEngines !== undefined ||
+      partial.permissions !== undefined ||
+      partial.antigravityOfficialAcpOnly !== undefined
+    ) {
+      this._agentQuotasCache = null;
+      this._quotaService?.invalidateCache?.();
+    }
+
     if (languageChanged) {
       void this.discoverLocalTools({ autoSync: true }).catch(() => {});
     }
@@ -12387,6 +12396,15 @@ class RuntimeManager extends EventEmitter {
     const service = createQuotaService({
       homeDir: this.homedir,
       env: process.env,
+      getEnv: () => ({
+        ...process.env,
+        LOCALMCP_AGY_OFFICIAL_ACP_ONLY: this.settings.antigravityOfficialAcpOnly ? "1" : "0",
+        ALLOW_AGENTS: this.settings.permissions?.ALLOW_AGENTS !== false ? "1" : "0",
+        DISABLED_SESSION_ENGINES: (Array.isArray(this.settings.disabledSessionEngines)
+          ? this.settings.disabledSessionEngines
+          : []
+        ).join(","),
+      }),
       getProbes: () => {
         const cached = this._agentProbeCache.get(this.homedir);
         if (cached && Date.now() - cached.at < 30_000 && Array.isArray(cached.agents)) {
@@ -12396,6 +12414,9 @@ class RuntimeManager extends EventEmitter {
           Array.from(providers.values(), (provider) => enrichProbeWithAcp(provider.probe(), { home: this.homedir }))
         );
       },
+      getDisabledEngines: () => this.settings.disabledSessionEngines || [],
+      isAgentsAllowed: () => this.settings.permissions?.ALLOW_AGENTS !== false,
+      autoStart: false,
     });
     if (this.disposed) {
       service.close?.();
@@ -12428,6 +12449,10 @@ class RuntimeManager extends EventEmitter {
           if (res.ok) {
             const data = await res.json();
             if (data && Array.isArray(data.engines)) {
+              if (this._quotaService) {
+                this._quotaService.close?.();
+                this._quotaService = null;
+              }
               const payload = { ok: true, ...data };
               this._agentQuotasCache = { at: Date.now(), value: payload };
               return payload;

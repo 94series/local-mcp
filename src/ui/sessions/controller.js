@@ -2200,7 +2200,10 @@ export function createSessionController({
   }
 
   function resolveSharedQuotaService() {
+    const readDisabledEngines = () => config?.state?.disabledSessionEngines || [];
+    const readAgentsAllowed = () => config?.state?.allowAgents !== false;
     const shouldRefreshQuota = () => {
+      if (!readAgentsAllowed()) return false;
       if (typeof hasActiveConsumers === "function") {
         return Boolean(hasActiveConsumers() || snapshotStore.hasActiveSessions());
       }
@@ -2218,8 +2221,11 @@ export function createSessionController({
         getProbes: () => (typeof agentHub.probeEngines === "function" ? agentHub.probeEngines() : snapshotStore.getSnapshot().probes),
         getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
         getCodexSnapshotUsage: readCachedCodexUsage,
+        getDisabledEngines: readDisabledEngines,
+        isAgentsAllowed: readAgentsAllowed,
         shouldBackgroundRefresh: shouldRefreshQuota,
       });
+      shared.startBackgroundRefresh?.();
       return shared;
     }
     ownsQuotaService = true;
@@ -2230,6 +2236,8 @@ export function createSessionController({
       getProbes: () => (agentHub && typeof agentHub.probeEngines === "function" ? agentHub.probeEngines() : snapshotStore.getSnapshot().probes),
       getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
       getCodexSnapshotUsage: readCachedCodexUsage,
+      getDisabledEngines: readDisabledEngines,
+      isAgentsAllowed: readAgentsAllowed,
       shouldBackgroundRefresh: shouldRefreshQuota,
       autoStart: true,
     });

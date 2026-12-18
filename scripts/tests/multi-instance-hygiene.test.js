@@ -156,3 +156,108 @@ test("sessions/controller: quota refresh does not cold-boot snapshot disk scan w
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("Issue #57: quota service defaults autoStart=false, honors disabledSessionEngines & ALLOW_AGENTS, and standby runtime-manager stays on-demand", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const { RuntimeManager } = require("../../desktop/runtime-manager.cjs");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "lmcp-issue57-"));
+  const fakeAgy = path.join(tmpHome, process.platform === "win32" ? "agy.exe" : "agy");
+  fs.writeFileSync(fakeAgy, "", "utf8");
+
+  let probeCalls = 0;
+  let agyExecCalls = 0;
+  let fetchCalls = 0;
+  let disabledList = ["antigravity", "codex", "claude", "gemini", "zcode", "opencode", "dsh"];
+  let agentsAllowed = true;
+
+  const svc = createQuotaService({
+    homeDir: tmpHome,
+    env: { AGY_BIN: fakeAgy },
+    refreshIntervalMs: 25,
+    cacheTtlMs: 60_000,
+    getProbes: () => {
+      probeCalls += 1;
+      return [
+        { engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgy },
+        { engine: "codex", installed: true, available: true, cliInstalled: true },
+        { engine: "claude", installed: true, available: true },
+        { engine: "gemini", installed: true, available: true },
+        { engine: "zcode", installed: true, available: true },
+        { engine: "opencode", installed: true, available: true },
+        { engine: "dsh", installed: true, available: true },
+      ];
+    },
+    getDisabledEngines: () => disabledList,
+    isAgentsAllowed: () => agentsAllowed,
+    execFileFn: async () => {
+      agyExecCalls += 1;
+      return { stdout: JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ id: "g5", window: "5h", remaining_fraction: 0.9 }] }] } } }) };
+    },
+    fetchFn: async () => {
+      fetchCalls += 1;
+      return { ok: false, status: 404, text: async () => "", json: async () => ({}) };
+    },
+  });
+
+  try {
+    // 1. Default autoStart is false: no background polling ticks should fire without opt-in
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(probeCalls, 0, "createQuotaService must default to autoStart=false");
+    assert.equal(agyExecCalls, 0);
+
+    // 2. All engines disabled -> zero agy.exe execs, zero HTTP fetches, empty engines list
+    const allOff = await svc.getOverview({ forceRefresh: true });
+    assert.deepEqual(allOff.engines, []);
+    assert.equal(agyExecCalls, 0, "disabled antigravity must never spawn agy.exe");
+    assert.equal(fetchCalls, 0, "disabled engines must never trigger network quota fetches");
+
+    // 3. Re-enabling antigravity dynamically invalidates policy cache and probes agy
+    disabledList = ["codex", "claude", "gemini", "zcode", "opencode", "dsh"];
+    const agOn = await svc.getOverview();
+    assert.equal(agOn.cacheHit, false, "policy change must invalidate cached quota overview");
+    assert.equal(agyExecCalls, 1);
+    assert.deepEqual(agOn.engines.map((e) => e.engine), ["antigravity"]);
+
+    // 4. ALLOW_AGENTS=false short-circuits all probes completely (even without forceRefresh)
+    agentsAllowed = false;
+    const beforeProbes = probeCalls;
+    const blocked = await svc.getOverview();
+    assert.equal(blocked.cacheHit, false);
+    assert.deepEqual(blocked.engines, []);
+    assert.equal(probeCalls, beforeProbes, "ALLOW_AGENTS=false must short-circuit before calling getProbes");
+    assert.equal(agyExecCalls, 1);
+
+    // 5. Desktop RuntimeManager standby quota service respects disabledSessionEngines & autoStart=false
+    const { fileURLToPath } = await import("node:url");
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+    const dataDir = path.join(tmpHome, "desktop-data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const mgr = new RuntimeManager(repoRoot, {
+      dataDir,
+      mode: "installed",
+      homedir: tmpHome,
+    });
+    try {
+      const disabledForStandby = ["antigravity", "codex", "claude", "gemini", "zcode", "opencode", "dsh"];
+      mgr.settings.disabledSessionEngines = disabledForStandby;
+      const standby = await mgr._ensureStandbyQuotaService();
+      assert.ok(standby);
+      const ov = await standby.getOverview({ forceRefresh: true });
+      const returnedEngines = new Set(ov.engines.map((e) => e.engine));
+      for (const eng of disabledForStandby) {
+        assert.equal(returnedEngines.has(eng), false, `standby quota service must exclude disabled engine ${eng}`);
+      }
+      mgr.settings.permissions.ALLOW_AGENTS = false;
+      const blockedStandby = await standby.getOverview();
+      assert.deepEqual(blockedStandby.engines, [], "standby quota service must honor ALLOW_AGENTS=false");
+    } finally {
+      mgr.dispose?.();
+    }
+  } finally {
+    svc.close();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+

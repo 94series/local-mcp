@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -2326,9 +2326,19 @@ function parseAntigravityModelConfigs(rawConfigs) {
   return groups;
 }
 
-const AGY_USAGE_CACHE_TTL_MS = 60_000;
-const AGY_USAGE_FAILURE_COOLDOWN_MS = 15_000;
+const AGY_USAGE_CACHE_TTL_MS = 10 * 60_000;
+const AGY_USAGE_FAILURE_COOLDOWN_MS = 5 * 60_000;
 const agyUsageCache = new Map();
+
+export function resolveAgyProbeCwd() {
+  const dir = path.join(os.tmpdir(), "localmcp-agy-probe");
+  try {
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch {
+    return os.tmpdir();
+  }
+}
 
 export async function collectAntigravityHubQuota({
   homeDir = os.homedir(),
@@ -2411,6 +2421,31 @@ export async function collectAntigravityQuota({
   const agyBin = resolveAgyBinary(agProbe, homeDir, env);
   const useCliCache = execFileFn === execFileAsync;
 
+  // Light-first when not locked to Pure Official ACP Mode:
+  // If local Antigravity Hub is already online, query its ~5ms loopback ConnectRPC
+  // before falling back to heavy `agy.exe usage --json` (which cold-boots Language Server
+  // and all configured MCP servers and rewrites schema/summary files on disk).
+  let hubRes = null;
+  if (!officialAcpOnly) {
+    const hasHub = Boolean(findActiveAntigravityHub(resolveAntigravityDaemonDir(homeDir)));
+    if (hasHub) {
+      hubRes = await collectAntigravityHubQuota({
+        homeDir,
+        fetchFn,
+        env,
+        timeoutMs: Math.min(2500, Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS)),
+      }).catch(() => null);
+      if (hubRes?.quotaStatus === "ok" && hubRes.groups.length > 0) {
+        return {
+          quotaStatus: "ok",
+          ...(hubRes.planType ? { planType: hubRes.planType } : {}),
+          groups: hubRes.groups,
+          error: "",
+        };
+      }
+    }
+  }
+
   let cliRes = null;
   if (agyBin) {
     const now = Date.now();
@@ -2419,9 +2454,11 @@ export async function collectAntigravityQuota({
       cliRes = cached.value;
     } else {
       const cliBudgetMs = Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS);
+      const probeCwd = resolveAgyProbeCwd();
       cliRes = await runWithTimeout(
         () =>
           execFileFn(agyBin, ["usage", "--json"], {
+            cwd: probeCwd,
             encoding: "utf8",
             timeout: Math.max(500, cliBudgetMs),
             windowsHide: true,
@@ -2487,40 +2524,6 @@ export async function collectAntigravityQuota({
     }
   }
 
-  if (officialAcpOnly) {
-    if (cliRes) return cliRes;
-    return {
-      quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
-      groups: [],
-      error: "",
-    };
-  }
-
-  const hasHub = Boolean(findActiveAntigravityHub(resolveAntigravityDaemonDir(homeDir)));
-  if (!hasHub) {
-    if (cliRes) return cliRes;
-    return {
-      quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
-      groups: [],
-      error: "",
-    };
-  }
-
-  const hubRes = await collectAntigravityHubQuota({
-    homeDir,
-    fetchFn,
-    env,
-    timeoutMs: Math.min(2500, Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS)),
-  }).catch(() => null);
-
-  if (hubRes?.quotaStatus === "ok" && hubRes.groups.length > 0) {
-    return {
-      quotaStatus: "ok",
-      ...(hubRes.planType ? { planType: hubRes.planType } : {}),
-      groups: hubRes.groups,
-      error: "",
-    };
-  }
   if (cliRes) return cliRes;
   if (hubRes) return hubRes;
   return {
@@ -3817,6 +3820,14 @@ export function formatCompactEngineQuota(item, { probe = null, generatedAt = "" 
   };
 }
 
+function parseDisabledEnginesList(raw) {
+  if (!raw) return [];
+  if (raw instanceof Set) return Array.from(raw);
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string") return raw.split(",");
+  return [];
+}
+
 export function createQuotaService({
   homeDir = os.homedir(),
   env = process.env,
@@ -3826,11 +3837,13 @@ export function createQuotaService({
   getProbes = () => [],
   getUsageSummaryMap = null,
   getCodexSnapshotUsage = null,
+  getDisabledEngines = null,
+  isAgentsAllowed = null,
   cacheTtlMs = DEFAULT_QUOTA_CACHE_TTL_MS,
   refreshIntervalMs = DEFAULT_QUOTA_REFRESH_INTERVAL_MS,
   perEngineTimeoutMs = DEFAULT_ENGINE_QUOTA_TIMEOUT_MS,
   coldStartWaitMs = DEFAULT_AGENT_LIST_QUOTA_WAIT_MS,
-  autoStart = true,
+  autoStart = false,
   shouldBackgroundRefresh = null,
 } = {}) {
   let cache = null;
@@ -3843,23 +3856,68 @@ export function createQuotaService({
   let probesProvider = typeof getProbes === "function" ? getProbes : () => [];
   let usageSummaryProvider = typeof getUsageSummaryMap === "function" ? getUsageSummaryMap : null;
   let codexUsageProvider = typeof getCodexSnapshotUsage === "function" ? getCodexSnapshotUsage : null;
+  let disabledEnginesProvider = typeof getDisabledEngines === "function" ? getDisabledEngines : null;
+  let agentsAllowedProvider = typeof isAgentsAllowed === "function" ? isAgentsAllowed : null;
   let shouldRefreshPredicate = typeof shouldBackgroundRefresh === "function" ? shouldBackgroundRefresh : null;
   const collectorBreakers = new Map();
+
+  function resolveCurrentEnv() {
+    return typeof getEnv === "function" ? getEnv() : env;
+  }
+
+  function resolveQuotaPolicy(currentEnv = resolveCurrentEnv()) {
+    const envAgentsFlag = String(currentEnv?.ALLOW_AGENTS ?? "").trim().toLowerCase();
+    const envDisallowsAgents = envAgentsFlag === "0" || envAgentsFlag === "false";
+    const providerDisallowsAgents =
+      typeof agentsAllowedProvider === "function" ? agentsAllowedProvider() === false : false;
+    const agentsAllowed = !envDisallowsAgents && !providerDisallowsAgents;
+
+    const disabled = new Set();
+    for (const item of parseDisabledEnginesList(currentEnv?.DISABLED_SESSION_ENGINES)) {
+      const clean = String(item || "").trim().toLowerCase();
+      if (clean) disabled.add(clean);
+    }
+    if (typeof disabledEnginesProvider === "function") {
+      for (const item of parseDisabledEnginesList(disabledEnginesProvider())) {
+        const clean = String(item || "").trim().toLowerCase();
+        if (clean) disabled.add(clean);
+      }
+    }
+    const policyKey = `${agentsAllowed ? "1" : "0"}|${Array.from(disabled).sort().join(",")}`;
+    return { agentsAllowed, disabled, policyKey };
+  }
 
   function setProviders({
     getProbes: nextProbes,
     getUsageSummaryMap: nextUsage,
     getCodexSnapshotUsage: nextCodex,
+    getDisabledEngines: nextDisabled,
+    isAgentsAllowed: nextAgentsAllowed,
     shouldBackgroundRefresh: nextShouldRefresh,
   } = {}) {
     if (typeof nextProbes === "function") probesProvider = nextProbes;
     if (typeof nextUsage === "function") usageSummaryProvider = nextUsage;
     if (typeof nextCodex === "function") codexUsageProvider = nextCodex;
+    if (typeof nextDisabled === "function") disabledEnginesProvider = nextDisabled;
+    if (typeof nextAgentsAllowed === "function") agentsAllowedProvider = nextAgentsAllowed;
     if (typeof nextShouldRefresh === "function") shouldRefreshPredicate = nextShouldRefresh;
   }
 
+  function invalidateCache() {
+    cache = null;
+  }
+
   async function collectSnapshot({ force = false } = {}) {
-    const currentEnv = typeof getEnv === "function" ? getEnv() : env;
+    const currentEnv = resolveCurrentEnv();
+    const { agentsAllowed, disabled, policyKey } = resolveQuotaPolicy(currentEnv);
+    if (!agentsAllowed) {
+      return {
+        generatedAt: new Date().toISOString(),
+        engines: [],
+        _policyKey: policyKey,
+      };
+    }
+
     const probesRaw = probesProvider() || [];
     const probeMap = new Map(probesRaw.map((p) => [p.engine, p]));
     const usageSummaryMap = usageSummaryProvider ? new Map(usageSummaryProvider()) : new Map();
@@ -3872,12 +3930,22 @@ export function createQuotaService({
     const codexProbe = probeMap.get("codex");
     const geminiProbe = probeMap.get("gemini");
     const engineFetchTimeoutMs = Math.min(DEFAULT_PROBE_TIMEOUT_MS, Math.max(50, perEngineTimeoutMs));
-    const ccSwitchMap = readCcSwitchProviders({ homeDir });
 
-    const agNeedProbe = Boolean(agProbe?.installed || agProbe?.available);
-    const claudeNeedProbe = Boolean(claudeProbe?.installed || claudeProbe?.available || usageSummaryMap.get("claude")?.sessionCount > 0);
-    const codexNeedProbe = Boolean(codexProbe?.installed || codexProbe?.available || usageSummaryMap.get("codex")?.sessionCount > 0);
-    const geminiNeedProbe = Boolean(geminiProbe?.installed || geminiProbe?.available || usageSummaryMap.get("gemini")?.sessionCount > 0);
+    const agNeedProbe = !disabled.has("antigravity") && Boolean(agProbe?.installed || agProbe?.available);
+    const zcodeNeedProbe = !disabled.has("zcode");
+    const opencodeNeedProbe = !disabled.has("opencode");
+    const dshNeedProbe = !disabled.has("dsh");
+    const claudeNeedProbe =
+      !disabled.has("claude") &&
+      Boolean(claudeProbe?.installed || claudeProbe?.available || usageSummaryMap.get("claude")?.sessionCount > 0);
+    const codexNeedProbe =
+      !disabled.has("codex") &&
+      Boolean(codexProbe?.installed || codexProbe?.available || usageSummaryMap.get("codex")?.sessionCount > 0);
+    const geminiNeedProbe =
+      !disabled.has("gemini") &&
+      Boolean(geminiProbe?.installed || geminiProbe?.available || usageSummaryMap.get("gemini")?.sessionCount > 0);
+    const needCcSwitch = opencodeNeedProbe || dshNeedProbe || claudeNeedProbe || codexNeedProbe || geminiNeedProbe;
+    const ccSwitchMap = needCcSwitch ? readCcSwitchProviders({ homeDir }) : new Map();
 
     const agQuotaTimeoutMs =
       perEngineTimeoutMs === DEFAULT_ENGINE_QUOTA_TIMEOUT_MS
@@ -3941,69 +4009,75 @@ export function createQuotaService({
               error: "",
             },
           }),
-      runWithBreaker(
-        "zcode",
-        () =>
-          collectZCodeQuota({
-            homeDir,
-            env,
-            fetchFn,
-            timeoutMs: engineFetchTimeoutMs,
-          }),
-        {
-          hasAnyConfig: false,
-          quotaSupported: false,
-          quotaStatus: "unavailable",
-          error: "timeout",
-          buckets: [],
-          providers: [],
-        }
-      ),
-      runWithTimeout(
-        () =>
-          collectOpenCodeQuota({
-            homeDir,
-            env,
-            fetchFn,
-            timeoutMs: engineFetchTimeoutMs,
-            ccSwitchProviders: ccSwitchMap.get("opencode") || [],
-          }),
-        perEngineTimeoutMs,
-        {
-          hasAnyConfig: false,
-          quotaSupported: false,
-          quotaStatus: "unavailable",
-          error: "timeout",
-          buckets: [],
-          providers: [],
-        }
-      ),
-      runWithTimeout(
-        () =>
-          collectDshQuota({
-            homeDir,
-            env,
-            fetchFn,
-            timeoutMs: engineFetchTimeoutMs,
-            ccSwitchProviders: ccSwitchMap.get("dsh") || [],
-            authIssue: dshProbe?.issue || null,
-          }),
-        perEngineTimeoutMs,
-        {
-          hasAnyConfig: false,
-          quotaSupported: false,
-          quotaStatus: "unavailable",
-          error: "timeout",
-          buckets: [],
-          providers: [],
-        }
-      ),
+      zcodeNeedProbe
+        ? runWithBreaker(
+            "zcode",
+            () =>
+              collectZCodeQuota({
+                homeDir,
+                env: currentEnv,
+                fetchFn,
+                timeoutMs: engineFetchTimeoutMs,
+              }),
+            {
+              hasAnyConfig: false,
+              quotaSupported: false,
+              quotaStatus: "unavailable",
+              error: "timeout",
+              buckets: [],
+              providers: [],
+            }
+          )
+        : Promise.resolve({ value: null }),
+      opencodeNeedProbe
+        ? runWithTimeout(
+            () =>
+              collectOpenCodeQuota({
+                homeDir,
+                env: currentEnv,
+                fetchFn,
+                timeoutMs: engineFetchTimeoutMs,
+                ccSwitchProviders: ccSwitchMap.get("opencode") || [],
+              }),
+            perEngineTimeoutMs,
+            {
+              hasAnyConfig: false,
+              quotaSupported: false,
+              quotaStatus: "unavailable",
+              error: "timeout",
+              buckets: [],
+              providers: [],
+            }
+          )
+        : Promise.resolve({ value: null }),
+      dshNeedProbe
+        ? runWithTimeout(
+            () =>
+              collectDshQuota({
+                homeDir,
+                env: currentEnv,
+                fetchFn,
+                timeoutMs: engineFetchTimeoutMs,
+                ccSwitchProviders: ccSwitchMap.get("dsh") || [],
+                authIssue: dshProbe?.issue || null,
+              }),
+            perEngineTimeoutMs,
+            {
+              hasAnyConfig: false,
+              quotaSupported: false,
+              quotaStatus: "unavailable",
+              error: "timeout",
+              buckets: [],
+              providers: [],
+            }
+          )
+        : Promise.resolve({ value: null }),
       claudeNeedProbe
         ? runWithTimeout(
             () =>
               collectClaudeQuota({
                 homeDir,
-                env,
+                env: currentEnv,
                 fetchFn,
                 timeoutMs: engineFetchTimeoutMs,
                 ccSwitchProviders: ccSwitchMap.get("claude") || [],
@@ -4051,7 +4125,7 @@ export function createQuotaService({
             () =>
               collectGeminiQuota({
                 homeDir,
-                env,
+                env: currentEnv,
                 fetchFn,
                 timeoutMs: engineFetchTimeoutMs,
                 ccSwitchProviders: ccSwitchMap.get("gemini") || [],
@@ -4130,6 +4204,7 @@ export function createQuotaService({
 
     const items = enginesOrder
       .filter((eng) => {
+        if (disabled.has(eng)) return false;
         const p = probeMap.get(eng);
         const u = usageSummaryMap.get(eng);
         if (p?.installed || p?.available || (u && u.sessionCount > 0)) return true;
@@ -4293,23 +4368,33 @@ export function createQuotaService({
     return {
       generatedAt: new Date().toISOString(),
       engines: items,
+      _policyKey: policyKey,
     };
+  }
+
+  function stripInternalMeta(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return snapshot;
+    const { _policyKey, ...clean } = snapshot;
+    return clean;
   }
 
   function startRefresh({ force = false } = {}) {
     if (closed) {
       return Promise.resolve(cache?.data || { generatedAt: new Date().toISOString(), engines: [] });
     }
-    if (inflight && (!force || inflightForced)) {
+    const currentPolicyKey = resolveQuotaPolicy().policyKey;
+    if (inflight && (!force || inflightForced) && inflight._policyKey === currentPolicyKey) {
       return inflight;
     }
     const generation = ++seq;
-    const work = collectSnapshot({ force }).then((data) => {
+    const work = collectSnapshot({ force }).then((raw) => {
+      const clean = stripInternalMeta(raw);
       if (generation === seq && !closed) {
-        cache = { at: Date.now(), data };
+        cache = { at: Date.now(), data: clean, policyKey: raw._policyKey || currentPolicyKey };
       }
-      return cache && generation !== seq ? cache.data : data;
+      return cache && generation !== seq ? cache.data : clean;
     });
+    work._policyKey = currentPolicyKey;
     inflight = work;
     inflightForced = force;
     work
@@ -4326,7 +4411,8 @@ export function createQuotaService({
   async function getOverview({ refresh = false, forceRefresh = false } = {}) {
     const force = Boolean(refresh || forceRefresh);
     const now = Date.now();
-    if (!force && cache && now - cache.at < cacheTtlMs) {
+    const { policyKey } = resolveQuotaPolicy();
+    if (!force && cache && cache.policyKey === policyKey && now - cache.at < cacheTtlMs) {
       return { ...cache.data, cacheHit: true };
     }
     const data = await startRefresh({ force });
@@ -4335,6 +4421,8 @@ export function createQuotaService({
 
   function getCachedOverview() {
     if (!cache?.data) return null;
+    const { policyKey } = resolveQuotaPolicy();
+    if (cache.policyKey !== policyKey) return null;
     return {
       ...cache.data,
       cacheHit: true,
@@ -4344,13 +4432,15 @@ export function createQuotaService({
 
   async function getOverviewWithinBudget({ maxWaitMs = coldStartWaitMs } = {}) {
     const now = Date.now();
-    if (cache && now - cache.at < cacheTtlMs) {
+    const { policyKey } = resolveQuotaPolicy();
+    if (cache && cache.policyKey === policyKey && now - cache.at < cacheTtlMs) {
       return { overview: cache.data, cacheHit: true, timedOut: false };
     }
     const refreshPromise = startRefresh({ force: false });
     const budget = Math.max(0, Number(maxWaitMs) || 0);
     if (budget === 0) {
-      return { overview: cache?.data || null, cacheHit: Boolean(cache), timedOut: !cache };
+      const validCache = cache && cache.policyKey === policyKey ? cache.data : null;
+      return { overview: validCache, cacheHit: Boolean(validCache), timedOut: !validCache };
     }
     let timer = null;
     try {
@@ -4364,7 +4454,8 @@ export function createQuotaService({
       if (raced.ok) {
         return { overview: raced.data, cacheHit: false, timedOut: false };
       }
-      return { overview: cache?.data || null, cacheHit: Boolean(cache), timedOut: true };
+      const validCache = cache && cache.policyKey === policyKey ? cache.data : null;
+      return { overview: validCache, cacheHit: Boolean(validCache), timedOut: true };
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -4410,6 +4501,8 @@ export function createQuotaService({
     refreshTimer = setInterval(() => {
       if (closed) return;
       if (shouldRefreshPredicate && !shouldRefreshPredicate()) return;
+      const { agentsAllowed } = resolveQuotaPolicy();
+      if (!agentsAllowed) return;
       void startRefresh({ force: false }).catch(() => {});
     }, refreshIntervalMs);
     refreshTimer.unref?.();
@@ -4434,6 +4527,7 @@ export function createQuotaService({
     getCompactQuotaMap,
     warm,
     startBackgroundRefresh,
+    invalidateCache,
     setProviders,
     close,
   };
