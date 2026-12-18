@@ -418,6 +418,14 @@ export function openUiDb(dbPath) {
       fts_rowid INTEGER NOT NULL,
       PRIMARY KEY (session_id, seq)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS ui_idempotency_keys (
+      scope_key TEXT PRIMARY KEY,
+      status_code INTEGER NOT NULL DEFAULT 200,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_ui_idempotency_expires ON ui_idempotency_keys(expires_at);
   `);
 
   const storedVer = Number(
@@ -2344,6 +2352,7 @@ export function openUiDb(dbPath) {
     let ftsOptimized = false;
     let vacuumed = false;
     try {
+      pruneIdempotencyRecords(nowMs);
       const orphanTurns = db
         .prepare("DELETE FROM session_turns WHERE session_id NOT IN (SELECT id FROM sessions)")
         .run();
@@ -2529,6 +2538,91 @@ export function openUiDb(dbPath) {
     } catch {}
   }
 
+  const stmtGetIdempotency = db.prepare(
+    "SELECT status_code, payload_json, created_at, expires_at FROM ui_idempotency_keys WHERE scope_key = ?"
+  );
+  const stmtPutIdempotency = db.prepare(`
+    INSERT INTO ui_idempotency_keys (scope_key, status_code, payload_json, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(scope_key) DO UPDATE SET
+      status_code = excluded.status_code,
+      payload_json = excluded.payload_json,
+      expires_at = excluded.expires_at
+  `);
+  const stmtPruneIdempotencyExpired = db.prepare("DELETE FROM ui_idempotency_keys WHERE expires_at <= ?");
+  const stmtCountIdempotency = db.prepare("SELECT COUNT(*) AS cnt FROM ui_idempotency_keys");
+  const stmtTrimIdempotencyOldest = db.prepare(`
+    DELETE FROM ui_idempotency_keys
+    WHERE scope_key IN (
+      SELECT scope_key FROM ui_idempotency_keys ORDER BY expires_at ASC LIMIT ?
+    )
+  `);
+  let lastIdempotencyPruneAt = 0;
+
+  function pruneIdempotencyRecords(nowMs = Date.now(), { maxRows = 1024 } = {}) {
+    if (closed) return 0;
+    try {
+      const del = stmtPruneIdempotencyExpired.run(Number(nowMs) || Date.now());
+      let removed = Number(del?.changes || 0);
+      const cnt = Number(stmtCountIdempotency.get()?.cnt || 0);
+      if (cnt > maxRows) {
+        const trim = stmtTrimIdempotencyOldest.run(cnt - maxRows);
+        removed += Number(trim?.changes || 0);
+      }
+      lastIdempotencyPruneAt = Number(nowMs) || Date.now();
+      return removed;
+    } catch {
+      return 0;
+    }
+  }
+
+  function getIdempotencyRecord(scopeKey, nowMs = Date.now()) {
+    if (closed) return null;
+    const key = String(scopeKey || "").trim();
+    if (!key) return null;
+    try {
+      const row = stmtGetIdempotency.get(key);
+      if (!row) return null;
+      if (Number(row.expires_at || 0) <= Number(nowMs || Date.now())) {
+        return null;
+      }
+      const payload = safeJsonParse(row.payload_json, null);
+      if (!payload || typeof payload !== "object") return null;
+      return {
+        statusCode: Number(row.status_code) || 200,
+        result: payload,
+        createdAt: Number(row.created_at) || 0,
+        expiresAt: Number(row.expires_at) || 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function putIdempotencyRecord(scopeKey, { statusCode = 200, result = null, ttlMs = 15 * 60 * 1000, nowMs = Date.now() } = {}) {
+    if (closed) return false;
+    const key = String(scopeKey || "").trim();
+    if (!key || !result || typeof result !== "object") return false;
+    const ts = Number(nowMs) || Date.now();
+    const exp = ts + Math.max(5_000, Number(ttlMs) || 15 * 60 * 1000);
+    let json = "";
+    try {
+      json = JSON.stringify(result);
+    } catch {
+      return false;
+    }
+    if (!json || json.length > 256 * 1024) return false;
+    try {
+      stmtPutIdempotency.run(key, Number(statusCode) || 200, json, ts, exp);
+      if (ts - lastIdempotencyPruneAt >= 60_000) {
+        pruneIdempotencyRecords(ts);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   return {
     dbPath,
     ftsMode,
@@ -2549,6 +2643,9 @@ export function openUiDb(dbPath) {
     getTurnIndexStats,
     querySessions,
     getEngineUsageSummary,
+    getIdempotencyRecord,
+    putIdempotencyRecord,
+    pruneIdempotencyRecords,
     checkpoint,
     pruneCache,
     getWriteStats,

@@ -55,13 +55,53 @@ const IDEMPOTENT_READ_TOOLS = new Set([
   "calendar_list",
 ]);
 
+const IDEMPOTENT_POST_UI_PATHS = [
+  /^\/api\/ui\/sessions\/send$/,
+  /^\/api\/ui\/sessions\/create$/,
+  /^\/api\/ui\/sessions\/handoff$/,
+  /^\/api\/ui\/rooms\/[^/]+\/messages$/,
+];
+
+function hasExplicitIdempotencyKey(params) {
+  const headers = params?.headers;
+  if (headers && typeof headers === "object") {
+    for (const [k, v] of Object.entries(headers)) {
+      const lower = String(k || "").toLowerCase();
+      if ((lower === "x-idempotency-key" || lower === "idempotency-key") && String(v || "").trim()) {
+        return true;
+      }
+    }
+  }
+  const rawBody = params?.bodyBase64
+    ? Buffer.from(String(params.bodyBase64), "base64").toString("utf8")
+    : typeof params?.body === "string"
+      ? params.body
+      : "";
+  if (rawBody && rawBody.length <= 512 * 1024 && rawBody.includes("clientMsgId")) {
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (typeof parsed?.clientMsgId === "string" && parsed.clientMsgId.trim()) {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
 export function isIdempotentPeerRpc(rpcPayload) {
   if (!rpcPayload || typeof rpcPayload !== "object") return false;
   const method = String(rpcPayload.method || "").trim();
   if (method === "ping" || method === "tools/list") return true;
   if (method === "ui/http") {
     const httpMethod = String(rpcPayload.params?.method || "GET").trim().toUpperCase();
-    return httpMethod === "GET" || httpMethod === "HEAD";
+    if (httpMethod === "GET" || httpMethod === "HEAD") return true;
+    if (httpMethod === "POST") {
+      const rawPath = String(rpcPayload.params?.path || "").split("?")[0].trim();
+      if (IDEMPOTENT_POST_UI_PATHS.some((re) => re.test(rawPath)) && hasExplicitIdempotencyKey(rpcPayload.params)) {
+        return true;
+      }
+    }
+    return false;
   }
   if (method === "tools/call") {
     const toolName = String(rpcPayload.params?.name || "").trim();

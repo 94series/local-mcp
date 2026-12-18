@@ -229,6 +229,10 @@ export function initGroupMeshTables(db) {
   ensureColumn("collab_rooms", "muted", "muted INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_rooms", "show_member_nicknames", "show_member_nicknames INTEGER NOT NULL DEFAULT 1");
   ensureColumn("collab_rooms", "owner_id", "owner_id TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_room_messages", "client_msg_id", "client_msg_id TEXT NOT NULL DEFAULT ''");
+  db.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_room_messages_client_msg_id ON collab_room_messages(room_id, client_msg_id) WHERE client_msg_id != ''"
+  );
 }
 
 export const DEFAULT_GLOBAL_POLICY_MD = [
@@ -358,6 +362,7 @@ function rowToMessage(row) {
     status: row.status || "ok",
     telemetry: safeJsonParse(row.telemetry_json, {}),
     meta,
+    ...(row.client_msg_id ? { clientMsgId: row.client_msg_id } : meta?.clientMsgId ? { clientMsgId: String(meta.clientMsgId) } : {}),
     createdAt: row.created_at,
   };
 }
@@ -444,6 +449,9 @@ export function createGroupMeshRepository(db) {
 
   const stmtNextSeq = db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM collab_room_messages WHERE room_id = ?");
   const stmtGetMsgSeq = db.prepare("SELECT * FROM collab_room_messages WHERE room_id = ? AND seq = ?");
+  const stmtGetMsgClientId = db.prepare(
+    "SELECT * FROM collab_room_messages WHERE room_id = ? AND client_msg_id = ? LIMIT 1"
+  );
   const stmtListMsgsDesc = db.prepare("SELECT * FROM collab_room_messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?");
   const stmtListMsgsAfter = db.prepare("SELECT * FROM collab_room_messages WHERE room_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?");
   const stmtListMsgsBefore = db.prepare("SELECT * FROM collab_room_messages WHERE room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?");
@@ -917,15 +925,30 @@ export function createGroupMeshRepository(db) {
     }
   }
 
+  function getMessageByClientMsgId(roomId, clientMsgId) {
+    const rid = String(roomId || "").trim();
+    const cid = String(clientMsgId || "").trim().slice(0, 128);
+    if (!rid || !cid) return null;
+    return rowToMessage(stmtGetMsgClientId.get(rid, cid));
+  }
+
   function appendMessage(input = {}) {
     const roomId = String(input.roomId || "").trim();
     if (!roomId) throw new Error("roomId is required.");
     const now = new Date().toISOString();
     const msgId = String(input.msgId || "").trim() || makeId("msg");
+    const clientMsgId = String(input.clientMsgId || input.meta?.clientMsgId || "").trim().slice(0, 128);
 
     let insertedSeq = 1;
     db.exec("BEGIN IMMEDIATE");
     try {
+      if (clientMsgId) {
+        const dup = stmtGetMsgClientId.get(roomId, clientMsgId);
+        if (dup) {
+          db.exec("ROLLBACK");
+          return rowToMessage(dup);
+        }
+      }
       insertedSeq = Number(stmtNextSeq.get(roomId)?.next_seq || 1);
       const anchorUri = buildRoomAnchorUri(roomId, insertedSeq);
       const content = String(input.content || "");
@@ -945,12 +968,12 @@ export function createGroupMeshRepository(db) {
           room_id, seq, msg_id, parent_seq, anchor_uri,
           sender_kind, sender_id, sender_alias, sender_device_id, sender_engine, sender_session_key,
           role, kind, content, summary, mentions_json,
-          chain_id, chain_step, task_id, status, telemetry_json, meta_json, created_at
+          chain_id, chain_step, task_id, status, telemetry_json, meta_json, client_msg_id, created_at
         ) VALUES (
           @room_id, @seq, @msg_id, @parent_seq, @anchor_uri,
           @sender_kind, @sender_id, @sender_alias, @sender_device_id, @sender_engine, @sender_session_key,
           @role, @kind, @content, @summary, @mentions_json,
-          @chain_id, @chain_step, @task_id, @status, @telemetry_json, @meta_json, @created_at
+          @chain_id, @chain_step, @task_id, @status, @telemetry_json, @meta_json, @client_msg_id, @created_at
         )
       `).run({
         room_id: roomId,
@@ -975,6 +998,7 @@ export function createGroupMeshRepository(db) {
         status: String(input.status || "ok"),
         telemetry_json: JSON.stringify(input.telemetry && typeof input.telemetry === "object" ? input.telemetry : {}),
         meta_json: JSON.stringify(input.meta && typeof input.meta === "object" ? input.meta : {}),
+        client_msg_id: clientMsgId,
         created_at: now,
       });
 
@@ -982,6 +1006,10 @@ export function createGroupMeshRepository(db) {
       db.exec("COMMIT");
     } catch (err) {
       try { db.exec("ROLLBACK"); } catch {}
+      if (clientMsgId) {
+        const dupAfterErr = getMessageByClientMsgId(roomId, clientMsgId);
+        if (dupAfterErr) return dupAfterErr;
+      }
       throw err;
     }
     return getMessageBySeq(roomId, insertedSeq);
@@ -1535,6 +1563,7 @@ export function createGroupMeshRepository(db) {
     appendMessage,
     updateMessageBySeq,
     getMessageBySeq,
+    getMessageByClientMsgId,
     listMessages,
     getMessagesRange,
     listMessagesByChain,
