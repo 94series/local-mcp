@@ -1115,3 +1115,104 @@ print("ALL_SUBAGENT_E2E_OK")
   );
   assert.match(runRes.stdout, /ALL_SUBAGENT_E2E_OK/);
 });
+
+test("Antigravity GENERIC MODEL invoke_subagent response without tool_call_id resolves navigable card and strips double-encoded quotes", async () => {
+  const parentUuid = "11111111-2222-3333-4444-555555555555";
+  const childUuid = "a4eb0f76-8cf2-4aba-b830-22389a751b79";
+  const secondChildUuid = "aae3f127-80c7-4776-9749-a41010d1a393";
+  const parentLines = [
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: "开两个子代理",
+    }),
+    JSON.stringify({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "已发起两个子代理。",
+      tool_calls: [
+        {
+          name: "invoke_subagent",
+          args: {
+            Model: "\"inherit\"",
+            TypeName: "\"self\"",
+            Role: "\"Test Suite Speedup Optimizer\"",
+            Prompt: "\"任务目标：加速测试套件\n<truncated 1568 bytes>",
+          },
+        },
+        {
+          name: "invoke_subagent",
+          args: {
+            Model: "\"inherit\"",
+            TypeName: "\"self\"",
+            Role: "\"Background Tasks Live UI\"",
+            Prompt: "\"优化后台任务 UI\"",
+          },
+        },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: "GENERIC",
+      source: "MODEL",
+      status: "DONE",
+      content: `Created At: 2026-12-19T02:32:03+08:00\nCompleted At: 2026-12-19T02:32:04+08:00\nCreated the following subagent:\n{\n  "conversationId": "${childUuid}",\n  "logAbsoluteUri": "file:///tmp/${childUuid}.jsonl"\n}\nThe subagent will send you a message when done.`,
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: "GENERIC",
+      source: "MODEL",
+      status: "DONE",
+      content: `Created the following subagent:\n{\n  "conversationId": "${secondChildUuid}"\n}`,
+    }),
+  ];
+
+  const parsed = parseAntigravityEntries((onLine) => parentLines.forEach(onLine), {
+    id: parentUuid,
+    logFile: "/fake/real-ag-parent.jsonl",
+    mtimeMs: Date.now() - 2000,
+    size: 1024,
+    needFull: true,
+  });
+
+  const hint1 = parsed.outboundCollabHints?.find((h) => h.targetRef === `antigravity:${childUuid}`);
+  const hint2 = parsed.outboundCollabHints?.find((h) => h.targetRef === `antigravity:${secondChildUuid}`);
+  assert.ok(hint1, "first GENERIC MODEL response must populate outboundCollabHints");
+  assert.equal(hint1.title, "Test Suite Speedup Optimizer");
+  assert.ok(hint2, "second GENERIC MODEL response must pair in FIFO order");
+  assert.equal(hint2.title, "Background Tasks Live UI");
+
+  const groups = (parsed.timeline || []).filter((x) => x.kind === "process_group");
+  assert.equal(groups.length, 1);
+  const collabSteps = groups[0].steps.filter((s) => s.stepKind === "collab");
+  assert.equal(collabSteps.length, 2);
+
+  const first = collabSteps[0];
+  assert.equal(first.collab.canNavigate, true);
+  assert.equal(first.collab.peerId, `antigravity:${childUuid}`);
+  assert.equal(first.collab.peerSessionId, childUuid);
+  assert.equal(first.collab.peerEngine, "antigravity");
+  assert.equal(first.collab.peerTitle, "Test Suite Speedup Optimizer");
+  assert.equal(first.collab.promptPreview, "任务目标：加速测试套件");
+
+  const second = collabSteps[1];
+  assert.equal(second.collab.canNavigate, true);
+  assert.equal(second.collab.peerId, `antigravity:${secondChildUuid}`);
+  assert.equal(second.collab.peerTitle, "Background Tasks Live UI");
+  assert.equal(second.collab.promptPreview, "优化后台任务 UI");
+
+  const turnTimelineSrc = readFileSync(new URL("../../src/ui/public/turn-timeline.js", import.meta.url), "utf8");
+  assert.match(
+    turnTimelineSrc,
+    /const mainAttrs = canNavigate\s*\?\s*`class="collab-node-main is-navigable" data-action="jump-session" data-session-id="\$\{esc\(targetSessionId\)\}"/,
+    "collab card main button must jump to subagent session when canNavigate is true"
+  );
+  assert.match(
+    turnTimelineSrc,
+    /class="collab-jump-btn" data-action="jump-session"/,
+    "collab card must expose explicit jump button when navigable"
+  );
+});

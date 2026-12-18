@@ -179,14 +179,50 @@ function extractAntigravityEntryTools(e) {
   return EMPTY_ENTRY_TOOLS;
 }
 
+function unwrapJsonQuotedString(raw) {
+  const s = String(raw ?? "").trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (typeof parsed === "string") return parsed.trim();
+    } catch {}
+  }
+  return s;
+}
+
 function extractSubagentRoleFromArgs(rawArgs) {
   if (!rawArgs) return "";
   if (typeof rawArgs === "object") {
-    return String(rawArgs.Role || rawArgs.role || rawArgs.title || "").trim().slice(0, 80);
+    return unwrapJsonQuotedString(rawArgs.Role || rawArgs.role || rawArgs.title || "").slice(0, 80);
   }
   const s = String(rawArgs);
-  const m = s.match(/"(?:Role|role)"\s*:\s*"([^"]{1,80})"/);
-  return m ? m[1].trim() : "";
+  const m = s.match(/"(?:Role|role)"\s*:\s*"((?:\\.|[^"\\]){1,120})"/);
+  if (!m) return "";
+  try {
+    return unwrapJsonQuotedString(JSON.parse(`"${m[1]}"`)).slice(0, 80);
+  } catch {
+    return unwrapJsonQuotedString(m[1]).slice(0, 80);
+  }
+}
+
+function recordSubagentConversationHint(target, rawOut, role = "") {
+  if (!rawOut || !rawOut.includes("conversationId")) return "";
+  if (!Array.isArray(target?.outboundCollabHints) || target.outboundCollabHints.length >= MAX_OUTBOUND_COLLAB_HINTS) {
+    return "";
+  }
+  const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
+  if (!m) return "";
+  const ref = `antigravity:${m[1]}`;
+  if (!target.seenOutRefs.has(ref)) {
+    target.seenOutRefs.add(ref);
+    target.outboundCollabHints.push({
+      targetRef: ref,
+      peerEngine: "antigravity",
+      isSubagent: true,
+      ...(role ? { title: role } : {}),
+    });
+  }
+  return m[1];
 }
 
 function collectAntigravityOutboundHints(entryTools, target) {
@@ -210,20 +246,9 @@ function collectAntigravityOutboundHints(entryTools, target) {
         target.toolRoleById.set(tcId, role);
       }
       const rawOut = String(tc?.output ?? tc?.result ?? "");
-      if (rawOut && rawOut.includes("conversationId")) {
-        const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
-        if (m && target.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS) {
-          const ref = `antigravity:${m[1]}`;
-          if (!seen.has(ref)) {
-            seen.add(ref);
-            target.outboundCollabHints.push({
-              targetRef: ref,
-              peerEngine: "antigravity",
-              isSubagent: true,
-              ...(role ? { title: role } : {}),
-            });
-          }
-        }
+      const recordedId = recordSubagentConversationHint(target, rawOut, role);
+      if (!recordedId && Array.isArray(target.pendingSubagentRoles)) {
+        target.pendingSubagentRoles.push({ role, tcId });
       }
     }
   }
@@ -262,6 +287,8 @@ function createAntigravityState({
     toolMap: new Map(),
     toolNameById: new Map(),
     toolRoleById: new Map(),
+    pendingSubagentRoles: [],
+    pendingSubagentItems: [],
     pendingToolIds: new Set(),
     openToolCount: 0,
     pendingAskCall: null,
@@ -399,6 +426,16 @@ function processAntigravityLine(line, state) {
       state.pendingAskCall = null;
     }
   } else if (e.type === "GENERIC" && e.source !== "USER") {
+    const rawOut = String(e.output ?? e.content ?? "");
+    if (
+      rawOut &&
+      rawOut.includes("conversationId") &&
+      (state.pendingSubagentRoles.length > 0 || /Created the following subagent/i.test(rawOut))
+    ) {
+      const pending = state.pendingSubagentRoles.shift();
+      const role = pending?.role || (pending?.tcId ? state.toolRoleById?.get(pending.tcId) || "" : "");
+      recordSubagentConversationHint(state, rawOut, role);
+    }
     if (!isRunningToken(e.status) && !isWaitingToken(e.status)) {
       if (state.pendingAskCall) {
         if (state.pendingAskCall.id) {
@@ -414,27 +451,16 @@ function processAntigravityLine(line, state) {
     const tcId = String(e.tool_call_id || e.call_id || "").trim();
     const respToolName = String(e.name || (tcId ? state.toolNameById.get(tcId) : "") || "");
     const rawOut = String(e.output ?? e.content ?? "");
-    if (
-      isSubagentSpawnToolName(respToolName) &&
-      rawOut &&
-      rawOut.includes("conversationId") &&
-      Array.isArray(state.outboundCollabHints) &&
-      state.outboundCollabHints.length < MAX_OUTBOUND_COLLAB_HINTS
-    ) {
-      const m = rawOut.match(/"conversationId"\s*:\s*"([a-zA-Z0-9_-]{8,})"/);
-      if (m) {
-        const ref = `antigravity:${m[1]}`;
-        const role = tcId ? state.toolRoleById?.get(tcId) || "" : "";
-        if (!state.seenOutRefs.has(ref)) {
-          state.seenOutRefs.add(ref);
-          state.outboundCollabHints.push({
-            targetRef: ref,
-            peerEngine: "antigravity",
-            isSubagent: true,
-            ...(role ? { title: role } : {}),
-          });
+    if (isSubagentSpawnToolName(respToolName) && rawOut && rawOut.includes("conversationId")) {
+      let role = tcId ? state.toolRoleById?.get(tcId) || "" : "";
+      if (tcId && state.pendingSubagentRoles.length > 0) {
+        const idx = state.pendingSubagentRoles.findIndex((p) => p.tcId === tcId);
+        if (idx >= 0) {
+          const [matched] = state.pendingSubagentRoles.splice(idx, 1);
+          if (!role) role = matched.role || "";
         }
       }
+      recordSubagentConversationHint(state, rawOut, role);
     }
     if (tcId) {
       if (isRunningToken(e.status)) {
@@ -493,17 +519,34 @@ function processAntigravityLine(line, state) {
       const toolItem = { kind: "tool", ...step };
       state.rawItems.push(toolItem);
       if (toolItem.id) state.toolMap.set(toolItem.id, toolItem);
+      if (isSubagentSpawnToolName(tc?.name || tc?.tool_name || tc?.function?.name || "")) {
+        state.pendingSubagentItems.push(toolItem);
+      }
     }
   } else if (
     (e.type === "TOOL_RESPONSE" || e.type === "FUNCTION_RESPONSE" || e.source === "TOOL") &&
     (e.tool_call_id || e.call_id || e.function_call_id)
   ) {
-    const target = state.toolMap.get(String(e.tool_call_id || e.call_id || e.function_call_id));
+    const respId = String(e.tool_call_id || e.call_id || e.function_call_id);
+    const target = state.toolMap.get(respId);
     if (target) {
       enrichToolStepWithOutput(target, e.content ?? e.output ?? e.response ?? "", {
         isError: Boolean(e.is_error || e.status === "ERROR"),
         sanitize: sanitizeSensitiveText,
       });
+      const subIdx = state.pendingSubagentItems.indexOf(target);
+      if (subIdx >= 0) state.pendingSubagentItems.splice(subIdx, 1);
+    }
+  } else if (e.type === "GENERIC" && e.source !== "USER" && state.pendingSubagentItems.length > 0) {
+    const rawOut = String(e.content ?? e.output ?? e.response ?? "");
+    if (rawOut && rawOut.includes("conversationId")) {
+      const target = state.pendingSubagentItems.shift();
+      if (target) {
+        enrichToolStepWithOutput(target, rawOut, {
+          isError: Boolean(e.is_error || e.status === "ERROR"),
+          sanitize: sanitizeSensitiveText,
+        });
+      }
     }
   }
 }
@@ -777,6 +820,18 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
           }
         }
         collectAntigravityOutboundHints(entryTools, state);
+        if (
+          obj.type === "GENERIC" &&
+          obj.source !== "USER" &&
+          state.pendingSubagentRoles.length > 0
+        ) {
+          const rawOut = String(obj.output ?? obj.content ?? "");
+          if (rawOut && rawOut.includes("conversationId")) {
+            const pending = state.pendingSubagentRoles.shift();
+            const role = pending?.role || (pending?.tcId ? state.toolRoleById?.get(pending.tcId) || "" : "");
+            recordSubagentConversationHint(state, rawOut, role);
+          }
+        }
       } catch {}
     }
     if (headList !== tailList) {

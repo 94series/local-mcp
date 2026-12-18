@@ -1245,7 +1245,20 @@ function extractCollabToolMeta(shortName, obj, rawText) {
     return null;
   }
 
-  let targetRef = String(
+  const unwrapArg = (val) => {
+    const s = String(val ?? "").trim();
+    if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+      try {
+        const parsed = JSON.parse(s);
+        if (typeof parsed === "string") return parsed.trim();
+      } catch {}
+    }
+    if (s.startsWith('"') && /\n<truncated \d+ bytes>$/.test(s)) {
+      return s.slice(1).replace(/\n<truncated \d+ bytes>$/, "").trim();
+    }
+    return s;
+  };
+  let targetRef = unwrapArg(
     obj?.target ||
       obj?.targetSessionId ||
       obj?.target_session_id ||
@@ -1261,12 +1274,12 @@ function extractCollabToolMeta(shortName, obj, rawText) {
       obj?.subagent_type ||
       obj?.name ||
       ""
-  ).trim();
-  let fromRef = String(obj?.from_agent || obj?.from_session || obj?.reply_to || "").trim();
-  let taskId = String(obj?.task_id || obj?.taskId || "").trim();
-  let engine = String(obj?.engine || "").trim().toLowerCase();
-  let title = String(obj?.title || obj?.description || obj?.Role || obj?.subagent_type || "").trim();
-  let promptPreview = String(obj?.prompt || obj?.message || obj?.Message || obj?.Prompt || obj?.content || obj?.brief || "").trim();
+  );
+  let fromRef = unwrapArg(obj?.from_agent || obj?.from_session || obj?.reply_to || "");
+  let taskId = unwrapArg(obj?.task_id || obj?.taskId || "");
+  let engine = unwrapArg(obj?.engine || "").toLowerCase();
+  let title = unwrapArg(obj?.title || obj?.description || obj?.Role || obj?.subagent_type || "");
+  let promptPreview = unwrapArg(obj?.prompt || obj?.message || obj?.Message || obj?.Prompt || obj?.content || obj?.brief || "");
 
   if (inlineTool && rawText) {
     if (!targetRef) {
