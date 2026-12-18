@@ -394,6 +394,8 @@ function isExcludedProtocolOrApiPath(pathname, mcpPath) {
     pathname.startsWith("/r/") ||
     pathname === "/s" ||
     pathname.startsWith("/s/") ||
+    pathname === "/f" ||
+    pathname.startsWith("/f/") ||
     pathname === "/mcp" ||
     pathname.startsWith("/mcp/") ||
     (mcpPath && (pathname === mcpPath || pathname.startsWith(`${mcpPath}/`)))
@@ -623,13 +625,15 @@ async function route(req, res) {
         url.pathname === "/remote/chat" ||
         url.pathname.startsWith("/remote/chat/") ||
         url.pathname.startsWith("/s/") ||
+        url.pathname.startsWith("/f/") ||
         url.pathname === "/assets" ||
         url.pathname.startsWith("/assets/") ||
         url.pathname.startsWith("/api/ui/") ||
         url.pathname.startsWith("/api/mobile/") ||
         url.pathname === "/api/peers" ||
         url.pathname.startsWith("/api/peers/") ||
-        url.pathname.startsWith("/api/share/");
+        url.pathname.startsWith("/api/share/") ||
+        url.pathname.startsWith("/api/file-share/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
       const originVal = String(req.headers.origin).trim().toLowerCase();
       const allowed = ["127.0.0.1", "localhost", "[::1]"].map(
@@ -670,12 +674,14 @@ async function route(req, res) {
     url.pathname === "/remote/chat" ||
     url.pathname.startsWith("/remote/chat/") ||
     url.pathname.startsWith("/s/") ||
+    url.pathname.startsWith("/f/") ||
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/") ||
     url.pathname.startsWith("/api/mobile/") ||
     url.pathname === "/api/peers" ||
     url.pathname.startsWith("/api/peers/") ||
-    url.pathname.startsWith("/api/share/")
+    url.pathname.startsWith("/api/share/") ||
+    url.pathname.startsWith("/api/file-share/")
   ) {
     if (await uiRouter.handle(req, res, url)) return;
   }

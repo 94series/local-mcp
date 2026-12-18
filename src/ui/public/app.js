@@ -1100,6 +1100,18 @@ const state = {
     return "";
   })(),
   meParentView: "",
+  tempFiles: {
+    list: [],
+    loading: false,
+    creating: false,
+    enabled: true,
+    loaded: false,
+    draftPath: "",
+    draftTtl: "1h",
+    draftOneTime: false,
+    qrShareId: "",
+    qrSvgById: {},
+  },
   connectAddOpen: false,
   inflightSendSessions: new Set(),
   inflightRoomSends: new Set(),
@@ -15333,6 +15345,8 @@ function renderSessionListMarkup() {
           probing: Boolean(state.netStats.probing),
         },
         automationHtml,
+        tempFilesState: state.tempFiles,
+        formatBytes,
         permsLabel: UI_COPY.nav?.permissions || "",
         quotaLabel: UI_COPY.session?.quotaBtn || "",
         logoutLabel: UI_COPY.auth?.logout || "",
@@ -24433,13 +24447,26 @@ document.addEventListener("click", async (e) => {
 
   if (action === "me-open-subview") {
     const nextSub = String(actionEl.dataset.meSubview || "").trim();
-    if (!["policy", "general", "about", "language", "automation", "network"].includes(nextSub)) return;
+    if (!["policy", "general", "about", "language", "automation", "network", "temp-files"].includes(nextSub)) return;
     state.meParentView = String(actionEl.dataset.meParent || "").trim();
     state.meSubView = nextSub;
     patchSessionListOnly({ force: true });
     if (nextSub === "automation") {
       void refreshPendingQuestions({ silent: true });
       void loadAllRoomTriggersForAutomation();
+    } else if (nextSub === "temp-files") {
+      state.tempFiles.loading = true;
+      patchSessionListOnly({ force: true });
+      try {
+        const tfRes = await apiFetch("/api/ui/file-shares");
+        if (tfRes.ok && tfRes.data) {
+          state.tempFiles.list = Array.isArray(tfRes.data.shares) ? tfRes.data.shares : [];
+          state.tempFiles.enabled = tfRes.data.enabled !== false;
+          state.tempFiles.loaded = true;
+        }
+      } catch {}
+      state.tempFiles.loading = false;
+      patchSessionListOnly({ force: true });
     } else if (nextSub === "policy" && !state.globalPolicy) {
       try {
         const pRes = await apiFetch("/api/ui/policy");
@@ -24618,6 +24645,137 @@ document.addEventListener("click", async (e) => {
       patchSessionListOnly({ force: true });
     } else {
       pushToast(res.data?.error || "Failed to save policy", true);
+    }
+    return;
+  }
+
+  if (action === "temp-file-set-ttl") {
+    const pathEl = document.getElementById("temp-file-path-input");
+    const oneTimeEl = document.getElementById("temp-file-onetime-chk");
+    if (pathEl) state.tempFiles.draftPath = pathEl.value;
+    if (oneTimeEl) state.tempFiles.draftOneTime = Boolean(oneTimeEl.checked);
+    const nextTtl = String(actionEl.dataset.ttlKey || "1h");
+    if (["15m", "1h", "6h", "24h"].includes(nextTtl)) {
+      state.tempFiles.draftTtl = nextTtl;
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+
+  if (action === "temp-file-create") {
+    if (state.tempFiles.creating) return;
+    const pathEl = document.getElementById("temp-file-path-input");
+    const oneTimeEl = document.getElementById("temp-file-onetime-chk");
+    const filePath = String(pathEl ? pathEl.value : state.tempFiles.draftPath || "").trim();
+    const oneTime = oneTimeEl ? Boolean(oneTimeEl.checked) : Boolean(state.tempFiles.draftOneTime);
+    state.tempFiles.draftPath = filePath;
+    state.tempFiles.draftOneTime = oneTime;
+    if (!filePath) {
+      pushToast(roomCopy().tempFilesPathPlaceholder || "File path required", true);
+      pathEl?.focus?.();
+      return;
+    }
+    state.tempFiles.creating = true;
+    patchSessionListOnly({ force: true });
+    try {
+      const res = await apiFetch("/api/ui/file-shares", {
+        method: "POST",
+        body: JSON.stringify({
+          filePath,
+          ttlKey: state.tempFiles.draftTtl || "1h",
+          ...(oneTime ? { maxDownloads: 1 } : {}),
+        }),
+      });
+      if (res.ok && res.data?.share) {
+        const created = res.data.share;
+        state.tempFiles.list = [created, ...state.tempFiles.list.filter((x) => x.shareId !== created.shareId)];
+        if (res.data.qrSvg) {
+          state.tempFiles.qrSvgById[created.shareId] = res.data.qrSvg;
+        }
+        state.tempFiles.draftPath = "";
+        pushToast(roomCopy().tempFilesCreatedToast || "Temporary file link created");
+      } else {
+        pushToast(res.data?.error || "Failed to create temporary file link", true);
+      }
+    } catch (err) {
+      pushToast(String(err?.message || "Failed to create temporary file link"), true);
+    } finally {
+      state.tempFiles.creating = false;
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+
+  if (action === "temp-file-copy") {
+    const shareUrl = String(actionEl.dataset.url || "").trim();
+    if (!shareUrl) return;
+    await copyTextWithFallback(shareUrl, roomCopy().tempFilesCopiedToast || "File link copied");
+    return;
+  }
+
+  if (action === "temp-file-qr") {
+    const sid = String(actionEl.dataset.shareId || "").trim();
+    if (!sid) return;
+    if (state.tempFiles.qrShareId === sid) {
+      state.tempFiles.qrShareId = "";
+      patchSessionListOnly({ force: true });
+      return;
+    }
+    state.tempFiles.qrShareId = sid;
+    patchSessionListOnly({ force: true });
+    if (!state.tempFiles.qrSvgById[sid]) {
+      try {
+        const res = await apiFetch(`/api/ui/file-shares/qr?shareId=${encodeURIComponent(sid)}`);
+        if (res.ok && res.data?.svg) {
+          state.tempFiles.qrSvgById[sid] = res.data.svg;
+          patchSessionListOnly({ force: true });
+        }
+      } catch {}
+    }
+    return;
+  }
+
+  if (action === "temp-file-extend") {
+    const sid = String(actionEl.dataset.shareId || "").trim();
+    if (!sid) return;
+    try {
+      const res = await apiFetch("/api/ui/file-shares/extend", {
+        method: "POST",
+        body: JSON.stringify({ shareId: sid, addMinutes: 60 }),
+      });
+      if (res.ok && res.data?.share) {
+        const updated = res.data.share;
+        state.tempFiles.list = state.tempFiles.list.map((item) => (item.shareId === sid ? updated : item));
+        pushToast(roomCopy().tempFilesExtendedToast || "TTL extended");
+        patchSessionListOnly({ force: true });
+      } else {
+        pushToast(res.data?.error || "Failed to extend TTL", true);
+      }
+    } catch (err) {
+      pushToast(String(err?.message || "Failed to extend TTL"), true);
+    }
+    return;
+  }
+
+  if (action === "temp-file-revoke") {
+    const sid = String(actionEl.dataset.shareId || "").trim();
+    if (!sid) return;
+    try {
+      const res = await apiFetch("/api/ui/file-shares/revoke", {
+        method: "POST",
+        body: JSON.stringify({ shareId: sid }),
+      });
+      if (res.ok) {
+        state.tempFiles.list = state.tempFiles.list.filter((item) => item.shareId !== sid);
+        if (state.tempFiles.qrShareId === sid) state.tempFiles.qrShareId = "";
+        delete state.tempFiles.qrSvgById[sid];
+        pushToast(roomCopy().tempFilesRevokedToast || "Link revoked (source file kept)");
+        patchSessionListOnly({ force: true });
+      } else {
+        pushToast(res.data?.error || "Failed to revoke link", true);
+      }
+    } catch (err) {
+      pushToast(String(err?.message || "Failed to revoke link"), true);
     }
     return;
   }

@@ -164,7 +164,7 @@
 | 終端機與連接埠 | `computer_status` | 查看主機系統資訊、已授權根目錄、權限能力、引導規則與技能清單 |
 | 終端機與連接埠 | `code_diagnostics` | 執行 TypeScript (tsc)、ESLint 或 Ruff 靜態檢查並回傳錯誤 |
 | 終端機與連接埠 | `run_shell` / `run_powershell` / `run_command` | 在已授權工作區內執行 Shell 指令碼並回傳結束碼與輸出 |
-| 終端機與連接埠 | `expose_port` | 複用現有公網通道免 SSH 透出本機 localhost 埠或反向代理 |
+| 終端機與連接埠 | `expose_port` | 複用現有公網通道免 SSH 透出本機 localhost 埠或反向代理；單檔暫存分享使用 `/f/<token>`（優先 LAN 直連 → 現有 WebRTC DataChannel 64KB 分片 → 通道 HTTP Range 回退），於 **設定 → 暫存檔案** 管理 TTL 與撤銷 |
 | 終端機與連接埠 | `localmcp_info` | 查看版本、公網入口與工作台網址、呼叫統計、更新狀態或原地熱重載 |
 | 無焦點操控 | `desktop_inspect` | 在背景無焦點讀取桌面應用視窗清單與無障礙 UI 控制項樹 |
 | 無焦點操控 | `desktop_act` | 在背景不搶占滑鼠鍵盤焦點的前提下操作桌面應用控制項 |

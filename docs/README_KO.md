@@ -164,7 +164,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
 | 터미널 및 터널 | `computer_status` | 호스트 상태, 허용 경로, 권한, 가이드 규칙 및 스킬 조회 |
 | 터미널 및 터널 | `code_diagnostics` | TypeScript(tsc), ESLint, Ruff 정적 분석 실행 및 오류 보고 |
 | 터미널 및 터널 | `run_shell` / `run_powershell` / `run_command` | 허용된 경로 내에서 셸 스크립트 실행 및 출력 반환 |
-| 터미널 및 터널 | `expose_port` | 활성 터널을 통해 SSH 없이 localhost 포트 또는 리버스 릴레이 노출 |
+| 터미널 및 터널 | `expose_port` | 활성 터널을 통해 SSH 없이 localhost 포트 또는 리버스 릴레이 노출; 단일 파일 공유는 `/f/<token>` (LAN 직결 → WebRTC DataChannel 64KB 청크 → 터널 HTTP Range 폴백) 및 **설정 → 임시 파일**에서 관리 |
 | 터미널 및 터널 | `localmcp_info` | 버전, 공개 URL, 호출 통계, 업데이트 확인 또는 무중단 리로드 |
 | 백그라운드 데스크톱 제어 | `desktop_inspect` | 포커스를 뺏지 않고 백그라운드에서 창 및 UI 트리 검사 |
 | 백그라운드 데스크톱 제어 | `desktop_act` | 포커스를 뺏지 않고 데스크톱 앱 UI 작업 실행 |

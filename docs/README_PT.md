@@ -164,7 +164,7 @@ Ajustado automaticamente por sistema operacional ao conectar, sincronizando regr
 | Terminal e Túnel | `computer_status` | Ver sistema, pastas autorizadas, permissões, guia e skills |
 | Terminal e Túnel | `code_diagnostics` | Executar TypeScript (tsc), ESLint e Ruff nos arquivos do projeto |
 | Terminal e Túnel | `run_shell` / `run_powershell` / `run_command` | Executar script shell dentro de pastas raiz autorizadas |
-| Terminal e Túnel | `expose_port` | Expor porta localhost ou relay reverso no túnel ativo sem SSH |
+| Terminal e Túnel | `expose_port` | Expor porta localhost ou relay reverso no túnel ativo sem SSH; compartilhamento de arquivo único usa `/f/<token>` (LAN → WebRTC DataChannel 64KB → fallback Túnel Range) em **Configurações → Arquivos temporários** |
 | Terminal e Túnel | `localmcp_info` | Ver versão, URL pública, painel, estatísticas ou recarga ao vivo |
 | Controle de Desktop | `desktop_inspect` | Inspecionar janelas e árvore de acessibilidade em segundo plano |
 | Controle de Desktop | `desktop_act` | Executar ações UI em apps desktop sem roubar o foco |

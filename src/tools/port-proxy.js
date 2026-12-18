@@ -5,7 +5,7 @@ export function createPortProxyTools({ config, auth, portProxy }) {
     {
       name: "expose_port",
       title: "Expose local port preview",
-      description: "Expose localhost port (mode='local') or reverse relay (mode='reverse') over active tunnel (open/list/close).",
+      description: "Expose localhost port or reverse relay over active tunnel (open/list/close); single-file links use /f/<token> via Settings > Temp Files.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,

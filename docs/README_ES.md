@@ -164,7 +164,7 @@ Se adapta automáticamente a cada sistema operativo al conectar, sincronizando `
 | Terminal y Túnel | `computer_status` | Ver sistema, carpetas autorizadas, permisos, reglas y skills |
 | Terminal y Túnel | `code_diagnostics` | Ejecutar TypeScript (tsc), ESLint y Ruff en archivos del proyecto |
 | Terminal y Túnel | `run_shell` / `run_powershell` / `run_command` | Ejecutar un script de shell en raíces autorizadas y ver salida |
-| Terminal y Túnel | `expose_port` | Exponer un puerto localhost o relé por el túnel activo sin SSH |
+| Terminal y Túnel | `expose_port` | Exponer un puerto localhost o relé por el túnel activo sin SSH; los archivos únicos usan `/f/<token>` (LAN → WebRTC DataChannel 64KB → Túnel Range) en **Ajustes → Archivos temporales** |
 | Terminal y Túnel | `localmcp_info` | Ver versión, URL pública, consola, estadísticas o recarga en vivo |
 | Control de Escritorio | `desktop_inspect` | Leer ventanas y árbol de accesibilidad en segundo plano |
 | Control de Escritorio | `desktop_act` | Ejecutar acciones UI en apps de escritorio sin robar foco |

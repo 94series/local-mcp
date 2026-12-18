@@ -164,7 +164,7 @@ OS に応じて必要なツールのみを自動公開し、`GUIDE.md` ルール
 | シェル・中継 | `computer_status` | ホスト状態・許可ルート・権限・GUIDE ルール・スキル一覧を取得 |
 | シェル・中継 | `code_diagnostics` | TypeScript (tsc)・ESLint・Ruff の静的解析を実行してエラーを報告 |
 | シェル・中継 | `run_shell` / `run_powershell` / `run_command` | 許可ワークスペース内でシェルスクリプトを実行し結果を取得 |
-| シェル・中継 | `expose_port` | 既存トンネルを再利用し SSH 不要で localhost ポートを公開・中継 |
+| シェル・中継 | `expose_port` | 既存トンネルを再利用し SSH 不要で localhost ポートを公開・中継；単一ファイル共有は `/f/<token>`（LAN 直結 → WebRTC DataChannel 64KB 分割 → トンネル HTTP Range 回退）で **設定 → 一時ファイル** から管理 |
 | シェル・中継 | `localmcp_info` | バージョン・公開 URL・呼び出し統計・更新状態の確認や無停止リロード |
 | 背景デスクトップ操作 | `desktop_inspect` | フォーカスを奪わずバックグラウンドでウィンドウと UI ツリーを解析 |
 | 背景デスクトップ操作 | `desktop_act` | フォーカスを奪わずにデスクトップアプリの UI 操作を実行 |

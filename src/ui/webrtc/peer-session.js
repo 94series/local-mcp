@@ -221,6 +221,16 @@ export class WebRtcDataChannelPeer {
     return ok;
   }
 
+  sendBinary(buf) {
+    if (!this.isOpen() || !this.sctp) return false;
+    const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || "");
+    const ok = this.sctp.sendBinary(this.channelStreamId, data);
+    if (ok) {
+      this.bytesSent += data.length;
+    }
+    return ok;
+  }
+
   sendJson(obj) {
     return this.sendText(JSON.stringify(obj));
   }

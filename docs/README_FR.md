@@ -164,7 +164,7 @@ Adapté automatiquement selon l'OS à la connexion, avec synchronisation de `GUI
 | Terminal & Tunnel | `computer_status` | Voir système, dossiers autorisés, droits, guide et skills |
 | Terminal & Tunnel | `code_diagnostics` | Exécuter TypeScript (tsc), ESLint et Ruff sur le workspace |
 | Terminal & Tunnel | `run_shell` / `run_powershell` / `run_command` | Exécuter un script shell dans les racines autorisées |
-| Terminal & Tunnel | `expose_port` | Exposer un port localhost sur le tunnel actif sans SSH |
+| Terminal & Tunnel | `expose_port` | Exposer un port localhost sur le tunnel actif sans SSH ; le partage de fichier unique passe par `/f/<token>` (LAN → WebRTC DataChannel 64 Ko → repli Tunnel Range) dans **Paramètres → Fichiers temporaires** |
 | Terminal & Tunnel | `localmcp_info` | Voir version, URL publique, stats, mises à jour ou rechargement |
 | Contrôle Bureau | `desktop_inspect` | Inspecter les fenêtres et l'arbre d'accessibilité en arrière-plan |
 | Contrôle Bureau | `desktop_act` | Exécuter des actions UI en arrière-plan sans voler le focus |

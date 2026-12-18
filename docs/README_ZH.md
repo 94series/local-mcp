@@ -164,7 +164,7 @@
 | 终端与端口 | `computer_status` | 查看主机系统信息、已授权根目录、权限能力、引导规则与技能列表 |
 | 终端与端口 | `code_diagnostics` | 运行 TypeScript (tsc)、ESLint 或 Ruff 静态检查并返回代码错误 |
 | 终端与端口 | `run_shell` / `run_powershell` / `run_command` | 在已授权工作区内运行 Shell 脚本并返回退出码与输出 |
-| 终端与端口 | `expose_port` | 复用现有公网隧道免 SSH 透出本机 localhost 端口或反向代理 |
+| 终端与端口 | `expose_port` | 复用现有公网隧道免 SSH 透出本机 localhost 端口或反向代理；单文件临时分享使用 `/f/<token>`（优先 LAN 直连 → 现有 WebRTC DataChannel 64KB 分片 → 隧道 HTTP Range 回退），在 **设置 → 临时文件** 中管理 TTL 与撤销 |
 | 终端与端口 | `localmcp_info` | 查看版本、公网入口与工作台地址、调用统计、更新状态或原地热重载 |
 | 无焦点操控 | `desktop_inspect` | 后台无焦点读取桌面应用窗口列表与无障碍 UI 控件树 |
 | 无焦点操控 | `desktop_act` | 在后台不抢占鼠标键盘焦点的前提下操作桌面应用控件 |

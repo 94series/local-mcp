@@ -164,7 +164,7 @@ Passt die bereitgestellten Tools je nach Betriebssystem automatisch an und synch
 | Shell & Tunnel | `computer_status` | Systeminfos, erlaubte Ordner, Rechte, Leitfaden und Skills prüfen |
 | Shell & Tunnel | `code_diagnostics` | TypeScript (tsc), ESLint und Ruff im Workspace ausführen |
 | Shell & Tunnel | `run_shell` / `run_powershell` / `run_command` | Shell-Skript in erlaubten Ordnern ausführen und Ausgabe lesen |
-| Shell & Tunnel | `expose_port` | Localhost-Port oder Reverse-Relay ohne SSH über Tunnel freigeben |
+| Shell & Tunnel | `expose_port` | Localhost-Port oder Reverse-Relay ohne SSH über Tunnel freigeben; Einzeldatei-Links nutzen `/f/<token>` (LAN → WebRTC DataChannel 64KB-Chunks → Tunnel-Range-Fallback) unter **Einstellungen → Temporäre Dateien** |
 | Shell & Tunnel | `localmcp_info` | Version, öffentliche URL, Aufrufstatistik, Updates oder Live-Reload |
 | Hintergrund-UI-Steuerung | `desktop_inspect` | Fenster und Barrierefreiheitsbaum im Hintergrund prüfen |
 | Hintergrund-UI-Steuerung | `desktop_act` | Desktop-UI-Aktionen im Hintergrund ohne Fokusverlust ausführen |

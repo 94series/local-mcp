@@ -1000,6 +1000,8 @@ export function renderMobileMeTabMarkup({
   routePref = "auto",
   netDiag = null,
   automationHtml = "",
+  tempFilesState = null,
+  formatBytes = null,
   permsLabel = "",
   quotaLabel = "",
   logoutLabel = "",
@@ -1261,6 +1263,169 @@ export function renderMobileMeTabMarkup({
     `;
   }
 
+  if (sub === "temp-files") {
+    const tf = tempFilesState || {};
+    const list = Array.isArray(tf.list) ? tf.list : [];
+    const draftPath = String(tf.draftPath || "");
+    const draftTtl = String(tf.draftTtl || "1h");
+    const draftOneTime = Boolean(tf.draftOneTime);
+    const creating = Boolean(tf.creating);
+    const loading = Boolean(tf.loading);
+    const enabled = tf.enabled !== false;
+    const qrShareId = String(tf.qrShareId || "");
+    const qrSvgById = tf.qrSvgById || {};
+
+    const fmtSize = (n) => {
+      if (typeof formatBytes === "function") return formatBytes(n);
+      const v = Math.max(0, Number(n) || 0);
+      if (v < 1024) return `${v} B`;
+      if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+      if (v < 1024 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    };
+    const fmtTtl = (item) => {
+      const expMs = Number(item?.expiresAtMs || Date.parse(String(item?.expiresAt || "")));
+      if (!Number.isFinite(expMs)) return "--";
+      const diffSec = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+      if (diffSec <= 0) return c.tempFilesExpiredTag || "Expired";
+      const days = Math.floor(diffSec / 86400);
+      const hours = Math.floor((diffSec % 86400) / 3600);
+      const mins = Math.floor((diffSec % 3600) / 60);
+      const raw = days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${mins}m` : mins > 0 ? `${mins}m` : `${diffSec}s`;
+      return (c.tempFilesRemainingTpl || "{ttl} left").replace("{ttl}", raw);
+    };
+    const shortMime = (mime) => {
+      const s = String(mime || "application/octet-stream").split(";")[0].trim();
+      const idx = s.indexOf("/");
+      if (idx < 0) return s.toUpperCase();
+      const subType = s.slice(idx + 1).replace(/^vnd\./i, "").replace(/^x-/i, "");
+      return (subType.length > 14 ? s.slice(0, idx) : subType).toUpperCase();
+    };
+    const transportBadge = (t) => {
+      if (t === "lan") return { cls: "is-lan", label: c.tempFilesTransportLan || "LAN" };
+      if (t === "p2p") return { cls: "is-p2p", label: c.tempFilesTransportP2p || "P2P" };
+      if (t === "tunnel") return { cls: "is-tunnel", label: c.tempFilesTransportTunnel || "Tunnel" };
+      return { cls: "is-ready", label: c.tempFilesTransportReady || "Ready" };
+    };
+
+    const cardsHtml =
+      loading && list.length === 0
+        ? `<div class="temp-file-empty">${esc(c.tempFilesLoading || "Loading...")}</div>`
+        : list.length === 0
+          ? `<div class="temp-file-empty">${esc(c.tempFilesEmpty || "No temporary file links")}</div>`
+          : `<div class="temp-file-list">
+              ${list
+                .map((item) => {
+                  const sid = String(item.shareId || "");
+                  const shareUrl = String(item.url || item.path || "");
+                  const badge = transportBadge(item.lastTransport);
+                  const dlStr =
+                    item.maxDownloads !== null && item.maxDownloads !== undefined
+                      ? (c.tempFilesDownloadsCapTpl || "{count}/{max} dl")
+                          .replace("{count}", String(item.downloadCount || 0))
+                          .replace("{max}", String(item.maxDownloads))
+                      : (c.tempFilesDownloadsTpl || "{count} dl").replace("{count}", String(item.downloadCount || 0));
+                  const qrOpen = qrShareId && qrShareId === sid;
+                  const qrSvg = qrOpen ? String(qrSvgById[sid] || "") : "";
+                  return `
+                    <article class="temp-file-card" data-temp-file-id="${esc(sid)}">
+                      <div class="temp-file-card-top">
+                        <span class="temp-file-card-icon">${icons.fileText || icons.fileRead || ""}</span>
+                        <div class="temp-file-card-title-wrap">
+                          <div class="temp-file-card-name" title="${esc(item.name || "")}">${esc(item.name || "file")}</div>
+                          <div class="temp-file-card-meta">
+                            <span>${esc(fmtSize(item.size))}</span>
+                            <span class="temp-file-meta-sep" aria-hidden="true">·</span>
+                            <span>${esc(shortMime(item.mime))}</span>
+                            <span class="temp-file-meta-sep" aria-hidden="true">·</span>
+                            <span>${esc(fmtTtl(item))}</span>
+                            <span class="temp-file-meta-sep" aria-hidden="true">·</span>
+                            <span>${esc(item.exhausted ? c.tempFilesExhaustedTag || "Limit reached" : dlStr)}</span>
+                          </div>
+                        </div>
+                        <span class="temp-file-transport-badge ${badge.cls}">${esc(badge.label)}</span>
+                      </div>
+                      <div class="temp-file-card-actions">
+                        <button type="button" class="btn temp-file-act-btn" data-action="temp-file-copy" data-share-id="${esc(sid)}" data-url="${esc(shareUrl)}">
+                          ${icons.copy || icons.link || ""}
+                          <span>${esc(c.tempFilesCopyBtn || "Copy Link")}</span>
+                        </button>
+                        <button type="button" class="btn temp-file-act-btn${qrOpen ? " is-active" : ""}" data-action="temp-file-qr" data-share-id="${esc(sid)}">
+                          ${icons.qrCode || ""}
+                          <span>${esc(c.tempFilesQrBtn || "QR Code")}</span>
+                        </button>
+                        <button type="button" class="btn temp-file-act-btn" data-action="temp-file-extend" data-share-id="${esc(sid)}">
+                          ${icons.refresh || ""}
+                          <span>${esc(c.tempFilesExtendBtn || "+1h TTL")}</span>
+                        </button>
+                        <button type="button" class="btn temp-file-act-btn is-danger" data-action="temp-file-revoke" data-share-id="${esc(sid)}">
+                          ${icons.trash || ""}
+                          <span>${esc(c.tempFilesRevokeBtn || "Revoke")}</span>
+                        </button>
+                      </div>
+                      ${
+                        qrOpen
+                          ? `<div class="temp-file-qr-box">
+                              <div class="temp-file-qr-frame">${qrSvg || `<span class="temp-file-empty">${esc(c.tempFilesLoading || "Loading...")}</span>`}</div>
+                            </div>`
+                          : ""
+                      }
+                    </article>
+                  `;
+                })
+                .join("")}
+            </div>`;
+
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="temp-files">
+        ${renderSettingsSubHeader(c.meTempFilesRow || "Temporary Files")}
+        <div class="me-group-block">
+          <div class="temp-file-create-card">
+            <div class="temp-file-hint">${esc(c.tempFilesHint || "Single-file link: LAN direct → WebRTC P2P chunks → Tunnel Range fallback. Revoking removes the link only.")}</div>
+            ${
+              !enabled
+                ? `<div class="temp-file-disabled-banner">${esc(c.tempFilesDisabledMsg || "Public sharing is disabled in settings")}</div>`
+                : `<div class="temp-file-create-row">
+                    <input
+                      type="text"
+                      id="temp-file-path-input"
+                      class="temp-file-path-input"
+                      value="${esc(draftPath)}"
+                      placeholder="${esc(c.tempFilesPathPlaceholder || "File path inside authorized roots...")}"
+                      spellcheck="false"
+                      autocomplete="off"
+                    />
+                  </div>
+                  <div class="temp-file-create-controls">
+                    <div class="me-seg-control is-cols-4 temp-file-ttl-seg" role="group">
+                      ${["15m", "1h", "6h", "24h"]
+                        .map(
+                          (k) =>
+                            `<button type="button" class="lang-seg-btn${draftTtl === k ? " is-active" : ""}" data-action="temp-file-set-ttl" data-ttl-key="${k}">${k}</button>`
+                        )
+                        .join("")}
+                    </div>
+                    <div class="temp-file-create-foot">
+                      <label class="toggle-filter temp-file-onetime-toggle">
+                        <input type="checkbox" id="temp-file-onetime-chk" ${draftOneTime ? "checked" : ""} />
+                        <span>${esc(c.tempFilesOneTimeLabel || "One-time")}</span>
+                      </label>
+                      <button type="button" class="btn btn-gold temp-file-create-btn" data-action="temp-file-create" ${creating ? "disabled" : ""}>
+                        ${icons.share || icons.link || ""}
+                        <span>${esc(creating ? c.tempFilesCreatingBtn || "Creating..." : c.tempFilesCreateBtn || "Share Link")}</span>
+                      </button>
+                    </div>
+                  </div>`
+            }
+          </div>
+        </div>
+        <div class="me-group-block">
+          ${cardsHtml}
+        </div>
+      </div>
+    `;
+  }
+
   if (sub === "network") {
     const pref = routePref === "p2p_prefer" || routePref === "relay_only" ? routePref : "auto";
     const diag = netDiag || {};
@@ -1372,6 +1537,13 @@ export function renderMobileMeTabMarkup({
           <span class="tg-settings-row-icon">${icons.sliders || icons.shield || ""}</span>
           <span class="tg-settings-row-label">${esc(c.mePolicyTag || "Collab & Runtime")}</span>
           ${pendingNum > 0 ? `<span class="tg-settings-row-badge">${pendingNum > 99 ? "99+" : pendingNum}</span>` : `<span class="tg-settings-row-val">${esc(policyStatusShort)}</span>`}
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+
+        <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="temp-files">
+          <span class="tg-settings-row-icon">${icons.fileText || icons.share || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meTempFilesRow || "Temporary Files")}</span>
+          ${Array.isArray(tempFilesState?.list) && tempFilesState.list.length > 0 ? `<span class="tg-settings-row-badge">${tempFilesState.list.length > 99 ? "99+" : tempFilesState.list.length}</span>` : ""}
           <span class="tg-settings-row-chev">${chev}</span>
         </button>
 

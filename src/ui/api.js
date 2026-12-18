@@ -33,6 +33,12 @@ import {
   normalizeAndroidUpdateChannel,
 } from "../core/android-update-proxy.js";
 import { createShareStore, inspectArtifactDescriptorForShare } from "../core/share-store.js";
+import {
+  buildFileContentDisposition,
+  createFileShareStore,
+  parseByteRange,
+} from "../core/file-share-store.js";
+import { createScopedFileShareP2pHandler } from "../core/file-share-p2p.js";
 import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
 import {
@@ -65,6 +71,11 @@ import { createPeerStore } from "../peers/store.js";
 import { createRoomsHttpHandler } from "../rooms/router.js";
 import { createRoomService } from "../rooms/service.js";
 import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
+import {
+  FILE_SHARE_PAGE_CSP,
+  renderFileSharePageHtml,
+  renderFileShareUnavailableHtml,
+} from "./file-share-page.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
 import { DEFAULT_DETAIL_PAGE_LIMIT } from "./sessions/io-cache.js";
@@ -597,6 +608,7 @@ export function createUiRouter({
   roomService: providedRoomService = null,
   enableRoomScheduleTimer = true,
   shareStore: providedShareStore = null,
+  fileShareStore: providedFileShareStore = null,
   sharesDir = "",
 }) {
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
@@ -725,6 +737,13 @@ export function createUiRouter({
     },
   });
   const shareStore = providedShareStore || createShareStore({ config, rootDir: sharesDir, now });
+  const fileShareStore =
+    providedFileShareStore ||
+    createFileShareStore({
+      config,
+      storeDir: sharesDir ? path.join(sharesDir, "files") : "",
+      now,
+    });
 
   function loadSessionForShare(sessionId) {
     const cleanId = String(sessionId || "").trim();
@@ -2472,6 +2491,319 @@ export function createUiRouter({
           200
         );
       }
+
+      if (pathname.startsWith("/f/")) {
+        const rawRest = pathname.slice(3).replace(/\/+$/, "");
+        let fileToken = "";
+        try {
+          fileToken = decodeURIComponent(rawRest).trim();
+        } catch {
+          fileToken = "";
+        }
+        const explicitLang = url?.searchParams?.get("lang") || "";
+        const { lang } = detectAuthPageLanguage(req, explicitLang, config.state.uiLanguage || "auto");
+        const fileShareHeaders = {
+          "Content-Security-Policy": FILE_SHARE_PAGE_CSP,
+          "X-Robots-Tag": "noindex, nofollow",
+        };
+        // Reject any subpath or path-traversal attempt immediately.
+        if (!fileToken || fileToken.includes("/") || fileToken.includes("\\") || fileToken.includes("..")) {
+          return sendSsrHtml(
+            req,
+            res,
+            renderFileShareUnavailableHtml({ reason: "not_found", lang, assetVersion: staticAssets.getVersion() }),
+            fileShareHeaders,
+            404
+          );
+        }
+        if (config.state.allowPublicShare === false) {
+          return sendSsrHtml(
+            req,
+            res,
+            renderFileShareUnavailableHtml({ reason: "disabled", lang, assetVersion: staticAssets.getVersion() }),
+            fileShareHeaders,
+            403
+          );
+        }
+        const resolved = await fileShareStore.resolvePublicMeta(fileToken);
+        if (!resolved.ok) {
+          return sendSsrHtml(
+            req,
+            res,
+            renderFileShareUnavailableHtml({
+              reason: resolved.reason || "not_found",
+              lang,
+              assetVersion: staticAssets.getVersion(),
+            }),
+            fileShareHeaders,
+            resolved.statusCode || 404
+          );
+        }
+        return sendSsrHtml(
+          req,
+          res,
+          renderFileSharePageHtml({
+            token: fileToken,
+            meta: resolved.meta,
+            iceServers: browserIceServers,
+            lang,
+            serverName: config.state.serverName || "LocalMCP",
+            assetVersion: staticAssets.getVersion(),
+          }),
+          fileShareHeaders,
+          200
+        );
+      }
+    }
+
+    if (pathname.startsWith("/api/file-share/")) {
+      const fileShareApiHeaders = {
+        ...SECURITY_HEADERS,
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Range, X-File-Share-Download-Id",
+        "Access-Control-Expose-Headers":
+          "Accept-Ranges, Content-Range, Content-Length, X-File-Share-Transport, X-File-Share-Sha256",
+      };
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, fileShareApiHeaders);
+        res.end();
+        return true;
+      }
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled." },
+          fileShareApiHeaders
+        );
+        return true;
+      }
+      const rest = pathname.slice("/api/file-share/".length);
+      const parts = rest.split("/").filter(Boolean);
+      let fileToken = "";
+      try {
+        fileToken = parts.length >= 1 ? decodeURIComponent(parts[0]).trim() : "";
+      } catch {
+        fileToken = "";
+      }
+      if (!fileToken || fileToken.includes("/") || fileToken.includes("\\") || fileToken.includes("..")) {
+        sendJson(res, 404, { ok: false, code: "FILE_SHARE_NOT_FOUND", error: "Invalid file share token." }, fileShareApiHeaders);
+        return true;
+      }
+
+      if ((req.method === "GET" || req.method === "HEAD") && parts.length === 2 && parts[1] === "meta") {
+        const resolved = await fileShareStore.resolvePublicMeta(fileToken);
+        if (!resolved.ok) {
+          sendJson(
+            res,
+            resolved.statusCode || 404,
+            {
+              ok: false,
+              code: resolved.reason === "exhausted" ? "FILE_SHARE_EXHAUSTED" : "FILE_SHARE_UNAVAILABLE",
+              error: "File share not found, expired, or exhausted.",
+            },
+            fileShareApiHeaders
+          );
+          return true;
+        }
+        if (req.method === "HEAD") {
+          res.writeHead(200, { ...fileShareApiHeaders, "Content-Type": "application/json; charset=utf-8" });
+          res.end();
+          return true;
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true, meta: { ...resolved.meta, iceServers: browserIceServers } },
+          fileShareApiHeaders
+        );
+        return true;
+      }
+
+      if ((req.method === "GET" || req.method === "HEAD") && parts.length === 2 && parts[1] === "download") {
+        const viaParam = String(url.searchParams.get("via") || "").trim().toLowerCase();
+        const isHead = req.method === "HEAD";
+        const dlId = String(req.headers["x-file-share-download-id"] || url.searchParams.get("dlId") || "").trim();
+        const remoteAddr = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+        const inferredTransport =
+          viaParam === "lan" || viaParam === "tunnel"
+            ? viaParam
+            : auth.isDirectLoopback(req) || /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(remoteAddr)
+              ? "lan"
+              : "tunnel";
+
+        const opened = await fileShareStore.openForTransfer(fileToken, {
+          transport: isHead ? "" : inferredTransport,
+          dlId,
+          countDownload: !isHead,
+        });
+        if (!opened.ok) {
+          sendJson(
+            res,
+            opened.statusCode || 404,
+            {
+              ok: false,
+              code: opened.reason === "exhausted" ? "FILE_SHARE_EXHAUSTED" : "FILE_SHARE_UNAVAILABLE",
+              error: "File share not found, expired, or reached max downloads.",
+            },
+            fileShareApiHeaders
+          );
+          return true;
+        }
+
+        const totalSize = opened.meta.size;
+        const rangeHeader = req.headers.range;
+        const parsedRange = parseByteRange(rangeHeader, totalSize);
+        if (parsedRange.kind === "unsatisfiable") {
+          res.writeHead(416, {
+            ...fileShareApiHeaders,
+            "Accept-Ranges": "bytes",
+            "Content-Range": `bytes */${totalSize}`,
+          });
+          res.end();
+          return true;
+        }
+
+        const isPartial = parsedRange.kind === "range";
+        const start = isPartial ? parsedRange.start : 0;
+        const end = isPartial ? parsedRange.end : Math.max(0, totalSize - 1);
+        const contentLength = totalSize === 0 ? 0 : end - start + 1;
+
+        const respHeaders = {
+          ...fileShareApiHeaders,
+          "Content-Type": opened.meta.mime || "application/octet-stream",
+          "Content-Disposition": buildFileContentDisposition(opened.meta.name, false),
+          "Accept-Ranges": "bytes",
+          "Content-Length": String(contentLength),
+          "X-File-Share-Transport": inferredTransport,
+          ...(opened.meta.sha256 ? { "X-File-Share-Sha256": opened.meta.sha256 } : {}),
+          ...(isPartial ? { "Content-Range": `bytes ${start}-${end}/${totalSize}` } : {}),
+        };
+
+        res.writeHead(isPartial ? 206 : 200, respHeaders);
+        if (isHead || contentLength === 0) {
+          res.end();
+          return true;
+        }
+        const rs = createReadStream(opened.filePath, { start, end, highWaterMark: 65536 });
+        rs.on("error", () => {
+          try {
+            if (!res.writableEnded) res.destroy();
+          } catch {}
+        });
+        res.on("close", () => {
+          try {
+            rs.destroy();
+          } catch {}
+        });
+        rs.pipe(res);
+        return true;
+      }
+
+      if (req.method === "POST" && parts.length === 3 && parts[1] === "webrtc" && parts[2] === "signal") {
+        let body;
+        try {
+          body = await readJsonBody(req, 128 * 1024);
+        } catch {
+          sendJson(res, 400, { ok: false, error: "Invalid signaling payload" }, fileShareApiHeaders);
+          return true;
+        }
+        const action = String(body.action || "offer").trim().toLowerCase();
+        const scopePrefix = `fsh:${fileToken}:`;
+
+        if (action === "offer") {
+          const check = await fileShareStore.resolvePublicMeta(fileToken);
+          if (!check.ok) {
+            sendJson(
+              res,
+              check.statusCode || 404,
+              {
+                ok: false,
+                code: check.reason === "exhausted" ? "FILE_SHARE_EXHAUSTED" : "FILE_SHARE_UNAVAILABLE",
+                error: "File share not found, expired, or exhausted.",
+              },
+              fileShareApiHeaders
+            );
+            return true;
+          }
+          const sdp = String(body.sdp || "");
+          if (!sdp.trim()) {
+            sendJson(res, 400, { ok: false, error: "Missing SDP offer" }, fileShareApiHeaders);
+            return true;
+          }
+          let peer = null;
+          try {
+            const p2pHandler = createScopedFileShareP2pHandler({
+              token: fileToken,
+              fileShareStore,
+            });
+            peer = webrtcMgr.createPeer({
+              clientId: `${scopePrefix}${randomUUID()}`,
+              replaceExisting: false,
+              onMessage: (ev) => {
+                void p2pHandler.handleMessage(peer, ev);
+              },
+              onClose: () => {
+                p2pHandler.abortActive();
+              },
+            });
+            const ans = await peer.acceptOffer(sdp);
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                peerId: ans.peerId,
+                sdp: ans.sdp,
+                candidates: ans.candidates,
+                iceServers: browserIceServers,
+              },
+              fileShareApiHeaders
+            );
+          } catch (err) {
+            if (peer) {
+              try {
+                peer.close("file_share_offer_failed");
+              } catch {}
+            }
+            const code = Number(err?.statusCode) === 429 ? 429 : 400;
+            sendJson(res, code, { ok: false, error: err?.message || "Failed to negotiate WebRTC offer" }, fileShareApiHeaders);
+          }
+          return true;
+        }
+
+        if (action === "candidate") {
+          const peerId = String(body.peerId || "").trim();
+          const candidate = String(body.candidate || "").trim();
+          const peer = peerId ? webrtcMgr.getPeer(peerId) : null;
+          if (!peer || !String(peer.clientId || "").startsWith(scopePrefix)) {
+            sendJson(res, 404, { ok: false, error: "WebRTC peer not found" }, fileShareApiHeaders);
+            return true;
+          }
+          if (candidate) peer.addRemoteCandidate(candidate);
+          sendJson(res, 200, { ok: true }, fileShareApiHeaders);
+          return true;
+        }
+
+        if (action === "close") {
+          const peerId = String(body.peerId || "").trim();
+          const peer = peerId ? webrtcMgr.getPeer(peerId) : null;
+          if (peer && String(peer.clientId || "").startsWith(scopePrefix)) {
+            peer.close("client_signal_close");
+          }
+          sendJson(res, 200, { ok: true }, fileShareApiHeaders);
+          return true;
+        }
+
+        sendJson(res, 400, { ok: false, error: "Unsupported signaling action" }, fileShareApiHeaders);
+        return true;
+      }
+
+      sendJson(res, 404, { ok: false, error: "Not found" }, fileShareApiHeaders);
+      return true;
     }
 
     if (pathname.startsWith("/api/share/")) {
@@ -4450,6 +4782,156 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/file-shares") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      const publicOrigin = auth.publicOrigin(req);
+      const shares = fileShareStore.listShares().map((item) => ({
+        ...item,
+        url: `${publicOrigin}${item.path}`,
+      }));
+      const stats = fileShareStore.getStats();
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          enabled: config.state.allowPublicShare !== false,
+          activeCount: stats.activeCount,
+          maxActive: stats.maxActive,
+          shares,
+        },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/file-shares") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      if (config.state.allowPublicShare === false) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "PUBLIC_SHARE_DISABLED", error: "Public sharing is disabled in desktop settings." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const item = await fileShareStore.createShare({
+          filePath: body.filePath,
+          ttlMinutes: body.ttlMinutes,
+          ttlKey: body.ttlKey,
+          maxDownloads: body.maxDownloads,
+        });
+        const publicOrigin = auth.publicOrigin(req);
+        const shareUrl = `${publicOrigin}${item.path}`;
+        await audit.record({
+          tool: "ui_file_share_create",
+          shareId: item.shareId,
+          name: item.name,
+          size: item.size,
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            share: { ...item, url: shareUrl },
+            url: shareUrl,
+            qrSvg: renderQrSvg(shareUrl, { size: 160 }),
+          },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to create temporary file share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/file-shares/extend") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const idOrToken = String(body.shareId || body.token || "").trim();
+        const updated = fileShareStore.extendShare(idOrToken, {
+          addMinutes: body.addMinutes,
+          ttlMinutes: body.ttlMinutes,
+          ttlKey: body.ttlKey,
+        });
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: "Temporary file share not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const publicOrigin = auth.publicOrigin(req);
+        await audit.record({ tool: "ui_file_share_extend", shareId: updated.shareId, ok: true, authKind: "ui-session" });
+        sendJson(
+          res,
+          200,
+          { ok: true, share: { ...updated, url: `${publicOrigin}${updated.path}` } },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to extend TTL" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/file-shares/revoke") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        if (body.all === true) {
+          const result = fileShareStore.revokeAllShares();
+          await audit.record({ tool: "ui_file_share_revoke_all", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+        } else {
+          const result = fileShareStore.revokeShare(String(body.shareId || body.token || ""));
+          await audit.record({ tool: "ui_file_share_revoke", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
+        }
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to revoke temporary file share" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/file-shares/qr") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      const shareId = String(url.searchParams.get("shareId") || url.searchParams.get("token") || "").trim();
+      const item = fileShareStore.getOwnerShare(shareId);
+      if (!item) {
+        sendJson(res, 404, { ok: false, error: "Temporary file share not found" }, SECURITY_HEADERS);
+        return true;
+      }
+      const publicOrigin = auth.publicOrigin(req);
+      const shareUrl = `${publicOrigin}${item.path}`;
+      sendJson(
+        res,
+        200,
+        { ok: true, shareId: item.shareId, url: shareUrl, svg: renderQrSvg(shareUrl, { size: 160 }) },
+        SECURITY_HEADERS
+      );
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/shares/export") {
       try {
         const shareId = String(url.searchParams.get("shareId") || "").trim();
@@ -5885,6 +6367,7 @@ export function createUiRouter({
     sessionStream.close();
     shellMgr.closeAll();
     shareStore.dispose();
+    fileShareStore.dispose();
     agentHub?.setSessionSearcher?.(null);
     sessionCtl.close();
     webrtcMgr.closeAll("server_shutdown");
@@ -5918,6 +6401,7 @@ export function createUiRouter({
     sessionCtl,
     shellMgr,
     shareStore,
+    fileShareStore,
     webrtcMgr,
     getAssetVersion: () => staticAssets.getVersion(),
     getLiveClientCounts: () => ({

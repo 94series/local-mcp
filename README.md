@@ -164,7 +164,7 @@ Auto-pruned per OS on connect, syncing `GUIDE.md` rules and local skills (`~/.ag
 | Shell & Tunnel | `computer_status` | Return host status, allowed roots, capabilities, GUIDE rules, and skills |
 | Shell & Tunnel | `code_diagnostics` | Run TypeScript (tsc), ESLint, and ruff diagnostics on workspace files |
 | Shell & Tunnel | `run_shell` / `run_powershell` / `run_command` | Execute a shell script inside authorized roots and return output |
-| Shell & Tunnel | `expose_port` | Expose a localhost port or reverse relay over the active tunnel without SSH |
+| Shell & Tunnel | `expose_port` | Expose a localhost port or reverse relay over the active tunnel without SSH; single-file sharing uses `/f/<token>` (LAN → WebRTC DataChannel 64KB chunks → Tunnel Range fallback) in **Settings → Temporary Files** |
 | Shell & Tunnel | `localmcp_info` | Inspect version, public workbench URL, call stats, updates, or live reload |
 | Desktop Control | `desktop_inspect` | Inspect desktop windows and accessibility UI trees in background without stealing focus |
 | Desktop Control | `desktop_act` | Execute background UI actions on a desktop app without stealing focus |
