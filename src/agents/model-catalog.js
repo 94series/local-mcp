@@ -397,6 +397,10 @@ export const ANTIGRAVITY_PLACEHOLDER_MODEL_MAP = Object.freeze({
   MODEL_PLACEHOLDER_M427: { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", effort: "high" },
   MODEL_PLACEHOLDER_M437: { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", effort: "medium" },
   MODEL_PLACEHOLDER_M438: { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", effort: "low" },
+  MODEL_PLACEHOLDER_M556: { id: "gemini-helium-high", label: "Gemini Helium (High)", effort: "high" },
+  MODEL_PLACEHOLDER_M559: { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)", effort: "xhigh" },
+  MODEL_PLACEHOLDER_M557: { id: "gemini-helium-medium", label: "Gemini Helium (Medium)", effort: "medium" },
+  MODEL_PLACEHOLDER_M558: { id: "gemini-helium-low", label: "Gemini Helium (Low)", effort: "low" },
   MODEL_PLACEHOLDER_M525: { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", effort: "high" },
   MODEL_PLACEHOLDER_M528: { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", effort: "xhigh" },
   MODEL_PLACEHOLDER_M526: { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", effort: "medium" },
@@ -867,6 +871,28 @@ export function parseAntigravityHubCatalogPayload(raw) {
     }
   }
 
+  const labelTierSets = new Map();
+  const splitLabelTier = (rawLabel) => {
+    const cleanLbl = String(rawLabel || "").trim();
+    const m = cleanLbl.match(/^(.*?)\s*\((max|xhigh|high|medium|low|none)\)\s*$/i);
+    if (!m) return { base: cleanLbl.toLowerCase(), tier: "" };
+    return { base: m[1].trim().toLowerCase(), tier: normalizeEffortToken(m[2]) };
+  };
+  for (const cfg of cfgRoot.clientModelConfigs) {
+    if (!cfg || typeof cfg !== "object" || cfg.disabled === true) continue;
+    const { base, tier } = splitLabelTier(cfg?.label);
+    if (!base || !tier) continue;
+    if (!labelTierSets.has(base)) labelTierSets.set(base, new Set());
+    labelTierSets.get(base).add(tier);
+  }
+  const labelFamilyEfforts = new Map();
+  for (const [base, tiers] of labelTierSets.entries()) {
+    labelFamilyEfforts.set(
+      base,
+      ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => tiers.has(t))
+    );
+  }
+
   const enumToLabel = new Map();
   const enumToSlug = new Map();
   const slugToEnum = new Map();
@@ -904,7 +930,8 @@ export function parseAntigravityHubCatalogPayload(raw) {
     }
     if (slug) {
       const { family } = splitAntigravityModelFamily(slug);
-      const famEff = familyEfforts.get(family);
+      const { base: labelBase } = splitLabelTier(label);
+      const famEff = familyEfforts.get(family) || (labelBase ? labelFamilyEfforts.get(labelBase) : null);
       const labelKey = label.toLowerCase();
       const sortRank = labelKey && sortRankByLabel.has(labelKey) ? sortRankByLabel.get(labelKey) : 100_000 + idx;
       collected.push({
@@ -1049,11 +1076,40 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfig
     addUniqueModel(models, seen, m);
   };
   const hubModels = Array.isArray(hubConfigs?.models) ? hubConfigs.models : [];
+  const cliByLabel = new Map();
   for (const m of agyCliModels) {
+    const lblKey = String(m?.label || "").trim().toLowerCase();
+    const id = String(m?.id || "").trim();
+    if (lblKey && id && !cliByLabel.has(lblKey)) {
+      cliByLabel.set(lblKey, id);
+    }
     pushAgModel(m);
   }
+  if (hubConfigs?.enumToLabel instanceof Map && cliByLabel.size > 0) {
+    for (const [enumKey, labelVal] of hubConfigs.enumToLabel.entries()) {
+      const upperEnum = String(enumKey || "").trim().toUpperCase();
+      const lblKey = String(labelVal || "").trim().toLowerCase();
+      const cliSlug = lblKey ? cliByLabel.get(lblKey) || "" : "";
+      if (upperEnum && cliSlug && !/^MODEL_[A-Z0-9_]+$/i.test(cliSlug)) {
+        if (hubConfigs.enumToSlug instanceof Map && !hubConfigs.enumToSlug.has(upperEnum)) {
+          hubConfigs.enumToSlug.set(enumKey, cliSlug);
+          hubConfigs.enumToSlug.set(upperEnum, cliSlug);
+        }
+        const normSlug = cliSlug.toLowerCase().replace(/-tiered-/g, "-");
+        if (hubConfigs.slugToEnum instanceof Map && !hubConfigs.slugToEnum.has(normSlug)) {
+          hubConfigs.slugToEnum.set(normSlug, upperEnum);
+        }
+      }
+    }
+  }
   for (const m of hubModels) {
-    pushAgModel(m);
+    const rawId = String(m?.id || "").trim();
+    const lblKey = String(m?.label || "").trim().toLowerCase();
+    const resolvedSlug =
+      /^MODEL_[A-Z0-9_]+$/i.test(rawId) && lblKey && cliByLabel.has(lblKey)
+        ? cliByLabel.get(lblKey)
+        : rawId;
+    pushAgModel(resolvedSlug !== rawId ? { ...m, id: resolvedSlug } : m);
   }
   const sortedModels = sortAntigravityModels(models, hubConfigs?.familyEfforts || null);
   const hasLiveModelList = hubModels.length > 0 || agyCliModels.length > 0;
@@ -1120,6 +1176,34 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfig
     }
   }
 
+  const placeholderMeta = {};
+  if (hubConfigs?.enumToLabel instanceof Map) {
+    const byId = new Map();
+    const byLabel = new Map();
+    for (const m of sortedModels) {
+      const idKey = String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-");
+      const lblKey = String(m?.label || "").trim().toLowerCase();
+      if (idKey && !byId.has(idKey)) byId.set(idKey, m);
+      if (lblKey && !byLabel.has(lblKey)) byLabel.set(lblKey, m);
+    }
+    for (const [enumKey, labelVal] of hubConfigs.enumToLabel.entries()) {
+      const upperEnum = String(enumKey || "").trim().toUpperCase();
+      if (!/^MODEL_[A-Z0-9_]+$/i.test(upperEnum)) continue;
+      const slug = mapAntigravityEnumToSlug(upperEnum, { hubConfigs, agyModels: sortedModels }) || upperEnum;
+      const slugNorm = slug.toLowerCase().replace(/-tiered-/g, "-");
+      const lblKey = String(labelVal || "").trim().toLowerCase();
+      const matched = byId.get(slugNorm) || (lblKey ? byLabel.get(lblKey) : null) || null;
+      const resolvedEfforts = Array.isArray(matched?.efforts)
+        ? [...matched.efforts]
+        : resolveAntigravityModelEfforts(slug, sortedModels) || [];
+      placeholderMeta[upperEnum] = {
+        id: matched?.id || slug,
+        label: String(labelVal || matched?.label || slug).trim(),
+        efforts: resolvedEfforts,
+      };
+    }
+  }
+
   return {
     engine: "antigravity",
     defaultModel,
@@ -1129,6 +1213,7 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfig
     supportsEffort,
     effortType: supportsEffort ? "effort" : "none",
     modelsIncomplete: !hasLiveModelList,
+    ...(Object.keys(placeholderMeta).length > 0 ? { placeholderMeta } : {}),
   };
 }
 

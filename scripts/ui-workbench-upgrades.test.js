@@ -1163,6 +1163,10 @@ test("Antigravity per-family effort filtering excludes unsupported none/max acro
   state.modelsByEngine.antigravity = { ...agFull, models: [{ id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" }] };
   assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M535"), ["low", "medium", "high", "xhigh"]);
   assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M427"), ["low", "medium", "high"]);
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M556"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M557"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M558"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M559"), ["low", "medium", "high", "xhigh"]);
 });
 
 test("Antigravity live Hub catalog populates all available models, skips hanging agy CLI, supports GetUserStatus fallback and unknown future models", async (t) => {
@@ -1415,6 +1419,85 @@ test("Antigravity live Hub catalog populates all available models, skips hanging
   assert.match(createHtml, /Claude Sonnet 5\.5/);
   assert.match(createHtml, /Gemini 5 Nova/);
   assert.doesNotMatch(createHtml, /Disabled Model/);
+});
+
+test("Antigravity dynamic placeholderMeta joins Hub without modelId and agy CLI without static map", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-dyn-future-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const fakeHub = { pid: process.pid, httpPort: 59992, csrfToken: "tok-dyn" };
+  const mockHubPayload = {
+    clientModelConfigs: [
+      { label: "Gemini 6 Krypton (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M777" } },
+      { label: "Gemini 6 Krypton (Low)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M778" } },
+    ],
+  };
+  const fakeFetch = async () => ({ ok: true, json: async () => mockHubPayload });
+
+  // 1) Hub-only (no agy CLI, no modelId, no groupedModels): infers efforts from labels & exposes placeholderMeta
+  const hubOnly = await getEngineModelCatalog({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", transport: "agentapi", available: true, installed: true, hasAgyCli: false }],
+    hub: fakeHub,
+    fetchImpl: fakeFetch,
+    force: true,
+  });
+  assert.equal(hubOnly.antigravity.models.length, 2);
+  assert.deepEqual(
+    hubOnly.antigravity.models.find((m) => m.id === "MODEL_PLACEHOLDER_M777")?.efforts,
+    ["low", "high"]
+  );
+  assert.deepEqual(hubOnly.antigravity.placeholderMeta?.MODEL_PLACEHOLDER_M777, {
+    id: "MODEL_PLACEHOLDER_M777",
+    label: "Gemini 6 Krypton (High)",
+    efforts: ["low", "high"],
+  });
+
+  // 2) Cached Hub + agy CLI: dynamically joins by label, deduplicates MODEL_PLACEHOLDER_M77x, and maps placeholderMeta to slug
+  const tmpJoined = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-dyn-join-"));
+  t.after(() => rmSync(tmpJoined, { recursive: true, force: true }));
+  await fetchAgyHubModelConfigsCached(tmpJoined, { hub: fakeHub, fetchImpl: fakeFetch, force: true });
+  const joined = await getEngineModelCatalog({
+    homeDir: tmpJoined,
+    probes: [{ engine: "antigravity", transport: "agentapi", available: true, installed: true, hasAgyCli: true }],
+    findAgyBin: () => path.join(tmpJoined, "mock-agy"),
+    execFileFn: async () => ({
+      stdout: [
+        "gemini-6-krypton-high\tGemini 6 Krypton (High)",
+        "gemini-6-krypton-low\tGemini 6 Krypton (Low)",
+      ].join("\n"),
+    }),
+    force: true,
+  });
+  assert.equal(joined.antigravity.models.length, 2, "Must deduplicate Hub enum against agy CLI slug by label");
+  assert.deepEqual(
+    joined.antigravity.models.map((m) => m.id),
+    ["gemini-6-krypton-high", "gemini-6-krypton-low"]
+  );
+  assert.deepEqual(joined.antigravity.placeholderMeta?.MODEL_PLACEHOLDER_M777, {
+    id: "gemini-6-krypton-high",
+    label: "Gemini 6 Krypton (High)",
+    efforts: ["low", "high"],
+  });
+
+  // 3) Frontend resolves unknown future placeholder dynamically via modelsByEngine.antigravity.placeholderMeta
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
+  assert.ok(modelMatch);
+  const zhCopy = getUiCopy("zh");
+  const uiState = {
+    modelsByEngine: { antigravity: joined.antigravity },
+  };
+  const loadHelpers = new Function(
+    "state",
+    "UI_COPY",
+    `${modelMatch[0].replace(/function getEngineQuickCapabilities$/, "")}; return { normalizeModelIdForCatalog, prettifyModelId, extractEffortFromModelId, resolveEffortOptionsForEngine };`
+  );
+  const helpers = loadHelpers(uiState, zhCopy);
+  assert.equal(helpers.normalizeModelIdForCatalog("antigravity", "MODEL_PLACEHOLDER_M777"), "gemini-6-krypton-high");
+  assert.equal(helpers.prettifyModelId("MODEL_PLACEHOLDER_M777"), "Gemini 6 Krypton (High)");
+  assert.equal(helpers.extractEffortFromModelId("MODEL_PLACEHOLDER_M777"), "high");
+  assert.deepEqual(helpers.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M777"), ["low", "high"]);
 });
 
 test("UI contract: composer-model popover right-aligns and clamps within detail-pane across 3/2/1-pane, narrow, and mobile layouts; sync-gitee forces tag updates", () => {

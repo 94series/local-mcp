@@ -855,6 +855,7 @@ const state = {
   launchingEngines: new Set(),
   stoppingEngines: new Set(),
   modelsByEngine: {},
+  modelsFetchedAt: 0,
   projects: [],
   sessions: [],
   stats: null,
@@ -2072,6 +2073,10 @@ const ANTIGRAVITY_PLACEHOLDER_META = {
   MODEL_PLACEHOLDER_M427: { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", efforts: ["low", "medium", "high"] },
   MODEL_PLACEHOLDER_M437: { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", efforts: ["low", "medium", "high"] },
   MODEL_PLACEHOLDER_M438: { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M556: { id: "gemini-helium-high", label: "Gemini Helium (High)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M559: { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M557: { id: "gemini-helium-medium", label: "Gemini Helium (Medium)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M558: { id: "gemini-helium-low", label: "Gemini Helium (Low)", efforts: ["low", "medium", "high", "xhigh"] },
   MODEL_PLACEHOLDER_M525: { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", efforts: ["low", "medium", "high", "xhigh"] },
   MODEL_PLACEHOLDER_M528: { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", efforts: ["low", "medium", "high", "xhigh"] },
   MODEL_PLACEHOLDER_M526: { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", efforts: ["low", "medium", "high", "xhigh"] },
@@ -2087,11 +2092,19 @@ const ANTIGRAVITY_PLACEHOLDER_META = {
   MODEL_PLACEHOLDER_M405: { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)", efforts: ["low", "medium", "high"] },
 };
 
+function resolveAntigravityPlaceholderMeta(rawId) {
+  const upper = String(rawId || "").trim().toUpperCase();
+  if (!upper) return null;
+  const dynamicMeta = state.modelsByEngine?.antigravity?.placeholderMeta?.[upper];
+  if (dynamicMeta && typeof dynamicMeta === "object") return dynamicMeta;
+  return ANTIGRAVITY_PLACEHOLDER_META[upper] || null;
+}
+
 function normalizeModelIdForCatalog(engine, modelId) {
   const clean = String(modelId || "").trim();
   if (!clean) return "";
   if (engine === "antigravity") {
-    const ph = ANTIGRAVITY_PLACEHOLDER_META[clean.toUpperCase()];
+    const ph = resolveAntigravityPlaceholderMeta(clean);
     if (ph?.id) return ph.id;
     return clean.replace(/-tiered-/gi, "-");
   }
@@ -2120,11 +2133,23 @@ function resolveEffortOptionsForEngine(engine, modelId) {
       return matched.efforts;
     }
     if (engine === "antigravity") {
+      const phExact = resolveAntigravityPlaceholderMeta(rawId);
+      if (phExact && Array.isArray(phExact.efforts)) {
+        return phExact.efforts;
+      }
       const { family } = splitModelFamilyForCatalog(normId);
       const famSibling = models.find(
         (m) => splitModelFamilyForCatalog(normalizeModelIdForCatalog(engine, m?.id)).family === family && Array.isArray(m?.efforts)
       );
       if (famSibling) return famSibling.efforts;
+      const dynMap = state.modelsByEngine?.antigravity?.placeholderMeta;
+      if (dynMap && typeof dynMap === "object") {
+        for (const meta of Object.values(dynMap)) {
+          if (meta?.id && splitModelFamilyForCatalog(meta.id).family === family && Array.isArray(meta.efforts)) {
+            return meta.efforts;
+          }
+        }
+      }
       for (const meta of Object.values(ANTIGRAVITY_PLACEHOLDER_META)) {
         if (splitModelFamilyForCatalog(meta.id).family === family) {
           return meta.efforts;
@@ -2147,7 +2172,7 @@ function effortDisplayLabel(eff, { short = false } = {}) {
 function extractEffortFromModelId(rawId) {
   const clean = String(rawId || "").trim();
   if (!clean) return "";
-  const phLabel = ANTIGRAVITY_PLACEHOLDER_META[clean.toUpperCase()]?.label || "";
+  const phLabel = resolveAntigravityPlaceholderMeta(clean)?.label || "";
   if (phLabel) {
     const lm = phLabel.match(/\((max|xhigh|high|medium|low|none)\)$/i);
     return lm ? lm[1].toLowerCase() : "";
@@ -2159,7 +2184,7 @@ function extractEffortFromModelId(rawId) {
 function prettifyModelId(rawId) {
   const clean = String(rawId || "").trim();
   if (!clean) return "";
-  const phMapped = ANTIGRAVITY_PLACEHOLDER_META[clean.toUpperCase()]?.label || "";
+  const phMapped = resolveAntigravityPlaceholderMeta(clean)?.label || "";
   if (phMapped) return phMapped;
   const placeholderMatch = clean.match(/^MODEL_PLACEHOLDER_([A-Z0-9_]+)$/i);
   if (placeholderMatch) {
@@ -8046,6 +8071,7 @@ async function refreshModelsCatalog({ refresh = false } = {}) {
     const res = await apiFetch(`/api/ui/models${refresh ? "?refresh=1" : ""}`);
     if (res.ok && res.data?.modelsByEngine) {
       state.modelsByEngine = res.data.modelsByEngine;
+      state.modelsFetchedAt = Date.now();
       if (state.showCreateModal || state.openCombo === "composer-model") {
         if (state.showCreateModal) syncCreateModelSelection(state.createEngine, { resetFromSaved: false });
         render();
@@ -8325,6 +8351,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.engines = boot.data.engines || [];
   if (boot.data.modelsByEngine && typeof boot.data.modelsByEngine === "object") {
     state.modelsByEngine = boot.data.modelsByEngine;
+    state.modelsFetchedAt = Date.now();
   }
   const agCat = state.modelsByEngine?.antigravity;
   if (
@@ -25965,10 +25992,12 @@ document.addEventListener("click", async (e) => {
     }
     if (combo === "composer-model" && state.activeDetail?.engine) {
       const cat = resolveEngineCatalog(state.activeDetail.engine);
+      const isModelsStale = !state.modelsFetchedAt || Date.now() - state.modelsFetchedAt > 120_000;
       if (
-        state.activeDetail.engine === "antigravity" &&
         !state.modelsLoading &&
-        (!cat?.models || cat.models.length === 0 || Boolean(cat.modelsIncomplete))
+        (isModelsStale ||
+          (state.activeDetail.engine === "antigravity" &&
+            (!cat?.models || cat.models.length === 0 || Boolean(cat.modelsIncomplete))))
       ) {
         state.modelsAutoRefreshed = true;
         void refreshModelsCatalog({ refresh: false });
@@ -25976,9 +26005,10 @@ document.addEventListener("click", async (e) => {
     }
     if (combo === "create-model" && state.createEngine) {
       const cat = resolveEngineCatalog(state.createEngine);
+      const isModelsStale = !state.modelsFetchedAt || Date.now() - state.modelsFetchedAt > 120_000;
       if (
         !state.modelsLoading &&
-        (!cat?.models || cat.models.length === 0 || Boolean(cat.modelsIncomplete))
+        (isModelsStale || !cat?.models || cat.models.length === 0 || Boolean(cat.modelsIncomplete))
       ) {
         void refreshModelsCatalog({ refresh: false });
       }
