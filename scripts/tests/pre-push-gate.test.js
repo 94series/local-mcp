@@ -7,11 +7,15 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  ALLOW_NON_MASTER_MAIN_ENV,
   MERGE_MASTER_FILE,
   MERGE_QUEUE_FILE,
   PRE_PUSH_STAMP_PREFIX,
   SKIP_MERGE_NOTIFY_ENV,
+  checkMergeMasterGuard,
   checkPackageLockConsistency,
+  checkPreCommitGate,
+  checkPrePushGate,
   ensureGitHooksConfigured,
   getPrePushStampPath,
   parsePrePushStdin,
@@ -303,4 +307,93 @@ test("runPostCommitMergeNotify records shared worktree merge queue only when .me
   assert.equal(prevRes.skipped, "ignored_branch");
 
   git(workDir, ["worktree", "remove", "--force", wtDir]);
+});
+
+test("checkMergeMasterGuard hard-blocks non-master AI sessions on protected branches while allowing master, humans, feature branches, and config overrides", (t) => {
+  const root = makeTempDir(t, "lmcp-master-guard-");
+  const workDir = path.join(root, "repo");
+  const wtDir = path.join(root, "repo-wt-feat");
+  mkdirSync(workDir, { recursive: true });
+  git(workDir, ["init", "-b", "main"]);
+  git(workDir, ["config", "user.name", "Test"]);
+  git(workDir, ["config", "user.email", "test@example.com"]);
+  writeFileSync(path.join(workDir, "README.md"), "# base\n", "utf8");
+  commitAll(workDir, "chore: init");
+
+  const commonDir = resolveGitCommonDir(workDir);
+  const masterPath = path.join(commonDir, MERGE_MASTER_FILE);
+  writeFileSync(
+    masterPath,
+    JSON.stringify({
+      conversationId: "d68b01cf-5397-49f2-8874-0dd601f1ac0e",
+      agentId: "ag:d68b01cf",
+    }),
+    "utf8"
+  );
+
+  // 1. Non-master AI session blocked on main pre-commit & pre-push
+  const nonMasterEnv = { ANTIGRAVITY_CONVERSATION_ID: "cf162a26-bb57-4330-a251-26784ffefb74" };
+  const commitBlocked = checkPreCommitGate({ rootDir: workDir, env: nonMasterEnv, stagedFiles: [] });
+  assert.equal(commitBlocked.ok, false);
+  assert.equal(commitBlocked.step, "merge-master-guard");
+  assert.match(commitBlocked.message, /cf162a26-bb57-4330-a251-26784ffefb74/);
+  assert.match(commitBlocked.message, /d68b01cf-5397-49f2-8874-0dd601f1ac0e/);
+
+  const pushMainBlocked = checkPrePushGate({
+    rootDir: workDir,
+    env: nonMasterEnv,
+    stdinText: "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000\n",
+  });
+  assert.equal(pushMainBlocked.ok, false);
+  assert.equal(pushMainBlocked.step, "merge-master-guard");
+
+  const pushPreviewBlocked = checkMergeMasterGuard({
+    rootDir: workDir,
+    env: { CODEX_THREAD_ID: "01a2881e-27db-7703-9dbc-860a14420590" },
+    action: "pre-push",
+    targetRefs: [{ localRef: "refs/heads/main", remoteRef: "refs/heads/preview" }],
+  });
+  assert.equal(pushPreviewBlocked.ok, false);
+  assert.equal(pushPreviewBlocked.step, "merge-master-guard");
+
+  // 2. Master session allowed on main
+  const masterEnv = { ANTIGRAVITY_CONVERSATION_ID: "d68b01cf-5397-49f2-8874-0dd601f1ac0e" };
+  const masterCommitOk = checkPreCommitGate({ rootDir: workDir, env: masterEnv, stagedFiles: [] });
+  assert.equal(masterCommitOk.ok, true);
+
+  // 3. Human terminal (no AI session env var) allowed on main
+  const humanCommitOk = checkPreCommitGate({ rootDir: workDir, env: {}, stagedFiles: [] });
+  assert.equal(humanCommitOk.ok, true);
+
+  // 4. Non-master AI session allowed on isolated feature worktree & feature branch push
+  git(workDir, ["worktree", "add", "-b", "feat/demo-guard", wtDir, "HEAD"]);
+  const featCommitOk = checkPreCommitGate({ rootDir: wtDir, env: nonMasterEnv, stagedFiles: [] });
+  assert.equal(featCommitOk.ok, true);
+  const featPushOk = checkMergeMasterGuard({
+    rootDir: wtDir,
+    env: nonMasterEnv,
+    action: "pre-push",
+    targetRefs: [{ localRef: "refs/heads/feat/demo-guard", remoteRef: "refs/heads/feat/demo-guard" }],
+  });
+  assert.equal(featPushOk.ok, true);
+  git(workDir, ["worktree", "remove", "--force", wtDir]);
+
+  // 5. Env override & enforceGuard: false cleanly disable guard
+  const envBypass = checkPreCommitGate({
+    rootDir: workDir,
+    env: { ...nonMasterEnv, [ALLOW_NON_MASTER_MAIN_ENV]: "1" },
+    stagedFiles: [],
+  });
+  assert.equal(envBypass.ok, true);
+
+  writeFileSync(
+    masterPath,
+    JSON.stringify({
+      conversationId: "d68b01cf-5397-49f2-8874-0dd601f1ac0e",
+      enforceGuard: false,
+    }),
+    "utf8"
+  );
+  const cfgDisabled = checkPreCommitGate({ rootDir: workDir, env: nonMasterEnv, stagedFiles: [] });
+  assert.equal(cfgDisabled.ok, true);
 });

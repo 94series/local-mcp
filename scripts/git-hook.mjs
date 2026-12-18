@@ -9,6 +9,17 @@ export const PRE_PUSH_STAMP_TTL_MS = 24 * 60 * 60 * 1000;
 export const MERGE_MASTER_FILE = ".merge-master.json";
 export const MERGE_QUEUE_FILE = ".merge-queue.json";
 export const SKIP_MERGE_NOTIFY_ENV = "LOCALMCP_SKIP_MERGE_NOTIFY";
+export const ALLOW_NON_MASTER_MAIN_ENV = "LOCALMCP_ALLOW_NON_MASTER_MAIN";
+export const DEFAULT_PROTECTED_BRANCHES = Object.freeze(["main", "master", "preview"]);
+const AGENT_SESSION_ENV_KEYS = Object.freeze([
+  "ANTIGRAVITY_CONVERSATION_ID",
+  "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+  "CODEX_THREAD_ID",
+  "CLAUDE_SESSION_ID",
+  "CLAUDE_CODE_SESSION_ID",
+  "CURSOR_SESSION_ID",
+  "LOCALMCP_CALLER_SESSION_ID",
+]);
 const ZERO_SHA = "0".repeat(40);
 const HOOK_NAMES = Object.freeze(["pre-commit", "commit-msg", "pre-push", "post-commit"]);
 const GIT_HOOK_REPO_ENV_RE =
@@ -342,7 +353,22 @@ export function checkPreCommitGate({
   env = process.env,
   stagedFiles = null,
   readContent = null,
+  branch = "",
 } = {}) {
+  const masterGuard = checkMergeMasterGuard({ rootDir, env, action: "pre-commit", branch });
+  if (!masterGuard.ok) {
+    return {
+      ok: false,
+      acked: false,
+      step: "merge-master-guard",
+      domains: {},
+      matchedDomains: [],
+      missingDomains: [],
+      requiredDocs: [],
+      warnings: [],
+      message: masterGuard.message,
+    };
+  }
   const files = Array.isArray(stagedFiles) ? stagedFiles : getStagedFiles(rootDir);
   const { domains, matchedDomains, requiredDocs, warnings } = collectSoftWarnings({
     rootDir,
@@ -698,6 +724,19 @@ export function checkPrePushGate({
   log = defaultLog,
 } = {}) {
   const refs = parsePrePushStdin(stdinText);
+  const masterGuard = checkMergeMasterGuard({
+    rootDir,
+    env,
+    action: "pre-push",
+    targetRefs: refs,
+  });
+  if (!masterGuard.ok) {
+    return {
+      ok: false,
+      step: "merge-master-guard",
+      message: masterGuard.message,
+    };
+  }
   if (refs.length > 0 && refs.every((r) => r.isDelete)) {
     log("[pre-push] 仅删除远端引用，跳过本地全量测试门禁。");
     return { ok: true, skipped: true, reason: "delete_only" };
@@ -909,6 +948,157 @@ export function checkPrePushGate({
  * Lightweight post-commit hook: when `<git-common-dir>/.merge-master.json` is configured locally,
  * records the commit into `.merge-queue.json` and fires a detached async notice to the workspace Merge Master.
  */
+function extractCallerAgentSessionIds(env = process.env) {
+  const ids = [];
+  for (const key of AGENT_SESSION_ENV_KEYS) {
+    const val = String(env?.[key] || "").trim();
+    if (val && !ids.includes(val)) {
+      ids.push(val);
+    }
+  }
+  return ids;
+}
+
+function normalizeBranchRefName(refName) {
+  const clean = String(refName || "").trim();
+  if (!clean) return "";
+  if (clean.startsWith("refs/heads/")) {
+    return clean.slice("refs/heads/".length);
+  }
+  return clean;
+}
+
+function isMasterSessionIdMatch(callerIds, masterCfg) {
+  const exactAllowed = new Set();
+  const addId = (val) => {
+    const clean = String(val || "").trim().toLowerCase();
+    if (clean) exactAllowed.add(clean);
+  };
+  addId(masterCfg?.conversationId);
+  if (Array.isArray(masterCfg?.allowedConversationIds)) {
+    for (const item of masterCfg.allowedConversationIds) {
+      addId(item);
+    }
+  }
+  const rawAgentId = String(masterCfg?.agentId || "").trim().toLowerCase();
+  const agentShort = rawAgentId.includes(":") ? rawAgentId.split(":").pop() : rawAgentId;
+  for (const rawCaller of callerIds) {
+    const caller = String(rawCaller || "").trim().toLowerCase();
+    if (!caller) continue;
+    if (exactAllowed.has(caller)) return true;
+    if (agentShort && agentShort.length >= 8 && caller.startsWith(agentShort)) return true;
+  }
+  return false;
+}
+
+export function checkMergeMasterGuard({
+  rootDir = REPO_ROOT,
+  env = process.env,
+  action = "pre-commit",
+  branch = "",
+  targetRefs = null,
+} = {}) {
+  if (String(env?.[ALLOW_NON_MASTER_MAIN_ENV] || "").trim() === "1") {
+    return { ok: true, skipped: "env_override" };
+  }
+  const callerIds = extractCallerAgentSessionIds(env);
+  if (callerIds.length === 0) {
+    return { ok: true, skipped: "no_agent_session" };
+  }
+  const gitCommonDir = resolveGitCommonDir(rootDir);
+  if (!gitCommonDir) {
+    return { ok: true, skipped: "no_git_common_dir" };
+  }
+  const masterPath = path.join(gitCommonDir, MERGE_MASTER_FILE);
+  if (!existsSync(masterPath)) {
+    return { ok: true, skipped: "no_merge_master" };
+  }
+  let masterCfg = null;
+  try {
+    masterCfg = JSON.parse(readFileSync(masterPath, "utf8"));
+  } catch {
+    return { ok: true, skipped: "invalid_config" };
+  }
+  if (masterCfg?.enforceGuard === false) {
+    return { ok: true, skipped: "guard_disabled" };
+  }
+  const masterConversationId = String(masterCfg?.conversationId || "").trim();
+  const masterAgentId = String(masterCfg?.agentId || "").trim();
+  if (!masterConversationId && !masterAgentId) {
+    return { ok: true, skipped: "missing_target" };
+  }
+  if (isMasterSessionIdMatch(callerIds, masterCfg)) {
+    return { ok: true, allowed: true, reason: "master_session" };
+  }
+
+  const protectedList =
+    Array.isArray(masterCfg?.protectedBranches) && masterCfg.protectedBranches.length > 0
+      ? masterCfg.protectedBranches.map((item) => String(item || "").trim()).filter(Boolean)
+      : DEFAULT_PROTECTED_BRANCHES;
+  const protectedSet = new Set(protectedList);
+  const currentBranch = String(branch || gitOutput(rootDir, ["rev-parse", "--abbrev-ref", "HEAD"]) || "").trim();
+  const callerLabel = callerIds[0];
+  const masterLabel = masterConversationId || masterAgentId;
+
+  if (action === "pre-commit") {
+    if (currentBranch && protectedSet.has(currentBranch)) {
+      return {
+        ok: false,
+        step: "merge-master-guard",
+        branch: currentBranch,
+        callerSessionId: callerLabel,
+        masterConversationId: masterLabel,
+        message: [
+          `[pre-commit] 拦截提交：当前会话 (${callerLabel}) 不是项目裁决会话 (${masterLabel})，禁止直接在受保护分支 '${currentBranch}' 提交。`,
+          "请切至独立分支或 Worktree 完成开发与提交，然后将分支、提交哈希、改动摘要与验证结果交给裁决会话统一合入。",
+          `（如需调整规则，可编辑 ${masterPath} 中的 conversationId / protectedBranches / enforceGuard，或临时设置 ${ALLOW_NON_MASTER_MAIN_ENV}=1）`,
+        ].join("\n"),
+      };
+    }
+    return { ok: true, allowed: true, reason: "non_protected_branch" };
+  }
+
+  if (action === "pre-push") {
+    const blockedBranches = new Set();
+    const refs = Array.isArray(targetRefs) ? targetRefs : [];
+    if (refs.length === 0) {
+      if (currentBranch && protectedSet.has(currentBranch)) {
+        blockedBranches.add(currentBranch);
+      }
+    } else {
+      for (const ref of refs) {
+        const remoteName = normalizeBranchRefName(ref?.remoteRef);
+        const localName = normalizeBranchRefName(ref?.localRef);
+        if (remoteName && protectedSet.has(remoteName)) {
+          blockedBranches.add(remoteName);
+        } else if (localName === "HEAD" && currentBranch && protectedSet.has(currentBranch)) {
+          blockedBranches.add(currentBranch);
+        } else if (localName && protectedSet.has(localName) && !remoteName) {
+          blockedBranches.add(localName);
+        }
+      }
+    }
+    if (blockedBranches.size > 0) {
+      const names = Array.from(blockedBranches).join(", ");
+      return {
+        ok: false,
+        step: "merge-master-guard",
+        blockedBranches: Array.from(blockedBranches),
+        callerSessionId: callerLabel,
+        masterConversationId: masterLabel,
+        message: [
+          `[pre-push] 拦截推送：当前会话 (${callerLabel}) 不是项目裁决会话 (${masterLabel})，禁止直接推送受保护分支 (${names})。`,
+          "请仅在独立分支/Worktree 提交并通知裁决会话统一裁决、合并与推送。",
+          `（如需调整规则，可编辑 ${masterPath} 中的 conversationId / protectedBranches / enforceGuard，或临时设置 ${ALLOW_NON_MASTER_MAIN_ENV}=1）`,
+        ].join("\n"),
+      };
+    }
+    return { ok: true, allowed: true, reason: "non_protected_branch" };
+  }
+
+  return { ok: true, allowed: true, reason: "unknown_action" };
+}
+
 export function runPostCommitMergeNotify({ rootDir = REPO_ROOT, env = process.env, spawnFn = spawn } = {}) {
   if (String(env?.[SKIP_MERGE_NOTIFY_ENV] || "") === "1") {
     return { queued: false, skipped: "env" };
