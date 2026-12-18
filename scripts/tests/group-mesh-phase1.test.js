@@ -18,7 +18,7 @@ import {
   evaluateChainBudget,
   parseArbitrationVerdict,
 } from "../../src/rooms/arbitration.js";
-import { createRoomService } from "../../src/rooms/service.js";
+import { createRoomService, shouldSuppressTerminalPostAfterRoomPost } from "../../src/rooms/service.js";
 import { BUILTIN_TRIGGER_KEYS } from "../../src/rooms/triggers.js";
 import { createAgentTools } from "../../src/tools/agents.js";
 import { createToolRegistry } from "../../src/tools/registry.js";
@@ -2841,5 +2841,183 @@ test("Group chat POST /api/ui/rooms/:id/messages supports skills, capabilities, 
   assert.equal(persistedFullMsg.content, "请按规范审查这张截图");
   assert.deepEqual(persistedFullMsg.skills, ["custom-room-audit"]);
   assert.equal(persistedFullMsg.attachments?.length, 1);
-  assert.equal(persistedFullMsg.attachments[0].url, `/api/ui/attachments/file?id=${uploaded.id}`);
+  assert.equal(persistedFullMsg.attachments[0].url, `/api/ui/attachments/file?id=${encodeURIComponent(uploaded.id)}`);
+});
+
+test("Mid-task room_post progress updates preserve distinct final reply while still deduplicating repeats and meta-acks", async (t) => {
+  // 1. Unit checks for shouldSuppressTerminalPostAfterRoomPost
+  const progressPost = [{ seq: 2, content: "正在排查 sub.quietphoenix.top 订阅分流规则与节点速度，稍候汇总。" }];
+  assert.equal(
+    shouldSuppressTerminalPostAfterRoomPost(
+      "已查明原因并在订阅源上改好：Google Play CDN 域名此前落入香港组，现已统一归入美区组，请手动更新一次订阅。",
+      progressPost
+    ),
+    false,
+    "Distinct final answer after mid-task progress update must NOT be suppressed"
+  );
+  assert.equal(
+    shouldSuppressTerminalPostAfterRoomPost(
+      "已修复定时任务并已发送测试邮件给客户验证通过。",
+      [{ seq: 3, content: "开始排查邮件定时任务。" }]
+    ),
+    false,
+    "Normal business sentence mentioning sending email must NOT be mistaken for room_post meta-ack"
+  );
+  assert.equal(
+    shouldSuppressTerminalPostAfterRoomPost("hello world!\n已在群聊 测试1 发送测试消息 seq: 2。", [
+      { seq: 2, content: "hello world! Antigravity 在线，群聊测试正常。" },
+    ]),
+    true,
+    "Meta-ack confirming room_post seq must be deduplicated"
+  );
+  assert.equal(
+    shouldSuppressTerminalPostAfterRoomPost("已将最终修复结果发送到群聊。", [
+      { seq: 4, content: "已查明原因并在订阅源上改好：将 6 个 Google Play CDN 域名归入美区组。" },
+    ]),
+    true,
+    "Short Chinese confirmation after posting final answer via room_post must be deduplicated"
+  );
+  assert.equal(
+    shouldSuppressTerminalPostAfterRoomPost(
+      "已查明原因并在订阅源上改好：将 6 个 Google Play CDN 域名归入美区组。",
+      [{ seq: 4, content: "已查明原因并在订阅源上改好：将 6 个 Google Play CDN 域名归入美区组。" }]
+    ),
+    true,
+    "Exact duplicate of room_post content must be deduplicated"
+  );
+  assert.equal(
+    shouldSuppressTerminalPostAfterRoomPost("Done.", progressPost),
+    true,
+    "Bare short completion ack after room_post must be deduplicated"
+  );
+
+  // 2. End-to-end room service flow: mid-task progress room_post + distinct final reply -> BOTH posted to room
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-gm-progress-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const delivered = [];
+  const config = createRuntimeConfig({
+    cwd: repoDir,
+    env: { SECRET_KEY: "gm-progress-secret", LOCAL_CONTROL_ROOTS: repoDir, ALLOW_AGENTS: "1" },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: path.join(tmpRoot, "hub"),
+    defaultCwd: repoDir,
+    getAllowedRoots: () => [repoDir],
+    resolveAllowedCwd: async (p) => p || repoDir,
+    providers: new Map([
+      [
+        "antigravity",
+        createMockAgentProvider("antigravity", (p) => {
+          delivered.push({ targetId: p.targetId || p.sessionId, text: p.message || p.prompt });
+        }),
+      ],
+    ]),
+  });
+  const roomService = createRoomService({ config, agentHub: hub, enableScheduleTimer: false });
+  hub.setRoomService(roomService);
+  const registry = createToolRegistry({ config, auth, audit, agentHub: hub });
+  t.after(async () => {
+    roomService.close();
+    await hub.close();
+  });
+
+  const { room } = roomService.createRoom({ title: "长任务进度测试", cwd: repoDir });
+  roomService.bindExistingSessionMember(room.id, {
+    alias: "antigravity",
+    engine: "antigravity",
+    sessionId: "cccc3333-3333-4333-8333-333333333333",
+    role: "master",
+  });
+
+  const postRes = await roomService.postHumanMessage(room.id, {
+    content: "你查一下梯子为啥下载慢 看着帮我搞定",
+  });
+  const taskId = postRes.dispatches[0].taskId;
+  assert.ok(
+    delivered[0].text.includes("brief progress updates"),
+    "Task envelope must allow mid-task room_post progress updates"
+  );
+
+  // Mid-task progress update via room_post
+  const midRes = await registry.callTool(
+    {
+      params: {
+        name: "agent_notify",
+        arguments: {
+          action: "room_post",
+          room_id: room.id,
+          message: "收到，正在排查 sub.quietphoenix.top 订阅分流规则和节点速度，稍候汇报结果。",
+        },
+      },
+    },
+    { kind: "secret-key", caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" } }
+  );
+  assert.equal(midRes.isError, undefined);
+
+  // Final distinct conclusion when task finishes
+  await hub.getOrUpdateResult({
+    task_id: taskId,
+    action: "complete",
+    result_text: "已查明并改好：将 gvt1.com 等 6 个 Google Play CDN 域名统一归入美区策略组，客户端手动更新订阅即可生效。",
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const detail = roomService.getRoomDetail(room.id);
+  const agentMsgs = detail.messages.filter((m) => m.senderKind === "agent");
+  assert.equal(
+    agentMsgs.length,
+    2,
+    `Expected both progress note and final distinct answer in room, got ${agentMsgs.length}: ${JSON.stringify(agentMsgs.map((m) => m.content))}`
+  );
+  assert.match(agentMsgs[0].content, /正在排查 sub\.quietphoenix\.top/);
+  assert.match(agentMsgs[1].content, /已查明并改好/);
+  assert.equal(agentMsgs[1].meta?.terminalDeduped, undefined);
+
+  // 3. Second turn: mid-task progress + final room_post + meta-ack -> 2 messages (progress + final), meta-ack deduplicated
+  const postRes2 = await roomService.postHumanMessage(room.id, {
+    content: "再帮我测一下延迟",
+  });
+  const taskId2 = postRes2.dispatches[0].taskId;
+  await registry.callTool(
+    {
+      params: {
+        name: "agent_notify",
+        arguments: {
+          action: "room_post",
+          room_id: room.id,
+          message: "开始测速...",
+        },
+      },
+    },
+    { kind: "secret-key", caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" } }
+  );
+  await registry.callTool(
+    {
+      params: {
+        name: "agent_notify",
+        arguments: {
+          action: "room_post",
+          room_id: room.id,
+          message: "测速完成：GCP-US 节点下载速度 60 MB/s，延迟 142ms。",
+        },
+      },
+    },
+    { kind: "secret-key", caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" } }
+  );
+  await hub.getOrUpdateResult({
+    task_id: taskId2,
+    action: "complete",
+    result_text: "已将测速结果发送到群聊。",
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const agentMsgs2 = roomService.getRoomDetail(room.id).messages.filter((m) => m.senderKind === "agent");
+  assert.equal(agentMsgs2.length, 4, "Meta-ack after final room_post must still be deduplicated");
+  assert.equal(agentMsgs2[3].meta?.terminalDeduped, true);
+  assert.match(agentMsgs2[3].content, /60 MB\/s/);
 });

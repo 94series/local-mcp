@@ -59,6 +59,79 @@ export function stripInternalPolicyTokens(rawText, knownAckToken = "") {
   return text;
 }
 
+const SHORT_ROOM_POST_ACK_RE =
+  /^(?:ok|okay|done|sent|posted|replied|confirmed|completed|finished|alldone|完成|已完成|搞定|已搞定|已发送|已发|已发群|已回复|已通知|已推送|已同步|收到|好的)$/i;
+
+const ROOM_POST_META_ACK_PATTERNS = [
+  /(?:已(?:经)?(?:在|向|往|给)?(?:群聊|群里|该群|本群|房间)|已通过\s*`?room_post`?|已调用\s*`?room_post`?|已使用\s*`?agent_notify`?).{0,40}(?:发送|发了|发出|推送|同步|回复|贴出|发过)/i,
+  /(?:发送|推送|回复|发到|发至|贴到).{0,24}(?:群聊|群里|该群|本群|房间|room[_\s-]?post|seq[:\uff1a\s]*\d+)/i,
+  /\b(?:posted|sent|replied|pushed|delivered)\b.{0,40}\b(?:to\s+(?:the\s+)?room|via\s+`?room_post`?|via\s+`?agent_notify`?|seq[:\s]*\d+)\b/i,
+  /\broom_post\b.{0,40}\b(?:succeeded|completed|done|sent|posted|ok)\b/i,
+];
+
+function normalizeRoomDedupeText(raw) {
+  return String(raw || "")
+    .replace(/[\s\p{P}\p{S}]+/gu, "")
+    .toLowerCase();
+}
+
+function computeBigramDice(a, b) {
+  if (!a || !b || a.length < 2 || b.length < 2) return 0;
+  const counts = new Map();
+  let totalA = 0;
+  for (let i = 0; i < a.length - 1; i += 1) {
+    const bg = a.slice(i, i + 2);
+    counts.set(bg, (counts.get(bg) || 0) + 1);
+    totalA += 1;
+  }
+  let overlap = 0;
+  let totalB = 0;
+  for (let i = 0; i < b.length - 1; i += 1) {
+    const bg = b.slice(i, i + 2);
+    totalB += 1;
+    const rem = counts.get(bg) || 0;
+    if (rem > 0) {
+      counts.set(bg, rem - 1);
+      overlap += 1;
+    }
+  }
+  return totalA + totalB > 0 ? (2 * overlap) / (totalA + totalB) : 0;
+}
+
+export function shouldSuppressTerminalPostAfterRoomPost(resultText, toolPosts = []) {
+  if (!Array.isArray(toolPosts) || toolPosts.length === 0) return false;
+  const cleanResult = String(resultText || "").trim();
+  if (!cleanResult) return true;
+  const normResult = normalizeRoomDedupeText(cleanResult);
+  if (!normResult) return true;
+  if (normResult.length <= 24 && SHORT_ROOM_POST_ACK_RE.test(normResult)) {
+    return true;
+  }
+  if (cleanResult.length <= 220 && ROOM_POST_META_ACK_PATTERNS.some((re) => re.test(cleanResult))) {
+    return true;
+  }
+  if (
+    cleanResult.length <= 160 &&
+    /\bseq[:\uff1a\s]*\d+\b/i.test(cleanResult) &&
+    /(?:发送|回复|消息|群|room|post|sent|posted)/i.test(cleanResult)
+  ) {
+    return true;
+  }
+  for (const post of toolPosts) {
+    const normPost = normalizeRoomDedupeText(post?.content || "");
+    if (!normPost) continue;
+    if (normResult === normPost) return true;
+    if (normPost.length >= 8 && normPost.includes(normResult)) return true;
+    if (normPost.length >= 12 && normResult.includes(normPost) && normResult.length <= normPost.length * 1.25 + 24) {
+      return true;
+    }
+    if (normResult.length >= 16 && normPost.length >= 16 && computeBigramDice(normResult, normPost) >= 0.78) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizeRoomStringList(rawList, { maxItems = 8, lowerCase = false } = {}) {
   if (!Array.isArray(rawList) || rawList.length === 0) return [];
   const out = [];
@@ -913,7 +986,7 @@ export function createRoomService({
       lines.push(`[RESTRICTED SANDBOX] Member is explicitly scoped to read-only sandbox mode.`);
     }
     lines.push(
-      `[Room Reply & Tools] Keep room replies concise and human-readable (do not dump raw internal task IDs, policy tokens, or verbose absolute filesystem paths unless specifically needed). Your final response is automatically posted to this room; reply directly without calling room_post. Fetch room history via agent_notify(${hostDeviceArg}action="room_read", anchor="${anchorUri}"). Only call agent_notify(${hostDeviceArg}action="room_post", room_id="${room.id}", message="...") when you must push an explicit message before finishing (doing so suppresses auto-posting your turn-end summary). When user confirmation is required, call agent_notify(${hostDeviceArg}action="ask_user", room_id="${room.id}", title="...", options=[...]) asynchronously instead of blocking.`
+      `[Room Reply & Tools] Keep room replies concise and human-readable (avoid raw task IDs, policy tokens, or verbose paths). Your final response is automatically posted to this room; reply directly without calling room_post for quick answers. For long tasks, call agent_notify(${hostDeviceArg}action="room_post", room_id="${room.id}", message="...") mid-task for brief progress updates (distinct final replies still auto-post; only duplicates/acks are skipped). History: agent_notify(${hostDeviceArg}action="room_read", anchor="${anchorUri}"). Confirmations: agent_notify(${hostDeviceArg}action="ask_user", room_id="${room.id}", title="...", options=[...]).`
     );
     lines.push("", String(prompt || "").trim());
     return lines.join("\n");
@@ -2007,7 +2080,13 @@ export function createRoomService({
 
     const toolPosts = Array.isArray(binding.toolPostedMessages) ? binding.toolPostedMessages : [];
     const lastToolPost = toolPosts.length > 0 ? toolPosts[toolPosts.length - 1] : null;
-    const suppressDuplicateTerminalPost = Boolean(lastToolPost && task.status === "completed");
+    const expectedAckToken = String(member?.policyAckToken || repo.getGlobalPolicy()?.policyAckToken || "").trim();
+    const cleanedTerminalText = stripInternalPolicyTokens(resultText, expectedAckToken);
+    const suppressDuplicateTerminalPost = Boolean(
+      lastToolPost &&
+        task.status === "completed" &&
+        shouldSuppressTerminalPostAfterRoomPost(cleanedTerminalText, toolPosts)
+    );
 
     let postRes = null;
     if (suppressDuplicateTerminalPost) {
