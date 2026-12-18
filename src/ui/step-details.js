@@ -193,6 +193,7 @@ export function stripTimelineStepPayloads(timeline) {
         ...(step.suffix ? { suffix: step.suffix } : {}),
         ...(hasStats ? { stats: step.stats } : {}),
         ...(step.openFilePath ? { openFilePath: step.openFilePath } : {}),
+        ...(step.bgTaskId ? { bgTaskId: step.bgTaskId } : {}),
         ...(Number(step.diffAdded || 0) > 0 ? { diffAdded: Number(step.diffAdded) } : {}),
         ...(Number(step.diffRemoved || 0) > 0 ? { diffRemoved: Number(step.diffRemoved) } : {}),
         ...(step.exitCode !== null && step.exitCode !== undefined ? { exitCode: step.exitCode } : {}),

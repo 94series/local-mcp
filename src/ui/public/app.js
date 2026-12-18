@@ -1021,6 +1021,9 @@ const state = {
   stepDetailCache: new Map(), // `${sessionId}::${stepId}` -> { loading, error, data }
   expandedCodeBlocks: new Set(), // blockKey
   expandedUserMessages: new Set(), // userMsgKey
+  bgTasksDrawerOpenBySession: new Map(), // sessionId -> boolean
+  bgTaskExpandedLogIds: new Set(), // `${sessionId}::${taskId}`
+  bgTaskLogCache: new Map(), // `${sessionId}::${taskId}` -> { loading, error, exists, text, lineCount, totalBytes, updatedAt }
   subagentSelectedId: "",
   subagentDetail: null,
   subagentLoading: false,
@@ -13117,6 +13120,12 @@ function applySessionDelta(delta) {
     ...(typeof nextRemoteStopSupported === "boolean" ? { remoteStopSupported: nextRemoteStopSupported } : {}),
     pendingPermission: delta.pendingPermission ?? null,
     pendingQuestion: nextPendingQuestion,
+    activeBackgroundTasks: Array.isArray(delta.activeBackgroundTasks)
+      ? delta.activeBackgroundTasks
+      : cur.activeBackgroundTasks || [],
+    activeSubagents: Array.isArray(delta.activeSubagents)
+      ? delta.activeSubagents
+      : cur.activeSubagents || [],
     queuedCount: Number(delta.queuedCount ?? cur.queuedCount ?? 0),
     queuedItems: Array.isArray(delta.queuedItems) ? delta.queuedItems : cur.queuedItems || [],
     totalTurns: Number(delta.totalTurns ?? nextTimeline.length),
@@ -16233,7 +16242,25 @@ function renderSessionListMarkup() {
   return roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn + archivedToggleHtml;
 }
 
+function buildActiveAsyncIdSets(detail) {
+  const activeBgTaskIds = new Set();
+  for (const t of Array.isArray(detail?.activeBackgroundTasks) ? detail.activeBackgroundTasks : []) {
+    if (t?.taskId) activeBgTaskIds.add(String(t.taskId).trim());
+  }
+  const activeSubagentIds = new Set();
+  for (const s of Array.isArray(detail?.activeSubagents) ? detail.activeSubagents : []) {
+    const cid = String(s?.conversationId || "").trim().toLowerCase();
+    if (!cid) continue;
+    activeSubagentIds.add(cid);
+    activeSubagentIds.add(`antigravity:${cid}`);
+  }
+  return { activeBgTaskIds, activeSubagentIds };
+}
+
 function renderProcessGroupMarkup(detailId, group, idx) {
+  const { activeBgTaskIds, activeSubagentIds } = buildActiveAsyncIdSets(
+    state.activeDetail?.id === detailId ? state.activeDetail : null
+  );
   return renderProcessGroupTurnMarkup(detailId, group, idx, {
     UI_COPY,
     ICONS,
@@ -16247,6 +16274,8 @@ function renderProcessGroupMarkup(detailId, group, idx) {
     stepDetailCache: state.stepDetailCache,
     expandedCodeBlocks: state.expandedCodeBlocks,
     renderAnsiHtml,
+    activeBgTaskIds,
+    activeSubagentIds,
   });
 }
 
@@ -16533,7 +16562,13 @@ function computeTimelineSignature(detail) {
   const hofSig = detail._optimisticHandoff
     ? `${detail._optimisticHandoff.stage || ""}:${detail._optimisticHandoff.shortId || ""}:${detail._optimisticHandoff.targetLabel || ""}`
     : "";
-  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}|${errSig}|${hofSig}`;
+  const bgSig = Array.isArray(detail.activeBackgroundTasks) && detail.activeBackgroundTasks.length > 0
+    ? detail.activeBackgroundTasks.map((t) => t?.taskId || "").filter(Boolean).join(",")
+    : "";
+  const subSig = Array.isArray(detail.activeSubagents) && detail.activeSubagents.length > 0
+    ? detail.activeSubagents.map((s) => s?.conversationId || "").filter(Boolean).join(",")
+    : "";
+  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}|${errSig}|${hofSig}|${bgSig}/${subSig}`;
 }
 
 function renderTimelineErrorBarMarkup(detail) {
@@ -17400,6 +17435,205 @@ function resolveComposerPlaceholder(detail) {
       : UI_COPY.session.queuePlaceholder;
   }
   return UI_COPY.session.inputPlaceholder;
+}
+
+function formatBgTaskElapsed(startedAt) {
+  if (!startedAt) return "";
+  const ts = Date.parse(startedAt);
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (min < 60) return `${min}m ${String(remSec).padStart(2, "0")}s`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return `${hr}h ${String(remMin).padStart(2, "0")}m`;
+}
+
+async function loadBgTaskLogTail(sessionId, taskId) {
+  const sid = String(sessionId || "").trim();
+  const tid = String(taskId || "").trim();
+  if (!sid || !tid) return;
+  const cacheKey = `${sid}::${tid}`;
+  const prev = state.bgTaskLogCache.get(cacheKey);
+  state.bgTaskLogCache.set(cacheKey, {
+    ...(prev || {}),
+    loading: true,
+    error: "",
+  });
+  patchRegionHtmlIfChanged(document.getElementById("composer-bg-tasks-region"), renderBgTasksBarMarkup(state.activeDetail));
+  try {
+    const qs = new URLSearchParams({
+      sessionId: sid,
+      taskId: tid,
+      lines: "80",
+    });
+    const res = await apiFetch(`/api/ui/sessions/bg-task-log?${qs.toString()}`);
+    if (res.ok && res.data) {
+      state.bgTaskLogCache.set(cacheKey, {
+        loading: false,
+        error: "",
+        exists: Boolean(res.data.exists),
+        text: String(res.data.text || ""),
+        lineCount: Number(res.data.lineCount || 0),
+        totalBytes: Number(res.data.totalBytes || 0),
+        updatedAt: String(res.data.updatedAt || ""),
+      });
+    } else {
+      state.bgTaskLogCache.set(cacheKey, {
+        ...(prev || {}),
+        loading: false,
+        error: String(res.data?.error || res.error || UI_COPY.session?.bgTasks?.logLoadFailed || "Failed to load log"),
+      });
+    }
+  } catch (err) {
+    state.bgTaskLogCache.set(cacheKey, {
+      ...(prev || {}),
+      loading: false,
+      error: String(err?.message || UI_COPY.session?.bgTasks?.logLoadFailed || "Failed to load log"),
+    });
+  }
+  patchRegionHtmlIfChanged(document.getElementById("composer-bg-tasks-region"), renderBgTasksBarMarkup(state.activeDetail));
+}
+
+function renderBgTasksBarMarkup(detail) {
+  if (!detail || isDraftSessionDetail(detail)) return "";
+  const tasks = Array.isArray(detail.activeBackgroundTasks) ? detail.activeBackgroundTasks : [];
+  const subagents = Array.isArray(detail.activeSubagents) ? detail.activeSubagents : [];
+  if (tasks.length === 0 && subagents.length === 0) return "";
+
+  const bgCopy = UI_COPY.session?.bgTasks || {};
+  const parts = [bgCopy.runningPrefix || "Running in background"];
+  if (tasks.length > 0) {
+    parts.push(String(bgCopy.taskCount || "{n} task(s)").replace("{n}", String(tasks.length)));
+  }
+  if (subagents.length > 0) {
+    parts.push(String(bgCopy.subagentCount || "{n} subagent(s)").replace("{n}", String(subagents.length)));
+  }
+  const summaryText = parts.join(" · ");
+  const primaryBrief = tasks.length > 0
+    ? String(tasks[0].summary || tasks[0].toolSummary || tasks[0].commandLine || tasks[0].taskId || "").trim()
+    : String(subagents[0].role || subagents[0].typeName || subagents[0].conversationId || "").trim();
+  const isOpen = Boolean(state.bgTasksDrawerOpenBySession.get(detail.id));
+  const toggleLabel = isOpen
+    ? bgCopy.collapseDrawer || "Collapse background details"
+    : bgCopy.expandDrawer || "Expand background details";
+
+  let drawerHtml = "";
+  if (isOpen) {
+    const sections = [];
+    if (tasks.length > 0) {
+      const taskRows = tasks
+        .map((t) => {
+          const tid = String(t.taskId || "").trim();
+          const title = String(t.summary || t.toolSummary || t.description || t.commandLine || tid).trim();
+          const cmd = String(t.commandLine || "").trim();
+          const showCmd = Boolean(cmd && cmd !== title);
+          const elapsed = formatBgTaskElapsed(t.startedAt || t.createdAt);
+          const cacheKey = `${detail.id}::${tid}`;
+          const logOpen = state.bgTaskExpandedLogIds.has(cacheKey);
+          const logEntry = state.bgTaskLogCache.get(cacheKey);
+          let logPanelHtml = "";
+          if (logOpen) {
+            let logBodyHtml = "";
+            if (logEntry?.loading && !logEntry?.text) {
+              logBodyHtml = `<div class="bg-task-log-empty">${esc(bgCopy.loadingLog || "Loading log...")}</div>`;
+            } else if (logEntry?.error) {
+              logBodyHtml = `<div class="bg-task-log-empty is-error">${esc(logEntry.error)}</div>`;
+            } else if (!logEntry || (!logEntry.exists && !logEntry.text) || !logEntry.text.trim()) {
+              logBodyHtml = `<div class="bg-task-log-empty">${esc(bgCopy.emptyLog || "No log output yet")}</div>`;
+            } else {
+              logBodyHtml = `<pre class="bg-task-log-pre">${esc(logEntry.text)}</pre>`;
+            }
+            const metaText =
+              logEntry?.exists && logEntry.totalBytes > 0
+                ? `${formatBytes(logEntry.totalBytes)}${logEntry.lineCount ? ` · ${logEntry.lineCount}L` : ""}`
+                : "";
+            logPanelHtml = `
+              <div class="bg-task-log-panel">
+                <div class="bg-task-log-head">
+                  <span class="bg-task-log-meta">${esc(tid)}${metaText ? ` · ${esc(metaText)}` : ""}</span>
+                  <button type="button" class="btn btn-ghost btn-compact bg-task-log-refresh" data-action="refresh-bg-task-log" data-session-id="${esc(detail.id)}" data-task-id="${esc(tid)}" ${logEntry?.loading ? "disabled" : ""}>${ICONS.refresh}<span>${esc(bgCopy.refreshLog || "Refresh")}</span></button>
+                </div>
+                ${logBodyHtml}
+              </div>
+            `;
+          }
+          return `
+            <div class="bg-task-item${logOpen ? " is-log-open" : ""}">
+              <div class="bg-task-row">
+                <span class="bg-task-icon" aria-hidden="true">${ICONS.terminal}</span>
+                <div class="bg-task-info">
+                  <div class="bg-task-title" title="${esc(title)}">${esc(title)}</div>
+                  ${showCmd ? `<div class="bg-task-cmd" title="${esc(cmd)}">${esc(cmd)}</div>` : ""}
+                </div>
+                <div class="bg-task-actions">
+                  ${elapsed ? `<span class="bg-task-elapsed">${esc(elapsed)}</span>` : ""}
+                  <button type="button" class="btn btn-ghost btn-compact bg-task-log-btn" data-action="toggle-bg-task-log" data-session-id="${esc(detail.id)}" data-task-id="${esc(tid)}">${esc(logOpen ? bgCopy.hideLog || "Hide" : bgCopy.viewLog || "Logs")}</button>
+                </div>
+              </div>
+              ${logPanelHtml}
+            </div>
+          `;
+        })
+        .join("");
+      sections.push(`
+        <div class="bg-tasks-section">
+          <div class="bg-tasks-section-title">${esc(bgCopy.tasksSection || "Background Tasks")}</div>
+          <div class="bg-tasks-list">${taskRows}</div>
+        </div>
+      `);
+    }
+    if (subagents.length > 0) {
+      const subRows = subagents
+        .map((s) => {
+          const cid = String(s.conversationId || "").trim();
+          const targetSessionId = String(s.sessionId || (cid ? `antigravity:${cid}` : "")).trim();
+          const role = String(s.role || s.typeName || (cid ? cid.slice(0, 8) : "Agent")).trim();
+          const elapsed = formatBgTaskElapsed(s.startedAt || s.createdAt);
+          return `
+            <div class="bg-task-item">
+              <div class="bg-task-row">
+                <span class="bg-task-icon" aria-hidden="true">${ICONS.agent}</span>
+                <div class="bg-task-info">
+                  <div class="bg-task-title" title="${esc(role)}">${esc(role)}</div>
+                </div>
+                <div class="bg-task-actions">
+                  ${elapsed ? `<span class="bg-task-elapsed">${esc(elapsed)}</span>` : ""}
+                  <span class="bg-task-status-pill"><span class="status-dot"></span><span>${esc(bgCopy.runningBadge || "Running")}</span></span>
+                  ${
+                    targetSessionId
+                      ? `<button type="button" class="btn btn-ghost btn-compact bg-task-jump-btn" data-action="jump-session" data-session-id="${esc(targetSessionId)}"><span>${esc(bgCopy.openSubagent || "Open")}</span>${ICONS.arrowUpRight}</button>`
+                      : ""
+                  }
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+      sections.push(`
+        <div class="bg-tasks-section">
+          <div class="bg-tasks-section-title">${esc(bgCopy.subagentsSection || "Subagents")}</div>
+          <div class="bg-tasks-list">${subRows}</div>
+        </div>
+      `);
+    }
+    drawerHtml = `<div class="bg-tasks-drawer">${sections.join("")}</div>`;
+  }
+
+  return `
+    <div class="bg-tasks-wrap${isOpen ? " is-open" : ""}" data-bg-tasks-count="${tasks.length}" data-bg-subagents-count="${subagents.length}">
+      ${drawerHtml}
+      <button type="button" class="bg-tasks-bar" data-action="toggle-bg-tasks-drawer" data-session-id="${esc(detail.id)}" aria-expanded="${isOpen ? "true" : "false"}" title="${esc(toggleLabel)}">
+        <span class="bg-tasks-dot" aria-hidden="true"></span>
+        <span class="bg-tasks-summary">${esc(summaryText)}</span>
+        ${primaryBrief ? `<span class="bg-tasks-brief" title="${esc(primaryBrief)}">${esc(primaryBrief)}</span>` : ""}
+        <span class="bg-tasks-chevron" aria-hidden="true">${isOpen ? ICONS.chevronDown : ICONS.chevronUp}</span>
+      </button>
+    </div>
+  `;
 }
 
 function renderQueueBannerMarkup(detail) {
@@ -18380,10 +18614,11 @@ function renderSessionComposerState(detail) {
     getSessionAttachments(detail.id).length +
     getSessionSnippets(detail.id).length;
 
+  const bgTasksHtml = `<div id="composer-bg-tasks-region">${renderBgTasksBarMarkup(detail)}</div>`;
   if (!agentsAllowed) {
     return {
       mode: "agents-disabled",
-      html: `<div class="readonly-bar">${esc(UI_COPY.session.agentsDisabledHint)}</div>`,
+      html: `${bgTasksHtml}<div class="readonly-bar">${esc(UI_COPY.session.agentsDisabledHint)}</div>`,
     };
   }
   if (!detail.canReply) {
@@ -18398,12 +18633,12 @@ function renderSessionComposerState(detail) {
         : (rc.launchEngineFullBtn || "Launch {engine}").replace("{engine}", engName);
       return {
         mode: "readonly",
-        html: `<div class="readonly-bar is-launchable"><span>${esc((rc.readonlyNotRunningHint || "{engine} is not running").replace("{engine}", engName))}</span><button type="button" class="btn btn-gold btn-compact" data-action="launch-engine" data-engine="${esc(detailEng)}" ${isLaunching ? "disabled" : ""}>${isLaunching ? `<span class="spin-glyph">${ICONS.loader}</span>` : ICONS.play}<span>${esc(launchLabel)}</span></button>${renderComposerStopButtonMarkup(detail)}</div>`,
+        html: `${bgTasksHtml}<div class="readonly-bar is-launchable"><span>${esc((rc.readonlyNotRunningHint || "{engine} is not running").replace("{engine}", engName))}</span><button type="button" class="btn btn-gold btn-compact" data-action="launch-engine" data-engine="${esc(detailEng)}" ${isLaunching ? "disabled" : ""}>${isLaunching ? `<span class="spin-glyph">${ICONS.loader}</span>` : ICONS.play}<span>${esc(launchLabel)}</span></button>${renderComposerStopButtonMarkup(detail)}</div>`,
       };
     }
     return {
       mode: "readonly",
-      html: `<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${renderComposerStopButtonMarkup(detail)}</div>`,
+      html: `${bgTasksHtml}<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${renderComposerStopButtonMarkup(detail)}</div>`,
     };
   }
   const placeholder = resolveComposerPlaceholder(detail);
@@ -18413,6 +18648,7 @@ function renderSessionComposerState(detail) {
   return {
     mode: "editable",
     html: `
+      ${bgTasksHtml}
       <div id="composer-queue-region">${renderQueueBannerMarkup(detail)}</div>
       <div id="composer-mode-region">${draft.trim() ? renderComposerModeHintMarkup(detail) : ""}</div>
       <div id="composer-secret-region">${renderComposerSecretBannerMarkup(detail)}</div>
@@ -21884,6 +22120,7 @@ function patchLiveRegions({
   if (state.activeDetail) {
     patchRegionHtmlIfChanged(document.getElementById("permission-region"), renderPermissionBannerMarkup(state.activeDetail));
     patchRingWrapOnly();
+    patchRegionHtmlIfChanged(document.getElementById("composer-bg-tasks-region"), renderBgTasksBarMarkup(state.activeDetail));
     patchRegionHtmlIfChanged(document.getElementById("composer-queue-region"), renderQueueBannerMarkup(state.activeDetail));
     const modeHasDraft = Boolean(String(state.draftBySession.get(state.activeDetail?.id) || "").trim());
     patchRegionHtmlIfChanged(
@@ -28561,6 +28798,41 @@ document.addEventListener("click", async (e) => {
     } else {
       pushToast(res.data?.error || res.error || UI_COPY.session.sendFailed || "Send failed", true);
       patchRightPane();
+    }
+    return;
+  }
+
+  if (action === "toggle-bg-tasks-drawer") {
+    const sid = actionEl.dataset.sessionId || state.activeDetail?.id || "";
+    if (sid) {
+      const nextOpen = !state.bgTasksDrawerOpenBySession.get(sid);
+      state.bgTasksDrawerOpenBySession.set(sid, nextOpen);
+      patchRegionHtmlIfChanged(document.getElementById("composer-bg-tasks-region"), renderBgTasksBarMarkup(state.activeDetail));
+    }
+    return;
+  }
+
+  if (action === "toggle-bg-task-log") {
+    const sid = actionEl.dataset.sessionId || state.activeDetail?.id || "";
+    const tid = actionEl.dataset.taskId || "";
+    if (sid && tid) {
+      const cacheKey = `${sid}::${tid}`;
+      if (state.bgTaskExpandedLogIds.has(cacheKey)) {
+        state.bgTaskExpandedLogIds.delete(cacheKey);
+        patchRegionHtmlIfChanged(document.getElementById("composer-bg-tasks-region"), renderBgTasksBarMarkup(state.activeDetail));
+      } else {
+        state.bgTaskExpandedLogIds.add(cacheKey);
+        void loadBgTaskLogTail(sid, tid);
+      }
+    }
+    return;
+  }
+
+  if (action === "refresh-bg-task-log") {
+    const sid = actionEl.dataset.sessionId || state.activeDetail?.id || "";
+    const tid = actionEl.dataset.taskId || "";
+    if (sid && tid) {
+      void loadBgTaskLogTail(sid, tid);
     }
     return;
   }

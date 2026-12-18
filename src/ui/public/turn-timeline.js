@@ -279,7 +279,16 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
       ? cCopy.roundtrip || "Collab"
       : cCopy.outbound || "Dispatched to";
 
-  const statusKey = c.status || step.status || "ok";
+  const rawStatusKey = c.status || step.status || "ok";
+  const activeSubIds = stateCtx.activeSubagentIds;
+  const peerSidLower = String(c.peerSessionId || "").trim().toLowerCase();
+  const peerIdLower = String(c.peerId || "").trim().toLowerCase();
+  const isSubagentLive = Boolean(
+    activeSubIds &&
+      activeSubIds.size > 0 &&
+      ((peerSidLower && activeSubIds.has(peerSidLower)) || (peerIdLower && activeSubIds.has(peerIdLower)))
+  );
+  const statusKey = isSubagentLive ? "running" : rawStatusKey;
   const statusText =
     statusKey === "running"
       ? cCopy.running || "Running"
@@ -380,16 +389,31 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
   const hasDetail = Boolean(step.hasDetail || step.inputPreview || step.outputPreview || detailEntry?.data);
   const open = hasDetail && expandedStepDetails.has(stepKey);
 
+  const activeBgIds = stateCtx.activeBgTaskIds;
+  const stepBgTaskId = String(step.bgTaskId || "").trim();
+  let isBgTaskLive = Boolean(activeBgIds && activeBgIds.size > 0 && stepBgTaskId && activeBgIds.has(stepBgTaskId));
+  if (!isBgTaskLive && activeBgIds && activeBgIds.size > 0 && step.outputPreview) {
+    const bgMatch = String(step.outputPreview).match(/task id:\s*([^\s\r\n]+)/i);
+    if (bgMatch && bgMatch[1] && activeBgIds.has(bgMatch[1].trim())) {
+      isBgTaskLive = true;
+    }
+  }
+  const effectiveStatus = isBgTaskLive ? "running" : step.status;
   const stateCls =
-    step.status === "running"
+    effectiveStatus === "running"
       ? " state-running"
-      : step.status === "error"
+      : effectiveStatus === "error"
       ? ` state-error${step.recovered ? " is-recovered" : ""}`
       : "";
   const variantCls = step.variant === "todo" || step.variant === "ask" ? " is-compact-strip" : "";
   const dur = formatDurationMs(step.durationMs);
 
   const badges = [];
+  if (effectiveStatus === "running") {
+    badges.push(
+      `<span class="tool-running-pill"><span class="status-dot"></span><span>${esc(sessCopy.bgTasks?.runningBadge || "Running")}</span></span>`
+    );
+  }
   if (step.suffix) {
     badges.push(`<span class="tool-suffix">${esc(step.suffix)}</span>`);
   }

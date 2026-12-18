@@ -948,6 +948,81 @@ export function resolveSourceFingerprint(homeDir, engine, sid, existing, { env =
   };
 }
 
+export function applyActiveRuntimeStatusToTimeline(timeline, activeBackgroundTasks = [], activeSubagents = []) {
+  if (!Array.isArray(timeline) || timeline.length === 0) return timeline;
+  const activeTaskIds = new Set();
+  for (const t of Array.isArray(activeBackgroundTasks) ? activeBackgroundTasks : []) {
+    if (t?.taskId) activeTaskIds.add(String(t.taskId).trim());
+  }
+  const activeSubIds = new Set();
+  for (const s of Array.isArray(activeSubagents) ? activeSubagents : []) {
+    const cid = String(s?.conversationId || "").trim().toLowerCase();
+    if (!cid) continue;
+    activeSubIds.add(cid);
+    activeSubIds.add(`antigravity:${cid}`);
+  }
+  if (activeTaskIds.size === 0 && activeSubIds.size === 0) return timeline;
+
+  const isStepActive = (st) => {
+    if (!st || typeof st !== "object") return false;
+    if (st.stepKind === "collab" && st.collab && activeSubIds.size > 0) {
+      const peerSid = String(st.collab.peerSessionId || "").trim().toLowerCase();
+      const peerId = String(st.collab.peerId || "").trim().toLowerCase();
+      if ((peerSid && activeSubIds.has(peerSid)) || (peerId && activeSubIds.has(peerId))) {
+        return true;
+      }
+    }
+    if (st.stepKind === "tool" && activeTaskIds.size > 0) {
+      const bgId = String(st.bgTaskId || "").trim();
+      if (bgId && activeTaskIds.has(bgId)) return true;
+      if (st.outputPreview) {
+        const m = String(st.outputPreview).match(/task id:\s*([^\s\r\n]+)/i);
+        if (m && m[1] && activeTaskIds.has(m[1].trim())) return true;
+      }
+    }
+    return false;
+  };
+
+  const patchStep = (st) => {
+    if (!isStepActive(st)) return st;
+    if (st.stepKind === "collab" && st.collab) {
+      if (st.status === "running" && st.collab.status === "running") return st;
+      return {
+        ...st,
+        status: "running",
+        collab: { ...st.collab, status: "running" },
+      };
+    }
+    if (st.status === "running") return st;
+    return { ...st, status: "running" };
+  };
+
+  return timeline.map((turn) => {
+    if (!turn || turn.kind !== "process_group") return turn;
+    let changed = false;
+    const nextSteps = Array.isArray(turn.steps)
+      ? turn.steps.map((st) => {
+          const ps = patchStep(st);
+          if (ps !== st) changed = true;
+          return ps;
+        })
+      : turn.steps;
+    const nextTools = Array.isArray(turn.tools)
+      ? turn.tools.map((st) => {
+          const ps = patchStep(st);
+          if (ps !== st) changed = true;
+          return ps;
+        })
+      : turn.tools;
+    if (!changed) return turn;
+    return {
+      ...turn,
+      steps: nextSteps,
+      tools: nextTools,
+    };
+  });
+}
+
 export function buildDetailVersion(merged, totalTurns, sourceMtimeMs = 0, sourceSize = 0) {
   const qLen = Number(merged?.queuedCount || 0);
   const permKey = merged?.pendingPermission?.requestId || "";
@@ -958,9 +1033,16 @@ export function buildDetailVersion(merged, totalTurns, sourceMtimeMs = 0, source
     status === "error"
       ? `${String(merged?.lastErrorTaskId || "")}:${String(merged?.lastError || "").length}`
       : "";
+  const bgTaskSig = Array.isArray(merged?.activeBackgroundTasks) && merged.activeBackgroundTasks.length > 0
+    ? merged.activeBackgroundTasks.map((t) => t?.taskId || "").filter(Boolean).join(",")
+    : "";
+  const subSig = Array.isArray(merged?.activeSubagents) && merged.activeSubagents.length > 0
+    ? merged.activeSubagents.map((s) => s?.conversationId || "").filter(Boolean).join(",")
+    : "";
+  const asyncSig = bgTaskSig || subSig ? `:${bgTaskSig}/${subSig}` : "";
   const mt = Math.round(Number(sourceMtimeMs || merged?.sourceMtimeMs || merged?.mtimeMs || 0));
   const sz = Number(sourceSize || merged?.sourceSize || 0);
-  return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${stopMode}:${permKey}:${errKey}`;
+  return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${stopMode}:${permKey}:${errKey}${asyncSig}`;
 }
 
 export function loadFullParsedDetailByEngine(

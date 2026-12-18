@@ -44,7 +44,13 @@ export function computeSessionDeltaSignature(session) {
     session.status === "error"
       ? `${session.lastErrorTaskId || ""}:${hashStrFnv1a(session.lastError || "")}`
       : "";
-  return `${session.version || ""}|${session.status || ""}|${session.canStop ? 1 : 0}|${session.stopMode || ""}|${permId}|${askSig}|${errSig}|${session.queuedCount || 0}|${session.totalTurns || 0}|${session.oldestSeq || 0}-${session.newestSeq || 0}|${tailSig}`;
+  const bgTasksSig = Array.isArray(session.activeBackgroundTasks)
+    ? session.activeBackgroundTasks.map((t) => t?.taskId || "").filter(Boolean).join(",")
+    : "";
+  const activeSubSig = Array.isArray(session.activeSubagents)
+    ? session.activeSubagents.map((s) => `${s?.conversationId || ""}:${s?.role || ""}`).filter(Boolean).join(",")
+    : "";
+  return `${session.version || ""}|${session.status || ""}|${session.canStop ? 1 : 0}|${session.stopMode || ""}|${permId}|${askSig}|${errSig}|${bgTasksSig}|${activeSubSig}|${session.queuedCount || 0}|${session.totalTurns || 0}|${session.oldestSeq || 0}-${session.newestSeq || 0}|${tailSig}`;
 }
 
 export function buildSessionDeltaEvent(session, reason = "delta") {
@@ -66,6 +72,8 @@ export function buildSessionDeltaEvent(session, reason = "delta") {
     lastError: session.status === "error" ? String(session.lastError || "") : "",
     lastErrorTaskId: session.status === "error" ? String(session.lastErrorTaskId || "") : "",
     activeTaskId: session.activeTaskId || "",
+    activeBackgroundTasks: Array.isArray(session.activeBackgroundTasks) ? session.activeBackgroundTasks : [],
+    activeSubagents: Array.isArray(session.activeSubagents) ? session.activeSubagents : [],
     queuedCount: Number(session.queuedCount || 0),
     queuedItems: Array.isArray(session.queuedItems) ? session.queuedItems : [],
     totalTurns: Number(session.totalTurns || timeline.length),

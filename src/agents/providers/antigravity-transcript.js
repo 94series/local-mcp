@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,6 +23,8 @@ const BG_TASK_RESTART_NOTICE_RE = /\[Notice\]\s+(?:All your background tasks hav
 const SUBAGENT_RESTART_NOTICE_RE = /\[Notice\]\s+(?:All your subagents|Interrupted subagents)/i;
 const SUBAGENT_CREATED_RE = /Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
 const SYS_MSG_ENVELOPE_RE = /^\[Message\]\s+timestamp=[^\n]*?\bsender=([^\s\n]+)\s+priority=[^\s\n]+\s+content=([\s\S]*)$/m;
+const BG_TASK_SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+const BG_TASK_ID_VALID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 
 export function isDaemonToolArg(val) {
   if (val === true || val === 1) return true;
@@ -106,6 +108,8 @@ export function feedBackgroundTaskTracker(tracker, entry) {
         isDaemon: isDaemonToolArg(args.IsDaemon ?? args.isDaemon),
         role: unquoteScalarArg(args.Role ?? args.role),
         typeName: unquoteScalarArg(args.TypeName ?? args.typeName).toLowerCase(),
+        toolSummary: unquoteScalarArg(args.toolSummary ?? args.ToolSummary),
+        commandLine: unquoteScalarArg(args.CommandLine ?? args.commandLine ?? args.command),
         action,
         conversationIds:
           name === "manage_subagents"
@@ -151,11 +155,19 @@ export function feedBackgroundTaskTracker(tracker, entry) {
       const taskId = String(launchMatch[1] || "").trim();
       if (taskId && !matchedTool?.isDaemon) {
         const descMatch = content.match(BG_TASK_DESC_RE);
+        const description = descMatch ? sanitizeSensitiveText(descMatch[1]).trim().slice(0, 240) : "";
+        const toolSummary = matchedTool?.toolSummary ? sanitizeSensitiveText(matchedTool.toolSummary).trim().slice(0, 160) : "";
+        const commandLine = matchedTool?.commandLine ? sanitizeSensitiveText(matchedTool.commandLine).trim().slice(0, 240) : "";
+        const startedAt = String(entry.created_at || entry.timestamp || "").trim();
         tracker.activeTasks.set(taskId, {
           taskId,
           kind: matchedTool?.name || "background_task",
-          description: descMatch ? sanitizeSensitiveText(descMatch[1]).trim().slice(0, 240) : "",
-          createdAt: String(entry.created_at || entry.timestamp || "").trim(),
+          summary: toolSummary || description || commandLine || taskId,
+          toolSummary,
+          commandLine,
+          description,
+          startedAt,
+          createdAt: startedAt,
         });
       }
     }
@@ -168,11 +180,13 @@ export function feedBackgroundTaskTracker(tracker, entry) {
     const subMatch = content.match(SUBAGENT_CREATED_RE);
     if (subMatch && subMatch[1]) {
       const subId = subMatch[1].trim();
+      const startedAt = String(entry.created_at || entry.timestamp || "").trim();
       tracker.pendingSubagents.set(subId, {
         conversationId: subId,
         role: matchedTool?.role || "",
         typeName: matchedTool?.typeName || "",
-        createdAt: String(entry.created_at || entry.timestamp || "").trim(),
+        startedAt,
+        createdAt: startedAt,
       });
     }
     if (matchedTool?.name === "manage_subagents") {
@@ -244,6 +258,135 @@ export function findAntigravityTranscriptLocation(conversationId, { homeDir = os
     }
   }
   return null;
+}
+
+export function normalizeAntigravityBgTaskSessionId(rawSessionId) {
+  const raw = String(rawSessionId || "").trim();
+  if (!raw || raw.includes("\0")) return "";
+  let clean = raw;
+  const colonIdx = raw.indexOf(":");
+  if (colonIdx > 0) {
+    const prefix = raw.slice(0, colonIdx).toLowerCase();
+    if (prefix !== "antigravity" && prefix !== "ag") return "";
+    clean = raw.slice(colonIdx + 1).trim();
+  }
+  if (!clean || clean.includes("..") || clean.includes("/") || clean.includes("\\")) return "";
+  return BG_TASK_SESSION_ID_RE.test(clean) ? clean : "";
+}
+
+export function normalizeAntigravityBgTaskId(rawTaskId) {
+  const clean = String(rawTaskId || "").trim();
+  if (!clean || clean.includes("\0") || clean.includes("..") || clean.includes("/") || clean.includes("\\")) {
+    return "";
+  }
+  return BG_TASK_ID_VALID_RE.test(clean) ? clean : "";
+}
+
+export function readAntigravityBgTaskLogTail(
+  rawSessionId,
+  rawTaskId,
+  { homeDir = os.homedir(), brainDir = "", lines = 80, maxBytes = 32768 } = {}
+) {
+  const sessionId = normalizeAntigravityBgTaskSessionId(rawSessionId);
+  if (!sessionId) {
+    return { ok: false, status: 400, error: "Invalid sessionId" };
+  }
+  const taskId = normalizeAntigravityBgTaskId(rawTaskId);
+  if (!taskId) {
+    return { ok: false, status: 400, error: "Invalid taskId" };
+  }
+  const clampedLines = Math.max(1, Math.min(400, Number(lines) || 80));
+  const clampedMaxBytes = Math.max(1024, Math.min(262144, Number(maxBytes) || 32768));
+  const candidates = brainDir
+    ? [{ storage: detectAntigravityStorageFromPath(brainDir), dir: brainDir }]
+    : resolveAntigravityBrainDirs(homeDir);
+
+  for (const cand of candidates) {
+    const tasksDir = path.resolve(cand.dir, sessionId, ".system_generated", "tasks");
+    const expectedName = `${taskId}.log`;
+    const targetPath = path.resolve(tasksDir, expectedName);
+    const rel = path.relative(tasksDir, targetPath);
+    if (!rel || rel !== expectedName || rel.startsWith("..") || path.isAbsolute(rel)) {
+      return { ok: false, status: 400, error: "Invalid log path" };
+    }
+    if (!existsSync(targetPath)) continue;
+    let realTasksDir = "";
+    let realTarget = "";
+    try {
+      realTasksDir = realpathSync(tasksDir);
+      realTarget = realpathSync(targetPath);
+    } catch {
+      continue;
+    }
+    const realRel = path.relative(realTasksDir, realTarget);
+    if (!realRel || realRel.startsWith("..") || path.isAbsolute(realRel)) {
+      return { ok: false, status: 403, error: "Log path outside allowed directory" };
+    }
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) {
+      return { ok: false, status: 400, error: "Target is not a regular file" };
+    }
+    const totalBytes = Number(st.size || 0);
+    const readStart = Math.max(0, totalBytes - clampedMaxBytes);
+    const readLen = totalBytes - readStart;
+    let rawText = "";
+    if (readLen > 0) {
+      let fd = null;
+      try {
+        fd = openSync(realTarget, "r");
+        const buf = Buffer.allocUnsafe(readLen);
+        const bytesRead = readSync(fd, buf, 0, readLen, readStart);
+        rawText = buf.subarray(0, bytesRead).toString("utf8");
+      } finally {
+        if (fd !== null) {
+          try { closeSync(fd); } catch {}
+        }
+      }
+    }
+    let truncated = readStart > 0;
+    if (truncated) {
+      const nlIdx = rawText.indexOf("\n");
+      if (nlIdx >= 0) rawText = rawText.slice(nlIdx + 1);
+    }
+    const normalized = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const allLines = normalized.length > 0 ? normalized.split("\n") : [];
+    if (allLines.length > 0 && allLines[allLines.length - 1] === "") {
+      allLines.pop();
+    }
+    if (allLines.length > clampedLines) {
+      truncated = true;
+    }
+    const tailLines = allLines.slice(-clampedLines);
+    const text = sanitizeSensitiveText(tailLines.join("\n"));
+    return {
+      ok: true,
+      exists: true,
+      sessionId,
+      taskId,
+      text,
+      lineCount: tailLines.length,
+      totalBytes,
+      updatedAt: st.mtimeMs ? new Date(st.mtimeMs).toISOString() : "",
+      truncated,
+    };
+  }
+
+  return {
+    ok: true,
+    exists: false,
+    sessionId,
+    taskId,
+    text: "",
+    lineCount: 0,
+    totalBytes: 0,
+    updatedAt: "",
+    truncated: false,
+  };
 }
 
 export function readAntigravityDefaultPlanModel(homeDir = os.homedir()) {

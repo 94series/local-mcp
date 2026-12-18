@@ -3,6 +3,7 @@ import { hydrateTimelineCollabNodes } from "../collab-nodes.js";
 import { annotateSessionsWithProjects } from "../session-index.js";
 import { stripTimelineStepPayloads } from "../step-details.js";
 import {
+  applyActiveRuntimeStatusToTimeline,
   attachReplyCapabilities,
   buildAcpRawItems,
   buildDetailVersion,
@@ -220,10 +221,14 @@ export function createDetailLoader({
             return { unchanged: true, version: liveVer, id: cleanId, session: null };
           }
           const page = sliceTurnsPageInMemory(includeStepDetails ? liveTimeline : slimLive, { before, limit });
+          const activeBackgroundTasks = Array.isArray(mergedLive.activeBackgroundTasks) ? mergedLive.activeBackgroundTasks : [];
+          const activeSubagents = Array.isArray(mergedLive.activeSubagents) ? mergedLive.activeSubagents : [];
           return {
             unchanged: false,
             session: {
               ...stripInternalSession(mergedLive),
+              activeBackgroundTasks,
+              activeSubagents,
               ...page,
               hasMore: Boolean(page.hasOlder),
               version: liveVer,
@@ -336,13 +341,21 @@ export function createDetailLoader({
         effectiveBefore = tailBaseOffset + resolvedLocal;
       }
       const page = uiDb.getSessionTurnsPage(cleanId, { before: effectiveBefore, limit });
-      const hydratedTimeline = hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
-        currentSessionId: cleanId,
-      });
+      const activeBackgroundTasks = Array.isArray(merged.activeBackgroundTasks) ? merged.activeBackgroundTasks : [];
+      const activeSubagents = Array.isArray(merged.activeSubagents) ? merged.activeSubagents : [];
+      const hydratedTimeline = applyActiveRuntimeStatusToTimeline(
+        hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
+          currentSessionId: cleanId,
+        }),
+        activeBackgroundTasks,
+        activeSubagents
+      );
       return {
         unchanged: false,
         session: {
           ...stripInternalSession(merged),
+          activeBackgroundTasks,
+          activeSubagents,
           ...page,
           timeline: hydratedTimeline,
           hasMore: Boolean(page.hasOlder),
@@ -520,11 +533,16 @@ export function createDetailLoader({
         olderCount: 0,
         partialTail: true,
       };
+      const activeBackgroundTasks = Array.isArray(merged.activeBackgroundTasks) ? merged.activeBackgroundTasks : [];
+      const activeSubagents = Array.isArray(merged.activeSubagents) ? merged.activeSubagents : [];
       return {
         unchanged: false,
         session: {
           ...stripInternalSession(merged),
+          activeBackgroundTasks,
+          activeSubagents,
           ...page,
+          timeline: applyActiveRuntimeStatusToTimeline(page.timeline, activeBackgroundTasks, activeSubagents),
           version: curVer,
         },
       };
@@ -573,13 +591,21 @@ export function createDetailLoader({
         before: resolvedBefore,
         limit,
       });
-      const hydratedTimeline = hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
-        currentSessionId: cleanId,
-      });
+      const activeBackgroundTasks = Array.isArray(merged.activeBackgroundTasks) ? merged.activeBackgroundTasks : [];
+      const activeSubagents = Array.isArray(merged.activeSubagents) ? merged.activeSubagents : [];
+      const hydratedTimeline = applyActiveRuntimeStatusToTimeline(
+        hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
+          currentSessionId: cleanId,
+        }),
+        activeBackgroundTasks,
+        activeSubagents
+      );
       return {
         unchanged: false,
         session: {
           ...stripInternalSession(merged),
+          activeBackgroundTasks,
+          activeSubagents,
           ...page,
           timeline: hydratedTimeline,
           hasMore: Boolean(page.hasOlder),
@@ -599,13 +625,21 @@ export function createDetailLoader({
       before: resolvedBefore,
       limit,
     });
-    const hydratedTimeline = hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
-      currentSessionId: cleanId,
-    });
+    const activeBackgroundTasks = Array.isArray(merged.activeBackgroundTasks) ? merged.activeBackgroundTasks : [];
+    const activeSubagents = Array.isArray(merged.activeSubagents) ? merged.activeSubagents : [];
+    const hydratedTimeline = applyActiveRuntimeStatusToTimeline(
+      hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
+        currentSessionId: cleanId,
+      }),
+      activeBackgroundTasks,
+      activeSubagents
+    );
     return {
       unchanged: false,
       session: {
         ...stripInternalSession(merged),
+        activeBackgroundTasks,
+        activeSubagents,
         ...page,
         timeline: hydratedTimeline,
         hasMore: Boolean(page.hasOlder),

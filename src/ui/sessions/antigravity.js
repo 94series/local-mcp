@@ -732,6 +732,31 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
     };
   }
 
+  const ageMs = Date.now() - mtimeMs;
+  const trackerFresh = Boolean(state.bgTaskTracker && ageMs < BACKGROUND_TASK_STALE_TIMEOUT_MS);
+  const logTasksDir = state.logFile ? path.resolve(path.dirname(state.logFile), "..", "tasks") : "";
+  const activeBackgroundTasks = trackerFresh
+    ? Array.from(state.bgTaskTracker.activeTasks.values()).map((t) => ({
+        taskId: t.taskId,
+        kind: t.kind || "background_task",
+        summary: t.summary || t.toolSummary || t.description || t.commandLine || t.taskId,
+        ...(t.toolSummary ? { toolSummary: t.toolSummary } : {}),
+        ...(t.commandLine ? { commandLine: t.commandLine } : {}),
+        ...(t.description ? { description: t.description } : {}),
+        startedAt: t.startedAt || t.createdAt || "",
+        ...(logTasksDir && t.taskId ? { logPath: path.join(logTasksDir, `${t.taskId}.log`) } : {}),
+      }))
+    : [];
+  const activeSubagents = trackerFresh
+    ? Array.from(state.bgTaskTracker.pendingSubagents.values()).map((s) => ({
+        conversationId: s.conversationId,
+        sessionId: `antigravity:${s.conversationId}`,
+        role: s.role || "",
+        ...(s.typeName ? { typeName: s.typeName } : {}),
+        startedAt: s.startedAt || s.createdAt || "",
+      }))
+    : [];
+
   return buildSessionSummary({
     engine: "antigravity",
     sessionId: state.id,
@@ -760,6 +785,8 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
       : undefined,
     extra: {
       antigravityStorage: detectAntigravityStorageFromPath(state.logFile),
+      activeBackgroundTasks,
+      activeSubagents,
       ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(agTerminalDone ? { _logTerminalDone: true } : {}),
       ...(hasActiveBgTask ? { _hasActiveBgTask: true } : {}),

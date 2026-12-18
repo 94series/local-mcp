@@ -51,6 +51,7 @@ import {
   buildWorkflowPresetInstruction,
   parseSlashPresetCommand,
 } from "../agents/workflow-presets.js";
+import { readAntigravityBgTaskLogTail } from "../agents/providers/antigravity-transcript.js";
 import { getUiCopy } from "./copy.js";
 import {
   AMBIGUOUS_MPEG_TS_EXTS,
@@ -4495,6 +4496,26 @@ export function createUiRouter({
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "更新权限档位失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/sessions/bg-task-log") {
+      try {
+        const sessionId = String(url.searchParams.get("sessionId") || "").trim();
+        const taskId = String(url.searchParams.get("taskId") || "").trim();
+        const lines = Number(url.searchParams.get("lines") || 80);
+        const result = readAntigravityBgTaskLogTail(sessionId, taskId, {
+          homeDir: homeDir || os.homedir(),
+          lines,
+        });
+        if (!result.ok) {
+          sendJson(res, result.status || 400, { ok: false, error: result.error || "Invalid request" }, SECURITY_HEADERS);
+          return true;
+        }
+        sendJson(res, 200, result, { ...SECURITY_HEADERS, "Cache-Control": "no-store" });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "Failed to read background task log" }, SECURITY_HEADERS);
       }
       return true;
     }

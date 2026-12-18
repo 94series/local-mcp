@@ -1521,6 +1521,11 @@ export function enrichToolStepWithOutput(step, rawOutput, { isError = false, exi
     step.status = "error";
   }
 
+  const bgLaunchMatch = String(unwrapped.text || "").match(/Tool is running as a background task with task id:\s*([^\s\r\n]+)/i);
+  if (bgLaunchMatch && bgLaunchMatch[1]) {
+    step.bgTaskId = bgLaunchMatch[1].trim();
+  }
+
   const hitStats = extractSearchHitStats(step.variant, unwrapped.text, unwrapped.rawObj);
   if (hitStats) {
     step.stats = { ...(step.stats || {}), ...hitStats };
