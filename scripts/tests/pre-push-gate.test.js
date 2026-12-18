@@ -24,7 +24,7 @@ import {
   runPostCommitMergeNotify,
   shouldRunBrowserTestsInPrePush,
 } from "../git-hook.mjs";
-import { partitionTestFiles } from "../run-tests.mjs";
+import { partitionTestFiles, sortFilesByLpt } from "../run-tests.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -410,7 +410,32 @@ test("shouldRunBrowserTestsInPrePush and partitionTestFiles route UI changes to 
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { env: { CI: "true" } }), true);
   assert.equal(shouldRunBrowserTestsInPrePush([], { env: {} }), true);
 
-  const split = partitionTestFiles(["scripts/tests/pre-push-gate.test.js", "scripts/ui-layout-gate.test.js"], REPO_ROOT);
-  assert.deepEqual(split.fastFiles, ["scripts/tests/pre-push-gate.test.js"]);
-  assert.deepEqual(split.browserFiles, ["scripts/ui-layout-gate.test.js"]);
+  const split = partitionTestFiles(
+    [
+      "scripts/tests/pre-push-gate.test.js",
+      "scripts/tests/shell-lifecycle.test.js",
+      "scripts/ui-layout-gate.test.js",
+      "scripts/tests/desktop-boot-circuit.test.js",
+      "scripts/tests/desktop-local-protocol.test.js",
+    ],
+    REPO_ROOT
+  );
+  assert.deepEqual(split.fastFiles, [
+    "scripts/tests/pre-push-gate.test.js",
+    "scripts/tests/shell-lifecycle.test.js",
+  ]);
+  assert.deepEqual(split.browserFiles, [
+    "scripts/ui-layout-gate.test.js",
+    "scripts/tests/desktop-boot-circuit.test.js",
+    "scripts/tests/desktop-local-protocol.test.js",
+  ]);
+
+  const ordered = sortFilesByLpt([
+    "scripts/tests/device-id.test.js",
+    "scripts/tests/tunnel-lease.test.js",
+    "scripts/tests/hot-updater.test.js",
+  ]);
+  assert.equal(ordered[0], "scripts/tests/tunnel-lease.test.js");
+  assert.equal(ordered[1], "scripts/tests/hot-updater.test.js");
+  assert.equal(ordered[2], "scripts/tests/device-id.test.js");
 });

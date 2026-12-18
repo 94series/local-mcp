@@ -2890,18 +2890,29 @@ test("Windows PS 5.1 multi-arg updater relaunch across all 3 scripts, fast-searc
     "}",
   ].join("\r\n");
 
-  const compileStub = (code, outPath) => {
+  const execFileAsync = (file, args, opts) =>
+    new Promise((resolve, reject) => {
+      execFile(file, args, opts, (err, stdout, stderr) => {
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        resolve({ stdout, stderr });
+      });
+    });
+
+  const compileStubAsync = (code, outPath) => {
     const b64 = Buffer.from(code, "utf8").toString("base64");
     const compilePs = `$c = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); Add-Type -TypeDefinition $c -OutputAssembly '${outPath.replace(/'/g, "''")}' -OutputType WindowsApplication`;
-    execFileSync(ps51, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", compilePs], {
+    return execFileAsync(ps51, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", compilePs], {
       windowsHide: true,
       timeout: 60000,
     });
   };
-  compileStub(csStub, stubExe);
-  compileStub(csInstaller, installerStubExe);
-  const stubBytes = await readFile(stubExe);
-  const installerStubBytes = await readFile(installerStubExe);
+  await Promise.all([compileStubAsync(csStub, stubExe), compileStubAsync(csInstaller, installerStubExe)]);
+  const [stubBytes, installerStubBytes] = await Promise.all([readFile(stubExe), readFile(installerStubExe)]);
 
   const waitForStubOut = async (outPath, timeoutMs = 8000) => {
     const deadline = Date.now() + timeoutMs;
@@ -2928,210 +2939,233 @@ test("Windows PS 5.1 multi-arg updater relaunch across all 3 scripts, fast-searc
     return e;
   };
 
-  // 2a. buildWindowsSilentUpdateScript (multi-arg + quoted arg + single-arg + retry failure logging)
-  const silentLocalApp = path.join(dir, "SilentLocalApp");
-  const silentAppDir = path.join(silentLocalApp, "Programs", "LocalMCP");
-  const silentDataDir = path.join(dir, "SilentData");
-  const silentOut1 = path.join(dir, "silent-out-1.txt");
-  const silentOut2 = path.join(dir, "silent-out-2.txt");
-  await mkdir(silentAppDir, { recursive: true });
-  await mkdir(silentDataDir, { recursive: true });
-  await writeFile(path.join(silentAppDir, "LocalMCP.exe"), stubBytes);
-  const setupStub1 = path.join(dir, "stub-setup-1.exe");
-  const setupStub2 = path.join(dir, "stub-setup-2.exe");
-  const setupStub3 = path.join(dir, "stub-setup-bad.exe");
-  await writeFile(setupStub1, installerStubBytes);
-  await writeFile(setupStub2, installerStubBytes);
-  await writeFile(setupStub3, installerStubBytes);
+  // Run independent PS 5.1 sandbox scenarios concurrently (each writes to its own isolated subdir)
+  const runSilentMulti = async () => {
+    const silentLocalApp = path.join(dir, "SilentLocalApp1");
+    const silentAppDir = path.join(silentLocalApp, "Programs", "LocalMCP");
+    const silentDataDir = path.join(dir, "SilentData1");
+    const silentOut1 = path.join(dir, "silent-out-1.txt");
+    const setupStub1 = path.join(dir, "stub-setup-1.exe");
+    const silentPsPath1 = path.join(dir, "run-silent-relaunch-1.ps1");
+    await mkdir(silentAppDir, { recursive: true });
+    await mkdir(silentDataDir, { recursive: true });
+    await writeFile(path.join(silentAppDir, "LocalMCP.exe"), stubBytes);
+    await writeFile(setupStub1, installerStubBytes);
+    await writeFile(silentPsPath1, "\uFEFF" + silentScript + "\r\n", "utf8");
+    const multiArgs = ["--hot-relaunch", "--show-window", "--reconnect-once", '--profile=work "qa"'];
+    await execFileAsync(
+      ps51,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", silentPsPath1],
+      {
+        windowsHide: true,
+        timeout: 30000,
+        env: makeCleanPsEnv({
+          LOCALAPPDATA: silentLocalApp,
+          __MCP_UPD_PID: "0",
+          __MCP_UPD_INSTALLER: setupStub1,
+          __MCP_UPD_TARGET_EXE: path.join(silentAppDir, "LocalMCP.exe"),
+          __MCP_UPD_DATA_DIR: silentDataDir,
+          __MCP_UPD_VERSION: "9.9.10",
+          __MCP_UPD_ARGS_JSON: JSON.stringify(multiArgs),
+          __MCP_TEST_STUB_OUT: silentOut1,
+        }),
+      }
+    );
+    const res1 = await waitForStubOut(silentOut1);
+    assert.deepEqual(res1.args, multiArgs);
+    const silentLog1 = await readFile(path.join(silentDataDir, ".mcp-logs", "win-updater.log"), "utf8");
+    assert.match(silentLog1, new RegExp(`\\[relaunch\\] launched pid=${res1.pid}\\b`));
+  };
 
-  const silentPsPath = path.join(dir, "run-silent-relaunch.ps1");
-  await writeFile(silentPsPath, "\uFEFF" + silentScript + "\r\n", "utf8");
-  const multiArgs = ["--hot-relaunch", "--show-window", "--reconnect-once", '--profile=work "qa"'];
-  execFileSync(
-    ps51,
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", silentPsPath],
-    {
-      windowsHide: true,
-      timeout: 30000,
-      env: makeCleanPsEnv({
-        LOCALAPPDATA: silentLocalApp,
-        __MCP_UPD_PID: "0",
-        __MCP_UPD_INSTALLER: setupStub1,
-        __MCP_UPD_TARGET_EXE: path.join(silentAppDir, "LocalMCP.exe"),
-        __MCP_UPD_DATA_DIR: silentDataDir,
-        __MCP_UPD_VERSION: "9.9.10",
-        __MCP_UPD_ARGS_JSON: JSON.stringify(multiArgs),
-        __MCP_TEST_STUB_OUT: silentOut1,
-      }),
-    }
-  );
-  const res1 = await waitForStubOut(silentOut1);
-  assert.deepEqual(res1.args, multiArgs);
-  const silentLog1 = await readFile(path.join(silentDataDir, ".mcp-logs", "win-updater.log"), "utf8");
-  assert.match(silentLog1, new RegExp(`\\[relaunch\\] launched pid=${res1.pid}\\b`));
+  const runSilentSingle = async () => {
+    const silentLocalApp = path.join(dir, "SilentLocalApp2");
+    const silentAppDir = path.join(silentLocalApp, "Programs", "LocalMCP");
+    const silentDataDir = path.join(dir, "SilentData2");
+    const silentOut2 = path.join(dir, "silent-out-2.txt");
+    const setupStub2 = path.join(dir, "stub-setup-2.exe");
+    const silentPsPath2 = path.join(dir, "run-silent-relaunch-2.ps1");
+    await mkdir(silentAppDir, { recursive: true });
+    await mkdir(silentDataDir, { recursive: true });
+    await writeFile(path.join(silentAppDir, "LocalMCP.exe"), stubBytes);
+    await writeFile(setupStub2, installerStubBytes);
+    await writeFile(silentPsPath2, "\uFEFF" + silentScript + "\r\n", "utf8");
+    await execFileAsync(
+      ps51,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", silentPsPath2],
+      {
+        windowsHide: true,
+        timeout: 30000,
+        env: makeCleanPsEnv({
+          LOCALAPPDATA: silentLocalApp,
+          __MCP_UPD_PID: "0",
+          __MCP_UPD_INSTALLER: setupStub2,
+          __MCP_UPD_TARGET_EXE: path.join(silentAppDir, "LocalMCP.exe"),
+          __MCP_UPD_DATA_DIR: silentDataDir,
+          __MCP_UPD_VERSION: "9.9.10",
+          __MCP_UPD_ARGS_JSON: JSON.stringify(["--silent"]),
+          __MCP_TEST_STUB_OUT: silentOut2,
+        }),
+      }
+    );
+    const resSingle = await waitForStubOut(silentOut2);
+    assert.deepEqual(resSingle.args, ["--silent"]);
+  };
 
-  // Single-element array edge case in PS 5.1
-  await writeFile(silentPsPath, "\uFEFF" + silentScript + "\r\n", "utf8");
-  execFileSync(
-    ps51,
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", silentPsPath],
-    {
-      windowsHide: true,
-      timeout: 30000,
-      env: makeCleanPsEnv({
-        LOCALAPPDATA: silentLocalApp,
-        __MCP_UPD_PID: "0",
-        __MCP_UPD_INSTALLER: setupStub2,
-        __MCP_UPD_TARGET_EXE: path.join(silentAppDir, "LocalMCP.exe"),
-        __MCP_UPD_DATA_DIR: silentDataDir,
-        __MCP_UPD_VERSION: "9.9.10",
-        __MCP_UPD_ARGS_JSON: JSON.stringify(["--silent"]),
-        __MCP_TEST_STUB_OUT: silentOut2,
-      }),
-    }
-  );
-  const resSingle = await waitForStubOut(silentOut2);
-  assert.deepEqual(resSingle.args, ["--silent"]);
+  const runSilentBadExe = async () => {
+    const badDataDir = path.join(dir, "BadErrData");
+    const badExeDir = path.join(dir, "BadLocalApp", "Programs", "LocalMCP");
+    const setupStub3 = path.join(dir, "stub-setup-bad.exe");
+    const badPsPath = path.join(dir, "run-silent-relaunch-bad.ps1");
+    await mkdir(badExeDir, { recursive: true });
+    await mkdir(badDataDir, { recursive: true });
+    await writeFile(path.join(badExeDir, "LocalMCP.exe"), "NOT_A_VALID_PE_BINARY", "utf8");
+    await writeFile(setupStub3, installerStubBytes);
+    await writeFile(badPsPath, "\uFEFF" + silentScript + "\r\n", "utf8");
+    await execFileAsync(
+      ps51,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", badPsPath],
+      {
+        windowsHide: true,
+        timeout: 30000,
+        env: makeCleanPsEnv({
+          LOCALAPPDATA: path.join(dir, "BadLocalApp"),
+          __MCP_UPD_PID: "0",
+          __MCP_UPD_INSTALLER: setupStub3,
+          __MCP_UPD_TARGET_EXE: path.join(badExeDir, "LocalMCP.exe"),
+          __MCP_UPD_DATA_DIR: badDataDir,
+          __MCP_UPD_VERSION: "9.9.10",
+          __MCP_UPD_ARGS_JSON: JSON.stringify(["--hot-relaunch", "--show-window"]),
+        }),
+      }
+    );
+    const errLog = await readFile(path.join(badDataDir, ".mcp-logs", "win-updater.log"), "utf8");
+    assert.match(errLog, /\[relaunch\]\[error\] attempt=1/);
+    assert.match(errLog, /\[relaunch\]\[error\] attempt=2/);
+    assert.match(errLog, /\[relaunch\]\[error\] failed/);
+  };
 
-  // Failed Start-Process retry + explicit [relaunch][error] logging (non-PE invalid exe)
-  const badDataDir = path.join(dir, "BadErrData");
-  const badExeDir = path.join(dir, "BadLocalApp", "Programs", "LocalMCP");
-  await mkdir(badExeDir, { recursive: true });
-  await mkdir(badDataDir, { recursive: true });
-  await writeFile(path.join(badExeDir, "LocalMCP.exe"), "NOT_A_VALID_PE_BINARY", "utf8");
-  await writeFile(silentPsPath, "\uFEFF" + silentScript + "\r\n", "utf8");
-  execFileSync(
-    ps51,
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", silentPsPath],
-    {
-      windowsHide: true,
-      timeout: 30000,
-      env: makeCleanPsEnv({
-        LOCALAPPDATA: path.join(dir, "BadLocalApp"),
-        __MCP_UPD_PID: "0",
-        __MCP_UPD_INSTALLER: setupStub3,
-        __MCP_UPD_TARGET_EXE: path.join(badExeDir, "LocalMCP.exe"),
-        __MCP_UPD_DATA_DIR: badDataDir,
-        __MCP_UPD_VERSION: "9.9.10",
-        __MCP_UPD_ARGS_JSON: JSON.stringify(["--hot-relaunch", "--show-window"]),
-      }),
-    }
-  );
-  const errLog = await readFile(path.join(badDataDir, ".mcp-logs", "win-updater.log"), "utf8");
-  assert.match(errLog, /\[relaunch\]\[error\] attempt=1/);
-  assert.match(errLog, /\[relaunch\]\[error\] attempt=2/);
-  assert.match(errLog, /\[relaunch\]\[error\] failed/);
+  const runFastSwap = async () => {
+    const fastParent = path.join(dir, "FastApp", "Programs");
+    const fastLive = path.join(fastParent, "LocalMCP");
+    const fastStaged = path.join(fastParent, ".LocalMCP-stage-999");
+    const fastData = path.join(dir, "FastData");
+    const fastOut = path.join(dir, "fast-out.txt");
+    await mkdir(path.join(fastLive, "resources", "app", "desktop"), { recursive: true });
+    await writeFile(path.join(fastLive, "LocalMCP.exe"), stubBytes);
+    await writeFile(path.join(fastLive, "resources", "app", "package.json"), JSON.stringify({ version: "0.2.8" }));
+    await writeFile(path.join(fastLive, "resources", "app", "desktop", "main.cjs"), "// old");
+    await mkdir(path.join(fastStaged, "resources", "app", "desktop"), { recursive: true });
+    await writeFile(path.join(fastStaged, "LocalMCP.exe"), stubBytes);
+    await writeFile(path.join(fastStaged, "resources", "app", "package.json"), JSON.stringify({ version: "9.9.7" }));
+    await writeFile(path.join(fastStaged, "resources", "app", "desktop", "main.cjs"), "// new");
 
-  // 2b. buildWindowsFastSwapScript without __MCP_UPD_SKIP_RELAUNCH
-  const fastParent = path.join(dir, "FastApp", "Programs");
-  const fastLive = path.join(fastParent, "LocalMCP");
-  const fastStaged = path.join(fastParent, ".LocalMCP-stage-999");
-  const fastData = path.join(dir, "FastData");
-  const fastOut = path.join(dir, "fast-out.txt");
-  await mkdir(path.join(fastLive, "resources", "app", "desktop"), { recursive: true });
-  await writeFile(path.join(fastLive, "LocalMCP.exe"), stubBytes);
-  await writeFile(path.join(fastLive, "resources", "app", "package.json"), JSON.stringify({ version: "0.2.8" }));
-  await writeFile(path.join(fastLive, "resources", "app", "desktop", "main.cjs"), "// old");
-  await mkdir(path.join(fastStaged, "resources", "app", "desktop"), { recursive: true });
-  await writeFile(path.join(fastStaged, "LocalMCP.exe"), stubBytes);
-  await writeFile(path.join(fastStaged, "resources", "app", "package.json"), JSON.stringify({ version: "9.9.7" }));
-  await writeFile(path.join(fastStaged, "resources", "app", "desktop", "main.cjs"), "// new");
+    const fastPsPath = path.join(dir, "run-fast-relaunch.ps1");
+    await writeFile(fastPsPath, "\uFEFF" + fastScript + "\r\n", "utf8");
+    const fastArgs = ["--hot-relaunch", "--show-window", "--reconnect-once"];
+    await execFileAsync(
+      ps51,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fastPsPath],
+      {
+        windowsHide: true,
+        timeout: 30000,
+        env: makeCleanPsEnv({
+          LOCALAPPDATA: path.join(dir, "FastApp"),
+          __MCP_UPD_PID: "0",
+          __MCP_UPD_SWAP_MODE: "installed_zip",
+          __MCP_UPD_STAGED_DIR: fastStaged,
+          __MCP_UPD_INSTALL_DIR: fastLive,
+          __MCP_UPD_DATA_DIR: fastData,
+          __MCP_UPD_VERSION: "9.9.7",
+          __MCP_UPD_SILENT: "1",
+          __MCP_UPD_SKIP_SHELL_INTEGRATION: "1",
+          __MCP_UPD_ARGS_JSON: JSON.stringify(fastArgs),
+          __MCP_TEST_STUB_OUT: fastOut,
+        }),
+      }
+    );
+    const fastStubRes = await waitForStubOut(fastOut);
+    assert.deepEqual(fastStubRes.args, fastArgs);
+    const fastLog = await readFile(path.join(fastData, ".mcp-logs", "win-updater.log"), "utf8");
+    assert.match(fastLog, new RegExp(`\\[fast-swap\\]\\[relaunch\\] launched pid=${fastStubRes.pid}\\b`));
+  };
 
-  const fastPsPath = path.join(dir, "run-fast-relaunch.ps1");
-  await writeFile(fastPsPath, "\uFEFF" + fastScript + "\r\n", "utf8");
-  const fastArgs = ["--hot-relaunch", "--show-window", "--reconnect-once"];
-  execFileSync(
-    ps51,
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fastPsPath],
-    {
-      windowsHide: true,
-      timeout: 30000,
-      env: makeCleanPsEnv({
-        LOCALAPPDATA: path.join(dir, "FastApp"),
-        __MCP_UPD_PID: "0",
-        __MCP_UPD_SWAP_MODE: "installed_zip",
-        __MCP_UPD_STAGED_DIR: fastStaged,
-        __MCP_UPD_INSTALL_DIR: fastLive,
-        __MCP_UPD_DATA_DIR: fastData,
-        __MCP_UPD_VERSION: "9.9.7",
-        __MCP_UPD_SILENT: "1",
-        __MCP_UPD_SKIP_SHELL_INTEGRATION: "1",
-        __MCP_UPD_ARGS_JSON: JSON.stringify(fastArgs),
-        __MCP_TEST_STUB_OUT: fastOut,
-      }),
-    }
-  );
-  const fastStubRes = await waitForStubOut(fastOut);
-  assert.deepEqual(fastStubRes.args, fastArgs);
-  const fastLog = await readFile(path.join(fastData, ".mcp-logs", "win-updater.log"), "utf8");
-  assert.match(fastLog, new RegExp(`\\[fast-swap\\]\\[relaunch\\] launched pid=${fastStubRes.pid}\\b`));
+  const runPortable = async () => {
+    const portDir = path.join(dir, "Portable App");
+    const portOut = path.join(dir, "portable-out.txt");
+    const portZip = path.join(dir, "portable-9.9.8.zip");
+    await mkdir(path.join(portDir, "resources", "app", "desktop"), { recursive: true });
+    await mkdir(path.join(portDir, "data"), { recursive: true });
+    await writeFile(path.join(portDir, "portable.flag"), "portable=1\n");
+    await writeFile(path.join(portDir, "LocalMCP.exe"), stubBytes);
+    await writeFile(path.join(portDir, "resources", "app", "package.json"), JSON.stringify({ version: "0.2.8" }));
+    await writeFile(path.join(portDir, "data", "keep.txt"), "portable-keep-ok", "utf8");
+    await writeFile(
+      portZip,
+      buildRawTestZipBuffer([
+        { name: "LocalMCP.exe", data: stubBytes },
+        { name: "resources/app/package.json", data: JSON.stringify({ version: "9.9.8" }) },
+        { name: "resources/app/desktop/main.cjs", data: "// portable-new" },
+      ])
+    );
+    const portPsPath = path.join(dir, "run-portable-relaunch.ps1");
+    await writeFile(portPsPath, "\uFEFF" + portableScript + "\r\n", "utf8");
+    const portArgs = ["--hot-relaunch", "--show-window", "--reconnect-once"];
+    await execFileAsync(
+      ps51,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", portPsPath],
+      {
+        windowsHide: true,
+        timeout: 30000,
+        env: makeCleanPsEnv({
+          __MCP_UPD_PID: "0",
+          __MCP_UPD_ZIP: portZip,
+          __MCP_UPD_INSTALL_DIR: portDir,
+          __MCP_UPD_VERSION: "9.9.8",
+          __MCP_UPD_ARGS_JSON: JSON.stringify(portArgs),
+          __MCP_TEST_STUB_OUT: portOut,
+        }),
+      }
+    );
+    const portStubRes = await waitForStubOut(portOut);
+    assert.deepEqual(portStubRes.args, portArgs);
+    assert.equal(await readFile(path.join(portDir, "data", "keep.txt"), "utf8"), "portable-keep-ok");
+    assert.equal(JSON.parse(await readFile(path.join(portDir, "resources", "app", "package.json"), "utf8")).version, "9.9.8");
+    const portLog = await readFile(path.join(portDir, "data", ".mcp-logs", "win-updater.log"), "utf8");
+    assert.match(portLog, new RegExp(`\\[portable\\]\\[relaunch\\] launched pid=${portStubRes.pid}\\b`));
+  };
 
-  // 2c. buildWindowsPortableUpdateScript (folder path with spaces + real smoke tests + no __MCP_UPD_SKIP_RELAUNCH)
-  const portDir = path.join(dir, "Portable App");
-  const portOut = path.join(dir, "portable-out.txt");
-  const portZip = path.join(dir, "portable-9.9.8.zip");
-  await mkdir(path.join(portDir, "resources", "app", "desktop"), { recursive: true });
-  await mkdir(path.join(portDir, "data"), { recursive: true });
-  await writeFile(path.join(portDir, "portable.flag"), "portable=1\n");
-  await writeFile(path.join(portDir, "LocalMCP.exe"), stubBytes);
-  await writeFile(path.join(portDir, "resources", "app", "package.json"), JSON.stringify({ version: "0.2.8" }));
-  await writeFile(path.join(portDir, "data", "keep.txt"), "portable-keep-ok", "utf8");
-  await writeFile(
-    portZip,
-    buildRawTestZipBuffer([
-      { name: "LocalMCP.exe", data: stubBytes },
-      { name: "resources/app/package.json", data: JSON.stringify({ version: "9.9.8" }) },
-      { name: "resources/app/desktop/main.cjs", data: "// portable-new" },
-    ])
-  );
-  const portPsPath = path.join(dir, "run-portable-relaunch.ps1");
-  await writeFile(portPsPath, "\uFEFF" + portableScript + "\r\n", "utf8");
-  const portArgs = ["--hot-relaunch", "--show-window", "--reconnect-once"];
-  execFileSync(
-    ps51,
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", portPsPath],
-    {
-      windowsHide: true,
-      timeout: 30000,
-      env: makeCleanPsEnv({
-        __MCP_UPD_PID: "0",
-        __MCP_UPD_ZIP: portZip,
-        __MCP_UPD_INSTALL_DIR: portDir,
-        __MCP_UPD_VERSION: "9.9.8",
-        __MCP_UPD_ARGS_JSON: JSON.stringify(portArgs),
-        __MCP_TEST_STUB_OUT: portOut,
-      }),
-    }
-  );
-  const portStubRes = await waitForStubOut(portOut);
-  assert.deepEqual(portStubRes.args, portArgs);
-  assert.equal(await readFile(path.join(portDir, "data", "keep.txt"), "utf8"), "portable-keep-ok");
-  assert.equal(JSON.parse(await readFile(path.join(portDir, "resources", "app", "package.json"), "utf8")).version, "9.9.8");
-  const portLog = await readFile(path.join(portDir, "data", ".mcp-logs", "win-updater.log"), "utf8");
-  assert.match(portLog, new RegExp(`\\[portable\\]\\[relaunch\\] launched pid=${portStubRes.pid}\\b`));
+  const runEverythingLaunch = async () => {
+    const { buildEverythingLaunchPsCommand } = await import("../../src/core/fast-search.js");
+    const evOut = path.join(dir, "ev-out.txt");
+    const evSpaceDir = path.join(dir, "Space Dir");
+    await mkdir(evSpaceDir, { recursive: true });
+    const evArgs = ["-instance", "localmcp", "-startup", "-config", path.join(evSpaceDir, 'ev "1".ini'), "-db", path.join(evSpaceDir, "ev.db")];
+    await execFileAsync(
+      ps51,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", buildEverythingLaunchPsCommand()],
+      {
+        windowsHide: true,
+        timeout: 15000,
+        env: makeCleanPsEnv({
+          __MCP_EV_EXE: stubExe,
+          __MCP_EV_DIR: evSpaceDir,
+          __MCP_EV_ARGS: JSON.stringify(evArgs),
+          __MCP_TEST_STUB_OUT: evOut,
+        }),
+      }
+    );
+    const evStubRes = await waitForStubOut(evOut);
+    assert.deepEqual(evStubRes.args, evArgs);
+  };
 
-  // 2d. fast-search.js buildEverythingLaunchPsCommand() spaced & quoted args in PS 5.1
-  const { buildEverythingLaunchPsCommand } = await import("../../src/core/fast-search.js");
-  const evOut = path.join(dir, "ev-out.txt");
-  const evSpaceDir = path.join(dir, "Space Dir");
-  await mkdir(evSpaceDir, { recursive: true });
-  const evArgs = ["-instance", "localmcp", "-startup", "-config", path.join(evSpaceDir, 'ev "1".ini'), "-db", path.join(evSpaceDir, "ev.db")];
-  execFileSync(
-    ps51,
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", buildEverythingLaunchPsCommand()],
-    {
-      windowsHide: true,
-      timeout: 15000,
-      env: makeCleanPsEnv({
-        __MCP_EV_EXE: stubExe,
-        __MCP_EV_DIR: evSpaceDir,
-        __MCP_EV_ARGS: JSON.stringify(evArgs),
-        __MCP_TEST_STUB_OUT: evOut,
-      }),
-    }
-  );
-  const evStubRes = await waitForStubOut(evOut);
-  assert.deepEqual(evStubRes.args, evArgs);
+  await Promise.all([
+    runSilentMulti(),
+    runSilentSingle(),
+    runSilentBadExe(),
+    runFastSwap(),
+    runPortable(),
+    runEverythingLaunch(),
+  ]);
 });
 
 test("updateChannel switches between stable and preview feeds, compares SemVer prereleases accurately, and parses rolling preview GitHub releases", async (t) => {

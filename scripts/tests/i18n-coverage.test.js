@@ -412,7 +412,10 @@ test("Playwright DOM overflow and font/control clipping audit across all 9 langu
     const full = path.resolve(desktopDistDir, rel);
     if (!full.startsWith(desktopDistDir) || !existsSync(full)) return res.writeHead(404).end("Not Found");
     const ext = path.extname(full).toLowerCase();
-    res.writeHead(200, { "content-type": desktopMime[ext] || "application/octet-stream" });
+    res.writeHead(200, {
+      "content-type": desktopMime[ext] || "application/octet-stream",
+      "cache-control": "public, max-age=3600",
+    });
     res.end(readFileSync(full));
   });
   await new Promise((r) => desktopSrv.listen(0, "127.0.0.1", r));
@@ -509,9 +512,11 @@ test("Playwright DOM overflow and font/control clipping audit across all 9 langu
   const sessionUrl = `${webOrigin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/default`;
 
   const pyScript = `
+import asyncio
 import json
+import os
 import sys
-from playwright.sync_api import sync_playwright
+from playwright.async_api import async_playwright
 
 desktop_origin = sys.argv[1]
 web_origin = sys.argv[2]
@@ -519,297 +524,349 @@ session_url = sys.argv[3]
 ck_name, ck_val = sys.argv[4].split("=", 1)
 locales = ["de", "es", "fr", "pt", "ko", "zh-Hant", "zh", "en", "ja"]
 long_locales = ["de", "es", "fr", "pt"]
+MAX_CTX = 2 if os.environ.get("CI") else 4
 
-with sync_playwright() as p:
-    browser = None
-    for ch in ("msedge", "chrome", None):
-        try:
-            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
-            break
-        except Exception:
-            continue
-    if browser is None:
-        print("NO_BROWSER")
-        sys.exit(0)
+OVERFLOW_AND_FONT_JS = """() => {
+    const docOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    const clipped = [];
+    const smallFonts = [];
+    const vis = (el) => {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1;
+    };
+    for (const el of document.querySelectorAll('button, a, [role="tab"], select, .ctl-btn, .theme-btn, .paste-btn, .cta-btn, .card-cta, .mobile-bottom-tab, .desktop-rail-tab')) {
+        if (!vis(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.right > window.innerWidth + 1.5 || r.left < -1.5) {
+            clipped.push(['viewport_edge', el.tagName, (el.className || '').toString().slice(0, 60), el.textContent.trim().slice(0, 30), Math.round(r.left), Math.round(r.right), window.innerWidth]);
+        }
+        if (el.tagName !== 'SELECT' && el.scrollWidth > el.clientWidth + 2) {
+            clipped.push(['scroll_clip', el.tagName, (el.className || '').toString().slice(0, 60), el.textContent.trim().slice(0, 30), el.scrollWidth, el.clientWidth]);
+        }
+    }
+    for (const el of document.querySelectorAll('*')) {
+        if (!vis(el)) continue;
+        const hasText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.trim().length > 0);
+        if (!hasText) continue;
+        const fs = parseFloat(getComputedStyle(el).fontSize);
+        if (fs < 12.8) smallFonts.push([el.tagName, (el.className || '').toString().slice(0, 40), fs, el.textContent.trim().slice(0, 25)]);
+    }
+    return { docOverflow, clipped: clipped.slice(0, 12), smallFonts: smallFonts.slice(0, 12) };
+}"""
 
-    errors = []
+def build_desktop_init_js(loc):
+    return f"""
+    (() => {{
+        const state = {{
+            phase: "connected",
+            appVersion: "0.2.11",
+            systemLocale: "en-US",
+            platform: "win32",
+            arch: "x64",
+            isPackaged: true,
+            onboardingDismissed: true,
+            connectorUrl: "https://demo-host.trycloudflare.com/mcp?secret-key=sec-demo",
+            localUrl: "http://127.0.0.1:35035/mcp?secret-key=sec-demo",
+            workbenchUrl: "https://demo-host.trycloudflare.com/remote/chat/win_demo#k=sec-demo",
+            lan: {{ available: true, ip: "192.168.1.25", port: 35035, url: "http://192.168.1.25:35035/mcp?secret-key=sec-demo", reason: "" }},
+            permissions: {{ ALLOW_READ: true, ALLOW_WRITES: false, ALLOW_SHELL: false, ALLOW_SCREENSHOT: false, ALLOW_GUI: false, ALLOW_APPLESCRIPT: false, ALLOW_OPEN: true, ALLOW_AGENTS: true }},
+            allowedRoots: ["C:/repo/demo-workspace"],
+            detectedDrives: ["C:/", "D:/"],
+            updateState: "idle",
+            updateInfo: {{ hasUpdate: false, latestVersion: "0.2.11", notesI18n: {{}} }},
+            settings: {{
+                connectionMode: "tunnel",
+                tunnelProvider: "cloudflare_quick",
+                language: "{loc}",
+                theme: "dark",
+                deviceName: "Office-Workstation",
+                deviceId: "win_demo",
+                onboardingDismissed: true,
+                allowReads: true,
+                allowWrites: false,
+                allowShell: false,
+                allowGui: false,
+                allowAgents: true,
+                allowedRoots: ["C:/repo/demo-workspace"],
+                skillsDirectories: [],
+                skillExposure: {{ enabled: true, mode: "all" }},
+            }},
+            performance: {{ autoLiteRecommended: false, hardwareAccelerated: true }},
+        }};
+        const peers = {{
+            ok: true,
+            self: {{ deviceId: "win_demo", displayName: "Office-Workstation", platform: "win32", isTemporaryTunnel: true, tunnelKind: "temporary" }},
+            peers: [
+                {{ deviceId: "p1", alias: "Studio-Mac", hostname: "studio-mac", platform: "darwin", permission: "full", online: true, status: "online", transportMode: "direct" }},
+            ],
+            discovery: {{ active: false, nearby: [], pendingRequests: [] }},
+        }};
+        const iconPresets = ["default", "windows", "mac", "linux", "server", "cloud"].map(id => ({{
+            id,
+            previewDataUrl: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'></svg>",
+        }}));
+        const noopOff = () => () => {{}};
+        window.mcpDesktop = {{
+            platform: "win32",
+            arch: "x64",
+            cancelUpdateDownload: async () => ({{ ok: true }}),
+            getTailscaleFunnelStatus: async () => ({{ installed: true, ready: true, loggedIn: true }}),
+            installTailscaleFunnel: async () => ({{ ok: true }}),
+            removeTailscaleFunnel: async () => ({{ ok: true }}),
+            recheckTailscaleFunnel: async () => ({{ ok: true }}),
+            cancelTailscaleFunnelSetup: async () => ({{ ok: true }}),
+            onState: noopOff,
+            onAuditEvent: noopOff,
+            onLogLine: noopOff,
+            onUsage: noopOff,
+            onWindowActivity: noopOff,
+            onToast: noopOff,
+            onPeerEvent: noopOff,
+            onProtocolUri: noopOff,
+            onQuestionEvent: noopOff,
+            invoke: async (action, payload = {{}}) => {{
+                if (action === "getState") return JSON.parse(JSON.stringify(state));
+                if (action === "saveSettings") {{
+                    Object.assign(state.settings, payload || {{}});
+                    return JSON.parse(JSON.stringify(state));
+                }}
+                if (action === "getPeersState") return JSON.parse(JSON.stringify(peers));
+                if (action === "getDeviceIconState") return {{ activeId: "default", presets: iconPresets }};
+                if (action === "getPublicShareStats") return {{ activeCount: 0, totalBlobBytes: 0 }};
+                if (action === "getLibrarySnapshot" || action === "getSkillsLibrary") return {{ ok: true, items: [], skills: [], engines: [], counts: {{}} }};
+                if (action === "getSkillPacks") return {{ ok: true, packs: [] }};
+                if (action === "getGuideState") return {{ ok: true, mode: "auto", content: "", sourceFiles: [] }};
+                if (action === "getLogs") return {{ ok: true, items: [] }};
+                return {{ ok: true }};
+            }},
+        }};
+    }})();
+    """
 
-    def check_overflow_and_fonts(page, tag):
-        res = page.evaluate("""() => {
-            const docOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
-            const clipped = [];
-            const smallFonts = [];
-            const vis = (el) => {
-                const st = getComputedStyle(el);
-                if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
-                const r = el.getBoundingClientRect();
-                return r.width > 1 && r.height > 1;
-            };
-            for (const el of document.querySelectorAll('button, a, [role="tab"], select, .ctl-btn, .theme-btn, .paste-btn, .cta-btn, .card-cta, .mobile-bottom-tab, .desktop-rail-tab')) {
-                if (!vis(el)) continue;
-                const r = el.getBoundingClientRect();
-                if (r.right > window.innerWidth + 1.5 || r.left < -1.5) {
-                    clipped.push(['viewport_edge', el.tagName, (el.className || '').toString().slice(0, 60), el.textContent.trim().slice(0, 30), Math.round(r.left), Math.round(r.right), window.innerWidth]);
-                }
-                if (el.tagName !== 'SELECT' && el.scrollWidth > el.clientWidth + 2) {
-                    clipped.push(['scroll_clip', el.tagName, (el.className || '').toString().slice(0, 60), el.textContent.trim().slice(0, 30), el.scrollWidth, el.clientWidth]);
-                }
-            }
-            for (const el of document.querySelectorAll('*')) {
-                if (!vis(el)) continue;
-                const hasText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.trim().length > 0);
-                if (!hasText) continue;
-                const fs = parseFloat(getComputedStyle(el).fontSize);
-                if (fs < 12.8) smallFonts.push([el.tagName, (el.className || '').toString().slice(0, 40), fs, el.textContent.trim().slice(0, 25)]);
-            }
-            return { docOverflow, clipped: clipped.slice(0, 12), smallFonts: smallFonts.slice(0, 12) };
-        }""")
-        assert res["docOverflow"] <= 1, f"[{tag}] horizontal page overflow: {res['docOverflow']}px"
-        assert len(res["clipped"]) == 0, f"[{tag}] clipped/overflowing controls: {res['clipped']}"
-        assert len(res["smallFonts"]) == 0, f"[{tag}] font < 13px detected: {res['smallFonts']}"
+async def check_overflow_and_fonts(page, tag):
+    res = await page.evaluate(OVERFLOW_AND_FONT_JS)
+    assert res["docOverflow"] <= 1, f"[{tag}] horizontal page overflow: {res['docOverflow']}px"
+    assert len(res["clipped"]) == 0, f"[{tag}] clipped/overflowing controls: {res['clipped']}"
+    assert len(res["smallFonts"]) == 0, f"[{tag}] font < 13px detected: {res['smallFonts']}"
 
-    # A. Desktop app layout inspection across locales at 1280x800 and 960x700
-    for vp_w, vp_h in ((1280, 800), (960, 700)):
-        check_list = locales if (vp_w == 1280) else long_locales
-        for loc in check_list:
-            ctx = browser.new_context(viewport={"width": vp_w, "height": vp_h})
-            init_js = f"""
-            (() => {{
-                const state = {{
-                    phase: "connected",
-                    appVersion: "0.2.11",
-                    systemLocale: "en-US",
-                    platform: "win32",
-                    arch: "x64",
-                    isPackaged: true,
-                    onboardingDismissed: true,
-                    connectorUrl: "https://demo-host.trycloudflare.com/mcp?secret-key=sec-demo",
-                    localUrl: "http://127.0.0.1:35035/mcp?secret-key=sec-demo",
-                    workbenchUrl: "https://demo-host.trycloudflare.com/remote/chat/win_demo#k=sec-demo",
-                    lan: {{ available: true, ip: "192.168.1.25", port: 35035, url: "http://192.168.1.25:35035/mcp?secret-key=sec-demo", reason: "" }},
-                    permissions: {{ ALLOW_READ: true, ALLOW_WRITES: false, ALLOW_SHELL: false, ALLOW_SCREENSHOT: false, ALLOW_GUI: false, ALLOW_APPLESCRIPT: false, ALLOW_OPEN: true, ALLOW_AGENTS: true }},
-                    allowedRoots: ["C:/repo/demo-workspace"],
-                    detectedDrives: ["C:/", "D:/"],
-                    updateState: "idle",
-                    updateInfo: {{ hasUpdate: false, latestVersion: "0.2.11", notesI18n: {{}} }},
-                    settings: {{
-                        connectionMode: "tunnel",
-                        tunnelProvider: "cloudflare_quick",
-                        language: "{loc}",
-                        theme: "dark",
-                        deviceName: "Office-Workstation",
-                        deviceId: "win_demo",
-                        onboardingDismissed: true,
-                        allowReads: true,
-                        allowWrites: false,
-                        allowShell: false,
-                        allowGui: false,
-                        allowAgents: true,
-                        allowedRoots: ["C:/repo/demo-workspace"],
-                        skillsDirectories: [],
-                        skillExposure: {{ enabled: true, mode: "all" }},
-                    }},
-                    performance: {{ autoLiteRecommended: false, hardwareAccelerated: true }},
-                }};
-                const peers = {{
-                    ok: true,
-                    self: {{ deviceId: "win_demo", displayName: "Office-Workstation", platform: "win32", isTemporaryTunnel: true, tunnelKind: "temporary" }},
-                    peers: [
-                        {{ deviceId: "p1", alias: "Studio-Mac", hostname: "studio-mac", platform: "darwin", permission: "full", online: true, status: "online", transportMode: "direct" }},
-                    ],
-                    discovery: {{ active: false, nearby: [], pendingRequests: [] }},
-                }};
-                const iconPresets = ["default", "windows", "mac", "linux", "server", "cloud"].map(id => ({{
-                    id,
-                    previewDataUrl: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'></svg>",
-                }}));
-                const noopOff = () => () => {{}};
-                window.mcpDesktop = {{
-                    platform: "win32",
-                    arch: "x64",
-                    cancelUpdateDownload: async () => ({{ ok: true }}),
-                    getTailscaleFunnelStatus: async () => ({{ installed: true, ready: true, loggedIn: true }}),
-                    installTailscaleFunnel: async () => ({{ ok: true }}),
-                    removeTailscaleFunnel: async () => ({{ ok: true }}),
-                    recheckTailscaleFunnel: async () => ({{ ok: true }}),
-                    cancelTailscaleFunnelSetup: async () => ({{ ok: true }}),
-                    onState: noopOff,
-                    onAuditEvent: noopOff,
-                    onLogLine: noopOff,
-                    onUsage: noopOff,
-                    onWindowActivity: noopOff,
-                    onToast: noopOff,
-                    onPeerEvent: noopOff,
-                    onProtocolUri: noopOff,
-                    onQuestionEvent: noopOff,
-                    invoke: async (action, payload = {{}}) => {{
-                        if (action === "getState") return JSON.parse(JSON.stringify(state));
-                        if (action === "saveSettings") {{
-                            Object.assign(state.settings, payload || {{}});
-                            return JSON.parse(JSON.stringify(state));
-                        }}
-                        if (action === "getPeersState") return JSON.parse(JSON.stringify(peers));
-                        if (action === "getDeviceIconState") return {{ activeId: "default", presets: iconPresets }};
-                        if (action === "getPublicShareStats") return {{ activeCount: 0, totalBlobBytes: 0 }};
-                        if (action === "getLibrarySnapshot" || action === "getSkillsLibrary") return {{ ok: true, items: [], skills: [], engines: [], counts: {{}} }};
-                        if (action === "getSkillPacks") return {{ ok: true, packs: [] }};
-                        if (action === "getGuideState") return {{ ok: true, mode: "auto", content: "", sourceFiles: [] }};
-                        if (action === "getLogs") return {{ ok: true, items: [] }};
-                        return {{ ok: true }};
-                    }},
-                }};
-            }})();
-            """
-            ctx.add_init_script(init_js)
-            page = ctx.new_page()
-            page.on("pageerror", lambda e: errors.append(f"desktop-{loc}-{vp_w}: {e}"))
-            page.goto(desktop_origin + "/", wait_until="networkidle")
-            page.wait_for_timeout(120)
-            check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-connect")
+async def run_all():
+    async with async_playwright() as p:
+        browser = None
+        for ch in ("msedge", "chrome", None):
+            try:
+                browser = await (p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True))
+                break
+            except Exception:
+                continue
+        if browser is None:
+            print("NO_BROWSER")
+            return
 
-            acc_btn = page.locator('[data-open-access-config="true"]').first
-            if acc_btn.count() > 0:
-                acc_btn.click()
-                page.wait_for_timeout(80)
-                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-access")
-            sys_btn = page.locator('.hg-rail [data-nav-id="system"]').first
-            if sys_btn.count() > 0:
-                sys_btn.click()
-                page.wait_for_timeout(80)
-                pol_tab = page.locator('[data-settings-tab="policy"]').first
-                if pol_tab.count() > 0:
-                    pol_tab.click()
-                    page.wait_for_timeout(80)
-                    check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-policy")
-                set_tab = page.locator('[data-settings-tab="settings"]').first
-                if set_tab.count() > 0:
-                    set_tab.click()
-                    page.wait_for_timeout(80)
-                    check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-system")
-            about_tab = page.locator('[data-settings-tab="about"]').first
-            if about_tab.count() > 0:
-                about_tab.click()
-                page.wait_for_timeout(80)
-                check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-about")
-            ctx.close()
+        errors = []
+        sem = asyncio.Semaphore(MAX_CTX)
+        desktop_ctx = await browser.new_context(viewport={"width": 1280, "height": 800})
 
-    # B. SSR Unauthenticated Gate, Portal, Join, and 404 across long locales on Desktop & Mobile (390x844)
-    for vp_w, vp_h in ((1280, 800), (390, 844)):
-        # Unauthenticated auth gate + join + 404
-        ctx_anon = browser.new_context(viewport={"width": vp_w, "height": vp_h})
-        page_anon = ctx_anon.new_page()
-        page_anon.on("pageerror", lambda e: errors.append(f"anon-{vp_w}: {e}"))
-        for route_name, url in (("auth", f"{web_origin}/"), ("join", f"{web_origin}/join"), ("404", f"{web_origin}/missing-route-check")):
-            page_anon.goto(url, wait_until="networkidle")
-            for loc in long_locales + ["ko", "zh-Hant"]:
-                page_anon.select_option("#js-lang-select", loc)
-                page_anon.wait_for_timeout(30)
-                check_overflow_and_fonts(page_anon, f"ssr-{route_name}-{loc}-{vp_w}x{vp_h}")
-        ctx_anon.close()
+        async def audit_desktop(vp_w, vp_h, loc):
+            async with sem:
+                page = await desktop_ctx.new_page()
+                try:
+                    await page.set_viewport_size({"width": vp_w, "height": vp_h})
+                    await page.add_init_script(build_desktop_init_js(loc))
+                    page.on("pageerror", lambda e: errors.append(f"desktop-{loc}-{vp_w}: {e}"))
+                    await page.goto(desktop_origin + "/", wait_until="load")
+                    await page.wait_for_selector(".hg-rail", timeout=10000)
+                    await page.wait_for_timeout(60)
+                    await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-connect")
 
-        # Authenticated Portal & Remote Chat Cockpit (Desktop 1280x800, 960x700 and Mobile 390x844)
-        ctx = browser.new_context(viewport={"width": vp_w, "height": vp_h})
-        ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": web_origin + "/"}])
-        page = ctx.new_page()
-        page.on("pageerror", lambda e: errors.append(f"web-{vp_w}: {e}"))
-        page.goto(web_origin + "/", wait_until="networkidle")
-        for loc in long_locales + ["ko", "zh-Hant"]:
-            page.select_option("#js-lang-select", loc)
-            page.wait_for_timeout(30)
-            check_overflow_and_fonts(page, f"ssr-portal-{loc}-{vp_w}x{vp_h}")
+                    acc_btn = page.locator('[data-open-access-config="true"]').first
+                    if await acc_btn.count() > 0:
+                        await acc_btn.click()
+                        await page.wait_for_timeout(60)
+                        await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-access")
+                    sys_btn = page.locator('.hg-rail [data-nav-id="system"]').first
+                    if await sys_btn.count() > 0:
+                        await sys_btn.click()
+                        await page.wait_for_timeout(60)
+                        pol_tab = page.locator('[data-settings-tab="policy"]').first
+                        if await pol_tab.count() > 0:
+                            await pol_tab.click()
+                            await page.wait_for_timeout(60)
+                            await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-policy")
+                        set_tab = page.locator('[data-settings-tab="settings"]').first
+                        if await set_tab.count() > 0:
+                            await set_tab.click()
+                            await page.wait_for_timeout(60)
+                            await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-system")
+                    about_tab = page.locator('[data-settings-tab="about"]').first
+                    if await about_tab.count() > 0:
+                        await about_tab.click()
+                        await page.wait_for_timeout(60)
+                        await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-about")
+                finally:
+                    await page.close()
 
-        # Check mobile detail view at 390x844 first, then check list view + bottom tabs
-        if vp_w < 640:
-            list_url = f"{web_origin}/remote/chat"
-            for loc in long_locales + ["ko", "zh-Hant"]:
-                page.goto(session_url, wait_until="networkidle")
-                page.evaluate("(l) => { localStorage.setItem('lmcp_ui_lang', l); }", loc)
-                page.reload(wait_until="networkidle")
-                page.wait_for_timeout(80)
-                check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-detail")
+        async def audit_ssr_anon(vp_w, vp_h):
+            async with sem:
+                ctx_anon = await browser.new_context(viewport={"width": vp_w, "height": vp_h})
+                try:
+                    page_anon = await ctx_anon.new_page()
+                    page_anon.on("pageerror", lambda e: errors.append(f"anon-{vp_w}: {e}"))
+                    for route_name, url in (("auth", f"{web_origin}/"), ("join", f"{web_origin}/join"), ("404", f"{web_origin}/missing-route-check")):
+                        await page_anon.goto(url, wait_until="load")
+                        await page_anon.wait_for_selector("#js-lang-select", timeout=10000)
+                        for loc in long_locales + ["ko", "zh-Hant"]:
+                            await page_anon.select_option("#js-lang-select", loc)
+                            await page_anon.wait_for_timeout(25)
+                            await check_overflow_and_fonts(page_anon, f"ssr-{route_name}-{loc}-{vp_w}x{vp_h}")
+                finally:
+                    await ctx_anon.close()
 
-                page.goto(list_url, wait_until="networkidle")
-                page.wait_for_timeout(80)
-                check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-main")
-                for mtab in ("connect", "contacts", "me", "messages"):
-                    tb = page.locator(f'#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="{mtab}"]').first
-                    if tb.count() > 0:
-                        tb.click()
-                        page.wait_for_timeout(60)
-                        check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-tab-{mtab}")
-                me_btn = page.locator('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]').first
-                if me_btn.count() > 0:
-                    me_btn.click()
-                    page.wait_for_timeout(50)
-                lang_row = page.locator('[data-action="me-open-subview"][data-me-subview="language"]').first
-                if lang_row.count() > 0:
-                    lang_row.click()
-                    page.wait_for_timeout(50)
-                    check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-me-lang")
-                    back_btn = page.locator('[data-action="me-subview-back"]').first
-                    if back_btn.count() > 0:
-                        back_btn.click()
-                perms_btn = page.locator('[data-tab-panel="me"] [data-action="open-perms"]').first
-                if perms_btn.count() > 0:
-                    perms_btn.click()
-                    page.wait_for_timeout(50)
-                    check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-perms")
-                    close_btn = page.locator('.modal-head [data-action="close-modals"]').first
-                    if close_btn.count() > 0:
-                        close_btn.click()
-        else:
-            page.goto(session_url, wait_until="networkidle")
-            page.wait_for_timeout(120)
-            for loc in long_locales + ["ko", "zh-Hant"]:
-                page.evaluate("(l) => { localStorage.setItem('lmcp_ui_lang', l); }", loc)
-                page.reload(wait_until="networkidle")
-                page.wait_for_timeout(90)
-                check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-main")
-                for mtab in ("connect", "contacts", "me", "messages"):
-                    rb = page.locator(f'#desktop-left-rail .desktop-rail-tab[data-mobile-tab="{mtab}"]').first
-                    if rb.count() > 0:
-                        rb.click()
-                        page.wait_for_timeout(60)
-                        check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-rail-{mtab}")
-                me_rb = page.locator('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="me"]').first
-                if me_rb.count() > 0:
-                    me_rb.click()
-                    page.wait_for_timeout(40)
-                    perms_row = page.locator('[data-action="open-perms"]').first
-                    if perms_row.count() > 0:
-                        perms_row.click()
-                        page.wait_for_timeout(50)
-                        check_overflow_and_fonts(page, f"cockpit-{loc}-{vp_w}x{vp_h}-perms")
+        async def audit_ssr_portal(vp_w, vp_h):
+            async with sem:
+                ctx = await browser.new_context(viewport={"width": vp_w, "height": vp_h})
+                try:
+                    await ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": web_origin + "/"}])
+                    page = await ctx.new_page()
+                    page.on("pageerror", lambda e: errors.append(f"portal-{vp_w}: {e}"))
+                    await page.goto(web_origin + "/", wait_until="load")
+                    await page.wait_for_selector("#js-lang-select", timeout=10000)
+                    for loc in long_locales + ["ko", "zh-Hant"]:
+                        await page.select_option("#js-lang-select", loc)
+                        await page.wait_for_timeout(25)
+                        await check_overflow_and_fonts(page, f"ssr-portal-{loc}-{vp_w}x{vp_h}")
+                finally:
+                    await ctx.close()
+
+        async def audit_cockpit_mobile(loc):
+            async with sem:
+                ctx = await browser.new_context(viewport={"width": 390, "height": 844})
+                try:
+                    await ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": web_origin + "/"}])
+                    await ctx.add_init_script(f"try{{localStorage.setItem('lmcp_ui_lang', '{loc}');}}catch{{}}")
+                    page = await ctx.new_page()
+                    page.on("pageerror", lambda e: errors.append(f"web-390-{loc}: {e}"))
+                    await page.goto(session_url, wait_until="load")
+                    await page.wait_for_selector("#detail-header-region", timeout=10000)
+                    await page.wait_for_timeout(60)
+                    await check_overflow_and_fonts(page, f"cockpit-{loc}-390x844-detail")
+
+                    await page.goto(f"{web_origin}/remote/chat", wait_until="load")
+                    await page.wait_for_selector("#mobile-bottom-nav", timeout=10000)
+                    await page.wait_for_timeout(60)
+                    await check_overflow_and_fonts(page, f"cockpit-{loc}-390x844-main")
+                    for mtab in ("connect", "contacts", "me", "messages"):
+                        tb = page.locator(f'#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="{mtab}"]').first
+                        if await tb.count() > 0:
+                            await tb.click()
+                            await page.wait_for_timeout(50)
+                            await check_overflow_and_fonts(page, f"cockpit-{loc}-390x844-tab-{mtab}")
+                    me_btn = page.locator('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]').first
+                    if await me_btn.count() > 0:
+                        await me_btn.click()
+                        await page.wait_for_timeout(40)
+                    lang_row = page.locator('[data-action="me-open-subview"][data-me-subview="language"]').first
+                    if await lang_row.count() > 0:
+                        await lang_row.click()
+                        await page.wait_for_timeout(40)
+                        await check_overflow_and_fonts(page, f"cockpit-{loc}-390x844-me-lang")
+                        back_btn = page.locator('[data-action="me-subview-back"]').first
+                        if await back_btn.count() > 0:
+                            await back_btn.click()
+                    perms_btn = page.locator('[data-tab-panel="me"] [data-action="open-perms"]').first
+                    if await perms_btn.count() > 0:
+                        await perms_btn.click()
+                        await page.wait_for_timeout(40)
+                        await check_overflow_and_fonts(page, f"cockpit-{loc}-390x844-perms")
                         close_btn = page.locator('.modal-head [data-action="close-modals"]').first
-                        if close_btn.count() > 0:
-                            close_btn.click()
-        ctx.close()
+                        if await close_btn.count() > 0:
+                            await close_btn.click()
+                finally:
+                    await ctx.close()
 
-    # Check Android connect.html shell at mobile 390x844 across long locales
-    ctx_mob = browser.new_context(viewport={"width": 390, "height": 844})
-    page_mob = ctx_mob.new_page()
-    for loc in long_locales + ["ko", "zh-Hant"]:
-        page_mob.add_init_script(f"try{{localStorage.setItem('lmcp_ui_lang', '{loc}');}}catch{{}}")
-        page_mob.goto(f"{web_origin}/connect.html", wait_until="domcontentloaded")
-        page_mob.wait_for_timeout(60)
-        check_overflow_and_fonts(page_mob, f"android-connect-{loc}-390x844")
-    ctx_mob.close()
+        async def audit_cockpit_desktop(loc):
+            async with sem:
+                ctx = await browser.new_context(viewport={"width": 1280, "height": 800})
+                try:
+                    await ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": web_origin + "/"}])
+                    await ctx.add_init_script(f"try{{localStorage.setItem('lmcp_ui_lang', '{loc}');}}catch{{}}")
+                    page = await ctx.new_page()
+                    page.on("pageerror", lambda e: errors.append(f"web-1280-{loc}: {e}"))
+                    await page.goto(session_url, wait_until="load")
+                    await page.wait_for_selector("#desktop-left-rail", timeout=10000)
+                    await page.wait_for_timeout(70)
+                    await check_overflow_and_fonts(page, f"cockpit-{loc}-1280x800-main")
+                    for mtab in ("connect", "contacts", "me", "messages"):
+                        rb = page.locator(f'#desktop-left-rail .desktop-rail-tab[data-mobile-tab="{mtab}"]').first
+                        if await rb.count() > 0:
+                            await rb.click()
+                            await page.wait_for_timeout(50)
+                            await check_overflow_and_fonts(page, f"cockpit-{loc}-1280x800-rail-{mtab}")
+                    me_rb = page.locator('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="me"]').first
+                    if await me_rb.count() > 0:
+                        await me_rb.click()
+                        await page.wait_for_timeout(35)
+                        perms_row = page.locator('[data-action="open-perms"]').first
+                        if await perms_row.count() > 0:
+                            await perms_row.click()
+                            await page.wait_for_timeout(40)
+                            await check_overflow_and_fonts(page, f"cockpit-{loc}-1280x800-perms")
+                            close_btn = page.locator('.modal-head [data-action="close-modals"]').first
+                            if await close_btn.count() > 0:
+                                await close_btn.click()
+                finally:
+                    await ctx.close()
 
-    # Check cockpit at 960x700 in German/French
-    ctx_960 = browser.new_context(viewport={"width": 960, "height": 700})
-    ctx_960.add_cookies([{"name": ck_name, "value": ck_val, "url": web_origin + "/"}])
-    p960 = ctx_960.new_page()
-    for loc in ("de", "fr"):
-        p960.goto(session_url, wait_until="networkidle")
-        p960.evaluate("(l) => { localStorage.setItem('lmcp_ui_lang', l); }", loc)
-        p960.reload(wait_until="networkidle")
-        p960.wait_for_timeout(80)
-        check_overflow_and_fonts(p960, f"cockpit-{loc}-960x700")
-    ctx_960.close()
+        async def audit_android_connect():
+            async with sem:
+                ctx_mob = await browser.new_context(viewport={"width": 390, "height": 844})
+                try:
+                    page_mob = await ctx_mob.new_page()
+                    for loc in long_locales + ["ko", "zh-Hant"]:
+                        await page_mob.add_init_script(f"try{{localStorage.setItem('lmcp_ui_lang', '{loc}');}}catch{{}}")
+                        await page_mob.goto(f"{web_origin}/connect.html", wait_until="domcontentloaded")
+                        await page_mob.wait_for_timeout(50)
+                        await check_overflow_and_fonts(page_mob, f"android-connect-{loc}-390x844")
+                finally:
+                    await ctx_mob.close()
 
-    assert len(errors) == 0, f"Playwright page errors: {errors}"
-    browser.close()
-    print("PLAYWRIGHT_9LANG_OVERFLOW_AUDIT_OK")
+        async def audit_cockpit_960(loc):
+            async with sem:
+                ctx_960 = await browser.new_context(viewport={"width": 960, "height": 700})
+                try:
+                    await ctx_960.add_cookies([{"name": ck_name, "value": ck_val, "url": web_origin + "/"}])
+                    await ctx_960.add_init_script(f"try{{localStorage.setItem('lmcp_ui_lang', '{loc}');}}catch{{}}")
+                    p960 = await ctx_960.new_page()
+                    await p960.goto(session_url, wait_until="load")
+                    await p960.wait_for_selector("#detail-header-region", timeout=10000)
+                    await p960.wait_for_timeout(60)
+                    await check_overflow_and_fonts(p960, f"cockpit-{loc}-960x700")
+                finally:
+                    await ctx_960.close()
+
+        tasks = []
+        for vp_w, vp_h in ((1280, 800), (960, 700)):
+            check_list = locales if (vp_w == 1280) else long_locales
+            for loc in check_list:
+                tasks.append(audit_desktop(vp_w, vp_h, loc))
+        for vp_w, vp_h in ((1280, 800), (390, 844)):
+            tasks.append(audit_ssr_anon(vp_w, vp_h))
+            tasks.append(audit_ssr_portal(vp_w, vp_h))
+        for loc in long_locales + ["ko", "zh-Hant"]:
+            tasks.append(audit_cockpit_mobile(loc))
+            tasks.append(audit_cockpit_desktop(loc))
+        tasks.append(audit_android_connect())
+        for loc in ("de", "fr"):
+            tasks.append(audit_cockpit_960(loc))
+
+        await asyncio.gather(*tasks)
+        await desktop_ctx.close()
+        assert len(errors) == 0, f"Playwright page errors: {errors}"
+        await browser.close()
+        print("PLAYWRIGHT_9LANG_OVERFLOW_AUDIT_OK")
+
+asyncio.run(run_all())
 `;
 
   const pyFile = path.join(tmpRoot, "i18n_overflow_audit.py");

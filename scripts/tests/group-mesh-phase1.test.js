@@ -811,7 +811,7 @@ test("Policy-Acked Full Capability (restrictedSandbox=false default) and async d
     service.close();
     uiDb.close();
     await hub.close();
-    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
   });
 
   // 1. Policy-Acked Full Capability vs opt-in restrictedSandbox
@@ -1011,7 +1011,7 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
     reopenDb?.close();
     ctl.close();
     await hub.close();
-    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
   });
 
   // 1. Handoff from Antigravity -> Codex (foreground native shortcut mode)
@@ -2145,7 +2145,7 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     await hub.close();
-    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
   });
 
   // Authenticate via /api/ui/login
