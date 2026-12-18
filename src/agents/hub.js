@@ -912,6 +912,11 @@ export class AgentHub {
         continue;
       }
 
+      if (atStartup && task.transport === "codex_desktop_wake") {
+        this._activeTaskIds.add(task.taskId);
+        this._ensureMonitorTimer();
+        continue;
+      }
       if (atStartup && task.status === "working" && newerCompleted && !alivePid && !liveAcp) {
         this.store.updateTask(task.taskId, {
           status: "completed",
@@ -1249,7 +1254,7 @@ export class AgentHub {
   }
 
   _isNativeQueueEligible({ engine = "", sessionId = "", probe = null, headless = false, activeTasks = [], deliveryMode = "auto" } = {}) {
-    if (headless) return false;
+    if (headless || activeTasks.some((t) => t.transport === "codex_desktop_wake")) return false;
     const mode = String(deliveryMode || "auto").trim().toLowerCase();
     const isPersistentRpcTransport =
       (engine === "codex" && probe?.transport === "codex_app_server") ||
@@ -1351,6 +1356,21 @@ export class AgentHub {
       });
       return { task: this.store.getTask(task.taskId) || updated, cancelMeta, cancelError };
     }
+    // Desktop owns the turn. A terminal store update cannot be rolled back.
+    if (task.transport === "codex_desktop_wake") {
+      const stopped = await provider?.cancel?.(task, reason);
+      if (!stopped?.ok) {
+        return {
+          task: this.store.getTask(task.taskId) || task,
+          cancelMeta: { ok: false, processKilled: false, remoteStopSupported: false },
+          cancelError: stopped?.warning || "Stop this turn in Codex Desktop.",
+        };
+      }
+      return {
+        task: this.store.updateTask(task.taskId, { status: "cancelled", statusMessage: reason }),
+        cancelMeta: stopped, cancelError: null,
+      };
+    }
     const taskSnapshot = { ...task };
     let updated = this.store.updateTask(task.taskId, {
       status: "cancelled",
@@ -1377,7 +1397,8 @@ export class AgentHub {
     for (const active of tasksToCancel) {
       if (!active?.taskId || TERMINAL_TASK_STATUSES.has(active.status)) continue;
       if (active.status === "queued") continue;
-      await this._cancelActiveTask(active, provider, reason);
+      const result = await this._cancelActiveTask(active, provider, reason);
+      if (active.transport === "codex_desktop_wake" && result.cancelMeta.ok === false) throw new Error(result.cancelError);
       cancelledIds.push(active.taskId);
     }
     return cancelledIds;
@@ -2539,6 +2560,8 @@ export class AgentHub {
       profile = "",
       preset = "",
       mode = "",
+      sandbox = "",
+      approvalPolicy = "",
       as_user = true,
       headless = false,
       wait_seconds = 0,
@@ -3328,6 +3351,7 @@ export class AgentHub {
             effort: effectiveDispatchEffort,
             profile,
             mode,
+            ...(resolvedEngine === "codex" && profile === "desktop" ? { sandbox, approvalPolicy } : {}),
             headless: Boolean(headless),
             taskId: task.taskId,
             store: this.store,
@@ -3340,6 +3364,7 @@ export class AgentHub {
           task = this.store.updateTask(task.taskId, {
             sessionId: launched.sessionId || task.sessionId,
             pid: launched.pid ?? task.pid,
+            ...(launched.fallbackReason ? { fallbackReason: launched.fallbackReason } : {}),
             status: launched.status || "working",
             statusMessage: launched.statusMessage || task.statusMessage,
             ...(transport ? { transport } : {}),
@@ -3503,6 +3528,7 @@ export class AgentHub {
         ...(typeof (foregroundVisible ?? task.foregroundVisible) === "boolean"
           ? { foregroundVisible: foregroundVisible ?? task.foregroundVisible }
           : {}),
+        ...(task.fallbackReason ? { fallbackReason: task.fallbackReason } : {}),
         ...(sessionRebound ? { sessionRebound: true, previousSessionId } : {}),
         ...(task.cwd ? { cwd: task.cwd } : {}),
         ...(resolvedProjectName ? { project: resolvedProjectName } : {}),
@@ -3541,6 +3567,9 @@ export class AgentHub {
           this._inspectingTasks.delete(taskId);
         }
         if (inspected) {
+          if (current.transport === "codex_desktop_wake" && inspected.status === "completed" && inspected.result?.summary) {
+            this.store.appendTaskOutput(taskId, inspected.result.summary);
+          }
           current = this.store.updateTask(current.taskId, inspected) || current;
           if (current.targetAgent && (TERMINAL_TASK_STATUSES.has(current.status) || current.status === "input_required")) {
             this._syncRegisteredAgentStatus(current.targetAgent);
@@ -3593,6 +3622,7 @@ export class AgentHub {
       ...(task.sessionRebound ? { sessionRebound: true } : {}),
       ...(task.requestedSessionId ? { requestedSessionId: task.requestedSessionId } : {}),
       remoteStopSupported: task.remoteStopSupported,
+      ...(task.fallbackReason ? { fallbackReason: task.fallbackReason } : {}),
       ...(task.logPath ? { logPath: task.logPath } : {}),
       ...(logTail ? { logTail } : {}),
     };
@@ -3668,7 +3698,7 @@ export class AgentHub {
       return this._withPiggyback(
         this._withLogSummary(
           {
-            ok: true,
+            ok: task.transport !== "codex_desktop_wake" || cancelMeta.ok !== false,
             action: "cancel",
             processKilled: cancelMeta.processKilled,
             remoteStopSupported: cancelMeta.remoteStopSupported,

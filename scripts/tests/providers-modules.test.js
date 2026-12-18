@@ -2002,6 +2002,41 @@ test("Codex Desktop native sync aligns bundled exe, app-server desktop identity,
   assert.equal(nameReq.params.name, "Native Desktop Sync Check");
   await codex.close();
 
+  // Never silently hand explicit constraints to Desktop, which resumes with its own permissions.
+  for (const [overrides, reason] of [
+    [{ readOnly: true }, "read_only"],
+    [{ headless: true }, "headless"],
+    [{ mode: "never" }, "explicit_overrides"],
+    [{ model: "test-model", effort: "low" }, "explicit_overrides"],
+    [{ sandbox: "read-only" }, "explicit_overrides"],
+  ]) {
+    const guarded = createCodexAdapter({
+      config: { isReadOnlyMode: () => Boolean(overrides.readOnly) },
+      findBin: () => mockServerJs, homeDir: dir, appServer: true,
+      env: { CODEX_HOME: codexHome, OPENAI_API_KEY: "sk-test-desktop" },
+      spawnAppServer: ({ cwd, env }) =>
+        spawn(process.execPath, [mockServerJs], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }),
+    });
+    try {
+      const launch = await guarded.dispatch({ prompt: "guard", profile: "desktop", cwd: projDir, ...overrides });
+      assert.equal(launch.fallbackReason, reason);
+      assert.equal(launch.transport, "codex_app_server");
+      const { requests } = JSON.parse(readFileSync(tracePath, "utf8"));
+      assert.equal(requests.filter((r) => r.method === "turn/start").length, 1);
+      assert.ok(!requests.some((r) => r.method.startsWith("thread/queue")));
+      const start = requests.find((r) => r.method === "thread/start").params;
+      if (overrides.readOnly || overrides.sandbox) assert.equal(start.sandbox, "read-only");
+      if (overrides.mode) assert.equal(start.approvalPolicy, overrides.mode);
+      if (overrides.model) {
+        const turn = requests.find((r) => r.method === "turn/start").params;
+        assert.equal(turn.model, overrides.model);
+        assert.equal(turn.effort, overrides.effort);
+      }
+    } finally {
+      await guarded.close();
+    }
+  }
+
   // 3. Backward compatibility: retries thread/start without threadSource when older server rejects -32602
   const codexCompat = createCodexAdapter({
     findBin: () => mockServerJs,
@@ -2605,4 +2640,170 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
     eventsRequests.some((r) => r.mode === "completed_array" && r.maxMessages >= 64),
     "completed inspect should request maxMessages >= 64"
   );
+});
+
+test("Codex desktop wake closes creator, queues once, tracks receipts and refuses unconfirmed cancellation", async (t) => {
+  const { createDesktopDispatch, DESKTOP_WAKE } = await import("../../src/agents/providers/codex-desktop.js");
+  const dir = await makeTempDir(t);
+  const threadId = "11111111-1111-1111-1111-111111111111";
+  const trace = [];
+  let queued, turn = null, deleted = false;
+  const desktop = createDesktopDispatch({
+    platform: "win32", homeDir: os.homedir(), env: {}, findBin: () => "codex",
+    online: async () => true,
+    read: () => turn,
+    wake: async (id) => {
+      assert.equal(id, threadId);
+      trace.push("wake");
+    },
+    server: async (opts, fn) => {
+      trace.push("open");
+      try {
+        return await fn({
+          async request(method, params) {
+            if (method === "thread/queue/add" && !params.threadId) {
+              throw Object.assign(new Error("missing field 'threadId'"), { code: -32600 });
+            }
+            trace.push(method);
+            if (method === "thread/start") return { thread: { id: threadId } };
+            if (method === "thread/name/set") return {};
+            if (method === "thread/queue/add") {
+              assert.equal(params.input[0].text, "once");
+              queued = { id: "q1", clientUserMessageId: params.clientUserMessageId };
+              return { queuedSubmission: queued };
+            }
+            if (method === "thread/queue/list") return { data: [queued] };
+            if (method === "thread/queue/delete") return { deleted };
+            throw new Error("thread not found");
+          },
+        });
+      } finally {
+        trace.push("close");
+      }
+    },
+  });
+  const provider = { name: "codex", inspect: desktop.inspect, cancel: desktop.cancel };
+  const hub = createAgentHub({ baseDir: dir, providers: new Map([["codex", provider]]) });
+  t.after(() => hub.close());
+  const { taskId } = hub.store.createTask({ engine: "codex", prompt: "once" });
+  const res = await desktop.dispatch({ prompt: "once", cwd: dir, title: "check", taskId, store: hub.store });
+  assert.equal(res.transport, DESKTOP_WAKE);
+  assert.deepEqual(trace, ["open", "thread/start", "thread/name/set", "close", "open", "thread/queue/add", "close", "wake"]);
+  const meta = hub.store.getTask(taskId);
+  assert.equal(meta.desktopMessageId, queued.clientUserMessageId);
+  assert.equal((await desktop.cancel({ ...meta, desktopQueueId: "other" })).ok, false);
+  assert.equal((await desktop.cancel(meta)).ok, false);
+  turn = { status: "inProgress", id: "turn1" };
+  const cancel = await hub.getOrUpdateResult({ task_id: taskId, action: "cancel" });
+  assert.equal(cancel.ok, false);
+  assert.match(cancel.warnings[0], /Stop this turn in Codex Desktop/);
+  assert.equal(cancel.task.status, "working");
+  assert.ok(trace.includes("turn/interrupt"));
+  turn = { status: "completed", text: "final reply" };
+  const done = await hub.getOrUpdateResult({ task_id: taskId });
+  assert.equal(done.task.result.summary, "final reply");
+  assert.equal(done.output.text, "final reply");
+  assert.equal((await hub.getOrUpdateResult({ task_id: taskId })).output.text, "final reply");
+  turn = { status: "failed", error: "actual error" };
+  assert.equal((await desktop.inspect(meta)).error.message, "actual error");
+  turn = { status: "interrupted" };
+  assert.equal((await desktop.inspect(meta)).status, "cancelled");
+  turn = null;
+  deleted = true;
+  assert.equal((await desktop.cancel(meta)).ok, true);
+  assert.match((await desktop.inspect({ ...meta, desktopQueuedAt: 0 })).error.message, /Removed from queue/);
+});
+
+test("Codex desktop dispatch gates unsupported clients and never replays uncertain submissions", async () => {
+  const { createDesktopDispatch, wakeDesktopThread } = await import("../../src/agents/providers/codex-desktop.js");
+  const args = { cwd: os.homedir(), prompt: "hello", title: "name" };
+  const base = {
+    homeDir: os.homedir(), env: {}, platform: "darwin", findBin: () => "codex",
+    read: () => null, online: async () => true,
+  };
+  for (const [overrides, reason] of [
+    [{ platform: "linux" }, "unsupported_platform"],
+    [{ online: async () => false }, "desktop_offline"],
+    [{ read: () => { throw new Error("missing"); } }, "desktop_history_unavailable"],
+    [{ env: { CODEX_HOME: "/isolated" } }, "custom_codex_home"],
+    [{ server: async (_, fn) => fn({ request: async () => { throw new Error("unknown method"); } }) }, "queue_unsupported"],
+  ]) {
+    const result = await createDesktopDispatch({ ...base, ...overrides }).dispatch(args);
+    assert.equal(result.fallbackReason, reason);
+  }
+  let delivered = 0, woken = 0;
+  const desktop = createDesktopDispatch({
+    ...base,
+    server: async (_, fn) => fn({
+      async request(method, params) {
+        if (method === "thread/start") return { thread: { id: "01234567-89ab-cdef-0123-456789abcdef" } };
+        if (method === "thread/name/set") return {};
+        assert.equal(method, "thread/queue/add");
+        if (!params.threadId) throw Object.assign(new Error("missing field 'threadId'"), { code: -32600 });
+        delivered++;
+        throw new Error("response timeout");
+      },
+    }),
+    wake: async () => { woken++; throw new Error("wake failed"); },
+  });
+  const result = await desktop.dispatch(args);
+  assert.equal(result.status, "working");
+  assert.equal(result.delivered, false);
+  assert.equal(delivered, 1);
+  assert.equal(woken, 1);
+  await assert.rejects(wakeDesktopThread("other/path", "win32"), /Invalid Codex/);
+});
+
+test("Codex desktop receipt matches message id even when a later turn finished", async (t) => {
+  const { readDesktopTurn } = await import("../../src/agents/providers/codex-desktop.js");
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await makeTempDir(t);
+  const db = new DatabaseSync(path.join(dir, "thread_history_1.sqlite"));
+  try {
+    db.exec("CREATE TABLE thread_turns(thread_id,turn_id,status,error_json)");
+    db.exec("CREATE TABLE thread_items(thread_id,turn_id,item_type,item_json,rollout_ordinal)");
+    const add = db.prepare("INSERT INTO thread_items VALUES('s',?,?,?,?)");
+    for (const id of ["first", "second"]) {
+      db.prepare("INSERT INTO thread_turns VALUES ('s',?,'completed',NULL)").run(id);
+      add.run(id, "userMessage", JSON.stringify({ clientId: id }), 1);
+      add.run(id, "agentMessage", JSON.stringify({ phase: "final_answer", text: id }), 2);
+      add.run(id, "agentMessage", JSON.stringify({ phase: "commentary", text: "ignore" }), 3);
+    }
+  } finally {
+    db.close();
+  }
+  assert.equal(readDesktopTurn(dir, "s", "first").text, "first");
+  assert.equal(readDesktopTurn(dir, "s", "absent"), null);
+});
+
+test("Codex desktop recovery follows the saved receipt and never interrupts on queue timeout", async (t) => {
+  const { createDesktopDispatch, DESKTOP_WAKE } = await import("../../src/agents/providers/codex-desktop.js");
+  const dir = await makeTempDir(t);
+  let turn = null;
+  const requests = [];
+  const desktop = createDesktopDispatch({
+    homeDir: dir, env: {}, findBin: () => "codex", read: () => turn,
+    server: async (_, fn) => {
+      turn = { id: "our-turn", status: "inProgress" };
+      return fn({ request: async (method) => requests.push(method) });
+    },
+  });
+  const options = {
+    baseDir: dir, homeDir: dir, providers: new Map([["codex", { name: "codex", inspect: desktop.inspect }]]),
+  };
+  const first = createAgentHub(options);
+  const task = first.store.createTask({ engine: "codex", sessionId: "s", transport: DESKTOP_WAKE });
+  const saved = first.store.updateTask(task.taskId, {
+    desktopQueuedAt: Date.now() - 100000, desktopMessageId: "our-message", desktopQueueId: "q",
+  });
+  await first.close();
+  assert.equal(await desktop.inspect(saved), null);
+  assert.deepEqual(requests, []);
+  turn = { id: "our-turn", status: "completed", text: "recovered" };
+  const resumed = createAgentHub(options);
+  t.after(() => resumed.close());
+  await resumed._tickBackgroundTasks();
+  assert.equal(resumed.store.getTask(task.taskId).status, "completed");
+  assert.equal(resumed.store.readTaskOutput(task.taskId).text, "recovered");
+  assert.deepEqual(requests, []);
 });
