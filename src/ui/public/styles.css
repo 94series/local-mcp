@@ -13476,6 +13476,46 @@ html.dark [data-member-tone="5"] {
   color: var(--gold-ink);
 }
 
+.mobile-contact-avatar.is-device-avatar {
+  border-color: var(--border);
+  background: var(--elevated);
+  color: var(--muted);
+}
+
+.mobile-contact-avatar.is-device-avatar svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.mobile-contact-avatar.is-device-avatar.is-active {
+  border-color: var(--border-strong);
+  background: var(--elevated);
+  color: var(--fg);
+}
+
+.peer-device-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--elevated);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.peer-device-icon svg,
+.device-switcher-icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  flex-shrink: 0;
+}
+
 .mobile-contact-body {
   flex: 1;
   min-width: 0;

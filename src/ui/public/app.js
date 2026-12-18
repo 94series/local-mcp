@@ -152,6 +152,8 @@ import {
   renderMobileContactsTabMarkup,
   renderMobileMeTabMarkup,
   renderMobileQuickAddPopoverMarkup,
+  renderDeviceTypeIconSvg,
+  resolveDeviceIconKind,
 } from "/assets/mobile-tabs-module.js";
 
 let workspaceKitMod = null;
@@ -310,6 +312,7 @@ const ICONS = {
   plus: `<svg width="15" height="15" ${ICON_ATTR}><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`,
   monitor: `<svg width="15" height="15" ${ICON_ATTR}><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>`,
   laptop: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"></path></svg>`,
+  server: `<svg width="15" height="15" ${ICON_ATTR}><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg>`,
   power: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 2v10"></path><path d="M18.4 6.6a9 9 0 1 1-12.77.04"></path></svg>`,
   qrCode: `<svg width="15" height="15" ${ICON_ATTR}><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><rect width="6" height="6" x="9" y="9" rx="1"></rect></svg>`,
   smartphone: `<svg width="15" height="15" ${ICON_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
@@ -21138,7 +21141,7 @@ function normalizePeerDevicesPayload(data) {
       alias: rawSelf?.alias || rawSelf?.name || rawSelf?.displayName || rawSelf?.hostname || state.serverName || "LocalMCP",
       name: rawSelf?.name || rawSelf?.displayName || "",
       hostname: rawSelf?.hostname || "",
-      platform: rawSelf?.platform || "linux",
+      platform: rawSelf?.platform || "",
       online: true,
       status: "online",
       transportMode: "local",
@@ -21165,7 +21168,7 @@ function normalizePeerDevicesPayload(data) {
       ...item,
       deviceId: id,
       alias: item.alias || item.name || item.displayName || item.hostname || id,
-      platform: item.platform || "linux",
+      platform: item.platform || "",
       online: isOnline,
       status: isOnline ? "online" : "reconnecting",
       transportMode,
@@ -21742,6 +21745,7 @@ function renderDeviceSwitcherMarkup() {
       >
         <span class="device-switcher-left">
           <span class="status-dot ${activeOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+          <span class="device-switcher-icon" data-device-icon-kind="${esc(resolveDeviceIconKind(activeDev))}" aria-hidden="true">${renderDeviceTypeIconSvg(activeDev, { icons: ICONS })}</span>
           <span class="device-switcher-name" title="${esc(activeName)}">${esc(activeName)}</span>
         </span>
         <span class="device-switcher-right">
@@ -21771,6 +21775,7 @@ function renderDeviceSwitcherMarkup() {
                       >
                         <span class="device-switcher-opt-main">
                           <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                          <span class="device-switcher-icon" data-device-icon-kind="${esc(resolveDeviceIconKind(dev))}" aria-hidden="true">${renderDeviceTypeIconSvg(dev, { icons: ICONS })}</span>
                           <span class="device-switcher-name" title="${esc(devName)}">${esc(devName)}</span>
                         </span>
                         <span class="device-switcher-opt-meta">
@@ -21923,6 +21928,7 @@ function renderPeersModalMarkup() {
                         <div class="peer-device-row is-card" data-web-peer-row="${esc(devId)}">
                           <div class="peer-device-top">
                             <div class="peer-device-main">
+                              <span class="peer-device-icon" data-device-icon-kind="${esc(resolveDeviceIconKind(peer))}" aria-hidden="true">${renderDeviceTypeIconSvg(peer, { icons: ICONS })}</span>
                               <span class="peer-device-alias" title="${esc(alias)}">${esc(alias)}</span>
                               <button type="button" class="btn btn-icon btn-compact" data-action="peer-start-rename" data-device-id="${esc(devId)}" data-alias="${esc(alias)}" title="${esc(pCopy.editAliasTitle || "Rename")}" aria-label="${esc(pCopy.editAliasTitle || "Rename")}">${ICONS.pencil}</button>
                             </div>
@@ -21969,6 +21975,7 @@ function renderPeersModalMarkup() {
                       return `
                         <div class="peer-device-row">
                           <div class="peer-device-main">
+                            <span class="peer-device-icon" data-device-icon-kind="${esc(resolveDeviceIconKind(dev))}" aria-hidden="true">${renderDeviceTypeIconSvg(dev, { icons: ICONS })}</span>
                             <span class="peer-device-alias" title="${esc(devName)}">${esc(devName)}</span>
                           </div>
                           <button type="button" class="btn btn-compact" data-action="peer-lan-request" data-device-id="${esc(devId)}" ${paired || sent ? "disabled" : ""}>${esc(

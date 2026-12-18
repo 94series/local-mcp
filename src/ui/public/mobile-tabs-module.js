@@ -316,7 +316,7 @@ export function renderMobileConnectLanListMarkup({ lanPeers = [], copy = {}, ico
       return `
         <div class="mobile-contact-row is-split">
           <div class="mobile-contact-main-btn">
-            <span class="mobile-contact-avatar">${esc(title.slice(0, 2).toUpperCase())}</span>
+            ${renderDeviceAvatarMarkup(peer, { icons })}
             <span class="mobile-contact-body">
               <span class="mobile-contact-title">${esc(title)}</span>
               <span class="mobile-contact-meta">${esc(sub)}</span>
@@ -465,7 +465,7 @@ export function renderMobileConnectTabMarkup({
                       data-device-id="${esc(dev.deviceId || "")}"
                       ${isActive ? "disabled" : ""}
                     >
-                      <span class="mobile-contact-avatar${isActive ? " is-gold" : ""}">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+                      ${renderDeviceAvatarMarkup(dev, { icons, active: isActive })}
                       <span class="mobile-contact-body">
                         <span class="mobile-contact-title">${esc(name)}</span>
                         <span class="mobile-contact-meta">${esc(sub)}</span>
@@ -490,7 +490,7 @@ export function renderMobileConnectTabMarkup({
                   data-action="select-peer-device"
                   data-device-id="${esc(dev.deviceId || "")}"
                 >
-                  <span class="mobile-contact-avatar${isActive ? " is-gold" : ""}">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+                  ${renderDeviceAvatarMarkup(dev, { icons, active: isActive })}
                   <span class="mobile-contact-body">
                     <span class="mobile-contact-title">${esc(name)}</span>
                     <span class="mobile-contact-meta">${esc(sub)}</span>
@@ -726,7 +726,7 @@ export function renderMobileContactsTabMarkup({
                   data-action="select-peer-device"
                   data-device-id="${esc(dev.deviceId || "")}"
                 >
-                  <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+                  ${renderDeviceAvatarMarkup(dev, { icons, active })}
                   <span class="mobile-contact-body">
                     <span class="mobile-contact-title">${esc(name)}</span>
                     <span class="mobile-contact-meta">${esc(dev.deviceId || "")}</span>
@@ -1295,4 +1295,112 @@ export function renderMobileMeTabMarkup({
       }
     </div>
   `;
+}
+
+const DEVICE_ICON_SVG_ATTR =
+  'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+
+const DEVICE_ICON_FALLBACK_SVGS = Object.freeze({
+  monitor: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>`,
+  laptop: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"></path></svg>`,
+  smartphone: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg>`,
+  server: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg>`,
+  user: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
+});
+
+const VALID_DEVICE_ICON_KINDS = new Set(Object.keys(DEVICE_ICON_FALLBACK_SVGS));
+
+const MOBILE_NAME_RE =
+  /android|iphone|ipad|smartphone|(?:^|[\s._\-/()[\]])(?:pixel|galaxy|oneplus|xiaomi|redmi|huawei|oppo|vivo|honor|mobile|phone)(?=$|[\s._\-/()[\]0-9])|手机|安卓/i;
+const DESKTOP_MAC_NAME_RE =
+  /(?:^|[\s._\-/()[\]])(?:imac|mac[\s._-]?mini|mac[\s._-]?studio|mac[\s._-]?pro)(?=$|[\s._\-/()[\]0-9])/i;
+const LAPTOP_NAME_RE =
+  /macbook|thinkpad|ideapad|matebook|zenbook|vivobook|chromebook|ultrabook|elitebook|probook|omnibook|zbook|(?:^|[\s._\-/()[\]])(?:mbp|mba|xps|latitude|inspiron|spectre|envy|surface|legion|rog|gram|yoga|laptop|notebook|mac|macos)(?=$|[\s._\-/()[\]0-9])|笔记本/i;
+const SERVER_NAME_RE =
+  /(?:^|[\s._\-/()[\]])(?:server|vps|nas|cloud|ecs|rack|docker|k8s|cluster|ubuntu|debian|centos|alpine|fedora|homelab)(?=$|[\s._\-/()[\]0-9])|服务器|云主机/i;
+const DESKTOP_PC_NAME_RE =
+  /(?:^|[\s._\-/()[\]])(?:desktop|workstation|tower|windows|win10|win11|win32|win|pc)(?=$|[\s._\-/()[\]0-9])|台式|工作站/i;
+
+export function resolveDeviceIconKind(device, { fallback = "monitor" } = {}) {
+  const safeFallback = VALID_DEVICE_ICON_KINDS.has(fallback) ? fallback : "monitor";
+  if (!device) return safeFallback;
+  const dev = typeof device === "string" ? { deviceId: device, alias: device } : device;
+  if (typeof dev !== "object") return safeFallback;
+
+  if (dev.isAccount || dev.isHuman || dev.isUser) return "user";
+
+  const explicitKind = String(dev.iconKind || dev.deviceType || dev.kind || dev.type || dev.role || "")
+    .trim()
+    .toLowerCase();
+  if (explicitKind) {
+    if (/^(?:user|account|human|contact|member|person)$/.test(explicitKind)) return "user";
+    if (/^(?:phone|mobile|smartphone|android|ios|iphone|ipad|tablet)$/.test(explicitKind)) return "smartphone";
+    if (/^(?:laptop|notebook|macbook|portable)$/.test(explicitKind)) return "laptop";
+    if (/^(?:desktop|monitor|pc|workstation|imac|windows|win|win32)$/.test(explicitKind)) return "monitor";
+    if (/^(?:server|cloud|vps|nas|docker|container|rack|linux|node)$/.test(explicitKind)) return "server";
+  }
+
+  const deviceId = String(dev.deviceId || dev.hubId || dev.id || "").trim();
+  if (/^(?:android|and|ios|mobile|phone)[_-]/i.test(deviceId)) return "smartphone";
+  if (/^(?:user|usr|acct|account|human)[_-]/i.test(deviceId)) return "user";
+
+  const labelHaystack = [dev.hostname, dev.alias, dev.name, dev.serverName, dev.displayName, dev.model]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean)
+    .join(" ");
+
+  if (labelHaystack) {
+    if (MOBILE_NAME_RE.test(labelHaystack)) return "smartphone";
+    if (DESKTOP_MAC_NAME_RE.test(labelHaystack)) return "monitor";
+    if (LAPTOP_NAME_RE.test(labelHaystack)) return "laptop";
+    if (SERVER_NAME_RE.test(labelHaystack)) return "server";
+    if (DESKTOP_PC_NAME_RE.test(labelHaystack)) return "monitor";
+  }
+
+  if (/^(?:mac|darwin|osx)[_-]/i.test(deviceId)) return "laptop";
+  if (/^(?:win|windows|pc)[_-]/i.test(deviceId)) return "monitor";
+  if (/^(?:lnx|linux|srv|server|vps|cloud)[_-]/i.test(deviceId)) return "server";
+
+  const osHaystack = [dev.platform, dev.os, dev.osLabel]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean)
+    .join(" ");
+
+  if (osHaystack) {
+    if (/(?:^|[\s._\-/()])(?:android|ios|iphoneos|ipados)(?=$|[\s._\-/()0-9])/i.test(osHaystack)) return "smartphone";
+    if (/(?:^|[\s._\-/()])(?:darwin|macos|mac\s*os|osx)(?=$|[\s._\-/()0-9])/i.test(osHaystack)) return "laptop";
+    if (/(?:^|[\s._\-/()])(?:win32|win64|windows|win)(?=$|[\s._\-/()0-9])/i.test(osHaystack)) return "monitor";
+    if (
+      /(?:^|[\s._\-/()])(?:linux|freebsd|openbsd|netbsd|ubuntu|debian|centos|alpine|arch|fedora|unix)(?=$|[\s._\-/()0-9])/i.test(
+        osHaystack
+      )
+    ) {
+      return "server";
+    }
+  }
+
+  const hasHostSignal = Boolean(
+    deviceId || dev.origin || dev.publicUrl || dev.host || dev.port || dev.hostname || dev.serverName || dev.isSelf
+  );
+  if (!hasHostSignal && (dev.email || dev.username || dev.accountId || dev.name || dev.alias || dev.displayName)) {
+    return "user";
+  }
+
+  return safeFallback;
+}
+
+export function renderDeviceTypeIconSvg(device, { icons = {}, fallback = "monitor" } = {}) {
+  const kind = resolveDeviceIconKind(device, { fallback });
+  const map = icons && typeof icons === "object" ? icons : {};
+  return map[kind] || DEVICE_ICON_FALLBACK_SVGS[kind] || DEVICE_ICON_FALLBACK_SVGS.monitor;
+}
+
+export function renderDeviceAvatarMarkup(
+  device,
+  { icons = {}, active = false, extraClass = "", fallback = "monitor" } = {}
+) {
+  const kind = resolveDeviceIconKind(device, { fallback });
+  const svg = renderDeviceTypeIconSvg(device, { icons, fallback });
+  const extra = String(extraClass || "").trim();
+  return `<span class="mobile-contact-avatar is-device-avatar${active ? " is-active" : ""}${extra ? ` ${esc(extra)}` : ""}" data-device-icon-kind="${esc(kind)}" aria-hidden="true">${svg}</span>`;
 }
