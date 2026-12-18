@@ -72,6 +72,19 @@ import {
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { StageOpticalBackdrop } from "./components/StageOpticalBackdrop.jsx";
+import { ColorSchemePicker } from "./components/ColorSchemePicker.jsx";
+import { LiveThemeDrawer } from "./components/LiveThemeDrawer.jsx";
+import {
+  BUILTIN_COLOR_SCHEMES,
+  DEFAULT_DARK_TOKENS,
+  DEFAULT_LIGHT_TOKENS,
+  applyFullColorConfig,
+  getAllSchemes,
+  loadActiveSchemeId,
+  loadCustomSchemes,
+  saveActiveSchemeId,
+  saveCustomSchemes,
+} from "./lib/color-schemes.js";
 import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
 import {
   clearAllViewCaches,
@@ -1354,7 +1367,7 @@ function LibraryPage({
                         <span
                           className={`shrink-0 truncate whitespace-nowrap text-right font-mono text-[13.5px] tabular-nums ${
                             isRunning
-                              ? "font-semibold text-[#b8821e] dark:text-[#dfb053]"
+                              ? "font-semibold text-[var(--hg-accent-text)]"
                               : !row.installedProgram
                               ? "text-muted-foreground"
                               : "text-foreground"
@@ -1742,7 +1755,7 @@ function LibraryPage({
                                   <Check
                                     size={ICON_SIZE.sm}
                                     strokeWidth={ICON_STROKE_CHECK}
-                                    className={`${ICON_CLS.sm} text-[#b8821e] dark:text-[#dfb053]`}
+                                    className={`${ICON_CLS.sm} text-[var(--hg-accent-text)]`}
                                   />
                                 )}
                                 <button
@@ -1846,7 +1859,7 @@ function LibraryPage({
                       }`}
                     >
                       {tab.isDefault && (
-                        <span className="size-1.5 shrink-0 rounded-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+                        <span className="size-1.5 shrink-0 rounded-full bg-[var(--hg-accent)]" />
                       )}
                       <span>{tab.label}</span>
                       {tab.isDefault && (
@@ -2051,6 +2064,19 @@ function LibraryPage({
 export default function App() {
   const [state, setState] = useState(null);
   const [view, setView] = useState("connect");
+  const [customSchemes, setCustomSchemes] = useState(() => loadCustomSchemes());
+  const [activeSchemeId, setActiveSchemeId] = useState(() => loadActiveSchemeId());
+  const [colorConfig, setColorConfig] = useState(() => {
+    const savedId = loadActiveSchemeId();
+    const list = getAllSchemes(loadCustomSchemes());
+    const found = list.find((s) => s.id === savedId) || BUILTIN_COLOR_SCHEMES[0];
+    return {
+      light: { ...DEFAULT_LIGHT_TOKENS, ...(found.light || {}) },
+      dark: { ...DEFAULT_DARK_TOKENS, ...(found.dark || {}) },
+    };
+  });
+  const [holdingOriginalColor, setHoldingOriginalColor] = useState(false);
+  const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
   const lastAccessCategoryRef = useRef("access");
   const lastSystemCategoryRef = useRef("settings");
   const lastMainViewRef = useRef("connect");
@@ -2954,6 +2980,21 @@ export default function App() {
           ? "contacts"
           : "messages";
       try {
+        const wbVars = window.__localMcpWorkbenchThemeVars;
+        if (wbVars && typeof wbVars === "object") {
+          try {
+            const docRoot = workbenchFrameRef.current?.contentDocument?.documentElement;
+            if (docRoot) {
+              for (const [k, v] of Object.entries(wbVars)) {
+                docRoot.style.setProperty(k, v);
+              }
+            }
+          } catch {}
+          win.postMessage(
+            { type: "lmcp-tuner-vars", vars: wbVars },
+            isLocalAppProtocol ? window.location.origin : "*"
+          );
+        }
         win.postMessage(
           {
             type: "lmcp-desktop-sync",
@@ -3291,6 +3332,96 @@ export default function App() {
     if (!workbenchIframeSrc && !workbenchState.ready) return;
     syncEmbeddedWorkbench();
   }, [workbenchIframeSrc, workbenchState.ready, workbenchState.port, view, state?.settings?.theme, state?.settings?.language, syncEmbeddedWorkbench]);
+
+  useEffect(() => {
+    const effectiveCfg = holdingOriginalColor
+      ? { light: DEFAULT_LIGHT_TOKENS, dark: DEFAULT_DARK_TOKENS }
+      : colorConfig;
+    const { wbVars } = applyFullColorConfig(effectiveCfg, isDark);
+    const iframe = workbenchFrameRef.current;
+    if (iframe && wbVars) {
+      try {
+        const docRoot = iframe.contentDocument?.documentElement;
+        if (docRoot) {
+          for (const [k, v] of Object.entries(wbVars)) {
+            docRoot.style.setProperty(k, v);
+          }
+        }
+      } catch {}
+      try {
+        iframe.contentWindow?.postMessage(
+          { type: "lmcp-tuner-vars", vars: wbVars },
+          isLocalAppProtocol ? window.location.origin : "*"
+        );
+      } catch {}
+    }
+    try {
+      window.localStorage.setItem("localmcp.colorTuner.v1", JSON.stringify(colorConfig));
+    } catch {}
+  }, [colorConfig, holdingOriginalColor, isDark, isLocalAppProtocol]);
+
+  const handleSelectColorScheme = useCallback(
+    (schemeId) => {
+      const found = getAllSchemes(customSchemes).find((s) => s.id === schemeId);
+      if (!found) return;
+      setActiveSchemeId(found.id);
+      saveActiveSchemeId(found.id);
+      setColorConfig({
+        light: { ...DEFAULT_LIGHT_TOKENS, ...(found.light || {}) },
+        dark: { ...DEFAULT_DARK_TOKENS, ...(found.dark || {}) },
+      });
+    },
+    [customSchemes]
+  );
+
+  const handleLivePreviewColorConfig = useCallback((nextCfg) => {
+    setColorConfig(nextCfg);
+    setActiveSchemeId("unsaved-custom");
+  }, []);
+
+  const handleSaveNewColorScheme = useCallback(
+    ({ name, previewLight, previewDark, light, dark }) => {
+      const cleanName = String(name || "").trim() || `自定义 ${customSchemes.length + 1}`;
+      const existing = customSchemes.find((s) => s.name === cleanName);
+      const id = existing?.id || `custom-${Date.now().toString(36)}`;
+      const entry = {
+        id,
+        name: cleanName,
+        builtin: false,
+        previewLight,
+        previewDark,
+        light: { ...DEFAULT_LIGHT_TOKENS, ...(light || colorConfig.light) },
+        dark: { ...DEFAULT_DARK_TOKENS, ...(dark || colorConfig.dark) },
+      };
+      const nextList = existing
+        ? customSchemes.map((s) => (s.id === id ? entry : s))
+        : [...customSchemes, entry];
+      setCustomSchemes(nextList);
+      saveCustomSchemes(nextList);
+      setActiveSchemeId(id);
+      saveActiveSchemeId(id);
+      pushToast(`已保存外观「${cleanName}」`);
+    },
+    [colorConfig, customSchemes, pushToast]
+  );
+
+  const handleDeleteColorScheme = useCallback(
+    (schemeId) => {
+      const nextList = customSchemes.filter((s) => s.id !== schemeId);
+      setCustomSchemes(nextList);
+      saveCustomSchemes(nextList);
+      if (activeSchemeId === schemeId) {
+        setActiveSchemeId("default");
+        saveActiveSchemeId("default");
+        setColorConfig({
+          light: { ...DEFAULT_LIGHT_TOKENS },
+          dark: { ...DEFAULT_DARK_TOKENS },
+        });
+      }
+      pushToast("已删除自定义配色方案");
+    },
+    [activeSchemeId, customSchemes, pushToast]
+  );
 
   useEffect(() => {
     if (view === "policy") {
@@ -4446,7 +4577,8 @@ export default function App() {
     "packs",
   ].includes(view);
   const isSystemConfigView = systemConfigItems.some((it) => it.id === view);
-  const isSettingsRootView = view === "settings-home" || view === "policy" || isSystemConfigView;
+  const isSettingsRootView =
+    view === "settings-home" || view === "policy" || view === "policy-rules" || isSystemConfigView;
   const isSettingsHubView = isSettingsRootView || isAccessConfigView;
   const subnavLevel = isAccessConfigView ? "access" : "root";
   const isWorkbenchView = view === "messages" || view === "contacts";
@@ -4544,7 +4676,8 @@ export default function App() {
     <div
       className={cn(
         "relative flex h-full flex-col bg-background text-foreground",
-        showOptics && "is-shell-optical"
+        showOptics && "is-shell-optical",
+        (view === "messages" || view === "contacts") && "is-workbench-view"
       )}
     >
       {showOptics && (
@@ -4582,7 +4715,7 @@ export default function App() {
                   title={item.label}
                   className={`relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-[3px] border px-0.5 py-2 text-[13px] leading-[1.15] font-medium transition-colors duration-120 ${
                     active
-                      ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
+                      ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/14 text-foreground"
                       : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
                   onClick={() => {
@@ -4598,7 +4731,7 @@ export default function App() {
                       strokeWidth={ICON_STROKE}
                       className={cn(
                         ICON_CLS.md,
-                        active && "text-[#b8821e] dark:text-[#dfb053]"
+                        active && "text-[var(--hg-accent-text)]"
                       )}
                     />
                     {item.badge > 0 ? (
@@ -4657,7 +4790,7 @@ export default function App() {
                         key={mode}
                         className={`size-1.5 rounded-full transition-colors ${
                           curTheme === mode
-                            ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                            ? "bg-[var(--hg-accent)]"
                             : "bg-foreground/20"
                         }`}
                       />
@@ -4680,7 +4813,7 @@ export default function App() {
               aria-current={isSettingsRailActive ? "page" : undefined}
               className={`relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-[3px] border px-0.5 py-2 text-[13px] leading-[1.15] font-medium transition-colors duration-120 ${
                 isSettingsRailActive
-                  ? "border-[#e0ac42] bg-[#e0ac42]/14 text-foreground dark:border-[#dfb053] dark:bg-[#dfb053]/14"
+                  ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/14 text-foreground"
                   : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
               onClick={() => setView("settings-home")}
@@ -4691,7 +4824,7 @@ export default function App() {
                   strokeWidth={ICON_STROKE}
                   className={cn(
                     ICON_CLS.md,
-                    isSettingsRailActive && "text-[#b8821e] dark:text-[#dfb053]"
+                    isSettingsRailActive && "text-[var(--hg-accent-text)]"
                   )}
                 />
                 {hasUpdateNotice && (
@@ -4736,20 +4869,20 @@ export default function App() {
                   <button
                     type="button"
                     data-settings-tab="policy"
-                    aria-current={view === "policy" ? "page" : undefined}
+                    aria-current={view === "policy" || view === "policy-rules" ? "page" : undefined}
                     className={`relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-medium transition-colors duration-120 ${
-                      view === "policy"
+                      view === "policy" || view === "policy-rules"
                         ? "text-background dark:text-foreground"
                         : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                     }`}
                     onClick={() => setView("policy")}
                   >
-                    {view === "policy" && (
+                    {(view === "policy" || view === "policy-rules") && (
                       <span
-                        className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
+                        className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[var(--hg-accent)]/14"
                         aria-hidden="true"
                       >
-                        <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+                        <span className="absolute inset-y-0 left-0 w-[3px] bg-[var(--hg-accent)]" />
                       </span>
                     )}
                     <Shield size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={`relative z-10 ${ICON_CLS.md}`} />
@@ -4794,7 +4927,7 @@ export default function App() {
                             className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
                             aria-hidden="true"
                           >
-                            <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+                            <span className="absolute inset-y-0 left-0 w-[3px] bg-[var(--hg-accent)]" />
                           </span>
                         )}
                         <Icon
@@ -4838,7 +4971,7 @@ export default function App() {
                           className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
                           aria-hidden="true"
                         >
-                          <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+                          <span className="absolute inset-y-0 left-0 w-[3px] bg-[var(--hg-accent)]" />
                         </span>
                       )}
                       <Icon
@@ -4948,7 +5081,7 @@ export default function App() {
                             <RefreshCw
                               size={ICON_SIZE.md}
                               strokeWidth={ICON_STROKE}
-                              className={cn(ICON_CLS.md, "text-[#b8821e] dark:text-[#dfb053]")}
+                              className={cn(ICON_CLS.md, "text-[var(--hg-accent-text)]")}
                             />
                             <span className="text-[14px] font-medium text-foreground">
                               {workbenchState.error || dCopy.nav.workbenchStarting || "Starting local workbench…"}
@@ -4975,7 +5108,7 @@ export default function App() {
                               <RefreshCw
                                 size={ICON_SIZE.sm}
                                 strokeWidth={ICON_STROKE}
-                                className={cn(ICON_CLS.sm, "animate-spin text-[#b8821e] dark:text-[#dfb053]")}
+                                className={cn(ICON_CLS.sm, "animate-spin text-[var(--hg-accent-text)]")}
                               />
                               <span>{dCopy.nav.workbenchStarting || "Starting local workbench…"}</span>
                             </div>
@@ -5009,7 +5142,30 @@ export default function App() {
                       </span>
 
                       <svg className="hg-comet-arc" viewBox="0 0 268 268" aria-hidden="true">
+                        <defs>
+                          <linearGradient
+                            id="hgCometGrad"
+                            gradientUnits="userSpaceOnUse"
+                            x1="134"
+                            y1="28"
+                            x2="225"
+                            y2="80"
+                          >
+                            <stop offset="0%" stopColor="currentColor" stopOpacity="0" />
+                            <stop offset="50%" stopColor="currentColor" stopOpacity="0.58" />
+                            <stop offset="90%" stopColor="currentColor" stopOpacity="1" />
+                            <stop offset="100%" stopColor="#ffffff" stopOpacity="0.96" />
+                          </linearGradient>
+                          <filter id="hgCometGlow" x="-30%" y="-30%" width="160%" height="160%">
+                            <feGaussianBlur stdDeviation="2.0" result="blur" />
+                            <feMerge>
+                              <feMergeNode in="blur" />
+                              <feMergeNode in="SourceGraphic" />
+                            </feMerge>
+                          </filter>
+                        </defs>
                         <circle
+                          className="hg-comet-arc-solid"
                           cx="134"
                           cy="134"
                           r="106"
@@ -5019,31 +5175,42 @@ export default function App() {
                           strokeDasharray="92 574"
                           strokeLinecap="round"
                         />
+                        <path
+                          className="hg-comet-arc-gradient"
+                          d="M 134 28 A 106 106 0 0 1 225.8 81"
+                          fill="none"
+                          stroke="url(#hgCometGrad)"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          filter="url(#hgCometGlow)"
+                        />
                       </svg>
 
                       <svg className="hg-ring-outer" viewBox="0 0 268 268" aria-hidden="true">
                         <circle
+                          className="hg-ring-outer-circle"
                           cx="134"
                           cy="134"
                           r="126"
                           fill="none"
                           stroke="currentColor"
                           strokeWidth="0.75"
-                          opacity="0.18"
                         />
-                        {[0, 90, 180, 270].map((deg) => (
-                          <line
-                            key={deg}
-                            x1="134"
-                            y1="3"
-                            x2="134"
-                            y2="13"
-                            stroke="currentColor"
-                            strokeWidth="1.4"
-                            opacity="0.55"
-                            transform={`rotate(${deg} 134 134)`}
-                          />
-                        ))}
+                        <g className="hg-ring-crosshairs">
+                          {[0, 90, 180, 270].map((deg) => (
+                            <line
+                              key={deg}
+                              x1="134"
+                              y1="3"
+                              x2="134"
+                              y2="13"
+                              stroke="currentColor"
+                              strokeWidth="1.4"
+                              opacity="0.55"
+                              transform={`rotate(${deg} 134 134)`}
+                            />
+                          ))}
+                        </g>
                       </svg>
 
                       <svg ref={vernierRef} className="hg-ring-vernier" viewBox="0 0 268 268" aria-hidden="true">
@@ -5085,19 +5252,36 @@ export default function App() {
                         viewBox="0 0 268 268"
                         aria-hidden="true"
                       >
-                        <polygon
-                          points="134,5 139,14 129,14"
-                          fill="var(--hg-accent)"
-                          stroke="var(--foreground)"
-                          strokeWidth="1"
-                        />
-                        <circle
-                          cx="134"
-                          cy="259"
-                          r="2.2"
-                          fill="var(--foreground)"
-                          opacity="0.55"
-                        />
+                        <g className="hg-ring-gimbal-arrow">
+                          <polygon
+                            points="134,5 139,14 129,14"
+                            fill="var(--hg-accent)"
+                            stroke="var(--foreground)"
+                            strokeWidth="1"
+                          />
+                          <circle
+                            cx="134"
+                            cy="259"
+                            r="2.2"
+                            fill="var(--foreground)"
+                            opacity="0.55"
+                          />
+                        </g>
+                        <g className="hg-ring-gimbal-dot">
+                          <circle
+                            cx="134"
+                            cy="11"
+                            r="3.2"
+                            fill="var(--hg-accent)"
+                          />
+                          <circle
+                            cx="134"
+                            cy="11"
+                            r="6.2"
+                            fill="var(--hg-accent)"
+                            opacity="0.22"
+                          />
+                        </g>
                       </svg>
 
                       <div ref={discShellRef} className="hg-core-disc-shell">
@@ -5114,7 +5298,7 @@ export default function App() {
                                 isSyncingState
                                   ? "text-[var(--hg-warn)]"
                                   : state.phase === "connected"
-                                  ? "text-[#e0ac42] dark:text-[#dfb053]"
+                                  ? "text-[var(--hg-accent)]"
                                   : state.phase === "error"
                                   ? "text-[var(--hg-err)]"
                                   : "text-foreground/85"
@@ -5484,7 +5668,7 @@ export default function App() {
                                             }`}
                                           >
                                             {selected && (
-                                              <span className="absolute inset-x-0 top-0 h-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
+                                              <span className="absolute inset-x-0 top-0 h-[3px] bg-[var(--hg-accent)]" />
                                             )}
                                             <div className="flex items-center justify-between gap-1.5">
                                               <span className="truncate text-[14px] font-semibold">
@@ -5494,7 +5678,7 @@ export default function App() {
                                                 <Check
                                                   size={ICON_SIZE.sm}
                                                   strokeWidth={ICON_STROKE_CHECK}
-                                                  className={`${ICON_CLS.sm} shrink-0 text-[#e0ac42] dark:text-[#dfb053]`}
+                                                  className={`${ICON_CLS.sm} shrink-0 text-[var(--hg-accent)]`}
                                                 />
                                               )}
                                             </div>
@@ -5566,7 +5750,7 @@ export default function App() {
                                                   !canPage
                                                     ? "bg-muted-foreground/30"
                                                     : dotIdx === safePage
-                                                      ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                                                      ? "bg-[var(--hg-accent)]"
                                                       : "bg-muted-foreground/35"
                                                 }`}
                                               />
@@ -6371,7 +6555,7 @@ export default function App() {
                                                     <Check
                                                       size={ICON_SIZE.sm}
                                                       strokeWidth={ICON_STROKE_CHECK}
-                                                      className={`${ICON_CLS.sm} text-[#b8821e] dark:text-[#dfb053]`}
+                                                      className={`${ICON_CLS.sm} text-[var(--hg-accent-text)]`}
                                                     />
                                                   )}
                                                   <span className="truncate font-medium text-foreground">
@@ -6828,7 +7012,7 @@ export default function App() {
                                 className={`font-semibold ${
                                   r.level === "error"
                                     ? "text-destructive"
-                                    : "text-[#b8821e] dark:text-[#dfb053]"
+                                    : "text-[var(--hg-accent-text)]"
                                 }`}
                               >
                                 {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
@@ -6867,7 +7051,7 @@ export default function App() {
                                 className={`mr-2 font-semibold ${
                                   r.level === "error"
                                     ? "text-destructive"
-                                    : "text-[#b8821e] dark:text-[#dfb053]"
+                                    : "text-[var(--hg-accent-text)]"
                                 }`}
                               >
                                 {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
@@ -6933,27 +7117,21 @@ export default function App() {
                           </SelectContent>
                         </Select>
                       </div>
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">{dCopy.settings.appearanceLabel}</span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[minmax(64px,1fr)] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
-                          {[
-                            { id: "auto", label: UI_COPY.theme.auto },
-                            { id: "light", label: UI_COPY.theme.light },
-                            { id: "dark", label: UI_COPY.theme.dark },
-                          ].map((t) => (
-                            <Button
-                              key={t.id}
-                              type="button"
-                              variant={state.settings.theme === t.id ? "default" : "ghost"}
-                              size="xs"
-                              className="h-full w-full px-1.5"
-                              onClick={() => updateSetting({ theme: t.id })}
-                            >
-                              {t.label}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
+                      <ColorSchemePicker
+                        lang={state.settings.language || "auto"}
+                        themeSetting={state.settings.theme}
+                        onChangeThemeSetting={(mode) => updateSetting({ theme: mode })}
+                        isDark={isDark}
+                        activeSchemeId={activeSchemeId}
+                        customSchemes={customSchemes}
+                        onSelectScheme={handleSelectColorScheme}
+                        onDeleteScheme={handleDeleteColorScheme}
+                        onOpenCustomize={() => {
+                          setView("connect");
+                          setThemeDrawerOpen(true);
+                        }}
+                        sectionLabel={dCopy.settings.appearanceLabel}
+                      />
                       <div className="flex h-12 items-center justify-between gap-3">
                         <div className="flex min-w-0 items-baseline gap-2">
                           <span className="shrink-0 text-[14px] text-foreground">
@@ -7030,47 +7208,6 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className="flex h-12 items-center justify-between">
-                        <span className="text-[14px] text-foreground">
-                          {dCopy.settings.agyOfficialAcpOnlyLabel}
-                        </span>
-                        <Switch
-                          checked={Boolean(state.settings.antigravityOfficialAcpOnly)}
-                          onCheckedChange={async (checked) => {
-                            const ok = await updateSetting({ antigravityOfficialAcpOnly: checked });
-                            if (ok) {
-                              pushToast(
-                                checked
-                                  ? dCopy.settings.agyOfficialAcpOnlyOnToast
-                                  : dCopy.settings.agyOfficialAcpOnlyOffToast
-                              );
-                            }
-                          }}
-                        />
-                      </div>
-                      {state.platform === "win32" && (
-                        <div className="flex h-12 items-center justify-between gap-3">
-                          <span className="text-[14px] text-foreground">{dCopy.settings.defaultShellLabel}</span>
-                          <Select
-                            value={state.settings.defaultShell || "auto"}
-                            onValueChange={(value) => updateSetting({ defaultShell: value })}
-                          >
-                            <SelectTrigger
-                              size="default"
-                              className="h-8 w-[262px] shrink-0 rounded-[2px] font-mono text-[13.5px]"
-                            >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent align="end" className="rounded-[2px]">
-                              <SelectItem value="auto">{dCopy.settings.defaultShellAuto}</SelectItem>
-                              <SelectItem value="pwsh">{dCopy.settings.defaultShellPwsh}</SelectItem>
-                              <SelectItem value="powershell">{dCopy.settings.defaultShellPowershell}</SelectItem>
-                              <SelectItem value="cmd">{dCopy.settings.defaultShellCmd}</SelectItem>
-                              <SelectItem value="gitbash">{dCopy.settings.defaultShellGitbash}</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      )}
                     </div>
                   </div>
                 </section>
@@ -7886,76 +8023,11 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Block 01: Collab Rules & Sandbox */}
-                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
-                    <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
-                      <div className="flex min-w-0 items-baseline gap-2">
-                        <span className="shrink-0 font-mono text-[13px] text-muted-foreground">[ 01 // RULES ]</span>
-                        <span className="truncate text-[14px] font-semibold text-foreground">
-                          {roomsCopy.mePolicyRulesTitle || "Collab Rules"}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          className="w-[128px] px-2"
-                          disabled={collabPolicy.saving || collabPolicy.loading}
-                          onClick={() => void saveCollabPolicy({ rotateToken: true })}
-                        >
-                          {roomsCopy.mePolicyRotateBtn || "Refresh Code"}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          className="hg-accent-btn w-[128px] px-2 font-semibold"
-                          disabled={collabPolicy.saving || collabPolicy.loading}
-                          onClick={() => void saveCollabPolicy({ rotateToken: false })}
-                        >
-                          {roomsCopy.mePolicySaveBtn || "Save Rules"}
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="flex flex-col divide-y divide-border px-4">
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">
-                          {roomsCopy.mePolicyTokenLabel || "Verify Code"}
-                        </span>
-                        <code className="w-[262px] truncate rounded-[2px] border border-border bg-muted/40 px-2.5 py-1 font-mono text-[13px] text-foreground select-all">
-                          {collabPolicy.policyAckToken || "--"}
-                        </code>
-                      </div>
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">
-                          {roomsCopy.meRestrictedSandboxLabel || "Default read-only sandbox"}
-                        </span>
-                        <Switch
-                          checked={Boolean(collabPolicy.defaultRestrictedSandbox)}
-                          onCheckedChange={(checked) =>
-                            setCollabPolicy((prev) => ({ ...prev, defaultRestrictedSandbox: checked }))
-                          }
-                        />
-                      </div>
-                      <div className="py-3">
-                        <Textarea
-                          rows={8}
-                          spellCheck={false}
-                          className="w-full rounded-[2px] font-mono text-[13.5px] leading-relaxed"
-                          value={collabPolicy.policyMd}
-                          onChange={(e) =>
-                            setCollabPolicy((prev) => ({ ...prev, policyMd: e.target.value }))
-                          }
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Block 02: Session Runtime Preferences */}
+                  {/* Block 01: Session Runtime & Execution Environment */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2">
-                        <span className="font-mono text-[13px] text-muted-foreground">[ 02 // RUNTIME ]</span>
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 01 // RUNTIME ]</span>
                         <span className="text-[14px] font-semibold text-foreground">
                           {dCopy.nav.policySecRuntime || roomsCopy.mePolicyRuntimeTitle || "Session Runtime"}
                         </span>
@@ -8046,6 +8118,170 @@ export default function App() {
                             </Button>
                           ))}
                         </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {dCopy.settings.agyOfficialAcpOnlyLabel}
+                        </span>
+                        <Switch
+                          checked={Boolean(state.settings.antigravityOfficialAcpOnly)}
+                          onCheckedChange={async (checked) => {
+                            const ok = await updateSetting({ antigravityOfficialAcpOnly: checked });
+                            if (ok) {
+                              pushToast(
+                                checked
+                                  ? dCopy.settings.agyOfficialAcpOnlyOnToast
+                                  : dCopy.settings.agyOfficialAcpOnlyOffToast
+                              );
+                            }
+                          }}
+                        />
+                      </div>
+                      {state.platform === "win32" && (
+                        <div className="flex h-12 items-center justify-between gap-3">
+                          <span className="text-[14px] text-foreground">{dCopy.settings.defaultShellLabel}</span>
+                          <Select
+                            value={state.settings.defaultShell || "auto"}
+                            onValueChange={(value) => updateSetting({ defaultShell: value })}
+                          >
+                            <SelectTrigger
+                              size="default"
+                              className="h-8 w-[262px] shrink-0 rounded-[2px] font-mono text-[13.5px]"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent align="end" className="rounded-[2px]">
+                              <SelectItem value="auto">{dCopy.settings.defaultShellAuto}</SelectItem>
+                              <SelectItem value="pwsh">{dCopy.settings.defaultShellPwsh}</SelectItem>
+                              <SelectItem value="powershell">{dCopy.settings.defaultShellPowershell}</SelectItem>
+                              <SelectItem value="cmd">{dCopy.settings.defaultShellCmd}</SelectItem>
+                              <SelectItem value="gitbash">{dCopy.settings.defaultShellGitbash}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Block 02: Drill-down entry to fine-grained Collab Rules & Sandbox */}
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 02 // RULES ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">
+                          {roomsCopy.mePolicyRulesTitle || "Collab Rules"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <button
+                        type="button"
+                        data-policy-rules-drill="true"
+                        onClick={() => setView("policy-rules")}
+                        className="flex h-12 w-full cursor-pointer items-center justify-between gap-3 text-left transition-colors hover:text-[var(--hg-accent-text)]"
+                      >
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.mePolicyRulesTitle || "Collab Rules"}
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[13px] text-muted-foreground">
+                          <span>
+                            {collabPolicy.defaultRestrictedSandbox ? "默认只读沙箱" : "放行全部权限"}
+                          </span>
+                          <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {view === "policy-rules" && (
+                <section
+                  key="policy-rules"
+                  data-desktop-policy-rules-view="true"
+                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
+                >
+                  <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="h-7 gap-1 px-2 text-[13px] text-muted-foreground hover:text-foreground"
+                        onClick={() => setView("policy")}
+                      >
+                        <ChevronLeft size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                        <span>{dCopy.nav.menuCollabGroup || dCopy.nav.policyNav}</span>
+                      </Button>
+                      <span className="opacity-35" aria-hidden="true">/</span>
+                      <span className="font-mono text-[13px] text-muted-foreground">[ RULES ]</span>
+                      <h2 className="text-[16px] font-semibold">
+                        {roomsCopy.mePolicyRulesTitle || "Collab Rules"}
+                      </h2>
+                    </div>
+                  </div>
+
+                  {/* Fine-grained Collab Rules & Sandbox */}
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
+                      <div className="flex min-w-0 items-baseline gap-2">
+                        <span className="shrink-0 font-mono text-[13px] text-muted-foreground">[ 01 // POLICY ]</span>
+                        <span className="truncate text-[14px] font-semibold text-foreground">
+                          {roomsCopy.mePolicyRulesTitle || "Collab Rules"}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="w-[128px] px-2"
+                          disabled={collabPolicy.saving || collabPolicy.loading}
+                          onClick={() => void saveCollabPolicy({ rotateToken: true })}
+                        >
+                          {roomsCopy.mePolicyRotateBtn || "Refresh Code"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          className="hg-accent-btn w-[128px] px-2 font-semibold"
+                          disabled={collabPolicy.saving || collabPolicy.loading}
+                          onClick={() => void saveCollabPolicy({ rotateToken: false })}
+                        >
+                          {roomsCopy.mePolicySaveBtn || "Save Rules"}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.mePolicyTokenLabel || "Verify Code"}
+                        </span>
+                        <code className="w-[262px] truncate rounded-[2px] border border-border bg-muted/40 px-2.5 py-1 font-mono text-[13px] text-foreground select-all">
+                          {collabPolicy.policyAckToken || "--"}
+                        </code>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {roomsCopy.meRestrictedSandboxLabel || "Default read-only sandbox"}
+                        </span>
+                        <Switch
+                          checked={Boolean(collabPolicy.defaultRestrictedSandbox)}
+                          onCheckedChange={(checked) =>
+                            setCollabPolicy((prev) => ({ ...prev, defaultRestrictedSandbox: checked }))
+                          }
+                        />
+                      </div>
+                      <div className="py-3">
+                        <Textarea
+                          rows={10}
+                          spellCheck={false}
+                          className="w-full rounded-[2px] font-mono text-[13.5px] leading-relaxed"
+                          value={collabPolicy.policyMd}
+                          onChange={(e) =>
+                            setCollabPolicy((prev) => ({ ...prev, policyMd: e.target.value }))
+                          }
+                        />
                       </div>
                     </div>
                   </div>
@@ -9194,7 +9430,7 @@ export default function App() {
                     title={dCopy.nav.about}
                     className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-[2px] border border-[#e0ac42]/45 bg-[#e0ac42]/12 px-2 font-sans text-[13px] leading-none font-medium text-[#b8821e] transition-colors hover:bg-[#e0ac42]/20 dark:border-[#dfb053]/40 dark:bg-[#dfb053]/12 dark:text-[#dfb053] dark:hover:bg-[#dfb053]/20"
                   >
-                    <span className="size-1.5 shrink-0 rounded-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+                    <span className="size-1.5 shrink-0 rounded-full bg-[var(--hg-accent)]" />
                     <span className="truncate">{badge.label}</span>
                   </button>
                 );
@@ -9253,7 +9489,7 @@ export default function App() {
               <BookOpen
                 size={ICON_SIZE.xs}
                 strokeWidth={ICON_STROKE}
-                className={`${ICON_CLS.xs} text-[#b8821e]/90 dark:text-[#dfb053]/90`}
+                className={`${ICON_CLS.xs} text-[var(--hg-accent-text)]/90`}
               />
               <span>{dCopy.quickGuide.triggerLabel}</span>
             </button>
@@ -9274,7 +9510,7 @@ export default function App() {
                 isSyncingState
                   ? "text-[var(--hg-warn)]"
                   : state.phase === "connected"
-                  ? "text-[#b8821e] dark:text-[#dfb053]"
+                  ? "text-[var(--hg-accent-text)]"
                   : state.phase === "error"
                   ? "text-[var(--hg-err)]"
                   : "text-muted-foreground"
@@ -9285,7 +9521,7 @@ export default function App() {
                   isSyncingState
                     ? "bg-[var(--hg-warn)]"
                     : state.phase === "connected"
-                    ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                    ? "bg-[var(--hg-accent)]"
                     : state.phase === "error"
                     ? "bg-[var(--hg-err)]"
                     : "bg-muted-foreground/60"
@@ -9441,7 +9677,7 @@ export default function App() {
             data-peer-lan-confirm-bar="true"
             className="fixed top-[48px] left-1/2 z-[70] flex -translate-x-1/2 items-center gap-3 rounded-[3px] border border-[#e0ac42]/60 bg-popover px-4 py-2 text-popover-foreground shadow-[0_14px_34px_-12px_rgba(0,0,0,0.62)] dark:border-[#dfb053]/55"
           >
-            <MonitorSmartphone size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-[#e0ac42] dark:text-[#dfb053]" />
+            <MonitorSmartphone size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-[var(--hg-accent)]" />
             <span className="whitespace-nowrap text-[13px] font-medium text-foreground">
               {(peerCopy.incomingRequestText || "{name}").replace("{name}", reqName)}
             </span>
@@ -9597,7 +9833,7 @@ export default function App() {
             aria-label={UI_COPY.protocolPair?.title || "设备互联配对"}
             className="hg-modal-card w-full max-w-[440px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
           >
-            <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+            <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
             <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="shrink-0 font-mono text-[13px] font-semibold text-muted-foreground">
@@ -9748,7 +9984,7 @@ export default function App() {
             aria-label={dCopy.tsFunnelModal.downloadTitle}
             className="hg-modal-card w-full max-w-[420px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
           >
-            <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+            <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
             <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
               <span className="truncate text-[15px] font-semibold text-foreground">
                 {tsDownloadError
@@ -9835,7 +10071,7 @@ export default function App() {
             aria-label={dCopy.tsFunnelModal.guideTitle}
             className="hg-modal-card w-full max-w-[440px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
           >
-            <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+            <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
             <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
               <span className="truncate text-[15px] font-semibold text-foreground">
                 {dCopy.tsFunnelModal.guideTitle}
@@ -9910,7 +10146,7 @@ export default function App() {
 
               {(tsStatus.step === "dns_provisioning" || tsStatus.step === "cert_provisioning") && (
                 <div className="h-2 w-full overflow-hidden rounded-[2px] bg-muted">
-                  <div className="h-full w-2/3 animate-pulse bg-[#e0ac42] dark:bg-[#dfb053]" />
+                  <div className="h-full w-2/3 animate-pulse bg-[var(--hg-accent)]" />
                 </div>
               )}
 
@@ -9954,7 +10190,7 @@ export default function App() {
             className="hg-modal-card w-full max-w-[600px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
             onClick={(e) => e.stopPropagation()}
           >
-              <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+              <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
               <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
                 <div className="flex min-w-0 items-baseline gap-2.5">
                   <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
@@ -10111,7 +10347,7 @@ export default function App() {
             className="hg-modal-card w-full max-w-[584px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
             onClick={(e) => e.stopPropagation()}
           >
-              <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+              <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
               <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
                 <div className="flex min-w-0 items-baseline gap-2.5">
                   <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
@@ -10225,7 +10461,7 @@ export default function App() {
                       {state.communityPrompt?.totalToolCalls > 0 ? (
                         <>
                           {dCopy.community.callsPrefix}
-                          <span className="font-mono text-[#b8821e] dark:text-[#dfb053]">
+                          <span className="font-mono text-[var(--hg-accent-text)]">
                             {state.communityPrompt.totalToolCalls.toLocaleString()}
                           </span>
                           {dCopy.community.callsSuffix}
@@ -10391,7 +10627,7 @@ export default function App() {
                     <Star
                       size={ICON_SIZE.xs}
                       strokeWidth={ICON_STROKE}
-                      className={`${ICON_CLS.xs} text-[#b8821e] dark:text-[#dfb053]`}
+                      className={`${ICON_CLS.xs} text-[var(--hg-accent-text)]`}
                     />
                     <span>{dCopy.community.starBtn}</span>
                   </Button>
@@ -10479,7 +10715,7 @@ export default function App() {
           >
             <span
               className={`size-1.5 shrink-0 rounded-full ${
-                t.isError ? "bg-[#e55353]" : "bg-[#e0ac42] dark:bg-[#dfb053]"
+                t.isError ? "bg-[#e55353]" : "bg-[var(--hg-accent)]"
               }`}
               aria-hidden="true"
             />
@@ -10493,6 +10729,33 @@ export default function App() {
           </button>
         ))}
       </div>
+
+      <LiveThemeDrawer
+        lang={state.settings.language || "auto"}
+        open={themeDrawerOpen}
+        isDark={isDark}
+        activeView={view}
+        activeSchemeId={activeSchemeId}
+        currentConfig={colorConfig}
+        onSelectThemeMode={(mode) => updateSetting({ theme: mode })}
+        onSwitchPreviewView={(target) => {
+          setView(target);
+          if (target === "messages" || target === "contacts") {
+            syncEmbeddedWorkbench(target);
+          }
+        }}
+        onSelectBuiltinScheme={handleSelectColorScheme}
+        onLivePreviewConfig={handleLivePreviewColorConfig}
+        onSaveNewScheme={handleSaveNewColorScheme}
+        onHoldOriginalChange={setHoldingOriginalColor}
+        onResetDefault={() => handleSelectColorScheme("default")}
+        onClose={({ returnToSettings } = {}) => {
+          setThemeDrawerOpen(false);
+          if (returnToSettings) {
+            setView("settings");
+          }
+        }}
+      />
     </div>
   );
 }
