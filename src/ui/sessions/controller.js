@@ -5,6 +5,12 @@ import path from "node:path";
 
 import { normalizeRunningSendMode } from "../../core/config.js";
 import { resolveAcpAgentDefinition } from "../../agents/acp-registry.js";
+import {
+  detectAntigravityStorageFromPath,
+  findAntigravityTranscriptLocation,
+  resolveAntigravityBrainDir,
+  resolveAntigravityCliBrainDir,
+} from "../../agents/providers/antigravity-transcript.js";
 import { getEngineModelCatalog, getEngineModelCatalogSync, normalizeEffortToken } from "../../agents/model-catalog.js";
 import { getEnginePermissionSpec, isAcpPolicyMode } from "../../agents/permission-modes.js";
 import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
@@ -384,13 +390,36 @@ export function createSessionController({
   function isAcpBackedAntigravity(sessionOrSid) {
     if (!sessionOrSid) return false;
     if (typeof sessionOrSid === "object") {
+      if (sessionOrSid.antigravityStorage === "cli") return true;
       if (sessionOrSid.transport === "acp") return true;
       if (sessionOrSid.activeTaskId && agentHub?.acpManager?.hasTask?.(sessionOrSid.activeTaskId)) return true;
       if (sessionOrSid.sessionId && agentHub?.acpManager?.hasSession?.(sessionOrSid.sessionId)) return true;
+      const objSid = extractAntigravitySid(sessionOrSid.sessionId || sessionOrSid.id);
+      if (objSid && findAntigravityTranscriptLocation(objSid, { brainDir: resolveAntigravityCliBrainDir(homeDir) })) {
+        return true;
+      }
       return false;
     }
     const sid = extractAntigravitySid(sessionOrSid);
-    return Boolean(sid && agentHub?.acpManager?.hasSession?.(sid));
+    if (!sid) return false;
+    if (agentHub?.acpManager?.hasSession?.(sid)) return true;
+    return Boolean(findAntigravityTranscriptLocation(sid, { brainDir: resolveAntigravityCliBrainDir(homeDir) }));
+  }
+
+  function isDesktopOnlyAntigravityForAcp(session) {
+    if (!session || session.engine !== "antigravity" || !session.sessionId) return false;
+    const sid = String(session.sessionId).trim();
+    if (!sid) return false;
+    if (agentHub?.acpManager?.hasSession?.(sid)) return false;
+    if (session.antigravityStorage === "cli") return false;
+    if (findAntigravityTranscriptLocation(sid, { brainDir: resolveAntigravityCliBrainDir(homeDir) })) {
+      return false;
+    }
+    if (session.antigravityStorage === "desktop") return true;
+    if (session.sourcePath && detectAntigravityStorageFromPath(session.sourcePath) === "desktop") {
+      return true;
+    }
+    return Boolean(findAntigravityTranscriptLocation(sid, { brainDir: resolveAntigravityBrainDir(homeDir) }));
   }
 
   function buildAntigravityLiveEntry(res, fetchedAt = Date.now()) {
@@ -1031,10 +1060,20 @@ export function createSessionController({
         ...(cleanMode ? { mode: cleanMode } : {}),
         from_agent: "web-ui",
       });
-      emitChange({ type: "session_dispatched", sessionId: session.id, taskId: res?.task?.taskId, transport: "acp" });
+      const reboundSid =
+        res?.sessionRebound && res?.task?.sessionId && res.task.sessionId !== session.sessionId
+          ? `${session.engine}:${res.task.sessionId}`
+          : "";
+      emitChange({
+        type: "session_dispatched",
+        sessionId: reboundSid || session.id,
+        taskId: res?.task?.taskId,
+        transport: "acp",
+      });
       return {
         ...res,
         ...(res?.task?.taskId ? { taskId: res.task.taskId } : {}),
+        ...(reboundSid ? { nextSessionKey: reboundSid, sessionKey: reboundSid, sessionRebound: true } : {}),
         transport: "acp",
         stopMode: "hard",
         remoteStopSupported: true,
@@ -1334,6 +1373,31 @@ export function createSessionController({
         agentHub.acpManager?.hasSession?.(effectiveSession.sessionId) ||
         (effectiveSession.engine === "antigravity" && !engineMeta?.running && !engineMeta?.foregroundPush && engineMeta?.acpSupported)
     );
+    if (!rawSegment && isAcpSession && isDesktopOnlyAntigravityForAcp(effectiveSession)) {
+      const handoffRes = await handoffSession({
+        fromSessionId: effectiveId,
+        targetEngine: "antigravity",
+        targetModel: model,
+        targetEffort: effort,
+        mode: resolvedMode,
+        prompt: cleanPrompt,
+      });
+      return {
+        ...handoffRes,
+        ok: true,
+        handedOff: true,
+        autoAcpHandoff: true,
+        taskId: handoffRes?.task?.taskId || "",
+        engine: handoffRes?.nextEngine || "antigravity",
+        sessionKey: handoffRes?.nextSessionKey || effectiveId,
+        nextSessionKey: handoffRes?.nextSessionKey || effectiveId,
+        ...(chainRoutedFrom ? { chainRoutedFrom } : { chainRoutedFrom: effectiveId }),
+        transport: "acp",
+        stopMode: "hard",
+        remoteStopSupported: true,
+        canStop: true,
+      };
+    }
     const sessionCaps = resolveSessionControlCapabilities({
       engine: effectiveSession.engine,
       probe: engineMeta,
@@ -1482,9 +1546,13 @@ export function createSessionController({
         hasAlivePid: Boolean(t.pid && isPidAlive(t.pid)),
         isLiveAcp: Boolean(t.taskId && agentHub.acpManager?.hasTask?.(t.taskId)),
       });
+      const reboundKey =
+        res?.sessionRebound && t?.sessionId && t.sessionId !== effectiveSession.sessionId
+          ? `${effectiveSession.engine}:${t.sessionId}`
+          : "";
       emitChange({
         type: res?.queued ? "session_queued" : "session_dispatched",
-        sessionId: effectiveSession.id,
+        sessionId: reboundKey || effectiveSession.id,
         taskId: t.taskId,
         ...(res?.steered ? { steered: true } : {}),
         ...(res?.interrupted ? { interrupted: true } : {}),
@@ -1496,7 +1564,8 @@ export function createSessionController({
         remoteStopSupported: stopCap.remoteStopSupported,
         canStop: stopCap.canStop,
         engine: effectiveSession.engine,
-        sessionKey: effectiveId,
+        sessionKey: reboundKey || effectiveId,
+        ...(reboundKey ? { nextSessionKey: reboundKey, sessionRebound: true } : {}),
         ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
       };
     }
@@ -1509,7 +1578,7 @@ export function createSessionController({
     return {
       ...dispatchedRes,
       engine: effectiveSession.engine,
-      sessionKey: effectiveId,
+      sessionKey: dispatchedRes?.nextSessionKey || effectiveId,
       ...(chainRoutedFrom ? { chainRoutedFrom } : {}),
     };
   }

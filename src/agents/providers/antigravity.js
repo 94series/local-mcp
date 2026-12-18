@@ -53,13 +53,16 @@ import {
   buildAgentApiEnv,
   buildAgyArgs,
   captureTranscriptBaseline,
+  detectAntigravityStorageFromPath,
   findActiveAntigravityHub,
+  findAntigravityTranscriptLocation,
   inferAntigravityState,
   isTranscriptStillAtBaseline,
   parseAgyStreamLine,
   readAntigravityDefaultPlanModel,
   readTranscriptTail,
   resolveAntigravityBrainDir,
+  resolveAntigravityBrainDirs,
   resolveAntigravityDaemonDir,
 } from "./antigravity-transcript.js";
 
@@ -243,6 +246,13 @@ export function createAntigravityAdapter({
   const isOfficialAcpOnly = () => isAntigravityOfficialAcpOnly(effectiveEnv, config);
   const resolveDaemonDir = () => resolveAntigravityDaemonDir(resolvedHomeDir);
   const resolveBrainDir = () => brainDirOverride || resolveAntigravityBrainDir(resolvedHomeDir);
+  const resolveBrainDirs = () =>
+    brainDirOverride ? [brainDirOverride] : resolveAntigravityBrainDirs(resolvedHomeDir).map((d) => d.dir);
+  const resolveTranscriptBrainDir = (targetId = "") => {
+    if (brainDirOverride) return brainDirOverride;
+    const loc = targetId ? findAntigravityTranscriptLocation(targetId, { homeDir: resolvedHomeDir }) : null;
+    return loc?.brainDir || resolveBrainDir();
+  };
   const findActiveHub = () => {
     if (isOfficialAcpOnly()) return null;
     return typeof findActiveHubOverride === "function"
@@ -402,7 +412,7 @@ export function createAntigravityAdapter({
     usesCustomSpawnCli: typeof spawnCliOverride === "function",
 
     captureBaseline(targetId) {
-      return captureTranscriptBaseline(targetId, resolveBrainDir(), getNow());
+      return captureTranscriptBaseline(targetId, resolveTranscriptBrainDir(targetId), getNow());
     },
 
     async refreshProbe(opts) {
@@ -506,49 +516,69 @@ export function createAntigravityAdapter({
     },
 
     listSessions({ limit = 10 } = {}) {
-      const brainDir = resolveBrainDir();
-      if (!existsSync(brainDir)) return [];
+      const brainDirs = resolveBrainDirs();
       const officialAcpOnly = isOfficialAcpOnly();
       const agentApiReady = !officialAcpOnly && Boolean(findLsExe() && findActiveHub());
       const agyCli = findAgyCli();
       const pushReady = Boolean(agentApiReady || agyCli);
-      let dirs = [];
-      try {
-        dirs = readdirSync(brainDir)
-          .filter((name) => isUuid(name))
-          .map((name) => {
+      const maxDirs = Math.max(1, Math.min(Number(limit) || 10, 30));
+      const dirById = new Map();
+      for (const brainDir of brainDirs) {
+        if (!existsSync(brainDir)) continue;
+        try {
+          for (const name of readdirSync(brainDir).filter((n) => isUuid(n))) {
             const full = path.join(brainDir, name);
             const st = statSync(full);
-            return { id: name, full, mtimeMs: st.mtimeMs, isDir: st.isDirectory() };
-          })
-          .filter((d) => d.isDir)
-          .sort((a, b) => b.mtimeMs - a.mtimeMs)
-          .slice(0, Math.max(1, Math.min(Number(limit) || 10, 30)));
-      } catch {
-        return [];
+            if (!st.isDirectory()) continue;
+            const prev = dirById.get(name);
+            if (!prev || st.mtimeMs >= prev.mtimeMs) {
+              dirById.set(name, {
+                id: name,
+                full,
+                brainDir,
+                storage: detectAntigravityStorageFromPath(brainDir),
+                mtimeMs: st.mtimeMs,
+              });
+            }
+          }
+        } catch {
+          continue;
+        }
       }
+      const dirs = [...dirById.values()]
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, maxDirs);
+      if (dirs.length === 0) return [];
 
       const nowMs = getNow();
-      const wsMap = readAntigravityWorkspaceMap(path.dirname(brainDir));
+      const wsMapCache = new Map();
       return dirs.map((d) => {
-        const tail = readTranscriptTail(d.id, 8, brainDir);
+        const wsRoot = path.dirname(d.brainDir);
+        let wsMap = wsMapCache.get(wsRoot);
+        if (!wsMap) {
+          wsMap = readAntigravityWorkspaceMap(wsRoot);
+          wsMapCache.set(wsRoot, wsMap);
+        }
+        const tail = readTranscriptTail(d.id, 8, d.brainDir);
         const { entries, mtimeMs } = tail;
         const inferred = inferAntigravityState(entries, mtimeMs || d.mtimeMs, nowMs, {
           activeBackgroundTasks: tail.activeBackgroundTasks,
         });
         const busyState = inferred.status === "working" ? "busy" : inferred.status === "input_required" ? "waiting" : "idle";
         const wsInfo = wsMap.get(d.id);
+        const isDesktop = d.storage === "desktop";
         return {
           id: `antigravity:${d.id}`,
           agentId: `ag:${d.id.slice(0, 8)}`,
           sessionId: d.id,
           engine: "antigravity",
+          antigravityStorage: d.storage,
           ...(wsInfo?.cwd ? { cwd: wsInfo.cwd, projectName: wsInfo.projectName } : {}),
           status: busyState,
           supportsPush: pushReady,
-          foregroundPush: agentApiReady,
-          queueSupported: agentApiReady,
-          transport: agentApiReady ? "agentapi" : agyCli ? (officialAcpOnly ? "acp" : "agy_cli") : "none",
+          foregroundPush: isDesktop ? agentApiReady : false,
+          queueSupported: isDesktop ? agentApiReady : false,
+          transport: isDesktop && agentApiReady ? "agentapi" : agyCli ? (officialAcpOnly || !isDesktop ? "acp" : "agy_cli") : "none",
           updatedAt: new Date(mtimeMs || d.mtimeMs).toISOString(),
           preview: inferred.summary.slice(0, 140),
         };
@@ -556,36 +586,39 @@ export function createAntigravityAdapter({
     },
 
     listSessionIds({ limit = 200 } = {}) {
-      const brainDir = resolveBrainDir();
-      if (!existsSync(brainDir)) return [];
+      const brainDirs = resolveBrainDirs();
       const maxItems = Math.max(1, Math.min(Number(limit) || 200, 500));
-      try {
-        return readdirSync(brainDir)
-          .filter((name) => isUuid(name))
-          .map((name) => {
+      const byId = new Map();
+      for (const brainDir of brainDirs) {
+        if (!existsSync(brainDir)) continue;
+        try {
+          for (const name of readdirSync(brainDir).filter((n) => isUuid(n))) {
             const full = path.join(brainDir, name);
             try {
               const st = statSync(full);
-              return st.isDirectory()
-                ? {
-                    id: `antigravity:${name}`,
-                    sessionId: name,
-                    engine: "antigravity",
-                    updatedAt: new Date(st.mtimeMs).toISOString(),
-                    mtimeMs: st.mtimeMs,
-                  }
-                : null;
+              if (!st.isDirectory()) continue;
+              const prev = byId.get(name);
+              if (!prev || st.mtimeMs >= prev.mtimeMs) {
+                byId.set(name, {
+                  id: `antigravity:${name}`,
+                  sessionId: name,
+                  engine: "antigravity",
+                  updatedAt: new Date(st.mtimeMs).toISOString(),
+                  mtimeMs: st.mtimeMs,
+                });
+              }
             } catch {
-              return null;
+              continue;
             }
-          })
-          .filter(Boolean)
-          .sort((a, b) => b.mtimeMs - a.mtimeMs)
-          .slice(0, maxItems)
-          .map(({ mtimeMs: _ignored, ...rest }) => rest);
-      } catch {
-        return [];
+          }
+        } catch {
+          continue;
+        }
       }
+      return [...byId.values()]
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, maxItems)
+        .map(({ mtimeMs: _ignored, ...rest }) => rest);
     },
 
     async registerWorkspace(projectDir) {
@@ -797,7 +830,7 @@ export function createAntigravityAdapter({
           return { status: "working", statusMessage: "Antigravity agy CLI is running" };
         }
         const nowMs = getNow();
-        const tail = task.sessionId ? readTranscriptTail(task.sessionId, 16, resolveBrainDir()) : { entries: [], mtimeMs: 0 };
+        const tail = task.sessionId ? readTranscriptTail(task.sessionId, 16, resolveTranscriptBrainDir(task.sessionId)) : { entries: [], mtimeMs: 0 };
         const inferred = inferAntigravityState(tail.entries || [], tail.mtimeMs || 0, nowMs);
         if (
           task.sessionId &&
@@ -824,8 +857,8 @@ export function createAntigravityAdapter({
       const findRunningPendingSubagent = async (pendingIds, parentMtimeMs, activeHub, nowMs) => {
         const cleanIds = Array.from(new Set((pendingIds || []).map((id) => String(id || "").trim()).filter(isUuid))).slice(0, 6);
         if (cleanIds.length === 0) return null;
-        const brainDir = resolveBrainDir();
         for (const subId of cleanIds) {
+          const subBrainDir = resolveTranscriptBrainDir(subId);
           let rpcChecked = false;
           if (activeHub) {
             try {
@@ -836,7 +869,7 @@ export function createAntigravityAdapter({
                 return { subId, state: subLive.waiting ? "waiting" : "running" };
               }
               if (subLive.idle) {
-                const subTail = readTranscriptTail(subId, 8, brainDir);
+                const subTail = readTranscriptTail(subId, 8, subBrainDir);
                 if (
                   subTail.mtimeMs > 0 &&
                   nowMs - subTail.mtimeMs < SUBAGENT_WAKEUP_GRACE_MS &&
@@ -851,9 +884,9 @@ export function createAntigravityAdapter({
             }
           }
           if (!rpcChecked) {
-            const subTail = readTranscriptTail(subId, 16, brainDir);
+            const subTail = readTranscriptTail(subId, 16, subBrainDir);
             if (subTail.entries.length === 0) {
-              const subDir = path.join(brainDir, subId);
+              const subDir = path.join(subBrainDir, subId);
               if (existsSync(subDir)) {
                 try {
                   const st = statSync(subDir);
@@ -917,7 +950,7 @@ export function createAntigravityAdapter({
             };
           }
           if (live.running) {
-            const tailRunning = readTranscriptTail(task.sessionId, 8, resolveBrainDir());
+            const tailRunning = readTranscriptTail(task.sessionId, 8, resolveTranscriptBrainDir(task.sessionId));
             const inferredRunning = inferAntigravityState(tailRunning.entries, tailRunning.mtimeMs, getNow(), {
               activeBackgroundTasks: tailRunning.activeBackgroundTasks,
             });
@@ -947,7 +980,7 @@ export function createAntigravityAdapter({
         }
       }
       const nowMs = getNow();
-      const tail = readTranscriptTail(task.sessionId, 16, resolveBrainDir());
+      const tail = readTranscriptTail(task.sessionId, 16, resolveTranscriptBrainDir(task.sessionId));
       const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs, {
         activeBackgroundTasks: rpcConfirmedNoBackgroundTasks ? [] : tail.activeBackgroundTasks,
       });
@@ -1337,7 +1370,8 @@ export function createAntigravityAdapter({
       let metaWaiting = false;
       let metaKnownIdle = false;
       let rpcConfirmedNoBg = false;
-      const hasBrainDir = existsSync(path.join(resolveBrainDir(), cleanSid));
+      const sessBrainDir = resolveTranscriptBrainDir(cleanSid);
+      const hasBrainDir = existsSync(path.join(sessBrainDir, cleanSid));
       const activeHub = findActiveHub();
       if (hasBrainDir && activeHub) {
         try {
@@ -1382,7 +1416,7 @@ export function createAntigravityAdapter({
       }
 
       const nowMs = getNow();
-      const tail = readTranscriptTail(cleanSid, 16, resolveBrainDir());
+      const tail = readTranscriptTail(cleanSid, 16, sessBrainDir);
       if (tail.entries.length > 0) {
         const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs, {
           activeBackgroundTasks: rpcConfirmedNoBg ? [] : tail.activeBackgroundTasks,
@@ -1451,7 +1485,7 @@ export function createAntigravityAdapter({
                 enumPlanModel = readAntigravityDefaultPlanModel(resolvedHomeDir);
               }
               if (enumPlanModel) {
-                const baseline = captureTranscriptBaseline(cleanTargetId, resolveBrainDir(), getNow());
+                const baseline = captureTranscriptBaseline(cleanTargetId, resolveTranscriptBrainDir(cleanTargetId), getNow());
                 await callConnectRpc(
                   activeHub,
                   "SendUserCascadeMessage",
@@ -1550,7 +1584,7 @@ export function createAntigravityAdapter({
         );
       }
 
-      const baseline = captureTranscriptBaseline(cleanTargetId, resolveBrainDir(), getNow());
+      const baseline = captureTranscriptBaseline(cleanTargetId, resolveTranscriptBrainDir(cleanTargetId), getNow());
       const officialAcpOnly = isOfficialAcpOnly();
       const activeHub = officialAcpOnly ? null : findActiveHub();
       const agentApiReady = !officialAcpOnly && Boolean(findLsExe() && activeHub);

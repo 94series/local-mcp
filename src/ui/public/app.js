@@ -28771,6 +28771,73 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       }
     }
     const ack = res.data || {};
+    const nextSid = String(ack.nextSessionKey || (ack.sessionKey && ack.sessionKey !== sid ? ack.sessionKey : "") || "").trim();
+    if (nextSid && nextSid !== sid) {
+      state.rawSegmentViewBySession.delete(sid);
+      if (createdOptId) {
+        const transferred = removeOptimisticMessage(sid, createdOptId);
+        if (transferred) {
+          const nextOpts = [...getSessionOptimisticMessages(nextSid)];
+          if (!nextOpts.some((o) => o && o.id === transferred.id)) {
+            nextOpts.push({
+              ...transferred,
+              ...(ack.taskId ? { taskId: ack.taskId } : {}),
+              baseLastSeq: 0,
+              ...(ack.handedOff
+                ? {
+                    afterHandoffDivider: true,
+                    handoffShortId: String(ack.handoff?.shortId || ""),
+                    ...(ack.handoff ? { handoff: { ...ack.handoff, dividerConfirmed: true } } : {}),
+                  }
+                : {}),
+            });
+            setSessionOptimisticMessages(nextSid, nextOpts);
+          }
+        }
+      }
+      const wasViewingSource = state.selectedId === sid || state.selectedId === nextSid;
+      if (wasViewingSource) {
+        state.selectedId = nextSid;
+      }
+      if (ack.session && typeof ack.session === "object") {
+        const reconciled = reconcileOptimisticWithServer(nextSid, ack.session);
+        putDetailCache(nextSid, { session: reconciled });
+        if (wasViewingSource) {
+          state.activeDetail = reconciled;
+          syncSessionUrl(reconciled, { replace: true });
+          render();
+          scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+        }
+      } else if (wasViewingSource) {
+        await fetchSessionDetail(nextSid, { forceFresh: true });
+        if (state.activeDetail?.id === nextSid) {
+          syncSessionUrl(state.activeDetail, { replace: true });
+        }
+        render();
+        scheduleStickyBottomSettle({ smooth: false, persist: true, settleDelayMs: 120 });
+      }
+      void refreshSessionsSlice({ background: true });
+      if (ack.handedOff) {
+        pushToast(
+          String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", "Antigravity (ACP)"),
+          false
+        );
+      }
+      patchComposerSendButton();
+      clearTimeout(postSendFallbackTimer);
+      postSendFallbackTimer = setTimeout(() => {
+        postSendFallbackTimer = null;
+        if (state.selectedId === nextSid) {
+          void fetchSessionDetail(nextSid, { silent: true, forceFresh: true }).then((dRes) => {
+            if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === nextSid) {
+              patchLiveRegions({ timelineChanged: true });
+            }
+          });
+        }
+      }, 1200);
+      return true;
+    }
+
     if (state.activeDetail?.id === sid) {
       if (ack.queued) {
         if (createdOptId) removeOptimisticMessage(sid, createdOptId);
