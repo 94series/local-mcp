@@ -1674,10 +1674,27 @@ export function createPeerMcpGateway({
       Math.max(Number(route.cleanArgs?.timeoutMs ? Number(route.cleanArgs.timeoutMs) + 5000 : rpcTimeoutMs) || rpcTimeoutMs, 5000),
       MAX_RPC_TIMEOUT_MS
     );
+    const selfDeviceId = String(config?.state?.deviceId || "").trim();
+    const forwardArgs = { ...route.cleanArgs };
+    if (selfDeviceId && (toolName === "agent_notify" || toolName === "agent_dispatch")) {
+      const callerObj = authContext?.caller || null;
+      const rawReplyCandidate = String(
+        forwardArgs.reply_to ||
+          forwardArgs.from_agent ||
+          callerObj?.replyTo ||
+          callerObj?.id ||
+          forwardArgs.from_session ||
+          callerObj?.sessionId ||
+          ""
+      ).trim();
+      if (rawReplyCandidate && !rawReplyCandidate.startsWith("@") && !rawReplyCandidate.startsWith("peer:")) {
+        forwardArgs.reply_to = `@${selfDeviceId}/${rawReplyCandidate}`;
+      }
+    }
     try {
       const remoteResult = await forwardToolViaTransport(peer, {
         name: toolName,
-        arguments: route.cleanArgs,
+        arguments: forwardArgs,
         caller: authContext?.caller || null,
         timeoutMs,
       });

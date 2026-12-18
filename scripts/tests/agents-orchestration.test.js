@@ -796,6 +796,14 @@ test("Dynamic localmcp-mesh skill avoids hardcoded tool lists, embeds absolute p
       windowsHide: true,
       env: {
         ...process.env,
+        CODEX_THREAD_ID: "",
+        CLAUDE_SESSION_ID: "",
+        ANTIGRAVITY_CONVERSATION_ID: "",
+        ANTIGRAVITY_SESSION_ID: "",
+        ANTIGRAVITY_ROOT_CONVERSATION_ID: "",
+        OPENCODE_SESSION_ID: "",
+        ZCODE_SESSION_ID: "",
+        DSH_SESSION_ID: "",
         LOCALMCP_URL: `http://127.0.0.1:${port}/mcp?secret-key=${secretKey}`,
       },
     });
@@ -5667,3 +5675,55 @@ test("pushTask persists preBaseline and pushing guard before pushMessage resolve
   assert.equal(afterRefresh.status, "working");
   assert.equal(inspectCalls, 1);
 });
+
+test("mesh.mjs auto-detects ANTIGRAVITY_CONVERSATION_ID and populates from_agent, from_session, and reply_to on notify & dispatch", async (t) => {
+  const { buildMeshSkillFiles } = await import("../../src/core/mesh.js");
+  const { createHttpServer } = { createHttpServer: (await import("node:http")).createServer };
+  const dir = await temporary(t);
+  const files = buildMeshSkillFiles({ allowWrites: true, allowShell: true, allowGui: false, allowAgents: true, lang: "zh" });
+  const meshPath = path.join(dir, "mesh.mjs");
+  await writeFile(meshPath, files["mesh.mjs"], "utf8");
+
+  const rpcCalls = [];
+  const srv = createHttpServer(async (req, res) => {
+    let raw = "";
+    for await (const ch of req) raw += ch.toString("utf8");
+    const body = JSON.parse(raw || "{}");
+    if (body.method === "initialize") {
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2024-11-05", capabilities: {} } })
+      );
+      return;
+    }
+    if (body.method === "tools/call") {
+      rpcCalls.push(body.params);
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{\"ok\":true}" }], structuredContent: { ok: true } } })
+      );
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => srv.close(r)));
+
+  const agSid = "12345678-aaaa-4bbb-8ccc-999999999999";
+  await execFileAsync(process.execPath, [meshPath, "notify", "codex:target-1", "hello from ag"], {
+    encoding: "utf8",
+    timeout: 10000,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      LOCALMCP_URL: `http://127.0.0.1:${srv.address().port}/mcp`,
+      ANTIGRAVITY_CONVERSATION_ID: agSid,
+      ANTIGRAVITY_SESSION_ID: "",
+      CODEX_THREAD_ID: "",
+    },
+  });
+  const call1 = rpcCalls.at(-1);
+  assert.equal(call1.name, "agent_notify");
+  assert.equal(call1.arguments.from_agent, `antigravity:${agSid}`);
+  assert.equal(call1.arguments.from_session, agSid);
+  assert.equal(call1.arguments.reply_to, `antigravity:${agSid}`);
+});
+

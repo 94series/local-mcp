@@ -882,10 +882,11 @@ function parseIntOpt(value, name) {
 function detectCallerInfo(flags = {}) {
   const explicitFrom = String(flags.from || process.env.LOCALMCP_CALLER || "").trim();
   const explicitSession = String(flags.session || "").trim();
+  const explicitReplyTo = String(flags["reply-to"] || "").trim();
   const envSessionPairs = [
     ["codex", process.env.CODEX_THREAD_ID],
     ["claude", process.env.CLAUDE_SESSION_ID],
-    ["antigravity", process.env.ANTIGRAVITY_SESSION_ID],
+    ["antigravity", process.env.ANTIGRAVITY_CONVERSATION_ID || process.env.ANTIGRAVITY_SESSION_ID || process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID],
     ["opencode", process.env.OPENCODE_SESSION_ID],
     ["zcode", process.env.ZCODE_SESSION_ID],
     ["dsh", process.env.DSH_SESSION_ID],
@@ -913,11 +914,16 @@ function detectCallerInfo(flags = {}) {
   } else if (detectedSession && !id.includes(detectedSession)) {
     id = \`\${id}:\${detectedSession}\`;
   }
+  const replyTo =
+    explicitReplyTo ||
+    (detectedEngine && detectedSession ? \`\${detectedEngine}:\${detectedSession}\` : detectedSession || "");
   const clientName = explicitFrom || detectedEngine || \`localmcp-mesh/\${cwdBase}\`;
   return {
     id,
     clientName,
+    ...(detectedEngine ? { engine: detectedEngine } : {}),
     ...(detectedSession ? { sessionId: detectedSession } : {}),
+    ...(replyTo ? { replyTo } : {}),
     cwd: cwdBase,
   };
 }
@@ -1488,9 +1494,21 @@ async function main() {
         return;
       }
 
+      const finalToolArgs = { ...(spec.toolArgs || {}) };
+      if (caller.sessionId) {
+        if ((spec.toolName === "agent_notify" || spec.toolName === "agent_dispatch" || spec.toolName === "agent_register") && finalToolArgs.from_agent === undefined && caller.id) {
+          finalToolArgs.from_agent = caller.id;
+        }
+        if ((spec.toolName === "agent_notify" || spec.toolName === "agent_dispatch" || spec.toolName === "agent_result") && finalToolArgs.from_session === undefined) {
+          finalToolArgs.from_session = caller.sessionId;
+        }
+        if ((spec.toolName === "agent_notify" || spec.toolName === "agent_dispatch") && finalToolArgs.reply_to === undefined && caller.replyTo) {
+          finalToolArgs.reply_to = caller.replyTo;
+        }
+      }
       const { data } = await postJsonRpc(target, caller, "tools/call", {
         name: spec.toolName,
-        arguments: spec.toolArgs,
+        arguments: finalToolArgs,
       });
       if (data.error || data.result?.isError) process.exitCode = 1;
       const rawPayload = data.error || data.result?.structuredContent || data.result;

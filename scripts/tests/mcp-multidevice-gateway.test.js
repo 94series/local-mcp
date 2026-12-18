@@ -1517,3 +1517,57 @@ test("HTTP peer transport adapter fails over idempotent readonly calls from dead
   );
   assert.equal(fallbackHits, 1, "Mutating tool must not blindly retry on alternate endpoint");
 });
+
+test("peerGateway automatically qualifies reply_to with @<selfDeviceId>/ when forwarding agent_notify and agent_dispatch", async (t) => {
+  const dir = await temporary(t);
+  const cfg = createRuntimeConfig({
+    cwd: dir,
+    env: {
+      SECRET_KEY: "gw-reply-prefix",
+      ALLOW_AGENTS: "1",
+      LOCALMCP_INSTANCE_ID: "gw-reply-prefix-inst",
+    },
+  });
+  const store = createPeerStore({ config: cfg, artifactDir: path.join(dir, ".mcp-artifacts") });
+  const audit = createAuditLogger({ auditDir: cfg.state.auditDir });
+  const peerToken = generatePeerToken();
+  store.upsertPeer({
+    deviceId: "mac_remote_1",
+    alias: "mac",
+    hostname: "MacBook",
+    platform: "darwin",
+    permission: "full",
+    outboundToken: peerToken,
+    inboundToken: peerToken,
+  });
+
+  const forwardedCalls = [];
+  const fakeTransport = {
+    listPeerLinkStates: () => ({ mac_remote_1: { connected: true, status: "online" } }),
+    callTool: async (_peer, payload) => {
+      forwardedCalls.push(payload);
+      return { content: [{ type: "text", text: "{\"ok\":true}" }], structuredContent: { ok: true } };
+    },
+  };
+  const gw = createPeerMcpGateway({ config: cfg, peerStore: store, audit, transportAdapter: fakeTransport });
+  t.after(() => gw.close());
+
+  await gw.callTool(
+    "agent_notify",
+    { device: "mac", action: "send", to_agent: "codex:mac-1", message: "ping", reply_to: "antigravity:local-1" },
+    { kind: "secret-key", caller: { id: "antigravity:local-1", sessionId: "local-1" } },
+    async () => ({ ok: true })
+  );
+  assert.equal(forwardedCalls.length, 1);
+  assert.equal(forwardedCalls[0].arguments.reply_to, `@${cfg.state.deviceId}/antigravity:local-1`);
+
+  await gw.callTool(
+    "agent_notify",
+    { action: "send", to_agent: "@mac/codex:mac-1", message: "ping2" },
+    { kind: "secret-key", caller: { id: "codex:local-2", sessionId: "local-2" } },
+    async () => ({ ok: true })
+  );
+  assert.equal(forwardedCalls.length, 2);
+  assert.equal(forwardedCalls[1].arguments.reply_to, `@${cfg.state.deviceId}/codex:local-2`);
+});
+
