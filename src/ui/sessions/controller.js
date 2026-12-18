@@ -989,13 +989,54 @@ export function createSessionController({
     }
     if (session) {
       session = { ...session };
+      if (session.status !== "running" && session.status !== "waiting" && agentHub?.store?.listTasks) {
+        const recentTasks = agentHub.store.listTasks({ limit: 40 });
+        const liveTask = recentTasks.find((t) => {
+          if (!t || (t.status !== "working" && t.status !== "waiting_user")) return false;
+          const tKey = String(t.targetAgent || (t.engine && t.sessionId ? `${t.engine}:${t.sessionId}` : "")).trim();
+          const sameSession =
+            (session.sessionId && t.engine === session.engine && String(t.sessionId || "").trim() === String(session.sessionId).trim()) ||
+            tKey === cleanId ||
+            tKey === session.id;
+          if (!sameSession) return false;
+          if (t.pid && !isPidAlive(t.pid) && !agentHub.acpManager?.hasTask?.(t.taskId)) return false;
+          return true;
+        });
+        if (liveTask) {
+          session.status = liveTask.status === "waiting_user" ? "waiting" : "running";
+          session.activeTaskId = liveTask.taskId || session.activeTaskId || "";
+        }
+      }
       attachReplyCapabilities([session], snap.probeMap, snap.registered);
       session = applyCustomTitle(stripInternalSession(session));
     }
     return { session, engines: formatEngineViews(snap.probes) };
   }
 
-  async function dispatchFollowUpNow(session, prompt, { model = "", effort = "", mode = "" } = {}) {
+  const sessionSendLocks = new Map();
+
+  async function withSessionSendLock(lockKey, fn) {
+    const key = String(lockKey || "").trim();
+    if (!key) return fn();
+    const prev = sessionSendLocks.get(key) || Promise.resolve();
+    let releaseCurrent;
+    const current = new Promise((resolve) => {
+      releaseCurrent = resolve;
+    });
+    const tail = prev.catch(() => {}).then(() => current);
+    sessionSendLocks.set(key, tail);
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      releaseCurrent();
+      if (sessionSendLocks.get(key) === tail) {
+        sessionSendLocks.delete(key);
+      }
+    }
+  }
+
+  async function dispatchFollowUpNow(session, prompt, { model = "", effort = "", mode = "", clientMsgId = "" } = {}) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
     if (!config.state.allowAgents) {
@@ -1009,6 +1050,7 @@ export function createSessionController({
     const cleanModel = String(model || "").trim();
     const cleanEffort = normalizeEffortToken(effort);
     const cleanMode = String(mode || "").trim();
+    const cleanClientMsgId = String(clientMsgId || "").trim().slice(0, 128);
 
     if (session.registeredAgentId) {
       const res = await agentHub.dispatchTask({
@@ -1030,10 +1072,16 @@ export function createSessionController({
         hasAlivePid: Boolean(t.pid && isPidAlive(t.pid)),
         isLiveAcp: Boolean(t.taskId && agentHub.acpManager?.hasTask?.(t.taskId)),
       });
-      emitChange({ type: "session_dispatched", sessionId: session.id, taskId: t.taskId });
+      emitChange({
+        type: "session_dispatched",
+        sessionId: session.id,
+        taskId: t.taskId,
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
+      });
       return {
         ...res,
         ...(t.taskId ? { taskId: t.taskId } : {}),
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
         stopMode: stopCap.stopMode,
         remoteStopSupported: stopCap.remoteStopSupported,
         canStop: stopCap.canStop,
@@ -1069,10 +1117,12 @@ export function createSessionController({
         sessionId: reboundSid || session.id,
         taskId: res?.task?.taskId,
         transport: "acp",
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
       });
       return {
         ...res,
         ...(res?.task?.taskId ? { taskId: res.task.taskId } : {}),
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
         ...(reboundSid ? { nextSessionKey: reboundSid, sessionKey: reboundSid, sessionRebound: true } : {}),
         transport: "acp",
         stopMode: "hard",
@@ -1285,7 +1335,17 @@ export function createSessionController({
     return { ok: true, sessionKey: newId, task };
   }
 
-  async function sendToSession({
+  async function sendToSession(params) {
+    const rawId = String(params?.id || "").trim();
+    let lockKey = normalizeSessionLookupId(rawId);
+    if (!params?.rawSegment && lockKey && sessionChains) {
+      const chain = sessionChains.getChainForSession(lockKey);
+      if (chain?.tailSessionKey) lockKey = normalizeSessionLookupId(chain.tailSessionKey);
+    }
+    return withSessionSendLock(lockKey, () => sendToSessionUnlocked(params));
+  }
+
+  async function sendToSessionUnlocked({
     id,
     prompt,
     model = "",
@@ -1297,9 +1357,11 @@ export function createSessionController({
     forceQueue = false,
     rawSegment = false,
     noQueueFallback = false,
+    clientMsgId = "",
   }) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
+    const cleanClientMsgId = String(clientMsgId || "").trim().slice(0, 128);
     let effectiveId = String(id || "").trim();
     let chainRoutedFrom = "";
     if (!rawSegment && effectiveId && sessionChains) {
@@ -1441,13 +1503,18 @@ export function createSessionController({
         isLiveAcp: isAcpSession,
         queuedCount: list.length,
       });
-      emitChange({ type: "session_queued", sessionId: id });
+      emitChange({
+        type: "session_queued",
+        sessionId: id,
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
+      });
       return {
         ok: true,
         queued: true,
         entryId: entry.id,
         queuedCount: list.length,
         queuedItems: [...list],
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
         ...(fallbackReason ? { fallbackReason } : {}),
         stopMode: queuedStopCap.stopMode,
         remoteStopSupported: queuedStopCap.remoteStopSupported,
@@ -1554,12 +1621,14 @@ export function createSessionController({
         type: res?.queued ? "session_queued" : "session_dispatched",
         sessionId: reboundKey || effectiveSession.id,
         taskId: t.taskId,
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
         ...(res?.steered ? { steered: true } : {}),
         ...(res?.interrupted ? { interrupted: true } : {}),
       });
       return {
         ...res,
         ...(t.taskId ? { taskId: t.taskId } : {}),
+        ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
         stopMode: stopCap.stopMode,
         remoteStopSupported: stopCap.remoteStopSupported,
         canStop: stopCap.canStop,
@@ -1574,9 +1643,15 @@ export function createSessionController({
       return enqueueToUiFollowUp();
     }
 
-    const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
+    const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, {
+      model,
+      effort,
+      mode: resolvedMode,
+      clientMsgId: cleanClientMsgId,
+    });
     return {
       ...dispatchedRes,
+      ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
       engine: effectiveSession.engine,
       sessionKey: dispatchedRes?.nextSessionKey || effectiveId,
       ...(chainRoutedFrom ? { chainRoutedFrom } : {}),

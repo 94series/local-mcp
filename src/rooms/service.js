@@ -1460,6 +1460,7 @@ export function createRoomService({
       senderAlias = "",
       senderName = "",
       actorMemberId = "",
+      clientMsgId = "",
       preset = "",
       presets = [],
       skills = [],
@@ -1471,6 +1472,21 @@ export function createRoomService({
   ) {
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
+    const cleanClientMsgId = String(clientMsgId || "").trim().slice(0, 128);
+    if (cleanClientMsgId && typeof repo.getMessageByClientMsgId === "function") {
+      const existingMsg = repo.getMessageByClientMsgId(room.id, cleanClientMsgId);
+      if (existingMsg) {
+        return {
+          ok: true,
+          deduplicated: true,
+          roomId: room.id,
+          chainId: existingMsg.chainId || "",
+          message: existingMsg,
+          dispatches: [],
+          routedTo: [],
+        };
+      }
+    }
     const text = String(content || "").trim();
     const resolvedAttachments =
       Array.isArray(attachments) && attachments.length > 0 && typeof attachmentStore?.resolveAttachments === "function"
@@ -1524,6 +1540,7 @@ export function createRoomService({
     if (normalizedSkills.length > 0) msgMeta.skills = normalizedSkills;
     if (normalizedCapabilities.length > 0) msgMeta.capabilities = normalizedCapabilities;
     if (normalizedPresets.length > 0) msgMeta.presets = normalizedPresets;
+    if (cleanClientMsgId) msgMeta.clientMsgId = cleanClientMsgId;
 
     const selfDev = getSelfDeviceInfo();
     const msg = repo.appendMessage({
@@ -1535,6 +1552,7 @@ export function createRoomService({
       role: "user",
       kind: "chat",
       content: text,
+      clientMsgId: cleanClientMsgId,
       mentions: [
         ...parsedMentions.tokens,
         ...normalizedPresets.map((p) => `/${p}`),

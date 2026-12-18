@@ -289,7 +289,9 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
       if (messagesMatch && req.method === "POST") {
         const roomId = decodeURIComponent(messagesMatch[1]);
         const body = await readJsonBody(req, 512 * 1024);
-        const clientMsgId = String(body?.clientMsgId || "").trim().slice(0, 128);
+        const headerIdemp = req.headers?.["x-idempotency-key"] || req.headers?.["idempotency-key"] || "";
+        const clientMsgId = String(body?.clientMsgId || headerIdemp || "").trim().slice(0, 128);
+        const payload = clientMsgId ? { ...(body || {}), clientMsgId } : body || {};
         if (clientMsgId) {
           const tsNow = Date.now();
           pruneRoomIdempotency(tsNow);
@@ -309,7 +311,7 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
               return true;
             }
           }
-          const msgPromise = roomService.postHumanMessage(roomId, body || {});
+          const msgPromise = roomService.postHumanMessage(roomId, payload);
           roomMsgIdempotencyCache.set(dedupKey, {
             pending: true,
             promise: msgPromise,
@@ -331,7 +333,7 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
           }
           return true;
         }
-        const resObj = await roomService.postHumanMessage(roomId, body || {});
+        const resObj = await roomService.postHumanMessage(roomId, payload);
         sendJson(res, 200, { ...resObj, detail: roomService.getRoomDetail(roomId) });
         return true;
       }

@@ -602,8 +602,14 @@ export function createUiRouter({
   const loginFailures = new Map();
   const wsTickets = new Map();
   const sendIdempotencyCache = new Map();
-  const SEND_IDEMPOTENCY_WINDOW_MS = 5 * 60 * 1000;
+  const SEND_IDEMPOTENCY_WINDOW_MS = 15 * 60 * 1000;
   const SEND_IDEMPOTENCY_MAX_ENTRIES = 512;
+
+  function extractRequestClientMsgId(body, req) {
+    const headerVal = req?.headers?.["x-idempotency-key"] || req?.headers?.["idempotency-key"] || "";
+    const raw = body?.clientMsgId || headerVal || "";
+    return String(raw).trim().slice(0, 128);
+  }
 
   function pruneSendIdempotencyCache(nowMs = now()) {
     for (const [k, entry] of sendIdempotencyCache.entries()) {
@@ -615,6 +621,23 @@ export function createUiRouter({
       const oldestKey = sendIdempotencyCache.keys().next().value;
       if (!oldestKey) break;
       sendIdempotencyCache.delete(oldestKey);
+    }
+  }
+
+  function readPersistedIdempotency(dedupKey, tsNow = now()) {
+    if (!dedupKey || typeof sessionCtl.uiDb?.getIdempotencyRecord !== "function") return null;
+    return sessionCtl.uiDb.getIdempotencyRecord(dedupKey, tsNow);
+  }
+
+  function persistIdempotency(dedupKey, { statusCode = 200, result = null, tsNow = now() } = {}) {
+    if (!dedupKey || !result || typeof result !== "object") return;
+    if (typeof sessionCtl.uiDb?.putIdempotencyRecord === "function") {
+      sessionCtl.uiDb.putIdempotencyRecord(dedupKey, {
+        statusCode,
+        result,
+        ttlMs: SEND_IDEMPOTENCY_WINDOW_MS,
+        nowMs: tsNow,
+      });
     }
   }
   const sseClients = new Map();
@@ -3500,8 +3523,54 @@ export function createUiRouter({
     }
 
     if (req.method === "POST" && pathname === "/api/ui/sessions/create") {
+      let dedupKey = "";
+      let resolveInflightDedup = null;
       try {
         const body = await readJsonBody(req, 512 * 1024);
+        const clientMsgId = extractRequestClientMsgId(body, req);
+        if (clientMsgId) {
+          const tsNow = now();
+          pruneSendIdempotencyCache(tsNow);
+          dedupKey = `create::${clientMsgId}`;
+          const existing = sendIdempotencyCache.get(dedupKey);
+          if (existing && (existing.pending || existing.expiresAt > tsNow)) {
+            existing.expiresAt = tsNow + SEND_IDEMPOTENCY_WINDOW_MS;
+            if (existing.pending && existing.promise) {
+              const awaited = await existing.promise;
+              if (awaited && awaited.ok !== false) {
+                existing.expiresAt = now() + SEND_IDEMPOTENCY_WINDOW_MS;
+                sendJson(res, awaited.statusCode || 200, { ...(awaited.result || {}), deduplicated: true }, SECURITY_HEADERS);
+                return true;
+              }
+            } else if (existing.result) {
+              sendJson(res, existing.statusCode || 200, { ...existing.result, deduplicated: true }, SECURITY_HEADERS);
+              return true;
+            }
+          } else {
+            const persisted = readPersistedIdempotency(dedupKey, tsNow);
+            if (persisted?.result) {
+              sendIdempotencyCache.set(dedupKey, {
+                pending: false,
+                promise: null,
+                result: persisted.result,
+                statusCode: persisted.statusCode || 200,
+                expiresAt: persisted.expiresAt || tsNow + SEND_IDEMPOTENCY_WINDOW_MS,
+              });
+              sendJson(res, persisted.statusCode || 200, { ...persisted.result, deduplicated: true }, SECURITY_HEADERS);
+              return true;
+            }
+          }
+          const inflightPromise = new Promise((resolveFn) => {
+            resolveInflightDedup = resolveFn;
+          });
+          sendIdempotencyCache.set(dedupKey, {
+            pending: true,
+            promise: inflightPromise,
+            result: null,
+            statusCode: 200,
+            expiresAt: tsNow + SEND_IDEMPOTENCY_WINDOW_MS,
+          });
+        }
         const verifiedAttachments = await attachmentStore.resolveAttachments(body.attachments);
         const prompt = buildEnhancedPrompt({
           prompt: body.prompt,
@@ -3524,9 +3593,25 @@ export function createUiRouter({
           mode: body.mode ? String(body.mode).trim() : "",
           prompt,
         });
+        if (dedupKey) {
+          const tsDone = now();
+          sendIdempotencyCache.set(dedupKey, {
+            pending: false,
+            promise: null,
+            result: created,
+            statusCode: 200,
+            expiresAt: tsDone + SEND_IDEMPOTENCY_WINDOW_MS,
+          });
+          persistIdempotency(dedupKey, { statusCode: 200, result: created, tsNow: tsDone });
+          resolveInflightDedup?.({ ok: true, statusCode: 200, result: created });
+        }
         await audit.record({ tool: "ui_session_create", engine: body.engine || "auto", ok: true, authKind: "ui-session" });
         sendJson(res, 200, created, SECURITY_HEADERS);
       } catch (err) {
+        if (dedupKey) {
+          sendIdempotencyCache.delete(dedupKey);
+          resolveInflightDedup?.({ ok: false, statusCode: 400, result: null });
+        }
         sendJson(
           res,
           400,
@@ -3560,7 +3645,7 @@ export function createUiRouter({
       try {
         const body = await readJsonBody(req, 512 * 1024);
         const fromSessionId = String(body.fromSessionId || body.id || "").trim();
-        const clientMsgId = String(body.clientMsgId || "").trim().slice(0, 128);
+        const clientMsgId = extractRequestClientMsgId(body, req);
         if (clientMsgId) {
           const tsNow = now();
           pruneSendIdempotencyCache(tsNow);
@@ -3585,6 +3670,24 @@ export function createUiRouter({
                 res,
                 existing.statusCode || 200,
                 { ...existing.result, deduplicated: true },
+                SECURITY_HEADERS
+              );
+              return true;
+            }
+          } else {
+            const persisted = readPersistedIdempotency(dedupKey, tsNow);
+            if (persisted?.result) {
+              sendIdempotencyCache.set(dedupKey, {
+                pending: false,
+                promise: null,
+                result: persisted.result,
+                statusCode: persisted.statusCode || 200,
+                expiresAt: persisted.expiresAt || tsNow + SEND_IDEMPOTENCY_WINDOW_MS,
+              });
+              sendJson(
+                res,
+                persisted.statusCode || 200,
+                { ...persisted.result, deduplicated: true },
                 SECURITY_HEADERS
               );
               return true;
@@ -3620,13 +3723,15 @@ export function createUiRouter({
           prompt,
         });
         if (dedupKey) {
+          const tsDone = now();
           sendIdempotencyCache.set(dedupKey, {
             pending: false,
             promise: null,
             result,
             statusCode: 200,
-            expiresAt: now() + SEND_IDEMPOTENCY_WINDOW_MS,
+            expiresAt: tsDone + SEND_IDEMPOTENCY_WINDOW_MS,
           });
+          persistIdempotency(dedupKey, { statusCode: 200, result, tsNow: tsDone });
           resolveInflightDedup?.({ ok: true, statusCode: 200, result });
         }
         sendJson(res, 200, result, SECURITY_HEADERS);
@@ -3664,7 +3769,7 @@ export function createUiRouter({
       try {
         const body = await readJsonBody(req, 512 * 1024);
         const sessionId = String(body.id || "").trim();
-        const clientMsgId = String(body.clientMsgId || "").trim().slice(0, 128);
+        const clientMsgId = extractRequestClientMsgId(body, req);
         if (clientMsgId) {
           const tsNow = now();
           pruneSendIdempotencyCache(tsNow);
@@ -3689,6 +3794,24 @@ export function createUiRouter({
                 res,
                 existing.statusCode || 200,
                 { ...existing.result, deduplicated: true },
+                SECURITY_HEADERS
+              );
+              return true;
+            }
+          } else {
+            const persisted = readPersistedIdempotency(dedupKey, tsNow);
+            if (persisted?.result) {
+              sendIdempotencyCache.set(dedupKey, {
+                pending: false,
+                promise: null,
+                result: persisted.result,
+                statusCode: persisted.statusCode || 200,
+                expiresAt: persisted.expiresAt || tsNow + SEND_IDEMPOTENCY_WINDOW_MS,
+              });
+              sendJson(
+                res,
+                persisted.statusCode || 200,
+                { ...persisted.result, deduplicated: true },
                 SECURITY_HEADERS
               );
               return true;
@@ -3733,13 +3856,15 @@ export function createUiRouter({
               prompt,
             });
             if (dedupKey) {
+              const tsDone = now();
               sendIdempotencyCache.set(dedupKey, {
                 pending: false,
                 promise: null,
                 result: hRes,
                 statusCode: 200,
-                expiresAt: now() + SEND_IDEMPOTENCY_WINDOW_MS,
+                expiresAt: tsDone + SEND_IDEMPOTENCY_WINDOW_MS,
               });
+              persistIdempotency(dedupKey, { statusCode: 200, result: hRes, tsNow: tsDone });
               resolveInflightDedup?.({ ok: true, statusCode: 200, result: hRes });
             }
             sendJson(res, 200, hRes, SECURITY_HEADERS);
@@ -3757,16 +3882,19 @@ export function createUiRouter({
           interrupt: Boolean(body.interrupt),
           forceQueue: Boolean(body.queue),
           rawSegment: Boolean(body.rawSegment),
+          clientMsgId,
         });
         if (dedupKey) {
           if (result && result.ok !== false) {
+            const tsDone = now();
             sendIdempotencyCache.set(dedupKey, {
               pending: false,
               promise: null,
               result,
               statusCode: 200,
-              expiresAt: now() + SEND_IDEMPOTENCY_WINDOW_MS,
+              expiresAt: tsDone + SEND_IDEMPOTENCY_WINDOW_MS,
             });
+            persistIdempotency(dedupKey, { statusCode: 200, result, tsNow: tsDone });
             resolveInflightDedup?.({ ok: true, statusCode: 200, result });
           } else {
             sendIdempotencyCache.delete(dedupKey);
