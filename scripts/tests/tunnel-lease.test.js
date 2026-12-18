@@ -16,6 +16,10 @@ import {
   sanitizeCfAuthPrefixInput,
   generateTunnelSubdomainPrefix,
   parseCloudflaredMetricsOrigin,
+  isCloudflaredClientCancelNoise,
+  isCloudflaredProxyCancelBurstEvent,
+  isCloudflaredFakeIpLog,
+  classifyLogLineLevel,
   probeLoopbackHttpHealth,
   readLastNonEmptyLogLine,
 } from "../../desktop/runtime-manager.cjs";
@@ -940,6 +944,12 @@ test("Issue #6: cloudflare_auth verification failure, registration timeout, stal
     );
     const tunnelConfig = await readFile(path.join(manager.artifactDir, "cf-auth-session.yml"), "utf8");
     assert.match(tunnelConfig, /^protocol: auto\r?$/m);
+    assert.match(tunnelConfig, /^\s+originRequest:\r?$/m);
+    assert.match(tunnelConfig, /^\s+connectTimeout: 10s\r?$/m);
+    assert.match(tunnelConfig, /^\s+tcpKeepAlive: 30s\r?$/m);
+    assert.match(tunnelConfig, /^\s+keepAliveTimeout: 90s\r?$/m);
+    assert.match(tunnelConfig, /^\s+keepAliveConnections: 100\r?$/m);
+    assert.doesNotMatch(tunnelConfig, /readTimeout|responseHeaderTimeout|writeTimeout/i);
     const failedVerifyPid = Number.parseInt(await readFile(pidFile, "utf8"), 10);
     assert.ok(Number.isFinite(failedVerifyPid) && failedVerifyPid > 0);
     assert.equal(await waitForPidDead(failedVerifyPid), true, "Orphan cloudflared must be killed when verifyPublicEndpoint fails");
@@ -3117,4 +3127,200 @@ test("Multi-instance desktop isolation, port conflict classification, and fixed-
   });
   assert.equal(takeover.ok, true, "Dead-PID lease must be reclaimable cleanly");
   takeover.lease.release();
+});
+
+test("TUN watchdog preserves hairpin loopback skip without burst, self-heals on Fake-IP cancel burst with cooldown/cap, and downgrades isolated cancel noise", async (t) => {
+  // 1. Log noise classification & paired event counting
+  const cancelPair1 =
+    '2026-12-18T04:56:51.288Z 2026-12-18T04:56:51Z ERR error="Incoming request ended abruptly: context canceled" connIndex=0 event=1 ingressRule=0 originService=http://127.0.0.1:24892';
+  const cancelPair2 =
+    '2026-12-18T04:56:51.470Z 2026-12-18T04:56:51Z ERR failed to proxy HTTP: Incoming request ended abruptly: context canceled';
+  const cancelSimple =
+    '2026-12-18T04:57:52.323Z 2026-12-18T04:57:52Z ERR failed to proxy HTTP: context canceled';
+  const realErr =
+    '2026-12-18T04:57:52.323Z 2026-12-18T04:57:52Z ERR Failed to serve tunnel connection error="connection reset by peer"';
+  const fakeIpReg =
+    '2026-12-18T04:57:32.772Z 2026-12-18T04:57:32Z INF Registered tunnel connection connIndex=0 event=0 ip=198.18.0.179 location=hkg10 protocol=http2';
+
+  assert.equal(isCloudflaredClientCancelNoise(cancelPair1), true);
+  assert.equal(isCloudflaredClientCancelNoise(cancelPair2), true);
+  assert.equal(isCloudflaredClientCancelNoise(cancelSimple), true);
+  assert.equal(isCloudflaredClientCancelNoise(realErr), false);
+  assert.equal(isCloudflaredProxyCancelBurstEvent(cancelPair1), false, "Paired error= line must not double-count");
+  assert.equal(isCloudflaredProxyCancelBurstEvent(cancelPair2), true);
+  assert.equal(isCloudflaredProxyCancelBurstEvent(cancelSimple), true);
+  assert.equal(isCloudflaredFakeIpLog(fakeIpReg), true);
+  assert.equal(isCloudflaredFakeIpLog("ip=198.41.192.77"), false);
+
+  assert.equal(classifyLogLineLevel("tunnel", cancelPair1), "info");
+  assert.equal(classifyLogLineLevel("tunnel", cancelPair2), "info");
+  assert.equal(classifyLogLineLevel("tunnel", realErr), "error");
+  assert.equal(classifyLogLineLevel("main", cancelPair2), "error", "Non-tunnel sources keep ERR as error");
+
+  const startTestServer = (handler) =>
+    new Promise((resolve, reject) => {
+      const srv = createHttpServer(handler);
+      srv.on("error", reject);
+      srv.listen(0, "127.0.0.1", () => {
+        const addr = srv.address();
+        t.after(() => new Promise((r) => srv.close(() => r())));
+        resolve({ srv, port: addr.port, origin: `http://127.0.0.1:${addr.port}` });
+      });
+    });
+
+  let publicMode = "hang"; // "hang" | "200"
+  const localSrv = await startTestServer((req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const metricsSrv = await startTestServer((req, res) => {
+    if (req.url === "/ready") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: 200, readyConnections: 2 }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const pubSrv = await startTestServer((req, res) => {
+    if (req.url !== "/health") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (publicMode === "hang") {
+      return; // hang past probeTimeoutMs to simulate TUN hairpin or zombie tunnel timeout
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  const dir = await temporary(t);
+  const mgr = new RuntimeManager(root, {
+    dataDir: dir,
+    hasActiveTunInterface: () => true,
+    tunnelWatchdogIntervalMs: 8000,
+    tunnelWatchdogFastRetryDelaysMs: [30, 40],
+    tunnelWatchdogProbeTimeoutMs: 120,
+    tunnelWatchdogMetricsTimeoutMs: 250,
+    tunnelCancelBurstWindowMs: 5000,
+    tunnelCancelBurstThreshold: 4,
+    tunnelCancelBurstActiveTtlMs: 4000,
+    tunnelCancelBurstCooldownMs: 250,
+    tunnelCancelBurstMaxReconnects: 2,
+    tunnelCancelBurstCapWindowMs: 60000,
+  });
+  t.after(() => mgr.dispose());
+
+  // Verify readLogsPage downgrades isolated cancel lines in tunnelLogPath
+  await writeFile(mgr.tunnelLogPath, `${cancelPair1}\n${cancelPair2}\n${realErr}\n`, "utf8");
+  const parsedLogs = mgr.readLogs("tunnel", 20);
+  assert.equal(parsedLogs.length, 3);
+  assert.equal(parsedLogs[0].level, "info");
+  assert.equal(parsedLogs[1].level, "info");
+  assert.equal(parsedLogs[2].level, "error");
+
+  const makeFakeChild = () => {
+    const child = new EventEmitter();
+    child.pid = 999999;
+    child.exitCode = null;
+    child.signalCode = null;
+    child._cfMetricsOrigin = metricsSrv.origin;
+    child._cfFakeIpDetected = true;
+    return child;
+  };
+
+  let reconnects = [];
+  mgr.killTunnelOnly = async () => {
+    mgr.tunnelChild = null;
+  };
+  mgr.scheduleTunnelReconnect = (_gen, provider, label) => {
+    reconnects.push({ provider, label });
+  };
+
+  let child1 = makeFakeChild();
+  mgr.tunnelChild = child1;
+  mgr.settings.connectionMode = "tunnel";
+  mgr.settings.tunnelProvider = "cloudflare_auth";
+  mgr.activeProvider = "cloudflare_auth";
+  mgr.phase = "connected";
+  mgr.publicOrigin = pubSrv.origin;
+  mgr.sessionPort = localSrv.port;
+
+  // 2. Pure TUN hairpin timeout (even with sub-threshold 3 cancels) MUST keep tunLoopbackSkipped & zero reconnects
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i += 1) {
+    const res = mgr.recordTunnelProxyCancelEvent(child1, cancelPair2, t0 + i * 10);
+    assert.equal(res.triggered, false);
+  }
+  const pureTunRes = await mgr.triggerTunnelHealthCheck("periodic");
+  assert.equal(pureTunRes.ok, true);
+  assert.equal(pureTunRes.tunLoopbackSkipped, true);
+  assert.equal(pureTunRes.reason, "tun_transport_error_skipped");
+  assert.equal(reconnects.length, 0);
+
+  // 3. Burst reaching threshold while public probe returns 200 OK -> clears burst without reconnecting
+  publicMode = "200";
+  const healthyBurst = mgr.recordTunnelProxyCancelEvent(child1, cancelPair2, t0 + 50);
+  assert.equal(healthyBurst.triggered, true);
+  await delay(200);
+  assert.equal(reconnects.length, 0);
+  assert.equal(mgr.isTunnelProxyCancelBurstActive(child1), false, "Healthy 200 probe must clear active burst state");
+
+  // Wait past cooldown, then simulate real half-open zombie tunnel under TUN + Fake-IP burst
+  await delay(300);
+  publicMode = "hang";
+  const t1 = Date.now();
+  for (let i = 0; i < 4; i += 1) {
+    mgr.recordTunnelProxyCancelEvent(child1, cancelPair2, t1 + i * 5);
+  }
+  const deadline = Date.now() + 4000;
+  while (reconnects.length < 1 && Date.now() < deadline) {
+    await delay(30);
+  }
+  assert.equal(reconnects.length, 1, "TUN + Fake-IP cancel burst + 3-strike timeout must trigger self-heal reconnect");
+  assert.match(reconnects[0].label, /tun_fakeip_cancel_burst_timeout/);
+  const tunnelLogAfterHeal = await readFile(mgr.tunnelLogPath, "utf8");
+  assert.match(tunnelLogAfterHeal, /\[ERROR\].*半开僵死/);
+
+  // 4. Immediately after burst reconnect (inside 250ms cooldown), another burst MUST NOT reconnect (anti-oscillation)
+  const child2 = makeFakeChild();
+  mgr.tunnelChild = child2;
+  const tCooldown = Date.now();
+  let lastCooldownRes = null;
+  for (let i = 0; i < 4; i += 1) {
+    lastCooldownRes = mgr.recordTunnelProxyCancelEvent(child2, cancelPair2, tCooldown + i * 5);
+  }
+  assert.equal(lastCooldownRes.triggered, false);
+  assert.equal(lastCooldownRes.reason, "cooldown");
+  const probeInCooldown = await mgr.triggerTunnelHealthCheck("periodic");
+  assert.equal(probeInCooldown.ok, true);
+  assert.equal(probeInCooldown.tunLoopbackSkipped, true);
+  assert.equal(reconnects.length, 1);
+
+  // 5. After cooldown, 2nd burst reconnect succeeds, then 3rd burst is blocked by maxReconnects cap (2)
+  await delay(300);
+  const t2 = Date.now();
+  for (let i = 0; i < 4; i += 1) {
+    mgr.recordTunnelProxyCancelEvent(child2, cancelPair2, t2 + i * 5);
+  }
+  const deadline2 = Date.now() + 4000;
+  while (reconnects.length < 2 && Date.now() < deadline2) {
+    await delay(30);
+  }
+  assert.equal(reconnects.length, 2);
+
+  await delay(300);
+  const child3 = makeFakeChild();
+  mgr.tunnelChild = child3;
+  const t3 = Date.now();
+  let capRes = null;
+  for (let i = 0; i < 4; i += 1) {
+    capRes = mgr.recordTunnelProxyCancelEvent(child3, cancelPair2, t3 + i * 5);
+  }
+  assert.equal(capRes.triggered, false);
+  assert.equal(capRes.reason, "reconnect_cap");
+  assert.equal(reconnects.length, 2, "Cap must stop burst reconnect oscillation");
 });

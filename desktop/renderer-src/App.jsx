@@ -3777,7 +3777,7 @@ export default function App() {
             {
               id: `${Date.now()}-${Math.random()}`,
               time: new Date().toISOString(),
-              level: /\b(ERR|ERROR|FTL)\b/i.test(entry.line) ? "error" : "info",
+              level: entry.level || (/\b(ERR|ERROR|FTL)\b/i.test(entry.line) ? "error" : "info"),
               message: entry.line,
               raw: entry.line,
             },

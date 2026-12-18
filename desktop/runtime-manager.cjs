@@ -435,6 +435,34 @@ function parseCloudflaredMetricsOrigin(line) {
   return `http://${hostPort}`;
 }
 
+const CLOUDFLARED_CLIENT_CANCEL_RE =
+  /(?:Incoming request ended abruptly:\s*context canceled|failed to proxy HTTP:\s*(?:Incoming request ended abruptly:\s*)?context canceled|\berror="(?:Incoming request ended abruptly:\s*)?context canceled")/i;
+const CLOUDFLARED_PROXY_CANCEL_BURST_EVENT_RE =
+  /failed to proxy HTTP:\s*(?:Incoming request ended abruptly:\s*)?context canceled/i;
+const CLOUDFLARED_FAKE_IP_RE = /\bip=198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b/i;
+
+function isCloudflaredClientCancelNoise(line) {
+  return CLOUDFLARED_CLIENT_CANCEL_RE.test(String(line || ""));
+}
+
+function isCloudflaredProxyCancelBurstEvent(line) {
+  return CLOUDFLARED_PROXY_CANCEL_BURST_EVENT_RE.test(String(line || ""));
+}
+
+function isCloudflaredFakeIpLog(line) {
+  return CLOUDFLARED_FAKE_IP_RE.test(String(line || ""));
+}
+
+function classifyLogLineLevel(source, line) {
+  const text = String(line || "");
+  if (source === "tunnel" && isCloudflaredClientCancelNoise(text)) {
+    return "info";
+  }
+  if (/\b(ERR|ERROR|FTL|FATAL)\b/i.test(text)) return "error";
+  if (/\b(WARN|WARNING)\b/i.test(text)) return "warn";
+  return "info";
+}
+
 function compareSemver(a, b) {
   return compareSemverStrict(a, b);
 }
@@ -1100,6 +1128,21 @@ class RuntimeManager extends EventEmitter {
       Number(options.tunnelWatchdogProbeTimeoutMs) > 0 ? Number(options.tunnelWatchdogProbeTimeoutMs) : 5000;
     this.tunnelWatchdogMetricsTimeoutMs =
       Number(options.tunnelWatchdogMetricsTimeoutMs) > 0 ? Number(options.tunnelWatchdogMetricsTimeoutMs) : 2000;
+    this.tunnelCancelBurstWindowMs =
+      Number(options.tunnelCancelBurstWindowMs) > 0 ? Number(options.tunnelCancelBurstWindowMs) : 45000;
+    this.tunnelCancelBurstThreshold =
+      Number(options.tunnelCancelBurstThreshold) > 0 ? Math.max(2, Number(options.tunnelCancelBurstThreshold)) : 7;
+    this.tunnelCancelBurstActiveTtlMs =
+      Number(options.tunnelCancelBurstActiveTtlMs) > 0 ? Number(options.tunnelCancelBurstActiveTtlMs) : 60000;
+    this.tunnelCancelBurstCooldownMs =
+      Number(options.tunnelCancelBurstCooldownMs) >= 0 ? Number(options.tunnelCancelBurstCooldownMs) : 120000;
+    this.tunnelCancelBurstMaxReconnects =
+      Number(options.tunnelCancelBurstMaxReconnects) > 0 ? Number(options.tunnelCancelBurstMaxReconnects) : 3;
+    this.tunnelCancelBurstCapWindowMs =
+      Number(options.tunnelCancelBurstCapWindowMs) > 0 ? Number(options.tunnelCancelBurstCapWindowMs) : 3600000;
+    this.tunnelCancelBurstLastTriggeredAt = 0;
+    this.tunnelCancelBurstLastReconnectAt = 0;
+    this.tunnelCancelBurstReconnectTimestamps = [];
     this.reconnectDelaysMs =
       Array.isArray(options.reconnectDelaysMs) && options.reconnectDelaysMs.length > 0
         ? options.reconnectDelaysMs.map((n) => Math.max(10, Number(n) || 2000))
@@ -6073,6 +6116,9 @@ class RuntimeManager extends EventEmitter {
     this.tunnelWatchdogLastCheckAt = 0;
     this.tunnelWatchdogLastReason = "";
     this.tunnelWatchdogLastResult = "";
+    this.tunnelCancelBurstLastTriggeredAt = 0;
+    this.tunnelCancelBurstLastReconnectAt = 0;
+    this.tunnelCancelBurstReconnectTimestamps = [];
     this.resetTailscaleStateForUi();
     this.writeAppLog("info", "Quick tunnel session stopped");
     this.emitState();
@@ -9117,6 +9163,11 @@ class RuntimeManager extends EventEmitter {
         "ingress:",
         `  - hostname: ${hostname}`,
         `    service: http://127.0.0.1:${port}`,
+        "    originRequest:",
+        "      connectTimeout: 10s",
+        "      tcpKeepAlive: 30s",
+        "      keepAliveTimeout: 90s",
+        "      keepAliveConnections: 100",
         "  - service: http_status:404",
         "",
       ].join(os.EOL);
@@ -9219,6 +9270,12 @@ class RuntimeManager extends EventEmitter {
           }
           if (/failed to dial (?:a )?quic|quic:\s*timeout|no recent network activity|udp.*blocked/i.test(line)) {
             child._cfQuicFailure = true;
+          }
+          if (isCloudflaredFakeIpLog(line)) {
+            child._cfFakeIpDetected = true;
+          }
+          if (isCloudflaredProxyCancelBurstEvent(line)) {
+            this.recordTunnelProxyCancelEvent(child, line);
           }
           if (/failed|error|ERR|FTL|unauthorized|invalid|timeout|not found|deleted|does not exist/i.test(line)) {
             lastErrLine = line.trim();
@@ -9500,6 +9557,12 @@ class RuntimeManager extends EventEmitter {
         if (/failed to dial (?:a )?quic|quic:\s*timeout|no recent network activity|udp.*blocked/i.test(line)) {
           child._cfQuicFailure = true;
         }
+        if (isCloudflaredFakeIpLog(line)) {
+          child._cfFakeIpDetected = true;
+        }
+        if (isCloudflaredProxyCancelBurstEvent(line)) {
+          this.recordTunnelProxyCancelEvent(child, line);
+        }
         if (/429|failed|error|ERR|FTL|no such host|timeout/i.test(line)) {
           lastErrLine = line.trim();
         }
@@ -9754,11 +9817,23 @@ class RuntimeManager extends EventEmitter {
       if (tunActive && isTransport) {
         const childAlive = !child || (child.exitCode === null && child.signalCode === null);
         const localOk = await this.isLocalBackendHealthy(localPort);
-        if (localOk && childAlive && (!metrics?.available || metrics.ok)) {
+        const metricsHealthy = !metrics?.available || metrics.ok;
+        const burstActive = Boolean(options.proxyCancelBurstActive);
+        const burstReconnectAllowed = burstActive && this.canTriggerBurstReconnect();
+        if (localOk && childAlive && metricsHealthy && !burstReconnectAllowed) {
           return {
             ok: true,
             tunLoopbackSkipped: true,
             reason: "tun_transport_error_skipped",
+          };
+        }
+        if (localOk && childAlive && burstReconnectAllowed) {
+          return {
+            ok: false,
+            burstTriggered: true,
+            reason: child?._cfFakeIpDetected
+              ? "tun_fakeip_cancel_burst_timeout"
+              : "tun_cancel_burst_timeout",
           };
         }
       }
@@ -9796,18 +9871,94 @@ class RuntimeManager extends EventEmitter {
       }
     }
 
+    const proxyCancelBurstActive = this.isTunnelProxyCancelBurstActive(child);
     const pub = await this.probePublicHealth(resolvedOrigin, {
       provider: resolvedPolicy.provider,
       policy: resolvedPolicy,
       metrics,
       localPort: this.sessionPort,
       child,
+      proxyCancelBurstActive,
       signal,
     });
     return {
       ...pub,
       ...(metrics ? { readyConnections: metrics.readyConnections, metrics } : {}),
     };
+  }
+
+  isTunnelProxyCancelBurstActive(child = this.tunnelChild, now = Date.now()) {
+    return Boolean(child && Number(child._cfCancelBurstActiveUntil) > now);
+  }
+
+  canTriggerBurstReconnect(now = Date.now()) {
+    const lastReconnect = Number(this.tunnelCancelBurstLastReconnectAt) || 0;
+    if (lastReconnect > 0 && now - lastReconnect < this.tunnelCancelBurstCooldownMs) {
+      return false;
+    }
+    const cutoff = now - this.tunnelCancelBurstCapWindowMs;
+    const recent = (this.tunnelCancelBurstReconnectTimestamps || []).filter((ts) => ts >= cutoff);
+    this.tunnelCancelBurstReconnectTimestamps = recent;
+    return recent.length < this.tunnelCancelBurstMaxReconnects;
+  }
+
+  recordBurstReconnect(now = Date.now()) {
+    const cutoff = now - this.tunnelCancelBurstCapWindowMs;
+    const recent = (this.tunnelCancelBurstReconnectTimestamps || []).filter((ts) => ts >= cutoff);
+    recent.push(now);
+    this.tunnelCancelBurstReconnectTimestamps = recent;
+    this.tunnelCancelBurstLastReconnectAt = now;
+  }
+
+  clearTunnelProxyCancelBurst(child = this.tunnelChild) {
+    if (!child) return;
+    child._cfCancelBurstActiveUntil = 0;
+    child._cfProxyCancelTimestamps = [];
+  }
+
+  writeTunnelDiagnosticLine(level, message) {
+    const tag = level === "error" ? "ERROR" : level === "warn" ? "WARN" : "INFO";
+    const stamped = `${new Date().toISOString()} [${tag}] ${String(message || "").trim()}\n`;
+    this.appendBoundedLog(this.tunnelLogPath, stamped);
+    this.emit("log-line", {
+      source: "tunnel",
+      line: stamped.trimEnd(),
+      level: level === "error" ? "error" : level === "warn" ? "warn" : "info",
+    });
+  }
+
+  recordTunnelProxyCancelEvent(child, _line, now = Date.now()) {
+    if (this.disposed || this.phase !== "connected" || !child || child !== this.tunnelChild) {
+      return { triggered: false, reason: "inactive" };
+    }
+    const cutoff = now - this.tunnelCancelBurstWindowMs;
+    const list = Array.isArray(child._cfProxyCancelTimestamps)
+      ? child._cfProxyCancelTimestamps.filter((ts) => ts >= cutoff)
+      : [];
+    list.push(now);
+    child._cfProxyCancelTimestamps = list;
+    if (list.length < this.tunnelCancelBurstThreshold) {
+      return { triggered: false, count: list.length, reason: "below_threshold" };
+    }
+    const lastCooldownAnchor = Math.max(
+      Number(this.tunnelCancelBurstLastTriggeredAt) || 0,
+      Number(this.tunnelCancelBurstLastReconnectAt) || 0
+    );
+    if (lastCooldownAnchor > 0 && now - lastCooldownAnchor < this.tunnelCancelBurstCooldownMs) {
+      return { triggered: false, count: list.length, reason: "cooldown" };
+    }
+    if (!this.canTriggerBurstReconnect(now)) {
+      return { triggered: false, count: list.length, reason: "reconnect_cap" };
+    }
+    child._cfCancelBurstActiveUntil = now + this.tunnelCancelBurstActiveTtlMs;
+    child._cfProxyCancelTimestamps = [];
+    this.tunnelCancelBurstLastTriggeredAt = now;
+    const envHint = child._cfFakeIpDetected ? "（Fake-IP/TUN 代理链路）" : "";
+    const diagMsg = `[Watchdog] 检测到短时高频请求中断${envHint}（${Math.round(this.tunnelCancelBurstWindowMs / 1000)}s 内 ${list.length} 次），正在主动复检隧道连通性`;
+    this.writeAppLog("warn", diagMsg);
+    this.writeTunnelDiagnosticLine("warn", diagMsg);
+    void this.triggerTunnelHealthCheck("proxy_cancel_burst");
+    return { triggered: true, count: list.length, fakeIp: Boolean(child._cfFakeIpDetected) };
   }
 
   startTunnelWatchdog(gen = this.generation) {
@@ -9931,6 +10082,9 @@ class RuntimeManager extends EventEmitter {
             : probe.jitterIgnored
             ? "jitter_ignored"
             : "healthy";
+          if (!probe.tunLoopbackSkipped && !probe.jitterIgnored) {
+            this.clearTunnelProxyCancelBurst(this.tunnelChild);
+          }
 
           if (prevFailures > 0) {
             this.writeAppLog(
@@ -9991,6 +10145,16 @@ class RuntimeManager extends EventEmitter {
           "error",
           `[Watchdog] Tunnel confirmed dead after ${nextStrike}/${maxStrikes} consecutive checks (${policy.provider}, trigger=${trigger}, reason=${reason}); terminating stale child and reconnecting`
         );
+        const isBurstReconnect = Boolean(
+          probe.burstTriggered || trigger === "proxy_cancel_burst" || /cancel_burst/i.test(reason)
+        );
+        if (isBurstReconnect) {
+          this.recordBurstReconnect();
+          this.writeTunnelDiagnosticLine(
+            "error",
+            `[Watchdog] 检测到代理链路/TUN 隧道半开僵死（${reason}），正在自动重建隧道连接`
+          );
+        }
         this.stopTunnelWatchdog();
         await this.killTunnelOnly();
         if (this.disposed || this.generation !== gen || this.phase === "idle" || this.phase === "disconnecting") {
@@ -10236,7 +10400,7 @@ class RuntimeManager extends EventEmitter {
       const safeLine = redact(line);
       const stamped = `${new Date().toISOString()} ${safeLine}\n`;
       this.appendBoundedLog(logFile, stamped);
-      this.emit("log-line", { source, line: stamped.trimEnd() });
+      this.emit("log-line", { source, line: stamped.trimEnd(), level: classifyLogLineLevel(source, safeLine) });
       if (onLine) onLine(line);
     };
 
@@ -12225,9 +12389,7 @@ class RuntimeManager extends EventEmitter {
 
     const records = lines.map((rawLine, idx) => {
       const clean = redact(rawLine);
-      let level = "info";
-      if (/\b(ERR|ERROR|FTL|FATAL)\b/i.test(clean)) level = "error";
-      else if (/\b(WARN|WARNING)\b/i.test(clean)) level = "warn";
+      const level = classifyLogLineLevel(source, clean);
       const timeMatch = clean.match(/^(\d{4}-\d{2}-\d{2}T[^\s]+)/);
       return {
         id: `${source}-${idx}`,
@@ -12387,6 +12549,10 @@ module.exports = {
   buildCleanTunnelEnv,
   isTunnelTransportError,
   parseCloudflaredMetricsOrigin,
+  isCloudflaredClientCancelNoise,
+  isCloudflaredProxyCancelBurstEvent,
+  isCloudflaredFakeIpLog,
+  classifyLogLineLevel,
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
   sanitizeDnsLabel,
