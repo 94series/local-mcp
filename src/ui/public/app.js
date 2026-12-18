@@ -5398,6 +5398,389 @@ function closeActiveModal({ patch = true } = {}) {
   return true;
 }
 
+const LIGHTBOX_MIN_SCALE = 0.5;
+const LIGHTBOX_MAX_SCALE = 6;
+
+function clampLightboxScale(val) {
+  return Math.min(LIGHTBOX_MAX_SCALE, Math.max(LIGHTBOX_MIN_SCALE, Number(val) || 1));
+}
+
+function applyLightboxTransform() {
+  const lb = state.lightboxImage;
+  if (!lb) return;
+  const imgEl = document.getElementById("lightbox-img");
+  if (imgEl) {
+    imgEl.style.transform = `translate3d(${lb.x || 0}px, ${lb.y || 0}px, 0) scale(${lb.scale || 1})`;
+  }
+  const labelEl = document.getElementById("lightbox-scale-label");
+  if (labelEl) {
+    labelEl.textContent = `${Math.round((lb.scale || 1) * 100)}%`;
+  }
+}
+
+function resetLightboxTransform() {
+  const lb = state.lightboxImage;
+  if (!lb) return;
+  lb.scale = 1;
+  lb.x = 0;
+  lb.y = 0;
+  applyLightboxTransform();
+}
+
+function adjustLightboxZoom(factor) {
+  const lb = state.lightboxImage;
+  if (!lb) return;
+  const next = clampLightboxScale((lb.scale || 1) * factor);
+  lb.scale = next;
+  if (next <= 1.02) {
+    lb.x = 0;
+    lb.y = 0;
+  }
+  applyLightboxTransform();
+}
+
+function bindLightboxGestures() {
+  const stage = document.getElementById("lightbox-stage");
+  if (!stage || stage.dataset.gesturesBound === "1") return;
+  stage.dataset.gesturesBound = "1";
+
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let dragActive = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragBaseX = 0;
+  let dragBaseY = 0;
+  let lastTapAt = 0;
+
+  const touchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+  stage.addEventListener(
+    "touchstart",
+    (ev) => {
+      const lb = state.lightboxImage;
+      if (!lb) return;
+      if (ev.touches.length === 2) {
+        ev.preventDefault();
+        dragActive = false;
+        pinchStartDist = touchDist(ev.touches[0], ev.touches[1]);
+        pinchStartScale = lb.scale || 1;
+        return;
+      }
+      if (ev.touches.length === 1) {
+        const now = Date.now();
+        if (now - lastTapAt < 280) {
+          ev.preventDefault();
+          lastTapAt = 0;
+          if ((lb.scale || 1) > 1.05) {
+            resetLightboxTransform();
+          } else {
+            lb.scale = 2.5;
+            lb.x = 0;
+            lb.y = 0;
+            applyLightboxTransform();
+          }
+          return;
+        }
+        lastTapAt = now;
+        if ((lb.scale || 1) > 1.02) {
+          dragActive = true;
+          dragStartX = ev.touches[0].clientX;
+          dragStartY = ev.touches[0].clientY;
+          dragBaseX = lb.x || 0;
+          dragBaseY = lb.y || 0;
+          stage.classList.add("is-dragging");
+        }
+      }
+    },
+    { passive: false }
+  );
+
+  stage.addEventListener(
+    "touchmove",
+    (ev) => {
+      const lb = state.lightboxImage;
+      if (!lb) return;
+      if (ev.touches.length === 2 && pinchStartDist > 0) {
+        ev.preventDefault();
+        const dist = touchDist(ev.touches[0], ev.touches[1]);
+        const nextScale = clampLightboxScale(pinchStartScale * (dist / pinchStartDist));
+        lb.scale = nextScale;
+        if (nextScale <= 1.02) {
+          lb.x = 0;
+          lb.y = 0;
+        }
+        applyLightboxTransform();
+        return;
+      }
+      if (ev.touches.length === 1 && dragActive && (lb.scale || 1) > 1.02) {
+        ev.preventDefault();
+        lb.x = dragBaseX + (ev.touches[0].clientX - dragStartX);
+        lb.y = dragBaseY + (ev.touches[0].clientY - dragStartY);
+        applyLightboxTransform();
+      }
+    },
+    { passive: false }
+  );
+
+  const endTouch = () => {
+    pinchStartDist = 0;
+    dragActive = false;
+    stage.classList.remove("is-dragging");
+  };
+  stage.addEventListener("touchend", endTouch);
+  stage.addEventListener("touchcancel", endTouch);
+
+  stage.addEventListener(
+    "wheel",
+    (ev) => {
+      const lb = state.lightboxImage;
+      if (!lb) return;
+      ev.preventDefault();
+      if (ev.ctrlKey || ev.metaKey) {
+        // macOS trackpad pinch-to-zoom (ctrlKey=true) or Ctrl/Cmd+Wheel: smooth exponential zoom.
+        const delta = Math.max(-120, Math.min(120, Number(ev.deltaY) || 0));
+        const factor = Math.exp(-delta * 0.01);
+        adjustLightboxZoom(factor);
+        return;
+      }
+      const isTrackpadPan =
+        (lb.scale || 1) > 1.02 &&
+        (Math.abs(ev.deltaX) > 0 || (ev.deltaMode === 0 && Math.abs(ev.deltaY) < 48));
+      if (isTrackpadPan) {
+        lb.x = (lb.x || 0) - (Number(ev.deltaX) || 0);
+        lb.y = (lb.y || 0) - (Number(ev.deltaY) || 0);
+        applyLightboxTransform();
+        return;
+      }
+      adjustLightboxZoom(ev.deltaY < 0 ? 1.18 : 1 / 1.18);
+    },
+    { passive: false }
+  );
+
+  // Safari / WebKit macOS native trackpad pinch gestures
+  let safariGestureBaseScale = 1;
+  stage.addEventListener(
+    "gesturestart",
+    (ev) => {
+      const lb = state.lightboxImage;
+      if (!lb) return;
+      ev.preventDefault();
+      safariGestureBaseScale = lb.scale || 1;
+    },
+    { passive: false }
+  );
+  stage.addEventListener(
+    "gesturechange",
+    (ev) => {
+      const lb = state.lightboxImage;
+      if (!lb) return;
+      ev.preventDefault();
+      const nextScale = clampLightboxScale(safariGestureBaseScale * (Number(ev.scale) || 1));
+      lb.scale = nextScale;
+      if (nextScale <= 1.02) {
+        lb.x = 0;
+        lb.y = 0;
+      }
+      applyLightboxTransform();
+    },
+    { passive: false }
+  );
+
+  if (document.documentElement.dataset.lightboxKeyBound !== "1") {
+    document.documentElement.dataset.lightboxKeyBound = "1";
+    window.addEventListener("keydown", (ev) => {
+      if (!state.lightboxImage) return;
+      if (ev.key === "+" || ev.key === "=") {
+        ev.preventDefault();
+        adjustLightboxZoom(1.25);
+      } else if (ev.key === "-" || ev.key === "_") {
+        ev.preventDefault();
+        adjustLightboxZoom(1 / 1.25);
+      } else if (ev.key === "0") {
+        ev.preventDefault();
+        resetLightboxTransform();
+      }
+    });
+  }
+
+  stage.addEventListener("dblclick", (ev) => {
+    const lb = state.lightboxImage;
+    if (!lb) return;
+    ev.preventDefault();
+    if ((lb.scale || 1) > 1.05) {
+      resetLightboxTransform();
+    } else {
+      lb.scale = 2.5;
+      lb.x = 0;
+      lb.y = 0;
+      applyLightboxTransform();
+    }
+  });
+
+  stage.addEventListener("mousedown", (ev) => {
+    const lb = state.lightboxImage;
+    if (!lb || ev.button !== 0 || (lb.scale || 1) <= 1.02) return;
+    ev.preventDefault();
+    dragActive = true;
+    dragStartX = ev.clientX;
+    dragStartY = ev.clientY;
+    dragBaseX = lb.x || 0;
+    dragBaseY = lb.y || 0;
+    stage.classList.add("is-dragging");
+    const onMove = (me) => {
+      if (!dragActive || !state.lightboxImage) return;
+      state.lightboxImage.x = dragBaseX + (me.clientX - dragStartX);
+      state.lightboxImage.y = dragBaseY + (me.clientY - dragStartY);
+      applyLightboxTransform();
+    };
+    const onUp = () => {
+      dragActive = false;
+      stage.classList.remove("is-dragging");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  applyLightboxTransform();
+}
+
+function openLightboxImage({ src, rawSrc = "", alt = "", path = "" } = {}) {
+  if (!src) return;
+  state.lightboxImage = {
+    src,
+    rawSrc: rawSrc || src,
+    alt: String(alt || ""),
+    path: String(path || ""),
+    scale: 1,
+    x: 0,
+    y: 0,
+  };
+  render();
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => bindLightboxGestures());
+  } else {
+    setTimeout(() => bindLightboxGestures(), 0);
+  }
+}
+
+function inferLightboxFileName(lb, mimeType = "") {
+  const fromPath = String(lb?.path || "").split(/[\\/]/).pop() || "";
+  if (fromPath && /\.[a-z0-9]{2,5}$/i.test(fromPath)) return fromPath;
+  const rawUrl = String(lb?.rawSrc || lb?.src || "");
+  if (rawUrl && !/^(?:blob:|data:)/i.test(rawUrl)) {
+    try {
+      const u = new URL(rawUrl, window.location.origin);
+      const qp = u.searchParams.get("path") || u.searchParams.get("name") || "";
+      const qpBase = qp.split(/[\\/]/).pop() || "";
+      if (qpBase && /\.[a-z0-9]{2,5}$/i.test(qpBase)) return qpBase;
+      const seg = u.pathname.split("/").pop() || "";
+      if (seg && /\.[a-z0-9]{2,5}$/i.test(seg)) return seg;
+    } catch {}
+  }
+  const extMap = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg" };
+  const ext = extMap[String(mimeType || "").toLowerCase()] || "png";
+  const safeAlt = String(lb?.alt || "")
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "_")
+    .slice(0, 48);
+  return safeAlt ? (/\.[a-z0-9]{2,5}$/i.test(safeAlt) ? safeAlt : `${safeAlt}.${ext}`) : `image.${ext}`;
+}
+
+async function blobToBase64Payload(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || "");
+      const idx = s.indexOf(",");
+      resolve(idx >= 0 ? s.slice(idx + 1) : s);
+    };
+    reader.onerror = () => reject(reader.error || new Error("read failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function downloadActiveLightboxImage({ preferOriginal = true } = {}) {
+  const lb = state.lightboxImage;
+  if (!lb) return;
+  const rawCandidate = String(lb.rawSrc || "").trim();
+  const currentCandidate = String(lb.src || "").trim();
+  const candidates = preferOriginal
+    ? Array.from(new Set([rawCandidate, currentCandidate].filter(Boolean)))
+    : Array.from(new Set([currentCandidate, rawCandidate].filter(Boolean)));
+  if (candidates.length === 0) return;
+  const bridge = getMobileBridge();
+  let blob = null;
+  let usedUrl = "";
+  for (const targetUrl of candidates) {
+    try {
+      if (/^(?:blob:|data:)/i.test(targetUrl)) {
+        const resp = await fetch(targetUrl);
+        if (resp.ok) {
+          blob = await resp.blob();
+          usedUrl = targetUrl;
+          break;
+        }
+      } else {
+        const resolved = resolveApiUrl(targetUrl);
+        const headers = {};
+        const token = getMobileAuthToken();
+        if (token && isMobileContainerEnv()) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+        const resp = await fetch(resolved, {
+          headers,
+          credentials: isMobileContainerEnv() ? "omit" : "same-origin",
+        });
+        if (resp.ok) {
+          blob = await resp.blob();
+          usedUrl = targetUrl;
+          break;
+        }
+      }
+    } catch {}
+  }
+  const fallbackDirectUrl = candidates.find((u) => !/^(?:blob:|data:)/i.test(u)) || "";
+  try {
+    const mimeType = blob?.type || "image/png";
+    const fileName = inferLightboxFileName(lb, mimeType);
+    if (bridge && typeof bridge.saveBase64Download === "function" && blob) {
+      const b64 = await blobToBase64Payload(blob);
+      const ok = bridge.saveBase64Download(b64, fileName, mimeType);
+      if (ok) return;
+    }
+    if (bridge && typeof bridge.downloadUrl === "function" && fallbackDirectUrl) {
+      bridge.downloadUrl(resolveApiUrl(fallbackDirectUrl), fileName, mimeType);
+      return;
+    }
+    const href = blob ? URL.createObjectURL(blob) : resolveApiUrl(fallbackDirectUrl || usedUrl);
+    if (!href) {
+      pushToast(wbCopy().downloadFailed || "Download failed", true);
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = fileName;
+    a.rel = "noopener noreferrer";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (blob) {
+      setTimeout(() => {
+        try { URL.revokeObjectURL(href); } catch {}
+      }, 4000);
+    }
+  } catch {
+    if (bridge && typeof bridge.downloadUrl === "function" && fallbackDirectUrl) {
+      bridge.downloadUrl(resolveApiUrl(fallbackDirectUrl), inferLightboxFileName(lb), "image/png");
+      return;
+    }
+    pushToast(wbCopy().downloadFailed || "Download failed", true);
+  }
+}
+
 function closeActiveDrawer({ patch = true } = {}) {
   let changed = false;
   const hadOverlay = isOverlayDrawerActive();
@@ -23313,6 +23696,7 @@ function renderModalsMarkup() {
   if (state.lightboxImage) {
     const wb = wbCopy();
     const img = state.lightboxImage;
+    const scalePct = Math.round((Number(img.scale) || 1) * 100);
     return `
       <div class="modal-backdrop is-lightbox-backdrop" data-action="close-modals">
         <div class="modal-card lightbox-modal-card" data-stop-prop="1">
@@ -23324,7 +23708,24 @@ function renderModalsMarkup() {
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
           </div>
           <div class="modal-body lightbox-modal-body">
-            <img class="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" />
+            <div class="lightbox-stage" id="lightbox-stage">
+              <img class="lightbox-img" id="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" draggable="false" />
+            </div>
+          </div>
+          <div class="modal-foot lightbox-toolbar">
+            <div class="lightbox-zoom-group">
+              <button type="button" class="btn btn-icon btn-compact" data-action="lightbox-zoom-out" title="-" aria-label="Zoom out"><span class="lightbox-op-glyph">−</span></button>
+              <button type="button" class="btn btn-compact lightbox-reset-btn" id="lightbox-scale-label" data-action="lightbox-reset" title="Reset">${scalePct}%</button>
+              <button type="button" class="btn btn-icon btn-compact" data-action="lightbox-zoom-in" title="+" aria-label="Zoom in"><span class="lightbox-op-glyph">+</span></button>
+            </div>
+            <div class="lightbox-action-group">
+              ${
+                img.path && !state.activeRoomId
+                  ? `<button type="button" class="btn btn-compact" data-action="lightbox-open-right" title="${esc(wb.filesOpenInRight || "Open")}" aria-label="${esc(wb.filesOpenInRight || "Open")}">${ICONS.panelRight || ICONS.fileRead || ""}<span>${esc(wb.filesOpenInRight || "Open")}</span></button>`
+                  : ""
+              }
+              <button type="button" class="btn btn-compact btn-gold" data-action="lightbox-download" title="${esc(wb.filesDownloadFull || wb.download || "Download")}" aria-label="${esc(wb.filesDownloadFull || wb.download || "Download")}">${ICONS.download}<span>${esc(wb.filesDownloadFull || wb.download || "Download")}</span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -24460,11 +24861,15 @@ document.addEventListener("click", async (e) => {
       !isMobileContainerEnv() && previewImgEl.dataset.rawSrc
         ? previewImgEl.dataset.rawSrc
         : previewImgEl.currentSrc || previewImgEl.src;
-    state.lightboxImage = {
+    const fromRightPreview = Boolean(previewImgEl.closest(".wb-image-checker"));
+    const rightPath = fromRightPreview ? String(state.rightFile?.path || "") : "";
+    const rightRaw = fromRightPreview ? String(state.rightFile?.downloadUrl || "") : "";
+    openLightboxImage({
       src: lightboxSrc,
-      alt: previewImgEl.alt || "",
-    };
-    render();
+      rawSrc: previewImgEl.dataset.rawSrc || previewImgEl.dataset.primarySrc || rightRaw || lightboxSrc,
+      alt: previewImgEl.alt || (fromRightPreview ? state.rightFile?.name || "" : ""),
+      path: previewImgEl.dataset.localPath || rightPath,
+    });
     return;
   }
   const stopProp = e.target.closest("[data-stop-prop]");
@@ -27921,15 +28326,38 @@ document.addEventListener("click", async (e) => {
     const needsAuthFetch = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
     const initialSrc = needsAuthFetch ? hydratedSrc : hydratedSrc || rawSrc || primarySrc;
     if (initialSrc) {
-      state.lightboxImage = { src: initialSrc, alt };
-      render();
+      openLightboxImage({ src: initialSrc, rawSrc: rawSrc || primarySrc || initialSrc, alt, path: imgPath });
       return;
     }
     try {
       const blobUrl = await fetchFirstHydratedImageBlob([rawSrc, primarySrc, fallbackSrc, fallbackRawSrc]);
-      state.lightboxImage = { src: blobUrl, alt };
-      render();
+      openLightboxImage({ src: blobUrl, rawSrc: rawSrc || primarySrc || blobUrl, alt, path: imgPath });
     } catch {}
+    return;
+  }
+
+  if (action === "lightbox-zoom-in") {
+    adjustLightboxZoom(1.35);
+    return;
+  }
+  if (action === "lightbox-zoom-out") {
+    adjustLightboxZoom(1 / 1.35);
+    return;
+  }
+  if (action === "lightbox-reset") {
+    resetLightboxTransform();
+    return;
+  }
+  if (action === "lightbox-open-right") {
+    const imgPath = String(state.lightboxImage?.path || "").trim();
+    if (imgPath && !state.activeRoomId) {
+      state.lightboxImage = null;
+      await openWorkspaceFile(imgPath, "", { openRightPanel: true });
+    }
+    return;
+  }
+  if (action === "lightbox-download") {
+    await downloadActiveLightboxImage({ preferOriginal: true });
     return;
   }
 
