@@ -362,9 +362,44 @@ export function stripMarkdownSummaryTokens(text) {
     .trim();
 }
 
+function stripSkillReferencesForSummary(raw) {
+  const text = String(raw || "");
+  if (!text || !text.includes("[SKILL REFERENCES]")) return text;
+  const lines = text.split(/\r?\n/);
+  const kept = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].trim() !== "[SKILL REFERENCES]") {
+      kept.push(lines[i]);
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    let matched = false;
+    if (j < lines.length && /^Read and follow\b.*SKILL\.md\b/i.test(lines[j].trim())) {
+      matched = true;
+      j += 1;
+    }
+    while (j < lines.length && lines[j].trim().startsWith("- ")) {
+      matched = true;
+      j += 1;
+    }
+    if (matched) {
+      while (j < lines.length && !lines[j].trim()) j += 1;
+      i = j;
+      continue;
+    }
+    kept.push(lines[i]);
+    i += 1;
+  }
+  return kept.join("\n").trim();
+}
+
 export function summarizeTitle(text, fallback = "") {
   const clean = stripMarkdownSummaryTokens(
-    stripInjectedXml(text).replace(/^(?:\[(?:Task|from|reply_to)\b[^\]]*\]\s*)+/i, "")
+    stripSkillReferencesForSummary(
+      stripInjectedXml(text).replace(/^(?:\[(?:Task|from|reply_to)\b[^\]]*\]\s*)+/i, "")
+    )
   )
     .replace(/\s+/g, " ")
     .trim();

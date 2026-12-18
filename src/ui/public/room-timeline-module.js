@@ -1,5 +1,10 @@
 import { escHtml as esc, renderMarkdown } from "/assets/markdown.js";
 import { renderAskUserQuestionCardMarkup } from "/assets/mobile-tabs-module.js";
+import {
+  mergeUserMessageSkills,
+  parseUserMessageSkillReferences,
+  renderUserMessageSkillsMarkup,
+} from "/assets/user-message-collapse.js";
 
 const ROOM_MD_CACHE = new Map();
 const MAX_ROOM_MD_CACHE = 320;
@@ -359,22 +364,26 @@ export function renderRoomTimelineMarkup({
         atts.length > 0 && typeof renderAttachments === "function"
           ? renderAttachments(atts, room.cwd || "")
           : "";
-      const skillsHtml =
-        msgSkills.length > 0
-          ? `<div class="room-msg-skills">${msgSkills
-              .map((sk) => `<span class="room-msg-skill-tag">/${esc(String(sk || ""))}</span>`)
-              .join("")}</div>`
+      const parsedContent = parseUserMessageSkillReferences(String(m.content || ""));
+      const mergedSkills = mergeUserMessageSkills(parsedContent.skills, msgSkills);
+      const cleanText = parsedContent.cleanText;
+      const skillsBlockHtml = renderUserMessageSkillsMarkup(mergedSkills, {
+        esc,
+        icon: icons.sparkles || icons.layers || "",
+        chevronIcon: icons.chevronDown || "",
+        label: wbCopy.skillPickerTitle || "Skills",
+      });
+      const bubbleHtml =
+        cleanText || skillsBlockHtml
+          ? skillsBlockHtml
+            ? `<div class="turn-user-bubble has-skills${cleanText ? "" : " is-skills-only"}">${cleanText ? `<div class="turn-user-body">${esc(cleanText)}</div>` : ""}${skillsBlockHtml}</div>`
+            : `<div class="turn-user-bubble">${esc(cleanText)}</div>`
           : "";
-      const cleanText = String(m.content || "");
-      const bubbleHtml = cleanText
-        ? `<div class="turn-user-bubble">${esc(cleanText)}</div>`
-        : "";
       const relTime = formatRelativeTime(m.createdAt);
       renderedParts.push(`
         <div class="turn-item turn-user room-msg-user${m._optimistic ? " is-optimistic" : ""}" data-room-seq="${esc(String(m.seq ?? ""))}">
           ${showNicknames && senderLabel ? `<div class="room-user-sender-row"><span class="room-user-sender">${esc(senderLabel)}</span></div>` : ""}
           ${attachmentsHtml}
-          ${skillsHtml}
           ${bubbleHtml}
           <div class="turn-foot">
             ${m._optimistic ? `<span class="turn-send-status">${esc(wbCopy.sendingStatus || "Sending...")}</span>` : ""}

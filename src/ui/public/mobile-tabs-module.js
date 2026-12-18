@@ -1,5 +1,16 @@
 import { escHtml as esc } from "/assets/markdown.js";
 
+export function formatCleanDeviceName(rawLabel, fallback = "LocalMCP") {
+  let text = String(rawLabel || "").trim();
+  if (!text) return fallback;
+  const wrapped = text.match(/^LocalMCP\s*[(\uFF08]\s*(.+?)\s*[)\uFF09]$/i);
+  if (wrapped && wrapped[1].trim()) {
+    text = wrapped[1].trim();
+  }
+  const withoutLocal = text.replace(/\.local$/i, "").trim();
+  return withoutLocal || text || fallback;
+}
+
 export function renderAskUserQuestionCardMarkup(
   q,
   { draft = null, copy = {}, icons = {}, formatRelativeTime = (x) => x || "", highlightedId = "" } = {}
@@ -157,12 +168,6 @@ export function renderDesktopLeftRailMarkup({
   const badgeNum = Number(pendingQuestionCount || 0);
   const topItems = [
     {
-      id: "connect",
-      label: c.tabConnect || "Connect",
-      icon: icons.power || icons.radio || icons.laptop || "",
-      dotTone: connectDotTone || "",
-    },
-    {
       id: "messages",
       label: c.tabMessages || "Chats",
       icon: icons.messageSquare || icons.terminal || "",
@@ -172,6 +177,12 @@ export function renderDesktopLeftRailMarkup({
       id: "contacts",
       label: c.tabContacts || "Contacts",
       icon: icons.users || icons.layers || "",
+    },
+    {
+      id: "connect",
+      label: c.tabConnect || "Connect",
+      icon: icons.power || icons.radio || icons.laptop || "",
+      dotTone: connectDotTone || "",
     },
   ];
   const settingsItem = {
@@ -245,12 +256,6 @@ export function renderMobileBottomNavMarkup({
   const badgeNum = Number(pendingQuestionCount || 0);
   const items = [
     {
-      id: "connect",
-      label: c.tabConnect || "Connect",
-      icon: icons.power || icons.radio || icons.laptop || "",
-      dotTone: connectDotTone || "",
-    },
-    {
       id: "messages",
       label: c.tabMessages || "Chats",
       icon: icons.messageSquare || icons.terminal || "",
@@ -260,6 +265,12 @@ export function renderMobileBottomNavMarkup({
       id: "contacts",
       label: c.tabContacts || "Contacts",
       icon: icons.users || icons.layers || "",
+    },
+    {
+      id: "connect",
+      label: c.tabConnect || "Connect",
+      icon: icons.power || icons.radio || icons.laptop || "",
+      dotTone: connectDotTone || "",
     },
     {
       id: "me",
@@ -306,12 +317,12 @@ export function renderMobileConnectLanListMarkup({ lanPeers = [], copy = {}, ico
   const c = copy || {};
   const list = Array.isArray(lanPeers) ? lanPeers.filter((p) => p && (p.origin || p.host)) : [];
   if (list.length === 0) {
-    return `<div class="mobile-tab-empty">${esc(c.connectLanEmpty || "Open LocalMCP on a PC on the same Wi-Fi")}</div>`;
+    return `<div class="connect-lan-empty">${esc(c.connectLanEmpty || "Open LocalMCP on a PC on the same Wi-Fi")}</div>`;
   }
   return list
     .map((peer) => {
       const origin = String(peer.origin || (peer.host && peer.port ? `http://${peer.host}:${peer.port}` : "")).trim();
-      const title = String(peer.serverName || peer.alias || peer.hostname || peer.host || "LocalMCP").trim();
+      const title = formatCleanDeviceName(peer.serverName || peer.alias || peer.hostname || peer.host || "LocalMCP");
       const sub = origin.replace(/^https?:\/\//i, "");
       return `
         <div class="mobile-contact-row is-split">
@@ -399,23 +410,41 @@ export function renderMobileConnectTabMarkup({
       ]
     : [];
 
+  const activeSavedOrigin =
+    displayDevices.find((d) => d && activeDevId && d.deviceId === activeDevId)?.origin ||
+    displayDevices[0]?.origin ||
+    "";
+  const rawHeroOrigin =
+    activeOrigin && !/^https?:\/\/appassets\.androidplatform\.net\b/i.test(activeOrigin)
+      ? activeOrigin
+      : activeSavedOrigin && !/^https?:\/\/appassets\.androidplatform\.net\b/i.test(activeSavedOrigin)
+        ? activeSavedOrigin
+        : "";
+  const hostOriginText = rawHeroOrigin ? rawHeroOrigin.replace(/^https?:\/\//i, "").replace(/\/+$/, "") : "";
+  const heroTitle = formatCleanDeviceName(serverName || "LocalMCP");
+  const showHeroOrigin = Boolean(
+    hostOriginText &&
+      hostOriginText.toLowerCase() !== heroTitle.toLowerCase() &&
+      hostOriginText.toLowerCase() !== String(heroSubtitle || "").trim().toLowerCase()
+  );
+
   return `
     <div class="mobile-tab-panel connect-tab-panel" data-tab-panel="connect">
       <section class="connect-hero-card">
-        <div class="connect-hero-head hg-hatch">
-          <span class="room-section-tag">[ 01 // ${esc(c.connectLinkTag || "Active Link")} ]</span>
-          <span class="connect-hero-status">
-            <span class="status-dot ${toneCls}" data-net-profile="tone" aria-hidden="true"></span>
-            <span data-net-summary="connect-hero">${esc(heroSubtitle || "")}</span>
-          </span>
-        </div>
         <div class="connect-hero-body">
-          <div class="me-identity-top">
-            <span class="mobile-contact-avatar is-gold">${icons.power || icons.terminal || "LM"}</span>
-            <div class="mobile-contact-body">
-              <div class="mobile-contact-title">${esc(serverName || "LocalMCP")}</div>
-              <div class="mobile-contact-meta">${esc(activeOrigin ? activeOrigin.replace(/^https?:\/\//i, "") : deviceId || "LocalMCP")}</div>
+          <div class="connect-hero-top">
+            <div class="connect-hero-ident">
+              <span class="connect-hero-title-row">
+                <span class="status-dot ${toneCls}" data-net-profile="tone" aria-hidden="true"></span>
+                <span class="connect-hero-title">${esc(heroTitle)}</span>
+              </span>
+              ${showHeroOrigin ? `<div class="connect-hero-origin">${esc(hostOriginText)}</div>` : ""}
             </div>
+            ${
+              heroSubtitle
+                ? `<span class="connect-hero-status"><span data-net-summary="connect-hero">${esc(heroSubtitle)}</span></span>`
+                : `<span class="connect-hero-status" hidden><span data-net-summary="connect-hero"></span></span>`
+            }
           </div>
           <div class="connect-hero-actions">
             ${
@@ -438,7 +467,7 @@ export function renderMobileConnectTabMarkup({
 
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ 02 // ${esc(c.connectDevicesTag || "My Computers")} · ${displayDevices.length} ]</span>
+          <span class="connect-sec-kicker">${esc(c.connectDevicesTag || "My Computers")} · ${displayDevices.length}</span>
           ${
             !isAndroid
               ? `<button type="button" class="btn btn-compact" data-action="open-peers-modal">${icons.plus || "+"}</button>`
@@ -448,13 +477,21 @@ export function renderMobileConnectTabMarkup({
         <div class="mobile-tab-cards">
           ${displayDevices
             .map((dev) => {
-              const name = dev.alias || dev.name || dev.hostname || dev.deviceId || "Device";
+              const rawName = formatCleanDeviceName(dev.alias || dev.name || dev.hostname || dev.deviceId || "Device", "Device");
               const isActive = isAndroid
                 ? Boolean(activeDevId && dev.deviceId === activeDevId) || (!activeDevId && displayDevices.length === 1)
                 : !activeDevId
                   ? Boolean(dev.isSelf)
                   : dev.deviceId === activeDevId;
-              const sub = String(dev.origin || dev.publicUrl || dev.deviceId || "").replace(/^https?:\/\//i, "");
+              const sub = String(dev.origin || dev.publicUrl || dev.deviceId || "")
+                .replace(/^https?:\/\//i, "")
+                .replace(/\/+$/, "");
+              const sameAsSub = Boolean(sub && rawName.toLowerCase() === sub.toLowerCase());
+              const name =
+                isActive && sameAsSub && heroTitle && heroTitle.toLowerCase() !== sub.toLowerCase()
+                  ? heroTitle
+                  : rawName;
+              const showSub = Boolean(sub && sub.toLowerCase() !== name.toLowerCase());
               if (isAndroid) {
                 return `
                   <div class="mobile-contact-row is-split${isActive ? " is-active" : ""}">
@@ -465,16 +502,16 @@ export function renderMobileConnectTabMarkup({
                       data-device-id="${esc(dev.deviceId || "")}"
                       ${isActive ? "disabled" : ""}
                     >
-                      ${renderDeviceAvatarMarkup(dev, { icons, active: isActive })}
+                      ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
                       <span class="mobile-contact-body">
                         <span class="mobile-contact-title">${esc(name)}</span>
-                        <span class="mobile-contact-meta">${esc(sub)}</span>
+                        ${showSub ? `<span class="mobile-contact-meta">${esc(sub)}</span>` : ""}
                       </span>
                     </button>
                     <span class="mobile-contact-actions">
                       ${
                         isActive
-                          ? `<span class="connect-active-tag">${esc(c.connectActiveBadge || "Active")}</span>`
+                          ? `<span class="connect-active-tag"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectActiveBadge || "Active")}</span></span>`
                           : `<button type="button" class="btn btn-compact btn-gold" data-action="connect-switch-saved-device" data-device-id="${esc(dev.deviceId || "")}">${esc(c.connectSwitchBtn || "Switch")}</button>
                              <button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(dev.deviceId || "")}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>`
                       }
@@ -490,10 +527,10 @@ export function renderMobileConnectTabMarkup({
                   data-action="select-peer-device"
                   data-device-id="${esc(dev.deviceId || "")}"
                 >
-                  ${renderDeviceAvatarMarkup(dev, { icons, active: isActive })}
+                  ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
                   <span class="mobile-contact-body">
                     <span class="mobile-contact-title">${esc(name)}</span>
-                    <span class="mobile-contact-meta">${esc(sub)}</span>
+                    ${showSub ? `<span class="mobile-contact-meta">${esc(sub)}</span>` : ""}
                   </span>
                   <span class="status-pill ${online ? "status-ready" : "status-waiting"}"><span class="status-dot"></span></span>
                 </button>
@@ -542,7 +579,7 @@ export function renderMobileConnectTabMarkup({
         isAndroid
           ? `<section class="mobile-tab-section">
               <div class="mobile-tab-sec-head">
-                <span class="room-section-tag">[ 03 // ${esc(c.connectNearbyTag || "Nearby Computers")} ]</span>
+                <span class="connect-sec-kicker">${esc(c.connectNearbyTag || "Nearby Computers")}</span>
                 <span class="connect-lan-badge"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectLanScanning || "Scanning")}</span></span>
               </div>
               <div class="mobile-tab-cards" id="connect-lan-list">
@@ -552,11 +589,10 @@ export function renderMobileConnectTabMarkup({
 
             <section class="mobile-tab-section">
               <div class="mobile-tab-sec-head">
-                <span class="room-section-tag">[ 04 // ${esc(c.connectNodeTag || "This Device")} ]</span>
+                <span class="connect-sec-kicker">${esc(c.connectNodeTag || "This Device")}</span>
               </div>
               <div class="connect-node-card">
-                <div class="connect-node-title">${icons.smartphone || ""}<span>${esc(c.connectNodeAndroidTitle || "Android Node")}</span></div>
-                <div class="connect-node-grid">
+                <div class="connect-node-list">
                   ${nodeItems
                     .map(
                       (cap) => `
@@ -716,7 +752,7 @@ export function renderMobileContactsTabMarkup({
         <div class="mobile-tab-cards">
           ${devList
             .map((dev) => {
-              const name = dev.alias || dev.name || dev.hostname || dev.deviceId || "Device";
+              const name = formatCleanDeviceName(dev.alias || dev.name || dev.hostname || dev.deviceId || "Device", "Device");
               const online = Boolean(dev.isSelf || dev.online || dev.status === "online");
               const active = !activeDeviceId ? Boolean(dev.isSelf) : dev.deviceId === activeDeviceId;
               return `

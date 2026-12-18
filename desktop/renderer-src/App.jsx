@@ -4588,18 +4588,6 @@ export default function App() {
   const pendingQuestionsBadge = Number(state?.pendingQuestionCount || 0);
   const primaryRailItems = [
     {
-      id: "connect",
-      label: dCopy.nav.connectRail || dCopy.nav.connect,
-      icon: Power,
-      active: view === "connect" || (isAccessConfigView && accessEntryOriginRef.current === "connect"),
-      dotTone:
-        state.phase === "error"
-          ? "err"
-          : state.phase !== "connected" || isSyncingState
-          ? "warn"
-          : "",
-    },
-    {
       id: "messages",
       label: UI_COPY.workbench?.rooms?.tabMessages || "Chats",
       icon: MessageSquare,
@@ -4611,6 +4599,18 @@ export default function App() {
       label: UI_COPY.workbench?.rooms?.tabContacts || "Contacts",
       icon: Users,
       active: view === "contacts",
+    },
+    {
+      id: "connect",
+      label: dCopy.nav.connectRail || dCopy.nav.connect,
+      icon: Power,
+      active: view === "connect" || (isAccessConfigView && accessEntryOriginRef.current === "connect"),
+      dotTone:
+        state.phase === "error"
+          ? "err"
+          : state.phase !== "connected" || isSyncingState
+          ? "warn"
+          : "",
     },
   ];
   // workbenchIframeSrc is computed above alongside workbenchState effects to keep lifecycle dependencies clean.

@@ -46,6 +46,9 @@ import {
 } from "/assets/mobile-connect-helpers.js";
 import {
   getUserMessageCollapseKey,
+  mergeUserMessageSkills,
+  parseUserMessageSkillReferences,
+  renderUserMessageSkillsMarkup,
   shouldCollapseUserMessage,
 } from "/assets/user-message-collapse.js";
 import {
@@ -143,6 +146,7 @@ import {
   renderRoomRightPaneMarkup,
 } from "/assets/room-side-module.js";
 import {
+  formatCleanDeviceName,
   renderAskUserQuestionCardMarkup,
   renderDesktopLeftRailMarkup,
   renderMobileAutomationTabMarkup,
@@ -14641,7 +14645,8 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
     ? s.projectName
     : shortPath(s.cwd);
   const rawPreview = state.searchQuery.trim() && s.matchSnippet ? s.matchSnippet : s.preview;
-  const previewText = localizeRuntimeStatusText(rawPreview, {
+  const cleanRawPreview = parseUserMessageSkillReferences(rawPreview).cleanText || rawPreview;
+  const previewText = localizeRuntimeStatusText(cleanRawPreview, {
     copy: UI_COPY,
     engine: s.engine,
     engineLabel: engineLabel(s.engine),
@@ -15224,22 +15229,37 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       `
       : "";
     const rawText = displayText;
+    const parsedSkills = parseUserMessageSkillReferences(rawText);
+    const mergedSkills = mergeUserMessageSkills(parsedSkills.skills, item.skills);
+    const userBodyText = parsedSkills.cleanText;
     const attachments = Array.isArray(item.attachments) ? item.attachments : [];
     const quotes = Array.isArray(item.quotes) ? item.quotes : [];
     const attachmentsHtml = renderUserTurnAttachmentsMarkup(attachments, state.activeDetail?.cwd || "");
     const quotesHtml = renderUserTurnQuotesMarkup(quotes);
-    const collapsible = shouldCollapseUserMessage(rawText);
+    const skillsBlockHtml = renderUserMessageSkillsMarkup(mergedSkills, {
+      esc,
+      icon: ICONS.sparkles || ICONS.layers || "",
+      chevronIcon: ICONS.chevronDown || "",
+      label: wbCopy().skillPickerTitle || "Skills",
+    });
+    const collapsible = shouldCollapseUserMessage(userBodyText);
     const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
+    const userSig = hashTextFnv1a(
+      `${rawText}\0${mergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}`
+    );
     const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
     const isCollapsed = collapsible && !isExpanded;
     const toggleLabel = isExpanded
       ? UI_COPY.session.collapseUserMessage || "Show less"
       : UI_COPY.session.expandUserMessage || "Show more";
-    const bubbleHtml = !rawText && (attachments.length > 0 || quotes.length > 0)
+    const hasBubbleContent = Boolean(userBodyText || skillsBlockHtml);
+    const bubbleHtml = !hasBubbleContent && (attachments.length > 0 || quotes.length > 0)
       ? ""
       : collapsible
-      ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}" data-user-msg-key="${esc(userMsgKey)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${esc(rawText)}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div></div>`
-      : `<div class="turn-user-bubble">${esc(rawText)}</div>`;
+      ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}${skillsBlockHtml ? " has-skills" : ""}" data-user-msg-key="${esc(userMsgKey)}" data-user-sig="${esc(userSig)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${esc(userBodyText)}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div>${skillsBlockHtml}</div>`
+      : skillsBlockHtml
+      ? `<div class="turn-user-bubble has-skills${userBodyText ? "" : " is-skills-only"}" data-user-sig="${esc(userSig)}">${userBodyText ? `<div class="turn-user-body">${esc(userBodyText)}</div>` : ""}${skillsBlockHtml}</div>`
+      : `<div class="turn-user-bubble" data-user-sig="${esc(userSig)}">${esc(userBodyText)}</div>`;
     return `
       <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
@@ -15253,7 +15273,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
           ${rel ? `<span>${esc(rel)}</span>` : ""}
           ${
             rawText
-              ? `<button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(rawText)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">${ICONS.copy}</button>`
+              ? `<button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(userBodyText || rawText)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">${ICONS.copy}</button>`
               : ""
           }
         </div>
@@ -20427,7 +20447,13 @@ function patchTimelineIncremental(
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
         (existingEl.dataset.optStatus || "") !== desiredOptStatus ||
         handoffTagChanged;
-      const nextText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
+      const nextRawText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
+      const nextParsedSkills = parseUserMessageSkillReferences(nextRawText);
+      const nextMergedSkills = mergeUserMessageSkills(nextParsedSkills.skills, item.skills);
+      const nextText = nextParsedSkills.cleanText;
+      const nextSig = hashTextFnv1a(
+        `${nextRawText}\0${nextMergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}`
+      );
       const nextCollapsible = shouldCollapseUserMessage(nextText);
       const nextKey = getUserMessageCollapseKey(detail.id, item, idx);
       if (optStateChanged) {
@@ -20442,15 +20468,14 @@ function patchTimelineIncremental(
         }
       } else if (!hasActiveSelectionInside(existingEl)) {
         const bubble = existingEl.querySelector(".turn-user-bubble");
-        const bodyEl = bubble?.querySelector(".turn-user-body");
-        const curText = bodyEl ? bodyEl.textContent : bubble?.textContent;
+        const curSig = bubble?.dataset?.userSig || "";
         const curCollapsible = Boolean(bubble?.classList.contains("is-collapsible"));
         const curKey = bubble?.dataset?.userMsgKey || "";
         const nextExpanded = nextCollapsible && state.expandedUserMessages.has(nextKey);
         const curExpanded = Boolean(bubble?.classList.contains("is-expanded"));
         if (
           !bubble ||
-          curText !== nextText ||
+          curSig !== nextSig ||
           curCollapsible !== nextCollapsible ||
           (nextCollapsible && curKey !== nextKey)
         ) {
@@ -21728,7 +21753,10 @@ function renderDeviceSwitcherMarkup() {
       ? rawDevices
       : [{ deviceId: state.deviceId || "local", alias: state.serverName || "LocalMCP", isSelf: true, online: true }];
   const activeDev = getActiveDeviceRecord() || devices[0];
-  const activeName = activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "";
+  const activeName = formatCleanDeviceName(
+    activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "",
+    ""
+  );
   const activeOnline = Boolean(activeDev?.isSelf || activeDev?.online || activeDev?.status === "online");
   const activeLinkLabel = getPeerLinkLabel(activeDev, pCopy);
 
@@ -21760,7 +21788,10 @@ function renderDeviceSwitcherMarkup() {
                 ${devices
                   .map((dev) => {
                     const isActive = activeDev?.deviceId === dev.deviceId;
-                    const devName = dev.alias || dev.name || dev.hostname || dev.deviceId;
+                    const devName = formatCleanDeviceName(
+                      dev.alias || dev.name || dev.hostname || dev.deviceId || "",
+                      dev.deviceId || ""
+                    );
                     const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
                     const linkLbl = getPeerLinkLabel(dev, pCopy);
                     const rttMs = !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs) ? dev.rttMs : null;
