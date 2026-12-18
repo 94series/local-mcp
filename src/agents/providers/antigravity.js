@@ -47,7 +47,9 @@ import {
 } from "./bin-resolve.js";
 import { createWindowProbeState, spawnAsyncCli } from "./cli-runner.js";
 import {
+  BACKGROUND_TASK_STALE_TIMEOUT_MS,
   DEFAULT_STALE_REPLY_WAIT_WINDOW_MS,
+  SUBAGENT_WAKEUP_GRACE_MS,
   buildAgentApiEnv,
   buildAgyArgs,
   captureTranscriptBaseline,
@@ -529,8 +531,11 @@ export function createAntigravityAdapter({
       const nowMs = getNow();
       const wsMap = readAntigravityWorkspaceMap(path.dirname(brainDir));
       return dirs.map((d) => {
-        const { entries, mtimeMs } = readTranscriptTail(d.id, 8, brainDir);
-        const inferred = inferAntigravityState(entries, mtimeMs || d.mtimeMs, nowMs);
+        const tail = readTranscriptTail(d.id, 8, brainDir);
+        const { entries, mtimeMs } = tail;
+        const inferred = inferAntigravityState(entries, mtimeMs || d.mtimeMs, nowMs, {
+          activeBackgroundTasks: tail.activeBackgroundTasks,
+        });
         const busyState = inferred.status === "working" ? "busy" : inferred.status === "input_required" ? "waiting" : "idle";
         const wsInfo = wsMap.get(d.id);
         return {
@@ -816,7 +821,77 @@ export function createAntigravityAdapter({
       if (!task.sessionId) {
         return { status: task.status, statusMessage: task.statusMessage };
       }
+      const findRunningPendingSubagent = async (pendingIds, parentMtimeMs, activeHub, nowMs) => {
+        const cleanIds = Array.from(new Set((pendingIds || []).map((id) => String(id || "").trim()).filter(isUuid))).slice(0, 6);
+        if (cleanIds.length === 0) return null;
+        const brainDir = resolveBrainDir();
+        for (const subId of cleanIds) {
+          let rpcChecked = false;
+          if (activeHub) {
+            try {
+              const subTraj = await callConnectRpc(activeHub, "GetCascadeTrajectory", { cascadeId: subId }, 2_500);
+              const subLive = extractAntigravityLiveInteraction(subTraj, subId);
+              rpcChecked = true;
+              if (subLive.running || subLive.waiting) {
+                return { subId, state: subLive.waiting ? "waiting" : "running" };
+              }
+              if (subLive.idle) {
+                const subTail = readTranscriptTail(subId, 8, brainDir);
+                if (
+                  subTail.mtimeMs > 0 &&
+                  nowMs - subTail.mtimeMs < SUBAGENT_WAKEUP_GRACE_MS &&
+                  subTail.mtimeMs >= Number(parentMtimeMs || 0)
+                ) {
+                  return { subId, state: "waking_parent" };
+                }
+                continue;
+              }
+            } catch {
+              // Fall through to transcript probe below.
+            }
+          }
+          if (!rpcChecked) {
+            const subTail = readTranscriptTail(subId, 16, brainDir);
+            if (subTail.entries.length === 0) {
+              const subDir = path.join(brainDir, subId);
+              if (existsSync(subDir)) {
+                try {
+                  const st = statSync(subDir);
+                  if (nowMs - st.mtimeMs < 30_000) {
+                    return { subId, state: "starting" };
+                  }
+                } catch {
+                  // Ignore stat race.
+                }
+              }
+              continue;
+            }
+            const subInferred = inferAntigravityState(subTail.entries, subTail.mtimeMs, nowMs, {
+              activeBackgroundTasks: subTail.activeBackgroundTasks,
+            });
+            if (
+              subInferred.status === "input_required" ||
+              (subInferred.status === "working" &&
+                (subInferred.hasActiveBackgroundTasks || nowMs - subTail.mtimeMs < 180_000))
+            ) {
+              return { subId, state: subInferred.status };
+            }
+            if (
+              subInferred.status === "completed" &&
+              subTail.mtimeMs > 0 &&
+              nowMs - subTail.mtimeMs < SUBAGENT_WAKEUP_GRACE_MS &&
+              subTail.mtimeMs >= Number(parentMtimeMs || 0)
+            ) {
+              return { subId, state: "waking_parent" };
+            }
+          }
+        }
+        return null;
+      };
+
       const activeHubForInspect = findActiveHub();
+      let rpcConfirmedNoBackgroundTasks = false;
+      let rpcPendingSubagentIds = [];
       if (activeHubForInspect && isUuid(task.sessionId)) {
         try {
           const trajRes = await callConnectRpc(
@@ -843,11 +918,20 @@ export function createAntigravityAdapter({
           }
           if (live.running) {
             const tailRunning = readTranscriptTail(task.sessionId, 8, resolveBrainDir());
-            const inferredRunning = inferAntigravityState(tailRunning.entries, tailRunning.mtimeMs, getNow());
+            const inferredRunning = inferAntigravityState(tailRunning.entries, tailRunning.mtimeMs, getNow(), {
+              activeBackgroundTasks: tailRunning.activeBackgroundTasks,
+            });
+            const bgTitle = live.activeBackgroundTasks?.[0]?.title || "";
             return {
               status: "working",
-              statusMessage: inferredRunning.summary.slice(0, 200) || "Antigravity conversation is running",
+              statusMessage:
+                inferredRunning.summary.slice(0, 200) ||
+                (bgTitle ? `Waiting for background task: ${bgTitle}`.slice(0, 200) : "Antigravity conversation is running"),
             };
+          }
+          if (live.idle) {
+            rpcConfirmedNoBackgroundTasks = !Array.isArray(live.activeBackgroundTasks) || live.activeBackgroundTasks.length === 0;
+            rpcPendingSubagentIds = Array.isArray(live.pendingSubagentIds) ? live.pendingSubagentIds : [];
           }
         } catch {
           // Fall through to metadata + transcript inspection.
@@ -864,7 +948,9 @@ export function createAntigravityAdapter({
       }
       const nowMs = getNow();
       const tail = readTranscriptTail(task.sessionId, 16, resolveBrainDir());
-      const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs);
+      const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs, {
+        activeBackgroundTasks: rpcConfirmedNoBackgroundTasks ? [] : tail.activeBackgroundTasks,
+      });
       const runningHint = /"running"\s*:\s*true|STATUS_RUNNING|in_progress/i.test(metadataText);
       const waitingMetaHint = /"status"\s*:\s*"(?:waiting|waiting_approval|input_required)"|WAITING_FOR_USER|STATUS_WAITING|"pending_?approval"\s*:\s*true/i.test(metadataText);
       const hadExistingTranscript = Boolean(
@@ -908,6 +994,21 @@ export function createAntigravityAdapter({
       }
 
       if (status === "completed") {
+        const candidateSubagents = [
+          ...rpcPendingSubagentIds,
+          ...(Array.isArray(tail.pendingSubagents) ? tail.pendingSubagents.map((s) => s.conversationId) : []),
+        ];
+        if (candidateSubagents.length > 0) {
+          const activeSub = await findRunningPendingSubagent(candidateSubagents, tail.mtimeMs, activeHubForInspect, nowMs);
+          if (activeSub) {
+            return {
+              status: "working",
+              statusMessage:
+                inferred.summary.slice(0, 200) ||
+                `Waiting for subagent ${activeSub.subId.slice(0, 8)}`,
+            };
+          }
+        }
         return {
           status: "completed",
           statusMessage: "Antigravity turn completed",
@@ -1235,6 +1336,7 @@ export function createAntigravityAdapter({
       let metaRunning = false;
       let metaWaiting = false;
       let metaKnownIdle = false;
+      let rpcConfirmedNoBg = false;
       const hasBrainDir = existsSync(path.join(resolveBrainDir(), cleanSid));
       const activeHub = findActiveHub();
       if (hasBrainDir && activeHub) {
@@ -1255,6 +1357,7 @@ export function createAntigravityAdapter({
             metaRunning = true;
           } else if (live.runStatus && /IDLE|DONE|COMPLETED|CANCEL/i.test(live.runStatus)) {
             metaKnownIdle = true;
+            rpcConfirmedNoBg = !Array.isArray(live.activeBackgroundTasks) || live.activeBackgroundTasks.length === 0;
           }
         } catch {
           // Fall back to agentapi metadata probe below.
@@ -1281,9 +1384,20 @@ export function createAntigravityAdapter({
       const nowMs = getNow();
       const tail = readTranscriptTail(cleanSid, 16, resolveBrainDir());
       if (tail.entries.length > 0) {
-        const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs);
+        const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs, {
+          activeBackgroundTasks: rpcConfirmedNoBg ? [] : tail.activeBackgroundTasks,
+        });
         if (inferred.status === "input_required" && nowMs - tail.mtimeMs < 86_400_000) {
           return { status: "waiting", busy: true, waiting: true, reason: "antigravity transcript input_required" };
+        }
+        if (
+          inferred.status === "working" &&
+          inferred.hasActiveBackgroundTasks &&
+          !rpcConfirmedNoBg &&
+          tail.mtimeMs > 0 &&
+          nowMs - tail.mtimeMs < BACKGROUND_TASK_STALE_TIMEOUT_MS
+        ) {
+          return { status: "busy", busy: true, waiting: false, reason: "antigravity background task running" };
         }
         if (inferred.status === "working" && !metaKnownIdle && tail.mtimeMs > 0 && nowMs - tail.mtimeMs < 120_000) {
           return { status: "busy", busy: true, waiting: false, reason: "antigravity transcript active" };

@@ -55,6 +55,7 @@ import { createPiAdapter } from "../../src/agents/providers/pi.js";
 import { getEngineModelCatalogSync } from "../../src/agents/model-catalog.js";
 import { inspectPiAuth } from "../../src/agents/availability.js";
 import { scanPiSessions } from "../../src/ui/sessions/pi.js";
+import { parseAntigravityEntries } from "../../src/ui/sessions/antigravity.js";
 import { parseCodeBuddyLine } from "../../src/agents/providers/workbuddy.js";
 import {
   buildZCodeOverlayConfig,
@@ -567,6 +568,272 @@ test("antigravity-transcript pure logic covers plan model, env isolation, tail r
   assert.deepEqual(args.slice(0, 4), ["--output-format", "stream-json", "--mode", "plan"]);
   assert.equal(args.includes("--dangerously-skip-permissions"), false);
   assert.ok(args.includes("--add-dir"));
+});
+
+test("antigravity background tasks keep turn working until completion while excluding daemons", async (t) => {
+  const home = await makeTempDir(t);
+  const brainDir = path.join(home, ".gemini", "antigravity", "brain");
+  const convId = "81327c65-2690-4403-9251-a2b9288f7c93";
+  const logsDir = path.join(brainDir, convId, ".system_generated", "logs");
+  await mkdir(logsDir, { recursive: true });
+  const transcriptPath = path.join(logsDir, "transcript.jsonl");
+  const now = Date.now();
+
+  const writeLines = async (objs) => {
+    await writeFile(transcriptPath, objs.map((o) => JSON.stringify(o)).join("\n") + "\n", "utf8");
+  };
+
+  // 1. Backgrounded non-daemon command + interim PLANNER_RESPONSE -> must stay working
+  const stage1 = [
+    { step_index: 1, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Check proxy rules" },
+    {
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        { name: "update_focus", args: { focus: '"Checking"' } },
+        { name: "run_command", args: { CommandLine: '"ssh host check"', WaitMsBeforeAsync: "10000" } },
+      ],
+    },
+    { step_index: 3, source: "MODEL", type: "GENERIC", status: "DONE", content: "OK" },
+    {
+      step_index: 4,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "RUNNING",
+      content: `Created At: 2026-12-18T09:12:34+08:00\nTool is running as a background task with task id: ${convId}/task-4\nTask Description: ssh host check`,
+    },
+    {
+      step_index: 5,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Checking remote config, will summarize shortly.",
+    },
+  ];
+  await writeLines(stage1);
+  const tail1 = readTranscriptTail(convId, 16, brainDir);
+  assert.equal(tail1.activeBackgroundTasks.length, 1);
+  assert.equal(tail1.activeBackgroundTasks[0].taskId, `${convId}/task-4`);
+  const inf1 = inferAntigravityState(tail1.entries, now - 3000, now, {
+    activeBackgroundTasks: tail1.activeBackgroundTasks,
+  });
+  assert.equal(inf1.status, "working");
+  assert.equal(inf1.hasActiveBackgroundTasks, true);
+  assert.match(inf1.summary, /Checking remote config/);
+
+  // UI session parser must also keep running while waiting on background task
+  const ui1 = parseAntigravityEntries(
+    { headLines: stage1.map((o) => JSON.stringify(o)), tailLines: stage1.map((o) => JSON.stringify(o)) },
+    { id: convId, logFile: transcriptPath, mtimeMs: now - 3000 }
+  );
+  assert.equal(ui1.status, "running");
+  assert.equal(ui1._hasActiveBgTask, true);
+
+  // 2. NotificationTimeoutSeconds heartbeat ("still running") must NOT clear active task
+  const stage2 = [
+    ...stage1,
+    {
+      step_index: 6,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-18T01:13:00Z sender=${convId}/task-4 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 60s: ssh host check\n</SYSTEM_MESSAGE>`,
+    },
+    {
+      step_index: 7,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Still running, waiting a bit longer.",
+    },
+  ];
+  await writeLines(stage2);
+  const tail2 = readTranscriptTail(convId, 16, brainDir);
+  assert.equal(tail2.activeBackgroundTasks.length, 1);
+  const inf2 = inferAntigravityState(tail2.entries, now - 2000, now, {
+    activeBackgroundTasks: tail2.activeBackgroundTasks,
+  });
+  assert.equal(inf2.status, "working");
+
+  // 3. Extra 18 lines of other work after launching background task (beyond maxLines=16) must still track task-4
+  const filler = [];
+  for (let i = 0; i < 10; i += 1) {
+    filler.push({
+      step_index: 8 + i * 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [{ name: "read_file", args: { Path: `"/tmp/f${i}.txt"` } }],
+    });
+    filler.push({
+      step_index: 9 + i * 2,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      content: "file content",
+    });
+  }
+  const stage3 = [
+    ...stage2,
+    ...filler,
+    {
+      step_index: 40,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Waiting for background task to finish.",
+    },
+  ];
+  await writeLines(stage3);
+  const tail3 = readTranscriptTail(convId, 16, brainDir);
+  assert.equal(tail3.activeBackgroundTasks.length, 1);
+  assert.equal(tail3.activeBackgroundTasks[0].taskId, `${convId}/task-4`);
+  const inf3 = inferAntigravityState(tail3.entries, now - 1000, now, {
+    activeBackgroundTasks: tail3.activeBackgroundTasks,
+  });
+  assert.equal(inf3.status, "working");
+
+  // 4. Completion SYSTEM_MESSAGE + final PLANNER_RESPONSE -> now completed with final summary
+  const stage4 = [
+    ...stage3,
+    {
+      step_index: 41,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-18T01:14:00Z sender=${convId}/task-4 priority=MESSAGE_PRIORITY_HIGH content=Task id "${convId}/task-4" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+    },
+    {
+      step_index: 42,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Root cause fixed in subscription rules.",
+    },
+  ];
+  await writeLines(stage4);
+  const tail4 = readTranscriptTail(convId, 16, brainDir);
+  assert.equal(tail4.activeBackgroundTasks.length, 0);
+  const inf4 = inferAntigravityState(tail4.entries, now - 500, now, {
+    activeBackgroundTasks: tail4.activeBackgroundTasks,
+  });
+  assert.equal(inf4.status, "completed");
+  assert.equal(inf4.summary, "Root cause fixed in subscription rules.");
+
+  const ui4 = parseAntigravityEntries(
+    { headLines: stage4.slice(0, 8).map((o) => JSON.stringify(o)), tailLines: stage4.map((o) => JSON.stringify(o)) },
+    { id: convId, logFile: transcriptPath, mtimeMs: now - 500 }
+  );
+  assert.equal(ui4.status, "ready");
+  assert.equal(Boolean(ui4._hasActiveBgTask), false);
+
+  // 5. Daemon run_command (IsDaemon=true) must NOT block completion, while sibling non-daemon task DOES
+  const stageDaemon = [
+    { step_index: 1, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Start dev server" },
+    {
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        { name: "run_command", args: { CommandLine: '"node server.mjs"', IsDaemon: "true", WaitMsBeforeAsync: "500" } },
+      ],
+    },
+    {
+      step_index: 3,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "RUNNING",
+      content: `Tool is running as a background task with task id: ${convId}/task-3\nTask Description: node server.mjs`,
+    },
+    {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Dev server started on port 5188.",
+    },
+  ];
+  await writeLines(stageDaemon);
+  const tailDaemon = readTranscriptTail(convId, 16, brainDir);
+  assert.equal(tailDaemon.activeBackgroundTasks.length, 0);
+  const infDaemon = inferAntigravityState(tailDaemon.entries, now - 500, now, {
+    activeBackgroundTasks: tailDaemon.activeBackgroundTasks,
+  });
+  assert.equal(infDaemon.status, "completed");
+  assert.equal(infDaemon.summary, "Dev server started on port 5188.");
+
+  // 6. One-shot schedule timer keeps working, manage_task kill clears it
+  const stageTimer = [
+    { step_index: 1, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Wait for CI" },
+    {
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [{ name: "schedule", args: { DurationSeconds: "120", Prompt: '"Check CI"' } }],
+    },
+    {
+      step_index: 3,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "RUNNING",
+      content: `Tool is running as a background task with task id: ${convId}/task-30\nTask Description: Timer: 2m`,
+    },
+    {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Scheduled 2m check.",
+    },
+  ];
+  await writeLines(stageTimer);
+  const tailTimer = readTranscriptTail(convId, 16, brainDir);
+  assert.equal(tailTimer.activeBackgroundTasks.length, 1);
+  assert.equal(
+    inferAntigravityState(tailTimer.entries, now - 500, now, {
+      activeBackgroundTasks: tailTimer.activeBackgroundTasks,
+    }).status,
+    "working"
+  );
+
+  // Kill task-30 via manage_task -> completes cleanly
+  const stageKilled = [
+    ...stageTimer,
+    {
+      step_index: 5,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [{ name: "manage_task", args: { Action: '"kill"', TaskId: `"${convId}/task-30"` } }],
+    },
+    {
+      step_index: 6,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      content: `Task "${convId}/task-30" cancelled.`,
+    },
+    {
+      step_index: 7,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Cancelled timer and finished.",
+    },
+  ];
+  await writeLines(stageKilled);
+  const tailKilled = readTranscriptTail(convId, 16, brainDir);
+  assert.equal(tailKilled.activeBackgroundTasks.length, 0);
+  assert.equal(
+    inferAntigravityState(tailKilled.entries, now - 500, now, {
+      activeBackgroundTasks: tailKilled.activeBackgroundTasks,
+    }).status,
+    "completed"
+  );
 });
 
 test("DSH helpers and per-adapter stream line parsers behave accurately", async (t) => {

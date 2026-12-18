@@ -1154,3 +1154,309 @@ test("respondToInteraction gracefully recovers on HTTP 500 input not registered 
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("extractAntigravityLiveInteraction keeps running on active non-daemon background task when cascade is IDLE", () => {
+  const sid = "81327c65-2690-4403-9251-a2b9288f7c93";
+
+  // 1. Non-daemon background command running in current turn while top-level status is IDLE -> running: true
+  const bgRunningTraj = {
+    status: "CASCADE_RUN_STATUS_IDLE",
+    trajectory: {
+      trajectoryId: "traj-bg-1",
+      steps: [
+        { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE" },
+        {
+          type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+          status: "CORTEX_STEP_STATUS_RUNNING",
+          taskDetails: {
+            id: `${sid}/task-67`,
+            title: "Inspect remote subscription config",
+          },
+          metadata: {
+            toolCall: {
+              name: "run_command",
+              argumentsJson: JSON.stringify({ CommandLine: "ssh host check", WaitMsBeforeAsync: 10000 }),
+            },
+          },
+        },
+        { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" },
+      ],
+    },
+  };
+  const liveBg = extractAntigravityLiveInteraction(bgRunningTraj, sid);
+  assert.equal(liveBg.running, true);
+  assert.equal(liveBg.idle, false);
+  assert.equal(liveBg.waiting, false);
+  assert.equal(liveBg.activeBackgroundTasks.length, 1);
+  assert.equal(liveBg.activeBackgroundTasks[0].taskId, `${sid}/task-67`);
+
+  // 2. Daemon background task (isDaemon: true) must NOT keep cascade running
+  const daemonTraj = {
+    status: "CASCADE_RUN_STATUS_IDLE",
+    trajectory: {
+      trajectoryId: "traj-daemon-1",
+      steps: [
+        { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE" },
+        {
+          type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+          status: "CORTEX_STEP_STATUS_RUNNING",
+          taskDetails: {
+            id: `${sid}/task-90`,
+            title: "Start local preview daemon",
+            isDaemon: true,
+          },
+          metadata: {
+            toolCall: {
+              name: "run_command",
+              argumentsJson: JSON.stringify({ CommandLine: "node server.mjs", IsDaemon: true }),
+            },
+          },
+        },
+        { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" },
+      ],
+    },
+  };
+  const liveDaemon = extractAntigravityLiveInteraction(daemonTraj, sid);
+  assert.equal(liveDaemon.running, false);
+  assert.equal(liveDaemon.idle, true);
+  assert.equal(liveDaemon.activeBackgroundTasks.length, 0);
+
+  // 3. Stale running step from an earlier turn (before latest USER_INPUT) must NOT block current turn
+  const oldTurnTraj = {
+    status: "CASCADE_RUN_STATUS_IDLE",
+    trajectory: {
+      trajectoryId: "traj-old-1",
+      steps: [
+        { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE" },
+        {
+          type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+          status: "CORTEX_STEP_STATUS_RUNNING",
+          taskDetails: { id: `${sid}/task-10`, title: "Old background job" },
+        },
+        { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE" },
+        { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" },
+      ],
+    },
+  };
+  const liveOld = extractAntigravityLiveInteraction(oldTurnTraj, sid);
+  assert.equal(liveOld.running, false);
+  assert.equal(liveOld.idle, true);
+});
+
+test("antigravity adapter inspect waits for background command and active subagent before completing", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ag-inspect-bg-"));
+  const daemonDir = path.join(tmpHome, ".gemini", "antigravity", "daemon");
+  const brainDir = path.join(tmpHome, ".gemini", "antigravity", "brain");
+  const parentSid = "81327c65-2690-4403-9251-a2b9288f7c93";
+  const subSid = "4ce96fbd-3f54-449e-ae8f-0fea9df9e082";
+  const parentLogsDir = path.join(brainDir, parentSid, ".system_generated", "logs");
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.mkdirSync(parentLogsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(daemonDir, "hub_test.json"),
+    JSON.stringify({ httpPort: 54325, csrfToken: "test-csrf", pid: process.pid })
+  );
+
+  const parentTranscript = path.join(parentLogsDir, "transcript.jsonl");
+  const writeParent = (entries) => {
+    fs.writeFileSync(parentTranscript, entries.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
+  };
+
+  let phase = "bg_running";
+
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(String(init?.body || "{}"));
+    if (url.endsWith("/GetCascadeTrajectory") && body.cascadeId === parentSid) {
+      if (phase === "bg_running") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              status: "CASCADE_RUN_STATUS_IDLE",
+              trajectory: {
+                trajectoryId: "traj-parent",
+                steps: [
+                  { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE" },
+                  {
+                    type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+                    status: "CORTEX_STEP_STATUS_RUNNING",
+                    taskDetails: { id: `${parentSid}/task-67`, title: "SSH check" },
+                  },
+                  { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" },
+                ],
+              },
+            }),
+        };
+      }
+      if (phase === "subagent_running") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              status: "CASCADE_RUN_STATUS_IDLE",
+              trajectory: {
+                trajectoryId: "traj-parent",
+                steps: [
+                  { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE" },
+                  {
+                    type: "CORTEX_STEP_TYPE_INVOKE_SUBAGENT",
+                    status: "CORTEX_STEP_STATUS_DONE",
+                    invokeSubagent: { results: [{ conversationId: subSid }] },
+                  },
+                  { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" },
+                ],
+              },
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            status: "CASCADE_RUN_STATUS_IDLE",
+            trajectory: {
+              trajectoryId: "traj-parent",
+              steps: [
+                { type: "CORTEX_STEP_TYPE_USER_INPUT", status: "CORTEX_STEP_STATUS_DONE" },
+                {
+                  type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+                  status: "CORTEX_STEP_STATUS_DONE",
+                  taskDetails: { id: `${parentSid}/task-67`, title: "SSH check" },
+                },
+                {
+                  type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+                  status: "CORTEX_STEP_STATUS_DONE",
+                  systemMessage: { sender: subSid, content: "Subagent done" },
+                },
+                { type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" },
+              ],
+            },
+          }),
+      };
+    }
+    if (url.endsWith("/GetCascadeTrajectory") && body.cascadeId === subSid) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            status: phase === "subagent_running" ? "CASCADE_RUN_STATUS_RUNNING" : "CASCADE_RUN_STATUS_IDLE",
+            trajectory: {
+              trajectoryId: "traj-sub",
+              steps: [
+                {
+                  type: "CORTEX_STEP_TYPE_GENERIC",
+                  status: phase === "subagent_running" ? "CORTEX_STEP_STATUS_RUNNING" : "CORTEX_STEP_STATUS_DONE",
+                },
+              ],
+            },
+          }),
+      };
+    }
+    return { ok: true, status: 200, text: async () => "{}" };
+  };
+
+  try {
+    const adapter = createAntigravityAdapter({
+      homeDir: tmpHome,
+      fetchImpl,
+      execAgentApi: async () => ({ stdout: '{"running":false}', stderr: "" }),
+    });
+
+    const baseTask = {
+      taskId: "tsk_test_bg_1",
+      engine: "antigravity",
+      sessionId: parentSid,
+      status: "working",
+      dispatchedAtMs: Date.now() - 5_000,
+      baselineLineCount: 0,
+    };
+
+    // Phase 1: background command running -> inspect stays working with interim summary
+    writeParent([
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Fix subscription" },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "RUNNING",
+        content: `Tool is running as a background task with task id: ${parentSid}/task-67`,
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Checking sub.quietphoenix.top, will summarize soon.",
+      },
+    ]);
+    const res1 = await adapter.inspect(baseTask);
+    assert.equal(res1.status, "working");
+    assert.match(res1.statusMessage, /Checking sub\.quietphoenix\.top/);
+
+    // Phase 2: parent spawned subagent and went IDLE while subagent is still RUNNING -> inspect stays working
+    phase = "subagent_running";
+    writeParent([
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Investigate" },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: `Created the following subagent:\n{"conversationId":"${subSid}"}`,
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Dispatched researcher subagent, awaiting report.",
+      },
+    ]);
+    const res2 = await adapter.inspect(baseTask);
+    assert.equal(res2.status, "working");
+    assert.match(res2.statusMessage, /Dispatched researcher subagent/);
+
+    // Phase 3: background task and subagent done -> parent writes final answer -> inspect completes with final answer
+    phase = "done";
+    writeParent([
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Fix subscription" },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "RUNNING",
+        content: `Tool is running as a background task with task id: ${parentSid}/task-67`,
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Checking sub.quietphoenix.top, will summarize soon.",
+      },
+      {
+        step_index: 3,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-18T01:14:00Z sender=${parentSid}/task-67 priority=MESSAGE_PRIORITY_HIGH content=Task id "${parentSid}/task-67" finished with result:\nOK\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 4,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Fixed! Updated Google Play CDN rules to US-AI group.",
+      },
+    ]);
+    const res3 = await adapter.inspect(baseTask);
+    assert.equal(res3.status, "completed");
+    assert.equal(res3.result.summary, "Fixed! Updated Google Play CDN rules to US-AI group.");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

@@ -9,6 +9,196 @@ import { sanitizeSensitiveText } from "../store.js";
 import { UUID_FIND_RE } from "./bin-resolve.js";
 
 export const DEFAULT_STALE_REPLY_WAIT_WINDOW_MS = 120_000;
+export const BACKGROUND_TASK_STALE_TIMEOUT_MS = 30 * 60_000;
+export const SUBAGENT_WAKEUP_GRACE_MS = 8_000;
+const MAX_TURN_LOOKBACK_LINES = 400;
+
+const BG_TASK_LAUNCH_RE = /Tool is running as a background task with task id:\s*([^\s\r\n]+)/i;
+const BG_TASK_DESC_RE = /^Task Description:\s*(.+)$/m;
+const BG_TASK_CANCEL_RE = /\bTask\s+"([^"]+)"\s+(?:cancelled|canceled|killed|stopped)\b/gi;
+const BG_TASK_STATUS_DONE_RE = /\bTask:\s*([^\s\r\n]+)\r?\nStatus:\s*(?:DONE|COMPLETED|ERROR|FAILED|CANCELED|CANCELLED|KILLED)\b/gi;
+const BG_TASK_SYS_FINISHED_RE = /\bTask id\s+"([^"]+)"\s+(?:finished|failed|cancelled|canceled|exited|completed|timed out|killed)\b/gi;
+const BG_TASK_STILL_RUNNING_RE = /^Background command is still running\b/i;
+const BG_TASK_RESTART_NOTICE_RE = /\[Notice\]\s+(?:All your background tasks have been stopped|All running|Background tasks)/i;
+const SUBAGENT_RESTART_NOTICE_RE = /\[Notice\]\s+(?:All your subagents|Interrupted subagents)/i;
+const SUBAGENT_CREATED_RE = /Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
+const SYS_MSG_ENVELOPE_RE = /^\[Message\]\s+timestamp=[^\n]*?\bsender=([^\s\n]+)\s+priority=[^\s\n]+\s+content=([\s\S]*)$/m;
+
+export function isDaemonToolArg(val) {
+  if (val === true || val === 1) return true;
+  const clean = String(val ?? "").replace(/^"+|"+$/g, "").trim().toLowerCase();
+  return clean === "true" || clean === "1";
+}
+
+function parseToolArgsObject(rawArgs) {
+  if (!rawArgs) return {};
+  if (typeof rawArgs === "object" && !Array.isArray(rawArgs)) return rawArgs;
+  try {
+    const parsed = JSON.parse(String(rawArgs));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function unquoteScalarArg(val) {
+  return String(val ?? "").replace(/^"+|"+$/g, "").trim();
+}
+
+function parseConversationIdList(rawVal) {
+  if (Array.isArray(rawVal)) {
+    return rawVal.map((v) => unquoteScalarArg(v)).filter(Boolean);
+  }
+  const str = String(rawVal ?? "").trim();
+  if (!str) return [];
+  try {
+    const parsed = JSON.parse(str);
+    if (Array.isArray(parsed)) {
+      return parsed.map((v) => unquoteScalarArg(v)).filter(Boolean);
+    }
+  } catch {
+    // Fall through to regex UUID extraction.
+  }
+  return Array.from(str.matchAll(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi), (m) => m[0]);
+}
+
+function isTurnBoundaryUserEntry(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  const isUser = entry.source === "USER" || entry.source === "USER_EXPLICIT" || entry.type === "USER_INPUT";
+  if (!isUser) return false;
+  const content = String(entry.content || "").trim();
+  if (BG_TASK_RESTART_NOTICE_RE.test(content) || SUBAGENT_RESTART_NOTICE_RE.test(content)) {
+    return false;
+  }
+  return true;
+}
+
+export function createBackgroundTaskTracker() {
+  return {
+    activeTasks: new Map(),
+    pendingSubagents: new Map(),
+    pendingToolQueue: [],
+  };
+}
+
+export function feedBackgroundTaskTracker(tracker, entry) {
+  if (!tracker || !entry || typeof entry !== "object") return;
+  if (isTurnBoundaryUserEntry(entry)) {
+    tracker.activeTasks.clear();
+    tracker.pendingSubagents.clear();
+    tracker.pendingToolQueue = [];
+    return;
+  }
+  if (entry.type === "TASK_COMPLETE") {
+    tracker.activeTasks.clear();
+    tracker.pendingSubagents.clear();
+    tracker.pendingToolQueue = [];
+    return;
+  }
+  if (entry.type === "PLANNER_RESPONSE") {
+    const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+    tracker.pendingToolQueue = toolCalls.map((tc) => {
+      const args = parseToolArgsObject(tc?.args ?? tc?.arguments);
+      const name = String(tc?.name || tc?.tool_name || "").trim().toLowerCase();
+      const action = unquoteScalarArg(args.Action ?? args.action).toLowerCase();
+      return {
+        name,
+        isDaemon: isDaemonToolArg(args.IsDaemon ?? args.isDaemon),
+        role: unquoteScalarArg(args.Role ?? args.role),
+        typeName: unquoteScalarArg(args.TypeName ?? args.typeName).toLowerCase(),
+        action,
+        conversationIds:
+          name === "manage_subagents"
+            ? parseConversationIdList(args.ConversationIds ?? args.conversationIds)
+            : [],
+      };
+    });
+    return;
+  }
+  if (entry.type === "SYSTEM_MESSAGE" || entry.source === "SYSTEM") {
+    const raw = String(entry.content || "");
+    if (!raw) return;
+    if (BG_TASK_RESTART_NOTICE_RE.test(raw)) {
+      tracker.activeTasks.clear();
+    }
+    if (SUBAGENT_RESTART_NOTICE_RE.test(raw)) {
+      tracker.pendingSubagents.clear();
+    }
+    const innerMatch = raw.match(/<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/i);
+    const body = innerMatch ? innerMatch[1] : raw;
+    const msgMatch = body.match(SYS_MSG_ENVELOPE_RE);
+    const sender = msgMatch ? String(msgMatch[1] || "").trim() : "";
+    const msgContent = msgMatch ? String(msgMatch[2] || "").trim() : body.trim();
+    const isStillRunningHeartbeat = BG_TASK_STILL_RUNNING_RE.test(msgContent);
+    if (sender && !isStillRunningHeartbeat) {
+      tracker.activeTasks.delete(sender);
+      tracker.pendingSubagents.delete(sender);
+    }
+    if (!isStillRunningHeartbeat) {
+      for (const m of msgContent.matchAll(BG_TASK_SYS_FINISHED_RE)) {
+        if (m[1]) tracker.activeTasks.delete(m[1].trim());
+      }
+    }
+    return;
+  }
+  if (entry.type === "GENERIC" || entry.type === "TOOL_RESPONSE" || entry.source === "TOOL") {
+    const matchedTool = tracker.pendingToolQueue.length > 0 ? tracker.pendingToolQueue.shift() : null;
+    const content = String(entry.content ?? entry.output ?? "");
+    const statusStr = String(entry.status || "").trim();
+    const isRunning = /^(?:running|pending|in_progress)$/i.test(statusStr);
+    const launchMatch = content.match(BG_TASK_LAUNCH_RE);
+    if (launchMatch && isRunning) {
+      const taskId = String(launchMatch[1] || "").trim();
+      if (taskId && !matchedTool?.isDaemon) {
+        const descMatch = content.match(BG_TASK_DESC_RE);
+        tracker.activeTasks.set(taskId, {
+          taskId,
+          kind: matchedTool?.name || "background_task",
+          description: descMatch ? sanitizeSensitiveText(descMatch[1]).trim().slice(0, 240) : "",
+          createdAt: String(entry.created_at || entry.timestamp || "").trim(),
+        });
+      }
+    }
+    for (const m of content.matchAll(BG_TASK_CANCEL_RE)) {
+      if (m[1]) tracker.activeTasks.delete(m[1].trim());
+    }
+    for (const m of content.matchAll(BG_TASK_STATUS_DONE_RE)) {
+      if (m[1]) tracker.activeTasks.delete(m[1].trim());
+    }
+    const subMatch = content.match(SUBAGENT_CREATED_RE);
+    if (subMatch && subMatch[1]) {
+      const subId = subMatch[1].trim();
+      tracker.pendingSubagents.set(subId, {
+        conversationId: subId,
+        role: matchedTool?.role || "",
+        typeName: matchedTool?.typeName || "",
+        createdAt: String(entry.created_at || entry.timestamp || "").trim(),
+      });
+    }
+    if (matchedTool?.name === "manage_subagents") {
+      if (matchedTool.action === "kill_all") {
+        tracker.pendingSubagents.clear();
+      } else if (matchedTool.action === "kill") {
+        for (const id of matchedTool.conversationIds) {
+          tracker.pendingSubagents.delete(id);
+        }
+      }
+    }
+  }
+}
+
+export function collectPendingAsyncWork(entries) {
+  const tracker = createBackgroundTaskTracker();
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      feedBackgroundTaskTracker(tracker, entry);
+    }
+  }
+  return {
+    activeBackgroundTasks: Array.from(tracker.activeTasks.values()),
+    pendingSubagents: Array.from(tracker.pendingSubagents.values()),
+  };
+}
 
 export function resolveAntigravityDaemonDir(homeDir = os.homedir()) {
   return path.join(homeDir || os.homedir(), ".gemini", "antigravity", "daemon");
@@ -100,6 +290,8 @@ export function readTranscriptTail(conversationId, maxLines = 12, brainDir = res
       tailFingerprint: "",
       plannerLineIndex: -1,
       plannerFingerprint: "",
+      activeBackgroundTasks: [],
+      pendingSubagents: [],
     };
   }
 
@@ -127,6 +319,37 @@ export function readTranscriptTail(conversationId, maxLines = 12, brainDir = res
         continue;
       }
     }
+    const lookbackFloor = Math.max(0, lineCount - Math.max(maxLines, MAX_TURN_LOOKBACK_LINES));
+    let turnStartIdx = lookbackFloor;
+    for (let i = lineCount - 1; i >= lookbackFloor; i -= 1) {
+      const rawLine = allLines[i];
+      if (!rawLine.includes("USER_INPUT") && !rawLine.includes('"USER_EXPLICIT"') && !rawLine.includes('"USER"')) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(rawLine);
+        if (isTurnBoundaryUserEntry(parsed)) {
+          turnStartIdx = i;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+    const bgTracker = createBackgroundTaskTracker();
+    for (let i = turnStartIdx; i < lineCount; i += 1) {
+      if (i >= startIdx) {
+        break;
+      }
+      try {
+        feedBackgroundTaskTracker(bgTracker, JSON.parse(allLines[i]));
+      } catch {
+        continue;
+      }
+    }
+    for (const entry of entries) {
+      feedBackgroundTaskTracker(bgTracker, entry);
+    }
     const lastEntry = entries.length ? entries[entries.length - 1] : null;
     return {
       entries,
@@ -137,10 +360,12 @@ export function readTranscriptTail(conversationId, maxLines = 12, brainDir = res
       tailFingerprint: fingerprintTranscriptEntry(lastEntry),
       plannerLineIndex,
       plannerFingerprint: fingerprintTranscriptEntry(plannerEntry),
+      activeBackgroundTasks: Array.from(bgTracker.activeTasks.values()),
+      pendingSubagents: Array.from(bgTracker.pendingSubagents.values()),
     };
   } catch (err) {
     if (err?.code !== "ENOENT") {
-      console.error(`[AntigravityTranscript] Failed to read ${transcriptPath}:`, err instanceof Error ? err.message : String(err));
+      console.error(`[AntigravityTranscript] Failed to read ${target}:`, err instanceof Error ? err.message : String(err));
     }
     return {
       entries: [],
@@ -151,6 +376,8 @@ export function readTranscriptTail(conversationId, maxLines = 12, brainDir = res
       tailFingerprint: "",
       plannerLineIndex: -1,
       plannerFingerprint: "",
+      activeBackgroundTasks: [],
+      pendingSubagents: [],
       ...(err?.code !== "ENOENT" ? { error: err instanceof Error ? err.message : String(err) } : {}),
     };
   }
@@ -178,7 +405,7 @@ function isWaitingToolStatus(status) {
   return /(?:wait|pending_confirmation|requires_confirmation|pending_approval|approval)/i.test(String(status || ""));
 }
 
-export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now()) {
+export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now(), options = {}) {
   if (!entries.length) {
     return { status: "working", summary: "", inputRequests: null };
   }
@@ -186,6 +413,14 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now()) {
   const ageMs = nowMs - mtimeMs;
   const lastPlanner = [...entries].reverse().find((e) => e.type === "PLANNER_RESPONSE");
   const contentPreview = sanitizeSensitiveText(lastPlanner?.content || last?.content || "").trim();
+  const activeBackgroundTasks = Array.isArray(options?.activeBackgroundTasks)
+    ? options.activeBackgroundTasks
+    : collectPendingAsyncWork(entries).activeBackgroundTasks;
+  const bgTimeoutMs = Number.isFinite(options?.backgroundTaskTimeoutMs)
+    ? Number(options.backgroundTaskTimeoutMs)
+    : BACKGROUND_TASK_STALE_TIMEOUT_MS;
+  const hasActiveBackgroundTasks =
+    activeBackgroundTasks.length > 0 && (mtimeMs <= 0 || ageMs <= bgTimeoutMs);
 
   if (last.type === "TASK_COMPLETE") {
     return {
@@ -254,6 +489,17 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now()) {
       };
     }
     if (toolCalls.length === 0 && last.status === "DONE") {
+      if (hasActiveBackgroundTasks) {
+        return {
+          status: "working",
+          summary:
+            contentPreview.slice(0, 600) ||
+            `Waiting for background task (${activeBackgroundTasks[0].taskId})`,
+          inputRequests: null,
+          activeBackgroundTasks,
+          hasActiveBackgroundTasks: true,
+        };
+      }
       return {
         status: "completed",
         summary: contentPreview.slice(0, 2000),
@@ -277,7 +523,12 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now()) {
     };
   }
 
-  if (ageMs > 180_000 && lastPlanner && (!Array.isArray(lastPlanner.tool_calls) || lastPlanner.tool_calls.length === 0)) {
+  if (
+    !hasActiveBackgroundTasks &&
+    ageMs > 180_000 &&
+    lastPlanner &&
+    (!Array.isArray(lastPlanner.tool_calls) || lastPlanner.tool_calls.length === 0)
+  ) {
     return {
       status: "completed",
       summary: contentPreview.slice(0, 2000),
@@ -289,6 +540,7 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now()) {
     status: "working",
     summary: contentPreview.slice(0, 600) || `Last step: ${last.type || "running"}`,
     inputRequests: null,
+    ...(hasActiveBackgroundTasks ? { activeBackgroundTasks, hasActiveBackgroundTasks: true } : {}),
   };
 }
 

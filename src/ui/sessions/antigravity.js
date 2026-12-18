@@ -2,7 +2,12 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { readAntigravityNativeMetaMap, readAntigravityWorkspaceMap } from "../../agents/projects.js";
-import { findActiveAntigravityHub } from "../../agents/providers/antigravity-transcript.js";
+import {
+  BACKGROUND_TASK_STALE_TIMEOUT_MS,
+  createBackgroundTaskTracker,
+  feedBackgroundTaskTracker,
+  findActiveAntigravityHub,
+} from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
 import {
@@ -257,6 +262,7 @@ function createAntigravityState({
     pendingToolIds: new Set(),
     openToolCount: 0,
     pendingAskCall: null,
+    bgTaskTracker: createBackgroundTaskTracker(),
     outboundCollabHints: initialOutHints,
     seenOutRefs: new Set(initialOutHints.map((h) => h?.targetRef).filter(Boolean)),
   };
@@ -267,6 +273,7 @@ function processAntigravityLine(line, state) {
   let e;
   try { e = JSON.parse(line); } catch { return; }
   state.last = e;
+  feedBackgroundTaskTracker(state.bgTaskTracker, e);
   const time = e.created_at || e.timestamp || "";
   const isRawDirectUser = e.source === "USER" || e.source === "USER_EXPLICIT" || e.type === "USER_INPUT";
   const isDirectUser = isRawDirectUser && !isAntigravityRestartNoticeText(e.content);
@@ -502,8 +509,14 @@ function resolveAntigravityStatus(state, mtimeMs) {
   const ageMs = Date.now() - mtimeMs;
   const last = state.last;
   const lastToolCalls = Array.isArray(last?.tool_calls) ? last.tool_calls : [];
+  const hasActiveBgTask = Boolean(
+    state.bgTaskTracker &&
+      state.bgTaskTracker.activeTasks.size > 0 &&
+      ageMs < BACKGROUND_TASK_STALE_TIMEOUT_MS
+  );
   const hasRunningToolStep = Boolean(
-    state.pendingToolIds.size > 0 ||
+    hasActiveBgTask ||
+      state.pendingToolIds.size > 0 ||
       state.openToolCount > 0 ||
       isRunningToken(last?.status) ||
       lastToolCalls.some((tc) => isRunningToken(tc?.status))
@@ -543,11 +556,14 @@ function resolveAntigravityStatus(state, mtimeMs) {
       }
     } else if (hasWaitingToolStep && ageMs < 86_400_000) {
       status = "waiting";
-    } else if (ageMs < (hasRunningToolStep ? 180_000 : ACTIVE_MTIME_WINDOW_MS) && (!agTerminalDone || hasRunningToolStep)) {
+    } else if (
+      ageMs < (hasActiveBgTask ? BACKGROUND_TASK_STALE_TIMEOUT_MS : hasRunningToolStep ? 180_000 : ACTIVE_MTIME_WINDOW_MS) &&
+      (!agTerminalDone || hasRunningToolStep)
+    ) {
       status = "running";
     }
   }
-  return { status, agTerminalDone, pendingQuestion };
+  return { status, agTerminalDone, pendingQuestion, hasActiveBgTask };
 }
 
 function applyAntigravityNativeStatus(summary, nativeMeta, daemonAlive) {
@@ -594,6 +610,9 @@ function applyAntigravityNativeStatus(summary, nativeMeta, daemonAlive) {
     return next;
   }
   if (isIdle) {
+    if (summary._hasActiveBgTask) {
+      return summary;
+    }
     const srcMtime = Number(summary.sourceMtimeMs || summary.mtimeMs || 0);
     const nativeUpd = Number(nativeMeta.updatedAtMs || 0);
     if (nativeUpd === 0 || nativeUpd >= srcMtime - 2000) {
@@ -613,7 +632,7 @@ function applyAntigravityNativeStatus(summary, nativeMeta, daemonAlive) {
 }
 
 function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
-  const { status, agTerminalDone, pendingQuestion } = resolveAntigravityStatus(state, mtimeMs);
+  const { status, agTerminalDone, pendingQuestion, hasActiveBgTask } = resolveAntigravityStatus(state, mtimeMs);
   const nativeMeta = state.nativeMeta || null;
   const resolvedCwd = state.wsInfo?.cwd || nativeMeta?.cwd || state.existingMeta?.cwd || "";
   const nativeTitle =
@@ -696,6 +715,7 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
     extra: {
       ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(agTerminalDone ? { _logTerminalDone: true } : {}),
+      ...(hasActiveBgTask ? { _hasActiveBgTask: true } : {}),
       ...(effectiveInboundHint?.fromRef ? { inboundCollabHint: effectiveInboundHint } : {}),
       ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),
       ...subagentExtra,

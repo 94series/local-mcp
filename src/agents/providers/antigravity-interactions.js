@@ -1,4 +1,5 @@
 import { sanitizeSensitiveText } from "../store.js";
+import { isDaemonToolArg } from "./antigravity-transcript.js";
 
 export const ANTIGRAVITY_PERMISSION_PRESETS = Object.freeze([
   { id: "request_review", enumValue: "AGENT_PERMISSION_PRESET_REQUEST_REVIEW" },
@@ -114,6 +115,87 @@ function formatPermissionTitle(action, actionDescription, target) {
   return target ? "Allow this operation?" : "Permission Request";
 }
 
+function collectLiveAsyncWorkFromSteps(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { activeBackgroundTasks: [], pendingSubagentIds: [] };
+  }
+  let turnStartIdx = 0;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const stType = String(steps[i]?.type || "").trim().toUpperCase();
+    if (stType === "CORTEX_STEP_TYPE_USER_INPUT") {
+      turnStartIdx = i;
+      break;
+    }
+  }
+  const activeBackgroundTasks = [];
+  const pendingSubagents = new Set();
+  for (let i = turnStartIdx; i < steps.length; i += 1) {
+    const st = steps[i];
+    if (!st || typeof st !== "object") continue;
+    const stStatus = String(st.status || "").trim().toUpperCase();
+    const stType = String(st.type || "").trim().toUpperCase();
+    const toolCall = st.metadata?.toolCall && typeof st.metadata.toolCall === "object" ? st.metadata.toolCall : null;
+    const toolName = String(toolCall?.name || "").trim().toLowerCase();
+    const toolArgs = parseJsonSafe(toolCall?.argumentsJson);
+
+    if (stStatus === "CORTEX_STEP_STATUS_RUNNING") {
+      const hasTaskDetails = Boolean(st.taskDetails && typeof st.taskDetails === "object");
+      const isAsyncToolStep =
+        hasTaskDetails ||
+        stType === "CORTEX_STEP_TYPE_RUN_COMMAND" ||
+        toolName === "run_command" ||
+        toolName === "schedule" ||
+        toolName === "run_workflow";
+      const isDaemon =
+        st.taskDetails?.isDaemon === true ||
+        isDaemonToolArg(toolArgs.IsDaemon ?? toolArgs.isDaemon);
+      if (isAsyncToolStep && !isDaemon) {
+        activeBackgroundTasks.push({
+          stepIndex: i,
+          taskId: String(st.taskDetails?.id || "").trim(),
+          title: sanitizeSensitiveText(String(st.taskDetails?.title || toolName || "background_task")).trim(),
+          type: stType,
+        });
+      }
+    }
+
+    if (stType === "CORTEX_STEP_TYPE_INVOKE_SUBAGENT" || toolName === "invoke_subagent") {
+      const results = Array.isArray(st.invokeSubagent?.results) ? st.invokeSubagent.results : [];
+      for (const r of results) {
+        const subId = String(r?.conversationId || "").trim();
+        if (subId) pendingSubagents.add(subId);
+      }
+    } else if (toolName === "manage_subagents") {
+      const action = String(toolArgs.Action || toolArgs.action || "").trim().toLowerCase();
+      if (action === "kill_all") {
+        pendingSubagents.clear();
+      } else if (action === "kill") {
+        const ids = Array.isArray(toolArgs.ConversationIds || toolArgs.conversationIds)
+          ? toolArgs.ConversationIds || toolArgs.conversationIds
+          : [];
+        for (const id of ids) {
+          pendingSubagents.delete(String(id || "").trim());
+        }
+      }
+    } else if (stType === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
+      const rawSys = st.systemMessage && typeof st.systemMessage === "object" ? JSON.stringify(st.systemMessage) : "";
+      if (/All your subagents|Interrupted subagents/i.test(rawSys)) {
+        pendingSubagents.clear();
+      } else if (rawSys && pendingSubagents.size > 0) {
+        for (const subId of Array.from(pendingSubagents)) {
+          if (rawSys.includes(subId)) {
+            pendingSubagents.delete(subId);
+          }
+        }
+      }
+    }
+  }
+  return {
+    activeBackgroundTasks,
+    pendingSubagentIds: Array.from(pendingSubagents),
+  };
+}
+
 export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "") {
   const runStatus = String(trajectoryRes?.status || "").trim();
   const trajectory = trajectoryRes?.trajectory && typeof trajectoryRes.trajectory === "object"
@@ -142,8 +224,11 @@ export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "")
   }
 
   if (!waitingStep || waitingIndex < 0) {
+    const { activeBackgroundTasks, pendingSubagentIds } = collectLiveAsyncWorkFromSteps(steps);
+    const isCancelled = /CANCEL/i.test(runStatus);
+    const hasActiveBackgroundTasks = !isCancelled && activeBackgroundTasks.length > 0;
     const isWaiting = /WAITING/i.test(runStatus);
-    const isRunning = !isWaiting && /RUNNING|IN_PROGRESS/i.test(runStatus);
+    const isRunning = !isWaiting && (/RUNNING|IN_PROGRESS/i.test(runStatus) || hasActiveBackgroundTasks);
     const isIdle = !isWaiting && !isRunning && /IDLE|COMPLETED|DONE/i.test(runStatus);
     return {
       sessionId: String(sessionId || "").trim(),
@@ -155,6 +240,8 @@ export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "")
       stepIndex: -1,
       pendingPermission: null,
       pendingQuestion: null,
+      activeBackgroundTasks,
+      pendingSubagentIds,
     };
   }
 
