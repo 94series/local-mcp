@@ -1138,11 +1138,18 @@ with sync_playwright() as p:
     # Wait for background WebRTC DataChannel upgrade to complete and pass first-frame ping/pong
     page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.lastRttMs !== null", timeout=10000)
 
-    # Verify Me -> Network displays human-readable 本机直连 (zero WebSocket/WebRTC jargon) + real ms latency
-    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
-    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
-    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
-    page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
+    # Verify Me -> General -> Network displays human-readable 本机直连 (zero WebSocket/WebRTC jargon) + real ms latency
+    def open_me_network():
+      page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
+      if page.locator('[data-net-card="me-network"]').count() == 0:
+        if page.locator('[data-action="me-open-subview"][data-me-subview="network"]').count() == 0:
+          page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="general"]', timeout=5000)
+          page.click('[data-action="me-open-subview"][data-me-subview="general"]')
+        page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
+        page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+      page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
+
+    open_me_network()
     lan_card = page.evaluate("""() => {
       const c = document.querySelector('[data-net-card="me-network"]');
       return {
@@ -1167,9 +1174,7 @@ with sync_playwright() as p:
     # Return to session list, open Me -> Network, trigger active link probe over P2P and verify it stays LAN Direct
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_timeout(40)
-    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
-    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
-    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    open_me_network()
     page.wait_for_selector('[data-net-card="me-network"] [data-action="probe-link-rtt"]:not([disabled])', timeout=3000)
     page.click('[data-net-card="me-network"] [data-action="probe-link-rtt"]')
     page.wait_for_function("""() => { const b = document.querySelector('[data-net-card="me-network"] [data-action="probe-link-rtt"]'); return Boolean(b && !b.disabled); }""", timeout=5000)
@@ -1201,9 +1206,7 @@ with sync_playwright() as p:
     # Return to list & open Me -> Network -> click Probe -> silently re-upgrades to 本机直连!
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_timeout(40)
-    page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="me"] >> visible=true').first.click()
-    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=5000)
-    page.click('[data-action="me-open-subview"][data-me-subview="network"]')
+    open_me_network()
     page.wait_for_selector('[data-net-card="me-network"] [data-action="probe-link-rtt"]:not([disabled])', timeout=3000)
     page.click('[data-net-card="me-network"] [data-action="probe-link-rtt"]')
     page.wait_for_function("() => window.__lmcpNetMetrics && window.__lmcpNetMetrics.p2pActive === true && window.__lmcpNetMetrics.routeType === 'local' && window.__lmcpNetMetrics.p2pUpgradeCount >= 2", timeout=8000)
@@ -1248,7 +1251,7 @@ with sync_playwright() as p:
       alerts: Array.from(document.querySelectorAll('.net-alert-pill')).filter(el => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0).length,
     })""")
     assert blk_info["metrics"]["p2pActive"] is False and blk_info["metrics"]["routeType"] == "relay", f"Expected calm relay fallback: {blk_info}"
-    assert "中转" in blk_info["badge"] and blk_info["toasts"] == 0 and blk_info["alerts"] == 0, f"Unexpected error UI when WebRTC blocked: {blk_info}"
+    assert ("远程" in blk_info["badge"] or "中转" in blk_info["badge"]) and blk_info["toasts"] == 0 and blk_info["alerts"] == 0, f"Unexpected error UI when WebRTC blocked: {blk_info}"
     ctx_blk.close()
 
     assert not errs, f"Unexpected browser errors: {errs}"

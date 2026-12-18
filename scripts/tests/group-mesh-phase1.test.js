@@ -1389,16 +1389,17 @@ with sync_playwright() as p:
         page.wait_for_selector('[data-tab-panel="contacts"]', timeout=4000)
         inspect_floor(page, f"desktop-rail-contacts-{vw}x{vh}")
         page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="me"]')
-        page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]', timeout=4000)
+        page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=4000)
         inspect_floor(page, f"desktop-rail-me-{vw}x{vh}")
+        page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
+        page.wait_for_selector('[data-tab-panel="me"] #me-policy-md-input', timeout=4000)
+        inspect_floor(page, f"desktop-rail-me-policy-{vw}x{vh}")
+        page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]', timeout=4000)
         page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]')
         page.wait_for_selector('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-card', timeout=4000)
         inspect_floor(page, f"desktop-rail-me-automation-{vw}x{vh}")
         page.click('[data-action="me-subview-back"]')
-        page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=4000)
-        page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
         page.wait_for_selector('[data-tab-panel="me"] #me-policy-md-input', timeout=4000)
-        inspect_floor(page, f"desktop-rail-me-policy-{vw}x{vh}")
         page.click('[data-action="me-subview-back"]')
         page.click('#desktop-left-rail .desktop-rail-tab[data-mobile-tab="messages"]')
         page.wait_for_timeout(100)
@@ -1452,9 +1453,14 @@ with sync_playwright() as p:
     inspect_floor(page, "mobile-tab-contacts-375")
 
     page.click('.mobile-bottom-tab[data-mobile-tab="me"]')
-    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]', timeout=4000)
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=4000)
     inspect_floor(page, "mobile-tab-me-375")
 
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
+    page.wait_for_selector('[data-tab-panel="me"] #me-policy-md-input', timeout=4000)
+    inspect_floor(page, "mobile-tab-me-policy-375")
+
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]', timeout=4000)
     page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="automation"]')
     page.wait_for_selector('[data-tab-panel="me"][data-me-subview="automation"] .ask-durable-card.is-pending', timeout=5000)
     inspect_floor(page, "mobile-tab-me-automation-375")
@@ -1472,10 +1478,7 @@ with sync_playwright() as p:
         raise AssertionError(f"ask-submit did not settle card: {diag}; errors={errors}; http_errors={http_errors}") from exc
 
     page.click('[data-action="me-subview-back"]')
-    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=4000)
-    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
     page.wait_for_selector('[data-tab-panel="me"] #me-policy-md-input', timeout=4000)
-    inspect_floor(page, "mobile-tab-me-policy-375")
     page.click('[data-action="me-subview-back"]')
 
     page.click('.mobile-bottom-tab[data-mobile-tab="messages"]')

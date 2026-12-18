@@ -11868,7 +11868,7 @@ function reconcileOptimisticWithServer(sid, detail) {
   const serverErrTaskId = String(detail.lastErrorTaskId || detail.activeTaskId || "").trim();
   const now = Date.now();
   const remaining = [];
-  const confirmedSet = state.confirmedClientMsgIdsBySession.get(sid) || null;
+  const confirmedSet = state.confirmedClientMsgIdsBySession?.get(sid) || null;
   for (const opt of list) {
     if (isOptimisticConfirmedByServer(opt, rawServerTimeline, serverStatus, confirmedSet)) {
       continue;
@@ -16737,7 +16737,7 @@ function renderComposerSendButtonMarkup(detail) {
   const hasPayload = typeof hasComposerPayload === "function" ? hasComposerPayload(detail?.id) : false;
   const stopCap = resolveClientStopCapability(detail);
 
-  if (state.sending || state.inflightSendSessions.has(detail?.id)) {
+  if (state.sending || state.inflightSendSessions?.has(detail?.id)) {
     return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" disabled title="${esc(UI_COPY.session.sending)}" aria-label="${esc(UI_COPY.session.sending)}"><span class="spin-glyph" style="display:inline-flex;">${ICONS.loader}</span></button>`;
   }
   if (isStoppable && detail?.canStop && !hasPayload) {
