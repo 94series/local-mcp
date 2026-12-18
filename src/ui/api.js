@@ -105,7 +105,7 @@ const P2P_HTTP_FORWARD_HEADERS = new Set([
 ]);
 const UI_CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const UI_CORS_ALLOW_HEADERS =
-  "Content-Type, Authorization, Accept, If-None-Match, X-LocalMCP-Client, X-LocalMCP-Device, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token";
+  "Content-Type, Authorization, Accept, If-None-Match, X-LocalMCP-Client, X-LocalMCP-Device, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, x-secret-key, X-Peer-Token, X-Idempotency-Key, Idempotency-Key";
 const UI_CORS_EXPOSE_HEADERS =
   "ETag, X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-LocalMCP-Peer-Device, X-LocalMCP-Apk-Sha256, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -3946,8 +3946,54 @@ export function createUiRouter({
     }
 
     if (req.method === "POST" && pathname === "/api/ui/sessions/permission") {
+      let dedupKey = "";
+      let resolveInflightDedup = null;
       try {
         const body = await readJsonBody(req);
+        const clientMsgId = extractRequestClientMsgId(body, req);
+        if (clientMsgId) {
+          const tsNow = now();
+          pruneSendIdempotencyCache(tsNow);
+          dedupKey = `permission::${String(body.id || "").trim()}::${clientMsgId}`;
+          const existing = sendIdempotencyCache.get(dedupKey);
+          if (existing && (existing.pending || existing.expiresAt > tsNow)) {
+            existing.expiresAt = tsNow + SEND_IDEMPOTENCY_WINDOW_MS;
+            if (existing.pending && existing.promise) {
+              const awaited = await existing.promise;
+              if (awaited && awaited.ok !== false) {
+                existing.expiresAt = now() + SEND_IDEMPOTENCY_WINDOW_MS;
+                sendJson(res, awaited.statusCode || 200, { ...(awaited.result || {}), deduplicated: true }, SECURITY_HEADERS);
+                return true;
+              }
+            } else if (existing.result) {
+              sendJson(res, existing.statusCode || 200, { ...existing.result, deduplicated: true }, SECURITY_HEADERS);
+              return true;
+            }
+          } else {
+            const persisted = readPersistedIdempotency(dedupKey, tsNow);
+            if (persisted?.result) {
+              sendIdempotencyCache.set(dedupKey, {
+                pending: false,
+                promise: null,
+                result: persisted.result,
+                statusCode: persisted.statusCode || 200,
+                expiresAt: persisted.expiresAt || tsNow + SEND_IDEMPOTENCY_WINDOW_MS,
+              });
+              sendJson(res, persisted.statusCode || 200, { ...persisted.result, deduplicated: true }, SECURITY_HEADERS);
+              return true;
+            }
+          }
+          const inflightPromise = new Promise((resolveFn) => {
+            resolveInflightDedup = resolveFn;
+          });
+          sendIdempotencyCache.set(dedupKey, {
+            pending: true,
+            promise: inflightPromise,
+            result: null,
+            statusCode: 200,
+            expiresAt: tsNow + SEND_IDEMPOTENCY_WINDOW_MS,
+          });
+        }
         const result = await sessionCtl.respondToPermission({
           id: String(body.id || ""),
           taskId: String(body.taskId || ""),
@@ -3964,9 +4010,25 @@ export function createUiRouter({
           proposedCommandLine: String(body.proposedCommandLine || ""),
           responses: Array.isArray(body.responses) ? body.responses : null,
         });
+        if (dedupKey) {
+          const tsDone = now();
+          sendIdempotencyCache.set(dedupKey, {
+            pending: false,
+            promise: null,
+            result,
+            statusCode: 200,
+            expiresAt: tsDone + SEND_IDEMPOTENCY_WINDOW_MS,
+          });
+          persistIdempotency(dedupKey, { statusCode: 200, result, tsNow: tsDone });
+          resolveInflightDedup?.({ ok: true, statusCode: 200, result });
+        }
         await audit.record({ tool: "ui_session_permission", ok: true, authKind: "ui-session" });
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
+        if (dedupKey) {
+          sendIdempotencyCache.delete(dedupKey);
+          resolveInflightDedup?.({ ok: false, statusCode: 400, result: null });
+        }
         sendJson(res, 400, { ok: false, error: err.message || "审批失败" }, SECURITY_HEADERS);
       }
       return true;

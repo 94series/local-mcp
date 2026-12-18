@@ -49,6 +49,10 @@ function createMockProvider(engineName, onAction) {
         remoteStopSupported: true,
       };
     },
+    async respondToInteraction(params) {
+      if (onAction) await onAction({ kind: "permission", params, sessionId: params.sessionId });
+      return { ok: true, applied: true, sessionId: params.sessionId };
+    },
   };
 }
 
@@ -71,7 +75,10 @@ async function startRouterServer({ tmpDir, dbPath, onAction }) {
     defaultCwd: tmpDir,
     getAllowedRoots: () => [tmpDir],
     resolveAllowedCwd: async (p) => p || tmpDir,
-    providers: new Map([["mockeng", createMockProvider("mockeng", onAction)]]),
+    providers: new Map([
+      ["mockeng", createMockProvider("mockeng", onAction)],
+      ["antigravity", createMockProvider("antigravity", onAction)],
+    ]),
   });
   const router = createUiRouter({
     config,
@@ -251,6 +258,90 @@ test("multi-device persistent idempotency survives concurrent retries and backen
   }
 });
 
+test("CORS preflight allows X-Idempotency-Key and POST /api/ui/sessions/permission deduplicates across reload", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-perm-idemp-"));
+  const dbPath = path.join(tmpDir, "ui.sqlite");
+  let permissionCalls = 0;
+
+  let srv1 = await startRouterServer({
+    tmpDir,
+    dbPath,
+    onAction: async ({ kind }) => {
+      if (kind === "permission") {
+        await new Promise((r) => setTimeout(r, 30));
+        permissionCalls += 1;
+      }
+    },
+  });
+
+  try {
+    // 1. Android WebView cross-origin CORS preflight allows X-Idempotency-Key & Idempotency-Key
+    const preflight = await fetch(`${srv1.baseUrl}/api/ui/sessions/send`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://appassets.androidplatform.net",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type,x-idempotency-key",
+      },
+    });
+    assert.equal(preflight.status, 204);
+    const allowHeaders = String(preflight.headers.get("access-control-allow-headers") || "");
+    assert.match(allowHeaders, /X-Idempotency-Key/i);
+    assert.match(allowHeaders, /Idempotency-Key/i);
+
+    // 2. Concurrent POST /api/ui/sessions/permission with same X-Idempotency-Key -> single provider call
+    const agId = "antigravity:11111111-1111-4111-8111-111111111111";
+    const sendPerm = async (srv, extraHeaders = {}) => {
+      const res = await fetch(`${srv.baseUrl}/api/ui/sessions/permission`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...srv.authHeaders,
+          ...extraHeaders,
+        },
+        body: JSON.stringify({
+          id: agId,
+          clientMsgId: "cm-perm-001",
+          interactionType: "ask_question",
+          allow: true,
+          responses: [{ question: "proceed?", answer: "yes" }],
+        }),
+      });
+      return { status: res.status, data: await res.json() };
+    };
+    const [p1, p2] = await Promise.all([
+      sendPerm(srv1, { "X-Idempotency-Key": "cm-perm-001" }),
+      sendPerm(srv1, { "X-Idempotency-Key": "cm-perm-001" }),
+    ]);
+    assert.equal(p1.status, 200);
+    assert.equal(p2.status, 200);
+    assert.equal(permissionCalls, 1);
+    assert.ok(p1.data.deduplicated || p2.data.deduplicated);
+
+    // 3. Replay after reload hits SQLite persisted record
+    await srv1.close();
+    srv1 = null;
+    const srv2 = await startRouterServer({
+      tmpDir,
+      dbPath,
+      onAction: async ({ kind }) => {
+        if (kind === "permission") permissionCalls += 1;
+      },
+    });
+    try {
+      const p3 = await sendPerm(srv2, { "X-Idempotency-Key": "cm-perm-001" });
+      assert.equal(p3.status, 200);
+      assert.equal(p3.data.deduplicated, true);
+      assert.equal(permissionCalls, 1);
+    } finally {
+      await srv2.close();
+    }
+  } finally {
+    if (srv1) await srv1.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("per-session send lock serializes concurrent messages from two devices to the same idle session", async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-md-lock-"));
   const dbPath = path.join(tmpDir, "ui.sqlite");
@@ -337,6 +428,28 @@ test("isIdempotentPeerRpc permits failover only for explicitly keyed message POS
         method: "POST",
         path: "/api/ui/rooms/room_1/messages",
         body: JSON.stringify({ content: "hi", clientMsgId: "cm-room-9" }),
+      },
+    }),
+    true
+  );
+  assert.equal(
+    isIdempotentPeerRpc({
+      method: "ui/http",
+      params: {
+        method: "POST",
+        subPath: "/sessions/send",
+        headers: { "X-Idempotency-Key": "cm-sub-1" },
+      },
+    }),
+    true
+  );
+  assert.equal(
+    isIdempotentPeerRpc({
+      method: "peer/ui/http",
+      params: {
+        method: "POST",
+        subPath: "/sessions/permission",
+        headers: { "X-Idempotency-Key": "cm-perm-9" },
       },
     }),
     true

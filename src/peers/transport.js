@@ -59,6 +59,7 @@ const IDEMPOTENT_POST_UI_PATHS = [
   /^\/api\/ui\/sessions\/send$/,
   /^\/api\/ui\/sessions\/create$/,
   /^\/api\/ui\/sessions\/handoff$/,
+  /^\/api\/ui\/sessions\/permission$/,
   /^\/api\/ui\/rooms\/[^/]+\/messages$/,
 ];
 
@@ -92,12 +93,18 @@ export function isIdempotentPeerRpc(rpcPayload) {
   if (!rpcPayload || typeof rpcPayload !== "object") return false;
   const method = String(rpcPayload.method || "").trim();
   if (method === "ping" || method === "tools/list") return true;
-  if (method === "ui/http") {
+  if (method === "ui/http" || method === "peer/ui/http") {
     const httpMethod = String(rpcPayload.params?.method || "GET").trim().toUpperCase();
     if (httpMethod === "GET" || httpMethod === "HEAD") return true;
     if (httpMethod === "POST") {
-      const rawPath = String(rpcPayload.params?.path || "").split("?")[0].trim();
-      if (IDEMPOTENT_POST_UI_PATHS.some((re) => re.test(rawPath)) && hasExplicitIdempotencyKey(rpcPayload.params)) {
+      const rawCandidate = String(rpcPayload.params?.path || rpcPayload.params?.subPath || "")
+        .split("?")[0]
+        .trim();
+      const normalizedPath =
+        rawCandidate && !rawCandidate.startsWith("/api/ui")
+          ? `/api/ui${rawCandidate.startsWith("/") ? rawCandidate : `/${rawCandidate}`}`
+          : rawCandidate;
+      if (IDEMPOTENT_POST_UI_PATHS.some((re) => re.test(normalizedPath)) && hasExplicitIdempotencyKey(rpcPayload.params)) {
         return true;
       }
     }
