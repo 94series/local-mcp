@@ -11531,6 +11531,54 @@ html.dark .toast-item.is-error {
   font-weight: 600;
 }
 
+@media (max-width: 639px) {
+  .modal-backdrop.is-lightbox-backdrop {
+    padding: 10px;
+  }
+
+  .modal-card.lightbox-modal-card {
+    width: calc(100vw - 20px);
+    min-width: 0;
+    max-width: calc(100vw - 20px);
+  }
+
+  .modal-foot.lightbox-toolbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    column-gap: 6px;
+    padding: 8px 10px calc(10px + var(--safe-area-bottom));
+  }
+
+  .lightbox-zoom-group,
+  .lightbox-action-group {
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lightbox-action-group {
+    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .modal-foot.lightbox-toolbar .btn {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+
+  .modal-foot.lightbox-toolbar .btn-icon {
+    width: 34px;
+    padding: 0;
+  }
+
+  .modal-foot.lightbox-toolbar .lightbox-reset-btn {
+    min-width: 50px;
+    padding: 0 6px;
+  }
+}
+
 .is-gesture-dragging {
   transition: none !important;
 }
