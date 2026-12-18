@@ -8788,6 +8788,19 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     }
   };
 
+  const scheduleDetailSkeleton = (isStillActive) => {
+    clearTimeout(detailSkeletonTimer);
+    detailSkeletonTimer = setTimeout(() => {
+      if (state.selectedId === sessionId && state.loadingDetailFor === sessionId && isStillActive()) {
+        state.showDetailSkeleton = sessionId;
+        const tl = document.getElementById("timeline-region");
+        if (tl && state.activeDetail?.id === sessionId && !(state.activeDetail.timeline || []).length) {
+          tl.innerHTML = renderTimelineSkeletonMarkup();
+        }
+      }
+    }, 90);
+  };
+
   const inflightPrefetchPromise = !forceFresh ? inflightPrefetchPromises.get(sessionId) : null;
   if (inflightPrefetchPromise) {
     if (detailAbort) {
@@ -8796,11 +8809,13 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     }
     if (!silent && !getDetailCache(sessionId)?.session) {
       state.loadingDetailFor = sessionId;
+      scheduleDetailSkeleton(() => seq === detailLoadSeq);
       patchLoadingBarsOnly();
     }
     try {
       const prefetchedSession = await inflightPrefetchPromise;
       if (seq === detailLoadSeq && prefetchedSession && state.selectedId === sessionId) {
+        clearTimeout(detailSkeletonTimer);
         if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
         if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
         patchLoadingBarsOnly();
@@ -8834,15 +8849,7 @@ async function fetchSessionDetail(sessionId, opts = {}) {
 
   if (!silent && !cachedEntry?.session) {
     state.loadingDetailFor = sessionId;
-    detailSkeletonTimer = setTimeout(() => {
-      if (state.selectedId === sessionId && state.loadingDetailFor === sessionId && !ctl.signal.aborted) {
-        state.showDetailSkeleton = sessionId;
-        const tl = document.getElementById("timeline-region");
-        if (tl && state.activeDetail?.id === sessionId && !(state.activeDetail.timeline || []).length) {
-          tl.innerHTML = renderTimelineSkeletonMarkup();
-        }
-      }
-    }, 90);
+    scheduleDetailSkeleton(() => !ctl.signal.aborted && seq === detailLoadSeq);
     patchLoadingBarsOnly();
   }
 
