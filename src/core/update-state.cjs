@@ -390,15 +390,26 @@ function isNoiseLine(line) {
   if (/^(?:sha-?256|checksums?|downloads?|full changelog|platform|windows|macos|windows portable)\b/i.test(trimmed)) {
     return true;
   }
+  if (/^(?:build metadata|构建信息|ビルド情報|what's changed|更新内容)$/i.test(trimmed)) {
+    return true;
+  }
+  if (
+    /^(?:preview version|android versioncode|commit sha|build time|workflow run|预览版本|提交哈希|构建时间|工作流运行|プレビュー版|コミット sha|ビルド日時|ワークフロー実行)\s*[:：]/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
   return false;
 }
 
 function parseNotesFromReleaseBody(rawBody) {
-  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*SHA-256/i)[0];
+  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*(?:SHA-256|Build Metadata)/i)[0];
   const lines = clean.split(/\r?\n/);
   const notesI18n = {};
   let currentLang = "";
   let inFence = false;
+  let inMetadataSection = false;
   const flat = [];
 
   for (const rawLine of lines) {
@@ -411,53 +422,75 @@ function parseNotesFromReleaseBody(rawBody) {
     if (inFence || line.startsWith("|") || line.startsWith(">")) continue;
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(繁體中文|繁体中文|Traditional Chinese)/i.test(line)) {
       currentLang = "zh-Hant";
+      inMetadataSection = false;
       notesI18n["zh-Hant"] = notesI18n["zh-Hant"] || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(简体中文|中文)/i.test(line)) {
       currentLang = "zh";
+      inMetadataSection = false;
       notesI18n.zh = notesI18n.zh || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*English\b/i.test(line)) {
       currentLang = "en";
+      inMetadataSection = false;
       notesI18n.en = notesI18n.en || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(日本語|Japanese)/i.test(line)) {
       currentLang = "ja";
+      inMetadataSection = false;
       notesI18n.ja = notesI18n.ja || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Español|Spanish)/i.test(line)) {
       currentLang = "es";
+      inMetadataSection = false;
       notesI18n.es = notesI18n.es || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(한국어|Korean)/i.test(line)) {
       currentLang = "ko";
+      inMetadataSection = false;
       notesI18n.ko = notesI18n.ko || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Français|French)/i.test(line)) {
       currentLang = "fr";
+      inMetadataSection = false;
       notesI18n.fr = notesI18n.fr || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Deutsch|German)/i.test(line)) {
       currentLang = "de";
+      inMetadataSection = false;
       notesI18n.de = notesI18n.de || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Português|Portuguese)/i.test(line)) {
       currentLang = "pt";
+      inMetadataSection = false;
       notesI18n.pt = notesI18n.pt || [];
       continue;
     }
-    if (/^<\/details>/i.test(line) || /^#{1,3}\s+/.test(line)) {
+    if (/^<\/details>/i.test(line)) {
       currentLang = "";
+      inMetadataSection = false;
       continue;
     }
+    if (/^#{1,6}\s+/.test(line)) {
+      if (/^#{1,6}\s*(?:Build Metadata|构建信息|ビルド情報)\b/i.test(line)) {
+        inMetadataSection = true;
+      } else if (/^#{1,6}\s*(?:What's Changed|更新内容|Release Notes|更新说明)\b/i.test(line)) {
+        inMetadataSection = false;
+      } else if (/^#{1,3}\s+/.test(line)) {
+        currentLang = "";
+        inMetadataSection = false;
+      }
+      continue;
+    }
+    if (inMetadataSection) continue;
     if (/^<\/?[a-z][^>]*>/i.test(line)) continue;
     const item = cleanMarkdownText(line);
     if (!item || isNoiseLine(item)) continue;
@@ -492,6 +525,18 @@ function extractFirstSentence(text, maxChars = MAX_SUMMARY_CHARS) {
 function localizePreviewSummaryText(rawSummary, bucket) {
   const text = String(rawSummary || "").trim();
   if (!text || bucket === "zh") return text;
+  const rollupMatch = text.match(/^较\s+(\S+)\s+新增\s+(\d+)\s+项，相对\s+(\S+)\s+共\s+(\d+)\s+项核心更新[（(]([^）)]+)[）)]$/);
+  if (rollupMatch) {
+    const [, prevTag, deltaCount, stableTag, totalCount, sha] = rollupMatch;
+    if (bucket === "zh-Hant") return `較 ${prevTag} 新增 ${deltaCount} 項，相對 ${stableTag} 共 ${totalCount} 項核心更新（${sha}）`;
+    if (bucket === "ja") return `${prevTag} から ${deltaCount} 件追加・${stableTag} 以降 ${totalCount} 件の主な更新（${sha}）`;
+    if (bucket === "es") return `${deltaCount} nuevos desde ${prevTag}; ${totalCount} cambios clave desde ${stableTag} (${sha})`;
+    if (bucket === "ko") return `${prevTag} 이후 ${deltaCount}개 추가 · ${stableTag} 대비 핵심 ${totalCount}개 변경 (${sha})`;
+    if (bucket === "fr") return `${deltaCount} nouveautés depuis ${prevTag} ; ${totalCount} évolutions clés depuis ${stableTag} (${sha})`;
+    if (bucket === "de") return `${deltaCount} neu seit ${prevTag}; ${totalCount} Kernänderungen seit ${stableTag} (${sha})`;
+    if (bucket === "pt") return `${deltaCount} novos desde ${prevTag}; ${totalCount} destaques desde ${stableTag} (${sha})`;
+    return `${deltaCount} new since ${prevTag}; ${totalCount} key updates since ${stableTag} (${sha})`;
+  }
   const sinceMatch = text.match(/^较\s+(\S+)\s+共\s+(\d+)\s+项更新[（(]([^）)]+)[）)]$/);
   if (sinceMatch) {
     const [, prevTag, count, sha] = sinceMatch;

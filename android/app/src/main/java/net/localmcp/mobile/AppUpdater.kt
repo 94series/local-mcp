@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -31,7 +32,13 @@ data class AndroidUpdateManifest(
     val sha256: String,
     val sizeBytes: Long,
     val publishedAt: String,
-    val mirrors: List<String> = emptyList()
+    val mirrors: List<String> = emptyList(),
+    val releasePage: String = "",
+    val summary: String = "",
+    val summaryI18nJson: String = "",
+    val highlights: List<String> = emptyList(),
+    val notes: List<String> = emptyList(),
+    val notesI18nJson: String = ""
 )
 
 class AppUpdater(
@@ -759,6 +766,51 @@ class AppUpdater(
                 }
             }
         }
+        val parseNoteList = { arr: JSONArray?, maxCount: Int ->
+            val out = mutableListOf<String>()
+            if (arr != null) {
+                val limit = minOf(arr.length(), maxCount)
+                for (i in 0 until limit) {
+                    val item = arr.optString(i, "").replace(Regex("[\\r\\n\\t]+"), " ").trim().take(300)
+                    if (item.isNotEmpty()) out.add(item)
+                }
+            }
+            out
+        }
+        val rawReleasePage = obj.optString("releasePage", "").trim()
+        val releasePage = if (
+            rawReleasePage.startsWith("https://github.com/ssesweb/local-mcp/", ignoreCase = true) ||
+            rawReleasePage.startsWith("https://localmcp.net/", ignoreCase = true)
+        ) {
+            rawReleasePage.take(260)
+        } else {
+            ""
+        }
+        val summary = obj.optString("summary", "").replace(Regex("[\\r\\n\\t]+"), " ").trim().take(240)
+        val summaryI18nObj = obj.optJSONObject("summaryI18n")
+        val summaryI18nClean = JSONObject()
+        if (summaryI18nObj != null) {
+            val keys = summaryI18nObj.keys()
+            while (keys.hasNext() && summaryI18nClean.length() < 12) {
+                val k = keys.next().trim()
+                val v = summaryI18nObj.optString(k, "").replace(Regex("[\\r\\n\\t]+"), " ").trim().take(240)
+                if (k.isNotEmpty() && v.isNotEmpty()) summaryI18nClean.put(k, v)
+            }
+        }
+        val notesI18nObj = obj.optJSONObject("notesI18n")
+        val notesI18nClean = JSONObject()
+        if (notesI18nObj != null) {
+            val keys = notesI18nObj.keys()
+            while (keys.hasNext() && notesI18nClean.length() < 12) {
+                val k = keys.next().trim()
+                val list = parseNoteList(notesI18nObj.optJSONArray(k), 12)
+                if (k.isNotEmpty() && list.isNotEmpty()) {
+                    val arrOut = JSONArray()
+                    list.forEach { arrOut.put(it) }
+                    notesI18nClean.put(k, arrOut)
+                }
+            }
+        }
         return AndroidUpdateManifest(
             channel = ch,
             versionCode = versionCode,
@@ -768,7 +820,13 @@ class AppUpdater(
             sha256 = sha256,
             sizeBytes = sizeBytes,
             publishedAt = publishedAt,
-            mirrors = parsedMirrors
+            mirrors = parsedMirrors,
+            releasePage = releasePage,
+            summary = summary,
+            summaryI18nJson = if (summaryI18nClean.length() > 0) summaryI18nClean.toString() else "",
+            highlights = parseNoteList(obj.optJSONArray("highlights"), 10),
+            notes = parseNoteList(obj.optJSONArray("notes"), 12),
+            notesI18nJson = if (notesI18nClean.length() > 0) notesI18nClean.toString() else ""
         )
     }
 
@@ -818,6 +876,26 @@ class AppUpdater(
             put("manual", lastManualCheck)
             put("errorCode", errorCode)
             put("errorMessage", errorMessage)
+            put("releasePage", m?.releasePage ?: "")
+            put("summary", m?.summary ?: "")
+            put(
+                "summaryI18n",
+                if (!m?.summaryI18nJson.isNullOrBlank()) {
+                    try { JSONObject(m!!.summaryI18nJson) } catch (_: Exception) { JSONObject() }
+                } else {
+                    JSONObject()
+                }
+            )
+            put("highlights", JSONArray().apply { m?.highlights?.forEach { put(it) } })
+            put("notes", JSONArray().apply { m?.notes?.forEach { put(it) } })
+            put(
+                "notesI18n",
+                if (!m?.notesI18nJson.isNullOrBlank()) {
+                    try { JSONObject(m!!.notesI18nJson) } catch (_: Exception) { JSONObject() }
+                } else {
+                    JSONObject()
+                }
+            )
         }.toString()
     }
 

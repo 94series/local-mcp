@@ -33,6 +33,18 @@ function parseArgs(argv) {
   return args;
 }
 
+function extractReleaseNotesFields(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return {
+    ...(raw.releasePage ? { releasePage: raw.releasePage } : {}),
+    ...(raw.summary ? { summary: raw.summary } : {}),
+    ...(raw.summaryI18n ? { summaryI18n: raw.summaryI18n } : {}),
+    ...(Array.isArray(raw.highlights) && raw.highlights.length > 0 ? { highlights: raw.highlights } : {}),
+    ...(Array.isArray(raw.notes) && raw.notes.length > 0 ? { notes: raw.notes } : {}),
+    ...(raw.notesI18n ? { notesI18n: raw.notesI18n } : {}),
+  };
+}
+
 export function generateAndroidVersionManifestFile({
   channel,
   versionCode,
@@ -41,6 +53,8 @@ export function generateAndroidVersionManifestFile({
   apkName,
   downloadUrl,
   mirrors = process.env.LOCALMCP_UPDATE_MIRRORS,
+  notesJson = "",
+  notesMeta = null,
   publishedAt = new Date().toISOString(),
   outPath = "",
 } = {}) {
@@ -56,6 +70,11 @@ export function generateAndroidVersionManifestFile({
   const sizeBytes = buf.length;
   const resolvedApkName = String(apkName || path.basename(absApk)).trim();
   const normalizedMirrors = normalizeUpdateMirrorUrls(mirrors, { allowLoopback: false });
+  let resolvedNotes = extractReleaseNotesFields(notesMeta);
+  if (notesJson && fs.existsSync(path.resolve(notesJson))) {
+    const parsedNotes = JSON.parse(fs.readFileSync(path.resolve(notesJson), "utf8"));
+    resolvedNotes = { ...extractReleaseNotesFields(parsedNotes), ...resolvedNotes };
+  }
   const manifest = buildAndroidVersionManifest({
     channel,
     versionCode: Number(versionCode),
@@ -66,6 +85,7 @@ export function generateAndroidVersionManifestFile({
     sizeBytes,
     publishedAt,
     ...(normalizedMirrors.length > 0 ? { mirrors: normalizedMirrors } : {}),
+    ...resolvedNotes,
   });
 
   if (outPath) {
@@ -74,6 +94,19 @@ export function generateAndroidVersionManifestFile({
     fs.writeFileSync(absOut, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   }
   return manifest;
+}
+
+export function attachReleaseNotesToAndroidManifest(manifestPath, notesJsonPath, { expectedChannel = "" } = {}) {
+  const absManifest = path.resolve(manifestPath);
+  const absNotes = path.resolve(notesJsonPath);
+  const rawManifest = JSON.parse(fs.readFileSync(absManifest, "utf8"));
+  const rawNotes = JSON.parse(fs.readFileSync(absNotes, "utf8"));
+  const updated = validateAndroidVersionManifest(
+    { ...rawManifest, ...extractReleaseNotesFields(rawNotes) },
+    { expectedChannel }
+  );
+  fs.writeFileSync(absManifest, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
+  return updated;
 }
 
 export function verifyAndroidVersionManifestAgainstApk(manifestPath, apkPath, { expectedChannel = "" } = {}) {
@@ -102,6 +135,13 @@ if (isCli) {
     process.stdout.write(`${computeStableAndroidVersionCode(args["compute-stable-code"])}\n`);
   } else if (args["compute-code"]) {
     process.stdout.write(`${computeAndroidVersionCode(args["compute-code"])}\n`);
+  } else if (args["attach-notes"] && args.manifest && args["notes-json"]) {
+    const manifest = attachReleaseNotesToAndroidManifest(args.manifest, args["notes-json"], {
+      expectedChannel: args.channel || "",
+    });
+    console.log(
+      `Attached release notes to ${args.manifest} (${manifest.channel} v${manifest.versionName} notes=${manifest.notes?.length || 0})`
+    );
   } else if (args.verify && args.manifest && args.apk) {
     const manifest = verifyAndroidVersionManifestAgainstApk(args.manifest, args.apk, {
       expectedChannel: args.channel || "",
@@ -118,6 +158,7 @@ if (isCli) {
       apkName: args["apk-name"],
       downloadUrl: args["download-url"],
       mirrors: args.mirrors !== undefined ? args.mirrors : process.env.LOCALMCP_UPDATE_MIRRORS,
+      notesJson: args["notes-json"] || "",
       publishedAt: args["published-at"] || new Date().toISOString(),
       outPath: args.out || "",
     });

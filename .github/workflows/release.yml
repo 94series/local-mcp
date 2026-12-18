@@ -486,6 +486,7 @@ jobs:
             --apk "${OUT_APK}" \
             --apk-name "LocalMCP-android.apk" \
             --download-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VER}/LocalMCP-android.apk" \
+            --notes-json "version.json" \
             --out "release-out/android-version.json"
           node scripts/generate-android-version.mjs \
             --verify \

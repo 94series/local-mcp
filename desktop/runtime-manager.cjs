@@ -477,11 +477,12 @@ function extractPreviewSemverFromRelease(data) {
 }
 
 function parseReleaseMarkdownNotes(rawBody) {
-  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*SHA-256/i)[0];
+  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*(?:SHA-256|Build Metadata)/i)[0];
   const lines = clean.split(/\r?\n/);
   const notesI18n = {};
   let currentLang = "";
   let inFence = false;
+  let inMetadataSection = false;
   const flat = [];
 
   for (const rawLine of lines) {
@@ -494,56 +495,85 @@ function parseReleaseMarkdownNotes(rawBody) {
     if (inFence || line.startsWith("|") || line.startsWith(">")) continue;
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(繁體中文|繁体中文|Traditional Chinese)/i.test(line)) {
       currentLang = "zh-Hant";
+      inMetadataSection = false;
       notesI18n["zh-Hant"] = notesI18n["zh-Hant"] || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(简体中文|中文)/i.test(line)) {
       currentLang = "zh";
+      inMetadataSection = false;
       notesI18n.zh = notesI18n.zh || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*English\b/i.test(line)) {
       currentLang = "en";
+      inMetadataSection = false;
       notesI18n.en = notesI18n.en || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(日本語|Japanese)/i.test(line)) {
       currentLang = "ja";
+      inMetadataSection = false;
       notesI18n.ja = notesI18n.ja || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Español|Spanish)/i.test(line)) {
       currentLang = "es";
+      inMetadataSection = false;
       notesI18n.es = notesI18n.es || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(한국어|Korean)/i.test(line)) {
       currentLang = "ko";
+      inMetadataSection = false;
       notesI18n.ko = notesI18n.ko || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Français|French)/i.test(line)) {
       currentLang = "fr";
+      inMetadataSection = false;
       notesI18n.fr = notesI18n.fr || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Deutsch|German)/i.test(line)) {
       currentLang = "de";
+      inMetadataSection = false;
       notesI18n.de = notesI18n.de || [];
       continue;
     }
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(Português|Portuguese)/i.test(line)) {
       currentLang = "pt";
+      inMetadataSection = false;
       notesI18n.pt = notesI18n.pt || [];
       continue;
     }
-    if (/^<\/details>/i.test(line) || /^#{1,3}\s+/.test(line)) {
+    if (/^<\/details>/i.test(line)) {
       currentLang = "";
+      inMetadataSection = false;
       continue;
     }
+    if (/^#{1,6}\s+/.test(line)) {
+      if (/^#{1,6}\s*(?:Build Metadata|构建信息|ビルド情報)\b/i.test(line)) {
+        inMetadataSection = true;
+      } else if (/^#{1,6}\s*(?:What's Changed|更新内容|Release Notes|更新说明)\b/i.test(line)) {
+        inMetadataSection = false;
+      } else if (/^#{1,3}\s+/.test(line)) {
+        currentLang = "";
+        inMetadataSection = false;
+      }
+      continue;
+    }
+    if (inMetadataSection) continue;
     if (/^<\/?[a-z][^>]*>$/i.test(line)) continue;
     const item = line.replace(/^[-*]\s*/, "").trim();
     if (!item) continue;
+    if (
+      /^(?:\*\*)?(?:Preview Version|Android versionCode|Commit SHA|Build Time|Workflow Run|预览版本|提交哈希|构建时间|工作流运行|プレビュー版|コミット SHA|ビルド日時|ワークフロー実行)(?:\*\*)?\s*[:：]/i.test(
+        item
+      )
+    ) {
+      continue;
+    }
     if (currentLang) {
       notesI18n[currentLang].push(item);
     } else {
@@ -2608,9 +2638,9 @@ class RuntimeManager extends EventEmitter {
           updateType: updateMode === "hot" ? "hot" : "full",
           hotSkipReason: hasUpdate && updateMode !== "hot" ? hotSkipReason : "",
           requiresRestart: Boolean(hasUpdate),
-          summary: hasUpdate ? digest.summary : "",
-          summaryI18n: hasUpdate ? digest.summaryI18n : {},
-          highlights: hasUpdate ? digest.highlights : [],
+          summary: digest.summary || "",
+          summaryI18n: digest.summaryI18n || {},
+          highlights: digest.highlights || [],
           urgency: hasUpdate ? digest.urgency : "normal",
           publishedAt: digest.publishedAt,
           releaseUrl: digest.releaseUrl,

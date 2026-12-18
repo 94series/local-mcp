@@ -134,38 +134,57 @@ function cleanRepoUrl(repoUrl) {
  */
 export function buildPreviewChangelogNotes({
   commits = [],
+  cycleCommits = [],
+  stableTag = "",
   previewVersion = "",
   shortSha = "",
   builtTargets = [],
   prevTag = "",
   repoUrl = "https://github.com/ssesweb/local-mcp",
-  maxItems = 6,
+  maxItems = 10,
 } = {}) {
   const cleanRepo = cleanRepoUrl(repoUrl);
   const pv = String(previewVersion || "").trim();
   const sha = String(shortSha || "").trim();
   const targetsStr = (Array.isArray(builtTargets) ? builtTargets : []).filter(Boolean).join(",");
+  const cleanStableTag = String(stableTag || "").trim();
+  const cap = Math.max(1, Number(maxItems) || 10);
 
-  const parsed = [];
+  const parseCommitList = (list, seenSubjects) => {
+    const out = [];
+    for (const raw of Array.isArray(list) ? list : []) {
+      const shaToken = typeof raw === "string" ? "" : String(raw?.sha || "").trim().slice(0, 7);
+      const subjectRaw = typeof raw === "string" ? raw : String(raw?.subject || "");
+      const subject = subjectRaw.trim();
+      if (!subject) continue;
+      if (/^Merge\s+(?:branch|pull request|remote-tracking)\b/i.test(subject)) continue;
+      const m = subject.match(/^(feat|fix|perf|refactor|docs|chore|test|style)(?:\(([^)]+)\))?:\s*(.+)$/i);
+      const type = m ? m[1].toLowerCase() : "other";
+      const scope = m && m[2] ? m[2].trim() : "";
+      const text = (m ? m[3] : subject).trim();
+      const dedupeKey = text.toLowerCase();
+      if (!text || seenSubjects.has(dedupeKey)) continue;
+      seenSubjects.add(dedupeKey);
+      const isNoise =
+        (type === "chore" && /^(?:merge|release|bump|sync)/i.test(scope || text)) ||
+        (type === "test" && /^(?:ci|flake)/i.test(scope || text));
+      out.push({ sha: shaToken, type, scope, text, isNoise });
+    }
+    return out;
+  };
+
   const seenSubjects = new Set();
-  for (const raw of Array.isArray(commits) ? commits : []) {
-    const shaToken = typeof raw === "string" ? "" : String(raw?.sha || "").trim().slice(0, 7);
-    const subjectRaw = typeof raw === "string" ? raw : String(raw?.subject || "");
-    const subject = subjectRaw.trim();
-    if (!subject) continue;
-    const m = subject.match(/^(feat|fix|perf|refactor|docs|chore|test|style)(?:\(([^)]+)\))?:\s*(.+)$/i);
-    const type = m ? m[1].toLowerCase() : "other";
-    const scope = m && m[2] ? m[2].trim() : "";
-    const text = (m ? m[3] : subject).trim();
-    const dedupeKey = text.toLowerCase();
-    if (!text || seenSubjects.has(dedupeKey)) continue;
-    seenSubjects.add(dedupeKey);
-    const isNoise = type === "chore" && /^(?:merge|release|bump|sync)/i.test(scope || text);
-    parsed.push({ sha: shaToken, type, scope, text, isNoise });
-  }
+  const parsedDelta = parseCommitList(commits, seenSubjects);
+  const primaryDelta = parsedDelta.filter((c) => !c.isNoise);
+  const deltaChosen = (primaryDelta.length > 0 ? primaryDelta : parsedDelta).slice(0, cap);
 
-  const primary = parsed.filter((c) => !c.isNoise);
-  const chosen = (primary.length > 0 ? primary : parsed).slice(0, Math.max(1, Number(maxItems) || 6));
+  const parsedCycle = parseCommitList(cycleCommits, seenSubjects);
+  const highSignalCycle = parsedCycle.filter(
+    (c) => !c.isNoise && ["feat", "fix", "perf", "refactor"].includes(c.type)
+  );
+  const cyclePool = highSignalCycle.length > 0 ? highSignalCycle : parsedCycle.filter((c) => !c.isNoise);
+  const cycleExtra = deltaChosen.length < cap ? cyclePool.slice(0, cap - deltaChosen.length) : [];
+  const chosen = [...deltaChosen, ...cycleExtra];
 
   if (chosen.length === 0) {
     const zhFallback = `预览版 ${pv}（提交 ${sha}${targetsStr ? `，构建端: ${targetsStr}` : ""}）`;
@@ -197,15 +216,28 @@ export function buildPreviewChangelogNotes({
   const enNotes = chosen.map((c) => fmtLine(c, "en"));
   const jaNotes = chosen.map((c) => fmtLine(c, "ja"));
 
-  const zhSummary = prevTag
-    ? `较 ${prevTag} 共 ${chosen.length} 项更新（${sha}）`
-    : `预览版 ${pv} 共 ${chosen.length} 项更新（${sha}）`;
-  const enSummary = prevTag
-    ? `${chosen.length} changes since ${prevTag} (${sha})`
-    : `Preview ${pv}: ${chosen.length} changes (${sha})`;
-  const jaSummary = prevTag
-    ? `${prevTag} から ${chosen.length} 件の更新（${sha}）`
-    : `プレビュー版 ${pv}：${chosen.length} 件の更新（${sha}）`;
+  const hasCycleRollup = cycleExtra.length > 0 && cleanStableTag && cleanStableTag !== prevTag;
+  const zhSummary = hasCycleRollup
+    ? prevTag
+      ? `较 ${prevTag} 新增 ${deltaChosen.length} 项，相对 ${cleanStableTag} 共 ${chosen.length} 项核心更新（${sha}）`
+      : `相对 ${cleanStableTag} 共 ${chosen.length} 项核心更新（${sha}）`
+    : prevTag
+      ? `较 ${prevTag} 共 ${chosen.length} 项更新（${sha}）`
+      : `预览版 ${pv} 共 ${chosen.length} 项更新（${sha}）`;
+  const enSummary = hasCycleRollup
+    ? prevTag
+      ? `${deltaChosen.length} new since ${prevTag}; ${chosen.length} key updates since ${cleanStableTag} (${sha})`
+      : `${chosen.length} key updates since ${cleanStableTag} (${sha})`
+    : prevTag
+      ? `${chosen.length} changes since ${prevTag} (${sha})`
+      : `Preview ${pv}: ${chosen.length} changes (${sha})`;
+  const jaSummary = hasCycleRollup
+    ? prevTag
+      ? `${prevTag} から ${deltaChosen.length} 件追加・${cleanStableTag} 以降 ${chosen.length} 件の主な更新（${sha}）`
+      : `${cleanStableTag} 以降 ${chosen.length} 件の主な更新（${sha}）`
+    : prevTag
+      ? `${prevTag} から ${chosen.length} 件の更新（${sha}）`
+      : `プレビュー版 ${pv}：${chosen.length} 件の更新（${sha}）`;
 
   const fmtMarkdownLines = (lang, fallbackLabel) =>
     chosen.map((c) => {
@@ -227,7 +259,7 @@ export function buildPreviewChangelogNotes({
       en: enSummary,
       ja: jaSummary,
     },
-    highlights: zhNotes.slice(0, 5),
+    highlights: zhNotes.slice(0, 6),
     notes: enNotes,
     notesI18n: {
       zh: zhNotes,
@@ -388,7 +420,11 @@ export function buildPreviewReleaseNotesMarkdown({
     : null;
 
   const metaNotesI18n = versionMeta?.notesI18n;
-  const preferMetaNotes = !generatedChangelog || hasCustomTranslatedNotes(metaNotesI18n);
+  const hasMetaNotes =
+    (Array.isArray(metaNotesI18n?.zh) && metaNotesI18n.zh.length > 0) ||
+    (Array.isArray(metaNotesI18n?.en) && metaNotesI18n.en.length > 0) ||
+    (Array.isArray(versionMeta?.notes) && versionMeta.notes.length > 0);
+  const preferMetaNotes = !generatedChangelog || hasCustomTranslatedNotes(metaNotesI18n) || hasMetaNotes;
 
   const getLangBullets = (lang) => {
     if (!preferMetaNotes && generatedChangelog?.markdownI18n?.[lang]) {
@@ -474,20 +510,27 @@ export function buildPreviewReleaseNotesMarkdown({
     lines.push("");
     lines.push(cfg.notice);
     lines.push("");
-    lines.push(cfg.metaHeading);
-    lines.push("");
-    lines.push(cfg.versionLabel);
-    if (aCode && hasBuiltTarget("android")) lines.push(cfg.androidLabel);
-    if (commitLink) lines.push(cfg.commitLabel);
-    if (bTime) lines.push(cfg.buildTimeLabel);
-    if (rUrl) lines.push(cfg.runLabelLine);
-    lines.push("");
-    lines.push(cfg.changesHeading);
-    lines.push("");
     lines.push(...getLangBullets(cfg.lang));
     lines.push("");
     lines.push("</details>");
   });
+
+  const metaLines = [
+    localeConfigs[0].versionLabel,
+    ...(aCode && hasBuiltTarget("android") ? [localeConfigs[0].androidLabel] : []),
+    ...(commitLink ? [localeConfigs[0].commitLabel] : []),
+    ...(bTime ? [localeConfigs[0].buildTimeLabel] : []),
+    ...(rUrl ? [localeConfigs[0].runLabelLine] : []),
+  ];
+  if (metaLines.length > 0) {
+    lines.push("");
+    lines.push("<details>");
+    lines.push("<summary><b>Build Metadata</b></summary>");
+    lines.push("");
+    lines.push(...metaLines);
+    lines.push("");
+    lines.push("</details>");
+  }
 
   const cleanSums = (Array.isArray(checksumLines) ? checksumLines : [])
     .map((l) => String(l || "").trim())
