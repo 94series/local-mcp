@@ -100,8 +100,11 @@ export function options(args, env = process.env) {
     overrides.port = port;
   }
   if (values.root !== undefined) {
-    if (!values.root.trim()) throw Error("--root <path>");
-    overrides.root = path.resolve(values.root);
+    const roots = values.root.split(path.delimiter).map(s => s.trim()).filter(Boolean);
+    if (roots.length === 0) throw Error("--root <path>");
+    // 允许用系统分隔符写多个根目录（Windows 用 ;、类 Unix 用 :），
+    // 例如 --root "D:\\work;C:\\Users\\1\\Documents"；只传一个时行为不变。
+    overrides.root = roots.map(r => path.resolve(r)).join(path.delimiter);
   }
   if (values.daemon || values.foreground) overrides.daemon = !!values.daemon;
   if (values["read-only"] || values["full-control"]) overrides.mode = values["read-only"] ? "read" : "full";

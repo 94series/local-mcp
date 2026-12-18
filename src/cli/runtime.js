@@ -179,9 +179,10 @@ export async function manage(command, t, profile = "") {
   } else console.log(command === "url" ? instance.url : t("Running", "运行中", "稼働中") + " PID " + instance.pid + " " + instance.url);
 }
 export async function start(config, lang, t) {
+  const roots = String(config.root).split(path.delimiter).map(s => s.trim()).filter(Boolean);
   if (!["read", "write", "full"].includes(config.mode) || !TUNNEL_PROVIDERS.includes(config.tunnel) ||
       !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
-      !path.isAbsolute(config.root) || config.root.includes(path.delimiter) || !fs.statSync(config.root).isDirectory())
+      roots.length === 0 || roots.some(r => !path.isAbsolute(r) || !fs.existsSync(r) || !fs.statSync(r).isDirectory()))
     throw Error(t("Invalid configuration", "配置无效", "設定が無効です"));
   const profileHome = resolveCliHome(config.profile);
   const instanceId = resolveCliInstanceId(config.profile);
@@ -270,7 +271,8 @@ async function runServer(config, profileHome = home, instanceId = "cli", t = (en
       baseEnv: process.env,
     })
   );
-  process.chdir(config.root);
+  // 多根目录时 chdir 到第一个根（默认工作目录取 allowedRoots[0] 同一口径）。
+  process.chdir(String(config.root).split(path.delimiter)[0] || config.root);
   const { httpServer, config: serverConfig } = await import("../server.js");
 
   for (let bindTry = 0; bindTry < 4 && !httpServer.listening; bindTry += 1) {
