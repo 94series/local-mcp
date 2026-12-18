@@ -1460,3 +1460,133 @@ test("antigravity adapter inspect waits for background command and active subage
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("Antigravity queue and live views share summaries and never read a long running history", async (t) => {
+  const sid = "11111111-2222-4333-8444-555555555551";
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), "ag-probe-"));
+  t.after(() => fs.rmSync(brainDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(brainDir, sid));
+  const calls = [];
+  const meta = {
+    trajectoryId: "long", status: "CASCADE_RUN_STATUS_RUNNING", stepCount: 6885, lastUserInputStepIndex: 6716,
+  };
+  const adapter = createAntigravityAdapter({
+    brainDir,
+    findActiveHub: () => ({ httpPort: 51999, csrfToken: "test" }),
+    fetchImpl: async (url, init) => {
+      const method = url.split("/").pop();
+      calls.push(method);
+      if (method === "GetAllCascadeTrajectories") return Response.json({ trajectorySummaries: { [sid]: meta } });
+      if (method === "GetCascadeTrajectorySteps") {
+        const { stepOffset } = JSON.parse(init.body);
+        if (meta.status.endsWith("IDLE")) {
+          assert.equal(stepOffset, 6716);
+          return Response.json({ steps: [{ status: "CORTEX_STEP_STATUS_RUNNING", taskDetails: { id: "job" } }] });
+        }
+        assert.equal(stepOffset, 6869);
+        return Response.json({ steps: [{}, {
+          status: "CORTEX_STEP_STATUS_WAITING",
+          requestedInteraction: { runCommand: { proposedCommandLine: "echo hi" } },
+        }] });
+      }
+      throw new Error("Unexpected full trajectory");
+    },
+  });
+  const status = await adapter.getSessionStatus(sid, { busyOnly: true });
+  assert.equal(status.busy, true);
+  assert.deepEqual(calls.splice(0), ["GetAllCascadeTrajectories"]);
+  const [live, all] = await Promise.all([adapter.getLiveInteraction(sid), adapter.getAllLiveStatuses()]);
+  assert.equal(live.pendingPermission.stepIndex, 6870);
+  assert.equal(all.bySessionId.get(sid).pendingPermission.requestId, "long:6870");
+  assert.deepEqual(calls.splice(0), ["GetAllCascadeTrajectories", "GetCascadeTrajectorySteps"]);
+  meta.status = "CASCADE_RUN_STATUS_IDLE";
+  const idle = await adapter.getLiveInteraction(sid);
+  assert.equal(idle.activeBackgroundTasks[0].stepIndex, 6716);
+  assert.equal(idle.running, true);
+  assert.deepEqual(calls, ["GetAllCascadeTrajectories", "GetCascadeTrajectorySteps"]);
+});
+
+test("Antigravity legacy probe stops decoding oversize bodies and releases the pending request", async () => {
+  let cancelled = false;
+  let tooBig = true;
+  const adapter = createAntigravityAdapter({
+    findActiveHub: () => ({ httpPort: 51999, csrfToken: "test" }),
+    fetchImpl: async (url) => {
+      if (url.endsWith("/GetAllCascadeTrajectories")) return Response.json({});
+      if (!tooBig) return Response.json({ status: "CASCADE_RUN_STATUS_IDLE", trajectory: { steps: [] } });
+      return new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+        cancel() { cancelled = true; },
+      }));
+    },
+  });
+  const sid = "11111111-2222-4333-8444-555555555551";
+  await assert.rejects(adapter.getLiveInteraction(sid), /response too large/);
+  assert.equal(cancelled, true);
+  tooBig = false;
+  assert.equal((await adapter.getLiveInteraction(sid)).idle, true);
+});
+
+test("Long-session queue polling leaves CPU and HTTP tools/list responsive", async (t) => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const { handleClassicStatelessRpc } = await import("../../src/core/protocol.js");
+  const { createToolRegistry } = await import("../../src/tools/registry.js");
+  const sid = "11111111-2222-4333-8444-555555555551";
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), "ag-mcp-"));
+  t.after(() => fs.rmSync(brainDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(brainDir, sid));
+  let summaries = 0;
+  let historyReads = 0;
+  const adapter = createAntigravityAdapter({
+    brainDir,
+    findActiveHub: () => ({ httpPort: 51999, csrfToken: "test" }),
+    fetchImpl: async (url) => {
+      if (!url.endsWith("/GetAllCascadeTrajectories")) {
+        historyReads++;
+        throw new Error("Queue polling must not decode the full history");
+      }
+      summaries++;
+      return Response.json({ trajectorySummaries: {
+        [sid]: { status: "CASCADE_RUN_STATUS_RUNNING", trajectoryId: "long", stepCount: 7000 },
+      } });
+    },
+  });
+  const state = { platform: "win32" };
+  const registry = createToolRegistry({ config: { state } });
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    await handleClassicStatelessRpc(req, res, JSON.parse(body), registry, { kind: "secret-key" }, state);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const url = "http://127.0.0.1:" + server.address().port + "/mcp";
+  const times = [];
+  const cpu = process.cpuUsage();
+  for (let id = 1; id <= 30; id++) {
+    const start = performance.now();
+    const [status, reply] = await Promise.all([
+      adapter.getSessionStatus(sid, { busyOnly: true }),
+      fetch(url, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }),
+        signal: AbortSignal.timeout(5000),
+      }).then((r) => r.json()),
+    ]);
+    times.push(performance.now() - start);
+    assert.equal(status.busy, true);
+    assert.equal(reply.id, id);
+    assert.ok(reply.result.tools.some((tool) => tool.name === "computer_status"));
+  }
+  const { user, system } = process.cpuUsage(cpu);
+  const cpuMs = (user + system) / 1000;
+  const p95 = times.sort((a, b) => a - b)[Math.ceil(times.length * 0.95) - 1];
+  t.diagnostic("30 polls and tools/list CPU ms=" + cpuMs + " p95 ms=" + p95.toFixed(1));
+  assert.equal(summaries, 30);
+  assert.equal(historyReads, 0);
+  // Leave headroom for slow shared CI runners. Full-history GC took seconds per poll.
+  assert.ok(cpuMs < 2000, "Unexpected polling CPU cost: " + cpuMs);
+  assert.ok(p95 < 500, "Unexpected tools/list p95: " + p95);
+});

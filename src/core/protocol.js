@@ -1,4 +1,4 @@
-import { gzip as gzipAsync } from "node:zlib";
+import { gzip as gzipAsync, gzipSync } from "node:zlib";
 import { buildServerIcons } from "./favicon.js";
 
 const PROTOCOL_GZIP_MIN_BYTES = 4096;
@@ -16,7 +16,7 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}, req = null
   const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
   const acceptEnc = String(req?.headers?.["accept-encoding"] || "").toLowerCase();
   if (jsonBuf.length >= PROTOCOL_GZIP_MIN_BYTES && /\bgzip\b/.test(acceptEnc)) {
-    gzipAsync(jsonBuf, { level: 4 }, (err, compressed) => {
+    const finish = (err, compressed) => {
       if (res.writableEnded || res.destroyed) return;
       if (!err && compressed && compressed.length < jsonBuf.length) {
         res.writeHead(statusCode, {
@@ -37,7 +37,16 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}, req = null
         ...extraHeaders,
       });
       res.end(jsonBuf);
-    });
+    };
+    // A small descriptor list should not wait behind large I/O jobs in libuv.
+    // Keep all unbounded tool results on the asynchronous compression path.
+    if (Array.isArray(payload?.result?.tools) && jsonBuf.length <= 32 * 1024) {
+      let compressed;
+      try { compressed = gzipSync(jsonBuf, { level: 4 }); } catch {}
+      finish(null, compressed);
+    } else {
+      gzipAsync(jsonBuf, { level: 4 }, finish);
+    }
     return;
   }
   res.writeHead(statusCode, {

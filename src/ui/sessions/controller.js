@@ -387,6 +387,18 @@ export function createSessionController({
     return clean;
   }
 
+  // Avoid two synchronous filesystem probes per historical row on every pulse.
+  const cliStorage = new Map();
+  function hasCliTranscript(sid) {
+    const now = Date.now();
+    const hit = cliStorage.get(sid);
+    if (hit && now < hit.until) return hit.found;
+    const found = Boolean(findAntigravityTranscriptLocation(sid, { brainDir: resolveAntigravityCliBrainDir(homeDir) }));
+    if (cliStorage.size >= 4096) cliStorage.clear();
+    cliStorage.set(sid, { found, until: now + 5000 });
+    return found;
+  }
+
   function isAcpBackedAntigravity(sessionOrSid) {
     if (!sessionOrSid) return false;
     if (typeof sessionOrSid === "object") {
@@ -395,7 +407,7 @@ export function createSessionController({
       if (sessionOrSid.activeTaskId && agentHub?.acpManager?.hasTask?.(sessionOrSid.activeTaskId)) return true;
       if (sessionOrSid.sessionId && agentHub?.acpManager?.hasSession?.(sessionOrSid.sessionId)) return true;
       const objSid = extractAntigravitySid(sessionOrSid.sessionId || sessionOrSid.id);
-      if (objSid && findAntigravityTranscriptLocation(objSid, { brainDir: resolveAntigravityCliBrainDir(homeDir) })) {
+      if (objSid && hasCliTranscript(objSid)) {
         return true;
       }
       return false;
@@ -525,9 +537,8 @@ export function createSessionController({
       return session;
     }
     if (session.engine !== "antigravity") return session;
-    if (isAcpBackedAntigravity(session)) return session;
     const live = resolveAntigravityLiveRecord(session.sessionId);
-    if (!live) return session;
+    if (!live || isAcpBackedAntigravity(session)) return session;
     const baseVersion = session.version ? `${session.version}|ag:${live.sig}` : undefined;
     if (live.waiting) {
       return {
@@ -2700,7 +2711,8 @@ export function createSessionController({
     turnIndexer,
     getTurnIndexStats: turnIndexer.getStats,
     hasActiveSessions: () => {
-      void refreshAntigravityAllLiveStatuses({ force: false });
+      // The desktop supervisor subscribes even before a session view exists.
+      if (snapshotStore.hasSnapshotCache()) void refreshAntigravityAllLiveStatuses({ force: false });
       return snapshotStore.hasActiveSessions();
     },
     ensureFreshLiveStatuses,

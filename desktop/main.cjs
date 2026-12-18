@@ -4408,7 +4408,9 @@ async function doOpenDir(){
         prepareMarkers();
         if (forceSilent) notifyUpdateStart();
         markUpdaterLaunched();
+        const cfHandoff = isHotDelta && markConnected ? await this.runtime.prepareCloudflareHandoff?.(stagedRoot) : null;
         launchWindowsFastUpdater({
+          cfHandoff,
           swapMode,
           zipPath: prepared.installerPath,
           stagedRoot,
@@ -4421,6 +4423,7 @@ async function doOpenDir(){
           overlayText,
           theme: themeMode,
         });
+        this.runtime.outgoingCfHandoff = cfHandoff;
         setTimeout(() => {
           this.quitting = true;
           app.quit();

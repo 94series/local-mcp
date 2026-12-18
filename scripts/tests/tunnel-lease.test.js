@@ -3324,3 +3324,26 @@ test("TUN watchdog preserves hairpin loopback skip without burst, self-heals on 
   assert.equal(capRes.reason, "reconnect_cap");
   assert.equal(reconnects.length, 2, "Cap must stop burst reconnect oscillation");
 });
+
+test("Windows recycled PIDs do not pin a lease and handoff cannot take another profile", async (t) => {
+  const coord = (await import("../../src/core/instance-coordination.cjs")).default;
+  const ref = Date.now() - 60_000;
+  const record = { ownerPid: process.pid, acquiredAt: new Date(ref).toISOString() };
+  assert.equal(coord.isTunnelLeaseRecordAlive(record, () => Date.now()), false);
+  assert.equal(coord.isTunnelLeaseRecordAlive(record, () => ref - 1), true);
+  assert.equal(coord.isTunnelLeaseRecordAlive(record, () => 0), true);
+  const dir = await temporary(t);
+  const opts = { coordDir: dir, provider: "cloudflare_auth", keys: ["unit:host", "unit:tunnel"] };
+  const owner = { pid: 9999999, childPid: process.pid, instanceId: "unit", dataDir: dir };
+  const old = coord.acquireTunnelLease({ ...opts, owner });
+  assert.ok(old.ok);
+  const handoff = { pid: process.pid, ownerPid: owner.pid, token: old.lease.token };
+  const next = { pid: process.pid, instanceId: "unit", dataDir: dir, handoff };
+  assert.equal(coord.acquireTunnelLease({ ...opts, owner: { ...next, dataDir: path.join(dir, "other") } }).ok, false);
+  assert.equal(coord.acquireTunnelLease({ ...opts, owner: { ...next, handoff: null } }).ok, false);
+  const claimed = coord.acquireTunnelLease({ ...opts, owner: next });
+  assert.ok(claimed.ok);
+  old.lease.release();
+  assert.ok(claimed.lease.files.every((file) => existsSync(file)));
+  claimed.lease.release();
+});

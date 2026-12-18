@@ -1,6 +1,7 @@
 import "./core/require-node24.js";
 import { createServer } from "node:http";
 import os from "node:os";
+import { acceptCutover, releasePreviousListener } from "./core/backend-cutover.js";
 import path from "node:path";
 import { createAuditLogger } from "./core/audit.js";
 import { createAuthService, isTrustedMobileOrigin, verifyUiSessionToken } from "./core/auth.js";
@@ -991,7 +992,9 @@ httpServer.on("error", (err) => {
   }).unref?.();
 });
 
+await releasePreviousListener();
 httpServer.listen(config.state.port, config.state.host, () => {
+  if (process.connected && process.env.LOCAL_MCP_CLI_MANAGED !== "1") process.send?.({ type: "listener-ready" }, () => {});
   console.log("LocalMCP ready.");
   void peerTransport.start().catch(() => {});
   const warmTimer = setTimeout(() => {
@@ -1015,10 +1018,11 @@ const shutdown = () => {
   void peerTransport.close().catch(() => {});
   lanDiscovery.close();
   uiRouter.close();
-  void agentHub.close?.().catch(() => {});
-  httpServer.close(() => process.exit(0));
+  void agentHub.close()?.catch(() => {});
+  if (httpServer.listening) httpServer.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 };
+acceptCutover(httpServer, shutdown);
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 

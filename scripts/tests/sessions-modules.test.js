@@ -3474,6 +3474,7 @@ test("applyOptimisticSendState is strictly idempotent when SSE confirms user mes
       activeDetail: null,
       engines: [{ engine: "antigravity", stopMode: "hard" }],
       optimisticMessagesBySession: new Map(),
+      confirmedClientMsgIdsBySession: new Map(),
       selectedAskOptionsBySession: new Set(),
       sessions: [],
       stopping: false,

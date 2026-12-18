@@ -4271,3 +4271,123 @@ test("readPackagedBinVersions includes tsfunnel, probeUpdateModeAndSize uses mir
   assert.equal(reloadedFull.updateInfo.hotSkipReason, "abi_mismatch");
   assert.equal(reloadedFull.getSnapshot().updateInfo.hotSkipReason, "abi_mismatch");
 });
+
+test("Windows app delta preserves only the current fixed connector until its replacement registers", async (t) => {
+  const mgr = new RuntimeManager(root, { dataDir: await temporary(t) });
+  const child = Object.assign(new EventEmitter(), {
+    pid: 7311, _tunnelRegistered: true, _cfAuthTunnelInfo: { hostname: "unit.example" },
+  });
+  const released = [];
+  mgr.phase = "connected";
+  mgr.activeProvider = "cloudflare_auth";
+  mgr.sessionPort = 24892;
+  mgr.activeTunnelLease = { token: "a".repeat(24), release() { released.push("old"); } };
+  mgr._registerTunnelChild(child);
+  child._cfEdgeRelay = {};
+  assert.equal(mgr.getCloudflareHandoff(), null);
+  child._cfEdgeRelay = null;
+  const handoff = mgr.getCloudflareHandoff();
+  assert.equal(handoff.pid, child.pid);
+  mgr.outgoingCfHandoff = { ...handoff, pid: 7344 };
+  mgr.parkCloudflareForUpdate();
+  assert.equal(mgr.tunnelChild, child);
+  mgr.outgoingCfHandoff = handoff;
+  mgr.parkCloudflareForUpdate();
+  await mgr.killTunnelOnly();
+  assert.equal(mgr.tunnelChild, null);
+  assert.equal(mgr.trackedTunnelChildren.size, 0);
+  assert.deepEqual(released, []);
+  const script = hotUpdater.buildWindowsFastSwapScript();
+  assert.match(script, /ParentProcessId -eq \$targetPid/);
+  assert.match(script, /\$info\.CommandLine\.Contains\(\$cfg\)/);
+  assert.ok(script.indexOf("$keepConnectorPid = $p.Id") < script.indexOf("Stop-LocalMcpProcessesInPrefix $installDir"));
+  assert.ok(script.indexOf("$connector.Kill()") > script.indexOf("Test-Path -LiteralPath $readyFile"));
+  await mgr.dispose();
+});
+
+test("Preview pins both app assets to the same archive even when GitHub returns rolling aliases", async (t) => {
+  const version = "0.3.0-beta.39";
+  const prefix = "https://github.com/ssesweb/local-mcp/releases/download/";
+  const mgr = new RuntimeManager(root, { dataDir: await temporary(t) });
+  mgr.appVersion = "0.3.0-beta.38";
+  const sha256 = "d".repeat(64);
+  const manifest = { version, sha256, size: 6675187, runtimeAbi: mgr.getRuntimeAbi() };
+  mgr.probeAppManifestFn = async (url) => {
+    assert.equal(url, prefix + "v" + version + "/LocalMCP-app-manifest.json");
+    return manifest;
+  };
+  const candidate = {
+    latestVersion: version,
+    appManifestUrl: prefix + "preview/LocalMCP-app-manifest.json",
+    appDeltaZip: prefix + "preview/LocalMCP-app.zip",
+    expectedBytes: 197701745,
+  };
+  const result = await mgr.probeUpdateModeAndSize(candidate);
+  assert.equal(result.updateMode, "hot");
+  assert.equal(result.expectedBytes, 6675187);
+  assert.equal(result.appDeltaUrl, prefix + "v" + version + "/LocalMCP-" + version + "-app.zip");
+  assert.equal(result.sha256Extra["LocalMCP-" + version + "-app.zip"], sha256);
+  manifest.runtimeAbi = "unrelated";
+  assert.equal((await mgr.probeUpdateModeAndSize(candidate)).hotSkipReason, "abi_mismatch");
+  await mgr.dispose();
+});
+
+test("Windows app delta keeps serving tools/list until the new backend is ready", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const dataDir = await temporary(t);
+  const mgr = new RuntimeManager(root, { dataDir });
+  mgr.nodeBinary = process.execPath;
+  mgr.settings.allowedRoots = [dataDir];
+  mgr.sessionPort = await mgr.pickFreePort();
+  mgr.sessionSecret = mgr.settings.persistedSecretKey;
+  mgr.phase = "connected";
+  mgr.activeProvider = "cloudflare_auth";
+  mgr.writeSessionEnvFile(mgr.sessionPort, mgr.sessionSecret);
+  t.after(() => mgr.dispose());
+  await mgr.spawnBackend(mgr.generation, mgr.sessionPort);
+  const old = mgr.backendChild;
+  const exited = once(old, "exit");
+  let stderr = "";
+  old.stderr.on("data", (chunk) => { stderr += chunk; });
+  mgr.activeTunnelLease = { token: "a".repeat(24), release() {} };
+  mgr._registerTunnelChild(Object.assign(new EventEmitter(), {
+    pid: 7311, _tunnelRegistered: true, _cfAuthTunnelInfo: { hostname: "unit.example" },
+  }));
+  const origin = await mgr.startCloudflareOrigin(mgr.sessionPort);
+  mgr.tunnelChild._origin = origin;
+  t.after(() => { if (origin.connected) origin.send("stop"); });
+  const h = await mgr.prepareCloudflareHandoff(root);
+  assert.equal(h.originPid, origin.pid);
+  assert.equal(h.backendPid, old.pid);
+  mgr.outgoingCfHandoff = h;
+  mgr.parkCloudflareForUpdate();
+  old.disconnect();
+  let count = 0;
+  const list = async () => {
+    const r = await fetch("http://127.0.0.1:" + origin.originPort + "/mcp", {
+      method: "POST",
+      headers: { "x-secret-key": mgr.sessionSecret, "content-type": "application/json", connection: "close" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++count, method: "tools/list" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.ok((await r.json()).result.tools.length);
+  };
+  await list();
+  let done = false;
+  const start = mgr.spawnBackend(mgr.generation, mgr.sessionPort, h.key).finally(() => { done = true; });
+  await Promise.all([start, (async () => {
+    while (!done) {
+      await list();
+      await delay(25);
+    }
+  })()]);
+  assert.equal(mgr.backendChild._listenerReady, true);
+  await list();
+  assert.ok(count > 2);
+  assert.equal((await exited)[0], 0, stderr.slice(-800));
+  const local = await fetch("http://127.0.0.1:" + mgr.sessionPort + "/health");
+  assert.equal((await local.json()).ok, true);
+  assert.equal(mgr.phase, "connected");
+  t.diagnostic("Successful tools/list calls spanning port transfer: " + count);
+});

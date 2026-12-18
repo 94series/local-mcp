@@ -328,7 +328,20 @@ export function createAntigravityAdapter({
     return findExecutable(["agy"], extras);
   };
 
-  const postConnectRpc = async (hub, servicePath, csrfHeader, errorPrefix, method, payload = {}, timeoutMs = 15_000) => {
+  // Bound decoded bytes, including compressed replies from older daemons.
+  async function readProbeText(res) {
+    if (!res.body?.[Symbol.asyncIterator]) return res.text();
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of res.body) {
+      bytes += chunk.byteLength;
+      if (bytes > 4 * 1024 * 1024) throw new RangeError("Antigravity status response too large");
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks, bytes).toString("utf8");
+  }
+
+  const postConnectRpc = async (hub, servicePath, csrfHeader, errorPrefix, method, payload = {}, timeoutMs = 15_000, probe = false) => {
     if (isOfficialAcpOnly()) {
       throw new Error("Antigravity ConnectRPC is disabled in Official ACP Only mode.");
     }
@@ -347,11 +360,11 @@ export function createAntigravityAdapter({
         body: JSON.stringify(payload || {}),
       });
       if (!res.ok) {
-        const errBody = await res.text().catch(() => "");
+        const errBody = await (probe ? readProbeText(res) : res.text()).catch(() => "");
         throw new Error(`${errorPrefix} ${method} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
       }
       if (typeof res.text === "function") {
-        const rawText = await res.text();
+        const rawText = probe ? await readProbeText(res) : await res.text();
         if (!rawText || !rawText.trim()) return {};
         try {
           return JSON.parse(rawText);
@@ -368,8 +381,63 @@ export function createAntigravityAdapter({
     }
   };
 
-  const callConnectRpc = (hub, method, payload = {}, timeoutMs = 15_000) =>
-    postConnectRpc(hub, "exa.language_server_pb.LanguageServerService", "x-codeium-csrf-token", "ConnectRPC", method, payload, timeoutMs);
+  const callConnectRpc = (hub, method, payload = {}, timeoutMs = 15_000, probe = false) =>
+    postConnectRpc(hub, "exa.language_server_pb.LanguageServerService", "x-codeium-csrf-token", "ConnectRPC", method, payload, timeoutMs, probe);
+
+  // Queue checks, the live list and single-session views share concurrent reads.
+  // Never retain raw trajectories or reuse a previous idle decision for dispatch.
+  const probes = new Map();
+  function shareProbe(key, read) {
+    if (!probes.has(key)) {
+      probes.set(key, Promise.resolve().then(read).finally(() => probes.delete(key)));
+    }
+    return probes.get(key);
+  }
+
+  function readSummaries(hub) {
+    return shareProbe(hub.httpPort + ":summaries", async () => {
+      const res = await callConnectRpc(hub, "GetAllCascadeTrajectories", {}, 2_500, true);
+      return res?.trajectorySummaries || {};
+    });
+  }
+
+  async function probeLive(hub, cascadeId, timeoutMs, { meta, busyOnly = false } = {}) {
+    if (!meta) meta = (await readSummaries(hub).catch(() => ({})))[cascadeId];
+    const status = String(meta?.status || "");
+    const trajectoryId = meta?.trajectoryId;
+    const count = Number(meta?.stepCount);
+    const start = Number(meta?.lastUserInputStepIndex || 0);
+    const running = /RUNNING|IN_PROGRESS/i.test(status);
+    if (busyOnly && (running || /WAITING/i.test(status))) {
+      return extractAntigravityLiveInteraction({ status, trajectory: { trajectoryId } }, cascadeId);
+    }
+    const key = [hub.httpPort, cascadeId, trajectoryId, status, count, meta?.lastModifiedTime].join(":");
+    return shareProbe(key, async () => {
+      if (trajectoryId && status && Number.isSafeInteger(count) && count > 0 &&
+          Number.isSafeInteger(start) && start >= 0 && start < count) {
+        // Running sessions need the latest interaction. On idle check the whole
+        // current turn for still-running commands and outstanding subagents.
+        const stepOffset = running ? Math.max(start, count - 16) : start;
+        try {
+          const result = await callConnectRpc(hub, "GetCascadeTrajectorySteps", { cascadeId, stepOffset }, timeoutMs, true);
+          if (!Array.isArray(result?.steps)) throw new Error("Missing trajectory steps");
+          return extractAntigravityLiveInteraction({
+            status, trajectory: { trajectoryId, steps: result.steps },
+          }, cascadeId, stepOffset);
+        } catch (err) {
+          if (!/HTTP (404|501)|unimplemented/i.test(err.message)) {
+            if (running || /WAITING/i.test(status)) {
+              return extractAntigravityLiveInteraction({ status, trajectory: { trajectoryId } }, cascadeId);
+            }
+            throw err;
+          }
+        }
+      }
+      // Older hubs lack step counts or the steps RPC. Apply the same byte limit.
+      const full = await callConnectRpc(hub, "GetCascadeTrajectory", { cascadeId }, timeoutMs, true);
+      return extractAntigravityLiveInteraction(full, cascadeId);
+    });
+  }
 
   const callConversationRpc = (hub, method, payload = {}, timeoutMs = 20_000) =>
     postConnectRpc(hub, "product.v1.ConversationService", "x-antigravity-csrf-token", "ConversationService", method, payload, timeoutMs);
@@ -862,8 +930,7 @@ export function createAntigravityAdapter({
           let rpcChecked = false;
           if (activeHub) {
             try {
-              const subTraj = await callConnectRpc(activeHub, "GetCascadeTrajectory", { cascadeId: subId }, 2_500);
-              const subLive = extractAntigravityLiveInteraction(subTraj, subId);
+              const subLive = await probeLive(activeHub, subId, 2_500);
               rpcChecked = true;
               if (subLive.running || subLive.waiting) {
                 return { subId, state: subLive.waiting ? "waiting" : "running" };
@@ -927,13 +994,7 @@ export function createAntigravityAdapter({
       let rpcPendingSubagentIds = [];
       if (activeHubForInspect && isUuid(task.sessionId)) {
         try {
-          const trajRes = await callConnectRpc(
-            activeHubForInspect,
-            "GetCascadeTrajectory",
-            { cascadeId: task.sessionId },
-            5_000
-          );
-          const live = extractAntigravityLiveInteraction(trajRes, task.sessionId);
+          const live = await probeLive(activeHubForInspect, task.sessionId, 5_000);
           if (live.waiting) {
             const summary =
               live.pendingPermission?.title ||
@@ -1096,18 +1157,13 @@ export function createAntigravityAdapter({
           pendingQuestion: null,
         };
       }
-      const trajRes = await callConnectRpc(activeHub, "GetCascadeTrajectory", { cascadeId: cleanSid }, 5_000);
-      return extractAntigravityLiveInteraction(trajRes, cleanSid);
+      return probeLive(activeHub, cleanSid, 5_000);
     },
 
     async getAllLiveStatuses({ maxDetailProbes = 12 } = {}) {
       const activeHub = findActiveHub();
       if (!activeHub) return null;
-      const allRes = await callConnectRpc(activeHub, "GetAllCascadeTrajectories", {}, 2_500);
-      const summaries =
-        allRes?.trajectorySummaries && typeof allRes.trajectorySummaries === "object"
-          ? allRes.trajectorySummaries
-          : {};
+      const summaries = await readSummaries(activeHub);
       const bySessionId = new Map();
       const activeCandidates = [];
       for (const [rawId, meta] of Object.entries(summaries)) {
@@ -1140,13 +1196,7 @@ export function createAntigravityAdapter({
         const toProbe = activeCandidates.slice(0, maxDetailProbes);
         await Promise.allSettled(
           toProbe.map(async (item) => {
-            const trajRes = await callConnectRpc(
-              activeHub,
-              "GetCascadeTrajectory",
-              { cascadeId: item.sessionId },
-              2_500
-            );
-            const live = extractAntigravityLiveInteraction(trajRes, item.sessionId);
+            const live = await probeLive(activeHub, item.sessionId, 2_500, { meta: summaries[item.sessionId] });
             if (!live) return;
             bySessionId.set(item.sessionId, {
               ...item,
@@ -1361,7 +1411,7 @@ export function createAntigravityAdapter({
       };
     },
 
-    async getSessionStatus(sessionId) {
+    async getSessionStatus(sessionId, { busyOnly = false } = {}) {
       const cleanSid = String(sessionId || "").trim();
       if (!cleanSid || !isUuid(cleanSid)) {
         return { status: "idle", busy: false, waiting: false };
@@ -1375,8 +1425,7 @@ export function createAntigravityAdapter({
       const activeHub = findActiveHub();
       if (hasBrainDir && activeHub) {
         try {
-          const trajRes = await callConnectRpc(activeHub, "GetCascadeTrajectory", { cascadeId: cleanSid }, 4_000);
-          const live = extractAntigravityLiveInteraction(trajRes, cleanSid);
+          const live = await probeLive(activeHub, cleanSid, 4_000, { busyOnly });
           if (live.waiting) {
             return {
               status: "waiting",

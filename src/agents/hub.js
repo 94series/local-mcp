@@ -1701,7 +1701,7 @@ export class AgentHub {
           return false;
         }
         if (spec.sessionId && typeof provider?.getSessionStatus === "function") {
-          const extState = await provider.getSessionStatus(spec.sessionId).catch(() => null);
+          const extState = await provider.getSessionStatus(spec.sessionId, { busyOnly: true }).catch(() => null);
           if (extState?.busy) {
             return false;
           }
