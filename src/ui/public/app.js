@@ -8795,6 +8795,8 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.authenticated = true;
   state.activeDeviceError = null;
   state.activePeerPermission = String(boot.data?.peerPermission || "").trim();
+  hydrateSkillsFromCache();
+  void ensureSkillsLoaded({ force: true, background: true });
   if (!isRemoteDeviceSelected()) {
     const prevHostId = String(state.hostDeviceId || "").trim();
     const nextHostId = String(boot.data.deviceId || state.hostDeviceId || "").trim();
@@ -10048,13 +10050,73 @@ async function openToolFileInRightPanel(filePath) {
   await openWorkspaceFile(filePath);
 }
 
-async function ensureSkillsLoaded() {
-  if (state.skillsLoaded) return;
-  const res = await apiFetch("/api/ui/skills");
-  if (res.ok) {
-    state.skills = Array.isArray(res.data?.skills) ? res.data.skills : [];
+let skillsInFlightPromise = null;
+let skillsInFlightKey = "";
+
+function getSkillsCacheKey() {
+  const devId = String(state.activeDeviceId || state.hostDeviceId || "local").trim() || "local";
+  return `lmcp_skills_cache_v1_${devId}`;
+}
+
+function hydrateSkillsFromCache() {
+  if (state.skillsLoaded && Array.isArray(state.skills) && state.skills.length > 0) return true;
+  try {
+    const raw = localStorage.getItem(getSkillsCacheKey());
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    const cached = Array.isArray(parsed?.skills) ? parsed.skills : null;
+    if (!cached) return false;
+    state.skills = cached;
     state.skillsLoaded = true;
+    return true;
+  } catch {
+    return false;
   }
+}
+
+function saveSkillsToCache(skills) {
+  try {
+    localStorage.setItem(getSkillsCacheKey(), JSON.stringify({ ts: Date.now(), skills }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function ensureSkillsLoaded({ force = false, background = false } = {}) {
+  if (!force && state.skillsLoaded) return state.skills;
+  if (!force && hydrateSkillsFromCache()) return state.skills;
+  const key = getSkillsCacheKey();
+  if (skillsInFlightPromise && skillsInFlightKey === key) {
+    return skillsInFlightPromise;
+  }
+  const prevSnapshot = JSON.stringify(state.skills || []);
+  skillsInFlightKey = key;
+  skillsInFlightPromise = (async () => {
+    try {
+      const res = await apiFetch("/api/ui/skills");
+      if (getSkillsCacheKey() !== key) return state.skills;
+      if (res.ok) {
+        const nextSkills = Array.isArray(res.data?.skills) ? res.data.skills : [];
+        state.skills = nextSkills;
+        state.skillsLoaded = true;
+        saveSkillsToCache(nextSkills);
+        if (background && JSON.stringify(nextSkills) !== prevSnapshot) {
+          if (state.openCombo === "skills") {
+            if (!patchComposerPopoverOnly()) render();
+          } else if (state.roomComposerPopover === "skills") {
+            patchRoomComposerPopoverOnly();
+          }
+        }
+      }
+    } finally {
+      if (skillsInFlightKey === key) {
+        skillsInFlightPromise = null;
+        skillsInFlightKey = "";
+      }
+    }
+    return state.skills;
+  })();
+  return skillsInFlightPromise;
 }
 
 function getActiveWorkspaceCwd() {
@@ -18136,10 +18198,11 @@ function renderComposerAgPermSelectorMarkup(detail) {
   const isFullAuto =
     ["turbo", "bypassPermissions", "never", "yolo", "danger-full-access", "auto_approve"].includes(pm.mode) ||
     (pm.mode === "auto" && ["opencode", "pi"].includes(eng));
+  const permStateClass = isFullAuto ? "is-perm-full" : "is-perm-guarded";
   return `
     <button
       type="button"
-      class="composer-tool-btn composer-ag-perm-btn${state.openCombo === "composer-ag-perm" || isFullAuto ? " is-active" : ""}"
+      class="composer-tool-btn composer-ag-perm-btn ${permStateClass}${state.openCombo === "composer-ag-perm" ? " is-active" : ""}"
       data-action="toggle-combo"
       data-combo="composer-ag-perm"
       title="${esc(title)}"
@@ -18390,9 +18453,10 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
             const isStoppingCur = Boolean(state.stopping && detail.id === state.activeDetail?.id);
             const showDetailStatusBadge = isStoppingCur || st === "running" || st === "waiting" || st === "error";
             if (!showDetailStatusBadge) return "";
-            return `<span class="status-pill ${stClass}">
+            const statusText = isStoppingCur ? wbCopy().stoppingShort || UI_COPY.session.stopping : sessionStatusLabel(detail);
+            return `<span class="status-pill ${stClass}" title="${esc(statusText)}" aria-label="${esc(statusText)}">
               <span class="status-dot"></span>
-              <span>${esc(isStoppingCur ? wbCopy().stoppingShort || UI_COPY.session.stopping : sessionStatusLabel(detail))}</span>
+              <span class="detail-status-text">${esc(statusText)}</span>
             </span>`;
           })()}
           ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
@@ -23173,6 +23237,8 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
   for (const eng of Array.from(engineLaunchPollTimers.keys())) clearEngineLaunchPoll(eng);
   state.skills = [];
   state.skillsLoaded = false;
+  skillsInFlightPromise = null;
+  skillsInFlightKey = "";
   state.quotaData = null;
   state.engineFilters = [];
   state.projectFilters = [];
@@ -27019,8 +27085,14 @@ document.addEventListener("click", async (e) => {
     state.comboQuery = "";
     state.ringPopoverOpen = false;
     state.ringPopoverPinned = false;
-    if (combo === "skills" && !state.skillsLoaded) {
-      await ensureSkillsLoaded();
+    if (combo === "skills" && !state.skillsLoaded && !hydrateSkillsFromCache()) {
+      if (!patchComposerPopoverOnly()) render();
+      void ensureSkillsLoaded().then(() => {
+        if (state.openCombo === "skills") {
+          if (!patchComposerPopoverOnly()) render();
+        }
+      });
+      return;
     }
     if (combo === "composer-ag-perm") {
       void ensureAntigravityPermissionsLoaded({ force: true });

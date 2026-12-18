@@ -271,19 +271,21 @@ export function createDropIntakeController({
       return;
     }
     const direct = shouldRouteDropDirectly({ ...ctx, hasFiles: true, hasTexts: true });
+    if (!direct) {
+      el.hidden = true;
+      el.classList.remove("is-active", "is-picker-mode");
+      document.getElementById("composer-form")?.classList.remove("is-drag-over");
+      return;
+    }
     const c = getCopy() || {};
     const labelEl = el.querySelector("[data-drop-overlay-label]");
     if (labelEl) {
-      labelEl.textContent = direct
-        ? c.dropHereHint || "Drop anywhere to add to conversation"
-        : c.dropPickSessionHint || "Drop to pick or create a conversation";
+      labelEl.textContent = c.dropHereHint || "Drop anywhere to add to conversation";
     }
-    el.classList.toggle("is-picker-mode", !direct);
+    el.classList.remove("is-picker-mode");
     el.hidden = false;
     el.classList.add("is-active");
-    if (direct) {
-      document.getElementById("composer-form")?.classList.add("is-drag-over");
-    }
+    document.getElementById("composer-form")?.classList.add("is-drag-over");
   }
 
   function routePayload({ files = [], texts = [], skippedLarge = 0 } = {}) {
