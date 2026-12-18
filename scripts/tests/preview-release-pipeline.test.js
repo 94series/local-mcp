@@ -539,8 +539,13 @@ test("9-locale release notes coverage: preview changelog emits 9 locales, transl
   assert.deepEqual(degraded.notesI18n.zh, out.notesI18n.zh);
   assert.equal(fallbackLogs.some((m) => m.includes("429")), true);
 
-  // preview-release.yml grants models: read and calls translatePreviewChangelogNotes
+  // preview-release.yml and its caller job preview-pipeline in release.yml both grant models: read
   const wf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "preview-release.yml"), "utf8");
+  const releaseWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8");
   assert.match(wf, /models:\s*read/);
   assert.match(wf, /translatePreviewChangelogNotes/);
+  assert.match(
+    releaseWf,
+    /preview-pipeline:[\s\S]*?permissions:[\s\S]*?models:\s*read[\s\S]*?uses:\s*\.\/\.github\/workflows\/preview-release\.yml/
+  );
 });

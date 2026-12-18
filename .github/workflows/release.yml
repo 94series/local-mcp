@@ -692,6 +692,7 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      models: read
     uses: ./.github/workflows/preview-release.yml
     with:
       version_base: "0.3.0"
