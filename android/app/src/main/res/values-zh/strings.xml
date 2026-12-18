@@ -11,4 +11,8 @@
     <string name="download_started">开始下载 %1$s</string>
     <string name="download_saved">已保存到下载目录：%1$s</string>
     <string name="download_failed">下载失败</string>
+    <string name="notif_channel_keepalive_name">后台连接保活</string>
+    <string name="notif_channel_keepalive_desc">保持 LocalMCP 在后台维持文本长连接，切回即可续聊。</string>
+    <string name="notif_keepalive_running">后台保持连接中</string>
+    <string name="notif_keepalive_exit">退出</string>
 </resources>

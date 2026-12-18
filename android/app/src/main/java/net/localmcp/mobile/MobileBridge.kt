@@ -33,6 +33,7 @@ class MobileBridge(
         fun checkForAppUpdate(manual: Boolean)
         fun startAppUpdate()
         fun dismissAppUpdate()
+        fun onActiveDeviceChanged()
     }
 
     @JavascriptInterface
@@ -89,6 +90,7 @@ class MobileBridge(
             val obj = JSONObject(recordJson)
             val record = DeviceRecord.fromJson(obj) ?: return false
             deviceStore.upsertDevice(record, setActive = true)
+            host.onActiveDeviceChanged()
             true
         } catch (_: Exception) {
             false
@@ -97,12 +99,16 @@ class MobileBridge(
 
     @JavascriptInterface
     fun selectDevice(deviceId: String, preferredOrigin: String): Boolean {
-        return deviceStore.selectDevice(deviceId, preferredOrigin) != null
+        val ok = deviceStore.selectDevice(deviceId, preferredOrigin) != null
+        if (ok) host.onActiveDeviceChanged()
+        return ok
     }
 
     @JavascriptInterface
     fun removeDevice(deviceId: String): Boolean {
-        return deviceStore.removeDevice(deviceId)
+        val ok = deviceStore.removeDevice(deviceId)
+        if (ok) host.onActiveDeviceChanged()
+        return ok
     }
 
     @JavascriptInterface

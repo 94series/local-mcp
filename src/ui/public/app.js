@@ -1748,7 +1748,10 @@ function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
   const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
   const previewPath = toPeerUrl(`/api/ui/workspace/file-raw?${params.toString()}`);
   const rawPath = toPeerUrl(`/api/ui/workspace/file-raw?${rawParams.toString()}`);
-  const deferSrc = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
+  const deferSrc =
+    isMobileContainerEnv() ||
+    Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.()) ||
+    Boolean(typeof isAppInBackground === "function" && isAppInBackground());
   return {
     src: deferSrc ? previewPath : resolveApiUrl(previewPath),
     rawSrc: deferSrc ? rawPath : resolveApiUrl(rawPath),
@@ -1959,6 +1962,7 @@ function hydrateLocalMarkdownImages(container) {
   const imgs = container.querySelectorAll(
     'img.md-img[data-local-image="1"], img.turn-user-att-thumb[data-local-image="1"], img.composer-att-thumb[data-local-image="1"]'
   );
+  const bgPaused = isAppInBackground();
   for (const img of imgs) {
     if (!(img instanceof HTMLImageElement)) continue;
     const deferredSrc = img.dataset.localSrc || img.dataset.primarySrc || "";
@@ -1969,12 +1973,18 @@ function hydrateLocalMarkdownImages(container) {
     syncManagedImageState(img, "loading");
     const cachedBlob = lookupCachedImageBlobUrl(deferredSrc, fallbackSrc, rawSrc, fallbackRawSrc, img.dataset.localPath);
     if (cachedBlob) {
+      delete img.dataset.bgDeferred;
       img.src = cachedBlob;
       if (img.complete && img.naturalWidth > 0) {
         syncManagedImageState(img, "loaded");
       }
       continue;
     }
+    if (bgPaused) {
+      img.dataset.bgDeferred = "1";
+      continue;
+    }
+    delete img.dataset.bgDeferred;
     void fetchFirstHydratedImageBlob([deferredSrc, fallbackSrc, rawSrc, fallbackRawSrc])
       .then((blobUrl) => {
         if (img.isConnected && img.dataset.localFailed !== "1") {
@@ -1990,6 +2000,18 @@ function hydrateLocalMarkdownImages(container) {
   }
 }
 
+function hydrateDeferredForegroundImages() {
+  if (isAppInBackground()) return;
+  const targets = [
+    document.getElementById("timeline"),
+    document.getElementById("detail-pane"),
+    document.getElementById("right-pane-region"),
+  ];
+  for (const el of targets) {
+    if (el) hydrateLocalMarkdownImages(el);
+  }
+}
+
 let streamingMdCache = { key: "", html: "" };
 
 function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = false } = {}) {
@@ -1997,7 +2019,7 @@ function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = 
   const seqKey = item?.seq !== undefined && item?.seq !== null ? String(item.seq) : "";
   const effectiveBase =
     baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
-  const mobileFlag = isMobileContainerEnv() ? "m" : "w";
+  const mobileFlag = `${isMobileContainerEnv() ? "m" : "w"}:${isAppInBackground() ? "bg" : "fg"}`;
   const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${hashTextFnv1a(item?.text || "")}`;
   if (isStreaming && streamingMdCache.key === key) {
     return streamingMdCache.html;
@@ -3252,9 +3274,16 @@ function nowPerfMs() {
 
 const NET_ALERT_GRACE_MS = 4500;
 const WS_HEARTBEAT_VISIBLE_MS = 25_000;
-const WS_HEARTBEAT_HIDDEN_MS = 60_000;
+const WS_HEARTBEAT_HIDDEN_MS = 25_000;
 const P2P_HEARTBEAT_VISIBLE_MS = 10_000;
-const P2P_HEARTBEAT_HIDDEN_MS = 30_000;
+const P2P_HEARTBEAT_HIDDEN_MS = 25_000;
+let nativeAppInBackground = false;
+function isAppInBackground() {
+  return Boolean(nativeAppInBackground || (typeof document !== "undefined" && document.hidden));
+}
+function isAndroidKeepAliveActive() {
+  return isEmbeddedAndroidShell();
+}
 const WS_HANDSHAKE_TIMEOUT_MS = 5500;
 const ACTIVE_STREAM_SILENCE_MS = 6000;
 const ACTIVE_WATCHDOG_PING_MS = 2000;
@@ -11675,11 +11704,15 @@ function bindVisibilitySyncEngine() {
       captureAndPersistActiveTimelineAnchor();
       persistActiveRightWorkspaceState();
       persistBootSnapshotNow();
-      clearInterval(liveWatchdogTimer);
-      liveWatchdogTimer = null;
+      if (!isAndroidKeepAliveActive()) {
+        clearInterval(liveWatchdogTimer);
+        liveWatchdogTimer = null;
+      }
       scheduleLiveHeartbeat();
       return;
     }
+    nativeAppInBackground = false;
+    hydrateDeferredForegroundImages();
     if (!state.authenticated) return;
     liveReconnectAttempts = 0;
     clearTimeout(liveReconnectTimer);
@@ -11698,6 +11731,22 @@ function bindVisibilitySyncEngine() {
       }
     }
     void syncVisibleCockpitState({ reason: "resume" });
+  });
+  window.addEventListener("localmcp:app-lifecycle", (ev) => {
+    const detail = ev?.detail && typeof ev.detail === "object" ? ev.detail : {};
+    const nextBg = detail.foreground === false;
+    nativeAppInBackground = nextBg;
+    if (nextBg) {
+      captureAndPersistActiveTimelineAnchor();
+      persistActiveRightWorkspaceState();
+      persistBootSnapshotNow();
+      scheduleLiveHeartbeat();
+      return;
+    }
+    hydrateDeferredForegroundImages();
+    if (!state.authenticated) return;
+    startLiveWatchdog();
+    scheduleLiveHeartbeat();
   });
   window.addEventListener("focus", () => {
     if (!state.authenticated || document.hidden) return;
@@ -11795,6 +11844,8 @@ function bindVisibilitySyncEngine() {
     }
   });
   window.addEventListener("localmcp:app-resume", () => {
+    nativeAppInBackground = false;
+    hydrateDeferredForegroundImages();
     if (!state.authenticated || state.booting) return;
     state.netStats.online = true;
     state.netStats.consecutiveFailures = 0;
@@ -11959,6 +12010,60 @@ function removeOptimisticMessage(sid, optId) {
   return removed;
 }
 
+function clearRestoredDraftIfUntouched(sid, expectedDraft) {
+  if (!sid || typeof expectedDraft !== "string" || !expectedDraft) return false;
+  const curDraft = String(state.draftBySession.get(sid) || "");
+  if (curDraft !== expectedDraft) return false;
+  state.draftBySession.set(sid, "");
+  if (state.selectedId === sid) {
+    const inp = document.getElementById("composer-input");
+    if (inp && inp.value === expectedDraft) {
+      inp.value = "";
+      autoResizeComposer(inp);
+    }
+  }
+  patchComposerSendButton();
+  return true;
+}
+
+function clearRestoredRoomDraftIfUntouched(rid, expectedDraft) {
+  if (!rid || typeof expectedDraft !== "string" || !expectedDraft) return false;
+  const curDraft = String(state.roomDraftById.get(rid) || "");
+  if (curDraft !== expectedDraft) return false;
+  state.roomDraftById.set(rid, "");
+  if (state.activeRoomId === rid) {
+    const roomInp = document.getElementById("room-composer-input");
+    if (roomInp && roomInp.value === expectedDraft) {
+      roomInp.value = "";
+      autoResizeComposer(roomInp);
+    }
+  }
+  return true;
+}
+
+function isSessionSendConfirmedLocally(sid, probe) {
+  if (!sid || !probe) return false;
+  const cid = String(probe.clientMsgId || "").trim();
+  const confirmedSet = state.confirmedClientMsgIdsBySession?.get(sid) || null;
+  if (cid && confirmedSet && confirmedSet.has(cid)) {
+    return true;
+  }
+  if (probe.createdOptId) {
+    const curOpts = getSessionOptimisticMessages(sid);
+    if (!curOpts.some((o) => o && o.id === probe.createdOptId)) {
+      return true;
+    }
+  }
+  const curDetail = state.activeDetail?.id === sid ? state.activeDetail : getDetailCache(sid)?.session;
+  if (curDetail) {
+    const realTimeline = (Array.isArray(curDetail.timeline) ? curDetail.timeline : []).filter((t) => !t?._optimistic);
+    if (isOptimisticConfirmedByServer(probe, realTimeline, curDetail.status || "", confirmedSet)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function recordConfirmedClientMsgIds(sid, rawIds) {
   if (!sid || !Array.isArray(rawIds) || rawIds.length === 0) return;
   let set = state.confirmedClientMsgIdsBySession.get(sid);
@@ -11973,6 +12078,9 @@ function recordConfirmedClientMsgIds(sid, rawIds) {
     set.add(cid);
     if (pendingEntry && pendingEntry.clientMsgId === cid) {
       state.pendingClientMsgBySession.delete(sid);
+      if (pendingEntry.restoredDraft) {
+        clearRestoredDraftIfUntouched(sid, pendingEntry.restoredDraft);
+      }
     }
   }
   while (set.size > 50) {
@@ -12101,6 +12209,23 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus, confir
 function reconcileOptimisticWithServer(sid, detail) {
   if (!detail || !sid) return detail;
   const rawServerTimeline = (Array.isArray(detail.timeline) ? detail.timeline : []).filter((t) => !t?._optimistic);
+  const confirmedSet = state.confirmedClientMsgIdsBySession?.get(sid) || null;
+  const pendingEntry = state.pendingClientMsgBySession?.get(sid);
+  if (pendingEntry && pendingEntry.restoredDraft) {
+    const pendingProbe = {
+      clientMsgId: pendingEntry.clientMsgId || "",
+      text: pendingEntry.restoredDraft,
+      normText: pendingEntry.normText || normalizeOptimisticCompareText(pendingEntry.restoredDraft),
+      baseLastSeq: Number(pendingEntry.baseLastSeq || 0),
+      createdAtMs: Number(pendingEntry.createdAtMs || 0),
+    };
+    if (isOptimisticConfirmedByServer(pendingProbe, rawServerTimeline, String(detail.status || "ready"), confirmedSet)) {
+      state.pendingClientMsgBySession.delete(sid);
+      if (typeof clearRestoredDraftIfUntouched === "function") {
+        clearRestoredDraftIfUntouched(sid, pendingEntry.restoredDraft);
+      }
+    }
+  }
   const list = getSessionOptimisticMessages(sid);
   if (list.length === 0) {
     const cleanDetail = detail._optimisticHandoff ? { ...detail, _optimisticHandoff: null } : detail;
@@ -12113,7 +12238,6 @@ function reconcileOptimisticWithServer(sid, detail) {
   const serverErrTaskId = String(detail.lastErrorTaskId || detail.activeTaskId || "").trim();
   const now = Date.now();
   const remaining = [];
-  const confirmedSet = state.confirmedClientMsgIdsBySession?.get(sid) || null;
   for (const opt of list) {
     if (isOptimisticConfirmedByServer(opt, rawServerTimeline, serverStatus, confirmedSet)) {
       continue;
@@ -12671,8 +12795,8 @@ function scheduleLiveReconnect() {
   const baseDelay = RECONNECT_BACKOFF_STEPS_MS[stepIdx];
   const jitterRatio = 0.75 + Math.random() * 0.5;
   let delay = Math.max(200, Math.round(baseDelay * jitterRatio));
-  if (typeof document !== "undefined" && document.hidden) {
-    delay = Math.max(delay, 30_000);
+  if (isAppInBackground()) {
+    delay = Math.max(delay, isAndroidKeepAliveActive() ? 3_000 : 30_000);
   }
   liveReconnectAttempts += 1;
   liveReconnectTimer = setTimeout(() => {
@@ -12704,12 +12828,16 @@ function startLiveWatchdog() {
   clearInterval(liveWatchdogTimer);
   watchdogProbeInflight = false;
   liveWatchdogTimer = setInterval(() => {
-    if (!state.authenticated || document.hidden || watchdogProbeInflight) return;
+    const bg = isAppInBackground();
+    if (!state.authenticated || (bg && !isAndroidKeepAliveActive()) || watchdogProbeInflight) return;
     const silentMs = Date.now() - liveLastMessageAt;
     const hasActive = hasAnyActiveSession();
+    const silenceThresholdMs = bg
+      ? Math.max(WS_HEARTBEAT_HIDDEN_MS + 10_000, 35_000)
+      : ACTIVE_STREAM_SILENCE_MS;
     const pingTimeoutMs = hasActive ? ACTIVE_WATCHDOG_PING_MS : 3500;
 
-    if (hasActive && silentMs > ACTIVE_STREAM_SILENCE_MS) {
+    if ((hasActive || bg) && silentMs > silenceThresholdMs) {
       watchdogProbeInflight = true;
       void (async () => {
         try {
@@ -13027,6 +13155,9 @@ async function handleLiveServerMessage(msg) {
         const pendingEntry = state.pendingRoomClientMsgById.get(msg.roomId);
         if (pendingEntry && pendingEntry.clientMsgId === sseCid) {
           state.pendingRoomClientMsgById.delete(msg.roomId);
+          if (pendingEntry.restoredDraft) {
+            clearRestoredRoomDraftIfUntouched(msg.roomId, pendingEntry.restoredDraft);
+          }
         }
       }
       if (msg.message && state.activeRoomId === msg.roomId && state.activeRoomDetail?.room) {
@@ -13944,7 +14075,7 @@ function connectWebSocket() {
       scheduleInitialBaselinePing(450);
       scheduleLiveHeartbeat();
       syncLiveSubscription();
-      if (wasReconnect && !document.hidden) {
+      if (wasReconnect && (!isAppInBackground() || isAndroidKeepAliveActive())) {
         void syncVisibleCockpitState({ reason: "sse_reconnect" });
       }
     };
@@ -14020,7 +14151,7 @@ function startSseFallback() {
         scheduleAdaptiveBackupPoll();
         scheduleInitialBaselinePing(450);
         scheduleLiveHeartbeat();
-        if ((wasReconnect || (IS_DESKTOP_EMBED_SHELL && desktopBackendBootPending)) && !document.hidden) {
+        if ((wasReconnect || (IS_DESKTOP_EMBED_SHELL && desktopBackendBootPending)) && (!isAppInBackground() || isAndroidKeepAliveActive())) {
           if (IS_DESKTOP_EMBED_SHELL && desktopBackendBootPending && !state.hostDeviceId) {
             desktopBackendBootPending = false;
             void loadCockpitData({ initial: true, targetId: state.selectedId }).then((ok) => {
@@ -18718,7 +18849,10 @@ function resolveAttachmentUrls(att, cwd = "") {
   const idVal = String(att?.id || "").trim();
   const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
   const resolveSafe = (p) => (typeof resolveApiUrl === "function" ? resolveApiUrl(p) : p);
-  const deferAuth = isMobileContainerEnv() || Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.());
+  const deferAuth =
+    isMobileContainerEnv() ||
+    Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.()) ||
+    Boolean(typeof isAppInBackground === "function" && isAppInBackground());
 
   let pathPreview = "";
   let pathRaw = "";
@@ -30096,29 +30230,83 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     return true;
   }
 
+  const deliveryProbe = {
+    clientMsgId,
+    createdOptId,
+    text: optimisticText,
+    normText: normalizeOptimisticCompareText(optimisticText),
+    baseLastSeq: preSendBaseLastSeq,
+    createdAtMs: preSendCreatedAtMs,
+    attachments: buildOptimisticAttachmentsSnapshot(rawSendPayload),
+  };
+  let alreadyDelivered = isSessionSendConfirmedLocally(sid, deliveryProbe);
+  const isAmbiguousTransportFailure =
+    !res.status || Number(res.status) >= 500 || Boolean(res.aborted) || Number(res.status) === 408;
+  if (!alreadyDelivered && isAmbiguousTransportFailure) {
+    try {
+      await fetchSessionDetail(sid, { silent: true, forceFresh: true });
+    } catch {}
+    alreadyDelivered = isSessionSendConfirmedLocally(sid, deliveryProbe);
+  }
+  if (alreadyDelivered) {
+    state.pendingClientMsgBySession.delete(sid);
+    delete rawSendPayload.clientMsgId;
+    if (includeComposerExtras && prevAtts) {
+      for (const a of prevAtts) {
+        if (a?.localPreviewUrl && !a?.cacheOwnedPreviewUrl) {
+          try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
+        }
+      }
+    }
+    patchLiveRegions({ timelineChanged: true });
+    patchComposerSendButton();
+    return true;
+  }
+
   const errMsg = String(res.data?.error || UI_COPY.session.sendFailed || "Send failed");
-  state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
+  const curDraftAfterFail = String(state.draftBySession.get(sid) || "");
+  const shouldRestoreDraft = includeComposerExtras && !curDraftAfterFail.trim();
+  state.pendingClientMsgBySession.set(sid, {
+    clientMsgId,
+    sig: payloadSig,
+    restoredDraft: shouldRestoreDraft ? prevDraft : "",
+    baseLastSeq: preSendBaseLastSeq,
+    createdAtMs: preSendCreatedAtMs,
+    normText: deliveryProbe.normText,
+  });
 
   if (includeComposerExtras) {
     if (createdOptId) {
       removeOptimisticMessage(sid, createdOptId);
     }
-    state.draftBySession.set(sid, prevDraft);
+    if (shouldRestoreDraft) {
+      state.draftBySession.set(sid, prevDraft);
+      if (state.selectedId === sid) {
+        const inp = document.getElementById("composer-input");
+        if (inp && !String(inp.value || "").trim()) {
+          inp.value = prevDraft;
+          autoResizeComposer(inp);
+        }
+      }
+    }
     if (prevSkills) state.selectedSkillsBySession.set(sid, prevSkills);
     if (prevCaps) state.selectedCapabilitiesBySession.set(sid, prevCaps);
     if (prevPresets) state.selectedPresetsBySession.set(sid, prevPresets);
     if (prevAtts) state.attachmentsBySession.set(sid, prevAtts);
     if (prevSnips) state.pastedSnippetsBySession.set(sid, prevSnips);
     if (state.selectedId === sid) {
-      const inp = document.getElementById("composer-input");
-      if (inp) {
-        inp.value = prevDraft;
-        autoResizeComposer(inp);
-      }
       patchComposerAttachmentTray();
     }
     if (state.activeDetail?.id === sid) {
-      state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
+      const curRealTimeline = (Array.isArray(state.activeDetail.timeline) ? state.activeDetail.timeline : []).filter(
+        (t) => !t?._optimistic
+      );
+      const curMaxSeq = curRealTimeline.reduce((acc, it) => (Number(it?.seq) > acc ? Number(it.seq) : acc), 0);
+      const baseToReconcile =
+        String(state.activeDetail.version || "") === prevVersion && curMaxSeq <= preSendBaseLastSeq
+          ? prevDetail
+          : state.activeDetail;
+      state.activeDetail = reconcileOptimisticWithServer(sid, baseToReconcile);
       putDetailCache(sid, { session: state.activeDetail });
     }
   } else {
@@ -30126,12 +30314,14 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       markOptimisticMessageFailed(sid, createdOptId, errMsg, rawSendPayload);
     }
     if (state.activeDetail?.id === sid) {
-      state.activeDetail = reconcileOptimisticWithServer(sid, prevDetail);
+      state.activeDetail = reconcileOptimisticWithServer(sid, state.activeDetail);
       putDetailCache(sid, { session: state.activeDetail });
     }
   }
   if (prevListRow && listIdx >= 0 && state.sessions[listIdx]?.id === sid) {
-    state.sessions[listIdx] = prevListRow;
+    if (String(state.activeDetail?.version || "") === prevVersion) {
+      state.sessions[listIdx] = prevListRow;
+    }
   }
   pushToast(errMsg, true);
   patchLiveRegions({ timelineChanged: true });
@@ -30257,25 +30447,54 @@ document.addEventListener("submit", async (e) => {
         state.roomSendingId = state.roomSending ? state.activeRoomId : "";
       }
     }
+    const isRoomMsgConfirmed = () => {
+      if (!state.pendingRoomClientMsgById.has(rid)) return true;
+      const msgs = Array.isArray(state.activeRoomDetail?.messages) ? state.activeRoomDetail.messages : [];
+      return msgs.some((m) => m && String(m.clientMsgId || "").trim() === clientMsgId);
+    };
     const remainingOpts = getRoomOptimisticMessages(rid).filter((m) => m.clientMsgId !== clientMsgId);
     state.roomOptimisticMsgsById.set(rid, remainingOpts);
-    if (res.ok) {
+    let roomDelivered = Boolean(res.ok);
+    if (!roomDelivered) {
+      roomDelivered = isRoomMsgConfirmed();
+      const isAmbiguousRoomErr =
+        !res.status || Number(res.status) >= 500 || Boolean(res.aborted) || Number(res.status) === 408;
+      if (!roomDelivered && isAmbiguousRoomErr) {
+        try {
+          await loadRoomDetailById(rid, { silent: true });
+        } catch {}
+        roomDelivered = isRoomMsgConfirmed();
+      }
+    }
+    if (roomDelivered) {
       state.pendingRoomClientMsgById.delete(rid);
       for (const a of prevAtts) {
         if (a?.localPreviewUrl && !a?.cacheOwnedPreviewUrl) {
           try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
         }
       }
-      await loadRoomDetailById(rid);
+      if (res.ok) {
+        await loadRoomDetailById(rid);
+      } else {
+        patchDetailPaneOnly();
+      }
     } else {
-      state.pendingRoomClientMsgById.set(rid, { clientMsgId, sig: sigKey });
-      state.roomDraftById.set(rid, text);
+      const curRoomDraft = String(state.roomDraftById.get(rid) || "");
+      const shouldRestoreRoomDraft = !curRoomDraft.trim();
+      state.pendingRoomClientMsgById.set(rid, {
+        clientMsgId,
+        sig: sigKey,
+        restoredDraft: shouldRestoreRoomDraft ? text : "",
+      });
+      if (shouldRestoreRoomDraft) {
+        state.roomDraftById.set(rid, text);
+        if (roomInp && state.activeRoomId === rid && !String(roomInp.value || "").trim()) {
+          roomInp.value = text;
+          autoResizeComposer(roomInp);
+        }
+      }
       state.roomSkillsById.set(rid, prevSkills);
       state.roomAttachmentsById.set(rid, prevAtts);
-      if (roomInp && state.activeRoomId === rid) {
-        roomInp.value = text;
-        autoResizeComposer(roomInp);
-      }
       pushToast(res.data?.error || "Failed to send room message", true);
       patchRoomComposerChipsOnly();
       patchDetailPaneOnly();

@@ -11,4 +11,8 @@
     <string name="download_started">%1$s 다운로드 중</string>
     <string name="download_saved">다운로드 폴더에 저장됨: %1$s</string>
     <string name="download_failed">다운로드 실패</string>
+    <string name="notif_channel_keepalive_name">백그라운드 연결 유지</string>
+    <string name="notif_channel_keepalive_desc">백그라운드에서 LocalMCP 연결을 유지합니다.</string>
+    <string name="notif_keepalive_running">백그라운드 연결 유지 중</string>
+    <string name="notif_keepalive_exit">종료</string>
 </resources>

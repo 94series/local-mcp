@@ -11,4 +11,8 @@
     <string name="download_started">Lade %1$s herunter</string>
     <string name="download_saved">In Downloads gespeichert: %1$s</string>
     <string name="download_failed">Download fehlgeschlagen</string>
+    <string name="notif_channel_keepalive_name">Hintergrundverbindung</string>
+    <string name="notif_channel_keepalive_desc">Hält die LocalMCP-Verbindung im Hintergrund aktiv.</string>
+    <string name="notif_keepalive_running">Im Hintergrund verbunden</string>
+    <string name="notif_keepalive_exit">Beenden</string>
 </resources>

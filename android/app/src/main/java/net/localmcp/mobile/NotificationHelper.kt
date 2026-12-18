@@ -27,6 +27,54 @@ class NotificationHelper(private val context: Context) {
             enableVibration(true)
         }
         manager.createNotificationChannel(channel)
+
+        val keepAliveChannel = NotificationChannel(
+            CHANNEL_KEEP_ALIVE,
+            context.getString(R.string.notif_channel_keepalive_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = context.getString(R.string.notif_channel_keepalive_desc)
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(keepAliveChannel)
+    }
+
+    fun buildKeepAliveNotification(statusText: String = ""): android.app.Notification {
+        ensureChannels()
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            9001,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val exitIntent = Intent(context, KeepAliveService::class.java).apply {
+            action = KeepAliveService.ACTION_EXIT
+        }
+        val exitPending = PendingIntent.getService(
+            context,
+            9002,
+            exitIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val body = statusText.ifBlank { context.getString(R.string.notif_keepalive_running) }
+        return NotificationCompat.Builder(context, CHANNEL_KEEP_ALIVE)
+            .setSmallIcon(R.drawable.ic_stat_localmcp)
+            .setColor(0xFFDFB053.toInt())
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(body)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(openPending)
+            .addAction(0, context.getString(R.string.notif_keepalive_exit), exitPending)
+            .build()
     }
 
     fun showTaskNotification(title: String, body: String, sessionId: String, kind: String) {
@@ -76,5 +124,6 @@ class NotificationHelper(private val context: Context) {
 
     companion object {
         const val CHANNEL_AGENT_TASKS = "localmcp_agent_tasks"
+        const val CHANNEL_KEEP_ALIVE = "localmcp_keep_alive"
     }
 }

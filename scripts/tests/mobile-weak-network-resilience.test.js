@@ -945,17 +945,15 @@ with sync_playwright() as p:
         raise RuntimeError(f"Test 1B failed: {ex}; bdiag={bdiag}; ctrl={ctrl_b}")
 
     # Next attempt reaches server & runs agent, but downlink ACK is dropped!
+    # Frontend must reconcile server delivery idempotently: keep composer empty (no stale draft restore) and show reply without needing a 3rd click.
     get_json(f"{proxy_origin}/__ctrl/mode?dropSendAfter=1")
     page.click('#composer-form button[type="submit"]')
+    page.wait_for_function("() => (document.getElementById('timeline-region')?.textContent || '').includes('IDEMPOTENT_REPLY: Resilient WeakNet Prompt')", timeout=8000)
     page.wait_for_function("""() => {
         const btn = document.querySelector('#composer-form .composer-send-btn');
         const inp = document.getElementById('composer-input');
-        return btn && !btn.disabled && inp && inp.value === 'Resilient WeakNet Prompt';
+        return btn && inp && inp.value === '';
     }""", timeout=6000)
-
-    # Third click retries with the EXACT SAME clientMsgId -> backend deduplicates without double execution!
-    page.click('#composer-form button[type="submit"]')
-    page.wait_for_function("() => (document.getElementById('timeline-region')?.textContent || '').includes('IDEMPOTENT_REPLY: Resilient WeakNet Prompt')", timeout=8000)
     ctrl_state = get_json(f"{proxy_origin}/__ctrl/state")
     assert ctrl_state["sendDeliveredCount"] == 1, f"Expected single backend execution despite ACK-loss retry, got {ctrl_state}"
     assert len(ctrl_state["seenClientMsgIds"]) >= 2 and len(set(ctrl_state["seenClientMsgIds"])) == 1, f"Expected identical clientMsgId across retries, got {ctrl_state['seenClientMsgIds']}"

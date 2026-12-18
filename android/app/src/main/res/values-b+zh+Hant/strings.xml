@@ -11,4 +11,8 @@
     <string name="download_started">正在下載 %1$s</string>
     <string name="download_saved">已儲存至下載目錄：%1$s</string>
     <string name="download_failed">下載失敗</string>
+    <string name="notif_channel_keepalive_name">背景連線保活</string>
+    <string name="notif_channel_keepalive_desc">在背景維持 LocalMCP 文字長連線，切回即可續聊。</string>
+    <string name="notif_keepalive_running">背景保持連線中</string>
+    <string name="notif_keepalive_exit">退出</string>
 </resources>

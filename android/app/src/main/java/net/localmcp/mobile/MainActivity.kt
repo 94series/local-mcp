@@ -87,6 +87,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     @Volatile
     private var isActivityForeground = true
     @Volatile
+    private var userRequestedExit = false
+    @Volatile
     private var pendingResumeRefreshFromNetwork = false
     private var lastInjectedInsetsSig = ""
     private var lastNetworkResumeDispatchMs = 0L
@@ -183,6 +185,12 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
         deviceStore = SecureDeviceStore(this)
         notificationHelper = NotificationHelper(this).also { it.ensureChannels() }
+        KeepAliveService.onExitRequestedListener = {
+            runOnUiThread {
+                userRequestedExit = true
+                finishAndRemoveTask()
+            }
+        }
         lanDiscovery = LanDiscoveryManager(this) { peersJson ->
             runOnUiThread {
                 dispatchJsCall("window.__lmcpOnLanPeersUpdated", peersJson)
@@ -326,6 +334,37 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         captureIncomingIntent(intent, fromNewIntent = true)
     }
 
+    private fun isKeepAliveDesired(): Boolean {
+        return !userRequestedExit && !isFinishing && deviceStore.getActiveDevice() != null
+    }
+
+    private fun syncKeepAliveServiceState() {
+        if (isKeepAliveDesired()) {
+            val alias = deviceStore.getActiveDevice()?.alias?.trim().orEmpty()
+            val statusText = if (alias.isNotEmpty()) {
+                "${getString(R.string.notif_keepalive_running)} · $alias"
+            } else {
+                getString(R.string.notif_keepalive_running)
+            }
+            KeepAliveService.start(this, statusText)
+        } else {
+            KeepAliveService.stop(this)
+        }
+    }
+
+    private fun dispatchAppLifecycleEvent(foreground: Boolean, keepAlive: Boolean) {
+        if (!hasLoadedInitialPage || !::webView.isInitialized) return
+        val detail = JSONObject().apply {
+            put("foreground", foreground)
+            put("keepAlive", keepAlive)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        val js = "window.dispatchEvent(new CustomEvent('localmcp:app-lifecycle',{detail:$detail}));"
+        webView.post {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         isActivityForeground = true
@@ -335,6 +374,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         if (::rootContainer.isInitialized) {
             ViewCompat.requestApplyInsets(rootContainer)
         }
+        syncKeepAliveServiceState()
+        dispatchAppLifecycleEvent(foreground = true, keepAlive = isKeepAliveDesired())
         appUpdater.onActivityResumed(this)
         val shouldResumeSync = (wasPaused || pendingResumeRefreshFromNetwork) && hasLoadedInitialPage
         if (shouldResumeSync) {
@@ -352,7 +393,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         isActivityForeground = false
         wasPaused = true
         lanDiscovery.stop()
-        if (::webView.isInitialized) {
+        val keepAlive = isKeepAliveDesired()
+        if (keepAlive) {
+            dispatchAppLifecycleEvent(foreground = false, keepAlive = true)
+        } else if (::webView.isInitialized) {
             webView.onPause()
         }
         super.onPause()
@@ -367,6 +411,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     }
 
     override fun onDestroy() {
+        KeepAliveService.onExitRequestedListener = null
+        if (isFinishing || userRequestedExit) {
+            KeepAliveService.stop(this)
+        }
         unregisterNetworkResumeCallback()
         lanDiscovery.stop()
         appUpdater.shutdown()
@@ -739,7 +787,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 val transportChanged = prevTransport.isNotEmpty() && nextTransport != prevTransport
                 if (!isActivityForeground) {
                     pendingResumeRefreshFromNetwork = true
-                    return
+                    if (!isKeepAliveDesired()) return
                 }
                 dispatchNetworkChangedEvent(
                     reason = if (transportChanged) "transport_changed" else "network_available",
@@ -747,10 +795,12 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     transport = nextTransport,
                     prevTransport = prevTransport
                 )
-                scheduleNetworkResumeDispatch(
-                    if (transportChanged) "network_transport_changed" else "network_available",
-                    bypassDebounce = transportChanged
-                )
+                if (isActivityForeground) {
+                    scheduleNetworkResumeDispatch(
+                        if (transportChanged) "network_transport_changed" else "network_available",
+                        bypassDebounce = transportChanged
+                    )
+                }
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -767,7 +817,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     if (!transportChanged) return
                     if (!isActivityForeground) {
                         pendingResumeRefreshFromNetwork = true
-                        return
+                        if (!isKeepAliveDesired()) return
                     }
                     dispatchNetworkChangedEvent(
                         reason = "transport_changed",
@@ -775,10 +825,12 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         transport = nextTransport,
                         prevTransport = prevTransport
                     )
-                    scheduleNetworkResumeDispatch(
-                        "network_transport_changed",
-                        bypassDebounce = true
-                    )
+                    if (isActivityForeground) {
+                        scheduleNetworkResumeDispatch(
+                            "network_transport_changed",
+                            bypassDebounce = true
+                        )
+                    }
                 }
             }
 
@@ -882,7 +934,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     if (consumed) return@evaluateJavascript
                     val now = System.currentTimeMillis()
                     if (now - lastBackExitPromptMs <= 2000L) {
-                        finish()
+                        userRequestedExit = true
+                        KeepAliveService.stop(this@MainActivity)
+                        finishAndRemoveTask()
                     } else {
                         lastBackExitPromptMs = now
                         onHapticTick()
@@ -1382,6 +1436,12 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
     override fun dismissAppUpdate() {
         appUpdater.dismissCurrentUpdate()
+    }
+
+    override fun onActiveDeviceChanged() {
+        runOnUiThread {
+            syncKeepAliveServiceState()
+        }
     }
 
     private fun guessMimeType(path: String): String {

@@ -11,4 +11,8 @@
     <string name="download_started">%1$s をダウンロード中</string>
     <string name="download_saved">ダウンロードに保存しました: %1$s</string>
     <string name="download_failed">ダウンロードに失敗しました</string>
+    <string name="notif_channel_keepalive_name">バックグラウンド接続</string>
+    <string name="notif_channel_keepalive_desc">バックグラウンドで LocalMCP の接続を維持します。</string>
+    <string name="notif_keepalive_running">バックグラウンドで接続中</string>
+    <string name="notif_keepalive_exit">終了</string>
 </resources>

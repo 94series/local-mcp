@@ -11,4 +11,8 @@
     <string name="download_started">Baixando %1$s</string>
     <string name="download_saved">Salvo em Downloads: %1$s</string>
     <string name="download_failed">Falha no download</string>
+    <string name="notif_channel_keepalive_name">Conexão em segundo plano</string>
+    <string name="notif_channel_keepalive_desc">Mantém o LocalMCP conectado em segundo plano.</string>
+    <string name="notif_keepalive_running">Conectado em segundo plano</string>
+    <string name="notif_keepalive_exit">Sair</string>
 </resources>

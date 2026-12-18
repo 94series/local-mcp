@@ -11,4 +11,8 @@
     <string name="download_started">Téléchargement de %1$s</string>
     <string name="download_saved">Enregistré dans Téléchargements : %1$s</string>
     <string name="download_failed">Échec du téléchargement</string>
+    <string name="notif_channel_keepalive_name">Connexion en arrière-plan</string>
+    <string name="notif_channel_keepalive_desc">Maintient la connexion LocalMCP en arrière-plan.</string>
+    <string name="notif_keepalive_running">Connecté en arrière-plan</string>
+    <string name="notif_keepalive_exit">Quitter</string>
 </resources>
