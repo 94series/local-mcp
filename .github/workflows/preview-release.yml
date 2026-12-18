@@ -750,6 +750,7 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      models: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -980,7 +981,7 @@ jobs:
             import { execFileSync } from "node:child_process";
             import fs from "node:fs";
             import { createRequire } from "node:module";
-            import { buildPreviewChangelogNotes } from "./scripts/format-release-notes.mjs";
+            import { buildPreviewChangelogNotes, translatePreviewChangelogNotes } from "./scripts/format-release-notes.mjs";
             const require = createRequire(import.meta.url);
             const { normalizeUpdateMirrorUrls } = require("./src/core/update-download.cjs");
             const configuredMirrors = normalizeUpdateMirrorUrls(process.env.LOCALMCP_UPDATE_MIRRORS || "", { allowLoopback: false });
@@ -1049,7 +1050,7 @@ jobs:
             const cycleCommits = stableTag && stableTag !== prevTag
               ? parseGitLog(["log", `${stableTag}..HEAD`, "--no-merges", "--pretty=format:%h%x1f%s", "-n", "40"])
               : [];
-            const changelog = buildPreviewChangelogNotes({
+            const baseChangelog = buildPreviewChangelogNotes({
               commits,
               cycleCommits,
               stableTag,
@@ -1058,6 +1059,12 @@ jobs:
               builtTargets,
               prevTag,
               repoUrl: process.env.REPO_URL,
+            });
+            const changelog = await translatePreviewChangelogNotes({
+              changelog: baseChangelog,
+              token: process.env.RELEASE_NOTES_TRANSLATE_API_KEY || process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "",
+              endpoint: process.env.RELEASE_NOTES_TRANSLATE_ENDPOINT || undefined,
+              model: process.env.RELEASE_NOTES_TRANSLATE_MODEL || undefined,
             });
             fs.writeFileSync("preview-commits.json", JSON.stringify(commits, null, 2) + "\n", "utf8");
             fs.writeFileSync("preview-changelog.md", changelog.markdown, "utf8");

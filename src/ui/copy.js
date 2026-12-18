@@ -21776,7 +21776,8 @@ export function pickLocalizedNotes(updateInfo, pref = "auto", systemLocale = "")
   const map = updateInfo.notesI18n;
   if (map && typeof map === "object") {
     if (Array.isArray(map[code]) && map[code].length > 0) return map[code];
-    if (code !== "zh" && Array.isArray(map.en) && map.en.length > 0) return map.en;
+    if (code === "zh-Hant" && Array.isArray(map.zh) && map.zh.length > 0) return map.zh;
+    if (code !== "zh" && code !== "zh-Hant" && Array.isArray(map.en) && map.en.length > 0) return map.en;
     if (Array.isArray(map.zh) && map.zh.length > 0) return map.zh;
   }
   return Array.isArray(updateInfo.notes) ? updateInfo.notes : [];
@@ -21818,7 +21819,10 @@ export function pickLocalizedSummary(updateInfo, pref = "auto", systemLocale = "
   const map = updateInfo.summaryI18n;
   if (map && typeof map === "object") {
     if (typeof map[code] === "string" && map[code].trim()) return map[code].trim();
-    if (code !== "zh" && typeof map.en === "string" && map.en.trim()) return map.en.trim();
+    if (code === "zh-Hant" && typeof map.zh === "string" && map.zh.trim()) {
+      return localizeLegacyPreviewSummary(map.zh, code);
+    }
+    if (code !== "zh" && code !== "zh-Hant" && typeof map.en === "string" && map.en.trim()) return map.en.trim();
     if (typeof map.zh === "string" && map.zh.trim()) {
       return localizeLegacyPreviewSummary(map.zh, code);
     }

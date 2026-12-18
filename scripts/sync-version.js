@@ -54,7 +54,17 @@ export function syncVersionArtifacts({ rootDir = ROOT, env = process.env } = {})
     if (vj.notesI18n && Array.isArray(vj.notesI18n.zh) && vj.notesI18n.zh.length > 0) {
       vj.notes = [...vj.notesI18n.zh];
     } else if (Array.isArray(vj.notes) && vj.notes.length > 0 && !vj.notesI18n) {
-      vj.notesI18n = { zh: [...vj.notes], en: [...vj.notes], ja: [...vj.notes] };
+      vj.notesI18n = {
+        zh: [...vj.notes],
+        "zh-Hant": [...vj.notes],
+        en: [...vj.notes],
+        ja: [...vj.notes],
+        es: [...vj.notes],
+        ko: [...vj.notes],
+        fr: [...vj.notes],
+        de: [...vj.notes],
+        pt: [...vj.notes],
+      };
     }
     vj.downloads = {
       winSetup: `${dlBase}/LocalMCP-${ver}-win-x64.msi`,

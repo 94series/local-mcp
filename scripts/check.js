@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { verifyDesktopModuleGraph } from "./desktop-integrity.mjs";
 import { validateServerManifest } from "./mcp-registry.mjs";
+import { SUPPORTED_UI_LOCALES } from "../src/ui/copy.js";
 
 const require = createRequire(import.meta.url);
 
@@ -88,7 +89,7 @@ if (existsSync("version.json")) {
     console.error("version.json must include a non-empty notes array.");
     process.exit(1);
   }
-  for (const locale of ["zh", "en", "ja"]) {
+  for (const locale of SUPPORTED_UI_LOCALES) {
     if (!Array.isArray(vj.notesI18n?.[locale]) || vj.notesI18n[locale].length === 0) {
       console.error(`version.json missing localized release notes: notesI18n.${locale}`);
       process.exit(1);
@@ -202,7 +203,7 @@ if (process.platform === "win32") {
 const { buildMeshSkillFiles } = await import("../src/core/mesh.js");
 const { BUILTIN_SKILL_PACKS } = await import("../src/core/skill-packs.js");
 const { createToolRegistry } = await import("../src/tools/registry.js");
-const { SUPPORTED_UI_LOCALES } = await import("../src/ui/copy.js");
+// Check 9-locale copy/i18n coverage (SUPPORTED_UI_LOCALES imported at top)
 const {
   GOVERNANCE_DOMAINS,
   collectSoftWarnings,

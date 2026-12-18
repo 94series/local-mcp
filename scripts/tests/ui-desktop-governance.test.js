@@ -212,8 +212,14 @@ test("multi-language copy, localized release notes, and release-asset readiness 
       version: "98.1.0",
       notesI18n: {
         zh: ["第一条中文说明", "第二条中文说明"],
+        "zh-Hant": ["第一條繁體說明", "第二條繁體說明"],
         en: ["First EN note", "Second EN note"],
         ja: ["日本語ノート1", "日本語ノート2"],
+        es: ["Primera nota ES", "Segunda nota ES"],
+        ko: ["첫 번째 KO 노트", "두 번째 KO 노트"],
+        fr: ["Première note FR", "Deuxième note FR"],
+        de: ["Erster DE-Hinweis", "Zweiter DE-Hinweis"],
+        pt: ["Primeira nota PT", "Segunda nota PT"],
       },
     },
     checksumLines: ["abc123  LocalMCP-98.1.0-win-x64.msi"],
@@ -245,8 +251,14 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   const ghParsed = await manager.fetchSingleUpdateSource(`http://127.0.0.1:${ghSrv.address().port}/gh-latest`);
   assert.equal(ghParsed.checksumsUrl, "https://example.com/SHA256SUMS.txt");
   assert.deepEqual(ghParsed.notesI18n.zh, ["第一条中文说明", "第二条中文说明"]);
+  assert.deepEqual(ghParsed.notesI18n["zh-Hant"], ["第一條繁體說明", "第二條繁體說明"]);
   assert.deepEqual(ghParsed.notesI18n.en, ["First EN note", "Second EN note"]);
   assert.deepEqual(ghParsed.notesI18n.ja, ["日本語ノート1", "日本語ノート2"]);
+  assert.deepEqual(ghParsed.notesI18n.es, ["Primera nota ES", "Segunda nota ES"]);
+  assert.deepEqual(ghParsed.notesI18n.ko, ["첫 번째 KO 노트", "두 번째 KO 노트"]);
+  assert.deepEqual(ghParsed.notesI18n.fr, ["Première note FR", "Deuxième note FR"]);
+  assert.deepEqual(ghParsed.notesI18n.de, ["Erster DE-Hinweis", "Zweiter DE-Hinweis"]);
+  assert.deepEqual(ghParsed.notesI18n.pt, ["Primeira nota PT", "Segunda nota PT"]);
 
   const prunePlan = computeReleasesToPrune(
     ["v0.1.9", "v0.1.8", "v0.1.0", "v0.0.18", "v0.0.17", "v0.0.1"],

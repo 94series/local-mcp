@@ -11,6 +11,10 @@
       "根治长期常驻运行后台高频磁盘写入与 WAL 暴涨问题（#26）：修复 15 秒会话轮询时全量无差别 UPSERT 与 FTS5 三元组索引重复重建导致的百 GB 级写盘放大，在 ui-db.js、step-details.js、detail-loader.js、snapshot-store.js 与桌面设置/前端存储写入层全面落地内容指纹短路、按需差量更新及流式节流合并",
       "SQLite WAL 容量治理与空闲零写入：设置 8 MiB WAL 自动截断上限并清理过期 step_details，大幅降低长期后台常驻对 SSD 寿命与笔记本续航的负担"
     ],
+    "zh-Hant": [
+      "根治長期常駐執行背景高頻磁碟寫入與 WAL 暴漲問題（#26）：修復 15 秒工作階段輪詢時全量無差別 UPSERT 與 FTS5 三元組索引重複重建導致的百 GB 級寫盤放大，在 ui-db.js、step-details.js、detail-loader.js、snapshot-store.js 與桌面設定/前端儲存寫入層全面落地內容指紋短路、按需差量更新及串流節流合併",
+      "SQLite WAL 容量治理與閒置零寫入：設定 8 MiB WAL 自動截斷上限並清理過期 step_details，大幅降低長期背景常駐對 SSD 壽命與筆電續航的負擔"
+    ],
     "en": [
       "Eliminate background high-frequency disk writes and WAL bloat (#26): fixed the 15s session sync loop that unconditionally re-upserted all cached sessions and rebuilt FTS5 trigram indexes; added row/turn/step content-fingerprint short-circuits, diff-only updates, streaming write coalescing, and atomic config/storage dedup across ui-db.js, step-details.js, detail-loader.js, snapshot-store.js, and desktop/web persistence",
       "SQLite WAL size governance and near-zero idle writes: configured an 8 MiB WAL size limit with dirty-only TRUNCATE checkpoints and stale step_details pruning to protect SSD endurance and battery life during long-running sessions"
@@ -18,6 +22,26 @@
     "ja": [
       "長期常駐時のバックグラウンド高頻度ディスク書き込みと WAL 肥大化を根本解消（#26）：15秒ごとのセッション同期で全件無差別 UPSERT および FTS5 トライグラム索引再構築が繰り返されていた問題を修正し、ui-db.js・step-details.js・detail-loader.js・snapshot-store.js と設定/ストレージ保存層にコンテンツ指紋ショートサーキット・差分更新・ストリーミング書き込み統合を導入",
       "SQLite WAL 容量制御とアイドル時ゼロ書き込み：8 MiB の WAL サイズ上限と変更時のみの TRUNCATE チェックポイントおよび古い step_details の整理を実装し、常駐時の SSD 負荷とバッテリー消費を大幅に低減"
+    ],
+    "es": [
+      "Eliminación de escrituras de disco de alta frecuencia y crecimiento desmedido del WAL en segundo plano (#26): se corrigió el bucle de sincronización cada 15 s que reescribía todas las sesiones en caché y reconstruía los índices FTS5; se incorporaron atajos por huella de contenido, actualizaciones diferenciales, consolidación de escrituras en flujo y deduplicación atómica en ui-db.js, step-details.js, detail-loader.js, snapshot-store.js y la persistencia de escritorio/web",
+      "Control de tamaño de SQLite WAL y escrituras casi nulas en reposo: se estableció un límite de 8 MiB para el WAL con puntos de control TRUNCATE solo ante cambios y limpieza de step_details obsoletos para cuidar el SSD y la batería"
+    ],
+    "ko": [
+      "장기 상주 실행 시 백그라운드 고빈도 디스크 쓰기 및 WAL 비대화 근본 해결(#26): 15초 세션 폴링마다 전체 캐시 세션을 무조건 UPSERT하고 FTS5 트라이그램 인덱스를 재구축하던 문제를 수정하고, ui-db.js·step-details.js·detail-loader.js·snapshot-store.js 및 데스크톱/웹 저장 계층에 콘텐츠 지문 단락, 차분 업데이트, 스트리밍 쓰기 병합을 적용",
+      "SQLite WAL 용량 제어 및 유휴 상태 무쓰기 최적화: 8 MiB WAL 상한과 변경 시에만 실행되는 TRUNCATE 체크포인트, 만료된 step_details 정리를 도입해 장기 백그라운드 실행 중 SSD 수명과 배터리 소모를 크게 절감"
+    ],
+    "fr": [
+      "Suppression des écritures disque haute fréquence et du gonflement WAL en arrière-plan (#26) : correction de la boucle de synchronisation toutes les 15 s qui réécrivait toutes les sessions en cache et reconstruisait les index FTS5 ; ajout de court-circuits par empreinte de contenu, de mises à jour différentielles, de regroupement des écritures en flux et de déduplication atomique dans ui-db.js, step-details.js, detail-loader.js, snapshot-store.js et la persistance bureau/web",
+      "Maîtrise de la taille du WAL SQLite et écritures quasi nulles au repos : limite WAL à 8 MiB avec points de contrôle TRUNCATE uniquement si modifié et purge des step_details obsolètes pour préserver le SSD et l'autonomie"
+    ],
+    "de": [
+      "Behebung häufiger Hintergrund-Festplattenzugriffe und unkontrollierten WAL-Wachstums (#26): Die 15-Sekunden-Synchronisationsschleife, die alle zwischengespeicherten Sitzungen neu schrieb und FTS5-Indizes neu aufbaute, wurde korrigiert; Inhalts-Fingerprints, Differenz-Updates, gebündelte Stream-Schreibvorgänge und atomare Deduplizierung wurden in ui-db.js, step-details.js, detail-loader.js, snapshot-store.js sowie der Desktop-/Web-Persistenz eingeführt",
+      "SQLite-WAL-Größenbegrenzung und nahezu keine Schreibzugriffe im Leerlauf: 8-MiB-WAL-Limit mit änderungsbasierten TRUNCATE-Checkpoints und Bereinigung veralteter step_details zum Schutz von SSD-Lebensdauer und Akkulaufzeit"
+    ],
+    "pt": [
+      "Eliminação de gravações em disco de alta frequência e crescimento excessivo do WAL em segundo plano (#26): corrigido o loop de sincronização de 15 s que regravava todas as sessões em cache e reconstruía os índices FTS5; adicionados atalhos por impressão digital de conteúdo, atualizações diferenciais, agrupamento de gravações em fluxo e deduplicação atômica em ui-db.js, step-details.js, detail-loader.js, snapshot-store.js e na persistência desktop/web",
+      "Controle de tamanho do WAL do SQLite e gravações quase nulas em ociosidade: limite de 8 MiB para o WAL com checkpoints TRUNCATE apenas quando há alterações e limpeza de step_details antigos para preservar o SSD e a bateria"
     ]
   },
   "downloads": {

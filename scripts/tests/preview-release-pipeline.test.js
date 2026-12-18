@@ -414,3 +414,133 @@ test("preview notes align with mainline: pure language <details>, separate Build
   assert.match(appUpdaterKt, /put\(\s*"summaryI18n"/);
   assert.match(appUpdaterKt, /put\(\s*"releasePage"/);
 });
+
+test("9-locale release notes coverage: preview changelog emits 9 locales, translated preview renders 9 sections, and zh-Hant falls back to zh", async () => {
+  const { buildPreviewChangelogNotes, buildPreviewReleaseNotesMarkdown, RELEASE_LOCALE_ORDER } = await import(
+    "../format-release-notes.mjs"
+  );
+  const { pickLocalizedNotes, pickLocalizedSummary } = await import("../../src/ui/copy.js");
+
+  const out = buildPreviewChangelogNotes({
+    commits: [{ sha: "abcdef1", subject: "feat(ui): 支持 9 语更新说明" }],
+    previewVersion: "0.3.0-beta.41",
+    shortSha: "abcdef1",
+    builtTargets: ["win"],
+    prevTag: "v0.3.0-beta.40",
+  });
+  for (const loc of RELEASE_LOCALE_ORDER) {
+    assert.ok(Array.isArray(out.notesI18n[loc]) && out.notesI18n[loc].length === 1, `missing notesI18n.${loc}`);
+    assert.ok(typeof out.summaryI18n[loc] === "string" && out.summaryI18n[loc].length > 0, `missing summaryI18n.${loc}`);
+  }
+  assert.ok(out.notesI18n.ko[0].startsWith("[기능] "));
+  assert.ok(out.notesI18n.fr[0].startsWith("[Ajout] "));
+  assert.ok(out.notesI18n.de[0].startsWith("[Neu] "));
+
+  const translatedPreview = buildPreviewReleaseNotesMarkdown({
+    variant: "archive",
+    tagName: "v0.3.0-beta.41",
+    versionMeta: {
+      version: "0.3.0-beta.41",
+      stage: "beta",
+      archiveTag: "v0.3.0-beta.41",
+      targets: ["win"],
+      shortSha: "abcdef1",
+      notesI18n: {
+        zh: ["[新增] 支持 9 语更新说明 (abcdef1)"],
+        "zh-Hant": ["[新增] 支援 9 語更新說明 (abcdef1)"],
+        en: ["[Feat] Support 9-locale release notes (abcdef1)"],
+        ja: ["[新機能] 9言語リリースノートに対応 (abcdef1)"],
+        es: ["[Nuevo] Soporte de notas en 9 idiomas (abcdef1)"],
+        ko: ["[기능] 9개 언어 릴리스 노트 지원 (abcdef1)"],
+        fr: ["[Ajout] Notes de version en 9 langues (abcdef1)"],
+        de: ["[Neu] Versionshinweise in 9 Sprachen (abcdef1)"],
+        pt: ["[Novo] Notas da versão em 9 idiomas (abcdef1)"],
+      },
+    },
+  });
+  for (const marker of [
+    "English — Preview Notes",
+    "简体中文 — 预览版说明",
+    "繁體中文 — 預覽版說明",
+    "日本語 — プレビュー版案内",
+    "Español — Notas de vista previa",
+    "한국어 — 프리뷰 안내",
+    "Français — Notes d'aperçu",
+    "Deutsch — Vorschauhinweise",
+    "Português — Notas da prévia",
+  ]) {
+    assert.ok(translatedPreview.includes(marker), `translated preview missing section ${marker}`);
+  }
+
+  // zh-Hant falls back to zh (not en) when zh-Hant is missing in legacy 3-locale notesI18n
+  assert.deepEqual(
+    pickLocalizedNotes({ notesI18n: { zh: ["中文说明"], en: ["English note"] } }, "zh-Hant"),
+    ["中文说明"]
+  );
+  assert.deepEqual(
+    pickLocalizedNotes({ notesI18n: { zh: ["中文说明"], en: ["English note"] } }, "fr"),
+    ["English note"]
+  );
+  assert.equal(
+    pickLocalizedSummary({ summaryI18n: { zh: "较 v0.3.0-beta.40 共 2 项更新（abcdef1）", en: "2 changes since v0.3.0-beta.40 (abcdef1)" } }, "zh-Hant"),
+    "較 v0.3.0-beta.40 共 2 項更新（abcdef1）"
+  );
+
+  // translatePreviewChangelogNotes translates all 8 non-zh locales via OpenAI-compatible / GitHub Models API and preserves tags + SHAs
+  const { translatePreviewChangelogNotes } = await import("../format-release-notes.mjs");
+  const seenReq = [];
+  const translated = await translatePreviewChangelogNotes({
+    changelog: out,
+    token: "ghs_mock_token",
+    log: () => {},
+    fetchImpl: async (url, init) => {
+      seenReq.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  "zh-Hant": ["支援 9 語更新說明"],
+                  en: ["Support 9-locale release notes"],
+                  ja: ["9言語のリリースノートに対応"],
+                  es: ["Soporte de notas en 9 idiomas"],
+                  ko: ["9개 언어 릴리스 노트 지원"],
+                  fr: ["Prise en charge des notes en 9 langues"],
+                  de: ["Versionshinweise in 9 Sprachen unterstützen"],
+                  pt: ["Suporte a notas da versão em 9 idiomas"],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    },
+  });
+  assert.equal(seenReq.length, 1);
+  assert.equal(seenReq[0].url, "https://models.github.ai/inference/chat/completions");
+  assert.equal(seenReq[0].auth, "Bearer ghs_mock_token");
+  assert.equal(Object.hasOwn(seenReq[0].body, "max_tokens"), false);
+  assert.equal(translated.notesI18n.en[0], "[Feat] Support 9-locale release notes (abcdef1)");
+  assert.equal(translated.notesI18n.ja[0], "[新機能] 9言語のリリースノートに対応 (abcdef1)");
+  assert.equal(translated.notesI18n.ko[0], "[기능] 9개 언어 릴리스 노트 지원 (abcdef1)");
+  assert.equal(translated.notesI18n.fr[0], "[Ajout] Prise en charge des notes en 9 langues (abcdef1)");
+  assert.equal(translated.notes[0], "[Feat] Support 9-locale release notes (abcdef1)");
+
+  // Graceful fallback on API failure (must never block release)
+  const fallbackLogs = [];
+  const degraded = await translatePreviewChangelogNotes({
+    changelog: out,
+    token: "ghs_mock_token",
+    log: (m) => fallbackLogs.push(m),
+    fetchImpl: async () => new Response("Rate limited", { status: 429 }),
+  });
+  assert.deepEqual(degraded.notesI18n.zh, out.notesI18n.zh);
+  assert.equal(fallbackLogs.some((m) => m.includes("429")), true);
+
+  // preview-release.yml grants models: read and calls translatePreviewChangelogNotes
+  const wf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "preview-release.yml"), "utf8");
+  assert.match(wf, /models:\s*read/);
+  assert.match(wf, /translatePreviewChangelogNotes/);
+});

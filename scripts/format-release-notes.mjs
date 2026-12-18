@@ -4,6 +4,22 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+export const RELEASE_LOCALE_ORDER = ["en", "zh", "zh-Hant", "ja", "es", "ko", "fr", "de", "pt"];
+
+const STABLE_RELEASE_SECTION_TITLES = {
+  en: "English — Release Notes",
+  zh: "简体中文 — 更新说明",
+  "zh-Hant": "繁體中文 — 更新說明",
+  ja: "日本語 — 更新内容",
+  es: "Español — Notas de la versión",
+  ko: "한국어 — 릴리스 노트",
+  fr: "Français — Notes de version",
+  de: "Deutsch — Versionshinweise",
+  pt: "Português — Notas da versão",
+};
+
+const CORE_RELEASE_LOCALES = new Set(["en", "zh", "ja"]);
+
 export function buildReleaseNotesMarkdown({
   tagName,
   repoUrl = "https://github.com/ssesweb/local-mcp",
@@ -26,16 +42,19 @@ export function buildReleaseNotesMarkdown({
   const macDmgUrl = `${dlBase}/${macDmgName}`;
   const winZipUrl = `${dlBase}/${winZipName}`;
 
-  const zhNotes = Array.isArray(versionMeta?.notesI18n?.zh) && versionMeta.notesI18n.zh.length > 0
-    ? versionMeta.notesI18n.zh
+  const notesI18n = versionMeta?.notesI18n && typeof versionMeta.notesI18n === "object"
+    ? versionMeta.notesI18n
+    : {};
+  const zhNotes = Array.isArray(notesI18n.zh) && notesI18n.zh.length > 0
+    ? notesI18n.zh
     : Array.isArray(versionMeta?.notes)
       ? versionMeta.notes
       : [];
-  const enNotes = Array.isArray(versionMeta?.notesI18n?.en) && versionMeta.notesI18n.en.length > 0
-    ? versionMeta.notesI18n.en
+  const enNotes = Array.isArray(notesI18n.en) && notesI18n.en.length > 0
+    ? notesI18n.en
     : zhNotes;
-  const jaNotes = Array.isArray(versionMeta?.notesI18n?.ja) && versionMeta.notesI18n.ja.length > 0
-    ? versionMeta.notesI18n.ja
+  const jaNotes = Array.isArray(notesI18n.ja) && notesI18n.ja.length > 0
+    ? notesI18n.ja
     : enNotes;
 
   const lines = [];
@@ -58,37 +77,28 @@ export function buildReleaseNotesMarkdown({
   lines.push("```");
   lines.push("");
 
-  // 1. English changelog
-  lines.push("<details>");
-  lines.push("<summary><b>English — Release Notes</b></summary>");
-  lines.push("");
-  for (const item of enNotes) {
-    lines.push(`- ${String(item).trim()}`);
+  const sections = [];
+  for (const loc of RELEASE_LOCALE_ORDER) {
+    let items = null;
+    if (loc === "en") items = enNotes;
+    else if (loc === "zh") items = zhNotes;
+    else if (loc === "ja") items = jaNotes;
+    else if (Array.isArray(notesI18n[loc]) && notesI18n[loc].length > 0) items = notesI18n[loc];
+    if (!items) continue;
+    sections.push({ title: STABLE_RELEASE_SECTION_TITLES[loc], items });
   }
-  lines.push("");
-  lines.push("</details>");
-  lines.push("");
 
-  // 2. Simplified Chinese changelog
-  lines.push("<details>");
-  lines.push("<summary><b>简体中文 — 更新说明</b></summary>");
-  lines.push("");
-  for (const item of zhNotes) {
-    lines.push(`- ${String(item).trim()}`);
-  }
-  lines.push("");
-  lines.push("</details>");
-  lines.push("");
-
-  // 3. Japanese changelog
-  lines.push("<details>");
-  lines.push("<summary><b>日本語 — 更新内容</b></summary>");
-  lines.push("");
-  for (const item of jaNotes) {
-    lines.push(`- ${String(item).trim()}`);
-  }
-  lines.push("");
-  lines.push("</details>");
+  sections.forEach((sec, idx) => {
+    if (idx > 0) lines.push("");
+    lines.push("<details>");
+    lines.push(`<summary><b>${sec.title}</b></summary>`);
+    lines.push("");
+    for (const item of sec.items) {
+      lines.push(`- ${String(item).trim()}`);
+    }
+    lines.push("");
+    lines.push("</details>");
+  });
 
   const cleanSums = (Array.isArray(checksumLines) ? checksumLines : [])
     .map((l) => String(l || "").trim())
@@ -111,14 +121,26 @@ export function buildReleaseNotesMarkdown({
 }
 
 const COMMIT_TYPE_LABELS = {
-  feat: { zh: "新增", en: "Feat", ja: "新機能" },
-  fix: { zh: "修复", en: "Fix", ja: "修正" },
-  perf: { zh: "性能", en: "Perf", ja: "高速化" },
-  refactor: { zh: "重构", en: "Refactor", ja: "改善" },
-  docs: { zh: "文档", en: "Docs", ja: "文書" },
-  chore: { zh: "维护", en: "Chore", ja: "保守" },
-  test: { zh: "测试", en: "Test", ja: "テスト" },
-  style: { zh: "样式", en: "Style", ja: "UI" },
+  feat: { zh: "新增", "zh-Hant": "新增", en: "Feat", ja: "新機能", es: "Nuevo", ko: "기능", fr: "Ajout", de: "Neu", pt: "Novo" },
+  fix: { zh: "修复", "zh-Hant": "修復", en: "Fix", ja: "修正", es: "Corrección", ko: "수정", fr: "Correctif", de: "Fix", pt: "Correção" },
+  perf: { zh: "性能", "zh-Hant": "效能", en: "Perf", ja: "高速化", es: "Rendimiento", ko: "성능", fr: "Perf", de: "Leistung", pt: "Desempenho" },
+  refactor: { zh: "重构", "zh-Hant": "重構", en: "Refactor", ja: "改善", es: "Mejora", ko: "개선", fr: "Refonte", de: "Refactor", pt: "Refatoração" },
+  docs: { zh: "文档", "zh-Hant": "文件", en: "Docs", ja: "文書", es: "Docs", ko: "문서", fr: "Docs", de: "Doku", pt: "Docs" },
+  chore: { zh: "维护", "zh-Hant": "維護", en: "Chore", ja: "保守", es: "Mantenimiento", ko: "유지보수", fr: "Maintenance", de: "Wartung", pt: "Manutenção" },
+  test: { zh: "测试", "zh-Hant": "測試", en: "Test", ja: "テスト", es: "Pruebas", ko: "테스트", fr: "Tests", de: "Test", pt: "Testes" },
+  style: { zh: "样式", "zh-Hant": "樣式", en: "Style", ja: "UI", es: "UI", ko: "UI", fr: "UI", de: "UI", pt: "UI" },
+};
+
+const FALLBACK_CHANGE_LABELS = {
+  zh: "更新",
+  "zh-Hant": "更新",
+  en: "Change",
+  ja: "変更",
+  es: "Cambio",
+  ko: "변경",
+  fr: "Changement",
+  de: "Änderung",
+  pt: "Alteração",
 };
 
 function cleanRepoUrl(repoUrl) {
@@ -187,21 +209,31 @@ export function buildPreviewChangelogNotes({
   const chosen = [...deltaChosen, ...cycleExtra];
 
   if (chosen.length === 0) {
-    const zhFallback = `预览版 ${pv}（提交 ${sha}${targetsStr ? `，构建端: ${targetsStr}` : ""}）`;
-    const enFallback = `Preview ${pv} (commit ${sha}${targetsStr ? `, targets: ${targetsStr}` : ""})`;
-    const jaFallback = `プレビュー版 ${pv}（コミット ${sha}${targetsStr ? `、対象: ${targetsStr}` : ""}）`;
+    const fallbacks = {
+      zh: `预览版 ${pv}（提交 ${sha}${targetsStr ? `，构建端: ${targetsStr}` : ""}）`,
+      "zh-Hant": `預覽版 ${pv}（提交 ${sha}${targetsStr ? `，建置端: ${targetsStr}` : ""}）`,
+      en: `Preview ${pv} (commit ${sha}${targetsStr ? `, targets: ${targetsStr}` : ""})`,
+      ja: `プレビュー版 ${pv}（コミット ${sha}${targetsStr ? `、対象: ${targetsStr}` : ""}）`,
+      es: `Vista previa ${pv} (commit ${sha}${targetsStr ? `, destinos: ${targetsStr}` : ""})`,
+      ko: `프리뷰 ${pv} (커밋 ${sha}${targetsStr ? `, 대상: ${targetsStr}` : ""})`,
+      fr: `Aperçu ${pv} (commit ${sha}${targetsStr ? `, cibles : ${targetsStr}` : ""})`,
+      de: `Vorschau ${pv} (Commit ${sha}${targetsStr ? `, Ziele: ${targetsStr}` : ""})`,
+      pt: `Prévia ${pv} (commit ${sha}${targetsStr ? `, alvos: ${targetsStr}` : ""})`,
+    };
+    const notesI18n = {};
+    const markdownI18n = {};
+    for (const loc of RELEASE_LOCALE_ORDER) {
+      notesI18n[loc] = [fallbacks[loc]];
+      markdownI18n[loc] = `- ${fallbacks[loc]}\n`;
+    }
     return {
-      summary: zhFallback,
-      summaryI18n: { zh: zhFallback, en: enFallback, ja: jaFallback },
-      highlights: [zhFallback],
-      notes: [enFallback],
-      notesI18n: { zh: [zhFallback], en: [enFallback], ja: [jaFallback] },
-      markdown: `- ${enFallback}\n`,
-      markdownI18n: {
-        zh: `- ${zhFallback}\n`,
-        en: `- ${enFallback}\n`,
-        ja: `- ${jaFallback}\n`,
-      },
+      summary: fallbacks.zh,
+      summaryI18n: fallbacks,
+      highlights: [fallbacks.zh],
+      notes: [fallbacks.en],
+      notesI18n,
+      markdown: markdownI18n.en,
+      markdownI18n,
     };
   }
 
@@ -212,67 +244,258 @@ export function buildPreviewChangelogNotes({
     return `${tag}${c.text}${suffix}`;
   };
 
-  const zhNotes = chosen.map((c) => fmtLine(c, "zh"));
-  const enNotes = chosen.map((c) => fmtLine(c, "en"));
-  const jaNotes = chosen.map((c) => fmtLine(c, "ja"));
+  const notesI18n = {};
+  for (const loc of RELEASE_LOCALE_ORDER) {
+    notesI18n[loc] = chosen.map((c) => fmtLine(c, loc));
+  }
 
   const hasCycleRollup = cycleExtra.length > 0 && cleanStableTag && cleanStableTag !== prevTag;
-  const zhSummary = hasCycleRollup
-    ? prevTag
-      ? `较 ${prevTag} 新增 ${deltaChosen.length} 项，相对 ${cleanStableTag} 共 ${chosen.length} 项核心更新（${sha}）`
-      : `相对 ${cleanStableTag} 共 ${chosen.length} 项核心更新（${sha}）`
-    : prevTag
-      ? `较 ${prevTag} 共 ${chosen.length} 项更新（${sha}）`
-      : `预览版 ${pv} 共 ${chosen.length} 项更新（${sha}）`;
-  const enSummary = hasCycleRollup
-    ? prevTag
-      ? `${deltaChosen.length} new since ${prevTag}; ${chosen.length} key updates since ${cleanStableTag} (${sha})`
-      : `${chosen.length} key updates since ${cleanStableTag} (${sha})`
-    : prevTag
-      ? `${chosen.length} changes since ${prevTag} (${sha})`
-      : `Preview ${pv}: ${chosen.length} changes (${sha})`;
-  const jaSummary = hasCycleRollup
-    ? prevTag
-      ? `${prevTag} から ${deltaChosen.length} 件追加・${cleanStableTag} 以降 ${chosen.length} 件の主な更新（${sha}）`
-      : `${cleanStableTag} 以降 ${chosen.length} 件の主な更新（${sha}）`
-    : prevTag
-      ? `${prevTag} から ${chosen.length} 件の更新（${sha}）`
-      : `プレビュー版 ${pv}：${chosen.length} 件の更新（${sha}）`;
+  const summaryI18n = {
+    zh: hasCycleRollup
+      ? prevTag
+        ? `较 ${prevTag} 新增 ${deltaChosen.length} 项，相对 ${cleanStableTag} 共 ${chosen.length} 项核心更新（${sha}）`
+        : `相对 ${cleanStableTag} 共 ${chosen.length} 项核心更新（${sha}）`
+      : prevTag
+        ? `较 ${prevTag} 共 ${chosen.length} 项更新（${sha}）`
+        : `预览版 ${pv} 共 ${chosen.length} 项更新（${sha}）`,
+    "zh-Hant": hasCycleRollup
+      ? prevTag
+        ? `較 ${prevTag} 新增 ${deltaChosen.length} 項，相對 ${cleanStableTag} 共 ${chosen.length} 項核心更新（${sha}）`
+        : `相對 ${cleanStableTag} 共 ${chosen.length} 項核心更新（${sha}）`
+      : prevTag
+        ? `較 ${prevTag} 共 ${chosen.length} 項更新（${sha}）`
+        : `預覽版 ${pv} 共 ${chosen.length} 項更新（${sha}）`,
+    en: hasCycleRollup
+      ? prevTag
+        ? `${deltaChosen.length} new since ${prevTag}; ${chosen.length} key updates since ${cleanStableTag} (${sha})`
+        : `${chosen.length} key updates since ${cleanStableTag} (${sha})`
+      : prevTag
+        ? `${chosen.length} changes since ${prevTag} (${sha})`
+        : `Preview ${pv}: ${chosen.length} changes (${sha})`,
+    ja: hasCycleRollup
+      ? prevTag
+        ? `${prevTag} から ${deltaChosen.length} 件追加・${cleanStableTag} 以降 ${chosen.length} 件の主な更新（${sha}）`
+        : `${cleanStableTag} 以降 ${chosen.length} 件の主な更新（${sha}）`
+      : prevTag
+        ? `${prevTag} から ${chosen.length} 件の更新（${sha}）`
+        : `プレビュー版 ${pv}：${chosen.length} 件の更新（${sha}）`,
+    es: hasCycleRollup
+      ? prevTag
+        ? `${deltaChosen.length} nuevos desde ${prevTag}; ${chosen.length} cambios clave desde ${cleanStableTag} (${sha})`
+        : `${chosen.length} cambios clave desde ${cleanStableTag} (${sha})`
+      : prevTag
+        ? `${chosen.length} cambios desde ${prevTag} (${sha})`
+        : `Vista previa ${pv}: ${chosen.length} cambios (${sha})`,
+    ko: hasCycleRollup
+      ? prevTag
+        ? `${prevTag} 이후 ${deltaChosen.length}건 추가, ${cleanStableTag} 이후 주요 ${chosen.length}건 업데이트 (${sha})`
+        : `${cleanStableTag} 이후 주요 ${chosen.length}건 업데이트 (${sha})`
+      : prevTag
+        ? `${prevTag} 이후 ${chosen.length}건 업데이트 (${sha})`
+        : `프리뷰 ${pv}: ${chosen.length}건 업데이트 (${sha})`,
+    fr: hasCycleRollup
+      ? prevTag
+        ? `${deltaChosen.length} nouveautés depuis ${prevTag} ; ${chosen.length} changements clés depuis ${cleanStableTag} (${sha})`
+        : `${chosen.length} changements clés depuis ${cleanStableTag} (${sha})`
+      : prevTag
+        ? `${chosen.length} changements depuis ${prevTag} (${sha})`
+        : `Aperçu ${pv} : ${chosen.length} changements (${sha})`,
+    de: hasCycleRollup
+      ? prevTag
+        ? `${deltaChosen.length} neu seit ${prevTag}; ${chosen.length} wichtige Änderungen seit ${cleanStableTag} (${sha})`
+        : `${chosen.length} wichtige Änderungen seit ${cleanStableTag} (${sha})`
+      : prevTag
+        ? `${chosen.length} Änderungen seit ${prevTag} (${sha})`
+        : `Vorschau ${pv}: ${chosen.length} Änderungen (${sha})`,
+    pt: hasCycleRollup
+      ? prevTag
+        ? `${deltaChosen.length} novos desde ${prevTag}; ${chosen.length} atualizações principais desde ${cleanStableTag} (${sha})`
+        : `${chosen.length} atualizações principais desde ${cleanStableTag} (${sha})`
+      : prevTag
+        ? `${chosen.length} alterações desde ${prevTag} (${sha})`
+        : `Prévia ${pv}: ${chosen.length} alterações (${sha})`,
+  };
 
-  const fmtMarkdownLines = (lang, fallbackLabel) =>
+  const fmtMarkdownLines = (lang) =>
     chosen.map((c) => {
-      const lbl = COMMIT_TYPE_LABELS[c.type]?.[lang] || fallbackLabel;
+      const lbl = COMMIT_TYPE_LABELS[c.type]?.[lang] || FALLBACK_CHANGE_LABELS[lang] || "Change";
       const scopePart = c.scope ? `(${c.scope})` : "";
-      const sep = lang === "en" ? ": " : "：";
+      const sep = lang === "zh" || lang === "zh-Hant" || lang === "ja" ? "：" : ": ";
       const shaLink = c.sha ? ` ([\`${c.sha}\`](${cleanRepo}/commit/${c.sha}))` : "";
       return `- **${lbl}${scopePart}**${sep}${c.text}${shaLink}`;
     });
 
-  const mdEnLines = fmtMarkdownLines("en", "Change");
-  const mdZhLines = fmtMarkdownLines("zh", "更新");
-  const mdJaLines = fmtMarkdownLines("ja", "変更");
+  const markdownI18n = {};
+  for (const loc of RELEASE_LOCALE_ORDER) {
+    markdownI18n[loc] = `${fmtMarkdownLines(loc).join("\n")}\n`;
+  }
 
   return {
-    summary: zhSummary,
-    summaryI18n: {
-      zh: zhSummary,
-      en: enSummary,
-      ja: jaSummary,
-    },
-    highlights: zhNotes.slice(0, 6),
-    notes: enNotes,
-    notesI18n: {
-      zh: zhNotes,
-      en: enNotes,
-      ja: jaNotes,
-    },
-    markdown: `${mdEnLines.join("\n")}\n`,
-    markdownI18n: {
-      zh: `${mdZhLines.join("\n")}\n`,
-      en: `${mdEnLines.join("\n")}\n`,
-      ja: `${mdJaLines.join("\n")}\n`,
-    },
+    summary: summaryI18n.zh,
+    summaryI18n,
+    highlights: notesI18n.zh.slice(0, 6),
+    notes: notesI18n.en,
+    notesI18n,
+    markdown: markdownI18n.en,
+    markdownI18n,
+    items: chosen.map((c) => ({ sha: c.sha, type: c.type, scope: c.scope, text: c.text })),
+    repoUrl: cleanRepo,
   };
+}
+
+const DEFAULT_TRANSLATE_ENDPOINT = "https://models.github.ai/inference/chat/completions";
+const DEFAULT_TRANSLATE_MODEL = "openai/gpt-4o-mini";
+const TRANSLATE_TARGET_LOCALES = ["zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
+
+function extractJsonObjectFromModelText(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {}
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) {
+    try {
+      return JSON.parse(fenced[1].trim());
+    } catch {}
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * Translate preview changelog items into all 8 non-zh locales via an OpenAI-compatible
+ * endpoint (defaulting to GitHub Models using GITHUB_TOKEN + models: read).
+ * Deterministically re-attaches localized commit type tags and commit SHAs, and degrades
+ * gracefully to the original changelog on any missing token, timeout, or API error.
+ */
+export async function translatePreviewChangelogNotes({
+  changelog,
+  token = "",
+  endpoint = DEFAULT_TRANSLATE_ENDPOINT,
+  model = DEFAULT_TRANSLATE_MODEL,
+  timeoutMs = 25_000,
+  fetchImpl = globalThis.fetch,
+  log = (msg) => console.log(msg),
+} = {}) {
+  if (!changelog || typeof changelog !== "object") return changelog;
+  const items = Array.isArray(changelog.items) ? changelog.items : [];
+  const cleanToken = String(token || "").trim();
+  if (items.length === 0 || !cleanToken || typeof fetchImpl !== "function") {
+    return changelog;
+  }
+
+  const sourceTexts = items.map((c) => String(c.text || "").trim());
+  const cleanEndpoint = String(endpoint || DEFAULT_TRANSLATE_ENDPOINT).trim();
+  const cleanModel = String(model || DEFAULT_TRANSLATE_MODEL).trim();
+  const cleanRepo = cleanRepoUrl(changelog.repoUrl);
+
+  const systemPrompt =
+    "You are a concise software release-notes translator for LocalMCP. " +
+    "Translate the given array of Simplified Chinese changelog items into each target locale: " +
+    "zh-Hant, en, ja, es, ko, fr, de, pt. " +
+    "Return ONLY a strict JSON object whose keys are those exact 8 locale codes, and each value is an array of translated strings of the exact same length and order. " +
+    "Preserve technical identifiers (MCP, SQLite, WAL, P2P, TUN, Codex, Windows, macOS, Linux, Android, PR/issue numbers, filenames) accurately. " +
+    "Do not add leading bullets, type tags like [Fix], or commit hashes.";
+
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  timer?.unref?.();
+
+  try {
+    const res = await fetchImpl(cleanEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cleanToken}`,
+      },
+      body: JSON.stringify({
+        model: cleanModel,
+        temperature: 0.2,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: JSON.stringify({ items: sourceTexts }) },
+        ],
+      }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+
+    if (!res.ok) {
+      log(`[preview-notes] WARN: translation API HTTP ${res.status}; keeping original commit titles.`);
+      return changelog;
+    }
+
+    const payload = await res.json();
+    const content = payload?.choices?.[0]?.message?.content;
+    const parsed = typeof content === "string" ? extractJsonObjectFromModelText(content) : content;
+    if (!parsed || typeof parsed !== "object") {
+      log("[preview-notes] WARN: translation API returned non-JSON payload; keeping original commit titles.");
+      return changelog;
+    }
+
+    const nextNotesI18n = { ...(changelog.notesI18n || {}) };
+    const nextMarkdownI18n = { ...(changelog.markdownI18n || {}) };
+    const translatedLocales = [];
+
+    for (const loc of TRANSLATE_TARGET_LOCALES) {
+      const arr = parsed[loc];
+      if (!Array.isArray(arr) || arr.length !== items.length) continue;
+      const cleaned = arr.map((s) =>
+        String(s || "")
+          .trim()
+          .replace(/^[-*]\s+/, "")
+          .replace(/^\[[^\]]+\]\s*/, "")
+          .replace(/\s*\([0-9a-f]{7,40}\)$/i, "")
+          .trim()
+      );
+      if (cleaned.some((s) => !s)) continue;
+
+      const sep = loc === "zh" || loc === "zh-Hant" || loc === "ja" ? "：" : ": ";
+      nextNotesI18n[loc] = items.map((c, i) => {
+        const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc];
+        const tag = lbl ? `[${lbl}] ` : "";
+        const suffix = c.sha ? ` (${c.sha})` : "";
+        return `${tag}${cleaned[i]}${suffix}`;
+      });
+      nextMarkdownI18n[loc] =
+        items
+          .map((c, i) => {
+            const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc] || FALLBACK_CHANGE_LABELS[loc] || "Change";
+            const scopePart = c.scope ? `(${c.scope})` : "";
+            const shaLink = c.sha ? ` ([\`${c.sha}\`](${cleanRepo}/commit/${c.sha}))` : "";
+            return `- **${lbl}${scopePart}**${sep}${cleaned[i]}${shaLink}`;
+          })
+          .join("\n") + "\n";
+      translatedLocales.push(loc);
+    }
+
+    if (translatedLocales.length === 0) {
+      log("[preview-notes] WARN: translation response had no valid locale arrays; keeping original commit titles.");
+      return changelog;
+    }
+
+    log(`[preview-notes] Translated ${items.length} changelog item(s) into ${translatedLocales.length} locale(s): ${translatedLocales.join(", ")}`);
+    return {
+      ...changelog,
+      notes: nextNotesI18n.en || changelog.notes,
+      notesI18n: nextNotesI18n,
+      markdown: nextMarkdownI18n.en || changelog.markdown,
+      markdownI18n: nextMarkdownI18n,
+      translatedLocales,
+    };
+  } catch (err) {
+    log(`[preview-notes] WARN: translation skipped (${err?.message || err}); keeping original commit titles.`);
+    return changelog;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function normalizePreviewTargets(rawTargets, fallbackTargets = []) {
@@ -299,7 +522,7 @@ function formatPreviewNoteBullet(rawItem, cleanRepo, lang) {
   let line = String(rawItem || "").trim();
   if (!line) return "";
   line = line.replace(/^[-*]\s+/, "");
-  const sep = lang === "en" ? ": " : "：";
+  const sep = lang === "zh" || lang === "zh-Hant" || lang === "ja" ? "：" : ": ";
   // Convert trailing commit hash "(abcdef0)" to a clickable commit link when not already linked
   line = line.replace(/\(([0-9a-f]{7,40})\)$/i, (_, hash) => {
     const short = hash.slice(0, 7);
@@ -313,15 +536,20 @@ function formatPreviewNoteBullet(rawItem, cleanRepo, lang) {
   return `- ${line}`;
 }
 
+function stripLeadingTagForCompare(arr) {
+  return (Array.isArray(arr) ? arr : []).map((s) => String(s || "").replace(/^\[[^\]]+\]\s*/, "").trim());
+}
+
 function hasCustomTranslatedNotes(notesI18n) {
   if (!notesI18n || typeof notesI18n !== "object") return false;
-  const stripTag = (arr) =>
-    (Array.isArray(arr) ? arr : []).map((s) => String(s || "").replace(/^\[[^\]]+\]\s*/, "").trim());
-  const zh = stripTag(notesI18n.zh);
-  const en = stripTag(notesI18n.en);
-  const ja = stripTag(notesI18n.ja);
+  const zh = stripLeadingTagForCompare(notesI18n.zh);
   if (zh.length === 0) return false;
-  return (en.length > 0 && en.join("\n") !== zh.join("\n")) || (ja.length > 0 && ja.join("\n") !== zh.join("\n"));
+  const zhJoined = zh.join("\n");
+  return RELEASE_LOCALE_ORDER.some((loc) => {
+    if (loc === "zh") return false;
+    const candidate = stripLeadingTagForCompare(notesI18n[loc]);
+    return candidate.length > 0 && candidate.join("\n") !== zhJoined;
+  });
 }
 
 /**
@@ -458,20 +686,18 @@ export function buildPreviewReleaseNotesMarkdown({
   const commitLink = sSha ? `[\`${sSha}\`](${cleanRepo}/commit/${fullSha || sSha})` : "";
   const runLabel = rNum ? `Actions #${rNum}` : "GitHub Actions";
 
-  const localeConfigs = [
+  const allPreviewLocaleConfigs = [
     {
       lang: "en",
       summaryTitle: "English — Preview Notes & Changelog",
       notice: isRolling
         ? `> **Rolling Preview Channel** — Fixed entry pointing to the latest phased pre-release ([\`${archTag}\`](${archiveUrl}), targets: \`${targetsDisplay}\`). Untouched platforms retain their latest valid preview artifacts. Does **not** affect stable \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""} downloads or stable auto-updates.`
         : `> **SemVer 2.0 Phased Pre-release (\`${archTag}\`)** — Immutable archive build for the \`${stg}\` stage (targets: \`${targetsDisplay}\`). Does **not** affect stable \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}.`,
-      metaHeading: "#### Build Metadata",
       versionLabel: `- **Preview Version**: \`${pv}\` (stage: \`${stg}\`, targets: \`${targetsDisplay}\`${isRolling ? `, archive: [\`${archTag}\`](${archiveUrl})` : ""})`,
       androidLabel: `- **Android versionCode**: \`${aCode}\``,
       commitLabel: `- **Commit SHA**: ${commitLink}${fullSha ? ` (\`${fullSha}\`)` : ""}`,
       buildTimeLabel: `- **Build Time**: \`${bTime}\``,
       runLabelLine: `- **Workflow Run**: [${runLabel}](${rUrl})`,
-      changesHeading: "#### What's Changed",
     },
     {
       lang: "zh",
@@ -479,13 +705,13 @@ export function buildPreviewReleaseNotesMarkdown({
       notice: isRolling
         ? `> **滚动预览通道（Rolling Preview）** — 固定指向最新分阶段预发布版本（[\`${archTag}\`](${archiveUrl})，本次构建端：\`${targetsDisplay}\`）。未重新构建的平台保留同通道最新有效产物，**不会**影响正式版 \`latest\`${srcVer ? `（\`v${srcVer}\`）` : ""}下载或正式版自动更新。`
         : `> **SemVer 2.0 分阶段预发布归档（\`${archTag}\`）** — \`${stg}\` 阶段不可变归档构建（构建端：\`${targetsDisplay}\`），**不会**影响正式版 \`latest\`${srcVer ? `（\`v${srcVer}\`）` : ""}。`,
-      metaHeading: "#### 构建信息",
-      versionLabel: `- **预览版本**：\`${pv}\`（阶段：\`${stg}\`，构建端：\`${targetsDisplay}\`${isRolling ? `，归档标签：[\`${archTag}\`](${archiveUrl})` : ""}）`,
-      androidLabel: `- **Android versionCode**：\`${aCode}\``,
-      commitLabel: `- **提交哈希**：${commitLink}${fullSha ? `（\`${fullSha}\`）` : ""}`,
-      buildTimeLabel: `- **构建时间**：\`${bTime}\``,
-      runLabelLine: `- **工作流运行**：[${runLabel}](${rUrl})`,
-      changesHeading: "#### 更新内容",
+    },
+    {
+      lang: "zh-Hant",
+      summaryTitle: "繁體中文 — 預覽版說明與更新內容",
+      notice: isRolling
+        ? `> **滾動預覽通道（Rolling Preview）** — 固定指向最新分階段預發布版本（[\`${archTag}\`](${archiveUrl})，本次建置端：\`${targetsDisplay}\`）。未重新建置的平台保留同通道最新有效產物，**不會**影響正式版 \`latest\`${srcVer ? `（\`v${srcVer}\`）` : ""}下載或正式版自動更新。`
+        : `> **SemVer 2.0 分階段預發布歸檔（\`${archTag}\`）** — \`${stg}\` 階段不可變歸檔建置（建置端：\`${targetsDisplay}\`），**不會**影響正式版 \`latest\`${srcVer ? `（\`v${srcVer}\`）` : ""}。`,
     },
     {
       lang: "ja",
@@ -493,15 +719,52 @@ export function buildPreviewReleaseNotesMarkdown({
       notice: isRolling
         ? `> **ローリングプレビューチャンネル（Rolling Preview）** — 最新の段階的プレリリース（[\`${archTag}\`](${archiveUrl})、対象：\`${targetsDisplay}\`）を指します。今回未ビルドのプラットフォームは最新の有効なプレビュー版を維持し、安定版 \`latest\`${srcVer ? `（\`v${srcVer}\`）` : ""}や通常版自動更新には影響しません。`
         : `> **SemVer 2.0 段階的プレリリースアーカイブ（\`${archTag}\`）** — \`${stg}\` 段階の不変アーカイブビルドです（対象：\`${targetsDisplay}\`）。安定版 \`latest\`${srcVer ? `（\`v${srcVer}\`）` : ""}には影響しません。`,
-      metaHeading: "#### ビルド情報",
-      versionLabel: `- **プレビュー版**：\`${pv}\`（段階：\`${stg}\`、対象：\`${targetsDisplay}\`${isRolling ? `、アーカイブ：[\`${archTag}\`](${archiveUrl})` : ""}）`,
-      androidLabel: `- **Android versionCode**：\`${aCode}\``,
-      commitLabel: `- **コミット SHA**：${commitLink}${fullSha ? `（\`${fullSha}\`）` : ""}`,
-      buildTimeLabel: `- **ビルド日時**：\`${bTime}\``,
-      runLabelLine: `- **ワークフロー実行**：[${runLabel}](${rUrl})`,
-      changesHeading: "#### 更新内容",
+    },
+    {
+      lang: "es",
+      summaryTitle: "Español — Notas de vista previa y cambios",
+      notice: isRolling
+        ? `> **Canal de vista previa continuo** — Apunta siempre a la última prelanzamiento ([\`${archTag}\`](${archiveUrl}), destinos: \`${targetsDisplay}\`). No afecta a las descargas estables \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}.`
+        : `> **Prelanzamiento SemVer 2.0 (\`${archTag}\`)** — Compilación archivada inmutable para la fase \`${stg}\` (destinos: \`${targetsDisplay}\`). No afecta a \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}.`,
+    },
+    {
+      lang: "ko",
+      summaryTitle: "한국어 — 프리뷰 안내 및 변경 사항",
+      notice: isRolling
+        ? `> **롤링 프리뷰 채널** — 최신 단계별 프리릴리스([\`${archTag}\`](${archiveUrl}), 대상: \`${targetsDisplay}\`)를 가리킵니다. 정식 버전 \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}에는 영향을 주지 않습니다.`
+        : `> **SemVer 2.0 단계별 프리릴리스 (\`${archTag}\`)** — \`${stg}\` 단계 불변 아카이브 빌드입니다(대상: \`${targetsDisplay}\`). 정식 버전 \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}에는 영향을 주지 않습니다.`,
+    },
+    {
+      lang: "fr",
+      summaryTitle: "Français — Notes d'aperçu et changements",
+      notice: isRolling
+        ? `> **Canal d'aperçu continu** — Pointe vers la dernière préversion ([\`${archTag}\`](${archiveUrl}), cibles : \`${targetsDisplay}\`). N'affecte pas la version stable \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}.`
+        : `> **Préversion SemVer 2.0 (\`${archTag}\`)** — Archive immuable pour la phase \`${stg}\` (cibles : \`${targetsDisplay}\`). N'affecte pas \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}.`,
+    },
+    {
+      lang: "de",
+      summaryTitle: "Deutsch — Vorschauhinweise & Änderungen",
+      notice: isRolling
+        ? `> **Fortlaufender Vorschaukanal** — Verweist stets auf die neueste Vorabversion ([\`${archTag}\`](${archiveUrl}), Ziele: \`${targetsDisplay}\`). Beeinflusst die stabile Version \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""} nicht.`
+        : `> **SemVer 2.0 Vorabversion (\`${archTag}\`)** — Unveränderliches Archiv für die Phase \`${stg}\` (Ziele: \`${targetsDisplay}\`). Beeinflusst \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""} nicht.`,
+    },
+    {
+      lang: "pt",
+      summaryTitle: "Português — Notas da prévia e alterações",
+      notice: isRolling
+        ? `> **Canal de prévia contínua** — Aponta sempre para o pré-lançamento mais recente ([\`${archTag}\`](${archiveUrl}), alvos: \`${targetsDisplay}\`). Não afeta a versão estável \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}.`
+        : `> **Pré-lançamento SemVer 2.0 (\`${archTag}\`)** — Compilação arquivada imutável para a fase \`${stg}\` (alvos: \`${targetsDisplay}\`). Não afeta \`latest\`${srcVer ? ` (\`v${srcVer}\`)` : ""}.`,
     },
   ];
+
+  const zhRawCompare = stripLeadingTagForCompare(metaNotesI18n?.zh).join("\n");
+  const localeConfigs = allPreviewLocaleConfigs.filter((cfg) => {
+    if (CORE_RELEASE_LOCALES.has(cfg.lang)) return true;
+    const rawItems = metaNotesI18n?.[cfg.lang];
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return false;
+    const compared = stripLeadingTagForCompare(rawItems).join("\n");
+    return Boolean(compared) && (!zhRawCompare || compared !== zhRawCompare);
+  });
 
   localeConfigs.forEach((cfg, idx) => {
     if (idx > 0) lines.push("");
