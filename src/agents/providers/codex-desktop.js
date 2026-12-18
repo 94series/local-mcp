@@ -117,17 +117,61 @@ export function createDesktopDispatch({
     return active;
   }
 
-  async function dispatch({ cwd, title, prompt, taskId, store }) {
-    if (!["darwin", "win32"].includes(platform)) return { fallbackReason: "unsupported_platform" };
-    if (homeDir !== os.homedir() || (env.CODEX_HOME && path.resolve(env.CODEX_HOME) !== home)) {
-      return { fallbackReason: "custom_codex_home" };
+  async function enqueueAndWake({ threadId, opts, prompt, taskId, store, checkQueueSupport = false }) {
+    const clientId = randomUUID();
+    const meta = {
+      sessionId: threadId, transport: DESKTOP_WAKE, foregroundVisible: false, remoteStopSupported: false,
+      desktopMessageId: clientId, desktopQueuedAt: Date.now(),
+    };
+    let statusMessage = "Waiting for Codex Desktop";
+    let submitted = false;
+    let unsupported = false;
+    try {
+      await server(opts, async (rpc) => {
+        if (checkQueueSupport && !await supportsQueue(rpc)) {
+          unsupported = true;
+          return;
+        }
+        // Once submission starts, neither exec nor turn/start is a safe fallback.
+        store?.updateTask(taskId, meta);
+        submitted = true;
+        const { queuedSubmission } = await rpc.request("thread/queue/add", {
+          threadId, clientUserMessageId: clientId, input: [{ type: "text", text: prompt }],
+        });
+        meta.desktopQueueId = queuedSubmission.id;
+        store?.updateTask(taskId, { desktopQueueId: meta.desktopQueueId });
+      });
+    } catch (err) {
+      if (!submitted || typeof err.code === "number") throw err;
+      statusMessage = "Queue acknowledgement unknown. Tracking the original message without resending.";
     }
-    if (!await online(platform).catch(() => false)) return { fallbackReason: "desktop_offline" };
+    if (unsupported) return { fallbackReason: "queue_unsupported" };
+    track(store?.getTask?.(taskId) || meta, taskId);
+    try {
+      await wake(threadId, platform, config);
+    } catch (err) {
+      statusMessage = sanitizeSensitiveText("Wake failed. Checking desktop queue: " + err.message);
+    }
+    return { ...meta, delivered: Boolean(meta.desktopQueueId), queued: true, status: "working", statusMessage };
+  }
+
+  async function checkDesktopReady() {
+    if (!["darwin", "win32"].includes(platform)) return "unsupported_platform";
+    if (homeDir !== os.homedir() || (env.CODEX_HOME && path.resolve(env.CODEX_HOME) !== home)) {
+      return "custom_codex_home";
+    }
+    if (!await online(platform).catch(() => false)) return "desktop_offline";
     try {
       read(home, randomUUID(), randomUUID());
     } catch {
-      return { fallbackReason: "desktop_history_unavailable" };
+      return "desktop_history_unavailable";
     }
+    return "";
+  }
+
+  async function dispatch({ cwd, title, prompt, taskId, store }) {
+    const notReady = await checkDesktopReady();
+    if (notReady) return { fallbackReason: notReady };
     const opts = { ...options(), cwd: cwd || homeDir };
     // A loaded thread consumes its own queue. Close its creator before enqueueing.
     const threadId = await server(opts, async (rpc) => {
@@ -140,36 +184,15 @@ export function createDesktopDispatch({
       return thread.id;
     });
     if (!threadId) return { fallbackReason: "queue_unsupported" };
+    return enqueueAndWake({ threadId, opts, prompt, taskId, store, checkQueueSupport: false });
+  }
 
-    const clientId = randomUUID();
-    const meta = {
-      sessionId: threadId, transport: DESKTOP_WAKE, foregroundVisible: false, remoteStopSupported: false,
-      desktopMessageId: clientId, desktopQueuedAt: Date.now(),
-    };
-    // Once submission starts, neither exec nor turn/start is a safe fallback.
-    store?.updateTask(taskId, meta);
-    let statusMessage = "Waiting for Codex Desktop";
-    let submitted = false;
-    try {
-      await server(opts, async (rpc) => {
-        submitted = true;
-        const { queuedSubmission } = await rpc.request("thread/queue/add", {
-          threadId, clientUserMessageId: clientId, input: [{ type: "text", text: prompt }],
-        });
-        meta.desktopQueueId = queuedSubmission.id;
-        store?.updateTask(taskId, { desktopQueueId: meta.desktopQueueId });
-      });
-    } catch (err) {
-      if (!submitted || typeof err.code === "number") throw err;
-      statusMessage = "Queue acknowledgement unknown. Tracking the original message without resending.";
-    }
-    track(store?.getTask?.(taskId) || meta, taskId);
-    try {
-      await wake(threadId, platform, config);
-    } catch (err) {
-      statusMessage = sanitizeSensitiveText("Wake failed. Checking desktop queue: " + err.message);
-    }
-    return { ...meta, delivered: Boolean(meta.desktopQueueId), status: "working", statusMessage };
+  async function pushExisting({ threadId, cwd, prompt, taskId, store }) {
+    if (!isUuid(threadId)) return { fallbackReason: "invalid_thread_id" };
+    const notReady = await checkDesktopReady();
+    if (notReady) return { fallbackReason: notReady };
+    const opts = { ...options(), cwd: cwd || homeDir };
+    return enqueueAndWake({ threadId, opts, prompt, taskId, store, checkQueueSupport: true });
   }
 
   async function inspect(task) {
@@ -234,5 +257,5 @@ export function createDesktopDispatch({
     return { ok: stopped, processKilled: false, remoteStopSupported: stopped, ...(!stopped ? { warning: STOP_HINT } : {}) };
   }
 
-  return { dispatch, inspect, cancel, sessions };
+  return { dispatch, pushExisting, inspect, cancel, sessions };
 }

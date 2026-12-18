@@ -304,13 +304,26 @@ export function platformLabel(platform = process.platform) {
   return platform;
 }
 
+export function stripWindowsVerbatimPrefix(inputPath) {
+  const raw = typeof inputPath === "string" ? inputPath : String(inputPath ?? "");
+  if (!raw) return raw;
+  if (/^\\\\\?\\UNC\\/i.test(raw)) {
+    return `\\\\${raw.slice(8)}`;
+  }
+  if (/^\\\\\?\\[A-Za-z]:(?:\\|\/|$)/.test(raw)) {
+    return raw.slice(4);
+  }
+  return raw;
+}
+
 export function expandHome(inputPath) {
   if (!inputPath) return inputPath;
-  if (inputPath === "~") return os.homedir();
-  if (inputPath.startsWith("~/") || inputPath.startsWith("~\\")) {
-    return path.join(os.homedir(), inputPath.slice(2));
+  const cleaned = stripWindowsVerbatimPrefix(inputPath);
+  if (cleaned === "~") return os.homedir();
+  if (cleaned.startsWith("~/") || cleaned.startsWith("~\\")) {
+    return path.join(os.homedir(), cleaned.slice(2));
   }
-  return inputPath;
+  return cleaned;
 }
 
 export function readPackageVersion() {
@@ -664,14 +677,15 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     const resolvedRoots = await Promise.all(
       [...state.allowedRoots, ...extraReadRoots].map(async (root) => {
         try {
-          return await realpath(root);
+          return stripWindowsVerbatimPrefix(await realpath(root));
         } catch {
-          return root;
+          return stripWindowsVerbatimPrefix(root);
         }
       })
     );
-    if (!resolvedRoots.some((root) => isPathInside(root, candidateRealPath))) {
-      throw new Error(`Path "${candidateRealPath}" is outside LOCAL_CONTROL_ROOTS.`);
+    const normalizedCandidate = stripWindowsVerbatimPrefix(candidateRealPath);
+    if (!resolvedRoots.some((root) => isPathInside(root, normalizedCandidate))) {
+      throw new Error(`Path "${normalizedCandidate}" is outside LOCAL_CONTROL_ROOTS.`);
     }
   }
 
@@ -690,7 +704,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     const candidate = path.resolve(cwd, expandHome(inputPath || "."));
     assertPublicPath(candidate);
     if (mustExist) {
-      const real = await realpath(candidate);
+      const real = stripWindowsVerbatimPrefix(await realpath(candidate));
       assertPublicPath(real);
       await assertAllowedRealPath(real, { accessMode });
       return real;
@@ -705,7 +719,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       if (parent === probe) break;
       probe = parent;
     }
-    const realBase = await realpath(probe);
+    const realBase = stripWindowsVerbatimPrefix(await realpath(probe));
     const finalPath = path.join(realBase, path.relative(probe, candidate));
     assertPublicPath(finalPath);
     await assertAllowedRealPath(finalPath, { accessMode });

@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, stat
 import os from "node:os";
 import path from "node:path";
 
+import { stripWindowsVerbatimPrefix } from "../../core/config.js";
 import { pushViaCua } from "../cua-push.js";
 import { inferEngineFromBinNames } from "../embedded-runtimes.js";
 import {
@@ -24,7 +25,9 @@ export function isUuid(value) {
 
 export function resolveCwdPath(cwd) {
   if (!cwd) return "";
-  return existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd);
+  const cleaned = stripWindowsVerbatimPrefix(cwd);
+  const resolved = existsSync(cleaned) ? realpathSync.native?.(cleaned) || realpathSync(cleaned) : path.resolve(cleaned);
+  return stripWindowsVerbatimPrefix(resolved);
 }
 
 let cachedBinDirs = null;
@@ -170,6 +173,120 @@ export function findBundledCodexCandidates({
     list.push("/Applications/Codex.app/Contents/Resources/codex");
   }
   return Array.from(new Set(list.filter(Boolean)));
+}
+
+const codexVersionProbeCache = new Map();
+
+export function parseCliSemver(text) {
+  const m = String(text || "").match(/\b(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\b/);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ? m[4].split(".") : [],
+  };
+}
+
+export function compareCliSemver(a, b) {
+  const va = typeof a === "string" ? parseCliSemver(a) : a;
+  const vb = typeof b === "string" ? parseCliSemver(b) : b;
+  if (!va && !vb) return 0;
+  if (!va) return -1;
+  if (!vb) return 1;
+  if (va.major !== vb.major) return va.major - vb.major;
+  if (va.minor !== vb.minor) return va.minor - vb.minor;
+  if (va.patch !== vb.patch) return va.patch - vb.patch;
+  const aPre = va.prerelease || [];
+  const bPre = vb.prerelease || [];
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  const len = Math.max(aPre.length, bPre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i >= aPre.length) return -1;
+    if (i >= bPre.length) return 1;
+    const pa = aPre[i];
+    const pb = bPre[i];
+    if (pa === pb) continue;
+    const na = /^\d+$/.test(pa) ? Number(pa) : null;
+    const nb = /^\d+$/.test(pb) ? Number(pb) : null;
+    if (na !== null && nb !== null) return na - nb;
+    if (na !== null) return -1;
+    if (nb !== null) return 1;
+    return pa < pb ? -1 : 1;
+  }
+  return 0;
+}
+
+export function probeCodexBinVersion(binPath, { env = process.env, execFileSyncFn = execFileSync } = {}) {
+  const clean = String(binPath || "").trim();
+  if (!clean) return null;
+  let sig = "";
+  try {
+    const st = statSync(clean);
+    sig = `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+  if (execFileSyncFn === execFileSync) {
+    const hit = codexVersionProbeCache.get(clean);
+    if (hit && hit.sig === sig) return hit.version;
+  }
+  let version = null;
+  try {
+    const out = execFileSyncFn(clean, ["--version"], {
+      encoding: "utf8",
+      env,
+      timeout: 1500,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    version = parseCliSemver(out);
+  } catch {
+    version = null;
+  }
+  if (execFileSyncFn === execFileSync) {
+    if (codexVersionProbeCache.size >= 32) {
+      const oldest = codexVersionProbeCache.keys().next().value;
+      if (oldest !== undefined) codexVersionProbeCache.delete(oldest);
+    }
+    codexVersionProbeCache.set(clean, { sig, version });
+  }
+  return version;
+}
+
+export function pickNewestCodexBin(
+  primaryResult,
+  extraCandidates = [],
+  { env = process.env, execFileSyncFn = execFileSync, probeVersionFn = probeCodexBinVersion } = {}
+) {
+  const primaryPath = String(primaryResult?.path || "").trim();
+  if (!primaryPath) return primaryResult;
+  const alts = Array.from(new Set(extraCandidates.map((p) => String(p || "").trim()).filter(Boolean))).filter((p) => {
+    if (p.toLowerCase() === primaryPath.toLowerCase()) return false;
+    return existsSync(p);
+  });
+  if (alts.length === 0) return primaryResult;
+  const primaryVer = probeVersionFn(primaryPath, { env, execFileSyncFn });
+  if (!primaryVer) return primaryResult;
+  let bestPath = primaryPath;
+  let bestVer = primaryVer;
+  let upgraded = false;
+  for (const cand of alts) {
+    const ver = probeVersionFn(cand, { env, execFileSyncFn });
+    if (ver && compareCliSemver(ver, bestVer) > 0) {
+      bestPath = cand;
+      bestVer = ver;
+      upgraded = true;
+    }
+  }
+  if (!upgraded) return primaryResult;
+  return {
+    ...primaryResult,
+    path: bestPath,
+    source: "host_bundled_newer",
+  };
 }
 
 export function findBundledClaudeCandidates({

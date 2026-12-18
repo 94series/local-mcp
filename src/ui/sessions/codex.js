@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { sanitizeSensitiveText } from "../../agents/store.js";
+import { stripWindowsVerbatimPrefix } from "../../core/config.js";
 import { parseCodexRateLimits } from "../engine-quota.js";
 import {
   isCodexInternalDir,
@@ -53,7 +54,7 @@ function createCodexState({ filePath, sessionId, cwd = "", needFull = false, col
   return {
     filePath,
     sessionId: headMeta?.sessionId || sessionId,
-    cwd: headMeta?.cwd || cwd || existingMeta?.cwd || "",
+    cwd: stripWindowsVerbatimPrefix(headMeta?.cwd || cwd || existingMeta?.cwd || ""),
     needFull,
     collabCtx,
     existingMeta,
@@ -83,7 +84,7 @@ function processCodexLine(line, state) {
   const time = obj.timestamp || "";
   if (obj.type === "session_meta" && obj.payload) {
     if (!state.sessionId && obj.payload.id) state.sessionId = String(obj.payload.id);
-    if (!state.cwd && obj.payload.cwd) state.cwd = String(obj.payload.cwd);
+    if (!state.cwd && obj.payload.cwd) state.cwd = stripWindowsVerbatimPrefix(String(obj.payload.cwd));
   } else if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
     if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
     const cand = summarizeTitle(obj.payload.message);
@@ -402,7 +403,7 @@ export function extractCodexHeadMeta(filePath, fileName) {
   const cwdMatch = slice.match(/"cwd"\s*:\s*"((?:\\.|[^"\\])*)"/);
   let cwd = "";
   if (cwdMatch) {
-    try { cwd = JSON.parse(`"${cwdMatch[1]}"`); } catch { cwd = cwdMatch[1]; }
+    try { cwd = stripWindowsVerbatimPrefix(JSON.parse(`"${cwdMatch[1]}"`)); } catch { cwd = stripWindowsVerbatimPrefix(cwdMatch[1]); }
   }
   let isSubagent = false;
   const firstNl = slice.indexOf("\n");
@@ -505,7 +506,7 @@ export function loadCodexSessionDetail(
             const obj = JSON.parse(line);
             if (obj.type === "session_meta" && obj.payload) {
               if (obj.payload.id) headMeta.sessionId = String(obj.payload.id);
-              if (!headMeta.cwd && obj.payload.cwd) headMeta.cwd = String(obj.payload.cwd);
+              if (!headMeta.cwd && obj.payload.cwd) headMeta.cwd = stripWindowsVerbatimPrefix(String(obj.payload.cwd));
             } else if (!headMeta.title && obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
               if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
               const cand = summarizeTitle(obj.payload.message);
