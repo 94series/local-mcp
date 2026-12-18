@@ -24,11 +24,36 @@ export function acceptCutover(server, shutdown) {
         if (data.length < key.length) return;
         if (!valid || data !== key) return socket.destroy();
         cancel();
-        // close() releases the listener synchronously. In-flight requests
-        // drain on their existing sockets while the replacement binds.
-        server.close();
+        let shutStarted = false;
+        const runShutdown = () => {
+          if (shutStarted) return;
+          shutStarted = true;
+          try {
+            shutdown();
+          } catch {}
+        };
+        // Release the listening socket synchronously without Node's eager
+        // http.Server.closeIdleConnections() so connections accepted right before
+        // cutover can deliver their first request bytes and drain cleanly.
+        net.Server.prototype.close.call(server, () => {
+          runShutdown();
+          setImmediate(() => process.exit(0));
+        });
         socket.end("ok");
-        setImmediate(shutdown);
+        const idleTimer = setTimeout(() => {
+          try {
+            server.closeIdleConnections?.();
+          } catch {}
+        }, 350);
+        idleTimer.unref?.();
+        const hardTimer = setTimeout(() => {
+          try {
+            server.closeIdleConnections?.();
+          } catch {}
+          runShutdown();
+          setTimeout(() => process.exit(0), 500).unref?.();
+        }, 1500);
+        hardTimer.unref?.();
       });
     });
     const timer = setTimeout(() => {
