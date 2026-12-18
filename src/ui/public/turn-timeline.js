@@ -589,12 +589,18 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
                     const body = detailEntry?.data?.text || st.text || st.preview || "";
                     const needsFetch = Boolean(st.hasDetail && !hasFullText);
                     const isFolded = Boolean((st.hasDetail || body.length > 520) && !cOpen);
+                    const loadFailed = Boolean(cOpen && !hasFullText && detailEntry?.error && !detailEntry?.loading);
                     return `
                       <div class="stage-commentary-row${isFolded ? " is-folded" : ""}" data-step-key="${esc(stepKey)}">
                         <div class="stage-commentary-wrap${isFolded ? " is-folded" : ""}">
                           <div class="stage-commentary-body${isFolded ? " is-folded" : ""}">${renderCommentaryMarkdownCached(body, sessCopy.copyCode)}</div>
                           ${isFolded ? '<div class="stage-commentary-fade" aria-hidden="true"></div>' : ""}
                         </div>
+                        ${
+                          loadFailed
+                            ? `<div class="tool-detail-error"><span>${esc(detailEntry.error)}</span><button type="button" class="btn btn-ghost btn-compact" data-action="retry-step-detail" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-key="${esc(stepKey)}">${esc(sessCopy.retryDetail || "Retry")}</button></div>`
+                            : ""
+                        }
                         ${
                           st.hasDetail || body.length > 520
                             ? `<button type="button" class="tool-code-fold-btn" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}">${

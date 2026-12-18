@@ -645,6 +645,10 @@ export function createDetailLoader({
       ver = fullLoaded?.session?.version || fullLoaded?.version || ver;
       if (ver) after = stepDetailStore.getStepDetail(cleanId, cleanStepId, ver);
     }
+    if (!after) {
+      // Fallback for immutable steps already stored from an earlier snapshot (e.g. shifted outside latest 48-step window).
+      after = stepDetailStore.getStepDetail(cleanId, cleanStepId, "");
+    }
     return after ? { sessionId: cleanId, step: after } : null;
   }
 

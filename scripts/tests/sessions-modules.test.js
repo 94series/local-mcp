@@ -3381,3 +3381,197 @@ test("stopSession and stale respondToPermission invalidate both Antigravity live
   assert.equal(item?.status, "ready");
   assert.equal(item?.pendingPermission ?? null, null);
 });
+
+test("Stage commentary preserves full text up to 1200 chars when settled and stepDetailStore resolves older unchanged rows across SQLite version advances", async (t) => {
+  const { stripTimelineStepPayloads, createStepDetailStore } = await import("../../src/ui/step-details.js");
+  const { foldTimelineItems } = await import("../../src/ui/turn-folding.js");
+
+  const mediumCommentary =
+    "已查明根因：你在群「测试1」里派发给 `@antigravity` 的任务（`tsk_23db9f9dabf7838f`）在 SSH 检查期间把长命令切入了后台任务（`task-67`），Antigravity 按机制先回了一句过渡播报等待唤醒；但 LocalMCP 的 Antigravity 状态判定只看最后一条无工具调用的 `PLANNER_RESPONSE` 与顶层 `CASCADE_RUN_STATUS_IDLE`，提前 2 分钟误判为已完成并解绑，导致它随后真正查明并修好订阅源后的最终答复没有同步回群聊。\n\n我现在先在独立 Worktree（`local-mcp-wt-ag-bg-task-wait`）中准备环境，并同步修复相关解析与测试。";
+  assert.ok(mediumCommentary.length > 240 && mediumCommentary.length < 1200);
+
+  const hugeCommentary = `${mediumCommentary}\n\n${"补充排查日志与堆栈详情。".repeat(120)}`;
+  assert.ok(hugeCommentary.length > 1400);
+
+  const folded = foldTimelineItems(
+    [
+      { kind: "user", text: "举个例子 它最后没回我啊", time: "2026-12-18T01:20:00Z" },
+      { kind: "assistant", text: mediumCommentary.slice(0, 180), isStageReply: true, time: "2026-12-18T01:21:00Z" },
+      { kind: "assistant", text: mediumCommentary.slice(180), isStageReply: true, time: "2026-12-18T01:21:05Z" },
+      { kind: "tool", name: "read_file", arguments: { Path: "a.js" }, output: "ok", status: "ok", time: "2026-12-18T01:21:10Z" },
+      { kind: "assistant", text: hugeCommentary, isStageReply: true, time: "2026-12-18T01:21:20Z" },
+      { kind: "tool", name: "read_file", arguments: { Path: "b.js" }, output: "ok", status: "ok", time: "2026-12-18T01:21:30Z" },
+      { kind: "assistant", text: "最终答复已完成。", isStageReply: false, time: "2026-12-18T01:22:00Z" },
+    ],
+    { sessionStatus: "ready" }
+  );
+
+  const pg = folded.find((x) => x.kind === "process_group");
+  assert.ok(pg && pg.settled === true);
+  const rawNotes = pg.steps.filter((s) => s.stepKind === "commentary");
+  assert.equal(rawNotes.length, 2);
+  // Consecutive merged commentary must keep a full 520-char preview instead of 140-char headline
+  assert.ok(rawNotes[0].preview.length > 240, `Expected merged commentary preview > 240, got ${rawNotes[0].preview.length}`);
+  assert.equal(rawNotes[0].hasDetail, true);
+
+  const { timeline: slim, detailsByStepId } = stripTimelineStepPayloads(folded);
+  const slimNotes = slim.find((x) => x.kind === "process_group").steps.filter((s) => s.stepKind === "commentary");
+  // Medium commentary (<= 1200 chars) stays inline in full even after turn settles (never chopped at 240 chars)
+  assert.equal(slimNotes[0].hasDetail, false);
+  assert.ok(slimNotes[0].text.includes("最终答复没有同步回群聊"), "Medium settled commentary must keep full text inline");
+  // Huge commentary (> 1200 chars) strips inline text with 520-char preview and stores full detail
+  assert.equal(slimNotes[1].hasDetail, true);
+  assert.equal(slimNotes[1].text, undefined);
+  assert.equal(detailsByStepId.get(slimNotes[1].stepId)?.text, hugeCommentary);
+
+  // SQLite step_details version skew test: older unchanged step keeps row.version=v1 while newer step writes v2
+  const tmpDir = await makeTempDir(t);
+  const dbPath = path.join(tmpDir, "step-skew.sqlite");
+  const writer = createStepDetailStore({ dbPath });
+  const sid = "antigravity:test-step-skew";
+  writer.saveSessionSteps(
+    sid,
+    "1000:100:2:running:0:1:hard::",
+    new Map([["g0_note_66", { stepId: "g0_note_66", stepKind: "commentary", text: hugeCommentary, payloadBytes: 2000 }]])
+  );
+  // Advance version with a second new step while g0_note_66 remains unchanged (disk-write-guard keeps v1 on g0_note_66)
+  await new Promise((r) => setTimeout(r, 15));
+  const v2 = "2000:200:3:ready:0:0:hard::";
+  writer.saveSessionSteps(
+    sid,
+    v2,
+    new Map([
+      ["g0_note_66", { stepId: "g0_note_66", stepKind: "commentary", text: hugeCommentary, payloadBytes: 2000 }],
+      ["g0_step_96", { stepId: "g0_step_96", stepKind: "tool", name: "read_file", outputPreview: "ok", payloadBytes: 10 }],
+    ])
+  );
+  writer.close();
+
+  // Reopen with cold memory cache: getSessionVersion must return latest v2 and getStepDetail must hit g0_note_66 at v2
+  const reader = createStepDetailStore({ dbPath });
+  t.after(() => reader.close());
+  assert.equal(reader.getSessionVersion(sid), v2);
+  const loadedOldNote = reader.getStepDetail(sid, "g0_note_66", v2);
+  assert.ok(loadedOldNote, "Unchanged older step g0_note_66 must resolve against latest flushed session version v2");
+  assert.equal(loadedOldNote.text, hugeCommentary);
+  // Mismatched unknown version must still miss so detail-loader re-parses stale caches
+  assert.equal(reader.getStepDetail(sid, "g0_note_66", "9999:999:4:ready:0:0:hard::"), null);
+  // Versionless lookup (fallback for steps shifted out of latest 48-step window) must succeed
+  assert.equal(reader.getStepDetail(sid, "g0_note_66", "")?.text, hugeCommentary);
+});
+
+test("applyOptimisticSendState is strictly idempotent when SSE confirms user message before HTTP send ACK returns", async () => {
+  const appCode = await readFile(path.resolve("src/ui/public/app.js"), "utf8");
+  const extractFn = (name) => {
+    const m = appCode.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
+    assert.ok(m, `Missing function ${name} in src/ui/public/app.js`);
+    return m[0];
+  };
+  const harness = new Function(`
+    let nextOptimisticMsgSeq = 1;
+    const HTTP_HANDOFF_TIMEOUT_MS = 45000;
+    const state = {
+      activeDetail: null,
+      engines: [{ engine: "antigravity", stopMode: "hard" }],
+      optimisticMessagesBySession: new Map(),
+      selectedAskOptionsBySession: new Set(),
+      sessions: [],
+      stopping: false,
+    };
+    const wbCopy = () => ({});
+    const engineLabel = (e) => e;
+    const putDetailCache = () => {};
+    const scheduleAdaptiveBackupPoll = () => {};
+    ${extractFn("normalizeOptimisticCompareText")}
+    ${extractFn("getSessionOptimisticMessages")}
+    ${extractFn("setSessionOptimisticMessages")}
+    ${extractFn("removeOptimisticMessage")}
+    ${extractFn("isOptimisticConfirmedByServer")}
+    ${extractFn("reconcileOptimisticWithServer")}
+    ${extractFn("buildOptimisticAttachmentsSnapshot")}
+    ${extractFn("applyOptimisticSendState")}
+    return { state, applyOptimisticSendState, reconcileOptimisticWithServer, getSessionOptimisticMessages, isOptimisticConfirmedByServer };
+  `);
+  const { state, applyOptimisticSendState, reconcileOptimisticWithServer, getSessionOptimisticMessages, isOptimisticConfirmedByServer } = harness();
+
+  const sid = "antigravity:uibug-live";
+  const now = Date.now();
+  const atts = [
+    { kind: "image", name: "image.png", mimeType: "image/png", path: ".local-mcp-uploads/att_2c9523c61163270c-image.png" },
+    { kind: "image", name: "image.png", mimeType: "image/png", path: ".local-mcp-uploads/att_3adce27f6cd02b96-image.png" },
+  ];
+  const rawPayload = { prompt: "没显示完全", restoreSnapshot: { attachments: atts } };
+
+  state.activeDetail = {
+    id: sid,
+    engine: "antigravity",
+    status: "running",
+    timeline: [
+      { seq: 10, kind: "user", text: "uibug", time: new Date(now - 60_000).toISOString() },
+      { seq: 11, kind: "assistant", text: "正在运行测试...", time: new Date(now - 10_000).toISOString() },
+    ],
+  };
+
+  // 1. Pre-POST optimistic append while session is running
+  const createdOptId = applyOptimisticSendState(sid, "没显示完全", null, rawPayload, {
+    clientMsgId: "cm_test_1",
+    baseLastSeq: 11,
+    createdAtMs: now,
+  });
+  assert.ok(createdOptId, "Pre-POST should create one optimistic bubble");
+  assert.equal(getSessionOptimisticMessages(sid).length, 1);
+  assert.equal(state.activeDetail.timeline.filter((t) => t.kind === "user" && t.text === "没显示完全").length, 1);
+
+  // 2. While HTTP POST is still in-flight, SSE delivers persisted user turn (seq 12) + live process_group (seq 13)
+  const serverSnapshot = {
+    id: sid,
+    engine: "antigravity",
+    status: "running",
+    timeline: [
+      { seq: 10, kind: "user", text: "uibug", time: new Date(now - 60_000).toISOString() },
+      { seq: 11, kind: "assistant", text: "正在运行测试...", time: new Date(now - 10_000).toISOString() },
+      { seq: 12, kind: "user", text: "没显示完全", attachments: atts, time: new Date(now + 200).toISOString() },
+      { seq: 13, kind: "process_group", active: true, steps: [], time: new Date(now + 400).toISOString() },
+    ],
+  };
+  state.activeDetail = reconcileOptimisticWithServer(sid, serverSnapshot);
+  assert.equal(getSessionOptimisticMessages(sid).length, 0, "SSE must confirm and prune pre-POST optimistic bubble");
+  assert.equal(state.activeDetail.timeline.filter((t) => t.kind === "user" && t.text === "没显示完全").length, 1);
+
+  // 3. HTTP POST finally resolves with ACK -> must NOT resurrect a second "投递中..." bubble!
+  const postAckId = applyOptimisticSendState(
+    sid,
+    "没显示完全",
+    { ok: true, taskId: "tsk_1", stopMode: "hard", remoteStopSupported: true, canStop: true },
+    rawPayload,
+    { existingOptId: createdOptId, isAckUpdate: true, clientMsgId: "cm_test_1", baseLastSeq: 11, createdAtMs: now }
+  );
+  assert.equal(postAckId, "", "Post-ACK after SSE confirmation must NOT create a duplicate optimistic bubble");
+  assert.equal(getSessionOptimisticMessages(sid).length, 0);
+  assert.equal(
+    state.activeDetail.timeline.filter((t) => t.kind === "user" && t.text === "没显示完全").length,
+    1,
+    "Timeline must contain exactly one user bubble for the sent message"
+  );
+
+  // 4. Even in likelyQueue / steer fallback (no pre-POST optId), pre-POST baseLastSeq prevents duplicating an already-persisted turn
+  const steerDupId = applyOptimisticSendState(
+    sid,
+    "没显示完全",
+    { ok: true, taskId: "tsk_1" },
+    rawPayload,
+    { clientMsgId: "cm_test_2", baseLastSeq: 11, createdAtMs: now }
+  );
+  assert.equal(steerDupId, "", "Immediate post-ACK fallback must skip pushing when server timeline already confirmed turn after baseLastSeq");
+  assert.equal(getSessionOptimisticMessages(sid).length, 0);
+
+  // 5. Attachment path matching confirms even when text was empty or rewritten
+  assert.equal(
+    isOptimisticConfirmedByServer(
+      { text: "", normText: "", attachments: [atts[0]], baseLastSeq: 11, createdAtMs: now },
+      serverSnapshot.timeline,
+      "running"
+    ),
+    true
+  );
+});
