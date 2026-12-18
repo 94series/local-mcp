@@ -228,25 +228,29 @@ test("android-version.json generator, schema validator, SemVer 2.0 phased & stab
   const c030 = computeStableAndroidVersionCode("0.3.0");
   const c031 = computeStableAndroidVersionCode("v0.3.1");
   const c100 = computeStableAndroidVersionCode("1.0.0");
-  assert.equal(c030, 30100);
-  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-alpha.1"), 30001);
-  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-alpha.2"), 30002);
-  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-beta.1"), 30034);
-  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-beta.2"), 30035);
-  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-rc.1"), 30067);
-  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-rc.33"), 30099);
-  assert.equal(computeAndroidVersionCode("0.3.0-beta.1"), 30034);
-  assert.equal(computeAndroidVersionCode("0.3.0"), 30100);
+  assert.equal(c030, 603000);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-alpha.1"), 600001);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-alpha.2"), 600002);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-beta.1"), 601001);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-beta.34"), 601034);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-beta.999"), 601999);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-rc.1"), 602001);
+  assert.equal(computePrereleaseAndroidVersionCode("0.3.0-rc.999"), 602999);
+  assert.equal(computeAndroidVersionCode("0.3.0-beta.34"), 601034);
+  assert.equal(computeAndroidVersionCode("0.3.0"), 603000);
   assert.ok(
-    c0210 < computeAndroidVersionCode("0.3.0-alpha.1") &&
-      computeAndroidVersionCode("0.3.0-alpha.1") < computeAndroidVersionCode("0.3.0-beta.1") &&
-      computeAndroidVersionCode("0.3.0-beta.1") < computeAndroidVersionCode("0.3.0-rc.1") &&
-      computeAndroidVersionCode("0.3.0-rc.33") < c030 &&
+    30066 < computeAndroidVersionCode("0.3.0-beta.34") &&
+      c0210 < computeAndroidVersionCode("0.3.0-alpha.1") &&
+      computeAndroidVersionCode("0.3.0-alpha.999") < computeAndroidVersionCode("0.3.0-beta.1") &&
+      computeAndroidVersionCode("0.3.0-beta.999") < computeAndroidVersionCode("0.3.0-rc.1") &&
+      computeAndroidVersionCode("0.3.0-rc.999") < c030 &&
       c030 < c031 &&
-      c031 < c100
+      c031 < c100 &&
+      computeStableAndroidVersionCode("99.99.49") < 2_100_000_000
   );
   assert.throws(() => validatePhasedPrereleaseSemver("0.3.0-beta10"), /dot-separated/i);
   assert.throws(() => validatePhasedPrereleaseSemver("0.3.0-beta.0"), /dot-separated/i);
+  assert.throws(() => validatePhasedPrereleaseSemver("0.3.0-beta.1000"), /1\.\.999/i);
   assert.throws(() => validatePhasedPrereleaseSemver("0.3.0-preview.1"), /alpha\|beta\|rc/i);
 
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-manifest-gen-"));

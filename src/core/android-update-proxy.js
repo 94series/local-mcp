@@ -48,9 +48,11 @@ export const PHASED_PRERELEASE_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)-(alpha|beta|rc)
 
 const ANDROID_STAGE_OFFSETS = Object.freeze({
   alpha: 0,
-  beta: 33,
-  rc: 66,
+  beta: 1_000,
+  rc: 2_000,
 });
+const ANDROID_STABLE_OFFSET = 3_000;
+const ANDROID_MAX_PRERELEASE_SEQ = 999;
 
 export function validatePhasedPrereleaseSemver(rawVersion) {
   const clean = String(rawVersion || "").trim().replace(/^v/i, "");
@@ -65,20 +67,24 @@ export function validatePhasedPrereleaseSemver(rawVersion) {
   const patch = Number(m[3]);
   const stage = m[4];
   const seq = Number(m[5]);
-  if (major > 200 || minor > 99 || patch > 49) {
+  if (major > 99 || minor > 99 || patch > 49) {
     throw new Error(`SemVer out of Android versionCode bounds: "${rawVersion}"`);
   }
-  if (seq < 1 || seq > 33) {
-    throw new Error(`Prerelease sequence out of Android slot bounds (1..33 per stage): "${rawVersion}"`);
+  if (seq < 1 || seq > ANDROID_MAX_PRERELEASE_SEQ) {
+    throw new Error(
+      `Prerelease sequence out of Android slot bounds (1..${ANDROID_MAX_PRERELEASE_SEQ} per stage): "${rawVersion}"`
+    );
   }
   return { version: clean, major, minor, patch, stage, seq };
 }
 
 function computeAndroidVersionBase(major, minor, patch) {
-  if (major > 200 || minor > 99 || patch > 49) {
+  if (major > 99 || minor > 99 || patch > 49) {
     throw new Error(`SemVer out of Android versionCode bounds: "${major}.${minor}.${patch}"`);
   }
-  return major * 1_000_000 + minor * 10_000 + patch * 200;
+  // 4,000 slots per patch (alpha: 1..999, beta: 1001..1999, rc: 2001..2999, stable: +3000),
+  // strictly > legacy 0.3.0-beta.33 (30066) and <= 1,999,999,000 (< Play Store 2,100,000,000 limit).
+  return major * 20_000_000 + minor * 200_000 + patch * 4_000;
 }
 
 export function computeStableAndroidVersionCode(rawVersion) {
@@ -88,7 +94,7 @@ export function computeStableAndroidVersionCode(rawVersion) {
     throw new Error(`Invalid stable SemVer for Android versionCode: "${rawVersion}"`);
   }
   const base = computeAndroidVersionBase(Number(m[1]), Number(m[2]), Number(m[3]));
-  return base + 100;
+  return base + ANDROID_STABLE_OFFSET;
 }
 
 export function computePrereleaseAndroidVersionCode(rawVersion) {
