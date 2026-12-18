@@ -1526,3 +1526,67 @@ test("Antigravity legacy probe stops decoding oversize bodies and releases the p
   tooBig = false;
   assert.equal((await adapter.getLiveInteraction(sid)).idle, true);
 });
+
+test("Long-session queue polling leaves CPU and HTTP tools/list responsive", async (t) => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const { handleClassicStatelessRpc } = await import("../../src/core/protocol.js");
+  const { createToolRegistry } = await import("../../src/tools/registry.js");
+  const sid = "11111111-2222-4333-8444-555555555551";
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), "ag-mcp-"));
+  t.after(() => fs.rmSync(brainDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(brainDir, sid));
+  let summaries = 0;
+  let historyReads = 0;
+  const adapter = createAntigravityAdapter({
+    brainDir,
+    findActiveHub: () => ({ httpPort: 51999, csrfToken: "test" }),
+    fetchImpl: async (url) => {
+      if (!url.endsWith("/GetAllCascadeTrajectories")) {
+        historyReads++;
+        throw new Error("Queue polling must not decode the full history");
+      }
+      summaries++;
+      return Response.json({ trajectorySummaries: {
+        [sid]: { status: "CASCADE_RUN_STATUS_RUNNING", trajectoryId: "long", stepCount: 7000 },
+      } });
+    },
+  });
+  const state = { platform: "win32" };
+  const registry = createToolRegistry({ config: { state } });
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    await handleClassicStatelessRpc(req, res, JSON.parse(body), registry, { kind: "secret-key" }, state);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const url = "http://127.0.0.1:" + server.address().port + "/mcp";
+  const times = [];
+  const cpu = process.cpuUsage();
+  for (let id = 1; id <= 30; id++) {
+    const start = performance.now();
+    const [status, reply] = await Promise.all([
+      adapter.getSessionStatus(sid, { busyOnly: true }),
+      fetch(url, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }),
+        signal: AbortSignal.timeout(5000),
+      }).then((r) => r.json()),
+    ]);
+    times.push(performance.now() - start);
+    assert.equal(status.busy, true);
+    assert.equal(reply.id, id);
+    assert.ok(reply.result.tools.some((tool) => tool.name === "computer_status"));
+  }
+  const { user, system } = process.cpuUsage(cpu);
+  const cpuMs = (user + system) / 1000;
+  const p95 = times.sort((a, b) => a - b)[Math.ceil(times.length * 0.95) - 1];
+  t.diagnostic("30 polls and tools/list CPU ms=" + cpuMs + " p95 ms=" + p95.toFixed(1));
+  assert.equal(summaries, 30);
+  assert.equal(historyReads, 0);
+  // Leave headroom for slow shared CI runners. Full-history GC took seconds per poll.
+  assert.ok(cpuMs < 2000, "Unexpected polling CPU cost: " + cpuMs);
+  assert.ok(p95 < 500, "Unexpected tools/list p95: " + p95);
+});
