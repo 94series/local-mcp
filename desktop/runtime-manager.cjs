@@ -12712,7 +12712,9 @@ class RuntimeManager extends EventEmitter {
     }
     this.generation += 1;
     this.parkCloudflareForUpdate();
+    this.releaseActiveTunnelLease();
     await this.cleanupChildrenOnly();
+    this.releaseActiveTunnelLease();
     for (const pending of [this.activeHotSwapPromise, this.activeReloadPromise, this._downloadSettledPromise]) {
       if (pending) {
         await Promise.race([

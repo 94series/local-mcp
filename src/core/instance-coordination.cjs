@@ -593,33 +593,302 @@ function buildTunnelLeaseFilePath(coordDir, resourceKey) {
   return path.join(coordDir, "tunnels", `${hash}.json`);
 }
 
-// Only inspect live PIDs on contention. A recycled Windows PID may belong
-// to an unrelated process. If Windows denies inspection, keep the lock.
-function windowsStartTime(pid) {
-  if (process.platform !== "win32") return 0;
-  if (pid === process.pid) return Date.now() - process.uptime() * 1000;
-  try {
-    const ps = path.join(process.env.SystemRoot || "C:/Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
-    const out = execFileSync(ps, ["-NoProfile", "-NonInteractive", "-Command",
-      "[DateTimeOffset]::new((Get-Process -Id " + Number(pid) + ").StartTime).ToUnixTimeMilliseconds()"],
-    { windowsHide: true, timeout: 2500, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return Number(out.trim()) || 0;
-  } catch {
-    return 0;
-  }
+function normalizeProcessName(rawName) {
+  const clean = String(rawName || "").trim();
+  if (!clean) return "";
+  return path.basename(clean).toLowerCase().replace(/\.exe$/i, "");
 }
 
-function isTunnelLeaseRecordAlive(rec, getStartTime = windowsStartTime) {
-  if (!rec || typeof rec !== "object") return false;
-  const matches = (pid, timestamp) => {
-    if (!isPidAlive(pid)) return false;
-    const ref = Date.parse(timestamp);
-    if (!ref) return true;
-    const start = getStartTime(Number(pid));
-    return !start || start <= ref + 1000;
+function isExpectedOwnerProcessName(procName, _mode = "") {
+  const norm = normalizeProcessName(procName);
+  if (!norm) return false;
+  return /^(?:localmcp|local-mcp|electron|node|nodejs|mainthread)$/i.test(norm) || /(?:localmcp|electron)/i.test(norm);
+}
+
+function defaultTunnelChildProcName(provider = "") {
+  const p = String(provider || "").trim().toLowerCase();
+  if (p === "cloudflare_auth" || p === "cloudflare_quick") return "cloudflared";
+  if (p === "frp_custom") return "frpc";
+  if (p === "tailscale_funnel") return "tsfunnel";
+  return "";
+}
+
+function isExpectedTunnelChildProcessName(procName, provider = "") {
+  const norm = normalizeProcessName(procName);
+  if (!norm) return false;
+  const p = String(provider || "").trim().toLowerCase();
+  if (p === "cloudflare_auth" || p === "cloudflare_quick") {
+    return /cloudflared/i.test(norm);
+  }
+  if (p === "frp_custom") {
+    return /^frpc/i.test(norm);
+  }
+  if (p === "tailscale_funnel") {
+    return /(?:tsfunnel|tailscale)/i.test(norm);
+  }
+  return /(?:cloudflared|frpc|tsfunnel|tailscale|ssh)/i.test(norm);
+}
+
+function isPidReusedByStartTime(startTimeMs, refTimeMs, toleranceMs = 60_000) {
+  const st = Number(startTimeMs) || 0;
+  const ref = Number(refTimeMs) || 0;
+  if (st <= 0 || ref <= 0) return false;
+  return st > ref + toleranceMs;
+}
+
+function inspectProcessIdentity(pid, { platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) {
+    return { alive: false, name: "", startTimeMs: 0 };
+  }
+  if (!isPidAlive(num)) {
+    return { alive: false, name: "", startTimeMs: 0 };
+  }
+  if (num === process.pid) {
+    return {
+      alive: true,
+      name: normalizeProcessName(process.execPath),
+      startTimeMs: Math.max(0, Math.round(Date.now() - process.uptime() * 1000)),
+    };
+  }
+  if (platform === "win32") {
+    try {
+      const psBin = path.join(
+        process.env.SystemRoot || "C:\\Windows",
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe"
+      );
+      const psScript = [
+        "$ErrorActionPreference='SilentlyContinue'",
+        `try { $p=[System.Diagnostics.Process]::GetProcessById(${num}); $st=0; try { $st=([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() } catch {}; Write-Output ($p.ProcessName + '|' + $st) } catch {}`,
+      ].join("; ");
+      const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+      const raw = execFileSyncFn(
+        psBin,
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded],
+        {
+          encoding: "utf8",
+          timeout: 3000,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "ignore"],
+        }
+      );
+      const line = String(raw || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s.includes("|"))
+        .pop();
+      if (line) {
+        const sepIdx = line.lastIndexOf("|");
+        const rawName = line.slice(0, sepIdx).trim();
+        const rawStart = Number(line.slice(sepIdx + 1).trim()) || 0;
+        return {
+          alive: true,
+          name: normalizeProcessName(rawName),
+          startTimeMs: rawStart,
+        };
+      }
+      if (!isPidAlive(num)) {
+        return { alive: false, name: "", startTimeMs: 0 };
+      }
+    } catch {
+      if (!isPidAlive(num)) {
+        return { alive: false, name: "", startTimeMs: 0 };
+      }
+    }
+    return null;
+  }
+
+  let linuxExeName = "";
+  if (platform === "linux") {
+    try {
+      const exeTarget = fs.readlinkSync(`/proc/${num}/exe`);
+      linuxExeName = normalizeProcessName(String(exeTarget || "").replace(/\s+\(deleted\)$/i, ""));
+    } catch {}
+  }
+
+  try {
+    const raw = execFileSyncFn("ps", ["-p", String(num), "-o", "lstart=,comm="], {
+      encoding: "utf8",
+      timeout: 2500,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const line = String(raw || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .pop();
+    if (line) {
+      const m = line.match(/^([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/);
+      if (m) {
+        const parsedTs = Date.parse(m[1]);
+        return {
+          alive: true,
+          name: linuxExeName || normalizeProcessName(m[2]),
+          startTimeMs: Number.isFinite(parsedTs) ? parsedTs : 0,
+        };
+      }
+      return {
+        alive: true,
+        name: linuxExeName || normalizeProcessName(line),
+        startTimeMs: 0,
+      };
+    }
+    if (!isPidAlive(num)) {
+      return { alive: false, name: "", startTimeMs: 0 };
+    }
+  } catch {
+    if (!isPidAlive(num)) {
+      return { alive: false, name: "", startTimeMs: 0 };
+    }
+  }
+  if (linuxExeName) {
+    return { alive: true, name: linuxExeName, startTimeMs: 0 };
+  }
+  return null;
+}
+
+function defaultKillOrphanedChildPid(pid, { platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return true;
+  if (!isPidAlive(num)) return true;
+  if (platform === "win32") {
+    try {
+      const tk = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+      execFileSyncFn(tk, ["/F", "/T", "/PID", String(num)], {
+        timeout: 4000,
+        windowsHide: true,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+    } catch {
+      try {
+        process.kill(num);
+      } catch {}
+    }
+    return !isPidAlive(num);
+  }
+  try {
+    process.kill(num, "SIGTERM");
+  } catch (err) {
+    if (err?.code === "ESRCH") return true;
+  }
+  if (!isPidAlive(num)) return true;
+  try {
+    process.kill(num, "SIGKILL");
+  } catch {}
+  return !isPidAlive(num);
+}
+
+function evaluateTunnelLeaseLiveness(rec, { inspectProcessFn = inspectProcessIdentity, toleranceMs = 60_000 } = {}) {
+  if (!rec || typeof rec !== "object") {
+    return { alive: false, ownerAlive: false, childAlive: false, childVerifiedTunnel: false, reason: "invalid_record" };
+  }
+  const safeInspect = (pid) => {
+    try {
+      return typeof inspectProcessFn === "function" ? inspectProcessFn(pid) : null;
+    } catch {
+      return null;
+    }
   };
-  return matches(rec.ownerPid, rec.acquiredAt) ||
-    matches(rec.ownerChildPid, rec.heartbeatAt || rec.acquiredAt);
+
+  let ownerAlive = false;
+  let ownerReason = "owner_dead";
+  const ownerPid = Number(rec.ownerPid) || 0;
+  if (ownerPid > 0 && isPidAlive(ownerPid)) {
+    const ownerInfo = safeInspect(ownerPid);
+    if (ownerInfo && ownerInfo.alive === false) {
+      ownerAlive = false;
+      ownerReason = "owner_dead";
+    } else if (ownerInfo && ownerInfo.alive === true) {
+      const recordedOwnerName = normalizeProcessName(rec.ownerProcName);
+      const ownerNameMatches = ownerInfo.name
+        ? recordedOwnerName
+          ? ownerInfo.name === recordedOwnerName || isExpectedOwnerProcessName(ownerInfo.name, rec.ownerMode)
+          : isExpectedOwnerProcessName(ownerInfo.name, rec.ownerMode)
+        : true;
+      const leaseRefMs = Date.parse(rec.acquiredAt || "") || 0;
+      const recordedOwnerStart = Number(rec.ownerStartTimeMs) || 0;
+      const startTimeReused =
+        isPidReusedByStartTime(ownerInfo.startTimeMs, leaseRefMs, toleranceMs) ||
+        (recordedOwnerStart > 0 && ownerInfo.startTimeMs > 0 && Math.abs(ownerInfo.startTimeMs - recordedOwnerStart) > toleranceMs);
+      if (!ownerNameMatches || startTimeReused) {
+        ownerAlive = false;
+        ownerReason = !ownerNameMatches ? "owner_pid_reused_name" : "owner_pid_reused_time";
+      } else {
+        ownerAlive = true;
+        ownerReason = "owner_alive";
+      }
+    } else {
+      ownerAlive = true;
+      ownerReason = "owner_probe_inconclusive";
+    }
+  }
+
+  if (ownerAlive) {
+    return { alive: true, ownerAlive: true, childAlive: false, childVerifiedTunnel: false, reason: ownerReason };
+  }
+
+  let childAlive = false;
+  let childVerifiedTunnel = false;
+  let childReason = "child_dead";
+  const childPid = Number(rec.ownerChildPid) || 0;
+  if (childPid > 0 && isPidAlive(childPid)) {
+    const childInfo = safeInspect(childPid);
+    if (childInfo && childInfo.alive === false) {
+      childAlive = false;
+      childReason = "child_dead";
+    } else if (childInfo && childInfo.alive === true) {
+      const recordedChildName = normalizeProcessName(rec.ownerChildProcName);
+      const childNameMatches = childInfo.name
+        ? recordedChildName
+          ? childInfo.name === recordedChildName || isExpectedTunnelChildProcessName(childInfo.name, rec.provider)
+          : isExpectedTunnelChildProcessName(childInfo.name, rec.provider)
+        : true;
+      const childRefMs =
+        Number(rec.ownerChildAssignedAtMs) ||
+        Date.parse(rec.heartbeatAt || rec.acquiredAt || "") ||
+        0;
+      const recordedChildStart = Number(rec.ownerChildStartTimeMs) || 0;
+      const startTimeReused =
+        isPidReusedByStartTime(childInfo.startTimeMs, childRefMs, toleranceMs) ||
+        (recordedChildStart > 0 && childInfo.startTimeMs > 0 && Math.abs(childInfo.startTimeMs - recordedChildStart) > toleranceMs);
+      if (!childNameMatches || startTimeReused) {
+        childAlive = false;
+        childReason = !childNameMatches ? "child_pid_reused_name" : "child_pid_reused_time";
+      } else {
+        childAlive = true;
+        childVerifiedTunnel = Boolean(childInfo.name && isExpectedTunnelChildProcessName(childInfo.name, rec.provider));
+        childReason = childVerifiedTunnel ? "child_tunnel_alive" : "child_alive";
+      }
+    } else {
+      childAlive = true;
+      childReason = "child_probe_inconclusive";
+    }
+  }
+
+  return {
+    alive: ownerAlive || childAlive,
+    ownerAlive,
+    childAlive,
+    childVerifiedTunnel,
+    reason: childReason !== "child_dead" ? childReason : ownerReason,
+  };
+}
+
+function isTunnelLeaseRecordAlive(rec, optsOrGetStartTime = {}) {
+  if (typeof optsOrGetStartTime === "function") {
+    return evaluateTunnelLeaseLiveness(rec, {
+      toleranceMs: 1_000,
+      inspectProcessFn: (pid) => ({
+        alive: true,
+        name: "",
+        startTimeMs: Number(optsOrGetStartTime(Number(pid))) || 0,
+      }),
+    }).alive;
+  }
+  return evaluateTunnelLeaseLiveness(rec, optsOrGetStartTime).alive;
 }
 
 function createTunnelLeaseConflictError({ provider, displayTarget, conflict }) {
@@ -639,11 +908,11 @@ function createTunnelLeaseConflictError({ provider, displayTarget, conflict }) {
   return err;
 }
 
-function releaseTunnelLeaseFiles(files = [], token = "") {
+function releaseTunnelLeaseFiles(files = [], token = "", opts = {}) {
   for (const filePath of Array.isArray(files) ? files : []) {
     try {
       const existing = safeReadJson(filePath);
-      if (!existing || !token || existing.token === token || !isTunnelLeaseRecordAlive(existing)) {
+      if (!existing || !token || existing.token === token || !isTunnelLeaseRecordAlive(existing, opts)) {
         fs.rmSync(filePath, { force: true });
       }
     } catch {}
@@ -656,6 +925,9 @@ function acquireTunnelLease({
   displayTarget = "",
   keys = [],
   owner = {},
+  inspectProcessFn = inspectProcessIdentity,
+  killOrphanedChildFn = defaultKillOrphanedChildPid,
+  reclaimOrphanedSameInstance = true,
 } = {}) {
   const cleanKeys = Array.from(new Set((Array.isArray(keys) ? keys : []).map((k) => String(k || "").trim()).filter(Boolean)));
   if (!coordDir || cleanKeys.length === 0) {
@@ -677,8 +949,15 @@ function acquireTunnelLease({
   const ownerPid = Number(owner.pid) || process.pid;
   const ownerInstanceId = String(owner.instanceId || "");
   const ownerDataDir = owner.dataDir ? path.resolve(String(owner.dataDir)) : "";
+  const ownerProcName = normalizeProcessName(
+    owner.procName || (ownerPid === process.pid ? process.execPath : "")
+  );
+  const ownerStartTimeMs =
+    Number(owner.startTimeMs) ||
+    (ownerPid === process.pid ? Math.max(0, Math.round(Date.now() - process.uptime() * 1000)) : 0);
   const token = String(owner.token || crypto.randomBytes(12).toString("hex"));
   const acquiredFiles = [];
+  const livenessOpts = { inspectProcessFn };
 
   const isSameOwner = (rec) => {
     if (!rec) return false;
@@ -692,22 +971,51 @@ function acquireTunnelLease({
     return true;
   };
 
+  const isSameInstanceIdentity = (rec) => {
+    if (!rec) return false;
+    if (ownerDataDir && rec.ownerDataDir) {
+      if (path.resolve(String(rec.ownerDataDir)).toLowerCase() !== ownerDataDir.toLowerCase()) {
+        return false;
+      }
+      if (ownerInstanceId || rec.ownerInstanceId) {
+        return String(rec.ownerInstanceId || "") === ownerInstanceId;
+      }
+      return true;
+    }
+    if (ownerInstanceId && rec.ownerInstanceId) {
+      return String(rec.ownerInstanceId) === ownerInstanceId;
+    }
+    return false;
+  };
+
   for (const key of cleanKeys) {
     const filePath = buildTunnelLeaseFilePath(coordDir, key);
+    const nowIso = new Date().toISOString();
+    const initialChildPid = Number(owner.childPid) || 0;
     const payload = {
       resourceKey: key,
       provider: String(provider || ""),
       displayTarget: String(displayTarget || ""),
       ownerPid,
-      ownerChildPid: Number(owner.childPid) || 0,
+      ownerProcName,
+      ownerStartTimeMs,
+      ownerChildPid: initialChildPid,
+      ownerChildProcName:
+        initialChildPid > 0
+          ? normalizeProcessName(
+              owner.childProcName ||
+                (initialChildPid === process.pid ? process.execPath : defaultTunnelChildProcName(provider))
+            )
+          : "",
+      ownerChildAssignedAtMs: initialChildPid > 0 ? Date.now() : 0,
       ownerInstanceId,
       ownerMode: String(owner.mode || "desktop"),
       ownerDeviceId: String(owner.deviceId || ""),
       ownerDataDir,
       port: Number(owner.port) || 0,
       token,
-      acquiredAt: new Date().toISOString(),
-      heartbeatAt: new Date().toISOString(),
+      acquiredAt: nowIso,
+      heartbeatAt: nowIso,
     };
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -717,11 +1025,12 @@ function acquireTunnelLease({
         break;
       } catch (err) {
         if (err?.code !== "EEXIST") {
-          releaseTunnelLeaseFiles(acquiredFiles, token);
+          releaseTunnelLeaseFiles(acquiredFiles, token, livenessOpts);
           throw err;
         }
         const existing = safeReadJson(filePath);
-        if (existing && isTunnelLeaseRecordAlive(existing)) {
+        const liveness = existing ? evaluateTunnelLeaseLiveness(existing, livenessOpts) : { alive: false };
+        if (existing && liveness.alive) {
           const handoff = owner.handoff;
           const sameHandoff = provider === "cloudflare_auth" && existing.provider === provider &&
             handoff?.token && existing.token === handoff.token &&
@@ -733,19 +1042,36 @@ function acquireTunnelLease({
             acquiredFiles.push(filePath);
             break;
           }
-          releaseTunnelLeaseFiles(acquiredFiles, token);
-          return {
-            ok: false,
-            resourceKey: key,
-            conflict: existing,
-            error: createTunnelLeaseConflictError({ provider, displayTarget, conflict: existing }),
-          };
+          let reclaimedOrphan = false;
+          if (
+            reclaimOrphanedSameInstance &&
+            !liveness.ownerAlive &&
+            liveness.childAlive &&
+            liveness.childVerifiedTunnel &&
+            isSameInstanceIdentity(existing)
+          ) {
+            try {
+              const killed = typeof killOrphanedChildFn === "function" ? killOrphanedChildFn(existing.ownerChildPid, existing) : false;
+              if (killed) {
+                reclaimedOrphan = true;
+              }
+            } catch {}
+          }
+          if (!reclaimedOrphan) {
+            releaseTunnelLeaseFiles(acquiredFiles, token, livenessOpts);
+            return {
+              ok: false,
+              resourceKey: key,
+              conflict: existing,
+              error: createTunnelLeaseConflictError({ provider, displayTarget, conflict: existing }),
+            };
+          }
         }
         try {
           fs.rmSync(filePath, { force: true });
         } catch {}
         if (attempt === 1) {
-          releaseTunnelLeaseFiles(acquiredFiles, token);
+          releaseTunnelLeaseFiles(acquiredFiles, token, livenessOpts);
           return {
             ok: false,
             resourceKey: key,
@@ -772,9 +1098,16 @@ function acquireTunnelLease({
         const cur = safeReadJson(filePath);
         if (!cur || cur.token !== token) continue;
         try {
+          const nextChildPid = patch.childPid !== undefined ? Number(patch.childPid) || 0 : undefined;
           writeJsonAtomic(filePath, {
             ...cur,
-            ...(patch.childPid !== undefined ? { ownerChildPid: Number(patch.childPid) || 0 } : {}),
+            ...(nextChildPid !== undefined
+              ? {
+                  ownerChildPid: nextChildPid,
+                  ownerChildProcName: nextChildPid > 0 ? normalizeProcessName(patch.childProcName) || defaultTunnelChildProcName(provider) : "",
+                  ownerChildAssignedAtMs: nextChildPid > 0 ? Date.now() : 0,
+                }
+              : {}),
             ...(patch.port !== undefined ? { port: Number(patch.port) || 0 } : {}),
             heartbeatAt: new Date().toISOString(),
           });
@@ -784,7 +1117,7 @@ function acquireTunnelLease({
     release() {
       if (released) return;
       released = true;
-      releaseTunnelLeaseFiles(acquiredFiles, token);
+      releaseTunnelLeaseFiles(acquiredFiles, token, livenessOpts);
     },
   };
   return { ok: true, lease };
@@ -799,11 +1132,14 @@ module.exports = {
   buildTunnelLeaseFilePath,
   createTunnelLeaseConflictError,
   detectCtrlLaunchModifier,
+  evaluateTunnelLeaseLiveness,
   inspectPortConflict,
+  inspectProcessIdentity,
   isExcludedStickyPort,
   isPidAlive,
   isTunnelLeaseRecordAlive,
   isPortBindable,
+  isTunnelLeaseRecordAlive,
   listLiveInstances,
   parseDesktopMultiInstanceArgs,
   pickAvailablePort,

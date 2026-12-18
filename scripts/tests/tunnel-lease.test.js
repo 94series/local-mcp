@@ -3347,3 +3347,218 @@ test("Windows recycled PIDs do not pin a lease and handoff cannot take another p
   assert.ok(claimed.lease.files.every((file) => existsSync(file)));
   claimed.lease.release();
 });
+
+test("fixed tunnel lease rejects PID reuse (magpie-bun / mismatched startTime), recognizes Linux MainThread/nodejs owners, reclaims same-instance orphan cloudflared, and protects live cross-instance tunnels", async (t) => {
+  const coordMod = await import("../../src/core/instance-coordination.cjs");
+  const coord = coordMod.default || coordMod;
+  const tmpRoot = await temporary(t);
+  const coordDir = path.join(tmpRoot, "coord");
+  const dirDefault = path.join(tmpRoot, "data-default");
+  const dirWork = path.join(tmpRoot, "data-work");
+  const { startTunnel } = await import("../../src/cli/tunnel.js");
+  assert.equal(typeof startTunnel, "function");
+
+  const cfMeta = coord.buildFixedTunnelResourceKeys({
+    provider: "cloudflare_auth",
+    hostname: "mcp.example.test",
+    cfTunnelId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  });
+
+  // Helper dummy process whose OS PID is genuinely alive during the test
+  const aliveProc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  t.after(() => {
+    try { aliveProc.kill(); } catch {}
+  });
+
+  // Case 1: Dead ownerPid + ownerChildPid reused by unrelated process (e.g. magpie-bun started after lease)
+  const staleChildLeasePath = coord.buildTunnelLeaseFilePath(coordDir, cfMeta.keys[0]);
+  await mkdir(path.dirname(staleChildLeasePath), { recursive: true });
+  const acquiredAtMs = Date.now() - 3_600_000; // 1 hour ago
+  await writeFile(
+    staleChildLeasePath,
+    JSON.stringify({
+      resourceKey: cfMeta.keys[0],
+      provider: "cloudflare_auth",
+      displayTarget: "mcp.example.test",
+      ownerPid: 9999998,
+      ownerProcName: "localmcp",
+      ownerChildPid: aliveProc.pid,
+      ownerChildAssignedAtMs: acquiredAtMs + 500,
+      ownerInstanceId: "desktop:default",
+      ownerMode: "desktop",
+      ownerDataDir: dirDefault,
+      token: "old-tok-1",
+      acquiredAt: new Date(acquiredAtMs).toISOString(),
+      heartbeatAt: new Date(acquiredAtMs + 500).toISOString(),
+    }),
+    "utf8"
+  );
+
+  const livenessReusedChild = coord.evaluateTunnelLeaseLiveness(
+    JSON.parse(await readFile(staleChildLeasePath, "utf8")),
+    {
+      inspectProcessFn: (pid) =>
+        pid === aliveProc.pid
+          ? { alive: true, name: "magpie-bun", startTimeMs: acquiredAtMs + 600_000 }
+          : { alive: false, name: "", startTimeMs: 0 },
+    }
+  );
+  assert.equal(livenessReusedChild.alive, false, "Reused unrelated child PID (magpie-bun) must not hold tunnel lease");
+  assert.equal(livenessReusedChild.reason, "child_pid_reused_name");
+
+  const reclaimedReusedChild = coord.acquireTunnelLease({
+    coordDir,
+    provider: "cloudflare_auth",
+    displayTarget: "mcp.example.test",
+    keys: cfMeta.keys,
+    owner: { pid: process.pid, instanceId: "desktop:default", dataDir: dirDefault, mode: "desktop" },
+    inspectProcessFn: (pid) =>
+      pid === aliveProc.pid
+        ? { alive: true, name: "magpie-bun", startTimeMs: acquiredAtMs + 600_000 }
+        : { alive: true, name: "localmcp", startTimeMs: Date.now() - 5000 },
+  });
+  assert.equal(reclaimedReusedChild.ok, true, "New instance must reclaim lease whose child PID was reused by unrelated process");
+  reclaimedReusedChild.lease.release();
+
+  // Case 2: ownerPid alive at OS level, but reused by another process (or same name started >60s after lease)
+  await writeFile(
+    staleChildLeasePath,
+    JSON.stringify({
+      resourceKey: cfMeta.keys[0],
+      provider: "cloudflare_auth",
+      displayTarget: "mcp.example.test",
+      ownerPid: aliveProc.pid,
+      ownerProcName: "localmcp",
+      ownerStartTimeMs: acquiredAtMs - 1000,
+      ownerChildPid: 0,
+      ownerInstanceId: "desktop:default",
+      ownerMode: "desktop",
+      ownerDataDir: dirDefault,
+      token: "old-tok-2",
+      acquiredAt: new Date(acquiredAtMs).toISOString(),
+      heartbeatAt: new Date(acquiredAtMs).toISOString(),
+    }),
+    "utf8"
+  );
+  const reclaimedReusedOwner = coord.acquireTunnelLease({
+    coordDir,
+    provider: "cloudflare_auth",
+    displayTarget: "mcp.example.test",
+    keys: cfMeta.keys,
+    owner: { pid: process.pid, instanceId: "desktop:default", dataDir: dirDefault, mode: "desktop" },
+    inspectProcessFn: (pid) =>
+      pid === aliveProc.pid
+        ? { alive: true, name: "localmcp", startTimeMs: acquiredAtMs + 500_000 }
+        : { alive: true, name: "localmcp", startTimeMs: Date.now() - 5000 },
+  });
+  assert.equal(reclaimedReusedOwner.ok, true, "Lease whose ownerPid was recycled after lease creation must be reclaimable");
+  reclaimedReusedOwner.lease.release();
+
+  // Case 3: Dead ownerPid + genuine orphaned cloudflared child belonging to SAME instance -> kill orphan and self-heal
+  await writeFile(
+    staleChildLeasePath,
+    JSON.stringify({
+      resourceKey: cfMeta.keys[0],
+      provider: "cloudflare_auth",
+      displayTarget: "mcp.example.test",
+      ownerPid: 9999997,
+      ownerProcName: "localmcp",
+      ownerChildPid: aliveProc.pid,
+      ownerChildProcName: "cloudflared",
+      ownerChildAssignedAtMs: acquiredAtMs + 500,
+      ownerInstanceId: "desktop:default",
+      ownerMode: "desktop",
+      ownerDataDir: dirDefault,
+      token: "old-tok-3",
+      acquiredAt: new Date(acquiredAtMs).toISOString(),
+      heartbeatAt: new Date(acquiredAtMs + 500).toISOString(),
+    }),
+    "utf8"
+  );
+  const killedOrphans = [];
+  const selfHealed = coord.acquireTunnelLease({
+    coordDir,
+    provider: "cloudflare_auth",
+    displayTarget: "mcp.example.test",
+    keys: cfMeta.keys,
+    owner: { pid: process.pid, instanceId: "desktop:default", dataDir: dirDefault, mode: "desktop" },
+    inspectProcessFn: (pid) =>
+      pid === aliveProc.pid
+        ? { alive: true, name: "cloudflared", startTimeMs: acquiredAtMs + 400 }
+        : { alive: false, name: "", startTimeMs: 0 },
+    killOrphanedChildFn: (pid) => {
+      killedOrphans.push(pid);
+      return true;
+    },
+  });
+  assert.equal(selfHealed.ok, true, "Same instance must self-heal dead owner + orphaned cloudflared child");
+  assert.deepEqual(killedOrphans, [aliveProc.pid]);
+  selfHealed.lease.release();
+
+  // Case 4: Dead ownerPid + genuine live cloudflared child belonging to ANOTHER instance -> refuse hijack
+  await writeFile(
+    staleChildLeasePath,
+    JSON.stringify({
+      resourceKey: cfMeta.keys[0],
+      provider: "cloudflare_auth",
+      displayTarget: "mcp.example.test",
+      ownerPid: 9999996,
+      ownerProcName: "localmcp",
+      ownerChildPid: aliveProc.pid,
+      ownerChildProcName: "cloudflared",
+      ownerChildAssignedAtMs: acquiredAtMs + 500,
+      ownerInstanceId: "desktop:default",
+      ownerMode: "desktop",
+      ownerDataDir: dirDefault,
+      token: "old-tok-4",
+      acquiredAt: new Date(acquiredAtMs).toISOString(),
+      heartbeatAt: new Date(acquiredAtMs + 500).toISOString(),
+    }),
+    "utf8"
+  );
+  const otherKilled = [];
+  const blockedCrossInstance = coord.acquireTunnelLease({
+    coordDir,
+    provider: "cloudflare_auth",
+    displayTarget: "mcp.example.test",
+    keys: cfMeta.keys,
+    owner: { pid: process.pid, instanceId: "desktop:work", dataDir: dirWork, mode: "desktop" },
+    inspectProcessFn: (pid) =>
+      pid === aliveProc.pid
+        ? { alive: true, name: "cloudflared", startTimeMs: acquiredAtMs + 400 }
+        : { alive: false, name: "", startTimeMs: 0 },
+    killOrphanedChildFn: (pid) => {
+      otherKilled.push(pid);
+      return true;
+    },
+  });
+  assert.equal(blockedCrossInstance.ok, false, "Different instance must still be blocked when another instance's cloudflared is alive");
+  assert.equal(blockedCrossInstance.error?.code, "TUNNEL_LEASE_CONFLICT");
+  assert.deepEqual(otherKilled, []);
+
+  // Case 5: Verify desktop/main.cjs releases tunnel & lease before spawning external updater (unless cfHandoff preserved it)
+  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  assert.match(mainSrc, /releaseTunnelBeforeUpdater/);
+  const fastUpdaterIdx = mainSrc.indexOf("launchWindowsFastUpdater({");
+  const releaseBeforeFastIdx = mainSrc.lastIndexOf("await releaseTunnelBeforeUpdater();", fastUpdaterIdx);
+  assert.ok(releaseBeforeFastIdx > 0 && releaseBeforeFastIdx < fastUpdaterIdx, "main.cjs must release tunnel lease before launching fast updater");
+  const handoffIdx = mainSrc.lastIndexOf("prepareCloudflareHandoff", fastUpdaterIdx);
+  assert.ok(handoffIdx > 0 && handoffIdx < releaseBeforeFastIdx, "main.cjs must attempt prepareCloudflareHandoff before tearing down tunnel");
+
+  // Case 6: Linux Node.js thread comm names (MainThread / nodejs) remain recognized as live owners
+  for (const linuxComm of ["MainThread", "nodejs"]) {
+    const liveLinux = coord.evaluateTunnelLeaseLiveness(
+      {
+        provider: "cloudflare_auth",
+        ownerPid: process.pid,
+        ownerMode: "desktop",
+        acquiredAt: new Date(Date.now() - 5_000).toISOString(),
+      },
+      {
+        inspectProcessFn: () => ({ alive: true, name: linuxComm.toLowerCase(), startTimeMs: Date.now() - 10_000 }),
+      }
+    );
+    assert.equal(liveLinux.alive, true, `Linux comm ${linuxComm} must be recognized as live owner`);
+    assert.equal(liveLinux.ownerAlive, true);
+  }
+});
