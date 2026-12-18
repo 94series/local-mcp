@@ -158,7 +158,40 @@ function shortBaseName(filePath) {
   return idx >= 0 ? clean.slice(idx + 1) || clean : clean;
 }
 
+function slugifyHeading(rawText) {
+  const clean = String(rawText || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return clean || "section";
+}
+
+function allocateHeadingSlug(rawText, ctx) {
+  const base = slugifyHeading(rawText);
+  if (!ctx?.headingSlugCounts) return base;
+  const count = ctx.headingSlugCounts.get(base) || 0;
+  ctx.headingSlugCounts.set(base, count + 1);
+  return count === 0 ? base : `${base}-${count}`;
+}
+
+function decodeFragmentSafe(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function renderAnchor(url, childrenHtml, plainLabel, ctx) {
+  const trimmedUrl = String(url || "").trim();
+  if (trimmedUrl.startsWith("#") && trimmedUrl.length > 1) {
+    const targetSlug = slugifyHeading(decodeFragmentSafe(trimmedUrl.slice(1)));
+    return `<a class="md-link md-anchor-link" href="#md-h-${escHtml(targetSlug)}" data-md-target="${escHtml(targetSlug)}">${childrenHtml}</a>`;
+  }
   const file = parseFileLink(url);
   if (file) {
     const kind = classifyLinkPath(file.path);
@@ -486,6 +519,216 @@ function renderChildren(nodes, ctx) {
   return nodes.map((child) => renderNode(child, ctx)).join("");
 }
 
+const SAFE_HTML_ALIGN_VALUES = new Set(["left", "center", "right"]);
+const SAFE_HTML_INLINE_OR_CONTAINER_TAGS = new Set([
+  "b",
+  "strong",
+  "i",
+  "em",
+  "u",
+  "s",
+  "del",
+  "ins",
+  "sup",
+  "sub",
+  "small",
+  "span",
+  "abbr",
+  "dl",
+  "dt",
+  "dd",
+  "li",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+]);
+
+function escHtmlPreservingEntities(text) {
+  return String(text ?? "")
+    .replace(/&(?!(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]{1,15});)/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function parseHtmlTagAttributes(rawAttrStr) {
+  const attrs = new Map();
+  const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = attrRe.exec(rawAttrStr || ""))) {
+    const name = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? "";
+    attrs.set(name, val);
+  }
+  return attrs;
+}
+
+function sanitizeHtmlDimension(rawVal) {
+  const s = String(rawVal || "").trim();
+  if (!s) return "";
+  if (/^\d{1,4}(?:\.\d{1,2})?$/.test(s)) return s;
+  if (/^\d{1,3}(?:\.\d{1,2})?%$/.test(s)) return s;
+  const pxMatch = s.match(/^(\d{1,4})px$/i);
+  if (pxMatch) return pxMatch[1];
+  return "";
+}
+
+function sanitizeGitHubHtmlTag(rawTag, ctx) {
+  const m = rawTag.match(/^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b([\s\S]*?)(\/?)\s*>$/);
+  if (!m) return escHtml(rawTag);
+  const isClose = m[1] === "/";
+  const tag = m[2].toLowerCase();
+  const attrStr = m[3] || "";
+  const attrs = isClose ? new Map() : parseHtmlTagAttributes(attrStr);
+
+  if (tag === "br") return isClose ? "" : "<br />";
+  if (tag === "hr") return isClose ? "" : '<hr class="md-hr" />';
+
+  if (tag === "img") {
+    if (isClose) return "";
+    const src = attrs.get("src") || "";
+    const alt = attrs.get("alt") || "";
+    const title = attrs.get("title") || "";
+    const spec = resolveImageSpec(src, alt, title, ctx);
+    if (!spec || spec.kind === "none") {
+      return spec?.alt ? `<span class="md-img-alt">${escHtml(spec.alt)}</span>` : "";
+    }
+    const outAttrs = ['class="md-img md-img-inline"', 'data-img-state="loading"'];
+    if (spec.deferSrc) {
+      outAttrs.push(`data-local-src="${escHtml(spec.src)}"`);
+    } else {
+      outAttrs.push(`src="${escHtml(spec.src)}"`);
+    }
+    outAttrs.push(`alt="${escHtml(spec.alt)}"`);
+    if (spec.title) outAttrs.push(`title="${escHtml(spec.title)}"`);
+    if (spec.kind === "local") {
+      outAttrs.push('data-local-image="1"');
+      outAttrs.push(`data-local-path="${escHtml(spec.localPath)}"`);
+      if (spec.rawSrc) outAttrs.push(`data-raw-src="${escHtml(spec.rawSrc)}"`);
+    }
+    const safeW = sanitizeHtmlDimension(attrs.get("width"));
+    const safeH = sanitizeHtmlDimension(attrs.get("height"));
+    if (safeW) outAttrs.push(`width="${escHtml(safeW)}"`);
+    if (safeH) outAttrs.push(`height="${escHtml(safeH)}"`);
+    outAttrs.push('loading="lazy"', 'decoding="async"', 'referrerpolicy="no-referrer"');
+    return `<img ${outAttrs.join(" ")} />`;
+  }
+
+  if (tag === "source") {
+    if (isClose) return "";
+    const media = String(attrs.get("media") || "").trim();
+    const srcset = String(attrs.get("srcset") || "").trim();
+    if (!/^\(\s*prefers-color-scheme\s*:\s*(?:dark|light)\s*\)$/i.test(media)) return "";
+    const safeSrcset = safeRemoteImageUrl(srcset);
+    if (!safeSrcset) return "";
+    return `<source media="${escHtml(media)}" srcset="${escHtml(safeSrcset)}" />`;
+  }
+
+  if (tag === "picture") return isClose ? "</picture>" : '<picture class="md-picture">';
+  if (tag === "details") {
+    if (isClose) return "</details>";
+    return `<details class="md-details"${attrs.has("open") ? " open" : ""}>`;
+  }
+  if (tag === "summary") return isClose ? "</summary>" : '<summary class="md-summary">';
+  if (tag === "center") return isClose ? "</div>" : '<div class="md-html-div" data-align="center">';
+
+  if (tag === "div" || tag === "p") {
+    if (isClose) return `</${tag}>`;
+    const align = String(attrs.get("align") || "").trim().toLowerCase();
+    const alignAttr = SAFE_HTML_ALIGN_VALUES.has(align) ? ` data-align="${align}"` : "";
+    const cls = tag === "div" ? "md-html-div" : "md-p";
+    return `<${tag} class="${cls}"${alignAttr}>`;
+  }
+
+  if (/^h[1-6]$/.test(tag)) {
+    if (isClose) return `</${tag}>`;
+    const align = String(attrs.get("align") || "").trim().toLowerCase();
+    const alignAttr = SAFE_HTML_ALIGN_VALUES.has(align) ? ` data-align="${align}"` : "";
+    return `<${tag} class="md-h md-${tag}"${alignAttr}>`;
+  }
+
+  if (tag === "a") {
+    if (isClose) return "</a>";
+    const href = String(attrs.get("href") || "").trim();
+    if (href.startsWith("#") && href.length > 1) {
+      const targetSlug = slugifyHeading(decodeFragmentSafe(href.slice(1)));
+      return `<a class="md-link md-anchor-link" href="#md-h-${escHtml(targetSlug)}" data-md-target="${escHtml(targetSlug)}">`;
+    }
+    const safeHref = sanitizeExternalUrl(href);
+    if (!safeHref) return '<a class="md-link">';
+    return `<a class="md-link" href="${escHtml(safeHref)}" target="_blank" rel="noopener noreferrer">`;
+  }
+
+  if (tag === "table") {
+    return isClose ? "</table></div>" : '<div class="md-table-wrap"><table class="md-table">';
+  }
+  if (tag === "th" || tag === "td") {
+    if (isClose) return `</${tag}>`;
+    const out = [];
+    const styleParts = [];
+    const align = String(attrs.get("align") || "").trim().toLowerCase();
+    if (SAFE_HTML_ALIGN_VALUES.has(align)) styleParts.push(`text-align:${align}`);
+    const valign = String(attrs.get("valign") || "").trim().toLowerCase();
+    if (valign === "top" || valign === "middle" || valign === "bottom") {
+      styleParts.push(`vertical-align:${valign}`);
+    }
+    const safeW = sanitizeHtmlDimension(attrs.get("width"));
+    if (safeW) {
+      styleParts.push(`width:${safeW.endsWith("%") ? safeW : `${safeW}px`}`);
+    }
+    if (styleParts.length > 0) out.push(`style="${styleParts.join(";")}"`);
+    const colspan = Number.parseInt(attrs.get("colspan") || "", 10);
+    if (Number.isFinite(colspan) && colspan >= 2 && colspan <= 50) out.push(`colspan="${colspan}"`);
+    const rowspan = Number.parseInt(attrs.get("rowspan") || "", 10);
+    if (Number.isFinite(rowspan) && rowspan >= 2 && rowspan <= 50) out.push(`rowspan="${rowspan}"`);
+    return `<${tag}${out.length ? ` ${out.join(" ")}` : ""}>`;
+  }
+
+  if (tag === "blockquote") return isClose ? "</blockquote>" : '<blockquote class="md-quote">';
+  if (tag === "ul") return isClose ? "</ul>" : '<ul class="md-list">';
+  if (tag === "ol") {
+    if (isClose) return "</ol>";
+    const startNum = Number.parseInt(attrs.get("start") || "", 10);
+    const startAttr = Number.isFinite(startNum) && startNum > 1 ? ` start="${startNum}"` : "";
+    return `<ol class="md-list"${startAttr}>`;
+  }
+  if (tag === "pre") return isClose ? "</pre>" : '<pre class="md-pre">';
+  if (tag === "code") return isClose ? "</code>" : '<code class="md-inline-code">';
+  if (tag === "kbd") return isClose ? "</kbd>" : '<kbd class="md-kbd">';
+  if (tag === "mark") return isClose ? "</mark>" : '<mark class="md-mark">';
+
+  if (SAFE_HTML_INLINE_OR_CONTAINER_TAGS.has(tag)) {
+    if (isClose) return `</${tag}>`;
+    const title = attrs.get("title");
+    const titleAttr = (tag === "abbr" || tag === "span") && title ? ` title="${escHtml(title)}"` : "";
+    return `<${tag}${titleAttr}>`;
+  }
+
+  return escHtml(rawTag);
+}
+
+function renderGitHubHtmlNode(rawValue, ctx) {
+  const withoutComments = String(rawValue ?? "").replace(/<!--[\s\S]*?-->/g, "");
+  if (!withoutComments.trim()) return "";
+  const tokenRe = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?\s*\/?>/g;
+  let out = "";
+  let lastIdx = 0;
+  let m;
+  while ((m = tokenRe.exec(withoutComments))) {
+    if (m.index > lastIdx) {
+      out += escHtmlPreservingEntities(withoutComments.slice(lastIdx, m.index));
+    }
+    out += sanitizeGitHubHtmlTag(m[0], ctx);
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < withoutComments.length) {
+    out += escHtmlPreservingEntities(withoutComments.slice(lastIdx));
+  }
+  return out;
+}
+
 function renderNode(node, ctx) {
   if (!node || typeof node !== "object") return "";
   switch (node.type) {
@@ -495,7 +738,8 @@ function renderNode(node, ctx) {
       return renderParagraph(node, ctx);
     case "heading": {
       const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
-      return `<h${depth} class="md-h md-h${depth}">${renderChildren(node.children, ctx)}</h${depth}>`;
+      const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
+      return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${renderChildren(node.children, ctx)}</h${depth}>`;
     }
     case "blockquote":
       return renderBlockquote(node, ctx);
@@ -514,7 +758,7 @@ function renderNode(node, ctx) {
       return `<code class="md-inline-code">${escHtml(normalized)}</code>`;
     }
     case "html":
-      return ctx.inInline ? escHtml(node.value) : `<p class="md-p md-raw-html">${escHtml(node.value)}</p>`;
+      return renderGitHubHtmlNode(node.value, ctx);
     case "code":
       return renderCode(node, ctx);
     case "list":
@@ -590,6 +834,7 @@ function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLo
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
+    headingSlugCounts: new Map(),
   };
 
   const bodyHtml = (ast.children || [])
@@ -599,7 +844,8 @@ function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLo
       }
       if (node.type === "heading") {
         const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
-        return `<h${depth} class="md-h md-h${depth}">${renderChildren(node.children, { ...ctx, inInline: true })}</h${depth}>`;
+        const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
+        return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${renderChildren(node.children, { ...ctx, inInline: true })}</h${depth}>`;
       }
       return renderNode(node, ctx);
     })

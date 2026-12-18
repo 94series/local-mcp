@@ -3250,6 +3250,100 @@ html.dark .md-figure:has(> .md-img[data-img-state="loading"])::before {
   max-height: none;
 }
 
+.md-html-div {
+  margin: 8px 0;
+  max-width: 100%;
+}
+
+.md-html-div[data-align="center"],
+.md-p[data-align="center"],
+.md-h[data-align="center"] {
+  text-align: center;
+}
+
+.md-html-div[data-align="right"],
+.md-p[data-align="right"],
+.md-h[data-align="right"] {
+  text-align: right;
+}
+
+.md-html-div[data-align="left"],
+.md-p[data-align="left"],
+.md-h[data-align="left"] {
+  text-align: left;
+}
+
+.md-html-div[data-align="center"] .md-img,
+.md-p[data-align="center"] .md-img {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.md-html-div[data-align="center"] .md-img-inline,
+.md-p[data-align="center"] .md-img-inline {
+  margin: 3px 4px;
+}
+
+.md-img-inline {
+  border: 0;
+  background: transparent;
+}
+
+.md-table .md-img-inline {
+  max-width: 100%;
+  height: auto;
+}
+
+.md-picture {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.md-details {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--surface-2, var(--rail));
+}
+
+.md-summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--fg);
+  list-style-position: inside;
+  user-select: none;
+}
+
+.md-details[open] > .md-summary {
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--fg);
+  background: var(--surface-2, var(--rail));
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  vertical-align: baseline;
+}
+
+.md-mark {
+  padding: 0 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--gold) 26%, transparent);
+  color: inherit;
+}
+
 .md-img-alt {
   color: var(--muted);
   font-style: italic;

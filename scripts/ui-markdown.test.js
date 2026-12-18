@@ -378,3 +378,47 @@ test("renderMarkdown renders GitHub-style Alerts and Antigravity carousel blocks
   assert.ok(html.includes("SLIDE 02 / 02"));
   assert.ok(html.includes('data-local-path="C:/tmp/slide1.png"'));
 });
+
+test("renderMarkdown supports GitHub README HTML constructs (details, align, picture, badges, br in tables, kbd, anchors) safely", () => {
+  const md = [
+    "<!-- hidden github comment -->",
+    '<div align="center">',
+    '<picture><source media="(prefers-color-scheme: dark)" srcset="https://example.com/dark.png" /><img src="https://example.com/light.png" width="320" alt="Hero" /></picture>',
+    '<p align="center"><a href="https://github.com/ssesweb/local-mcp"><img src="https://img.shields.io/badge/test-pass-green" alt="Badge" /></a></p>',
+    "</div>",
+    "",
+    "# Quick Start",
+    "",
+    "Jump to [Quick Start](#quick-start). Press <kbd>Ctrl</kbd>+<kbd>K</kbd>, H<sub>2</sub>O, 2<sup>8</sup>, <mark>focus</mark>.",
+    "",
+    "| Feature | Notes |",
+    "| --- | --- |",
+    "| Mobile | Line 1<br>Line 2 |",
+    "",
+    "<details open>",
+    "<summary>More Details</summary>",
+    "",
+    "- Item A",
+    "- Item B",
+    "",
+    "</details>",
+  ].join("\n");
+
+  const html = renderMarkdown(md);
+  assert.ok(!html.includes("hidden github comment"), "HTML comments must be stripped");
+  assert.ok(html.includes('<div class="md-html-div" data-align="center">'));
+  assert.ok(html.includes('<picture class="md-picture">'));
+  assert.ok(html.includes('<source media="(prefers-color-scheme: dark)" srcset="https://example.com/dark.png" />'));
+  assert.ok(html.includes('src="https://example.com/light.png"'));
+  assert.ok(html.includes('width="320"'));
+  assert.ok(html.includes('<p class="md-p" data-align="center">'));
+  assert.ok(html.includes('id="md-h-quick-start"'));
+  assert.ok(html.includes('href="#md-h-quick-start"'));
+  assert.ok(html.includes('<kbd class="md-kbd">Ctrl</kbd>'));
+  assert.ok(html.includes("<sub>2</sub>"));
+  assert.ok(html.includes("<sup>8</sup>"));
+  assert.ok(html.includes('<mark class="md-mark">focus</mark>'));
+  assert.ok(html.includes("Line 1<br />Line 2"));
+  assert.ok(html.includes('<details class="md-details" open>'));
+  assert.ok(html.includes('<summary class="md-summary">More Details</summary>'));
+});
