@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,7 +36,9 @@ import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime } from "./opencode-r
 
 let openCodeLoopbackCache = { at: 0, urls: [] };
 
-function discoverOpenCodeLoopbackUrls() {
+const execProbe = promisify(execFile);
+
+async function discoverOpenCodeLoopbackUrls() {
   const now = Date.now();
   if (now - openCodeLoopbackCache.at < 5000) {
     return openCodeLoopbackCache.urls;
@@ -46,7 +49,7 @@ function discoverOpenCodeLoopbackUrls() {
       const pids = new Set();
       // Windows tasklist imagename filtering is case-insensitive; a single call covers opencode.exe / OpenCode.exe.
       try {
-        const taskOut = execFileSync(
+        const { stdout: taskOut } = await execProbe(
           "tasklist",
           ["/fi", "imagename eq opencode.exe", "/fo", "csv", "/nh"],
           { encoding: "utf8", timeout: 1500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
@@ -60,7 +63,7 @@ function discoverOpenCodeLoopbackUrls() {
         openCodeLoopbackCache = { at: now, urls: [] };
         return [];
       }
-      const netOut = execFileSync("netstat", ["-ano", "-p", "tcp"], {
+      const { stdout: netOut } = await execProbe("netstat", ["-ano", "-p", "tcp"], {
         encoding: "utf8",
         timeout: 1500,
         windowsHide: true,
@@ -73,7 +76,7 @@ function discoverOpenCodeLoopbackUrls() {
         }
       }
     } else {
-      const lsofOut = execFileSync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], {
+      const { stdout: lsofOut } = await execProbe("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], {
         encoding: "utf8",
         timeout: 1500,
         windowsHide: true,
@@ -171,13 +174,13 @@ export function createOpenCodeAdapter({
     return Boolean(activeUrl);
   };
 
-  const candidateUrls = () => {
+  const candidateUrls = async () => {
     if (Array.isArray(serverUrlsOverride)) return serverUrlsOverride.filter(Boolean);
     const envUrl = String(effectiveEnv.OPENCODE_SERVER_URL || effectiveEnv.OPENCODE_URL || "").trim();
     const list = [];
     if (envUrl) list.push(envUrl.replace(/\/+$/, ""));
     if (!hasMockTransport && typeof findBinOverride !== "function") {
-      list.push(...discoverOpenCodeLoopbackUrls());
+      list.push(...await discoverOpenCodeLoopbackUrls());
     }
     list.push("http://127.0.0.1:4096", "http://127.0.0.1:4097");
     return Array.from(new Set(list));
@@ -196,7 +199,7 @@ export function createOpenCodeAdapter({
     const now = Date.now();
     if (!force && now - cachedServerAt < 5000) return cachedServerUrl;
     const authHeaders = buildOpenCodeAuthHeaders(effectiveEnv);
-    for (const base of candidateUrls()) {
+    for (const base of await candidateUrls()) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 700);
       try {

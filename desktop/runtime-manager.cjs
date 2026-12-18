@@ -832,6 +832,17 @@ class RuntimeManager extends EventEmitter {
     this.bundledAppDir = options.bundledAppDir || process.env.LOCAL_MCP_BUNDLED_APP_DIR || rootDir;
     this.dataDir = options.dataDir || rootDir;
     this.binDir = options.binDir || "";
+    this.incomingCfHandoff = null;
+    if (process.platform === "win32" && process.env.__MCP_UPD_CF_HANDOFF) {
+      try {
+        const h = JSON.parse(process.env.__MCP_UPD_CF_HANDOFF);
+        if (h.dataDir === this.dataDir && Number.isSafeInteger(h.pid) && h.pid > 0 &&
+            /^[a-f0-9]{24}$/.test(h.token) && h.until > Date.now()) {
+          this.incomingCfHandoff = h;
+        }
+      } catch {}
+      delete process.env.__MCP_UPD_CF_HANDOFF;
+    }
     this.isBundled = Boolean(options.isBundled);
     this.mode = options.mode || "dev";
     this.hasCustomUpdateSources = Array.isArray(options.updateSources) && options.updateSources.length > 0;
@@ -2588,6 +2599,7 @@ class RuntimeManager extends EventEmitter {
           expectedBytes = probe.expectedBytes;
           hotSkipReason = String(probe.hotSkipReason || "");
           if (probe.appDeltaUrl) appDeltaUrl = probe.appDeltaUrl;
+          if (probe.appManifestUrl) best.appManifestUrl = probe.appManifestUrl;
           if (probe.appDeltaSha256) appDeltaSha256 = probe.appDeltaSha256;
           if (probe.sha256Extra) {
             best.sha256Map = { ...(best.sha256Map || {}), ...probe.sha256Extra };
@@ -2894,8 +2906,21 @@ class RuntimeManager extends EventEmitter {
   }
 
   async probeUpdateModeAndSize(cand, { signal = null } = {}) {
-    const manifestUrl = String(cand?.appManifestUrl || "").trim();
-    const deltaUrl = String(cand?.appDeltaZip || "").trim();
+    let manifestUrl = String(cand?.appManifestUrl || "").trim();
+    let deltaUrl = String(cand?.appDeltaZip || "").trim();
+    // GitHub's rolling preview API is merged after version.json. Its mutable
+    // aliases can refer to different releases at different CDN edges.
+    const version = String(cand?.latestVersion || "").replace(/^v/i, "");
+    const archive = "https://github.com/ssesweb/local-mcp/releases/download/v" + version;
+    const rolling = "https://github.com/ssesweb/local-mcp/releases/download/preview/";
+    const pinned = /^\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$/.test(version) &&
+      [manifestUrl, deltaUrl, String(cand?.downloadUrl || "")].some((url) =>
+        url.startsWith(rolling) || url.startsWith(archive + "/")) &&
+      [manifestUrl, deltaUrl].every((url) => !url || url.startsWith(rolling) || url.startsWith(archive + "/"));
+    if (pinned) {
+      manifestUrl = archive + "/LocalMCP-app-manifest.json";
+      deltaUrl = archive + "/LocalMCP-" + version + "-app.zip";
+    }
     const extraMirrors = Array.isArray(cand?.mirrors) ? cand.mirrors : [];
     const allowProbeUrl = (u) =>
       this.isTrustedUpdateDownloadUrl(u) || this.isExplicitCustomLoopbackSourceUrl(u);
@@ -3035,10 +3060,15 @@ class RuntimeManager extends EventEmitter {
           );
         } else {
           const deltaBase = path.basename(new URL(deltaUrl).pathname);
+          const publishedSha = String(cand?.sha256Map?.[deltaBase] || "").toLowerCase();
+          if (pinned && /^[0-9a-f]{64}$/.test(publishedSha) && publishedSha !== manifestSha) {
+            throw new Error("App delta SHA-256 disagrees with the versioned release digest");
+          }
           return {
             updateMode: "hot",
             expectedBytes: manifestSize,
             appDeltaUrl: deltaUrl,
+            appManifestUrl: manifestUrl,
             appDeltaSha256: manifestSha,
             sha256Extra: { [deltaBase]: manifestSha },
             hotSkipReason: "",
@@ -6199,12 +6229,12 @@ class RuntimeManager extends EventEmitter {
     await Promise.race([exited, new Promise((r) => setTimeout(r, 1500))]);
   }
 
-  async reapStaleConfigProcesses(configFilePath) {
+  async reapStaleConfigProcesses(configFilePath, keepPid = 0) {
     const cleanPath = String(configFilePath || "").trim();
     if (!cleanPath) return 0;
     const resolved = path.resolve(cleanPath);
     const excludePids = new Set(
-      [process.pid, this.backendChild?.pid, this.cfAuthChild?.pid].filter((p) => Number.isFinite(p))
+      [process.pid, this.backendChild?.pid, this.cfAuthChild?.pid, keepPid].filter((p) => Number.isFinite(p))
     );
     const pidsToKill = [];
 
@@ -7132,6 +7162,31 @@ class RuntimeManager extends EventEmitter {
     return { found: true, ...parsed, sourceName: path.basename(filePath) };
   }
 
+  // The Windows updater owns the outgoing connector until the replacement
+  // registers. A relay hosted by this Electron process cannot outlive it.
+  getCloudflareHandoff() {
+    const child = this.tunnelChild;
+    if (this.phase !== "connected" || this.activeProvider !== "cloudflare_auth" ||
+        !child?._tunnelRegistered || child._cfEdgeRelay || !child.pid || child.exitCode != null ||
+        !this.activeTunnelLease?.token || !this.sessionPort) return null;
+    return {
+      ownerPid: process.pid, pid: child.pid, dataDir: this.dataDir, port: this.sessionPort,
+      hostname: child._cfAuthTunnelInfo?.hostname, token: this.activeTunnelLease.token,
+      until: Date.now() + 120_000,
+    };
+  }
+
+  parkCloudflareForUpdate() {
+    const h = this.outgoingCfHandoff;
+    const child = this.tunnelChild;
+    if (!h || h.until <= Date.now() || child?.pid !== h.pid || this.activeTunnelLease?.token !== h.token) return;
+    this.trackedTunnelChildren?.delete(child);
+    this.tunnelChild = null;
+    this.activeTunnelLease = null;
+    child.unref?.();
+    this.writeAppLog("info", "Preserving Cloudflare connector during app-delta cutover");
+  }
+
   releaseActiveTunnelLease() {
     if (this.activeTunnelLease) {
       try {
@@ -7153,6 +7208,8 @@ class RuntimeManager extends EventEmitter {
       owner: {
         pid: process.pid,
         instanceId: this.instanceId || "desktop:default",
+        handoff: this.incomingCfHandoff?.until > Date.now() && this.incomingCfHandoff.hostname === params.hostname
+          ? this.incomingCfHandoff : null,
         deviceId: this._deviceId || "",
         dataDir: this.dataDir,
         port,
@@ -9202,7 +9259,10 @@ class RuntimeManager extends EventEmitter {
         "",
       ].join(os.EOL);
       fs.writeFileSync(cfgPath, yml, "utf8");
-      await this.reapStaleConfigProcesses(cfgPath);
+      const handoff = this.incomingCfHandoff;
+      const keepPid = handoff && handoff.until > Date.now() && handoff.port === port && handoff.hostname === hostname
+        ? handoff.pid : 0;
+      await this.reapStaleConfigProcesses(cfgPath, keepPid);
       if (this.generation !== gen) return "";
 
       metricsPort = await this.pickFreeMetricsPort();
@@ -9325,6 +9385,13 @@ class RuntimeManager extends EventEmitter {
           }
           if (line.includes("Registered tunnel connection") && !settled) {
             child._tunnelRegistered = true;
+            const handoff = this.incomingCfHandoff;
+            this.incomingCfHandoff = null;
+            if (handoff && handoff.until > Date.now()) {
+              try {
+                fs.writeFileSync(path.join(this.artifactDir, "cf-ready-" + handoff.token), "ready", { flag: "wx" });
+              } catch {}
+            }
             child._cfAuthTunnelInfo = {
               tunnelName,
               tunnelId,
@@ -12553,6 +12620,7 @@ class RuntimeManager extends EventEmitter {
       this._quotaService = null;
     }
     this.generation += 1;
+    this.parkCloudflareForUpdate();
     await this.cleanupChildrenOnly();
     for (const pending of [this.activeHotSwapPromise, this.activeReloadPromise, this._downloadSettledPromise]) {
       if (pending) {

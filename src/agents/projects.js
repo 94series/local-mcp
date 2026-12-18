@@ -196,6 +196,16 @@ function resolveExistingDirectory(rawPath) {
   }
 }
 
+// Multiple conversations often reference the same workspace. Scope negative
+// and positive results to one scan so a later scan sees moved directories.
+function createDirectoryResolver() {
+  const dirs = new Map();
+  return (dir) => {
+    if (!dirs.has(dir)) dirs.set(dir, resolveExistingDirectory(dir));
+    return dirs.get(dir);
+  };
+}
+
 function resolveAppConfigBase(appName, { homeDir = os.homedir(), env = process.env } = {}) {
   if (PLATFORM === "win32") {
     return path.join(env.APPDATA || path.join(homeDir, "AppData", "Roaming"), appName);
@@ -325,6 +335,7 @@ export function readAntigravityNativeMetaMap(homeDir = os.homedir()) {
       cols.has("last_modified_time") ? "last_modified_time" : "'' AS last_modified_time",
       cols.has("step_count") ? "step_count" : "0 AS step_count",
     ];
+    const resolveDir = createDirectoryResolver();
     const rows = db.prepare(`SELECT ${selectCols.join(", ")} FROM conversation_summaries`).all();
     for (const row of rows) {
       const cid = String(row.conversation_id || "").trim();
@@ -338,7 +349,7 @@ export function readAntigravityNativeMetaMap(homeDir = os.homedir()) {
       for (const uri of uris) {
         const fsPath = decodeFileUriToPath(uri);
         if (fsPath) {
-          cwd = resolveExistingDirectory(fsPath) || fsPath;
+          cwd = resolveDir(fsPath) || fsPath;
           if (cwd) break;
         }
       }
@@ -1043,6 +1054,7 @@ export function discoverAgentProjects({
   registryDir = "",
 } = {}) {
   const byKey = new Map();
+  const resolveDir = createDirectoryResolver();
   const normalizedAllowedRoots = (Array.isArray(allowedRoots) ? allowedRoots : [])
     .map((r) => resolveExistingDirectory(r) || (r ? path.resolve(r) : ""))
     .filter(Boolean);
@@ -1063,7 +1075,7 @@ export function discoverAgentProjects({
 
     const canon = resolveCanonicalGitProject(cleaned);
     const candidatePath = canon.isWorktree && canon.canonicalPath ? canon.canonicalPath : cleaned;
-    const resolved = resolveExistingDirectory(candidatePath);
+    const resolved = resolveDir(candidatePath);
     if (!resolved) return;
 
     const isGitRepo = canon.isGitRepo || existsSync(path.join(resolved, ".git"));
@@ -1091,7 +1103,7 @@ export function discoverAgentProjects({
     if (engine) rec.engines.add(engine);
     if (source) rec.sources.add(source);
     if (canon.isWorktree && canon.worktreeName) {
-      const wtResolved = resolveExistingDirectory(cleaned);
+      const wtResolved = resolveDir(cleaned);
       if (wtResolved) {
         const wtKey = normalizeProjectPathKey(wtResolved);
         if (wtKey && !rec.worktrees.has(wtKey)) {

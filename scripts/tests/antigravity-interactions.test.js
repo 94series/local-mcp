@@ -1460,3 +1460,69 @@ test("antigravity adapter inspect waits for background command and active subage
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("Antigravity queue and live views share summaries and never read a long running history", async (t) => {
+  const sid = "11111111-2222-4333-8444-555555555551";
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), "ag-probe-"));
+  t.after(() => fs.rmSync(brainDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(brainDir, sid));
+  const calls = [];
+  const meta = {
+    trajectoryId: "long", status: "CASCADE_RUN_STATUS_RUNNING", stepCount: 6885, lastUserInputStepIndex: 6716,
+  };
+  const adapter = createAntigravityAdapter({
+    brainDir,
+    findActiveHub: () => ({ httpPort: 51999, csrfToken: "test" }),
+    fetchImpl: async (url, init) => {
+      const method = url.split("/").pop();
+      calls.push(method);
+      if (method === "GetAllCascadeTrajectories") return Response.json({ trajectorySummaries: { [sid]: meta } });
+      if (method === "GetCascadeTrajectorySteps") {
+        const { stepOffset } = JSON.parse(init.body);
+        if (meta.status.endsWith("IDLE")) {
+          assert.equal(stepOffset, 6716);
+          return Response.json({ steps: [{ status: "CORTEX_STEP_STATUS_RUNNING", taskDetails: { id: "job" } }] });
+        }
+        assert.equal(stepOffset, 6869);
+        return Response.json({ steps: [{}, {
+          status: "CORTEX_STEP_STATUS_WAITING",
+          requestedInteraction: { runCommand: { proposedCommandLine: "echo hi" } },
+        }] });
+      }
+      throw new Error("Unexpected full trajectory");
+    },
+  });
+  const status = await adapter.getSessionStatus(sid, { busyOnly: true });
+  assert.equal(status.busy, true);
+  assert.deepEqual(calls.splice(0), ["GetAllCascadeTrajectories"]);
+  const [live, all] = await Promise.all([adapter.getLiveInteraction(sid), adapter.getAllLiveStatuses()]);
+  assert.equal(live.pendingPermission.stepIndex, 6870);
+  assert.equal(all.bySessionId.get(sid).pendingPermission.requestId, "long:6870");
+  assert.deepEqual(calls.splice(0), ["GetAllCascadeTrajectories", "GetCascadeTrajectorySteps"]);
+  meta.status = "CASCADE_RUN_STATUS_IDLE";
+  const idle = await adapter.getLiveInteraction(sid);
+  assert.equal(idle.activeBackgroundTasks[0].stepIndex, 6716);
+  assert.equal(idle.running, true);
+  assert.deepEqual(calls, ["GetAllCascadeTrajectories", "GetCascadeTrajectorySteps"]);
+});
+
+test("Antigravity legacy probe stops decoding oversize bodies and releases the pending request", async () => {
+  let cancelled = false;
+  let tooBig = true;
+  const adapter = createAntigravityAdapter({
+    findActiveHub: () => ({ httpPort: 51999, csrfToken: "test" }),
+    fetchImpl: async (url) => {
+      if (url.endsWith("/GetAllCascadeTrajectories")) return Response.json({});
+      if (!tooBig) return Response.json({ status: "CASCADE_RUN_STATUS_IDLE", trajectory: { steps: [] } });
+      return new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+        cancel() { cancelled = true; },
+      }));
+    },
+  });
+  const sid = "11111111-2222-4333-8444-555555555551";
+  await assert.rejects(adapter.getLiveInteraction(sid), /response too large/);
+  assert.equal(cancelled, true);
+  tooBig = false;
+  assert.equal((await adapter.getLiveInteraction(sid)).idle, true);
+});

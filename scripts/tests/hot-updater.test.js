@@ -4271,3 +4271,63 @@ test("readPackagedBinVersions includes tsfunnel, probeUpdateModeAndSize uses mir
   assert.equal(reloadedFull.updateInfo.hotSkipReason, "abi_mismatch");
   assert.equal(reloadedFull.getSnapshot().updateInfo.hotSkipReason, "abi_mismatch");
 });
+
+test("Windows app delta preserves only the current fixed connector until its replacement registers", async (t) => {
+  const mgr = new RuntimeManager(root, { dataDir: await temporary(t) });
+  const child = Object.assign(new EventEmitter(), {
+    pid: 7311, _tunnelRegistered: true, _cfAuthTunnelInfo: { hostname: "unit.example" },
+  });
+  const released = [];
+  mgr.phase = "connected";
+  mgr.activeProvider = "cloudflare_auth";
+  mgr.sessionPort = 24892;
+  mgr.activeTunnelLease = { token: "a".repeat(24), release() { released.push("old"); } };
+  mgr._registerTunnelChild(child);
+  child._cfEdgeRelay = {};
+  assert.equal(mgr.getCloudflareHandoff(), null);
+  child._cfEdgeRelay = null;
+  const handoff = mgr.getCloudflareHandoff();
+  assert.equal(handoff.pid, child.pid);
+  mgr.outgoingCfHandoff = { ...handoff, pid: 7344 };
+  mgr.parkCloudflareForUpdate();
+  assert.equal(mgr.tunnelChild, child);
+  mgr.outgoingCfHandoff = handoff;
+  mgr.parkCloudflareForUpdate();
+  await mgr.killTunnelOnly();
+  assert.equal(mgr.tunnelChild, null);
+  assert.equal(mgr.trackedTunnelChildren.size, 0);
+  assert.deepEqual(released, []);
+  const script = hotUpdater.buildWindowsFastSwapScript();
+  assert.match(script, /ParentProcessId -eq \$targetPid/);
+  assert.match(script, /\$info\.CommandLine\.Contains\(\$cfg\)/);
+  assert.ok(script.indexOf("$keepConnectorPid = $p.Id") < script.indexOf("Stop-LocalMcpProcessesInPrefix $installDir"));
+  assert.ok(script.indexOf("$connector.Kill()") > script.indexOf("Test-Path -LiteralPath $readyFile"));
+  await mgr.dispose();
+});
+
+test("Preview pins both app assets to the same archive even when GitHub returns rolling aliases", async (t) => {
+  const version = "0.3.0-beta.39";
+  const prefix = "https://github.com/ssesweb/local-mcp/releases/download/";
+  const mgr = new RuntimeManager(root, { dataDir: await temporary(t) });
+  mgr.appVersion = "0.3.0-beta.38";
+  const sha256 = "d".repeat(64);
+  const manifest = { version, sha256, size: 6675187, runtimeAbi: mgr.getRuntimeAbi() };
+  mgr.probeAppManifestFn = async (url) => {
+    assert.equal(url, prefix + "v" + version + "/LocalMCP-app-manifest.json");
+    return manifest;
+  };
+  const candidate = {
+    latestVersion: version,
+    appManifestUrl: prefix + "preview/LocalMCP-app-manifest.json",
+    appDeltaZip: prefix + "preview/LocalMCP-app.zip",
+    expectedBytes: 197701745,
+  };
+  const result = await mgr.probeUpdateModeAndSize(candidate);
+  assert.equal(result.updateMode, "hot");
+  assert.equal(result.expectedBytes, 6675187);
+  assert.equal(result.appDeltaUrl, prefix + "v" + version + "/LocalMCP-" + version + "-app.zip");
+  assert.equal(result.sha256Extra["LocalMCP-" + version + "-app.zip"], sha256);
+  manifest.runtimeAbi = "unrelated";
+  assert.equal((await mgr.probeUpdateModeAndSize(candidate)).hotSkipReason, "abi_mismatch");
+  await mgr.dispose();
+});

@@ -47,13 +47,28 @@ export function sanitizeTaskTimelineOutput(rawText) {
   return text;
 }
 
+const checkedTaskOutputs = new WeakMap();
+
 export function healAntigravityMisboundTask(agentHub, task) {
   if (!task || task.engine !== "antigravity" || !task.taskId) return task;
+  const store = agentHub?.store;
+  const terminal = ["completed", "failed", "cancelled"].includes(task.status);
+  const stamp = terminal && task.lastUpdatedAt && task.sessionId + ":" + task.lastUpdatedAt;
+  let checked = store && checkedTaskOutputs.get(store);
+  if (stamp && checked?.get(task.taskId) === stamp) return task;
   const candidates = [];
   if (task.result?.summary) candidates.push(String(task.result.summary));
   try {
     const out = agentHub?.store?.readTaskOutput?.(task.taskId, { cursor: null, maxChars: 16384 });
     if (out?.text) candidates.push(String(out.text));
+    if (stamp && store && out?.mtimeMs && !candidates.some((raw) => raw.includes("conversationId"))) {
+      if (!checked) {
+        checked = new Map();
+        checkedTaskOutputs.set(store, checked);
+      }
+      if (checked.size >= 512) checked.clear();
+      checked.set(task.taskId, stamp);
+    }
   } catch {}
   for (const raw of candidates) {
     if (!raw || !raw.includes("conversationId")) continue;

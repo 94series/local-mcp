@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
@@ -100,11 +101,13 @@ export function mintDshAuthCookie(authority, secretBuf, nowMs = Date.now()) {
   return `${cookieName}=v1.${body}.${sig}`;
 }
 
-export function discoverDshLoopbackUrls() {
+const execProbe = promisify(execFile);
+
+export async function discoverDshLoopbackUrls() {
   const urls = [];
   try {
     if (PLATFORM === "win32") {
-      const taskOut = execFileSync(
+      const { stdout: taskOut } = await execProbe(
         "tasklist",
         ["/fi", "imagename eq DeepSeek Harness.exe", "/fo", "csv", "/nh"],
         { encoding: "utf8", timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
@@ -115,7 +118,7 @@ export function discoverDshLoopbackUrls() {
         if (m) pids.add(m[1]);
       }
       if (pids.size === 0) return [];
-      const netOut = execFileSync("netstat", ["-ano", "-p", "tcp"], {
+      const { stdout: netOut } = await execProbe("netstat", ["-ano", "-p", "tcp"], {
         encoding: "utf8",
         timeout: 2000,
         windowsHide: true,
@@ -128,7 +131,7 @@ export function discoverDshLoopbackUrls() {
         }
       }
     } else {
-      const lsofOut = execFileSync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], {
+      const { stdout: lsofOut } = await execProbe("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], {
         encoding: "utf8",
         timeout: 2000,
         stdio: ["ignore", "pipe", "ignore"],
@@ -427,7 +430,7 @@ export function createDshAdapter({
     } else {
       const envUrl = String(effectiveEnv.DSH_WEB_URL || effectiveEnv.DSH_SERVER_URL || "").trim();
       if (envUrl) candidates.push(envUrl);
-      candidates.push(...discoverDshLoopbackUrls());
+      candidates.push(...await discoverDshLoopbackUrls());
     }
 
     for (const candidate of candidates) {

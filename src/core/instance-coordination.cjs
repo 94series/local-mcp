@@ -593,11 +593,33 @@ function buildTunnelLeaseFilePath(coordDir, resourceKey) {
   return path.join(coordDir, "tunnels", `${hash}.json`);
 }
 
-function isTunnelLeaseRecordAlive(rec) {
+// Only inspect live PIDs on contention. A recycled Windows PID may belong
+// to an unrelated process. If Windows denies inspection, keep the lock.
+function windowsStartTime(pid) {
+  if (process.platform !== "win32") return 0;
+  if (pid === process.pid) return Date.now() - process.uptime() * 1000;
+  try {
+    const ps = path.join(process.env.SystemRoot || "C:/Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
+    const out = execFileSync(ps, ["-NoProfile", "-NonInteractive", "-Command",
+      "[DateTimeOffset]::new((Get-Process -Id " + Number(pid) + ").StartTime).ToUnixTimeMilliseconds()"],
+    { windowsHide: true, timeout: 2500, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return Number(out.trim()) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isTunnelLeaseRecordAlive(rec, getStartTime = windowsStartTime) {
   if (!rec || typeof rec !== "object") return false;
-  if (isPidAlive(rec.ownerPid)) return true;
-  if (Number(rec.ownerChildPid) > 0 && isPidAlive(rec.ownerChildPid)) return true;
-  return false;
+  const matches = (pid, timestamp) => {
+    if (!isPidAlive(pid)) return false;
+    const ref = Date.parse(timestamp);
+    if (!ref) return true;
+    const start = getStartTime(Number(pid));
+    return !start || start <= ref + 1000;
+  };
+  return matches(rec.ownerPid, rec.acquiredAt) ||
+    matches(rec.ownerChildPid, rec.heartbeatAt || rec.acquiredAt);
 }
 
 function createTunnelLeaseConflictError({ provider, displayTarget, conflict }) {
@@ -700,7 +722,13 @@ function acquireTunnelLease({
         }
         const existing = safeReadJson(filePath);
         if (existing && isTunnelLeaseRecordAlive(existing)) {
-          if (isSameOwner(existing)) {
+          const handoff = owner.handoff;
+          const sameHandoff = provider === "cloudflare_auth" && existing.provider === provider &&
+            handoff?.token && existing.token === handoff.token &&
+            existing.ownerChildPid === handoff.pid && existing.ownerPid === handoff.ownerPid &&
+            existing.ownerInstanceId === ownerInstanceId && ownerDataDir &&
+            path.resolve(existing.ownerDataDir || "") === ownerDataDir && !isPidAlive(existing.ownerPid);
+          if (isSameOwner(existing) || sameHandoff) {
             writeJsonAtomic(filePath, payload);
             acquiredFiles.push(filePath);
             break;
@@ -774,6 +802,7 @@ module.exports = {
   inspectPortConflict,
   isExcludedStickyPort,
   isPidAlive,
+  isTunnelLeaseRecordAlive,
   isPortBindable,
   listLiveInstances,
   parseDesktopMultiInstanceArgs,

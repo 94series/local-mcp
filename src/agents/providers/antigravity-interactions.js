@@ -115,7 +115,7 @@ function formatPermissionTitle(action, actionDescription, target) {
   return target ? "Allow this operation?" : "Permission Request";
 }
 
-function collectLiveAsyncWorkFromSteps(steps) {
+function collectLiveAsyncWorkFromSteps(steps, stepOffset) {
   if (!Array.isArray(steps) || steps.length === 0) {
     return { activeBackgroundTasks: [], pendingSubagentIds: [] };
   }
@@ -151,7 +151,7 @@ function collectLiveAsyncWorkFromSteps(steps) {
         isDaemonToolArg(toolArgs.IsDaemon ?? toolArgs.isDaemon);
       if (isAsyncToolStep && !isDaemon) {
         activeBackgroundTasks.push({
-          stepIndex: i,
+          stepIndex: stepOffset + i,
           taskId: String(st.taskDetails?.id || "").trim(),
           title: sanitizeSensitiveText(String(st.taskDetails?.title || toolName || "background_task")).trim(),
           type: stType,
@@ -196,7 +196,7 @@ function collectLiveAsyncWorkFromSteps(steps) {
   };
 }
 
-export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "") {
+export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "", stepOffset = 0) {
   const runStatus = String(trajectoryRes?.status || "").trim();
   const trajectory = trajectoryRes?.trajectory && typeof trajectoryRes.trajectory === "object"
     ? trajectoryRes.trajectory
@@ -217,14 +217,14 @@ export function extractAntigravityLiveInteraction(trajectoryRes, sessionId = "")
       const stStatus = String(st.status || "").trim().toUpperCase();
       if (stStatus === "CORTEX_STEP_STATUS_WAITING" && st.requestedInteraction && typeof st.requestedInteraction === "object") {
         waitingStep = st;
-        waitingIndex = i;
+        waitingIndex = stepOffset + i;
         break;
       }
     }
   }
 
   if (!waitingStep || waitingIndex < 0) {
-    const { activeBackgroundTasks, pendingSubagentIds } = collectLiveAsyncWorkFromSteps(steps);
+    const { activeBackgroundTasks, pendingSubagentIds } = collectLiveAsyncWorkFromSteps(steps, stepOffset);
     const isCancelled = /CANCEL/i.test(runStatus);
     const hasActiveBackgroundTasks = !isCancelled && activeBackgroundTasks.length > 0;
     const isWaiting = /WAITING/i.test(runStatus);
