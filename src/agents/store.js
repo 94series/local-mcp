@@ -420,6 +420,8 @@ export class AgentStore {
     ttlMs = DEFAULT_TASK_TTL_MS,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     pid = null,
+    transport = "",
+    foregroundVisible = undefined,
     remoteStopSupported = true,
     queuedDispatch = null,
     logPath = "",
@@ -446,6 +448,8 @@ export class AgentStore {
       title: normalizeId(title),
       cwd: normalizeId(cwd),
       pid: typeof pid === "number" ? pid : null,
+      ...(transport ? { transport: normalizeId(transport) } : {}),
+      ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
       remoteStopSupported: Boolean(remoteStopSupported),
       ...(resolvedStatus === "queued" && queuedDispatch && typeof queuedDispatch === "object"
         ? { queuedDispatch }

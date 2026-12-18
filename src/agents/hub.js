@@ -2667,6 +2667,8 @@ export class AgentHub {
     let steerTargetTaskId = "";
     let steerFallback = "";
     let steerHint = "";
+    let sessionRebound = false;
+    let previousSessionId = "";
 
     const checkBusyAndQueueOrPreempt = async ({
       targetKind,
@@ -3105,6 +3107,7 @@ export class AgentHub {
           prompt,
           cwd: effectiveSessionCwd,
           ttlMs,
+          ...(useAcpSession ? { transport: "acp", foregroundVisible: false } : {}),
           remoteStopSupported: useAcpSession ? true : chosenEngine !== "antigravity",
         });
         if (interruptedTaskIds.length > 0) {
@@ -3131,6 +3134,17 @@ export class AgentHub {
               ...(sessCtx?.bin ? { executableOverride: sessCtx.bin } : {}),
               ...(sessCtx?.env ? { env: sessCtx.env } : {}),
             })) || task;
+          if (task?.sessionId && task.sessionId !== sessionSpec.sessionId) {
+            sessionRebound = true;
+            previousSessionId = sessionSpec.sessionId;
+            this._recordSessionIndex({
+              engine: chosenEngine,
+              sessionId: task.sessionId,
+              cwd: effectiveSessionCwd,
+              title: task.title || "Follow-up task",
+              updatedAt: task.lastUpdatedAt,
+            });
+          }
           transport = "acp";
           foregroundVisible = false;
           delivery = "push";
@@ -3265,6 +3279,7 @@ export class AgentHub {
         prompt,
         cwd: registeredTarget?.workspace || resolvedCwd,
         ttlMs,
+        ...(useAcpNew ? { transport: "acp", foregroundVisible: false } : {}),
         remoteStopSupported: useAcpNew ? true : resolvedEngine !== "antigravity",
       });
 
@@ -3488,6 +3503,7 @@ export class AgentHub {
         ...(typeof (foregroundVisible ?? task.foregroundVisible) === "boolean"
           ? { foregroundVisible: foregroundVisible ?? task.foregroundVisible }
           : {}),
+        ...(sessionRebound ? { sessionRebound: true, previousSessionId } : {}),
         ...(task.cwd ? { cwd: task.cwd } : {}),
         ...(resolvedProjectName ? { project: resolvedProjectName } : {}),
         task: this._formatTaskView(task),
@@ -3574,6 +3590,8 @@ export class AgentHub {
       title: task.title || undefined,
       ...(task.transport ? { transport: task.transport } : {}),
       ...(typeof task.foregroundVisible === "boolean" ? { foregroundVisible: task.foregroundVisible } : {}),
+      ...(task.sessionRebound ? { sessionRebound: true } : {}),
+      ...(task.requestedSessionId ? { requestedSessionId: task.requestedSessionId } : {}),
       remoteStopSupported: task.remoteStopSupported,
       ...(task.logPath ? { logPath: task.logPath } : {}),
       ...(logTail ? { logTail } : {}),
@@ -3820,6 +3838,8 @@ export class AgentHub {
     let steerTargetTaskId = "";
     let steerFallback = "";
     let steerHint = "";
+    let sessionRebound = false;
+    let previousSessionId = "";
     let queued = false;
     let queuePosition = 0;
     let queuePriority = "";
@@ -4195,6 +4215,8 @@ export class AgentHub {
           prompt: message,
           cwd: effectivePushCwd,
           ttlMs: DEFAULT_TASK_TTL_MS,
+          transport: "acp",
+          foregroundVisible: false,
           remoteStopSupported: true,
         });
         await this.acpManager.startTask({

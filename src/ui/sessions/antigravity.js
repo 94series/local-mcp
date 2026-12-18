@@ -5,8 +5,11 @@ import { readAntigravityNativeMetaMap, readAntigravityWorkspaceMap } from "../..
 import {
   BACKGROUND_TASK_STALE_TIMEOUT_MS,
   createBackgroundTaskTracker,
+  detectAntigravityStorageFromPath,
   feedBackgroundTaskTracker,
   findActiveAntigravityHub,
+  findAntigravityTranscriptLocation,
+  resolveAntigravityBrainDirs,
 } from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
@@ -713,6 +716,7 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
           })
       : undefined,
     extra: {
+      antigravityStorage: detectAntigravityStorageFromPath(state.logFile),
       ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(agTerminalDone ? { _logTerminalDone: true } : {}),
       ...(hasActiveBgTask ? { _hasActiveBgTask: true } : {}),
@@ -787,6 +791,8 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
 }
 
 function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = null, nativeMeta = null, daemonAlive = false } = {}) {
+  const storage = d.storage || detectAntigravityStorageFromPath(d.logFile);
+  const isDesktop = storage === "desktop";
   const parsed = withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
     if (needFull) {
       return parseAntigravityEntries((onLine) => streamJsonLines(d.logFile, onLine), {
@@ -797,7 +803,7 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = nu
         size: d.size || 0,
         needFull: true,
         collabCtx,
-        nativeMeta,
+        nativeMeta: isDesktop ? nativeMeta : null,
       });
     }
     const win = readJsonLinesWindow(d.logFile, {
@@ -812,10 +818,14 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = nu
       size: win.size || d.size || 0,
       needFull: false,
       collabCtx,
-      nativeMeta,
+      nativeMeta: isDesktop ? nativeMeta : null,
     });
   });
-  return applyAntigravityNativeStatus(parsed, nativeMeta, daemonAlive);
+  const withStorage =
+    parsed && parsed.antigravityStorage !== storage
+      ? { ...parsed, antigravityStorage: storage }
+      : parsed;
+  return isDesktop ? applyAntigravityNativeStatus(withStorage, nativeMeta, daemonAlive) : withStorage;
 }
 
 export function loadAntigravitySessionDetail(
@@ -824,21 +834,19 @@ export function loadAntigravitySessionDetail(
   existingMeta = null,
   { collabCtx = null, tailOnly = false, tailLimit = DEFAULT_DETAIL_PAGE_LIMIT, allowIncremental = true } = {}
 ) {
-  const full = path.join(homeDir, ".gemini", "antigravity", "brain", sessionId);
-  const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
-  const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
-  const logFile =
+  const located =
     existingMeta?.sourcePath && existsSync(existingMeta.sourcePath)
-      ? existingMeta.sourcePath
-      : existsSync(logCompact)
-      ? logCompact
-      : existsSync(logFull)
-      ? logFull
-      : "";
+      ? { filePath: existingMeta.sourcePath, storage: detectAntigravityStorageFromPath(existingMeta.sourcePath) }
+      : findAntigravityTranscriptLocation(sessionId, { homeDir });
+  const logFile = located?.filePath || "";
   if (!logFile) return null;
   try {
-    const nativeMeta = readAntigravityNativeMetaMap(homeDir).get(sessionId) || null;
-    const daemonAlive = Boolean(findActiveAntigravityHub(path.join(homeDir, ".gemini", "antigravity", "daemon")));
+    const storage = located?.storage || detectAntigravityStorageFromPath(logFile);
+    const isDesktop = storage === "desktop";
+    const nativeMeta = isDesktop ? readAntigravityNativeMetaMap(homeDir).get(sessionId) || null : null;
+    const daemonAlive = isDesktop
+      ? Boolean(findActiveAntigravityHub(path.join(homeDir, ".gemini", "antigravity", "daemon")))
+      : false;
     const wsInfo = existingMeta?.cwd
       ? { cwd: existingMeta.cwd, projectName: existingMeta.projectName || path.basename(existingMeta.cwd) }
       : nativeMeta?.cwd
@@ -895,7 +903,10 @@ export function loadAntigravitySessionDetail(
       finalizeSession: (state, { st, foldedTimeline }) =>
         finalizeAntigravityState(state, { mtimeMs: st.mtimeMs, size: st.size, foldedTimeline }),
     });
-    return applyAntigravityNativeStatus(loaded, nativeMeta, daemonAlive);
+    const withStorage = loaded && loaded.antigravityStorage !== storage
+      ? { ...loaded, antigravityStorage: storage }
+      : loaded;
+    return isDesktop ? applyAntigravityNativeStatus(withStorage, nativeMeta, daemonAlive) : withStorage;
   } catch {
     return null;
   }
@@ -912,91 +923,99 @@ function statQuiet(filePath) {
 }
 
 export function scanAntigravitySessions(homeDir, detailTargetId = "") {
-  const brainDir = path.join(homeDir, ".gemini", "antigravity", "brain");
-  if (!existsSync(brainDir)) return [];
-  let dirs = [];
-  try {
-    const names = readdirSync(brainDir).filter((name) => isUuid(name));
-    let dirCache = ANTIGRAVITY_DIR_CACHE.get(brainDir);
-    if (!dirCache) {
-      dirCache = new Map();
-      if (ANTIGRAVITY_DIR_CACHE.size > 8) ANTIGRAVITY_DIR_CACHE.clear();
-      ANTIGRAVITY_DIR_CACHE.set(brainDir, dirCache);
-    }
-    const seen = new Set();
-    for (const name of names) {
-      seen.add(name);
-      const full = path.join(brainDir, name);
-      const cached = dirCache.get(name);
-      let logFile = "";
-      let mtimeMs = 0;
-      let size = 0;
-
-      if (cached && cached.logFile) {
-        const st = statQuiet(cached.logFile);
-        if (st) {
-          logFile = cached.logFile;
-          mtimeMs = st.mtimeMs;
-          size = st.size || 0;
-        }
-      } else if (cached && cached.logFile === "") {
-        const dirSt = statQuiet(full);
-        if (dirSt && dirSt.mtimeMs === cached.dirMtimeMs) {
-          continue;
-        }
+  const dirById = new Map();
+  for (const { storage, dir: brainDir } of resolveAntigravityBrainDirs(homeDir)) {
+    if (!existsSync(brainDir)) continue;
+    try {
+      const names = readdirSync(brainDir).filter((name) => isUuid(name));
+      let dirCache = ANTIGRAVITY_DIR_CACHE.get(brainDir);
+      if (!dirCache) {
+        dirCache = new Map();
+        if (ANTIGRAVITY_DIR_CACHE.size > 16) ANTIGRAVITY_DIR_CACHE.clear();
+        ANTIGRAVITY_DIR_CACHE.set(brainDir, dirCache);
       }
+      const seen = new Set();
+      for (const name of names) {
+        seen.add(name);
+        const full = path.join(brainDir, name);
+        const cached = dirCache.get(name);
+        let logFile = "";
+        let mtimeMs = 0;
+        let size = 0;
 
-      if (!logFile) {
-        const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
-        let st = statQuiet(logCompact);
-        if (st) {
-          logFile = logCompact;
-          mtimeMs = st.mtimeMs;
-          size = st.size || 0;
-        } else {
-          const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
-          st = statQuiet(logFull);
+        if (cached && cached.logFile) {
+          const st = statQuiet(cached.logFile);
           if (st) {
-            logFile = logFull;
+            logFile = cached.logFile;
             mtimeMs = st.mtimeMs;
             size = st.size || 0;
           }
-        }
-        if (logFile) {
-          dirCache.set(name, { logFile, dirMtimeMs: 0 });
-        } else {
+        } else if (cached && cached.logFile === "") {
           const dirSt = statQuiet(full);
-          dirCache.set(name, { logFile: "", dirMtimeMs: dirSt ? dirSt.mtimeMs : 0 });
-          continue;
+          if (dirSt && dirSt.mtimeMs === cached.dirMtimeMs) {
+            continue;
+          }
+        }
+
+        if (!logFile) {
+          const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
+          let st = statQuiet(logCompact);
+          if (st) {
+            logFile = logCompact;
+            mtimeMs = st.mtimeMs;
+            size = st.size || 0;
+          } else {
+            const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
+            st = statQuiet(logFull);
+            if (st) {
+              logFile = logFull;
+              mtimeMs = st.mtimeMs;
+              size = st.size || 0;
+            }
+          }
+          if (logFile) {
+            dirCache.set(name, { logFile, dirMtimeMs: 0 });
+          } else {
+            const dirSt = statQuiet(full);
+            dirCache.set(name, { logFile: "", dirMtimeMs: dirSt ? dirSt.mtimeMs : 0 });
+            continue;
+          }
+        }
+
+        const prev = dirById.get(name);
+        if (!prev || mtimeMs >= prev.mtimeMs) {
+          dirById.set(name, { id: name, full, logFile, mtimeMs, size, storage });
         }
       }
-
-      dirs.push({ id: name, full, logFile, mtimeMs, size });
-    }
-    if (dirCache.size > seen.size) {
-      for (const key of dirCache.keys()) {
-        if (!seen.has(key)) dirCache.delete(key);
+      if (dirCache.size > seen.size) {
+        for (const key of dirCache.keys()) {
+          if (!seen.has(key)) dirCache.delete(key);
+        }
       }
+    } catch {
+      continue;
     }
-    dirs = dirs.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SESSIONS_PER_ENGINE);
-  } catch {
-    return [];
   }
+  const dirs = [...dirById.values()]
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, MAX_SESSIONS_PER_ENGINE);
+  if (dirs.length === 0) return [];
 
   const wsMap = readAntigravityWorkspaceMap(homeDir);
   const nativeMap = readAntigravityNativeMetaMap(homeDir);
   const daemonAlive = Boolean(findActiveAntigravityHub(path.join(homeDir, ".gemini", "antigravity", "daemon")));
   return dirs.map((d, idx) => {
-    const nativeMeta = nativeMap.get(d.id) || null;
+    const isDesktop = d.storage === "desktop";
+    const nativeMeta = isDesktop ? nativeMap.get(d.id) || null : null;
     const wsInfo =
       wsMap.get(d.id) ||
       (nativeMeta?.cwd ? { cwd: nativeMeta.cwd, projectName: nativeMeta.projectName } : undefined);
     const needFull = detailTargetId === `antigravity:${d.id}`;
-    const isNativeActive = Boolean(daemonAlive && nativeMeta?.status && /RUNNING|IN_PROGRESS|WAITING/i.test(nativeMeta.status));
+    const isNativeActive = Boolean(isDesktop && daemonAlive && nativeMeta?.status && /RUNNING|IN_PROGRESS|WAITING/i.test(nativeMeta.status));
     if (!needFull && !isNativeActive && idx >= 48) {
       const hit = SUMMARY_CACHE.get(`ag:${d.logFile}`);
       if (hit && hit.mtimeMs === d.mtimeMs) {
-        const cached = { ...hit.summary };
+        const cached = { ...hit.summary, antigravityStorage: d.storage };
         if (nativeMeta) {
           cached._subagentAuthoritative = true;
           if (nativeMeta.isNativeTopLevel) {
@@ -1013,67 +1032,71 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
             cached.title = summarizeTitle(nativeMeta.title);
           }
         }
-        return applyAntigravityNativeStatus(cached, nativeMeta, daemonAlive);
+        return isDesktop ? applyAntigravityNativeStatus(cached, nativeMeta, daemonAlive) : cached;
       }
       const resolvedCwd = wsInfo?.cwd || "";
       const nativeTitle =
         nativeMeta && !isGenericAntigravityNativeTitle(nativeMeta.title)
           ? summarizeTitle(nativeMeta.title)
           : "";
-      const lazyExtra = nativeMeta
-        ? nativeMeta.isNativeTopLevel
-          ? { _subagentAuthoritative: true, _nativeTopLevel: true, isSubagent: false }
-          : {
-              _subagentAuthoritative: true,
-              isSubagent: true,
-              ...(nativeMeta.parentConversationId ? { parentSessionId: `antigravity:${nativeMeta.parentConversationId}` } : {}),
-            }
-        : undefined;
-      return applyAntigravityNativeStatus(
-        buildSessionSummary({
-          engine: "antigravity",
-          sessionId: d.id,
-          title: nativeTitle || (wsInfo?.projectName ? `${wsInfo.projectName} · ${d.id.slice(0, 8)}` : `会话 ${d.id.slice(0, 8)}`),
-          cwd: resolvedCwd,
-          projectName: wsInfo?.projectName,
-          status: "ready",
-          mtimeMs: d.mtimeMs,
-          sourcePath: d.logFile,
-          sourceMtimeMs: d.mtimeMs,
-          sourceSize: d.size,
-          preview: "",
-          canReply: true,
-          canStop: false,
-          extra: lazyExtra,
-        }),
-        nativeMeta,
-        daemonAlive
-      );
+      const lazyExtra = {
+        antigravityStorage: d.storage,
+        ...(nativeMeta
+          ? nativeMeta.isNativeTopLevel
+            ? { _subagentAuthoritative: true, _nativeTopLevel: true, isSubagent: false }
+            : {
+                _subagentAuthoritative: true,
+                isSubagent: true,
+                ...(nativeMeta.parentConversationId ? { parentSessionId: `antigravity:${nativeMeta.parentConversationId}` } : {}),
+              }
+          : {}),
+      };
+      const summary = buildSessionSummary({
+        engine: "antigravity",
+        sessionId: d.id,
+        title: nativeTitle || (wsInfo?.projectName ? `${wsInfo.projectName} · ${d.id.slice(0, 8)}` : `会话 ${d.id.slice(0, 8)}`),
+        cwd: resolvedCwd,
+        projectName: wsInfo?.projectName,
+        status: "ready",
+        mtimeMs: d.mtimeMs,
+        sourcePath: d.logFile,
+        sourceMtimeMs: d.mtimeMs,
+        sourceSize: d.size,
+        preview: "",
+        canReply: true,
+        canStop: false,
+        extra: lazyExtra,
+      });
+      return isDesktop ? applyAntigravityNativeStatus(summary, nativeMeta, daemonAlive) : summary;
     }
     return parseSingleAntigravityDir(d, wsInfo, needFull, { nativeMeta, daemonAlive });
   });
 }
 
 export function scanAntigravitySessionIds(homeDir, maxItems) {
-  const brainDir = path.join(homeDir, ".gemini", "antigravity", "brain");
-  if (!existsSync(brainDir)) return [];
-  try {
-    return readdirSync(brainDir)
-      .filter((name) => isUuid(name))
-      .map((name) => {
+  const byId = new Map();
+  for (const { dir: brainDir } of resolveAntigravityBrainDirs(homeDir)) {
+    if (!existsSync(brainDir)) continue;
+    try {
+      for (const name of readdirSync(brainDir).filter((n) => isUuid(n))) {
         const full = path.join(brainDir, name);
         try {
           const st = statSync(full);
-          return st.isDirectory() ? { sessionId: name, mtimeMs: st.mtimeMs } : null;
+          if (!st.isDirectory()) continue;
+          const prev = byId.get(name);
+          if (!prev || st.mtimeMs >= prev.mtimeMs) {
+            byId.set(name, { sessionId: name, mtimeMs: st.mtimeMs });
+          }
         } catch {
-          return null;
+          continue;
         }
-      })
-      .filter(Boolean)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-      .slice(0, maxItems)
-      .map((item) => ({ engine: "antigravity", sessionId: item.sessionId, updatedAt: new Date(item.mtimeMs).toISOString() }));
-  } catch {
-    return [];
+      }
+    } catch {
+      continue;
+    }
   }
+  return [...byId.values()]
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, maxItems)
+    .map((item) => ({ engine: "antigravity", sessionId: item.sessionId, updatedAt: new Date(item.mtimeMs).toISOString() }));
 }

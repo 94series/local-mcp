@@ -325,6 +325,7 @@ export class AcpTaskManager {
 
     this.clients = new Map();
     this.taskRuns = new Map();
+    this.startingTaskIds = new Set();
     this.sessionTimelines = new Map();
     this.knownSessions = new Map();
     this.closing = false;
@@ -455,7 +456,8 @@ export class AcpTaskManager {
   }
 
   hasTask(taskId) {
-    return this.taskRuns.has(String(taskId || "").trim());
+    const clean = String(taskId || "").trim();
+    return Boolean(clean && (this.taskRuns.has(clean) || this.startingTaskIds.has(clean)));
   }
 
   hasSession(sessionId) {
@@ -628,7 +630,7 @@ export class AcpTaskManager {
           isNewSession: false,
           mergedEnv,
         });
-        return { entry: existing, reused: true, spec };
+        return { entry: existing, reused: true, spec, sessionRebound: false, requestedSessionId: cleanSid };
       }
       this.clients.delete(exactKey);
     }
@@ -660,7 +662,7 @@ export class AcpTaskManager {
             isNewSession: false,
             mergedEnv,
           });
-          return { entry: existing, reused: true, spec };
+          return { entry: existing, reused: true, spec, sessionRebound: false, requestedSessionId: cleanSid };
         }
         if (existing.client.closed) {
           this.clients.delete(k);
@@ -788,7 +790,13 @@ export class AcpTaskManager {
     entry.key = buildPoolKey({ engine: spec.engine, cwd, sessionId: effectiveSessionId });
     this.clients.set(entry.key, entry);
 
-    return { entry, reused: false, spec };
+    return {
+      entry,
+      reused: false,
+      spec,
+      sessionRebound: Boolean(cleanSid && effectiveSessionId && effectiveSessionId !== cleanSid),
+      requestedSessionId: cleanSid,
+    };
   }
 
   async _applySessionModelAndEffort(client, sessionId, { engine = "", model = "", effort = "", isNewSession = false, mergedEnv = null } = {}) {
@@ -969,23 +977,31 @@ export class AcpTaskManager {
       throw new Error("AcpTaskManager requires an AgentHub instance.");
     }
     const resolvedCwd = path.resolve(String(cwd || this.hub.defaultCwd || process.cwd()));
-    const { entry, spec } = await this._acquireClient({
-      engine,
-      cwd: resolvedCwd,
-      sessionId,
-      modeId,
-      model,
-      effort,
-      policyMode,
-      acpCommand,
-      acpArgs,
-      executableOverride,
-      env,
-    });
+    const taskId = task.taskId;
+    this.startingTaskIds.add(taskId);
+    let acquired;
+    try {
+      acquired = await this._acquireClient({
+        engine,
+        cwd: resolvedCwd,
+        sessionId,
+        modeId,
+        model,
+        effort,
+        policyMode,
+        acpCommand,
+        acpArgs,
+        executableOverride,
+        env,
+      });
+    } catch (err) {
+      this.startingTaskIds.delete(taskId);
+      throw err;
+    }
+    const { entry, spec, sessionRebound = false, requestedSessionId = "" } = acquired;
 
     const acpSessionId = entry.acpSessionId;
     const effectiveTaskSessionId = acpSessionId || sessionId || task.sessionId;
-    const taskId = task.taskId;
     const nowIso = new Date().toISOString();
     const sessionCacheKey = `${spec.engine}::${effectiveTaskSessionId}`;
     const priorItems = Array.isArray(this.sessionTimelines.get(sessionCacheKey))
@@ -1030,6 +1046,7 @@ export class AcpTaskManager {
     };
 
     this.taskRuns.set(taskId, run);
+    this.startingTaskIds.delete(taskId);
     entry.activeTaskId = taskId;
 
     const updatedMeta = this.hub.store.updateTask(taskId, {
@@ -1040,6 +1057,7 @@ export class AcpTaskManager {
       acpProtocolVersion: entry.protocolVersion,
       status: "working",
       statusMessage: `ACP session active (protocol v${entry.protocolVersion})`,
+      ...(sessionRebound ? { sessionRebound: true, requestedSessionId } : {}),
     });
 
     this._recordKnownSession({

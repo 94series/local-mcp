@@ -208,6 +208,44 @@ export function resolveAntigravityBrainDir(homeDir = os.homedir()) {
   return path.join(homeDir || os.homedir(), ".gemini", "antigravity", "brain");
 }
 
+export function resolveAntigravityCliBrainDir(homeDir = os.homedir()) {
+  return path.join(homeDir || os.homedir(), ".gemini", "antigravity-cli", "brain");
+}
+
+export function resolveAntigravityBrainDirs(homeDir = os.homedir()) {
+  return [
+    { storage: "desktop", dir: resolveAntigravityBrainDir(homeDir) },
+    { storage: "cli", dir: resolveAntigravityCliBrainDir(homeDir) },
+  ];
+}
+
+export function detectAntigravityStorageFromPath(filePath = "") {
+  const norm = String(filePath || "").replace(/\\/g, "/").toLowerCase();
+  return norm.includes("/.gemini/antigravity-cli/brain/") || norm.endsWith("/.gemini/antigravity-cli/brain")
+    ? "cli"
+    : "desktop";
+}
+
+export function findAntigravityTranscriptLocation(conversationId, { homeDir = os.homedir(), brainDir = "" } = {}) {
+  const cleanId = String(conversationId || "").trim();
+  if (!cleanId) return null;
+  const candidates = brainDir
+    ? [{ storage: detectAntigravityStorageFromPath(brainDir), dir: brainDir }]
+    : resolveAntigravityBrainDirs(homeDir);
+  for (const cand of candidates) {
+    const base = path.join(cand.dir, cleanId, ".system_generated", "logs");
+    const compactPath = path.join(base, "transcript.jsonl");
+    if (existsSync(compactPath)) {
+      return { filePath: compactPath, brainDir: cand.dir, storage: cand.storage };
+    }
+    const fullPath = path.join(base, "transcript_full.jsonl");
+    if (existsSync(fullPath)) {
+      return { filePath: fullPath, brainDir: cand.dir, storage: cand.storage };
+    }
+  }
+  return null;
+}
+
 export function readAntigravityDefaultPlanModel(homeDir = os.homedir()) {
   const statePath = path.join(homeDir, ".gemini", "antigravity", "antigravity_state.pbtxt");
   if (!existsSync(statePath)) return "";
@@ -277,10 +315,11 @@ export function fingerprintTranscriptEntry(entry) {
   });
 }
 
-export function readTranscriptTail(conversationId, maxLines = 12, brainDir = resolveAntigravityBrainDir()) {
-  const compactPath = path.join(brainDir, conversationId, ".system_generated", "logs", "transcript.jsonl");
-  const fullPath = path.join(brainDir, conversationId, ".system_generated", "logs", "transcript_full.jsonl");
-  const target = existsSync(compactPath) ? compactPath : existsSync(fullPath) ? fullPath : "";
+export function readTranscriptTail(conversationId, maxLines = 12, brainDir = "") {
+  const loc = findAntigravityTranscriptLocation(conversationId, {
+    ...(brainDir ? { brainDir } : {}),
+  });
+  const target = loc?.filePath || "";
   if (!target) {
     return {
       entries: [],
