@@ -213,6 +213,7 @@ function renderStepDetailDrawer({
     ? `<div class="tool-detail-desc">${esc(toolMeta.description)}</div>`
     : "";
 
+  const copyIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
   const sections = [];
   if (inputText) {
     const headLabel = step.variant === "bash" ? "SHELL" : step.isDiff ? "DIFF" : sessCopy.toolInputLabel;
@@ -220,7 +221,7 @@ function renderStepDetailDrawer({
       <div class="tool-detail-section">
         <div class="tool-detail-head">
           <span>${esc(headLabel)}${toolDisplay ? ` · ${esc(toolDisplay)}` : ""}</span>
-          <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(inputText)}">${esc(sessCopy.copyText)}</button>
+          <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(inputText)}" title="${esc(sessCopy.copyText)}" aria-label="${esc(sessCopy.copyText)}">${copyIconSvg}</button>
         </div>
         ${renderCollapsibleCodeHtml({
           blockKey: `${stepKey}:in`,
@@ -239,7 +240,7 @@ function renderStepDetailDrawer({
       <div class="tool-detail-section">
         <div class="tool-detail-head">
           <span>${esc(sessCopy.toolOutputLabel)}</span>
-          <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(outputText)}">${esc(sessCopy.copyText)}</button>
+          <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(outputText)}" title="${esc(sessCopy.copyText)}" aria-label="${esc(sessCopy.copyText)}">${copyIconSvg}</button>
         </div>
         ${renderCollapsibleCodeHtml({
           blockKey: `${stepKey}:out`,

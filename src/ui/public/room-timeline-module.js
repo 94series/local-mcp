@@ -671,6 +671,10 @@ export function renderRoomPlusPopoverMarkup({
           <span class="plus-menu-icon">${icons.upload || ""}</span>
           <span class="plus-menu-label">${esc(copy.plusUploadFile || wbCopy.plusUploadFile || "Upload Image / File")}</span>
         </button>
+        <button type="button" class="plus-menu-item" data-action="room-plus-take-photo">
+          <span class="plus-menu-icon">${icons.camera || ""}</span>
+          <span class="plus-menu-label">${esc(wbCopy.plusTakePhoto || "Take Photo")}</span>
+        </button>
         <button type="button" class="plus-menu-item" data-action="room-plus-open-skills">
           <span class="plus-menu-icon">${icons.sparkles || ""}</span>
           <span class="plus-menu-label">${esc(copy.plusUseSkill || wbCopy.plusSkills || "/ Use Local Skill")}</span>
@@ -861,6 +865,7 @@ export function renderRoomComposerMarkup({
         <span>${esc(wbCopy.dropHint || "Drop files or images to attach")}</span>
       </div>
       <input type="file" id="room-composer-file-input" multiple hidden />
+      <input type="file" id="room-composer-camera-input" accept="image/*" capture="environment" hidden />
       <div id="room-composer-popover-region">${popoverHtml}</div>
       <div id="room-composer-chips-region">${chipsHtml}</div>
       <textarea

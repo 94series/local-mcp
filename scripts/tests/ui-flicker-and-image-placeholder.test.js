@@ -62,7 +62,7 @@ test("app.js avoids full-page render flicker on room open, back-list, and same-s
   assert.ok(roomBody.includes("patchDetailPaneOnly()"), "selectRoomById patches detail pane in place");
 
   const backStart = APP_JS.indexOf('if (action === "back-list")');
-  const backEnd = APP_JS.indexOf('if (action === "resume-active-session")');
+  const backEnd = APP_JS.indexOf('if (action === "toggle-process")');
   const backBody = APP_JS.slice(backStart, backEnd);
   assert.ok(backBody.includes("enterBackToListState({ useRender: false })"));
 

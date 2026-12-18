@@ -570,17 +570,17 @@ with sync_playwright() as p:
     })""")
     assert not st2["rightOpen"] and st2["detailOpen"] and st2["hasTimeline"], f"Back #2 expected right panel closed & stay in detail: {st2}"
 
-    # Back #3: no overlay/drawer open -> returns to session list + shows active return bar
+    # Back #3: no overlay/drawer open -> returns to session list (without redundant top return bar)
     page.evaluate("() => history.back()")
     page.wait_for_timeout(100)
     st3 = page.evaluate("""() => ({
         detailOpen: document.getElementById('cockpit-shell').classList.contains('is-mobile-detail'),
-        returnBarVisible: Boolean(document.getElementById('mobile-active-return-bar') && getComputedStyle(document.getElementById('mobile-active-return-bar')).display !== 'none'),
+        hasReturnBar: Boolean(document.getElementById('mobile-active-return-bar')),
     })""")
-    assert not st3["detailOpen"] and st3["returnBarVisible"], f"Back #3 expected return to list with active return bar: {st3}"
+    assert not st3["detailOpen"] and not st3["hasReturnBar"], f"Back #3 expected return to list without active return bar: {st3}"
 
-    # 2. Manual X close cleanup + re-entrancy lock: re-enter via return bar -> open right panel -> click X -> single history.back() returns to list
-    page.click('#mobile-active-return-bar')
+    # 2. Manual X close cleanup + re-entrancy lock: re-enter via selected list item -> open right panel -> click X -> single history.back() returns to list
+    page.click('.session-item.is-selected')
     page.wait_for_timeout(60)
     assert page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')")
     page.click('.detail-header-actions [data-action="toggle-right-panel"]')

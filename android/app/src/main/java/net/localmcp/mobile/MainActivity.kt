@@ -49,6 +49,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -72,6 +73,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private lateinit var assetLoader: WebViewAssetLoader
 
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraPhotoUri: Uri? = null
+    private var pendingCameraFallbackIntent: Intent? = null
     private var pendingDeepLink: String = ""
     private var pendingSessionId: String = ""
     private var pendingRouteJson: String = ""
@@ -118,13 +121,24 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     ) { res ->
         val callback = fileChooserCallback
         fileChooserCallback = null
+        val cameraUri = pendingCameraPhotoUri
+        pendingCameraPhotoUri = null
+        pendingCameraFallbackIntent = null
         if (callback == null) return@registerForActivityResult
-        if (res.resultCode != RESULT_OK || res.data == null) {
+        if (res.resultCode != RESULT_OK) {
             callback.onReceiveValue(null)
             return@registerForActivityResult
         }
         val data = res.data
-        val clip = data?.clipData
+        if (data == null && cameraUri != null) {
+            callback.onReceiveValue(arrayOf(cameraUri))
+            return@registerForActivityResult
+        }
+        if (data == null) {
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        val clip = data.clipData
         if (clip != null && clip.itemCount > 0) {
             val uris = ArrayList<Uri>(clip.itemCount)
             for (i in 0 until clip.itemCount) {
@@ -134,6 +148,28 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         } else {
             val uris = WebChromeClient.FileChooserParams.parseResult(res.resultCode, data)
             callback.onReceiveValue(uris)
+        }
+    }
+
+    private val cameraPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val fallback = pendingCameraFallbackIntent
+        pendingCameraFallbackIntent = null
+        if (granted && fileChooserCallback != null) {
+            launchCameraCapture(fallback)
+        } else if (fallback != null && fileChooserCallback != null) {
+            pendingCameraPhotoUri = null
+            try {
+                fileChooserLauncher.launch(fallback)
+            } catch (_: Exception) {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = null
+            }
+        } else {
+            pendingCameraPhotoUri = null
+            fileChooserCallback?.onReceiveValue(null)
+            fileChooserCallback = null
         }
     }
 
@@ -506,7 +542,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         ?.filter { it.isNotEmpty() }
                         ?: emptyList()
                     val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = if (acceptTypes.size == 1 && acceptTypes[0].contains('/')) acceptTypes[0] else "*/*"
                         if (acceptTypes.size > 1) {
@@ -519,8 +555,19 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                         }
                     }
+                    val wantsCapture = fileChooserParams?.isCaptureEnabled == true &&
+                        (acceptTypes.isEmpty() || acceptTypes.any { it.startsWith("image/") })
+                    if (wantsCapture) {
+                        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            if (launchCameraCapture(docIntent)) return true
+                        } else {
+                            pendingCameraFallbackIntent = docIntent
+                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                            return true
+                        }
+                    }
                     return try {
-                        fileChooserLauncher.launch(intent)
+                        fileChooserLauncher.launch(docIntent)
                         true
                     } catch (_: Exception) {
                         fileChooserCallback = null
@@ -528,6 +575,32 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     }
                 }
             }
+        }
+    }
+
+    private fun launchCameraCapture(fallbackIntent: Intent?): Boolean {
+        return try {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(dir, "photo_${System.currentTimeMillis()}.jpg")
+            val photoUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", photoFile)
+            pendingCameraPhotoUri = photoUri
+            val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            fileChooserLauncher.launch(camIntent)
+            true
+        } catch (_: Exception) {
+            pendingCameraPhotoUri = null
+            if (fallbackIntent != null) {
+                try {
+                    fileChooserLauncher.launch(fallbackIntent)
+                    return true
+                } catch (_: Exception) {}
+            }
+            fileChooserCallback?.onReceiveValue(null)
+            fileChooserCallback = null
+            false
         }
     }
 

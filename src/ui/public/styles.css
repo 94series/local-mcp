@@ -3370,14 +3370,24 @@ html.dark .md-img-fallback {
 }
 
 .md-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   border: 0;
   background: transparent;
-  padding: 2px 6px;
   border-radius: 2px;
   color: var(--muted);
   font-family: var(--font-sans);
   font-size: 13px;
   cursor: pointer;
+  flex-shrink: 0;
+}
+
+.md-copy-btn.is-copied {
+  color: var(--gold);
 }
 
 @media (hover: hover) {
@@ -11010,10 +11020,7 @@ html.dark .toast-item.is-error {
   }
 }
 
-/* Mobile Active-Session Return Bar, Lightbox Preview & 3-Column Spatial Swipe Gestures */
-.mobile-active-return-bar {
-  display: none;
-}
+/* Lightbox Preview & 3-Column Spatial Swipe Gestures */
 
 .modal-backdrop.is-lightbox-backdrop {
   align-items: center;
@@ -11098,64 +11105,6 @@ html.dark .toast-item.is-error {
 }
 
 @media (max-width: 639px) {
-  .cockpit-shell:not(.is-mobile-detail) .mobile-active-return-bar,
-  .cockpit-shell.is-swiping-master-detail .mobile-active-return-bar {
-    display: flex;
-    width: 100%;
-    min-height: 36px;
-    padding: 6px var(--edge-x);
-    border: 0;
-    border-bottom: 1px solid var(--border);
-    border-left: 3px solid var(--gold);
-    border-radius: 0;
-    background: var(--gold-soft);
-    color: var(--fg);
-    font-size: 13px;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
-    text-align: left;
-    flex-shrink: 0;
-    box-sizing: border-box;
-    overflow: hidden;
-  }
-
-  .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail) .mobile-active-return-bar {
-    display: none;
-  }
-
-  .mobile-active-return-bar .status-pill {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    flex-shrink: 0;
-  }
-
-  .mobile-active-return-label {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--fg);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .mobile-active-return-title {
-    font-size: 13px;
-    color: var(--muted);
-    min-width: 0;
-    flex: 1 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .mobile-active-return-arrow {
-    display: inline-flex;
-    align-items: center;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-
   .cockpit-shell.is-swiping-master-detail .topbar {
     display: flex;
     z-index: 42;
@@ -14769,8 +14718,7 @@ html.dark [data-member-tone="5"] {
     position: relative;
   }
 
-  .session-pane.is-mobile-non-messages-tab .filter-bar,
-  .session-pane.is-mobile-non-messages-tab #mobile-active-return-slot {
+  .session-pane.is-mobile-non-messages-tab .filter-bar {
     display: none !important;
   }
 

@@ -461,11 +461,14 @@ function renderCode(node, ctx) {
     ? highlightCode(codeText, { lang })
     : escHtml(codeText);
 
+  const copyLabel = ctx.copyCodeLabel || "Copy";
+  const copyIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+
   return `
     <div class="md-code-card">
       <div class="md-code-bar">
         <span class="md-code-lang">${escHtml(lang || "code")}</span>
-        <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${escHtml(codeText)}">${escHtml(ctx.copyCodeLabel)}</button>
+        <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${escHtml(codeText)}" title="${escHtml(copyLabel)}" aria-label="${escHtml(copyLabel)}">${copyIconSvg}</button>
       </div>
       <pre class="md-pre${isDiff ? " is-diff" : ""}"><code>${bodyHtml}</code></pre>
     </div>

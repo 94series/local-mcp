@@ -370,6 +370,7 @@ const ICONS = {
   foldVertical: `<svg width="14" height="14" ${ICON_ATTR}><path d="M12 22v-6"></path><path d="M12 8V2"></path><path d="M4 12H2"></path><path d="M10 12H8"></path><path d="M16 12h-2"></path><path d="M22 12h-2"></path><path d="m15 19-3-3-3 3"></path><path d="m15 5-3 3-3-3"></path></svg>`,
   unfoldVertical: `<svg width="14" height="14" ${ICON_ATTR}><path d="M12 22v-6"></path><path d="M12 8V2"></path><path d="M4 12H2"></path><path d="M10 12H8"></path><path d="M16 12h-2"></path><path d="M22 12h-2"></path><path d="m15 19-3-3-3 3"></path><path d="m15 5-3-3-3 3"></path></svg>`,
   image: `<svg width="13" height="13" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
+  camera: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"></path><circle cx="12" cy="13" r="3"></circle></svg>`,
   eyeOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`,
   eye: `<svg width="13" height="13" ${ICON_ATTR}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
   key: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="7.5" cy="15.5" r="5.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 3 3L22 7l-3-3"></path></svg>`,
@@ -5350,36 +5351,6 @@ function getActiveReturnSession() {
   return state.sessions.find((s) => s.id === sid) || null;
 }
 
-function renderMobileActiveReturnBarMarkup() {
-  const activeSess = getActiveReturnSession();
-  if (!activeSess) return "";
-  const wb = wbCopy();
-  const label = wb.resumeActiveChat || "Resume active chat";
-  const title = activeSess.title || UI_COPY.session.untitled;
-  const stClass = `status-${esc(activeSess.status || "ready")}`;
-  return `
-    <button
-      type="button"
-      id="mobile-active-return-bar"
-      class="mobile-active-return-bar"
-      data-action="resume-active-session"
-      aria-label="${esc(label)}: ${esc(title)}"
-    >
-      <span class="status-pill ${stClass}" aria-hidden="true"><span class="status-dot"></span></span>
-      <span class="mobile-active-return-label">${esc(label)}</span>
-      <span class="mobile-active-return-title">${esc(title)}</span>
-      <span class="mobile-active-return-arrow" aria-hidden="true">${ICONS.chevronRight}</span>
-    </button>
-  `;
-}
-
-function patchMobileActiveReturnSlot() {
-  const slot = document.getElementById("mobile-active-return-slot");
-  if (slot) {
-    slot.innerHTML = renderMobileActiveReturnBarMarkup();
-  }
-}
-
 function patchDrawerClassesOnly({ skipHistorySync = false } = {}) {
   const shell = document.getElementById("cockpit-shell") || document.querySelector(".cockpit-shell");
   const bodyEl = document.getElementById("cockpit-body") || document.querySelector(".cockpit-body");
@@ -5434,7 +5405,6 @@ function patchMasterDetailClassesOnly({ skipHistorySync = false } = {}) {
   bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
   bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
   bodyEl.classList.toggle("right-panel-open", Boolean(state.rightPanelOpen));
-  patchMobileActiveReturnSlot();
   if (!state.mobileDetailOpen) {
     const listEl = document.getElementById("session-list-region");
     if (listEl && state.sessionListScrollTop > 0 && Math.abs(listEl.scrollTop - state.sessionListScrollTop) > 1) {
@@ -7283,7 +7253,6 @@ function bindMobileSwipeGestureEngine() {
             }
             patchDetailPaneOnly({ skipHistorySync: true });
           }
-          patchMobileActiveReturnSlot();
           hideTitleTooltip();
           activeGesture.paneWidth = vw;
           shell.classList.add("is-swiping-master-detail");
@@ -8685,7 +8654,6 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     } else if (!skipPatch) {
       patchSessionListOnly({ force: !background });
     }
-    patchMobileActiveReturnSlot();
     if (!background) scheduleWarmTopVisibleSession();
     schedulePersistBootSnapshot();
   } finally {
@@ -9208,7 +9176,6 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
       bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
     }
-    patchMobileActiveReturnSlot();
   };
 
   const listEl = document.getElementById("session-list-region");
@@ -12532,7 +12499,6 @@ function applySessionDelta(delta) {
       }
     }
   }
-  patchMobileActiveReturnSlot();
 
   scheduleCoalescedDeltaPatch({ immediate: prevStatus !== updated.status });
   if (prevStatus !== updated.status) {
@@ -16993,6 +16959,10 @@ function renderComposerPlusPopoverMarkup(detail) {
           <span class="plus-menu-icon">${ICONS.upload}</span>
           <span class="plus-menu-label">${esc(wb.plusUploadFile || "Upload File / Image")}</span>
         </button>
+        <button type="button" class="plus-menu-item" data-action="plus-take-photo">
+          <span class="plus-menu-icon">${ICONS.camera}</span>
+          <span class="plus-menu-label">${esc(wb.plusTakePhoto || "Take Photo")}</span>
+        </button>
         <button type="button" class="plus-menu-item" data-action="plus-open-mention" ${hasCwd ? "" : "disabled"}>
           <span class="plus-menu-icon">${ICONS.atSign}</span>
           <span class="plus-menu-label">${esc(wb.plusMentionFile || "@ Cite Workspace File")}</span>
@@ -17754,6 +17724,7 @@ function renderSessionComposerState(detail) {
           <span>${esc(wbCopy().dropHint || "Drop files or images to attach")}</span>
         </div>
         <input type="file" id="composer-file-input" multiple hidden />
+        <input type="file" id="composer-camera-input" accept="image/*" capture="environment" hidden />
         <div id="composer-popover-region">${popoversHtml}</div>
         ${chipsHtml}
         <textarea
@@ -23649,7 +23620,6 @@ function render({ skipHistorySync = false } = {}) {
               }
               <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
               <div id="peer-status-banner-slot">${renderActivePeerBannerMarkup()}</div>
-              <div id="mobile-active-return-slot">${renderMobileActiveReturnBarMarkup()}</div>
               <div class="filter-bar">
                 <div id="room-scope-slot">${renderRoomScopeBarMarkup({ scope: state.listScope, roomCount: state.rooms.length, copy: roomCopy(), icons: ICONS })}</div>
                 <div class="filter-search-popover-root" data-filter-popover-root="true">
@@ -24720,6 +24690,16 @@ document.addEventListener("click", async (e) => {
   if (action === "room-plus-upload-file") {
     closeRoomComposerPopoverOnly();
     const inp = document.getElementById("room-composer-file-input");
+    if (inp) {
+      inp.value = "";
+      inp.click();
+    }
+    return;
+  }
+
+  if (action === "room-plus-take-photo") {
+    closeRoomComposerPopoverOnly();
+    const inp = document.getElementById("room-composer-camera-input");
     if (inp) {
       inp.value = "";
       inp.click();
@@ -25904,6 +25884,16 @@ document.addEventListener("click", async (e) => {
   if (action === "plus-upload-file") {
     dismissOpenComboInPlace();
     const inp = document.getElementById("composer-file-input");
+    if (inp) {
+      inp.value = "";
+      inp.click();
+    }
+    return;
+  }
+
+  if (action === "plus-take-photo") {
+    dismissOpenComboInPlace();
+    const inp = document.getElementById("composer-camera-input");
     if (inp) {
       inp.value = "";
       inp.click();
@@ -27212,7 +27202,18 @@ document.addEventListener("click", async (e) => {
   if (action === "copy-raw") {
     const raw = actionEl.dataset.copy || "";
     const ok = await copyPlainText(raw);
-    if (ok) pushToast(UI_COPY.session.copiedText);
+    if (ok) {
+      pushToast(UI_COPY.session.copiedText);
+      if (actionEl.classList.contains("md-copy-btn")) {
+        actionEl.classList.add("is-copied");
+        actionEl.innerHTML = ICONS.check;
+        clearTimeout(actionEl._copiedTimer);
+        actionEl._copiedTimer = setTimeout(() => {
+          actionEl.classList.remove("is-copied");
+          actionEl.innerHTML = ICONS.copy;
+        }, 1200);
+      }
+    }
     return;
   }
 
@@ -27576,11 +27577,6 @@ document.addEventListener("click", async (e) => {
       return;
     }
     enterBackToListState({ useRender: false });
-    return;
-  }
-
-  if (action === "resume-active-session") {
-    resumeActiveSession();
     return;
   }
 
@@ -28278,13 +28274,13 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
-  if (e.target.id === "composer-file-input" && state.activeDetail) {
+  if ((e.target.id === "composer-file-input" || e.target.id === "composer-camera-input") && state.activeDetail) {
     const files = e.target.files;
     if (files && files.length > 0) {
       await handleComposerFiles(files, state.activeDetail.id);
     }
     e.target.value = "";
-  } else if (e.target.id === "room-composer-file-input" && state.activeRoomId) {
+  } else if ((e.target.id === "room-composer-file-input" || e.target.id === "room-composer-camera-input") && state.activeRoomId) {
     const files = e.target.files;
     if (files && files.length > 0) {
       await handleRoomComposerFiles(files, state.activeRoomId);
