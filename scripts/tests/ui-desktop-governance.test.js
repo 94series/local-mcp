@@ -12,6 +12,7 @@ import test from "node:test";
 import {
   RuntimeManager,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
+  hasConfiguredFixedDomain,
   sanitizeDnsLabel,
   sanitizeCfAuthPrefixInput,
   generateTunnelSubdomainPrefix,
@@ -4564,4 +4565,77 @@ test("RuntimeManager ensureDesktopWorkbench boots idle loopback workbench with B
   assert.equal(manager.idleWorkbenchSecret, manager.settings.persistedSecretKey);
   const reloadedIdle = await manager.notifyActiveBackendReload();
   assert.equal(reloadedIdle, true, "notifyActiveBackendReload must reload idle desktop workbench in-place");
+});
+
+test("autoCopyOnConnect defaults on for ephemeral tunnels, auto-disables on fixed domains, honors explicit user choice, and theme sync removes hardcoded gold leaks", async (t) => {
+  assert.equal(hasConfiguredFixedDomain({}), false);
+  assert.equal(hasConfiguredFixedDomain({ cfAuthHostname: "mcp.example.com" }), true);
+  assert.equal(hasConfiguredFixedDomain({ frpPublicUrl: "https://frp.example.com" }), true);
+  assert.equal(hasConfiguredFixedDomain({ frpCustomDomain: "frp.example.com" }), true);
+  assert.equal(hasConfiguredFixedDomain({ frpSubdomain: "dev", frpServerAddr: "1.2.3.4" }), true);
+  assert.equal(hasConfiguredFixedDomain({ tailscaleLastFqdn: "host.tail123.ts.net" }), true);
+
+  // 1. Fresh user without fixed domain -> autoCopyOnConnect defaults true
+  const dataDir1 = await temporary(t);
+  const m1 = new RuntimeManager(root, { dataDir: dataDir1 });
+  t.after(async () => m1.dispose());
+  assert.equal(m1.getSnapshot().settings.autoCopyOnConnect, true);
+
+  // 2. Binding a fixed domain auto-disables autoCopyOnConnect when user hasn't set it explicitly
+  m1.saveSettings({ cfAuthHostname: "mcp.example.com" });
+  assert.equal(m1.getSnapshot().settings.autoCopyOnConnect, false);
+
+  // 3. Clearing fixed domain restores autoCopyOnConnect to true when still implicit
+  m1.saveSettings({ cfAuthHostname: "" });
+  assert.equal(m1.getSnapshot().settings.autoCopyOnConnect, true);
+
+  // 4. Explicit user override sticks across fixed-domain changes
+  m1.saveSettings({ cfAuthHostname: "mcp.example.com" });
+  assert.equal(m1.getSnapshot().settings.autoCopyOnConnect, false);
+  m1.saveSettings({ autoCopyOnConnect: true });
+  assert.equal(m1.getSnapshot().settings.autoCopyOnConnect, true);
+  m1.saveSettings({ cfAuthHostname: "mcp2.example.com" });
+  assert.equal(m1.getSnapshot().settings.autoCopyOnConnect, true);
+
+  // 5. Legacy desktop-settings.json with fixed domain & missing autoCopyOnConnect auto-migrates to false on boot
+  const dataDir2 = await temporary(t);
+  await mkdir(path.join(dataDir2, ".mcp-artifacts"), { recursive: true });
+  await writeFile(
+    path.join(dataDir2, ".mcp-artifacts", "desktop-settings.json"),
+    JSON.stringify({ frpPublicUrl: "https://fixed.example.com" }, null, 2),
+    "utf8"
+  );
+  const m2 = new RuntimeManager(root, { dataDir: dataDir2 });
+  t.after(async () => m2.dispose());
+  assert.equal(m2.getSnapshot().settings.autoCopyOnConnect, false);
+
+  // 6. External hot-sync writing fixed domain into desktop-settings.json auto-disables implicit autoCopyOnConnect
+  const dataDir3 = await temporary(t);
+  const m3 = new RuntimeManager(root, { dataDir: dataDir3 });
+  t.after(async () => m3.dispose());
+  assert.equal(m3.getSnapshot().settings.autoCopyOnConnect, true);
+  const settingsPath3 = m3.settingsPath;
+  await writeFile(
+    settingsPath3,
+    JSON.stringify({ frpPublicUrl: "https://hot-sync.example.com" }, null, 2),
+    "utf8"
+  );
+  const futureTime = new Date(Date.now() + 5000);
+  await utimes(settingsPath3, futureTime, futureTime);
+  m3.syncSettingsFromDiskIfChanged();
+  assert.equal(m3.getSnapshot().settings.autoCopyOnConnect, false);
+
+  // 7. UI guard & desktop/workbench hardcoded gold regression checks
+  const appJsx = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.match(appJsx, /next\?\.settings\?\.autoCopyOnConnect !== false/);
+  assert.match(appJsx, /dCopy\.settings\.autoCopyOnConnectLabel/);
+  const switchJsx = await readFile(path.join(root, "desktop", "renderer-src", "components", "ui", "switch.jsx"), "utf8");
+  assert.match(switchJsx, /var\(--hg-accent\)/);
+  assert.equal(/#(dfb053|e0ac42)/i.test(switchJsx), false, "Switch must follow --hg-accent rather than hardcoded gold");
+  const wbCss = await readFile(path.join(root, "src", "ui", "public", "styles.css"), "utf8");
+  assert.equal(wbCss.includes("var(--accent, #e0ac42)"), false);
+  const nonAnsiGoldLeaks = wbCss
+    .split(/\r?\n/)
+    .filter((line) => !line.includes(".ansi-") && !line.trim().startsWith("--gold") && /rgba\(223,\s*176,\s*83/.test(line));
+  assert.equal(nonAnsiGoldLeaks.length, 0, `Unexpected hardcoded gold rgba leaks: ${nonAnsiGoldLeaks.join(" | ")}`);
 });

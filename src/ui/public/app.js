@@ -2601,6 +2601,7 @@ function applyTheme(theme, { persist = true } = {}) {
   root.dataset.themeMode = mode;
   root.style.colorScheme = dark ? "dark" : "light";
   root.style.backgroundColor = dark ? "#111110" : "#f5f4f1";
+  applyStoredCustomThemeVars(dark);
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
     metaTheme.setAttribute("content", dark ? "#111110" : "#f5f4f1");
@@ -7367,6 +7368,26 @@ function notifyDesktopEmbedStateIfNeeded() {
   }
 }
 
+function applyStoredCustomThemeVars(isDark) {
+  try {
+    const raw = localStorage.getItem("lmcp_ui_theme_vars");
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const modeKey = isDark ? "dark" : "light";
+    const vars = parsed && typeof parsed === "object" ? parsed[modeKey] : null;
+    if (!vars || typeof vars !== "object") return;
+    const rootEl = document.documentElement;
+    for (const [k, v] of Object.entries(vars)) {
+      if (typeof k === "string" && k.startsWith("--") && typeof v === "string") {
+        rootEl.style.setProperty(k, v);
+      }
+    }
+    if (typeof vars["--bg"] === "string" && vars["--bg"]) {
+      rootEl.style.backgroundColor = vars["--bg"];
+    }
+  } catch {}
+}
+
 function bindDesktopEmbedBridge() {
   if (!IS_DESKTOP_EMBED_SHELL || typeof window === "undefined" || window.__lmcpDesktopEmbedBound) return;
   window.__lmcpDesktopEmbedBound = true;
@@ -7381,6 +7402,15 @@ function bindDesktopEmbedBridge() {
           rootEl.style.setProperty(k, v);
         }
       }
+      if (typeof msg.vars["--bg"] === "string" && msg.vars["--bg"]) {
+        rootEl.style.backgroundColor = msg.vars["--bg"];
+      }
+      try {
+        const modeKey = msg.mode === "dark" || (msg.mode !== "light" && resolveDarkFromMode()) ? "dark" : "light";
+        const prev = JSON.parse(localStorage.getItem("lmcp_ui_theme_vars") || "{}");
+        prev[modeKey] = msg.vars;
+        localStorage.setItem("lmcp_ui_theme_vars", JSON.stringify(prev));
+      } catch {}
       return;
     }
     if (msg.type === "lmcp-desktop-sync") {

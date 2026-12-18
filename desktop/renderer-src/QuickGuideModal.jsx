@@ -16,9 +16,9 @@ function FallbackSchematic({ stepId }) {
       <div className="flex w-full max-w-[264px] flex-col gap-3 rounded-[2px] border border-white/12 bg-[#181714] p-4 font-mono text-[13px] text-[#f2efe9]">
         <div className="flex items-center justify-between text-[#9e988e]">
           <span>[ 04 // CLOUDFLARE ]</span>
-          <span className="text-[#dfb053]">LOCKED</span>
+          <span className="text-[var(--hg-accent)]">LOCKED</span>
         </div>
-        <div className="rounded-[2px] border border-[#dfb053]/45 bg-[#111110] px-3 py-2 text-[#dfb053]">
+        <div className="rounded-[2px] border border-[var(--hg-accent)]/45 bg-[#111110] px-3 py-2 text-[var(--hg-accent)]">
           https://mcp.example.com/mcp
         </div>
         <div className="flex items-center justify-between border-t border-white/10 pt-2.5 text-[#9e988e]">
@@ -33,15 +33,15 @@ function FallbackSchematic({ stepId }) {
       <div className="flex w-full max-w-[264px] flex-col gap-2.5 rounded-[2px] border border-white/12 bg-[#181714] p-4 font-mono text-[13px] text-[#f2efe9]">
         <div className="flex items-center justify-between border-b border-white/10 pb-2">
           <span className="text-[#9e988e]">05 // GUIDE</span>
-          <span className="text-[#dfb053]">AGENTS.md</span>
+          <span className="text-[var(--hg-accent)]">AGENTS.md</span>
         </div>
         <div className="flex items-center justify-between">
           <span>localmcp-mesh</span>
-          <span className="size-2 rounded-full bg-[#dfb053]" />
+          <span className="size-2 rounded-full bg-[var(--hg-accent)]" />
         </div>
         <div className="flex items-center justify-between">
           <span>localmcp-calendar</span>
-          <span className="size-2 rounded-full bg-[#dfb053]" />
+          <span className="size-2 rounded-full bg-[var(--hg-accent)]" />
         </div>
         <div className="flex items-center justify-between text-[#9e988e]">
           <span>PINNED TOP 10</span>
@@ -52,13 +52,13 @@ function FallbackSchematic({ stepId }) {
   }
   return (
     <div className="flex w-full max-w-[264px] flex-col items-center gap-3 rounded-[2px] border border-white/12 bg-[#181714] p-4 font-mono text-[13px] text-[#f2efe9]">
-      <div className="flex size-16 items-center justify-center rounded-full border border-[#dfb053]/60 bg-[#111110] text-[15px] font-semibold text-[#dfb053]">
+      <div className="flex size-16 items-center justify-center rounded-full border border-[var(--hg-accent)]/60 bg-[#111110] text-[15px] font-semibold text-[var(--hg-accent)]">
         00:08
       </div>
       <div className="w-full truncate rounded-[2px] border border-white/10 bg-[#111110] px-2.5 py-1.5 text-center text-[#9e988e]">
         https://demo.trycloudflare.com/mcp?secret-key=••••••
       </div>
-      <div className="w-full rounded-[2px] bg-[#dfb053] py-1.5 text-center font-sans text-[13px] font-semibold text-[#16130d]">
+      <div className="w-full rounded-[2px] bg-[var(--hg-accent)] py-1.5 text-center font-sans text-[13px] font-semibold text-[var(--hg-accent-ink)]">
         URL -&gt; Gemini / ChatGPT
       </div>
     </div>
@@ -134,7 +134,7 @@ export function QuickGuideModal({
         className="hg-modal-card h-[min(496px,calc(100vh-36px))] max-h-[calc(100vh-36px)] w-[min(92vw,880px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
         onClick={(e) => e.stopPropagation()}
       >
-            <span className="block h-px w-full bg-[#e0ac42]/70 dark:bg-[#dfb053]/65" />
+            <span className="block h-px w-full bg-[var(--hg-accent)]/70" />
 
             <div className="grid h-full grid-cols-[minmax(280px,52%)_minmax(0,1fr)]">
               <div className="hg-stage relative flex min-w-0 flex-col items-center justify-between border-r border-border bg-[#121110] p-4">
@@ -180,7 +180,7 @@ export function QuickGuideModal({
                       onClick={() => setActiveIdx(idx)}
                       className={`h-1 cursor-pointer rounded-[1px] transition-colors duration-150 ${
                         idx === activeIdx
-                          ? "w-8 bg-[#e0ac42] dark:bg-[#dfb053]"
+                          ? "w-8 bg-[var(--hg-accent)]"
                           : "w-5 bg-white/20 hover:bg-white/40"
                       }`}
                     />
@@ -217,7 +217,7 @@ export function QuickGuideModal({
                       >
                         {active && (
                           <span
-                            className="absolute top-3.5 bottom-3.5 -left-3.5 w-[2px] bg-[#e0ac42] dark:bg-[#dfb053]"
+                            className="absolute top-3.5 bottom-3.5 -left-3.5 w-[2px] bg-[var(--hg-accent)]"
                             aria-hidden="true"
                           />
                         )}
@@ -226,7 +226,7 @@ export function QuickGuideModal({
                             <span
                               className={`shrink-0 font-mono text-[13px] tabular-nums ${
                                 active
-                                  ? "text-[#b8821e] dark:text-[#dfb053]"
+                                  ? "text-[var(--hg-accent-text)]"
                                   : "text-muted-foreground/70"
                               }`}
                             >
@@ -280,7 +280,7 @@ export function QuickGuideModal({
                                     <ChevronRight
                                       size={ICON_SIZE.xs}
                                       strokeWidth={ICON_STROKE}
-                                      className={`${ICON_CLS.xs} text-[#b8821e]/80 dark:text-[#dfb053]/75`}
+                                      className={`${ICON_CLS.xs} text-[var(--hg-accent-text)]/80`}
                                       aria-hidden="true"
                                     />
                                   )}
@@ -384,13 +384,13 @@ export function CopySecurityModal({ open, copy, isFixedEndpoint, onCloseOnly, on
         className="hg-modal-card w-full max-w-[436px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
         onClick={(e) => e.stopPropagation()}
       >
-            <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+            <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
             <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-2">
               <div className="flex items-center gap-2">
                 <Shield
                   size={ICON_SIZE.md}
                   strokeWidth={ICON_STROKE}
-                  className={`${ICON_CLS.md} text-[#b8821e] dark:text-[#dfb053]`}
+                  className={`${ICON_CLS.md} text-[var(--hg-accent-text)]`}
                 />
                 <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
                   {copy.title}

@@ -1280,7 +1280,7 @@ function LibraryPage({
                     <div className="flex min-w-0 items-center gap-2">
                       <div className="flex w-[72px] shrink-0 items-center" title={badgeTitle}>
                         {row.isPrimary ? (
-                          <span className="inline-flex w-full justify-center whitespace-nowrap rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                          <span className="inline-flex w-full justify-center whitespace-nowrap rounded-[2px] border border-[var(--hg-accent)]/60 bg-[var(--hg-accent)]/10 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-[var(--hg-accent-text)]">
                             {libCopy.badgePrimary}
                           </span>
                         ) : row.installedProgram && row.hasMesh ? (
@@ -1480,7 +1480,7 @@ function LibraryPage({
                 {quotaModels.map((m) => {
                   const badgeCls =
                     m.badgeTone === "live"
-                      ? "border-[#e0ac42]/60 bg-[#e0ac42]/12 text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/14 dark:text-[#dfb053]"
+                      ? "border-[var(--hg-accent)]/60 bg-[var(--hg-accent)]/12 text-[var(--hg-accent-text)]"
                       : m.badgeTone === "third_party"
                       ? "border-[#3fb984]/45 bg-[#3fb984]/10 text-[#1b8a5a] dark:text-[#3fb984]"
                       : m.badgeTone === "auth"
@@ -1693,7 +1693,7 @@ function LibraryPage({
                 <span className="shrink-0 text-[14px] font-medium text-foreground">
                   {libCopy.skillsHeading}
                 </span>
-                <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                <span className="shrink-0 rounded-[2px] border border-[var(--hg-accent)]/60 bg-[var(--hg-accent)]/10 px-1.5 py-0.5 font-mono text-[13px] text-[var(--hg-accent-text)]">
                   {(libCopy.defaultSourceBadge || "默认 · {name}").replace(
                     "{name}",
                     activeDirDisplayName || "—"
@@ -1854,7 +1854,7 @@ function LibraryPage({
                       onClick={() => setSelectedScope(tab.id)}
                       className={`inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-[2px] border px-2.5 py-1 font-mono text-[13px] font-medium tabular-nums transition-colors ${
                         active
-                          ? "border-[#e0ac42] bg-[#e0ac42]/15 text-[#b8821e] dark:border-[#dfb053] dark:bg-[#dfb053]/15 dark:text-[#dfb053]"
+                          ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/15 text-[var(--hg-accent-text)]"
                           : "border-border bg-muted/20 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                       }`}
                     >
@@ -1917,7 +1917,7 @@ function LibraryPage({
                           size="icon"
                           className={`size-8 shrink-0 ${
                             skill.pinned
-                              ? "bg-[#e0ac42]/12 text-[#b8821e] hover:bg-[#e0ac42]/20 hover:text-[#b8821e] dark:bg-[#dfb053]/15 dark:text-[#dfb053] dark:hover:bg-[#dfb053]/25"
+                              ? "bg-[var(--hg-accent)]/12 text-[var(--hg-accent-text)] hover:bg-[var(--hg-accent)]/20 hover:text-[var(--hg-accent-text)]"
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                           disabled={busy}
@@ -2034,7 +2034,7 @@ function LibraryPage({
                         {pack.skillName}
                       </span>
                       {pack.platformBadge && (
-                        <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                        <span className="rounded-[2px] border border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/10 px-1.5 py-0.5 font-mono text-[13px] text-[var(--hg-accent-text)]">
                           {pack.platformBadge}
                         </span>
                       )}
@@ -2988,10 +2988,13 @@ export default function App() {
               for (const [k, v] of Object.entries(wbVars)) {
                 docRoot.style.setProperty(k, v);
               }
+              if (typeof wbVars["--bg"] === "string" && wbVars["--bg"]) {
+                docRoot.style.backgroundColor = wbVars["--bg"];
+              }
             }
           } catch {}
           win.postMessage(
-            { type: "lmcp-tuner-vars", vars: wbVars },
+            { type: "lmcp-tuner-vars", mode: isDark ? "dark" : "light", vars: wbVars },
             isLocalAppProtocol ? window.location.origin : "*"
           );
         }
@@ -3016,6 +3019,7 @@ export default function App() {
     },
     [
       view,
+      isDark,
       isLocalAppProtocol,
       state?.settings?.theme,
       state?.settings?.language,
@@ -3346,11 +3350,14 @@ export default function App() {
           for (const [k, v] of Object.entries(wbVars)) {
             docRoot.style.setProperty(k, v);
           }
+          if (typeof wbVars["--bg"] === "string" && wbVars["--bg"]) {
+            docRoot.style.backgroundColor = wbVars["--bg"];
+          }
         }
       } catch {}
       try {
         iframe.contentWindow?.postMessage(
-          { type: "lmcp-tuner-vars", vars: wbVars },
+          { type: "lmcp-tuner-vars", mode: isDark ? "dark" : "light", vars: wbVars },
           isLocalAppProtocol ? window.location.origin : "*"
         );
       } catch {}
@@ -3563,13 +3570,15 @@ export default function App() {
       if (becameConnected) {
         const nextCopy = getUiCopy(next?.settings?.language || "auto");
         const isLocalConn = next?.settings?.connectionMode === "local";
-        if (!isLocalConn && !next?.settings?.copySecurityAcked) {
-          setCopySecurityOpen(true);
-        } else {
-          api
-            .invoke("copyConnectorUrl")
-            .then(() => pushToast(nextCopy.desktop.connect.autoCopiedToast))
-            .catch(() => {});
+        if (next?.settings?.autoCopyOnConnect !== false) {
+          if (!isLocalConn && !next?.settings?.copySecurityAcked) {
+            setCopySecurityOpen(true);
+          } else {
+            api
+              .invoke("copyConnectorUrl")
+              .then(() => pushToast(nextCopy.desktop.connect.autoCopiedToast))
+              .catch(() => {});
+          }
         }
         void refreshPeersState();
       } else if (prevPhase !== "idle" && next?.phase === "idle") {
@@ -4924,7 +4933,7 @@ export default function App() {
                       >
                         {active && (
                           <span
-                            className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
+                            className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[var(--hg-accent)]/14"
                             aria-hidden="true"
                           >
                             <span className="absolute inset-y-0 left-0 w-[3px] bg-[var(--hg-accent)]" />
@@ -4968,7 +4977,7 @@ export default function App() {
                     >
                       {active && (
                         <span
-                          className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
+                          className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[var(--hg-accent)]/14"
                           aria-hidden="true"
                         >
                           <span className="absolute inset-y-0 left-0 w-[3px] bg-[var(--hg-accent)]" />
@@ -5037,7 +5046,7 @@ export default function App() {
                       <div className="flex shrink-0 flex-col gap-2 border-b border-border/70 px-3 py-2.5">
                         <div className="h-8 w-full animate-pulse rounded-[3px] border border-border/60 bg-muted/50" />
                         <div className="flex items-center gap-2">
-                          <div className="h-6 w-16 animate-pulse rounded-[3px] bg-[#e0ac42]/25 dark:bg-[#dfb053]/20" />
+                          <div className="h-6 w-16 animate-pulse rounded-[3px] bg-[var(--hg-accent)]/25 dark:bg-[var(--hg-accent)]/20" />
                           <div className="h-6 w-16 animate-pulse rounded-[3px] bg-muted/60" />
                         </div>
                       </div>
@@ -5073,7 +5082,7 @@ export default function App() {
                           <div className="h-4 w-36 animate-pulse rounded-[3px] bg-muted/75" />
                           <div className="h-3.5 w-20 animate-pulse rounded-[3px] bg-muted/50" />
                         </div>
-                        <div className="h-7 w-[112px] animate-pulse rounded-[3px] bg-[#e0ac42]/25 dark:bg-[#dfb053]/20" />
+                        <div className="h-7 w-[112px] animate-pulse rounded-[3px] bg-[var(--hg-accent)]/25 dark:bg-[var(--hg-accent)]/20" />
                       </div>
                       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                         {((!workbenchIframeSrc && !workbenchState.loading && workbenchState.error) || workbenchLoadTimedOut) ? (
@@ -5102,7 +5111,7 @@ export default function App() {
                         ) : (
                           <div className="flex w-full max-w-xl flex-col gap-3">
                             <div className="h-14 w-3/4 animate-pulse rounded-[3px] border border-border/60 bg-card/55" />
-                            <div className="ml-auto h-10 w-2/5 animate-pulse rounded-[3px] border border-border/60 bg-[#e0ac42]/12 dark:bg-[#dfb053]/12" />
+                            <div className="ml-auto h-10 w-2/5 animate-pulse rounded-[3px] border border-border/60 bg-[var(--hg-accent)]/12 dark:bg-[var(--hg-accent)]/12" />
                             <div className="h-20 w-4/5 animate-pulse rounded-[3px] border border-border/60 bg-card/55" />
                             <div className="mt-2 flex items-center justify-center gap-2 text-[13px] text-muted-foreground">
                               <RefreshCw
@@ -5663,7 +5672,7 @@ export default function App() {
                                               idx > 0 ? "border-l border-border" : ""
                                             } ${
                                               selected
-                                                ? "bg-foreground text-background dark:bg-[#dfb053]/16 dark:text-foreground"
+                                                ? "bg-foreground text-background dark:bg-[var(--hg-accent)]/16 dark:text-foreground"
                                                 : "bg-transparent hover:bg-muted/60"
                                             }`}
                                           >
@@ -5816,7 +5825,7 @@ export default function App() {
                             <div className="flex h-8 items-center gap-1.5" data-cf-prefix-row="true">
                               <div
                                 data-cf-domain-box="true"
-                                className="flex h-8 min-w-0 flex-1 items-center rounded-[2px] border border-input bg-background px-2 transition-colors focus-within:border-[#e0ac42] dark:focus-within:border-[#dfb053]"
+                                className="flex h-8 min-w-0 flex-1 items-center rounded-[2px] border border-input bg-background px-2 transition-colors focus-within:border-[var(--hg-accent)]"
                                 title={
                                   state.settings.cfAuthZoneName
                                     ? `${cfPrefixDraft.trim() || state.settings.defaultCfAuthPrefix || "mcp-device"}.${state.settings.cfAuthZoneName}`
@@ -6435,7 +6444,7 @@ export default function App() {
                             <span
                               className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 font-mono text-[13px] ${
                                 srcMode !== "none" && activeSrc
-                                  ? "border-[#e0ac42]/60 bg-[#e0ac42]/10 text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]"
+                                  ? "border-[var(--hg-accent)]/60 bg-[var(--hg-accent)]/10 text-[var(--hg-accent-text)]"
                                   : "border-border bg-muted/40 text-muted-foreground"
                               }`}
                             >
@@ -6545,7 +6554,7 @@ export default function App() {
                                               }}
                                               className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[2px] px-2.5 py-2 text-left text-[13.5px] transition-colors ${
                                                 isCurrent
-                                                  ? "bg-[#e0ac42]/10 dark:bg-[#dfb053]/12"
+                                                  ? "bg-[var(--hg-accent)]/10 dark:bg-[var(--hg-accent)]/12"
                                                   : "hover:bg-muted/50"
                                               }`}
                                             >
@@ -6565,7 +6574,7 @@ export default function App() {
                                                     {file.fileName}
                                                   </span>
                                                   {idx === 0 && (
-                                                    <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                                                    <span className="shrink-0 rounded-[2px] border border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/10 px-1.5 py-0.5 font-mono text-[13px] text-[var(--hg-accent-text)]">
                                                       {dCopy.guide.sourceAutoTag}
                                                     </span>
                                                   )}
@@ -7183,6 +7192,13 @@ export default function App() {
                         <Switch
                           checked={Boolean(state.settings.autoConnect)}
                           onCheckedChange={(checked) => updateSetting({ autoConnect: checked })}
+                        />
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.autoCopyOnConnectLabel}</span>
+                        <Switch
+                          checked={state.settings.autoCopyOnConnect !== false}
+                          onCheckedChange={(checked) => updateSetting({ autoCopyOnConnect: checked })}
                         />
                       </div>
                       <div className="flex h-12 items-center justify-between">
@@ -7850,7 +7866,7 @@ export default function App() {
                         <div className="py-2.5">
                           <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-muted">
                             <div
-                              className="h-full bg-[#e0ac42] transition-all duration-150 dark:bg-[#dfb053]"
+                              className="h-full bg-[var(--hg-accent)] transition-all duration-150"
                               style={{
                                 width: `${Math.max(4, Math.min(100, tsStatus.downloadProgress || 0))}%`,
                               }}
@@ -8365,7 +8381,7 @@ export default function App() {
                                   className={cn(
                                     "rounded-[2px] border px-1.5 py-0.5 text-[13px] leading-none",
                                     state.updateInfo.updateMode === "hot"
-                                      ? "border-[#dfb053]/50 bg-[#dfb053]/10 text-foreground"
+                                      ? "border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/10 text-foreground"
                                       : "border-border bg-muted/50 text-muted-foreground"
                                   )}
                                 >
@@ -8838,7 +8854,7 @@ export default function App() {
                       {state.updateInfo?.state === "ready_to_restart" &&
                         Number(state.updateInfo?.activeTaskCount || state.activeTaskCount || 0) > 0 && (
                           <div className="py-3">
-                            <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-foreground">
+                            <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-foreground">
                               {dCopy.about.activeTasksWarning.replace(
                                 "{n}",
                                 String(state.updateInfo?.activeTaskCount || state.activeTaskCount)
@@ -9428,7 +9444,7 @@ export default function App() {
                     data-footer-update-badge={badge.kind}
                     onClick={() => setView("about")}
                     title={dCopy.nav.about}
-                    className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-[2px] border border-[#e0ac42]/45 bg-[#e0ac42]/12 px-2 font-sans text-[13px] leading-none font-medium text-[#b8821e] transition-colors hover:bg-[#e0ac42]/20 dark:border-[#dfb053]/40 dark:bg-[#dfb053]/12 dark:text-[#dfb053] dark:hover:bg-[#dfb053]/20"
+                    className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-[2px] border border-[var(--hg-accent)]/45 bg-[var(--hg-accent)]/12 px-2 font-sans text-[13px] leading-none font-medium text-[var(--hg-accent-text)] transition-colors hover:bg-[var(--hg-accent)]/20"
                   >
                     <span className="size-1.5 shrink-0 rounded-full bg-[var(--hg-accent)]" />
                     <span className="truncate">{badge.label}</span>
@@ -9675,7 +9691,7 @@ export default function App() {
         return (
           <div
             data-peer-lan-confirm-bar="true"
-            className="fixed top-[48px] left-1/2 z-[70] flex -translate-x-1/2 items-center gap-3 rounded-[3px] border border-[#e0ac42]/60 bg-popover px-4 py-2 text-popover-foreground shadow-[0_14px_34px_-12px_rgba(0,0,0,0.62)] dark:border-[#dfb053]/55"
+            className="fixed top-[48px] left-1/2 z-[70] flex -translate-x-1/2 items-center gap-3 rounded-[3px] border border-[var(--hg-accent)]/60 bg-popover px-4 py-2 text-popover-foreground shadow-[0_14px_34px_-12px_rgba(0,0,0,0.62)]"
           >
             <MonitorSmartphone size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-[var(--hg-accent)]" />
             <span className="whitespace-nowrap text-[13px] font-medium text-foreground">
@@ -9855,7 +9871,7 @@ export default function App() {
             </div>
             <div className="flex flex-col gap-3.5 p-5">
               <div className="flex items-start gap-2.5">
-                <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-[2px] bg-[#e0ac42]/15 text-[#c78b1b] dark:bg-[#dfb053]/15 dark:text-[#dfb053]">
+                <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-[2px] bg-[var(--hg-accent)]/15 text-[var(--hg-accent-text)]">
                   <Link2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
                 </span>
                 <p className="text-[14px] font-medium leading-relaxed text-foreground">
@@ -10023,7 +10039,7 @@ export default function App() {
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-[2px] bg-muted">
                     <div
-                      className="h-full bg-[#e0ac42] transition-all duration-150 dark:bg-[#dfb053]"
+                      className="h-full bg-[var(--hg-accent)] transition-all duration-150"
                       style={{
                         width: `${Math.max(4, Math.min(100, tsStatus.downloadProgress || 0))}%`,
                       }}
@@ -10252,7 +10268,7 @@ export default function App() {
                         }}
                         className={`flex min-h-[52px] flex-1 items-center gap-2.5 rounded-[3px] border px-2.5 transition-colors ${
                           isSelected
-                            ? "border-[#e0ac42] bg-[#e0ac42]/10 dark:border-[#dfb053] dark:bg-[#dfb053]/12"
+                            ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/10 dark:bg-[var(--hg-accent)]/12"
                             : isDisabled
                             ? "cursor-not-allowed border-border/60 bg-muted/20 opacity-60"
                             : "cursor-pointer border-border bg-muted/35 hover:border-foreground/30 hover:bg-muted/60"
@@ -10261,7 +10277,7 @@ export default function App() {
                         <span
                           className={`inline-flex h-[24px] min-w-[54px] shrink-0 items-center justify-center rounded-[2px] px-1.5 font-mono text-[13px] ${
                             isSelected
-                              ? "bg-[#e0ac42] font-semibold text-[#16130d] dark:bg-[#dfb053] dark:text-[#16130d]"
+                              ? "bg-[var(--hg-accent)] font-semibold text-[var(--hg-accent-ink)]"
                               : "border border-border/70 bg-muted text-muted-foreground"
                           }`}
                         >
@@ -10284,7 +10300,7 @@ export default function App() {
                               aria-label={isCopied ? UI_COPY.remoteModal.copiedLink : UI_COPY.remoteModal.copyLink}
                               className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-[2px] border transition-colors ${
                                 isCopied
-                                  ? "border-[#e0ac42] bg-[#e0ac42]/15 text-[#b58118] dark:border-[#dfb053] dark:bg-[#dfb053]/20 dark:text-[#dfb053]"
+                                  ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/15 text-[var(--hg-accent-text)] dark:bg-[var(--hg-accent)]/20"
                                   : "border-border/70 bg-background/80 text-muted-foreground hover:border-foreground/35 hover:bg-accent hover:text-foreground"
                               }`}
                               onClick={async (e) => {
@@ -10710,7 +10726,7 @@ export default function App() {
             } ${
               t.isError
                 ? "is-error border-[#d13838]/40 border-l-[#e55353] bg-[#ffffff] text-[#161513] dark:border-[#e55353]/45 dark:border-l-[#e55353] dark:bg-[#1d1b18] dark:text-[#f2efe9]"
-                : "border-border/90 border-l-[#e0ac42] bg-[#ffffff] text-[#161513] hover:border-[#e0ac42] dark:border-[rgba(242,239,233,0.16)] dark:border-l-[#dfb053] dark:bg-[#1d1b18] dark:text-[#f2efe9] dark:hover:border-[#dfb053]"
+                : "border-border/90 border-l-[var(--hg-accent)] bg-[#ffffff] text-[#161513] hover:border-[var(--hg-accent)] dark:border-[rgba(242,239,233,0.16)] dark:border-l-[var(--hg-accent)] dark:bg-[#1d1b18] dark:text-[#f2efe9] dark:hover:border-[var(--hg-accent)]"
             }`}
           >
             <span

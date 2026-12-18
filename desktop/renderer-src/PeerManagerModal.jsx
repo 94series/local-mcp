@@ -235,7 +235,7 @@ export function PeerManagerModal({
         data-peer-manager-dialog="true"
         className="hg-modal-card flex h-[min(560px,calc(100vh-32px))] max-h-[calc(100vh-32px)] w-full max-w-[600px] flex-col overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
       >
-        <span className="block h-[2px] w-full shrink-0 bg-[#e0ac42] dark:bg-[#dfb053]" />
+        <span className="block h-[2px] w-full shrink-0 bg-[var(--hg-accent)]" />
         <div className="hg-hatch flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="shrink-0 font-mono text-[13px] font-semibold text-muted-foreground">
@@ -266,7 +266,7 @@ export function PeerManagerModal({
                   <div
                     key={req.requestId}
                     data-peer-modal-request={req.requestId}
-                    className="flex items-center justify-between gap-3 rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-3 py-2.5 dark:border-[#dfb053]/45 dark:bg-[#dfb053]/10"
+                    className="flex items-center justify-between gap-3 rounded-[2px] border border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/10 px-3 py-2.5"
                   >
                     <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
                       {(copy.incomingRequestText || "{name}").replace("{name}", name)}

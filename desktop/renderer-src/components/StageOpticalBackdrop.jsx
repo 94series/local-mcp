@@ -974,7 +974,8 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
       if (!rect.width || !rect.height) return;
       const x = (e.clientX - rect.left) / rect.width;
       const y = 1 - (e.clientY - rect.top) / rect.height;
-      spawnWave({ x, y, color: "#dfb053", strength: 0.72, duration: 1.45 });
+      const accentHex = getComputedStyle(document.documentElement).getPropertyValue("--hg-accent").trim() || "#dfb053";
+      spawnWave({ x, y, color: accentHex, strength: 0.72, duration: 1.45 });
     };
 
     const onOpticalPulse = (e) => {
