@@ -2711,7 +2711,8 @@ export function createSessionController({
     turnIndexer,
     getTurnIndexStats: turnIndexer.getStats,
     hasActiveSessions: () => {
-      void refreshAntigravityAllLiveStatuses({ force: false });
+      // The desktop supervisor subscribes even before a session view exists.
+      if (snapshotStore.hasSnapshotCache()) void refreshAntigravityAllLiveStatuses({ force: false });
       return snapshotStore.hasActiveSessions();
     },
     ensureFreshLiveStatuses,

@@ -667,6 +667,19 @@ export class AgentStore {
     };
   }
 
+  hasActiveTasks(limit = 40) {
+    const order = this._loadTasksIndex();
+    for (let i = order.length - 1; i >= Math.max(0, order.length - limit); i--) {
+      const id = order[i];
+      // Terminal tasks cannot transition back to working. The index still
+      // refreshes on every pulse to discover new tasks from other processes.
+      if (TERMINAL_TASK_STATUSES.has(this._taskMetaCache.get(id)?.meta?.status)) continue;
+      const task = this.getTask(id);
+      if (task?.status === "working" || task?.status === "input_required") return true;
+    }
+    return false;
+  }
+
   listTasks({ limit = 20, status, targetAgent } = {}) {
     const order = this._loadTasksIndex();
     const out = [];

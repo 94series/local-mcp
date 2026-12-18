@@ -4408,7 +4408,7 @@ async function doOpenDir(){
         prepareMarkers();
         if (forceSilent) notifyUpdateStart();
         markUpdaterLaunched();
-        const cfHandoff = isHotDelta && markConnected ? this.runtime.getCloudflareHandoff?.() : null;
+        const cfHandoff = isHotDelta && markConnected ? await this.runtime.prepareCloudflareHandoff?.(stagedRoot) : null;
         launchWindowsFastUpdater({
           cfHandoff,
           swapMode,

@@ -944,6 +944,7 @@ export function createSnapshotStore({
 
   function hasActiveSessions() {
     if (!snapshotCache) {
+      if (agentHub.store.hasActiveTasks) return agentHub.store.hasActiveTasks(40);
       for (const t of agentHub.store.listTasks({ limit: 40 })) {
         if (t.status === "working" || t.status === "input_required") return true;
       }

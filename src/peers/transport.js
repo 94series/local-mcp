@@ -1104,7 +1104,9 @@ export class PeerTransportManager extends EventEmitter {
       return;
     }
     if (!this.nicTimer) {
-      this.nicTimer = setInterval(() => this.notifyNetworkChange(), this.nicPollIntervalMs);
+      this.nicTimer = setInterval(() => {
+        if (this.peers.size) this.notifyNetworkChange();
+      }, this.nicPollIntervalMs);
       this.nicTimer.unref?.();
     }
   }

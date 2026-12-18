@@ -4331,3 +4331,63 @@ test("Preview pins both app assets to the same archive even when GitHub returns 
   assert.equal((await mgr.probeUpdateModeAndSize(candidate)).hotSkipReason, "abi_mismatch");
   await mgr.dispose();
 });
+
+test("Windows app delta keeps serving tools/list until the new backend is ready", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const dataDir = await temporary(t);
+  const mgr = new RuntimeManager(root, { dataDir });
+  mgr.nodeBinary = process.execPath;
+  mgr.settings.allowedRoots = [dataDir];
+  mgr.sessionPort = await mgr.pickFreePort();
+  mgr.sessionSecret = mgr.settings.persistedSecretKey;
+  mgr.phase = "connected";
+  mgr.activeProvider = "cloudflare_auth";
+  mgr.writeSessionEnvFile(mgr.sessionPort, mgr.sessionSecret);
+  t.after(() => mgr.dispose());
+  await mgr.spawnBackend(mgr.generation, mgr.sessionPort);
+  const old = mgr.backendChild;
+  const exited = once(old, "exit");
+  let stderr = "";
+  old.stderr.on("data", (chunk) => { stderr += chunk; });
+  mgr.activeTunnelLease = { token: "a".repeat(24), release() {} };
+  mgr._registerTunnelChild(Object.assign(new EventEmitter(), {
+    pid: 7311, _tunnelRegistered: true, _cfAuthTunnelInfo: { hostname: "unit.example" },
+  }));
+  const origin = await mgr.startCloudflareOrigin(mgr.sessionPort);
+  mgr.tunnelChild._origin = origin;
+  t.after(() => { if (origin.connected) origin.send("stop"); });
+  const h = await mgr.prepareCloudflareHandoff(root);
+  assert.equal(h.originPid, origin.pid);
+  assert.equal(h.backendPid, old.pid);
+  mgr.outgoingCfHandoff = h;
+  mgr.parkCloudflareForUpdate();
+  old.disconnect();
+  let count = 0;
+  const list = async () => {
+    const r = await fetch("http://127.0.0.1:" + origin.originPort + "/mcp", {
+      method: "POST",
+      headers: { "x-secret-key": mgr.sessionSecret, "content-type": "application/json", connection: "close" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++count, method: "tools/list" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.ok((await r.json()).result.tools.length);
+  };
+  await list();
+  let done = false;
+  const start = mgr.spawnBackend(mgr.generation, mgr.sessionPort, h.key).finally(() => { done = true; });
+  await Promise.all([start, (async () => {
+    while (!done) {
+      await list();
+      await delay(25);
+    }
+  })()]);
+  assert.equal(mgr.backendChild._listenerReady, true);
+  await list();
+  assert.ok(count > 2);
+  assert.equal((await exited)[0], 0, stderr.slice(-800));
+  const local = await fetch("http://127.0.0.1:" + mgr.sessionPort + "/health");
+  assert.equal((await local.json()).ok, true);
+  assert.equal(mgr.phase, "connected");
+  t.diagnostic("Successful tools/list calls spanning port transfer: " + count);
+});
