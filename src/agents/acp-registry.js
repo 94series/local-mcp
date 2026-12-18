@@ -300,18 +300,6 @@ export const ACP_AGENT_CATALOG = Object.freeze([
     installLink: "https://block.github.io/goose/",
   },
   {
-    engine: "agoragentic-acp",
-    registryId: "agoragentic-acp",
-    label: "Agoragentic",
-    binNames: ["agoragentic-mcp"],
-    npmPackages: ["agoragentic-mcp"],
-    acpArgs: ["--acp"],
-    protocolVersion: ACP_PROTOCOL_VERSION,
-    aliases: ["agoragentic"],
-    coreEngine: false,
-    installLink: "https://agoragentic.com",
-  },
-  {
     engine: "amp-acp",
     registryId: "amp-acp",
     label: "Amp",

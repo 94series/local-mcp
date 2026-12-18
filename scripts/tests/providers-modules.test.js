@@ -2642,6 +2642,78 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
   );
 });
 
+test("Issue #58: DSH provider surfaces dsh_http RPC errors and honors headless/allowCuaFallback without silently falling back to CUA", async (t) => {
+  const dir = await makeTempDir(t);
+  let cuaCallCount = 0;
+  const mockCua = {
+    async callTool(name) {
+      cuaCallCount += 1;
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: [{ window_id: 901, pid: 8888, app_name: "DeepSeek Harness", title: "DSH", is_on_screen: true }],
+          },
+        };
+      }
+      return { structuredContent: { ok: false, error: "foreground_unavailable" } };
+    },
+  };
+
+  let serverOnline = true;
+  const dsh = createDshAdapter({
+    homeDir: dir,
+    dshHome: path.join(dir, ".dsh"),
+    env: {},
+    findBin: () => "",
+    probeServer: async () => (serverOnline ? { url: "http://127.0.0.1:41999", cookie: "dsh-auth-test=ok" } : null),
+    cuaClient: mockCua,
+    fetchImpl: async (url) => {
+      const rpcName = String(url).split("/api/")[1] || "";
+      if (rpcName === "session/create") {
+        return new Response(
+          JSON.stringify({ type: "server-response", result: { ok: false, error: { message: "model quota exceeded on dsh_http" } } }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ type: "server-response", result: { ok: true, value: { items: [] } } }),
+        { status: 200 }
+      );
+    },
+  });
+
+  // 1. Online dsh_http RPC error must surface real error instead of silently invoking CUA
+  await assert.rejects(
+    () => dsh.dispatch({ prompt: "hello", cwd: dir }),
+    (err) => err?.code === "DSH_HTTP_RPC_FAILED" && /model quota exceeded on dsh_http/i.test(err?.message || "")
+  );
+  assert.equal(cuaCallCount, 0, "dispatch must not silently fall back to CUA when dsh_http RPC fails");
+
+  await assert.rejects(
+    () => dsh.dispatch({ prompt: "hello", cwd: dir, headless: true }),
+    (err) => err?.code === "DSH_HTTP_RPC_FAILED" && /model quota exceeded on dsh_http/i.test(err?.message || "")
+  );
+  assert.equal(cuaCallCount, 0, "headless dispatch must never invoke CUA");
+
+  await assert.rejects(
+    () => dsh.pushMessage({ message: "follow up", cwd: dir, headless: true }),
+    (err) => err?.code === "DSH_HTTP_RPC_FAILED" && /model quota exceeded on dsh_http/i.test(err?.message || "")
+  );
+  assert.equal(cuaCallCount, 0, "headless pushMessage must never invoke CUA");
+
+  // 2. When dsh_http is offline and headless=true or allowCuaFallback=false, CUA must stay disabled
+  serverOnline = false;
+  await assert.rejects(
+    () => dsh.dispatch({ prompt: "hello", cwd: dir, headless: true }),
+    /CUA fallback is disabled/i
+  );
+  await assert.rejects(
+    () => dsh.dispatch({ prompt: "hello", cwd: dir, allowCuaFallback: false }),
+    /CUA fallback is disabled/i
+  );
+  assert.equal(cuaCallCount, 0, "offline headless/allowCuaFallback=false must not touch CUA");
+});
+
 test("Codex desktop wake closes creator, queues once, tracks receipts and refuses unconfirmed cancellation", async (t) => {
   const { createDesktopDispatch, DESKTOP_WAKE } = await import("../../src/agents/providers/codex-desktop.js");
   const dir = await makeTempDir(t);

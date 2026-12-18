@@ -1336,6 +1336,13 @@ test("ACP catalog covers 50+ standard agents (part of 67+ outer-shell engines) w
   assert.match(getAcpInstallHint("omp", "zh"), /@oh-my-pi\/pi-coding-agent/);
   assert.match(getAcpInstallHint("omp", "en"), /@oh-my-pi\/pi-coding-agent/);
   assert.match(getAcpInstallHint("omp", "ja"), /@oh-my-pi\/pi-coding-agent/);
+
+  // Issue #60: withdrawn agoragentic-acp / agoragentic-mcp must not be present or produce install hints
+  assert.equal(aliasMap.has("agoragentic"), false);
+  assert.equal(ACP_AGENT_CATALOG.some((item) => item.engine === "agoragentic-acp"), false);
+  assert.equal(getAcpInstallHint("agoragentic-acp", "zh"), "");
+  assert.equal(getAcpInstallHint("agoragentic", "en"), "");
+  assert.equal(getAcpInstallHint("agoragentic-acp", "ja"), "");
 });
 
 test("createSessionController cold rescan & SQLite turn cache normalize completed ACP status to ready without orphan false-failure", async (t) => {

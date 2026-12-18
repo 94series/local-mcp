@@ -548,7 +548,7 @@ export function createDshAdapter({
       const ws = await resolveOrCreateDshWorkspace(server, targetCwd, resolvedDshHome, runFetch);
       return ws.workspaceId ? { ok: true, alreadyPresent: ws.alreadyPresent, updated: ws.updated, workspaceId: ws.workspaceId } : null;
     },
-    async dispatch({ prompt, cwd, model = "", mode = "", title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model = "", mode = "", title = "", foreground = false, headless = false, allowCuaFallback, taskId, store }) {
       const targetCwd = resolveCwdPath(cwd);
       const { model: cleanModel } = resolveEngineDispatchDefaults("dsh", {
         model,
@@ -557,7 +557,10 @@ export function createDshAdapter({
         dshHome: resolvedDshHome,
         allowNativeFallback: true,
       });
+      const canFallbackToCua = !headless && allowCuaFallback !== false;
+      const explicitCuaFallbackOnHttpError = !headless && allowCuaFallback === true;
       const server = await probeDshServer();
+      let dshHttpError = null;
       if (server) {
         try {
           let workspaceId = "";
@@ -571,46 +574,73 @@ export function createDshAdapter({
           };
           const created = await callDshRpc(server, "session/create", { request: createReq }, runFetch);
           const sessionId = String(created?.sessionId || "").trim();
-          if (sessionId) {
-            await callDshRpc(
-              server,
-              "session/prompt",
-              {
-                request: {
-                  requestId: randomUUID(),
-                  sessionId,
-                  mode: "queue",
-                  ...(cleanModel ? { model: cleanModel } : {}),
-                  content: [{ type: "text", text: prompt }],
-                  clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                },
-              },
-              runFetch
-            );
-            return {
-              sessionId,
-              status: "working",
-              statusMessage: `DSH foreground session started (${sessionId.slice(0, 16)})`,
-              remoteStopSupported: true,
-              transport: "dsh_http",
-              foregroundVisible: true,
-            };
+          if (!sessionId) {
+            throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
-        } catch {
-          // Fall back to CUA or headless CLI.
+          await callDshRpc(
+            server,
+            "session/prompt",
+            {
+              request: {
+                requestId: randomUUID(),
+                sessionId,
+                mode: "queue",
+                ...(cleanModel ? { model: cleanModel } : {}),
+                content: [{ type: "text", text: prompt }],
+                clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+              },
+            },
+            runFetch
+          );
+          return {
+            sessionId,
+            status: "working",
+            statusMessage: `DSH foreground session started (${sessionId.slice(0, 16)})`,
+            remoteStopSupported: true,
+            transport: "dsh_http",
+            foregroundVisible: true,
+          };
+        } catch (err) {
+          dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
+          if (taskId && store?.appendTaskOutput) {
+            store.appendTaskOutput(taskId, `[dsh_http] dispatch RPC failed: ${dshHttpError.message}\n`);
+          }
+          if (!explicitCuaFallbackOnHttpError) {
+            const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
+            wrapped.code = "DSH_HTTP_RPC_FAILED";
+            wrapped.cause = dshHttpError;
+            throw wrapped;
+          }
         }
       }
 
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectDshAuth({ home: effectiveHome, env: effectiveEnv, dshHome: resolvedDshHome }).loggedIn);
-      if (foreground || !bin || !cliAuthed) {
+      if (canFallbackToCua && (foreground || !bin || !cliAuthed)) {
         await winState.refresh();
         if (winState.get().detected) {
           const cuaRes = await pushViaCua({ engine: "dsh", message: prompt, title, cwd: targetCwd, newSession: true, cuaClient });
-          return formatCuaDispatchResult(cuaRes);
+          const formatted = formatCuaDispatchResult(cuaRes);
+          if (dshHttpError) {
+            formatted.fallbackReason = `dsh_http_failed: ${dshHttpError.message}`;
+            formatted.dshHttpError = dshHttpError.message;
+          }
+          return formatted;
         }
       }
-      if (!bin) throw new Error("DSH CLI is not installed on this machine.");
+      if (dshHttpError) {
+        const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
+        wrapped.code = "DSH_HTTP_RPC_FAILED";
+        wrapped.cause = dshHttpError;
+        throw wrapped;
+      }
+      if (!bin) {
+        throw new Error(
+          canFallbackToCua
+            ? "DSH CLI is not installed on this machine."
+            : "DSH CLI is not installed on this machine and CUA fallback is disabled (headless/allowCuaFallback=false)."
+        );
+      }
       await guardMacAppQuarantine({ engine: "dsh", bin, checkQuarantine, allowCuaFallback: false });
       if (targetCwd && typeof spawnCliOverride !== "function") {
         ensureDshProjectRegistered(targetCwd, { homeDir: effectiveHome });
@@ -658,10 +688,13 @@ export function createDshAdapter({
       }
       return { supported: false, reason: "dsh_http_server_offline" };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", mode = "", deliveryMode = "auto", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", mode = "", deliveryMode = "auto", foreground = false, headless = false, allowCuaFallback, taskId, store }) {
       const targetCwd = resolveCwdPath(cwd);
       const cleanModel = String(model || "").trim();
+      const canFallbackToCua = !headless && allowCuaFallback !== false;
+      const explicitCuaFallbackOnHttpError = !headless && allowCuaFallback === true;
       const server = await probeDshServer();
+      let dshHttpError = null;
       if (server) {
         try {
           const listRes = await callDshRpc(server, "session/list", { _request: {} }, runFetch).catch(() => null);
@@ -698,48 +731,32 @@ export function createDshAdapter({
               sessionId = String(created?.sessionId || "").trim();
             }
           }
-          if (sessionId) {
-            const wantSteer = deliveryMode === "steer";
-            let usedSteer = false;
-            let steerStrategy = "";
-            if (wantSteer) {
-              try {
-                await callDshRpc(
-                  server,
-                  "session/prompt",
-                  {
-                    request: {
-                      requestId: randomUUID(),
-                      sessionId,
-                      mode: "steer",
-                      ...(cleanModel ? { model: cleanModel } : {}),
-                      content: [{ type: "text", text: message }],
-                      clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                    },
+          if (!sessionId) {
+            throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
+          }
+          const wantSteer = deliveryMode === "steer";
+          let usedSteer = false;
+          let steerStrategy = "";
+          if (wantSteer) {
+            try {
+              await callDshRpc(
+                server,
+                "session/prompt",
+                {
+                  request: {
+                    requestId: randomUUID(),
+                    sessionId,
+                    mode: "steer",
+                    ...(cleanModel ? { model: cleanModel } : {}),
+                    content: [{ type: "text", text: message }],
+                    clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
                   },
-                  runFetch
-                );
-                usedSteer = true;
-                steerStrategy = "dsh_steer";
-              } catch {
-                await callDshRpc(
-                  server,
-                  "session/prompt",
-                  {
-                    request: {
-                      requestId: randomUUID(),
-                      sessionId,
-                      mode: "queue",
-                      ...(cleanModel ? { model: cleanModel } : {}),
-                      content: [{ type: "text", text: message }],
-                      clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                    },
-                  },
-                  runFetch
-                );
-                steerStrategy = "dsh_queue_fallback";
-              }
-            } else {
+                },
+                runFetch
+              );
+              usedSteer = true;
+              steerStrategy = "dsh_steer";
+            } catch {
               await callDshRpc(
                 server,
                 "session/prompt",
@@ -755,40 +772,66 @@ export function createDshAdapter({
                 },
                 runFetch
               );
+              steerStrategy = "dsh_queue_fallback";
             }
-            if (taskId && store) {
-              store.updateTask(taskId, {
-                status: "working",
-                statusMessage: usedSteer
-                  ? "Steered active DSH foreground session"
-                  : "Queued message to DSH foreground session",
-                remoteStopSupported: true,
-              });
-            }
-            return {
-              delivered: true,
-              queued: !usedSteer,
-              ...(usedSteer ? { steered: true } : {}),
-              ...(steerStrategy ? { steerStrategy } : {}),
-              sessionId,
-              transport: "dsh_http",
-              foregroundVisible: true,
-              remoteStopSupported: true,
-              output: usedSteer
-                ? `Steered DSH foreground session ${sessionId}`
-                : `Queued message for DSH foreground session ${sessionId}`,
-            };
+          } else {
+            await callDshRpc(
+              server,
+              "session/prompt",
+              {
+                request: {
+                  requestId: randomUUID(),
+                  sessionId,
+                  mode: "queue",
+                  ...(cleanModel ? { model: cleanModel } : {}),
+                  content: [{ type: "text", text: message }],
+                  clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                },
+              },
+              runFetch
+            );
           }
-        } catch {
-          // Fall back to CUA or headless CLI.
+          if (taskId && store) {
+            store.updateTask(taskId, {
+              status: "working",
+              statusMessage: usedSteer
+                ? "Steered active DSH foreground session"
+                : "Queued message to DSH foreground session",
+              remoteStopSupported: true,
+            });
+          }
+          return {
+            delivered: true,
+            queued: !usedSteer,
+            ...(usedSteer ? { steered: true } : {}),
+            ...(steerStrategy ? { steerStrategy } : {}),
+            sessionId,
+            transport: "dsh_http",
+            foregroundVisible: true,
+            remoteStopSupported: true,
+            output: usedSteer
+              ? `Steered DSH foreground session ${sessionId}`
+              : `Queued message for DSH foreground session ${sessionId}`,
+          };
+        } catch (err) {
+          dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
+          if (taskId && store?.appendTaskOutput) {
+            store.appendTaskOutput(taskId, `[dsh_http] pushMessage RPC failed: ${dshHttpError.message}\n`);
+          }
+          if (!explicitCuaFallbackOnHttpError) {
+            const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
+            wrapped.code = "DSH_HTTP_RPC_FAILED";
+            wrapped.cause = dshHttpError;
+            throw wrapped;
+          }
         }
       }
 
       const bin = findBin();
-      if (foreground || !bin || !targetId) {
+      if (canFallbackToCua && (foreground || !bin || !targetId)) {
         await winState.refresh();
         if (winState.get().detected && (foreground || !bin || !targetId)) {
-          return await pushViaCua({
+          const cuaRes = await pushViaCua({
             engine: "dsh",
             message,
             title,
@@ -796,9 +839,26 @@ export function createDshAdapter({
             mode: deliveryMode === "interrupt" ? "interrupt" : deliveryMode === "steer" ? "steer" : "send",
             cuaClient,
           });
+          if (dshHttpError && cuaRes && typeof cuaRes === "object") {
+            cuaRes.fallbackReason = `dsh_http_failed: ${dshHttpError.message}`;
+            cuaRes.dshHttpError = dshHttpError.message;
+          }
+          return cuaRes;
         }
       }
-      if (!bin) throw new Error("DSH CLI is not installed on this machine.");
+      if (dshHttpError) {
+        const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
+        wrapped.code = "DSH_HTTP_RPC_FAILED";
+        wrapped.cause = dshHttpError;
+        throw wrapped;
+      }
+      if (!bin) {
+        throw new Error(
+          canFallbackToCua
+            ? "DSH CLI is not installed on this machine."
+            : "DSH CLI is not installed on this machine and CUA fallback is disabled (headless/allowCuaFallback=false)."
+        );
+      }
       const guard = await guardMacAppQuarantine({
         engine: "dsh",
         bin,
@@ -807,7 +867,7 @@ export function createDshAdapter({
         cuaClient,
         message,
         title,
-        allowCuaFallback: true,
+        allowCuaFallback: canFallbackToCua,
       });
       if (guard.cuaResult) return guard.cuaResult;
       const canonicalId = findDshSessionCanonicalId(targetId, resolvedDshHome, []);
