@@ -721,7 +721,10 @@ export function createMobileHistoryController({
     }
 
     if (routeOp?.type === "back-to-list") {
-      const basePath = String(routeOp.basePath || "/remote/chat");
+      const rawBasePath = String(routeOp.basePath || "/remote/chat");
+      const curHref = String(getCurrentHrefUrl() || "");
+      const keepEmbed = /(?:[?&])embed=desktop(?:&|$)/.test(curHref) && !/(?:[?&])embed=desktop(?:&|$)/.test(rawBasePath);
+      const basePath = keepEmbed ? `${rawBasePath}${rawBasePath.includes("?") ? "&" : "?"}embed=desktop` : rawBasePath;
       const curPath = String(getPathname() || "");
       const curHist = cleanBaseHistoryState(history.state);
       const fromList = Boolean(routeOp.fromList ?? curHist?.lmcpFromList);
@@ -746,7 +749,7 @@ export function createMobileHistoryController({
         committedStack = [];
         suppressedPopCount += 1;
         afterPopReplace = () => {
-          if (String(getPathname() || "") !== basePath) {
+          if (String(getPathname() || "") !== rawBasePath) {
             try {
               history.replaceState({ lmcpList: true }, "", basePath);
             } catch {}
@@ -763,7 +766,7 @@ export function createMobileHistoryController({
         return;
       }
 
-      if (curPath !== basePath) {
+      if (curPath !== rawBasePath) {
         try {
           history.replaceState({ lmcpList: true }, "", basePath);
         } catch {}

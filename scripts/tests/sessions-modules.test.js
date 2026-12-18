@@ -3575,3 +3575,22 @@ test("applyOptimisticSendState is strictly idempotent when SSE confirms user mes
     true
   );
 });
+
+test("Desktop embed shell preserves ?embed=desktop across URL sync and compact sidebar time formatter stays concise", async () => {
+  const appCode = await readFile(path.resolve("src/ui/public/app.js"), "utf8");
+  const navCode = await readFile(path.resolve("src/ui/public/mobile-nav-helpers.js"), "utf8");
+  assert.match(appCode, /sessionStorage\?\.setItem\("lmcp_embed_shell", "desktop"\)/);
+  assert.match(appCode, /function withDesktopEmbedQuery\(/);
+  assert.match(appCode, /const targetPath = withDesktopEmbedQuery\(buildSessionUrl\(session\)\);/);
+  assert.match(navCode, /embed=desktop/);
+
+  const timeMatch = appCode.match(/function formatCompactSidebarTime\([\s\S]*?\n\}/);
+  assert.ok(timeMatch, "Expected formatCompactSidebarTime helper in app.js");
+  const runTime = new Function(`const UI_COPY = { time: { justNow: "刚刚" } }; ${timeMatch[0]} return formatCompactSidebarTime;`);
+  const fmt = runTime();
+  const now = Date.now();
+  assert.equal(fmt(new Date(now - 10_000).toISOString()), "刚刚");
+  assert.equal(fmt(new Date(now - 6 * 60_000).toISOString()), "6m");
+  assert.equal(fmt(new Date(now - 3 * 3600_000).toISOString()), "3h");
+  assert.equal(fmt(new Date(now - 2 * 86400_000).toISOString()), "2d");
+});

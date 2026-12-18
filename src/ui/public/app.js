@@ -165,7 +165,20 @@ const IS_DESKTOP_EMBED_SHELL = (() => {
   if (typeof window === "undefined") return false;
   try {
     const qs = new URLSearchParams(window.location.search);
-    const isEmbed = String(qs.get("embed") || "").trim() === "desktop";
+    const queryEmbed = String(qs.get("embed") || "").trim() === "desktop";
+    const isFramed = Boolean(window.parent && window.parent !== window);
+    if (queryEmbed) {
+      try {
+        window.sessionStorage?.setItem("lmcp_embed_shell", "desktop");
+      } catch {}
+    }
+    let storedEmbed = false;
+    if (isFramed) {
+      try {
+        storedEmbed = window.sessionStorage?.getItem("lmcp_embed_shell") === "desktop";
+      } catch {}
+    }
+    const isEmbed = queryEmbed || (isFramed && (storedEmbed || window.location?.protocol === "localmcp-app:"));
     if (isEmbed && typeof document !== "undefined") {
       document.documentElement.dataset.embedShell = "desktop";
     }
@@ -174,6 +187,16 @@ const IS_DESKTOP_EMBED_SHELL = (() => {
     return false;
   }
 })();
+
+function withDesktopEmbedQuery(rawUrl) {
+  const str = String(rawUrl || "");
+  if (!IS_DESKTOP_EMBED_SHELL || !str || /(?:[?&])embed=desktop(?:&|$)/.test(str)) return str;
+  const hashIdx = str.indexOf("#");
+  const base = hashIdx >= 0 ? str.slice(0, hashIdx) : str;
+  const hash = hashIdx >= 0 ? str.slice(hashIdx) : "";
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}embed=desktop${hash}`;
+}
 
 let desktopEmbedUiToken = (() => {
   if (!IS_DESKTOP_EMBED_SHELL || typeof window === "undefined") return "";
@@ -3028,6 +3051,25 @@ function formatRelativeTime(iso) {
   return `${mm}-${dd} ${hh}:${mi}`;
 }
 
+function formatCompactSidebarTime(iso) {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const ms = Date.now() - ts;
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 45) return UI_COPY.time.justNow;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  const days = Math.floor(hr / 24);
+  if (days < 14) return `${days}d`;
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${mm}-${dd}`;
+}
+
 function formatDurationMs(ms) {
   if (!Number.isFinite(ms) || ms < 1000) return "";
   const sec = Math.round(ms / 1000);
@@ -5013,7 +5055,7 @@ function buildSessionUrl(session) {
 
 function syncSessionUrl(session, { replace = false } = {}) {
   if (!session || isDraftSessionDetail(session)) return;
-  const targetPath = buildSessionUrl(session);
+  const targetPath = withDesktopEmbedQuery(buildSessionUrl(session));
   if (!replace) {
     if (window.history.state?.lmcpList || (isPhoneViewport() && !state.enteredDetailFromList)) {
       state.enteredDetailFromList = true;
@@ -5673,7 +5715,7 @@ async function openRemoteChatByUrlOrTarget(rawTarget) {
 
   state.mobileDetailOpen = false;
   state.enteredDetailFromList = false;
-  const targetPath = buildRemoteChatRoutePath({ deviceId: parsed.deviceId || state.deviceId });
+  const targetPath = withDesktopEmbedQuery(buildRemoteChatRoutePath({ deviceId: parsed.deviceId || state.deviceId }));
   try {
     window.history?.replaceState?.({ lmcpList: true }, "", targetPath);
   } catch {}
@@ -14604,18 +14646,28 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   const pinScope = getSessionPinScope(s);
   const isPinned = Boolean(pinScope);
   const pinBadgeText = getSessionPinBadgeText(pinScope);
+  const collabBadgeHtml = renderSessionCollabBadge(s, { UI_COPY });
+  const hasMetaLeft = Boolean(metaLeft || collabBadgeHtml);
   return `
     <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? ` is-pinned is-pinned-${pinScope}` : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
       <div class="list-card-shell">
         <span class="session-avatar" aria-hidden="true">${esc(engineShort)}</span>
         <div class="list-card-main">
           <div class="session-item-top">
-            <span class="session-engine-wrap">
+            <span class="session-title-lead">
               ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
               ${isPinned ? `<span class="session-pin-badge is-${pinScope}" data-pin-scope="${pinScope}" title="${esc(pinBadgeText)}" aria-label="${esc(pinBadgeText)}">${ICONS.pin}</span>` : ""}
-              <span class="session-engine">${esc(engineLabel(s.engine))}</span>
-              ${hostBadge}
-              ${wtBadge}
+              ${
+                isEditing
+                  ? `
+                    <div class="session-rename-box" data-action="noop-rename-box">
+                      <input type="text" class="session-rename-input" id="session-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
+                      <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
+                      <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
+                    </div>
+                  `
+                  : `<div class="session-title" data-full-title="${esc(fullTitle)}" data-original-title="${esc(s.originalTitle || "")}">${esc(fullTitle)}</div>`
+              }
             </span>
             <span class="session-item-top-right">
               ${
@@ -14627,26 +14679,20 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
                 ${sessionStatusIcon(s)}
                 ${s.queuedCount > 0 ? `<span class="session-status-queue">+${s.queuedCount}</span>` : ""}
               </span>
+              <span class="session-time" title="${esc(formatRelativeTime(s.updatedAt))}">${esc(formatCompactSidebarTime(s.updatedAt))}</span>
             </span>
           </div>
-          ${
-            isEditing
-              ? `
-                <div class="session-rename-box" data-action="noop-rename-box">
-                  <input type="text" class="session-rename-input" id="session-rename-input" value="${esc(state.editingSessionDraft)}" placeholder="${esc(UI_COPY.session.renamePlaceholder)}" maxlength="200" ${state.renamingSession ? "disabled" : ""} />
-                  <button type="button" class="session-rename-ok" data-action="commit-rename-session" title="${esc(UI_COPY.session.renameSave)}" aria-label="${esc(UI_COPY.session.renameSave)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.check}</button>
-                  <button type="button" class="session-rename-cancel" data-action="cancel-rename-session" title="${esc(UI_COPY.session.renameCancel)}" aria-label="${esc(UI_COPY.session.renameCancel)}" ${state.renamingSession ? "disabled" : ""}>${ICONS.close}</button>
-                </div>
-              `
-              : `<div class="session-title" data-full-title="${esc(fullTitle)}" data-original-title="${esc(s.originalTitle || "")}">${esc(fullTitle)}</div>`
-          }
-          ${effectivePreview ? `<div class="session-preview">${esc(effectivePreview)}</div>` : ""}
           <div class="session-meta-row">
-            <span class="session-meta-left">
-              ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
-              ${renderSessionCollabBadge(s, { UI_COPY })}
+            <span class="session-engine-wrap">
+              <span class="session-engine">${esc(engineLabel(s.engine))}</span>
+              ${hostBadge}
+              ${wtBadge}
             </span>
-            <span class="session-time">${esc(formatRelativeTime(s.updatedAt))}</span>
+            ${effectivePreview ? `<span class="session-preview-sep" aria-hidden="true">·</span><div class="session-preview">${esc(effectivePreview)}</div>` : ""}
+            <span class="session-meta-left"${hasMetaLeft ? "" : " hidden"}>
+              ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
+              ${collabBadgeHtml}
+            </span>
           </div>
         </div>
       </div>
@@ -14661,12 +14707,11 @@ function renderSessionListSkeletonMarkup(count = 6) {
         .map(
           () => `
             <div class="skel-session-card">
-              <div style="display:flex;justify-content:space-between;gap:8px;">
-                <span class="lmcp-skel" style="width:74px;height:14px;"></span>
-                <span class="lmcp-skel" style="width:16px;height:16px;"></span>
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+                <span class="lmcp-skel" style="width:70%;height:14px;"></span>
+                <span class="lmcp-skel" style="width:28px;height:12px;"></span>
               </div>
-              <span class="lmcp-skel" style="width:82%;height:16px;"></span>
-              <span class="lmcp-skel" style="width:64%;height:13px;"></span>
+              <span class="lmcp-skel" style="width:84%;height:12px;"></span>
             </div>
           `
         )
@@ -14789,7 +14834,7 @@ function renderSessionListMarkup() {
     activeRoomId: state.activeRoomId,
     scope: state.listScope,
     searchQuery: state.searchQuery,
-    formatRelativeTime,
+    formatRelativeTime: formatCompactSidebarTime,
     copy: roomCopy(),
     icons: ICONS,
   });
@@ -14980,6 +15025,7 @@ function renderSessionListMarkup() {
                 title="${esc(g.path || label)}"
               >
                 <span class="project-section-chevron">${ICONS.chevronRight}</span>
+                <span class="project-section-folder" aria-hidden="true">${ICONS.folder}</span>
                 <span class="project-section-name">${esc(label)}</span>
                 ${grpBadgesHtml}
                 ${
@@ -19848,32 +19894,63 @@ function tryPatchSessionListInPlace(listEl, nextHtml) {
         else curPill.removeAttribute("aria-label");
       }
     }
-    const curTitle = cur.querySelector(".session-title");
-    const nxtTitle = nxt.querySelector(".session-title");
-    if (curTitle && nxtTitle) {
-      if (curTitle.textContent !== nxtTitle.textContent) curTitle.textContent = nxtTitle.textContent;
-      const ft = nxtTitle.dataset.fullTitle || "";
-      if (curTitle.dataset.fullTitle !== ft) curTitle.dataset.fullTitle = ft;
+    const curLead = cur.querySelector(".session-title-lead");
+    const nxtLead = nxt.querySelector(".session-title-lead");
+    if (curLead && nxtLead && !cur.classList.contains("is-editing")) {
+      const curTitle = curLead.querySelector(".session-title");
+      const nxtTitle = nxtLead.querySelector(".session-title");
+      const curPin = curLead.querySelector(".session-pin-badge");
+      const nxtPin = nxtLead.querySelector(".session-pin-badge");
+      const curBatch = curLead.querySelector(".session-batch-box");
+      const nxtBatch = nxtLead.querySelector(".session-batch-box");
+      if (Boolean(curPin) !== Boolean(nxtPin) || Boolean(curBatch) !== Boolean(nxtBatch) || curPin?.className !== nxtPin?.className) {
+        curLead.innerHTML = nxtLead.innerHTML;
+      } else if (curTitle && nxtTitle) {
+        if (curTitle.textContent !== nxtTitle.textContent) curTitle.textContent = nxtTitle.textContent;
+        const ft = nxtTitle.dataset.fullTitle || "";
+        if (curTitle.dataset.fullTitle !== ft) curTitle.dataset.fullTitle = ft;
+      }
+    } else {
+      const curTitle = cur.querySelector(".session-title");
+      const nxtTitle = nxt.querySelector(".session-title");
+      if (curTitle && nxtTitle) {
+        if (curTitle.textContent !== nxtTitle.textContent) curTitle.textContent = nxtTitle.textContent;
+        const ft = nxtTitle.dataset.fullTitle || "";
+        if (curTitle.dataset.fullTitle !== ft) curTitle.dataset.fullTitle = ft;
+      }
     }
     const curPrev = cur.querySelector(".session-preview");
     const nxtPrev = nxt.querySelector(".session-preview");
+    const curSep = cur.querySelector(".session-preview-sep");
+    const nxtSep = nxt.querySelector(".session-preview-sep");
     if (curPrev && nxtPrev) {
       if (curPrev.textContent !== nxtPrev.textContent) curPrev.textContent = nxtPrev.textContent;
     } else if (!curPrev && nxtPrev) {
       const metaRow = cur.querySelector(".session-meta-row");
-      cur.insertBefore(nxtPrev.cloneNode(true), metaRow || null);
+      const metaLeftEl = metaRow?.querySelector(".session-meta-left") || null;
+      if (metaRow) {
+        if (nxtSep && !curSep) metaRow.insertBefore(nxtSep.cloneNode(true), metaLeftEl);
+        metaRow.insertBefore(nxtPrev.cloneNode(true), metaLeftEl);
+      }
     } else if (curPrev && !nxtPrev) {
+      curSep?.remove();
       curPrev.remove();
     }
     const curTime = cur.querySelector(".session-time");
     const nxtTime = nxt.querySelector(".session-time");
-    if (curTime && nxtTime && curTime.textContent !== nxtTime.textContent) {
-      curTime.textContent = nxtTime.textContent;
+    if (curTime && nxtTime) {
+      if (curTime.textContent !== nxtTime.textContent) curTime.textContent = nxtTime.textContent;
+      const nt = nxtTime.getAttribute("title") || "";
+      if ((curTime.getAttribute("title") || "") !== nt) {
+        if (nt) curTime.setAttribute("title", nt);
+        else curTime.removeAttribute("title");
+      }
     }
     const curMetaLeft = cur.querySelector(".session-meta-left");
     const nxtMetaLeft = nxt.querySelector(".session-meta-left");
-    if (curMetaLeft && nxtMetaLeft && curMetaLeft.innerHTML !== nxtMetaLeft.innerHTML) {
-      curMetaLeft.innerHTML = nxtMetaLeft.innerHTML;
+    if (curMetaLeft && nxtMetaLeft) {
+      if (curMetaLeft.hidden !== nxtMetaLeft.hidden) curMetaLeft.hidden = nxtMetaLeft.hidden;
+      if (curMetaLeft.innerHTML !== nxtMetaLeft.innerHTML) curMetaLeft.innerHTML = nxtMetaLeft.innerHTML;
     }
   }
   return true;

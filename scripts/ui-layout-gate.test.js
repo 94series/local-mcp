@@ -804,6 +804,24 @@ with sync_playwright() as p:
     page.reload(wait_until="networkidle")
     page.wait_for_selector('#wb-launcher-list [data-action="set-right-tab"][data-tab="files"]', timeout=10000)
 
+    # 2.-1 Restrained 2-line left sidebar session rows must stay compact (<= 68px tall) with title & time aligned on row 1
+    sidebar_row_geo = page.evaluate("""() => {
+        const items = Array.from(document.querySelectorAll('#session-list-region .session-item:not(.room-list-item)'));
+        if (!items.length) return null;
+        const first = items[0];
+        const rect = first.getBoundingClientRect();
+        const titleRect = first.querySelector('.session-title')?.getBoundingClientRect();
+        const timeRect = first.querySelector('.session-time')?.getBoundingClientRect();
+        return {
+            count: items.length,
+            height: Math.round(rect.height),
+            titleTop: titleRect ? Math.round(titleRect.top) : -1,
+            timeTop: timeRect ? Math.round(timeRect.top) : -1,
+        };
+    }""")
+    assert sidebar_row_geo and sidebar_row_geo["height"] <= 68, f"Restrained 2-line sidebar session item must stay compact (<=68px): {sidebar_row_geo}"
+    assert abs(sidebar_row_geo["titleTop"] - sidebar_row_geo["timeTop"]) <= 4, f"Title and timestamp must share row 1 in restrained sidebar card: {sidebar_row_geo}"
+
     # 2.0 Blank right-pane launcher must anchor cleanly at top (never sunk to bottom) with zero shift on search/Escape,
     # and adapt to 2-column card grid when right pane is dragged wide (>= 520px).
     launcher_idle_geo = page.evaluate("""() => {

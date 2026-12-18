@@ -68,8 +68,8 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
         <span class="room-avatar-grid" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
         <div class="list-card-main">
           <div class="session-item-top">
-            <span class="session-engine-wrap">
-              <span class="room-member-pill">${esc(memberText)}</span>
+            <span class="session-title-lead">
+              <div class="session-title" data-full-title="${esc(room.title || room.id)}">${esc(room.title || room.id)}</div>
               ${room.pinned ? `<span class="room-flag-icon is-pin" title="${esc(copy.pinChatLabel || "Pinned")}">${icons.pin || ""}</span>` : ""}
               ${room.muted ? `<span class="room-flag-icon is-muted" title="${esc(copy.muteChatLabel || "Muted")}">${icons.bellOff || ""}</span>` : ""}
             </span>
@@ -79,19 +79,18 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
                   ? `<span class="status-pill is-icon-only status-running" data-tip="${esc(copy.telemetryLive || "Running")}" aria-label="${esc(copy.telemetryLive || "Running")}">${icons.statusRunning || ROOM_STATUS_RUNNING_SVG}</span>`
                   : st === "error"
                   ? `<span class="status-pill is-icon-only status-error" data-tip="${esc(copy.statusError || "Error")}" aria-label="${esc(copy.statusError || "Error")}">${icons.statusError || ROOM_STATUS_ERROR_SVG}</span>`
-                  : masterLabel
-                  ? `<span class="status-pill status-ready"><span class="status-dot"></span><span>${esc(masterLabel)}</span></span>`
                   : ""
               }
+              <span class="session-time">${esc(formatRelativeTime(room.updatedAt))}</span>
             </span>
           </div>
-          <div class="session-title" data-full-title="${esc(room.title || room.id)}">${esc(room.title || room.id)}</div>
-          ${preview ? `<div class="session-preview">${esc(preview)}</div>` : ""}
           <div class="session-meta-row">
-            <span class="session-meta-left">
+            ${preview ? `<div class="session-preview">${esc(preview)}</div>` : `<div class="session-preview"></div>`}
+            <span class="session-meta-left room-meta-tail">
+              <span class="room-member-pill">${esc(memberText)}</span>
+              ${masterLabel && st === "ready" && !preview.includes(masterLabel) ? `<span class="room-master-handle">${esc(masterLabel)}</span>` : ""}
               ${metaLeftLabel ? `<span class="session-cwd">${esc(metaLeftLabel)}</span>` : ""}
             </span>
-            <span class="session-time">${esc(formatRelativeTime(room.updatedAt))}</span>
           </div>
         </div>
       </div>
@@ -158,7 +157,8 @@ export function renderRoomsListSectionMarkup({
       ${
         scope === "all"
           ? `<div class="room-section-head">
-              <span class="room-section-tag">[ ${esc(c.roomsSectionTag || "Collab Rooms")} · ${filtered.length} ]</span>
+              <span class="room-section-tag">${esc(c.roomsSectionTag || "Collab Rooms")}</span>
+              <span class="project-section-count">${filtered.length}</span>
             </div>`
           : ""
       }
