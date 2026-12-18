@@ -715,6 +715,8 @@ with sync_playwright() as p:
     page2.click('.mobile-back-btn')
     page2.wait_for_selector('#mobile-bottom-nav [data-mobile-tab="me"]', state="visible", timeout=3000)
     page2.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page2.wait_for_selector('[data-action="me-open-subview"][data-me-subview="general"]', timeout=3000)
+    page2.click('[data-action="me-open-subview"][data-me-subview="general"]')
     page2.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
     page2.click('[data-action="me-open-subview"][data-me-subview="network"]')
     page2.wait_for_selector('[data-net-card="me-network"] [data-net-diag="route"]', timeout=3000)

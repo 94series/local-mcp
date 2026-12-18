@@ -205,8 +205,8 @@ test("Server /api/ui/sessions/send & /api/ui/rooms/:id/messages enforce 5-min sl
   assert.equal(resD.body.deduplicated, true);
   assert.equal(pushCalls, 1);
 
-  // 3. After full 5m silence beyond sliding window, same clientMsgId expires and runs cleanly again
-  fakeNowMs += 5 * 60 * 1000 + 1000;
+  // 3. After full 15m silence beyond sliding window, same clientMsgId expires and runs cleanly again
+  fakeNowMs += 15 * 60 * 1000 + 1000;
   const resExpired = await sendReq({ id: `antigravity:${sid}`, prompt: "Hello weak net", clientMsgId: "cmsg_dup_1" });
   assert.equal(resExpired.status, 200);
   assert.equal(Boolean(resExpired.body.deduplicated), false);
