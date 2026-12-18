@@ -10,6 +10,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.ConnectivityManager
@@ -191,8 +192,15 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         )
         assetLoader = buildWebAssetLoader()
 
+        val isSystemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val initialBgColor = Color.parseColor(if (isSystemDark) "#111110" else "#F5F4F1")
+        window.decorView.setBackgroundColor(initialBgColor)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isSystemDark
+            isAppearanceLightNavigationBars = !isSystemDark
+        }
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#111110"))
+            setBackgroundColor(initialBgColor)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -312,6 +320,14 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             webView.onPause()
         }
         super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::rootContainer.isInitialized) {
+            ViewCompat.requestApplyInsets(rootContainer)
+        }
+        injectSafeAreaCssVars(force = true)
     }
 
     override fun onDestroy() {

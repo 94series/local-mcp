@@ -599,11 +599,14 @@ with sync_playwright() as p:
     tabs = page.evaluate("() => Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.dataset.mobileTab)")
     assert tabs == ["messages", "contacts", "connect", "me"], f"Unexpected mobile bottom tabs: {tabs}"
 
-    # 2. Tap Connect tab -> auto-starts LAN discovery, renders saved devices & Android Node capability card
+    # 2. Tap Connect tab -> auto-starts LAN discovery, opens "+ Add Computer" sheet for LAN & QR pairing
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    page.wait_for_selector('[data-tab-panel="connect"] .connect-node-card', timeout=4000)
+    page.wait_for_selector('[data-tab-panel="connect"] .connect-hero-card', timeout=4000)
     assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1
     assert ["startLanDiscovery"] in page.evaluate("() => window.__bridgeCalls")
+
+    page.click('[data-tab-panel="connect"] [data-action="connect-toggle-add"]')
+    page.wait_for_selector('#connect-add-panel [data-action="connect-start-qr"]', timeout=3000)
 
     # Live LAN peer injection updates in-place without full reload
     page.evaluate("""() => {
@@ -628,13 +631,18 @@ with sync_playwright() as p:
     assert page.evaluate("() => window.__spaAliveToken") == "intact", "In-SPA QR connect must NOT reload WebView"
     assert ["stopLanDiscovery"] in page.evaluate("() => window.__bridgeCalls")
 
-    # 3. Settings 3 groups + Devices row switches to Connect tab IN-PLACE (no openConnectScreen!)
+    # 3. Settings clean WeChat-style groups (zero duplicate Connect row) + About node diagnostics
     page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
-    page.wait_for_selector('[data-tab-panel="me"] .me-group-kicker', timeout=4000)
-    kickers = page.evaluate("""() => Array.from(document.querySelectorAll('[data-tab-panel="me"] .me-group-kicker')).length""")
-    assert kickers == 3, f"Expected 3 settings groups, got {kickers}"
-    page.click('[data-tab-panel="me"] [data-action="me-open-connect"]')
-    page.wait_for_selector('[data-tab-panel="connect"]', timeout=3000)
+    page.wait_for_selector('[data-tab-panel="me"] .tg-settings-list', timeout=4000)
+    groups = page.evaluate("""() => document.querySelectorAll('[data-tab-panel="me"] .tg-settings-list').length""")
+    assert 2 <= groups <= 3, f"Expected 2-3 WeChat-style settings groups, got {groups}"
+    assert page.locator('[data-tab-panel="me"] [data-action="me-open-connect"]').count() == 0
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]')
+    page.wait_for_selector('[data-tab-panel="me"] .connect-node-card', timeout=3000)
+    assert page.evaluate("() => window.__lmcpHandleNativeBack()") is True
+    page.wait_for_selector('[data-tab-panel="me"]:not([data-me-subview])', timeout=3000)
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.wait_for_selector('[data-tab-panel="connect"] .connect-hero-card', timeout=3000)
     assert not any(c[0] == "openConnectScreen" for c in page.evaluate("() => window.__bridgeCalls"))
 
     # 4. 6-level Android hardware Back stack: me/network -> me root -> messages -> false

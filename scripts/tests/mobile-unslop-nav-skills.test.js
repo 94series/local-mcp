@@ -331,34 +331,55 @@ with sync_playwright() as p:
     if shot_dir:
         page.screenshot(path=os.path.join(shot_dir, "mobile-messages-list.png"))
 
-    # 3. Verify restrained Connect tab (clean device name without LocalMCP wrapper, no hatched header, flat node list, quiet LAN empty)
+    # 3. Verify refactored Connect tab (unified hero card + "+ Add Computer" sheet, zero 3x duplicate labels)
+    #    and verify Settings -> About houses the 4 flat node capability rows with clean back navigation
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    page.wait_for_selector('[data-tab-panel="connect"] .connect-node-card', timeout=6000)
+    page.wait_for_selector('[data-tab-panel="connect"] .connect-hero-card', timeout=6000)
+    page.click('[data-tab-panel="connect"] [data-action="connect-toggle-add"]')
+    page.wait_for_selector('[data-tab-panel="connect"] #connect-add-panel', timeout=6000)
     connect_check = page.evaluate("""() => {
       const panel = document.querySelector('[data-tab-panel="connect"]');
       const hatched = panel.querySelectorAll('.hg-hatch').length;
       const dashedEmpty = panel.querySelectorAll('.mobile-tab-empty').length;
       const quietEmpty = panel.querySelectorAll('.connect-lan-empty').length;
-      const nodeList = panel.querySelectorAll('.connect-node-list .connect-node-cap').length;
       const heroTitle = panel.querySelector('.connect-hero-title')?.textContent?.trim() || "";
       const devRows = Array.from(panel.querySelectorAll('.mobile-contact-row'));
       const firstTitle = devRows[0]?.querySelector('.mobile-contact-title')?.textContent?.trim() || "";
       const firstMeta = devRows[0]?.querySelector('.mobile-contact-meta')?.textContent?.trim() || "";
       const secondTitle = devRows[1]?.querySelector('.mobile-contact-title')?.textContent?.trim() || "";
       return {
-        hatched, dashedEmpty, quietEmpty, nodeList, heroTitle, firstTitle, firstMeta, secondTitle,
+        hatched, dashedEmpty, quietEmpty, heroTitle, firstTitle, firstMeta, secondTitle,
         overflow: document.documentElement.scrollWidth - window.innerWidth
       };
     }""")
     assert connect_check["hatched"] == 0, f"Connect tab should not render hatched header: {connect_check}"
     assert connect_check["dashedEmpty"] == 0 and connect_check["quietEmpty"] == 1, f"Expected quiet LAN empty row: {connect_check}"
-    assert connect_check["nodeList"] == 4, f"Expected 4 flat node capability rows: {connect_check}"
     assert connect_check["heroTitle"] == "tongli", f"Expected stripped device name 'tongli', got: {connect_check}"
     assert connect_check["firstTitle"] == "tongli" and connect_check["firstMeta"] == "mcp-4060-29bh.localmcp.net", f"Expected deduped clean device row: {connect_check}"
     assert connect_check["secondTitle"] == "tonglideMacBook-Air", f"Expected stripped Mac hostname, got: {connect_check}"
     assert connect_check["overflow"] <= 1, f"Horizontal overflow on Connect tab: {connect_check}"
     if shot_dir:
         page.screenshot(path=os.path.join(shot_dir, "mobile-connect-tab.png"))
+
+    page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]', timeout=6000)
+    level1_rows = page.evaluate("""() => {
+      const panel = document.querySelector('[data-tab-panel="me"]');
+      const rows = Array.from(panel.querySelectorAll('.tg-settings-row'));
+      return {
+        count: rows.length,
+        hasHatched: panel.querySelectorAll('.hg-hatch').length,
+        overflow: document.documentElement.scrollWidth - window.innerWidth
+      };
+    }""")
+    assert level1_rows["hasHatched"] == 0 and level1_rows["count"] <= 6, f"Expected clean WeChat-style Settings level 1: {level1_rows}"
+    assert level1_rows["overflow"] <= 1, f"Horizontal overflow on Settings tab: {level1_rows}"
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]')
+    page.wait_for_selector('[data-tab-panel="me"] .connect-node-list .connect-node-cap', timeout=6000)
+    about_nodes = page.evaluate("""() => document.querySelectorAll('[data-tab-panel="me"] .connect-node-list .connect-node-cap').length""")
+    assert about_nodes == 4, f"Expected 4 flat node capability rows in Settings -> About, got: {about_nodes}"
+    page.click('[data-tab-panel="me"] [data-action="me-subview-back"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]', timeout=6000)
 
     # 4. Open session and verify [SKILL REFERENCES] is encapsulated at bottom of user bubble while user text comes first
     page.click('#mobile-bottom-nav [data-mobile-tab="messages"]')

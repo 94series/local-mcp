@@ -37,6 +37,16 @@ export function renderRoomScopeBarMarkup({ scope = "all", roomCount = 0, copy = 
 const ROOM_STATUS_RUNNING_SVG = `<svg class="session-status-svg is-spinning" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.26"></circle><path d="M12 3a9 9 0 0 1 7.79 13.5"></path></svg>`;
 const ROOM_STATUS_ERROR_SVG = `<svg class="session-status-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.44"></circle><line x1="12" y1="8" x2="12" y2="12.5"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`;
 
+function stripMarkdownPreview(raw = "") {
+  return String(raw || "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/(^|\s)#+\s+/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTime = (x) => x || "", copy = {}, icons = {} } = {}) {
   const selected = room.id === activeRoomId;
   const st = room.runningCount > 0 || room.status === "running" || room.status === "arbitrating"
@@ -48,12 +58,13 @@ export function renderRoomItemMarkup(room, { activeRoomId = "", formatRelativeTi
   const memberText = (copy.memberCountLabel || "{n} members").replace("{n}", String(memberCount));
   const masterLabel = room.masterAlias ? `@${room.masterAlias}` : "";
   const lastKind = room.lastMessage?.kind || "";
+  const rawSummary = stripMarkdownPreview(room.lastMessage?.summary || "");
   const preview =
     lastKind === "dispatch" && room.lastMessage?.mentions?.length
       ? `${copy.dispatchedPrefix || "▽ Dispatched to"} ${room.lastMessage.mentions[0]}`
       : room.lastMessage?.kind === "kill"
       ? copy.systemTasksStopped || "All active tasks stopped"
-      : room.lastMessage?.summary || (masterLabel ? `${copy.roleMaster || "Lead"}: ${masterLabel}` : "");
+      : rawSummary || (masterLabel ? `${copy.roleMaster || "Lead"}: ${masterLabel}` : "");
   const metaLeftLabel = (st === "running" || st === "error") && masterLabel ? masterLabel : "";
 
   return `

@@ -1979,6 +1979,8 @@ with sync_playwright() as p:
     }""")
     assert abs(pol_geom["sW"] - pol_geom["iW"]) <= 1.0 and abs(pol_geom["sH"] - 36) <= 0.5 and abs(pol_geom["iH"] - 36) <= 0.5, f"Policy segmented controls misaligned: {pol_geom}"
     page.locator('[data-action="me-subview-back"]').click()
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="general"]', timeout=8000)
+    page.locator('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="general"]').click()
     page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="network"]', timeout=8000)
     page.locator('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="network"]').click()
     page.wait_for_selector('.me-route-pref-seg', timeout=8000)

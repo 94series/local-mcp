@@ -437,7 +437,7 @@ with sync_playwright() as p:
             alertVisible,
         };
     }""")
-    assert desk_net["badgeVisible"] and desk_net["badgeText"].startswith("["), f"1440x900 desktop bracket net badge expected: {desk_net}"
+    assert desk_net["badgeVisible"] and len(desk_net["badgeText"]) > 0 and not desk_net["badgeText"].startswith("["), f"1440x900 desktop plain net badge expected (no brackets): {desk_net}"
     assert desk_net["alertVisible"] == 0, f"1440x900 should have 0 alert pills when online: {desk_net}"
     page.evaluate("() => { window.__tlBeforeRttToggle = document.getElementById('timeline-region'); }")
     page.click('.desktop-only-rtt [data-action="toggle-rtt-popover"]')
@@ -480,12 +480,18 @@ with sync_playwright() as p:
     page.click('#desktop-left-rail [data-mobile-tab="me"]')
     page.wait_for_selector('.tg-settings-panel', timeout=5000)
     inspect_common(page, "tg-settings-me-1440x900")
-    for act in ("open-quota", "open-perms"):
-        page.click(f'.tg-settings-panel [data-action="{act}"]')
-        page.wait_for_selector(".modal-card", timeout=5000)
-        inspect_common(page, f"modal-{act}-1440x900")
-        page.click('.modal-head [data-action="close-modals"]')
-        page.wait_for_timeout(80)
+    page.click('.tg-settings-panel [data-action="open-perms"]')
+    page.wait_for_selector(".modal-card", timeout=5000)
+    inspect_common(page, "modal-open-perms-1440x900")
+    page.click('.modal-head [data-action="close-modals"]')
+    page.wait_for_timeout(80)
+    page.click('.tg-settings-panel [data-action="me-open-subview"][data-me-subview="policy"]')
+    page.wait_for_selector('.tg-settings-panel [data-action="open-quota"]', timeout=5000)
+    page.click('.tg-settings-panel [data-action="open-quota"]')
+    page.wait_for_selector(".modal-card", timeout=5000)
+    inspect_common(page, "modal-open-quota-1440x900")
+    page.click('.modal-head [data-action="close-modals"]')
+    page.wait_for_timeout(80)
     page.click('#desktop-left-rail [data-mobile-tab="messages"]')
     page.wait_for_timeout(80)
 
@@ -521,6 +527,8 @@ with sync_playwright() as p:
     page.wait_for_selector('[data-tab-panel="me"]', timeout=3000)
     assert not page.locator('.mobile-quick-add-wrap').is_visible(), "375x812 Me tab must hide quick-add + button in topbar"
     inspect_common(page, "me-tab-375x812")
+    page.click('[data-action="me-open-subview"][data-me-subview="general"]')
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
     page.click('[data-action="me-open-subview"][data-me-subview="network"]')
     page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
     inspect_common(page, "me-network-card-375x812")
@@ -537,13 +545,21 @@ with sync_playwright() as p:
     assert not net_audit["hasGoldProbe"], f"375x812 probe button must not use bright gold primary class: {net_audit}"
     assert not net_audit["routeClipped"] and not net_audit["cardClipped"], f"375x812 network card clipped: {net_audit}"
     page.click('[data-action="me-subview-back"]')
+    page.wait_for_selector('[data-tab-panel="me"][data-me-subview="general"]', timeout=3000)
+    page.click('[data-action="me-subview-back"]')
+    page.wait_for_selector('[data-tab-panel="me"] [data-action="open-perms"]', timeout=3000)
+    page.click('[data-tab-panel="me"] [data-action="open-perms"]')
+    page.wait_for_selector(".modal-card", timeout=5000)
+    inspect_common(page, "modal-open-perms-375x812")
+    page.click('.modal-head [data-action="close-modals"]')
+    page.wait_for_timeout(80)
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]')
     page.wait_for_selector('[data-tab-panel="me"] [data-action="open-quota"]', timeout=3000)
-    for act in ("open-quota", "open-perms"):
-        page.click(f'[data-tab-panel="me"] [data-action="{act}"]')
-        page.wait_for_selector(".modal-card", timeout=5000)
-        inspect_common(page, f"modal-{act}-375x812")
-        page.click('.modal-head [data-action="close-modals"]')
-        page.wait_for_timeout(80)
+    page.click('[data-tab-panel="me"] [data-action="open-quota"]')
+    page.wait_for_selector(".modal-card", timeout=5000)
+    inspect_common(page, "modal-open-quota-375x812")
+    page.click('.modal-head [data-action="close-modals"]')
+    page.wait_for_timeout(80)
     page.click('#mobile-bottom-nav [data-mobile-tab="messages"]')
     page.wait_for_timeout(60)
 
@@ -1044,7 +1060,9 @@ with sync_playwright() as p:
             assert_box_same(tseg_th_0, tseg_th, f"web-perms-theme-seg-on-{th}")
     page.click('.modal-head [data-action="close-modals"]')
 
-    # 2g. Quota modal locked height & Refresh button width (launched from Me settings panel)
+    # 2g. Quota modal locked height & Refresh button width (launched from Settings -> Session & Collab)
+    page.wait_for_selector('.tg-settings-row[data-action="me-open-subview"][data-me-subview="policy"]', timeout=5000)
+    page.click('.tg-settings-row[data-action="me-open-subview"][data-me-subview="policy"]')
     page.wait_for_selector('.tg-settings-row[data-action="open-quota"]', timeout=5000)
     page.click('.tg-settings-row[data-action="open-quota"]')
     page.wait_for_selector('.quota-modal-card .quota-refresh-btn', timeout=5000)
@@ -1092,8 +1110,10 @@ with sync_playwright() as p:
         for idx in range(len(mob_0["tabs"])):
             assert_box_same(mob_0["tabs"][idx], mob_cur["tabs"][idx], f"mobile-bottom-tab-{idx}-on-{mtab}")
 
-    # Mobile Me -> Network Probe button fixed width + Me -> Perms bottom sheet zero shift
+    # Mobile Me -> General -> Network Probe button fixed width + Me -> Perms bottom sheet zero shift
     page.click('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]')
+    page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="general"]', timeout=3000)
+    page.click('[data-action="me-open-subview"][data-me-subview="general"]')
     page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
     page.click('[data-action="me-open-subview"][data-me-subview="network"]')
     page.wait_for_selector('[data-net-card="me-network"] [data-action="probe-link-rtt"]', timeout=3000)
@@ -1104,6 +1124,8 @@ with sync_playwright() as p:
     assert_box_same(mprobe_0, mprobe_1, "mobile-me-network-probe-btn", ("width", "height"))
 
     # Mobile Perms Modal bottom sheet lang switch zero height/width jump
+    page.click('[data-action="me-subview-back"]')
+    page.wait_for_selector('[data-tab-panel="me"][data-me-subview="general"]', timeout=3000)
     page.click('[data-action="me-subview-back"]')
     page.wait_for_selector('[data-tab-panel="me"] [data-action="open-perms"]', timeout=3000)
     page.click('[data-tab-panel="me"] [data-action="open-perms"]')
