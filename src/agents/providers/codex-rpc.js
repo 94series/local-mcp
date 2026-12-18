@@ -801,6 +801,7 @@ export function createCodexAppServerPool({
     model = "",
     effort = "",
     approvalPolicy = "",
+    sandbox = "",
     deliveryMode = "auto",
     taskId = "",
     store = null,
@@ -849,6 +850,7 @@ export function createCodexAppServerPool({
         cwd: cleanCwd,
         ...(effectiveModel ? { model: effectiveModel } : {}),
         approvalPolicy: cleanApprovalPolicy,
+        ...(sandbox ? { sandbox } : {}),
       };
       let started;
       if (entry.supportsThreadSource !== false) {

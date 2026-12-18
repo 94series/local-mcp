@@ -10,7 +10,12 @@ import {
   inspectCodexAuth,
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
-import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import {
+  normalizeEffortToken,
+  resolveEngineDispatchDefaults,
+  resolveEngineDefaultModelOverride,
+  resolveEngineDefaultEffortOverride,
+} from "../model-catalog.js";
 import { resolveCodexApprovalPolicy } from "../permission-modes.js";
 import { resolveCliInvocation } from "../process-utils.js";
 import { ensureCodexProjectRegistered } from "../projects.js";
@@ -30,6 +35,7 @@ import {
   formatCuaDispatchResult,
   spawnAsyncCli,
 } from "./cli-runner.js";
+import { createDesktopDispatch, DESKTOP_WAKE } from "./codex-desktop.js";
 import { createCodexAppServerPool, lookupCodexThreadMetadata } from "./codex-rpc.js";
 
 export function parseCodexLine(line, state) {
@@ -47,6 +53,7 @@ export function parseCodexLine(line, state) {
 }
 
 export function createCodexAdapter({
+  config,
   findBin: findBinOverride,
   execCli: execCliOverride,
   spawnCli: spawnCliOverride,
@@ -143,6 +150,7 @@ export function createCodexAdapter({
     return supported;
   };
 
+  const desktop = createDesktopDispatch({ config, env: effectiveEnv, homeDir: effectiveHome, findBin });
   const baseInspector = createCliProcessInspector("Codex process");
   const baseCanceller = createCliProcessCanceller({ remoteStopFromPid: true });
 
@@ -282,10 +290,19 @@ export function createCodexAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, effort = "", mode = "", title = "", profile = "", foreground = false, taskId, store }) {
+    async dispatch({
+      prompt, cwd, model, effort = "", mode = "", title = "", profile = "", foreground = false,
+      headless = false, sandbox = "", approvalPolicy = "", taskId, store,
+    }) {
+      const wantsDesktop = profile === "desktop";
+      const readOnly = wantsDesktop && (config?.isReadOnlyMode?.() ?? !(
+        config?.state?.allowWrites || config?.state?.allowShell || config?.state?.allowUnsafeShell
+      ));
+      const restrictedSandbox = readOnly ? "read-only" : sandbox;
+      const approval = approvalPolicy || mode;
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
-      if (foreground || !bin || !cliAuthed) {
+      if (!wantsDesktop && (foreground || !bin || !cliAuthed)) {
         await winState.refresh();
         if (winState.get().detected) {
           const cuaRes = await pushViaCua({ engine: "codex", message: prompt, title, cwd, newSession: true, cuaClient });
@@ -308,21 +325,38 @@ export function createCodexAdapter({
         appServerOption === true ||
         typeof spawnAppServer === "function" ||
         (await detectAppServerSupport(bin));
+      let fallbackReason = "";
+      if (wantsDesktop) {
+        if (!wantRpc) throw new Error("Codex desktop dispatch requires app-server support");
+        if (readOnly) fallbackReason = "read_only";
+        else if (headless) fallbackReason = "headless";
+        else if (!cliAuthed) fallbackReason = "cli_not_authenticated";
+        else if (approval || sandbox || model || effort || resolveEngineDefaultModelOverride("codex", effectiveEnv) ||
+          resolveEngineDefaultEffortOverride("codex", effectiveEnv)) fallbackReason = "explicit_overrides";
+        else {
+          const result = await desktop.dispatch({ cwd: resolvedCwd || cwd, title, prompt, taskId, store });
+          if (!result.fallbackReason) return result;
+          fallbackReason = result.fallbackReason;
+        }
+      }
       if (wantRpc) {
         try {
-          return await codexRpc.runTurn({
+          const launched = await codexRpc.runTurn({
             bin,
             prompt,
             cwd: resolvedCwd || cwd,
             title,
             model: effectiveModel,
             effort: effectiveEffort,
-            ...(mode ? { approvalPolicy: mode } : {}),
+            ...(approval ? { approvalPolicy: approval } : {}),
+            ...(restrictedSandbox ? { sandbox: restrictedSandbox } : {}),
             taskId,
             store,
           });
+          return fallbackReason ? { ...launched, fallbackReason } : launched;
         } catch (err) {
           if (
+            wantsDesktop ||
             profile === "rpc" ||
             appServerOption === true ||
             typeof spawnAppServer === "function" ||
@@ -352,6 +386,7 @@ export function createCodexAdapter({
       };
     },
     async getSessionStatus(sessionId) {
+      if (desktop.sessions().has(sessionId)) return { status: "running", busy: true, waiting: false };
       return codexRpc.getSessionStatus(sessionId);
     },
     async steer({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", taskId, store } = {}) {
@@ -486,9 +521,14 @@ export function createCodexAdapter({
       };
     },
     getLiveStatuses() {
-      return codexRpc.listActiveSessions();
+      const sessions = codexRpc.listActiveSessions();
+      for (const [sessionId, { taskId }] of desktop.sessions()) {
+        sessions.set(sessionId, { sessionId, taskId, running: true, status: "running", waiting: false });
+      }
+      return sessions;
     },
     async inspect(task) {
+      if (task?.transport === DESKTOP_WAKE) return desktop.inspect(task);
       if (codexRpc.hasActiveTask(task?.taskId)) {
         const live = task?.sessionId ? codexRpc.getSessionStatus(task.sessionId) : null;
         if (live?.waiting) {
@@ -506,6 +546,7 @@ export function createCodexAdapter({
       return await baseInspector(task);
     },
     async cancel(task, reason) {
+      if (task?.transport === DESKTOP_WAKE) return desktop.cancel(task);
       if (
         task?.transport === "codex_app_server" ||
         codexRpc.hasActiveTask(task?.taskId) ||
@@ -519,6 +560,7 @@ export function createCodexAdapter({
       return await baseCanceller(task, reason);
     },
     async close() {
+      desktop.sessions().clear();
       await codexRpc.close();
     },
   };
