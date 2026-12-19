@@ -161,7 +161,9 @@ function createHarness({ nowFn = () => Date.now(), secret = "file-share-test-sec
     async stop() {
       router.close();
       await new Promise((resolve) => server.close(resolve));
-      rmSync(tmpRoot, { recursive: true, force: true });
+      try {
+        rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
+      } catch {}
     },
   };
 }
