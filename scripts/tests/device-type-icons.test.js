@@ -543,9 +543,15 @@ with sync_playwright() as p:
                 page.wait_for_function("() => window.__copiedDeviceValues.length === 2")
                 values = page.evaluate("window.__copiedDeviceValues")
                 assert values[0] == secret and '/mcp?secret-key=' in values[1], "incorrect copied device information"
+                mock_hits = []
+                def mock_wrong_device(route):
+                    mock_hits.append(route.request.url)
+                    route.fulfill(status=200, content_type="application/json", body='{"ok":true,"deviceId":"win_office_1","secretKey":"wrong-key"}')
+                page.route(f"{origin}/api/peers/mac_book_1/ui/connection-info", mock_wrong_device)
                 page.locator("[data-action='connect-show-device-details'][data-device-id='mac_book_1']").click()
                 page.locator("[data-action='connect-copy-device-key'][data-device-id='mac_book_1']").click()
-                page.wait_for_timeout(150)
+                page.wait_for_function("() => document.body.textContent.includes('设备连接信息不可用')")
+                assert len(mock_hits) == 1, "wrong-device response was not exercised"
                 assert page.evaluate("window.__copiedDeviceValues.length") == 2, "copied the current host key for a different device"
 
             assert errors == [], f"[{vp_name}/{theme}] runtime errors: {errors}"
