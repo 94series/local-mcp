@@ -728,6 +728,7 @@ export function createPeersRouter({
             ...(body.alias !== undefined ? { alias: body.alias } : {}),
             ...(body.name !== undefined ? { name: body.name } : {}),
             ...(body.permission !== undefined ? { permission: body.permission } : {}),
+            ...(body.ownerAccess !== undefined ? { ownerAccess: body.ownerAccess } : {}),
             ...(body.contactType !== undefined ? { contactType: body.contactType } : {}),
             ...(body.contactProfile !== undefined ? { contactProfile: body.contactProfile } : {}),
             ...(body.allowedEngines !== undefined ? { allowedEngines: body.allowedEngines } : {}),
@@ -744,6 +745,7 @@ export function createPeersRouter({
             tool: "peer_update",
             peerDeviceId: deviceId,
             permission: updated.permission,
+            ownerAccess: updated.ownerAccess,
             ok: true,
             authKind: "owner",
           });

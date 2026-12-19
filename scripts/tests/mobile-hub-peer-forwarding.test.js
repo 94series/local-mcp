@@ -385,8 +385,18 @@ async function startNodeInstance(t, { name, deviceId, secret, sessionId, initial
   });
   peerGateway.attach({ uiRouter });
 
+  let legacyConnectionInfo = false;
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (url.pathname === "/test/legacy-on" || url.pathname === "/test/legacy-off") {
+      legacyConnectionInfo = url.pathname.endsWith("legacy-on");
+      res.writeHead(204).end();
+      return;
+    }
+    if (legacyConnectionInfo && (url.pathname === "/api/peers/inbound/ui/connection-info" || url.pathname === "/api/ui/connection-info")) {
+      res.writeHead(404, { "content-type": "application/json" }).end('{"error":"Not Found"}');
+      return;
+    }
     if (peerGateway.handleInboundHttpRequest && (await peerGateway.handleInboundHttpRequest(req, res, url))) {
       return;
     }
@@ -441,6 +451,7 @@ async function startNodeInstance(t, { name, deviceId, secret, sessionId, initial
     origin,
     workspace,
     peerStore,
+    setLegacyConnectionInfo: (value) => { legacyConnectionInfo = Boolean(value); },
     pushedMessages,
     stop,
   };
@@ -510,6 +521,58 @@ test("Mobile Hub-and-Spoke transitive forwarding: single hub Bearer token lists,
     "x-localmcp-client": "mobile-app",
     authorization: `Bearer ${hubBearer}`,
   };
+
+  // A full peer invitation alone does not establish common ownership.
+  const infoUrl = `${nodeA.origin}/api/peers/${nodeB.deviceId}/ui/connection-info`;
+  const beforeTrust = await fetch(infoUrl, { headers: mobileHeaders });
+  assert.equal(beforeTrust.status, 403);
+  assert.equal((await beforeTrust.json()).code, "OWNER_DEVICE_NOT_CONFIRMED");
+  const confirm = await fetch(`${nodeB.origin}/api/peers/${nodeA.deviceId}`, {
+    method: "PATCH",
+    headers: { "x-secret-key": nodeB.secret, "content-type": "application/json" },
+    body: JSON.stringify({ ownerAccess: true }),
+  });
+  assert.equal(confirm.status, 200);
+  assert.equal((await confirm.json()).peer.ownerAccess, true);
+  const forwardedInfo = await fetch(infoUrl, { headers: mobileHeaders });
+  assert.equal(forwardedInfo.status, 200);
+  assert.match(forwardedInfo.headers.get("cache-control") || "", /no-store/);
+  const targetInfo = await forwardedInfo.json();
+  assert.equal(targetInfo.deviceId, nodeB.deviceId);
+  assert.equal(targetInfo.secretKey, nodeB.secret);
+  assert.equal(new URL(targetInfo.url).origin, nodeB.origin);
+
+  nodeB.setLegacyConnectionInfo(true);
+  const oldTarget = await fetch(infoUrl, { headers: mobileHeaders });
+  assert.equal(oldTarget.status, 404);
+  assert.equal(oldTarget.headers.get("x-localmcp-peer-device"), nodeB.deviceId);
+  nodeB.setLegacyConnectionInfo(false);
+
+  const peerToken = nodeB.peerStore.getPeerCredentials(nodeA.deviceId).outboundToken;
+  const peerLogin = await fetch(`${nodeA.origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-localmcp-client": "mobile-app" },
+    body: JSON.stringify({ peerToken, peerDeviceId: nodeB.deviceId }),
+  });
+  assert.equal(peerLogin.status, 200);
+  const peerSession = (await peerLogin.json()).token;
+  const peerProxy = await fetch(infoUrl, { headers: { authorization: `Bearer ${peerSession}` } });
+  assert.equal(peerProxy.status, 403);
+
+  const downgrade = await fetch(`${nodeB.origin}/api/peers/${nodeA.deviceId}`, {
+    method: "PATCH",
+    headers: { "x-secret-key": nodeB.secret, "content-type": "application/json" },
+    body: JSON.stringify({ permission: "readonly" }),
+  });
+  assert.equal(downgrade.status, 200);
+  assert.equal((await downgrade.json()).peer.ownerAccess, false);
+  const restore = await fetch(`${nodeB.origin}/api/peers/${nodeA.deviceId}`, {
+    method: "PATCH",
+    headers: { "x-secret-key": nodeB.secret, "content-type": "application/json" },
+    body: JSON.stringify({ permission: "full" }),
+  });
+  assert.equal((await restore.json()).peer.ownerAccess, false);
+  assert.equal((await fetch(infoUrl, { headers: mobileHeaders })).status, 403);
 
   // 3. CORS preflight & GET /api/ui/peers discovers both Hub A and Remote B
   const peersPreflight = await fetch(`${nodeA.origin}/api/ui/peers`, {
@@ -749,6 +812,8 @@ hub_id = sys.argv[3]
 hub_token = sys.argv[4]
 remote_id = sys.argv[5]
 remote_sid = sys.argv[6]
+remote_secret = sys.argv[7]
+remote_origin = sys.argv[8]
 
 MIME_MAP = {
     ".html": "text/html; charset=utf-8",
@@ -774,6 +839,18 @@ with sync_playwright() as p:
         print("NO_BROWSER")
         sys.exit(0)
 
+    owner_ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    owner_page = owner_ctx.new_page()
+    owner_page.on('dialog', lambda dialog: dialog.accept())
+    owner_page.goto(f"{remote_origin}/remote/chat?secret-key={remote_secret}", wait_until="domcontentloaded")
+    owner_page.wait_for_selector('#mobile-bottom-nav [data-mobile-tab="connect"]', timeout=15000)
+    owner_page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    owner_page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]', timeout=10000)
+    owner_page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]')
+    owner_page.click(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"]')
+    owner_page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"][data-enabled="1"]', timeout=10000)
+    owner_ctx.close()
+
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     try:
         ctx.grant_permissions(["local-network-access"])
@@ -793,7 +870,7 @@ with sync_playwright() as p:
         (() => {{
             localStorage.setItem('lmcp_ui_lang', 'zh');
             const hubRec = {json.dumps(hub_record)};
-            window.__bridgeEvents = {{ connectCalls: [], authExpiredCalls: [], selectCalls: [] }};
+            window.__bridgeEvents = {{ connectCalls: [], authExpiredCalls: [], selectCalls: [], copied: [] }};
             window.mcpMobile = {{
                 getPlatform: () => 'android',
                 getAppVersion: () => '0.2.10',
@@ -806,6 +883,7 @@ with sync_playwright() as p:
                 openConnectScreen: (reason) => {{ window.__bridgeEvents.connectCalls.push(String(reason || '')); }},
                 onAuthExpired: (reason) => {{ window.__bridgeEvents.authExpiredCalls.push(String(reason || '')); }},
                 onTokenRenewed: () => true,
+                writeClipboardText: (value) => {{ window.__bridgeEvents.copied.push(value); return true; }},
                 consumePendingRouteJson: () => '',
                 syncTheme: () => {{}},
                 hapticTick: () => {{}},
@@ -860,13 +938,27 @@ with sync_playwright() as p:
     # 3. Switching from Contacts jumps directly into Remote B's Messages tab & shows Remote B's session
     page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="select-peer-device"][data-device-id="{remote_id}"]', timeout=5000)
+    page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]', timeout=5000)
+    page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
+    page.request.post(remote_origin + '/test/legacy-on')
+    page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
+    page.wait_for_function("() => document.body.textContent.includes('请先更新目标设备')")
+    assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'legacy target copied incorrect information'
+    page.request.post(remote_origin + '/test/legacy-off')
+    page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
+    page.wait_for_function("() => window.__bridgeEvents.copied.length === 1")
+    page.click(f'[data-action="connect-copy-device-url"][data-device-id="{remote_id}"]')
+    page.wait_for_function("() => window.__bridgeEvents.copied.length === 2")
+    values = page.evaluate("window.__bridgeEvents.copied")
+    assert values[0] == remote_secret and values[1].startswith(remote_origin + '/mcp?'), 'wrong peer connection details'
     assert not page.locator('#device-switcher-trigger').is_visible(), 'Connect must not show the duplicate device bar'
     assert page.locator(f'[data-tab-panel="connect"] [data-action="connect-remove-saved-device"][data-device-id="{hub_id}"]').count() == 0, 'Current native hub must not be removable'
-    page.click(f'[data-tab-panel="connect"] .mobile-contact-main-btn[data-action="connect-switch-saved-device"][data-device-id="{hub_id}"]')
+    page.click(f'[data-tab-panel="connect"] .mobile-contact-main-btn[data-action="connect-show-device-details"][data-device-id="{hub_id}"]')
+    page.click(f'[data-tab-panel="connect"] .tg-settings-list [data-action="connect-switch-saved-device"][data-device-id="{hub_id}"]')
     page.wait_for_function("() => document.querySelector('#device-switcher-trigger')?.textContent.includes('Desktop-Hub-A')", timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    page.click(f'[data-tab-panel="connect"] [data-action="select-peer-device"][data-device-id="{remote_id}"]')
+    page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
+    page.click(f'[data-tab-panel="connect"] .tg-settings-list [data-action="select-peer-device"][data-device-id="{remote_id}"]')
     page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
     page.click(f'.session-item[data-session-key="{remote_sid}"]')
     page.wait_for_selector('#timeline-region .turn-assistant', timeout=10000)
@@ -883,7 +975,8 @@ with sync_playwright() as p:
     bridge_events = page.evaluate("() => window.__bridgeEvents")
     assert len(bridge_events["connectCalls"]) == 0, f"Unexpected openConnectScreen calls: {bridge_events}"
     assert len(bridge_events["authExpiredCalls"]) == 0, f"Unexpected onAuthExpired calls: {bridge_events}"
-    assert not errors, f"Console/page errors during active forwarding: {errors}"
+    unexpected = [e for e in errors if not ('404' in e and 'Failed to load resource' in e)]
+    assert not unexpected, f"Console/page errors during active forwarding: {unexpected}"
     print("ANDROID_HUB_FORWARDING_STAGE1_OK")
     browser.close()
 `;
@@ -897,6 +990,8 @@ with sync_playwright() as p:
     hubToken,
     nodeB.deviceId,
     `codex:${sidB}`,
+    nodeB.secret,
+    nodeB.origin,
   ]);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
     t.skip("No Chromium/Edge/Chrome browser binary available for Playwright");

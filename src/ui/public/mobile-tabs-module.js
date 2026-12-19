@@ -483,15 +483,16 @@ export function renderMobileConnectTabMarkup({
       hostOriginText.toLowerCase() !== String(heroSubtitle || "").trim().toLowerCase()
   );
   const showSwitchList = displayDevices.length > 0;
-  const deviceDetails = (id, showSwitch = false) => String(detailDeviceId || "") === String(id || "") ? `
+  const deviceDetails = (id, switchAction = "", peer = null) => String(detailDeviceId || "") === String(id || "") ? `
     <div class="tg-settings-list">
-      ${showSwitch ? `<button type="button" class="tg-settings-row" data-action="select-peer-device" data-device-id="${esc(id)}"><span class="tg-settings-row-label">${esc(c.connectSwitchBtn || "Switch")}</span></button>` : ""}
+      ${switchAction ? `<button type="button" class="tg-settings-row" data-action="${esc(switchAction)}" data-device-id="${esc(id)}"><span class="tg-settings-row-label">${esc(c.connectSwitchBtn || "Switch")}</span></button>` : ""}
       <button type="button" class="tg-settings-row" data-action="connect-copy-device-url" data-device-id="${esc(id)}">
         <span class="tg-settings-row-label">${esc(c.connectCopyUrlBtn || "Copy URL")}</span>
       </button>
       <button type="button" class="tg-settings-row" data-action="connect-copy-device-key" data-device-id="${esc(id)}">
         <span class="tg-settings-row-label">${esc(c.connectCopyKeyBtn || "Copy access key")}</span>
       </button>
+      ${peer && !peer.isSelf && peer.contactType !== "contact" && peer.permission !== "readonly" && (!peer.savedMobile || peer.peerMerged) ? `<button type="button" class="tg-settings-row" data-action="peer-toggle-owner-access" data-device-id="${esc(peer.deviceId || id)}" data-enabled="${peer.ownerAccess ? "1" : "0"}"><span class="tg-settings-row-label">${esc(peer.ownerAccess ? c.connectOwnerRevoke || "Revoke key access" : c.connectOwnerAllow || "Allow key access")}</span></button>` : ""}
     </div>` : "";
   const isAddExpanded = Boolean(addOpen || manualOpen || connectError || (Array.isArray(lanPeers) && lanPeers.length > 0));
 
@@ -584,7 +585,7 @@ export function renderMobileConnectTabMarkup({
                                    ${savedActionId !== nativeDeviceId && dev.deviceId !== nativeDeviceId ? `<button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(savedActionId)}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>` : ""}`
                             }
                           </span>
-                        </div>${deviceDetails(savedActionId)}
+                        </div>${deviceDetails(savedActionId, !isActive ? "connect-switch-saved-device" : "", dev)}
                       `;
                     }
                     return `
@@ -600,7 +601,7 @@ export function renderMobileConnectTabMarkup({
                           <span class="mobile-contact-meta">${esc(statusSub)}</span>
                         </span>
                         <span class="status-pill ${online ? "status-ready" : "status-waiting"}"><span class="status-dot"></span></span>
-                      </button>${deviceDetails(dev.deviceId || "", !isActive)}
+                      </button>${deviceDetails(dev.deviceId || "", !isActive ? "select-peer-device" : "", dev)}
                     `;
                   })
                   .join("")}

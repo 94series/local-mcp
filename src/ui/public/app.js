@@ -23315,7 +23315,10 @@ async function updateWebPeer(deviceId, patch) {
       loadWebPeersMgmtState({ renderAfter: false }),
     ]);
     if (state.showPeersModal) render({ skipHistorySync: true });
-    else patchDeviceSwitcherOnly();
+    else {
+      patchDeviceSwitcherOnly();
+      if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+    }
   } catch (err) {
     pushToast(err?.message || pCopy.pairError || "Failed", true);
   }
@@ -23799,6 +23802,7 @@ function renderPeersModalMarkup() {
                               <button type="button" class="btn btn-icon btn-compact peer-remove-icon-btn" data-action="peer-remove" data-device-id="${esc(devId)}" title="${esc(pCopy.removeBtn || "Remove")}" aria-label="${esc(pCopy.removeBtn || "Remove")}">${ICONS.trash}</button>
                             </div>
                           </div>
+                          ${peer.contactType !== "contact" && peer.permission !== "readonly" ? `<button type="button" class="btn btn-compact" data-action="peer-toggle-owner-access" data-device-id="${esc(devId)}" data-enabled="${peer.ownerAccess ? "1" : "0"}">${esc(peer.ownerAccess ? roomCopy().connectOwnerRevoke || "Revoke key access" : roomCopy().connectOwnerAllow || "Allow key access")}</button>` : ""}
                           ${metaParts.length > 0 ? `<div class="peer-device-meta">${esc(metaParts.join(" · "))}</div>` : ""}
                         </div>
                       `;
@@ -25869,20 +25873,26 @@ document.addEventListener("click", async (e) => {
           cache: "no-store",
           headers: { Authorization: `Bearer ${saved.token}`, "X-LocalMCP-Client": "mobile-app" },
         });
+        if (response.status === 404) throw new Error("upgrade");
         if (!response.ok) throw new Error("unavailable");
         data = await response.json();
       } else {
-        if (id !== String(state.hostDeviceId || state.deviceId || "")) throw new Error("unavailable");
-        const response = await apiFetch("/api/ui/connection-info", { bypassDeviceRewrite: true });
-        if (!response.ok) throw new Error("unavailable");
-        data = response.data;
+        const isHost = id === String(state.hostDeviceId || state.deviceId || "");
+        const target = isHost ? "/api/ui/connection-info" : `/api/peers/${encodeURIComponent(id)}/ui/connection-info`;
+        const response = await unifiedFetch(target, { method: "GET", cache: "no-store" });
+        if (response.status === 404 && (isHost || response.headers.get("x-localmcp-peer-device") === id)) throw new Error("upgrade");
+        data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data?.code === "OWNER_DEVICE_NOT_CONFIRMED" ? "not-confirmed" : "unavailable");
       }
       if (!data?.ok || !id || String(data.deviceId || "") !== id) throw new Error("unavailable");
       const value = action === "connect-copy-device-key" ? data.secretKey : data.url;
       if (!value || !(await copyPlainText(value))) throw new Error("unavailable");
       pushToast(copy.connectCopied || "Copied");
-    } catch {
-      pushToast(copy.connectInfoUnavailable || "Device connection information is unavailable", true);
+    } catch (error) {
+      const message = error?.message === "upgrade" ? copy.connectInfoUpgrade || "Update the target device to use this feature"
+        : error?.message === "not-confirmed" ? copy.connectInfoNotConfirmed || "Confirm your device on the target first"
+        : copy.connectInfoUnavailable || "Device connection information is unavailable";
+      pushToast(message, true);
     }
     return;
   }
@@ -26997,6 +27007,14 @@ document.addEventListener("click", async (e) => {
     const devId = actionEl.dataset.deviceId || "";
     const perm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
     if (devId) await updateWebPeer(devId, { permission: perm });
+    return;
+  }
+
+  if (action === "peer-toggle-owner-access") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    const enabled = actionEl.dataset.enabled === "1";
+    const text = roomCopy().connectOwnerConfirm || "Allow this device to copy this computer's access key?";
+    if (devId && (enabled || window.confirm(text))) await updateWebPeer(devId, { ownerAccess: !enabled });
     return;
   }
 

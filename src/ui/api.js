@@ -2300,6 +2300,12 @@ export function createUiRouter({
       }
       const allowProxyTicket = pathname === "/api/ui/stream" || /\/ui\/stream$/.test(pathname);
       const proxyAuth = isPeerUiPath ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket }) : null;
+      const isConnectionInfoProxy = /^\/api\/peers\/[^/]+\/ui\/connection-info\/?$/.test(pathname) ||
+        (pathname === "/api/ui/connection-info" && isPeerUiPath);
+      if (isConnectionInfoProxy && (internalP2pAuth || !proxyAuth?.authenticated || proxyAuth.session?.kind === "peer")) {
+        sendJson(res, 403, { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
       if (isPeerUiPath) {
         res._lmcpUiCorsManaged = true;
         const proxyRenewal = proxyAuth?.authenticated
@@ -5881,11 +5887,29 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/connection-info") {
-      if (!isOwner || internalP2pAuth) {
-        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+      const trustedPeer = peerContext?.localRecord;
+      const trustedForward = Boolean(peerContext && trustedPeer && peerContext.permission === "readwrite" &&
+        trustedPeer.contactType === "device" && trustedPeer.permission === "full" && trustedPeer.peerTokenHash &&
+        trustedPeer.ownerAccessBinding === trustedPeer.peerTokenHash);
+      if ((!isOwner && !trustedForward) || internalP2pAuth) {
+        sendJson(res, 403, { ok: false, code: peerContext ? "OWNER_DEVICE_NOT_CONFIRMED" : "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
         return true;
       }
-      const origin = auth.publicOrigin(req).replace(/\/+$/, "");
+      let origin = "";
+      if (trustedForward) {
+        const ownEndpoints = peerStore?.getSelfEndpoints?.()?.endpoints || {};
+        const publicUrl = String(config.state.publicMcpUrl || ownEndpoints.publicHttpUrl || "").trim();
+        try {
+          const parsedOrigin = new URL(publicUrl);
+          if ((parsedOrigin.protocol === "https:" || parsedOrigin.protocol === "http:") && !parsedOrigin.username && !parsedOrigin.password) origin = parsedOrigin.origin;
+        } catch {}
+        if (!origin) {
+          sendJson(res, 409, { ok: false, code: "DEVICE_URL_UNAVAILABLE", error: "Target device URL is unavailable." }, SECURITY_HEADERS);
+          return true;
+        }
+      } else {
+        origin = auth.publicOrigin(req).replace(/\/+$/, "");
+      }
       const secretKey = String(config.state.secretKey || "");
       const base = `${origin}/mcp`;
       const url = config.state.connectionMode === "local" || !secretKey
