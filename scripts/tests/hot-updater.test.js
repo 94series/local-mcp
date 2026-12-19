@@ -3657,10 +3657,15 @@ test("ensureAppDeltaPrestaged prefers bundled Electron process.execPath over hos
       "/mock/LocalMCP.exe"
     );
 
+    devMgr.nodeBinary = process.execPath;
+    assert.equal(
+      devMgr.resolveSmokeNodeBinary({ electronVersion: "45.6.0", execPath: "/mock/Electron.exe" }),
+      process.execPath
+    );
     devMgr.nodeBinary = fakeNodePath;
     assert.equal(
       devMgr.resolveSmokeNodeBinary({ electronVersion: "45.6.0", execPath: "/mock/Electron.exe" }),
-      fakeNodePath
+      "/mock/Electron.exe"
     );
     devMgr.nodeBinary = path.join(dir, "missing-node.exe");
     assert.equal(

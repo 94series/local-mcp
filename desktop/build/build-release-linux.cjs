@@ -214,8 +214,8 @@ async function main() {
 
   if (!opts.skipUi) {
     console.log("[linux-release] Building renderer UI and Web UI bundle...");
-    execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit" });
-    execSync("npm run ui:web", { cwd: ROOT_DIR, stdio: "inherit" });
+    execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+    execSync("npm run ui:web", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
   } else {
     if (!fs.existsSync(path.join(ROOT_DIR, "desktop", "renderer-dist", "index.html"))) {
       throw new Error("--skip-ui specified, but desktop/renderer-dist/index.html does not exist.");
@@ -348,6 +348,7 @@ async function main() {
     execFileSync(ebBin, ["--linux", `--${opts.arch}`, "--publish", "never", "--config", ebConfigPath], {
       cwd: ROOT_DIR,
       stdio: "inherit",
+      windowsHide: true,
     });
 
     const artifacts = fs
