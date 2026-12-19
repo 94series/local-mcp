@@ -712,7 +712,9 @@ test("Back-to-Tree reloads active session cwd instead of showing stale root entr
   const rootUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${sidRoot}`;
   const projUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${sidProj}`;
   await page.addInitScript(({ projCwd, openPath }) => {
-    const key = projCwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    let key = projCwd.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (key.startsWith("//?/")) key = key.slice(4);
+    if (/^[a-z]:/i.test(key)) key = key.toLowerCase();
     const context = { cwd: projCwd, filesSub: "", openFilePath: openPath, openFileRelPath: "src/public-index.css", fileViewMode: "source", updatedAt: Date.now() };
     localStorage.setItem("lmcp_ui_workspace_ctx", JSON.stringify([[`cwd:${key}`, context], [`proj:${key}`, context]]));
   }, { projCwd: projectRepo, openPath: targetFile });
