@@ -452,6 +452,7 @@ async function startNodeInstance(t, { name, deviceId, secret, sessionId, initial
     workspace,
     peerStore,
     setLegacyConnectionInfo: (value) => { legacyConnectionInfo = Boolean(value); },
+    setPublicMcpUrl: (value) => { config.state.publicMcpUrl = String(value || ""); },
     pushedMessages,
     stop,
   };
@@ -541,6 +542,12 @@ test("Mobile Hub-and-Spoke transitive forwarding: single hub Bearer token lists,
   assert.equal(targetInfo.deviceId, nodeB.deviceId);
   assert.equal(targetInfo.secretKey, nodeB.secret);
   assert.equal(new URL(targetInfo.url).origin, nodeB.origin);
+
+  nodeB.setPublicMcpUrl("");
+  const noPublicTarget = await (await fetch(infoUrl, { headers: mobileHeaders })).json();
+  assert.equal(noPublicTarget.secretKey, nodeB.secret);
+  if (noPublicTarget.url) assert.notEqual(new URL(noPublicTarget.url).origin, nodeA.origin);
+  nodeB.setPublicMcpUrl(`${nodeB.origin}/mcp`);
 
   nodeB.setLegacyConnectionInfo(true);
   const oldTarget = await fetch(infoUrl, { headers: mobileHeaders });

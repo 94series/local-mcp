@@ -5905,15 +5905,20 @@ export function createUiRouter({
           if ((parsedOrigin.protocol === "https:" || parsedOrigin.protocol === "http:") && !parsedOrigin.username && !parsedOrigin.password) origin = parsedOrigin.origin;
         } catch {}
         if (!origin) {
-          sendJson(res, 409, { ok: false, code: "DEVICE_URL_UNAVAILABLE", error: "Target device URL is unavailable." }, SECURITY_HEADERS);
-          return true;
+          const lanAddress = [...(ownEndpoints.lanAddresses || []), ...(ownEndpoints.ipv6Addresses || [])][0];
+          if (lanAddress) {
+            try {
+              const parsedOrigin = new URL(`http://${lanAddress}`);
+              if (!parsedOrigin.username && !parsedOrigin.password) origin = parsedOrigin.origin;
+            } catch {}
+          }
         }
       } else {
         origin = auth.publicOrigin(req).replace(/\/+$/, "");
       }
       const secretKey = String(config.state.secretKey || "");
-      const base = `${origin}/mcp`;
-      const url = config.state.connectionMode === "local" || !secretKey
+      const base = origin ? `${origin}/mcp` : "";
+      const url = !base || config.state.connectionMode === "local" || !secretKey
         ? base
         : `${base}?secret-key=${encodeURIComponent(secretKey)}`;
       sendJson(res, 200, { ok: true, deviceId: String(config.state.deviceId || ""), url, secretKey }, {
