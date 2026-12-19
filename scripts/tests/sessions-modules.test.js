@@ -3625,3 +3625,195 @@ test("Desktop embed shell preserves ?embed=desktop across URL sync and compact s
   assert.equal(fmt(new Date(now - 3 * 3600_000).toISOString()), "3h");
   assert.equal(fmt(new Date(now - 2 * 86400_000).toISOString()), "2d");
 });
+
+test("Issue #62: DSH respondToPermission refuses queue fallback, hides unsupported UI actions, and formats targetAgent cleanly", async (t) => {
+  const ctlHome = await makeTempDir(t, "dsh-perm-fix-");
+  const ctlRepo = path.join(ctlHome, "repo");
+  const sid = "session-12345678-aaaa-bbbb-cccc-111122223333";
+  await mkdir(path.join(ctlRepo, ".git"), { recursive: true });
+  await mkdir(path.join(ctlHome, ".dsh", "sessions", "ws1", sid), { recursive: true });
+  await writeFile(path.join(ctlHome, ".dsh", "sessions", "ws1", sid, "session.v4.jsonl.zstd"), "stub", "utf8");
+  await mkdir(path.join(ctlHome, ".dsh", "storages", "session_projcache", "sessions"), { recursive: true });
+  await writeFile(
+    path.join(ctlHome, ".dsh", "storages", "session_projcache", "sessions", `${sid}.json`),
+    JSON.stringify({ record: { identity: { cwd: ctlRepo }, rows: { title: { val: { title: "DSH Test" } } } } }),
+    "utf8"
+  );
+
+  const pushCalls = [];
+  const fakeDshProvider = {
+    probe: () => ({ engine: "dsh", installed: true, available: true, running: true, transport: "dsh_http", supportsPush: true }),
+    pushMessage: async (opts) => { pushCalls.push(opts); return { delivered: true, transport: "dsh_http", sessionId: sid }; },
+  };
+  const ctlCfg = createRuntimeConfig({ cwd: ctlRepo, env: { SECRET_KEY: "test-secret", ALLOW_AGENTS: "1" } });
+  const ctlHub = createAgentHub({ baseDir: path.join(ctlHome, "hub"), defaultCwd: ctlRepo, homeDir: ctlHome, providers: new Map([["dsh", fakeDshProvider]]) });
+  const { openUiDb } = await import("../../src/ui/ui-db.js");
+  const ctlDb = openUiDb(path.join(ctlHome, "ui.sqlite"));
+  const ctl = sessionsEntry.createSessionController({ config: ctlCfg, agentHub: ctlHub, homeDir: ctlHome, uiDb: ctlDb, enableTurnIndexer: false });
+  t.after(async () => { ctl.close?.(); ctlDb?.close(); await ctlHub.close?.(); });
+
+  const waitingTask = ctlHub.store.createTask({ engine: "dsh", sessionId: sid, targetAgent: "dsh:12345678", status: "input_required", transport: "dsh_http", prompt: "Run status", cwd: ctlRepo });
+  ctlHub.store.updateTask(waitingTask.taskId, { inputRequests: { dsh_approval: { requestId: "req-dsh-1", kind: "approval", toolName: "bash", command: "git status", summary: "bash: git status" } } });
+
+  const item = ctl.listSessions({ view: "legacy" }).sessions.find((s) => s.sessionId === sid);
+  assert.equal(item?.pendingPermission?.engine, "dsh");
+  assert.equal(item?.pendingPermission?.remoteReplySupported, false);
+  assert.deepEqual(item?.pendingPermission?.options, []);
+  assert.equal(item?.pendingPermission?.allowDenyInstruction, false);
+
+  await assert.rejects(() => ctl.respondToPermission({ id: `dsh:${sid}`, taskId: waitingTask.taskId, requestId: "req-dsh-1", allow: true }), /暂不支持/);
+  assert.equal(pushCalls.length, 0);
+  assert.equal(ctlHub.store.listTasks({}).filter((x) => x.prompt === "Yes, proceed." || x.prompt === "No, do not proceed.").length, 0);
+
+  await ctlHub.store.updateTask(waitingTask.taskId, { status: "completed", inputRequests: {} });
+  ctl.listSessions({ view: "legacy", force: true });
+  const follow = await ctl.sendToSession({ id: `dsh:${sid}`, prompt: "follow-up after approval" });
+  assert.equal(ctlHub.store.getTask(follow.taskId)?.targetAgent, "dsh:12345678");
+
+  const permCalls = [];
+  fakeDshProvider.respondToPermission = async (payload) => { permCalls.push(payload); return { ok: true, taskId: payload.taskId, approved: Boolean(payload.allow) }; };
+  const replyRes = await ctl.respondToPermission({ id: `dsh:${sid}`, taskId: waitingTask.taskId, requestId: "req-dsh-1", allow: true });
+  assert.equal(replyRes.ok, true);
+  assert.equal(permCalls.length, 1);
+  assert.equal(permCalls[0].requestId, "req-dsh-1");
+
+  // Verify web UI permission banner hides actions when remoteReplySupported === false while leaving other engines intact
+  const appCode = await readFile(path.resolve("src/ui/public/app.js"), "utf8");
+  const fnMatch = appCode.match(/function renderPermissionBannerMarkup\(detail\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "Expected renderPermissionBannerMarkup in app.js");
+  const renderBanner = new Function("state", "UI_COPY", "esc", `${fnMatch[0]}\nreturn renderPermissionBannerMarkup;`)(
+    { capabilities: { agents: true }, permissionBusy: false },
+    { session: { permissionTitle: "Permission", permissionCancel: "Cancel", permissionAllowOnce: "Allow" } },
+    (v) => String(v ?? "")
+  );
+  const dshHtml = renderBanner({ id: `dsh:${sid}`, activeTaskId: waitingTask.taskId, pendingPermission: item.pendingPermission });
+  assert.doesNotMatch(dshHtml, /permission-actions/);
+  assert.doesNotMatch(dshHtml, /data-cancelled="1"/);
+  const acpHtml = renderBanner({
+    id: "codex:abc",
+    activeTaskId: "t1",
+    pendingPermission: { engine: "codex", requestId: "r1", title: "Allow?", options: [{ optionId: "allow_once", kind: "allow_once", name: "Allow" }] },
+  });
+  assert.match(acpHtml, /permission-actions/);
+  assert.match(acpHtml, /data-cancelled="1"/);
+});
+
+test("Issue #63: Codex scanner filters session_meta-only and empty SQLite drafts while preserving active sessions", async (t) => {
+  clearSummaryCache();
+  const home = await makeTempDir(t, "codex-empty-draft-");
+  const codexDir = path.join(home, ".codex");
+  const rolloutDir = path.join(codexDir, "sessions", "2026", "12", "19");
+  await mkdir(rolloutDir, { recursive: true });
+
+  const emptyDraftSid = "01a28858-1111-2222-3333-444444444444";
+  const xmlOnlyDraftSid = "01a2884d-1111-2222-3333-444444444444";
+  const archivedSid = "01a28899-1111-2222-3333-444444444444";
+  const activeSid = "01a28903-1111-2222-3333-444444444444";
+  const startingSid = "01a28904-1111-2222-3333-444444444444";
+
+  const draftDir = path.join(home, "Documents", "Codex", "2026-12-19", "new-chat-2");
+  const realDir = path.join(home, "repo-real");
+
+  // 1. Single-line session_meta-only draft (Codex Desktop idle pre-created empty chat)
+  const emptyDraftFile = path.join(rolloutDir, `rollout-2026-12-19T10-00-00-${emptyDraftSid}.jsonl`);
+  await writeFile(
+    emptyDraftFile,
+    `${JSON.stringify({ timestamp: "2026-12-19T10:00:00Z", type: "session_meta", payload: { id: emptyDraftSid, cwd: draftDir, originator: "Codex Desktop", source: "vscode" } })}\n`,
+    "utf8"
+  );
+
+  // 2. session_meta + injected XML-only user message (no real user prompt)
+  const xmlOnlyFile = path.join(rolloutDir, `rollout-2026-12-19T10-01-00-${xmlOnlyDraftSid}.jsonl`);
+  await writeFile(
+    xmlOnlyFile,
+    [
+      JSON.stringify({ timestamp: "2026-12-19T10:01:00Z", type: "session_meta", payload: { id: xmlOnlyDraftSid, cwd: draftDir, originator: "Codex Desktop", source: "vscode" } }),
+      JSON.stringify({ timestamp: "2026-12-19T10:01:01Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context><cwd>C:\\temp</cwd></environment_context>" }] } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // 3. Archived session whose jsonl still exists on disk
+  const archivedFile = path.join(rolloutDir, `rollout-2026-12-19T09-00-00-${archivedSid}.jsonl`);
+  await writeFile(
+    archivedFile,
+    [
+      JSON.stringify({ timestamp: "2026-12-19T09:00:00Z", type: "session_meta", payload: { id: archivedSid, cwd: realDir, source: "vscode" } }),
+      JSON.stringify({ timestamp: "2026-12-19T09:00:01Z", type: "event_msg", payload: { type: "user_message", message: "Old archived chat" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // 4. Valid active session with user prompt
+  const activeFile = path.join(rolloutDir, `rollout-2026-12-19T10-02-00-${activeSid}.jsonl`);
+  await writeFile(
+    activeFile,
+    [
+      JSON.stringify({ timestamp: "2026-12-19T10:02:00Z", type: "session_meta", payload: { id: activeSid, cwd: realDir, source: "vscode" } }),
+      JSON.stringify({ timestamp: "2026-12-19T10:02:01Z", type: "event_msg", payload: { type: "user_message", message: "Fix session scanner spam" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // 5. Freshly starting session (session_meta + task_started, before assistant output)
+  const startingFile = path.join(rolloutDir, `rollout-2026-12-19T10-03-00-${startingSid}.jsonl`);
+  await writeFile(
+    startingFile,
+    [
+      JSON.stringify({ timestamp: "2026-12-19T10:03:00Z", type: "session_meta", payload: { id: startingSid, cwd: realDir, source: "vscode" } }),
+      JSON.stringify({ timestamp: "2026-12-19T10:03:01Z", type: "event_msg", payload: { type: "task_started" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const sqlite = getSqliteSync();
+  if (sqlite?.DatabaseSync) {
+    const db = new sqlite.DatabaseSync(path.join(codexDir, "state_5.sqlite"));
+    db.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        rollout_path TEXT,
+        cwd TEXT,
+        title TEXT,
+        first_user_message TEXT,
+        preview TEXT,
+        updated_at INTEGER,
+        created_at INTEGER,
+        archived INTEGER DEFAULT 0,
+        tokens_used INTEGER DEFAULT 0,
+        source TEXT
+      );
+    `);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ins = db.prepare(
+      "INSERT INTO threads (id, rollout_path, cwd, title, first_user_message, preview, updated_at, created_at, archived, tokens_used, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    ins.run(emptyDraftSid, emptyDraftFile, draftDir, "", "", "", nowSec, nowSec, 0, 0, "vscode");
+    ins.run(xmlOnlyDraftSid, xmlOnlyFile, draftDir, "", "", "", nowSec, nowSec, 0, 0, "vscode");
+    ins.run(archivedSid, archivedFile, realDir, "Old archived chat", "Old archived chat", "Old archived chat", nowSec - 10, nowSec - 10, 1, 100, "vscode");
+    ins.run(activeSid, activeFile, realDir, "Fix session scanner spam", "Fix session scanner spam", "Fix session scanner spam", nowSec, nowSec, 0, 50, "vscode");
+    db.close();
+
+    const sqliteRows = readCodexSqliteThreads(home);
+    assert.deepEqual(sqliteRows.map((r) => r.sessionId), [activeSid]);
+  }
+
+  const scanned = scanCodexSessions(home);
+  assert.equal(scanned.some((s) => s.sessionId === emptyDraftSid), false);
+  assert.equal(scanned.some((s) => s.sessionId === xmlOnlyDraftSid), false);
+  assert.equal(scanned.some((s) => s.sessionId === archivedSid), false);
+  assert.equal(scanned.some((s) => s.sessionId === activeSid), true);
+  assert.equal(scanned.some((s) => s.sessionId === startingSid), true);
+
+  // Once the user sends a real message into the draft, it immediately appears on next scan
+  await appendFile(
+    emptyDraftFile,
+    `${JSON.stringify({ timestamp: "2026-12-19T10:05:00Z", type: "event_msg", payload: { type: "user_message", message: "Now active draft" } })}\n`,
+    "utf8"
+  );
+  clearSummaryCache();
+  const afterSend = scanCodexSessions(home);
+  const promoted = afterSend.find((s) => s.sessionId === emptyDraftSid);
+  assert.ok(promoted);
+  assert.equal(promoted.title, "Now active draft");
+});

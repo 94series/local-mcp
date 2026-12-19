@@ -626,3 +626,117 @@ test("doubao sessions scanner, CLI list/export parser, model catalog, and AgentH
   const modeCall = acpCalls.find((c) => c.kind === "setMode");
   assert.equal(modeCall?.modeId, "auto");
 });
+
+test("Issue #65: getEngineModelCatalog resolves Windows .cmd shims safely via resolveCliInvocation and logs failures instead of silent catch", async (t) => {
+  const root = await makeTempDir(t);
+  const home = path.join(root, "home");
+  const npmBin = path.join(root, "npm-global");
+  await mkdir(npmBin, { recursive: true });
+
+  // 1. npm-installed doubao.cmd with JS entry resolves directly to Node + run.cjs (no raw .cmd spawn EINVAL)
+  const runCjs = path.join(npmBin, "node_modules", "@bytedance", "doubao-cli", "scripts", "run.cjs");
+  await mkdir(path.dirname(runCjs), { recursive: true });
+  await writeFile(
+    path.join(npmBin, "node_modules", "@bytedance", "doubao-cli", "package.json"),
+    JSON.stringify({ name: "@bytedance/doubao-cli", bin: { doubao: "scripts/run.cjs" } }),
+    "utf8"
+  );
+  await writeFile(runCjs, "// stub", "utf8");
+  const doubaoCmd = path.join(npmBin, "doubao.cmd");
+  await writeFile(doubaoCmd, "@echo off\r\n", "utf8");
+
+  const modelJson = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: {
+      type: "models",
+      models: [{ id: "doubao-seed-2.0-code", name: "Doubao Seed 2.0 Code", is_default: true, efforts: ["low", "high"], default_effort: "high" }],
+    },
+  });
+
+  const npmCalls = [];
+  const npmCat = await getEngineModelCatalog({
+    homeDir: home,
+    env: { PATH: "", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    platform: "win32",
+    force: true,
+    probes: [
+      { engine: "antigravity", cliReady: false },
+      { engine: "doubao", cliReady: true, executable: doubaoCmd },
+    ],
+    findAgyBin: () => "",
+    findDoubaoBin: () => doubaoCmd,
+    execFileFn: async (bin, args, opts) => {
+      npmCalls.push({ bin, args, opts });
+      assert.doesNotMatch(bin, /\.cmd$/i, "must never spawn raw .cmd directly on Windows");
+      return { stdout: modelJson, stderr: "" };
+    },
+  });
+  assert.equal(npmCalls.length, 1);
+  assert.equal(npmCalls[0].args[0], runCjs);
+  assert.deepEqual(npmCalls[0].args.slice(1), ["model", "list", "--json"]);
+  assert.equal(npmCalls[0].opts.env.DOUBAO_CLI_NO_UPDATE_CHECK, "1");
+  assert.equal(npmCat.doubao?.models?.length, 1);
+  assert.equal(npmCat.doubao?.defaultModel, "doubao-seed-2.0-code");
+
+  // 2. Generic standalone .cmd shim without JS entry wraps through ComSpec /d /c (no raw .cmd spawn EINVAL)
+  const genericCmd = path.join(root, "standalone", "doubao.cmd");
+  const agyCmd = path.join(root, "standalone", "agy.cmd");
+  await mkdir(path.dirname(genericCmd), { recursive: true });
+  await writeFile(genericCmd, "@echo off\r\n", "utf8");
+  await writeFile(agyCmd, "@echo off\r\n", "utf8");
+
+  const wrapperCalls = [];
+  const wrapperCat = await getEngineModelCatalog({
+    homeDir: home,
+    env: { PATH: "", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    platform: "win32",
+    force: true,
+    probes: [
+      { engine: "doubao", cliReady: true, executable: genericCmd },
+      { engine: "antigravity", cliReady: true, executable: agyCmd },
+    ],
+    findDoubaoBin: () => genericCmd,
+    findAgyBin: () => agyCmd,
+    execFileFn: async (bin, args) => {
+      wrapperCalls.push({ bin, args });
+      if (args.includes("models")) {
+        return { stdout: "gemini-4-neon-high\tGemini 4 Neon (High)\n", stderr: "" };
+      }
+      return { stdout: modelJson, stderr: "" };
+    },
+  });
+  assert.equal(wrapperCalls.length, 2);
+  for (const c of wrapperCalls) {
+    assert.equal(c.bin, "C:\\Windows\\System32\\cmd.exe");
+    assert.deepEqual(c.args.slice(0, 2), ["/d", "/c"]);
+  }
+  assert.equal(wrapperCat.doubao?.models?.length, 1);
+  assert.ok(wrapperCat.antigravity?.models?.some((m) => m.id === "gemini-4-neon-high"));
+
+  // 3. Failure emits structured warning with error code/message instead of silent catch {}
+  const warnings = [];
+  const failingCmd = path.join(root, "failing", "doubao.cmd");
+  const failCat = await getEngineModelCatalog({
+    homeDir: home,
+    env: { PATH: "", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    platform: "win32",
+    force: true,
+    probes: [
+      { engine: "antigravity", cliReady: false },
+      { engine: "doubao", cliReady: true, executable: failingCmd },
+    ],
+    findAgyBin: () => "",
+    findDoubaoBin: () => failingCmd,
+    onWarn: (msg) => warnings.push(msg),
+    execFileFn: async () => {
+      const err = new Error("spawn EINVAL");
+      err.code = "EINVAL";
+      throw err;
+    },
+  });
+  assert.deepEqual(failCat.doubao?.models, []);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\[ModelCatalog\] doubao model probe failed \(doubao\.cmd\): code=EINVAL spawn EINVAL/);
+});
