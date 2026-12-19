@@ -64,6 +64,9 @@ test("buildLinuxAutostartDesktopEntry quotes paths containing spaces", () => {
 });
 
 test("validateSafeLinuxAppImage enforces .AppImage suffix and safe parents", () => {
+  const { isBinaryUpdateAssetUrl } = require("../../src/core/update-download.cjs");
+  assert.equal(isBinaryUpdateAssetUrl("https://dl.localmcp.net/releases/download/v0.3.0/LocalMCP-0.3.0-linux-x86_64.AppImage"), true);
+  assert.equal(isBinaryUpdateAssetUrl("https://dl.localmcp.net/releases/download/v0.3.0/LocalMCP-0.3.0-linux-amd64.deb"), true);
   assert.equal(validateSafeLinuxAppImage("/home/user/.local/bin/LocalMCP.AppImage").ok, true);
   assert.equal(validateSafeLinuxAppImage("/home/user/LocalMCP.deb").ok, false);
   assert.equal(validateSafeLinuxAppImage("/usr/bin/LocalMCP.AppImage").ok, false);
