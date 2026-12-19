@@ -122,6 +122,7 @@ test("engine-icons covers all LocalMCP ACP/ecosystem engines, aliases, clean spr
   assert.equal(resolveEngineIconId("omp"), "ohmypi");
   assert.equal(resolveEngineIconId("minimax-code"), "minimax");
   assert.equal(resolveEngineIconId("mistral-vibe"), "mistral");
+  assert.equal(resolveEngineIconId("grok-bot"), "grokbot");
   assert.equal(resolveEngineIconId("unknown-custom-engine-xyz"), "fallback");
   assert.equal(hasKnownEngineIcon("unknown-custom-engine-xyz"), false);
 
@@ -145,8 +146,15 @@ test("engine-icons covers all LocalMCP ACP/ecosystem engines, aliases, clean spr
 
   // Monochrome icons keep adaptive currentColor.
   assert.equal(getEngineIconSpec("opencode").isMono, true);
-  assert.equal(getEngineIconSpec("cursor").isMono, true);
+  assert.equal(getEngineIconSpec("cursor").isMono, false);
   assert.match(getEngineIconSpec("opencode").body, /currentColor/);
+  for (const id of ["zcode", "grokbot", "workbuddy"]) {
+    assert.match(getEngineIconSpec(id).body, /<image[^>]+href="data:image\/(?:png|svg\+xml);base64,/);
+  }
+  assert.notEqual(getEngineIconSpec("grokbot").body, getEngineIconSpec("grok").body);
+  for (const id of ["easyclaw", "kimiclaw", "maxclaw", "gjc"]) {
+    assert.match(getEngineIconSpec(id).body, /<image[^>]+href="data:image\/png;base64,/);
+  }
 });
 
 test("Contacts and Group Member Picker render official engine brand icons and clean unknown fallback", () => {
@@ -297,6 +305,9 @@ test("Playwright gate: composer model btn removes CPU icon, handoff/switchers re
     { engine: "claude", available: true, cliReady: true, running: true, transport: "rpc" },
     { engine: "opencode", available: true, cliReady: true, running: true, transport: "acp" },
     { engine: "gemini", available: true, cliReady: true, running: true, transport: "acp" },
+    { engine: "zcode", available: true, cliReady: true, running: true, transport: "zcode_cli" },
+    { engine: "grokbot", available: true, cliReady: true, running: true, transport: "acp" },
+    { engine: "workbuddy", available: true, cliReady: true, running: true, transport: "codebuddy_cli" },
     { engine: "my-custom-engine", available: true, cliReady: true, running: true, transport: "custom" },
   ];
 
@@ -604,6 +615,10 @@ def run_check(browser, vw, vh, theme):
     assert len(cx_png) > 150, f"Codex rendered icon PNG looks blank ({len(cx_png)} bytes)"
     assert len(oc_png) > 90, f"OpenCode rendered icon PNG looks blank ({len(oc_png)} bytes)"
     assert ag_png != cx_png and cx_png != oc_png, "Distinct engines must paint distinct icon bitmaps"
+    for engine in ('zcode', 'grokbot', 'workbuddy'):
+        icon = page.locator(f'[data-combo-popover="draft-engine"] .combo-item[data-engine="{engine}"] .engine-brand-icon').first
+        assert icon.count() == 1, f"Missing {engine} in draft engine menu"
+        assert len(icon.screenshot()) > 100, f"{engine} icon appears blank"
 
     assert not errors, f"Console/page errors ({vw}x{vh} {theme}): {errors}"
     ctx.close()
