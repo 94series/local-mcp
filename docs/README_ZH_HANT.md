@@ -32,9 +32,9 @@
 <p align="center">
   <a href="https://localmcp.net/zh-hant/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-dark.webp" />
-      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-light.webp" />
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-dark.webp" width="900" alt="一套底座貫穿 PC · Mac · 手機 · 伺服器" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-hant-dark.webp?v=20261219v2" />
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-hant-light.webp?v=20261219v2" />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-hant-dark.webp?v=20261219v2" width="900" alt="一套底座貫穿 PC · Mac · 手機 · 伺服器" />
     </picture>
   </a>
 </p>

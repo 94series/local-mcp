@@ -32,9 +32,9 @@
 <p align="center">
   <a href="https://localmcp.net/es/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-en-dark.webp" />
-      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-en-light.webp" />
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-en-dark.webp" width="900" alt="Un solo runtime en PC, Mac, Móvil y Servidor" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-es-dark.webp?v=20261219v2" />
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-es-light.webp?v=20261219v2" />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-es-dark.webp?v=20261219v2" width="900" alt="Un solo runtime en PC, Mac, Móvil y Servidor" />
     </picture>
   </a>
 </p>

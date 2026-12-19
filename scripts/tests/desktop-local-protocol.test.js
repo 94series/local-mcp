@@ -528,9 +528,11 @@ test("real Electron loads main window on localmcp-app://app/ and embeds same-ori
   t.after(() => rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {}));
 
   const userDataDir = path.join(tmpDir, "user-data");
+  const isolatedHomeDir = path.join(tmpDir, "home");
   const probeOutFile = path.join(tmpDir, "e2e-probe.json");
   const harnessFile = path.join(tmpDir, "electron-e2e-harness.cjs");
   await mkdir(userDataDir, { recursive: true });
+  await mkdir(isolatedHomeDir, { recursive: true });
 
   const harnessCode = `"use strict";
 const fs = require("node:fs");
@@ -730,7 +732,16 @@ app.whenReady().then(async () => {
   await writeFile(harnessFile, harnessCode, "utf8");
 
   const run = await new Promise((resolve, reject) => {
-    const childEnv = { ...process.env };
+    const childEnv = {
+      ...process.env,
+      HOME: isolatedHomeDir,
+      USERPROFILE: isolatedHomeDir,
+      CODEX_HOME: path.join(isolatedHomeDir, ".codex"),
+      APPDATA: userDataDir,
+      LOCALAPPDATA: userDataDir,
+      XDG_CONFIG_HOME: userDataDir,
+      XDG_DATA_HOME: userDataDir,
+    };
     delete childEnv.ELECTRON_RUN_AS_NODE;
     delete childEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
     delete childEnv.LOCAL_MCP_BUNDLED_APP_DIR;
