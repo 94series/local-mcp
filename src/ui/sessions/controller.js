@@ -2653,7 +2653,9 @@ export function createSessionController({
         return sameSource && ["working", "input_required", "waiting_user", "queued", "running"].includes(String(task.status || "").toLowerCase());
       });
       if (!sourceLive || sourceLive.idle !== true || sourceLive.running || sourceLive.waiting ||
-          !sourceDetail || sourceDetail.idle !== true || sourceDetail.running || sourceDetail.waiting ||
+          !sourceDetail || String(sourceDetail.sessionId || "") !== sourceSid ||
+          !/^(?:CASCADE_RUN_STATUS_)?(?:IDLE|COMPLETED|DONE)$/i.test(String(sourceDetail.runStatus || "")) ||
+          sourceDetail.idle !== true || sourceDetail.running || sourceDetail.waiting ||
           !Array.isArray(sourceDetail.activeBackgroundTasks) || sourceDetail.activeBackgroundTasks.length > 0 ||
           !Array.isArray(sourceDetail.pendingSubagentIds) || sourceDetail.pendingSubagentIds.length > 0 || taskActive) {
         throw new Error("源会话仍在执行、等待处理或状态未知，已阻止交接");

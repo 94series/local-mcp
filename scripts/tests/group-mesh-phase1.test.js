@@ -1036,7 +1036,7 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
   const fromKey = `antigravity:${agSid}`;
   const agProvider = hub.providers.get("antigravity");
   let liveStatus = null;
-  let liveDetail = { idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  let liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
   agProvider.getAllLiveStatuses = async () => liveStatus;
   agProvider.getLiveInteraction = async () => liveDetail;
   const handoffArgs = {
@@ -1055,13 +1055,15 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
   liveStatus = { bySessionId: new Map([[agSid, { waiting: true, idle: true }]]) };
   await assert.rejects(ctl.handoffSession(handoffArgs), /等待处理/);
   liveStatus = { bySessionId: new Map([[agSid, { idle: true, running: false, waiting: false }]]) };
-  liveDetail = { idle: true };
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true };
   await assert.rejects(ctl.handoffSession(handoffArgs), /状态未知/);
-  liveDetail = { idle: true, activeBackgroundTasks: [{ taskId: "background" }], pendingSubagentIds: [] };
+  liveDetail = { sessionId: "other", runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /状态未知/);
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [{ taskId: "background" }], pendingSubagentIds: [] };
   await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
-  liveDetail = { idle: true, activeBackgroundTasks: [], pendingSubagentIds: ["subagent"] };
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: ["subagent"] };
   await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
-  liveDetail = { idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
   const listTasks = hub.store.listTasks.bind(hub.store);
   hub.store.listTasks = (opts) => [...listTasks(opts), { targetAgent: fromKey, status: "working" }];
   await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
@@ -1252,7 +1254,7 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
 
   const agProvider = hub.providers.get("antigravity");
   agProvider.getAllLiveStatuses = async () => ({ bySessionId: new Map([[agSid, { idle: true }]]) });
-  agProvider.getLiveInteraction = async () => ({ idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
+  agProvider.getLiveInteraction = async (sessionId) => ({ sessionId, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
 
   // Pre-seed a room with Master + Worker bound to real Antigravity session + 1 sample Bot message for drilldown test
   const seeded = router.roomService.createRoom({ title: "Mesh Squad", cwd: repo });
@@ -2184,7 +2186,7 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
   agProvider.getAllLiveStatuses = async () => ({
     bySessionId: new Map([[agSid, { idle: true }], [agSid2, { idle: true }]]),
   });
-  agProvider.getLiveInteraction = async () => ({ idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
+  agProvider.getLiveInteraction = async (sessionId) => ({ sessionId, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
   const hub = createAgentHub({
     baseDir: config.state.artifactDir,
     homeDir: home,

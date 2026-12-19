@@ -400,7 +400,7 @@ test("Official ACP Only sendToSession on desktop Antigravity session auto-handof
 
   let sourceRunning = true;
   hub.providers.get("antigravity").getAllLiveStatuses = async () => ({ bySessionId: new Map([[desktopSid, { idle: !sourceRunning, running: sourceRunning }]]) });
-  hub.providers.get("antigravity").getLiveInteraction = async () => ({ idle: !sourceRunning, running: sourceRunning, activeBackgroundTasks: [], pendingSubagentIds: [] });
+  hub.providers.get("antigravity").getLiveInteraction = async () => ({ sessionId: desktopSid, runStatus: sourceRunning ? "RUNNING" : "IDLE", idle: !sourceRunning, running: sourceRunning, activeBackgroundTasks: [], pendingSubagentIds: [] });
   const ctl = createSessionController({
     config: cfg,
     agentHub: hub,
