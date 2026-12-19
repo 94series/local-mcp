@@ -41,7 +41,7 @@
 | **Windows x64** | Windows 원클릭 MSI 설치 파일 (권장) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | **Windows x64** | Windows 포터블 ZIP (무설치 실행) | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | **macOS** | macOS 네이티브 데스크톱 DMG (Apple Silicon) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| **Android** | Android 네이티브 클라이언트 프리뷰 (순수 Kotlin APK) | [LocalMCP-android-preview.apk](https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk) |
+| **Android** | Android 네이티브 클라이언트 프리뷰 (순수 Kotlin APK) | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
 
 - **AI 원클릭 자동 설치 및 설정** ([AGENT_SETUP.md](AGENT_SETUP.md)) — 한 번의 프롬프트로 설치·고정 주소 설정·문제 해결:
 

@@ -37,10 +37,12 @@ export function buildReleaseNotesMarkdown({
   const winMsiName = `LocalMCP-${ver}-win-x64.msi`;
   const macDmgName = `LocalMCP-${ver}-mac-arm64.dmg`;
   const winZipName = `LocalMCP-${ver}-win-x64-portable.zip`;
+  const androidApkName = `LocalMCP-${ver}-android.apk`;
 
   const winMsiUrl = `${dlBase}/${winMsiName}`;
   const macDmgUrl = `${dlBase}/${macDmgName}`;
   const winZipUrl = `${dlBase}/${winZipName}`;
+  const androidApkUrl = `${dlBase}/${androidApkName}`;
 
   const notesI18n = versionMeta?.notesI18n && typeof versionMeta.notesI18n === "object"
     ? versionMeta.notesI18n
@@ -65,6 +67,7 @@ export function buildReleaseNotesMarkdown({
   lines.push(`| **Windows** | [**${winMsiName}**](${winMsiUrl}) | Windows 10/11 (x64) |`);
   lines.push(`| **macOS** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon (arm64) |`);
   lines.push(`| **Windows Portable** | [**${winZipName}**](${winZipUrl}) | Portable ZIP |`);
+  lines.push(`| **Android** | [**${androidApkName}**](${androidApkUrl}) | Android 8.0+ (APK) |`);
   lines.push("");
   lines.push("**macOS**");
   lines.push("```bash");
