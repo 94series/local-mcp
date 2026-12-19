@@ -1,3 +1,4 @@
+import { sanitizeSensitiveText } from "../agents/store.js";
 import { parseInboundCollabHeader } from "./tool-normalizer.js";
 
 const UUID_SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -82,6 +83,17 @@ function summarizeText(raw, maxLen = 64) {
   const clean = String(raw || "").replace(/\s+/g, " ").trim();
   if (!clean) return "";
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}...` : clean;
+}
+
+function hasCompletion(status, result) {
+  return !result?.steered && /^(completed|done)$/i.test(status || "");
+}
+
+function taskReply(task) {
+  const result = task?.result;
+  if (!hasCompletion(task?.status, result)) return "";
+  const text = result?.summary || result?.text;
+  return typeof text === "string" ? sanitizeSensitiveText(text).trim().slice(0, 320) : "";
 }
 
 function mapRemoteTaskStatus(rawStatus) {
@@ -697,7 +709,9 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       if (c.actionKind) bucket._actions.add(c.actionKind);
       if (c.direction) bucket._directions.add(c.direction);
 
-      if (!meta.taskId && c.taskId) meta.taskId = c.taskId;
+      const sameTask = Boolean(c.taskId && c.taskId === meta.taskId);
+      if (c.taskId) meta.taskId = c.taskId;
+      else if (c.actionKind === "notify" || c.actionKind === "dispatch") meta.taskId = "";
       if (!meta.peerId && resolvedPeerId) {
         meta.peerId = resolvedPeerId;
         meta.canNavigate = true;
@@ -724,7 +738,16 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
         bucket.target = upgradedTitle;
         bucket.summary = upgradedTitle;
       }
-      if (!meta.promptPreview && c.promptPreview) meta.promptPreview = c.promptPreview;
+      if (c.promptPreview) {
+        meta.promptPreview = sanitizeSensitiveText(c.promptPreview);
+        meta.replyPreview = "";
+        meta.inboundPreview = "";
+      }
+      if (c.inboundPreview) {
+        if (meta.promptPreview && sameTask) meta.replyPreview = sanitizeSensitiveText(c.inboundPreview);
+        else meta.inboundPreview = sanitizeSensitiveText(c.inboundPreview);
+      }
+      if (c.replyPreview && step.status !== "error") meta.replyPreview = sanitizeSensitiveText(c.replyPreview);
       if (step.durationMs > 0) bucket.durationMs += step.durationMs;
       if (step.time) bucket.time = step.time;
 
@@ -766,6 +789,11 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       } else {
         meta.status = "ok";
       }
+      // A successful tool call only acknowledges dispatch. Completion needs a task receipt.
+      const receipt = liveTaskStatus ? taskRecord.status : c.remoteTaskStatus;
+      if (step.status === "error" || outStatus === "error") meta.status = "error";
+      meta.taskCompleted = meta.status === "ok" && hasCompletion(receipt, taskRecord?.result);
+      if (meta.taskCompleted) meta.replyPreview = taskReply(taskRecord) || meta.replyPreview;
       bucket.status = meta.status === "waiting" ? "running" : meta.status;
     }
   }
@@ -919,7 +947,12 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
         curTitle;
     }
 
+    const task = c.taskId ? collabCtx?.tasksById?.get(c.taskId) : null;
+    const live = mapRemoteTaskStatus(task?.status);
+    const taskCompleted = live ? hasCompletion(task.status, task.result) : c.taskCompleted;
+    const replyPreview = taskReply(task) || c.replyPreview;
     const changed =
+      (live && live !== c.status) || taskCompleted !== c.taskCompleted || replyPreview !== c.replyPreview ||
       nextPeerId !== (c.peerId || "") ||
       nextCanNavigate !== Boolean(c.canNavigate) ||
       nextEngine !== (c.peerEngine || "") ||
@@ -929,11 +962,15 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
 
     return {
       ...step,
+      ...(live ? { status: live === "waiting" ? "running" : live } : {}),
       title: nextTitle,
       target: nextTitle,
       summary: nextTitle,
       collab: {
         ...c,
+        status: live || c.status,
+        taskCompleted,
+        replyPreview,
         peerId: nextPeerId,
         peerSessionId: nextSid,
         peerEngine: nextEngine,

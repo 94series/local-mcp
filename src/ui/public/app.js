@@ -16440,7 +16440,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   }
   if (item.kind === "user") {
     const rel = formatRelativeTime(item.time);
-    const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel });
+    const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel, detailId });
     const stripped = stripLeadingHandoffShortcutUi(item.text);
     const displayText = stripped.text || String(item.text || "");
     const handoffShort = String(item.handoffShortId || stripped.shortId || "").trim();
@@ -21746,6 +21746,11 @@ function computeProcessGroupSig(detailId, group, idx) {
     const stepId = st?.stepId || st?.id || "";
     const stepKey = `${gKey}:s:${stepId || i}`;
     const detailEntry = stepId ? state.stepDetailCache.get(`${detailId}::${stepId}`) : null;
+    if (st?.collab) {
+      const c = st.collab;
+      parts.push(JSON.stringify([c.peerId, c.peerTitle, c.status, c.direction, c.callCount,
+        c.canNavigate, c.promptPreview, c.replyPreview, c.inboundPreview, c.taskCompleted]));
+    }
     parts.push(
       `${stepId}:${st?.stepKind || ""}:${st?.status || ""}:${st?.text?.length || 0}:${st?.output?.length || 0}:${st?.preview?.length || 0}:${state.expandedStepDetails.has(stepKey) ? 1 : 0}:${state.expandedCodeBlocks.has(stepKey) ? 1 : 0}:${detailEntry?.loading ? "L" : detailEntry?.data ? "D" : detailEntry?.error ? "E" : "0"}`
     );

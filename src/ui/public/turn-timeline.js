@@ -272,13 +272,10 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
   const hasDetail = Boolean(step.hasDetail || detailEntry?.data || hasInlineEvents);
   const open = hasDetail && expandedStepDetails.has(stepKey);
 
-  const dirLabel =
-    c.direction === "inbound"
-      ? cCopy.inbound || "From"
-      : c.direction === "roundtrip"
-      ? cCopy.roundtrip || "Collab"
-      : cCopy.outbound || "Dispatched to";
-
+  const local = engineLabel(detailId.split(":")[0]) || "AI";
+  const inbound = c.direction === "inbound";
+  const peer = c.peerTitle || step.target || step.summary || "Agent";
+  const direction = inbound ? cCopy.inbound : cCopy.outbound;
   const rawStatusKey = c.status || step.status || "ok";
   const activeSubIds = stateCtx.activeSubagentIds;
   const peerSidLower = String(c.peerSessionId || "").trim().toLowerCase();
@@ -288,17 +285,20 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
       activeSubIds.size > 0 &&
       ((peerSidLower && activeSubIds.has(peerSidLower)) || (peerIdLower && activeSubIds.has(peerIdLower)))
   );
-  const statusKey = isSubagentLive ? "running" : rawStatusKey;
-  const statusText =
-    statusKey === "running"
-      ? cCopy.running || "Running"
-      : statusKey === "waiting"
-      ? cCopy.waiting || "Waiting"
-      : statusKey === "error"
-      ? cCopy.error || "Error"
-      : cCopy.ok || "Done";
-
-  const engBadge = c.peerEngine && c.peerEngine !== "subagent" ? `<span class="collab-engine-badge">${esc(engineLabel(c.peerEngine))}</span>` : "";
+  const statusKey = rawStatusKey === "error" || rawStatusKey === "waiting"
+    ? rawStatusKey
+    : c.taskCompleted ? "completed"
+    : isSubagentLive || rawStatusKey === "running" ? "running"
+    : c.replyPreview ? "replied"
+    : inbound ? "inbound" : "sent";
+  const statusText = cCopy[statusKey] || statusKey;
+  const route = `<span class="collab-route">
+    <span class="collab-local">${esc(local)}</span>
+    <span class="collab-path" role="img" aria-label="${esc(direction || "")}"></span>
+    <span class="collab-peer-title" title="${esc(peer)}">${esc(peer)}</span>
+  </span>`;
+  const message = c.promptPreview || c.inboundPreview;
+  const response = c.replyPreview || (c.promptPreview ? c.inboundPreview : "");
   const mergedBadge =
     Number(c.callCount || 0) > 1
       ? `<span class="collab-merged-badge">${esc(String(cCopy.mergedBadge || "{n} calls").replace("{n}", String(c.callCount)))}</span>`
@@ -341,18 +341,16 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
 
   return `
     <div class="collab-node-wrap${open ? " is-open" : ""}${statusKey === "running" ? " is-running" : ""}${statusKey === "error" ? " is-error" : ""}" data-step-key="${esc(stepKey)}">
-      <div class="collab-node-row">
+      <div class="collab-node-row" data-flow="${inbound ? "in" : "out"}" data-state="${esc(statusKey)}">
         <button type="button" ${mainAttrs}>
-          <span class="tool-icon">${ICONS.agent}</span>
-          <span class="collab-dir-label">${esc(dirLabel)}</span>
-          <span class="collab-peer-title">${esc(c.peerTitle || step.target || step.summary || "Agent")}</span>
-          ${engBadge}
-          ${mergedBadge}
-          ${c.promptPreview ? `<span class="collab-prompt-preview">${esc(c.promptPreview)}</span>` : ""}
+          ${route}
+          ${message ? `<span class="collab-message">${esc(message)}</span>` : ""}
+          ${response ? `<span class="collab-message collab-reply"><span aria-hidden="true">&#8626;</span> ${esc(response)}</span>` : ""}
         </button>
         <div class="collab-node-actions">
+          ${mergedBadge}
           ${dur ? `<span class="tool-suffix">${esc(dur)}</span>` : ""}
-          <span class="collab-status-pill is-${esc(statusKey)}"><span class="status-dot"></span><span>${esc(statusText)}</span></span>
+          <span class="collab-status-pill is-${esc(statusKey)}" role="status"><span class="status-dot"></span><span>${esc(statusText)}</span></span>
           ${jumpBtn}
           ${
             hasDetail
@@ -648,7 +646,7 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
   `;
 }
 
-export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engineLabel }) {
+export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engineLabel, detailId }) {
   if (!inboundCollab) return "";
   const cCopy = UI_COPY?.session?.collab || {};
   const eng = inboundCollab.fromEngine ? `<span class="collab-engine-badge">${esc(engineLabel(inboundCollab.fromEngine))}</span>` : "";
@@ -662,6 +660,7 @@ export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engin
       <span class="collab-dir-label">${esc(cCopy.inbound || "From")}</span>
       <span class="collab-peer-title">${esc(inboundCollab.fromTitle || inboundCollab.fromRef || "Agent")}</span>
       ${eng}
+      ${detailId ? `<span class="collab-path" aria-hidden="true"></span><span>${esc(engineLabel(detailId.split(":")[0]))}</span>` : ""}
       ${jumpBtn}
     </div>
   `;

@@ -1210,6 +1210,13 @@ function extractCollabToolMeta(shortName, obj, rawText) {
     }
   }
   const key = inlineTool || c;
+  // Only unwrap literal terminal commands. Never evaluate user-provided scripts.
+  if (key === "execcommand" && c === "exec" && /mesh\.mjs/i.test(rawText)) {
+    const literal = rawText.match(/\bcmd\s*:\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/);
+    if (literal && !literal[2].includes("${")) {
+      return extractCollabToolMeta("shell", { cmd: literal[2].replace(/\\(["'\\`])/g, "$1") }, "");
+    }
+  }
   if (key === "agentdispatch" || key === "invokesubagent" || key === "task" || key === "agent" || key === "spawnteammate" || key === "spawnagent" || key === "subagent" || key === "subagentfork") {
     actionKind = "dispatch";
   } else if (key === "agentnotify" || key === "sendmessage" || key === "sendinput") {
@@ -1334,7 +1341,7 @@ export function extractCollabHintsFromCall(toolName, rawArgs) {
   const shortName = extractShortToolName(toolName);
   if (!shortName) return [];
   const rawStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs || "");
-  const isShell = isShellToolKey(shortName.toLowerCase().replace(/[-_\s/]/g, ""));
+  const isShell = shortName === "exec" || isShellToolKey(shortName.toLowerCase().replace(/[-_\s/]/g, ""));
   if (!COLLAB_HINT_TOOL_RE.test(shortName) && !(isShell && (rawStr.includes("agent_") || /mesh\.mjs/i.test(rawStr)))) {
     return [];
   }
@@ -1386,7 +1393,7 @@ function tryParseEmbeddedCollabJson(outputText) {
   return null;
 }
 
-function mergeCollabFromOutput(collab, rawObj, outputText) {
+function mergeCollabFromOutput(collab, rawObj, outputText, sanitize) {
   if (!collab) return null;
   const parsed = rawObj || tryParseEmbeddedCollabJson(outputText);
   if (!parsed || typeof parsed !== "object") return collab;
@@ -1412,15 +1419,27 @@ function mergeCollabFromOutput(collab, rawObj, outputText) {
   if (!next.title && taskObj.title && !String(taskObj.title).startsWith("Task ")) {
     next.title = String(taskObj.title).trim().slice(0, 80);
   }
-  if (taskObj.status) {
+  if (taskObj.result?.steered) {
+    next.remoteTaskStatus = "sent";
+  } else if (taskObj.status) {
     next.remoteTaskStatus = String(taskObj.status).trim().toLowerCase();
   }
+  const reply = taskObj.reply ?? parsed.reply ??
+    (next.actionKind === "result" || (next.actionKind === "dispatch" && /^(done|completed)$/i.test(taskObj.status))
+      ? taskObj.result : null);
+  const body = typeof reply === "string" ? reply : reply?.text || reply?.summary || reply?.content;
+  if (typeof body === "string" && body.trim() && !reply?.steered && parsed.ok !== false && !parsed.isError) {
+    next.replyPreview = sanitize(body).trim().slice(0, 320);
+  }
+  if (parsed.ok === false || parsed.isError === true) next.remoteTaskStatus = "error";
   if (parsed.action === "inbox" && Array.isArray(parsed.messages) && parsed.messages.length > 0) {
     const firstMsg = parsed.messages[0];
     if (firstMsg?.fromAgent && !next.fromRef) next.fromRef = String(firstMsg.fromAgent).trim();
     if (firstMsg?.taskId && !next.taskId) next.taskId = String(firstMsg.taskId).trim();
     if (firstMsg?.title && !next.title) next.title = String(firstMsg.title).trim().slice(0, 80);
     next.messageCount = parsed.messages.length;
+    const message = firstMsg?.content || firstMsg?.message || firstMsg?.body || firstMsg?.text;
+    if (typeof message === "string") next.inboundPreview = sanitize(message).trim().slice(0, 320);
   }
   return next;
 }
@@ -1537,7 +1556,7 @@ export function enrichToolStepWithOutput(step, rawOutput, { isError = false, exi
   }
 
   if (step.collab) {
-    step.collab = mergeCollabFromOutput(step.collab, unwrapped.rawObj, unwrapped.text);
+    step.collab = mergeCollabFromOutput(step.collab, unwrapped.rawObj, unwrapped.text, sanitize);
   }
 
   const payloadBytes =
@@ -1866,6 +1885,7 @@ export function normalizeToolStep(raw, cwd = "", { sanitize = defaultSanitize } 
   }
 
   const collab = extractCollabToolMeta(shortName, obj, rawText);
+  if (collab?.promptPreview) collab.promptPreview = sanitize(collab.promptPreview);
   if (collab) {
     if (!target) {
       target = collab.title || collab.targetRef || collab.fromRef || collab.taskId || collab.promptPreview || shortName;

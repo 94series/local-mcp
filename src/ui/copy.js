@@ -1648,6 +1648,9 @@ const ZH_COPY = Object.freeze({
     openFileTitle: "点击在右侧面板打开预览",
     exitOk: "退出码 0",
     collab: {
+      sent: "已发送",
+      replied: "已回复",
+      completed: "任务完成",
       outbound: "派发给",
       inbound: "来自",
       roundtrip: "双向协作",
@@ -3980,6 +3983,9 @@ const ZH_HANT_COPY = Object.freeze({
     openFileTitle: "點擊在右側面板開啟預覽",
     exitOk: "結束碼 0",
     collab: {
+      sent: "已傳送",
+      replied: "已回覆",
+      completed: "任務完成",
       outbound: "派發給",
       inbound: "來自",
       roundtrip: "雙向協作",
@@ -6312,6 +6318,9 @@ const EN_COPY = Object.freeze({
     openFileTitle: "Open in workspace panel",
     exitOk: "exit 0",
     collab: {
+      sent: "Sent",
+      replied: "Replied",
+      completed: "Task complete",
       outbound: "Dispatched to",
       inbound: "From",
       roundtrip: "Collab with",
@@ -8649,6 +8658,9 @@ const JA_COPY = Object.freeze({
     openFileTitle: "右パネルでファイルを開く",
     exitOk: "exit 0",
     collab: {
+      sent: "送信済み",
+      replied: "返信あり",
+      completed: "タスク完了",
       outbound: "委譲先",
       inbound: "送信元",
       roundtrip: "連携先",
@@ -10981,6 +10993,9 @@ const ES_COPY = Object.freeze({
     openFileTitle: "Abrir en el panel lateral",
     exitOk: "salida 0",
     collab: {
+      sent: "Enviado",
+      replied: "Respuesta recibida",
+      completed: "Tarea completada",
       outbound: "Enviado a",
       inbound: "Desde",
       roundtrip: "Colab con",
@@ -13313,6 +13328,9 @@ const KO_COPY = Object.freeze({
     openFileTitle: "작업 패널에서 열기",
     exitOk: "exit 0",
     collab: {
+      sent: "전송됨",
+      replied: "답변 도착",
+      completed: "작업 완료",
       outbound: "전달 대상",
       inbound: "수신 출처",
       roundtrip: "양방향 협업",
@@ -15645,6 +15663,9 @@ const FR_COPY = Object.freeze({
     openFileTitle: "Ouvrir dans le panneau latéral",
     exitOk: "code 0",
     collab: {
+      sent: "Envoyé",
+      replied: "Réponse reçue",
+      completed: "Tâche terminée",
       outbound: "Délégué à",
       inbound: "De",
       roundtrip: "Collab avec",
@@ -17977,6 +17998,9 @@ const DE_COPY = Object.freeze({
     openFileTitle: "Im Seitenpanel öffnen",
     exitOk: "Exit 0",
     collab: {
+      sent: "Gesendet",
+      replied: "Antwort erhalten",
+      completed: "Aufgabe erledigt",
       outbound: "Gesendet an",
       inbound: "Von",
       roundtrip: "Collab mit",
@@ -20309,6 +20333,9 @@ const PT_COPY = Object.freeze({
     openFileTitle: "Abrir no painel",
     exitOk: "exit 0",
     collab: {
+      sent: "Enviado",
+      replied: "Resposta recebida",
+      completed: "Tarefa concluída",
       outbound: "Enviado a",
       inbound: "De",
       roundtrip: "Colab com",

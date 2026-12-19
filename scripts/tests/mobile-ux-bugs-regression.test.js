@@ -21,6 +21,8 @@ registerHooks({
   },
 });
 
+import { normalizeToolStep } from "../../src/ui/tool-normalizer.js";
+import { hydrateTimelineCollabNodes, mergeCollabStepsInTurn } from "../../src/ui/collab-nodes.js";
 import { UI_LOCALES } from "../../src/ui/copy.js";
 import {
   USER_MSG_COLLAPSE_MAX_CHARS,
@@ -942,6 +944,44 @@ test("Overhaul Unit: user-message collapse thresholds avoid truncating short 4-6
   const elevenLines = Array.from({ length: 11 }, (_, i) => `Line ${i + 1}`).join("\n");
   assert.equal(analyzeUserMessageCollapse(elevenLines).shouldCollapse, true);
   assert.equal(analyzeUserMessageCollapse("a".repeat(USER_MSG_COLLAPSE_MAX_CHARS + 20)).shouldCollapse, true);
+});
+
+test("AI messages distinguish dispatch receipts, live tasks, replies and terminal results", () => {
+  const ctx = {
+    UI_COPY: UI_LOCALES.en, ICONS: OVERHAUL_MOCK_ICONS, engineLabel: (e) => e,
+    formatDurationMs: () => "", expandedStepDetails: new Set(), stepDetailCache: new Map(),
+  };
+  const render = (step) => renderCollabNodeMarkup("codex:parent", step, "key", ctx);
+  const card = (name, args, output) => mergeCollabStepsInTurn([
+    normalizeToolStep({ id: "msg", name, arguments: args, output: JSON.stringify(output) }),
+  ])[0];
+  const args = { target: "codex:child", message: "Review <script>" };
+  for (const name of ["agent_dispatch", "agent_notify", "send_message", "invoke_subagent"]) {
+    const html = render(card(name, args, { ok: true, delivery: "push", pushOutput: "internal" }));
+    assert.match(html, /data-state="sent"/);
+    assert.match(html, /Review &lt;script&gt;/);
+    assert.doesNotMatch(html, /internal|pushOutput|<script>/);
+  }
+  const nested = card("functions.exec", 'await tools.exec_command({cmd: `node mesh.mjs notify codex:child "Check layout"`})', { ok: true });
+  assert.match(render(nested), /Check layout/);
+  const inbound = card("agent_notify", { action: "inbox" }, {
+    action: "inbox", messages: [{ fromAgent: "codex:child", content: "Received request" }],
+  });
+  assert.match(render(inbound), /data-flow="in"[\s\S]*Received request/);
+  assert.match(render(card("agent_notify", args, { ok: false })), /data-state="error"/);
+  const reply = render(card("send_message", args, { reply: { text: "Use <b>compact</b>" } }));
+  assert.match(reply, /data-state="replied"/);
+  assert.match(reply, /Use &lt;b&gt;compact&lt;\/b&gt;/);
+  const running = card("agent_dispatch", args, { task: { taskId: "t1", status: "running" } });
+  assert.match(render(running), /data-state="running"/);
+  const [group] = hydrateTimelineCollabNodes([{ kind: "process_group", steps: [running] }], {
+    tasksById: new Map([["t1", { status: "completed", result: { summary: "Reviewed secret-key=hidden" } }]]),
+  });
+  const done = render(group.steps[0]);
+  assert.match(done, /data-state="completed"/);
+  assert.match(done, /Reviewed/);
+  assert.doesNotMatch(done, /is-running|hidden-secret|secret-key=hidden/);
+  assert.match(render(card("agent_dispatch", args, { task: { status: "completed", result: { steered: true } } })), /data-state="sent"/);
 });
 
 test("Overhaul Unit: collab card main area navigates directly to peer session while expand chevron stays independent", () => {
