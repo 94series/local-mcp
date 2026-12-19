@@ -7,7 +7,7 @@ import {
   extractCredentialFromInput,
   renderAuthPageHtml,
 } from "./auth-page.js";
-import { extractRequestOrigin } from "./remote-links.js";
+import { extractRequestOrigin, normalizeHttpOrigin } from "./remote-links.js";
 
 export { extractCredentialFromInput };
 
@@ -877,7 +877,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     }
     return {
       ...baseAuth,
-      requestOrigin: extractRequestOrigin(req, config.state.port),
+      requestOrigin: extractRequestOrigin(req, config.state.port, config),
       caller: resolveCaller(req, url, baseAuth),
     };
   }
@@ -926,18 +926,9 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   }
 
   function publicOrigin(req) {
-    if (config.state.publicMcpUrl) {
-      try {
-        return new URL(config.state.publicMcpUrl).origin;
-      } catch {
-        // Fallback to request headers
-      }
-    }
-    const proto = String(req.headers["x-forwarded-proto"] || "http").split(",")[0].trim();
-    const host = String(req.headers["x-forwarded-host"] || req.headers.host || `127.0.0.1:${config.state.port}`)
-      .split(",")[0]
-      .trim();
-    return `${proto}://${host}`;
+    const configuredOrigin = normalizeHttpOrigin(config.state.publicMcpUrl);
+    if (configuredOrigin) return configuredOrigin;
+    return extractRequestOrigin(req, config.state.port, config);
   }
 
   function protectedResourceMetadata(req) {

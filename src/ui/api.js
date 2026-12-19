@@ -2387,7 +2387,7 @@ export function createUiRouter({
           explicitLang,
           config.state.uiLanguage || "auto"
         );
-        let joinOrigin = extractRequestOrigin(req, config.state.port);
+        let joinOrigin = extractRequestOrigin(req, config.state.port, config);
         if (config.state.publicMcpUrl) {
           try {
             const reqHost = new URL(joinOrigin).hostname.toLowerCase();

@@ -25,7 +25,18 @@ import { createAgentHub } from "../../src/agents/hub.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../../src/core/mesh.js";
 import { createAuthService } from "../../src/core/auth.js";
+import { extractRequestOrigin } from "../../src/core/remote-links.js";
 import { root, temporary } from "./backend-test-helpers.mjs";
+
+test("public links reject forged forwarded hosts and preserve actual direct local addresses", () => {
+  const config = { state: { publicMcpUrl: "https://trusted.example/mcp", port: 8787 } };
+  const socket = { localAddress: "192.168.1.12", localPort: 8787 };
+  assert.equal(extractRequestOrigin({ headers: { host: "evil.example", "x-forwarded-host": "evil.example", "x-forwarded-proto": "https" }, socket }, 8787, config), "https://trusted.example");
+  assert.equal(extractRequestOrigin({ headers: { host: "evil.example" }, socket }, 8787, config), "https://trusted.example");
+  assert.equal(extractRequestOrigin({ headers: { host: "192.168.1.12:8787" }, socket }, 8787, config), "http://192.168.1.12:8787");
+  assert.equal(extractRequestOrigin({ headers: { host: "127.0.0.1:8787" }, socket: { localAddress: "127.0.0.1", localPort: 8787 } }, 8787, config), "http://127.0.0.1:8787");
+  assert.equal(extractRequestOrigin({ headers: { host: "evil.example", "x-forwarded-proto": "https" }, socket }, 8787), "http://127.0.0.1:8787");
+});
 
 test("OAuth requires local approval and exchanges a bound S256 code once", async t => {
   const config = createRuntimeConfig({ cwd: await temporary(t), env: { SECRET_KEY: randomUUID() } });
@@ -224,6 +235,11 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     assert.equal(asRes.status, 200);
     const asMeta = await asRes.json();
     assert.equal(asMeta.issuer, namedOrigin);
+    const forgedMeta = await (await fetch(origin + "/.well-known/oauth-authorization-server", {
+      headers: { "x-forwarded-host": "attacker.example", "x-forwarded-proto": "https" },
+    })).json();
+    assert.equal(forgedMeta.issuer, namedOrigin);
+    assert.equal(forgedMeta.token_endpoint, `${namedOrigin}/oauth/token`);
 
     // 2. Unauthenticated remote tunnel POST /mcp (initialize / tools/list) is strictly blocked with 401 + WWW-Authenticate
     const unauthPost = await fetch(origin + "/mcp", {
