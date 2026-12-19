@@ -58,7 +58,9 @@ import {
   scanCursorSessions,
 } from "../../src/ui/sessions/cursor.js";
 import { parseAntigravityEntries } from "../../src/ui/sessions/antigravity.js";
-import { resolveSessionTaskCalibration } from "../../src/ui/sessions/controller-helpers.js";
+import { hasCleanExitInTaskLog, resolveSessionTaskCalibration } from "../../src/ui/sessions/controller-helpers.js";
+import { parseDoubaoExportJson, parseDoubaoSessionListJson } from "../../src/ui/sessions/doubao.js";
+import { createSnapshotStore, DOUBAO_CLI_REFRESH_TTL_MS } from "../../src/ui/sessions/snapshot-store.js";
 import { createAgentHub, normalizeEngineName, parseEngineSessionTarget } from "../../src/agents/hub.js";
 import { matchDesktopWindow } from "../../src/agents/cua-push.js";
 import { createDesktopIdeAdapter } from "../../src/agents/providers.js";
@@ -3816,4 +3818,439 @@ test("Issue #63: Codex scanner filters session_meta-only and empty SQLite drafts
   const promoted = afterSend.find((s) => s.sessionId === emptyDraftSid);
   assert.ok(promoted);
   assert.equal(promoted.title, "Now active draft");
+});
+
+test("Issue #68: Bug 1/2/3 — doubao_cli list visibility, anti-polling guard, async export hydration, and running history preservation", async (t) => {
+  const root = await makeTempDir(t);
+  const home = path.join(root, "home");
+  const workDir = path.join(root, "workspace");
+  await mkdir(workDir, { recursive: true });
+  const doubaoDataDir = path.join(root, "doubao_data");
+  await mkdir(path.join(doubaoDataDir, "accounts", "u1"), { recursive: true });
+  const env = { ...process.env, LOCALMCP_INLINE_SNAPSHOT_SYNC: "1", DOUBAO_DATA_DIR: doubaoDataDir };
+
+  const sid = "7493829104123456799";
+  const sidDup = "7493829104123456798";
+  const sessionKey = `doubao:${sid}`;
+  const dupKey = `doubao:${sidDup}`;
+  await writeFile(
+    path.join(doubaoDataDir, "accounts", "u1", "db_storage.json"),
+    JSON.stringify({
+      [`acp:session:conversation-${sidDup}`]: JSON.stringify({
+        id: `conversation-${sidDup}`,
+        conversationId: sidDup,
+        cwd: workDir,
+      }),
+    }),
+    "utf8"
+  );
+  const cliList = parseDoubaoSessionListJson(
+    JSON.stringify({
+      sessions: [
+        {
+          session_id: sid,
+          title: "Doubao CLI Session Title",
+          updated_at: "2026-12-19T09:00:00Z",
+          cwd: workDir,
+        },
+        {
+          session_id: sidDup,
+          title: "Merged CLI Title",
+          updated_at: "2026-12-19T09:05:00Z",
+          cwd: workDir,
+        },
+      ],
+    })
+  ).sessions;
+
+  let refreshProbeCalls = 0;
+  let exportCalls = 0;
+  let resolveExportGate = null;
+  let exportPayload = [
+    { query: "First question", response: "First answer from Doubao" },
+    { query: "Second question", response: "Second answer from Doubao" },
+  ];
+
+  const doubaoProvider = {
+    name: "doubao",
+    supportsPush: true,
+    usesCustomSpawnCli: true,
+    async refreshProbe() {
+      refreshProbeCalls += 1;
+    },
+    listSessions() {
+      return cliList;
+    },
+    async exportSession(targetSid) {
+      exportCalls += 1;
+      if (resolveExportGate) {
+        await new Promise((resolve) => {
+          const prev = resolveExportGate;
+          resolveExportGate = null;
+          prev(resolve);
+        });
+      }
+      return parseDoubaoExportJson(JSON.stringify(exportPayload), {
+        sessionId: targetSid,
+        title: "Doubao CLI Session Title",
+        cwd: workDir,
+        source: "doubao_cli",
+      });
+    },
+    probe() {
+      return {
+        engine: "doubao",
+        label: "Doubao CLI",
+        available: true,
+        installed: true,
+        cliInstalled: true,
+        cliReady: true,
+        supportsPush: true,
+        transport: "doubao_cli",
+      };
+    },
+  };
+
+  const hub = createAgentHub({
+    baseDir: path.join(root, "hub"),
+    homeDir: home,
+    env,
+    defaultCwd: workDir,
+    getAllowedRoots: () => [workDir],
+    providers: new Map([["doubao", doubaoProvider]]),
+  });
+  t.after(async () => {
+    await hub.close();
+  });
+
+  const config = createRuntimeConfig({
+    cwd: workDir,
+    env: {
+      LOCAL_CONTROL_ROOTS: workDir,
+      ALLOW_AGENTS: "1",
+    },
+  });
+
+  // Anti-polling guard check directly on createSnapshotStore with controlled clock
+  let clockMs = 1_700_000_000_000;
+  let storeRefreshCalls = 0;
+  const mockSnapHub = {
+    env: hub.env,
+    store: hub.store,
+    acpManager: hub.acpManager,
+    probeEngines: (...args) => hub.probeEngines(...args),
+    providers: new Map([
+      [
+        "doubao",
+        {
+          ...doubaoProvider,
+          async refreshProbe() {
+            storeRefreshCalls += 1;
+          },
+        },
+      ],
+    ]),
+  };
+  const snapStore = createSnapshotStore({
+    config,
+    agentHub: mockSnapHub,
+    homeDir: home,
+    uiDb: null,
+    followUpQueues: new Map(),
+    discoveredCollabHints: new Map(),
+    events: new EventEmitter(),
+    scheduleTaskInspectReconcile: () => {},
+    isClosed: () => false,
+    now: () => clockMs,
+  });
+  // Startup snapshot triggers refreshProbe once
+  snapStore.getSnapshot();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(storeRefreshCalls, 1);
+  // Repeated non-forced snapshots over 25 minutes do NOT trigger refreshProbe
+  for (let i = 0; i < 5; i += 1) {
+    clockMs += 5 * 60 * 1000;
+    snapStore.getSnapshot();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(storeRefreshCalls, 1);
+  // Explicit manual refresh triggers once
+  snapStore.getSnapshot({ force: true });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(storeRefreshCalls, 2);
+  // After >= 30 minutes, non-forced refresh runs once
+  clockMs += DOUBAO_CLI_REFRESH_TTL_MS;
+  snapStore.getSnapshot();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(storeRefreshCalls, 3);
+  snapStore.stopBackgroundSync();
+
+  // Full controller + SQLite uiDb integration for Bug 1, Bug 2, Bug 3
+  const ctl = sessionsEntry.createSessionController({
+    config,
+    agentHub: hub,
+    homeDir: home,
+    env,
+    dbPath: path.join(root, "ui.sqlite"),
+    enableTurnIndexer: false,
+    enableBackgroundSync: false,
+  });
+  t.after(() => ctl.close());
+
+  // Bug 1: doubao_cli session is visible in listSessions (not pruned), deduped with db_storage.json, persisted with source='doubao_cli', and respects disabledSessionEngines
+  const listed = ctl.listSessions({ force: true });
+  const doubaoMatches = listed.sessions.filter((s) => s.id === sessionKey);
+  assert.equal(doubaoMatches.length, 1, "doubao_cli session must appear once in Web UI session list");
+  assert.equal(doubaoMatches[0].title, "Doubao CLI Session Title");
+  assert.equal(ctl.uiDb.getSession(sessionKey)?.source, "doubao_cli");
+  const dupMatches = listed.sessions.filter((s) => s.id === dupKey);
+  assert.equal(dupMatches.length, 1, "db_storage.json + doubao_cli session must dedupe by sessionId");
+  assert.equal(dupMatches[0].title, "Merged CLI Title");
+
+  config.state.disabledSessionEngines = ["doubao"];
+  const hidden = ctl.listSessions({ force: true });
+  assert.equal(hidden.sessions.some((s) => s.id === sessionKey), false);
+  config.state.disabledSessionEngines = [];
+  ctl.listSessions({ force: true });
+
+  // Bug 2: clicking doubao_cli session triggers async export with in-flight dedup, persists to uiDb, and emits change
+  let releaseExport = null;
+  resolveExportGate = (res) => {
+    releaseExport = res;
+  };
+  const changeEvents = [];
+  ctl.events.on("change", (ev) => changeEvents.push(ev));
+
+  const firstOpen = ctl.getSessionDetail(sessionKey);
+  assert.equal(firstOpen.session?.id, sessionKey);
+  // Rapid second open while in-flight must dedupe
+  ctl.getSessionDetail(sessionKey);
+  assert.equal(exportCalls, 1);
+
+  releaseExport();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(
+    changeEvents.some((ev) => ev?.source === "doubao_export" && ev?.sessionId === sessionKey),
+    "doubao async export should emit change event"
+  );
+
+  const hydrated = ctl.getSessionDetail(sessionKey);
+  assert.equal(hydrated.session?.timeline?.length, 4);
+  assert.equal(hydrated.session.timeline[0].text, "First question");
+  assert.equal(hydrated.session.timeline[1].text, "First answer from Doubao");
+  assert.equal(hydrated.session.timeline[2].text, "Second question");
+  assert.equal(hydrated.session.timeline[3].text, "Second answer from Doubao");
+  // Cached detail must NOT re-trigger exportSession
+  assert.equal(exportCalls, 1);
+
+  // Bug 3: while a new doubao_cli task is running, existing history MUST be preserved before live prompt & output
+  const liveTask = hub.store.createTask({
+    engine: "doubao",
+    targetAgent: `doubao:${sid.slice(0, 8)}`,
+    fromAgent: "web-ui",
+    sessionId: sid,
+    title: "Third question",
+    prompt: "Third question while running",
+    cwd: workDir,
+    transport: "doubao_cli",
+    pid: process.pid,
+    status: "working",
+  });
+  hub.store.appendTaskOutput(liveTask.taskId, "Streaming third answer...");
+  ctl.listSessions({ force: true });
+
+  const runningDetail = ctl.getSessionDetail(sessionKey);
+  assert.equal(runningDetail.session?.status, "running");
+  assert.equal(runningDetail.session?.timeline?.length, 6);
+  assert.equal(runningDetail.session.timeline[0].text, "First question");
+  assert.equal(runningDetail.session.timeline[3].text, "Second answer from Doubao");
+  assert.equal(runningDetail.session.timeline[4].text, "Third question while running");
+  assert.match(runningDetail.session.timeline[5].text, /Streaming third answer\.\.\./);
+
+  // Bug 2 (refresh after newer finished task): once the task completes after turnsMtimeMs, re-export runs
+  exportPayload = [
+    ...exportPayload,
+    { query: "Third question while running", response: "Final third answer from Doubao" },
+  ];
+  const finishedAtIso = new Date(Date.now() + 2000).toISOString();
+  hub.store.updateTask(liveTask.taskId, {
+    status: "completed",
+    pid: null,
+    lastUpdatedAt: finishedAtIso,
+    result: { summary: "Final third answer from Doubao", exitCode: 0, sessionId: sid },
+  });
+  ctl.listSessions({ force: true });
+
+  ctl.getSessionDetail(sessionKey);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(exportCalls, 2);
+
+  const refreshed = ctl.getSessionDetail(sessionKey);
+  assert.equal(refreshed.session?.timeline?.length, 6);
+  assert.equal(refreshed.session.timeline[5].text, "Final third answer from Doubao");
+  assert.ok(refreshProbeCalls >= 1);
+});
+
+test("Issue #68: Bug 4 & Bug 5 — resolveSessionTaskCalibration guards terminal tasks on dead PID and detects clean task-log exit", async (t) => {
+  const root = await makeTempDir(t);
+  const deadPid = 99999999;
+  const nowMs = Date.now();
+  const baseHub = { acpManager: { hasTask: () => false, readTaskTimeline: () => null } };
+
+  // Bug 5: Already completed / cancelled / canceled ACP & CLI tasks with dead PID MUST NOT flip to error
+  for (const terminalStatus of ["completed", "cancelled", "canceled"]) {
+    for (const transport of ["acp", "doubao_cli"]) {
+      const reconciles = [];
+      const cal = resolveSessionTaskCalibration(
+        baseHub,
+        (task, opts) => reconciles.push({ task, opts }),
+        [
+          {
+            taskId: `t-${terminalStatus}-${transport}`,
+            engine: "doubao",
+            sessionId: "7493829104123456791",
+            status: terminalStatus,
+            transport,
+            pid: deadPid,
+            createdAt: new Date(nowMs - 5000).toISOString(),
+            lastUpdatedAt: new Date(nowMs - 1000).toISOString(),
+          },
+        ],
+        { engine: "doubao", available: true },
+        { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
+        nowMs
+      );
+      assert.equal(cal.effStatus, "ready", `${terminalStatus} ${transport} task must remain ready`);
+      assert.equal(cal.lastError, "");
+      assert.equal(reconciles.length, 0, `${terminalStatus} ${transport} task must not schedule markFailed`);
+    }
+  }
+
+  // Failed task with dead PID keeps its original error instead of being overwritten by Background CLI process exited
+  const failedReconciles = [];
+  const failedCal = resolveSessionTaskCalibration(
+    baseHub,
+    (task, opts) => failedReconciles.push({ task, opts }),
+    [
+      {
+        taskId: "t-failed-keep",
+        engine: "doubao",
+        sessionId: "7493829104123456791",
+        status: "failed",
+        transport: "doubao_cli",
+        pid: deadPid,
+        error: { message: "Doubao CLI is not logged in" },
+        createdAt: new Date(nowMs - 5000).toISOString(),
+        lastUpdatedAt: new Date(nowMs - 1000).toISOString(),
+      },
+    ],
+    { engine: "doubao", available: true },
+    { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
+    nowMs
+  );
+  assert.equal(failedCal.effStatus, "error");
+  assert.equal(failedCal.lastError, "Doubao CLI is not logged in");
+  assert.equal(failedReconciles.length, 0);
+
+  // Bug 4a: working task with dead PID whose logPath tail contains [exit] code=0 -> ready / markDone=true
+  const exitZeroLog = path.join(root, "task-exit-0.log");
+  await writeFile(
+    exitZeroLog,
+    "[2026-12-19T10:00:00Z] [start] taskId=t-exit-0 pid=99999999\n[2026-12-19T10:00:03Z] [exit] code=0 signal=none\n",
+    "utf8"
+  );
+  assert.equal(hasCleanExitInTaskLog(exitZeroLog), true);
+  const exitZeroReconciles = [];
+  const exitZeroCal = resolveSessionTaskCalibration(
+    baseHub,
+    (task, opts) => exitZeroReconciles.push({ task, opts }),
+    [
+      {
+        taskId: "t-exit-0",
+        engine: "doubao",
+        sessionId: "7493829104123456791",
+        status: "working",
+        transport: "doubao_cli",
+        pid: deadPid,
+        logPath: exitZeroLog,
+        createdAt: new Date(nowMs - 5000).toISOString(),
+        lastUpdatedAt: new Date(nowMs - 1000).toISOString(),
+      },
+    ],
+    { engine: "doubao", available: true },
+    { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
+    nowMs
+  );
+  assert.equal(exitZeroCal.effStatus, "ready");
+  assert.equal(exitZeroReconciles.length, 1);
+  assert.equal(exitZeroReconciles[0].opts.markDone, true);
+  assert.equal(exitZeroReconciles[0].opts.markFailed, false);
+
+  // Bug 4b: working task with dead PID whose logPath tail contains cli_task_finished + code: ok -> ready / markDone=true
+  const cliFinishedLog = path.join(root, "task-cli-finished.log");
+  await writeFile(
+    cliFinishedLog,
+    '[2026-12-19T10:00:02Z] [stdout] {"eventName":"cli_task_finished","code":"ok","session_id":"7493829104123456791"}\n',
+    "utf8"
+  );
+  assert.equal(hasCleanExitInTaskLog(cliFinishedLog), true);
+  const finishedReconciles = [];
+  const finishedCal = resolveSessionTaskCalibration(
+    baseHub,
+    (task, opts) => finishedReconciles.push({ task, opts }),
+    [
+      {
+        taskId: "t-cli-fin",
+        engine: "doubao",
+        sessionId: "7493829104123456791",
+        status: "working",
+        transport: "doubao_cli",
+        pid: deadPid,
+        logPath: cliFinishedLog,
+        createdAt: new Date(nowMs - 5000).toISOString(),
+        lastUpdatedAt: new Date(nowMs - 1000).toISOString(),
+      },
+    ],
+    { engine: "doubao", available: true },
+    { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
+    nowMs
+  );
+  assert.equal(finishedCal.effStatus, "ready");
+  assert.equal(finishedReconciles.length, 1);
+  assert.equal(finishedReconciles[0].opts.markDone, true);
+  assert.equal(finishedReconciles[0].opts.markFailed, false);
+
+  // Bug 4c: non-zero exit after any marker still fails cleanly
+  const crashLog = path.join(root, "task-exit-1.log");
+  await writeFile(
+    crashLog,
+    '[2026-12-19T10:00:02Z] [stdout] {"eventName":"cli_task_finished","code":"ok"}\n[2026-12-19T10:00:03Z] [exit] code=1 signal=none\n',
+    "utf8"
+  );
+  assert.equal(hasCleanExitInTaskLog(crashLog), false);
+  const crashReconciles = [];
+  const crashCal = resolveSessionTaskCalibration(
+    baseHub,
+    (task, opts) => crashReconciles.push({ task, opts }),
+    [
+      {
+        taskId: "t-exit-1",
+        engine: "doubao",
+        sessionId: "7493829104123456791",
+        status: "working",
+        transport: "doubao_cli",
+        pid: deadPid,
+        logPath: crashLog,
+        createdAt: new Date(nowMs - 5000).toISOString(),
+        lastUpdatedAt: new Date(nowMs - 1000).toISOString(),
+      },
+    ],
+    { engine: "doubao", available: true },
+    { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
+    nowMs
+  );
+  assert.equal(crashCal.effStatus, "error");
+  assert.equal(crashReconciles.length, 1);
+  assert.equal(crashReconciles[0].opts.markDone, false);
+  assert.equal(crashReconciles[0].opts.markFailed, true);
 });

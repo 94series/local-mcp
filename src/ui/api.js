@@ -4033,6 +4033,7 @@ export function createUiRouter({
           model: body.model ? String(body.model).trim() : "",
           effort: body.effort ? String(body.effort).trim() : "",
           mode: body.mode ? String(body.mode).trim() : "",
+          profile: body.profile ? String(body.profile).trim() : "",
           prompt,
         });
         if (dedupKey) {

@@ -228,6 +228,7 @@ function rowToSession(row) {
     sourceMtimeMs: Number(row.source_mtime_ms) || 0,
     sourceSize: Number(row.source_size) || 0,
     totalTurns: Number(row.total_turns) || 0,
+    ...(Number(row.turns_mtime_ms) > 0 ? { turnsMtimeMs: Number(row.turns_mtime_ms) } : {}),
     ...(row.is_subagent || meta.isSubagent ? { isSubagent: true } : {}),
     ...(usage ? { usage } : {}),
   };
