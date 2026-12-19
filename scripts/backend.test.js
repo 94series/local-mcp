@@ -983,7 +983,7 @@ test("localmcp_info info/stats/report_issue and agent_* tools return sanitized d
   assert.equal(tools.some((item) => item.name === "self_update"), false);
   assert.equal(tools.some((item) => item.name === "localmcp_info"), true);
 
-  // Auth extracts forwarded proxy origin cleanly
+  // Forwarded headers cannot replace the configured public origin.
   const reqOriginCtx = auth.authenticateRequest(
     {
       headers: {
@@ -995,13 +995,13 @@ test("localmcp_info info/stats/report_issue and agent_* tools return sanitized d
     },
     new URL("https://mcp-win.example.com/mcp")
   );
-  assert.equal(reqOriginCtx.requestOrigin, "https://mcp-win.example.com");
+  assert.equal(reqOriginCtx.requestOrigin, "https://fallback.example.com");
 
   const infoRes = (await registry.callTool({ params: { name: "localmcp_info", arguments: { action: "info" } } }, reqOriginCtx)).structuredContent;
   assert.equal(infoRes.action, "info");
-  assert.equal(infoRes.publicOrigin, "https://mcp-win.example.com");
-  assert.equal(infoRes.portalUrl, "https://mcp-win.example.com/");
-  assert.ok(infoRes.workbenchUrl.startsWith("https://mcp-win.example.com/remote/chat/"));
+  assert.equal(infoRes.publicOrigin, "https://fallback.example.com");
+  assert.equal(infoRes.portalUrl, "https://fallback.example.com/");
+  assert.ok(infoRes.workbenchUrl.startsWith("https://fallback.example.com/remote/chat/"));
   assert.equal(infoRes.sessionUrlTemplate, `${infoRes.workbenchUrl}/{engine}/session/{sessionId}`);
   assert.equal(infoRes.license, "Apache-2.0");
   assert.equal(infoRes.portalUrl.includes("secret-key"), false);
