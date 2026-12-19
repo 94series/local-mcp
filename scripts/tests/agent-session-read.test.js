@@ -353,8 +353,9 @@ test("peerGateway allows session_read in readonly mode and forwards deep link <d
 });
 
 test("instructions, localmcp-mesh skill, and mesh.mjs read shortcut use soft guidance (not recommended, not hard ban)", async () => {
-  const { tmpDir, config } = makeTempConfig({ LOCAL_MCP_UI_LANGUAGE: "zh" });
+  const { tmpDir, config } = makeTempConfig({ UI_LANGUAGE: "zh" });
   try {
+    config.state.uiLanguage = "zh";
     const zhInstr = buildServerInstructions({ config });
     assert.match(zhInstr, /session_read/);
     assert.match(zhInstr, /不建议/);
