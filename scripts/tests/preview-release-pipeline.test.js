@@ -549,3 +549,82 @@ test("9-locale release notes coverage: preview changelog emits 9 locales, transl
     /preview-pipeline:[\s\S]*?permissions:[\s\S]*?models:\s*read[\s\S]*?uses:\s*\.\/\.github\/workflows\/preview-release\.yml/
   );
 });
+
+test("preview-notes dictionary translates all 9 locales offline and Web About renders locale-matched release notes", async () => {
+  const { registerHooks } = await import("node:module");
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith("/assets/")) {
+        return {
+          shortCircuit: true,
+          url: new URL(`../../src/ui/public/${specifier.slice("/assets/".length)}`, import.meta.url).href,
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  const { buildPreviewChangelogNotes, translatePreviewChangelogNotes } = await import("../format-release-notes.mjs");
+  const { renderMobileMeTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
+  const { SUPPORTED_UI_LOCALES, UI_LOCALES } = await import("../../src/ui/copy.js");
+
+  const base = buildPreviewChangelogNotes({
+    commits: [
+      { sha: "ff92d8b", subject: "fix(mobile): 修复手机端通知重复触发并补齐前后台抑制、去重冷却与双渠道设置" },
+      { sha: "52d1080", subject: "feat(desktop): 全面重做 9 语固定域名教程引导与动图资源" },
+    ],
+    stableTag: "v0.2.11",
+    previewVersion: "0.3.0-beta.45",
+    shortSha: "ff92d8b",
+    prevTag: "v0.3.0-beta.44",
+  });
+
+  let fetchCalled = false;
+  const offline = await translatePreviewChangelogNotes({
+    changelog: base,
+    token: "",
+    log: () => {},
+    fetchImpl: async () => {
+      fetchCalled = true;
+      throw new Error("should not call network when dictionary covers all commits");
+    },
+  });
+  assert.equal(fetchCalled, false);
+  assert.equal(offline.translatedLocales.length, 8);
+  assert.match(offline.notesI18n.en[0], /^\[Fix\] Fix repeated mobile notifications/);
+  assert.match(offline.notesI18n.ja[0], /^\[修正\] モバイル通知/);
+  assert.match(offline.notesI18n.es[1], /^\[Nuevo\] Renueva la guía/);
+  assert.match(offline.notesI18n.ko[1], /^\[기능\] 9개 언어 고정 도메인/);
+  assert.match(offline.notesI18n.fr[0], /^\[Correctif\] Corrige les notifications/);
+  assert.match(offline.notesI18n.de[0], /^\[Fix\] Behebt wiederholte Mobil/);
+  assert.match(offline.notesI18n.pt[1], /^\[Novo\] Refaz o guia de domínio/);
+  assert.match(offline.notesI18n["zh-Hant"][0], /^\[修復\] 修復手機端通知/);
+
+  // Web (non-Android) About subview renders localized summary & notes for every supported locale
+  for (const locale of SUPPORTED_UI_LOCALES) {
+    const html = renderMobileMeTabMarkup({
+      isAndroid: false,
+      meSubView: "about",
+      langPref: locale,
+      resolvedLang: locale,
+      currentVersion: "0.3.0-beta.44",
+      updateStatus: {
+        state: "available",
+        policy: "notify_only",
+        updateInfo: {
+          latestVersion: "0.3.0-beta.45",
+          summary: offline.summaryI18n.en,
+          summaryI18n: offline.summaryI18n,
+          notes: offline.notesI18n.en,
+          notesI18n: offline.notesI18n,
+          releaseUrl: "https://github.com/ssesweb/local-mcp/releases/tag/v0.3.0-beta.45",
+        },
+      },
+      copy: UI_LOCALES[locale].room,
+      wbCopy: UI_LOCALES[locale].workbench,
+      icons: {},
+    });
+    assert.ok(html.includes('data-web-release-notes="1"'), `${locale}: missing web release notes box`);
+    assert.ok(html.includes(offline.summaryI18n[locale]), `${locale}: summary mismatch`);
+    assert.ok(html.includes(offline.notesI18n[locale][0]), `${locale}: first note mismatch`);
+  }
+});

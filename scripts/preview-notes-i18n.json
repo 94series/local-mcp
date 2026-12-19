@@ -1,0 +1,122 @@
+{
+  "ff92d8b": {
+    "zh-Hant": "修復手機端通知重複觸發並補齊前後台抑制、去重冷卻與雙渠道設定",
+    "en": "Fix repeated mobile notifications with foreground suppression, dedupe cooldown, and dual channels",
+    "ja": "モバイル通知の重複発火を修正し、フォアグラウンド抑制・重複排除・クールダウンと2系統チャネルを追加",
+    "es": "Corrige notificaciones móviles repetidas con supresión en primer plano, deduplicación y doble canal",
+    "ko": "모바일 중복 알림을 수정하고 포그라운드 억제, 중복 제거 쿨다운 및 이중 채널 설정 추가",
+    "fr": "Corrige les notifications mobiles répétées avec suppression au premier plan, déduplication et double canal",
+    "de": "Behebt wiederholte Mobil-Benachrichtigungen mit Vordergrund-Unterdrückung, Deduplizierung und Doppelkanal",
+    "pt": "Corrige notificações móveis repetidas com supressão em primeiro plano, deduplicação e canal duplo"
+  },
+  "52d1080": {
+    "zh-Hant": "全面重做 9 語固定網域教學引導與互動動圖資源",
+    "en": "Rebuild 9-locale fixed-domain onboarding guide, in-app nudges, and animated demos",
+    "ja": "9言語の固定ドメイン設定ガイド・アプリ内導線・操作デモアニメーションを全面刷新",
+    "es": "Renueva la guía de dominio fijo en 9 idiomas, avisos en la app y demos animadas",
+    "ko": "9개 언어 고정 도메인 설정 가이드, 인앱 안내 및 인터랙티브 데모 전면 개편",
+    "fr": "Refonte complète du guide de domaine fixe en 9 langues, des aides intégrées et des démos animées",
+    "de": "Überarbeitet die 9-sprachige Anleitung für feste Domains samt In-App-Hinweisen und animierten Demos",
+    "pt": "Refaz o guia de domínio fixo em 9 idiomas, atalhos no app e demonstrações animadas"
+  },
+  "6759778": {
+    "zh-Hant": "手機端會話列表拖入檔案時於頂部提示「請先開啟會話」並攔截投放",
+    "en": "Show top banner prompt to open a conversation first when dropping files on mobile session list",
+    "ja": "モバイルのセッション一覧へファイルをドロップした際、上部バナーで会話を先に開くよう案内",
+    "es": "Muestra un aviso superior para abrir una conversación primero al soltar archivos en la lista móvil",
+    "ko": "모바일 세션 목록에 파일을 드롭할 때 상단 안내를 표시하고 바로 첨부를 차단",
+    "fr": "Affiche une bannière invitant à ouvrir une conversation avant de déposer un fichier sur la liste mobile",
+    "de": "Zeigt beim Ablegen von Dateien in der mobilen Sitzungsliste oben einen Hinweis zum Öffnen eines Chats",
+    "pt": "Exibe aviso superior para abrir uma conversa primeiro ao soltar arquivos na lista móvel"
+  },
+  "3ade3cb": {
+    "zh-Hant": "在九語 README 徽章列補充 Glama MCP 評分回鏈",
+    "en": "Add Glama MCP score backlink badge across all 9 localized READMEs",
+    "ja": "9言語すべての README バッジ行に Glama MCP スコアバッジを追加",
+    "es": "Añade la insignia de puntuación Glama MCP en los 9 README traducidos",
+    "ko": "9개 언어 README 배지 줄에 Glama MCP 평점 배지 추가",
+    "fr": "Ajoute le badge de score Glama MCP dans les 9 README traduits",
+    "de": "Ergänzt das Glama-MCP-Score-Badge in allen 9 lokalisierten README-Dateien",
+    "pt": "Adiciona o selo de pontuação Glama MCP em todos os 9 READMEs traduzidos"
+  },
+  "26bfe21": {
+    "zh-Hant": "修復接入頁裝置重複、Android 拍照回退相簿與 1MB 以上影片壓縮",
+    "en": "Fix duplicate Connect devices, Android camera FileProvider fallback, and adaptive video compression over 1 MB",
+    "ja": "接続タブのデバイス重複・Androidカメラのギャラリーフォールバック・1MB超動画の適応圧縮を修正",
+    "es": "Corrige dispositivos duplicados en Conectar, cámara en Android y compresión adaptable de vídeo >1 MB",
+    "ko": "연결 탭 기기 중복, Android 카메라 앨범 폴백 및 1MB 초과 동영상 적응형 압축 수정",
+    "fr": "Corrige les doublons d'appareils, la caméra Android et la compression vidéo adaptative au-delà de 1 Mo",
+    "de": "Behebt doppelte Geräte im Verbinden-Tab, Android-Kamera-Fallback und adaptive Videokompression ab 1 MB",
+    "pt": "Corrige dispositivos duplicados em Conectar, câmera Android e compressão adaptativa de vídeo acima de 1 MB"
+  },
+  "c449b13": {
+    "zh-Hant": "Android 端「關於」與「設定」紅點僅在偵測到原生 App 更新時高亮",
+    "en": "Highlight Android About row and Settings update dot only when a native APK update is available",
+    "ja": "Androidの「このアプリについて」と設定バッジをネイティブAPK更新時のみハイライト",
+    "es": "Resalta Acerca de y el punto de Configuración en Android solo cuando hay actualización nativa del APK",
+    "ko": "Android 정보 항목 및 설정 업데이트 점은 네이티브 앱 업데이트가 있을 때만 강조",
+    "fr": "Met en évidence À propos et la pastille Paramètres sur Android uniquement lors d'une mise à jour APK native",
+    "de": "Hebt Über-Zeile und Einstellungs-Punkt unter Android nur bei nativem APK-Update hervor",
+    "pt": "Destaca Sobre e o ponto de Configurações no Android apenas quando houver atualização nativa do APK"
+  },
+  "4a3269c": {
+    "zh-Hant": "完善手機端裝置列表合併去重、隱藏重複切換列與影片上傳壓縮",
+    "en": "Merge mobile Connect device lists cleanly, hide duplicate switcher bar, and add safe video upload compression",
+    "ja": "モバイル接続タブのデバイス一覧統合・重複切替バー非表示・動画アップロード圧縮を改善",
+    "es": "Unifica la lista de dispositivos móvil, oculta la barra duplicada y añade compresión segura de vídeo",
+    "ko": "모바일 연결 기기 목록 통합, 중복 전환 바 숨김 및 안전한 동영상 업로드 압축 추가",
+    "fr": "Unifie la liste d'appareils mobile, masque la barre en double et ajoute la compression vidéo sûre",
+    "de": "Führt mobile Gerätelisten zusammen, blendet doppelte Leisten aus und ergänzt sichere Videokompression",
+    "pt": "Unifica a lista de dispositivos móveis, oculta a barra duplicada e adiciona compressão segura de vídeo"
+  },
+  "890d525": {
+    "zh-Hant": "新增手機端下拉輕量重新整理與常見錯誤 9 語提示",
+    "en": "Add mobile pull-to-refresh on session list and localize common error messages into 9 languages",
+    "ja": "モバイル一覧の引っ張って更新と一般的なエラーメッセージの9言語対応を追加",
+    "es": "Añade deslizar para actualizar en móvil y localiza los mensajes de error comunes en 9 idiomas",
+    "ko": "모바일 목록 당겨서 새로고침 및 주요 오류 메시지 9개 언어 현지화 추가",
+    "fr": "Ajoute le glisser-pour-actualiser mobile et traduit les erreurs courantes en 9 langues",
+    "de": "Ergänzt Pull-to-Refresh in der mobilen Liste und lokalisiert häufige Fehlermeldungen in 9 Sprachen",
+    "pt": "Adiciona puxar para atualizar no celular e traduz mensagens de erro comuns em 9 idiomas"
+  },
+  "698769f": {
+    "zh-Hant": "支援 Codex Desktop 寫鎖活躍會話走原生佇列直推引導並修正提示透出",
+    "en": "Support steering active Codex Desktop sessions via native queue push and surface fallback hints",
+    "ja": "書き込みロック中の Codex Desktop セッションへのネイティブキュー誘導とヒント表示を修正",
+    "es": "Permite guiar sesiones activas de Codex Desktop mediante cola nativa y muestra avisos claros",
+    "ko": "활성 Codex Desktop 세션에 네이티브 큐 직접 유도 지원 및 안내 문구 노출 수정",
+    "fr": "Prend en charge le guidage des sessions Codex Desktop actives via la file native et affiche les indices",
+    "de": "Unterstützt das Steuern aktiver Codex-Desktop-Sitzungen über die native Warteschlange samt Hinweisen",
+    "pt": "Suporta guiar sessões ativas do Codex Desktop via fila nativa e exibe dicas de retorno"
+  },
+  "680cae0": {
+    "zh-Hant": "在原對話內直接展示智能體之間的真實訊息與任務回執",
+    "en": "Render real agent-to-agent messages, replies, and task receipts inline inside conversations",
+    "ja": "会話内にエージェント間のメッセージ・返信・タスク受領ステータスを直接表示",
+    "es": "Muestra mensajes reales entre agentes, respuestas y recibos de tareas dentro de la conversación",
+    "ko": "대화 내에서 에이전트 간 실제 메시지, 응답 및 작업 수신 상태를 직접 표시",
+    "fr": "Affiche les vrais messages entre agents, réponses et accusés de tâches directement dans le fil",
+    "de": "Zeigt echte Agent-zu-Agent-Nachrichten, Antworten und Aufgabenquittungen direkt im Verlauf an",
+    "pt": "Exibe mensagens reais entre agentes, respostas e recibos de tarefas diretamente na conversa"
+  },
+  "e691379": {
+    "zh-Hant": "同步 Codex 原生會話標題並清理附件前綴",
+    "en": "Sync native Codex session titles and strip attachment prefixes from fallback titles",
+    "ja": "Codex ネイティブのセッションタイトルを同期し添付プレフィックスを整理",
+    "es": "Sincroniza títulos nativos de Codex y limpia los prefijos de adjuntos",
+    "ko": "Codex 기본 세션 제목을 동기화하고 첨부 파일 접두사 정리",
+    "fr": "Synchronise les titres natifs Codex et nettoie les préfixes de pièces jointes",
+    "de": "Synchronisiert native Codex-Sitzungstitel und bereinigt Anhangs-Präfixe",
+    "pt": "Sincroniza títulos nativos do Codex e remove prefixos de anexos"
+  },
+  "ad42dff": {
+    "zh-Hant": "統一三端頁面切換與抽屜進退動效",
+    "en": "Unify page transition and drawer slide motion across desktop, web, and mobile",
+    "ja": "デスクトップ・Web・モバイルの画面遷移とドロワーモーションを統一",
+    "es": "Unifica las transiciones de página y animaciones de cajón en escritorio, web y móvil",
+    "ko": "데스크톱·웹·모바일 전역의 페이지 전환 및 서랍 모션 통일",
+    "fr": "Unifie les transitions de page et les animations de tiroir sur bureau, web et mobile",
+    "de": "Vereinheitlicht Seitenübergänge und Drawer-Animationen auf Desktop, Web und Mobil",
+    "pt": "Unifica transições de página e animações de gaveta no desktop, web e celular"
+  }
+}

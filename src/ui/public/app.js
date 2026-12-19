@@ -16125,6 +16125,7 @@ function renderSessionListMarkup() {
         themeMode: state.theme || "auto",
         themeDisplayLabel: themeMeta?.label || "",
         langPref: normalizeUiLocale(localStorage.getItem("lmcp_ui_lang") || "auto", "auto") || "auto",
+        resolvedLang: resolveUiLocale(activeLangPref()),
         runningSendMode: normalizeRunningSendMode(state.runningSendMode),
         agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
         mobileNotifMode: normalizeMobileNotifMode(state.mobileNotifMode),

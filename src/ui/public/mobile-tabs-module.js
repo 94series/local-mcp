@@ -1045,6 +1045,7 @@ export function renderMobileMeTabMarkup({
   themeMode = "auto",
   themeDisplayLabel = "",
   langPref = "auto",
+  resolvedLang = "",
   runningSendMode = "steer",
   agentIdleStopMinutes = 0,
   mobileNotifMode = "action_only",
@@ -1294,6 +1295,48 @@ export function renderMobileMeTabMarkup({
           { label: c.connectCapA11y || "Accessibility", ready: Boolean(caps.accessibility) },
         ]
       : [];
+    const activeLocale = String(resolvedLang || (langPref && langPref !== "auto" ? langPref : "zh") || "zh").trim();
+    const pickAboutI18n = (map, fb) => {
+      if (map && typeof map === "object") {
+        const val =
+          map[activeLocale] ??
+          (activeLocale === "zh-Hant" ? map.zh : undefined) ??
+          map[activeLocale.split("-")[0]] ??
+          map.en ??
+          map.zh;
+        if (Array.isArray(val) && val.length > 0) return val;
+        if (typeof val === "string" && val.trim()) return val.trim();
+      }
+      return fb;
+    };
+    const infoObj = upd?.updateInfo || upd || {};
+    const webSummary = !isAndroid ? String(pickAboutI18n(infoObj.summaryI18n, infoObj.summary) || "").trim() : "";
+    const webRawNotes = !isAndroid
+      ? pickAboutI18n(
+          infoObj.notesI18n,
+          Array.isArray(infoObj.highlights) && infoObj.highlights.length > 0 ? infoObj.highlights : infoObj.notes
+        )
+      : [];
+    const webNotes = Array.isArray(webRawNotes)
+      ? webRawNotes.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const webReleaseVer = hasDesktopUpdate && rowLatestVer
+      ? `v${rowLatestVer}`
+      : resolvedVer
+        ? `v${String(resolvedVer).replace(/^v/i, "")}`
+        : "";
+    const webReleaseBoxHtml =
+      !isAndroid && (webSummary || webNotes.length > 0)
+        ? `<div class="me-release-box" data-web-release-notes="1">
+            <div class="me-release-head">
+              <span class="me-release-kicker">${esc(c.meWhatsNewTag || "What's New")}</span>
+              ${webReleaseVer ? `<span class="me-release-ver">${esc(webReleaseVer)}</span>` : ""}
+            </div>
+            ${webSummary ? `<p class="me-release-summary">${esc(webSummary)}</p>` : ""}
+            ${webNotes.length > 0 ? `<ul class="me-release-list">${webNotes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+            <a class="me-release-link" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">${esc(c.meFullChangelogBtn || "Full Changelog")}</a>
+          </div>`
+        : "";
     return `
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="about">
         ${renderSettingsSubHeader(c.meAboutTag || "About LocalMCP")}
@@ -1306,7 +1349,8 @@ export function renderMobileMeTabMarkup({
                   <span class="tg-settings-row-label">${esc(c.meVersionRow || c.meUpdateTag || "Updates")}</span>
                   <span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>
                   <span class="tg-settings-row-chev">${chev}</span>
-                </a>`
+                </a>
+                ${webReleaseBoxHtml}`
           }
         </div>
         ${

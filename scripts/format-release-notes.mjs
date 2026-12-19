@@ -343,9 +343,30 @@ export function buildPreviewChangelogNotes({
   };
 }
 
-const DEFAULT_TRANSLATE_ENDPOINT = "https://models.github.ai/inference/chat/completions";
+const DEFAULT_TRANSLATE_ENDPOINT = "";
 const DEFAULT_TRANSLATE_MODEL = "openai/gpt-4o-mini";
 const TRANSLATE_TARGET_LOCALES = ["zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
+const DEFAULT_PREVIEW_DICTIONARY_PATH = new URL("./preview-notes-i18n.json", import.meta.url);
+
+function loadPreviewNotesDictionary(dictionaryPath = DEFAULT_PREVIEW_DICTIONARY_PATH) {
+  try {
+    if (!dictionaryPath || !existsSync(dictionaryPath)) return {};
+    const parsed = JSON.parse(readFileSync(dictionaryPath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function lookupDictTranslation(dict, item, loc) {
+  if (!dict || typeof dict !== "object") return "";
+  const sha = String(item?.sha || "").trim();
+  const shortSha = sha.slice(0, 7);
+  const text = String(item?.text || "").trim();
+  const entry = (sha && dict[sha]) || (shortSha && dict[shortSha]) || (text && dict[text]) || null;
+  const val = entry && typeof entry === "object" ? entry[loc] : "";
+  return typeof val === "string" ? val.trim() : "";
+}
 
 function extractJsonObjectFromModelText(rawText) {
   const trimmed = String(rawText || "").trim();
@@ -370,8 +391,10 @@ function extractJsonObjectFromModelText(rawText) {
 }
 
 /**
- * Translate preview changelog items into all 8 non-zh locales via an OpenAI-compatible
- * endpoint (defaulting to GitHub Models using GITHUB_TOKEN + models: read).
+ * Translate preview changelog items into all 8 non-zh locales.
+ * Prefers the deterministic committed dictionary (`scripts/preview-notes-i18n.json`) so releases
+ * never depend on retired or flaky third-party inference endpoints, and optionally calls an
+ * OpenAI-compatible endpoint for any remaining uncached items when endpoint + token are provided.
  * Deterministically re-attaches localized commit type tags and commit SHAs, and degrades
  * gracefully to the original changelog on any missing token, timeout, or API error.
  */
@@ -380,122 +403,142 @@ export async function translatePreviewChangelogNotes({
   token = "",
   endpoint = DEFAULT_TRANSLATE_ENDPOINT,
   model = DEFAULT_TRANSLATE_MODEL,
+  dictionary = null,
+  dictionaryPath = DEFAULT_PREVIEW_DICTIONARY_PATH,
   timeoutMs = 25_000,
   fetchImpl = globalThis.fetch,
   log = (msg) => console.log(msg),
 } = {}) {
   if (!changelog || typeof changelog !== "object") return changelog;
   const items = Array.isArray(changelog.items) ? changelog.items : [];
-  const cleanToken = String(token || "").trim();
-  if (items.length === 0 || !cleanToken || typeof fetchImpl !== "function") {
-    return changelog;
+  if (items.length === 0) return changelog;
+
+  const cleanRepo = cleanRepoUrl(changelog.repoUrl);
+  const dict = dictionary && typeof dictionary === "object" ? dictionary : loadPreviewNotesDictionary(dictionaryPath);
+
+  const resolvedByLocale = {};
+  const missingIndices = new Set();
+  for (const loc of TRANSLATE_TARGET_LOCALES) {
+    resolvedByLocale[loc] = items.map((item, idx) => {
+      const hit = lookupDictTranslation(dict, item, loc);
+      if (!hit) missingIndices.add(idx);
+      return hit;
+    });
   }
 
-  const sourceTexts = items.map((c) => String(c.text || "").trim());
+  const cleanToken = String(token || "").trim();
   const cleanEndpoint = String(endpoint || DEFAULT_TRANSLATE_ENDPOINT).trim();
   const cleanModel = String(model || DEFAULT_TRANSLATE_MODEL).trim();
-  const cleanRepo = cleanRepoUrl(changelog.repoUrl);
+  const effectiveEndpoint = cleanEndpoint || (fetchImpl !== globalThis.fetch ? "https://models.github.ai/inference/chat/completions" : "");
+  const missingList = [...missingIndices].sort((a, b) => a - b);
 
-  const systemPrompt =
-    "You are a concise software release-notes translator for LocalMCP. " +
-    "Translate the given array of Simplified Chinese changelog items into each target locale: " +
-    "zh-Hant, en, ja, es, ko, fr, de, pt. " +
-    "Return ONLY a strict JSON object whose keys are those exact 8 locale codes, and each value is an array of translated strings of the exact same length and order. " +
-    "Preserve technical identifiers (MCP, SQLite, WAL, P2P, TUN, Codex, Windows, macOS, Linux, Android, PR/issue numbers, filenames) accurately. " +
-    "Do not add leading bullets, type tags like [Fix], or commit hashes.";
+  if (missingList.length > 0 && cleanToken && effectiveEndpoint && typeof fetchImpl === "function") {
+    const missingTexts = missingList.map((idx) => String(items[idx].text || "").trim());
+    const systemPrompt =
+      "You are a concise software release-notes translator for LocalMCP. " +
+      "Translate the given array of Simplified Chinese changelog items into each target locale: " +
+      "zh-Hant, en, ja, es, ko, fr, de, pt. " +
+      "Return ONLY a strict JSON object whose keys are those exact 8 locale codes, and each value is an array of translated strings of the exact same length and order. " +
+      "Preserve technical identifiers (MCP, SQLite, WAL, P2P, TUN, Codex, Windows, macOS, Linux, Android, PR/issue numbers, filenames) accurately. " +
+      "Do not add leading bullets, type tags like [Fix], or commit hashes.";
 
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  timer?.unref?.();
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    timer?.unref?.();
 
-  try {
-    const res = await fetchImpl(cleanEndpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${cleanToken}`,
-      },
-      body: JSON.stringify({
-        model: cleanModel,
-        temperature: 0.2,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: JSON.stringify({ items: sourceTexts }) },
-        ],
-      }),
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-
-    if (!res.ok) {
-      log(`[preview-notes] WARN: translation API HTTP ${res.status}; keeping original commit titles.`);
-      return changelog;
-    }
-
-    const payload = await res.json();
-    const content = payload?.choices?.[0]?.message?.content;
-    const parsed = typeof content === "string" ? extractJsonObjectFromModelText(content) : content;
-    if (!parsed || typeof parsed !== "object") {
-      log("[preview-notes] WARN: translation API returned non-JSON payload; keeping original commit titles.");
-      return changelog;
-    }
-
-    const nextNotesI18n = { ...(changelog.notesI18n || {}) };
-    const nextMarkdownI18n = { ...(changelog.markdownI18n || {}) };
-    const translatedLocales = [];
-
-    for (const loc of TRANSLATE_TARGET_LOCALES) {
-      const arr = parsed[loc];
-      if (!Array.isArray(arr) || arr.length !== items.length) continue;
-      const cleaned = arr.map((s) =>
-        String(s || "")
-          .trim()
-          .replace(/^[-*]\s+/, "")
-          .replace(/^\[[^\]]+\]\s*/, "")
-          .replace(/\s*\([0-9a-f]{7,40}\)$/i, "")
-          .trim()
-      );
-      if (cleaned.some((s) => !s)) continue;
-
-      const sep = loc === "zh" || loc === "zh-Hant" || loc === "ja" ? "：" : ": ";
-      nextNotesI18n[loc] = items.map((c, i) => {
-        const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc];
-        const tag = lbl ? `[${lbl}] ` : "";
-        const suffix = c.sha ? ` (${c.sha})` : "";
-        return `${tag}${cleaned[i]}${suffix}`;
+    try {
+      const res = await fetchImpl(effectiveEndpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cleanToken}`,
+        },
+        body: JSON.stringify({
+          model: cleanModel,
+          temperature: 0.2,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: JSON.stringify({ items: missingTexts }) },
+          ],
+        }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
-      nextMarkdownI18n[loc] =
-        items
-          .map((c, i) => {
-            const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc] || FALLBACK_CHANGE_LABELS[loc] || "Change";
-            const scopePart = c.scope ? `(${c.scope})` : "";
-            const shaLink = c.sha ? ` ([\`${c.sha}\`](${cleanRepo}/commit/${c.sha}))` : "";
-            return `- **${lbl}${scopePart}**${sep}${cleaned[i]}${shaLink}`;
-          })
-          .join("\n") + "\n";
-      translatedLocales.push(loc);
-    }
 
-    if (translatedLocales.length === 0) {
-      log("[preview-notes] WARN: translation response had no valid locale arrays; keeping original commit titles.");
-      return changelog;
+      if (!res.ok) {
+        log(`[preview-notes] WARN: translation API HTTP ${res.status}; keeping available dictionary/original titles.`);
+      } else {
+        const payload = await res.json();
+        const content = payload?.choices?.[0]?.message?.content;
+        const parsed = typeof content === "string" ? extractJsonObjectFromModelText(content) : content;
+        if (!parsed || typeof parsed !== "object") {
+          log("[preview-notes] WARN: translation API returned non-JSON payload; keeping available dictionary/original titles.");
+        } else {
+          for (const loc of TRANSLATE_TARGET_LOCALES) {
+            const arr = parsed[loc];
+            if (!Array.isArray(arr) || arr.length !== missingList.length) continue;
+            missingList.forEach((origIdx, pos) => {
+              const cleaned = String(arr[pos] || "")
+                .trim()
+                .replace(/^[-*]\s+/, "")
+                .replace(/^\[[^\]]+\]\s*/, "")
+                .replace(/\s*\([0-9a-f]{7,40}\)$/i, "")
+                .trim();
+              if (cleaned && !resolvedByLocale[loc][origIdx]) {
+                resolvedByLocale[loc][origIdx] = cleaned;
+              }
+            });
+          }
+        }
+      }
+    } catch (err) {
+      log(`[preview-notes] WARN: translation skipped (${err?.message || err}); keeping available dictionary/original titles.`);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-
-    log(`[preview-notes] Translated ${items.length} changelog item(s) into ${translatedLocales.length} locale(s): ${translatedLocales.join(", ")}`);
-    return {
-      ...changelog,
-      notes: nextNotesI18n.en || changelog.notes,
-      notesI18n: nextNotesI18n,
-      markdown: nextMarkdownI18n.en || changelog.markdown,
-      markdownI18n: nextMarkdownI18n,
-      translatedLocales,
-    };
-  } catch (err) {
-    log(`[preview-notes] WARN: translation skipped (${err?.message || err}); keeping original commit titles.`);
-    return changelog;
-  } finally {
-    if (timer) clearTimeout(timer);
   }
+
+  const nextNotesI18n = { ...(changelog.notesI18n || {}) };
+  const nextMarkdownI18n = { ...(changelog.markdownI18n || {}) };
+  const translatedLocales = [];
+
+  for (const loc of TRANSLATE_TARGET_LOCALES) {
+    const arr = resolvedByLocale[loc] || [];
+    if (!arr.some(Boolean)) continue;
+
+    const sep = loc === "zh" || loc === "zh-Hant" || loc === "ja" ? "：" : ": ";
+    const mergedTexts = items.map((c, i) => arr[i] || String(c.text || "").trim());
+    nextNotesI18n[loc] = items.map((c, i) => {
+      const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc];
+      const tag = lbl ? `[${lbl}] ` : "";
+      const suffix = c.sha ? ` (${c.sha})` : "";
+      return `${tag}${mergedTexts[i]}${suffix}`;
+    });
+    nextMarkdownI18n[loc] =
+      items
+        .map((c, i) => {
+          const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc] || FALLBACK_CHANGE_LABELS[loc] || "Change";
+          const scopePart = c.scope ? `(${c.scope})` : "";
+          const shaLink = c.sha ? ` ([\`${c.sha}\`](${cleanRepo}/commit/${c.sha}))` : "";
+          return `- **${lbl}${scopePart}**${sep}${mergedTexts[i]}${shaLink}`;
+        })
+        .join("\n") + "\n";
+    translatedLocales.push(loc);
+  }
+
+  if (translatedLocales.length === 0) {
+    return changelog;
+  }
+
+  log(`[preview-notes] Translated ${items.length} changelog item(s) into ${translatedLocales.length} locale(s): ${translatedLocales.join(", ")}`);
+  return {
+    ...changelog,
+    notes: nextNotesI18n.en || changelog.notes,
+    notesI18n: nextNotesI18n,
+    markdown: nextMarkdownI18n.en || changelog.markdown,
+    markdownI18n: nextMarkdownI18n,
+    translatedLocales,
+  };
 }
 
 function normalizePreviewTargets(rawTargets, fallbackTargets = []) {
