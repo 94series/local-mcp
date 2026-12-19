@@ -947,6 +947,23 @@ test("handoff claims survive restart and refuse a second dispatch when outcome i
   assert.equal(db.chains.getHandoffRequest("antigravity:source").result.nextSessionKey, "codex:next");
 });
 
+test("handoff list folds idle segments but keeps running segments visible", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "lmcp-chain-list-"));
+  const db = openUiDb(path.join(root, "ui.sqlite"));
+  t.after(() => { db.close(); rmSync(root, { recursive: true, force: true }); });
+  const base = { cwd: root, title: "Conversation", updatedAt: new Date().toISOString(), mtimeMs: Date.now() };
+  const old = { ...base, id: "antigravity:old", engine: "antigravity", sessionId: "old", status: "ready" };
+  const next = { ...base, id: "codex:new", engine: "codex", sessionId: "new", status: "running" };
+  db.upsertSessions([old]);
+  db.chains.appendLink({ prevSessionKey: old.id, prevSessionId: "old", prevEngine: old.engine, nextSessionKey: next.id, nextSessionId: "new", nextEngine: next.engine });
+  assert.deepEqual(db.querySessions([], {}).sessions.map((s) => s.id), [old.id], "missing target must not hide the source");
+  db.upsertSessions([next]);
+  assert.deepEqual(db.querySessions([], {}).sessions.map((s) => s.id), [next.id]);
+  assert.deepEqual(new Set(db.querySessions([], { q: "Conversation" }).sessions.map((s) => s.id)), new Set([old.id, next.id]), "search retains segment history");
+  db.upsertSessions([{ ...old, status: "running" }]);
+  assert.deepEqual(new Set(db.querySessions([], {}).sessions.map((s) => s.id)), new Set([old.id, next.id]));
+});
+
 test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line shortcut, @handoff recall, SQLite session_chains & tail routing", async (t) => {
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-handoff-"));
   const home = path.join(tmpRoot, "home");

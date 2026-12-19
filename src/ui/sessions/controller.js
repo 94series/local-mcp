@@ -879,9 +879,24 @@ export function createSessionController({
     const projectsRaw = snapshotStore.getCachedProjects(snap.sortedList, { force });
     turnIndexer.schedule();
 
+    let pinsMigrated = false;
+    for (const [key, entry] of pinnedSessions) {
+      const tail = sessionChains.getChainForSession(key)?.tailSessionKey;
+      if (tail && tail !== key && snap.byKey.has(tail) && !["running", "waiting"].includes(snap.byKey.get(key)?.status)) {
+        if (!pinnedSessions.has(tail)) pinnedSessions.set(tail, entry);
+        pinnedSessions.delete(key);
+        pinsMigrated = true;
+      }
+    }
+    if (pinsMigrated) persistSessionPrefs();
     const activePinnedMap = pinnedSessions.size > 0 ? pinnedSessions : null;
+    const useDbIndex = Boolean(uiDb && uiDb.countSessions() > 0);
+    const visibleIndex = useDbIndex || q ? snap.sortedList : snap.sortedList.filter((session) => {
+      const chain = sessionChains.getChainForSession(session.id);
+      return !chain || chain.tailSessionKey === session.id || !snap.byKey.has(chain.tailSessionKey) || session.status === "running" || session.status === "waiting";
+    });
     const paged =
-      uiDb && uiDb.countSessions() > 0
+      useDbIndex
         ? uiDb.querySessions(projectsRaw, {
             engineFilter,
             engineFilters,
@@ -898,7 +913,7 @@ export function createSessionController({
             ungroupedLimit,
             pinnedSessions: activePinnedMap,
           })
-        : paginateSessionsIndex(snap.sortedList, projectsRaw, {
+        : paginateSessionsIndex(visibleIndex, projectsRaw, {
             engineFilter,
             engineFilters,
             runningOnly,
