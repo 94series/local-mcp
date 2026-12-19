@@ -342,6 +342,23 @@ test("HTTP invite -> join pairing issues per-device peerToken, enforces readonly
   assert.equal(invJson.uri.includes(hubA.secretKey), false);
   assert.equal(invJson.uri.includes("SHOULD_NOT_LEAK"), false);
 
+  // Inspection is owner-only and must neither expose the token nor consume the invite.
+  const inspectBody = JSON.stringify({ uri: invJson.uri });
+  const anonymousInspect = await fetch(`${peerB.origin}/api/peers/inspect-invite`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: inspectBody,
+  });
+  assert.equal(anonymousInspect.status, 401);
+  const inspect = await fetch(`${peerB.origin}/api/peers/inspect-invite`, {
+    method: "POST", headers: { "content-type": "application/json", "x-secret-key": peerB.secretKey }, body: inspectBody,
+  });
+  const inspected = await inspect.json();
+  assert.equal(inspect.status, 200);
+  assert.equal(inspected.preview.name, "Hub-Alpha");
+  assert.equal(inspected.preview.platform, "win32");
+  assert.equal(inspected.preview.online, null);
+  assert.equal(JSON.stringify(inspected).includes(invJson.uri), false);
+  assert.equal(Object.hasOwn(inspected.preview, "token"), false);
+
   // Peer B joins Hub A using the localmcp:// URI
   const joinResB = await fetch(`${peerB.origin}/api/peers/join`, {
     method: "POST",
