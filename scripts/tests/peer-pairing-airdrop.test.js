@@ -399,6 +399,8 @@ test("HTTP invite -> join pairing issues per-device peerToken, enforces readonly
   // Peer token MUST NOT access /api/peers management or /api/ui/qr (which has secretKey)
   assert.equal((await fetch(`${hubA.origin}/api/peers`, { headers: { "x-peer-token": tokenBtoA } })).status, 401);
   assert.equal((await fetch(`${hubA.origin}/api/ui/qr`, { headers: { "x-peer-token": tokenBtoA } })).status, 403);
+  assert.equal((await fetch(`${hubA.origin}/api/ui/connection-info`, { headers: { "x-peer-token": tokenBtoA } })).status, 403);
+  assert.equal((await fetch(`${hubA.origin}/api/ui/connection-info`, { headers: { "x-peer-token": tokenCtoA } })).status, 403);
 
   const readCallB = await fetch(`${hubA.origin}/mcp`, {
     method: "POST",

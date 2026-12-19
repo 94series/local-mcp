@@ -28,6 +28,25 @@ const {
   resolveDeviceIconKind,
 } = await import("../../src/ui/public/mobile-tabs-module.js");
 
+test("device details expose copy actions only for the selected saved device", () => {
+  const html = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    savedDevices: [
+      { deviceId: "one", alias: "First", origin: "https://one.example", token: "secret-session-token" },
+      { deviceId: "two", alias: "Second", origin: "https://two.example" },
+    ],
+    activeDeviceId: "one",
+    nativeDeviceId: "one",
+    detailDeviceId: "two",
+  });
+  assert.match(html, /data-action="connect-show-device-details"/);
+  assert.match(html, /data-action="connect-copy-device-url" data-device-id="two"/);
+  assert.match(html, /data-action="connect-copy-device-key" data-device-id="two"/);
+  assert.match(html, /data-action="connect-switch-saved-device" data-device-id="two"/);
+  assert.doesNotMatch(html, /secret-session-token/);
+  assert.doesNotMatch(html, /data-action="connect-copy-device-key" data-device-id="one"/);
+});
+
 import { createAgentHub } from "../../src/agents/hub.js";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";
@@ -217,8 +236,8 @@ test("Android connect lists saved and paired computers once with the correct swi
     ],
   });
   assert.match(html, /My Computers · 2/);
-  assert.match(html, /data-action="connect-switch-saved-device"\s+data-device-id="win_host"/);
-  assert.match(html, /data-action="select-peer-device"\s+data-device-id="mac_peer"/);
+  assert.match(html, /data-action="connect-show-device-details"\s+data-device-id="win_host"/);
+  assert.match(html, /data-action="connect-show-device-details"\s+data-device-id="mac_peer"/);
   assert.doesNotMatch(html, /Outside/);
 
   const dedupedByHostHtml = renderMobileConnectTabMarkup({
@@ -235,7 +254,7 @@ test("Android connect lists saved and paired computers once with the correct swi
   });
   assert.match(dedupedByHostHtml, /My Computers · 2/);
   assert.match(dedupedByHostHtml, />tongli</);
-  assert.match(dedupedByHostHtml, /data-action="connect-switch-saved-device"\s+data-device-id="legacy_saved_id"/);
+  assert.match(dedupedByHostHtml, /data-action="connect-show-device-details"\s+data-device-id="legacy_saved_id"/);
 });
 
 test("Playwright gate: remote workbench renders Lucide device icons in Contacts, Connect, Device Switcher, and Peers modal", async (t) => {
@@ -504,6 +523,30 @@ with sync_playwright() as p:
             assert connect_info["kinds"] == ["monitor", "laptop", "server", "smartphone"], f"[{vp_name}/{theme}] connect: {connect_info}"
             assert connect_info["allSvg"] and not connect_info["anyText"] and not connect_info["anyGold"], f"[{vp_name}/{theme}] connect avatar: {connect_info}"
             assert connect_info["maxRadius"] <= 3.1 and connect_info["overflowX"] <= 1, f"[{vp_name}/{theme}] connect style/overflow: {connect_info}"
+
+            if vp_name == "mobile" and theme == "light":
+                page.click("[data-tab-panel='connect'] [data-action='connect-show-device-details'][data-device-id='win_office_1']")
+                page.wait_for_selector("[data-action='connect-copy-device-key'][data-device-id='win_office_1']")
+                for width, height in ((375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    assert page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth") <= 1, f"overflow {width}x{height}"
+                    for button in page.locator("[data-action^='connect-copy-device-']").all():
+                        box = button.bounding_box()
+                        assert box and box['x'] >= 0 and box['x'] + box['width'] <= width + 1, f"copy button outside viewport {width}x{height}: {box}"
+                page.evaluate("""() => {
+                  window.__copiedDeviceValues = [];
+                  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => window.__copiedDeviceValues.push(value) } });
+                }""")
+                page.locator("[data-action='connect-copy-device-key']").click()
+                page.wait_for_function("() => window.__copiedDeviceValues.length === 1")
+                page.locator("[data-action='connect-copy-device-url']").click()
+                page.wait_for_function("() => window.__copiedDeviceValues.length === 2")
+                values = page.evaluate("window.__copiedDeviceValues")
+                assert values[0] == secret and '/mcp?secret-key=' in values[1], "incorrect copied device information"
+                page.locator("[data-action='connect-show-device-details'][data-device-id='mac_book_1']").click()
+                page.locator("[data-action='connect-copy-device-key'][data-device-id='mac_book_1']").click()
+                page.wait_for_timeout(150)
+                assert page.evaluate("window.__copiedDeviceValues.length") == 2, "copied the current host key for a different device"
 
             assert errors == [], f"[{vp_name}/{theme}] runtime errors: {errors}"
             ctx.close()

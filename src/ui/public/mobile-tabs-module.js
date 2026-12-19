@@ -369,6 +369,7 @@ export function renderMobileConnectTabMarkup({
   peerDevices = [],
   nativeDeviceId = "",
   activeDeviceId = "",
+  detailDeviceId = "",
   lanPeers = [],
   addOpen = false,
   manualOpen = false,
@@ -482,6 +483,16 @@ export function renderMobileConnectTabMarkup({
       hostOriginText.toLowerCase() !== String(heroSubtitle || "").trim().toLowerCase()
   );
   const showSwitchList = displayDevices.length > 0;
+  const deviceDetails = (id, showSwitch = false) => String(detailDeviceId || "") === String(id || "") ? `
+    <div class="tg-settings-list">
+      ${showSwitch ? `<button type="button" class="tg-settings-row" data-action="select-peer-device" data-device-id="${esc(id)}"><span class="tg-settings-row-label">${esc(c.connectSwitchBtn || "Switch")}</span></button>` : ""}
+      <button type="button" class="tg-settings-row" data-action="connect-copy-device-url" data-device-id="${esc(id)}">
+        <span class="tg-settings-row-label">${esc(c.connectCopyUrlBtn || "Copy URL")}</span>
+      </button>
+      <button type="button" class="tg-settings-row" data-action="connect-copy-device-key" data-device-id="${esc(id)}">
+        <span class="tg-settings-row-label">${esc(c.connectCopyKeyBtn || "Copy access key")}</span>
+      </button>
+    </div>` : "";
   const isAddExpanded = Boolean(addOpen || manualOpen || connectError || (Array.isArray(lanPeers) && lanPeers.length > 0));
 
   return `
@@ -556,9 +567,8 @@ export function renderMobileConnectTabMarkup({
                           <button
                             type="button"
                             class="mobile-contact-main-btn"
-                            data-action="connect-switch-saved-device"
+                            data-action="connect-show-device-details"
                             data-device-id="${esc(savedActionId)}"
-                            ${isActive ? "disabled" : ""}
                           >
                             ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
                             <span class="mobile-contact-body">
@@ -574,14 +584,14 @@ export function renderMobileConnectTabMarkup({
                                    ${savedActionId !== nativeDeviceId && dev.deviceId !== nativeDeviceId ? `<button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(savedActionId)}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>` : ""}`
                             }
                           </span>
-                        </div>
+                        </div>${deviceDetails(savedActionId)}
                       `;
                     }
                     return `
                       <button
                         type="button"
                         class="mobile-contact-row${isActive ? " is-active" : ""}"
-                        data-action="select-peer-device"
+                        data-action="connect-show-device-details"
                         data-device-id="${esc(dev.deviceId || "")}"
                       >
                         ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
@@ -590,7 +600,7 @@ export function renderMobileConnectTabMarkup({
                           <span class="mobile-contact-meta">${esc(statusSub)}</span>
                         </span>
                         <span class="status-pill ${online ? "status-ready" : "status-waiting"}"><span class="status-dot"></span></span>
-                      </button>
+                      </button>${deviceDetails(dev.deviceId || "", !isActive)}
                     `;
                   })
                   .join("")}

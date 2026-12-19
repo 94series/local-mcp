@@ -1113,6 +1113,7 @@ const state = {
     } catch {}
     return "messages";
   })(),
+  connectDetailDeviceId: "",
   meSubView: (() => {
     try {
       const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
@@ -16152,6 +16153,7 @@ function renderSessionListMarkup() {
         peerDevices: state.peersDevices || [],
         nativeDeviceId: activeMobile?.deviceId || "",
         activeDeviceId: state.activeDeviceId || (isAndroid ? activeMobile?.deviceId : "") || state.deviceId || "",
+        detailDeviceId: state.connectDetailDeviceId,
         lanPeers: state.connectLanPeers || [],
         addOpen: Boolean(state.connectAddOpen),
         manualOpen: Boolean(state.connectManualOpen),
@@ -25842,6 +25844,45 @@ document.addEventListener("click", async (e) => {
     const devId = String(actionEl.dataset.deviceId || "").trim();
     if (devId) {
       void switchSavedMobileDeviceInApp(devId);
+    }
+    return;
+  }
+
+  if (action === "connect-show-device-details") {
+    const id = String(actionEl.dataset.deviceId || "").trim();
+    state.connectDetailDeviceId = state.connectDetailDeviceId === id ? "" : id;
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "connect-copy-device-url" || action === "connect-copy-device-key") {
+    const id = String(actionEl.dataset.deviceId || "").trim();
+    const copy = roomCopy();
+    try {
+      const saved = isEmbeddedAndroidShell() ? listSavedMobileDevices().find((d) => d.deviceId === id) : null;
+      let data;
+      if (saved) {
+        const origin = await probeBestMobileOrigin(saved.lanCandidates || [], saved.origin || saved.publicUrl || "");
+        if (!origin || !saved.token) throw new Error("unavailable");
+        const response = await fetch(`${origin}/api/ui/connection-info`, {
+          credentials: "omit",
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${saved.token}`, "X-LocalMCP-Client": "mobile-app" },
+        });
+        if (!response.ok) throw new Error("unavailable");
+        data = await response.json();
+      } else {
+        if (id !== String(state.hostDeviceId || state.deviceId || "")) throw new Error("unavailable");
+        const response = await apiFetch("/api/ui/connection-info", { bypassDeviceRewrite: true });
+        if (!response.ok) throw new Error("unavailable");
+        data = response.data;
+      }
+      if (!data?.ok || !id || String(data.deviceId || "") !== id) throw new Error("unavailable");
+      const value = action === "connect-copy-device-key" ? data.secretKey : data.url;
+      if (!value || !(await copyPlainText(value))) throw new Error("unavailable");
+      pushToast(copy.connectCopied || "Copied");
+    } catch {
+      pushToast(copy.connectInfoUnavailable || "Device connection information is unavailable", true);
     }
     return;
   }

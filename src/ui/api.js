@@ -5880,6 +5880,24 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/connection-info") {
+      if (!isOwner || internalP2pAuth) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      const origin = auth.publicOrigin(req).replace(/\/+$/, "");
+      const secretKey = String(config.state.secretKey || "");
+      const base = `${origin}/mcp`;
+      const url = config.state.connectionMode === "local" || !secretKey
+        ? base
+        : `${base}?secret-key=${encodeURIComponent(secretKey)}`;
+      sendJson(res, 200, { ok: true, deviceId: String(config.state.deviceId || ""), url, secretKey }, {
+        ...SECURITY_HEADERS,
+        "Cache-Control": "no-store",
+      });
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/qr") {
       if (!isOwner) {
         sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
