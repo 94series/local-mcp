@@ -123,6 +123,10 @@ test("Linux build script arg parsing, desktop module completeness, electron-buil
   assert.equal(cfg.asar, false);
   assert.equal(cfg.linux.executableName, "local-mcp");
   assert.equal(cfg.linux.desktop.entry.StartupWMClass, "LocalMCP");
+  assert.ok(cfg.linux.description.includes("/remote/chat"));
+  for (const lang of ["en", "zh_CN", "zh_TW", "ja", "es", "ko", "fr", "de", "pt_BR"]) {
+    assert.ok(cfg.electronLanguages.includes(lang), `electronLanguages missing ${lang}`);
+  }
   assert.ok(cfg.extraResources[0].filter.includes("localmcp-tsfunnel"));
   assert.deepEqual(cfg.linux.target, [
     { target: "AppImage", arch: ["x64"] },
@@ -161,5 +165,69 @@ test("RuntimeManager pickPlatformDownloadUrl selects Linux assets on Linux", () 
     }
   } finally {
     fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});
+
+test("RuntimeManager isNodeBinarySupported validates Node >= 24, caches result, and rejects missing/old binaries", () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-rt-nodever-"));
+  try {
+    const rt = new RuntimeManager(path.resolve("."), { dataDir: tmpData });
+    assert.equal(rt.isNodeBinarySupported("", 24), false);
+    assert.equal(rt.isNodeBinarySupported(path.join(tmpData, "does-not-exist-node"), 24), false);
+    assert.equal(rt.isNodeBinarySupported(process.execPath, 24), true);
+    assert.equal(rt.isNodeBinarySupported(process.execPath, 999), false);
+
+    // Cached entry avoids re-exec and honors minMajor comparison
+    const fakeBin = path.join(tmpData, "fake-old-node");
+    fs.writeFileSync(fakeBin, "stub", "utf8");
+    rt._nodeMajorCache.set(fakeBin, 22);
+    assert.equal(rt.isNodeBinarySupported(fakeBin, 24), false);
+    assert.equal(rt.isNodeBinarySupported(fakeBin, 22), true);
+  } finally {
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});
+
+test("desktop/main.cjs handles Linux frameless window and tray-less quit fallback", () => {
+  const mainSrc = fs.readFileSync(path.resolve("desktop/main.cjs"), "utf8");
+  assert.match(mainSrc, /frame:\s*process\.platform !== "linux"/);
+  assert.match(mainSrc, /if\s*\(process\.platform === "linux" && !this\.tray\)/);
+  assert.match(mainSrc, /System tray unavailable:/);
+});
+
+test("scripts/install-linux.sh passes syntax check and supports isolated --local --no-launch install", () => {
+  const scriptPath = path.resolve("scripts/install-linux.sh");
+  const scriptSrc = fs.readFileSync(scriptPath, "utf8");
+  assert.match(scriptSrc, /SHA256SUMS\.txt/);
+  assert.match(scriptSrc, /--local/);
+  assert.match(scriptSrc, /--no-launch/);
+
+  if (process.platform === "linux" && fs.existsSync("/bin/bash")) {
+    const syn = spawnSync("/bin/bash", ["-n", scriptPath], { encoding: "utf8" });
+    assert.equal(syn.status, 0, `install-linux.sh failed bash -n: ${syn.stderr}`);
+
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-inst-linux-"));
+    try {
+      const fakeApp = path.join(tmpHome, "LocalMCP-0.3.0-linux-x86_64.AppImage");
+      fs.writeFileSync(fakeApp, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+      const res = spawnSync("/bin/bash", [scriptPath, "--local", fakeApp, "--no-launch"], {
+        env: { ...process.env, HOME: tmpHome, XDG_DATA_HOME: path.join(tmpHome, ".local", "share") },
+        encoding: "utf8",
+      });
+      assert.equal(res.status, 0, `install-linux.sh --local failed: ${res.stderr}`);
+      const installedBin = path.join(tmpHome, ".local", "bin", "LocalMCP.AppImage");
+      const desktopFile = path.join(tmpHome, ".local", "share", "applications", "local-mcp.desktop");
+      assert.equal(fs.existsSync(installedBin), true);
+      assert.equal(fs.existsSync(desktopFile), true);
+      assert.match(fs.readFileSync(desktopFile, "utf8"), /StartupWMClass=LocalMCP/);
+
+      const missingRes = spawnSync("/bin/bash", [scriptPath, "--local", path.join(tmpHome, "missing.AppImage"), "--no-launch"], {
+        env: { ...process.env, HOME: tmpHome },
+        encoding: "utf8",
+      });
+      assert.notEqual(missingRes.status, 0);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   }
 });

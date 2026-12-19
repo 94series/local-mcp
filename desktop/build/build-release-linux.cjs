@@ -147,7 +147,7 @@ function buildLinuxElectronBuilderConfig({
       app: stageDir,
       output: releaseDir,
     },
-    electronLanguages: ["en", "zh_CN", "zh_TW", "ja"],
+    electronLanguages: ["en", "zh_CN", "zh_TW", "ja", "es", "ko", "fr", "de", "pt_BR", "pt_PT"],
     extraResources: [{ from: binDir, to: "bin", filter: bundledBinaries }],
     linux: {
       executableName: "local-mcp",
@@ -157,7 +157,7 @@ function buildLinuxElectronBuilderConfig({
       vendor: "LocalMCP",
       synopsis: "LocalMCP - Cross-platform MCP desktop client with smart tunneling",
       description:
-        "Guarded stateless MCP server and desktop client with smart tunneling, remote /ui workbench, and cross-agent orchestration.",
+        "Guarded stateless MCP server and desktop client with smart tunneling, remote /remote/chat workbench, and cross-agent orchestration.",
       desktop: {
         entry: {
           Name: ASCII_NAME,
