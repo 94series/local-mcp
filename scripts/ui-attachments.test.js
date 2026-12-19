@@ -428,7 +428,10 @@ test("workspace .local-mcp-uploads landing, git exclude idempotency (repo & work
   const sid = "019f2222-3333-7444-8555-666666666666";
   writeFileSync(
     path.join(homeDir, ".codex", "sessions", "2026", "12", "11", `rollout-2026-12-11T10-00-00-${sid}.jsonl`),
-    JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: repoDir } }) + "\n",
+    JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: repoDir } }) +
+      "\n" +
+      JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "Inspect attachment workspace" } }) +
+      "\n",
     "utf8"
   );
 
