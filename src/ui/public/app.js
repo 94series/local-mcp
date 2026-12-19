@@ -5950,7 +5950,7 @@ function syncNavigationMotion() {
   }
   if (!isPhoneViewport()) return;
   const push = (target, forward) => playSurfaceMotion(target, {
-    opacity: 0.92, transform: "translate3d(" + (forward ? 24 : -24) + "px, 0, 0)",
+    opacity: 0.92, transform: "translate3d(" + (forward ? 12 : -12) + "px, 0, 0)",
   }, "--motion-nav");
   if (previous.detail !== next.detail) {
     if (!document.querySelector(".is-swiping-master-detail")) {

@@ -412,8 +412,8 @@ with sync_playwright() as p:
     page.wait_for_selector(".exiting-shade", state="detached", timeout=3000)
     motions = page.evaluate("window.motionLog")
     assert ["session-list-region", "", 110] in motions, motions
-    assert ["session-list-region", "translate3d(24px, 0, 0)", 190] in motions, motions
-    assert ["session-list-region", "translate3d(-24px, 0, 0)", 190] in motions, motions
+    assert ["session-list-region", "translate3d(12px, 0, 0)", 190] in motions, motions
+    assert ["session-list-region", "translate3d(-12px, 0, 0)", 190] in motions, motions
     page.emulate_media(reduced_motion="reduce")
     page.evaluate("window.motionLog = []")
     page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]')
