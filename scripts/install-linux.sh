@@ -31,7 +31,7 @@ fi
 
 RAW_ARCH="$(uname -m)"
 case "$RAW_ARCH" in
-  x86_64|amd64) ARCH="x86_64" ;;
+  x86_64|amd64) ARCH="x64" ;;
   aarch64|arm64) ARCH="arm64" ;;
   *)
     echo "[LocalMCP] Unsupported Linux architecture: ${RAW_ARCH}" >&2

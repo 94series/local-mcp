@@ -105,7 +105,7 @@
   npm run desktop
   ```
   - 仅运行无状态命令行服务端：`npm start`（配置项参考 `docs/env.example`）。
-  - 本地构建安装包：Windows 执行 `npm run desktop:release`，macOS 执行 `npm run desktop:release-mac`（缺失 `electron` / `cloudflared` / `frpc` / `cua-driver` / `Everything.exe` 时自动按固定版本拉取缓存）。
+  - 本地构建安装包：Windows 执行 `npm run desktop:release`，macOS 执行 `npm run desktop:release-mac`，Linux 执行 `npm run desktop:release-linux` 构建 x64 AppImage 与 deb（缺失运行时二进制时自动按固定版本拉取缓存）。
 - **双端一行极速安装与 Agent 自动配置**：
   - Windows 一行安装：`irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex`
   - macOS 一行安装：`curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash`
@@ -151,14 +151,14 @@
 - **CI 与三段式原子发版工作流（标准免费 Runner：`ubuntu-latest`、`windows-latest`、`macos-latest`）**：
   - 主干 CI（`.github/workflows/ci.yml`）：`push` / `PR` 到 `main` 时运行 `npm ci`、`npm run check`、`npm test` 与 `npm run desktop:ui`。
   - 三段式原子发版（`.github/workflows/release.yml`）：
-    1. **并行构建与真机 E2E 硬门禁**：推送 `v*` 标签（或手动 `workflow_dispatch`，默认 `dry_run=true`）后，`pack-npm`、`build-windows`、`build-macos` 并行构建并通过 `scripts/verify-release-e2e.mjs` 执行真机门禁（校验 `renderer-dist` 唯一资源、Windows MSI 二进制表序列与 `N-1 -> N` 覆盖升级无重复卸载项、真二进制挂载热更包 `/health` 探活、`wscript` 父进程退出后更新器存活、macOS `arm64` 原生二进制可执行性与隐私白名单）。
-    2. **原子汇总发布（`publish-release`）**：仅在三端构建与 E2E 门禁全部全绿后，汇总双端 `SHA256SUMS.txt`，由 `scripts/format-release-notes.mjs` 生成顶部语言中性下载区与三语平等折叠 Release Notes，一次性上传带版本号产物与无版本号永久最新别名（`LocalMCP-win-x64.msi`、`LocalMCP-win-x64-portable.zip`、`LocalMCP-mac-arm64.dmg`），执行 `scripts/prune-old-releases.mjs` 修剪旧版冗余资产，并同步发布 `localmcp-cli` 至 npm，彻底杜绝抢跑废版本号。
+    1. **并行构建与真机 E2E 硬门禁**：推送 `v*` 标签（或手动 `workflow_dispatch`，默认 `dry_run=true`）后，npm、Windows、macOS、Linux 与 Android 并行构建并执行对应门禁；Linux 对实际 deb 安装及 AppImage 解包结果分别验证桌面启动和 `/health`。
+    2. **原子汇总发布（`publish-release`）**：仅在全端构建与 E2E 门禁全部全绿后，汇总 `SHA256SUMS.txt`，由 `scripts/format-release-notes.mjs` 生成多语 Release Notes，一次性上传带版本号产物与无版本号永久最新别名（包括 Linux x64 AppImage 与 deb），执行 `scripts/prune-old-releases.mjs` 修剪旧版冗余资产，并同步发布 `localmcp-cli` 至 npm。
     3. **永久直链别名补齐（`sync-latest-aliases`）**：支持通过 `workflow_dispatch`（`aliases_only=true`）单独回填无版本号永久最新下载别名。
 - **SemVer 2.0 标准分阶段预发布规范（对外公测 / 大版本）**：
   - **版本演进与强制约束**：测试版严格按 `X.Y.Z-alpha.N -> X.Y.Z-beta.N -> X.Y.Z-rc.N -> X.Y.Z` 演进；预发布序号必须带点号正整数（`.1` / `.2`），禁用无点号拼接（如 `beta10`）；已发布版本号永不复用，单行修复亦递增 `.N+1`。
-  - **四端产物映射与锁步按需预发布**：
-    - **全端锁步版本（Lockstep Versioning）**：npm CLI、Windows、macOS、Android 共享同一 SemVer 2.0 版本号（如 `v0.3.0-beta.N` / `v0.3.0`）；正式版（无预发布后缀）强制四端齐发（`all`）。
-    - **预发布按需单端筛选**：`preview-release.yml`（`workflow_dispatch` / `workflow_call`）提供 `targets` 参数（默认 `all`，支持 `android`、`win`、`mac`、`npm` 单选或逗号组合如 `win,mac`）；单端热修递增 `.N+1` 后仅构建对应端产物上传至 `v<ver>` 与滚动 `preview`，同时保留同通道其余端最新有效产物与 `preview-version.json`（含 `platformVersions`）/`SHA256SUMS-preview.txt` 不被误删。
+  - **五类产物映射与锁步按需预发布**：
+    - **全端锁步版本（Lockstep Versioning）**：npm CLI、Windows、macOS、Linux、Android 共享同一 SemVer 2.0 版本号（如 `v0.3.0-beta.N` / `v0.3.0`）；正式版（无预发布后缀）强制全端齐发（`all`）。
+    - **预发布按需单端筛选**：`preview-release.yml`（`workflow_dispatch` / `workflow_call`）提供 `targets` 参数（默认 `all`，支持 `android`、`win`、`mac`、`linux`、`npm` 单选或逗号组合如 `win,linux`）；单端热修递增 `.N+1` 后仅构建对应端产物上传至 `v<ver>` 与滚动 `preview`，同时保留同通道其余端最新有效产物与 `preview-version.json`（含 `platformVersions`）/`SHA256SUMS-preview.txt` 不被误删。
     - npm（`localmcp-cli`）写入对应预发布版本号并通过 `--tag preview`（绝不覆盖 `latest`）发布；Git 与 GitHub Releases 同步产出**不可变归档 Pre-release Tag**（如 `v0.3.0-alpha.1` / `v0.3.0-beta.1` / `v0.3.0-rc.1`）及**固定滚动入口指针** `preview`（含 `preview-version.json` 与 `SHA256SUMS-preview.txt`）；Android `versionName` 对齐 SemVer、`versionCode` 基于 `major*1000000 + minor*10000 + patch*200` 预留 99 个测试位（`0.3.0` 基数 `30000`：`alpha` `30001–30033`、`beta` `30034–30066`、`rc` `30067–30099`，`0.3.0` 正式版 `30100`）；桌面端更新通道（`正式版` / `预览版`）严格按 SemVer 2.0 判定 `alpha.N < beta.N < rc.N < X.Y.Z` 并优先匹配 `platformVersions`。
 - 本节阅读确认口令：`LOCALMCP_DOC_ACK` 包含 `release-gate-ack`
 

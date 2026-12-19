@@ -4207,7 +4207,7 @@ export function createUiRouter({
           sendIdempotencyCache.delete(dedupKey);
           resolveInflightDedup?.({ ok: false, statusCode: 400, result: null });
         }
-        sendJson(res, 400, { ok: false, error: err.message || "跨引擎交接失败" }, SECURITY_HEADERS);
+        sendJson(res, 400, { ok: false, error: err.message || "跨引擎交接失败", ...(String(err?.code || "").startsWith("HANDOFF_") ? { code: err.code } : {}) }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -4374,6 +4374,7 @@ export function createUiRouter({
           {
             ok: false,
             error: err.message || "发送失败",
+            ...(String(err?.code || "").startsWith("HANDOFF_") ? { code: err.code } : {}),
             ...(err?.issue ? { issue: err.issue } : {}),
             ...(err?.engine ? { engine: err.engine } : {}),
             ...(err?.nextStep ? { nextStep: err.nextStep } : {}),

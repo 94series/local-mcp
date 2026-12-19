@@ -3081,7 +3081,7 @@ function dismissToast(id, { immediate = false } = {}) {
 }
 
 function pushToast(message, isError = false, opts = {}) {
-  const text = isError ? localizeVisibleError(message, wbCopy()) : String(message || "").trim();
+  const text = isError && !opts.localized ? localizeVisibleError(message, wbCopy()) : String(message || "").trim();
   if (!text) return "";
   const errFlag = Boolean(isError);
   const durationMs =
@@ -5217,6 +5217,34 @@ function resolveP2pRpcRequest(url, options = {}) {
     return { rpcMethod: rpcName, params: bodyObj };
   }
   return null;
+}
+
+const HANDOFF_ERROR_COPY_KEYS = Object.freeze({
+  HANDOFF_IN_PROGRESS: "handoffErrorInProgress",
+  HANDOFF_STORAGE_UNAVAILABLE: "handoffErrorStorage",
+  HANDOFF_CONFLICT: "handoffErrorConflict",
+  HANDOFF_RESULT_UNKNOWN: "handoffErrorResultUnknown",
+  HANDOFF_SOURCE_UNVERIFIED: "handoffErrorSourceUnverified",
+  HANDOFF_SOURCE_BUSY: "handoffErrorSourceBusy",
+  HANDOFF_SAVE_FAILED: "handoffErrorSave",
+});
+
+function handoffErrorCopy(result) {
+  const code = String(result?.data?.code || "");
+  const key = Object.hasOwn(HANDOFF_ERROR_COPY_KEYS, code) ? HANDOFF_ERROR_COPY_KEYS[code] : "";
+  return key ? String(roomCopy()?.[key] || "") : "";
+}
+
+function localizedHandoffError(result, fallback) {
+  return String(handoffErrorCopy(result) || result?.data?.error || result?.error || fallback);
+}
+
+function handoffSuccessNotice(target, boundary) {
+  const copy = roomCopy();
+  const success = String(copy.handoffSuccessToast || "Handed off to {target}").replace("{target}", target);
+  if (boundary?.sessionIdleVerified === true && boundary?.detachedProcessesVerified === true && boundary?.exclusiveOwnershipVerified === true) return success;
+  const notice = String(copy.handoffBackgroundNotice || "Background tasks may still run, and another client may wake the previous conversation.");
+  return `${success} ${notice}`;
 }
 
 async function apiFetch(url, options = {}) {
@@ -31253,14 +31281,11 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
           });
         }
       }, 1200);
-      pushToast(
-        String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", nextLabel),
-        false
-      );
+      pushToast(handoffSuccessNotice(nextLabel, ack.safetyBoundary), false);
       return true;
     }
 
-    const handoffErrMsg = String(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed");
+    const handoffErrMsg = localizedHandoffError(hRes, UI_COPY.session.sendFailed || "Handoff failed");
     state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
     if (includeComposerExtras) {
       if (optHandoffMeta?.optId) removeOptimisticMessage(sid, optHandoffMeta.optId);
@@ -31295,7 +31320,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     }
     patchLiveRegions({ timelineChanged: true });
     patchComposerSendButton();
-    pushToast(handoffErrMsg, true);
+    pushToast(handoffErrMsg, true, { localized: Boolean(handoffErrorCopy(hRes)) });
     return false;
   }
 
@@ -31458,10 +31483,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       }
       void refreshSessionsSlice({ background: true });
       if (ack.handedOff) {
-        pushToast(
-          String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", "Antigravity (ACP)"),
-          false
-        );
+        pushToast(handoffSuccessNotice("Antigravity (ACP)", ack.safetyBoundary), false);
       }
       patchComposerSendButton();
       clearTimeout(postSendFallbackTimer);
@@ -31568,7 +31590,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     return true;
   }
 
-  const errMsg = String(res.data?.error || UI_COPY.session.sendFailed || "Send failed");
+  const errMsg = localizedHandoffError(res, UI_COPY.session.sendFailed || "Send failed");
   const curDraftAfterFail = String(state.draftBySession.get(sid) || "");
   const shouldRestoreDraft = includeComposerExtras && !curDraftAfterFail.trim();
   state.pendingClientMsgBySession.set(sid, {
@@ -31628,7 +31650,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       state.sessions[listIdx] = prevListRow;
     }
   }
-  pushToast(errMsg, true);
+  pushToast(errMsg, true, { localized: Boolean(handoffErrorCopy(res)) });
   patchLiveRegions({ timelineChanged: true });
   patchComposerSendButton();
   return false;

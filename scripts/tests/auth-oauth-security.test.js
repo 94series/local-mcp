@@ -2,6 +2,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import fs from "node:fs";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
 import { chmod, cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { PassThrough, Readable } from "node:stream";
@@ -27,6 +28,45 @@ import { installMesh, uninstallMesh, meshInstalled } from "../../src/core/mesh.j
 import { createAuthService } from "../../src/core/auth.js";
 import { extractRequestOrigin } from "../../src/core/remote-links.js";
 import { root, temporary } from "./backend-test-helpers.mjs";
+
+test("Windows OAuth atomic writes retry temporary rename failures without overwriting existing data", { skip: process.platform !== "win32" }, async (t) => {
+  const dir = await temporary(t);
+  const config = createRuntimeConfig({ cwd: dir, env: { SECRET_KEY: randomUUID() } });
+  const auth = createAuthService({ config });
+  const store = path.join(config.state.artifactDir, "oauth-clients.json");
+  const originalRename = fs.renameSync;
+  let failures = 2;
+  let attempts = 0;
+  fs.renameSync = (source, destination) => {
+    if (String(destination) === store) {
+      attempts += 1;
+      if (failures > 0) {
+        failures -= 1;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+    }
+    return originalRename(source, destination);
+  };
+  const register = async (name) => {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ client_name: name, redirect_uris: ["http://localhost/callback"] }))]), { method: "POST", headers: { host: "localhost" } });
+    const res = { writeHead(status) { this.status = status; return this; }, end(body) { this.body = body; } };
+    await auth.handleRegister(req, res);
+    return res;
+  };
+  try {
+    assert.equal((await register("first")).status, 201);
+    assert.equal(attempts, 3);
+    const before = await readFile(store, "utf8");
+    failures = 7;
+    attempts = 0;
+    assert.equal((await register("second")).status, 503);
+    assert.equal(attempts, 7);
+    assert.equal(await readFile(store, "utf8"), before);
+    assert.equal((await readdir(path.dirname(store))).some((name) => name.startsWith("oauth-clients.json.") && name.endsWith(".tmp")), false);
+  } finally {
+    fs.renameSync = originalRename;
+  }
+});
 
 test("public links reject forged forwarded hosts and preserve actual direct local addresses", () => {
   const config = { state: { publicMcpUrl: "https://trusted.example/mcp", port: 8787 } };

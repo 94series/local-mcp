@@ -125,6 +125,7 @@ test("Linux build script arg parsing, desktop module completeness, electron-buil
   });
   assert.equal(cfg.asar, false);
   assert.equal(cfg.linux.executableName, "local-mcp");
+  assert.equal(cfg.linux.artifactName, "LocalMCP-0.2.10-linux-x64.${ext}");
   assert.equal(cfg.linux.desktop.entry.StartupWMClass, "LocalMCP");
   assert.ok(cfg.linux.description.includes("/remote/chat"));
   for (const lang of ["en", "zh_CN", "zh_TW", "ja", "es", "ko", "fr", "de", "pt_BR"]) {
