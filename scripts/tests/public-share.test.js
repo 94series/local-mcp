@@ -114,6 +114,21 @@ test("createRuntimeConfig defaults ALLOW_PUBLIC_SHARE to true and hot-reloads to
   assert.equal(cfg.state.allowPublicShare, true);
 });
 
+test("shared conversation redacts known link credentials in titles and code while preserving ordinary links", async (t) => {
+  const tmp = makeTempDir("lmcp-share-credentials-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const config = makeStubConfig(tmp);
+  const text = "https://host.example/mcp?peer-token=peer-secret-456&client=ok\nhttps%3A%2F%2Fhost.example%2Fmcp%3Fsecret-key%3Dencoded-secret-123%26client%3Dok\n```\n" + config.state.secretKey + "\n```\nhttps://example.com/?page=42";
+  const result = await sanitizeSessionForShare({
+    config,
+    detail: { title: `Account ${config.state.secretKey}`, timeline: [{ kind: "assistant", text }] },
+  });
+  const json = JSON.stringify(result);
+  for (const secret of ["peer-secret-456", "encoded-secret-123", config.state.secretKey]) assert.equal(json.includes(secret), false);
+  assert.ok(json.includes("https://example.com/?page=42"));
+  assert.ok(text.includes("peer-secret-456"));
+});
+
 test("sanitizeSessionForShare redacts commands/stdout/paths, blocks .env, and enforces total 10 MB snapshot budget", async (t) => {
   const tmp = makeTempDir("lmcp-share-san-");
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -392,7 +407,7 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
     version: "v1",
     status: "ready",
     timeline: [
-      { kind: "user", text: "Build demo" },
+      { kind: "user", text: `Build demo: https://host.example/mcp?secret-key=${cfg.state.secretKey}&client=example` },
       {
         kind: "process_group",
         count: 1,
@@ -411,7 +426,7 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
       },
       {
         kind: "assistant",
-        text: `Artifacts: [hello.js](${pathToFileURL(codeFile).href}#L1) and [preview.html](${pathToFileURL(htmlFile).href})`,
+        text: `Artifacts: [hello.js](${pathToFileURL(codeFile).href}#L1) and [preview.html](${pathToFileURL(htmlFile).href})\n[Peer](https://host.example/mcp?peer-token=peer-secret-456&client=demo)\n\`\`\`\nhttps://host.example/mcp?secret-key=old-secret-789\n\`\`\``,
       },
     ],
   };
@@ -478,7 +493,21 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
   const apiJson = await apiRes.json();
   assert.equal(apiJson.ok, true);
   assert.equal(JSON.stringify(apiJson).includes("XYZ999"), false);
+  for (const secret of [cfg.state.secretKey, "peer-secret-456", "old-secret-789"]) {
+    assert.equal(JSON.stringify(apiJson).includes(secret), false);
+  }
+  assert.match(JSON.stringify(apiJson), /REDACTED/);
+  assert.match(fakeSession.timeline[0].text, new RegExp(cfg.state.secretKey));
   assert.equal(apiJson.share.artifacts.length, 2);
+
+  // Older stored snapshots are sanitized at read time without rewriting them.
+  const snapshotPath = path.join(tmp, "shares", created.share.shareId, "snapshot.json");
+  const oldSnapshot = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  oldSnapshot.timeline[0].text = "https://host.example/mcp?peer-token=legacy-secret-123&client=demo";
+  fs.writeFileSync(snapshotPath, JSON.stringify(oldSnapshot), "utf8");
+  const oldShare = await (await fetch(`${base}/api/share/${shareToken}`)).text();
+  assert.equal(oldShare.includes("legacy-secret-123"), false);
+  assert.ok(fs.readFileSync(snapshotPath, "utf8").includes("legacy-secret-123"));
 
   // 3. Anonymous colleague CANNOT mutate share or call /api/ui/*
   const postShare = await fetch(`${base}/api/share/${shareToken}`, { method: "POST" });
@@ -519,6 +548,9 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
   assert.equal(exportRes.status, 200);
   const exportHtml = await exportRes.text();
   assert.equal(exportHtml.includes("XYZ999"), false);
+  for (const secret of [cfg.state.secretKey, "peer-secret-456", "old-secret-789", "legacy-secret-123"]) {
+    assert.equal(exportHtml.includes(secret), false);
+  }
   assert.equal(exportHtml.includes("export const x = 42"), true);
 
   // 6. Flipping desktop hard switch OFF immediately cuts off all share pages & APIs
