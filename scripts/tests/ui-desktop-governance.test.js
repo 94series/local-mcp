@@ -154,6 +154,8 @@ test("multi-language copy, localized release notes, and release-asset readiness 
             patchManifest: srvOrigin + "/missing-99-manifest.json",
             winSetup: srvOrigin + "/missing-99-setup.exe",
             macZip: srvOrigin + "/missing-99-mac.zip",
+            linuxAppImage: srvOrigin + "/missing-99-linux.AppImage",
+            linuxArm64AppImage: srvOrigin + "/missing-99-linux.AppImage",
           },
         })
       );
@@ -171,6 +173,8 @@ test("multi-language copy, localized release notes, and release-asset readiness 
             patchManifest: srvOrigin + "/ready-98-manifest.json",
             winSetup: srvOrigin + "/ready-98-setup.exe",
             macZip: srvOrigin + "/ready-98-mac.zip",
+            linuxAppImage: srvOrigin + "/ready-98-linux.AppImage",
+            linuxArm64AppImage: srvOrigin + "/ready-98-linux.AppImage",
           },
         })
       );
@@ -181,7 +185,11 @@ test("multi-language copy, localized release notes, and release-asset readiness 
       res.end(JSON.stringify({ version: "98.0.0" }));
       return;
     }
-    if (req.url === "/ready-98-setup.exe" || req.url === "/ready-98-mac.zip") {
+    if (
+      req.url === "/ready-98-setup.exe" ||
+      req.url === "/ready-98-mac.zip" ||
+      req.url === "/ready-98-linux.AppImage"
+    ) {
       res.writeHead(200, { "content-length": "1024" });
       res.end();
       return;

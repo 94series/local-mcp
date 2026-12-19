@@ -350,8 +350,14 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   const currentAbi = probeManager.getRuntimeAbi();
 
   const payloadSha = createHash("sha256").update(payload).digest("hex");
-  const resumeAssetName = process.platform === "darwin" ? "LocalMCP-99.2.0-mac-arm64.zip" : "LocalMCP-99.2.0-win-x64.msi";
-  const resumeExt = process.platform === "darwin" ? ".zip" : ".msi";
+  const resumeAssetName =
+    process.platform === "darwin"
+      ? "LocalMCP-99.2.0-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-99.2.0-linux-x64.AppImage"
+      : "LocalMCP-99.2.0-win-x64.msi";
+  const resumeExt =
+    process.platform === "darwin" ? ".zip" : process.platform === "linux" ? ".appimage" : ".msi";
 
   const srv = createHttpServer((req, res) => {
     if (req.url === `/${resumeAssetName}`) {
@@ -421,13 +427,19 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
           downloads: {
             winSetup: srvOrigin + "/LocalMCP-99.3.0-win-x64.msi",
             macZip: srvOrigin + "/LocalMCP-99.3.0-mac-arm64.zip",
+            linuxAppImage: srvOrigin + "/LocalMCP-99.3.0-linux-x64.AppImage",
+            linuxArm64AppImage: srvOrigin + "/LocalMCP-99.3.0-linux-x64.AppImage",
           },
         })
       );
       return;
     }
 
-    if (req.url === "/LocalMCP-99.3.0-win-x64.msi" || req.url === "/LocalMCP-99.3.0-mac-arm64.zip") {
+    if (
+      req.url === "/LocalMCP-99.3.0-win-x64.msi" ||
+      req.url === "/LocalMCP-99.3.0-mac-arm64.zip" ||
+      req.url === "/LocalMCP-99.3.0-linux-x64.AppImage"
+    ) {
       res.writeHead(200, { "content-length": "155189248" });
       res.end();
       return;
@@ -1108,7 +1120,12 @@ test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, r
   // 3. Fail-closed SHA-256 verification, sha256Map preservation across sources, rollout & killSwitch, circuit breaker
   const payload = Buffer.alloc(64 * 1024, 0x5a);
   const validSha = createHash("sha256").update(payload).digest("hex");
-  const platAsset = process.platform === "darwin" ? "LocalMCP-8.8.8-mac-arm64.zip" : "LocalMCP-8.8.8-win-x64.msi";
+  const platAsset =
+    process.platform === "darwin"
+      ? "LocalMCP-8.8.8-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-8.8.8-linux-x64.AppImage"
+      : "LocalMCP-8.8.8-win-x64.msi";
   let mode = "no_sums";
   let srvOrigin = "";
   const srv = createHttpServer((req, res) => {
@@ -1144,6 +1161,8 @@ test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, r
           downloads: {
             winSetup: `${srvOrigin}/LocalMCP-8.8.8-win-x64.msi`,
             macZip: `${srvOrigin}/LocalMCP-8.8.8-mac-arm64.zip`,
+            linuxAppImage: `${srvOrigin}/LocalMCP-8.8.8-linux-x64.AppImage`,
+            linuxArm64AppImage: `${srvOrigin}/LocalMCP-8.8.8-linux-x64.AppImage`,
           },
         })
       );
@@ -1612,7 +1631,12 @@ test("unified update state machine, compact release digest, emit-once agent noti
   // 4. Active task protection & RuntimeManager verifying -> ready_to_restart + post-update justUpdated receipt
   const payloadBytes = Buffer.alloc(128 * 1024, 0x33);
   const payloadSha = createHash("sha256").update(payloadBytes).digest("hex");
-  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.1-mac-arm64.zip" : "LocalMCP-9.9.1-win-x64.msi";
+  const assetName =
+    process.platform === "darwin"
+      ? "LocalMCP-9.9.1-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-9.9.1-linux-x64.AppImage"
+      : "LocalMCP-9.9.1-win-x64.msi";
   let srvOrigin = "";
   const mockSrv = createHttpServer((req, res) => {
     if (req.url === "/version.json") {
@@ -1626,6 +1650,8 @@ test("unified update state machine, compact release digest, emit-once agent noti
           downloads: {
             winSetup: `${srvOrigin}/LocalMCP-9.9.1-win-x64.msi`,
             macZip: `${srvOrigin}/LocalMCP-9.9.1-mac-arm64.zip`,
+            linuxAppImage: `${srvOrigin}/LocalMCP-9.9.1-linux-x64.AppImage`,
+            linuxArm64AppImage: `${srvOrigin}/LocalMCP-9.9.1-linux-x64.AppImage`,
             checksums: `${srvOrigin}/SHA256SUMS.txt`,
           },
         })
@@ -1634,7 +1660,9 @@ test("unified update state machine, compact release digest, emit-once agent noti
     }
     if (req.url === "/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      res.end(`${payloadSha}  LocalMCP-9.9.1-win-x64.msi\n${payloadSha}  LocalMCP-9.9.1-mac-arm64.zip\n`);
+      res.end(
+        `${payloadSha}  LocalMCP-9.9.1-win-x64.msi\n${payloadSha}  LocalMCP-9.9.1-mac-arm64.zip\n${payloadSha}  LocalMCP-9.9.1-linux-x64.AppImage\n`
+      );
       return;
     }
     if (req.url === `/${assetName}`) {
@@ -1757,7 +1785,12 @@ test("downloadAndPrepareUpdate single-flight lock prevents dual-stream progress 
   const totalBytes = 256 * 1024;
   const payload = Buffer.alloc(totalBytes, 0x5a);
   const validSha = createHash("sha256").update(payload).digest("hex");
-  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.10-mac-arm64.zip" : "LocalMCP-9.9.10-win-x64.msi";
+  const assetName =
+    process.platform === "darwin"
+      ? "LocalMCP-9.9.10-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-9.9.10-linux-x64.AppImage"
+      : "LocalMCP-9.9.10-win-x64.msi";
 
   let srvOrigin = "";
   let installerGetCount = 0;
@@ -1778,6 +1811,8 @@ test("downloadAndPrepareUpdate single-flight lock prevents dual-stream progress 
           downloads: {
             winSetup: `${srvOrigin}/LocalMCP-9.9.10-win-x64.msi`,
             macZip: `${srvOrigin}/LocalMCP-9.9.10-mac-arm64.zip`,
+            linuxAppImage: `${srvOrigin}/LocalMCP-9.9.10-linux-x64.AppImage`,
+            linuxArm64AppImage: `${srvOrigin}/LocalMCP-9.9.10-linux-x64.AppImage`,
             checksums: `${srvOrigin}/SHA256SUMS.txt`,
           },
         })
@@ -1786,7 +1821,9 @@ test("downloadAndPrepareUpdate single-flight lock prevents dual-stream progress 
     }
     if (req.url === "/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      res.end(`${validSha}  LocalMCP-9.9.10-win-x64.msi\n${validSha}  LocalMCP-9.9.10-mac-arm64.zip\n`);
+      res.end(
+        `${validSha}  LocalMCP-9.9.10-win-x64.msi\n${validSha}  LocalMCP-9.9.10-mac-arm64.zip\n${validSha}  LocalMCP-9.9.10-linux-x64.AppImage\n`
+      );
       return;
     }
     if (req.url === `/${assetName}`) {
@@ -1888,7 +1925,12 @@ test("cancelUpdateDownload immediately aborts active stream and retry sleep, res
   const totalBytes = 256 * 1024;
   const payload = Buffer.alloc(totalBytes, 0x6b);
   const validSha = createHash("sha256").update(payload).digest("hex");
-  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.11-mac-arm64.zip" : "LocalMCP-9.9.11-win-x64.msi";
+  const assetName =
+    process.platform === "darwin"
+      ? "LocalMCP-9.9.11-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-9.9.11-linux-x64.AppImage"
+      : "LocalMCP-9.9.11-win-x64.msi";
 
   let srvOrigin = "";
   let mode = "pause_after_64k";
@@ -1911,6 +1953,8 @@ test("cancelUpdateDownload immediately aborts active stream and retry sleep, res
           downloads: {
             winSetup: `${srvOrigin}/LocalMCP-9.9.11-win-x64.msi`,
             macZip: `${srvOrigin}/LocalMCP-9.9.11-mac-arm64.zip`,
+            linuxAppImage: `${srvOrigin}/LocalMCP-9.9.11-linux-x64.AppImage`,
+            linuxArm64AppImage: `${srvOrigin}/LocalMCP-9.9.11-linux-x64.AppImage`,
             checksums: `${srvOrigin}/SHA256SUMS.txt`,
           },
         })
@@ -1919,7 +1963,9 @@ test("cancelUpdateDownload immediately aborts active stream and retry sleep, res
     }
     if (req.url === "/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      res.end(`${validSha}  LocalMCP-9.9.11-win-x64.msi\n${validSha}  LocalMCP-9.9.11-mac-arm64.zip\n`);
+      res.end(
+        `${validSha}  LocalMCP-9.9.11-win-x64.msi\n${validSha}  LocalMCP-9.9.11-mac-arm64.zip\n${validSha}  LocalMCP-9.9.11-linux-x64.AppImage\n`
+      );
       return;
     }
     if (req.url === `/${assetName}`) {
@@ -2490,6 +2536,8 @@ test("10x Windows O(1) swap, App-Layer ABI delta, pre-staging, and foreground vs
             winPortable: `${srvOrigin}/LocalMCP-9.9.7-win-x64-portable.zip`,
             winSetup: `${srvOrigin}/LocalMCP-9.9.7-win-x64.msi`,
             macZip: `${srvOrigin}/LocalMCP-9.9.7-mac-arm64.zip`,
+            linuxAppImage: `${srvOrigin}/LocalMCP-9.9.7-linux-x64.AppImage`,
+            linuxArm64AppImage: `${srvOrigin}/LocalMCP-9.9.7-linux-x64.AppImage`,
             appDeltaZip: `${srvOrigin}/LocalMCP-9.9.7-app.zip`,
             appManifest: `${srvOrigin}/LocalMCP-app-manifest.json`,
             checksums: `${srvOrigin}/SHA256SUMS.txt`,
@@ -2511,14 +2559,18 @@ test("10x Windows O(1) swap, App-Layer ABI delta, pre-staging, and foreground vs
     if (req.url === "/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
       return res.end(
-        `${deltaSha}  LocalMCP-9.9.7-app.zip\n${fullSha}  LocalMCP-9.9.7-win-x64-portable.zip\n${fullSha}  LocalMCP-9.9.7-mac-arm64.zip\n`
+        `${deltaSha}  LocalMCP-9.9.7-app.zip\n${fullSha}  LocalMCP-9.9.7-win-x64-portable.zip\n${fullSha}  LocalMCP-9.9.7-mac-arm64.zip\n${fullSha}  LocalMCP-9.9.7-linux-x64.AppImage\n`
       );
     }
     if (req.url === "/LocalMCP-9.9.7-app.zip") {
       if (req.method === "HEAD") return res.writeHead(200, { "content-length": String(zipPayload.length) }).end();
       return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(zipPayload.length) }).end(zipPayload);
     }
-    if (req.url === "/LocalMCP-9.9.7-win-x64-portable.zip" || req.url === "/LocalMCP-9.9.7-mac-arm64.zip") {
+    if (
+      req.url === "/LocalMCP-9.9.7-win-x64-portable.zip" ||
+      req.url === "/LocalMCP-9.9.7-mac-arm64.zip" ||
+      req.url === "/LocalMCP-9.9.7-linux-x64.AppImage"
+    ) {
       if (req.method === "HEAD") return res.writeHead(200, { "content-length": String(fullPayload.length) }).end();
       return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fullPayload.length) }).end(fullPayload);
     }
@@ -2609,6 +2661,8 @@ test("preview version.json with appDeltaZip + appManifest probes updateMode=hot 
             winPortable: `${srvOrigin}/LocalMCP-preview-win-x64-portable.zip`,
             winSetup: `${srvOrigin}/LocalMCP-preview-win-x64.msi`,
             macZip: `${srvOrigin}/LocalMCP-preview-mac-arm64.zip`,
+            linuxAppImage: `${srvOrigin}/LocalMCP-preview-linux-x64.AppImage`,
+            linuxArm64AppImage: `${srvOrigin}/LocalMCP-preview-linux-x64.AppImage`,
             appDeltaZip: `${srvOrigin}/LocalMCP-${previewVer}-app.zip`,
             appManifest: `${srvOrigin}/LocalMCP-app-manifest.json`,
             checksums: `${srvOrigin}/SHA256SUMS-preview.txt`,
@@ -2630,7 +2684,7 @@ test("preview version.json with appDeltaZip + appManifest probes updateMode=hot 
     if (req.url === "/SHA256SUMS-preview.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
       return res.end(
-        `${deltaSha}  LocalMCP-${previewVer}-app.zip\n${fullSha}  LocalMCP-preview-win-x64-portable.zip\n`
+        `${deltaSha}  LocalMCP-${previewVer}-app.zip\n${fullSha}  LocalMCP-preview-win-x64-portable.zip\n${fullSha}  LocalMCP-preview-linux-x64.AppImage\n`
       );
     }
     if (req.url === `/LocalMCP-${previewVer}-app.zip`) {
@@ -3202,7 +3256,12 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
   assert.equal(updateState.normalizeUpdateChannel("preview", "0.2.10"), "preview");
 
   const dir = await temporary(t);
-  const previewAssetName = process.platform === "darwin" ? "LocalMCP-preview-mac-arm64.zip" : "LocalMCP-preview-win-x64.msi";
+  const previewAssetName =
+    process.platform === "darwin"
+      ? "LocalMCP-preview-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-preview-linux-x64.AppImage"
+      : "LocalMCP-preview-win-x64.msi";
   const fakeBuf = Buffer.from("LOCALMCP-PREVIEW-BINARY-TEST-PAYLOAD");
   const fakeSha = createHash("sha256").update(fakeBuf).digest("hex");
 
@@ -3218,6 +3277,8 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
           downloads: {
             winSetup: `${origin}/LocalMCP-0.2.10-win-x64.msi`,
             macZip: `${origin}/LocalMCP-0.2.10-mac-arm64.zip`,
+            linuxAppImage: `${origin}/LocalMCP-0.2.10-linux-x64.AppImage`,
+            linuxArm64AppImage: `${origin}/LocalMCP-0.2.10-linux-x64.AppImage`,
           },
         })
       );
@@ -3305,7 +3366,12 @@ test("RuntimeManager honors per-platform platformVersions in preview-version.jso
   const { readFileSync: readPkgSync } = await import("node:fs");
   const baseVersion = JSON.parse(readPkgSync(path.join(root, "package.json"), "utf8")).version;
   const dir = await temporary(t);
-  const previewAssetName = process.platform === "darwin" ? "LocalMCP-preview-mac-arm64.zip" : "LocalMCP-preview-win-x64.msi";
+  const previewAssetName =
+    process.platform === "darwin"
+      ? "LocalMCP-preview-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-preview-linux-x64.AppImage"
+      : "LocalMCP-preview-win-x64.msi";
   const currentPlatformKey = process.platform === "darwin" ? "mac" : "win";
   const otherPlatformKey = process.platform === "darwin" ? "win" : "mac";
   const fakeBuf = Buffer.from("LOCALMCP-PARTIAL-TARGET-BINARY");
@@ -3992,7 +4058,12 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
     { name: "src/server.js", data: "export {};\n" },
   ]);
   const deltaSha = createHash("sha256").update(deltaBuf).digest("hex");
-  const fullExt = process.platform === "darwin" ? "mac-arm64.zip" : "win-x64.msi";
+  const fullExt =
+    process.platform === "darwin"
+      ? "mac-arm64.zip"
+      : process.platform === "linux"
+      ? "linux-x64.AppImage"
+      : "win-x64.msi";
   const fullName = `LocalMCP-${targetVer}-${fullExt}`;
   const fullBuf =
     process.platform === "darwin"
@@ -4014,6 +4085,8 @@ test("manifest minHotFromVersion forces older clients to full installer and hot 
             winSetup: `${srvOrigin}/${fullName}`,
             winPortable: `${srvOrigin}/${fullName}`,
             macZip: `${srvOrigin}/${fullName}`,
+            linuxAppImage: `${srvOrigin}/${fullName}`,
+            linuxArm64AppImage: `${srvOrigin}/${fullName}`,
             appDeltaZip: `${srvOrigin}/${deltaName}`,
             appManifest: `${srvOrigin}/LocalMCP-app-manifest.json`,
             checksums: `${srvOrigin}/SHA256SUMS.txt`,

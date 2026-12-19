@@ -180,7 +180,12 @@ test("MCP localmcp_info tool verifies full installer SHA-256, rejects corrupted 
   const payload = Buffer.alloc(192 * 1024, 0x42);
   const validSha = createHash("sha256").update(payload).digest("hex");
   const badSha = "f".repeat(64);
-  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.9-mac-arm64.zip" : "LocalMCP-9.9.9-win-x64.msi";
+  const assetName =
+    process.platform === "darwin"
+      ? "LocalMCP-9.9.9-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-9.9.9-linux-x64.AppImage"
+      : "LocalMCP-9.9.9-win-x64.msi";
   let srvOrigin = "";
   const updateSrv = createHttpServer((req, res) => {
     if (req.url === "/version.json") {
@@ -189,16 +194,33 @@ test("MCP localmcp_info tool verifies full installer SHA-256, rejects corrupted 
         version: "9.9.9",
         notes: ["Full installer SHA-256 verified"],
         releasePage: srvOrigin + "/release",
-        downloads: { winSetup: srvOrigin + "/LocalMCP-9.9.9-win-x64.msi", macZip: srvOrigin + "/LocalMCP-9.9.9-mac-arm64.zip", checksums: srvOrigin + "/SHA256SUMS.txt" },
+        downloads: {
+          winSetup: srvOrigin + "/LocalMCP-9.9.9-win-x64.msi",
+          macZip: srvOrigin + "/LocalMCP-9.9.9-mac-arm64.zip",
+          linuxAppImage: srvOrigin + "/LocalMCP-9.9.9-linux-x64.AppImage",
+          linuxArm64AppImage: srvOrigin + "/LocalMCP-9.9.9-linux-x64.AppImage",
+          checksums: srvOrigin + "/SHA256SUMS.txt",
+        },
       }));
       return;
     }
     if (req.url === "/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      res.end(validSha + "  LocalMCP-9.9.9-win-x64.msi\n" + validSha + "  LocalMCP-9.9.9-mac-arm64.zip\n");
+      res.end(
+        validSha +
+          "  LocalMCP-9.9.9-win-x64.msi\n" +
+          validSha +
+          "  LocalMCP-9.9.9-mac-arm64.zip\n" +
+          validSha +
+          "  LocalMCP-9.9.9-linux-x64.AppImage\n"
+      );
       return;
     }
-    if (req.url === "/LocalMCP-9.9.9-win-x64.msi" || req.url === "/LocalMCP-9.9.9-mac-arm64.zip") {
+    if (
+      req.url === "/LocalMCP-9.9.9-win-x64.msi" ||
+      req.url === "/LocalMCP-9.9.9-mac-arm64.zip" ||
+      req.url === "/LocalMCP-9.9.9-linux-x64.AppImage"
+    ) {
       if (req.method === "HEAD") return res.writeHead(200, { "content-length": String(payload.length) }).end();
       return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(payload.length) }).end(payload);
     }
@@ -391,6 +413,8 @@ test("localmcp_info & computer_status expose mcpRuntime code hashes, reloadRequi
           downloads: {
             winSetup: `${mockOrigin}/LocalMCP-9.8.7-win-x64.msi`,
             macZip: `${mockOrigin}/LocalMCP-9.8.7-mac-arm64.zip`,
+            linuxAppImage: `${mockOrigin}/LocalMCP-9.8.7-linux-x64.AppImage`,
+            linuxArm64AppImage: `${mockOrigin}/LocalMCP-9.8.7-linux-x64.AppImage`,
             checksums: `${mockOrigin}/SHA256SUMS.txt`,
           },
         })
@@ -399,10 +423,14 @@ test("localmcp_info & computer_status expose mcpRuntime code hashes, reloadRequi
     }
     if (req.url === "/SHA256SUMS.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
-      res.end(`${fakeSha}  LocalMCP-9.8.7-win-x64.msi\n${fakeSha}  LocalMCP-9.8.7-mac-arm64.zip\n`);
+      res.end(`${fakeSha}  LocalMCP-9.8.7-win-x64.msi\n${fakeSha}  LocalMCP-9.8.7-mac-arm64.zip\n${fakeSha}  LocalMCP-9.8.7-linux-x64.AppImage\n`);
       return;
     }
-    if (req.url === "/LocalMCP-9.8.7-win-x64.msi" || req.url === "/LocalMCP-9.8.7-mac-arm64.zip") {
+    if (
+      req.url === "/LocalMCP-9.8.7-win-x64.msi" ||
+      req.url === "/LocalMCP-9.8.7-mac-arm64.zip" ||
+      req.url === "/LocalMCP-9.8.7-linux-x64.AppImage"
+    ) {
       res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fakeBinBytes.length) });
       if (req.method === "HEAD") res.end();
       else res.end(fakeBinBytes);

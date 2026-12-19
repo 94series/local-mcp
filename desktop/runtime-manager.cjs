@@ -3756,7 +3756,11 @@ class RuntimeManager extends EventEmitter {
         throw new Error("macOS 更新包格式不匹配，已拒绝下载");
       }
     } else if (process.platform === "linux") {
-      if (ext !== ".appimage" && ext !== ".deb") {
+      if (useHotDelta) {
+        if (ext !== ".zip") {
+          throw new Error("Linux 增量更新包格式不匹配，已拒绝下载");
+        }
+      } else if (ext !== ".appimage" && ext !== ".deb" && !(this.enableWinPrestage && ext === ".zip")) {
         throw new Error("Linux 更新包格式不匹配，已拒绝下载");
       }
     } else if (process.platform === "win32") {
