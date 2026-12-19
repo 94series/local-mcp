@@ -2405,6 +2405,7 @@ with sync_playwright() as p:
 
     # Wait for slow backend handoff (~900ms) to confirm -> optimistic divider upgrades cleanly & draft stays empty
     page.wait_for_selector('.handoff-divider-btn:not(.is-optimistic)', timeout=8000)
+    page.locator('#toast-stack').get_by_text('Background tasks may still run, and another client may wake the previous conversation.').wait_for(timeout=5000)
     confirmed_state = page.evaluate("""() => {
         const users = Array.from(document.querySelectorAll('.turn-user .turn-user-bubble')).map((el) => el.innerText.trim());
         return {

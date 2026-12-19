@@ -5238,6 +5238,14 @@ function localizedHandoffError(result, fallback) {
   return String(handoffErrorCopy(result) || result?.data?.error || result?.error || fallback);
 }
 
+function handoffSuccessNotice(target, boundary) {
+  const copy = roomCopy();
+  const success = String(copy.handoffSuccessToast || "Handed off to {target}").replace("{target}", target);
+  if (boundary?.sessionIdleVerified === true && boundary?.detachedProcessesVerified === true && boundary?.exclusiveOwnershipVerified === true) return success;
+  const notice = String(copy.handoffBackgroundNotice || "Background tasks may still run, and another client may wake the previous conversation.");
+  return `${success} ${notice}`;
+}
+
 async function apiFetch(url, options = {}) {
   const targetUrl = options.bypassDeviceRewrite ? url : toActiveDeviceUiUrl(url);
   const t0 = nowPerfMs();
@@ -31214,10 +31222,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
           });
         }
       }, 1200);
-      pushToast(
-        String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", nextLabel),
-        false
-      );
+      pushToast(handoffSuccessNotice(nextLabel, ack.safetyBoundary), false);
       return true;
     }
 
@@ -31419,10 +31424,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       }
       void refreshSessionsSlice({ background: true });
       if (ack.handedOff) {
-        pushToast(
-          String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", "Antigravity (ACP)"),
-          false
-        );
+        pushToast(handoffSuccessNotice("Antigravity (ACP)", ack.safetyBoundary), false);
       }
       patchComposerSendButton();
       clearTimeout(postSendFallbackTimer);
