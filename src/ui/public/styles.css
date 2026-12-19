@@ -17138,6 +17138,26 @@ html:not(.dark) .global-drop-overlay {
   display: none;
 }
 
+.global-drop-overlay.is-need-session {
+  align-items: flex-start;
+  padding-top: calc(12px + var(--safe-area-top));
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.global-drop-overlay.is-need-session .global-drop-frame {
+  width: auto;
+  max-width: min(420px, 100%);
+  min-height: 0;
+  padding: 10px 16px;
+  flex-direction: row;
+  gap: 8px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--gold);
+}
+
 .global-drop-frame {
   width: min(520px, 100%);
   min-height: 156px;

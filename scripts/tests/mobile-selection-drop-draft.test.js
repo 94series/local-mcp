@@ -478,7 +478,23 @@ with sync_playwright() as p:
     page.reload(wait_until="networkidle")
     page.wait_for_selector("#cockpit-body", timeout=8000)
 
-    # 1. Out-of-session native drop on mobile list tab -> opens Drop Target Picker!
+    # 1. Out-of-session native drag/drop on mobile list tab -> shows top hint and blocks drop (no picker modal!)
+    drag_state = page.evaluate("""() => {
+        if (typeof window.__lmcpOnNativeDragState === "function") {
+            window.__lmcpOnNativeDragState("enter");
+        }
+        const el = document.getElementById("global-drop-overlay");
+        const label = el?.querySelector("[data-drop-overlay-label]")?.textContent || "";
+        return {
+            hidden: Boolean(el?.hidden),
+            hasNeedSession: Boolean(el?.classList.contains("is-need-session")),
+            label,
+        };
+    }""")
+    assert not drag_state["hidden"] and drag_state["hasNeedSession"], f"Expected top need-session banner on drag, got {drag_state}"
+    assert "请先打开会话" in drag_state["label"], f"Expected zh open-session hint, got {drag_state}"
+    page.evaluate("() => { if (typeof window.__lmcpOnNativeDragState === 'function') window.__lmcpOnNativeDragState('leave'); }")
+
     drop_diag = page.evaluate(f"""() => {{
         window.__mockNativeDrop = JSON.stringify({{
             files: [{{ name: "vivo-photo.png", mimeType: "image/png", size: 68, base64: "{PNG_B64}" }}],
@@ -491,22 +507,39 @@ with sync_playwright() as p:
             fnType,
             remainingMock: window.__mockNativeDrop,
             hasModal: Boolean(document.querySelector(".drop-target-modal")),
+            toastText: document.body.innerText || "",
             cockpitClasses: document.getElementById("cockpit-body")?.className || "",
             detailVisible: Boolean(document.querySelector(".detail-pane")),
             sessionCount: document.querySelectorAll(".session-item").length,
             errorsSoFar: window.__lmcpTestErr || "",
         }};
     }}""")
+    assert not drop_diag["hasModal"], f"Mobile list drop must NOT open target picker. diag={drop_diag}"
+    page.wait_for_function("() => (document.body.innerText || '').includes('请先打开会话')", timeout=5000)
+
+    # 1b. Desktop out-of-session drop still opens Drop Target Picker for Draft Session flow
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.wait_for_timeout(120)
+    page.evaluate(f"""() => {{
+        window.__mockNativeDrop = JSON.stringify({{
+            files: [{{ name: "vivo-photo.png", mimeType: "image/png", size: 68, base64: "{PNG_B64}" }}],
+            texts: ["From vivo drag tray"],
+            skippedLarge: 0,
+        }});
+        if (typeof window.__lmcpOnNativeDropReady === "function") window.__lmcpOnNativeDropReady();
+    }}""")
     try:
         page.wait_for_selector(".drop-target-modal", timeout=5000)
     except Exception as e:
-        raise AssertionError(f"Drop target modal missing. diag={drop_diag} errors={errors} err={e}")
+        raise AssertionError(f"Desktop drop target modal missing. errors={errors} err={e}")
     assert page.locator(".drop-target-modal .drop-preview-thumb").count() == 1, "Expected image thumbnail in drop picker"
     assert page.locator(".drop-target-new-btn").is_visible(), "Expected New Conversation CTA in drop picker"
 
     # 2. Choose "New Conversation with Content" -> enters inline Draft Session directly with image uploaded & text filled!
     page.click('[data-action="drop-pick-new-session"]')
     page.wait_for_selector(".draft-session-stage", timeout=5000)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(120)
     page.wait_for_selector(".composer-att-chip:not(.is-uploading)", timeout=8000)
     assert "From vivo drag tray" in page.input_value("#composer-input"), "Dropped text must land in draft composer"
 

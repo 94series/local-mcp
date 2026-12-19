@@ -248,6 +248,7 @@ export function createDropIntakeController({
   getCopy = () => ({}),
   onDeliverDirect = () => {},
   onRequestPicker = () => {},
+  onRequireOpenSession = () => {},
   onSkippedLarge = () => {},
   consumeNativeDrop = () => null,
 } = {}) {
@@ -261,7 +262,7 @@ export function createDropIntakeController({
     if (!el) return;
     if (!visible) {
       el.hidden = true;
-      el.classList.remove("is-active", "is-picker-mode");
+      el.classList.remove("is-active", "is-picker-mode", "is-need-session");
       document.getElementById("composer-form")?.classList.remove("is-drag-over");
       return;
     }
@@ -270,19 +271,28 @@ export function createDropIntakeController({
       el.hidden = true;
       return;
     }
-    const direct = shouldRouteDropDirectly({ ...ctx, hasFiles: true, hasTexts: true });
-    if (!direct) {
-      el.hidden = true;
-      el.classList.remove("is-active", "is-picker-mode");
-      document.getElementById("composer-form")?.classList.remove("is-drag-over");
-      return;
-    }
     const c = getCopy() || {};
     const labelEl = el.querySelector("[data-drop-overlay-label]");
+    const direct = shouldRouteDropDirectly({ ...ctx, hasFiles: true, hasTexts: true });
+    if (!direct) {
+      document.getElementById("composer-form")?.classList.remove("is-drag-over");
+      if (ctx.isPhone && !ctx.mobileDetailOpen) {
+        if (labelEl) {
+          labelEl.textContent = c.dropOpenSessionHint || "Open a conversation first";
+        }
+        el.classList.remove("is-picker-mode");
+        el.classList.add("is-need-session", "is-active");
+        el.hidden = false;
+        return;
+      }
+      el.hidden = true;
+      el.classList.remove("is-active", "is-picker-mode", "is-need-session");
+      return;
+    }
     if (labelEl) {
       labelEl.textContent = c.dropHereHint || "Drop anywhere to add to conversation";
     }
-    el.classList.remove("is-picker-mode");
+    el.classList.remove("is-picker-mode", "is-need-session");
     el.hidden = false;
     el.classList.add("is-active");
     document.getElementById("composer-form")?.classList.add("is-drag-over");
@@ -304,6 +314,8 @@ export function createDropIntakeController({
     });
     if (direct) {
       onDeliverDirect({ files: cleanFiles, texts: cleanTexts });
+    } else if (ctx.isPhone && !ctx.mobileDetailOpen) {
+      onRequireOpenSession({ files: cleanFiles, texts: cleanTexts });
     } else {
       onRequestPicker({ files: cleanFiles, texts: cleanTexts });
     }

@@ -21431,6 +21431,10 @@ function bindGlobalDropIntakeEngine(kit = interactionKitMod) {
       triggerMobileHapticTick();
       deliverDroppedContentToActiveTarget(payload);
     },
+    onRequireOpenSession: () => {
+      triggerMobileHapticTick();
+      pushToast(wbCopy().dropOpenSessionHint || "Open a conversation first");
+    },
     onRequestPicker: ({ files = [], texts = [] } = {}) => {
       triggerMobileHapticTick();
       clearPendingDropIntake();
