@@ -71,6 +71,8 @@ export function syncVersionArtifacts({ rootDir = ROOT, env = process.env } = {})
       winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
       macZip: `${dlBase}/LocalMCP-${ver}-mac-arm64.zip`,
       macDmg: `${dlBase}/LocalMCP-${ver}-mac-arm64.dmg`,
+      linuxAppImage: `${dlBase}/LocalMCP-${ver}-linux-x64.AppImage`,
+      linuxDeb: `${dlBase}/LocalMCP-${ver}-linux-x64.deb`,
       appDeltaZip: `${dlBase}/LocalMCP-${ver}-app.zip`,
       appManifest: `${dlBase}/LocalMCP-app-manifest.json`,
       checksums: `${dlBase}/SHA256SUMS.txt`,

@@ -12,6 +12,21 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const { parseWindowsVersionParts } = require("../../desktop/build/build-release.cjs");
 const { buildBundledPackageManifest } = require("../../desktop/build/release-bins.cjs");
 
+test("Linux release notes only advertise published desktop assets", async () => {
+  const { buildPreviewReleaseNotesMarkdown, buildReleaseNotesMarkdown } = await import("../format-release-notes.mjs");
+  const stable = buildReleaseNotesMarkdown({ tagName: "v1.2.3" });
+  assert.match(stable, /LocalMCP-1\.2\.3-linux-x64\.AppImage/);
+  assert.match(stable, /LocalMCP-1\.2\.3-linux-x64\.deb/);
+  const linux = buildPreviewReleaseNotesMarkdown({ variant: "archive", previewVersion: "1.2.3-beta.1", targets: ["linux"] });
+  assert.match(linux, /LocalMCP-1\.2\.3-beta\.1-linux-x64\.AppImage/);
+  assert.match(linux, /LocalMCP-1\.2\.3-beta\.1-linux-x64\.deb/);
+  assert.doesNotMatch(linux.split("<details>")[0], /Windows x64/);
+  const oldRolling = buildPreviewReleaseNotesMarkdown({ variant: "rolling", previewVersion: "1.2.3-beta.1", targets: ["win"] });
+  assert.doesNotMatch(oldRolling.split("<details>")[0], /Linux x64/);
+  const rolling = buildPreviewReleaseNotesMarkdown({ variant: "rolling", previewVersion: "1.2.3-beta.2", targets: ["win"], versionMeta: { downloads: { linuxAppImage: "https://example.com/old.AppImage" } } });
+  assert.match(rolling.split("<details>")[0], /LocalMCP-preview-linux-x64\.AppImage/);
+});
+
 test("parseWindowsVersionParts maps stable and SemVer 2.0 phased prereleases into monotonic 4-part Windows numeric versions", () => {
   assert.deepEqual(parseWindowsVersionParts("0.2.10"), {
     numeric: "0.2.10.0",

@@ -9,7 +9,7 @@
 - **内置 Node 24 自动回退**（`desktop/runtime-manager.cjs`）：无论打包态还是开发态，若宿主系统 Node 版本低于 24，自动回退使用 Electron 45 内置的 Node 24（`ELECTRON_RUN_AS_NODE=1`）拉起 `src/server.js`，无需升级系统 Node。
 - **AppImage 原子自更新与桌面卸载**（`desktop/hot-updater.cjs` / `desktop/runtime-manager.cjs`）：支持识别 Linux Release 资产（`.AppImage` / `.deb` / `SHA256SUMS-linux.txt`），在 AppImage 模式下支持带备份回滚的原地原子替换与重启，支持应用内卸载并清理 `.desktop` 与自启项。
 - **Antigravity 前台接入与便携版 Mesh 发现**（`src/agents/providers/antigravity.js` / `src/core/mesh.js`）：补齐 Linux 下 `/opt/antigravity/resources/bin/language_server` 路径支持前台 `agentapi` 会话派发，并支持 `LOCAL_MCP_DATA_DIR` 与 `~/.local/opt/LocalMCP/data` 便携模式发现。
-- **内置 Linux 二进制**（`desktop/build/build-release-linux.cjs`）：自动按架构拉取并打包固定版本的 Linux `cloudflared`、`frpc`（强制 SHA-256 校验）、`localmcp-tsfunnel`（Tailscale Funnel，强制 SHA-256 校验）与 `cua-driver` 至 `resources/bin/`。
+- **内置 Linux 二进制**（`desktop/build/build-release-linux.cjs`）：按架构拉取并打包固定版本的 Linux `cloudflared`、`frpc`；`localmcp-tsfunnel` 与 `cua-driver` 拉取失败时会输出警告并跳过。
 
 ## 2. 开发态直接运行
 
@@ -40,12 +40,21 @@ node desktop/build/build-release-linux.cjs --arch arm64 --targets AppImage,deb
 ```
 
 输出产物位于 `dist-release/`：
-- `LocalMCP-<version>-linux-x86_64.AppImage`
-- `LocalMCP-<version>-linux-amd64.deb`
+- `LocalMCP-<version>-linux-x64.AppImage`
+- `LocalMCP-<version>-linux-x64.deb`
 - `linux-unpacked/`（可直接配合 `portable.flag` 免 root 便携部署）
 - `SHA256SUMS-linux.txt`
 
 ## 4. 安装与启动
+
+从 [正式版下载页](https://github.com/ssesweb/local-mcp/releases/latest) 或 [预览版下载页](https://github.com/ssesweb/local-mcp/releases/tag/preview) 下载对应的 Linux x64 安装包，以及同一页面的 `SHA256SUMS.txt`（滚动预览版为 `SHA256SUMS-preview.txt`）。正式版仅在该版本包含 Linux 桌面产物时提供下载。下载后在文件所在目录核对 SHA-256；将下面的文件名替换为实际下载的文件名：
+
+```bash
+FILE='LocalMCP-版本号-linux-x64.AppImage'  # 改为实际文件名
+grep -F "  $FILE" SHA256SUMS.txt | sha256sum -c -
+```
+
+预览版请使用下载页面对应的校验文件和实际文件名。不要运行校验失败的文件。发布流水线当前提供 x64，ARM64 构建需要自行验证。
 
 ### 方式 A：免 root 便携目录部署（推荐用于 WSL2，零污染宿主系统）
 
@@ -54,15 +63,19 @@ node desktop/build/build-release-linux.cjs --arch arm64 --targets AppImage,deb
 ### 方式 B：安装 `.deb`（Ubuntu / Debian）
 
 ```bash
-sudo apt install ./dist-release/LocalMCP-*-linux-amd64.deb
+sudo apt install ./LocalMCP-*-linux-x64.deb
 local-mcp
 ```
 
 ### 方式 C：用户级安装 AppImage（免 root，自动注册桌面菜单）
 
 ```bash
-./scripts/install-linux.sh --local dist-release/LocalMCP-*-linux-x86_64.AppImage
+FILE='./LocalMCP-版本号-linux-x64.AppImage'  # 改为实际文件名
+chmod +x "$FILE"
+"$FILE"
 ```
+
+也可以使用仓库内 `scripts/install-linux.sh --local <AppImage路径>` 注册桌面菜单。
 
 > 若系统未安装 `libfuse2` 导致 AppImage 无法挂载，可直接以解压运行模式启动：
 > ```bash

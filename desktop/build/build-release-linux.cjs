@@ -18,7 +18,7 @@ const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.2";
+const PKG_VERSION = process.env.LOCALMCP_BUILD_VERSION || JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.2";
 
 const ALLOWED_LINUX_TARGETS = new Set(["AppImage", "deb", "tar.gz", "dir"]);
 
@@ -241,6 +241,7 @@ async function main() {
   try {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
     const { prodPkg } = buildBundledPackageManifest({ rootDir: ROOT_DIR, productName: ASCII_NAME });
+    prodPkg.version = PKG_VERSION;
     prodPkg.description = rootPkg.description || "LocalMCP Desktop Client";
     prodPkg.author = rootPkg.author || "Tong Li";
     prodPkg.homepage = rootPkg.homepage || "https://github.com/ssesweb/local-mcp";

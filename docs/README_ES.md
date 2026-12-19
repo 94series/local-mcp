@@ -41,6 +41,7 @@
 | **Windows x64** | Instalador MSI Silencioso para Windows (Recomendado) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | **Windows x64** | Windows Portable ZIP (Sin instalación) | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | **macOS** | App Nativa macOS DMG (Apple Silicon) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| **Linux x64** | Escritorio (AppImage / deb; versiones estables compatibles con Linux) | [AppImage](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-linux-x64.AppImage) · [deb](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-linux-x64.deb) · [Vista previa](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
 | **Android** | Cliente Android Nativo Preview (APK Kotlin puro) | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
 
 - **Auto-Instalación y Config con IA** ([AGENT_SETUP.md](AGENT_SETUP.md)) — instala, fija dominio o diagnostica con un prompt:

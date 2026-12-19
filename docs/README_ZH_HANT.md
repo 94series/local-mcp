@@ -41,6 +41,7 @@
 | **Windows x64** | Windows 安裝版（MSI 靜默安裝與系統匣常駐，推薦） | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | **Windows x64** | Windows 可攜版（ZIP 解壓即用） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | **macOS** | macOS 原生桌面版（Apple Silicon DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| **Linux x64** | 桌面版（AppImage / deb，支援 Linux 的正式版） | [AppImage](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-linux-x64.AppImage) · [deb](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-linux-x64.deb) · [預覽版](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
 | **Android** | Android 原生用戶端預覽版（純 Kotlin APK） | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
 
 - **AI 一鍵安裝與設定**（[AGENT_SETUP.md](AGENT_SETUP.md)）— 一句話自動安裝、鎖定固定網址或排查問題：

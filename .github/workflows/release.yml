@@ -507,8 +507,47 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  build-linux:
+    needs: [preflight]
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run desktop:release-linux
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify and stage Linux installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(node -p "require('./package.json').version")"
+          mkdir -p release-out
+          for ext in AppImage deb; do
+            file="LocalMCP-${VER}-linux-x64.${ext}"
+            test -s "dist-release/${file}"
+            cp "dist-release/${file}" release-out/
+            cp "dist-release/${file}" "release-out/LocalMCP-linux-x64.${ext}"
+          done
+          dpkg-deb --info "release-out/LocalMCP-${VER}-linux-x64.deb"
+          (cd release-out && sha256sum LocalMCP-* > SHA256SUMS-linux.txt && sha256sum -c SHA256SUMS-linux.txt)
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth
+          bash scripts/verify-linux-release.sh "release-out/LocalMCP-${VER}-linux-x64.AppImage" "release-out/LocalMCP-${VER}-linux-x64.deb" "$VER"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: release-out/*
+          if-no-files-found: error
+          retention-days: 14
+
   publish-release:
-    needs: [pack-npm, build-windows, build-macos, build-android]
+    needs: [pack-npm, build-windows, build-macos, build-android, build-linux]
     if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
     name: Atomic Publish (GitHub Release + Merged Checksums + npm)
     runs-on: ubuntu-latest
@@ -550,12 +589,13 @@ jobs:
           cp verified-artifacts/release-windows/* publish-assets/
           cp verified-artifacts/release-macos/* publish-assets/
           cp verified-artifacts/release-android/* publish-assets/
+          cp verified-artifacts/release-linux/* publish-assets/
 
-          cat publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-mac.txt publish-assets/SHA256SUMS-android.txt \
+          cat publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-mac.txt publish-assets/SHA256SUMS-android.txt publish-assets/SHA256SUMS-linux.txt \
             | tr -d '\r' \
             | awk 'NF >= 2 && !seen[$2]++ { print $1 "  " $2 }' \
             | sort -k2 > publish-assets/SHA256SUMS.txt
-          rm -f publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-mac.txt publish-assets/SHA256SUMS-android.txt
+          rm -f publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-mac.txt publish-assets/SHA256SUMS-android.txt publish-assets/SHA256SUMS-linux.txt
           cat publish-assets/SHA256SUMS.txt
 
           (
@@ -685,10 +725,16 @@ jobs:
             "alias-tmp/LocalMCP-win-x64-portable.zip" \
             "alias-tmp/LocalMCP-mac-arm64.dmg" \
             --clobber
+          for ext in AppImage deb; do
+            if gh release download "$TAG_NAME" -D alias-tmp -p "LocalMCP-${VER}-linux-x64.${ext}"; then
+              mv "alias-tmp/LocalMCP-${VER}-linux-x64.${ext}" "alias-tmp/LocalMCP-linux-x64.${ext}"
+              gh release upload "$TAG_NAME" "alias-tmp/LocalMCP-linux-x64.${ext}" --clobber
+            fi
+          done
 
   preview-pipeline:
     if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/preview' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-'))) }}
-    name: Preview Phased Release (4 Platforms + Archive & Rolling GitHub Pre-release)
+    name: Preview Phased Release (5 Targets + Archive & Rolling GitHub Pre-release)
     permissions:
       contents: write
       id-token: write
