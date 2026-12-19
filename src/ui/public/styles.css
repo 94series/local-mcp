@@ -26,6 +26,10 @@
 }
 
 :root {
+  --motion-fast: 110ms;
+  --motion-base: 160ms;
+  --motion-nav: 190ms;
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: light;
   --bg: #f5f4f1;
   --rail: #ffffff;
@@ -981,7 +985,7 @@ button {
   flex-direction: column;
   overflow: hidden;
   overscroll-behavior: contain;
-  animation: lmcp-popover-enter 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: lmcp-popover-enter 120ms var(--ease-out-expo);
 }
 
 @keyframes lmcp-popover-enter {
@@ -6931,6 +6935,7 @@ html:not(.dark) .wb-image-checker[data-img-state="loading"] {
 }
 
 /* Modal Dialog */
+.exiting-shade,
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -6944,6 +6949,7 @@ html:not(.dark) .wb-image-checker[data-img-state="loading"] {
   touch-action: none;
 }
 
+.exiting-sheet,
 .modal-card {
   width: 100%;
   max-width: min(500px, calc(100vw - 32px));
@@ -7150,7 +7156,7 @@ html:not(.dark) .wb-image-checker[data-img-state="loading"] {
   text-align: left;
   cursor: pointer;
   box-shadow: 0 8px 24px rgba(22, 21, 19, 0.16);
-  animation: lmcp-toast-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: lmcp-toast-in var(--motion-base) var(--ease-out-expo) forwards;
   transition: opacity 150ms ease, transform 150ms ease, border-color 120ms linear;
 }
 
@@ -7361,7 +7367,7 @@ html.dark .toast-item.is-error {
     z-index: 45;
     box-shadow: var(--shadow-modal);
     transform: translateX(104%);
-    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform var(--motion-base) var(--ease-out-expo);
     pointer-events: none;
   }
 
@@ -7460,7 +7466,7 @@ html.dark .toast-item.is-error {
     border-right: 1px solid var(--border-strong);
     box-shadow: var(--shadow-modal);
     transform: translateX(-104%);
-    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform var(--motion-base) var(--ease-out-expo);
     pointer-events: none;
   }
 
@@ -7480,7 +7486,7 @@ html.dark .toast-item.is-error {
     z-index: 45;
     box-shadow: var(--shadow-modal);
     transform: translateX(104%);
-    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform var(--motion-base) var(--ease-out-expo);
     pointer-events: none;
   }
 
@@ -7903,7 +7909,7 @@ html.dark .toast-item.is-error {
     z-index: 50;
     background: var(--rail);
     transform: translateX(104%);
-    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform var(--motion-base) var(--ease-out-expo);
     pointer-events: none;
   }
 
@@ -8376,6 +8382,7 @@ html.dark .toast-item.is-error {
   }
 
   /* Bottom-sheet modals on Phone for thumb reach */
+  .exiting-shade,
   .modal-backdrop {
     top: var(--app-vtop, 0px);
     left: 0;
@@ -8386,6 +8393,7 @@ html.dark .toast-item.is-error {
     padding: calc(12px + var(--safe-area-top)) 0 0;
   }
 
+  .exiting-sheet,
   .modal-card {
     width: 100%;
     max-width: 100%;
@@ -11584,7 +11592,7 @@ html.dark .toast-item.is-error {
 }
 
 .is-gesture-settling {
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  transition: transform var(--motion-base) var(--ease-out-expo) !important;
 }
 
 .cockpit-body.is-axis-locked-x .timeline-scroll,
@@ -11608,8 +11616,29 @@ html.dark .toast-item.is-error {
 
 @media (min-width: 640px) and (max-width: 1279px) {
   .cockpit-body .drawer-backdrop {
+    display: none;
+    position: fixed;
+    inset: var(--topbar-h) 0 0;
+    z-index: 40;
+    background: rgba(0, 0, 0, 0.44);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--motion-base) var(--ease-out-expo), display var(--motion-base) allow-discrete;
+  }
+
+  .cockpit-body:is(.right-panel-open, .tablet-drawer-open, .is-swiping-drawer) .drawer-backdrop {
     opacity: var(--drawer-backdrop-alpha, 1);
-    transition: opacity 160ms linear;
+    pointer-events: auto;
+  }
+
+  @starting-style {
+    .cockpit-body:is(.right-panel-open, .tablet-drawer-open) .drawer-backdrop {
+      opacity: 0;
+    }
+  }
+
+  .cockpit-body.is-axis-locked-x .drawer-backdrop {
+    transition: none;
   }
 
   .cockpit-body.is-swiping-drawer .drawer-backdrop {
@@ -15298,7 +15327,18 @@ html.dark [data-member-tone="5"] {
     background: var(--rail);
   }
 
-  .cockpit-shell.is-mobile-detail .mobile-bottom-nav,
+  .cockpit-shell.is-mobile-detail .mobile-bottom-nav {
+    transform: translate3d(0, 100%, 0);
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
+  .mobile-bottom-nav {
+    transition: transform var(--motion-nav) var(--ease-out-expo), opacity var(--motion-base),
+      visibility var(--motion-nav);
+  }
+
   html.is-mobile-keyboard-open .mobile-bottom-nav,
   .cockpit-body.right-panel-open ~ .mobile-bottom-nav {
     display: none !important;
@@ -17787,5 +17827,38 @@ html[data-embed-shell="desktop"] .filter-bar {
 @media (max-width: 420px) {
   .file-share-meta-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-filter-drawer {
+    transition: opacity var(--motion-base), transform var(--motion-base) var(--ease-out-expo),
+      display var(--motion-base) allow-discrete;
+  }
+
+  .mobile-filter-drawer:not(.is-open) {
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+  }
+
+  @starting-style {
+    .mobile-filter-drawer.is-open {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+
+  .mobile-detail-more-popover,
+  .session-action-menu:not(.is-mobile-sheet) {
+    animation: lmcp-popover-enter 120ms var(--ease-out-expo);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-nav: 0ms;
   }
 }

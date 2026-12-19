@@ -303,6 +303,19 @@ with sync_playwright() as p:
     page.wait_for_selector("#mobile-bottom-nav", timeout=15000)
     page.wait_for_selector(".session-item", timeout=15000)
 
+    # Record actual navigation frames, including transitions too short for a screenshot.
+    page.emulate_media(reduced_motion="no-preference")
+    page.evaluate("""() => {
+      window.motionLog = [];
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function(frames, options) {
+        if (this.id === "session-list-region" || this.id === "detail-pane-region") {
+          window.motionLog.push([this.id, frames[0].transform || "", options.duration]);
+        }
+        return animate.call(this, frames, options);
+      };
+    }""")
+
     # 1. Verify high-frequency Chats ('messages') is leftmost
     tabs = page.evaluate("""() => Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.dataset.mobileTab)""")
     assert tabs == ["messages", "contacts", "connect", "me"], f"Unexpected tab order: {tabs}"
@@ -380,6 +393,19 @@ with sync_playwright() as p:
     assert about_nodes == 4, f"Expected 4 flat node capability rows in Settings -> About, got: {about_nodes}"
     page.click('[data-tab-panel="me"] [data-action="me-subview-back"]')
     page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]', timeout=6000)
+
+    motions = page.evaluate("window.motionLog")
+    assert ["session-list-region", "", 110] in motions, motions
+    assert ["session-list-region", "translate3d(24px, 0, 0)", 190] in motions, motions
+    assert ["session-list-region", "translate3d(-24px, 0, 0)", 190] in motions, motions
+    page.emulate_media(reduced_motion="reduce")
+    page.evaluate("window.motionLog = []")
+    page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]')
+    page.click('[data-tab-panel="me"] [data-action="me-subview-back"]')
+    assert page.evaluate("window.motionLog.length") == 0
+    assert page.evaluate("""() => ["fast", "base", "nav"].every(k =>
+      parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--motion-" + k)) === 0)""")
+    page.emulate_media(reduced_motion="no-preference")
 
     # 4. Open session and verify [SKILL REFERENCES] is encapsulated at bottom of user bubble while user text comes first
     page.click('#mobile-bottom-nav [data-mobile-tab="messages"]')

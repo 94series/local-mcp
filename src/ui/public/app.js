@@ -5912,6 +5912,61 @@ function getActiveReturnSession() {
   return state.sessions.find((s) => s.id === sid) || null;
 }
 
+// Only navigation changes animate. Data refreshes keep the same route.
+let lastMotionRoute;
+const navigationAnimations = new WeakMap();
+
+function playSurfaceMotion(el, from, token = "--motion-base", reverse = false) {
+  if (!el?.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const css = getComputedStyle(document.documentElement);
+  // Production CSS can serialize milliseconds as fractional seconds.
+  const time = token === "popover" ? "130ms" : css.getPropertyValue(token).trim();
+  const duration = parseFloat(time) * (time.endsWith("ms") ? 1 : 1000);
+  if (!duration) return;
+  navigationAnimations.get(el)?.cancel();
+  const rest = { opacity: 1, ...(from.transform ? { transform: "none" } : {}) };
+  if (from.visibility) rest.visibility = "visible";
+  const animation = el.animate(reverse ? [rest, from] : [from, rest], {
+    duration, easing: css.getPropertyValue("--ease-out-expo").trim(),
+  });
+  navigationAnimations.set(el, animation);
+  return animation;
+}
+
+function syncNavigationMotion() {
+  const previous = lastMotionRoute;
+  const next = {
+    tab: state.mobileTab,
+    detail: Boolean(state.mobileDetailOpen),
+    settings: state.mobileTab === "me" ? state.meSubView : "",
+    child: state.rightPanelOpen && state.rightTab === "subagents" ? state.subagentSelectedId : "",
+  };
+  lastMotionRoute = next;
+  if (!previous) return;
+  const list = document.getElementById("session-list-region");
+  if (previous.tab !== next.tab) {
+    playSurfaceMotion(list, { opacity: 0 }, "--motion-fast");
+    return;
+  }
+  if (!isPhoneViewport()) return;
+  const push = (target, forward) => playSurfaceMotion(target, {
+    opacity: 0.92, transform: "translate3d(" + (forward ? 24 : -24) + "px, 0, 0)",
+  }, "--motion-nav");
+  if (previous.detail !== next.detail) {
+    if (!document.querySelector(".is-swiping-master-detail")) {
+      push(next.detail ? document.getElementById("detail-pane-region") : list, next.detail);
+    }
+  } else if (previous.settings !== next.settings) {
+    push(list, next.settings && (!previous.settings || state.meParentView === previous.settings));
+  } else if (previous.child !== next.child && state.rightPanelOpen && state.rightTab === "subagents") {
+    push(document.querySelector("#right-pane-region .right-pane-body"), next.child);
+  }
+}
+
+function animateSheet(panel, closing = false) {
+  return playSurfaceMotion(panel, { opacity: 0, transform: "translateY(16px)" }, "--motion-base", closing);
+}
+
 function patchDrawerClassesOnly({ skipHistorySync = false } = {}) {
   const shell = document.getElementById("cockpit-shell") || document.querySelector(".cockpit-shell");
   const bodyEl = document.getElementById("cockpit-body") || document.querySelector(".cockpit-body");
@@ -5920,6 +5975,7 @@ function patchDrawerClassesOnly({ skipHistorySync = false } = {}) {
     return;
   }
   shell.classList.toggle("is-mobile-detail", Boolean(state.mobileDetailOpen));
+  syncNavigationMotion();
   shell.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
   bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
   bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
@@ -5962,6 +6018,7 @@ function patchMasterDetailClassesOnly({ skipHistorySync = false } = {}) {
     return;
   }
   shell.classList.toggle("is-mobile-detail", Boolean(state.mobileDetailOpen));
+  syncNavigationMotion();
   shell.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
   bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
   bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
@@ -9735,6 +9792,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
   const syncMobileVisibilityClasses = () => {
     if (shell) {
       shell.classList.toggle("is-mobile-detail", Boolean(state.mobileDetailOpen));
+      syncNavigationMotion();
       shell.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
     }
     if (bodyEl) {
@@ -20677,6 +20735,7 @@ function patchRightPane() {
       document.getElementById("room-advanced-rules")?.open
   );
   pane.innerHTML = renderRightPaneMarkup();
+  syncNavigationMotion();
   if (prevAdvOpen && state.activeRoomId === prevRoomId) {
     const nextAdv = document.getElementById("room-advanced-rules");
     if (nextAdv) nextAdv.open = true;
@@ -21563,6 +21622,7 @@ function patchSessionListOnly({ force = false } = {}) {
   const listEl = document.getElementById("session-list-region");
   const countEl = document.getElementById("session-count-region");
   if (listEl) {
+    syncNavigationMotion();
     const nextHtml = renderSessionListMarkup();
     const nextSig = hashTextFnv1a(nextHtml);
     if (listEl.dataset.listSig !== nextSig) {
@@ -24585,6 +24645,9 @@ function render({ skipHistorySync = false } = {}) {
     </div>
   `;
 
+  const oldModal = root.querySelector(".modal-backdrop");
+  const oldNav = root.querySelector("#mobile-bottom-nav");
+  const wasDetail = oldNav?.closest(".is-mobile-detail");
   root.innerHTML = `
     <div id="cockpit-shell" class="cockpit-shell${state.mobileDetailOpen ? " is-mobile-detail" : ""}" data-mobile-tab="${esc(state.mobileTab || "messages")}">
       <header class="topbar">
@@ -24809,6 +24872,31 @@ function render({ skipHistorySync = false } = {}) {
     </div>
     ${renderModalsMarkup()}
   `;
+
+  syncNavigationMotion();
+  if (oldNav && isPhoneViewport() && Boolean(wasDetail) !== Boolean(state.mobileDetailOpen)) {
+    const nav = document.getElementById("mobile-bottom-nav");
+    const hidden = { opacity: 0, transform: "translateY(100%)", visibility: "visible" };
+    playSurfaceMotion(nav, hidden, "--motion-nav", state.mobileDetailOpen);
+  }
+  const modal = root.querySelector(".modal-backdrop");
+  if (modal && !oldModal) {
+    const card = modal.querySelector(".modal-card");
+    playSurfaceMotion(card, { opacity: 0, transform: "translateY(1px)" }, "popover");
+  } else if (!modal && oldModal && isPhoneViewport() && !oldModal.classList.contains("is-lightbox-backdrop")) {
+    // Keep only the outgoing sheet for its exit. It must not receive input or own live IDs.
+    const outgoingCard = oldModal.querySelector(".modal-card");
+    const exit = playSurfaceMotion(outgoingCard, { opacity: 0, transform: "translateY(1px)" }, "popover", true);
+    if (exit) {
+      oldModal.inert = true;
+      outgoingCard.classList.replace("modal-card", "exiting-sheet");
+      oldModal.classList.replace("modal-backdrop", "exiting-shade");
+      oldModal.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
+      document.body.appendChild(oldModal);
+      playSurfaceMotion(oldModal, { opacity: 0 }, "popover", true);
+      exit.finished.then(() => oldModal.remove(), () => oldModal.remove());
+    }
+  }
 
   bindTimelineScrollTracker();
   bindPaneResizers();
@@ -28881,7 +28969,19 @@ document.addEventListener("click", async (e) => {
     if (sid) {
       const nextOpen = !state.bgTasksDrawerOpenBySession.get(sid);
       state.bgTasksDrawerOpenBySession.set(sid, nextOpen);
-      patchRegionHtmlIfChanged(document.getElementById("composer-bg-tasks-region"), renderBgTasksBarMarkup(state.activeDetail));
+      const region = document.getElementById("composer-bg-tasks-region");
+      const refresh = () => patchRegionHtmlIfChanged(region, renderBgTasksBarMarkup(state.activeDetail));
+      const drawer = region?.querySelector(".bg-tasks-drawer");
+      const exit = !nextOpen && animateSheet(drawer, true);
+      if (exit) {
+        drawer.inert = true;
+        exit.finished.then(() => {
+          if (drawer.isConnected && !state.bgTasksDrawerOpenBySession.get(sid)) refresh();
+        }, () => {});
+      } else {
+        refresh();
+        if (nextOpen) animateSheet(region?.querySelector(".bg-tasks-drawer"));
+      }
     }
     return;
   }
@@ -32377,7 +32477,14 @@ function closeSessionActionMenu({ skipPatch = false } = {}) {
   state.sessionMenuCopyOpen = false;
   state.sessionMenuAnchorRect = null;
   state.sessionMenuOpenedAt = 0;
-  document.getElementById("session-action-menu-portal")?.remove();
+  const portal = document.getElementById("session-action-menu-portal");
+  if (portal) {
+    portal.removeAttribute("id");
+    portal.inert = true;
+    const exit = portal.classList.contains("is-mobile-sheet") && animateSheet(portal, true);
+    if (exit) exit.finished.then(() => portal.remove(), () => portal.remove());
+    else portal.remove();
+  }
   if (!skipPatch) {
     for (const btn of document.querySelectorAll('.session-inline-action-btn.is-open, .detail-title-menu-btn.is-open')) {
       btn.classList.remove("is-open");
@@ -32573,6 +32680,7 @@ function syncSessionActionMenuPortal() {
   const menuEl = portal.querySelector(".session-action-menu");
   if (!menuEl) return;
   if (isMobileSheet) {
+    animateSheet(menuEl);
     menuEl.style.left = "";
     menuEl.style.top = "";
     return;

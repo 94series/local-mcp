@@ -58,6 +58,10 @@
 }
 
 :root {
+  --motion-fast: 110ms;
+  --motion-base: 160ms;
+  --motion-nav: 190ms;
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: light;
   --background: #f3f6fa;
   --rail-bg: #f8fafd;
@@ -1241,15 +1245,15 @@
 }
 
 .hg-view-enter {
-  animation: hg-view-in 180ms var(--ease-expo);
+  animation: hg-view-in var(--motion-fast) var(--ease-out-expo);
 }
 
 .hg-modal-backdrop {
-  animation: hg-fade-in 160ms var(--ease-expo);
+  animation: hg-fade-in var(--motion-base) var(--ease-out-expo);
 }
 
 .hg-modal-card {
-  animation: hg-modal-in 150ms var(--ease-expo);
+  animation: hg-modal-in 140ms var(--ease-out-expo);
 }
 
 .hg-toast-item {
@@ -1490,11 +1494,11 @@ html.perf-lite .hg-progress-indeterminate::after {
 @keyframes hg-modal-in {
   from {
     opacity: 0;
-    transform: translate(0, 6px) scale(0.98);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translate(0, 0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -1598,5 +1602,13 @@ html.perf-lite *::after {
   .hg-crosshair-x,
   .hg-crosshair-y {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-nav: 0ms;
   }
 }
