@@ -6731,6 +6731,22 @@ function patchMobileAppUpdateSlot() {
   if (moreBtn) {
     moreBtn.classList.toggle("has-update-dot", Boolean(isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable()));
   }
+  const aboutRow = document.querySelector('[data-me-subview="about"].tg-settings-row');
+  if (aboutRow && isEmbeddedAndroidShell()) {
+    const hasNativeUpd = hasNativeAppUpdateAvailable();
+    aboutRow.classList.toggle("is-highlight", hasNativeUpd);
+    const valEl = aboutRow.querySelector(".tg-settings-row-val");
+    if (valEl) {
+      valEl.classList.toggle("is-gold", hasNativeUpd);
+      const bridge = getMobileBridge();
+      const curVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
+      const latestVer = hasNativeUpd ? String(nativeAppUpdateState?.latestVersionName || "").replace(/^v/i, "") : "";
+      const displayVer = latestVer || String(curVer || state.serverVersion || state.version || "").replace(/^v/i, "");
+      if (displayVer) {
+        valEl.textContent = `v${displayVer}`;
+      }
+    }
+  }
   patchMobileBottomNavOnly();
 }
 
@@ -13986,11 +14002,11 @@ async function loadAllRoomTriggersForAutomation() {
 }
 
 function hasAnyUpdateAvailable() {
-  const upd = state.updateStatus;
-  if (upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart")) {
-    return true;
+  if (isEmbeddedAndroidShell()) {
+    return Boolean(hasNativeAppUpdateAvailable());
   }
-  return Boolean(isEmbeddedAndroidShell() && hasNativeAppUpdateAvailable());
+  const upd = state.updateStatus;
+  return Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
 }
 
 function resolveConnectTabDotTone() {
@@ -16068,6 +16084,9 @@ function renderSessionListMarkup() {
         devicesCount: Math.max(1, (state.peersDevices || []).length),
         pendingQuestionCount: state.pendingQuestionCount || 0,
         updateStatus: state.updateStatus || null,
+        hasNativeUpdate: isAndroid ? hasNativeAppUpdateAvailable() : false,
+        nativeLatestVersion:
+          isAndroid && hasNativeAppUpdateAvailable() ? String(nativeAppUpdateState?.latestVersionName || "") : "",
         currentVersion: state.serverVersion || state.version || "",
         connectionMode: state.connectionMode || "",
         netTelemetryText: netView?.badgeText || "",

@@ -998,6 +998,8 @@ export function renderMobileMeTabMarkup({
   devicesCount = 1,
   pendingQuestionCount = 0,
   updateStatus = null,
+  hasNativeUpdate = false,
+  nativeLatestVersion = "",
   currentVersion = "",
   connectionMode = "",
   netTelemetryText = "",
@@ -1062,9 +1064,13 @@ export function renderMobileMeTabMarkup({
   const upd = updateStatus;
   const hasDesktopUpdate =
     Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
+  const hasRowUpdate = isAndroid ? Boolean(hasNativeUpdate) : hasDesktopUpdate;
   const resolvedVer = isAndroid ? appVersionName || currentVersion : currentVersion;
-  const updateValueText = hasDesktopUpdate
-    ? `v${upd?.updateInfo?.latestVersion || ""}`
+  const rowLatestVer = isAndroid
+    ? String(nativeLatestVersion || "").replace(/^v/i, "")
+    : String(upd?.updateInfo?.latestVersion || "").replace(/^v/i, "");
+  const updateValueText = hasRowUpdate && rowLatestVer
+    ? `v${rowLatestVer}`
     : resolvedVer
       ? `v${String(resolvedVer).replace(/^v/i, "")}`
       : c.meUpToDate || "Up to date";
@@ -1572,10 +1578,10 @@ export function renderMobileMeTabMarkup({
                 <span class="tg-settings-row-chev">${chev}</span>
               </button>
 
-              <button type="button" class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" data-action="me-open-subview" data-me-subview="about">
+              <button type="button" class="tg-settings-row${hasRowUpdate ? " is-highlight" : ""}" data-action="me-open-subview" data-me-subview="about">
                 <span class="tg-settings-row-icon">${icons.download || icons.terminal || ""}</span>
                 <span class="tg-settings-row-label">${esc(c.meAboutTag || "About LocalMCP")}</span>
-                ${updateValueText ? `<span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>` : ""}
+                ${updateValueText ? `<span class="tg-settings-row-val${hasRowUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>` : ""}
                 <span class="tg-settings-row-chev">${chev}</span>
               </button>
             </div>`
