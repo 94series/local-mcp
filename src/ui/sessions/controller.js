@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1488,10 +1489,11 @@ export function createSessionController({
         (effectiveSession.engine === "antigravity" && !engineMeta?.running && !engineMeta?.foregroundPush && engineMeta?.acpSupported)
     );
     if (!rawSegment && isAcpSession && isDesktopOnlyAntigravityForAcp(effectiveSession)) {
-      const handoffRes = await handoffSession({
+      const handoffRes = await handoffSessionUnlocked({
         fromSessionId: effectiveId,
         targetEngine: "antigravity",
         targetModel: model,
+        requestId: cleanClientMsgId,
         targetEffort: effort,
         mode: resolvedMode,
         prompt: cleanPrompt,
@@ -2570,13 +2572,28 @@ export function createSessionController({
     return { unchanged: false, session: mergedSession, engines };
   }
 
-  async function handoffSession({
+  const handoffsInFlight = new Set();
+
+  async function handoffSession(params = {}) {
+    const source = normalizeSessionLookupId(params.fromSessionId);
+    if (!source) throw new Error("fromSessionId is required.");
+    if (handoffsInFlight.has(source)) throw new Error("交接正在进行，请稍候");
+    handoffsInFlight.add(source);
+    try {
+      return await withSessionSendLock(source, () => handoffSessionUnlocked(params));
+    } finally {
+      handoffsInFlight.delete(source);
+    }
+  }
+
+  async function handoffSessionUnlocked({
     fromSessionId,
     targetEngine,
     targetModel = "",
     targetEffort = "",
     prompt,
     mode = "",
+    requestId = "",
   } = {}) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
@@ -2588,11 +2605,61 @@ export function createSessionController({
     if (!cleanTargetEngine) throw new Error("targetEngine is required.");
     if (!cleanPrompt) throw new Error("请输入任务内容");
 
+    if (!sessionChains.durableHandoffs) throw new Error("无法保存交接状态，已阻止启动新会话");
+    const sourceKey = normalizeSessionLookupId(cleanFromId);
+    const cleanRequestId = String(requestId || "").trim().slice(0, 128) || randomUUID();
+    const fingerprint = createHash("sha256").update(JSON.stringify([cleanTargetEngine, String(targetModel || ""), String(targetEffort || ""), String(mode || ""), cleanPrompt])).digest("hex");
+    function existingResult(record) {
+      if (!record) return null;
+      if (record.requestId !== cleanRequestId || record.fingerprint !== fingerprint) {
+        throw new Error("此会话已有交接记录，请检查交接结果并从最新会话继续");
+      }
+      if (record.state === "completed" && record.result) return { ...record.result, deduplicated: true };
+      throw new Error("交接结果尚未确认，请先检查目标会话，系统不会重复启动");
+    }
+    const prior = existingResult(sessionChains.getHandoffRequest(sourceKey));
+    if (prior) return prior;
+
     const mergedRes = loadMergedSessionDetail(cleanFromId, { limit: 120 });
     const prevDetail = mergedRes?.session || null;
     const resolvedTarget = resolveSessionTarget(prevDetail?.chain?.tailSessionKey || cleanFromId);
     const prevSession = resolvedTarget.session || prevDetail;
     if (!prevSession) throw new Error("未找到源会话");
+
+    if (normalizeSessionLookupId(prevSession.id || cleanFromId) !== sourceKey) {
+      throw new Error("此会话已交接，请从最新会话继续");
+    }
+    const sourceEngine = String(prevSession.engine || "").toLowerCase();
+    const sourceSid = String(prevSession.sessionId || "").trim();
+    if (sourceEngine !== "antigravity" || !sourceSid || isAcpBackedAntigravity(prevSession)) {
+      throw new Error("无法确认当前引擎会话已空闲，已阻止交接");
+    }
+    async function assertSourceIdle() {
+      let sourceLive;
+      let sourceDetail;
+      try {
+        const provider = agentHub?.providers?.get?.("antigravity");
+        if (typeof provider?.getAllLiveStatuses !== "function" || typeof provider?.getLiveInteraction !== "function") throw new Error("unavailable");
+        const status = await provider.getAllLiveStatuses({ maxDetailProbes: 12 });
+        sourceLive = status?.bySessionId instanceof Map ? status.bySessionId.get(sourceSid) : null;
+        sourceDetail = await provider.getLiveInteraction(sourceSid);
+      } catch {
+        throw new Error("无法确认源会话状态，已阻止交接");
+      }
+      const activeTasks = agentHub?.store?.listTasks?.({ limit: 500 }) || [];
+      const taskActive = activeTasks.some((task) => {
+        const sameSource = (String(task.engine || "").toLowerCase() === sourceEngine && String(task.sessionId || "") === sourceSid) ||
+          String(task.targetAgent || "").toLowerCase() === `${sourceEngine}:${sourceSid}`.toLowerCase();
+        return sameSource && ["working", "input_required", "waiting_user", "queued", "running"].includes(String(task.status || "").toLowerCase());
+      });
+      if (!sourceLive || sourceLive.idle !== true || sourceLive.running || sourceLive.waiting ||
+          !sourceDetail || sourceDetail.idle !== true || sourceDetail.running || sourceDetail.waiting ||
+          !Array.isArray(sourceDetail.activeBackgroundTasks) || sourceDetail.activeBackgroundTasks.length > 0 ||
+          !Array.isArray(sourceDetail.pendingSubagentIds) || sourceDetail.pendingSubagentIds.length > 0 || taskActive) {
+        throw new Error("源会话仍在执行、等待处理或状态未知，已阻止交接");
+      }
+    }
+    await assertSourceIdle();
 
     const prevKey = prevSession.id || cleanFromId;
     const prevEngine = prevSession.engine || (prevKey.includes(":") ? prevKey.split(":", 1)[0] : "");
@@ -2650,6 +2717,9 @@ export function createSessionController({
       from_agent: "web-ui-handoff",
     };
 
+    await assertSourceIdle();
+    const claim = sessionChains.claimHandoff(sourceKey, cleanRequestId, fingerprint);
+    if (!claim.claimed) return existingResult(claim.request);
     const res = await agentHub.dispatchTask(dispatchArgs);
     const task = res?.task || {};
     const nextSid = String(task.sessionId || task.taskId || `${Date.now()}`);
@@ -2687,8 +2757,13 @@ export function createSessionController({
       mergedSession = null;
     }
 
-    return {
+    const result = {
       ok: true,
+      safetyBoundary: {
+        sessionIdleVerified: true,
+        detachedProcessesVerified: false,
+        exclusiveOwnershipVerified: false,
+      },
       chain,
       link,
       handoff: {
@@ -2707,6 +2782,8 @@ export function createSessionController({
       task,
       ...(mergedSession ? { session: mergedSession } : {}),
     };
+    sessionChains.completeHandoff(sourceKey, cleanRequestId, result);
+    return result;
   }
 
   async function prewarmEngine({ engine = "", cwd = "" } = {}) {

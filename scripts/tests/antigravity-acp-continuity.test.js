@@ -398,6 +398,9 @@ test("Official ACP Only sendToSession on desktop Antigravity session auto-handof
     }),
   });
 
+  let sourceRunning = true;
+  hub.providers.get("antigravity").getAllLiveStatuses = async () => ({ bySessionId: new Map([[desktopSid, { idle: !sourceRunning, running: sourceRunning }]]) });
+  hub.providers.get("antigravity").getLiveInteraction = async () => ({ idle: !sourceRunning, running: sourceRunning, activeBackgroundTasks: [], pendingSubagentIds: [] });
   const ctl = createSessionController({
     config: cfg,
     agentHub: hub,
@@ -406,7 +409,12 @@ test("Official ACP Only sendToSession on desktop Antigravity session auto-handof
   });
   t.after(() => ctl.close());
 
-  // 1st reply to desktop session -> auto handoff to official ACP with contextBlocks
+  // A running desktop source must not be handed off to ACP.
+  await assert.rejects(ctl.sendToSession({ id: `antigravity:${desktopSid}`, prompt: "你先帮我恢复吧" }), /仍在执行/);
+  assert.equal(calls.filter((c) => c.op === "prompt").length, 0);
+  sourceRunning = false;
+
+  // After the desktop source becomes idle, hand off to official ACP with contextBlocks.
   const firstRes = await ctl.sendToSession({
     id: `antigravity:${desktopSid}`,
     prompt: "你先帮我恢复吧",

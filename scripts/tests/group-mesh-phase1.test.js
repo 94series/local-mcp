@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -929,6 +930,23 @@ test("Policy-Acked Full Capability (restrictedSandbox=false default) and async d
   assert.ok(service2.getGlobalPolicy().policyMd.includes("Custom Team Policy"));
 });
 
+test("handoff claims survive restart and refuse a second dispatch when outcome is unknown", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "lmcp-handoff-claim-"));
+  const dbPath = path.join(root, "ui.sqlite");
+  let db = openUiDb(dbPath);
+  t.after(() => { db?.close(); rmSync(root, { recursive: true, force: true }); });
+  assert.equal(db.chains.claimHandoff("antigravity:source", "request-1", "fingerprint-1").claimed, true);
+  assert.equal(db.chains.claimHandoff("antigravity:source", "request-2", "fingerprint-2").claimed, false);
+  db.close();
+  db = openUiDb(dbPath);
+  const recovered = db.chains.getHandoffRequest("antigravity:source");
+  assert.equal(recovered.state, "dispatching");
+  assert.equal(recovered.requestId, "request-1");
+  assert.equal(db.chains.claimHandoff("antigravity:source", "request-1", "fingerprint-1").claimed, false);
+  db.chains.completeHandoff("antigravity:source", "request-1", { ok: true, nextSessionKey: "codex:next" });
+  assert.equal(db.chains.getHandoffRequest("antigravity:source").result.nextSessionKey, "codex:next");
+});
+
 test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line shortcut, @handoff recall, SQLite session_chains & tail routing", async (t) => {
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-handoff-"));
   const home = path.join(tmpRoot, "home");
@@ -1016,13 +1034,54 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
 
   // 1. Handoff from Antigravity -> Codex (foreground native shortcut mode)
   const fromKey = `antigravity:${agSid}`;
-  const res = await ctl.handoffSession({
+  const agProvider = hub.providers.get("antigravity");
+  let liveStatus = null;
+  let liveDetail = { idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  agProvider.getAllLiveStatuses = async () => liveStatus;
+  agProvider.getLiveInteraction = async () => liveDetail;
+  const handoffArgs = {
     fromSessionId: fromKey,
     targetEngine: "codex",
     targetModel: "gpt-5.4",
     prompt: "Finish rate-limit retry in auth.js",
+    requestId: "handoff-test-1",
+  };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /状态未知/);
+  agProvider.getAllLiveStatuses = async () => { throw new Error("offline"); };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /无法确认源会话状态/);
+  agProvider.getAllLiveStatuses = async () => liveStatus;
+  liveStatus = { bySessionId: new Map([[agSid, { running: true, idle: false }]]) };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  liveStatus = { bySessionId: new Map([[agSid, { waiting: true, idle: true }]]) };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /等待处理/);
+  liveStatus = { bySessionId: new Map([[agSid, { idle: true, running: false, waiting: false }]]) };
+  liveDetail = { idle: true };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /状态未知/);
+  liveDetail = { idle: true, activeBackgroundTasks: [{ taskId: "background" }], pendingSubagentIds: [] };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  liveDetail = { idle: true, activeBackgroundTasks: [], pendingSubagentIds: ["subagent"] };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  liveDetail = { idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  const listTasks = hub.store.listTasks.bind(hub.store);
+  hub.store.listTasks = (opts) => [...listTasks(opts), { targetAgent: fromKey, status: "working" }];
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  hub.store.listTasks = listTasks;
+  const res = await ctl.handoffSession({
+    ...handoffArgs,
   });
   assert.equal(res.ok, true);
+  const countAfterHandoff = dispatched.length;
+  const replay = await ctl.handoffSession(handoffArgs);
+  assert.equal(replay.deduplicated, true);
+  assert.equal(replay.nextSessionKey, res.nextSessionKey);
+  assert.equal(dispatched.length, countAfterHandoff);
+  await assert.rejects(ctl.handoffSession({ ...handoffArgs, requestId: "another-request" }), /已有交接记录/);
+  await assert.rejects(ctl.handoffSession({
+    fromSessionId: res.nextSessionKey,
+    targetEngine: "antigravity",
+    prompt: "Continue",
+    requestId: "unverifiable-source",
+  }), /无法确认当前引擎会话已空闲/);
   assert.equal(res.handoff.deliveryMode, "shortcut");
   assert.ok(res.handoff.shortId.length >= 6);
   assert.equal(
@@ -1097,6 +1156,21 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
   reopenDb = openUiDb(dbPath);
   const chainRow = reopenDb.chains.getChainForSession(fromKey);
   assert.ok(chainRow && chainRow.tailSessionKey === res.nextSessionKey);
+  assert.equal(reopenDb.chains.getHandoffRequest(fromKey).state, "completed");
+  const pendingArgs = { fromSessionId: "antigravity:pending", targetEngine: "codex", prompt: "Continue", requestId: "request-pending" };
+  const pendingFingerprint = createHash("sha256").update(JSON.stringify(["codex", "", "", "", "Continue"])).digest("hex");
+  reopenDb.chains.claimHandoff(pendingArgs.fromSessionId, pendingArgs.requestId, pendingFingerprint);
+  const restarted = createSessionController({ config, agentHub: hub, homeDir: home, dbPath, enableBackgroundSync: false });
+  try {
+    const restored = await restarted.handoffSession(handoffArgs);
+    assert.equal(restored.deduplicated, true);
+    assert.equal(restored.nextSessionKey, res.nextSessionKey);
+    assert.equal(dispatched.length, countAfterHandoff + 1);
+    await assert.rejects(restarted.handoffSession(pendingArgs), /结果尚未确认/);
+    assert.equal(dispatched.length, countAfterHandoff + 1);
+  } finally {
+    restarted.close();
+  }
 });
 
 test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13px font, <=3px radius, and tri-column interaction", async (t) => {
@@ -1172,9 +1246,13 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
     audit,
     agentHub: hub,
     homeDir: home,
-    dbPath: "",
+    dbPath: path.join(tmpRoot, "ui.sqlite"),
     enableRoomScheduleTimer: false,
   });
+
+  const agProvider = hub.providers.get("antigravity");
+  agProvider.getAllLiveStatuses = async () => ({ bySessionId: new Map([[agSid, { idle: true }]]) });
+  agProvider.getLiveInteraction = async () => ({ idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
 
   // Pre-seed a room with Master + Worker bound to real Antigravity session + 1 sample Bot message for drilldown test
   const seeded = router.roomService.createRoom({ title: "Mesh Squad", cwd: repo });
@@ -2102,6 +2180,11 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
     prewarmCount += 1;
     return { ok: true, warmed: true };
   };
+  const agProvider = createMockAgentProvider("antigravity", () => ({ completeImmediately: true, summary: "ag ok" }));
+  agProvider.getAllLiveStatuses = async () => ({
+    bySessionId: new Map([[agSid, { idle: true }], [agSid2, { idle: true }]]),
+  });
+  agProvider.getLiveInteraction = async () => ({ idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
   const hub = createAgentHub({
     baseDir: config.state.artifactDir,
     homeDir: home,
@@ -2110,7 +2193,7 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
     resolveAllowedCwd: async (p) => p || repo,
     audit: async () => {},
     providers: new Map([
-      ["antigravity", createMockAgentProvider("antigravity", () => ({ completeImmediately: true, summary: "ag ok" }))],
+      ["antigravity", agProvider],
       ["codex", codexProvider],
     ]),
   });

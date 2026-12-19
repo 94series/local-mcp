@@ -410,6 +410,16 @@ export function initSessionChainsTable(db) {
     CREATE INDEX IF NOT EXISTS idx_session_chains_prev ON session_chains(prev_session_key);
     CREATE INDEX IF NOT EXISTS idx_session_chains_next ON session_chains(next_session_key);
     CREATE INDEX IF NOT EXISTS idx_session_chains_short ON session_chains(short_id);
+
+    CREATE TABLE IF NOT EXISTS session_handoff_requests (
+      source_key TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      state TEXT NOT NULL,
+      result_json TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -456,6 +466,29 @@ function summarizeChainLinks(chainId, links) {
 
 export function createSessionChainsRepository(db) {
   initSessionChainsTable(db);
+
+  const stmtHandoffRequest = db.prepare("SELECT * FROM session_handoff_requests WHERE source_key = ?");
+  const stmtClaimHandoff = db.prepare("INSERT OR IGNORE INTO session_handoff_requests (source_key, request_id, fingerprint, state, created_at, updated_at) VALUES (?, ?, ?, 'dispatching', ?, ?)");
+  const stmtCompleteHandoff = db.prepare("UPDATE session_handoff_requests SET state = 'completed', result_json = ?, updated_at = ? WHERE source_key = ? AND request_id = ? AND state = 'dispatching'");
+
+  function getHandoffRequest(sourceKey) {
+    const row = stmtHandoffRequest.get(sourceKey);
+    if (!row) return null;
+    let result = null;
+    try { if (row.result_json) result = JSON.parse(row.result_json); } catch {}
+    return { sourceKey: row.source_key, requestId: row.request_id, fingerprint: row.fingerprint, state: row.state, result };
+  }
+
+  function claimHandoff(sourceKey, requestId, fingerprint) {
+    const now = new Date().toISOString();
+    const claimed = Number(stmtClaimHandoff.run(sourceKey, requestId, fingerprint, now, now).changes) === 1;
+    return { claimed, request: getHandoffRequest(sourceKey) };
+  }
+
+  function completeHandoff(sourceKey, requestId, result) {
+    const updated = stmtCompleteHandoff.run(JSON.stringify(result), new Date().toISOString(), sourceKey, requestId);
+    if (Number(updated.changes) !== 1) throw new Error("交接结果无法保存，请检查目标会话后再操作");
+  }
 
   const stmtFindChainByKey = db.prepare(
     "SELECT chain_id FROM session_chains WHERE prev_session_key = ? OR next_session_key = ? ORDER BY seq DESC LIMIT 1"
@@ -525,6 +558,10 @@ export function createSessionChainsRepository(db) {
   }
 
   return {
+    durableHandoffs: true,
+    getHandoffRequest,
+    claimHandoff,
+    completeHandoff,
     appendLink,
     getChainForSession,
     findByHandoffRef,
