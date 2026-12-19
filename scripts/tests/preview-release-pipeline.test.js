@@ -111,6 +111,28 @@ test("version.json downloads expose app-delta and manifest URLs alongside full r
   assert.equal(vj.downloads.appManifest, `${base}/LocalMCP-app-manifest.json`);
 });
 
+test("version sync excludes Linux downloads for old stable releases and prereleases", async () => {
+  const { syncVersionArtifacts } = await import("../sync-version.js");
+  const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-linux-version-"));
+  try {
+    for (const version of ["0.3.0", "0.3.1-beta.3", "0.3.1", "0.4.0"]) {
+      writeFileSync(path.join(root, "package.json"), JSON.stringify({ version, repository: { url: "https://github.com/ssesweb/local-mcp.git" } }));
+      writeFileSync(path.join(root, "version.json"), "{}");
+      syncVersionArtifacts({ rootDir: root, env: {} });
+      const { downloads } = JSON.parse(readFileSync(path.join(root, "version.json"), "utf8"));
+      if (version === "0.3.0" || version.includes("-")) {
+        assert.equal(downloads.linuxAppImage, undefined);
+        assert.equal(downloads.linuxDeb, undefined);
+      } else {
+        assert.equal(downloads.linuxAppImage, `https://github.com/ssesweb/local-mcp/releases/download/v${version}/LocalMCP-${version}-linux-x64.AppImage`);
+        assert.equal(downloads.linuxDeb, `https://github.com/ssesweb/local-mcp/releases/download/v${version}/LocalMCP-${version}-linux-x64.deb`);
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("scripts/pack-npm.js applies LOCALMCP_BUILD_VERSION only in temporary CLI package directory", () => {
   const repoPkgBefore = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   const outDir = execFileSync(process.execPath, [path.join(REPO_ROOT, "scripts", "pack-npm.js")], {

@@ -169,7 +169,7 @@ function buildLinuxElectronBuilderConfig({
         },
       },
       target: targets.map((target) => ({ target, arch: [arch] })),
-      artifactName: `${ASCII_NAME}-${version}-linux-\${arch}.\${ext}`,
+      artifactName: `${ASCII_NAME}-${version}-linux-${arch}.\${ext}`,
     },
     appImage: {
       license: path.join(stageDir, "LICENSE"),

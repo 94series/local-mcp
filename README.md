@@ -41,7 +41,7 @@
 | **Windows x64** | One-Click Silent MSI Installer (Recommended) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | **Windows x64** | Portable ZIP (Zero-Install) | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | **macOS** | Native Desktop DMG (Apple Silicon) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| **Linux x64** | Desktop (AppImage / deb; Linux-enabled stable releases) | [AppImage](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-linux-x64.AppImage) · [deb](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-linux-x64.deb) · [Preview](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
+| **Linux x64** | Desktop (AppImage / deb; planned for the next stable release) | [Stable releases](https://github.com/ssesweb/local-mcp/releases/latest) · [Preview](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
 | **Android** | Pure Kotlin Preview APK (App Links) | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
 
 - **AI Auto-Setup & Config** ([AGENT_SETUP.md](docs/AGENT_SETUP.md)) — install, lock a fixed domain, or troubleshoot in one prompt:
