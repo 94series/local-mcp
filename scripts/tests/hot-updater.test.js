@@ -1338,11 +1338,14 @@ test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, r
         { name: "resources/app/desktop/main.cjs", data: "throw new Error('broken');" },
       ])
     );
+    const cleanBaseEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.startsWith("__MCP_UPD_") && k !== "LOCAL_MCP_HOT_OVERRIDE_ACTIVE")
+    );
     const portUpdPs1 = path.join(dir, "run-port-lkg.ps1");
     await writeFile(portUpdPs1, "\uFEFF" + hotUpdater.buildWindowsPortableUpdateScript() + "\r\n", "utf8");
     execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", portUpdPs1], {
       env: {
-        ...process.env,
+        ...cleanBaseEnv,
         __MCP_UPD_PID: "0",
         __MCP_UPD_ZIP: badZipPath,
         __MCP_UPD_INSTALL_DIR: portDir,
@@ -1367,7 +1370,7 @@ test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, r
     await writeFile(portUpdPs1, "\uFEFF" + hotUpdater.buildWindowsPortableUpdateScript() + "\r\n", "utf8");
     execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", portUpdPs1], {
       env: {
-        ...process.env,
+        ...cleanBaseEnv,
         __MCP_UPD_PID: "0",
         __MCP_UPD_ZIP: badZipPath,
         __MCP_UPD_INSTALL_DIR: unsafeUserDir,

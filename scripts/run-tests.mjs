@@ -103,12 +103,22 @@ function resolvePositiveInt(raw, fallback) {
   return Number.isFinite(n) && n >= 1 ? n : fallback;
 }
 
+function buildCleanTestEnv(baseEnv = process.env) {
+  const clean = { ...baseEnv };
+  for (const key of Object.keys(clean)) {
+    if (key.startsWith("__MCP_UPD_") || key === "LOCAL_MCP_HOT_OVERRIDE_ACTIVE") {
+      delete clean[key];
+    }
+  }
+  return clean;
+}
+
 function runSingleTestFile(file, poolLabel) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const child = spawn(process.execPath, ["--test", file], {
       cwd: process.cwd(),
-      env: process.env,
+      env: buildCleanTestEnv(process.env),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
