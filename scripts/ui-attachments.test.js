@@ -59,13 +59,15 @@ test("composer-attachments smart compression and snippet boundaries", () => {
   assert.equal(snip.expanded, false);
 });
 
-test("mobile video compression falls back on unsupported, larger, silent and timed-out recordings", async () => {
-  const input = new File([new Uint8Array(2 * 1024 * 1024 + 1)], "clip.mp4", { type: "video/mp4" });
+test("video compression runs above 1MB including silent clips and falls back on unsupported, larger and timed-out recordings", async () => {
+  const input = new File([new Uint8Array(1 * 1024 * 1024 + 1)], "clip.mp4", { type: "video/mp4" });
+  const emptyMimeInput = new File([new Uint8Array(1 * 1024 * 1024 + 1)], "screen.mp4", { type: "" });
   const originalGlobals = { document: globalThis.document, MediaRecorder: globalThis.MediaRecorder, MediaStream: globalThis.MediaStream };
   const originalCreate = URL.createObjectURL;
   const originalRevoke = URL.revokeObjectURL;
   let outputBytes = 1024;
   let hasAudio = true;
+  let durationSec = 4;
   let finish = true;
   const track = () => ({ stop() {} });
   let video;
@@ -92,7 +94,7 @@ test("mobile video compression falls back on unsupported, larger, silent and tim
       hidden: false, addEventListener() {}, removeEventListener() {},
       createElement(kind) {
         if (kind === "canvas") return { getContext: () => ({ drawImage() {} }), captureStream: () => new FakeStream([track()]) };
-        video = { duration: 4, videoWidth: 1280, videoHeight: 720,
+        video = { duration: durationSec, videoWidth: 1280, videoHeight: 720,
           load() { if (this.src) queueMicrotask(() => this.onloadedmetadata?.()); },
           captureStream: () => new FakeStream([track()]),
           async play() { if (finish) setTimeout(() => this.onended?.(), 0); },
@@ -105,12 +107,20 @@ test("mobile video compression falls back on unsupported, larger, silent and tim
     let result = await compressVideoFileForUpload(input, { timeoutMs: 100 });
     assert.equal(result.compressed, true);
     assert.equal(result.file.size, outputBytes);
+    result = await compressVideoFileForUpload(emptyMimeInput, { timeoutMs: 100 });
+    assert.equal(result.compressed, true);
     outputBytes = input.size + 1;
     result = await compressVideoFileForUpload(input, { timeoutMs: 100 });
     assert.equal(result.file, input);
+    outputBytes = 1024;
     hasAudio = false;
     result = await compressVideoFileForUpload(input, { timeoutMs: 100 });
-    assert.equal(result.file, input);
+    assert.equal(result.compressed, true);
+    assert.equal(result.file.size, outputBytes);
+    durationSec = 180;
+    result = await compressVideoFileForUpload(input, { timeoutMs: 100 });
+    assert.equal(result.compressed, true);
+    durationSec = 4;
     hasAudio = true;
     finish = false;
     result = await compressVideoFileForUpload(input, { timeoutMs: 10 });

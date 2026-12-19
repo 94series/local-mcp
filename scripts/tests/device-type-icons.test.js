@@ -220,6 +220,22 @@ test("Android connect lists saved and paired computers once with the correct swi
   assert.match(html, /data-action="connect-switch-saved-device"\s+data-device-id="win_host"/);
   assert.match(html, /data-action="select-peer-device"\s+data-device-id="mac_peer"/);
   assert.doesNotMatch(html, /Outside/);
+
+  const dedupedByHostHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    activeDeviceId: "win_real_peer_id",
+    activeOrigin: "https://mcp-4060-29bh.localmcp.net",
+    savedDevices: [
+      { deviceId: "legacy_saved_id", alias: "mcp-4060-29bh.localmcp.net", origin: "https://mcp-4060-29bh.localmcp.net" },
+    ],
+    peerDevices: [
+      { deviceId: "win_real_peer_id", alias: "tongli", isSelf: true, online: true },
+      { deviceId: "mac_air", alias: "tonglideMacBook-Air", online: true },
+    ],
+  });
+  assert.match(dedupedByHostHtml, /My Computers · 2/);
+  assert.match(dedupedByHostHtml, />tongli</);
+  assert.match(dedupedByHostHtml, /data-action="connect-switch-saved-device"\s+data-device-id="legacy_saved_id"/);
 });
 
 test("Playwright gate: remote workbench renders Lucide device icons in Contacts, Connect, Device Switcher, and Peers modal", async (t) => {

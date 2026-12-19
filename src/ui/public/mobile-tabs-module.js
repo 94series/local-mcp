@@ -378,11 +378,64 @@ export function renderMobileConnectTabMarkup({
   const activeDevId = String(activeDeviceId || deviceId || "").trim();
   const saved = isAndroid && Array.isArray(savedDevices) ? savedDevices.filter(Boolean) : [];
   const peers = Array.isArray(peerDevices) ? peerDevices.filter((d) => d && d.contactType !== "contact") : [];
+  const normHostKey = (raw) =>
+    String(raw || "")
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .replace(/\/.*$/, "")
+      .toLowerCase();
+  const isHostLikeLabel = (val) => {
+    const s = String(val || "").trim();
+    if (!s) return true;
+    return /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\/?$/i.test(s) || /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(s);
+  };
+  const collectHostKeys = (d) => {
+    const keys = new Set();
+    for (const raw of [d?.origin, d?.publicUrl, d?.tunnelUrl, d?.endpoint, d?.baseUrl, d?.url]) {
+      const h = normHostKey(raw);
+      if (h && h !== "appassets.androidplatform.net" && h !== "localhost" && !h.startsWith("127.0.0.1")) {
+        keys.add(h);
+      }
+    }
+    const labelHost = normHostKey(d?.alias || d?.name);
+    if (labelHost && isHostLikeLabel(d?.alias || d?.name)) keys.add(labelHost);
+    return keys;
+  };
+  const activeHostKey = normHostKey(activeOrigin);
   const displayDevices = [];
   for (const dev of [...saved.map((d) => ({ ...d, savedMobile: true })), ...peers]) {
-    const existing = displayDevices.find((item) => item.deviceId && item.deviceId === dev.deviceId);
-    if (existing) Object.assign(existing, dev, { savedMobile: Boolean(existing.savedMobile) });
-    else displayDevices.push({ ...dev });
+    const devKeys = collectHostKeys(dev);
+    let existing = displayDevices.find((item) => item.deviceId && dev.deviceId && item.deviceId === dev.deviceId);
+    if (!existing && devKeys.size > 0) {
+      existing = displayDevices.find((item) => {
+        const itemKeys = collectHostKeys(item);
+        for (const k of devKeys) {
+          if (itemKeys.has(k)) return true;
+        }
+        return false;
+      });
+    }
+    if (!existing && dev.isSelf && activeHostKey && activeHostKey !== "appassets.androidplatform.net") {
+      existing = displayDevices.find(
+        (item) => item.savedMobile && !item.peerMerged && collectHostKeys(item).has(activeHostKey)
+      );
+    }
+    if (existing) {
+      const savedAlias = existing.alias || existing.name || "";
+      const savedOrigin = existing.origin || existing.publicUrl || "";
+      const savedDeviceId = existing.savedMobile ? existing.savedDeviceId || existing.deviceId || "" : "";
+      Object.assign(existing, dev, {
+        savedMobile: Boolean(existing.savedMobile),
+        peerMerged: Boolean(existing.peerMerged || !dev.savedMobile),
+        ...(savedDeviceId ? { savedDeviceId } : {}),
+      });
+      if (!existing.origin && savedOrigin) existing.origin = savedOrigin;
+      if (isHostLikeLabel(existing.alias || existing.name) && savedAlias && !isHostLikeLabel(savedAlias)) {
+        existing.alias = savedAlias;
+      }
+    } else {
+      displayDevices.push({ ...dev });
+    }
   }
   if (!displayDevices.length) {
     displayDevices.push({ deviceId: activeDevId || "local", alias: serverName || "LocalMCP", origin: activeOrigin, isSelf: true, online: true });
@@ -491,13 +544,14 @@ export function renderMobileConnectTabMarkup({
                         ? (c.contactsOnlineTag || "Online")
                         : (c.contactsOfflineTag || "Offline");
                     if (isAndroid && dev.savedMobile) {
+                      const savedActionId = dev.savedDeviceId || dev.deviceId || "";
                       return `
                         <div class="mobile-contact-row is-split${isActive ? " is-active" : ""}">
                           <button
                             type="button"
                             class="mobile-contact-main-btn"
                             data-action="connect-switch-saved-device"
-                            data-device-id="${esc(dev.deviceId || "")}"
+                            data-device-id="${esc(savedActionId)}"
                             ${isActive ? "disabled" : ""}
                           >
                             ${renderDeviceAvatarMarkup(dev, { icons, active: isActive, extraClass: "connect-dev-avatar" })}
@@ -510,8 +564,8 @@ export function renderMobileConnectTabMarkup({
                             ${
                               isActive
                                 ? `<span class="connect-active-tag"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectActiveBadge || "Active")}</span></span>`
-                                : `<button type="button" class="btn btn-compact btn-gold" data-action="connect-switch-saved-device" data-device-id="${esc(dev.deviceId || "")}">${esc(c.connectSwitchBtn || "Switch")}</button>
-                                   ${dev.deviceId !== nativeDeviceId ? `<button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(dev.deviceId || "")}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>` : ""}`
+                                : `<button type="button" class="btn btn-compact btn-gold" data-action="connect-switch-saved-device" data-device-id="${esc(savedActionId)}">${esc(c.connectSwitchBtn || "Switch")}</button>
+                                   ${savedActionId !== nativeDeviceId && dev.deviceId !== nativeDeviceId ? `<button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(savedActionId)}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>` : ""}`
                             }
                           </span>
                         </div>

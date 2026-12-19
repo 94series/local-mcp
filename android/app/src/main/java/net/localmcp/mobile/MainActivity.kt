@@ -23,6 +23,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
 import android.view.ActionMode
 import android.view.DragEvent
 import android.view.HapticFeedbackConstants
@@ -74,6 +75,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraPhotoUri: Uri? = null
+    private var pendingCameraPhotoFile: File? = null
     private var pendingCameraFallbackIntent: Intent? = null
     private var pendingDeepLink: String = ""
     private var pendingSessionId: String = ""
@@ -124,11 +126,18 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         val callback = fileChooserCallback
         fileChooserCallback = null
         val cameraUri = pendingCameraPhotoUri
+        val cameraFile = pendingCameraPhotoFile
         pendingCameraPhotoUri = null
+        pendingCameraPhotoFile = null
         pendingCameraFallbackIntent = null
         if (callback == null) return@registerForActivityResult
         if (res.resultCode != RESULT_OK) {
+            cameraFile?.let { runCatching { it.delete() } }
             callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        if (cameraUri != null && cameraFile != null && cameraFile.exists() && cameraFile.length() > 0L) {
+            callback.onReceiveValue(arrayOf(cameraUri))
             return@registerForActivityResult
         }
         val data = res.data
@@ -162,6 +171,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             launchCameraCapture(fallback)
         } else if (fallback != null && fileChooserCallback != null) {
             pendingCameraPhotoUri = null
+            pendingCameraPhotoFile = null
             try {
                 fileChooserLauncher.launch(fallback)
             } catch (_: Exception) {
@@ -170,6 +180,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             }
         } else {
             pendingCameraPhotoUri = null
+            pendingCameraPhotoFile = null
             fileChooserCallback?.onReceiveValue(null)
             fileChooserCallback = null
         }
@@ -629,17 +640,26 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private fun launchCameraCapture(fallbackIntent: Intent?): Boolean {
         return try {
             val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) runCatching { f.delete() }
+            }
             val photoFile = File(dir, "photo_${System.currentTimeMillis()}.jpg")
             val photoUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", photoFile)
-            pendingCameraPhotoUri = photoUri
             val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
                 putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                clipData = ClipData.newRawUri("", photoUri)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            pendingCameraPhotoUri = photoUri
+            pendingCameraPhotoFile = photoFile
             fileChooserLauncher.launch(camIntent)
             true
-        } catch (_: Exception) {
+        } catch (err: Exception) {
+            Log.w("LocalMCP", "launchCameraCapture failed, falling back to document picker", err)
             pendingCameraPhotoUri = null
+            pendingCameraPhotoFile?.let { runCatching { it.delete() } }
+            pendingCameraPhotoFile = null
             if (fallbackIntent != null) {
                 try {
                     fileChooserLauncher.launch(fallbackIntent)

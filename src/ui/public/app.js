@@ -4,6 +4,7 @@ import {
   compressImageFileForUpload,
   compressVideoFileForUpload,
   extractClipboardFiles,
+  isVideoAttachmentFile,
   MAX_CLIENT_ATTACHMENT_BYTES,
   runWithConcurrency,
   shouldCollapsePastedText,
@@ -10800,7 +10801,7 @@ async function handleComposerFiles(fileList, sid) {
   await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
     let processed;
     try {
-      processed = String(rawFile.type || "").startsWith("video/") && (isMobileContainerEnv() || isPhoneViewport())
+      processed = isVideoAttachmentFile(rawFile)
         ? await compressVideoFileForUpload(rawFile)
         : await compressImageFileForUpload(rawFile);
     } catch {
@@ -14491,7 +14492,7 @@ async function handleRoomComposerFiles(fileList, rid) {
   await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
     let processed;
     try {
-      processed = String(rawFile.type || "").startsWith("video/") && (isMobileContainerEnv() || isPhoneViewport())
+      processed = isVideoAttachmentFile(rawFile)
         ? await compressVideoFileForUpload(rawFile)
         : await compressImageFileForUpload(rawFile);
     } catch {

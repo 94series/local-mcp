@@ -8,20 +8,38 @@ export const LARGE_UPLOAD_CONFIRM_BYTES = 50 * 1024 * 1024;
 export const CHUNKED_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024;
 export const CHUNK_SIZE_NORMAL = 2 * 1024 * 1024;
 export const CHUNK_SIZE_WEAK_NET = 512 * 1024;
-export const VIDEO_COMPRESS_THRESHOLD_BYTES = 2 * 1024 * 1024;
+export const VIDEO_COMPRESS_THRESHOLD_BYTES = 1 * 1024 * 1024;
+const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv|3gp|avi)$/i;
+
+export function isVideoAttachmentFile(file) {
+  if (!file || typeof file !== "object") return false;
+  const mime = String(file.type || "").split(";")[0].trim().toLowerCase();
+  if (mime.startsWith("video/")) return true;
+  if (!mime || mime === "application/octet-stream") {
+    return VIDEO_EXT_RE.test(String(file.name || "").trim());
+  }
+  return false;
+}
 
 // MediaRecorder is optional: unsupported codecs, suspended playback and recording
 // errors must never prevent an attachment from being sent.
 export async function compressVideoFileForUpload(file, { timeoutMs = 0 } = {}) {
   const originalSize = Number(file?.size || 0);
   const original = { file, compressed: false, originalSize, finalSize: originalSize };
-  if (!file || !String(file.type || "").startsWith("video/") || originalSize <= VIDEO_COMPRESS_THRESHOLD_BYTES ||
+  if (!isVideoAttachmentFile(file) || originalSize <= VIDEO_COMPRESS_THRESHOLD_BYTES ||
       typeof document === "undefined" || typeof MediaRecorder === "undefined" || typeof MediaStream === "undefined" ||
       typeof MediaRecorder.isTypeSupported !== "function") return original;
   let mime;
   try {
-    mime = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp8,opus", "video/webm"]
-      .find((candidate) => MediaRecorder.isTypeSupported(candidate));
+    mime = [
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4;codecs=avc1",
+      "video/mp4",
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm;codecs=vp8",
+      "video/webm",
+    ].find((candidate) => MediaRecorder.isTypeSupported(candidate));
   } catch { return original; }
   if (!mime) return original;
 
@@ -43,30 +61,38 @@ export async function compressVideoFileForUpload(file, { timeoutMs = 0 } = {}) {
     const blob = await new Promise((resolve, reject) => {
       let settled = false;
       const fail = () => { if (!settled) { settled = true; reject(new Error("video compression unavailable")); } };
-      timer = setTimeout(fail, timeoutMs || 180000);
+      const resetTimer = (ms) => {
+        clearTimeout(timer);
+        timer = setTimeout(fail, ms);
+      };
+      resetTimer(timeoutMs || 180000);
       visibilityHandler = () => { if (document.hidden) fail(); };
       document.addEventListener("visibilitychange", visibilityHandler);
       if (document.hidden) return fail();
       video.onerror = fail;
       video.onloadedmetadata = async () => {
         try {
-          if (!Number.isFinite(video.duration) || video.duration <= 0 || video.duration > 120 || !video.videoWidth || !video.videoHeight ||
+          if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth || !video.videoHeight ||
               typeof video.captureStream !== "function" || typeof canvas.captureStream !== "function") return fail();
+          if (!timeoutMs) {
+            resetTimer(Math.max(180000, Math.ceil(video.duration * 3000) + 30000));
+          }
           const size = computeScaledDimensions(video.videoWidth, video.videoHeight, 1280);
           canvas.width = Math.max(2, Math.floor(size.width / 2) * 2);
           canvas.height = Math.max(2, Math.floor(size.height / 2) * 2);
           const context = canvas.getContext("2d", { alpha: false });
           if (!context) return fail();
           inputStream = video.captureStream();
-          const audio = inputStream.getAudioTracks();
-          // If the browser cannot expose audio, keep the original instead of
-          // risking a silent recording (this also safely covers silent clips).
-          if (!audio.length) return fail();
+          const audio = typeof inputStream.getAudioTracks === "function" ? inputStream.getAudioTracks() : [];
           const canvasStream = canvas.captureStream(24);
-          outputStream = new MediaStream([...canvasStream.getVideoTracks(), ...audio]);
+          outputStream = new MediaStream(audio.length ? [...canvasStream.getVideoTracks(), ...audio] : [...canvasStream.getVideoTracks()]);
+          const originalBitsPerSec = (originalSize * 8) / Math.max(0.5, video.duration);
+          const targetVideoBps = Math.max(250000, Math.min(1200000, Math.round(originalBitsPerSec * 0.55)));
+          const recorderOpts = { mimeType: mime, videoBitsPerSecond: targetVideoBps };
+          if (audio.length) recorderOpts.audioBitsPerSecond = Math.min(96000, Math.max(64000, Math.round(targetVideoBps * 0.12)));
           const chunks = [];
           let bytes = 0;
-          recorder = new MediaRecorder(outputStream, { mimeType: mime, videoBitsPerSecond: 1500000, audioBitsPerSecond: 96000 });
+          recorder = new MediaRecorder(outputStream, recorderOpts);
           recorder.onerror = fail;
           recorder.ondataavailable = (event) => {
             if (event.data?.size) { chunks.push(event.data); bytes += event.data.size; }
