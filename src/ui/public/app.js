@@ -2,6 +2,7 @@ import {
   buildPastedSnippet,
   CHUNKED_UPLOAD_THRESHOLD_BYTES,
   compressImageFileForUpload,
+  compressVideoFileForUpload,
   extractClipboardFiles,
   MAX_CLIENT_ATTACHMENT_BYTES,
   runWithConcurrency,
@@ -6810,6 +6811,10 @@ async function switchSavedMobileDeviceInApp(deviceId) {
   if (!saved) return false;
   const currentActive = readActiveMobileDevice();
   if (currentActive && currentActive.deviceId === cleanId) {
+    if (state.activeDeviceId && state.activeDeviceId !== cleanId) {
+      await switchActiveDevice(cleanId);
+      return true;
+    }
     state.mobileTab = "messages";
     syncConnectLanDiscoveryLifecycle();
     render({ skipHistorySync: true });
@@ -10779,7 +10784,9 @@ async function handleComposerFiles(fileList, sid) {
   await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
     let processed;
     try {
-      processed = await compressImageFileForUpload(rawFile);
+      processed = String(rawFile.type || "").startsWith("video/") && (isMobileContainerEnv() || isPhoneViewport())
+        ? await compressVideoFileForUpload(rawFile)
+        : await compressImageFileForUpload(rawFile);
     } catch {
       processed = { file: rawFile, compressed: false, originalSize: rawFile.size, finalSize: rawFile.size };
     }
@@ -14468,7 +14475,9 @@ async function handleRoomComposerFiles(fileList, rid) {
   await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
     let processed;
     try {
-      processed = await compressImageFileForUpload(rawFile);
+      processed = String(rawFile.type || "").startsWith("video/") && (isMobileContainerEnv() || isPhoneViewport())
+        ? await compressVideoFileForUpload(rawFile)
+        : await compressImageFileForUpload(rawFile);
     } catch {
       processed = { file: rawFile, compressed: false, originalSize: rawFile.size, finalSize: rawFile.size };
     }
@@ -15986,7 +15995,8 @@ function renderSessionListMarkup() {
         preferNativeApp: preferNativeAppState,
         savedDevices: isAndroid ? listSavedMobileDevices() : [],
         peerDevices: state.peersDevices || [],
-        activeDeviceId: isAndroid ? activeMobile?.deviceId || state.activeDeviceId || state.deviceId || "" : state.activeDeviceId || state.deviceId || "",
+        nativeDeviceId: activeMobile?.deviceId || "",
+        activeDeviceId: state.activeDeviceId || (isAndroid ? activeMobile?.deviceId : "") || state.deviceId || "",
         lanPeers: state.connectLanPeers || [],
         addOpen: Boolean(state.connectAddOpen),
         manualOpen: Boolean(state.connectManualOpen),
@@ -24723,7 +24733,7 @@ function render({ skipHistorySync = false } = {}) {
 
       <div id="cockpit-body" class="${bodyClasses}" style="--left-w:${getEffectivePaneWidths().left}px;--right-w:${getEffectivePaneWidths().right}px;">
         <div class="drawer-backdrop" data-action="close-drawers"></div>
-        <aside class="session-pane${state.listLoading || state.listFetching || state.loadingMore || state.loadingProjectKey ? " is-top-loading" : ""}${state.mobileTab !== "messages" ? " is-mobile-non-messages-tab" : ""}${state.batchMode ? " is-batch-mode" : ""}">
+        <aside class="session-pane${state.listLoading || state.listFetching || state.loadingMore || state.loadingProjectKey ? " is-top-loading" : ""}${state.mobileTab !== "messages" ? " is-mobile-non-messages-tab" : ""}${state.mobileTab === "connect" ? " is-connect-tab" : ""}${state.batchMode ? " is-batch-mode" : ""}">
           <div class="lmcp-top-progress" aria-hidden="true"></div>
           <div class="session-pane-layout">
             ${renderDesktopLeftRailMarkup({

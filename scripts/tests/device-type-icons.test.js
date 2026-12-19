@@ -205,6 +205,23 @@ test("device list markup renders Lucide linear SVG icons instead of two-letter a
   assert.doesNotMatch(contactsHtml, /<span class="mobile-contact-avatar[^"]*">(?:LO|MA|PI|AL)<\/span>/);
 });
 
+test("Android connect lists saved and paired computers once with the correct switching action", () => {
+  const html = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    activeDeviceId: "win_host",
+    savedDevices: [{ deviceId: "win_host", alias: "Windows", origin: "https://host.example" }],
+    peerDevices: [
+      { deviceId: "win_host", alias: "Windows", isSelf: true, online: true },
+      { deviceId: "mac_peer", alias: "MacBook", online: true },
+      { deviceId: "external", alias: "Outside", contactType: "contact", online: true },
+    ],
+  });
+  assert.match(html, /My Computers · 2/);
+  assert.match(html, /data-action="connect-switch-saved-device"\s+data-device-id="win_host"/);
+  assert.match(html, /data-action="select-peer-device"\s+data-device-id="mac_peer"/);
+  assert.doesNotMatch(html, /Outside/);
+});
+
 test("Playwright gate: remote workbench renders Lucide device icons in Contacts, Connect, Device Switcher, and Peers modal", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {

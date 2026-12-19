@@ -11,6 +11,7 @@ import {
   buildPastedSnippet,
   COMPRESS_THRESHOLD_BYTES,
   computeScaledDimensions,
+  compressVideoFileForUpload,
   runWithConcurrency,
   shouldCollapsePastedText,
   shouldCompressStaticImage,
@@ -56,6 +57,74 @@ test("composer-attachments smart compression and snippet boundaries", () => {
   assert.equal(snip.lineCount, 3);
   assert.equal(snip.title, "first header line");
   assert.equal(snip.expanded, false);
+});
+
+test("mobile video compression falls back on unsupported, larger, silent and timed-out recordings", async () => {
+  const input = new File([new Uint8Array(2 * 1024 * 1024 + 1)], "clip.mp4", { type: "video/mp4" });
+  const originalGlobals = { document: globalThis.document, MediaRecorder: globalThis.MediaRecorder, MediaStream: globalThis.MediaStream };
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  let outputBytes = 1024;
+  let hasAudio = true;
+  let finish = true;
+  const track = () => ({ stop() {} });
+  let video;
+  class FakeStream {
+    constructor(tracks = []) { this.tracks = tracks; }
+    getTracks() { return this.tracks; }
+    getVideoTracks() { return this.tracks.slice(0, 1); }
+    getAudioTracks() { return hasAudio ? [track()] : []; }
+  }
+  class FakeRecorder {
+    static isTypeSupported() { return true; }
+    constructor() { this.state = "inactive"; }
+    start() { this.state = "recording"; }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(outputBytes)]) });
+      this.onstop?.();
+    }
+  }
+  try {
+    globalThis.MediaStream = FakeStream;
+    globalThis.MediaRecorder = FakeRecorder;
+    globalThis.document = {
+      hidden: false, addEventListener() {}, removeEventListener() {},
+      createElement(kind) {
+        if (kind === "canvas") return { getContext: () => ({ drawImage() {} }), captureStream: () => new FakeStream([track()]) };
+        video = { duration: 4, videoWidth: 1280, videoHeight: 720,
+          load() { if (this.src) queueMicrotask(() => this.onloadedmetadata?.()); },
+          captureStream: () => new FakeStream([track()]),
+          async play() { if (finish) setTimeout(() => this.onended?.(), 0); },
+          pause() {}, removeAttribute() { this.src = ""; } };
+        return video;
+      },
+    };
+    URL.createObjectURL = () => "blob:test";
+    URL.revokeObjectURL = () => {};
+    let result = await compressVideoFileForUpload(input, { timeoutMs: 100 });
+    assert.equal(result.compressed, true);
+    assert.equal(result.file.size, outputBytes);
+    outputBytes = input.size + 1;
+    result = await compressVideoFileForUpload(input, { timeoutMs: 100 });
+    assert.equal(result.file, input);
+    hasAudio = false;
+    result = await compressVideoFileForUpload(input, { timeoutMs: 100 });
+    assert.equal(result.file, input);
+    hasAudio = true;
+    finish = false;
+    result = await compressVideoFileForUpload(input, { timeoutMs: 10 });
+    assert.equal(result.file, input);
+    FakeRecorder.isTypeSupported = () => false;
+    result = await compressVideoFileForUpload(input, { timeoutMs: 10 });
+    assert.equal(result.file, input);
+  } finally {
+    for (const [key, value] of Object.entries(originalGlobals)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
 });
 
 test("attachmentStore sanitizes traversal filenames, enforces limits, and serves safe preview MIME", async () => {

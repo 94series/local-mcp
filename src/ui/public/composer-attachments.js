@@ -8,6 +8,104 @@ export const LARGE_UPLOAD_CONFIRM_BYTES = 50 * 1024 * 1024;
 export const CHUNKED_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024;
 export const CHUNK_SIZE_NORMAL = 2 * 1024 * 1024;
 export const CHUNK_SIZE_WEAK_NET = 512 * 1024;
+export const VIDEO_COMPRESS_THRESHOLD_BYTES = 2 * 1024 * 1024;
+
+// MediaRecorder is optional: unsupported codecs, suspended playback and recording
+// errors must never prevent an attachment from being sent.
+export async function compressVideoFileForUpload(file, { timeoutMs = 0 } = {}) {
+  const originalSize = Number(file?.size || 0);
+  const original = { file, compressed: false, originalSize, finalSize: originalSize };
+  if (!file || !String(file.type || "").startsWith("video/") || originalSize <= VIDEO_COMPRESS_THRESHOLD_BYTES ||
+      typeof document === "undefined" || typeof MediaRecorder === "undefined" || typeof MediaStream === "undefined" ||
+      typeof MediaRecorder.isTypeSupported !== "function") return original;
+  let mime;
+  try {
+    mime = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp8,opus", "video/webm"]
+      .find((candidate) => MediaRecorder.isTypeSupported(candidate));
+  } catch { return original; }
+  if (!mime) return original;
+
+  const video = document.createElement("video");
+  const canvas = document.createElement("canvas");
+  let url = "";
+  let inputStream;
+  let outputStream;
+  let recorder;
+  let timer;
+  let drawTimer;
+  let visibilityHandler;
+  try {
+    video.preload = "auto";
+    video.muted = true;
+    video.playsInline = true;
+    url = URL.createObjectURL(file);
+    video.src = url;
+    const blob = await new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = () => { if (!settled) { settled = true; reject(new Error("video compression unavailable")); } };
+      timer = setTimeout(fail, timeoutMs || 180000);
+      visibilityHandler = () => { if (document.hidden) fail(); };
+      document.addEventListener("visibilitychange", visibilityHandler);
+      if (document.hidden) return fail();
+      video.onerror = fail;
+      video.onloadedmetadata = async () => {
+        try {
+          if (!Number.isFinite(video.duration) || video.duration <= 0 || video.duration > 120 || !video.videoWidth || !video.videoHeight ||
+              typeof video.captureStream !== "function" || typeof canvas.captureStream !== "function") return fail();
+          const size = computeScaledDimensions(video.videoWidth, video.videoHeight, 1280);
+          canvas.width = Math.max(2, Math.floor(size.width / 2) * 2);
+          canvas.height = Math.max(2, Math.floor(size.height / 2) * 2);
+          const context = canvas.getContext("2d", { alpha: false });
+          if (!context) return fail();
+          inputStream = video.captureStream();
+          const audio = inputStream.getAudioTracks();
+          // If the browser cannot expose audio, keep the original instead of
+          // risking a silent recording (this also safely covers silent clips).
+          if (!audio.length) return fail();
+          const canvasStream = canvas.captureStream(24);
+          outputStream = new MediaStream([...canvasStream.getVideoTracks(), ...audio]);
+          const chunks = [];
+          let bytes = 0;
+          recorder = new MediaRecorder(outputStream, { mimeType: mime, videoBitsPerSecond: 1500000, audioBitsPerSecond: 96000 });
+          recorder.onerror = fail;
+          recorder.ondataavailable = (event) => {
+            if (event.data?.size) { chunks.push(event.data); bytes += event.data.size; }
+            if (bytes >= originalSize) fail();
+          };
+          recorder.onstop = () => {
+            if (!settled) { settled = true; resolve(new Blob(chunks, { type: mime.split(";")[0] })); }
+          };
+          video.onended = () => { if (recorder?.state === "recording") recorder.stop(); else fail(); };
+          recorder.start(1000);
+          const draw = () => { try { context.drawImage(video, 0, 0, canvas.width, canvas.height); } catch { fail(); } };
+          draw();
+          drawTimer = setInterval(draw, 1000 / 24);
+          await video.play();
+          if (settled) return;
+        } catch { fail(); }
+      };
+      video.load();
+    });
+    if (!blob.size || blob.size >= originalSize) return original;
+    const ext = blob.type === "video/mp4" ? ".mp4" : ".webm";
+    const name = String(file.name || "video").replace(/\.[a-z0-9]{1,8}$/i, "") + ext;
+    const result = new File([blob], name, { type: blob.type, lastModified: file.lastModified || Date.now() });
+    return { file: result, compressed: true, originalSize, finalSize: result.size };
+  } catch {
+    return original;
+  } finally {
+    clearTimeout(timer);
+    clearInterval(drawTimer);
+    if (visibilityHandler) document.removeEventListener("visibilitychange", visibilityHandler);
+    video.onloadedmetadata = video.onended = video.onerror = null;
+    if (recorder?.state === "recording") { try { recorder.stop(); } catch {} }
+    for (const track of [...(inputStream?.getTracks() || []), ...(outputStream?.getTracks() || [])]) track.stop();
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    if (url) URL.revokeObjectURL(url);
+  }
+}
 
 const STATIC_COMPRESSIBLE_MIMES = new Set(["image/png", "image/jpeg", "image/jpg"]);
 const STATIC_COMPRESSIBLE_EXTS = /\.(png|jpe?g)$/i;

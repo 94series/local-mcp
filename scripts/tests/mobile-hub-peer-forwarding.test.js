@@ -859,6 +859,15 @@ with sync_playwright() as p:
 
     # 3. Switching from Contacts jumps directly into Remote B's Messages tab & shows Remote B's session
     page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="select-peer-device"][data-device-id="{remote_id}"]', timeout=5000)
+    assert not page.locator('#device-switcher-trigger').is_visible(), 'Connect must not show the duplicate device bar'
+    assert page.locator(f'[data-tab-panel="connect"] [data-action="connect-remove-saved-device"][data-device-id="{hub_id}"]').count() == 0, 'Current native hub must not be removable'
+    page.click(f'[data-tab-panel="connect"] .mobile-contact-main-btn[data-action="connect-switch-saved-device"][data-device-id="{hub_id}"]')
+    page.wait_for_function("() => document.querySelector('#device-switcher-trigger')?.textContent.includes('Desktop-Hub-A')", timeout=10000)
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.click(f'[data-tab-panel="connect"] [data-action="select-peer-device"][data-device-id="{remote_id}"]')
+    page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
     page.click(f'.session-item[data-session-key="{remote_sid}"]')
     page.wait_for_selector('#timeline-region .turn-assistant', timeout=10000)
     assert "Remote B ready" in page.inner_text("#timeline-region")

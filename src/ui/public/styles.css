@@ -17921,3 +17921,7 @@ html[data-embed-shell="desktop"] .filter-bar {
     --motion-nav: 0ms;
   }
 }
+
+@media (max-width: 639px) {
+  .session-pane.is-connect-tab #device-switcher-slot { display: none; }
+}

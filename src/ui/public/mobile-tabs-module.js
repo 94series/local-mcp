@@ -361,6 +361,7 @@ export function renderMobileConnectTabMarkup({
   preferNativeApp = false,
   savedDevices = [],
   peerDevices = [],
+  nativeDeviceId = "",
   activeDeviceId = "",
   lanPeers = [],
   addOpen = false,
@@ -375,13 +376,17 @@ export function renderMobileConnectTabMarkup({
 } = {}) {
   const c = copy || {};
   const activeDevId = String(activeDeviceId || deviceId || "").trim();
-  const displayDevices = isAndroid
-    ? Array.isArray(savedDevices) && savedDevices.length > 0
-      ? savedDevices
-      : [{ deviceId: activeDevId || "local", alias: serverName || "LocalMCP", origin: activeOrigin, isSelf: true }]
-    : Array.isArray(peerDevices) && peerDevices.length > 0
-      ? peerDevices
-      : [{ deviceId: activeDevId || "local", alias: serverName || "LocalMCP", origin: activeOrigin, isSelf: true, online: true }];
+  const saved = isAndroid && Array.isArray(savedDevices) ? savedDevices.filter(Boolean) : [];
+  const peers = Array.isArray(peerDevices) ? peerDevices.filter((d) => d && d.contactType !== "contact") : [];
+  const displayDevices = [];
+  for (const dev of [...saved.map((d) => ({ ...d, savedMobile: true })), ...peers]) {
+    const existing = displayDevices.find((item) => item.deviceId && item.deviceId === dev.deviceId);
+    if (existing) Object.assign(existing, dev, { savedMobile: Boolean(existing.savedMobile) });
+    else displayDevices.push({ ...dev });
+  }
+  if (!displayDevices.length) {
+    displayDevices.push({ deviceId: activeDevId || "local", alias: serverName || "LocalMCP", origin: activeOrigin, isSelf: true, online: true });
+  }
   const toneCls = netTone === "err" ? "tone-err" : netTone === "gold" ? "tone-gold" : netTone === "ok" ? "tone-ok" : "tone-muted";
   const heroSubtitle = netTelemetryText || "";
   const externalAppGroupHtml =
@@ -417,7 +422,7 @@ export function renderMobileConnectTabMarkup({
       hostOriginText.toLowerCase() !== heroTitle.toLowerCase() &&
       hostOriginText.toLowerCase() !== String(heroSubtitle || "").trim().toLowerCase()
   );
-  const showSwitchList = displayDevices.length > 1;
+  const showSwitchList = displayDevices.length > 0;
   const isAddExpanded = Boolean(addOpen || manualOpen || connectError || (Array.isArray(lanPeers) && lanPeers.length > 0));
 
   return `
@@ -485,7 +490,7 @@ export function renderMobileConnectTabMarkup({
                       : online
                         ? (c.contactsOnlineTag || "Online")
                         : (c.contactsOfflineTag || "Offline");
-                    if (isAndroid) {
+                    if (isAndroid && dev.savedMobile) {
                       return `
                         <div class="mobile-contact-row is-split${isActive ? " is-active" : ""}">
                           <button
@@ -506,7 +511,7 @@ export function renderMobileConnectTabMarkup({
                               isActive
                                 ? `<span class="connect-active-tag"><span class="status-dot tone-ok" aria-hidden="true"></span><span>${esc(c.connectActiveBadge || "Active")}</span></span>`
                                 : `<button type="button" class="btn btn-compact btn-gold" data-action="connect-switch-saved-device" data-device-id="${esc(dev.deviceId || "")}">${esc(c.connectSwitchBtn || "Switch")}</button>
-                                   <button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(dev.deviceId || "")}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>`
+                                   ${dev.deviceId !== nativeDeviceId ? `<button type="button" class="btn btn-icon btn-compact connect-remove-btn" data-action="connect-remove-saved-device" data-device-id="${esc(dev.deviceId || "")}" aria-label="${esc(wbCopy.removeBtn || "Remove")}">${icons.close || "×"}</button>` : ""}`
                             }
                           </span>
                         </div>
