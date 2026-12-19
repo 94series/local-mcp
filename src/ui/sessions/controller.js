@@ -35,6 +35,7 @@ import { createDetailLoader } from "./detail-loader.js";
 import {
   buildAcpHandoffPromptBlocks,
   createHandoffSnapshotAsync,
+  createHandoffError,
   createInMemorySessionChainsRepository,
   formatNativeShortcutPrompt,
   readHandoffSnapshot,
@@ -2592,7 +2593,7 @@ export function createSessionController({
   async function handoffSession(params = {}) {
     const source = normalizeSessionLookupId(params.fromSessionId);
     if (!source) throw new Error("fromSessionId is required.");
-    if (handoffsInFlight.has(source)) throw new Error("交接正在进行，请稍候");
+    if (handoffsInFlight.has(source)) throw createHandoffError("HANDOFF_IN_PROGRESS", "交接正在进行，请稍候");
     handoffsInFlight.add(source);
     try {
       return await withSessionSendLock(source, () => handoffSessionUnlocked(params));
@@ -2620,17 +2621,17 @@ export function createSessionController({
     if (!cleanTargetEngine) throw new Error("targetEngine is required.");
     if (!cleanPrompt) throw new Error("请输入任务内容");
 
-    if (!sessionChains.durableHandoffs) throw new Error("无法保存交接状态，已阻止启动新会话");
+    if (!sessionChains.durableHandoffs) throw createHandoffError("HANDOFF_STORAGE_UNAVAILABLE", "无法保存交接状态，已阻止启动新会话");
     const sourceKey = normalizeSessionLookupId(cleanFromId);
     const cleanRequestId = String(requestId || "").trim().slice(0, 128) || randomUUID();
     const fingerprint = createHash("sha256").update(JSON.stringify([cleanTargetEngine, String(targetModel || ""), String(targetEffort || ""), String(mode || ""), cleanPrompt])).digest("hex");
     function existingResult(record) {
       if (!record) return null;
       if (record.requestId !== cleanRequestId || record.fingerprint !== fingerprint) {
-        throw new Error("此会话已有交接记录，请检查交接结果并从最新会话继续");
+        throw createHandoffError("HANDOFF_CONFLICT", "此会话已有交接记录，请检查交接结果并从最新会话继续");
       }
       if (record.state === "completed" && record.result) return { ...record.result, deduplicated: true };
-      throw new Error("交接结果尚未确认，请先检查目标会话，系统不会重复启动");
+      throw createHandoffError("HANDOFF_RESULT_UNKNOWN", "交接结果尚未确认，请先检查目标会话，系统不会重复启动");
     }
     const prior = existingResult(sessionChains.getHandoffRequest(sourceKey));
     if (prior) return prior;
@@ -2642,12 +2643,12 @@ export function createSessionController({
     if (!prevSession) throw new Error("未找到源会话");
 
     if (normalizeSessionLookupId(prevSession.id || cleanFromId) !== sourceKey) {
-      throw new Error("此会话已交接，请从最新会话继续");
+      throw createHandoffError("HANDOFF_CONFLICT", "此会话已交接，请从最新会话继续");
     }
     const sourceEngine = String(prevSession.engine || "").toLowerCase();
     const sourceSid = String(prevSession.sessionId || "").trim();
     if (sourceEngine !== "antigravity" || !sourceSid || isAcpBackedAntigravity(prevSession)) {
-      throw new Error("无法确认当前引擎会话已空闲，已阻止交接");
+      throw createHandoffError("HANDOFF_SOURCE_UNVERIFIED", "无法确认当前引擎会话已空闲，已阻止交接");
     }
     async function assertSourceIdle() {
       let sourceLive;
@@ -2659,7 +2660,7 @@ export function createSessionController({
         sourceLive = status?.bySessionId instanceof Map ? status.bySessionId.get(sourceSid) : null;
         sourceDetail = await provider.getLiveInteraction(sourceSid);
       } catch {
-        throw new Error("无法确认源会话状态，已阻止交接");
+        throw createHandoffError("HANDOFF_SOURCE_UNVERIFIED", "无法确认源会话状态，已阻止交接");
       }
       const activeTasks = agentHub?.store?.listTasks?.({ limit: 500 }) || [];
       const taskActive = activeTasks.some((task) => {
@@ -2673,7 +2674,7 @@ export function createSessionController({
           sourceDetail.idle !== true || sourceDetail.running || sourceDetail.waiting ||
           !Array.isArray(sourceDetail.activeBackgroundTasks) || sourceDetail.activeBackgroundTasks.length > 0 ||
           !Array.isArray(sourceDetail.pendingSubagentIds) || sourceDetail.pendingSubagentIds.length > 0 || taskActive) {
-        throw new Error("源会话仍在执行、等待处理或状态未知，已阻止交接");
+        throw createHandoffError("HANDOFF_SOURCE_BUSY", "源会话仍在执行、等待处理或状态未知，已阻止交接");
       }
     }
     await assertSourceIdle();

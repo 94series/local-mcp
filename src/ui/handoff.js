@@ -8,6 +8,10 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export function createHandoffError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
 export const HANDOFF_SHORTCUT_PREFIX = "↪ @handoff/";
 export const HANDOFF_SHORTCUT_RE = /^\s*(?:↪\s*)?@handoff\/([a-zA-Z0-9_-]{6,32})\s*(?:\r?\n|$)/i;
 export const HANDOFF_REF_RE = /^(?:@handoff\/|handoff:\/\/|hof_)?([a-zA-Z0-9_-]{6,40})$/i;
@@ -487,7 +491,7 @@ export function createSessionChainsRepository(db) {
 
   function completeHandoff(sourceKey, requestId, result) {
     const updated = stmtCompleteHandoff.run(JSON.stringify(result), new Date().toISOString(), sourceKey, requestId);
-    if (Number(updated.changes) !== 1) throw new Error("交接结果无法保存，请检查目标会话后再操作");
+    if (Number(updated.changes) !== 1) throw createHandoffError("HANDOFF_SAVE_FAILED", "交接结果无法保存，请检查目标会话后再操作");
   }
 
   const stmtFindChainByKey = db.prepare(
