@@ -4159,6 +4159,7 @@ export function createUiRouter({
         });
         const result = await sessionCtl.handoffSession({
           fromSessionId,
+          requestId: clientMsgId,
           targetEngine: String(body.targetEngine || body.engine || ""),
           targetModel: body.targetModel || body.model ? String(body.targetModel || body.model).trim() : "",
           targetEffort: body.targetEffort || body.effort ? String(body.targetEffort || body.effort).trim() : "",
@@ -4292,6 +4293,7 @@ export function createUiRouter({
           if (curEngine && requestedTargetEngine !== curEngine) {
             const hRes = await sessionCtl.handoffSession({
               fromSessionId: sessionId,
+              requestId: clientMsgId,
               targetEngine: requestedTargetEngine,
               targetModel: body.model ? String(body.model).trim() : "",
               targetEffort: body.effort ? String(body.effort).trim() : "",

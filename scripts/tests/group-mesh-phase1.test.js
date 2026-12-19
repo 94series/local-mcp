@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -929,6 +930,40 @@ test("Policy-Acked Full Capability (restrictedSandbox=false default) and async d
   assert.ok(service2.getGlobalPolicy().policyMd.includes("Custom Team Policy"));
 });
 
+test("handoff claims survive restart and refuse a second dispatch when outcome is unknown", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "lmcp-handoff-claim-"));
+  const dbPath = path.join(root, "ui.sqlite");
+  let db = openUiDb(dbPath);
+  t.after(() => { db?.close(); rmSync(root, { recursive: true, force: true }); });
+  assert.equal(db.chains.claimHandoff("antigravity:source", "request-1", "fingerprint-1").claimed, true);
+  assert.equal(db.chains.claimHandoff("antigravity:source", "request-2", "fingerprint-2").claimed, false);
+  db.close();
+  db = openUiDb(dbPath);
+  const recovered = db.chains.getHandoffRequest("antigravity:source");
+  assert.equal(recovered.state, "dispatching");
+  assert.equal(recovered.requestId, "request-1");
+  assert.equal(db.chains.claimHandoff("antigravity:source", "request-1", "fingerprint-1").claimed, false);
+  db.chains.completeHandoff("antigravity:source", "request-1", { ok: true, nextSessionKey: "codex:next" });
+  assert.equal(db.chains.getHandoffRequest("antigravity:source").result.nextSessionKey, "codex:next");
+});
+
+test("handoff list folds idle segments but keeps running segments visible", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "lmcp-chain-list-"));
+  const db = openUiDb(path.join(root, "ui.sqlite"));
+  t.after(() => { db.close(); rmSync(root, { recursive: true, force: true }); });
+  const base = { cwd: root, title: "Conversation", updatedAt: new Date().toISOString(), mtimeMs: Date.now() };
+  const old = { ...base, id: "antigravity:old", engine: "antigravity", sessionId: "old", status: "ready" };
+  const next = { ...base, id: "codex:new", engine: "codex", sessionId: "new", status: "running" };
+  db.upsertSessions([old]);
+  db.chains.appendLink({ prevSessionKey: old.id, prevSessionId: "old", prevEngine: old.engine, nextSessionKey: next.id, nextSessionId: "new", nextEngine: next.engine });
+  assert.deepEqual(db.querySessions([], {}).sessions.map((s) => s.id), [old.id], "missing target must not hide the source");
+  db.upsertSessions([next]);
+  assert.deepEqual(db.querySessions([], {}).sessions.map((s) => s.id), [next.id]);
+  assert.deepEqual(new Set(db.querySessions([], { q: "Conversation" }).sessions.map((s) => s.id)), new Set([old.id, next.id]), "search retains segment history");
+  db.upsertSessions([{ ...old, status: "running" }]);
+  assert.deepEqual(new Set(db.querySessions([], {}).sessions.map((s) => s.id)), new Set([old.id, next.id]));
+});
+
 test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line shortcut, @handoff recall, SQLite session_chains & tail routing", async (t) => {
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-handoff-"));
   const home = path.join(tmpRoot, "home");
@@ -1016,13 +1051,56 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
 
   // 1. Handoff from Antigravity -> Codex (foreground native shortcut mode)
   const fromKey = `antigravity:${agSid}`;
-  const res = await ctl.handoffSession({
+  const agProvider = hub.providers.get("antigravity");
+  let liveStatus = null;
+  let liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  agProvider.getAllLiveStatuses = async () => liveStatus;
+  agProvider.getLiveInteraction = async () => liveDetail;
+  const handoffArgs = {
     fromSessionId: fromKey,
     targetEngine: "codex",
     targetModel: "gpt-5.4",
     prompt: "Finish rate-limit retry in auth.js",
+    requestId: "handoff-test-1",
+  };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /状态未知/);
+  agProvider.getAllLiveStatuses = async () => { throw new Error("offline"); };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /无法确认源会话状态/);
+  agProvider.getAllLiveStatuses = async () => liveStatus;
+  liveStatus = { bySessionId: new Map([[agSid, { running: true, idle: false }]]) };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  liveStatus = { bySessionId: new Map([[agSid, { waiting: true, idle: true }]]) };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /等待处理/);
+  liveStatus = { bySessionId: new Map([[agSid, { idle: true, running: false, waiting: false }]]) };
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /状态未知/);
+  liveDetail = { sessionId: "other", runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /状态未知/);
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [{ taskId: "background" }], pendingSubagentIds: [] };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: ["subagent"] };
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  liveDetail = { sessionId: agSid, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] };
+  const listTasks = hub.store.listTasks.bind(hub.store);
+  hub.store.listTasks = (opts) => [...listTasks(opts), { targetAgent: fromKey, status: "working" }];
+  await assert.rejects(ctl.handoffSession(handoffArgs), /仍在执行/);
+  hub.store.listTasks = listTasks;
+  const res = await ctl.handoffSession({
+    ...handoffArgs,
   });
   assert.equal(res.ok, true);
+  const countAfterHandoff = dispatched.length;
+  const replay = await ctl.handoffSession(handoffArgs);
+  assert.equal(replay.deduplicated, true);
+  assert.equal(replay.nextSessionKey, res.nextSessionKey);
+  assert.equal(dispatched.length, countAfterHandoff);
+  await assert.rejects(ctl.handoffSession({ ...handoffArgs, requestId: "another-request" }), /已有交接记录/);
+  await assert.rejects(ctl.handoffSession({
+    fromSessionId: res.nextSessionKey,
+    targetEngine: "antigravity",
+    prompt: "Continue",
+    requestId: "unverifiable-source",
+  }), /无法确认当前引擎会话已空闲/);
   assert.equal(res.handoff.deliveryMode, "shortcut");
   assert.ok(res.handoff.shortId.length >= 6);
   assert.equal(
@@ -1097,6 +1175,21 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
   reopenDb = openUiDb(dbPath);
   const chainRow = reopenDb.chains.getChainForSession(fromKey);
   assert.ok(chainRow && chainRow.tailSessionKey === res.nextSessionKey);
+  assert.equal(reopenDb.chains.getHandoffRequest(fromKey).state, "completed");
+  const pendingArgs = { fromSessionId: "antigravity:pending", targetEngine: "codex", prompt: "Continue", requestId: "request-pending" };
+  const pendingFingerprint = createHash("sha256").update(JSON.stringify(["codex", "", "", "", "Continue"])).digest("hex");
+  reopenDb.chains.claimHandoff(pendingArgs.fromSessionId, pendingArgs.requestId, pendingFingerprint);
+  const restarted = createSessionController({ config, agentHub: hub, homeDir: home, dbPath, enableBackgroundSync: false });
+  try {
+    const restored = await restarted.handoffSession(handoffArgs);
+    assert.equal(restored.deduplicated, true);
+    assert.equal(restored.nextSessionKey, res.nextSessionKey);
+    assert.equal(dispatched.length, countAfterHandoff + 1);
+    await assert.rejects(restarted.handoffSession(pendingArgs), /结果尚未确认/);
+    assert.equal(dispatched.length, countAfterHandoff + 1);
+  } finally {
+    restarted.close();
+  }
 });
 
 test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13px font, <=3px radius, and tri-column interaction", async (t) => {
@@ -1172,9 +1265,13 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
     audit,
     agentHub: hub,
     homeDir: home,
-    dbPath: "",
+    dbPath: path.join(tmpRoot, "ui.sqlite"),
     enableRoomScheduleTimer: false,
   });
+
+  const agProvider = hub.providers.get("antigravity");
+  agProvider.getAllLiveStatuses = async () => ({ bySessionId: new Map([[agSid, { idle: true }]]) });
+  agProvider.getLiveInteraction = async (sessionId) => ({ sessionId, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
 
   // Pre-seed a room with Master + Worker bound to real Antigravity session + 1 sample Bot message for drilldown test
   const seeded = router.roomService.createRoom({ title: "Mesh Squad", cwd: repo });
@@ -2102,6 +2199,11 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
     prewarmCount += 1;
     return { ok: true, warmed: true };
   };
+  const agProvider = createMockAgentProvider("antigravity", () => ({ completeImmediately: true, summary: "ag ok" }));
+  agProvider.getAllLiveStatuses = async () => ({
+    bySessionId: new Map([[agSid, { idle: true }], [agSid2, { idle: true }]]),
+  });
+  agProvider.getLiveInteraction = async (sessionId) => ({ sessionId, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
   const hub = createAgentHub({
     baseDir: config.state.artifactDir,
     homeDir: home,
@@ -2110,7 +2212,7 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
     resolveAllowedCwd: async (p) => p || repo,
     audit: async () => {},
     providers: new Map([
-      ["antigravity", createMockAgentProvider("antigravity", () => ({ completeImmediately: true, summary: "ag ok" }))],
+      ["antigravity", agProvider],
       ["codex", codexProvider],
     ]),
   });
@@ -2240,13 +2342,28 @@ with sync_playwright() as p:
     # Open model switcher and pick Codex handoff -> triggers prewarm immediately
     page.click('#composer-form [data-combo="composer-model"]')
     page.wait_for_selector('[data-action="pick-handoff-engine"][data-engine="codex"]', timeout=5000)
+    for vw, vh in ((375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)):
+        page.set_viewport_size({"width": vw, "height": vh})
+        page.wait_for_timeout(150)
+        notice = page.locator('.composer-cross-engine-notice')
+        assert notice.count() == 1 and notice.inner_text().strip(), f"Missing handoff warning at {vw}x{vh}"
+        bounds = page.locator('[data-combo-popover="composer-model"]').bounding_box()
+        assert bounds and bounds["x"] >= -1 and bounds["y"] >= -1 and bounds["x"] + bounds["width"] <= vw + 1 and bounds["y"] + bounds["height"] <= vh + 1, f"Handoff menu out of bounds at {vw}x{vh}: {bounds}"
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"Horizontal overflow at {vw}x{vh}"
+    page.set_viewport_size({"width": 375, "height": 812})
     page.click('[data-action="pick-handoff-engine"][data-engine="codex"]')
     page.wait_for_selector('.composer-model-btn.is-handoff-armed', timeout=4000)
     page.wait_for_timeout(120)
     assert len(prewarm_hits) >= 1, "Expected prewarm request when arming handoff engine"
 
-    # Submit prompt and assert INSTANT optimistic UI (<400ms, while 900ms backend handoff is still inflight!)
+    # A rejected handoff restores the prompt for a safe retry.
+    page.route('**/api/ui/sessions/handoff', lambda route: route.fulfill(status=409, content_type='application/json', body='{"ok":false,"error":"Source status unknown"}'))
     page.fill('#composer-input', 'Please review my crop UX now')
+    page.click('#composer-form button[type="submit"]')
+    page.wait_for_function("document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
+    page.unroute('**/api/ui/sessions/handoff')
+
+    # Submit prompt and assert INSTANT optimistic UI (<400ms, while 900ms backend handoff is still inflight!)
     page.click('#composer-form button[type="submit"]')
     page.wait_for_selector('.handoff-divider-btn.is-optimistic', timeout=400)
     opt_state = page.evaluate("""() => ({

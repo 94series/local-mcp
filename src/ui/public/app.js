@@ -15594,6 +15594,7 @@ function renderComboListMarkup(kind) {
                   : ""
               }
             </div>
+            <div class="composer-cross-engine-notice">${esc(rc.handoffBackgroundNotice || "Background tasks may still run, and another client may wake the previous conversation.")}</div>
             ${crossCandidates
               .map((c) => {
                 const isPicked = Boolean(pendingHandoff && pendingHandoff.engine === c.engine);
