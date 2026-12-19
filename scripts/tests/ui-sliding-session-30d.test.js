@@ -499,6 +499,23 @@ test("Web Cookie 30-day sliding session throttles within 24h, auto-renews on day
   assert.equal(rotatedBearerRes.headers.get("x-localmcp-renewed-token"), null);
 });
 
+test("Android WebView preflight allows all headers for binary attachment chunks", async (t) => {
+  const { origin } = await startSlidingAuthServer(t);
+  const requested = ["authorization", "content-type", "x-localmcp-client", "x-upload-id", "x-chunk-index"];
+  const response = await fetch(`${origin}/api/ui/attachments/upload/chunk?uploadId=up_test&chunkIndex=0`, {
+    method: "OPTIONS",
+    headers: {
+      origin: MOBILE_ORIGIN,
+      "access-control-request-method": "POST",
+      "access-control-request-headers": requested.join(", "),
+    },
+  });
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("access-control-allow-origin"), MOBILE_ORIGIN);
+  const allowed = (response.headers.get("access-control-allow-headers") || "").toLowerCase().split(/\s*,\s*/);
+  assert.deepEqual(requested.filter((name) => !allowed.includes(name)), []);
+});
+
 test("Android APK appassets.androidplatform.net CORS, Bearer login, throttled renewal, WS subprotocol/ticket, WebRTC signal, and strict browser Cookie CSRF", async (t) => {
   const peerMap = new Map([
     ["android-peer-1", { deviceId: "android-peer-1", peerToken: "lmcp_pt_mobile_001", permission: "full" }],
