@@ -70,7 +70,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
     <td width="33.3%" valign="top">
       <strong>01 · 시작 및 URL 복사</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ko.webp?v=20261219v1" width="100%" alt="01 · 시작 및 URL 복사" /><br>
-      <sub>중앙 링을 클릭해 암호화 터널을 열고 마스킹된 <code>/mcp</code> 연결 URL을 복사합니다.</sub>
+      <sub>중앙 원을 누르고 연결되면 <strong>연결 URL 복사</strong> 버튼으로 <code>/mcp</code> 주소를 복사하세요.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · 클라우드 AI 연결</strong><br><br>
@@ -94,29 +94,49 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
 </details>
 
 <details>
-<summary><strong>유용한 팁 (URL 보안 · 트레이 경량 상주 · 고정 도메인 · AGENTS.md 및 주요 스킬 고정)</strong></summary>
+<summary><strong>보안, 트레이 및 스킬</strong></summary>
 <br>
 
 - **연결 URL 비공개 유지**: `secret-key`가 포함된 URL은 허용 폴더에 대한 열쇠와 같습니다. 본인 클라이언트에만 입력하고 필요 시 **랜덤** 버튼으로 기존 링크를 즉시 폐기하세요.
 - **창을 닫아 메모리 절약**: 연결 중 `×` 버튼을 눌러도 끊기지 않고 시스템 트레이에서 가볍게 상주하며 UI 메모리를 자동 해제합니다.
-- **영구 도메인 고정**: Cloudflare 도메인 또는 커스텀 FRP 설정을 연동하면 재부팅 후에도 동일한 URL을 유지할 수 있습니다.
 - **전역 규칙 및 자주 쓰는 스킬 고정**: 전역 `AGENTS.md` 연결 및 최대 10개 핵심 스킬 고정으로 연결 즉시 우선 반영됩니다.
 
 </details>
 
-<h3 id="lock-fixed-domain">임시 주소를 영구 고정 도메인으로 전환 (Gemini / ChatGPT 권장)</h3>
+### 휴대폰으로 연결
 
-<p>임시 주소(<code>*.trycloudflare.com</code>)는 재시작마다 바뀌어 Gemini / ChatGPT에서 연결을 다시 만들어야 합니다. 클릭 3번으로 고정 도메인을 연결하세요:</p>
+연결 후 워크벤치에서 공개 또는 같은 네트워크의 LAN을 선택하세요. 카메라로 스캔하면 웹이 열립니다. Android 앱에서는 QR 스캔으로 PC 연결을 누르세요.
+
+<details>
+<summary><strong>휴대폰 연결 및 Android 앱 설치 방법</strong></summary>
+
+**워크벤치 → Android 앱 다운로드** · 브라우저로 다운로드 코드를 스캔해 설치하세요. 연결로 돌아가 앱에서 워크벤치 연결 코드를 스캔하세요. iPhone에서는 브라우저를 사용하세요.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-ko.webp?v=20261219v1" width="720" alt="고정 도메인 3단계 설정 데모" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/mobile-ko.webp?v=20261219v3" width="720" alt="휴대폰 연결 및 Android 앱 설치 방법" />
+</p>
+</details>
+
+<h3 id="lock-fixed-domain">고정 주소 선택</h3>
+
+다시 연결할 때 임시 주소가 바뀔 수 있습니다. 연결하기 전에 연결 화면에서 **스마트 라우팅** 메뉴를 열고 고정 터널을 선택하세요.
+
+- 도메인 보유 → **CF 고정 도메인** (Cloudflare)
+- 도메인 없음 → **Tailscale Funnel**
+- 서버 보유 → **사용자 FRP**
+
+또는 **튜토리얼 → 같은 주소 유지 → 에이전트용 설정 복사** 를 선택하고 로컬 에이전트에 붙여 넣으세요.
+
+<details>
+<summary><strong>터널 설정 가이드</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-ko.webp?v=20261219v3" width="720" alt="고정 주소 선택" />
 </p>
 
-1. 연결 화면의 **임시 주소는 재시작 시 변경됨 · 고정 도메인** (또는 **설정 → Cloudflare**)을 엽니다.
-2. **도메인 연결** → 브라우저에서 도메인 선택 후 **Authorize** → 접두사(예: <code>mcp</code>)를 입력합니다.
-3. 터널을 **CF 고정 터널**로 전환하세요(무료 **Tailscale Funnel** <code>*.ts.net</code> 또는 **커스텀 FRP**도 지원).
+[터널 설정 가이드](https://localmcp.net/web/doc/tunnel/#lock-fixed-domain)
 
-> **CLI 단축 명령**: <code>npx localmcp-cli --tunnel auto</code> (또는 <code>--tunnel frp_custom</code>). 상세 가이드: <a href="https://localmcp.net/ko/web/doc/tunnel/#lock-fixed-domain">localmcp.net/ko/web/doc/tunnel</a>
+</details>
 
 <br>
 

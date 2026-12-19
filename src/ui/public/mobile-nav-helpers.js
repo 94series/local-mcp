@@ -943,6 +943,27 @@ export const NATIVE_APP_FALLBACK_PARAM = "lmcp_app_fallback";
 export const ANDROID_APP_PACKAGE_ID = "net.localmcp.mobile";
 export const ANDROID_PREVIEW_APK_URL =
   "https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk";
+
+export function androidDownloadOptions(locale, version, channel = "") {
+  // Older releases predate the first stable Android APK.
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(.*)$/.exec(String(version || ""));
+  const legacy = !match || (Number(match[1]) === 0 && Number(match[2]) < 3);
+  const preview = channel === "preview" || (!channel && Boolean(match?.[4]?.startsWith("-"))) || legacy;
+  return { preview, sources: androidApkSources(locale, preview) };
+}
+
+export function androidApkSources(locale, preview) {
+  const github = preview ? ANDROID_PREVIEW_APK_URL :
+    "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk";
+  const path = github.slice(github.indexOf("/releases/"));
+  const sources = [
+    { id: "globalSource", url: "https://dl.localmcp.net" + path },
+    { id: "github", url: github },
+  ];
+  if (locale === "zh") sources.unshift({ id: "china", url: "https://dl-cn.localmcp.quietphoenix.top" + path });
+  return sources;
+}
+
 export const NATIVE_APP_PROBE_TIMEOUT_MS = 1500;
 
 export function isAndroidInAppBrowser(

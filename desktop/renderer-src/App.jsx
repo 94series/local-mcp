@@ -118,6 +118,7 @@ import {
   resolveAgentAvailabilityHint,
   resolveUiLocale,
 } from "../../src/ui/copy.js";
+import { AndroidDownloadModal } from "./AndroidDownloadModal.jsx";
 import { renderQrSvg } from "../../src/ui/qr.js";
 import {
   MAX_TOAST_COUNT,
@@ -2333,6 +2334,7 @@ export default function App() {
   const [wechatQrSourceIdx, setWechatQrSourceIdx] = useState(0);
   const [wechatGroupVersion, setWechatGroupVersion] = useState(() => new Date().toISOString().slice(0, 10));
   const [wechatGroupExpired, setWechatGroupExpired] = useState(false);
+  const [downloadFrom, setDownloadFrom] = useState("");
   const [remoteQrOpen, setRemoteQrOpen] = useState(false);
   const [remoteEndpointKey, setRemoteEndpointKey] = useState("public");
   const [copiedEndpointKey, setCopiedEndpointKey] = useState("");
@@ -4496,7 +4498,7 @@ export default function App() {
     pushToast(label || dCopy.settings.frpImportedPrefix.replace("{name}", found.sourceName || "FRP"));
   };
 
-  const copyAgentSetupPrompt = async (scope = "access") => {
+  const copyAgentSetupPrompt = async (scope = "access", request = "") => {
     const fallbackDir =
       state?.platform === "darwin"
         ? "~/Library/Application Support/local-mcp"
@@ -4510,13 +4512,20 @@ export default function App() {
         : scope === "tailscale"
         ? dCopy.settings.tsAgentPrompt
         : dCopy.settings.accessAgentPrompt;
-    const prompt = String(rawTpl || dCopy.settings.frpAgentPrompt || "").replace("{dataDir}", dataDir);
+    const prompt = String(rawTpl || dCopy.settings.frpAgentPrompt || "").replace("{dataDir}", dataDir) + request;
     try {
       await api.invoke("copyText", { text: prompt });
       pushToast(dCopy.settings.agentPromptCopiedToast || dCopy.settings.frpAgentPromptCopiedToast);
+      return true;
     } catch (err) {
       pushToast(err.message || String(err), true);
     }
+  };
+
+  const openWorkbench = () => {
+    const defaultEp = remoteEndpoints.find((item) => item.available);
+    if (defaultEp) setRemoteEndpointKey(defaultEp.key);
+    setRemoteQrOpen(true);
   };
 
   const copyFrpAgentPrompt = () => copyAgentSetupPrompt("frp");
@@ -6067,11 +6076,7 @@ export default function App() {
                               data-remote-workbench-trigger="true"
                               disabled={state.phase !== "connected"}
                               className="h-8 w-[128px] shrink-0 justify-center gap-1.5 px-1.5 font-medium"
-                              onClick={() => {
-                                const defaultEp = remoteEndpoints.find((item) => item.available);
-                                if (defaultEp) setRemoteEndpointKey(defaultEp.key);
-                                setRemoteQrOpen(true);
-                              }}
+                              onClick={openWorkbench}
                             >
                               {local ? (
                                 <ArrowUpRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
@@ -8662,6 +8667,12 @@ export default function App() {
 
                     <div className="flex flex-col divide-y divide-border border-t border-border px-4">
                       <div className="flex h-11 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.quickGuide.steps.mobile.download}</span>
+                        <Button type="button" variant="outline" size="sm" className="h-8 w-[262px]" data-download-from="about" onClick={() => setDownloadFrom("about")}>
+                          <QrCode size={ICON_SIZE.sm} />{dCopy.quickGuide.steps.mobile.scan}
+                        </Button>
+                      </div>
+                      <div className="flex h-11 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.about.channelLabel}</span>
                         <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-[128px_128px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
@@ -9704,7 +9715,12 @@ export default function App() {
       {(manualGuideOpen || (!state.settings.onboardingDismissed && !sessionOnboardingAcked && !autoGuideClosedSession)) && (
         <Suspense fallback={null}>
           <QuickGuideModal
-            open={true}
+            open={!downloadFrom}
+            canOpenWorkbench={state.phase === "connected" && remoteEndpoints.some((ep) => ep.available && ep.key !== "local")}
+            canChooseTunnel={!local && !["connected", "connecting", "disconnecting"].includes(state.phase)}
+            copiedLabel={dCopy.about.copiedInfoBtn}
+            onCopySetup={() => copyAgentSetupPrompt("access", dCopy.quickGuide.steps.domain.agentTask)}
+            onDownload={() => setDownloadFrom("guide")}
             copy={dCopy.quickGuide}
             resolvedLang={resolvedLang}
             initialStep={guideInitialStep}
@@ -9733,12 +9749,12 @@ export default function App() {
               if (stepId === "connect") {
                 setView("connect");
               } else if (stepId === "domain") {
-                setView("access");
-                setTimeout(() => {
-                  document
-                    .querySelector('[data-settings-sec="cloudflare"]')
-                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                }, 90);
+                setView("connect");
+                setTempShelfPage(0);
+                setFixedShelfPage(0);
+                setProviderOpen(true);
+              } else if (stepId === "mobile") {
+                openWorkbench();
               } else if (stepId === "context") {
                 if (slot === "secondary") {
                   setSkillScopeJump("");
@@ -10293,7 +10309,29 @@ export default function App() {
           </div>
         </div>
       )}
-      {remoteQrOpen && activeRemoteEndpoint && (
+      {downloadFrom && (
+        <AndroidDownloadModal
+          ui={UI_COPY}
+          api={api}
+          locale={resolvedLang}
+          version={state.version || state.updateInfo?.currentVersion}
+          channel={state.settings.updateChannel || state.updateChannel}
+          backLabel={downloadFrom === "workbench" && remoteQrOpen
+            ? dCopy.quickGuide.steps.mobile.back
+            : downloadFrom === "guide" ? dCopy.quickGuide.title : UI_COPY.remoteModal.close}
+          onClose={() => setDownloadFrom("")}
+          onCopy={async (url) => {
+            try {
+              await api.invoke("copyText", { text: url });
+              pushToast(dCopy.connect.copiedUrl);
+            } catch (err) {
+              pushToast(err.message || String(err), true);
+            }
+          }}
+        />
+      )}
+
+      {remoteQrOpen && !downloadFrom && activeRemoteEndpoint && (
         <div
           className="hg-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
           onClick={() => setRemoteQrOpen(false)}
@@ -10442,6 +10480,11 @@ export default function App() {
                   })}
                 </div>
               </div>
+            <div className="flex justify-end border-t border-border px-5 py-3">
+              <Button type="button" size="sm" variant="outline" data-download-from="workbench" onClick={() => setDownloadFrom("workbench")}>
+                <Download size={ICON_SIZE.sm} />{dCopy.quickGuide.steps.mobile.download}
+              </Button>
+            </div>
           </div>
         </div>
       )}

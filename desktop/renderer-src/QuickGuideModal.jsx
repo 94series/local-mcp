@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { ArrowUpRight, ChevronRight, Shield, X } from "lucide-react";
+import { ArrowUpRight, Copy, Download, QrCode, Shield, Smartphone, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
 
-const TUTORIAL_STEP_IDS = ["connect", "domain", "context"];
+const TUTORIAL_STEP_IDS = ["connect", "domain", "mobile", "context"];
 const TUTORIAL_LANG_SLUGS = {
   zh: "zh",
   "zh-Hant": "zh-hant",
@@ -15,30 +15,27 @@ const TUTORIAL_LANG_SLUGS = {
   de: "de",
   pt: "pt",
 };
-const TUTORIAL_ASSET_REV = "20261219v1";
+const TUTORIAL_ASSET_REV = "20261219v3";
 const TUTORIAL_BASE_URLS = [
   "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@assets/tutorials",
   "https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials",
 ];
 
 function FallbackSchematic({ stepId }) {
+  if (stepId === "mobile") {
+    return (
+      <div className="flex items-center gap-6 text-[var(--hg-accent)]" aria-hidden="true">
+        <QrCode size={76} strokeWidth={1.5} />
+        <Smartphone size={92} strokeWidth={1.25} />
+      </div>
+    );
+  }
   if (stepId === "domain") {
     return (
-      <div className="flex w-full max-w-[280px] flex-col gap-3 rounded-[2px] border border-white/12 bg-[#181714] p-4 font-mono text-[13px] text-[#f2efe9]">
-        <div className="flex items-center justify-between text-[#9e988e]">
-          <span>[ 02 // CLOUDFLARE ]</span>
-          <span className="text-[var(--hg-accent)]">FIXED</span>
-        </div>
-        <div className="rounded-[2px] border border-white/10 bg-[#111110] px-3 py-1.5 text-[#9e988e] line-through">
-          *.trycloudflare.com
-        </div>
-        <div className="rounded-[2px] border border-[var(--hg-accent)]/50 bg-[#111110] px-3 py-2 text-[var(--hg-accent)]">
-          https://mcp.example.com/mcp
-        </div>
-        <div className="flex items-center justify-between border-t border-white/10 pt-2.5 text-[#9e988e]">
-          <span>Gemini / ChatGPT</span>
-          <span className="text-[#3fb984]">PERMANENT</span>
-        </div>
+      <div className="grid w-full max-w-[264px] gap-3 font-mono text-[14px] text-white">
+        {["Cloudflare", "Tailscale Funnel", "FRP"].map((name) => (
+          <div key={name} className="rounded-[2px] border border-white/20 bg-white/5 px-3 py-2">{name}</div>
+        ))}
       </div>
     );
   }
@@ -87,11 +84,22 @@ export function QuickGuideModal({
   onCloseOnly,
   onAckAndClose,
   onNavigate,
+  onCopySetup,
+  copiedLabel,
+  onDownload,
+  canOpenWorkbench,
+  canChooseTunnel,
 }) {
   const resolveIdx = (step) => {
     const idx = TUTORIAL_STEP_IDS.indexOf(step);
     return idx >= 0 ? idx : 0;
   };
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), 2400);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const [activeIdx, setActiveIdx] = useState(() => resolveIdx(initialStep));
   const [mirrorIdxByKey, setMirrorIdxByKey] = useState({});
   const [loadedByKey, setLoadedByKey] = useState({});
@@ -108,17 +116,11 @@ export function QuickGuideModal({
   const isImgLoaded = Boolean(loadedByKey[`${mediaKey}@${mirrorIdx}`]);
 
   useEffect(() => {
-    if (open) {
-      setActiveIdx(resolveIdx(initialStep));
-    }
-  }, [open, initialStep]);
+    setActiveIdx(resolveIdx(initialStep));
+  }, [initialStep]);
 
   useEffect(() => {
     if (!open) return undefined;
-    for (const id of TUTORIAL_STEP_IDS) {
-      const img = new Image();
-      img.src = `${TUTORIAL_BASE_URLS[0]}/${id}-${lang}.webp?v=${TUTORIAL_ASSET_REV}`;
-    }
     const onKeyDown = (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -136,6 +138,8 @@ export function QuickGuideModal({
   }, [open, lang, onCloseOnly]);
 
   if (!copy || !open) return null;
+  const activeStep = copy.steps[stepId];
+  const needsConnect = (stepId === "mobile" && !canOpenWorkbench) || (stepId === "domain" && !canChooseTunnel);
 
   return (
     <div
@@ -146,12 +150,12 @@ export function QuickGuideModal({
         role="dialog"
         aria-modal="true"
         aria-label={copy.title}
-        className="hg-modal-card h-[min(540px,calc(100vh-36px))] max-h-[calc(100vh-36px)] w-[min(92vw,900px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+        className="hg-modal-card h-[min(560px,calc(100vh-36px))] max-h-[calc(100vh-36px)] w-[min(92vw,900px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
         onClick={(e) => e.stopPropagation()}
       >
             <span className="block h-px w-full bg-[var(--hg-accent)]/70" />
 
-            <div className="grid h-full grid-cols-[minmax(280px,52%)_minmax(0,1fr)]">
+            <div className="grid h-full min-h-0 grid-cols-[minmax(240px,51%)_minmax(0,1fr)]">
               <div className="hg-stage relative flex min-w-0 flex-col items-center justify-between border-r border-border bg-[#121110] p-4">
                 <div className="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
                   {(!hasRemoteUrl || !isImgLoaded) && (
@@ -192,6 +196,7 @@ export function QuickGuideModal({
                       key={id}
                       type="button"
                       aria-label={copy.steps?.[id]?.title || id}
+                      aria-pressed={activeIdx === idx}
                       onClick={() => setActiveIdx(idx)}
                       className={`h-1 cursor-pointer rounded-[1px] transition-colors duration-150 ${
                         idx === activeIdx
@@ -203,7 +208,7 @@ export function QuickGuideModal({
                 </div>
               </div>
 
-              <div className="flex min-w-0 flex-col justify-between px-7 py-5">
+              <div className="flex min-h-0 min-w-0 flex-col justify-between px-5 py-4">
                 <div className="flex items-center justify-between gap-3">
                   <h2 className="text-[16px] font-semibold tracking-tight text-foreground">
                     {copy.title}
@@ -219,115 +224,76 @@ export function QuickGuideModal({
                   </button>
                 </div>
 
-                <div className="my-auto flex flex-col divide-y divide-border/70 py-2">
-                  {TUTORIAL_STEP_IDS.map((id, idx) => {
-                    const item = copy.steps?.[id];
-                    if (!item) return null;
-                    const active = idx === activeIdx;
-                    return (
-                      <div
+                <div className="my-3 min-h-0 flex-1 overflow-y-auto">
+                  <div className="grid gap-1">
+                    {TUTORIAL_STEP_IDS.map((id, idx) => (
+                      <button
                         key={id}
-                        className="relative py-3.5"
+                        type="button"
+                        data-guide-step={id}
+                        aria-pressed={id === stepId}
+                        className={`flex min-h-8 items-center gap-3 rounded-[2px] border px-2.5 text-left text-[14px] font-medium transition-colors ${
+                          id === stepId
+                            ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/10"
+                            : "border-transparent hover:bg-muted"
+                        }`}
                         onClick={() => setActiveIdx(idx)}
                       >
-                        {active && (
-                          <span
-                            className="absolute top-3.5 bottom-3.5 -left-3.5 w-[2px] bg-[var(--hg-accent)]"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <div className="flex cursor-pointer items-baseline justify-between gap-3">
-                          <div className="flex min-w-0 items-baseline gap-2">
-                            <span
-                              className={`shrink-0 font-mono text-[13px] tabular-nums ${
-                                active
-                                  ? "text-[var(--hg-accent-text)]"
-                                  : "text-muted-foreground/70"
-                              }`}
-                            >
-                              {`0${idx + 1}`}
-                            </span>
-                            <span
-                              className={`truncate text-[14px] font-medium transition-colors ${
-                                active
-                                  ? "text-foreground"
-                                  : "text-muted-foreground hover:text-foreground"
-                              }`}
-                            >
-                              {item.title}
-                            </span>
-                          </div>
-                          {active && (
-                            <div className="flex shrink-0 items-center gap-2.5">
-                              <button
-                                type="button"
-                                data-guide-action="primary"
-                                className="inline-flex cursor-pointer items-center gap-0.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onNavigate?.(id, "primary");
-                                }}
-                              >
-                                <span>{item.actionLabel}</span>
-                                <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                              </button>
-                              {item.secondActionLabel && (
-                                <button
-                                  type="button"
-                                  className="inline-flex cursor-pointer items-center gap-0.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onNavigate?.(id, "secondary");
-                                  }}
-                                >
-                                  <span>{item.secondActionLabel}</span>
-                                  <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        {active && (
-                          <div className="mt-2 flex flex-col gap-2 pl-6">
-                            {Array.isArray(item.keywords) && item.keywords.length > 0 ? (
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 text-[13.5px] leading-snug">
-                                {item.keywords.map((kw, kIdx) => (
-                                  <React.Fragment key={kIdx}>
-                                    {kIdx > 0 && (
-                                      <ChevronRight
-                                        size={ICON_SIZE.xs}
-                                        strokeWidth={ICON_STROKE}
-                                        className={`${ICON_CLS.xs} text-[var(--hg-accent-text)]/80`}
-                                        aria-hidden="true"
-                                      />
-                                    )}
-                                    <span className="font-medium text-foreground/90">{kw}</span>
-                                  </React.Fragment>
-                                ))}
-                              </div>
-                            ) : (
-                              <p className="pr-1 text-[13.5px] leading-[1.6] text-muted-foreground">
-                                {item.desc}
-                              </p>
-                            )}
-                            {item.why && (
-                              <p className="pr-1 text-[13px] leading-[1.55] text-muted-foreground">
-                                {item.why}
-                              </p>
-                            )}
-                            {item.cliHint && (
-                              <div className="rounded-[2px] border border-border bg-muted/45 px-2.5 py-1 font-mono text-[13px] text-foreground/90">
-                                {item.cliHint}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                        <span className="font-mono text-[13px] text-[var(--hg-accent-text)]">0{idx + 1}</span>
+                        {copy.steps[id].title}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 text-[14px] leading-snug">
+                    <p>{activeStep.desc}</p>
+                    {stepId === "domain" && (
+                      <>
+                        <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 text-[13px]">
+                          {["Cloudflare", "Tailscale Funnel", "FRP"].map((name, i) => (
+                            <React.Fragment key={name}>
+                              <dt className="text-muted-foreground">{activeStep.keywords[i]}</dt>
+                              <dd className="font-medium">{name}</dd>
+                            </React.Fragment>
+                          ))}
+                        </dl>
+                        <p className="text-[13px] text-muted-foreground">{activeStep.agentHint}</p>
+                      </>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {stepId === "domain" && (
+                        <Button type="button" size="sm" variant="outline" data-guide-copy="true" onClick={async () => setCopied(Boolean(await onCopySetup()))}>
+                          <Copy size={ICON_SIZE.sm} />
+                          <span className="grid" aria-live="polite">
+                            <span className={copied ? "invisible col-start-1 row-start-1" : "col-start-1 row-start-1"}>{activeStep.keywords[3]}</span>
+                            {copied && <span className="col-start-1 row-start-1">{copiedLabel}</span>}
+                          </span>
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-guide-action="primary"
+                        onClick={() => onNavigate(needsConnect ? "connect" : stepId, "primary")}
+                      >
+                        {needsConnect ? copy.steps.connect.actionLabel : activeStep.actionLabel}
+                        <ArrowUpRight size={ICON_SIZE.sm} />
+                      </Button>
+                      {stepId === "mobile" && (
+                        <Button type="button" size="sm" variant="outline" data-guide-download="true" onClick={onDownload}>
+                          <Download size={ICON_SIZE.sm} />{activeStep.download}
+                        </Button>
+                      )}
+                      {activeStep.secondActionLabel && (
+                        <Button type="button" size="sm" variant="outline" onClick={() => onNavigate(stepId, "secondary")}>
+                          {activeStep.secondActionLabel}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3.5">
+                <div className="flex shrink-0 items-center justify-between gap-1 border-t border-border/60 pt-3">
                   <div className="flex items-center gap-3">
                     <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
                       {`0${activeIdx + 1} / 0${TUTORIAL_STEP_IDS.length}`}
@@ -351,7 +317,7 @@ export function QuickGuideModal({
                       disabled={activeIdx === 0}
                       tabIndex={activeIdx === 0 ? -1 : 0}
                       aria-hidden={activeIdx === 0 ? true : undefined}
-                      className={`w-[88px] justify-center ${activeIdx === 0 ? "invisible pointer-events-none" : ""}`}
+                      className={`min-w-[64px] justify-center px-2 ${activeIdx === 0 ? "invisible pointer-events-none" : ""}`}
                       onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
                     >
                       {copy.prevBtn}
@@ -360,7 +326,7 @@ export function QuickGuideModal({
                       <Button
                         type="button"
                         size="sm"
-                        className="hg-accent-btn w-[112px] justify-center border border-foreground/15 font-medium"
+                        className="hg-accent-btn w-[112px] justify-center px-1 border border-foreground/15 font-medium"
                         onClick={() => onAckAndClose?.()}
                       >
                         {copy.doneBtn}
@@ -369,7 +335,7 @@ export function QuickGuideModal({
                       <Button
                         type="button"
                         size="sm"
-                        className="hg-accent-btn w-[112px] justify-center border border-foreground/15 font-medium"
+                        className="hg-accent-btn w-[112px] justify-center px-1 border border-foreground/15 font-medium"
                         onClick={() =>
                           setActiveIdx((i) => Math.min(TUTORIAL_STEP_IDS.length - 1, i + 1))
                         }
@@ -400,7 +366,6 @@ export function CopySecurityModal({ open, copy, isFixedEndpoint, onCloseOnly, on
   }, [open, onCloseOnly]);
 
   if (!copy || !open) return null;
-
   return (
     <div
       className="hg-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"

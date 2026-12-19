@@ -70,7 +70,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
     <td width="33.3%" valign="top">
       <strong>01 · 起動して URL をコピー</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ja.webp?v=20261219v1" width="100%" alt="01 · 起動して URL をコピー" /><br>
-      <sub>中央リングをクリックして暗号化トンネルを確立し、マスク保護された <code>/mcp</code> URL をコピーします。</sub>
+      <sub>中央のリングを押し、接続後に「接続URLをコピー」で <code>/mcp</code> URL をコピーします。</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · クラウド AI に連携</strong><br><br>
@@ -94,29 +94,49 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 </details>
 
 <details>
-<summary><strong>活用のポイント（URL の秘密保持 · トレイ省メモリ常駐 · 固定ドメイン · AGENTS.md と常用スキル固定）</strong></summary>
+<summary><strong>安全性、トレイ、スキル</strong></summary>
 <br>
 
 - **接続 URL は自分専用に保管**：`secret-key` を含む URL は許可フォルダへの鍵と同等です。第三者へ共有せず、万一漏洩した際は「ランダム」でキーを更新すれば即座に無効化できます。
 - **ウィンドウを閉じて省メモリ常駐**：接続中に右上の `×` を閉じても切断されず、UI メモリを解放してシステムトレイで軽量動作を続けます。
-- **専用 URL を固定して再登録不要に**：Cloudflare ドメイン連携、または設定内のカスタム FRP 自動設定を使えば再起動後も同じ URL を維持できます。
 - **標準ルールと常用スキルを優先同期**：`AGENTS.md` の関連付けと最大 10 個の常用スキルピン留めにより、接続時にクラウド AI へ優先共有されます。
 
 </details>
 
-<h3 id="lock-fixed-domain">一時URLを永久固定ドメインにする（Gemini / ChatGPT 推奨）</h3>
+### スマホから接続
 
-<p>一時ランダム URL（<code>*.trycloudflare.com</code>）は再起動ごとに変わるため、Gemini や ChatGPT では接続を削除して作り直す必要があります。3 クリックで固定ドメインを紐付ければ、二度と貼り直す必要はありません：</p>
+接続後に「ワークベンチ」でパブリックか同一ネットワークの LAN を選択。カメラで読み取るとウェブ版が開きます。Android アプリでは「QRコードで PC に接続」をタップします。
+
+<details>
+<summary><strong>スマホ接続と Android アプリのインストール手順</strong></summary>
+
+**ワークベンチ → Android アプリを入手** · ブラウザでダウンロード用コードを読み取り、インストール後に「接続に戻る」を選びます。アプリで接続コードを読み取ります。iPhone ではブラウザを使えます。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-ja.webp?v=20261219v1" width="720" alt="固定ドメイン 3 ステップ設定デモ" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/mobile-ja.webp?v=20261219v3" width="720" alt="スマホ接続と Android アプリのインストール手順" />
+</p>
+</details>
+
+<h3 id="lock-fixed-domain">固定 URL の選び方</h3>
+
+一時 URL は再接続時に変わる場合があります。接続前に「接続」の「スマート経路」を開き、固定経路を選びます。
+
+- ドメインあり → **CF 固定ドメイン** (Cloudflare)
+- ドメインなし → **Tailscale Funnel**
+- 自前のサーバー → **カスタム FRP**
+
+「使い方」→「接続先を固定する」→「Agent 用の設定をコピー」でコピーし、ローカルの Agent に貼り付けても設定できます。
+
+<details>
+<summary><strong>トンネルの設定方法</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-ja.webp?v=20261219v3" width="720" alt="固定 URL の選び方" />
 </p>
 
-1. 接続画面の **「一時URLは再起動で変わります · 固定化」**（または **設定 → Cloudflare**）を開きます。
-2. **「ドメイン認証」** を押し、ブラウザで対象ドメインを選んで **Authorize** → アプリに戻り短い接頭辞（例：<code>mcp</code>）を入力します。
-3. 経路を **CF 固定経路** に切り替えるだけ（独自ドメインがなくても無料の **Tailscale Funnel** <code>*.ts.net</code> や **カスタム FRP** を利用できます）。
+[トンネルの設定方法](https://localmcp.net/web/doc/tunnel/#lock-fixed-domain)
 
-> **CLI ショートカット**：ヘッドレス環境では <code>npx localmcp-cli --tunnel auto</code>（または <code>--tunnel frp_custom</code>）を実行。詳細ガイド：<a href="https://localmcp.net/ja/web/doc/tunnel/#lock-fixed-domain">localmcp.net/ja/web/doc/tunnel</a>
+</details>
 
 <br>
 

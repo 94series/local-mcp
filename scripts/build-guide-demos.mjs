@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -45,7 +45,49 @@ function startStaticServer(rootDir) {
   });
 }
 
-function recordAllViaPythonPlaywright(baseUrl, outDir) {
+async function startPhonePreview() {
+  const [{ createRuntimeConfig }, { createAuthService }, { createAuditLogger }, { createUiRouter }] =
+    await Promise.all([import("../src/core/config.js"), import("../src/core/auth.js"),
+      import("../src/core/audit.js"), import("../src/ui/api.js")]);
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-guide-"));
+  const key = randomUUID();
+  const config = createRuntimeConfig({ cwd: home, env: {
+    SECRET_KEY: key, CONNECTION_MODE: "tunnel", LOCAL_CONTROL_ROOTS: home,
+    ALLOW_AGENTS: "0", ALLOW_SHELL: "0", ALLOW_WRITES: "0", MCP_SERVER_NAME: "Studio-PC",
+  } });
+  const { createAgentHub } = await import("../src/agents/hub.js");
+  const agentHub = createAgentHub({
+    baseDir: config.state.artifactDir, homeDir: home, defaultCwd: home,
+    getAllowedRoots: () => [home], resolveAllowedCwd: async () => home,
+    audit: async () => {}, providers: new Map(),
+  });
+  const router = createUiRouter({ config, agentHub, auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }), homeDir: home, dbPath: "" });
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/connect.html") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(readFileSync(path.join(REPO_ROOT, "android/shell-src/connect.html")));
+    } else if (!(await router.handle(req, res, url)) && !res.writableEnded) {
+      res.writeHead(404).end();
+    }
+  });
+  server.on("upgrade", (req, socket, head) => router.handleUpgrade(req, socket, head));
+  await new Promise((resolve, reject) => server.on("error", reject).listen(0, "127.0.0.1", resolve));
+  return {
+    origin: "http://127.0.0.1:" + server.address().port,
+    key,
+    async close() {
+      router.close();
+      await agentHub.close();
+      server.closeAllConnections();
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    },
+  };
+}
+
+async function recordAllViaPythonPlaywright(baseUrl, outDir) {
   const pyScript = String.raw`
 import io, json, math, os, sys, time
 from PIL import Image, ImageDraw, ImageFilter
@@ -193,8 +235,13 @@ MOCK_INIT = """
         state.publicOrigin = 'https://7f9a.trycloudflare.com';
         state.connectorUrl = 'https://7f9a.trycloudflare.com/mcp?secret-key=demo-secret';
         state.connectorUrlMasked = 'https://7f9a.trycloudflare.com/mcp?secret-key=••••••••';
-        state.webUiUrl = 'https://7f9a.trycloudflare.com/remote/chat';
-        state.webUiUrlMasked = 'https://7f9a.trycloudflare.com/remote/chat';
+        state.webUiUrl = 'https://studio.example.com/remote/chat';
+        state.webUiUrlMasked = state.webUiUrl;
+        state.webUiEndpoints = {
+          public: { available: true, url: state.webUiUrl, maskedUrl: state.webUiUrl },
+          lan: { available: true, url: 'http://192.168.1.8:35035/remote/chat' },
+          local: { available: true, url: 'http://127.0.0.1:35035/remote/chat' },
+        };
         emit();
         return JSON.parse(JSON.stringify(state));
       }
@@ -443,7 +490,7 @@ def save_webp(path_out, frames, durations):
         duration=durations,
         loop=0,
         quality=74,
-        method=4,
+        method=2,
     )
     kb = os.path.getsize(path_out) / 1024.0
     print(f"Saved {os.path.basename(path_out)}: {len(frames)} frames @24fps, {kb:.1f} KB")
@@ -479,11 +526,13 @@ with sync_playwright() as p:
     )
 
     only_steps_env = os.environ.get("TUTORIAL_STEPS", "").strip()
-    active_steps = set(only_steps_env.split(",")) if only_steps_env else {"connect", "domain", "context"}
+    active_steps = set(only_steps_env.split(",")) if only_steps_env else {"connect", "domain", "mobile", "context"}
 
     for lang_code, lang in active_pairs:
         ctx = browser.new_context(viewport={"width": VW, "height": VH}, device_scale_factor=SCALE)
         page = ctx.new_page()
+        page.route("https://**/*", lambda route: route.fulfill(status=404, body=""))
+        page.set_default_timeout(7000)
         page.add_init_script(f"window.__DEMO_LANG = '{lang_code}';\n" + MOCK_INIT)
         page.goto(base_url, wait_until="domcontentloaded")
         page.wait_for_selector(".hg-core-disc", timeout=10000)
@@ -504,7 +553,7 @@ with sync_playwright() as p:
         p_ring_start = (disc_cx - 64, disc_cy + 72)
         p_ring_click = (disc_cx + dbox["width"] * 0.18, disc_cy + dbox["height"] * 0.18)
         cam_full_connect = ((dbox["x"] + panel_box["x"] + panel_box["width"]) * 0.5, panel_box["y"] + panel_box["height"] * 0.5, 760.0)
-        if "connect" in active_steps or "domain" in active_steps:
+        if "connect" in active_steps or "mobile" in active_steps:
             s1_idle = capture_dom_rgba(page) if "connect" in active_steps else None
             disc.click()
             time.sleep(0.28)
@@ -529,106 +578,150 @@ with sync_playwright() as p:
             d1[-1] = 520
             save_webp(os.path.join(out_dir, f"connect-{lang}.webp"), f1, d1)
 
-        # =====================================================================
-        # 2) domain-{lang}.webp — Temp URL Hint -> QuickGuide -> [ 02 // CLOUDFLARE ] -> Bind & Fixed URL
-        # =====================================================================
+        def center_of(loc):
+            b = loc.bounding_box()
+            return (b["x"] + b["width"]/2, b["y"] + b["height"]/2)
+
+        if "mobile" in active_steps:
+            page.evaluate("window.__hideCurrentToasts()")
+            remote = page.locator('[data-remote-workbench-trigger]')
+            p0 = center_of(remote)
+            c0 = (p0[0]-110, p0[1], 480)
+            before = capture_dom_rgba(page)
+            remote.click()
+            download = page.locator('[data-download-from="workbench"]')
+            download.wait_for()
+            page.wait_for_timeout(240)
+            remote_card = page.locator('[role="dialog"]').first
+            center = center_of(remote_card)
+            c1 = (*center, 654)
+            p1 = center_of(download)
+            workbench = capture_dom_rgba(page)
+            download.click()
+            back = page.locator('[data-android-download] button').last
+            back.wait_for()
+            page.wait_for_timeout(250)
+            apk = capture_dom_rgba(page)
+            pb = center_of(page.locator('[data-android-download] button:has(svg.lucide-arrow-left)'))
+            page.locator('[data-android-download] button:has(svg.lucide-arrow-left)').click()
+            download.wait_for()
+            page.wait_for_timeout(220)
+            qr = page.locator('[role="dialog"] img').first
+            pq = center_of(qr)
+            f, d = [], []
+            add_hold(f,d,before,p0,c0,hdr_h,15)
+            add_click(f,d,before,workbench,p0,c0,c1,hdr_h)
+            add_glide(f,d,workbench,p0,p1,c1,c1,hdr_h,14)
+            add_hold(f,d,workbench,p1,c1,hdr_h,16)
+            add_click(f,d,workbench,apk,p1,c1,c1,hdr_h)
+            add_hold(f,d,apk,p1,c1,hdr_h,38)
+            add_glide(f,d,apk,p1,pb,c1,c1,hdr_h,14)
+            add_click(f,d,apk,workbench,pb,c1,c1,hdr_h)
+            add_glide(f,d,workbench,pb,pq,c1,c1,hdr_h,14)
+            add_hold(f,d,workbench,pq,c1,hdr_h,24)
+
+            # Real Android shell and real isolated workbench. Only the camera result is simulated.
+            phone_ctx = browser.new_context(viewport={"width":375,"height":812},device_scale_factor=1,has_touch=True,is_mobile=True)
+            phone = phone_ctx.new_page()
+            phone.add_init_script(f"localStorage.setItem('lmcp_ui_lang','{lang_code}');localStorage.setItem('lmcp_ui_theme','dark');window.mcpMobile={{startQrScan(){{window.scanRequested=true;}}}};")
+            origin = os.environ["GUIDE_ORIGIN"]
+            key = os.environ["GUIDE_LOGIN"]
+            phone.goto(origin + "/connect.html")
+            scan = phone.locator('#btn-scan')
+            scan.wait_for()
+            phone.wait_for_timeout(230)
+            scan_x, scan_y = center_of(scan)
+            initial = capture_dom_rgba(phone)
+            scan.tap()
+            assert phone.evaluate("window.scanRequested")
+            assert phone_ctx.request.post(origin + '/api/ui/login', data={"key":key}).ok
+            phone.evaluate("key => window.__lmcpOnQrScanned(location.origin + '/remote/chat#k=' + key)",key)
+            phone.wait_for_url("**/remote/chat**",timeout=8000)
+            phone.wait_for_selector('#mobile-bottom-nav',timeout=9000)
+            phone.locator('#mobile-bottom-nav [data-mobile-tab=connect]').first.click()
+            phone.wait_for_timeout(450)
+            connected = capture_dom_rgba(phone)
+
+            # Show both screens at once, keeping the demo connection QR and the phone tap visible.
+            card_box = remote_card.bounding_box()
+            bounds = tuple(round(v*SCALE) for v in (card_box["x"],card_box["y"],card_box["x"]+card_box["width"],card_box["y"]+card_box["height"]))
+            desk = workbench.crop(bounds)
+            desk.thumbnail((440,458),Image.Resampling.LANCZOS)
+            def phone_frame(screen, pulse=0):
+                canvas = Image.new("RGB",(OUT_W,OUT_H),"#121110")
+                canvas.paste(desk,(12,(OUT_H-desk.height)//2))
+                canvas.paste(screen.resize((238,516),Image.Resampling.LANCZOS),(465,12))
+                if pulse:
+                    cx,cy=465+scan_x*238/375,12+scan_y*516/812
+                    ImageDraw.Draw(canvas).ellipse([cx-pulse,cy-pulse,cx+pulse,cy+pulse],outline="#fff6ce",width=3)
+                return canvas
+            f.append(phone_frame(initial))
+            d.append(1500)
+            for radius in range(6,43,3):
+                f.append(phone_frame(initial,radius))
+                d.append(40)
+            f.append(phone_frame(connected))
+            d.append(2200)
+            save_webp(os.path.join(out_dir, f"mobile-{lang}.webp"), f, d)
+            phone_ctx.close()
+            page.locator('[role=dialog] button').first.click()
+
         if "domain" in active_steps:
-            page.evaluate("window.__hideCurrentToasts();")
-            hint_btn = page.locator('[data-temp-domain-hint="true"]').first
-            hbox = hint_btn.bounding_box()
-            p_hint_start = (panel_box["x"] + panel_box["width"] * 0.45, hbox["y"] - 42)
-            p_hint_click = (hbox["x"] + hbox["width"] * 0.78, hbox["y"] + hbox["height"] * 0.55)
-            cam_hint = (panel_box["x"] + panel_box["width"] * 0.5, panel_box["y"] + 150.0, 520.0)
-            s2_temp = capture_dom_rgba(page)
+            page.reload()
+            page.wait_for_selector('[data-tunnel-provider-trigger]')
+            page.evaluate(STAGE_CSS_JS)
+            page.wait_for_timeout(300)
+            menu = page.locator('[data-tunnel-provider-trigger]')
+            pm = center_of(menu)
+            cm = (pm[0]-60,pm[1],500)
+            idle = capture_dom_rgba(page)
+            menu.click()
+            fixed = page.locator('[data-tunnel-shelf="fixed"]')
+            fixed.wait_for()
+            page.wait_for_timeout(240)
+            pc = center_of(fixed)
+            cf = (pc[0],pc[1]-58,598)
+            shelf = capture_dom_rgba(page)
+            f,d=[],[]
+            add_hold(f,d,idle,pm,cm,hdr_h,25)
+            add_click(f,d,idle,shelf,pm,cm,cf,hdr_h)
+            last = pm
+            for provider in ["cloudflare_auth","tailscale_funnel","frp_custom"]:
+                card = page.locator('[data-shelf-card="'+provider+'"]')
+                dest = center_of(card)
+                add_glide(f,d,shelf,last,dest,cf,cf,hdr_h,10)
+                card.hover()
+                page.wait_for_timeout(190)
+                shelf = capture_dom_rgba(page)
+                add_hold(f,d,shelf,dest,cf,hdr_h,23)
+                last = dest
+            page.keyboard.press("Escape")
+            page.locator('[data-temp-domain-hint]').click()
+            copy = page.locator('[data-guide-copy]')
+            copy.wait_for()
+            page.wait_for_timeout(220)
+            pa = center_of(copy)
+            right_box = page.locator('[data-guide-step="domain"]').bounding_box()
+            ca = (right_box["x"] + right_box["width"]/2,pa[1]-85,505)
+            instructions = capture_dom_rgba(page)
+            add_hold(f,d,instructions,(pa[0]-70,pa[1]-50),ca,hdr_h,24)
+            add_glide(f,d,instructions,(pa[0]-70,pa[1]-50),pa,ca,ca,hdr_h,12)
+            copy.click()
+            page.wait_for_timeout(150)
+            copied = capture_dom_rgba(page)
+            add_click(f,d,instructions,copied,pa,ca,ca,hdr_h)
+            add_hold(f,d,copied,pa,ca,hdr_h,34)
+            save_webp(os.path.join(out_dir, f"domain-{lang}.webp"), f, d)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
 
-            # Click the new temp-domain hint -> opens QuickGuideModal directly on domain step!
-            hint_btn.click()
-            time.sleep(0.35)
-            guide_dialog = page.locator('[role="dialog"]').first
-            s2_modal = capture_dom_rgba(page)
-            primary_btn = page.locator('[data-guide-action="primary"]').first
-            primary_btn.click()
-            time.sleep(0.36)
-
-            # Simulate authorized Cloudflare domain so user sees the clean prefix binding + CLI hint + zero truncation
-            page.evaluate("""
-              const cf = document.querySelector('[data-settings-sec="cloudflare"]');
-              if (cf) {
-                let prev = cf.previousElementSibling;
-                while (prev) { prev.style.display = 'none'; prev = prev.previousElementSibling; }
-                let scroller = cf.parentElement;
-                while (scroller && scroller !== document.body) {
-                  const oy = getComputedStyle(scroller).overflowY;
-                  if (oy === 'auto' || oy === 'scroll') { scroller.scrollTop = 0; break; }
-                  scroller = scroller.parentElement;
-                }
-              }
-              window.__hideCurrentToasts();
-            """)
-            time.sleep(0.18)
-
-            # Set mock Cloudflare authorized state so the domain input shows .example.com
-            page.evaluate("window.mcpDesktop.invoke('updateDesktopSettings', { cfAuthAuthorized: true, cfAuthZoneName: 'example.com', cfAuthPrefix: 'mcp', cfAuthHostname: 'mcp.example.com', tunnelProvider: 'cloudflare_auth' });")
-            time.sleep(0.24)
-
-            cf_card_box = page.locator('[data-settings-sec="cloudflare"]').first.bounding_box()
-            frp_card_box = page.locator('[data-settings-sec="frp"]').first.bounding_box()
-            cf_input = page.locator('[data-settings-sec="cloudflare"] input').first
-            ibox = cf_input.bounding_box()
-            cf_agent_btn = page.locator('[data-agent-config-btn="cloudflare"]').first
-            abox = cf_agent_btn.bounding_box()
-
-            dom_cw = min(float(VW) - 24.0, max(680.0, cf_card_box["width"] + 48.0))
-            dom_ch = dom_cw * 0.75
-            dom_cx = cf_card_box["x"] + cf_card_box["width"] * 0.5
-            cam_cf = (dom_cx, cf_card_box["y"] - 24.0 + dom_ch * 0.5, dom_cw)
-            p_cf_click = (ibox["x"] + ibox["width"] * 0.65, ibox["y"] + ibox["height"] * 0.55)
-            p_agent_click = (abox["x"] + abox["width"] * 0.55, abox["y"] + abox["height"] * 0.55)
-
-            toast_top_dom = frp_card_box["y"] + 84.0
-            toast_right_dom = max(16.0, VW - (cf_card_box["x"] + cf_card_box["width"]))
-            page.evaluate(f"window.__placeToastAt({toast_top_dom}, {toast_right_dom});")
-
-            s2_cf_init = capture_dom_rgba(page)
-            cf_input.click()
-            cf_input.fill("mcp")
-            page.evaluate("document.activeElement?.blur();")
-            time.sleep(0.20)
-            page.evaluate("window.__hideCurrentToasts();")
-            s2_cf_bound = capture_dom_rgba(page)
-
-            cf_agent_btn.click()
-            time.sleep(0.22)
-            s2_cf_copied = capture_dom_rgba(page)
-
-            cam_modal = (VW * 0.5, VH * 0.5, float(VW))
-            f2, d2 = [], []
-            add_hold(f2, d2, s2_temp, p_hint_start, cam_hint, hdr_h, 7)
-            add_glide(f2, d2, s2_temp, p_hint_start, p_hint_click, cam_hint, cam_hint, hdr_h, 10)
-            add_click(f2, d2, s2_temp, s2_modal, p_hint_click, cam_hint, cam_modal, hdr_h)
-            add_hold(f2, d2, s2_modal, (VW * 0.65, VH * 0.5), cam_modal, hdr_h, 14)
-            add_click(f2, d2, s2_modal, s2_cf_init, (VW * 0.65, VH * 0.5), cam_modal, cam_cf, hdr_h)
-            add_hold(f2, d2, s2_cf_init, p_cf_click, cam_cf, hdr_h, 7)
-            add_glide(f2, d2, s2_cf_init, p_hint_click, p_cf_click, cam_cf, cam_cf, hdr_h, 9)
-            add_click(f2, d2, s2_cf_init, s2_cf_bound, p_cf_click, cam_cf, cam_cf, hdr_h)
-            add_hold(f2, d2, s2_cf_bound, p_cf_click, cam_cf, hdr_h, 9)
-            add_glide(f2, d2, s2_cf_bound, p_cf_click, p_agent_click, cam_cf, cam_cf, hdr_h, 10)
-            add_click(f2, d2, s2_cf_bound, s2_cf_copied, p_agent_click, cam_cf, cam_cf, hdr_h)
-            add_hold(f2, d2, s2_cf_copied, p_agent_click, cam_cf, hdr_h, 15)
-            d2[-1] = 560
-            save_webp(os.path.join(out_dir, f"domain-{lang}.webp"), f2, d2)
-
-
-        # =====================================================================
-        # 3) context-{lang}.webp — AGENTS.md Badge -> Skills Library -> Pin Icon
-        # =====================================================================
         if "context" not in active_steps:
             ctx.close()
             continue
         page.evaluate("window.__hideCurrentToasts();")
         page.locator('[data-quick-guide-trigger="true"]').first.click()
         time.sleep(0.28)
-        page.locator('[role="dialog"] button.h-1').nth(2).click()
+        page.locator('[data-guide-step="context"]').click()
         time.sleep(0.22)
         guide_primary = page.locator('[data-guide-action="primary"]').first
         guide_primary.click()
@@ -641,7 +734,7 @@ with sync_playwright() as p:
 
         page.locator('[data-quick-guide-trigger="true"]').first.click()
         time.sleep(0.28)
-        page.locator('[role="dialog"] button.h-1').nth(2).click()
+        page.locator('[data-guide-step="context"]').click()
         time.sleep(0.22)
         sec_btn = page.locator('[data-guide-action="primary"] + button').first
         p_snav_click = (VW * 0.72, VH * 0.56)
@@ -698,17 +791,22 @@ with sync_playwright() as p:
 `;
 
   const bin = process.platform === "win32" ? "python" : "python3";
+  const phone = await startPhonePreview();
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["-c", pyScript, baseUrl, outDir], {
-      stdio: "inherit",
+    const child = spawn(bin, ["-u", "-", baseUrl, outDir], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, PYTHONUTF8: "1", GUIDE_ORIGIN: phone.origin, GUIDE_LOGIN: phone.key },
+      stdio: ["pipe", "inherit", "inherit"],
       windowsHide: true,
     });
+    child.stdin.on("error", reject);
+    child.stdin.end(pyScript);
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0) resolve();
       else reject(new Error(`Python Playwright demo capture exited with code ${code}`));
     });
-  });
+  }).finally(() => phone.close());
 }
 
 async function purgeTutorialsCdn(files) {
@@ -757,7 +855,7 @@ async function main() {
     const hashes = {};
     let totalBytes = 0;
     const allSlugs = ["zh", "zh-hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
-    for (const step of ["connect", "domain", "context"]) {
+    for (const step of ["connect", "domain", "mobile", "context"]) {
       for (const lang of allSlugs) {
         const fname = `${step}-${lang}.webp`;
         const fp = path.join(tutDir, fname);
@@ -773,7 +871,7 @@ async function main() {
     }
 
     const manifest = {
-      rev: "20261219v1",
+      rev: "20261219v3",
       updatedAt: new Date().toISOString(),
       totalBytes,
       files: hashes,

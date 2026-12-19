@@ -70,7 +70,7 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <td width="33.3%" valign="top">
       <strong>01 · Start & Copy URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp?v=20261219v1" width="100%" alt="01 · Start & Copy URL" /><br>
-      <sub>Click the central ring, then copy the masked <code>/mcp</code> connector URL (or scan QR for mobile).</sub>
+      <sub>Click the center ring. Once connected, click <strong>Copy Connector URL</strong> to get your <code>/mcp</code> URL.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Connect Cloud AI</strong><br><br>
@@ -94,29 +94,49 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 </details>
 
 <details>
-<summary><strong>Good to Know (URL Privacy · Lightweight Tray Mode · Permanent Domain · Preset AGENTS.md & Pinned Skills)</strong></summary>
+<summary><strong>Security, tray and skills</strong></summary>
 <br>
 
 - **Keep your connector URL private**: Any URL containing `secret-key` acts as a key to your authorized folders—paste it only into your own AI client, and click **Random** anytime to revoke old links immediately.
 - **Close window to save memory**: Clicking `×` while connected keeps the tunnel running lightweight in the system tray and frees UI renderer memory.
-- **Pin a permanent URL**: Bind a Cloudflare domain or use the 1-click Agent Prompt under **Settings -> FRP** so your connector URL stays fixed across reboots.
 - **Preset instructions & top skills**: Link your global `AGENTS.md` and pin up to 10 go-to skills so cloud AI applies your preferences automatically on connect.
 
 </details>
 
-<h3 id="lock-fixed-domain">Lock a Permanent Fixed Domain (Recommended for Gemini / ChatGPT)</h3>
+### Connect your phone
 
-<p>Temporary tunnel URLs (<code>*.trycloudflare.com</code>) change every time you restart, so Gemini and ChatGPT force you to delete and recreate the app link. Bind a fixed domain once in 3 clicks and never re-paste again:</p>
+Once connected, open Workbench. Choose Public or LAN on the same network. Scan with your camera for the web, or tap Scan QR to Connect PC in the Android app.
+
+<details>
+<summary><strong>Phone connection and Android installation demo</strong></summary>
+
+**Workbench → Download Android app** · Scan the download code in your phone browser. After installation, choose Back to connection and scan the Workbench code in the app. On iPhone, use the browser.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-en.webp?v=20261219v1" width="720" alt="3-step fixed domain setup demo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/mobile-en.webp?v=20261219v3" width="720" alt="Phone connection and Android installation demo" />
+</p>
+</details>
+
+<h3 id="lock-fixed-domain">Choose a fixed address</h3>
+
+Temporary addresses can change when you reconnect. Before connecting, open **Smart Route** in Connect and choose a fixed tunnel.
+
+- Own a domain → **CF Named Domain** (Cloudflare)
+- No domain → **Tailscale Funnel**
+- Own a server → **Custom FRP**
+
+Or open **Tutorial → Keep the same address → Copy setup for Agent** and paste the instructions into your local agent.
+
+<details>
+<summary><strong>Tunnel setup guide</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-en.webp?v=20261219v3" width="720" alt="Choose a fixed address" />
 </p>
 
-1. Click **Temp URL resets on restart · Bind domain** on the Connect card (or open **Settings → Cloudflare**).
-2. Click **Bind Domain** → pick your domain and click **Authorize** in the browser → type a short prefix like <code>mcp</code>.
-3. Switch the tunnel selector to **CF Tunnel** (alternatively use free **Tailscale Funnel** <code>*.ts.net</code> or your own **Custom FRP** server via Agent prompt).
+[Tunnel setup guide](https://localmcp.net/web/doc/tunnel/#lock-fixed-domain)
 
-> **CLI shortcut**: run <code>npx localmcp-cli --tunnel auto</code> (or <code>--tunnel frp_custom</code>) on headless servers. Full guide: <a href="https://localmcp.net/web/doc/tunnel/#lock-fixed-domain">localmcp.net/web/doc/tunnel</a>
+</details>
 
 <br>
 

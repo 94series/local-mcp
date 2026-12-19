@@ -64,7 +64,7 @@ import {
 } from "/assets/user-message-collapse.js";
 import {
   ANDROID_EDGE_GUARD_PX,
-  ANDROID_PREVIEW_APK_URL,
+  androidDownloadOptions,
   buildOpenInAppDeepLink,
   buildOpenInAppLaunchUrl,
   buildRemoteChatRoutePath,
@@ -8935,6 +8935,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
   if (bootSeq !== cockpitBootSeq || String(state.activeDeviceId || "") !== deviceAtStart) return false;
   desktopBackendBootPending = false;
+  state.serverVersion = String(boot.data?.version || "");
   if (typeof boot.data?.uiVersion === "string" && boot.data.uiVersion) {
     void checkUiVersionUpdate(boot.data.uiVersion);
   }
@@ -23780,6 +23781,8 @@ function renderModalsMarkup() {
   if (state.showAppInstallModal) {
     const wb = wbCopy();
     const inAppBrowser = isAndroidInAppBrowser();
+    const { preview, sources } = androidDownloadOptions(resolveUiLocale(activeLangPref()), state.serverVersion);
+    const sourceLabels = UI_COPY.remoteModal.androidSources;
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card app-install-modal" data-stop-prop="1" role="dialog" aria-modal="true" aria-label="${esc(wb.openInAppInstallTitle || "Install LocalMCP Android")}">
@@ -23796,10 +23799,14 @@ function renderModalsMarkup() {
                 ? `<div class="app-install-inapp-hint">${esc(wb.openInAppWechatGuide || "In-app browser detected — tap the top-right menu to open in system browser")}</div>`
                 : ""
             }
-            <a class="btn btn-gold app-install-download-btn" href="${esc(ANDROID_PREVIEW_APK_URL)}" target="_blank" rel="noopener noreferrer" data-action="download-android-apk">
+            <a class="btn btn-gold app-install-download-btn" href="${esc(sources[0].url)}" target="_blank" rel="noopener noreferrer" data-action="download-android-apk">
               ${ICONS.download}
               <span>${esc(wb.openInAppInstallDownloadBtn || "Download Android App")}</span>
             </a>
+            <div class="app-install-sources">
+              <span>${esc(preview ? wb.appUpdateChannelPreview : wb.appUpdateChannelStable)} · ${esc(sources[0].id === "china" ? sourceLabels.china : sourceLabels.globalSource)}</span>
+              ${sources.slice(1).map(({ id, url }) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-action="download-android-apk">${esc(id === "github" ? "GitHub" : sourceLabels.globalSource)}</a>`).join("")}
+            </div>
             <div class="app-install-secondary-row">
               <button type="button" class="btn" data-action="copy-app-session-url">
                 ${ICONS.copy}

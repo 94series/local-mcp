@@ -70,7 +70,7 @@ Leia https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
     <td width="33.3%" valign="top">
       <strong>01 · Iniciar e Copiar URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-pt.webp?v=20261219v1" width="100%" alt="01 · Iniciar e Copiar URL" /><br>
-      <sub>Clique no anel central e copie a URL <code>/mcp</code> mascarada (ou escaneie o QR no celular).</sub>
+      <sub>Clique no círculo central. Após conectar, clique em <strong>Copiar URL</strong> para obter a URL <code>/mcp</code>.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Conectar IA na Nuvem</strong><br><br>
@@ -94,29 +94,49 @@ Leia https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 </details>
 
 <details>
-<summary><strong>Bom Saber (Privacidade da URL · Modo Bandeja Leve · Domínio Fixo · AGENTS.md e Skills Fixadas)</strong></summary>
+<summary><strong>Segurança, bandeja e habilidades</strong></summary>
 <br>
 
 - **Mantenha sua URL privada**: Qualquer URL com `secret-key` funciona como chave das pastas autorizadas — cole apenas em seus próprios clientes e clique em **Aleatório** para revogar links antigos na hora.
 - **Feche a janela para economizar memória**: Clicar em `×` mantém o túnel ativo de forma leve na bandeja do sistema e libera a memória da interface.
-- **URL permanente**: Vincule um domínio Cloudflare ou configure FRP em **Configurações** para manter a mesma URL após reiniciar.
 - **Regras globais e skills favoritas**: Vincule seu `AGENTS.md` global e fixe até 10 skills frequentes para aplicação imediata ao conectar.
 
 </details>
 
-<h3 id="lock-fixed-domain">Fixar um domínio permanente (recomendado para Gemini / ChatGPT)</h3>
+### Conectar o celular
 
-<p>URLs temporárias (<code>*.trycloudflare.com</code>) mudam a cada reinício e obrigam a recriar o vínculo no Gemini / ChatGPT. Fixe um domínio em 3 cliques:</p>
+Após a conexão, abra o Painel. Escolha Público ou LAN na mesma rede. Escaneie com a câmera para abrir a web ou com o app Android para conectar ao PC.
+
+<details>
+<summary><strong>Conexão do celular e instalação no Android</strong></summary>
+
+**Painel → Baixar app Android** · Escaneie o código de download no navegador. Após instalar o app, volte à conexão e escaneie o código do painel pelo app. No iPhone, use o navegador.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-pt.webp?v=20261219v1" width="720" alt="Demo de configuração de domínio fixo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/mobile-pt.webp?v=20261219v3" width="720" alt="Conexão do celular e instalação no Android" />
+</p>
+</details>
+
+<h3 id="lock-fixed-domain">Escolher um endereço fixo</h3>
+
+O endereço temporário pode mudar ao reconectar. Antes de conectar, abra **Rota Smart** em Conectar e escolha um túnel fixo.
+
+- Com domínio → **Domínio CF** (Cloudflare)
+- Sem domínio → **Tailscale Funnel**
+- Servidor próprio → **FRP próprio**
+
+Ou abra **Guia → Manter o mesmo endereço → Copiar para o agente** e cole as instruções no agente local.
+
+<details>
+<summary><strong>Guia de túneis</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-pt.webp?v=20261219v3" width="720" alt="Escolher um endereço fixo" />
 </p>
 
-1. Clique em **URL temporária muda ao reiniciar · Fixar domínio** (ou **Configurações → Cloudflare**).
-2. Clique **Vincular** → escolha seu domínio e **Authorize** no navegador → defina um prefixo como <code>mcp</code>.
-3. Troque o seletor para **túnel CF** (também suporta **Tailscale Funnel** <code>*.ts.net</code> gratuito ou **FRP próprio**).
+[Guia de túneis](https://localmcp.net/web/doc/tunnel/#lock-fixed-domain)
 
-> **Atalho CLI**: <code>npx localmcp-cli --tunnel auto</code> (ou <code>--tunnel frp_custom</code>). Guia completo: <a href="https://localmcp.net/pt/web/doc/tunnel/#lock-fixed-domain">localmcp.net/pt/web/doc/tunnel</a>
+</details>
 
 <br>
 

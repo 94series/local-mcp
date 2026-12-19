@@ -4808,6 +4808,21 @@ async function doOpenDir(){
           clipboard.writeText(full);
           return { ok: true };
         }
+        case "probeAndroidMirror": {
+          // Only probe our fixed public APK paths. Never accept a renderer-supplied URL.
+          const { androidApkSources } = await import("../src/ui/public/mobile-nav-helpers.js");
+          const sources = androidApkSources("zh", payload.preview === true);
+          const source = sources.find(({ id }) => id === payload.id && id !== "github");
+          if (!source) return { ok: false };
+          try {
+            const res = await net.fetch(source.url, {
+              method: "HEAD", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(3000),
+            });
+            return { ok: res.status === 200 && !res.headers.get("content-type")?.includes("text/html") };
+          } catch {
+            return { ok: false };
+          }
+        }
         case "copyText": {
           const text = String(payload?.text ?? "");
           const activeSecret = String(this.runtime.sessionSecret || "");

@@ -70,7 +70,7 @@ Lis https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md
     <td width="33.3%" valign="top">
       <strong>01 · Démarrer & Copier l'URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-fr.webp?v=20261219v1" width="100%" alt="01 · Démarrer & Copier l'URL" /><br>
-      <sub>Cliquez sur l'anneau central puis copiez l'URL <code>/mcp</code> masquée (ou scannez le QR sur mobile).</sub>
+      <sub>Cliquez sur le cercle central. Une fois connecté, cliquez sur <strong>Copier l'URL</strong> pour obtenir l’URL <code>/mcp</code>.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Connecter l'IA Cloud</strong><br><br>
@@ -94,29 +94,49 @@ Lis https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md
 </details>
 
 <details>
-<summary><strong>Bon à Savoir (Confidentialité de l'URL · Mode Icône Léger · Domaine Fixe · AGENTS.md & Skills Épinglées)</strong></summary>
+<summary><strong>Sécurité, zone de notification et compétences</strong></summary>
 <br>
 
 - **Gardez votre URL privée** : Toute URL contenant `secret-key` donne accès à vos dossiers autorisés — utilisez-la uniquement dans vos propres clients et cliquez sur **Aléatoire** pour révoquer immédiatement un ancien lien.
 - **Fermez la fenêtre pour économiser la RAM** : Cliquer sur `×` garde le tunnel actif dans la barre système tout en libérant la mémoire de l'interface.
-- **Fixez une URL permanente** : Associez un domaine Cloudflare ou configurez FRP dans **Paramètres** pour conserver la même URL après redémarrage.
 - **Instructions et skills favorites** : Liez votre `AGENTS.md` global et épinglez jusqu'à 10 skills fréquentes pour les partager automatiquement dès la connexion.
 
 </details>
 
-<h3 id="lock-fixed-domain">Fixer un domaine permanent (recommandé pour Gemini / ChatGPT)</h3>
+### Connecter le téléphone
 
-<p>Les URL temporaires (<code>*.trycloudflare.com</code>) changent à chaque redémarrage et obligent à recréer le lien dans Gemini / ChatGPT. Liez un domaine fixe en 3 clics :</p>
+Une fois connecté, ouvrez Console. Choisissez Public ou LAN sur le même réseau. Scannez avec l’appareil photo pour le web ou avec l’appli Android pour relier le PC.
+
+<details>
+<summary><strong>Connexion mobile et installation sur Android</strong></summary>
+
+**Console → Télécharger l’appli Android** · Scannez le code de téléchargement dans le navigateur. Après installation, revenez à la connexion et scannez le code de la console avec l’appli. Sur iPhone, utilisez le navigateur.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-fr.webp?v=20261219v1" width="720" alt="Démo configuration domaine fixe" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/mobile-fr.webp?v=20261219v3" width="720" alt="Connexion mobile et installation sur Android" />
+</p>
+</details>
+
+<h3 id="lock-fixed-domain">Choisir une adresse fixe</h3>
+
+L’adresse temporaire peut changer à la reconnexion. Avant de vous connecter, ouvrez **Route Smart** dans Connexion et choisissez un tunnel fixe.
+
+- Avec domaine → **Domaine CF** (Cloudflare)
+- Sans domaine → **Tailscale Funnel**
+- Serveur privé → **FRP perso**
+
+Vous pouvez aussi ouvrir **Guide → Garder la même adresse → Copier pour l’agent** et coller les instructions dans votre agent local.
+
+<details>
+<summary><strong>Guide des tunnels</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-fr.webp?v=20261219v3" width="720" alt="Choisir une adresse fixe" />
 </p>
 
-1. Cliquez sur **URL temporaire perdue au redémarrage · Fixer domaine** (ou **Réglages → Cloudflare**).
-2. Cliquez **Lier** → choisissez le domaine et **Authorize** dans le navigateur → saisissez un préfixe comme <code>mcp</code>.
-3. Passez sur **tunnel CF** (**Tailscale Funnel** <code>*.ts.net</code> ou **FRP personnalisé** également disponibles).
+[Guide des tunnels](https://localmcp.net/web/doc/tunnel/#lock-fixed-domain)
 
-> **Raccourci CLI** : <code>npx localmcp-cli --tunnel auto</code> (ou <code>--tunnel frp_custom</code>). Guide complet : <a href="https://localmcp.net/fr/web/doc/tunnel/#lock-fixed-domain">localmcp.net/fr/web/doc/tunnel</a>
+</details>
 
 <br>
 

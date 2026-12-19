@@ -70,7 +70,7 @@
     <td width="33.3%" valign="top">
       <strong>01 · 啟動並複製位址</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh-hant.webp?v=20261219v1" width="100%" alt="01 · 啟動並複製位址" /><br>
-      <sub>點擊中央圓環建立加密通道，一鍵複製預設遮罩保護的 <code>/mcp</code> 連線位址（手機端可掃碼直連）。</sub>
+      <sub>點中央圓環。連線後點「複製連線網址」，複製 <code>/mcp</code> 網址。</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · 接入雲端 AI</strong><br><br>
@@ -94,29 +94,49 @@
 </details>
 
 <details>
-<summary><strong>實用須知（連線金鑰安全 · 關窗省記憶體 · 固定專屬網址 · 預設指令與置頂技能）</strong></summary>
+<summary><strong>安全、系統匣與常用技能</strong></summary>
 <br>
 
 - **連線位址只給自己用**：含 `secret-key` 的位址等同授權目錄鑰匙，請勿貼至公開群組；點擊「隨機」換新金鑰即可讓舊連結立即作廢。
 - **關視窗不斷線、更省記憶體**：連上後點擊右上角 `×` 僅收進系統匣輕量常駐，自動釋放前端介面記憶體。
-- **綁定固定網址免重填**：於設定中綁定 Cloudflare 網域或使用自訂 FRP Agent 提示詞，重開機網址亦維持不變。
 - **預設全域規則與常用技能**：關聯全域 `AGENTS.md` 並置頂最多 10 個常用技能，雲端 AI 每次連線自動優先套用。
 
 </details>
 
-<h3 id="lock-fixed-domain">把隨機網址變成永久固定網域（推薦關聯 Gemini / ChatGPT）</h3>
+### 用手機連接電腦
 
-<p>預設臨時隨機網址（<code>*.trycloudflare.com</code>）每次重啟都會變，Gemini / ChatGPT 網頁版只能刪掉應用關聯後重建。點 3 下滑鼠綁一次固定網域，以後永久不用重填：</p>
+電腦連線後開啟「工作台」，選公網或同網路的區域網路。用相機掃碼開啟網頁版，或在 Android 用戶端點「掃碼連線電腦」。
+
+<details>
+<summary><strong>手機連線與 Android 安裝示範</strong></summary>
+
+**工作台 → 下載 Android 用戶端** · 用手機瀏覽器掃下載碼安裝 App，再點「返回連線」，用 App 掃工作台的連線碼。iPhone 可直接用瀏覽器。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-zh-hant.webp?v=20261219v1" width="720" alt="3 步綁定固定網域示範動圖" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/mobile-zh-hant.webp?v=20261219v3" width="720" alt="手機連線與 Android 安裝示範" />
+</p>
+</details>
+
+<h3 id="lock-fixed-domain">如何選擇固定網址</h3>
+
+臨時網址重新連線後可能改變。連線前在「連線」點「智慧路由」，從固定網域中選一項。
+
+- 已有網域 → **CF 帳號授權** (Cloudflare)
+- 沒有網域 → **Tailscale Funnel**
+- 自有伺服器 → **自訂 FRP**
+
+也可以點「教學」→「讓網址保持不變」→「複製設定給 Agent」，貼給本機 Agent。
+
+<details>
+<summary><strong>查看通道設定</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-zh-hant.webp?v=20261219v3" width="720" alt="如何選擇固定網址" />
 </p>
 
-1. 在桌面端連線頁點 **「臨時網址重啟會變 · 綁固定網域」**（或進 **設定 → Cloudflare 固定網域**）。
-2. 點 **「授權繫結網域」** → 瀏覽器選你的網域點 **Authorize** → 回軟體填個短前綴（如 <code>mcp</code>）。
-3. 連線頁通道切到 **CF 固定通道** 即可（無自有網域也可用免費 **Tailscale Funnel** <code>*.ts.net</code>，或把提示詞交給 Agent 一鍵設 **自訂 FRP**）。
+[查看通道設定](https://localmcp.net/web/doc/tunnel/#lock-fixed-domain)
 
-> **命令列快捷入口**：無頭伺服器直接執行 <code>npx localmcp-cli --tunnel auto</code>（或 <code>--tunnel frp_custom</code>）。完整圖文文件：<a href="https://localmcp.net/zh-hant/web/doc/tunnel/#lock-fixed-domain">localmcp.net/zh-hant/web/doc/tunnel</a>
+</details>
 
 <br>
 
