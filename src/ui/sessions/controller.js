@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { normalizeRunningSendMode } from "../../core/config.js";
 import { formatShortAgentId } from "../../agents/hub.js";
-import { resolveAcpAgentDefinition } from "../../agents/acp-registry.js";
+import { detectAcpAgent, resolveAcpAgentDefinition } from "../../agents/acp-registry.js";
 import {
   detectAntigravityStorageFromPath,
   findAntigravityTranscriptLocation,
@@ -809,6 +809,7 @@ export function createSessionController({
     discoveredCollabHints,
     snapshotStore,
     scheduleTaskInspectReconcile,
+    events,
   });
 
   const turnIndexer = createTurnIndexer({
@@ -1314,6 +1315,7 @@ export function createSessionController({
     model = "",
     effort = "",
     mode = "",
+    profile = "",
   }) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
@@ -1325,12 +1327,49 @@ export function createSessionController({
       cleanProj || shouldCreateProject
         ? undefined
         : await config.resolveAllowedPath(cwd || config.state.allowedRoots[0] || ".", { mustExist: true });
-    const cleanEngine = String(engine || "auto").trim();
+    const rawEngine = String(engine || "auto").trim();
+    const rawEngineLower = rawEngine.toLowerCase();
+    const cleanProfile = String(profile || "").trim().toLowerCase();
+    const isDoubaoEngine =
+      rawEngineLower === "doubao" ||
+      rawEngineLower === "doubao-cli" ||
+      rawEngineLower === "doubao_cli" ||
+      rawEngineLower === "doubao-acp";
+    const explicitCliProfile = cleanProfile === "cli" || cleanProfile === "doubao_cli";
+    const doubaoProvider = isDoubaoEngine ? agentHub.providers?.get?.("doubao") : null;
+    let shouldDefaultDoubaoAcp = false;
+    if (isDoubaoEngine && !explicitCliProfile && !doubaoProvider?.usesCustomSpawnCli) {
+      if (cleanProfile === "acp" || rawEngineLower === "doubao-acp") {
+        shouldDefaultDoubaoAcp = true;
+      } else {
+        const probeList = typeof agentHub.probeEngines === "function" ? agentHub.probeEngines() : [];
+        const doubaoProbe =
+          probeList.find((p) => String(p?.engine || "").toLowerCase() === "doubao") ||
+          doubaoProvider?.probe?.() ||
+          null;
+        const acpDetected = detectAcpAgent("doubao", { home: homeDir, env });
+        shouldDefaultDoubaoAcp = Boolean(
+          doubaoProbe?.acpSupported ||
+            agentHub.acpManager?.hasCustomClientFactory ||
+            acpDetected?.acpSupported ||
+            (!doubaoProbe && !doubaoProvider)
+        );
+      }
+    }
+    const cleanEngine = shouldDefaultDoubaoAcp ? "acp:doubao" : rawEngine;
+    const effectiveProfile = shouldDefaultDoubaoAcp
+      ? "acp"
+      : cleanProfile && !explicitCliProfile
+        ? cleanProfile
+        : "";
     const cleanModel = String(model || "").trim();
     const cleanEffort = normalizeEffortToken(effort);
-    const cleanMode = String(mode || "").trim() || (enginePermissionModes.get(cleanEngine) || "");
+    const permEngineKey = isDoubaoEngine || rawEngineLower === "acp:doubao" ? "doubao" : rawEngine;
+    const cleanMode =
+      String(mode || "").trim() || (enginePermissionModes.get(permEngineKey) || enginePermissionModes.get(rawEngine) || "");
     const res = await agentHub.dispatchTask({
       engine: cleanEngine,
+      ...(effectiveProfile ? { profile: effectiveProfile } : {}),
       prompt: cleanPrompt,
       ...(cleanProj ? { project: cleanProj } : {}),
       ...(resolvedCwd ? { cwd: resolvedCwd } : cwd ? { cwd } : {}),
