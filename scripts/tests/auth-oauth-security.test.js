@@ -38,6 +38,69 @@ test("public links reject forged forwarded hosts and preserve actual direct loca
   assert.equal(extractRequestOrigin({ headers: { host: "evil.example", "x-forwarded-proto": "https" }, socket }, 8787), "http://127.0.0.1:8787");
 });
 
+test("OAuth registration is bounded and never evicts existing registered clients at capacity", async (t) => {
+  const dir = await temporary(t);
+  const config = createRuntimeConfig({ cwd: dir, env: { SECRET_KEY: randomUUID() } });
+  let time = 1000;
+  const auth = createAuthService({ config, now: () => time });
+  const response = () => ({ writeHead(status, headers = {}) { Object.assign(this, { status, headers }); return this; }, end(body) { this.body = body; } });
+  const request = (n) => Object.assign(Readable.from([Buffer.from(JSON.stringify({ client_name: `Client ${n}`, redirect_uris: ["http://localhost/callback"] }))]), {
+    method: "POST", headers: { host: "localhost", "x-forwarded-for": `203.0.113.${n % 250}` },
+  });
+  let firstId = "";
+  for (let n = 0; n < 128; n += 1) {
+    if (n && n % 20 === 0) time += 60000;
+    const res = response();
+    await auth.handleRegister(request(n), res);
+    assert.equal(res.status, 201);
+    if (!firstId) {
+      firstId = JSON.parse(res.body).client_id;
+      const fields = new URLSearchParams({ client_id: firstId, redirect_uri: "http://localhost/callback", code_challenge: createHash("sha256").update("registered-client").digest("base64url"), approve: "1", pin: config.state.secretKey });
+      const approved = response();
+      await auth.handleAuthorize(Object.assign(Readable.from([Buffer.from(fields.toString())]), { method: "POST", headers: {} }), approved, new URL("http://localhost/oauth/authorize"));
+      assert.equal(approved.status, 302);
+    }
+  }
+  const full = response();
+  await auth.handleRegister(request(128), full);
+  assert.equal(full.status, 503);
+  const authorize = response();
+  const challenge = createHash("sha256").update("registered-client").digest("base64url");
+  const url = new URL(`http://localhost/oauth/authorize?${new URLSearchParams({ client_id: firstId, redirect_uri: "http://localhost/callback", code_challenge: challenge })}`);
+  await auth.handleAuthorize(Object.assign(Readable.from([]), { method: "GET", headers: {} }), authorize, url);
+  assert.equal(authorize.status, 200);
+  const afterRestart = response();
+  await createAuthService({ config, now: () => time }).handleAuthorize(
+    Object.assign(Readable.from([]), { method: "GET", headers: {} }), afterRestart, url
+  );
+  assert.equal(afterRestart.status, 200);
+  time += 31 * 60000;
+  const spaceRecovered = response();
+  await auth.handleRegister(request(129), spaceRecovered);
+  assert.equal(spaceRecovered.status, 201);
+  const approvedStillValid = response();
+  await createAuthService({ config, now: () => time }).handleAuthorize(
+    Object.assign(Readable.from([]), { method: "GET", headers: {} }), approvedStillValid, url
+  );
+  assert.equal(approvedStillValid.status, 200);
+
+  time += 60000;
+  const limiter = createAuthService({ config: createRuntimeConfig({ cwd: await temporary(t), env: { SECRET_KEY: randomUUID() } }), now: () => time });
+  for (let n = 0; n < 20; n += 1) {
+    const res = response();
+    await limiter.handleRegister(request(n), res);
+    assert.equal(res.status, 201);
+  }
+  const limited = response();
+  await limiter.handleRegister(request(21), limited);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers["Retry-After"], "60");
+  time += 60000;
+  const recovered = response();
+  await limiter.handleRegister(request(22), recovered);
+  assert.equal(recovered.status, 201);
+});
+
 test("OAuth requires local approval and exchanges a bound S256 code once", async t => {
   const config = createRuntimeConfig({ cwd: await temporary(t), env: { SECRET_KEY: randomUUID() } });
   const auth = createAuthService({ config });
