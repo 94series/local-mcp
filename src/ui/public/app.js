@@ -49,6 +49,7 @@ import {
 import {
   parseMobileConnectInput,
   probeBestMobileOrigin,
+  probeMatchingMobileOrigin,
 } from "/assets/mobile-connect-helpers.js";
 import {
   createMobileNotificationGate,
@@ -25894,11 +25895,12 @@ document.addEventListener("click", async (e) => {
       const saved = isEmbeddedAndroidShell() ? listSavedMobileDevices().find((d) => d.deviceId === id) : null;
       let data;
       if (saved) {
-        const origin = await probeBestMobileOrigin(saved.lanCandidates || [], saved.origin || saved.publicUrl || "");
+        const origin = await probeMatchingMobileOrigin([...(saved.lanCandidates || []), saved.publicUrl], saved.origin, saved.deviceId);
         if (!origin || !saved.token) throw new Error("unavailable");
         const response = await fetch(`${origin}/api/ui/connection-info`, {
           credentials: "omit",
           cache: "no-store",
+          redirect: "error",
           headers: { Authorization: `Bearer ${saved.token}`, "X-LocalMCP-Client": "mobile-app" },
         });
         if (response.status === 404) throw new Error("upgrade");
@@ -25917,10 +25919,11 @@ document.addEventListener("click", async (e) => {
       if (!value || !(await copyPlainText(value))) throw new Error("unavailable");
       pushToast(copy.connectCopied || "Copied");
     } catch (error) {
-      const message = error?.message === "upgrade" ? copy.connectInfoUpgrade || "Update the target device to use this feature"
-        : error?.message === "not-confirmed" ? copy.connectInfoNotConfirmed || "Confirm your device on the target first"
-        : copy.connectInfoUnavailable || "Device connection information is unavailable";
-      pushToast(message, true);
+      const key = error?.message === "upgrade" ? "connectInfoUpgrade"
+        : error?.message === "not-confirmed" ? "connectInfoNotConfirmed" : "connectInfoUnavailable";
+      const localized = typeof copy[key] === "string" ? copy[key].trim() : "";
+      if (localized) pushToast(localized, true, { localized: true });
+      else pushToast("Failed", true);
     }
     return;
   }

@@ -388,6 +388,11 @@ async function startNodeInstance(t, { name, deviceId, secret, sessionId, initial
   let legacyConnectionInfo = false;
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (url.pathname === "/health") {
+      res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" });
+      res.end(JSON.stringify({ ok: true, deviceId: config.state.deviceId }));
+      return;
+    }
     if (url.pathname === "/test/legacy-on" || url.pathname === "/test/legacy-off") {
       legacyConnectionInfo = url.pathname.endsWith("legacy-on");
       res.writeHead(204).end();
@@ -807,6 +812,20 @@ test("Android embedded shell Playwright E2E: single-hub login discovers remote p
   const { token: hubToken } = await loginRes.json();
   assert.ok(hubToken);
 
+  const untrustedRequests = [];
+  async function startWrongHealth(body) {
+    const server = http.createServer((req, res) => {
+      untrustedRequests.push({ path: req.url, authorization: String(req.headers.authorization || "") });
+      res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" });
+      res.end(JSON.stringify(body));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }));
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+  const mismatchOrigin = await startWrongHealth({ ok: true, deviceId: "different-device" });
+  const missingOrigin = await startWrongHealth({ ok: true });
+
   const pyScript = `
 import json
 import os
@@ -821,6 +840,9 @@ remote_id = sys.argv[5]
 remote_sid = sys.argv[6]
 remote_secret = sys.argv[7]
 remote_origin = sys.argv[8]
+mismatch_origin = sys.argv[9]
+missing_origin = sys.argv[10]
+hub_secret = sys.argv[11]
 
 MIME_MAP = {
     ".html": "text/html; charset=utf-8",
@@ -854,9 +876,6 @@ with sync_playwright() as p:
     owner_page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
     owner_page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]', timeout=10000)
     owner_page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]')
-    owner_page.click(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"]')
-    owner_page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"][data-enabled="1"]', timeout=10000)
-    owner_ctx.close()
 
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     try:
@@ -875,8 +894,12 @@ with sync_playwright() as p:
     }
     ctx.add_init_script(f"""
         (() => {{
-            localStorage.setItem('lmcp_ui_lang', 'zh');
+            localStorage.setItem('lmcp_ui_lang', 'en');
             const hubRec = {json.dumps(hub_record)};
+            const wrongRecords = [
+                {{ deviceId: 'dev_mismatch', alias: 'Wrong Device', origin: {json.dumps(mismatch_origin)}, lanCandidates: [{json.dumps(mismatch_origin)}], token: 'sensitive-mismatch-token' }},
+                {{ deviceId: 'dev_missing', alias: 'Missing Device ID', origin: {json.dumps(missing_origin)}, lanCandidates: [{json.dumps(missing_origin)}], token: 'sensitive-missing-token' }},
+            ];
             window.__bridgeEvents = {{ connectCalls: [], authExpiredCalls: [], selectCalls: [], copied: [] }};
             window.mcpMobile = {{
                 getPlatform: () => 'android',
@@ -884,7 +907,7 @@ with sync_playwright() as p:
                 getAppVersionCode: () => 210,
                 getApiBaseUrl: () => hubRec.origin,
                 getAuthToken: () => hubRec.token,
-                listDevicesJson: () => JSON.stringify([hubRec]),
+                listDevicesJson: () => JSON.stringify([hubRec, ...wrongRecords]),
                 getActiveDeviceJson: () => JSON.stringify(hubRec),
                 selectDevice: (id, orig) => {{ window.__bridgeEvents.selectCalls.push([id, orig]); return false; }},
                 openConnectScreen: (reason) => {{ window.__bridgeEvents.connectCalls.push(String(reason || '')); }},
@@ -918,12 +941,16 @@ with sync_playwright() as p:
 
     page = ctx.new_page()
     errors = []
+    console_errors = []
+    expected_responses = []
     req_diag = []
     page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
-    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("console", lambda m: console_errors.append({"text": m.text, "url": m.location.get("url", "")}) if m.type == "error" else None)
     page.on("request", lambda r: req_diag.append(f"REQ {r.method} {r.url}") if "/api/" in r.url or "assets" in r.url else None)
     page.on("requestfailed", lambda r: req_diag.append(f"FAIL {r.url}: {r.failure}"))
     page.on("response", lambda r: req_diag.append(f"RESP {r.status} {r.url}") if r.status >= 400 or "/api/" in r.url else None)
+    info_url = f"{hub_origin}/api/peers/{remote_id}/ui/connection-info"
+    page.on("response", lambda r: expected_responses.append(r.status) if r.url == info_url and r.status in (403, 404) else None)
 
     page.goto("https://appassets.androidplatform.net/remote/chat", wait_until="domcontentloaded")
     try:
@@ -936,6 +963,23 @@ with sync_playwright() as p:
     switcher_text = page.inner_text("#device-switcher-trigger")
     assert "Desktop-Hub-A" in switcher_text, f"Expected Hub A in switcher: {switcher_text}"
 
+    # An unconfirmed peer shows the specific English explanation before its owner grants access.
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    for wrong_id, wrong_origin in (('dev_mismatch', mismatch_origin), ('dev_missing', missing_origin)):
+        page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{wrong_id}"]')
+        with page.expect_response(lambda response: response.url == wrong_origin + '/health', timeout=5000):
+            page.click(f'[data-action="connect-copy-device-key"][data-device-id="{wrong_id}"]')
+        page.wait_for_function("() => document.body.textContent.includes('Device connection information is unavailable')")
+        assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'mismatched endpoint copied a key'
+    page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]', timeout=5000)
+    page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
+    page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
+    page.wait_for_function("() => document.body.textContent.includes('Confirm your device on the target first')")
+    assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'unconfirmed target copied a key'
+    owner_page.click(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"]')
+    owner_page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"][data-enabled="1"]', timeout=10000)
+    owner_ctx.close()
+
     # 2. Open Contacts tab, see Remote B without secondary pairing, click Remote B
     page.click('#mobile-bottom-nav [data-mobile-tab="contacts"]')
     remote_btn_sel = f'[data-action="select-peer-device"][data-device-id="{remote_id}"]'
@@ -946,10 +990,11 @@ with sync_playwright() as p:
     page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
     page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]', timeout=5000)
-    page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
+    if page.locator(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]').count() == 0:
+        page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
     page.request.post(remote_origin + '/test/legacy-on')
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
-    page.wait_for_function("() => document.body.textContent.includes('请先更新目标设备')")
+    page.wait_for_function("() => document.body.textContent.includes('Update the target device first')")
     assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'legacy target copied incorrect information'
     page.request.post(remote_origin + '/test/legacy-off')
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
@@ -964,6 +1009,11 @@ with sync_playwright() as p:
     page.click(f'[data-tab-panel="connect"] .tg-settings-list [data-action="connect-switch-saved-device"][data-device-id="{hub_id}"]')
     page.wait_for_function("() => document.querySelector('#device-switcher-trigger')?.textContent.includes('Desktop-Hub-A')", timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    if page.locator(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]').count() == 0:
+        page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]')
+    page.click(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]')
+    page.wait_for_function("() => window.__bridgeEvents.copied.length === 3")
+    assert page.evaluate("window.__bridgeEvents.copied[2]") == hub_secret, 'matching saved device did not copy its own key'
     page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
     page.click(f'[data-tab-panel="connect"] .tg-settings-list [data-action="select-peer-device"][data-device-id="{remote_id}"]')
     page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
@@ -982,7 +1032,15 @@ with sync_playwright() as p:
     bridge_events = page.evaluate("() => window.__bridgeEvents")
     assert len(bridge_events["connectCalls"]) == 0, f"Unexpected openConnectScreen calls: {bridge_events}"
     assert len(bridge_events["authExpiredCalls"]) == 0, f"Unexpected onAuthExpired calls: {bridge_events}"
-    unexpected = [e for e in errors if not ('404' in e and 'Failed to load resource' in e)]
+    assert expected_responses == [403, 404], f"Unexpected connection-info failures: {expected_responses}"
+    allowed_console = {403: 1, 404: 1}
+    unexpected = list(errors)
+    for event in console_errors:
+        code = next((value for value in (403, 404) if f'status of {value}' in event['text']), None)
+        if event['url'] == info_url and code and allowed_console[code] > 0:
+            allowed_console[code] -= 1
+        else:
+            unexpected.append(f"console: {event}")
     assert not unexpected, f"Console/page errors during active forwarding: {unexpected}"
     print("ANDROID_HUB_FORWARDING_STAGE1_OK")
     browser.close()
@@ -999,6 +1057,9 @@ with sync_playwright() as p:
     `codex:${sidB}`,
     nodeB.secret,
     nodeB.origin,
+    mismatchOrigin,
+    missingOrigin,
+    nodeA.secret,
   ]);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
     t.skip("No Chromium/Edge/Chrome browser binary available for Playwright");
@@ -1006,6 +1067,9 @@ with sync_playwright() as p:
   }
   assert.equal(pyRes.status, 0, `Android Hub forwarding Playwright E2E failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   assert.match(pyRes.stdout, /ANDROID_HUB_FORWARDING_STAGE1_OK/);
+  assert.ok(untrustedRequests.filter((entry) => entry.path === "/health").length >= 2);
+  assert.ok(untrustedRequests.every((entry) => !entry.authorization), "Bearer token was sent to a mismatched or unidentified device");
+  assert.ok(untrustedRequests.every((entry) => entry.path === "/health"), "Mismatched or unidentified device received a connection-info request");
   assert.equal(nodeB.pushedMessages.some((m) => m.message.includes("Hello Mac-Worker-B from Android Hub!")), true);
 
   // Stage 2: Stop Node B and verify switching to offline Node B shows offline banner cleanly without kicking mobile login
