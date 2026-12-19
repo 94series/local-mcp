@@ -660,7 +660,12 @@ function collectLocalMcpCandidates() {
     );
   } else {
     const linuxDir = path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "local-mcp");
+    const portableDir = path.join(home, ".local", "opt", "LocalMCP", "data");
+    if (process.env.LOCAL_MCP_DATA_DIR) {
+      envFiles.push(path.join(process.env.LOCAL_MCP_DATA_DIR, ".mcp-artifacts", "quick-session.env"));
+    }
     envFiles.push(
+      path.join(portableDir, ".mcp-artifacts", "quick-session.env"),
       path.join(linuxDir, ".mcp-artifacts", "quick-session.env"),
       path.join(linuxDir, "session.env")
     );

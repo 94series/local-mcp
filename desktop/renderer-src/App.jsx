@@ -4535,6 +4535,8 @@ export default function App() {
     const fallbackDir =
       state?.platform === "darwin"
         ? "~/Library/Application Support/local-mcp"
+        : state?.platform === "linux"
+        ? "~/.config/local-mcp"
         : "%APPDATA%\\local-mcp";
     const dataDir = state?.dataDir || fallbackDir;
     const rawTpl =
