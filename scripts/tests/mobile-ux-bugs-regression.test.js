@@ -32,11 +32,32 @@ import {
 
 const {
   rankLocalSkills,
+  renderRoomComposerChipsMarkup,
+  renderVideoAttachmentChip,
   renderRoomComposerMarkup,
   renderRoomHeaderMarkup,
   renderRoomPopoverMarkup,
   renderRoomTimelineMarkup,
 } = await import("../../src/ui/public/room-timeline-module.js");
+
+test("Video cards show processing, transfer progress and confirmed completion in both composers", () => {
+  const wbCopy = UI_LOCALES.zh.workbench;
+  const icons = { loader: "spinner", check: "check", fileVideo: "film", close: "close" };
+  const att = { isVideo: true, localId: "loc_1", name: "<clip>.mp4", size: 5000000, uploading: true };
+  for (const [phase, percent, label] of [["prepare", null, wbCopy.filePreparing], ["compress", 24, wbCopy.videoCompressing], ["upload", 63, wbCopy.fileUploading], ["done", null, wbCopy.fileUploaded]]) {
+    Object.assign(att, { phase, uploadProgress: percent, uploading: phase !== "done" });
+    for (const html of [
+      renderVideoAttachmentChip(att, wbCopy, icons, "remove-attachment"),
+      renderRoomComposerChipsMarkup({ attachments: [att], wbCopy, icons }),
+    ]) {
+      assert.ok(html.includes(label));
+      assert.ok(html.includes("&lt;clip&gt;.mp4"));
+      assert.equal(html.includes("spinner"), att.uploading);
+      assert.equal(html.includes("<progress"), att.uploading);
+      if (percent !== null) assert.ok(html.includes(`${percent}%`));
+    }
+  }
+});
 const { renderRoomItemMarkup } = await import("../../src/ui/public/room-list-module.js");
 const { renderMobileMeTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
 const { renderCollabNodeMarkup } = await import("../../src/ui/public/turn-timeline.js");

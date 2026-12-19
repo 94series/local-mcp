@@ -11,6 +11,7 @@ import {
   shouldConfirmLargeUpload,
   UPLOAD_CONCURRENCY,
   uploadFileWithChunks,
+  videoPoster,
 } from "/assets/composer-attachments.js";
 import {
   clearBootSnapshot,
@@ -149,6 +150,7 @@ import {
   buildRoomMentionOptions,
   rankLocalSkills,
   renderRoomComposerChipsMarkup,
+  renderVideoAttachmentChip,
   renderRoomComposerMarkup,
   renderRoomHeaderMarkup,
   renderRoomPopoverMarkup,
@@ -4882,7 +4884,7 @@ function resolveRequestTimeoutMs(pathOrUrl, options = {}) {
     return HTTP_PING_TIMEOUT_MS;
   }
   if (
-    /^\/api\/(?:peers\/[^/]+\/)?ui\/attachments\/upload$/i.test(pathname) ||
+    /^\/api\/(?:peers\/[^/]+\/)?ui\/attachments\/upload(?:\/(?:init|chunk|complete))?$/i.test(pathname) ||
     /^\/api\/(?:peers\/[^/]+\/)?ui\/workspace\/file-raw$/i.test(pathname) ||
     /^\/api\/(?:peers\/[^/]+\/)?ui\/media\//i.test(pathname) ||
     pathname === "/api/mobile/update-apk"
@@ -4900,8 +4902,33 @@ function isTransientNetworkError(err) {
   return msg.includes("network") || msg.includes("failed to fetch") || msg.includes("timeout");
 }
 
+// Fetch has no request-body progress events. Keep auth, routing and timeouts in unifiedFetch.
+function sendUploadWithProgress(url, options, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    xhr.open("POST", url);
+    xhr.withCredentials = options.credentials === "include";
+    for (const [key, value] of Object.entries(options.headers)) xhr.setRequestHeader(key, value);
+    xhr.upload.onprogress = (event) => onProgress(event.loaded);
+    xhr.onerror = () => reject(new TypeError("Failed to fetch"));
+    xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+    xhr.onload = () => {
+      const headers = new Headers();
+      for (const line of xhr.getAllResponseHeaders().split(/\r?\n/)) {
+        const sep = line.indexOf(":");
+        if (sep > 0) headers.append(line.slice(0, sep), line.slice(sep + 1).trim());
+      }
+      resolve(new Response(xhr.responseText || null, { status: xhr.status, headers }));
+    };
+    xhr.onloadend = () => options.signal.removeEventListener("abort", abort);
+    options.signal.addEventListener("abort", abort, { once: true });
+    xhr.send(options.body);
+  });
+}
+
 async function unifiedFetch(pathOrUrl, options = {}) {
-  const { skipDefaultJsonContentType = false, timeoutMs: _rawTimeoutMs, retries: _rawRetries, bypassP2p: _bp, trackRtt: _tr, ...restOptions } =
+  const { onUploadProgress, skipDefaultJsonContentType = false, timeoutMs: _rawTimeoutMs, retries: _rawRetries, bypassP2p: _bp, trackRtt: _tr, ...restOptions } =
     options || {};
   const callerSignal = restOptions.signal || null;
   if (callerSignal?.aborted) {
@@ -4955,12 +4982,10 @@ async function unifiedFetch(pathOrUrl, options = {}) {
         : null;
 
     try {
-      const res = await fetch(targetUrl, {
-        ...restOptions,
-        signal: attemptCtl.signal,
-        credentials,
-        headers,
-      });
+      const request = { ...restOptions, signal: attemptCtl.signal, credentials, headers };
+      const res = onUploadProgress && typeof XMLHttpRequest !== "undefined"
+        ? await sendUploadWithProgress(targetUrl, request, onUploadProgress)
+        : await fetch(targetUrl, request);
       handleMobileTokenHeadersFromResponse(res);
       return res;
     } catch (err) {
@@ -10796,8 +10821,34 @@ function filterBatchWithLargeFileConfirm(batch) {
   return accepted;
 }
 
+function patchVideoProgress(items, localId) {
+  const item = items.find((att) => att.localId === localId);
+  if (!item) return true;
+  if (!item.isVideo) return false;
+  const chip = document.getElementById("transfer-" + localId);
+  if (!chip || chip.dataset.phase !== item.phase) return false;
+  const pct = chip.querySelector(".transfer-percent");
+  const bar = chip.querySelector("progress");
+  if (pct && bar) {
+    pct.textContent = item.uploadProgress + "%";
+    bar.value = item.uploadProgress;
+  }
+  return true;
+}
+
+function trackAttachmentProgress(localId, updateJobItem) {
+  let previous = "";
+  return (phase, percent) => {
+    const key = phase + percent;
+    if (key === previous) return;
+    previous = key;
+    updateJobItem(localId, (item) => ({ ...item, phase, uploadProgress: percent }), true);
+  };
+}
+
 async function uploadSingleOrChunkedAttachment({
   uploadFile,
+  signal,
   sessionId,
   cwd = "",
   onProgress = null,
@@ -10807,6 +10858,7 @@ async function uploadSingleOrChunkedAttachment({
   if (Number(uploadFile.size || 0) > CHUNKED_UPLOAD_THRESHOLD_BYTES && typeof uploadFile.slice === "function") {
     return uploadFileWithChunks({
       file: uploadFile,
+      signal,
       sessionId,
       cwd,
       weakNet: isWeakOrSaveDataNetwork(),
@@ -10831,6 +10883,10 @@ async function uploadSingleOrChunkedAttachment({
     method: "POST",
     headers,
     body: uploadFile,
+    signal,
+    onUploadProgress: (loaded) => onProgress?.({
+      percent: Math.min(99, Math.floor(loaded * 100 / Math.max(1, uploadFile.size))),
+    }),
     skipDefaultJsonContentType: true,
   });
   const data = await resp.json().catch(() => ({}));
@@ -10864,6 +10920,9 @@ async function handleComposerFiles(fileList, sid) {
       previewUrl: "",
       compressed: false,
       originalSize: Number(rawFile.size || 0),
+      isVideo: isVideoAttachmentFile(rawFile),
+      phase: "prepare",
+      controller: new AbortController(),
       uploading: true,
     };
     return { localId, rawFile, pendingItem };
@@ -10873,25 +10932,35 @@ async function handleComposerFiles(fileList, sid) {
   patchComposerAttachmentTray();
   patchComposerSendButton();
 
-  const updateJobItem = (localId, updater) => {
+  const updateJobItem = (localId, updater, progressOnly = false) => {
     const listNow = state.attachmentsBySession.get(sid) || [];
     const next = listNow
       .map((item) => (item.localId === localId ? updater(item) : item))
       .filter(Boolean);
     state.attachmentsBySession.set(sid, next);
+    if (state.activeDetail?.id !== sid || (progressOnly && patchVideoProgress(next, localId))) return;
     patchComposerAttachmentTray();
     patchComposerSendButton();
   };
 
-  await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
+  await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile, pendingItem }) => {
+    const { signal } = pendingItem.controller;
+    if (signal.aborted) return;
+    const progress = trackAttachmentProgress(localId, updateJobItem);
+    if (pendingItem.isVideo) {
+      void videoPoster(rawFile).then((poster) => {
+        if (!signal.aborted) updateJobItem(localId, (item) => ({ ...item, poster }));
+      }).catch(() => {});
+    }
     let processed;
     try {
-      processed = isVideoAttachmentFile(rawFile)
-        ? await compressVideoFileForUpload(rawFile)
+      processed = pendingItem.isVideo
+        ? await compressVideoFileForUpload(rawFile, { signal, onProgress: (p) => progress("compress", p) })
         : await compressImageFileForUpload(rawFile);
     } catch {
       processed = { file: rawFile, compressed: false, originalSize: rawFile.size, finalSize: rawFile.size };
     }
+    if (signal.aborted) return;
     const uploadFile = processed.file;
     if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
       updateJobItem(localId, () => null);
@@ -10914,6 +10983,7 @@ async function handleComposerFiles(fileList, sid) {
       compressed: Boolean(processed.compressed),
       originalSize: processed.originalSize || rawFile.size,
       uploading: true,
+      phase: "upload",
       uploadProgress: 0,
     }));
 
@@ -10922,13 +10992,10 @@ async function handleComposerFiles(fileList, sid) {
         uploadFile,
         sessionId: sid,
         cwd: sessionCwd,
-        onProgress: ({ percent }) => {
-          updateJobItem(localId, (item) => ({
-            ...item,
-            uploadProgress: percent,
-          }));
-        },
+        signal,
+        onProgress: ({ percent }) => progress("upload", percent),
       });
+      if (signal.aborted) return;
       const nextAtt = { ...savedAttachment };
       const rawServerPreviewUrl = nextAtt.previewUrl ? toActiveDeviceUiUrl(nextAtt.previewUrl) : "";
       if (nextAtt.previewUrl) nextAtt.previewUrl = rawServerPreviewUrl;
@@ -10955,7 +11022,7 @@ async function handleComposerFiles(fileList, sid) {
         try { URL.revokeObjectURL(localPreviewUrl); } catch {}
       }
       updateJobItem(localId, () => null);
-      pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
+      if (!signal.aborted) pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
     }
   });
 }
@@ -14530,6 +14597,9 @@ async function handleRoomComposerFiles(fileList, rid) {
       previewUrl: "",
       compressed: false,
       originalSize: Number(rawFile.size || 0),
+      isVideo: isVideoAttachmentFile(rawFile),
+      phase: "prepare",
+      controller: new AbortController(),
       uploading: true,
     };
     return { localId, rawFile, pendingItem };
@@ -14538,24 +14608,34 @@ async function handleRoomComposerFiles(fileList, rid) {
   state.roomAttachmentsById.set(rid, [...existing, ...jobs.map((j) => j.pendingItem)]);
   patchRoomComposerChipsOnly();
 
-  const updateJobItem = (localId, updater) => {
+  const updateJobItem = (localId, updater, progressOnly = false) => {
     const listNow = getRoomAttachments(rid);
     const next = listNow
       .map((item) => (item.localId === localId ? updater(item) : item))
       .filter(Boolean);
     state.roomAttachmentsById.set(rid, next);
-    if (state.activeRoomId === rid) patchRoomComposerChipsOnly();
+    if (state.activeRoomId !== rid || (progressOnly && patchVideoProgress(next, localId))) return;
+    patchRoomComposerChipsOnly();
   };
 
-  await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
+  await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile, pendingItem }) => {
+    const { signal } = pendingItem.controller;
+    if (signal.aborted) return;
+    const progress = trackAttachmentProgress(localId, updateJobItem);
+    if (pendingItem.isVideo) {
+      void videoPoster(rawFile).then((poster) => {
+        if (!signal.aborted) updateJobItem(localId, (item) => ({ ...item, poster }));
+      }).catch(() => {});
+    }
     let processed;
     try {
-      processed = isVideoAttachmentFile(rawFile)
-        ? await compressVideoFileForUpload(rawFile)
+      processed = pendingItem.isVideo
+        ? await compressVideoFileForUpload(rawFile, { signal, onProgress: (p) => progress("compress", p) })
         : await compressImageFileForUpload(rawFile);
     } catch {
       processed = { file: rawFile, compressed: false, originalSize: rawFile.size, finalSize: rawFile.size };
     }
+    if (signal.aborted) return;
     const uploadFile = processed.file;
     if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
       updateJobItem(localId, () => null);
@@ -14578,6 +14658,7 @@ async function handleRoomComposerFiles(fileList, rid) {
       compressed: Boolean(processed.compressed),
       originalSize: processed.originalSize || rawFile.size,
       uploading: true,
+      phase: "upload",
       uploadProgress: 0,
     }));
 
@@ -14586,13 +14667,10 @@ async function handleRoomComposerFiles(fileList, rid) {
         uploadFile,
         sessionId: `room:${rid}`,
         cwd: roomCwd,
-        onProgress: ({ percent }) => {
-          updateJobItem(localId, (item) => ({
-            ...item,
-            uploadProgress: percent,
-          }));
-        },
+        signal,
+        onProgress: ({ percent }) => progress("upload", percent),
       });
+      if (signal.aborted) return;
       const nextAtt = { ...savedAttachment };
       const rawServerPreviewUrl = nextAtt.previewUrl ? toActiveDeviceUiUrl(nextAtt.previewUrl) : "";
       if (nextAtt.previewUrl) nextAtt.previewUrl = rawServerPreviewUrl;
@@ -14619,7 +14697,7 @@ async function handleRoomComposerFiles(fileList, rid) {
         try { URL.revokeObjectURL(localPreviewUrl); } catch {}
       }
       updateJobItem(localId, () => null);
-      pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
+      if (!signal.aborted) pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
     }
   });
 }
@@ -17537,6 +17615,7 @@ function renderComposerChipsMarkup(detail) {
       : "";
   const metaChipsHtml = [
     ...fileAtts.map((att) => {
+      if (att.isVideo) return renderVideoAttachmentChip(att, wb, ICONS, "remove-attachment");
       const sizeText = att.uploading
         ? Number.isFinite(att.uploadProgress) && att.uploadProgress > 0
           ? `${att.uploadProgress}% · ${formatBytes(att.size)}`
@@ -26239,6 +26318,7 @@ document.addEventListener("click", async (e) => {
     if (!localId || !rid) return;
     const prev = getRoomAttachments(rid);
     const target = prev.find((a) => a.localId === localId);
+    target?.controller?.abort();
     if (target?.localPreviewUrl && !target?.cacheOwnedPreviewUrl) {
       try { URL.revokeObjectURL(target.localPreviewUrl); } catch {}
     }
@@ -27554,6 +27634,7 @@ document.addEventListener("click", async (e) => {
     if (!localId || !sid) return;
     const prev = state.attachmentsBySession.get(sid) || [];
     const target = prev.find((a) => a.localId === localId);
+    target?.controller?.abort();
     if (target?.localPreviewUrl) {
       try { URL.revokeObjectURL(target.localPreviewUrl); } catch {}
     }
