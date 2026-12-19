@@ -1569,7 +1569,14 @@ test("unified update state machine, compact release digest, emit-once agent noti
     authCtx
   );
   const { createUiRouter } = await import("../../src/ui/api.js");
-  const uiRouter = createUiRouter({ config, auth, audit, agentHub });
+  const uiRouter = createUiRouter({
+    config,
+    auth,
+    audit,
+    agentHub,
+    homeDir: sandbox,
+    dbPath: path.join(sandbox, "ui-cache.sqlite"),
+  });
   t.after(() => uiRouter.close());
   const uiSrv = createHttpServer((req, res) => {
     const u = new URL(req.url || "/", "http://127.0.0.1");
