@@ -1,4 +1,44 @@
 {
+  "cb0bcac": {
+    "zh-Hant": "重寫四步首次安裝引導並新增九語手機 APK 掃碼下載與鏡像選源",
+    "en": "Rewrite 4-step first-run onboarding and add 9-locale Android APK QR download with mirror selection",
+    "ja": "4ステップの初回ガイドを刷新し、9言語対応のAndroid APK QRダウンロードとミラー選択を追加",
+    "es": "Rediseña la guía inicial de 4 pasos y añade descarga QR de APK Android en 9 idiomas con selección de espejo",
+    "ko": "4단계 초기 온보딩 가이드를 개편하고 9개 언어 Android APK QR 다운로드 및 미러 선택 추가",
+    "fr": "Refonte du guide initial en 4 étapes et ajout du téléchargement QR de l'APK Android en 9 langues avec miroirs",
+    "de": "Überarbeitet die 4-Schritte-Ersteinrichtung und ergänzt 9-sprachigen Android-APK-QR-Download mit Spiegelwahl",
+    "pt": "Reescreve o guia inicial de 4 etapas e adiciona download QR do APK Android em 9 idiomas com seleção de espelho"
+  },
+  "ba78575": {
+    "zh-Hant": "離線內嵌 70 款官方引擎品牌圖示並移除輸入框模型選擇按鈕佔位晶片圖示",
+    "en": "Embed 70 offline official engine brand icons across switchers/lists and remove CPU icon from model button",
+    "ja": "70種の公式エンジンブランドアイコンをオフライン組み込みし、モデル選択ボタンのチップアイコンを削除",
+    "es": "Integra 70 iconos oficiales de motores sin conexión en selectores y listas, y elimina el icono de chip del botón de modelo",
+    "ko": "70종 공식 엔진 브랜드 아이콘을 오프라인 내장하고 모델 선택 버튼의 칩 아이콘을 제거",
+    "fr": "Intègre 70 icônes officielles de moteurs hors ligne dans les sélecteurs et supprime l'icône puce du bouton modèle",
+    "de": "Bettet 70 offizielle Engine-Markenicons offline in Umschalter/Listen ein und entfernt das Chip-Symbol im Modell-Button",
+    "pt": "Incorpora 70 ícones oficiais de motores offline nos seletores/listas e remove o ícone de chip do botão de modelo"
+  },
+  "1da426a": {
+    "zh-Hant": "統一三端與安裝程式暖金品牌圖示並修復新建會話短螢幕彈窗遮擋",
+    "en": "Unify warm-gold brand icon across desktop, installers, web, and Android; fix short-screen draft popovers",
+    "ja": "デスクトップ・インストーラー・Web・Androidの暖金ブランドアイコンを統一し、短画面の新規会話ポップオーバー重なりを修正",
+    "es": "Unifica el icono dorado de marca en escritorio, instaladores, web y Android y corrige menús en pantalla corta",
+    "ko": "데스크톱·설치 프로그램·웹·Android의 웜골드 브랜드 아이콘을 통일하고 짧은 화면 초안 팝오버 겹침 수정",
+    "fr": "Unifie l'icône dorée de la marque sur bureau, installeurs, web et Android et corrige les menus sur petit écran",
+    "de": "Vereinheitlicht das warmgoldene Markenicon über Desktop, Installer, Web und Android und behebt Popover auf kurzen Displays",
+    "pt": "Unifica o ícone dourado da marca no desktop, instaladores, web e Android e corrige popovers em telas curtas"
+  },
+  "7a7e573": {
+    "zh-Hant": "補齊預覽版 9 語確定性翻譯字典與網頁端「關於」頁 9 語更新說明",
+    "en": "Add deterministic 9-locale preview release notes dictionary and 9-locale Web About release notes card",
+    "ja": "プレビュー版9言語確定翻訳辞書とWeb版「このアプリについて」の9言語更新履歴カードを追加",
+    "es": "Añade diccionario determinista de notas preliminares en 9 idiomas y tarjeta de novedades en Acerca de Web",
+    "ko": "프리뷰 9개 언어 확정 번역 사전과 웹 정보 페이지의 9개 언어 업데이트 안내 카드 추가",
+    "fr": "Ajoute un dictionnaire déterministe des notes de préversion en 9 langues et la carte À propos Web",
+    "de": "Ergänzt deterministisches 9-Sprachen-Vorschauwörterbuch und 9-sprachige Versionshinweise im Web-Über-Bereich",
+    "pt": "Adiciona dicionário determinístico de notas de prévia em 9 idiomas e cartão de novidades no Sobre da Web"
+  },
   "ff92d8b": {
     "zh-Hant": "修復手機端通知重複觸發並補齊前後台抑制、去重冷卻與雙渠道設定",
     "en": "Fix repeated mobile notifications with foreground suppression, dedupe cooldown, and dual channels",

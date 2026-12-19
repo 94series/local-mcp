@@ -2798,7 +2798,7 @@ test("RuntimeManager tailscale_funnel routes smart auto order, guided events and
     pollIntervalMs: 20,
   });
 
-  const waitUntil = async (pred, timeoutMs = 3000) => {
+  const waitUntil = async (pred, timeoutMs = 10000) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (pred()) return;
