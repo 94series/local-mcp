@@ -1,5 +1,11 @@
 import { escHtml as esc } from "/assets/markdown.js";
 
+function renderRoomEngineIcon(engine, size, renderEngineIcon) {
+  const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
+  if (typeof fn === "function") return fn(engine, { size });
+  return `<span class="engine-brand-icon is-mono is-fallback" data-engine="fallback" aria-hidden="true"><svg viewBox="0 0 24 24" width="${size}" height="${size}" focusable="false" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M12 3.2 19.6 7.6v8.8L12 20.8 4.4 16.4V7.6L12 3.2Z"/><circle cx="12" cy="12" r="2.3" fill="currentColor"/></svg></span>`;
+}
+
 function triggerTypeLabel(type, copy) {
   if (type === "mention_or_master") return copy.typeMention || "@Mention";
   if (type === "keyword_regex_slash") return copy.typeKeyword || "Keyword/Slash";
@@ -195,7 +201,7 @@ function renderProjectOptionsHtml(projects, currentCwd, copy = {}) {
   `;
 }
 
-function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabel = (e) => e, existingKeys = new Set() } = {}) {
+function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabel = (e) => e, renderEngineIcon = null, existingKeys = new Set() } = {}) {
   const devices = buildRoomPickerDevices(state, engineLabel);
   const onlineDevices = devices.filter((d) => d.online);
   const selectedMap = state?.roomPickerSelected instanceof Map ? state.roomPickerSelected : new Map();
@@ -282,7 +288,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
                         data-engine-name="${esc(item.engineName)}"
                         ${isChecked ? "checked" : ""}
                       />
-                      <span class="room-picker-label"><strong>${esc(item.engineName)}</strong></span>
+                      <span class="room-picker-label">${renderRoomEngineIcon(item.engine, 15, renderEngineIcon)}<strong>${esc(item.engineName)}</strong></span>
                     </label>
                     ${
                       item.models.length > 0
@@ -392,6 +398,7 @@ export function renderRoomRightPaneMarkup({
   editingNickname = false,
   addingHuman = false,
   engineLabel = (e) => e,
+  renderEngineIcon = null,
   copy = {},
   wbCopy = {},
   icons = {},
@@ -583,7 +590,7 @@ export function renderRoomRightPaneMarkup({
             <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-close-member-inspector" aria-label="${esc(wbCopy.toolsClose || "Close")}">${icons.close || "×"}</button>
           </div>
           <div class="room-member-subline" title="${esc(`${engName} · ${devName} · ${modelText}`)}">
-            <strong class="room-member-engine">${esc(engName)}</strong>
+            <strong class="room-member-engine">${renderRoomEngineIcon(m.engine || "auto", 14, renderEngineIcon)}<span>${esc(engName)}</span></strong>
             <span class="room-member-sep" aria-hidden="true">·</span>
             <span class="room-member-device">${esc(devName)}</span>
           </div>
@@ -997,7 +1004,7 @@ export function renderRoomRightPaneMarkup({
   `;
 }
 
-export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e } = {}) {
+export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e, renderEngineIcon = null } = {}) {
   const modal = state.roomModal;
   if (!modal) return "";
 
@@ -1028,7 +1035,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
               </div>
               <div class="field-group">
                 <label class="field-label">${esc(copy.selectMembersLabel || "Select AI Members")}</label>
-                ${renderMemberChecklistMarkup({ state, copy, wbCopy, engineLabel })}
+                ${renderMemberChecklistMarkup({ state, copy, wbCopy, engineLabel, renderEngineIcon })}
               </div>
             </div>
             <div class="modal-foot">
@@ -1067,7 +1074,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
             <div class="modal-body">
               <div class="field-group">
                 <label class="field-label">${esc(copy.selectMembersLabel || "Select AI Members")}</label>
-                ${renderMemberChecklistMarkup({ state, copy, wbCopy, engineLabel, existingKeys })}
+                ${renderMemberChecklistMarkup({ state, copy, wbCopy, engineLabel, renderEngineIcon, existingKeys })}
               </div>
             </div>
             <div class="modal-foot">

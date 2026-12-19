@@ -108,6 +108,7 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
+import { ensureEngineIconSprite, renderEngineIconMarkup } from "/assets/engine-icons.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
 import {
   enqueueToastItem,
@@ -15210,6 +15211,7 @@ function renderComboListMarkup(kind) {
             <div class="combo-item-top">
               <span class="combo-item-left">
                 <span class="combo-check">${checked ? ICONS.check : ""}</span>
+                ${it.id !== "all" ? renderEngineIconMarkup(it.id, { size: 14 }) : ""}
                 <span class="combo-item-name">${esc(it.label)}</span>
               </span>
               <span class="combo-item-meta">${it.count}</span>
@@ -15284,7 +15286,7 @@ function renderComboListMarkup(kind) {
         (e) => `
           <button type="button" class="combo-item${state.createEngine === e.engine ? " is-active" : ""}" data-action="pick-create-engine" data-engine="${esc(e.engine)}">
             <div class="combo-item-top">
-              <span class="combo-item-name">${esc(engineLabel(e.engine))}</span>
+              <span class="combo-item-name is-engine-name">${renderEngineIconMarkup(e.engine, { size: 15 })}<span class="engine-name-label">${esc(engineLabel(e.engine))}</span></span>
               ${e.transport ? `<span class="combo-item-meta">${esc(e.transport)}</span>` : ""}
             </div>
           </button>
@@ -15301,7 +15303,7 @@ function renderComboListMarkup(kind) {
               return `
                 <button type="button" class="combo-item${state.createEngine === e.engine ? " is-active" : ""}" data-action="launch-and-pick-engine" data-engine="${esc(e.engine)}" ${isLaunching ? "disabled" : ""}>
                   <div class="combo-item-top">
-                    <span class="combo-item-name">${esc(engineLabel(e.engine))}</span>
+                    <span class="combo-item-name is-engine-name">${renderEngineIconMarkup(e.engine, { size: 15 })}<span class="engine-name-label">${esc(engineLabel(e.engine))}</span></span>
                     <span class="combo-item-launch-tag">${esc(isLaunching ? rc.launchingEngineBtn || "Starting..." : rc.launchEngineBtn || "Launch")}</span>
                   </div>
                 </button>
@@ -15519,7 +15521,7 @@ function renderComboListMarkup(kind) {
                 return `
                   <button type="button" class="combo-item composer-cross-engine-item${isPicked ? " is-active" : ""}" data-action="pick-handoff-engine" data-engine="${esc(c.engine)}" data-model="${esc(c.defaultModel)}">
                     <div class="combo-item-top">
-                      <span class="combo-item-name">↪ ${esc(c.label)}</span>
+                      <span class="combo-item-name is-engine-name">${renderEngineIconMarkup(c.engine, { size: 15 })}<span class="engine-name-label">${esc(c.label)}</span></span>
                       <span class="combo-item-meta">${c.quotaPct ? `<span class="combo-item-badge">${esc(c.quotaPct)}</span>` : ""}${isPicked ? ICONS.check : ""}</span>
                     </div>
                     ${c.defaultModelLabel ? `<div class="combo-item-sub">${esc(c.defaultModelLabel)}</div>` : ""}
@@ -15981,7 +15983,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   return `
     <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? ` is-pinned is-pinned-${pinScope}` : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
       <div class="list-card-shell">
-        <span class="session-avatar" aria-hidden="true">${esc(engineShort)}</span>
+        <span class="session-avatar" aria-hidden="true">${renderEngineIconMarkup(s.engine, { size: 18 })}</span>
         <div class="list-card-main">
           <div class="session-item-top">
             <span class="session-title-lead">
@@ -16014,7 +16016,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
           </div>
           <div class="session-meta-row">
             <span class="session-engine-wrap">
-              <span class="session-engine">${esc(engineLabel(s.engine))}</span>
+              <span class="session-engine">${renderEngineIconMarkup(s.engine, { size: 14 })}<span class="session-engine-label">${esc(engineLabel(s.engine))}</span></span>
               ${hostBadge}
               ${wtBadge}
             </span>
@@ -16091,6 +16093,7 @@ function renderSessionListMarkup() {
         activeDeviceId: state.activeDeviceId || state.deviceId || "",
         serverName: state.serverName || "LocalMCP",
         engineLabel,
+        renderEngineIcon: renderEngineIconMarkup,
         launchingEngines: state.launchingEngines,
         stoppingEngines: state.stoppingEngines,
         canDispatchAgents: Boolean(state.capabilities?.agents),
@@ -16830,7 +16833,7 @@ function renderTimelineMarkup(detail) {
           return `
             <div class="engine-hint-card">
               <div class="engine-hint-head">
-                <strong>${esc(engineLabel(e.engine))}</strong>
+                <strong class="engine-hint-title">${renderEngineIconMarkup(e.engine, { size: 15 })}<span>${esc(engineLabel(e.engine))}</span></strong>
                 <span class="engine-hint-head-right">
                   <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
                   ${
@@ -16861,7 +16864,7 @@ function renderTimelineMarkup(detail) {
       return `
         <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
           <div class="draft-session-empty">
-            <div class="draft-session-mark" aria-hidden="true"></div>
+            <div class="draft-session-mark is-engine-mark" aria-hidden="true">${renderEngineIconMarkup(chosenMeta.engine, { size: 22 })}</div>
             <div class="draft-launch-card">
               <div class="draft-launch-card-head">
                 <strong class="draft-session-title">${esc(engName)}</strong>
@@ -18209,7 +18212,7 @@ function renderDraftEngineSelectorMarkup(detail) {
       title="${esc(engTitle)}"
       aria-label="${esc(engTitle)}"
     >
-      ${ICONS.bot}
+      ${renderEngineIconMarkup(eng, { size: 15 })}
       <span class="composer-engine-btn-text">${esc(engineLabel(eng))}</span>
       <span class="composer-btn-caret">${ICONS.chevronDown}</span>
     </button>
@@ -18263,7 +18266,7 @@ function renderComposerModelSelectorsMarkup(detail) {
     ? modelDisplayLabel(pendingHandoff.engine, pendingHandoff.model)
     : "";
   const displayTrigger = pendingHandoff
-    ? `↪ ${engineLabel(pendingHandoff.engine)}${handoffModelLabel ? ` · ${handoffModelLabel}` : ""}`
+    ? `${engineLabel(pendingHandoff.engine)}${handoffModelLabel ? ` · ${handoffModelLabel}` : ""}`
     : ms.triggerText;
   const titleParts = pendingHandoff
     ? [`${roomCopy().handoffArmedPrefix || "Handoff"}: ${displayTrigger}`]
@@ -18283,7 +18286,7 @@ function renderComposerModelSelectorsMarkup(detail) {
       title="${esc(titleParts.join(" · "))}"
       aria-label="${esc(titleParts.join(" · "))}"
     >
-      ${ICONS.cpu}
+      ${pendingHandoff ? renderEngineIconMarkup(pendingHandoff.engine, { size: 15 }) : ""}
       <span class="composer-model-btn-text">${esc(displayTrigger)}</span>
       <span class="composer-btn-caret">${ICONS.chevronDown}</span>
     </button>
@@ -18596,7 +18599,7 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
               })()
         }
         <div class="detail-sub">
-          <span>${esc(engineLabel(detail.engine))}</span>
+          <span class="detail-sub-engine">${renderEngineIconMarkup(detail.engine, { size: 14 })}<span class="engine-name-label">${esc(engineLabel(detail.engine))}</span></span>
           ${(() => {
             const st = String(detail.status || "ready").toLowerCase();
             const isStoppingCur = Boolean(state.stopping && detail.id === state.activeDetail?.id);
@@ -20480,6 +20483,7 @@ function renderRightPaneMarkup() {
       editingNickname: state.roomEditingNickname,
       addingHuman: state.roomAddingHuman,
       engineLabel,
+      renderEngineIcon: renderEngineIconMarkup,
       copy: roomCopy(),
       wbCopy: wbCopy(),
       icons: ICONS,
@@ -22817,7 +22821,7 @@ function renderQuotaModalMarkup() {
           <section class="quota-engine-card">
             <div class="quota-engine-head">
               <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
-                <span class="quota-engine-name">${esc(engineLabel(item.engine))}</span>
+                <span class="quota-engine-name">${renderEngineIconMarkup(item.engine, { size: 15 })}<span>${esc(engineLabel(item.engine))}</span></span>
                 ${hostTag}
               </span>
               <span class="quota-badge${badgeClass}" title="${esc(badgeText)}">${esc(badgeText)}</span>
@@ -23784,7 +23788,7 @@ if (typeof window !== "undefined") {
 
 function renderModalsMarkup() {
   if (state.roomModal) {
-    return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel });
+    return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel, renderEngineIcon: renderEngineIconMarkup });
   }
   if (state.showAppInstallModal) {
     const wb = wbCopy();
@@ -23865,7 +23869,7 @@ function renderModalsMarkup() {
                 return `
                   <div class="engine-hint-card">
                     <div class="engine-hint-head">
-                      <strong>${esc(engineLabel(e.engine))}</strong>
+                      <strong class="engine-hint-title">${renderEngineIconMarkup(e.engine, { size: 15 })}<span>${esc(engineLabel(e.engine))}</span></strong>
                       <span class="engine-hint-head-right">
                         <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
                         ${
@@ -23916,6 +23920,7 @@ function renderModalsMarkup() {
                           data-combo="create-engine"
                         >
                           <span class="combo-trigger-text">
+                            ${renderEngineIconMarkup(state.createEngine, { size: 15 })}
                             <span>${esc(engineLabel(state.createEngine))}</span>
                             ${selectedEngMeta?.transport ? `<span class="combo-trigger-count">${esc(selectedEngMeta.transport)}</span>` : ""}
                           </span>
@@ -33356,4 +33361,5 @@ if (
     { once: true }
   );
 }
+ensureEngineIconSprite();
 void bootstrap();

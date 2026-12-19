@@ -17984,3 +17984,90 @@ html[data-embed-shell="desktop"] .filter-bar {
 @media (max-width: 639px) {
   .session-pane.is-connect-tab #device-switcher-slot { display: none; }
 }
+
+/* Official AI Engine Brand Icons (offline SVG sprite) */
+.engine-brand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  line-height: 0;
+  color: var(--fg);
+}
+
+.engine-brand-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  flex-shrink: 0;
+}
+
+.engine-brand-icon.is-sm {
+  width: 14px;
+  height: 14px;
+}
+
+.engine-brand-icon.is-lg {
+  width: 18px;
+  height: 18px;
+}
+
+[data-theme="dark"] .engine-brand-icon[data-engine="qwen"] svg,
+[data-theme="dark"] .engine-brand-icon[data-engine="qclaw"] svg {
+  filter: brightness(1.32) saturate(1.1);
+}
+
+.combo-item-name.is-engine-name,
+.session-engine,
+.detail-sub-engine,
+.room-picker-label,
+.room-member-engine,
+.engine-hint-title,
+.quota-engine-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.session-engine,
+.detail-sub-engine,
+.room-member-engine {
+  gap: 5px;
+}
+
+.engine-name-label,
+.session-engine-label,
+.room-picker-label > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-contact-avatar.is-engine-avatar {
+  border-color: var(--border);
+  background: var(--elevated);
+  color: var(--fg);
+}
+
+.mobile-contact-avatar.is-engine-avatar .engine-brand-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.draft-session-mark.is-engine-mark {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.draft-session-mark .engine-brand-icon {
+  width: 22px;
+  height: 22px;
+}

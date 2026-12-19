@@ -279,6 +279,7 @@ export async function buildWebUi({ silent = false } = {}) {
       path.join(publicDir, "peer-uri.js"),
       path.join(publicDir, "protocol-paste.js"),
       path.join(publicDir, "webrtc-p2p.js"),
+      path.join(publicDir, "engine-icons.js"),
     ];
     const beforeLazyFiles = [
       path.join(publicDir, "workspace-kit.js"),

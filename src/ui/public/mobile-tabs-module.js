@@ -1,5 +1,11 @@
 import { escHtml as esc } from "/assets/markdown.js";
 
+function renderEngineAvatarIcon(engine, size, renderEngineIcon) {
+  const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
+  if (typeof fn === "function") return fn(engine, { size });
+  return `<span class="engine-brand-icon is-mono is-fallback" data-engine="fallback" aria-hidden="true"><svg viewBox="0 0 24 24" width="${size}" height="${size}" focusable="false" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M12 3.2 19.6 7.6v8.8L12 20.8 4.4 16.4V7.6L12 3.2Z"/><circle cx="12" cy="12" r="2.3" fill="currentColor"/></svg></span>`;
+}
+
 export function formatCleanDeviceName(rawLabel, fallback = "LocalMCP") {
   let text = String(rawLabel || "").trim();
   if (!text) return fallback;
@@ -654,6 +660,7 @@ export function renderMobileContactsTabMarkup({
   activeDeviceId = "",
   serverName = "",
   engineLabel = (e) => e,
+  renderEngineIcon = null,
   launchingEngines = null,
   stoppingEngines = null,
   canDispatchAgents = true,
@@ -694,7 +701,7 @@ export function renderMobileContactsTabMarkup({
       return `
         <div class="mobile-contact-row is-split">
           <button type="button" class="mobile-contact-main-btn" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
-            <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+            <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
             <span class="mobile-contact-body">
               <span class="mobile-contact-title">${esc(name)}</span>
               <span class="mobile-contact-meta">${esc(metaText)}</span>
@@ -717,7 +724,7 @@ export function renderMobileContactsTabMarkup({
     }
     return `
       <button type="button" class="mobile-contact-row" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
-        <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+        <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
         <span class="mobile-contact-body">
           <span class="mobile-contact-title">${esc(name)}</span>
           <span class="mobile-contact-meta">${esc(metaText)}</span>
@@ -745,7 +752,7 @@ export function renderMobileContactsTabMarkup({
         data-engine="${esc(eng.engine)}"
         ${isLaunching ? "disabled" : ""}
       >
-        <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+        <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
         <span class="mobile-contact-body">
           <span class="mobile-contact-title">${esc(name)}</span>
           <span class="mobile-contact-meta mobile-contact-status-line">
@@ -762,7 +769,7 @@ export function renderMobileContactsTabMarkup({
     const name = engineLabel(eng.engine);
     return `
       <button type="button" class="mobile-contact-row is-uninstalled" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
-        <span class="mobile-contact-avatar">${esc(String(name).slice(0, 2).toUpperCase())}</span>
+        <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
         <span class="mobile-contact-body">
           <span class="mobile-contact-title">${esc(name)}</span>
           <span class="mobile-contact-meta">${esc(eng.engine)}</span>
