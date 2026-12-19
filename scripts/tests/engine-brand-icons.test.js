@@ -127,7 +127,7 @@ test("engine-icons covers all LocalMCP ACP/ecosystem engines, aliases, clean spr
 
   const fallbackHtml = renderEngineIconMarkup("unknown-custom-engine-xyz", { size: 15 });
   assert.match(fallbackHtml, /class="engine-brand-icon is-mono is-fallback"/);
-  assert.match(fallbackHtml, /data-engine="fallback"/);
+  assert.match(fallbackHtml, /data-engine-icon="fallback"/);
   assert.match(fallbackHtml, /<use href="#lmcp-eng-fallback"><\/use>/);
 
   const sprite = buildEngineIconSpriteMarkup();
@@ -159,10 +159,10 @@ test("Contacts and Group Member Picker render official engine brand icons and cl
     ],
     engineLabel: (e) => UI_COPY.engines[e] || e,
   });
-  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*" data-engine="antigravity"/);
-  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*" data-engine="codex"/);
-  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*" data-engine="claude"/);
-  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*is-fallback[^"]*" data-engine="fallback"/);
+  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*" data-engine-icon="antigravity"/);
+  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*" data-engine-icon="codex"/);
+  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*" data-engine-icon="claude"/);
+  assert.match(contactsHtml, /mobile-contact-avatar is-engine-avatar[^>]*><span class="engine-brand-icon[^"]*is-fallback[^"]*" data-engine-icon="fallback"/);
   assert.doesNotMatch(contactsHtml, /<span class="mobile-contact-avatar">(?:AN|CO|CL|MY)<\/span>/);
 
   const modalHtml = renderRoomModalsMarkup({
@@ -179,9 +179,9 @@ test("Contacts and Group Member Picker render official engine brand icons and cl
     },
     engineLabel: (e) => UI_COPY.engines[e] || e,
   });
-  assert.match(modalHtml, /room-picker-label"><span class="engine-brand-icon[^"]*" data-engine="codex"/);
-  assert.match(modalHtml, /room-picker-label"><span class="engine-brand-icon[^"]*" data-engine="opencode"/);
-  assert.match(modalHtml, /room-picker-label"><span class="engine-brand-icon[^"]*is-fallback[^"]*" data-engine="fallback"/);
+  assert.match(modalHtml, /room-picker-label"><span class="engine-brand-icon[^"]*" data-engine-icon="codex"/);
+  assert.match(modalHtml, /room-picker-label"><span class="engine-brand-icon[^"]*" data-engine-icon="opencode"/);
+  assert.match(modalHtml, /room-picker-label"><span class="engine-brand-icon[^"]*is-fallback[^"]*" data-engine-icon="fallback"/);
 });
 
 test("Playwright gate: composer model btn removes CPU icon, handoff/switchers render brand icons cleanly in light & dark themes", async (t) => {
@@ -457,7 +457,7 @@ def run_check(browser, vw, vh, theme):
     list_info = page.evaluate("""() => {
       const sprites = document.querySelectorAll('#lmcp-engine-icon-sprite');
       const sessionIcons = Array.from(document.querySelectorAll('.session-item .session-engine .engine-brand-icon')).map(el => ({
-        engine: el.getAttribute('data-engine'),
+        engine: el.getAttribute('data-engine-icon'),
         isFallback: el.classList.contains('is-fallback'),
         hasSvg: Boolean(el.querySelector('svg')),
         useHref: el.querySelector('use')?.getAttribute('href') || '',
@@ -506,7 +506,7 @@ def run_check(browser, vw, vh, theme):
         hasCpuSvg,
         directSvgsBeforeTextCount: directSvgsBeforeText.length,
         btnText: btn?.querySelector('.composer-model-btn-text')?.textContent?.trim() || '',
-        headerEngine: headerIcon?.getAttribute('data-engine') || '',
+        headerEngine: headerIcon?.getAttribute('data-engine-icon') || '',
         headerW: headerRect ? Math.round(headerRect.width) : 0,
         headerH: headerRect ? Math.round(headerRect.height) : 0,
         overflow,
@@ -525,7 +525,7 @@ def run_check(browser, vw, vh, theme):
     handoff_info = page.evaluate("""() => {
       const items = Array.from(document.querySelectorAll('[data-combo-popover="composer-model"] .composer-cross-engine-item')).map(btn => ({
         engine: btn.getAttribute('data-engine'),
-        iconEngine: btn.querySelector('.engine-brand-icon')?.getAttribute('data-engine') || '',
+        iconEngine: btn.querySelector('.engine-brand-icon')?.getAttribute('data-engine-icon') || '',
         iconW: Math.round(btn.querySelector('.engine-brand-icon')?.getBoundingClientRect().width || 0),
         text: btn.querySelector('.combo-item-name')?.textContent?.trim() || '',
       }));
@@ -550,7 +550,7 @@ def run_check(browser, vw, vh, theme):
       const text = btn?.querySelector('.composer-model-btn-text')?.textContent?.trim() || '';
       const hasCpuSvg = (btn?.innerHTML || '').includes('rect x="4" y="4" width="16" height="16"');
       return {
-        iconEngine: icon?.getAttribute('data-engine') || '',
+        iconEngine: icon?.getAttribute('data-engine-icon') || '',
         iconW: Math.round(icon?.getBoundingClientRect().width || 0),
         text,
         hasCpuSvg,
@@ -572,7 +572,7 @@ def run_check(browser, vw, vh, theme):
       const btn = document.querySelector('#composer-form .composer-engine-btn');
       const icon = btn?.querySelector('.engine-brand-icon');
       return {
-        iconEngine: icon?.getAttribute('data-engine') || '',
+        iconEngine: icon?.getAttribute('data-engine-icon') || '',
         iconW: Math.round(icon?.getBoundingClientRect().width || 0),
       };
     }""")
@@ -583,7 +583,7 @@ def run_check(browser, vw, vh, theme):
     draft_list_info = page.evaluate("""() => {
       return Array.from(document.querySelectorAll('[data-combo-popover="draft-engine"] .combo-item')).map(btn => ({
         engine: btn.getAttribute('data-engine'),
-        iconEngine: btn.querySelector('.engine-brand-icon')?.getAttribute('data-engine') || '',
+        iconEngine: btn.querySelector('.engine-brand-icon')?.getAttribute('data-engine-icon') || '',
         isFallback: Boolean(btn.querySelector('.engine-brand-icon.is-fallback')),
         iconW: Math.round(btn.querySelector('.engine-brand-icon')?.getBoundingClientRect().width || 0),
       }));

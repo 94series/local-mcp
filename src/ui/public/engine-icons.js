@@ -112,7 +112,7 @@ export function renderEngineIconMarkup(rawEngine, { size = 15, className = "", i
   const inner = inline
     ? spec.body
     : `<use href="#lmcp-eng-${spec.id}"></use>`;
-  return `<span class="${classes}" data-engine="${escAttr(spec.id)}" aria-hidden="true"><svg viewBox="${escAttr(spec.viewBox)}" width="${numSize}" height="${numSize}" focusable="false" aria-hidden="true">${inner}</svg></span>`;
+  return `<span class="${classes}" data-engine-icon="${escAttr(spec.id)}" aria-hidden="true"><svg viewBox="${escAttr(spec.viewBox)}" width="${numSize}" height="${numSize}" focusable="false" aria-hidden="true">${inner}</svg></span>`;
 }
 
 if (typeof globalThis !== "undefined") {

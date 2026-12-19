@@ -18029,8 +18029,8 @@ html[data-embed-shell="desktop"] .filter-bar {
   height: 18px;
 }
 
-[data-theme="dark"] .engine-brand-icon[data-engine="qwen"] svg,
-[data-theme="dark"] .engine-brand-icon[data-engine="qclaw"] svg {
+[data-theme="dark"] .engine-brand-icon[data-engine-icon="qwen"] svg,
+[data-theme="dark"] .engine-brand-icon[data-engine-icon="qclaw"] svg {
   filter: brightness(1.32) saturate(1.1);
 }
 
