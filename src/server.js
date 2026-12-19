@@ -234,6 +234,8 @@ function applyHttpServerTimeouts(server) {
 
 let uiRouterInstance = null;
 let uiRouterPromise = null;
+let readonlySessionCtl = null;
+let readonlySessionCtlPromise = null;
 const lanDiscovery = createLanDiscovery({
   config,
   peerStore,
@@ -282,6 +284,13 @@ async function ensureUiRouter() {
           pingPeer: (deviceId) => peerTransport.pingPeer(deviceId, { timeoutMs: 3000, reconnectIfOffline: true }),
         });
         uiRouterInstance = router;
+        if (readonlySessionCtl) {
+          try {
+            readonlySessionCtl.close?.();
+          } catch {}
+          readonlySessionCtl = null;
+          readonlySessionCtlPromise = null;
+        }
         hub.setRoomService?.(router.roomService);
         peerGateway.attach({ uiRouter: router });
         return router;
@@ -292,6 +301,30 @@ async function ensureUiRouter() {
       });
   }
   return uiRouterPromise;
+}
+
+async function ensureReadonlySessionController() {
+  if (uiRouterInstance?.sessionCtl) return uiRouterInstance.sessionCtl;
+  if (readonlySessionCtl) return readonlySessionCtl;
+  if (!readonlySessionCtlPromise) {
+    readonlySessionCtlPromise = Promise.all([ensureAgentHub(), import("./ui/sessions/controller.js")])
+      .then(([hub, { createSessionController }]) => {
+        if (uiRouterInstance?.sessionCtl) return uiRouterInstance.sessionCtl;
+        const ctl = createSessionController({
+          config,
+          agentHub: hub,
+          enableTurnIndexer: false,
+          enableBackgroundSync: false,
+        });
+        readonlySessionCtl = ctl;
+        return ctl;
+      })
+      .catch((err) => {
+        readonlySessionCtlPromise = null;
+        throw err;
+      });
+  }
+  return readonlySessionCtlPromise;
 }
 
 const uiRouter = {
@@ -327,6 +360,7 @@ const registry = createToolRegistry({
   getAgentHub: ensureAgentHub,
   getLoadedAgentHub: () => agentHubInstance,
   ensureRoomService: async () => (await ensureUiRouter()).roomService,
+  getSessionController: ensureReadonlySessionController,
   portProxy,
   peerGateway,
   onToolsChanged: () => {
@@ -1024,6 +1058,10 @@ const shutdown = () => {
   void peerTransport.close().catch(() => {});
   lanDiscovery.close();
   uiRouter.close();
+  try {
+    readonlySessionCtl?.close?.();
+  } catch {}
+  readonlySessionCtl = null;
   void agentHub.close()?.catch(() => {});
   if (httpServer.listening) httpServer.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();

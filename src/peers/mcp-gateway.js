@@ -7,6 +7,7 @@ import { connect as netConnect } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { connect as tlsConnect } from "node:tls";
+import { parseSessionReadRef } from "../agents/session-read.js";
 import { platformLabel } from "../core/config.js";
 import { corsHeaders, errorResult, okResult, sendJson } from "../core/protocol.js";
 import { acceptWebSocketUpgrade, computeWebSocketAccept, encodeWsFrame } from "../core/ws-server.js";
@@ -143,7 +144,7 @@ export function classifyToolPermission(toolName, args = {}) {
 
   if (name === "agent_notify") {
     const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
-    if (action === "inbox" && !safeArgs.mark_read) {
+    if ((action === "inbox" && !safeArgs.mark_read) || action === "session_read" || action === "room_read") {
       return { allowedInReadonly: true, reason: "" };
     }
     return {
@@ -1573,6 +1574,44 @@ export function createPeerMcpGateway({
           cleanArgs[fieldKey] = parsedPrefix.remainingTarget;
         } else {
           delete cleanArgs[fieldKey];
+        }
+      }
+    }
+
+    if (toolName === "agent_notify") {
+      const linkSourceField = cleanArgs.to_agent ? "to_agent" : cleanArgs.anchor ? "anchor" : "";
+      if (linkSourceField) {
+        const parsedLink = parseSessionReadRef(cleanArgs[linkSourceField], { fallbackEngine: cleanArgs.engine || "" });
+        if (parsedLink.kind === "deep_link" && parsedLink.deviceId) {
+          if (deviceSpec) {
+            const explicitRes = resolveTarget(deviceSpec);
+            const linkRes = resolveTarget(parsedLink.deviceId);
+            const sameLocal = explicitRes.kind === "local" && linkRes.kind === "local";
+            const sameRemote =
+              explicitRes.kind === "remote" &&
+              linkRes.kind === "remote" &&
+              explicitRes.peer.deviceId === linkRes.peer.deviceId;
+            if (!sameLocal && !sameRemote) {
+              return {
+                mode: "error",
+                errorResult: buildStructuredErrorResult(
+                  "CONFLICTING_DEVICE",
+                  `Conflicting target device specified in 'device' ('${deviceSpec}') and session link ('${parsedLink.deviceId}').`
+                ),
+              };
+            }
+          } else {
+            deviceSpec = parsedLink.deviceId;
+          }
+          if (parsedLink.sessionKey) {
+            cleanArgs.to_agent = parsedLink.sessionKey;
+            if (linkSourceField === "anchor") {
+              delete cleanArgs.anchor;
+            }
+          }
+          if (parsedLink.engine && !cleanArgs.engine) {
+            cleanArgs.engine = parsedLink.engine;
+          }
         }
       }
     }

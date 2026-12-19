@@ -52,6 +52,7 @@ export function createSessionController({
   env = process.env,
   fetchFn,
   enableTurnIndexer = true,
+  enableBackgroundSync = true,
   hasActiveConsumers = null,
 } = {}) {
   const events = new EventEmitter();
@@ -2288,21 +2289,23 @@ export function createSessionController({
     });
   }
 
-  const statsTimer = setInterval(() => {
-    try {
-      if (!snapshotStore.hasSnapshotCache()) return;
-      if (typeof hasActiveConsumers === "function" && !hasActiveConsumers() && !snapshotStore.hasActiveSessions()) {
-        return;
-      }
-      snapshotStore.scheduleBackgroundSync();
-    } catch {}
-  }, 15_000);
-  statsTimer.unref?.();
+  const statsTimer = enableBackgroundSync
+    ? setInterval(() => {
+        try {
+          if (!snapshotStore.hasSnapshotCache()) return;
+          if (typeof hasActiveConsumers === "function" && !hasActiveConsumers() && !snapshotStore.hasActiveSessions()) {
+            return;
+          }
+          snapshotStore.scheduleBackgroundSync();
+        } catch {}
+      }, 15_000)
+    : null;
+  statsTimer?.unref?.();
 
   function close() {
     closed = true;
     stopQueueTimer();
-    clearInterval(statsTimer);
+    if (statsTimer) clearInterval(statsTimer);
     if (ownsQuotaService) {
       quotaService.close();
     }

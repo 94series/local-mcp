@@ -1,6 +1,7 @@
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta } from "../core/protocol.js";
 import { buildRemoteSessionUrl, buildRemoteWorkbenchLinks } from "../core/remote-links.js";
 import { isHandoffAnchorRef, readHandoffSnapshot, resolveDefaultHandoffDir } from "../ui/handoff.js";
+import { resolveAndReadSession } from "../agents/session-read.js";
 
 function withTaskRemoteLinks(result, { config, authContext, fallbackEngine = "" } = {}) {
   if (!result || typeof result !== "object") return result;
@@ -31,7 +32,7 @@ function requireAgentReadCapability(auth, config, authContext) {
   auth.requireReadAuth(authContext);
 }
 
-export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null }) {
+export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null }) {
   const resolveHub = async () => (typeof getAgentHub === "function" ? getAgentHub() : agentHub);
   const resolveRoomService = async (hub) => {
     if (hub?.roomService) return hub.roomService;
@@ -39,6 +40,22 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
       return await ensureRoomService();
     }
     return null;
+  };
+  let fallbackSessionCtl = null;
+  const resolveSessionController = async (hub) => {
+    if (typeof getSessionController === "function") {
+      return await getSessionController();
+    }
+    if (hub?.sessionController) return hub.sessionController;
+    if (fallbackSessionCtl) return fallbackSessionCtl;
+    const { createSessionController } = await import("../ui/sessions/controller.js");
+    fallbackSessionCtl = createSessionController({
+      config,
+      agentHub: hub,
+      enableTurnIndexer: false,
+      enableBackgroundSync: false,
+    });
+    return fallbackSessionCtl;
   };
   return [
     {
@@ -247,11 +264,11 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_notify",
       title: "Notify agent or inbox",
-      description: "Send, steer, or interrupt agent sessions, read inbox, access room context, or queue async ask_user questions.",
+      description: "Send, steer, or interrupt sessions, read session history, inbox, or room context, or queue async ask_user questions.",
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["send", "steer", "interrupt", "inbox", "room_read", "room_post", "ask_user"] },
+          action: { type: "string", enum: ["send", "steer", "interrupt", "inbox", "session_read", "room_read", "room_post", "ask_user"] },
           to_agent: { type: "string" },
           engine: { type: "string" },
           message: { type: "string" },
@@ -294,6 +311,21 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
             contextSummary: args.message || "",
             options: Array.isArray(args.options) ? args.options : [],
             multiSelect: Boolean(args.multi_select),
+          });
+          return okResult(JSON.stringify(res), res);
+        }
+        if (action === "session_read") {
+          requireAgentReadCapability(auth, config, authContext);
+          const hub = await resolveHub();
+          const res = await resolveAndReadSession({
+            target: args.to_agent || "",
+            engine: args.engine || "",
+            limit: args.limit,
+            anchor: args.anchor || "",
+            agentHub: hub,
+            getSessionController: () => resolveSessionController(hub),
+            config,
+            authContext,
           });
           return okResult(JSON.stringify(res), res);
         }

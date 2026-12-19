@@ -7,6 +7,7 @@ import {
   consumeMcpResultNotice,
 } from "../core/updater-client.js";
 import { createAgentTools } from "./agents.js";
+import { isSessionDeepLinkRef } from "../agents/session-read.js";
 import { createDesktopCuaTools } from "./desktop-cua.js";
 import { createDiagnosticsTools } from "./diagnostics.js";
 import { createFilesystemTools } from "./filesystem.js";
@@ -50,6 +51,7 @@ export function createToolRegistry({
   getAgentHub = null,
   getLoadedAgentHub = null,
   ensureRoomService = null,
+  getSessionController = null,
   portProxy,
   onToolsChanged,
   peerGateway = null,
@@ -70,7 +72,7 @@ export function createToolRegistry({
   const fsTools = createFilesystemTools({ config, auth });
   const guiTools = createWindowsGuiTools({ config, auth });
   const cuaTools = createDesktopCuaTools({ config, auth });
-  const agentTools = createAgentTools({ config, auth, agentHub, getAgentHub, ensureRoomService });
+  const agentTools = createAgentTools({ config, auth, agentHub, getAgentHub, ensureRoomService, getSessionController });
   const proxyTools = createPortProxyTools({ config, auth, portProxy });
 
   const byName = new Map();
@@ -297,9 +299,15 @@ export function createToolRegistry({
       args &&
       typeof args === "object" &&
       String((toolName === "agent_dispatch" ? args.target : args.to_agent) || "").startsWith("@");
+    const hasDeepLinkTarget =
+      Boolean(peerGateway) &&
+      toolName === "agent_notify" &&
+      args &&
+      typeof args === "object" &&
+      (isSessionDeepLinkRef(args.to_agent) || isSessionDeepLinkRef(args.anchor));
 
     let argsToValidate = args;
-    if (peerGateway && (peersActive || isListDevicesCall || hasAtPrefixDispatch)) {
+    if (peerGateway && (peersActive || isListDevicesCall || hasAtPrefixDispatch || hasDeepLinkTarget)) {
       const route = peerGateway.resolveCallRoute(toolName, args);
       if (route.mode === "error") {
         await audit?.record?.({
@@ -331,7 +339,7 @@ export function createToolRegistry({
       return errorResult(new Error(msg));
     }
 
-    if (peerGateway && (peersActive || hasAtPrefixDispatch)) {
+    if (peerGateway && (peersActive || hasAtPrefixDispatch || hasDeepLinkTarget)) {
       const route = peerGateway.resolveCallRoute(toolName, args);
       if (route.mode === "remote") {
         return peerGateway.callTool(toolName, args, authContext, null);
