@@ -411,8 +411,9 @@ export function deriveDshDesktopExeFromCliBin(cliBin, { platform = PLATFORM } = 
   const clean = String(cliBin || "").trim();
   if (!clean) return "";
   if (platform === "win32") {
-    const pathApi = path.win32;
-    const norm = clean.replaceAll("/", "\\");
+    const isWinStyle = /^[a-zA-Z]:[\\/]/.test(clean) || clean.includes("\\");
+    const pathApi = isWinStyle ? path.win32 : path.posix;
+    const norm = isWinStyle ? clean.replaceAll("/", "\\") : clean;
     return pathApi.resolve(pathApi.dirname(norm), "..", "..", "..", "..", "DeepSeek Harness.exe");
   }
   if (platform === "darwin") {
