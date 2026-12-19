@@ -358,6 +358,18 @@ test("HTTP invite -> join pairing issues per-device peerToken, enforces readonly
   assert.equal(inspected.preview.online, null);
   assert.equal(JSON.stringify(inspected).includes(invJson.uri), false);
   assert.equal(Object.hasOwn(inspected.preview, "token"), false);
+  const shortInspect = await fetch(`${peerB.origin}/api/peers/inspect-invite`, {
+    method: "POST", headers: { "content-type": "application/json", "x-secret-key": peerB.secretKey },
+    body: JSON.stringify({ uri: invJson.shortCode }),
+  });
+  assert.deepEqual((await shortInspect.json()).preview, {
+    name: null, platform: null, deviceId: null, online: null,
+  });
+  const selfInspect = await fetch(`${hubA.origin}/api/peers/inspect-invite`, {
+    method: "POST", headers: { "content-type": "application/json", "x-secret-key": hubA.secretKey },
+    body: inspectBody,
+  });
+  assert.equal(selfInspect.status, 400);
 
   // Peer B joins Hub A using the localmcp:// URI
   const joinResB = await fetch(`${peerB.origin}/api/peers/join`, {
