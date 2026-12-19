@@ -69,7 +69,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · 시작 및 URL 복사</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · 시작 및 URL 복사" /><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ko.webp?v=20261219v1" width="100%" alt="01 · 시작 및 URL 복사" /><br>
       <sub>중앙 링을 클릭해 암호화 터널을 열고 마스킹된 <code>/mcp</code> 연결 URL을 복사합니다.</sub>
     </td>
     <td width="33.3%" valign="top">
@@ -103,6 +103,20 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
 - **전역 규칙 및 자주 쓰는 스킬 고정**: 전역 `AGENTS.md` 연결 및 최대 10개 핵심 스킬 고정으로 연결 즉시 우선 반영됩니다.
 
 </details>
+
+<h3 id="lock-fixed-domain">임시 주소를 영구 고정 도메인으로 전환 (Gemini / ChatGPT 권장)</h3>
+
+<p>임시 주소(<code>*.trycloudflare.com</code>)는 재시작마다 바뀌어 Gemini / ChatGPT에서 연결을 다시 만들어야 합니다. 클릭 3번으로 고정 도메인을 연결하세요:</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-ko.webp?v=20261219v1" width="720" alt="고정 도메인 3단계 설정 데모" />
+</p>
+
+1. 연결 화면의 **임시 주소는 재시작 시 변경됨 · 고정 도메인** (또는 **설정 → Cloudflare**)을 엽니다.
+2. **도메인 연결** → 브라우저에서 도메인 선택 후 **Authorize** → 접두사(예: <code>mcp</code>)를 입력합니다.
+3. 터널을 **CF 고정 터널**로 전환하세요(무료 **Tailscale Funnel** <code>*.ts.net</code> 또는 **커스텀 FRP**도 지원).
+
+> **CLI 단축 명령**: <code>npx localmcp-cli --tunnel auto</code> (또는 <code>--tunnel frp_custom</code>). 상세 가이드: <a href="https://localmcp.net/ko/web/doc/tunnel/#lock-fixed-domain">localmcp.net/ko/web/doc/tunnel</a>
 
 <br>
 

@@ -69,7 +69,7 @@
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · 啟動並複製位址</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh.webp" width="100%" alt="01 · 啟動並複製位址" /><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh-hant.webp?v=20261219v1" width="100%" alt="01 · 啟動並複製位址" /><br>
       <sub>點擊中央圓環建立加密通道，一鍵複製預設遮罩保護的 <code>/mcp</code> 連線位址（手機端可掃碼直連）。</sub>
     </td>
     <td width="33.3%" valign="top">
@@ -103,6 +103,20 @@
 - **預設全域規則與常用技能**：關聯全域 `AGENTS.md` 並置頂最多 10 個常用技能，雲端 AI 每次連線自動優先套用。
 
 </details>
+
+<h3 id="lock-fixed-domain">把隨機網址變成永久固定網域（推薦關聯 Gemini / ChatGPT）</h3>
+
+<p>預設臨時隨機網址（<code>*.trycloudflare.com</code>）每次重啟都會變，Gemini / ChatGPT 網頁版只能刪掉應用關聯後重建。點 3 下滑鼠綁一次固定網域，以後永久不用重填：</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-zh-hant.webp?v=20261219v1" width="720" alt="3 步綁定固定網域示範動圖" />
+</p>
+
+1. 在桌面端連線頁點 **「臨時網址重啟會變 · 綁固定網域」**（或進 **設定 → Cloudflare 固定網域**）。
+2. 點 **「授權繫結網域」** → 瀏覽器選你的網域點 **Authorize** → 回軟體填個短前綴（如 <code>mcp</code>）。
+3. 連線頁通道切到 **CF 固定通道** 即可（無自有網域也可用免費 **Tailscale Funnel** <code>*.ts.net</code>，或把提示詞交給 Agent 一鍵設 **自訂 FRP**）。
+
+> **命令列快捷入口**：無頭伺服器直接執行 <code>npx localmcp-cli --tunnel auto</code>（或 <code>--tunnel frp_custom</code>）。完整圖文文件：<a href="https://localmcp.net/zh-hant/web/doc/tunnel/#lock-fixed-domain">localmcp.net/zh-hant/web/doc/tunnel</a>
 
 <br>
 

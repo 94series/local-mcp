@@ -2243,7 +2243,12 @@ export default function App() {
   const [fixedShelfPage, setFixedShelfPage] = useState(0);
   const [manualCommunityOpen, setManualCommunityOpen] = useState(false);
   const [manualGuideOpen, setManualGuideOpen] = useState(false);
+  const [guideInitialStep, setGuideInitialStep] = useState("connect");
   const [autoGuideClosedSession, setAutoGuideClosedSession] = useState(false);
+  const openQuickGuide = useCallback((step = "connect") => {
+    setGuideInitialStep(step);
+    setManualGuideOpen(true);
+  }, []);
   const [sessionOnboardingAcked, setSessionOnboardingAcked] = useState(false);
   const [copySecurityOpen, setCopySecurityOpen] = useState(false);
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
@@ -4240,6 +4245,18 @@ export default function App() {
     tunnelProviders.find((p) => p.id === curProvider) || tunnelProviders[0];
 
   const tsStatus = state.tailscaleFunnel || {};
+  const isFixedProviderActive = FIXED_TUNNEL_PROVIDER_IDS.includes(state.activeProvider);
+  const hasAnyFixedDomainConfig = Boolean(
+    state.settings.cfAuthAuthorized ||
+      state.settings.cfAuthHostname ||
+      state.settings.frpConfigured ||
+      tsStatus.fqdn
+  );
+  const isUsingFixedTunnel =
+    state.phase === "connected"
+      ? isFixedProviderActive
+      : FIXED_TUNNEL_PROVIDER_IDS.includes(curProvider) ||
+        (curProvider === "auto" && hasAnyFixedDomainConfig);
   const tsModalDownloading = tsDownloadModalOpen || Boolean(tsStatus.downloading);
   const tsGuideActive =
     !tsModalDownloading &&
@@ -6205,6 +6222,30 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  {!local && !isUsingFixedTunnel && (
+                    <button
+                      type="button"
+                      data-temp-domain-hint="true"
+                      onClick={() => openQuickGuide("domain")}
+                      className="absolute right-[var(--hg-page-pad)] bottom-2 z-20 flex h-8 w-[var(--hg-connect-panel-w)] cursor-pointer items-center justify-between gap-2 rounded-[2px] border border-[var(--hg-accent)]/40 bg-card/95 px-3 text-left text-[13px] shadow-xs transition-colors hover:border-[var(--hg-accent)]/70 hover:bg-muted/80"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
+                        <span
+                          className="size-1.5 shrink-0 rounded-full bg-[var(--hg-accent)]"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{dCopy.connect.tempDomainHint}</span>
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[var(--hg-accent-text)]">
+                        {dCopy.connect.tempDomainCta}
+                        <ChevronRight
+                          size={ICON_SIZE.xs}
+                          strokeWidth={ICON_STROKE}
+                          className={ICON_CLS.xs}
+                        />
+                      </span>
+                    </button>
+                  )}
                 </section>
               )}
 
@@ -7475,8 +7516,9 @@ export default function App() {
                               type="button"
                               variant="outline"
                               size="xs"
+                              data-cf-guide-btn="true"
                               className="w-[128px] px-2"
-                              onClick={() => pushToast(dCopy.settings.cfGuideSteps, false, 5000)}
+                              onClick={() => openQuickGuide("domain")}
                             >
                               {dCopy.settings.cfGuideBtn}
                             </Button>
@@ -7500,6 +7542,15 @@ export default function App() {
                         {dCopy.settings.cfContinuePickHint}
                       </div>
                     )}
+                    <div
+                      data-cf-quick-hint="true"
+                      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border bg-muted/25 px-4 py-2 text-[13px] text-muted-foreground"
+                    >
+                      <span>{dCopy.settings.cfQuickHint}</span>
+                      <span className="shrink-0 font-mono text-[13px] text-foreground/85">
+                        npx localmcp-cli --tunnel auto
+                      </span>
+                    </div>
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <div className="flex min-w-0 items-baseline gap-2">
@@ -9546,7 +9597,7 @@ export default function App() {
               data-quick-guide-trigger="true"
               aria-label={dCopy.quickGuide.triggerAria}
               title={dCopy.quickGuide.triggerAria}
-              onClick={() => setManualGuideOpen(true)}
+              onClick={() => openQuickGuide("connect")}
               className="win-no-drag inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
             >
               <BookOpen
@@ -9656,6 +9707,7 @@ export default function App() {
             open={true}
             copy={dCopy.quickGuide}
             resolvedLang={resolvedLang}
+            initialStep={guideInitialStep}
             onCloseOnly={() => {
               if (manualGuideOpen) {
                 setManualGuideOpen(false);

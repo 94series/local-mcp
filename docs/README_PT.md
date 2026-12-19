@@ -69,7 +69,7 @@ Leia https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · Iniciar e Copiar URL</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Iniciar e Copiar URL" /><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-pt.webp?v=20261219v1" width="100%" alt="01 · Iniciar e Copiar URL" /><br>
       <sub>Clique no anel central e copie a URL <code>/mcp</code> mascarada (ou escaneie o QR no celular).</sub>
     </td>
     <td width="33.3%" valign="top">
@@ -103,6 +103,20 @@ Leia https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 - **Regras globais e skills favoritas**: Vincule seu `AGENTS.md` global e fixe até 10 skills frequentes para aplicação imediata ao conectar.
 
 </details>
+
+<h3 id="lock-fixed-domain">Fixar um domínio permanente (recomendado para Gemini / ChatGPT)</h3>
+
+<p>URLs temporárias (<code>*.trycloudflare.com</code>) mudam a cada reinício e obrigam a recriar o vínculo no Gemini / ChatGPT. Fixe um domínio em 3 cliques:</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-pt.webp?v=20261219v1" width="720" alt="Demo de configuração de domínio fixo" />
+</p>
+
+1. Clique em **URL temporária muda ao reiniciar · Fixar domínio** (ou **Configurações → Cloudflare**).
+2. Clique **Vincular** → escolha seu domínio e **Authorize** no navegador → defina um prefixo como <code>mcp</code>.
+3. Troque o seletor para **túnel CF** (também suporta **Tailscale Funnel** <code>*.ts.net</code> gratuito ou **FRP próprio**).
+
+> **Atalho CLI**: <code>npx localmcp-cli --tunnel auto</code> (ou <code>--tunnel frp_custom</code>). Guia completo: <a href="https://localmcp.net/pt/web/doc/tunnel/#lock-fixed-domain">localmcp.net/pt/web/doc/tunnel</a>
 
 <br>
 

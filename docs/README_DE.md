@@ -69,7 +69,7 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · Starten & URL Kopieren</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Starten & URL Kopieren" /><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-de.webp?v=20261219v1" width="100%" alt="01 · Starten & URL Kopieren" /><br>
       <sub>Klicke auf den zentralen Ring und kopiere die maskierte <code>/mcp</code>-URL (oder scanne den QR-Code am Handy).</sub>
     </td>
     <td width="33.3%" valign="top">
@@ -103,6 +103,20 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 - **Globale Regeln & Lieblingsskills**: Verknüpfe deine `AGENTS.md` und pinne bis zu 10 häufig genutzte Skills für sofortigen Kontext beim Verbinden.
 
 </details>
+
+<h3 id="lock-fixed-domain">Dauerhafte feste Domain binden (empfohlen für Gemini / ChatGPT)</h3>
+
+<p>Temporäre URLs (<code>*.trycloudflare.com</code>) ändern sich nach jedem Neustart und erzwingen ein Neuverbinden in Gemini / ChatGPT. Mit 3 Klicks einmalig fixieren:</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-de.webp?v=20261219v1" width="720" alt="Demo feste Domain einrichten" />
+</p>
+
+1. Klicken Sie auf **Temp-URL ändert sich beim Neustart · Domain fixieren** (oder **Einstellungen → Cloudflare**).
+2. **Verknüpfen** → Domain im Browser wählen und **Authorize** klicken → Präfix wie <code>mcp</code> setzen.
+3. Auf **CF-Tunnel** umschalten (alternativ kostenloses **Tailscale Funnel** <code>*.ts.net</code> oder eigenes **FRP**).
+
+> **CLI-Befehl**: <code>npx localmcp-cli --tunnel auto</code> (oder <code>--tunnel frp_custom</code>). Vollständige Anleitung: <a href="https://localmcp.net/de/web/doc/tunnel/#lock-fixed-domain">localmcp.net/de/web/doc/tunnel</a>
 
 <br>
 

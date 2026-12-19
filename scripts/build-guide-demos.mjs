@@ -84,23 +84,23 @@ MOCK_INIT = """
       ALLOW_AGENTS: true
     },
     communityPrompt: { shouldShow: false, totalToolCalls: 12 },
-    updateInfo: { currentVersion: '0.2.2', hasUpdate: false },
+    updateInfo: { currentVersion: '0.2.11', hasUpdate: false },
     settings: {
       language: lang,
       theme: 'dark',
       connectionMode: 'tunnel',
       tunnelProvider: 'auto',
-      cfAuthAuthorized: true,
-      cfAuthZoneName: 'example.com',
-      cfAuthPrefix: 'mcp',
-      cfAuthHostname: 'mcp.example.com',
+      cfAuthAuthorized: false,
+      cfAuthZoneName: '',
+      cfAuthPrefix: '',
+      cfAuthHostname: '',
       defaultCfAuthPrefix: 'mcp-pc',
       frpServerAddr: 'frp.example.com',
       frpServerPort: 7000,
       frpProxyType: 'http',
       frpCustomDomain: 'mcp.example.com',
       frpPublicUrl: 'https://mcp.example.com',
-      frpConfigured: true,
+      frpConfigured: false,
       frpBinaryReady: true,
       autoConnect: false,
       autoUpdate: true,
@@ -288,8 +288,8 @@ STAGE_CSS_JS = """
 })();
 """
 
-VW, VH = 900, 660
-SCALE = 2.5
+VW, VH = 960, 680
+SCALE = 2.0
 OUT_W, OUT_H = 720, 540
 FRAME_MS = 42  # ~24 FPS
 
@@ -442,11 +442,23 @@ def save_webp(path_out, frames, durations):
         append_images=frames[1:],
         duration=durations,
         loop=0,
-        quality=82,
+        quality=74,
         method=4,
     )
     kb = os.path.getsize(path_out) / 1024.0
     print(f"Saved {os.path.basename(path_out)}: {len(frames)} frames @24fps, {kb:.1f} KB")
+
+LANG_PAIRS = [
+    ("zh", "zh"),
+    ("zh-Hant", "zh-hant"),
+    ("en", "en"),
+    ("ja", "ja"),
+    ("es", "es"),
+    ("ko", "ko"),
+    ("fr", "fr"),
+    ("de", "de"),
+    ("pt", "pt"),
+]
 
 with sync_playwright() as p:
     browser = None
@@ -459,10 +471,20 @@ with sync_playwright() as p:
     if browser is None:
         browser = p.chromium.launch(headless=True)
 
-    for lang in ["zh", "en", "ja"]:
+    only_env = os.environ.get("TUTORIAL_LANGS", "").strip()
+    active_pairs = (
+        [pair for pair in LANG_PAIRS if pair[0] in set(only_env.split(",")) or pair[1] in set(only_env.split(","))]
+        if only_env
+        else LANG_PAIRS
+    )
+
+    only_steps_env = os.environ.get("TUTORIAL_STEPS", "").strip()
+    active_steps = set(only_steps_env.split(",")) if only_steps_env else {"connect", "domain", "context"}
+
+    for lang_code, lang in active_pairs:
         ctx = browser.new_context(viewport={"width": VW, "height": VH}, device_scale_factor=SCALE)
         page = ctx.new_page()
-        page.add_init_script(f"window.__DEMO_LANG = '{lang}';\n" + MOCK_INIT)
+        page.add_init_script(f"window.__DEMO_LANG = '{lang_code}';\n" + MOCK_INIT)
         page.goto(base_url, wait_until="domcontentloaded")
         page.wait_for_selector(".hg-core-disc", timeout=10000)
         page.evaluate(STAGE_CSS_JS)
@@ -472,172 +494,180 @@ with sync_playwright() as p:
         hdr_h = int(round(hdr_box["height"])) if hdr_box else 40
 
         # =====================================================================
-        # 1) connect-{lang}.webp — Tight Zoom on Power Ring -> Follow to Copy URL
+        # 1) connect-{lang}.webp — Full stage Connect Ring -> Connected + Copy URL
         # =====================================================================
         disc = page.locator(".hg-core-disc").first
         dbox = disc.bounding_box()
+        panel_box = page.locator("main .hg-panel").first.bounding_box()
         disc_cx = dbox["x"] + dbox["width"] * 0.5
         disc_cy = dbox["y"] + dbox["height"] * 0.5
-        p_ring_start = (disc_cx - 72, disc_cy + 78)
-        p_ring_click = (disc_cx + dbox["width"] * 0.28, disc_cy + dbox["height"] * 0.28)
-        cam_ring = (disc_cx - 12, disc_cy + 4, 336.0)
+        p_ring_start = (disc_cx - 64, disc_cy + 72)
+        p_ring_click = (disc_cx + dbox["width"] * 0.18, disc_cy + dbox["height"] * 0.18)
+        cam_full_connect = ((dbox["x"] + panel_box["x"] + panel_box["width"]) * 0.5, panel_box["y"] + panel_box["height"] * 0.5, 760.0)
+        if "connect" in active_steps or "domain" in active_steps:
+            s1_idle = capture_dom_rgba(page) if "connect" in active_steps else None
+            disc.click()
+            time.sleep(0.28)
+            page.evaluate("window.__hideCurrentToasts();")
+        if "connect" in active_steps:
+            copy_btn = page.locator("main .hg-accent-btn").first
+            cbox = copy_btn.bounding_box()
+            p_copy_click = (cbox["x"] + cbox["width"] * 0.55, cbox["y"] + cbox["height"] * 0.55)
+            cam_copy = (panel_box["x"] + panel_box["width"] * 0.5, panel_box["y"] + 150.0, 520.0)
+            s1_connected = capture_dom_rgba(page)
+            copy_btn.click()
+            time.sleep(0.24)
+            s1_copied = capture_dom_rgba(page)
+            f1, d1 = [], []
+            add_hold(f1, d1, s1_idle, p_ring_start, cam_full_connect, hdr_h, 6)
+            add_glide(f1, d1, s1_idle, p_ring_start, p_ring_click, cam_full_connect, cam_full_connect, hdr_h, 11)
+            add_click(f1, d1, s1_idle, s1_connected, p_ring_click, cam_full_connect, cam_full_connect, hdr_h)
+            add_hold(f1, d1, s1_connected, p_ring_click, cam_full_connect, hdr_h, 9)
+            add_glide(f1, d1, s1_connected, p_ring_click, p_copy_click, cam_full_connect, cam_copy, hdr_h, 13)
+            add_click(f1, d1, s1_connected, s1_copied, p_copy_click, cam_copy, cam_copy, hdr_h)
+            add_hold(f1, d1, s1_copied, p_copy_click, cam_copy, hdr_h, 16)
+            d1[-1] = 520
+            save_webp(os.path.join(out_dir, f"connect-{lang}.webp"), f1, d1)
 
-        s1_idle = capture_dom_rgba(page)
-        disc.click()
+        # =====================================================================
+        # 2) domain-{lang}.webp — Temp URL Hint -> QuickGuide -> [ 02 // CLOUDFLARE ] -> Bind & Fixed URL
+        # =====================================================================
+        if "domain" in active_steps:
+            page.evaluate("window.__hideCurrentToasts();")
+            hint_btn = page.locator('[data-temp-domain-hint="true"]').first
+            hbox = hint_btn.bounding_box()
+            p_hint_start = (panel_box["x"] + panel_box["width"] * 0.45, hbox["y"] - 42)
+            p_hint_click = (hbox["x"] + hbox["width"] * 0.78, hbox["y"] + hbox["height"] * 0.55)
+            cam_hint = (panel_box["x"] + panel_box["width"] * 0.5, panel_box["y"] + 150.0, 520.0)
+            s2_temp = capture_dom_rgba(page)
+
+            # Click the new temp-domain hint -> opens QuickGuideModal directly on domain step!
+            hint_btn.click()
+            time.sleep(0.35)
+            guide_dialog = page.locator('[role="dialog"]').first
+            s2_modal = capture_dom_rgba(page)
+            primary_btn = page.locator('[data-guide-action="primary"]').first
+            primary_btn.click()
+            time.sleep(0.36)
+
+            # Simulate authorized Cloudflare domain so user sees the clean prefix binding + CLI hint + zero truncation
+            page.evaluate("""
+              const cf = document.querySelector('[data-settings-sec="cloudflare"]');
+              if (cf) {
+                let prev = cf.previousElementSibling;
+                while (prev) { prev.style.display = 'none'; prev = prev.previousElementSibling; }
+                let scroller = cf.parentElement;
+                while (scroller && scroller !== document.body) {
+                  const oy = getComputedStyle(scroller).overflowY;
+                  if (oy === 'auto' || oy === 'scroll') { scroller.scrollTop = 0; break; }
+                  scroller = scroller.parentElement;
+                }
+              }
+              window.__hideCurrentToasts();
+            """)
+            time.sleep(0.18)
+
+            # Set mock Cloudflare authorized state so the domain input shows .example.com
+            page.evaluate("window.mcpDesktop.invoke('updateDesktopSettings', { cfAuthAuthorized: true, cfAuthZoneName: 'example.com', cfAuthPrefix: 'mcp', cfAuthHostname: 'mcp.example.com', tunnelProvider: 'cloudflare_auth' });")
+            time.sleep(0.24)
+
+            cf_card_box = page.locator('[data-settings-sec="cloudflare"]').first.bounding_box()
+            frp_card_box = page.locator('[data-settings-sec="frp"]').first.bounding_box()
+            cf_input = page.locator('[data-settings-sec="cloudflare"] input').first
+            ibox = cf_input.bounding_box()
+            cf_agent_btn = page.locator('[data-agent-config-btn="cloudflare"]').first
+            abox = cf_agent_btn.bounding_box()
+
+            dom_cw = min(float(VW) - 24.0, max(680.0, cf_card_box["width"] + 48.0))
+            dom_ch = dom_cw * 0.75
+            dom_cx = cf_card_box["x"] + cf_card_box["width"] * 0.5
+            cam_cf = (dom_cx, cf_card_box["y"] - 24.0 + dom_ch * 0.5, dom_cw)
+            p_cf_click = (ibox["x"] + ibox["width"] * 0.65, ibox["y"] + ibox["height"] * 0.55)
+            p_agent_click = (abox["x"] + abox["width"] * 0.55, abox["y"] + abox["height"] * 0.55)
+
+            toast_top_dom = frp_card_box["y"] + 84.0
+            toast_right_dom = max(16.0, VW - (cf_card_box["x"] + cf_card_box["width"]))
+            page.evaluate(f"window.__placeToastAt({toast_top_dom}, {toast_right_dom});")
+
+            s2_cf_init = capture_dom_rgba(page)
+            cf_input.click()
+            cf_input.fill("mcp")
+            page.evaluate("document.activeElement?.blur();")
+            time.sleep(0.20)
+            page.evaluate("window.__hideCurrentToasts();")
+            s2_cf_bound = capture_dom_rgba(page)
+
+            cf_agent_btn.click()
+            time.sleep(0.22)
+            s2_cf_copied = capture_dom_rgba(page)
+
+            cam_modal = (VW * 0.5, VH * 0.5, float(VW))
+            f2, d2 = [], []
+            add_hold(f2, d2, s2_temp, p_hint_start, cam_hint, hdr_h, 7)
+            add_glide(f2, d2, s2_temp, p_hint_start, p_hint_click, cam_hint, cam_hint, hdr_h, 10)
+            add_click(f2, d2, s2_temp, s2_modal, p_hint_click, cam_hint, cam_modal, hdr_h)
+            add_hold(f2, d2, s2_modal, (VW * 0.65, VH * 0.5), cam_modal, hdr_h, 14)
+            add_click(f2, d2, s2_modal, s2_cf_init, (VW * 0.65, VH * 0.5), cam_modal, cam_cf, hdr_h)
+            add_hold(f2, d2, s2_cf_init, p_cf_click, cam_cf, hdr_h, 7)
+            add_glide(f2, d2, s2_cf_init, p_hint_click, p_cf_click, cam_cf, cam_cf, hdr_h, 9)
+            add_click(f2, d2, s2_cf_init, s2_cf_bound, p_cf_click, cam_cf, cam_cf, hdr_h)
+            add_hold(f2, d2, s2_cf_bound, p_cf_click, cam_cf, hdr_h, 9)
+            add_glide(f2, d2, s2_cf_bound, p_cf_click, p_agent_click, cam_cf, cam_cf, hdr_h, 10)
+            add_click(f2, d2, s2_cf_bound, s2_cf_copied, p_agent_click, cam_cf, cam_cf, hdr_h)
+            add_hold(f2, d2, s2_cf_copied, p_agent_click, cam_cf, hdr_h, 15)
+            d2[-1] = 560
+            save_webp(os.path.join(out_dir, f"domain-{lang}.webp"), f2, d2)
+
+
+        # =====================================================================
+        # 3) context-{lang}.webp — AGENTS.md Badge -> Skills Library -> Pin Icon
+        # =====================================================================
+        if "context" not in active_steps:
+            ctx.close()
+            continue
+        page.evaluate("window.__hideCurrentToasts();")
+        page.locator('[data-quick-guide-trigger="true"]').first.click()
+        time.sleep(0.28)
+        page.locator('[role="dialog"] button.h-1').nth(2).click()
         time.sleep(0.22)
-        page.evaluate("window.__hideCurrentToasts();")
-
-        copy_btn = page.locator("main button.hg-accent-chip").first
-        cbox = copy_btn.bounding_box()
-        panel_box = page.locator("main .hg-panel").first.bounding_box()
-        p_copy_click = (cbox["x"] + cbox["width"] * 0.84, cbox["y"] + cbox["height"] * 0.68)
-        copy_cw = 376.0
-        copy_ch = copy_cw * 0.75
-        cam_copy = (
-            panel_box["x"] + panel_box["width"] * 0.5 + 10.0,
-            panel_box["y"] - 14.0 + copy_ch * 0.5,
-            copy_cw,
-        )
-
-        s1_connected = capture_dom_rgba(page)
-        copy_btn.click()
-        time.sleep(0.22)
-        page.evaluate("window.__hideCurrentToasts();")
-        s1_copied = capture_dom_rgba(page)
-
-        f1, d1 = [], []
-        add_hold(f1, d1, s1_idle, p_ring_start, cam_ring, hdr_h, 5)
-        add_glide(f1, d1, s1_idle, p_ring_start, p_ring_click, cam_ring, cam_ring, hdr_h, 12)
-        add_click(f1, d1, s1_idle, s1_connected, p_ring_click, cam_ring, cam_ring, hdr_h)
-        add_hold(f1, d1, s1_connected, p_ring_click, cam_ring, hdr_h, 7)
-        add_glide(f1, d1, s1_connected, p_ring_click, p_copy_click, cam_ring, cam_copy, hdr_h, 15)
-        add_click(f1, d1, s1_connected, s1_copied, p_copy_click, cam_copy, cam_copy, hdr_h)
-        add_hold(f1, d1, s1_copied, p_copy_click, cam_copy, hdr_h, 16)
-        d1[-1] = 480
-        save_webp(os.path.join(out_dir, f"connect-{lang}.webp"), f1, d1)
-
-        # =====================================================================
-        # 2) domain-{lang}.webp — Close-up on CF SubdomainCard -> Pan to FRP Agent Button
-        # =====================================================================
-        settings_nav = page.locator("aside div.mt-auto button").nth(1)
-        settings_nav.click()
-        time.sleep(0.24)
-        page.evaluate("""
-          const cf = document.querySelector('[data-settings-sec="cloudflare"]');
-          if (cf) {
-            cf.style.maxWidth = '464px';
-            let prev = cf.previousElementSibling;
-            while (prev) { prev.style.display = 'none'; prev = prev.previousElementSibling; }
-            const frp = cf.nextElementSibling;
-            if (frp) {
-              frp.style.maxWidth = '464px';
-              const rows = frp.querySelectorAll(':scope > div:last-child > div');
-              rows.forEach((r, idx) => { if (idx >= 2) r.style.display = 'none'; });
-            }
-            let cur = frp ? frp.nextElementSibling : null;
-            while (cur) { cur.style.display = 'none'; cur = cur.nextElementSibling; }
-            let scroller = cf.parentElement;
-            while (scroller && scroller !== document.body) {
-              const oy = getComputedStyle(scroller).overflowY;
-              if (oy === 'auto' || oy === 'scroll') { scroller.scrollTop = 0; break; }
-              scroller = scroller.parentElement;
-            }
-          }
-          window.__hideCurrentToasts();
-        """)
-        time.sleep(0.18)
-
-        cf_input = page.locator('[data-settings-sec="cloudflare"] input').first
-        ibox = cf_input.bounding_box()
-        frp_btn = page.locator('[data-settings-sec="cloudflare"] + div .hg-hatch button').first
-        fbox = frp_btn.bounding_box()
-        cf_card_box = page.locator('[data-settings-sec="cloudflare"]').first.bounding_box()
-        frp_card_box = page.locator('[data-settings-sec="cloudflare"] + div').first.bounding_box()
-
-        dom_cw = 496.0
-        dom_ch = dom_cw * 0.75
-        dom_cx = cf_card_box["x"] + cf_card_box["width"] * 0.5
-        p_cf_start = (ibox["x"] - 56, ibox["y"] + 16)
-        p_cf_click = (ibox["x"] + ibox["width"] * 0.76, ibox["y"] + ibox["height"] * 0.62)
-        cam_cf = (dom_cx, cf_card_box["y"] - 14.0 + dom_ch * 0.5, dom_cw)
-
-        p_frp_click = (fbox["x"] + fbox["width"] * 0.84, fbox["y"] + fbox["height"] * 0.74)
-        cam_frp = (dom_cx, cf_card_box["y"] + 16.0 + dom_ch * 0.5, dom_cw)
-
-        # Position single toast strictly below FRP card and flush with card right edge inside cam_frp
-        toast_top_dom = frp_card_box["y"] + frp_card_box["height"] + 12.0
-        toast_right_dom = VW - (cf_card_box["x"] + cf_card_box["width"])
-        page.evaluate(f"window.__placeToastAt({toast_top_dom}, {toast_right_dom});")
-
-        s2_init = capture_dom_rgba(page)
-        cf_input.click()
-        cf_input.fill("mcp-p")
-        time.sleep(0.08)
-        s2_typing = capture_dom_rgba(page)
-        cf_input.fill("mcp-pc")
-        page.evaluate("document.activeElement?.blur();")
-        time.sleep(0.20)
-        page.evaluate("window.__hideCurrentToasts();")
-        s2_typed = capture_dom_rgba(page)
-
-        frp_btn.click()
-        time.sleep(0.22)
-        s2_frp_copied = capture_dom_rgba(page)
-
-        f2, d2 = [], []
-        add_hold(f2, d2, s2_init, p_cf_start, cam_cf, hdr_h, 5)
-        add_glide(f2, d2, s2_init, p_cf_start, p_cf_click, cam_cf, cam_cf, hdr_h, 11)
-        add_click(f2, d2, s2_init, s2_typing, p_cf_click, cam_cf, cam_cf, hdr_h)
-        add_hold(f2, d2, s2_typing, p_cf_click, cam_cf, hdr_h, 4)
-        add_hold(f2, d2, s2_typed, p_cf_click, cam_cf, hdr_h, 9)
-        add_glide(f2, d2, s2_typed, p_cf_click, p_frp_click, cam_cf, cam_frp, hdr_h, 13)
-        add_click(f2, d2, s2_typed, s2_frp_copied, p_frp_click, cam_frp, cam_frp, hdr_h)
-        add_hold(f2, d2, s2_frp_copied, p_frp_click, cam_frp, hdr_h, 16)
-        d2[-1] = 480
-        save_webp(os.path.join(out_dir, f"domain-{lang}.webp"), f2, d2)
-
-        # =====================================================================
-        # 3) context-{lang}.webp — Close-up on AGENTS.md Badge -> Pan to Sidebar 06 -> Follow to Pin Icon
-        # =====================================================================
-        page.evaluate("window.__hideCurrentToasts();")
-        guide_nav = page.locator("aside button").nth(4)
-        guide_nav.click()
+        guide_primary = page.locator('[data-guide-action="primary"]').first
+        guide_primary.click()
         time.sleep(0.32)
 
-        skills_nav = page.locator("aside button").nth(5)
-        snav_box = skills_nav.bounding_box()
         guide_panel_box = page.locator("main .hg-panel").first.bounding_box()
-
         p_guide_focus = (guide_panel_box["x"] + 156, guide_panel_box["y"] + 88)
-        cam_guide = (guide_panel_box["x"] + 216.0, guide_panel_box["y"] + 46.0, 464.0)
-        p_snav_click = (snav_box["x"] + snav_box["width"] * 0.74, snav_box["y"] + snav_box["height"] * 0.62)
-        cam_snav = (180.0, snav_box["y"] + 8, 384.0)
-
+        cam_guide = (guide_panel_box["x"] + 240.0, guide_panel_box["y"] + 84.0, 540.0)
         s3_guide = capture_dom_rgba(page)
 
-        skills_nav.click()
-        time.sleep(0.24)
-        # Switch to 'All' scope tab and constrain skills panel width to 436px so skill name + Pin icon + full Toast fit side-by-side
+        page.locator('[data-quick-guide-trigger="true"]').first.click()
+        time.sleep(0.28)
+        page.locator('[role="dialog"] button.h-1').nth(2).click()
+        time.sleep(0.22)
+        sec_btn = page.locator('[data-guide-action="primary"] + button').first
+        p_snav_click = (VW * 0.72, VH * 0.56)
+        cam_snav = (VW * 0.5, VH * 0.5, float(VW))
+        sec_btn.click()
+        time.sleep(0.32)
         page.evaluate("""
           document.querySelector('main section div.flex.flex-wrap.items-center.gap-1\\\\.5 button')?.click();
           const st = document.createElement('style');
           st.id = '__demo_compact_skills';
           st.textContent = [
-            'main section > section { max-width: 444px !important; }',
-            'main section > section .hg-panel { max-width: 444px !important; }',
-            'main section > section .hg-panel > div > div:first-child { width: 156px !important; }',
-            'main section > section .hg-panel > div > span { max-width: 112px !important; }'
+            'main section > section { max-width: 520px !important; }',
+            'main section > section .hg-panel { max-width: 520px !important; }',
+            'main section > section .hg-panel > div > div:first-child { width: 176px !important; }',
+            'main section > section .hg-panel > div > span { max-width: 120px !important; }'
           ].join('\\n');
           document.head.appendChild(st);
           window.__hideCurrentToasts();
         """)
-        time.sleep(0.18)
+        time.sleep(0.20)
 
         skills_card_box = page.locator("main section > section .hg-panel").first.bounding_box()
         pin_btn = page.locator('main button[aria-pressed="false"]').first
         pbox = pin_btn.bounding_box()
         p_pin_click = (pbox["x"] + pbox["width"] * 0.62, pbox["y"] + pbox["height"] * 0.68)
-        pin_cw = 476.0
+        pin_cw = min(float(VW) - 24.0, 560.0)
         pin_ch = pin_cw * 0.75
         cam_pin = (
             skills_card_box["x"] + skills_card_box["width"] * 0.5,
@@ -645,7 +675,7 @@ with sync_playwright() as p:
             pin_cw,
         )
         toast_top_ctx = skills_card_box["y"] + skills_card_box["height"] + 12.0
-        toast_right_ctx = VW - (skills_card_box["x"] + skills_card_box["width"])
+        toast_right_ctx = max(16.0, VW - (skills_card_box["x"] + skills_card_box["width"]))
         page.evaluate(f"window.__placeToastAt({toast_top_ctx}, {toast_right_ctx});")
 
         s3_skills = capture_dom_rgba(page)
@@ -655,9 +685,9 @@ with sync_playwright() as p:
 
         f3, d3 = [], []
         add_hold(f3, d3, s3_guide, p_guide_focus, cam_guide, hdr_h, 11)
-        add_glide(f3, d3, s3_guide, p_guide_focus, p_snav_click, cam_guide, cam_snav, hdr_h, 13)
-        add_click(f3, d3, s3_guide, s3_skills, p_snav_click, cam_snav, cam_snav, hdr_h)
-        add_glide(f3, d3, s3_skills, p_snav_click, p_pin_click, cam_snav, cam_pin, hdr_h, 15)
+        add_glide(f3, d3, s3_guide, p_guide_focus, p_snav_click, cam_guide, cam_snav, hdr_h, 12)
+        add_click(f3, d3, s3_guide, s3_skills, p_snav_click, cam_snav, cam_pin, hdr_h)
+        add_glide(f3, d3, s3_skills, p_snav_click, p_pin_click, cam_pin, cam_pin, hdr_h, 14)
         add_click(f3, d3, s3_skills, s3_pinned, p_pin_click, cam_pin, cam_pin, hdr_h)
         add_hold(f3, d3, s3_pinned, p_pin_click, cam_pin, hdr_h, 16)
         d3[-1] = 480
@@ -726,8 +756,9 @@ async function main() {
     const expectedFiles = [];
     const hashes = {};
     let totalBytes = 0;
+    const allSlugs = ["zh", "zh-hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
     for (const step of ["connect", "domain", "context"]) {
-      for (const lang of ["zh", "en", "ja"]) {
+      for (const lang of allSlugs) {
         const fname = `${step}-${lang}.webp`;
         const fp = path.join(tutDir, fname);
         if (!existsSync(fp)) throw new Error(`Missing generated demo: ${fname}`);
@@ -742,18 +773,18 @@ async function main() {
     }
 
     const manifest = {
-      rev: "20261209v4",
+      rev: "20261219v1",
       updatedAt: new Date().toISOString(),
       totalBytes,
       files: hashes,
     };
     writeFileSync(path.join(tutDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-    console.log(`[tutorials] Generated 9 WebP demos (${(totalBytes / 1024).toFixed(1)} KB total)`);
+    console.log(`[tutorials] Generated ${expectedFiles.length} WebP demos (${(totalBytes / 1024).toFixed(1)} KB total)`);
 
     const msg = [
-      "chore(assets): 更新三语快速上手交互动图与外部媒体单提交快照",
+      "chore(assets): 更新 9 语快速上手交互动图与外部媒体单提交快照",
       "",
-      `在 tutorials/ 目录下托管 9 支中/英/日真实界面录制动图（共 ${(totalBytes / 1024).toFixed(1)} KB），并以无历史孤儿单提交保持 assets 分支精简。`,
+      `在 tutorials/ 目录下托管 ${expectedFiles.length} 支 9 语真实界面录制动图（共 ${(totalBytes / 1024).toFixed(1)} KB），并以无历史孤儿单提交保持 assets 分支精简。`,
     ].join("\n");
     commitSingleSnapshotOnAssets(wtDir, msg, push);
 

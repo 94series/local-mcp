@@ -69,7 +69,7 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · Start & Copy URL</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="100%" alt="01 · Start & Copy URL" /><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp?v=20261219v1" width="100%" alt="01 · Start & Copy URL" /><br>
       <sub>Click the central ring, then copy the masked <code>/mcp</code> connector URL (or scan QR for mobile).</sub>
     </td>
     <td width="33.3%" valign="top">
@@ -103,6 +103,20 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 - **Preset instructions & top skills**: Link your global `AGENTS.md` and pin up to 10 go-to skills so cloud AI applies your preferences automatically on connect.
 
 </details>
+
+<h3 id="lock-fixed-domain">Lock a Permanent Fixed Domain (Recommended for Gemini / ChatGPT)</h3>
+
+<p>Temporary tunnel URLs (<code>*.trycloudflare.com</code>) change every time you restart, so Gemini and ChatGPT force you to delete and recreate the app link. Bind a fixed domain once in 3 clicks and never re-paste again:</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-en.webp?v=20261219v1" width="720" alt="3-step fixed domain setup demo" />
+</p>
+
+1. Click **Temp URL resets on restart · Bind domain** on the Connect card (or open **Settings → Cloudflare**).
+2. Click **Bind Domain** → pick your domain and click **Authorize** in the browser → type a short prefix like <code>mcp</code>.
+3. Switch the tunnel selector to **CF Tunnel** (alternatively use free **Tailscale Funnel** <code>*.ts.net</code> or your own **Custom FRP** server via Agent prompt).
+
+> **CLI shortcut**: run <code>npx localmcp-cli --tunnel auto</code> (or <code>--tunnel frp_custom</code>) on headless servers. Full guide: <a href="https://localmcp.net/web/doc/tunnel/#lock-fixed-domain">localmcp.net/web/doc/tunnel</a>
 
 <br>
 

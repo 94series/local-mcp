@@ -69,7 +69,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · 起動して URL をコピー</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ja.webp" width="100%" alt="01 · 起動して URL をコピー" /><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ja.webp?v=20261219v1" width="100%" alt="01 · 起動して URL をコピー" /><br>
       <sub>中央リングをクリックして暗号化トンネルを確立し、マスク保護された <code>/mcp</code> URL をコピーします。</sub>
     </td>
     <td width="33.3%" valign="top">
@@ -103,6 +103,20 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 - **標準ルールと常用スキルを優先同期**：`AGENTS.md` の関連付けと最大 10 個の常用スキルピン留めにより、接続時にクラウド AI へ優先共有されます。
 
 </details>
+
+<h3 id="lock-fixed-domain">一時URLを永久固定ドメインにする（Gemini / ChatGPT 推奨）</h3>
+
+<p>一時ランダム URL（<code>*.trycloudflare.com</code>）は再起動ごとに変わるため、Gemini や ChatGPT では接続を削除して作り直す必要があります。3 クリックで固定ドメインを紐付ければ、二度と貼り直す必要はありません：</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-ja.webp?v=20261219v1" width="720" alt="固定ドメイン 3 ステップ設定デモ" />
+</p>
+
+1. 接続画面の **「一時URLは再起動で変わります · 固定化」**（または **設定 → Cloudflare**）を開きます。
+2. **「ドメイン認証」** を押し、ブラウザで対象ドメインを選んで **Authorize** → アプリに戻り短い接頭辞（例：<code>mcp</code>）を入力します。
+3. 経路を **CF 固定経路** に切り替えるだけ（独自ドメインがなくても無料の **Tailscale Funnel** <code>*.ts.net</code> や **カスタム FRP** を利用できます）。
+
+> **CLI ショートカット**：ヘッドレス環境では <code>npx localmcp-cli --tunnel auto</code>（または <code>--tunnel frp_custom</code>）を実行。詳細ガイド：<a href="https://localmcp.net/ja/web/doc/tunnel/#lock-fixed-domain">localmcp.net/ja/web/doc/tunnel</a>
 
 <br>
 

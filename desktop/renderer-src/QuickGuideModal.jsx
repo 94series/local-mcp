@@ -4,7 +4,18 @@ import { Button } from "@/components/ui/button";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
 
 const TUTORIAL_STEP_IDS = ["connect", "domain", "context"];
-const TUTORIAL_ASSET_REV = "20261209v4";
+const TUTORIAL_LANG_SLUGS = {
+  zh: "zh",
+  "zh-Hant": "zh-hant",
+  en: "en",
+  ja: "ja",
+  es: "es",
+  ko: "ko",
+  fr: "fr",
+  de: "de",
+  pt: "pt",
+};
+const TUTORIAL_ASSET_REV = "20261219v1";
 const TUTORIAL_BASE_URLS = [
   "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@assets/tutorials",
   "https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials",
@@ -13,17 +24,20 @@ const TUTORIAL_BASE_URLS = [
 function FallbackSchematic({ stepId }) {
   if (stepId === "domain") {
     return (
-      <div className="flex w-full max-w-[264px] flex-col gap-3 rounded-[2px] border border-white/12 bg-[#181714] p-4 font-mono text-[13px] text-[#f2efe9]">
+      <div className="flex w-full max-w-[280px] flex-col gap-3 rounded-[2px] border border-white/12 bg-[#181714] p-4 font-mono text-[13px] text-[#f2efe9]">
         <div className="flex items-center justify-between text-[#9e988e]">
-          <span>[ 04 // CLOUDFLARE ]</span>
-          <span className="text-[var(--hg-accent)]">LOCKED</span>
+          <span>[ 02 // CLOUDFLARE ]</span>
+          <span className="text-[var(--hg-accent)]">FIXED</span>
         </div>
-        <div className="rounded-[2px] border border-[var(--hg-accent)]/45 bg-[#111110] px-3 py-2 text-[var(--hg-accent)]">
+        <div className="rounded-[2px] border border-white/10 bg-[#111110] px-3 py-1.5 text-[#9e988e] line-through">
+          *.trycloudflare.com
+        </div>
+        <div className="rounded-[2px] border border-[var(--hg-accent)]/50 bg-[#111110] px-3 py-2 text-[var(--hg-accent)]">
           https://mcp.example.com/mcp
         </div>
         <div className="flex items-center justify-between border-t border-white/10 pt-2.5 text-[#9e988e]">
           <span>Gemini / ChatGPT</span>
-          <span className="text-[#3fb984]">LINK ACTIVE</span>
+          <span className="text-[#3fb984]">PERMANENT</span>
         </div>
       </div>
     );
@@ -69,19 +83,20 @@ export function QuickGuideModal({
   open,
   copy,
   resolvedLang = "zh",
+  initialStep = "connect",
   onCloseOnly,
   onAckAndClose,
   onNavigate,
 }) {
-  const [activeIdx, setActiveIdx] = useState(0);
+  const resolveIdx = (step) => {
+    const idx = TUTORIAL_STEP_IDS.indexOf(step);
+    return idx >= 0 ? idx : 0;
+  };
+  const [activeIdx, setActiveIdx] = useState(() => resolveIdx(initialStep));
   const [mirrorIdxByKey, setMirrorIdxByKey] = useState({});
   const [loadedByKey, setLoadedByKey] = useState({});
 
-  const lang = ["zh", "en", "ja"].includes(resolvedLang)
-    ? resolvedLang
-    : resolvedLang === "zh-Hant"
-    ? "zh"
-    : "en";
+  const lang = TUTORIAL_LANG_SLUGS[resolvedLang] || "en";
   const stepId = TUTORIAL_STEP_IDS[activeIdx] || "connect";
   const isLastStep = activeIdx >= TUTORIAL_STEP_IDS.length - 1;
   const mediaKey = `${stepId}-${lang}`;
@@ -94,9 +109,9 @@ export function QuickGuideModal({
 
   useEffect(() => {
     if (open) {
-      setActiveIdx(0);
+      setActiveIdx(resolveIdx(initialStep));
     }
-  }, [open]);
+  }, [open, initialStep]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -131,7 +146,7 @@ export function QuickGuideModal({
         role="dialog"
         aria-modal="true"
         aria-label={copy.title}
-        className="hg-modal-card h-[min(496px,calc(100vh-36px))] max-h-[calc(100vh-36px)] w-[min(92vw,880px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+        className="hg-modal-card h-[min(540px,calc(100vh-36px))] max-h-[calc(100vh-36px)] w-[min(92vw,900px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
         onClick={(e) => e.stopPropagation()}
       >
             <span className="block h-px w-full bg-[var(--hg-accent)]/70" />
@@ -246,6 +261,7 @@ export function QuickGuideModal({
                             <div className="flex shrink-0 items-center gap-2.5">
                               <button
                                 type="button"
+                                data-guide-action="primary"
                                 className="inline-flex cursor-pointer items-center gap-0.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground"
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -271,28 +287,41 @@ export function QuickGuideModal({
                             </div>
                           )}
                         </div>
-                        {active &&
-                          (Array.isArray(item.keywords) && item.keywords.length > 0 ? (
-                            <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1.5 pl-6 text-[13.5px] leading-snug">
-                              {item.keywords.map((kw, kIdx) => (
-                                <React.Fragment key={kIdx}>
-                                  {kIdx > 0 && (
-                                    <ChevronRight
-                                      size={ICON_SIZE.xs}
-                                      strokeWidth={ICON_STROKE}
-                                      className={`${ICON_CLS.xs} text-[var(--hg-accent-text)]/80`}
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                  <span className="font-medium text-foreground/90">{kw}</span>
-                                </React.Fragment>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="mt-1.5 pr-1 pl-6 text-[13.5px] leading-[1.65] text-muted-foreground">
-                              {item.desc}
-                            </p>
-                          ))}
+                        {active && (
+                          <div className="mt-2 flex flex-col gap-2 pl-6">
+                            {Array.isArray(item.keywords) && item.keywords.length > 0 ? (
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 text-[13.5px] leading-snug">
+                                {item.keywords.map((kw, kIdx) => (
+                                  <React.Fragment key={kIdx}>
+                                    {kIdx > 0 && (
+                                      <ChevronRight
+                                        size={ICON_SIZE.xs}
+                                        strokeWidth={ICON_STROKE}
+                                        className={`${ICON_CLS.xs} text-[var(--hg-accent-text)]/80`}
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="font-medium text-foreground/90">{kw}</span>
+                                  </React.Fragment>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="pr-1 text-[13.5px] leading-[1.6] text-muted-foreground">
+                                {item.desc}
+                              </p>
+                            )}
+                            {item.why && (
+                              <p className="pr-1 text-[13px] leading-[1.55] text-muted-foreground">
+                                {item.why}
+                              </p>
+                            )}
+                            {item.cliHint && (
+                              <div className="rounded-[2px] border border-border bg-muted/45 px-2.5 py-1 font-mono text-[13px] text-foreground/90">
+                                {item.cliHint}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

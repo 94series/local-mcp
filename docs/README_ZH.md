@@ -69,7 +69,7 @@
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · 启动并复制地址</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh.webp" width="100%" alt="01 · 启动并复制地址" /><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh.webp?v=20261219v1" width="100%" alt="01 · 启动并复制地址" /><br>
       <sub>点击中央圆环建立加密隧道，一键复制默认掩码保护的 <code>/mcp</code> 连接地址（手机端可扫码直连）。</sub>
     </td>
     <td width="33.3%" valign="top">
@@ -103,6 +103,20 @@
 - **预设全局规矩与常用技能**：关联全局 `AGENTS.md` 并置顶最多 10 个常用技能，云端 AI 每次连上自动优先读取。
 
 </details>
+
+<h3 id="lock-fixed-domain">把随机地址变成永久固定域名（推荐关联 Gemini / ChatGPT）</h3>
+
+<p>默认临时随机地址（<code>*.trycloudflare.com</code>）每次重启都会变，Gemini / ChatGPT 网页版只能删掉应用关联后重建。点 3 下鼠标绑一次固定域名，以后永久不用重填：</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-zh.webp?v=20261219v1" width="720" alt="3 步绑定固定域名演示动图" />
+</p>
+
+1. 在桌面端接入页点 **「临时地址重启会变 · 绑固定域名」**（或进 **设置 → Cloudflare 固定域名**）。
+2. 点 **「授权绑定域名」** → 浏览器选你的域名点 **Authorize** → 回软件填个短前缀（如 <code>mcp</code>）。
+3. 接入页通道切到 **CF 固定通道** 即可（无自有域名也可选免费 **Tailscale Funnel** <code>*.ts.net</code>，或把提示词发给 Agent 一键配 **自定义 FRP**）。
+
+> **命令行快捷入口**：无头服务器直接运行 <code>npx localmcp-cli --tunnel auto</code>（或 <code>--tunnel frp_custom</code>）。完整图文文档：<a href="https://localmcp.net/zh/web/doc/tunnel/#lock-fixed-domain">localmcp.net/zh/web/doc/tunnel</a>
 
 <br>
 
