@@ -19,10 +19,13 @@ import {
   ensureGitHooksConfigured,
   getPrePushStampPath,
   parsePrePushStdin,
+  prePushTestScope,
+  readValidPrePushStamp,
   resolveGitCommonDir,
   resolveGitTreeSha,
   runPostCommitMergeNotify,
   shouldRunBrowserTestsInPrePush,
+  writePrePushStamp,
 } from "../git-hook.mjs";
 import { partitionTestFiles, sortFilesByLpt } from "../run-tests.mjs";
 
@@ -125,6 +128,7 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   const workDir = path.join(sandbox, "work");
   const wtDir = path.join(sandbox, "work-wt");
   const counterFile = path.join(sandbox, "test-runs.log");
+  const checkCounterFile = path.join(sandbox, "check-runs.log");
 
   mkdirSync(remoteDir, { recursive: true });
   mkdirSync(workDir, { recursive: true });
@@ -157,8 +161,11 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
       ? readFileSync(counterFile, "utf8").split(/\r?\n/).filter(Boolean).length
       : 0;
   const counterPathEsc = counterFile.replace(/\\/g, "\\\\");
+  const checkPathEsc = checkCounterFile.replace(/\\/g, "\\\\");
+  const checkPassCode = `require('fs').appendFileSync('${checkPathEsc}','check\\n');process.exit(0)`;
+  const countChecks = () => existsSync(checkCounterFile) ? readFileSync(checkCounterFile, "utf8").split(/\r?\n/).filter(Boolean).length : 0;
   const testFailCode = `require('fs').appendFileSync('${counterPathEsc}','fail\\n');process.exit(1)`;
-  const testPassCode = `if(process.env.GIT_DIR||process.env.GIT_COMMON_DIR){process.stderr.write('LEAKED_GIT_ENV');process.exit(2);}require('fs').appendFileSync('${counterPathEsc}','pass\\n');process.exit(0)`;
+  const testPassCode = `if(process.env.GIT_DIR||process.env.GIT_COMMON_DIR){process.stderr.write('LEAKED_GIT_ENV');process.exit(2);}require('fs').appendFileSync('${counterPathEsc}','pass:'+process.env.LOCALMCP_TEST_POOL+'\\n');process.exit(0)`;
 
   // 1. Failing npm test MUST hard-block git push and leave remote empty
   writePkgAndLock(workDir, { checkCode: "process.exit(0)", testCode: testFailCode });
@@ -191,7 +198,7 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   assert.equal(countRuns(), 1);
 
   // 4. Clean green state -> passes and writes tree-SHA stamp
-  writePkgAndLock(workDir, { checkCode: "process.exit(0)", testCode: testPassCode });
+  writePkgAndLock(workDir, { checkCode: checkPassCode, testCode: testPassCode });
   commitAll(workDir, "test: green commit");
 
   // Dirty tracked frontend file MUST block before pushing
@@ -205,6 +212,7 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   const pushGreen = git(workDir, ["push", "-u", "origin", "main"]);
   assert.equal(pushGreen.status, 0);
   assert.equal(countRuns(), 2);
+  assert.equal(countChecks(), 1);
   const gitCommonDir = resolveGitCommonDir(workDir);
   const treeSha1 = resolveGitTreeSha(workDir, "HEAD");
   const stamp1 = getPrePushStampPath(gitCommonDir, treeSha1);
@@ -214,12 +222,14 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   const pushSameTree = git(workDir, ["push", "origin", "HEAD:preview"]);
   assert.equal(pushSameTree.status, 0);
   assert.equal(countRuns(), 2, "identical verified tree SHA should skip duplicate test run via stamp");
+  assert.equal(countChecks(), 2, "a cached test result must not skip npm run check");
 
   // 6. Git worktree shares core.hooksPath & common-dir stamp; 1-byte change invalidates stamp & re-runs tests
   git(workDir, ["worktree", "add", "-b", "wt-branch", wtDir, "HEAD"]);
   const wtSamePush = git(wtDir, ["push", "origin", "HEAD:wt-same"]);
   assert.equal(wtSamePush.status, 0);
   assert.equal(countRuns(), 2, "worktree pushing identical verified tree SHA should hit shared common-dir stamp");
+  assert.equal(countChecks(), 3, "shared stamps must not skip npm run check");
 
   writeFileSync(path.join(wtDir, "src", "ui", "public", "app.js"), "export const v = 3;\n", "utf8");
   commitAll(wtDir, "test: 1-byte change in worktree");
@@ -235,6 +245,28 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   const delPush = git(wtDir, ["push", "origin", "--delete", "wt-same"]);
   assert.equal(delPush.status, 0);
   assert.equal(countRuns(), 3, "delete-only push should not re-run test suite");
+
+  // A backend-only change creates only a fast stamp; a tag must not reuse it.
+  mkdirSync(path.join(wtDir, "src", "core"), { recursive: true });
+  writeFileSync(path.join(wtDir, "src", "core", "backend.js"), "export const value = 1;\n");
+  commitAll(wtDir, "test: backend-only change");
+  const fastPush = git(wtDir, ["push", "origin", "HEAD:wt-changed"]);
+  assert.equal(fastPush.status, 0);
+  assert.equal(countRuns(), 4);
+  assert.match(readFileSync(counterFile, "utf8"), /pass:fast\s*$/);
+  const fastTree = resolveGitTreeSha(wtDir, "HEAD");
+  assert.ok(existsSync(getPrePushStampPath(gitCommonDir, fastTree, "fast")));
+  assert.equal(existsSync(getPrePushStampPath(gitCommonDir, fastTree, "full")), false);
+  git(wtDir, ["tag", "v-test"]);
+  const tagPush = git(wtDir, ["push", "origin", "refs/tags/v-test"], { env: { ...process.env, LOCALMCP_TEST_POOL: "fast" } });
+  assert.equal(tagPush.status, 0);
+  assert.equal(countRuns(), 5);
+  assert.match(readFileSync(counterFile, "utf8"), /pass:all\s*$/);
+  assert.ok(existsSync(getPrePushStampPath(gitCommonDir, fastTree, "full")));
+  const forced = git(wtDir, ["push", "origin", "HEAD:forced-full"], { env: { ...process.env, LOCALMCP_PREPUSH_FULL: "1", LOCALMCP_TEST_POOL: "fast" } });
+  assert.equal(forced.status, 0);
+  assert.equal(countRuns(), 6);
+  assert.match(readFileSync(counterFile, "utf8"), /pass:all\s*$/);
 
   git(workDir, ["worktree", "remove", "--force", wtDir]);
 });
@@ -401,14 +433,23 @@ test("checkMergeMasterGuard hard-blocks non-master AI sessions on protected bran
 });
 
 test("shouldRunBrowserTestsInPrePush and partitionTestFiles route UI changes to full suite and backend-only changes to fast pool", () => {
-  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs", "src/peers/mcp-gateway.js"], { env: {} }), false);
+  assert.equal(shouldRunBrowserTestsInPrePush(["src/peers/mcp-gateway.js"], { env: {} }), false);
+  assert.equal(shouldRunBrowserTestsInPrePush(["src/server.js", "src/ui/sessions.js"], { env: {} }), false);
+  assert.equal(shouldRunBrowserTestsInPrePush(["src/core/auth-page.js"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/tests/pre-push-gate.test.js"], { env: {} }), false);
   assert.equal(shouldRunBrowserTestsInPrePush(["src/ui/public/app.js"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["desktop/runtime-manager.cjs"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["android/app/src/main/res/values/strings.xml"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/ui-layout-gate.test.js"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { forceVerify: true, env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { env: { CI: "true" } }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["src/peers/mcp-gateway.js"], { env: { LOCALMCP_PREPUSH_FULL: "1" } }), true);
   assert.equal(shouldRunBrowserTestsInPrePush([], { env: {} }), true);
+  const backend = ["src/peers/mcp-gateway.js"];
+  assert.equal(prePushTestScope(backend, [{ localRef: "refs/heads/fix", remoteRef: "refs/heads/preview" }], { env: {} }), "full");
+  assert.equal(prePushTestScope(backend, [{ localRef: "refs/tags/v1", remoteRef: "refs/tags/v1" }], { env: {} }), "full");
+  assert.equal(prePushTestScope(backend, [{ localRef: "refs/heads/fix", remoteRef: "refs/heads/fix" }], { env: {} }), "fast");
 
   const split = partitionTestFiles(
     [
@@ -438,4 +479,16 @@ test("shouldRunBrowserTestsInPrePush and partitionTestFiles route UI changes to 
   assert.equal(ordered[0], "scripts/tests/tunnel-lease.test.js");
   assert.equal(ordered[1], "scripts/tests/hot-updater.test.js");
   assert.equal(ordered[2], "scripts/tests/device-id.test.js");
+});
+
+test("test stamps are scope-specific and legacy stamps cannot authorize a release", (t) => {
+  const dir = makeTempDir(t, "lmcp-stamp-scope-");
+  const treeSha = "a".repeat(40);
+  writePrePushStamp({ gitCommonDir: dir, treeSha, scope: "fast" });
+  assert.ok(readValidPrePushStamp({ gitCommonDir: dir, treeSha, scope: "fast" }));
+  assert.equal(readValidPrePushStamp({ gitCommonDir: dir, treeSha, scope: "full" }), null);
+  writeFileSync(path.join(dir, `${PRE_PUSH_STAMP_PREFIX}${treeSha}`), JSON.stringify({ version: 1, treeSha, verifiedAt: new Date().toISOString() }));
+  assert.equal(readValidPrePushStamp({ gitCommonDir: dir, treeSha, scope: "full" }), null);
+  writePrePushStamp({ gitCommonDir: dir, treeSha, scope: "full" });
+  assert.ok(readValidPrePushStamp({ gitCommonDir: dir, treeSha, scope: "full" }));
 });
