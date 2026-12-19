@@ -1215,6 +1215,22 @@ button {
   padding: 4px 0 8px;
 }
 
+.pull-refresh-indicator {
+  position: absolute;
+  top: 150px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--rail);
+  color: var(--fg);
+  font-size: 13px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
 .session-item {
   position: relative;
   width: calc(100% - 12px);

@@ -92,6 +92,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/peer-uri.js", relFile: "peer-uri.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/protocol-paste.js", relFile: "protocol-paste.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/webrtc-p2p.js", relFile: "webrtc-p2p.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/pull-refresh.js", relFile: "pull-refresh.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/room-list-module.js", relFile: "room-list-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/room-timeline-module.js", relFile: "room-timeline-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/room-side-module.js", relFile: "room-side-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },

@@ -534,6 +534,20 @@ with sync_playwright() as p:
     page.goto(origin + "/remote/chat", wait_until="networkidle")
     page.wait_for_selector(f'.session-item[data-id="{sid1_full}"]', timeout=10000)
 
+    # A vertical pull at the list top refreshes data without navigating away.
+    requests = []
+    page.on("request", lambda r: requests.append(r.url))
+    page.evaluate("() => { document.getElementById('session-list-region').scrollTop = 0; }")
+    page.evaluate("""() => { window.ptrStates = []; const el = document.getElementById('session-list-region'); for (const type of ['touchmove','touchend']) el.addEventListener(type, () => window.ptrStates.push(document.getElementById('pull-refresh-indicator')?.textContent)); }""")
+    list_box = page.locator('#session-list-region').bounding_box()
+    old_url = page.url
+    touch_swipe(cdp, list_box['x'] + list_box['width'] / 2, list_box['y'] + 20,
+                list_box['x'] + list_box['width'] / 2, list_box['y'] + 110)
+    page.wait_for_timeout(1000)
+    assert page.url == old_url, "pull refresh must not navigate"
+    assert any(page.evaluate('window.ptrStates')), "pull indicator never appeared"
+    assert any('/api/ui/rooms' in url for url in requests), "pull did not refresh rooms"
+
     # 1. Enter session detail -> open right panel -> open create modal -> strict 3-layer history.back()
     page.click(f'.session-item[data-id="{sid1_full}"]')
     page.wait_for_selector('#timeline-region .md-pre', timeout=10000)

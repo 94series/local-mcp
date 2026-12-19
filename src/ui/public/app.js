@@ -110,6 +110,7 @@ import {
   TOAST_EXIT_ANIM_MS,
 } from "/assets/toast-queue.js";
 import { createBrowserWebRtcP2pClient } from "/assets/webrtc-p2p.js";
+import { localizeVisibleError, pullRefreshDistance } from "/assets/pull-refresh.js";
 import {
   captureTimelineReadingAnchor,
   getReadingAnchor as getStoredReadingAnchor,
@@ -3053,7 +3054,7 @@ function dismissToast(id, { immediate = false } = {}) {
 }
 
 function pushToast(message, isError = false, opts = {}) {
-  const text = String(message || "").trim();
+  const text = isError ? localizeVisibleError(message, wbCopy()) : String(message || "").trim();
   if (!text) return "";
   const errFlag = Boolean(isError);
   const durationMs =
@@ -16708,7 +16709,7 @@ function renderTimelineErrorBarMarkup(detail) {
   const rescueBtnHtml = canQuotaRescue
     ? `<button type="button" class="btn btn-compact btn-gold turn-quota-rescue-btn" data-action="open-quota-handoff-picker">${ICONS.cpu}<span>${esc(roomCopy().handoffQuotaRescueBtn || "Continue on another agent")}</span></button>`
     : "";
-  return `<div class="timeline-error-bar${canQuotaRescue ? " has-rescue" : ""}" role="alert" data-err-sig="${esc(hashTextFnv1a(errMsg))}"><span class="timeline-error-dot" aria-hidden="true"></span><span class="timeline-error-text">${esc(errMsg)}</span>${rescueBtnHtml}</div>`;
+  return `<div class="timeline-error-bar${canQuotaRescue ? " has-rescue" : ""}" role="alert" data-err-sig="${esc(hashTextFnv1a(errMsg))}"><span class="timeline-error-dot" aria-hidden="true"></span><span class="timeline-error-text">${esc(localizeVisibleError(errMsg, wbCopy()))}</span>${rescueBtnHtml}</div>`;
 }
 
 function buildAskCardMarkupForDetail(detail) {
@@ -24841,6 +24842,7 @@ function render({ skipHistorySync = false } = {}) {
               <div class="session-list" id="session-list-region">
                 ${renderSessionListMarkup()}
               </div>
+              <div class="pull-refresh-indicator" id="pull-refresh-indicator" role="status" aria-live="polite" hidden></div>
               ${renderBatchBarMarkup()}
             </div>
           </div>
@@ -24957,6 +24959,50 @@ function render({ skipHistorySync = false } = {}) {
     window.addEventListener("pointercancel", clearPointerDown);
   }
   const sessListEl = document.getElementById("session-list-region");
+  if (sessListEl && !sessListEl.dataset.pullRefreshBound) {
+    sessListEl.dataset.pullRefreshBound = "1";
+    let start = null;
+    let ready = false;
+    let busy = false;
+    const indicator = document.getElementById("pull-refresh-indicator");
+    const blocked = () => window.innerWidth > 639 || state.mobileFilterExpanded || state.tabletDrawerOpen ||
+      Boolean(document.querySelector(".is-axis-locked-x, .modal-backdrop, .drawer.is-open, [aria-modal='true']"));
+    const show = (text) => {
+      if (!indicator) return;
+      indicator.textContent = text;
+      indicator.hidden = !text;
+    };
+    sessListEl.addEventListener("touchstart", (event) => {
+      if (busy || event.touches.length !== 1 || sessListEl.scrollTop > 0 || blocked()) return;
+      start = { clientX: event.touches[0].clientX, clientY: event.touches[0].clientY };
+      ready = false;
+    }, { passive: true });
+    sessListEl.addEventListener("touchmove", (event) => {
+      if (!start || event.touches.length !== 1) return;
+      const distance = pullRefreshDistance(start, event.touches[0], sessListEl.scrollTop, blocked());
+      if (distance > 0 && event.cancelable) event.preventDefault();
+      ready = distance >= 64;
+      show(distance > 12 ? (ready ? wbCopy().pullRelease : wbCopy().pullDown) : "");
+    }, { passive: false });
+    const finish = async (event) => {
+      const shouldRefresh = event.type === "touchend" && start && ready && !blocked();
+      start = null;
+      ready = false;
+      if (!shouldRefresh) { show(""); return; }
+      busy = true;
+      show(wbCopy().pullRefreshing);
+      try {
+        await Promise.all([refreshSessionsSlice(), refreshRoomsList({ silent: true })]);
+      } catch {
+        pushToast(wbCopy().errorNetwork, true);
+      } finally {
+        busy = false;
+        show("");
+      }
+    };
+    sessListEl.addEventListener("touchend", finish, { passive: true });
+    sessListEl.addEventListener("touchcancel", finish, { passive: true });
+  }
   if (sessListEl && !sessListEl.dataset.scrollBound) {
     sessListEl.dataset.scrollBound = "1";
     let pointerPrefetchState = null;
