@@ -28,6 +28,17 @@ class NotificationHelper(private val context: Context) {
         }
         manager.createNotificationChannel(channel)
 
+        val updatesChannel = NotificationChannel(
+            CHANNEL_AGENT_UPDATES,
+            context.getString(R.string.notif_channel_updates_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = context.getString(R.string.notif_channel_updates_desc)
+            setSound(null, null)
+            enableVibration(false)
+        }
+        manager.createNotificationChannel(updatesChannel)
+
         val keepAliveChannel = NotificationChannel(
             CHANNEL_KEEP_ALIVE,
             context.getString(R.string.notif_channel_keepalive_name),
@@ -87,24 +98,33 @@ class NotificationHelper(private val context: Context) {
         }
         ensureChannels()
 
+        val normalizedKind = kind.trim().lowercase()
+        val isUrgent = normalizedKind == "approval" || normalizedKind == "ask_user" || normalizedKind == "error"
+        val channelId = if (isUrgent) CHANNEL_AGENT_TASKS else CHANNEL_AGENT_UPDATES
+
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_SESSION_ID, sessionId)
         }
-        val reqCode = if (sessionId.isNotBlank()) sessionId.hashCode() else seq.incrementAndGet()
+        val rawId = if (sessionId.isNotBlank()) {
+            "${if (isUrgent) "urgent" else "update"}:$sessionId".hashCode()
+        } else {
+            seq.incrementAndGet()
+        }
+        val notifId = if (rawId == KeepAliveService.NOTIFICATION_ID) rawId + 1 else rawId
         val pendingIntent = PendingIntent.getActivity(
             context,
-            reqCode,
+            notifId,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val priority = if (kind == "approval") {
+        val priority = if (isUrgent) {
             NotificationCompat.PRIORITY_HIGH
         } else {
-            NotificationCompat.PRIORITY_DEFAULT
+            NotificationCompat.PRIORITY_LOW
         }
-        val notif = NotificationCompat.Builder(context, CHANNEL_AGENT_TASKS)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_localmcp)
             .setColor(0xFFDFB053.toInt())
             .setContentTitle(title.ifBlank { context.getString(R.string.app_name) })
@@ -112,18 +132,23 @@ class NotificationHelper(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(priority)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+        if (!isUrgent) {
+            builder.setSilent(true)
+        }
+        val notif = builder.build()
 
         try {
-            NotificationManagerCompat.from(context).notify(reqCode, notif)
+            NotificationManagerCompat.from(context).notify(notifId, notif)
         } catch (_: SecurityException) {
         }
     }
 
     companion object {
         const val CHANNEL_AGENT_TASKS = "localmcp_agent_tasks"
+        const val CHANNEL_AGENT_UPDATES = "localmcp_agent_updates"
         const val CHANNEL_KEEP_ALIVE = "localmcp_keep_alive"
     }
 }

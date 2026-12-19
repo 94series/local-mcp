@@ -1047,6 +1047,7 @@ export function renderMobileMeTabMarkup({
   langPref = "auto",
   runningSendMode = "steer",
   agentIdleStopMinutes = 0,
+  mobileNotifMode = "action_only",
   meSubView = "",
   meParentView = "",
   devicesCount = 1,
@@ -1212,6 +1213,25 @@ export function renderMobileMeTabMarkup({
   }
 
   if (sub === "general") {
+    const notifMode = mobileNotifMode === "all" || mobileNotifMode === "off" ? mobileNotifMode : "action_only";
+    const notifOptions = [
+      {
+        id: "all",
+        shortLabel: c.meNotifAllShort || "All",
+        desc: c.meNotifAllDesc || "Background alerts for approvals, questions, errors, and completions",
+      },
+      {
+        id: "action_only",
+        shortLabel: c.meNotifActionShort || "Action Only",
+        desc: c.meNotifActionDesc || "Default: background alerts only for approvals, questions, and errors",
+      },
+      {
+        id: "off",
+        shortLabel: c.meNotifOffShort || "Off",
+        desc: c.meNotifOffDesc || "Mute task notifications (keeps background connection active)",
+      },
+    ];
+    const activeNotifOpt = notifOptions.find((o) => o.id === notifMode) || notifOptions[1];
     return `
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="general">
         ${renderSettingsSubHeader(c.meGeneralTag || "General")}
@@ -1236,6 +1256,29 @@ export function renderMobileMeTabMarkup({
             <span class="tg-settings-row-val" data-net-summary="me-row">${esc(netTelemetryText || "")}</span>
             <span class="tg-settings-row-chev">${chev}</span>
           </button>
+        </div>
+
+        <div class="me-group-block">
+          <div class="me-net-section-title">${esc(c.meNotifTag || "Notifications")}</div>
+          <div class="me-runtime-card">
+            <div class="me-control-block">
+              <div class="me-seg-control is-cols-3 me-notif-mode-seg" role="group" aria-label="${esc(c.meNotifTag || "Notifications")}">
+                ${notifOptions
+                  .map(
+                    (opt) => `
+                      <button
+                        type="button"
+                        class="lang-seg-btn${notifMode === opt.id ? " is-active" : ""}"
+                        data-action="me-set-notif-mode"
+                        data-notif-mode="${esc(opt.id)}"
+                      >${esc(opt.shortLabel)}</button>
+                    `
+                  )
+                  .join("")}
+              </div>
+              <span class="me-control-hint">${esc(activeNotifOpt.desc)}</span>
+            </div>
+          </div>
         </div>
       </div>
     `;

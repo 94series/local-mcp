@@ -15,4 +15,6 @@
     <string name="notif_channel_keepalive_desc">バックグラウンドで LocalMCP の接続を維持します。</string>
     <string name="notif_keepalive_running">バックグラウンドで接続中</string>
     <string name="notif_keepalive_exit">終了</string>
+    <string name="notif_channel_updates_name">タスク完了通知</string>
+    <string name="notif_channel_updates_desc">エージェントのタスク完了時のサイレント通知。</string>
 </resources>

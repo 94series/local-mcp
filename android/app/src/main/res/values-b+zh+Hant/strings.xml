@@ -15,4 +15,6 @@
     <string name="notif_channel_keepalive_desc">在背景維持 LocalMCP 文字長連線，切回即可續聊。</string>
     <string name="notif_keepalive_running">背景保持連線中</string>
     <string name="notif_keepalive_exit">退出</string>
+    <string name="notif_channel_updates_name">任務完成提醒</string>
+    <string name="notif_channel_updates_desc">代理任務結束時的靜音低打擾提醒。</string>
 </resources>

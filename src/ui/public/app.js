@@ -50,6 +50,12 @@ import {
   probeBestMobileOrigin,
 } from "/assets/mobile-connect-helpers.js";
 import {
+  createMobileNotificationGate,
+  MOBILE_NOTIF_MODE_KEY,
+  normalizeMobileNotifMode,
+  readStoredMobileNotifMode,
+} from "/assets/mobile-notifications.js";
+import {
   getUserMessageCollapseKey,
   mergeUserMessageSkills,
   parseUserMessageSkillReferences,
@@ -828,6 +834,7 @@ const state = {
       return 0;
     }
   })(),
+  mobileNotifMode: readStoredMobileNotifMode(),
   serverName: "",
   deviceId: "",
   hostDeviceId: "",
@@ -2911,6 +2918,11 @@ function bindThemeSyncEngine() {
     if (ev.key === "lmcp_ui_agent_idle_stop_minutes") {
       state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(ev.newValue);
       if (state.showPermsModal || state.mobileTab === "me" || state.mobileTab === "contacts") render();
+      return;
+    }
+    if (ev.key === MOBILE_NOTIF_MODE_KEY) {
+      state.mobileNotifMode = normalizeMobileNotifMode(ev.newValue);
+      if (state.mobileTab === "me") patchSessionListOnly({ force: true });
     }
   });
 }
@@ -3368,6 +3380,61 @@ let nativeAppInBackground = false;
 function isAppInBackground() {
   return Boolean(nativeAppInBackground || (typeof document !== "undefined" && document.hidden));
 }
+const mobileNotifGate = createMobileNotificationGate();
+
+function isViewingTargetSessionInForeground(sid) {
+  const cleanId = String(sid || "").trim();
+  if (!cleanId || isAppInBackground()) return false;
+  return (
+    state.selectedId === cleanId &&
+    state.mobileTab === "messages" &&
+    (!isPhoneViewport() || Boolean(state.mobileDetailOpen))
+  );
+}
+
+function isViewingTargetRoomInForeground(roomId, sessionKey = "") {
+  if (isAppInBackground()) return false;
+  if (state.mobileTab !== "messages") return false;
+  if (isPhoneViewport() && !state.mobileDetailOpen) return false;
+  const cleanRoomId = String(roomId || "").trim();
+  const cleanSessionKey = String(sessionKey || "").trim();
+  return Boolean(
+    (cleanRoomId && state.activeRoomId === cleanRoomId) ||
+      (cleanSessionKey && state.selectedId === cleanSessionKey)
+  );
+}
+
+function maybeEmitSessionDeltaNotification(delta) {
+  if (!delta || !delta.sessionId) return false;
+  const listHit = (state.sessions || []).find((s) => s.id === delta.sessionId);
+  const fallbackTitle =
+    (state.activeDetail?.id === delta.sessionId ? state.activeDetail.title : "") ||
+    listHit?.title ||
+    state.serverName ||
+    "LocalMCP";
+  const payload = mobileNotifGate.evaluateSessionDelta(delta, {
+    mode: state.mobileNotifMode,
+    inBackground: isAppInBackground(),
+    viewingSession: isViewingTargetSessionInForeground(delta.sessionId),
+    fallbackTitle,
+    copy: roomCopy(),
+  });
+  if (!payload || !isAndroidMobileShell()) return false;
+  return notifyMobileSystem(payload);
+}
+
+function maybeEmitQuestionCreatedNotification(question) {
+  if (!question || typeof question !== "object") return false;
+  const payload = mobileNotifGate.evaluateQuestionCreated(question, {
+    mode: state.mobileNotifMode,
+    inBackground: isAppInBackground(),
+    viewingRoom: isViewingTargetRoomInForeground(question.roomId, question.sessionKey),
+    copy: roomCopy(),
+  });
+  if (!payload || !isAndroidMobileShell()) return false;
+  return notifyMobileSystem(payload);
+}
+
 function isAndroidKeepAliveActive() {
   return isEmbeddedAndroidShell();
 }
@@ -8955,7 +9022,13 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.projects = boot.data.projects || [];
   if (Array.isArray(boot.data.rooms)) state.rooms = boot.data.rooms;
   if (Array.isArray(boot.data.botTemplates)) state.botTemplates = boot.data.botTemplates;
-  if (Array.isArray(boot.data.pendingQuestions)) state.pendingQuestions = boot.data.pendingQuestions;
+  if (Array.isArray(boot.data.pendingQuestions)) {
+    state.pendingQuestions = boot.data.pendingQuestions;
+    mobileNotifGate.syncServerQuestionsSnapshot(state.pendingQuestions);
+  }
+  if (boot.data.initialDetail) {
+    mobileNotifGate.syncServerSessionSnapshot(boot.data.initialDetail);
+  }
   if (boot.data.pendingQuestionCount !== undefined) {
     state.pendingQuestionCount = Number(boot.data.pendingQuestionCount || 0);
   }
@@ -9495,6 +9568,7 @@ async function fetchSessionDetail(sessionId, opts = {}) {
       return { unchanged: true };
     }
     if (detail.ok && detail.data.session) {
+      mobileNotifGate.syncServerSessionSnapshot(detail.data.session);
       const prev =
         state.activeDetail?.id === sessionId ? state.activeDetail : cachedEntry?.session || null;
       const merged = mergeDetailPreservingPrefix(prev, detail.data.session);
@@ -13152,6 +13226,7 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
 
 function applySessionDelta(delta) {
   if (!delta || !delta.sessionId) return;
+  maybeEmitSessionDeltaNotification(delta);
   const deltaClientIds = collectDeltaClientMsgIds(delta);
   if (deltaClientIds.length > 0) {
     recordConfirmedClientMsgIds(delta.sessionId, deltaClientIds);
@@ -13326,32 +13401,6 @@ function applySessionDelta(delta) {
   scheduleCoalescedDeltaPatch({ immediate: prevStatus !== updated.status });
   if (prevStatus !== updated.status) {
     scheduleAdaptiveBackupPoll();
-    if (isAndroidMobileShell()) {
-      const sessTitle = updated.title || state.serverName || "LocalMCP";
-      const hadApproval = Boolean(cur.pendingPermission || cur.pendingQuestion);
-      const hasApproval = Boolean(updated.pendingPermission || updated.pendingQuestion);
-      if (hasApproval && !hadApproval) {
-        const approvalText =
-          updated.pendingPermission?.title ||
-          updated.pendingPermission?.command ||
-          updated.pendingQuestion?.questions?.[0]?.question ||
-          updated.pendingQuestion?.question ||
-          "Agent task waiting for approval";
-        notifyMobileSystem({
-          title: sessTitle,
-          body: String(approvalText).slice(0, 140),
-          sessionId: updated.id,
-          kind: "approval",
-        });
-      } else if (prevStatus === "running" && updated.status !== "running" && updated.status !== "waiting") {
-        notifyMobileSystem({
-          title: sessTitle,
-          body: updated.status === "error" ? "Task ended with error" : "Task completed",
-          sessionId: updated.id,
-          kind: updated.status === "error" ? "error" : "done",
-        });
-      }
-    }
   }
 }
 
@@ -13643,7 +13692,14 @@ async function handleLiveServerMessage(msg) {
     return;
   }
 
-  if (document.hidden && msg.type !== "auth_revoked") return;
+  if (document.hidden && msg.type !== "auth_revoked") {
+    if (msg.type === "session_delta") {
+      maybeEmitSessionDeltaNotification(msg);
+    } else if (msg.type === "question_created" && msg.question) {
+      maybeEmitQuestionCreatedNotification(msg.question);
+    }
+    return;
+  }
 
   if (msg.uiVersion && CLIENT_UI_VERSION && msg.uiVersion !== CLIENT_UI_VERSION) {
     void checkUiVersionUpdate(msg.uiVersion);
@@ -13803,17 +13859,7 @@ async function handleLiveServerMessage(msg) {
   }
   if (msg.type === "question_created" || msg.type === "question_answered") {
     if (msg.type === "question_created" && msg.question) {
-      const bridge = getMobileBridge();
-      if (bridge && typeof bridge.notify === "function") {
-        try {
-          bridge.notify(
-            String(msg.question.title || "Action Required"),
-            String(msg.question.contextSummary || msg.question.callerAgent || "Tap to answer"),
-            String(msg.question.sessionKey || msg.question.roomId || ""),
-            "ask_user"
-          );
-        } catch {}
-      }
+      maybeEmitQuestionCreatedNotification(msg.question);
     }
     void refreshPendingQuestions({ silent: true });
     if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
@@ -13972,6 +14018,7 @@ async function refreshPendingQuestions({ silent = false } = {}) {
   const res = await apiFetch("/api/ui/questions?limit=50");
   if (!res.ok) return;
   state.pendingQuestions = Array.isArray(res.data?.questions) ? res.data.questions : [];
+  mobileNotifGate.syncServerQuestionsSnapshot(state.pendingQuestions);
   state.pendingQuestionCount = Number(
     res.data?.pendingCount ?? state.pendingQuestions.filter((q) => q.status === "pending").length
   );
@@ -16080,6 +16127,7 @@ function renderSessionListMarkup() {
         langPref: normalizeUiLocale(localStorage.getItem("lmcp_ui_lang") || "auto", "auto") || "auto",
         runningSendMode: normalizeRunningSendMode(state.runningSendMode),
         agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
+        mobileNotifMode: normalizeMobileNotifMode(state.mobileNotifMode),
         meSubView: state.meSubView || "",
         meParentView: state.meParentView || "",
         devicesCount: Math.max(1, (state.peersDevices || []).length),
@@ -25598,6 +25646,16 @@ document.addEventListener("click", async (e) => {
     }
     syncNetMetricsSnapshot();
     patchNetworkStatusPill();
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "me-set-notif-mode") {
+    const nextMode = normalizeMobileNotifMode(actionEl.dataset.notifMode);
+    state.mobileNotifMode = nextMode;
+    try {
+      localStorage.setItem(MOBILE_NOTIF_MODE_KEY, nextMode);
+    } catch {}
     patchSessionListOnly({ force: true });
     return;
   }

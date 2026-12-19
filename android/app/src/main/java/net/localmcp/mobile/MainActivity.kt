@@ -1173,6 +1173,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     }
 
     override fun onNotify(title: String, body: String, sessionId: String, kind: String) {
+        if (isActivityForeground) return
         notificationHelper.showTaskNotification(title, body, sessionId, kind)
     }
 

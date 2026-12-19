@@ -15,4 +15,6 @@
     <string name="notif_channel_keepalive_desc">保持 LocalMCP 在后台维持文本长连接，切回即可续聊。</string>
     <string name="notif_keepalive_running">后台保持连接中</string>
     <string name="notif_keepalive_exit">退出</string>
+    <string name="notif_channel_updates_name">任务完成提醒</string>
+    <string name="notif_channel_updates_desc">智能体任务结束时的静音低打扰提醒。</string>
 </resources>
