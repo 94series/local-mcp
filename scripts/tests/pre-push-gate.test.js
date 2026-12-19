@@ -167,10 +167,16 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   const testFailCode = `require('fs').appendFileSync('${counterPathEsc}','fail\\n');process.exit(1)`;
   const testPassCode = `if(process.env.GIT_DIR||process.env.GIT_COMMON_DIR){process.stderr.write('LEAKED_GIT_ENV');process.exit(2);}require('fs').appendFileSync('${counterPathEsc}','pass:'+process.env.LOCALMCP_TEST_POOL+'\\n');process.exit(0)`;
 
+  const localPushEnv = { ...process.env };
+  delete localPushEnv.CI;
+  delete localPushEnv.LOCALMCP_PREPUSH_FULL;
+  delete localPushEnv.LOCALMCP_PREPUSH_FORCE;
+  delete localPushEnv.LOCALMCP_TEST_POOL;
+
   // 1. Failing npm test MUST hard-block git push and leave remote empty
   writePkgAndLock(workDir, { checkCode: "process.exit(0)", testCode: testFailCode });
   commitAll(workDir, "test: failing suite");
-  const pushFail = git(workDir, ["push", "-u", "origin", "main"], { allowFail: true });
+  const pushFail = git(workDir, ["push", "-u", "origin", "main"], { env: localPushEnv, allowFail: true });
   assert.notEqual(pushFail.status, 0, "git push must be blocked when npm test fails");
   assert.match(`${pushFail.stdout}\n${pushFail.stderr}`, /npm test|拦截推送/);
   assert.equal(git(remoteDir, ["branch", "--list"]).stdout.trim(), "", "remote must receive no commits on blocked push");
@@ -179,7 +185,7 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   // 2. Failing npm run check MUST hard-block before npm test runs
   writePkgAndLock(workDir, { checkCode: "process.exit(1)", testCode: testPassCode });
   commitAll(workDir, "test: failing check");
-  const pushCheckFail = git(workDir, ["push", "-u", "origin", "main"], { allowFail: true });
+  const pushCheckFail = git(workDir, ["push", "-u", "origin", "main"], { env: localPushEnv, allowFail: true });
   assert.notEqual(pushCheckFail.status, 0, "git push must be blocked when npm run check fails");
   assert.match(`${pushCheckFail.stdout}\n${pushCheckFail.stderr}`, /npm run check|拦截推送/);
   assert.equal(countRuns(), 1, "npm test must not run when npm run check fails");
@@ -192,7 +198,7 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
     testCode: testPassCode,
   });
   commitAll(workDir, "test: lockfile drift");
-  const pushLockFail = git(workDir, ["push", "-u", "origin", "main"], { allowFail: true });
+  const pushLockFail = git(workDir, ["push", "-u", "origin", "main"], { env: localPushEnv, allowFail: true });
   assert.notEqual(pushLockFail.status, 0, "git push must be blocked on lockfile drift");
   assert.match(`${pushLockFail.stdout}\n${pushLockFail.stderr}`, /package-lock\.json/);
   assert.equal(countRuns(), 1);
@@ -203,13 +209,13 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
 
   // Dirty tracked frontend file MUST block before pushing
   writeFileSync(path.join(workDir, "src", "ui", "public", "app.js"), "export const v = 2;\n", "utf8");
-  const pushDirtyFail = git(workDir, ["push", "-u", "origin", "main"], { allowFail: true });
+  const pushDirtyFail = git(workDir, ["push", "-u", "origin", "main"], { env: localPushEnv, allowFail: true });
   assert.notEqual(pushDirtyFail.status, 0, "git push must be blocked when tracked frontend source is dirty");
   assert.equal(countRuns(), 1);
   git(workDir, ["checkout", "--", "src/ui/public/app.js"]);
 
   // Clean push succeeds and writes stamp
-  const pushGreen = git(workDir, ["push", "-u", "origin", "main"]);
+  const pushGreen = git(workDir, ["push", "-u", "origin", "main"], { env: localPushEnv });
   assert.equal(pushGreen.status, 0);
   assert.equal(countRuns(), 2);
   assert.equal(countChecks(), 1);
@@ -219,14 +225,14 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   assert.ok(stamp1.includes(PRE_PUSH_STAMP_PREFIX) && existsSync(stamp1), "tree-SHA verification stamp must be created");
 
   // 5. Identical tree SHA pushed to second branch hits stamp immediately (no re-run)
-  const pushSameTree = git(workDir, ["push", "origin", "HEAD:preview"]);
+  const pushSameTree = git(workDir, ["push", "origin", "HEAD:preview"], { env: localPushEnv });
   assert.equal(pushSameTree.status, 0);
   assert.equal(countRuns(), 2, "identical verified tree SHA should skip duplicate test run via stamp");
   assert.equal(countChecks(), 2, "a cached test result must not skip npm run check");
 
   // 6. Git worktree shares core.hooksPath & common-dir stamp; 1-byte change invalidates stamp & re-runs tests
   git(workDir, ["worktree", "add", "-b", "wt-branch", wtDir, "HEAD"]);
-  const wtSamePush = git(wtDir, ["push", "origin", "HEAD:wt-same"]);
+  const wtSamePush = git(wtDir, ["push", "origin", "HEAD:wt-same"], { env: localPushEnv });
   assert.equal(wtSamePush.status, 0);
   assert.equal(countRuns(), 2, "worktree pushing identical verified tree SHA should hit shared common-dir stamp");
   assert.equal(countChecks(), 3, "shared stamps must not skip npm run check");
@@ -236,13 +242,13 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   const treeSha2 = resolveGitTreeSha(wtDir, "HEAD");
   assert.notEqual(treeSha2, treeSha1);
 
-  const wtChangedPush = git(wtDir, ["push", "origin", "HEAD:wt-changed"]);
+  const wtChangedPush = git(wtDir, ["push", "origin", "HEAD:wt-changed"], { env: localPushEnv });
   assert.equal(wtChangedPush.status, 0);
   assert.equal(countRuns(), 3, "changed tree SHA in worktree must invalidate stamp and re-run full gate");
   assert.ok(existsSync(getPrePushStampPath(gitCommonDir, treeSha2)));
 
   // 7. Remote ref deletion skips full test gate cleanly
-  const delPush = git(wtDir, ["push", "origin", "--delete", "wt-same"]);
+  const delPush = git(wtDir, ["push", "origin", "--delete", "wt-same"], { env: localPushEnv });
   assert.equal(delPush.status, 0);
   assert.equal(countRuns(), 3, "delete-only push should not re-run test suite");
 
@@ -250,7 +256,7 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   mkdirSync(path.join(wtDir, "src", "core"), { recursive: true });
   writeFileSync(path.join(wtDir, "src", "core", "backend.js"), "export const value = 1;\n");
   commitAll(wtDir, "test: backend-only change");
-  const fastPush = git(wtDir, ["push", "origin", "HEAD:wt-changed"]);
+  const fastPush = git(wtDir, ["push", "origin", "HEAD:wt-changed"], { env: localPushEnv });
   assert.equal(fastPush.status, 0);
   assert.equal(countRuns(), 4);
   assert.match(readFileSync(counterFile, "utf8"), /pass:fast\s*$/);
@@ -258,12 +264,12 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   assert.ok(existsSync(getPrePushStampPath(gitCommonDir, fastTree, "fast")));
   assert.equal(existsSync(getPrePushStampPath(gitCommonDir, fastTree, "full")), false);
   git(wtDir, ["tag", "v-test"]);
-  const tagPush = git(wtDir, ["push", "origin", "refs/tags/v-test"], { env: { ...process.env, LOCALMCP_TEST_POOL: "fast" } });
+  const tagPush = git(wtDir, ["push", "origin", "refs/tags/v-test"], { env: { ...localPushEnv, LOCALMCP_TEST_POOL: "fast" } });
   assert.equal(tagPush.status, 0);
   assert.equal(countRuns(), 5);
   assert.match(readFileSync(counterFile, "utf8"), /pass:all\s*$/);
   assert.ok(existsSync(getPrePushStampPath(gitCommonDir, fastTree, "full")));
-  const forced = git(wtDir, ["push", "origin", "HEAD:forced-full"], { env: { ...process.env, LOCALMCP_PREPUSH_FULL: "1", LOCALMCP_TEST_POOL: "fast" } });
+  const forced = git(wtDir, ["push", "origin", "HEAD:forced-full"], { env: { ...localPushEnv, LOCALMCP_PREPUSH_FULL: "1", LOCALMCP_TEST_POOL: "fast" } });
   assert.equal(forced.status, 0);
   assert.equal(countRuns(), 6);
   assert.match(readFileSync(counterFile, "utf8"), /pass:all\s*$/);
@@ -444,6 +450,7 @@ test("shouldRunBrowserTestsInPrePush and partitionTestFiles route UI changes to 
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/ui-layout-gate.test.js"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { forceVerify: true, env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { env: { CI: "true" } }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["src/peers/mcp-gateway.js"], { env: { CI: "true" } }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["src/peers/mcp-gateway.js"], { env: { LOCALMCP_PREPUSH_FULL: "1" } }), true);
   assert.equal(shouldRunBrowserTestsInPrePush([], { env: {} }), true);
   const backend = ["src/peers/mcp-gateway.js"];
