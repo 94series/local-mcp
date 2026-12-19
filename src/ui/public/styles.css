@@ -15889,6 +15889,14 @@ html.dark [data-member-tone="5"] {
   letter-spacing: 0.03em;
 }
 
+.composer-cross-engine-notice {
+  padding: 4px 10px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .composer-cross-engine-item .combo-item-meta {
   display: inline-flex;
   align-items: center;

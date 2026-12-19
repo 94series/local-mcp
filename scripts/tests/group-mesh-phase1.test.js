@@ -2342,13 +2342,28 @@ with sync_playwright() as p:
     # Open model switcher and pick Codex handoff -> triggers prewarm immediately
     page.click('#composer-form [data-combo="composer-model"]')
     page.wait_for_selector('[data-action="pick-handoff-engine"][data-engine="codex"]', timeout=5000)
+    for vw, vh in ((375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)):
+        page.set_viewport_size({"width": vw, "height": vh})
+        page.wait_for_timeout(150)
+        notice = page.locator('.composer-cross-engine-notice')
+        assert notice.count() == 1 and notice.inner_text().strip(), f"Missing handoff warning at {vw}x{vh}"
+        bounds = page.locator('[data-combo-popover="composer-model"]').bounding_box()
+        assert bounds and bounds["x"] >= -1 and bounds["y"] >= -1 and bounds["x"] + bounds["width"] <= vw + 1 and bounds["y"] + bounds["height"] <= vh + 1, f"Handoff menu out of bounds at {vw}x{vh}: {bounds}"
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"Horizontal overflow at {vw}x{vh}"
+    page.set_viewport_size({"width": 375, "height": 812})
     page.click('[data-action="pick-handoff-engine"][data-engine="codex"]')
     page.wait_for_selector('.composer-model-btn.is-handoff-armed', timeout=4000)
     page.wait_for_timeout(120)
     assert len(prewarm_hits) >= 1, "Expected prewarm request when arming handoff engine"
 
-    # Submit prompt and assert INSTANT optimistic UI (<400ms, while 900ms backend handoff is still inflight!)
+    # A rejected handoff restores the prompt for a safe retry.
+    page.route('**/api/ui/sessions/handoff', lambda route: route.fulfill(status=409, content_type='application/json', body='{"ok":false,"error":"Source status unknown"}'))
     page.fill('#composer-input', 'Please review my crop UX now')
+    page.click('#composer-form button[type="submit"]')
+    page.wait_for_function("document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
+    page.unroute('**/api/ui/sessions/handoff')
+
+    # Submit prompt and assert INSTANT optimistic UI (<400ms, while 900ms backend handoff is still inflight!)
     page.click('#composer-form button[type="submit"]')
     page.wait_for_selector('.handoff-divider-btn.is-optimistic', timeout=400)
     opt_state = page.evaluate("""() => ({
