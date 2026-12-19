@@ -2200,8 +2200,9 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
     return { ok: true, warmed: true };
   };
   const agProvider = createMockAgentProvider("antigravity", () => ({ completeImmediately: true, summary: "ag ok" }));
+  let sourceBusy = false;
   agProvider.getAllLiveStatuses = async () => ({
-    bySessionId: new Map([[agSid, { idle: true }], [agSid2, { idle: true }]]),
+    bySessionId: new Map([[agSid, sourceBusy ? { running: true } : { idle: true }], [agSid2, { idle: true }]]),
   });
   agProvider.getLiveInteraction = async (sessionId) => ({ sessionId, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
   const hub = createAgentHub({
@@ -2258,6 +2259,22 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
   });
   assert.equal(loginRes.status, 200);
   const cookie = String(loginRes.headers.get("set-cookie") || "").split(";")[0];
+
+  // Both handoff entry points expose the same stable code and legacy Chinese message.
+  sourceBusy = true;
+  for (const [endpoint, payload] of [
+    ["handoff", { fromSessionId: `antigravity:${agSid}`, targetEngine: "codex", prompt: "Continue", clientMsgId: "busy-handoff" }],
+    ["send", { id: `antigravity:${agSid}`, targetEngine: "codex", prompt: "Continue", clientMsgId: "busy-send" }],
+  ]) {
+    const response = await fetch(`${baseUrl}/api/ui/sessions/${endpoint}`, {
+      method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    assert.equal(response.status, 400);
+    assert.equal(data.code, "HANDOFF_SOURCE_BUSY");
+    assert.match(data.error, /源会话/);
+  }
+  sourceBusy = false;
 
   // 1. Prewarm endpoint queues provider.prewarm immediately
   const pwRes = await fetch(`${baseUrl}/api/ui/engines/prewarm`, {
@@ -2331,6 +2348,7 @@ with sync_playwright() as p:
     ctx = browser.new_context(viewport={"width": 375, "height": 812})
     ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": base_url}])
     page = ctx.new_page()
+    page.add_init_script("localStorage.setItem('lmcp_ui_lang', 'en')")
     errors = []
     prewarm_hits = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -2357,10 +2375,16 @@ with sync_playwright() as p:
     assert len(prewarm_hits) >= 1, "Expected prewarm request when arming handoff engine"
 
     # A rejected handoff restores the prompt for a safe retry.
-    page.route('**/api/ui/sessions/handoff', lambda route: route.fulfill(status=409, content_type='application/json', body='{"ok":false,"error":"Source status unknown"}'))
+    page.route('**/api/ui/sessions/handoff', lambda route: route.fulfill(status=409, content_type='application/json', body='{"ok":false,"code":"HANDOFF_SOURCE_UNVERIFIED","error":"无法确认源会话状态"}'))
     page.fill('#composer-input', 'Please review my crop UX now')
     page.click('#composer-form button[type="submit"]')
     page.wait_for_function("document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
+    page.get_by_text("The source conversation's idle state could not be confirmed. Handoff was stopped.").wait_for(timeout=5000)
+    page.unroute('**/api/ui/sessions/handoff')
+    page.route('**/api/ui/sessions/handoff', lambda route: route.fulfill(status=409, content_type='application/json', body='{"ok":false,"code":"HANDOFF_FUTURE","error":"Original fallback"}'))
+    page.click('#composer-form button[type="submit"]')
+    page.wait_for_function("document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
+    page.get_by_text('Something went wrong; please try again').wait_for(timeout=5000)
     page.unroute('**/api/ui/sessions/handoff')
 
     # Submit prompt and assert INSTANT optimistic UI (<400ms, while 900ms backend handoff is still inflight!)
