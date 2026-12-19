@@ -1,3 +1,4 @@
+import brandIcon from "../../src/ui/public/icon.svg";
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
@@ -102,7 +103,6 @@ import {
   ICON_CLS,
   ICON_SIZE,
   ICON_STROKE,
-  ICON_STROKE_BRAND,
   ICON_STROKE_CHECK,
 } from "@/lib/icons";
 import {
@@ -4189,9 +4189,7 @@ export default function App() {
       <div className="flex h-full flex-col bg-background text-foreground">
         <header className={`win-dragbar ${isMacBoot ? "is-mac" : ""}`}>
           <div className="flex h-full items-center gap-2.5">
-            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
-              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
-            </span>
+            <img src={brandIcon} alt="" className="size-5 shrink-0" />
             <span className="text-[14px] font-semibold tracking-tight text-foreground">
               {UI_COPY.brand.name}
             </span>
@@ -8397,9 +8395,7 @@ export default function App() {
                     <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
                     <div className="flex items-start justify-between gap-4 px-4 py-3.5">
                       <div className="flex min-w-0 flex-1 items-center gap-4">
-                        <span className="hg-accent-chip inline-flex size-12 shrink-0 items-center justify-center rounded-[3px] border border-foreground/15">
-                          <Terminal size={24} strokeWidth={ICON_STROKE_BRAND} />
-                        </span>
+                        <img src={brandIcon} alt="" className="size-12 shrink-0" />
                         <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex flex-wrap items-baseline gap-2">
                             <span className="font-sans text-[18px] font-bold tracking-tight text-foreground">
@@ -9578,9 +9574,7 @@ export default function App() {
         <div className="win-drag-passive flex h-full items-center">
           {state.platform === "darwin" && <span className="mac-divider" aria-hidden="true" />}
           <div className="flex items-center gap-2.5">
-            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
-              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
-            </span>
+            <img src={brandIcon} alt="" className="size-5 shrink-0" />
             <span className="text-[14px] font-semibold tracking-tight text-foreground">
               {UI_COPY.brand.name}
             </span>

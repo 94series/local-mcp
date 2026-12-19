@@ -1030,7 +1030,7 @@ export async function buildOfflineShareHtml({
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 "Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif}
 .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--border);overflow:hidden}
 .top-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1;overflow:hidden}
-.brand{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:2px;background:var(--gold);color:var(--gold-fg);font:700 13px/1 monospace;flex-shrink:0}
+.brand{width:24px;height:24px;flex-shrink:0}
 .title{margin:0;font-size:15px;font-weight:600;min-width:0;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{font:13px/1.2 monospace;padding:3px 8px;border:1px solid var(--border);border-radius:2px;color:var(--gold);white-space:nowrap;flex-shrink:0}
 @media (max-width:639px){.topbar{padding:10px 12px}.badge{display:none}}
@@ -1079,7 +1079,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 "Segoe UI Va
 <body>
 <header class="topbar">
   <div class="top-left">
-    <span class="brand">&gt;_</span>
+    <img class="brand" alt="" src="data:image/svg+xml;base64,${readFileSync(new URL("../ui/public/icon.svg", import.meta.url)).toString("base64")}" />
     <h1 class="title">${escHtml(title)}</h1>
     <span class="badge">${escHtml(L.badge)}</span>
   </div>

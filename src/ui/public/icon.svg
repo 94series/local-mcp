@@ -1,6 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="16" fill="#151412"/>
-  <rect x="10" y="10" width="108" height="108" rx="10" fill="none" stroke="#dfb053" stroke-opacity="0.32" stroke-width="2"/>
-  <path d="M36 46L56 64L36 82" fill="none" stroke="#dfb053" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter"/>
-  <line x1="64" y1="82" x2="92" y2="82" stroke="#f2efe9" stroke-width="8" stroke-linecap="square"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72">
+  <defs>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="12" y1="6" x2="96" y2="102">
+      <stop stop-color="#e8bf68"/>
+      <stop offset=".52" stop-color="#dfb053"/>
+      <stop offset="1" stop-color="#ce9b39"/>
+    </linearGradient>
+  </defs>
+  <rect x="18" y="18" width="72" height="72" rx="16" fill="url(#gold)"/>
+  <path d="M36 39L50 53M50 53L36 67M55 70L72 70" fill="none" stroke="#16130d" stroke-width="5.8" stroke-linecap="round"/>
 </svg>

@@ -2686,7 +2686,15 @@ function positionComposerPopovers() {
       safe: SAFE,
     });
     pop.style.maxWidth = `${layout.maxWidth}px`;
-    pop.style.maxHeight = `${layout.maxHeight}px`;
+    // With attachments and the keyboard open, the card can fill most of the pane.
+    // Keep room for the search field, model list and effort controls above the trigger.
+    if (kind === "composer-model" && triggerRect && cardRect.top - headerBottom < 196) {
+      pop.style.bottom = `${Math.ceil(cardRect.bottom - triggerRect.top + 6)}px`;
+      pop.style.maxHeight = `${Math.max(0, Math.floor(triggerRect.top - headerBottom - 16))}px`;
+    } else {
+      pop.style.bottom = "";
+      pop.style.maxHeight = `${layout.maxHeight}px`;
+    }
     if (layout.mode === "mobile") {
       pop.style.left = `${layout.left}px`;
       pop.style.right = `${layout.right}px`;
@@ -2701,16 +2709,17 @@ function positionComposerPopovers() {
   if (draftProjPop) {
     const trigger = document.querySelector('[data-action="toggle-combo"][data-combo="draft-project"]');
     const vw = document.documentElement.clientWidth || window.innerWidth || 390;
-    const vh = document.documentElement.clientHeight || window.innerHeight || 844;
+    const vv = window.visualViewport;
+    const bottom = vv && vv.scale === 1 ? vv.offsetTop + vv.height : window.innerHeight;
     const SAFE = 8;
     const tr = trigger?.getBoundingClientRect();
-    const top = Math.max(SAFE, Math.min(vh - 180, (tr ? tr.bottom : 56) + 6));
+    const top = Math.ceil((tr ? tr.bottom : 56) + 6);
     const popW = Math.min(340, Math.max(240, vw - SAFE * 2));
     const left = Math.max(SAFE, Math.min(vw - popW - SAFE, tr ? tr.left : SAFE));
     draftProjPop.style.top = `${Math.round(top)}px`;
     draftProjPop.style.left = `${Math.round(left)}px`;
     draftProjPop.style.width = `${Math.round(popW)}px`;
-    draftProjPop.style.maxHeight = `${Math.max(160, Math.min(360, vh - top - SAFE))}px`;
+    draftProjPop.style.maxHeight = `${Math.max(0, Math.min(360, Math.floor(bottom - top - SAFE)))}px`;
   }
   positionRingPopover();
   positionRttPopover();
@@ -16852,7 +16861,7 @@ function renderTimelineMarkup(detail) {
       return `
         <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
           <div class="draft-session-empty">
-            <div class="draft-session-mark" aria-hidden="true">${ICONS.terminal}</div>
+            <div class="draft-session-mark" aria-hidden="true"></div>
             <div class="draft-launch-card">
               <div class="draft-launch-card-head">
                 <strong class="draft-session-title">${esc(engName)}</strong>
@@ -16872,7 +16881,7 @@ function renderTimelineMarkup(detail) {
     return `
       <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
         <div class="draft-session-empty">
-          <div class="draft-session-mark" aria-hidden="true">${ICONS.terminal}</div>
+          <div class="draft-session-mark" aria-hidden="true"></div>
           <div class="draft-session-title">${esc(wb.draftSessionTitle || UI_COPY.createModal?.title || "New Conversation")}</div>
           <div class="draft-session-hint">${esc(wb.draftSessionHint || "Pick engine & model below, attach or drop images, then send to start")}</div>
         </div>
@@ -24749,7 +24758,7 @@ function render({ skipHistorySync = false } = {}) {
             aria-label="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
           >${ICONS.sidebar}</button>
           <a class="brand-home-link" href="/" data-tip="${esc(`${UI_COPY.brand.name} · ${UI_COPY.brand.cockpitTitle} (${UI_COPY.nav.portalHome || "Service Portal"})`)}" aria-label="${esc(UI_COPY.nav.portalHome || "Service Portal")}">
-            <span class="brand-mark">${ICONS.terminal}</span>
+            <span class="brand-mark" aria-hidden="true"></span>
             <span class="brand-title">${esc(UI_COPY.brand.name)}</span>
           </a>
           ${(() => {

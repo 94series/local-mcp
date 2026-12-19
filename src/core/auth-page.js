@@ -928,21 +928,7 @@ export function renderAuthPageHtml({
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .brand-mark {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      width: 20px;
-      height: 20px;
-      border-radius: 2px;
-      background: var(--accent);
-      color: var(--accent-ink);
-      font-family: var(--font-mono);
-      font-size: 13px;
-      font-weight: 700;
-      line-height: 1;
-    }
+    .brand-mark { width: 20px; height: 20px; flex-shrink: 0; }
     .subbar {
       display: flex;
       align-items: center;
@@ -1340,9 +1326,7 @@ export function renderAuthPageHtml({
     <section class="sheet">
       <header class="topbar">
         <span class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
-          </span>
+          <img class="brand-mark" src="/assets/icon.svg" alt="" />
           <span id="js-brand">${htmlEscape(t.brand)}</span>
         </span>
         ${topbarRightHtml}

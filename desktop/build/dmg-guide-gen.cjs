@@ -1,5 +1,6 @@
 "use strict";
 
+const { createAppIconSvg } = require("../icon-gen.cjs");
 const zlib = require("node:zlib");
 
 function crc32(buf) {
@@ -347,15 +348,7 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
     .mark {
       width: 20px;
       height: 20px;
-      border-radius: 2px;
-      background: var(--gold);
-      color: var(--gold-ink);
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
       display: inline-flex;
-      align-items: center;
-      justify-content: center;
     }
     .ver { font-family: var(--mono); font-size: 12px; color: var(--muted); font-weight: 500; }
     .lang { display: inline-flex; gap: 12px; }
@@ -423,7 +416,7 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
   <main class="shell">
     <header class="top">
       <div class="brand">
-        <span class="mark">&gt;_</span>
+        <span class="mark" aria-hidden="true">${createAppIconSvg()}</span>
         <span data-i18n="brand">${escapeHtml(i18n.zh.brand)}</span>
         <span class="ver">${verBadge}</span>
       </div>

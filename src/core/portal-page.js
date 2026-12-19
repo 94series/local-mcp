@@ -527,18 +527,7 @@ export function renderPortalPageHtml({
       gap: 9px;
       min-width: 0;
     }
-    .brand-mark {
-      width: 24px;
-      height: 24px;
-      border-radius: 2px;
-      background: var(--gold);
-      color: var(--gold-ink);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-    .brand-mark svg { width: 15px; height: 15px; }
+    .brand-mark { width: 24px; height: 24px; flex-shrink: 0; }
     .brand-title {
       font-family: var(--font-display);
       font-size: 15.5px;
@@ -958,9 +947,7 @@ export function renderPortalPageHtml({
   <div class="portal-shell">
     <header class="topbar">
       <div class="brand-group">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
-        </span>
+        <img class="brand-mark" src="${htmlEscape(assetUrl("/assets/icon.svg"))}" alt="" />
         <span class="brand-title"><span id="js-brand-name">${htmlEscape(t.brand)}</span><span class="brand-title-suffix"> · <span id="js-portal-title">${htmlEscape(t.portalTitle)}</span></span></span>
         <span class="brand-code" id="js-theme-code">// ${htmlEscape(t.themeLightCode)}</span>
       </div>

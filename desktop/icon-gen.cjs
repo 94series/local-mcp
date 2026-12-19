@@ -91,65 +91,59 @@ const STATUS_COLORS = {
   stopped: [148, 163, 184],
 };
 
-function createAppIconPng(size = 64, status = null) {
-  const rgba = Buffer.alloc(size * size * 4, 0);
-  const center = (size - 1) / 2;
-  const half = size * 0.42;
-  const radius = size * 0.22;
-  const stroke = Math.max(1.5, size * 0.078);
+// Android adaptive icon, cropped to its visible 72 x 72 viewport.
+const GOLD = [[232, 191, 104], [223, 176, 83], [206, 155, 57]];
+const INK = [22, 19, 13];
+const STROKE = 5.8;
+const SEGMENTS = [[36, 39, 50, 53], [50, 53, 36, 67], [55, 70, 72, 70]];
+const hex = (rgb) => "#" + Buffer.from(rgb).toString("hex");
 
+function createAppIconSvg() {
+  const lines = SEGMENTS.map(([x, y, u, v]) => `M${x} ${y}L${u} ${v}`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72">
+  <defs>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="12" y1="6" x2="96" y2="102">
+      <stop stop-color="${hex(GOLD[0])}"/>
+      <stop offset=".52" stop-color="${hex(GOLD[1])}"/>
+      <stop offset="1" stop-color="${hex(GOLD[2])}"/>
+    </linearGradient>
+  </defs>
+  <rect x="18" y="18" width="72" height="72" rx="16" fill="url(#gold)"/>
+  <path d="${lines}" fill="none" stroke="${hex(INK)}" stroke-width="${STROKE}" stroke-linecap="round"/>
+</svg>
+`;
+}
+
+function createAppIconRgba(size, status = null) {
+  const rgba = Buffer.alloc(size * size * 4);
+  const scale = size / 72;
   for (let y = 0; y < size; y += 1) {
-    const t = y / Math.max(1, size - 1);
-    const bgR = Math.round(36 + (24 - 36) * t);
-    const bgG = Math.round(36 + (24 - 36) * t);
-    const bgB = Math.round(40 + (27 - 40) * t);
-
+    const py = 18 + (y + 0.5) / scale;
     for (let x = 0; x < size; x += 1) {
+      const px = 18 + (x + 0.5) / scale;
+      const alpha = clamp01(0.5 - sdRoundedBox(px, py, 54, 54, 36, 36, 16) * scale);
+      if (!alpha) continue;
       const idx = (y * size + x) * 4;
-      const dBox = sdRoundedBox(x, y, center, center, half, half, radius);
-      const boxAlpha = clamp01(0.5 - dBox);
-      if (boxAlpha > 0) {
-        blendPixel(rgba, idx, bgR, bgG, bgB, boxAlpha);
+      const t = clamp01(((px - 12) * 84 + (py - 6) * 96) / (84 * 84 + 96 * 96));
+      const stop = t < 0.52 ? 0 : 1;
+      const mix = stop ? (t - 0.52) / 0.48 : t / 0.52;
+      let dist = Infinity;
+      for (const segment of SEGMENTS) dist = Math.min(dist, sdSegment(px, py, ...segment));
+      const ink = clamp01(0.5 - (dist - STROKE / 2) * scale);
+      for (let c = 0; c < 3; c += 1) {
+        const gold = GOLD[stop][c] * (1 - mix) + GOLD[stop + 1][c] * mix;
+        rgba[idx + c] = Math.round(gold * (1 - ink) + INK[c] * ink);
       }
-
-      const dTop = sdSegment(
-        x,
-        y,
-        size * 0.3,
-        size * 0.36,
-        size * 0.46,
-        size * 0.5
-      );
-      const dBot = sdSegment(
-        x,
-        y,
-        size * 0.46,
-        size * 0.5,
-        size * 0.3,
-        size * 0.64
-      );
-      const dBar = sdSegment(
-        x,
-        y,
-        size * 0.53,
-        size * 0.63,
-        size * 0.7,
-        size * 0.63
-      );
-      const glyphDist = Math.min(dTop, dBot, dBar) - stroke * 0.5;
-      const glyphAlpha = clamp01(0.65 - glyphDist) * boxAlpha;
-      if (glyphAlpha > 0) {
-        blendPixel(rgba, idx, 255, 255, 255, glyphAlpha);
-      }
+      rgba[idx + 3] = Math.round(alpha * 255);
     }
   }
 
   if (status && STATUS_COLORS[status]) {
     const [sr, sg, sb] = STATUS_COLORS[status];
-    const dotCx = size * 0.76;
-    const dotCy = size * 0.76;
-    const dotR = Math.max(2.6, size * 0.2);
-    const ringR = dotR + Math.max(1.1, size * 0.055);
+    const dotCx = size * 0.85;
+    const dotCy = size * 0.85;
+    const dotR = Math.max(2, size * 0.12);
+    const ringR = dotR + Math.max(1.1, size * 0.04);
     for (let y = 0; y < size; y += 1) {
       for (let x = 0; x < size; x += 1) {
         const idx = (y * size + x) * 4;
@@ -166,57 +160,11 @@ function createAppIconPng(size = 64, status = null) {
     }
   }
 
-  return encodePngRgba(size, size, rgba);
+  return rgba;
 }
 
-function createMacTrayIconPng(size = 36, status = null) {
-  const rgba = Buffer.alloc(size * size * 4, 0);
-  const center = (size - 1) / 2;
-  const halfW = size * 0.42;
-  const halfH = size * 0.36;
-  const radius = size * 0.14;
-  const frameStroke = Math.max(1.8, size * 0.068);
-  const glyphStroke = Math.max(2.0, size * 0.075);
-
-  const hasDot = status === "healthy" || status === "partial" || status === "error";
-  const dotCx = size * 0.84;
-  const dotCy = size * 0.2;
-  const dotR = size * 0.115;
-  const dotCutR = dotR + size * 0.075;
-
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      const idx = (y * size + x) * 4;
-      const dBox = sdRoundedBox(x, y, center, center + size * 0.03, halfW, halfH, radius);
-      const frameDist = Math.abs(dBox) - frameStroke * 0.5;
-      let alpha = clamp01(0.65 - frameDist);
-
-      const dTop = sdSegment(x, y, size * 0.27, size * 0.39, size * 0.43, size * 0.52);
-      const dBot = sdSegment(x, y, size * 0.43, size * 0.52, size * 0.27, size * 0.65);
-      const dBar = sdSegment(x, y, size * 0.52, size * 0.64, size * 0.71, size * 0.64);
-      const glyphDist = Math.min(dTop, dBot, dBar) - glyphStroke * 0.5;
-      const glyphAlpha = clamp01(0.65 - glyphDist);
-      alpha = Math.max(alpha, glyphAlpha);
-
-      if (hasDot) {
-        const dDot = Math.hypot(x - dotCx, y - dotCy);
-        if (dDot < dotCutR) {
-          alpha = 0;
-        }
-        const dotAlpha = clamp01(0.65 - (dDot - dotR));
-        alpha = Math.max(alpha, dotAlpha);
-      }
-
-      if (alpha > 0) {
-        blendPixel(rgba, idx, 0, 0, 0, alpha);
-      }
-    }
-  }
-
-  return encodePngRgba(size, size, rgba);
+function createAppIconPng(size = 64, status = null) {
+  return encodePngRgba(size, size, createAppIconRgba(size, status));
 }
 
-module.exports = {
-  createAppIconPng,
-  createMacTrayIconPng,
-};
+module.exports = { createAppIconPng, createAppIconRgba, createAppIconSvg };

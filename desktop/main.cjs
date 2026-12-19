@@ -1092,6 +1092,12 @@ function buildZeroDepBootRecoveryHtml({
   const hatchStripe = dark ? "rgba(242,239,233,0.03)" : "rgba(22,21,19,0.03)";
   const accent = dark ? "#dfb053" : "#e0ac42";
   const accentText = dark ? "#dfb053" : "#b8821e";
+  // Recovery must still open if the installation is incomplete.
+  let brandTile = "";
+  try {
+    const data = fs.readFileSync(path.join(__dirname, "../src/ui/public/icon.svg")).toString("base64");
+    brandTile = `<img class="brand-tile" alt="" src="data:image/svg+xml;base64,${data}">`;
+  } catch {}
   const accentSoft = dark ? "rgba(223,176,83,0.12)" : "rgba(224,172,66,0.14)";
   const safeFg = dark ? "#3fb984" : "#1d6e4c";
   const faultFg = "#e55353";
@@ -1142,7 +1148,7 @@ function buildZeroDepBootRecoveryHtml({
 <html lang="${(normalizeRecoveryLocale(locale) || "zh") === "zh" ? "zh-CN" : normalizeRecoveryLocale(locale)}">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <title>${esc(c.windowTitle)}</title>
 <style>
   * { box-sizing: border-box; }
@@ -1187,12 +1193,6 @@ function buildZeroDepBootRecoveryHtml({
   .brand-tile {
     width: 20px;
     height: 20px;
-    border-radius: 2px;
-    background: ${accent};
-    color: #16130d;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     flex-shrink: 0;
   }
   .sys-code { color: ${muted}; font-weight: 600; }
@@ -1441,7 +1441,7 @@ function buildZeroDepBootRecoveryHtml({
 <div class="shell">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-tile">${iconSvg('<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>', 13, "#16130d", 2.25)}</span>
+      ${brandTile}
       <span>LocalMCP</span>
       <span class="sys-code">${sysCode}</span>
     </div>
@@ -2020,7 +2020,6 @@ let resolveMacDmgVolumePath;
 let writePostUpdateMarker;
 let writeReconnectMarker;
 let createAppIconPng;
-let createMacTrayIconPng;
 let migrateLegacyUserData;
 let applyChromiumStartupSwitches;
 let clearGpuCrashState;
@@ -2087,7 +2086,7 @@ if (IS_ELECTRON_MAIN) {
       writeReconnectMarker,
     } = require("./hot-updater.cjs"));
     recordUpdateApplyFailureHook = recordUpdateApplyFailure;
-    ({ createAppIconPng, createMacTrayIconPng } = require("./icon-gen.cjs"));
+    ({ createAppIconPng } = require("./icon-gen.cjs"));
     ({ migrateLegacyUserData } = require("./migration.cjs"));
     ({
       applyChromiumStartupSwitches,
@@ -2439,13 +2438,11 @@ class McpDesktopApplication {
     this.appIcon = nativeImage.createFromBuffer(createAppIconPng(64, null));
     const makeTrayIcon = (level) => {
       if (process.platform === "darwin") {
-        const img = nativeImage.createFromBuffer(createMacTrayIconPng(36, level), {
+        return nativeImage.createFromBuffer(createAppIconPng(36, level), {
           width: 18,
           height: 18,
           scaleFactor: 2,
         });
-        img.setTemplateImage(true);
-        return img;
       }
       return nativeImage.createFromBuffer(createAppIconPng(32, level));
     };

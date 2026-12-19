@@ -1,6 +1,5 @@
 export const ICON_STROKE = 1.75;
 export const ICON_STROKE_CHECK = 2;
-export const ICON_STROKE_BRAND = 2.25;
 
 export const ICON_SIZE = {
   xs: 13,

@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { createAppIconPng } = require("../icon-gen.cjs");
+const { createAppIconPng, createAppIconSvg } = require("../icon-gen.cjs");
 
 function buildIcoFromPngs(pngBuffersWithSizes) {
   const count = pngBuffersWithSizes.length;
@@ -43,7 +43,10 @@ function buildWindowsIcon() {
 }
 
 if (require.main === module) {
-  buildWindowsIcon();
+  const target = path.resolve(__dirname, "../../src/ui/public");
+  fs.copyFileSync(buildWindowsIcon(), path.join(target, "favicon.ico"));
+  fs.writeFileSync(path.join(target, "favicon.png"), createAppIconPng(192));
+  fs.writeFileSync(path.join(target, "icon.svg"), createAppIconSvg());
 }
 
 module.exports = { buildWindowsIcon };

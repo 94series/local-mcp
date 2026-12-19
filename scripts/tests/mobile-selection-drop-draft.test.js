@@ -543,6 +543,36 @@ with sync_playwright() as p:
     page.wait_for_selector(".composer-att-chip:not(.is-uploading)", timeout=8000)
     assert "From vivo drag tray" in page.input_value("#composer-input"), "Dropped text must land in draft composer"
 
+    # Reproduce the reduced viewport with an attachment and multiline text.
+    page.fill("#composer-input", "Draft text " * 36)
+    for w, h in [(360, 458), (812, 375)]:
+        page.set_viewport_size({"width": w, "height": h})
+        page.wait_for_timeout(200)
+        bounds = page.evaluate("""() => {
+            const pane = document.querySelector(".timeline-scroll");
+            const mark = pane.querySelector(".draft-session-mark");
+            const box = mark.getBoundingClientRect();
+            const area = pane.getBoundingClientRect();
+            return [getComputedStyle(mark).backgroundImage, box.top - area.top,
+                    area.bottom - box.bottom, pane.scrollHeight - pane.clientHeight];
+        }""")
+        assert "icon.svg" in bounds[0] and min(bounds[1:3]) >= 0 and bounds[3] <= 1, (w, h, bounds)
+        for kind in ("draft-project", "composer-model"):
+            trigger = page.locator(f'[data-action="toggle-combo"][data-combo="{kind}"]')
+            trigger.click()
+            pop = page.locator(f'[data-combo-popover="{kind}"]')
+            pop.wait_for(state="visible")
+            page.wait_for_timeout(150)
+            box = pop.bounding_box()
+            head = page.locator(".detail-header").bounding_box()
+            assert box["y"] >= head["y"] + head["height"] - 1 and box["y"] + box["height"] <= h, (kind, box)
+            assert box["x"] >= 0 and box["x"] + box["width"] <= w, (kind, box)
+            if kind == "composer-model":
+                assert pop.locator(".composer-popover-list").bounding_box()["height"] >= 32
+            pop.locator(".composer-popover-close").click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.fill("#composer-input", "From vivo drag tray")
+
     # Switch model right in bottom bar of Draft Session
     page.click('#composer-form [data-combo="composer-model"]')
     page.wait_for_selector('[data-combo-popover="composer-model"] [data-model="gpt-5.4-mini"]', timeout=5000)

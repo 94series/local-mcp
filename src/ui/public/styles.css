@@ -323,16 +323,16 @@ button {
   text-underline-offset: 4px;
 }
 
+.brand-mark,
+.draft-session-mark {
+  display: block;
+  flex-shrink: 0;
+  background: url("/assets/icon.svg") center / contain no-repeat;
+}
+
 .brand-mark {
   width: 24px;
   height: 24px;
-  border-radius: 2px;
-  background: var(--gold);
-  color: var(--gold-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
 .brand-title {
@@ -8375,11 +8375,6 @@ html.dark .toast-item.is-error {
 
   .room-info-icon-mobile {
     display: inline-flex;
-  }
-
-  .draft-session-empty {
-    padding: 16px 14px;
-    gap: 8px;
   }
 
   .turn-user-att-img-btn {
@@ -17403,6 +17398,13 @@ html:not(.dark) .global-drop-overlay {
   overflow: hidden;
 }
 
+/* A draft has no last message to scroll above the composer. */
+.timeline-scroll:has(> .draft-session-stage) {
+  container: draft / size;
+  scrollbar-gutter: auto;
+  padding: 0;
+}
+
 .draft-session-stage {
   display: flex;
   align-items: center;
@@ -17423,12 +17425,49 @@ html:not(.dark) .global-drop-overlay {
 .draft-session-mark {
   width: 40px;
   height: 40px;
-  border-radius: 3px;
-  background: var(--gold);
-  color: var(--gold-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+}
+
+@container draft (max-height: 190px) {
+  .draft-session-empty {
+    padding: 8px 14px;
+    gap: 6px;
+  }
+
+  .draft-session-empty > .draft-session-title {
+    display: none;
+  }
+}
+
+@container draft (max-height: 125px) {
+  .draft-session-empty > .draft-session-hint {
+    display: none;
+  }
+
+  .draft-session-mark {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@media (max-height: 540px) {
+  .draft-heading-wrap {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .draft-heading-wrap .detail-title-row {
+    max-width: 48%;
+  }
+
+  .draft-header-sub {
+    margin-top: 0;
+  }
+
+  .draft-project-trigger {
+    height: 32px;
+  }
 }
 
 .draft-session-title {

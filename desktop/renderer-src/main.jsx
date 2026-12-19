@@ -1,8 +1,9 @@
+import brandIcon from "../../src/ui/public/icon.svg";
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { Minus, Terminal, X } from "lucide-react";
+import { Minus, X } from "lucide-react";
 import App from "./App.jsx";
-import { ICON_CLS, ICON_SIZE, ICON_STROKE, ICON_STROKE_BRAND } from "./lib/icons.js";
+import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "./lib/icons.js";
 import "./styles.css";
 
 const desktopApi = typeof window !== "undefined" ? window.mcpDesktop : null;
@@ -143,9 +144,7 @@ class DesktopErrorBoundary extends React.Component {
         <header className={`win-dragbar ${isMac ? "is-mac" : ""}`}>
           <div className="flex h-full items-center gap-2.5">
             {isMac && <span className="mac-divider" aria-hidden="true" />}
-            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
-              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
-            </span>
+            <img src={brandIcon} alt="" className="size-5 shrink-0" />
             <span className="text-[14px] font-semibold">LocalMCP</span>
             <span className="font-mono text-[13px] text-muted-foreground">// RECOVERY</span>
           </div>

@@ -3,6 +3,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { createAppIconRgba } = require("../icon-gen.cjs");
+
 function createCanvas(width, height, bgRgb) {
   const buf = new Uint8Array(width * height * 3);
   for (let i = 0; i < width * height; i += 1) {
@@ -60,25 +62,13 @@ function drawDiagonalHatch(canvas, x, y, w, h, step, rgb, alpha) {
 }
 
 function drawLogoMark(canvas, ox, oy, size) {
-  const gold = [223, 176, 83];
-  const dark = [22, 19, 13];
-  const pad = Math.max(2, Math.round(size * 0.14));
-  const corner = Math.max(2, Math.round(size * 0.1));
-
-  fillRect(canvas, ox, oy, size, size, gold, 1);
-  // Subtle corner notch (precision industrial chamfer)
-  fillRect(canvas, ox + size - corner, oy, corner, corner, dark, 0.35);
-
-  const inner = size - pad * 2;
-  const stroke = Math.max(2, Math.round(size * 0.11));
-  const ix = ox + pad;
-  const iy = oy + pad;
-
-  // Stylized geometric "L" + node dot representing LocalMCP bridge
-  fillRect(canvas, ix, iy, stroke, inner, dark, 1);
-  fillRect(canvas, ix, iy + inner - stroke, inner, stroke, dark, 1);
-  const dot = Math.max(3, Math.round(size * 0.22));
-  fillRect(canvas, ix + inner - dot, iy, dot, dot, dark, 1);
+  const rgba = createAppIconRgba(size);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const idx = (y * size + x) * 4;
+      setPixel(canvas, ox + x, oy + y, rgba.subarray(idx, idx + 3), rgba[idx + 3] / 255);
+    }
+  }
 }
 
 function encodeBmp24(canvas) {

@@ -477,7 +477,7 @@ function render() {
   root.innerHTML = `
     <header class="topbar share-topbar">
       <div class="brand-group">
-        <span class="brand-mark">${ICONS.terminal}</span>
+        <span class="brand-mark" aria-hidden="true"></span>
         <h1 class="brand-title share-title" title="${esc(share.title || "")}">${esc(share.title || "Shared Conversation")}</h1>
         <span class="share-badge${badgeCls}" title="${esc(badgeText)}">${badgeHtml}</span>
         <span class="server-name share-expiry-meta">${esc(formatExpiry(share.expiresAt))}</span>

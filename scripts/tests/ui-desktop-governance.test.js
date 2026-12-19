@@ -2268,7 +2268,7 @@ test("root favicon routes, custom icon override, and MCP serverInfo.icons", asyn
   const { resolveFaviconPayload, buildServerIcons } = await import("../../src/core/favicon.js");
   const { handleClassicStatelessRpc } = await import("../../src/core/protocol.js");
 
-  // 1. Default bundled black-gold >_ assets have valid magic bytes
+  // 1. The default web and desktop assets share the Android gold mark.
   const defIco = resolveFaviconPayload("/favicon.ico", {});
   assert.equal(defIco.contentType, "image/x-icon");
   assert.equal(defIco.body[0], 0x00);
@@ -2283,6 +2283,20 @@ test("root favicon routes, custom icon override, and MCP serverInfo.icons", asyn
   const defSvg = resolveFaviconPayload("/favicon.svg", {});
   assert.equal(defSvg.contentType, "image/svg+xml; charset=utf-8");
   assert.ok(defSvg.body.toString("utf8").includes("<svg"));
+
+  const { createAppIconPng, createAppIconSvg } = await import("../../desktop/icon-gen.cjs");
+  const svg = defSvg.body.toString("utf8").replaceAll("\r\n", "\n");
+  assert.equal(svg, createAppIconSvg());
+  assert.match(svg, /#dfb053/);
+  assert.match(svg, /#16130d/);
+  assert.deepEqual(defPng.body, createAppIconPng(192));
+  for (let i = 0; i < defIco.body.readUInt16LE(4); i++) {
+    const entry = 6 + 16 * i;
+    const size = defIco.body[entry] || 256;
+    const start = defIco.body.readUInt32LE(entry + 12);
+    const end = start + defIco.body.readUInt32LE(entry + 8);
+    assert.deepEqual(defIco.body.subarray(start, end), createAppIconPng(size));
+  }
 
   // 2. Custom PNG override via state.customIconPath wraps into valid ICO
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "localmcp-favicon-"));
