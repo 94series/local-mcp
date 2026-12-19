@@ -283,7 +283,15 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     const tmp = `${storePath}.${randomBytes(4).toString("hex")}.tmp`;
     try {
       fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-      fs.renameSync(tmp, storePath);
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          fs.renameSync(tmp, storePath);
+          break;
+        } catch (error) {
+          if (process.platform !== "win32" || attempt >= 6 || !["EPERM", "EBUSY", "EACCES"].includes(error?.code)) throw error;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * (attempt + 1));
+        }
+      }
     } catch (err) {
       try { fs.rmSync(tmp, { force: true }); } catch {}
       throw err;
