@@ -1132,6 +1132,9 @@ test("onboarding, copy-security ack, and tray-lightweight flags persist, hot-syn
     const copy = getUiCopy(loc);
     assert.ok(copy.desktop?.quickGuide?.title);
     assert.ok(copy.desktop?.quickGuide?.doneBtn);
+    assert.ok(copy.desktop.quickGuide.steps.mobile.download);
+    assert.ok(copy.desktop.quickGuide.steps.mobile.desc);
+    assert.ok(copy.desktop.quickGuide.steps.domain.agentTask);
     for (const stepId of ["connect", "domain", "context"]) {
       assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.title);
       assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.desc);
@@ -3938,7 +3941,7 @@ with sync_playwright() as p:
             nextBtn: r ? { x: r.x, y: r.y, width: r.width, height: r.height, right: r.x + r.width } : null,
         };
     }""")
-    for step_idx in (1, 2):
+    for step_idx in (1, 2, 3):
         page.locator('.hg-modal-card .hg-accent-btn').click()
         page.wait_for_timeout(50)
         qg_cur = page.evaluate("""() => {

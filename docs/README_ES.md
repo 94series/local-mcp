@@ -70,7 +70,7 @@ Lee https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md
     <td width="33.3%" valign="top">
       <strong>01 · Iniciar y Copiar URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-es.webp?v=20261219v1" width="100%" alt="01 · Iniciar y Copiar URL" /><br>
-      <sub>Haz clic en el anillo central y copia la URL <code>/mcp</code> protegida (o escanea el QR en móvil).</sub>
+      <sub>Pulsa el círculo central. Una vez conectado, pulsa <strong>Copiar URL</strong> para obtener la URL <code>/mcp</code>.</sub>
     </td>
     <td width="33.3%" valign="top">
       <strong>02 · Conectar IA en la Nube</strong><br><br>
@@ -94,29 +94,49 @@ Lee https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md
 </details>
 
 <details>
-<summary><strong>Consejos Útiles (Privacidad de URL · Modo Bandeja Ligero · Dominio Fijo · AGENTS.md y Skills Fijadas)</strong></summary>
+<summary><strong>Seguridad, bandeja y habilidades</strong></summary>
 <br>
 
 - **Mantén privada tu URL**: Cualquier URL con `secret-key` da acceso a tus carpetas autorizadas; úsala solo en tus propios clientes y pulsa **Aleatorio** para revocar enlaces antiguos al instante.
 - **Cierra la ventana para ahorrar memoria**: Al pulsar `×` conectado, el túnel sigue activo en la bandeja del sistema liberando la memoria de la interfaz.
-- **URL permanente**: Vincula un dominio Cloudflare o configura FRP en **Ajustes** para mantener siempre la misma URL tras reiniciar.
 - **Reglas y skills favoritas**: Vincula tu `AGENTS.md` global y fija hasta 10 skills frecuentes para que la IA las aplique al conectar.
 
 </details>
 
-<h3 id="lock-fixed-domain">Fija un dominio permanente (recomendado para Gemini / ChatGPT)</h3>
+### Conecta tu móvil
 
-<p>Las URLs temporales (<code>*.trycloudflare.com</code>) cambian al reiniciar y obligan a recrear el vínculo en Gemini / ChatGPT. Fija un dominio en 3 clics:</p>
+Tras conectar, abre Consola. Elige Pública o LAN en la misma red. Escanea con la cámara para abrir la web o con la app de Android para conectar el equipo.
+
+<details>
+<summary><strong>Conexión móvil e instalación en Android</strong></summary>
+
+**Consola → Descargar app Android** · Escanea el código de descarga en el navegador. Tras instalar la app, vuelve a la conexión y escanea el código de la consola desde la app. En iPhone, usa el navegador.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-es.webp?v=20261219v1" width="720" alt="Demo de configuración de dominio fijo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/mobile-es.webp?v=20261219v3" width="720" alt="Conexión móvil e instalación en Android" />
+</p>
+</details>
+
+<h3 id="lock-fixed-domain">Elegir una dirección fija</h3>
+
+La dirección temporal puede cambiar al reconectar. Antes de conectar, abre **Ruta Smart** en Conectar y elige un túnel fijo.
+
+- Con dominio → **Dominio CF** (Cloudflare)
+- Sin dominio → **Tailscale Funnel**
+- Servidor propio → **FRP propio**
+
+También puedes ir a **Guía → Mantén la misma dirección → Copiar para el agente** y pegar las instrucciones en tu agente local.
+
+<details>
+<summary><strong>Guía de túneles</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials/domain-es.webp?v=20261219v3" width="720" alt="Elegir una dirección fija" />
 </p>
 
-1. Pulsa **La URL temporal cambia al reiniciar · Fijar dominio** (o ve a **Ajustes → Cloudflare**).
-2. Pulsa **Vincular** → elige tu dominio y **Authorize** en el navegador → escribe un prefijo como <code>mcp</code>.
-3. Cambia el selector a **túnel CF** (también puedes usar **Tailscale Funnel** <code>*.ts.net</code> o **FRP propio**).
+[Guía de túneles](https://localmcp.net/web/doc/tunnel/#lock-fixed-domain)
 
-> **Atajo CLI**: <code>npx localmcp-cli --tunnel auto</code> (o <code>--tunnel frp_custom</code>). Guía completa: <a href="https://localmcp.net/es/web/doc/tunnel/#lock-fixed-domain">localmcp.net/es/web/doc/tunnel</a>
+</details>
 
 <br>
 

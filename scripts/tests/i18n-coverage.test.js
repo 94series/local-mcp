@@ -15,6 +15,7 @@ import { detectAuthPageLanguage, normalizeSsrLang, renderAuthPageHtml } from "..
 import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { buildDefaultHints } from "../../src/core/context-discovery.js";
+import { handleFaviconRequest } from "../../src/core/favicon.js";
 import { renderJoinPageHtml } from "../../src/core/join-page.js";
 import { buildMeshSkillFiles } from "../../src/core/mesh.js";
 import { renderNotFoundPageHtml } from "../../src/core/not-found-page.js";
@@ -463,6 +464,7 @@ test("Playwright DOM overflow and font/control clipping audit across all 9 langu
   const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
   const webSrv = http.createServer(async (req, res) => {
     const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (handleFaviconRequest(req, res, u, config.state)) return;
     if (u.pathname === "/connect.html") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(readFileSync(path.join(REPO_ROOT, "android", "shell-src", "connect.html"), "utf8"));
@@ -704,6 +706,11 @@ async def run_all():
                         await about_tab.click()
                         await page.wait_for_timeout(60)
                         await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-about")
+                        await page.locator('[data-download-from="about"]').click()
+                        await page.locator('[data-android-download] img').wait_for()
+                        sources = await page.locator('[data-apk-source]').all_text_contents()
+                        assert len(sources) == (3 if loc == "zh" else 2) and all(sources), (loc, sources)
+                        await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-apk")
                 finally:
                     await page.close()
 
@@ -818,6 +825,30 @@ async def run_all():
                 finally:
                     await ctx.close()
 
+        async def audit_android_download():
+            async with sem:
+                ctx = await browser.new_context(viewport={"width":375,"height":812})
+                try:
+                    await ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": web_origin + "/"}])
+                    await ctx.add_init_script("localStorage.setItem('lmcp_ui_lang', 'zh')")
+                    page = await ctx.new_page()
+                    page.on("pageerror", lambda e: errors.append(f"download: {e}"))
+                    page.on("console", lambda msg: errors.append(f"{msg.location}: {msg.text[:160]}") if msg.type == "error" else None)
+                    await page.goto(web_origin + "/remote/chat?lmcp_app_fallback=1", wait_until="load")
+                    modal = page.locator(".app-install-modal")
+                    await modal.wait_for(timeout=10000)
+                    urls = await modal.locator("[data-action=download-android-apk]").evaluate_all("links => links.map(a => a.href)")
+                    assert len(urls) == 3 and urls[0].startswith("https://dl-cn.") and all(u.endswith(".apk") for u in urls), urls
+                    for w, h in [(375,812),(768,1024),(1024,768),(1180,820),(1440,900),(2560,1080),(812,375)]:
+                        await page.set_viewport_size({"width":w, "height":h})
+                        await page.wait_for_timeout(240)
+                        box = await modal.bounding_box()
+                        assert box and box["x"] >= 0 and box["y"] >= 0 and box["x"]+box["width"] <= w+1 and box["y"]+box["height"] <= h+1, (w,h,box)
+                        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                        assert await modal.evaluate("m => [...m.querySelectorAll('button,a')].every(el => el.scrollWidth <= el.clientWidth + 2)")
+                finally:
+                    await ctx.close()
+
         async def audit_android_connect():
             async with sem:
                 ctx_mob = await browser.new_context(viewport={"width": 390, "height": 844})
@@ -856,6 +887,7 @@ async def run_all():
         for loc in long_locales + ["ko", "zh-Hant"]:
             tasks.append(audit_cockpit_mobile(loc))
             tasks.append(audit_cockpit_desktop(loc))
+        tasks.append(audit_android_download())
         tasks.append(audit_android_connect())
         for loc in ("de", "fr"):
             tasks.append(audit_cockpit_960(loc))

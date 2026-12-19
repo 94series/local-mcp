@@ -22,6 +22,7 @@ import {
 } from "../../src/ui/public/mobile-bridge.js";
 import {
   ANDROID_PREVIEW_APK_URL,
+  androidDownloadOptions,
   buildOpenInAppDeepLink,
   buildOpenInAppIntentUrl,
   buildOpenInAppLaunchUrl,
@@ -221,6 +222,22 @@ test("Android external browser detection, Open-in-App deep link sanitization, an
   assert.equal(buildRemoteChatRoutePath({ deviceId: "dev1", engine: "codex", sessionId: "codex:s1" }), "/remote/chat/dev1/codex/session/s1");
 });
 
+test("Android install links match release channels, use public mirrors, and never copy session data", () => {
+  for (const lang of ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"]) {
+    const stable = androidDownloadOptions(lang, "0.3.0");
+    assert.equal(stable.preview, false);
+    assert.deepEqual(stable.sources.map((s) => s.id),
+      lang === "zh" ? ["china", "globalSource", "github"] : ["globalSource", "github"]);
+    for (const { url } of stable.sources) assert.ok(url.endsWith("/releases/latest/download/LocalMCP-android.apk"));
+    for (const args of [["0.2.11"], ["0.3.0-beta.44"], ["0.3.0", "preview"]]) {
+      const options = androidDownloadOptions(lang, ...args);
+      assert.equal(options.preview, true);
+      assert.equal(options.sources.at(-1).url, ANDROID_PREVIEW_APK_URL);
+      assert.ok(options.sources.every(({ url }) => url.endsWith("/releases/download/preview/LocalMCP-android-preview.apk")));
+    }
+  }
+});
+
 test("Uninstalled APP launch probe triggers download guidance & clears remembered pref when page stays visible, and cancels on hide/blur/pagehide", () => {
   assert.equal(
     ANDROID_PREVIEW_APK_URL,
@@ -355,7 +372,7 @@ test("Web UI exposes Open-in-App button, remembered auto-launch preference, down
   assert.match(appSrc, /data-action="download-android-apk"/);
   assert.match(appSrc, /data-action="copy-app-session-url"/);
   assert.match(appSrc, /showAppInstallModal/);
-  assert.match(appSrc, /ANDROID_PREVIEW_APK_URL/);
+  assert.match(appSrc, /androidDownloadOptions/);
   assert.match(appSrc, /startNativeAppLaunchProbe\(/);
   assert.match(appSrc, /isAndroidExternalBrowser\(/);
   assert.match(appSrc, /buildOpenInAppLaunchUrl\(/);

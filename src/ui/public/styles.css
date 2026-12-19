@@ -588,6 +588,21 @@ button {
   font-weight: 600;
 }
 
+.app-install-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+
+.app-install-sources a {
+  padding: 6px 0;
+  color: inherit;
+  text-decoration: underline;
+}
+
 .app-install-secondary-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
