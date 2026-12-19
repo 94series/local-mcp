@@ -69,6 +69,10 @@ import {
   dispatchProtocolJoinRequest,
   installProtocolPasteInterceptor,
 } from "../../src/ui/public/protocol-paste.js";
+import {
+  ensureEngineIconSprite,
+  getEngineIconSpec,
+} from "../../src/ui/public/engine-icons.js";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { StageOpticalBackdrop } from "./components/StageOpticalBackdrop.jsx";
@@ -682,6 +686,35 @@ function applyOptimisticExposure(prevLibrary, targetNames, exposed) {
   };
 }
 
+function EngineBrandIcon({ engine, size = 15, className = "" }) {
+  useEffect(() => {
+    ensureEngineIconSprite();
+  }, []);
+  const spec = getEngineIconSpec(engine);
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center leading-none text-foreground",
+        className
+      )}
+      style={{ width: size, height: size }}
+      data-engine={spec.id}
+      aria-hidden="true"
+    >
+      <svg
+        viewBox={spec.viewBox}
+        width={size}
+        height={size}
+        focusable="false"
+        aria-hidden="true"
+        className="block h-full w-full shrink-0"
+      >
+        <use href={`#lmcp-eng-${spec.id}`} />
+      </svg>
+    </span>
+  );
+}
+
 function LibraryPage({
   libCopy,
   sessionCopy = {},
@@ -1293,6 +1326,7 @@ function LibraryPage({
                           </span>
                         ) : null}
                       </div>
+                      {row.engine ? <EngineBrandIcon engine={row.engine} /> : null}
                       <span
                         className={`min-w-0 flex-1 truncate font-medium ${
                           isMissing ? "text-muted-foreground" : "text-foreground"
@@ -1497,7 +1531,8 @@ function LibraryPage({
                       className="hg-panel flex flex-col justify-between gap-3 rounded-[3px] p-3.5"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
-                        <div className="flex min-w-0 items-baseline gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <EngineBrandIcon engine={m.engine} />
                           <span className="truncate text-[14.5px] font-semibold text-foreground">
                             {m.displayName}
                           </span>
