@@ -695,7 +695,7 @@ jobs:
       models: read
     uses: ./.github/workflows/preview-release.yml
     with:
-      version_base: "0.3.0"
+      version_base: "0.3.1"
       prerelease_stage: "beta"
       prerelease_version: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
       targets: "all"

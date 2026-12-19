@@ -4,9 +4,9 @@ on:
   workflow_call:
     inputs:
       version_base:
-        description: "Target SemVer base (e.g. 0.3.0 -> 0.3.0-beta.1)"
+        description: "Target SemVer base (e.g. 0.3.1 -> 0.3.1-beta.1)"
         type: string
-        default: "0.3.0"
+        default: "0.3.1"
       prerelease_stage:
         description: "SemVer 2.0 prerelease stage when prerelease_version is omitted (alpha | beta | rc)"
         type: string
@@ -57,9 +57,9 @@ on:
   workflow_dispatch:
     inputs:
       version_base:
-        description: "Target SemVer base (e.g. 0.3.0 -> 0.3.0-beta.N)"
+        description: "Target SemVer base (e.g. 0.3.1 -> 0.3.1-beta.N)"
         type: string
-        default: "0.3.0"
+        default: "0.3.1"
       prerelease_stage:
         description: "SemVer 2.0 prerelease stage when prerelease_version is omitted"
         type: choice
@@ -191,7 +191,7 @@ jobs:
           RUN_NPM="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.npm));")"
 
           EXPLICIT_VER="${INPUT_PRERELEASE_VERSION#v}"
-          BASE_VER="${INPUT_VERSION_BASE:-0.3.0}"
+          BASE_VER="${INPUT_VERSION_BASE:-0.3.1}"
           STAGE="${INPUT_PRERELEASE_STAGE:-beta}"
 
           if [ -n "$EXPLICIT_VER" ]; then
