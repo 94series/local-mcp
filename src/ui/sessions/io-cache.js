@@ -403,7 +403,7 @@ export function summarizeTitle(text, fallback = "") {
   )
     .replace(/\s+/g, " ")
     .trim();
-  if (!clean) return fallback;
+  if (!clean) return extractAttachmentsFromTextMetadata(text).map((item) => item.name).filter(Boolean).join(", ") || fallback;
   return clean.length > 54 ? `${clean.slice(0, 54)}...` : clean;
 }
 

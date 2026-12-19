@@ -9,6 +9,7 @@ import {
 } from "../agents/project-grouping.js";
 import { convertCodexHistoryItems } from "./tool-normalizer.js";
 import { parseSessionFilterValues } from "./ui-db.js";
+import { extractAttachmentsFromTextMetadata, summarizeTitle } from "./sessions/io-cache.js";
 
 const DAY_MS = 86_400_000;
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
@@ -98,14 +99,47 @@ export function listAllCodexRolloutFiles(codexRoot) {
 }
 
 const codexSqliteCache = new Map();
+const codexTitleCache = new Map();
+
+export function codexHome(homeDir = os.homedir()) {
+  return process.env.CODEX_HOME || path.join(homeDir, ".codex");
+}
+
+export function cleanCodexTitle(text, fallback = "") {
+  const attachments = extractAttachmentsFromTextMetadata(text);
+  return summarizeTitle(text, attachments.map((item) => item.name).filter(Boolean).join(", ") || fallback);
+}
+
+export function readCodexNativeTitles(homeDir = os.homedir()) {
+  const filePath = path.join(codexHome(homeDir), "session_index.jsonl");
+  const sig = fileMtimeSig(filePath);
+  const cached = codexTitleCache.get(filePath);
+  if (cached && cached.sig === sig) return cached.titles;
+  const titles = new Map();
+  if (sig) {
+    try {
+      for (const line of readFileSync(filePath, "utf8").split(/\r?\n/)) {
+        try {
+          const row = JSON.parse(line);
+          const id = String(row.id || "").trim();
+          const title = cleanCodexTitle(row.thread_name);
+          if (id && title) titles.set(id, title);
+        } catch {}
+      }
+    } catch {}
+  }
+  codexTitleCache.set(filePath, { sig, titles });
+  return titles;
+}
 
 export function readCodexSqliteThreads(homeDir = os.homedir(), { limit = 800 } = {}) {
-  const dbPath = path.join(homeDir, ".codex", "state_5.sqlite");
+  const dbPath = path.join(codexHome(homeDir), "state_5.sqlite");
   if (!existsSync(dbPath)) return [];
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync) return [];
 
-  const sig = `${fileMtimeSig(dbPath)}|${limit}`;
+  const sig = `${fileMtimeSig(dbPath)}|${fileMtimeSig(path.join(codexHome(homeDir), "session_index.jsonl"))}|${limit}`;
+  const nativeTitles = readCodexNativeTitles(homeDir);
   const hit = codexSqliteCache.get(dbPath);
   if (hit && hit.sig === sig) {
     return hit.rows;
@@ -156,8 +190,8 @@ export function readCodexSqliteThreads(homeDir = os.homedir(), { limit = 800 } =
             : Number(r.created_at) > 0
             ? Number(r.created_at) * 1000
             : Date.now();
-        const title = summarizeQuickTitle(
-          r.title || r.first_user_message || "",
+        const title = nativeTitles.get(sid) || cleanCodexTitle(
+          /^\[ATTACHED FILES\]/i.test(String(r.title || "")) ? (r.first_user_message || r.title) : (r.title || r.first_user_message || ""),
           cwd ? `${path.basename(cwd)} · ${sid.slice(0, 8)}` : `Codex ${sid.slice(0, 8)}`
         );
         const preview = summarizeQuickTitle(r.preview || r.first_user_message || "", "");

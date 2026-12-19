@@ -26,6 +26,7 @@ import {
 } from "../../src/ui/sessions/io-cache.js";
 import { loadAntigravitySessionDetail, scanAntigravitySessions } from "../../src/ui/sessions/antigravity.js";
 import { loadCodexSessionDetail, scanCodexSessions } from "../../src/ui/sessions/codex.js";
+import { readCodexNativeTitles, readCodexSqliteThreads } from "../../src/ui/session-index.js";
 import { loadClaudeSessionDetail, scanClaudeSessions, findClaudeSessionCwd } from "../../src/ui/sessions/claude.js";
 import { loadOpenCodeSessionDetail, scanOpenCodeSessionIds, scanOpenCodeSessions } from "../../src/ui/sessions/opencode.js";
 import { loadGeminiSessionDetail, scanGeminiSessions } from "../../src/ui/sessions/gemini.js";
@@ -71,6 +72,35 @@ async function makeTempDir(t) {
   });
   return dir;
 }
+
+test("Codex native titles refresh and attachment prompts produce useful titles", async (t) => {
+  const home = await makeTempDir(t);
+  const root = path.join(home, ".codex");
+  const sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const dir = path.join(root, "sessions", "2026", "12", "19");
+  await mkdir(dir, { recursive: true });
+  const attachment = "[ATTACHED FILES]\nInspect or read the following attached files/images using read_file at their exact paths:\n- photo.webp (image/webp, 5 KB) [photo.webp]\n  C:\\uploads\\photo.webp\n\n";
+  await writeFile(path.join(dir, `rollout-2026-12-19-${sid}.jsonl`), [
+    JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: home } }),
+    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: attachment + "Fix the title" } }),
+  ].join("\n"));
+  assert.equal(summarizeTitle(attachment + "Fix the title"), "Fix the title");
+  assert.equal(summarizeTitle(attachment), "photo.webp");
+  assert.equal(scanCodexSessions(home)[0].title, "Fix the title");
+  const index = path.join(root, "session_index.jsonl");
+  await writeFile(index, [JSON.stringify({ id: sid, thread_name: "Old title" }), JSON.stringify({ id: sid, thread_name: "Native title" })].join("\n"));
+  const db = new (getSqliteSync().DatabaseSync)(path.join(root, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads (id TEXT, title TEXT, first_user_message TEXT, cwd TEXT, updated_at INTEGER, created_at INTEGER)");
+  db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)").run(sid, "[ATTACHED FILES] Inspect or read...", attachment + "Fix the title", home, 1, 1);
+  db.close();
+  assert.equal(readCodexNativeTitles(home).get(sid), "Native title");
+  assert.equal(readCodexSqliteThreads(home)[0].title, "Native title");
+  assert.equal(scanCodexSessions(home)[0].title, "Native title");
+  await appendFile(index, `\n${JSON.stringify({ id: sid, thread_name: "Renamed title" })}`);
+  assert.equal(readCodexSqliteThreads(home)[0].title, "Renamed title");
+  assert.equal(scanCodexSessions(home)[0].title, "Renamed title");
+  assert.equal(loadCodexSessionDetail(home, sid, { title: "Old title" }).title, "Renamed title");
+});
 
 test("sessions.js export completeness contract", () => {
   const expectedExports = [

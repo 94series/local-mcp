@@ -10,6 +10,9 @@ import {
   listAllCodexRolloutFiles,
   loadCodexThreadHistoryItems,
   readCodexSqliteThreads,
+  readCodexNativeTitles,
+  cleanCodexTitle,
+  codexHome,
 } from "../session-index.js";
 import { isFallbackSessionTitle } from "../ui-db.js";
 import {
@@ -58,7 +61,7 @@ function createCodexState({ filePath, sessionId, cwd = "", needFull = false, col
     needFull,
     collabCtx,
     existingMeta,
-    title: headMeta?.title || "",
+    title: cleanCodexTitle(headMeta?.title),
     inboundCollabHint: headMeta?.inboundCollabHint || null,
     lastMeaningfulType: "",
     preview: "",
@@ -87,7 +90,7 @@ function processCodexLine(line, state) {
     if (!state.cwd && obj.payload.cwd) state.cwd = stripWindowsVerbatimPrefix(String(obj.payload.cwd));
   } else if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
     if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
-    const cand = summarizeTitle(obj.payload.message);
+    const cand = cleanCodexTitle(obj.payload.message);
     if (cand && !state.title) state.title = cand;
   } else if (obj.type === "turn_context" && obj.payload) {
     const m = obj.payload.model || obj.payload.collaboration_mode?.settings?.model;
@@ -322,8 +325,9 @@ function resolveCodexStatus(state, mtimeMs) {
 }
 
 function pickPreferredCodexTitle(existingTitle, parsedTitle) {
-  const existingClean = String(existingTitle || "").trim();
-  const parsedClean = String(parsedTitle || "").trim();
+  const existingClean = cleanCodexTitle(existingTitle);
+  const parsedClean = cleanCodexTitle(parsedTitle);
+  if (/^\[ATTACHED FILES\]/i.test(existingClean) && parsedClean && !/^\[ATTACHED FILES\]/i.test(parsedClean)) return parsedClean;
   if (existingClean && !isFallbackSessionTitle(existingClean)) {
     return existingClean;
   }
@@ -479,7 +483,7 @@ export function loadCodexSessionDetail(
   let rolloutPath = existingMeta?.rolloutPath || existingMeta?.sourcePath || "";
   if (rolloutPath && !existsSync(rolloutPath)) rolloutPath = "";
   if (!rolloutPath) {
-    const codexRoot = path.join(homeDir, ".codex", "sessions");
+    const codexRoot = path.join(codexHome(homeDir), "sessions");
     const files = listAllCodexRolloutFiles(codexRoot);
     const match = files.find((f) => f.name.includes(sessionId)) || files.find((f) => extractCodexHeadMeta(f.full, f.name).sessionId === sessionId);
     if (match) rolloutPath = match.full;
@@ -509,12 +513,12 @@ export function loadCodexSessionDetail(
               if (!headMeta.cwd && obj.payload.cwd) headMeta.cwd = stripWindowsVerbatimPrefix(String(obj.payload.cwd));
             } else if (!headMeta.title && obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
               if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
-              const cand = summarizeTitle(obj.payload.message);
+              const cand = cleanCodexTitle(obj.payload.message);
               if (cand) headMeta.title = cand;
             } else if (!headMeta.title && obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
               const msgTxt = extractContentText(obj.payload.content);
               if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(msgTxt);
-              const cand = summarizeTitle(msgTxt);
+              const cand = cleanCodexTitle(msgTxt);
               if (cand) headMeta.title = cand;
             }
             if (headMeta.cwd && headMeta.title) headMeta.done = true;
@@ -545,7 +549,7 @@ export function loadCodexSessionDetail(
         return {
           ...(existingMeta || {}),
           ...parsed,
-          title: pickPreferredCodexTitle(existingMeta?.title, parsed.title),
+          title: readCodexNativeTitles(homeDir).get(sessionId) || pickPreferredCodexTitle(existingMeta?.title, parsed.title),
         };
       }
     } catch {}
@@ -560,6 +564,7 @@ export function loadCodexSessionDetail(
   });
   return {
     ...base,
+    title: readCodexNativeTitles(homeDir).get(sessionId) || cleanCodexTitle(base.title),
     timeline: Array.isArray(rawItems)
       ? foldTimelineItems(rawItems, {
           maxItems: 0,
@@ -573,7 +578,8 @@ export function loadCodexSessionDetail(
 }
 
 export function scanCodexSessions(homeDir, detailTargetId = "") {
-  const codexRoot = path.join(homeDir, ".codex", "sessions");
+  const codexRoot = path.join(codexHome(homeDir), "sessions");
+  const nativeTitles = readCodexNativeTitles(homeDir);
   const sqliteRows = readCodexSqliteThreads(homeDir, { limit: MAX_SESSIONS_PER_ENGINE });
   const files = listRecentCodexFiles(codexRoot, MAX_SESSIONS_PER_ENGINE);
 
@@ -634,7 +640,7 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
     }
   }
 
-  const out = Array.from(bySid.values()).sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  const out = Array.from(bySid.values()).map((session) => ({ ...session, title: nativeTitles.get(session.sessionId) || cleanCodexTitle(session.title) })).sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
   if (detailTargetId && detailTargetId.startsWith("codex:")) {
     const targetSid = detailTargetId.slice("codex:".length);
     const idx = out.findIndex((x) => x.sessionId === targetSid);
@@ -647,7 +653,7 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
 }
 
 export function scanCodexSessionIds(homeDir, maxItems) {
-  const codexRoot = path.join(homeDir, ".codex", "sessions");
+  const codexRoot = path.join(codexHome(homeDir), "sessions");
   return listRecentCodexFiles(codexRoot, maxItems)
     .map((f) => {
       const { sessionId } = extractCodexHeadMeta(f.full, f.name);
