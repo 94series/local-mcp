@@ -3045,4 +3045,39 @@ test("Windows verbatim prefix stripping, SemVer Codex binary ranking, and active
     codexOffline.pushMessage({ targetId: threadUuid, message: "ping", cwd: projDir }),
     /already has an active writer/i
   );
+
+  // 4. steer() on an active Codex Desktop thread (not in local codexRpc activeRuns) queues via desktop.pushExisting + wake
+  queuedTrace.length = 0;
+  const steerTask = hub.store.createTask({
+    engine: "codex",
+    sessionId: threadUuid,
+    prompt: "Steer running desktop turn",
+    cwd: projDir,
+  });
+  const steered = await codex.steer({
+    targetId: threadUuid,
+    message: "Steer running desktop turn",
+    cwd: projDir,
+    taskId: steerTask.taskId,
+    store: hub.store,
+  });
+  assert.equal(steered.delivered, true);
+  assert.equal(steered.queued, true);
+  assert.equal(steered.steered, false);
+  assert.equal(steered.steerStrategy, "codex_desktop_queue");
+  assert.equal(steered.transport, DESKTOP_WAKE);
+  assert.equal(queuedTrace.length, 2);
+  assert.equal(queuedTrace[0].method, "thread/queue/add");
+  assert.equal(queuedTrace[0].threadId, threadUuid);
+  assert.match(queuedTrace[0].text, /Steer running desktop turn/);
+  assert.deepEqual(queuedTrace[1], { method: "wake", threadId: threadUuid });
+
+  // When desktop queue is offline, steer() honestly reports unsupported instead of throwing or silently losing the message
+  const offlineSteer = await codexOffline.steer({
+    targetId: threadUuid,
+    message: "steer offline",
+    cwd: projDir,
+  });
+  assert.equal(offlineSteer.supported, false);
+  assert.equal(offlineSteer.reason, "unsupported_platform");
 });

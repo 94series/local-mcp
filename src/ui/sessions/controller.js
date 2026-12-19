@@ -1595,7 +1595,8 @@ export function createSessionController({
         from_agent: "web-ui",
       });
       const t = res?.task || {};
-      if (!wantInterrupt && !isAcpSession && res?.queued) {
+      const isHubQueueFallback = Boolean(res?.queued && (res?.delivery === "queue" || res?.steerFallback));
+      if (!wantInterrupt && !isAcpSession && isHubQueueFallback) {
         if (t.taskId) {
           try {
             agentHub.store.updateTask(t.taskId, {
@@ -1610,7 +1611,7 @@ export function createSessionController({
             ok: false,
             queued: false,
             fallbackReason: res.steerFallback || "priority_queue",
-            error: res.steerHint || "当前无法实时引导，消息已保留在队列中",
+            error: res.hint || res.steerHint || "当前无法实时引导，消息已保留在队列中",
           };
         }
         return enqueueToUiFollowUp(res.steerFallback || "priority_queue");
@@ -1731,7 +1732,8 @@ export function createSessionController({
         steer: true,
         noQueueFallback: true,
       });
-      if (!res || res.ok === false || res.queued) {
+      const isQueueFallback = Boolean(res?.queued && (res?.delivery === "queue" || res?.steerFallback));
+      if (!res || res.ok === false || isQueueFallback) {
         return restoreItem(res?.error || "");
       }
       const remaining = followUpQueues.get(cleanId) || [];

@@ -415,6 +415,26 @@ export function createCodexAdapter({
       }
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
+      if (bin && cliAuthed && isUuid(cleanSid)) {
+        const queued = await desktop.pushExisting({
+          threadId: cleanSid,
+          cwd: resolvedSteerCwd || cwd,
+          prompt: message,
+          taskId,
+          store,
+        });
+        if (!queued?.fallbackReason && queued?.delivered) {
+          return {
+            ...queued,
+            steered: false,
+            steerStrategy: "codex_desktop_queue",
+          };
+        }
+        return {
+          supported: false,
+          reason: queued?.fallbackReason || "no_active_codex_rpc_turn",
+        };
+      }
       if (!bin || !cliAuthed || !cleanSid) {
         await winState.refresh();
         if (winState.get().detected) {
