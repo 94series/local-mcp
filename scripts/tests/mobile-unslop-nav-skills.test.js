@@ -312,7 +312,17 @@ with sync_playwright() as p:
         if (this.id === "session-list-region" || this.id === "detail-pane-region") {
           window.motionLog.push([this.id, frames[0].transform || "", options.duration]);
         }
-        return animate.call(this, frames, options);
+        const animation = animate.call(this, frames, options);
+        if (this.matches(".perms-modal-card") && !this.closest("[inert]")) {
+          animation.pause();
+          window.modalWidths = [0, 0.25, 0.5, 0.75, 1].map(progress => {
+            animation.currentTime = progress * options.duration;
+            return this.getBoundingClientRect().width;
+          });
+          animation.currentTime = 0;
+          animation.play();
+        }
+        return animation;
       };
     }""")
 
@@ -394,6 +404,12 @@ with sync_playwright() as p:
     page.click('[data-tab-panel="me"] [data-action="me-subview-back"]')
     page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]', timeout=6000)
 
+    page.click('[data-tab-panel="me"] [data-action="open-perms"]')
+    page.wait_for_selector(".perms-modal-card", timeout=5000)
+    widths = page.evaluate("window.modalWidths")
+    assert widths and widths[0] > 0 and len(set(widths)) == 1, f"Modal width changed during entry: {widths}"
+    page.click('.modal-head [data-action="close-modals"]')
+    page.wait_for_selector(".exiting-shade", state="detached", timeout=3000)
     motions = page.evaluate("window.motionLog")
     assert ["session-list-region", "", 110] in motions, motions
     assert ["session-list-region", "translate3d(24px, 0, 0)", 190] in motions, motions
