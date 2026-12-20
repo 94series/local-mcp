@@ -3483,6 +3483,7 @@ const WATCHDOG_INTERVAL_MS = 2000;
 const HTTP_PING_TIMEOUT_MS = 3500;
 const HTTP_READ_TIMEOUT_MS = 8000;
 const HTTP_WRITE_TIMEOUT_MS = 12_000;
+const HTTP_EXTERNAL_BOT_TIMEOUT_MS = 90_000;
 const HTTP_HANDOFF_TIMEOUT_MS = 45_000;
 const HTTP_MEDIA_TIMEOUT_MS = 35_000;
 const ENGINE_PREWARM_COOLDOWN_MS = 20_000;
@@ -27394,7 +27395,7 @@ document.addEventListener("click", async (e) => {
   if (action === "open-bot-manager") {
     if (isRemoteDeviceSelected()) return;
     const deviceId = state.activeDeviceId || state.deviceId || "";
-    const capabilities = apiFetch("/api/ui/bots/external/capabilities").catch(() => null);
+    const capabilities = apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS }).catch(() => null);
     let result;
     try { result = await apiFetch("/api/ui/bots"); }
     catch { pushToast(roomCopy().botUnavailable || "Bot is not ready", true); return; }
@@ -27447,7 +27448,7 @@ document.addEventListener("click", async (e) => {
     state.externalBotDetail = detail;
     render({ skipHistorySync: true });
     try {
-      const status = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}/external`);
+      const status = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}/external`, { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
       if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
       if (status.ok && status.data?.ok && status.data.bot?.botId === id) {
         detail.status = String(status.data.external?.status || "");
@@ -32485,7 +32486,7 @@ document.addEventListener("submit", async (e) => {
     state.botSaving = true;
     render({ skipHistorySync: true });
     try {
-      const result = await apiFetch(`/api/ui/rooms/${encodeURIComponent(roomId)}/members`, { method: "POST", body: JSON.stringify({ botId: detail.id }) });
+      const result = await apiFetch(`/api/ui/rooms/${encodeURIComponent(roomId)}/members`, { method: "POST", timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS, body: JSON.stringify({ botId: detail.id }) });
       if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
       if (!result.ok || !result.data?.ok) throw new Error("add failed");
       state.externalBotDetail = null;
@@ -32510,7 +32511,7 @@ document.addEventListener("submit", async (e) => {
     state.botSaving = true;
     for (const control of form.querySelectorAll("input, textarea, button")) control.disabled = true;
     try {
-      const result = await apiFetch("/api/ui/bots/external/enrollments", { method: "POST", body: JSON.stringify(payload) });
+      const result = await apiFetch("/api/ui/bots/external/enrollments", { method: "POST", timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS, retries: 0, body: JSON.stringify(payload) });
       if (state.externalBotCreate !== ext || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
       state.botSaving = false;
       const outcome = externalBotCreateOutcome(result);
