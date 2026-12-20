@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { buildPairingUri } from "../../src/peers/store.js";
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 
 test("contact invite preview and confirmation fit seven viewports", { timeout: 120000 }, async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "lmcp-contact-ui-"));
@@ -72,7 +73,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
   for (const channel of ["msedge", "chrome", undefined]) {
     try { browser = await chromium.launch({ ...(channel ? { channel } : {}), headless: true }); break; } catch {}
   }
-  if (!browser) { t.skip("Chromium is unavailable"); return; }
+  if (!browser) return skipOrFailPlaywright(t, "Chromium is unavailable");
   const context = await browser.newContext({ locale: "zh-CN" });
   await context.addInitScript(() => localStorage.setItem("lmcp_ui_lang", "zh"));
   await context.addCookies([{ name: cookie[0], value: cookie.slice(1).join("="), url: origin }]);
