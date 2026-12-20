@@ -709,7 +709,8 @@ test("Option C: mesh.mjs skips dead desktop port, auto-starts headless CLI, fall
   const r2 = await hub429.dispatchTask({ engine: "zcode", prompt: "hi", wait_seconds: 5 });
   assert.equal(r2.task.status, "failed");
   assert.match(r2.task.statusMessage, /429/);
-  assert.match(r2.task.statusMessage, /zcode login bigmodel/i);
+  assert.match(r2.task.statusMessage, /额度不足.*更换模型/);
+  assert.match(r2.task.error.quota.rawExcerpt, /429/);
   await delay(250);
 });
 

@@ -8,6 +8,7 @@ import {
   inspectZCodeCliAuth,
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import {
   normalizeEffortToken,
   resolveEngineDefaultEffortOverride,
@@ -106,16 +107,10 @@ export function parseZCodeLine(line, state, stream = "stdout") {
       "ZCode CLI is not logged in or has no default model configured. Run 'zcode login bigmodel' first, or message an armed zcode_inbox session.";
     return;
   }
-  if (/usage limit reached/i.test(textForCheck)) {
-    state.abortError = `ZCode model provider quota reached: ${textForCheck.slice(0, 240)}`;
-    return;
-  }
-  if (/\b429\b|rate.?limit|too many requests|quota exceeded/i.test(textForCheck)) {
-    state.rateLimitCount = (state.rateLimitCount || 0) + 1;
-    if (state.rateLimitCount >= 3) {
-      state.abortError =
-        "ZCode CLI hit repeated 429 rate-limit retries (likely using an unauthenticated/fallback model). Run 'zcode login bigmodel' first, or message an armed zcode_inbox session.";
-    }
+  const quota = detectQuotaSignal(textForCheck, { engine: "zcode", errorContext: true });
+  if (quota) {
+    state.quotaSignal = quota;
+    state.abortError = formatQuotaSystemMessage(quota);
   }
 }
 

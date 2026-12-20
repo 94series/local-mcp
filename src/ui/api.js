@@ -4201,6 +4201,7 @@ export function createUiRouter({
             ...(err?.issue ? { issue: err.issue } : {}),
             ...(err?.engine ? { engine: err.engine } : {}),
             ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
+            ...(err?.quota ? { quota: err.quota } : {}),
           },
           SECURITY_HEADERS
         );
@@ -4509,6 +4510,7 @@ export function createUiRouter({
             ...(err?.issue ? { issue: err.issue } : {}),
             ...(err?.engine ? { engine: err.engine } : {}),
             ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
+            ...(err?.quota ? { quota: err.quota } : {}),
           },
           SECURITY_HEADERS
         );

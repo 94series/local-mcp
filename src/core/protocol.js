@@ -109,6 +109,7 @@ export function errorResult(error) {
         error: message,
         ...(engine ? { engine } : {}),
         ...(issue ? { issue } : {}),
+        ...(error?.quota && typeof error.quota === "object" ? { quota: error.quota } : {}),
         ...(candidates ? { candidates } : {}),
         ...(nextStep ? { nextStep } : {}),
       },

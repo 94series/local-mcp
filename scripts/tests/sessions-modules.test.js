@@ -719,7 +719,7 @@ test("resolveSessionTaskCalibration ignores stale _logTerminalDone until disk mt
   assert.equal(staleCalibration.canStop, true);
   assert.equal(reconcileCalls.some((c) => c.opts?.markDone), false);
 
-  // Once disk log advances strictly past baselineMtimeMs with _logTerminalDone and ready -> completedOnDisk
+  // Native idle and a preview are insufficient: the provider must verify an assistant response.
   const doneCalibration = resolveSessionTaskCalibration(
     mockHub,
     scheduleReconcile,
@@ -728,9 +728,10 @@ test("resolveSessionTaskCalibration ignores stale _logTerminalDone until disk mt
     { status: "ready", _logTerminalDone: true, sourceMtimeMs: 11_500, canStop: false, preview: "Done!" },
     nowMs
   );
-  assert.equal(doneCalibration.effStatus, "ready");
-  assert.equal(doneCalibration.canStop, false);
-  assert.equal(reconcileCalls.some((c) => c.opts?.markDone === true), true);
+  assert.equal(doneCalibration.effStatus, "running");
+  assert.equal(doneCalibration.canStop, true);
+  assert.equal(reconcileCalls.some((c) => c.opts?.markDone === true), false);
+  assert.equal(reconcileCalls.some((c) => !c.opts?.markDone), true);
 });
 
 test("Antigravity waiting ask_question parses stringified questions JSON, sets canStop=true, and preserves state through SQLite controller", async (t) => {

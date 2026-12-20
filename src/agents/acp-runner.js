@@ -14,6 +14,7 @@ import { normalizeEffortToken, resolveEngineDispatchDefaults } from "./model-cat
 import { isAcpPolicyMode, normalizeAcpPolicyMode } from "./permission-modes.js";
 import { resolveElectronNodeExecPath, shouldInjectElectronRunAsNode } from "./process-utils.js";
 import { sanitizeSensitiveText } from "./store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "./quota-signal.js";
 
 const STDIO_MCP_ENTRY_PATH = fileURLToPath(new URL("../cli/stdio-entry.js", import.meta.url));
 const READ_ONLY_CHAT_MODES = new Set(["strict_deny", "read-only", "readonly", "plan", "ask", "untrusted"]);
@@ -1311,10 +1312,11 @@ export class AcpTaskManager {
         run.pendingResolveFn = null;
 
         const stopReason = String(result?.stopReason || "end_turn");
-        const finalStatus = run.cancelled || stopReason === "cancelled" ? "cancelled" : "completed";
+        const finalText = String(result?.text || run.items.slice(run.turnStartIdx + 1).filter((item) => item.kind === "assistant").map((item) => item.text || "").join("\n") || "").trim();
+        const finalStatus = run.cancelled || stopReason === "cancelled" ? "cancelled" : finalText ? "completed" : "failed";
         run.status = finalStatus;
-
-        const finalText = String(result?.text || "").trim();
+        const emptyMessage = `${spec.engine} 当前模型未返回内容，任务未完成，请重试或检查引擎状态。`;
+        if (finalStatus === "failed") this.hub.store.appendTaskOutput(taskId, `\n[system] ${emptyMessage}\n`);
         this._recordKnownSession({
           engine: spec.engine,
           sessionId: effectiveTaskSessionId,
@@ -1337,9 +1339,11 @@ export class AcpTaskManager {
                 },
               }
             : {}),
+          ...(finalStatus === "failed" ? { error: { code: -32000, message: emptyMessage } } : {}),
           statusMessage:
             finalStatus === "cancelled"
               ? "ACP task cancelled."
+              : finalStatus === "failed" ? emptyMessage
               : `ACP turn completed (${stopReason})`,
         });
 
@@ -1356,11 +1360,12 @@ export class AcpTaskManager {
         const isCancel = run.cancelled || err?.code === ACP_ERROR_CODES.REQUEST_CANCELLED;
         const finalStatus = isCancel ? "cancelled" : "failed";
         run.status = finalStatus;
-        const msg = sanitizeSensitiveText(err?.message || "ACP execution failed.");
+        const signal = !isCancel ? detectQuotaSignal({ message: err?.message || "", code: err?.code, data: err?.data }, { engine: spec.engine, model, errorContext: true }) : null;
+        const msg = signal ? formatQuotaSystemMessage(signal) : sanitizeSensitiveText(err?.message || "ACP execution failed.");
         if (!isCancel) {
           this.hub.store.appendTaskOutput(
             taskId,
-            `\n[error] ${msg}${tail ? `\n${tail}` : ""}\n`
+            `\n[${signal ? "system" : "error"}] ${msg}${tail ? `\n${tail}` : ""}\n`
           );
         }
         this._recordKnownSession({
@@ -1376,7 +1381,7 @@ export class AcpTaskManager {
           status: finalStatus,
           statusMessage: isCancel ? "ACP task cancelled." : msg,
           ...(finalStatus === "failed"
-            ? { error: { code: err?.code ?? ACP_ERROR_CODES.INTERNAL_ERROR, message: msg } }
+            ? { error: { code: err?.code ?? ACP_ERROR_CODES.INTERNAL_ERROR, message: msg, ...(signal ? { quota: signal } : {}) } }
             : {}),
         });
         this._emitChange({ type: "task_updated", taskId, status: finalStatus });

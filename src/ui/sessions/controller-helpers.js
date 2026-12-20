@@ -719,7 +719,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
 
   if (hasDeadPid && !isAlreadyTerminal) {
     const doneAfterTask = Boolean(
-      existing?._logTerminalDone &&
+      authTask.engine !== "antigravity" && existing?._logTerminalDone &&
         (baselineMtime > 0 ? diskMtimeMs > baselineMtime : diskMtimeMs >= taskCreatedMs - 1000)
     );
     const cleanTaskLogExit = !doneAfterTask && Boolean(authTask.logPath && hasCleanExitInTaskLog(authTask.logPath));
@@ -751,7 +751,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
           ? diskMtimeMs > baselineMtime
           : dispatchedAtMs > 0 && diskMtimeMs > dispatchedAtMs;
       const completedOnDisk = Boolean(
-        existing && existing._logTerminalDone && existing.status === "ready" && updatedAfterBaseline
+        authTask.engine !== "antigravity" && existing && existing._logTerminalDone && existing.status === "ready" && updatedAfterBaseline
       );
       const logStagnantPastTask = Boolean(
         authTask.status !== "input_required" &&

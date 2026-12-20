@@ -4,6 +4,7 @@ import os from "node:os";
 import { childEnvironment } from "../../core/config.js";
 import { killProcessTree, resolveCliInvocation } from "../process-utils.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 
 const SERVER_START_TIMEOUT_MS = 12_000;
@@ -88,18 +89,22 @@ export function createOpenCodeRpcRuntime({
     if (run.sessionId && activeRunsBySessionId.get(run.sessionId) === run) {
       activeRunsBySessionId.delete(run.sessionId);
     }
-    const status = patch.status || "completed";
     const summary = sanitizeSensitiveText(run.outputText || "").trim();
+    const quota = patch.quota || (patch.error ? detectQuotaSignal(patch.error, { engine: "opencode", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null);
+    const empty = (patch.status || "completed") === "completed" && !summary;
+    const status = empty ? "failed" : patch.status || "completed";
+    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? "OpenCode 当前模型未返回内容，任务未完成，请重试或检查引擎状态。" : "";
+    if (systemMessage) run.store?.appendTaskOutput?.(run.taskId, `\n[system] ${systemMessage}\n`);
     if (run.store && run.taskId) {
       run.store.updateTask(run.taskId, {
         status,
-        statusMessage: patch.statusMessage || (status === "completed" ? "OpenCode turn completed" : "OpenCode turn stopped"),
+        statusMessage: systemMessage || patch.statusMessage || (status === "completed" ? "OpenCode turn completed" : "OpenCode turn stopped"),
         inputRequests: {},
         ...(run.sessionId ? { sessionId: run.sessionId } : {}),
         ...(status === "completed"
           ? { result: { summary: summary || "OpenCode turn completed.", ...(run.sessionId ? { sessionId: run.sessionId } : {}) } }
           : {}),
-        ...(patch.error ? { error: patch.error } : {}),
+        ...(systemMessage ? { error: { code: -32000, message: systemMessage, ...(quota ? { quota } : {}) } } : patch.error ? { error: patch.error } : {}),
       });
     }
     run.diskLogger?.logExit?.({ code: status === "failed" ? 1 : 0, status });
@@ -239,9 +244,17 @@ export function createOpenCodeRpcRuntime({
         String(props.error?.data?.message || props.error?.message || props.message || "OpenCode execution failed")
       );
       const interrupted = type === "session.execution.interrupted";
+      const quota = !interrupted ? detectQuotaSignal(props.error || props, { engine: "opencode", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null;
+      if (quota) {
+        const dirQuery = run.cwd ? `?directory=${encodeURIComponent(run.cwd)}` : "";
+        void runFetch(`${run.baseUrl}/session/${encodeURIComponent(run.sessionId)}/abort${dirQuery}`, {
+          method: "POST", headers: { accept: "application/json", ...buildOpenCodeAuthHeaders(env) },
+        }).catch(() => {});
+      }
       finishRun(run, {
         status: interrupted ? "cancelled" : "failed",
         statusMessage: errMsg,
+        ...(quota ? { quota } : {}),
         ...(interrupted ? {} : { error: { code: -32000, message: errMsg } }),
       });
     }

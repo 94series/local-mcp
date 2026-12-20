@@ -8,6 +8,7 @@ import {
   inspectDoubaoAuth,
 } from "../availability.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import { resolveDoubaoPermissionArgs } from "../permission-modes.js";
 import {
   exportDoubaoSessionViaCli,
@@ -67,11 +68,10 @@ export function checkDoubaoErrorText(rawText, state) {
     state.abortError = text;
     return;
   }
-  if (/\b429\b|rate[ _-]?limit|too many requests/i.test(text)) {
-    state.rateLimitCount = (state.rateLimitCount || 0) + 1;
-    if (state.rateLimitCount >= 3) {
-      state.abortError = "Doubao CLI hit upstream rate limit (429).";
-    }
+  const quota = detectQuotaSignal(text, { engine: "doubao", errorContext: true });
+  if (quota) {
+    state.quotaSignal = quota;
+    state.abortError = formatQuotaSystemMessage(quota);
   }
 }
 

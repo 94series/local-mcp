@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
+import { exhaustedQuotaForModel, formatQuotaSystemMessage } from "./quota-signal.js";
 import {
   createOrRegisterAgentProject,
   discoverAgentProjects,
@@ -2667,6 +2668,21 @@ export class AgentHub {
     const forceNewSession = Boolean(new_session);
     const resolvedSpec = this._resolveTargetSpec({ cleanTarget, cleanEngine, forceNewSession });
     const registeredTarget = resolvedSpec.kind === "registered" ? resolvedSpec.registeredTarget : null;
+    const checkQuotaBeforeDispatch = async (targetEngine) => {
+      const effectiveModel = String(model || "").trim() || resolveEngineDefaultModelOverride(targetEngine, this._getEffectiveEnv());
+      if (!effectiveModel || !this.quotaService?.getCompactQuotaMap) return;
+      const quotas = await this.quotaService.getCompactQuotaMap({ maxWaitMs: this.quotaWaitMs }).catch(() => new Map());
+      const signal = exhaustedQuotaForModel(quotas.get(targetEngine), targetEngine, effectiveModel);
+      if (!signal) return;
+      const message = formatQuotaSystemMessage(signal);
+      const err = createStructuredError(message, { engine: targetEngine, issue: "quota_exhausted", nextStep: "请更换模型或等待恢复后重试。" });
+      err.quota = signal;
+      throw err;
+    };
+    if (resolvedSpec.kind === "session" || resolvedSpec.kind === "engine" || registeredTarget?.engine) {
+      const targetEngine = registeredTarget ? normalizeEngineName(registeredTarget.engine) : resolvedSpec.engine;
+      if (targetEngine && targetEngine !== "auto") await checkQuotaBeforeDispatch(targetEngine);
+    }
     if (registeredTarget?.workspace) await this.resolveAllowedCwd(registeredTarget.workspace);
     const strictProjectWindow = Boolean(String(project || "").trim() || String(cwd || "").trim() || registeredTarget?.workspace);
 
@@ -2980,6 +2996,7 @@ export class AgentHub {
             fromSession: resolvedFromSession,
             replyTo: resolvedReplyTo,
             sessionId: effectiveTargetId,
+            model,
             title: regTitle,
             prompt,
             cwd: regCwd,
@@ -3129,6 +3146,7 @@ export class AgentHub {
           fromSession: resolvedFromSession,
           replyTo: resolvedReplyTo,
           sessionId: sessionSpec.sessionId,
+          model,
           title: title || "Follow-up task",
           prompt,
           cwd: effectiveSessionCwd,
@@ -3256,6 +3274,7 @@ export class AgentHub {
           { engine: requestedEngine, issue: availability.issue, nextStep: availability.nextStep }
         );
       }
+      if (requestedEngine === "auto") await checkQuotaBeforeDispatch(resolvedEngine);
       const provider = this.providers.get(resolvedEngine);
       if (typeof provider.refreshProbe === "function") {
         const preProbe = provider.probe?.();
@@ -3297,6 +3316,7 @@ export class AgentHub {
 
       task = this.store.createTask({
         engine: resolvedEngine,
+        model: String(model || "").trim() || resolveEngineDefaultModelOverride(resolvedEngine, this._getEffectiveEnv()),
         targetAgent: registeredTarget?.agentId || resolvedEngine,
         fromAgent: resolvedFromAgent,
         fromSession: resolvedFromSession,
@@ -3570,6 +3590,9 @@ export class AgentHub {
           this._inspectingTasks.delete(taskId);
         }
         if (inspected) {
+          if (current.engine === "antigravity" && inspected.status === "failed" && inspected.error?.message) {
+            this.store.appendTaskOutput(taskId, `\n[system] ${inspected.error.message}\n`);
+          }
           if (current.transport === "codex_desktop_wake" && inspected.status === "completed" && inspected.result?.summary) {
             this.store.appendTaskOutput(taskId, inspected.result.summary);
           }

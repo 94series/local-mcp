@@ -6,6 +6,7 @@ import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-ca
 import { resolveClaudePermissionMode } from "../permission-modes.js";
 import { ensureClaudeProjectRegistered } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { resolveCwdPath } from "./bin-resolve.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
@@ -71,13 +72,17 @@ export function createClaudeStreamPool({
     if (run.entry && run.entry.activeRun === run) {
       run.entry.activeRun = null;
     }
-    const status = patch.status || "completed";
     const summary = sanitizeSensitiveText(run.outputText || "").trim();
+    const quota = patch.quota || (patch.error ? detectQuotaSignal(patch.error, { engine: "claude", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null);
+    const empty = (patch.status || "completed") === "completed" && !summary;
+    const status = empty ? "failed" : patch.status || "completed";
+    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? "Claude 当前模型未返回内容，任务未完成，请重试或检查引擎状态。" : "";
+    if (systemMessage) run.store?.appendTaskOutput?.(run.taskId, `\n[system] ${systemMessage}\n`);
     if (run.store && run.taskId) {
       run.store.updateTask(run.taskId, {
         status,
         statusMessage:
-          patch.statusMessage ||
+          systemMessage || patch.statusMessage ||
           (status === "completed" ? "Claude stream-json turn completed" : "Claude stream-json turn stopped"),
         inputRequests: {},
         ...(run.sessionId ? { sessionId: run.sessionId } : {}),
@@ -89,7 +94,7 @@ export function createClaudeStreamPool({
               },
             }
           : {}),
-        ...(patch.error ? { error: patch.error } : {}),
+        ...(systemMessage ? { error: { code: -32000, message: systemMessage, ...(quota ? { quota } : {}) } } : patch.error ? { error: patch.error } : {}),
       });
     }
     run.diskLogger?.logExit?.({ code: status === "failed" ? 1 : 0, status });
@@ -183,6 +188,7 @@ export function createClaudeStreamPool({
         finishRun(run, {
           status: isInterrupt ? "cancelled" : "failed",
           statusMessage: isInterrupt ? run.cancelReason || "Claude turn interrupted" : msg,
+          ...(errCheckState.quotaSignal ? { quota: errCheckState.quotaSignal } : {}),
           ...(isInterrupt ? {} : { error: { code: -32000, message: msg } }),
         });
       } else {
@@ -205,6 +211,7 @@ export function createClaudeStreamPool({
       finishRun(run, {
         status: "failed",
         statusMessage: errCheckState.abortError || errMsg,
+        ...(errCheckState.quotaSignal ? { quota: errCheckState.quotaSignal } : {}),
         error: { code: -32000, message: errCheckState.abortError || errMsg },
       });
     }

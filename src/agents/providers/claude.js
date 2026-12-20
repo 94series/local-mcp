@@ -9,6 +9,7 @@ import {
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import { resolveClaudePermissionMode } from "../permission-modes.js";
 import { ensureClaudeProjectRegistered } from "../projects.js";
 import { findClaudeSessionCwd } from "../../ui/sessions/claude.js";
@@ -47,11 +48,10 @@ export function checkClaudeErrorText(rawText, state) {
     state.abortError = "Claude Code CLI 未登录或凭据无效，请先执行 claude login 或检查 ANTHROPIC_API_KEY。";
     return;
   }
-  if (/\b429\b|rate[ _-]?limit|too many requests|overloaded_error/i.test(text)) {
-    state.rateLimitCount = (state.rateLimitCount || 0) + 1;
-    if (state.rateLimitCount >= 3) {
-      state.abortError = "Claude Code CLI 触发上游限流（429），已快速中止。";
-    }
+  const quota = detectQuotaSignal(text, { engine: "claude", errorContext: true });
+  if (quota) {
+    state.quotaSignal = quota;
+    state.abortError = formatQuotaSystemMessage(quota);
   }
 }
 

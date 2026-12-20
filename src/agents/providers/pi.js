@@ -10,6 +10,7 @@ import {
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { resolvePiPermissionMode } from "../permission-modes.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { createBinResolver, guardMacAppQuarantine, resolveCwdPath } from "./bin-resolve.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
@@ -92,18 +93,22 @@ export function createPiAdapter({
       run.entry.activeRun = null;
       run.entry.isStreaming = false;
     }
-    const status = patch.status || "completed";
     const cleanSummary = sanitizeSensitiveText(run.outputText || "").trim();
+    const quota = patch.error ? detectQuotaSignal(patch.error, { engine: "pi", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null;
+    const empty = (patch.status || "completed") === "completed" && !cleanSummary;
+    const status = empty ? "failed" : patch.status || "completed";
+    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? "Pi 当前模型未返回内容，任务未完成，请重试或检查引擎状态。" : "";
+    if (systemMessage) run.store?.appendTaskOutput?.(run.taskId, `\n[system] ${systemMessage}\n`);
     if (run.store && run.taskId) {
       run.store.updateTask(run.taskId, {
         status,
-        statusMessage: patch.statusMessage || (status === "completed" ? "Pi turn completed" : "Pi turn stopped"),
+        statusMessage: systemMessage || patch.statusMessage || (status === "completed" ? "Pi turn completed" : "Pi turn stopped"),
         inputRequests: {},
         ...(run.sessionId ? { sessionId: run.sessionId } : {}),
         ...(status === "completed"
           ? { result: { summary: cleanSummary || "Pi turn completed.", ...(run.sessionId ? { sessionId: run.sessionId } : {}) } }
           : {}),
-        ...(patch.error ? { error: patch.error } : {}),
+        ...(systemMessage ? { error: { code: -32000, message: systemMessage, ...(quota ? { quota } : {}) } } : patch.error ? { error: patch.error } : {}),
       });
     }
     run.diskLogger?.logExit?.({ code: status === "failed" ? 1 : 0, status });
@@ -223,7 +228,7 @@ export function createPiAdapter({
     if (type === "agent_end" || type === "agent_settled") {
       entry.isStreaming = false;
       const errMsg = run.lastError || "";
-      if (errMsg && !run.outputText) {
+      if (errMsg) {
         finishRun(run, {
           status: "failed",
           statusMessage: errMsg,

@@ -26,6 +26,7 @@ import {
   toStandardFileUri,
 } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import {
   ANTIGRAVITY_PERMISSION_PRESETS,
   buildAntigravityInteractionPayload,
@@ -930,6 +931,19 @@ export function createAntigravityAdapter({
       if (!task.sessionId) {
         return { status: task.status, statusMessage: task.statusMessage };
       }
+      const quotaTail = readTranscriptTail(task.sessionId, 16, resolveTranscriptBrainDir(task.sessionId));
+      if (!quotaTail.skippedLines && quotaTail.lineCount > Number(task.baselineLineCount || 0)) {
+        const newEntries = quotaTail.entries.slice(-Math.min(quotaTail.entries.length, quotaTail.lineCount - Number(task.baselineLineCount || 0)));
+        const boundary = newEntries.findLastIndex((entry) => entry.type === "USER_INPUT");
+        for (const entry of newEntries.slice(boundary + 1)) {
+          if (!/error|failed/i.test(`${entry.type || ""} ${entry.status || ""}`)) continue;
+          const signal = detectQuotaSignal(entry.content || "", { engine: "antigravity", model: task.model, errorContext: true });
+          if (!signal) continue;
+          const message = formatQuotaSystemMessage(signal);
+          await this.cancel(task, "").catch(() => {});
+          return { status: "failed", statusMessage: message, error: { code: -32000, message, quota: signal } };
+        }
+      }
       const findRunningPendingSubagent = async (pendingIds, parentMtimeMs, activeHub, nowMs) => {
         const cleanIds = Array.from(new Set((pendingIds || []).map((id) => String(id || "").trim()).filter(isUuid))).slice(0, 6);
         if (cleanIds.length === 0) return null;
@@ -999,6 +1013,7 @@ export function createAntigravityAdapter({
 
       const activeHubForInspect = findActiveHub();
       let rpcConfirmedNoBackgroundTasks = false;
+      let rpcConfirmedIdle = false;
       let rpcPendingSubagentIds = [];
       if (activeHubForInspect && isUuid(task.sessionId)) {
         try {
@@ -1032,6 +1047,7 @@ export function createAntigravityAdapter({
             };
           }
           if (live.idle) {
+            rpcConfirmedIdle = true;
             rpcConfirmedNoBackgroundTasks = !Array.isArray(live.activeBackgroundTasks) || live.activeBackgroundTasks.length === 0;
             rpcPendingSubagentIds = Array.isArray(live.pendingSubagentIds) ? live.pendingSubagentIds : [];
           }
@@ -1079,6 +1095,15 @@ export function createAntigravityAdapter({
             },
           };
         }
+      }
+
+      const lastEntry = tail.entries[tail.entries.length - 1];
+      const dispatchedAt = Number(task.dispatchedAtMs) || Date.parse(task.createdAt || "") || nowMs;
+      const newTurnObserved = tail.lineCount > Number(task.baselineLineCount || 0) ||
+        (!task.baselineLineCount && tail.mtimeMs > Number(task.baselineMtimeMs || 0));
+      if (newTurnObserved && (inferred.status === "failed" || (rpcConfirmedIdle && lastEntry?.type === "USER_INPUT" && nowMs - dispatchedAt >= 15_000))) {
+        const message = "Antigravity 当前模型未返回内容，任务未完成。请检查额度、更换模型或稍后重试。";
+        return { status: "failed", statusMessage: message, error: { code: -32000, message } };
       }
 
       if (isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)) {
