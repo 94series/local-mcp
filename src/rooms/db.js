@@ -1476,7 +1476,7 @@ export function createGroupMeshRepository(db) {
     return { ...next, updatedAt: now };
   }
 
-  function getOwnerProfile() {
+  function getOwnerProfile({ createIfMissing = true } = {}) {
     const row = db.prepare("SELECT value_json, updated_at FROM room_kv_settings WHERE key = 'owner_profile'").get();
     if (row) {
       const parsed = safeJsonParse(row.value_json, {});
@@ -1489,6 +1489,7 @@ export function createGroupMeshRepository(db) {
         };
       }
     }
+    if (!createIfMissing) return null;
     const fresh = {
       ownerId: makeId("usr"),
       displayName: "",

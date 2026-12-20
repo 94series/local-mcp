@@ -486,6 +486,36 @@ with sync_playwright() as p:
         page.click('#detail-header-region [data-action="back-list"]')
         page.wait_for_timeout(100)
 
+    # Back navigation animates the nav into view. Take the pre-click baseline
+    # only once that actual animation has finished and its geometry is stable.
+    page.evaluate("""() => {
+        const state = window.__layoutGateNavStability = { nav: null, rect: null, stableFrames: 0 };
+        const sample = () => {
+            const nav = document.getElementById('mobile-bottom-nav');
+            if (!nav || getComputedStyle(nav).display === 'none' ||
+                nav.getAnimations().some(a => a.pending || a.playState === 'running')) {
+                state.nav = null;
+                state.rect = null;
+                state.stableFrames = 0;
+            } else {
+                const rect = nav.getBoundingClientRect();
+                const same = state.nav === nav && state.rect &&
+                    ['x', 'y', 'width', 'height'].every(key => Math.abs(state.rect[key] - rect[key]) <= 0.1);
+                state.stableFrames = same ? state.stableFrames + 1 : 0;
+                state.nav = nav;
+                state.rect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+            }
+            if (!state.stop) requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+    }""")
+    page.wait_for_function("""() => {
+        const state = window.__layoutGateNavStability;
+        return !!state && state.stableFrames >= 2 && state.nav === document.getElementById('mobile-bottom-nav') &&
+            !state.nav.getAnimations().some(a => a.pending || a.playState === 'running');
+    }""", timeout=5000)
+    page.evaluate("() => { window.__layoutGateNavStability.stop = true; }")
+
     mob_0 = page.evaluate("""() => ({
         nav: document.getElementById('mobile-bottom-nav').getBoundingClientRect(),
         tabs: Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.getBoundingClientRect()),

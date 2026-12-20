@@ -64,6 +64,70 @@ test("skill directory discovery locks the primary library and autoScanDrives tog
   assert.ok(manager.detectSystemDrives().every((d) => reenabledSnap.allowedRoots.includes(d)));
 });
 
+test("permission presets preserve manual roots and revoke agent dispatch for existing and new contexts", async (t) => {
+  const dataDir = await temporary(t);
+  const project = path.join(dataDir, "only-project");
+  const other = path.join(dataDir, "other-drive");
+  await mkdir(project, { recursive: true });
+  await mkdir(other, { recursive: true });
+  const manager = new RuntimeManager(root, { dataDir });
+  t.after(() => manager.dispose());
+  manager.detectSystemDrives = () => [other];
+  manager.discoverLocalTools = async () => ({});
+  manager.notifyActiveBackendReload = async () => true;
+  await manager.setWorkspaceRoots([project]);
+  manager.writeSessionEnvFile(24800, "preset-test-secret");
+  const config = createRuntimeConfig({ cwd: project, env: { DOTENV_CONFIG_PATH: manager.sessionEnvPath, LOCALMCP_RUNTIME_DIR: dataDir } });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({ baseDir: path.join(dataDir, "hub"), defaultCwd: project, providers: new Map() });
+  const registry = createToolRegistry({ config, auth, audit, agentHub: hub });
+  const controller = createSessionController({ config, agentHub: hub, homeDir: dataDir, dbPath: path.join(dataDir, "ui.sqlite"), enableBackgroundSync: false });
+  t.after(async () => { controller.close(); await hub.close(); });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: dataDir, dbPath: path.join(dataDir, "rooms.sqlite"), enableRoomScheduleTimer: false });
+  t.after(() => router.close());
+  const roomId = router.roomService.createRoom({ title: "Readonly room", cwd: project }).room.id;
+  router.roomService.bindExistingSessionMember(roomId, { alias: "agent", engine: "codex", sessionId: "readonly-agent-session", role: "master" });
+  const reload = async () => { manager.writeSessionEnvFile(24800, "preset-test-secret"); config.reload({ force: true }); return true; };
+  manager.notifyActiveBackendReload = reload;
+  assert.equal(config.state.allowAgents, true);
+  const existingContext = { kind: "secret-key" };
+  const readOnly = { ALLOW_WRITES: false, ALLOW_SHELL: false, ALLOW_SCREENSHOT: false, ALLOW_OPEN: false, ALLOW_GUI: false, ALLOW_APPLESCRIPT: false, ALLOW_AGENTS: false };
+  await manager.updatePermissionsBatch(readOnly);
+  assert.equal(manager.settings.autoScanDrives, false);
+  assert.deepEqual(manager.settings.manualAllowedRoots, [project]);
+  assert.deepEqual(manager.settings.allowedRoots, [project]);
+  assert.equal(config.state.allowAgents, false);
+  for (const context of [existingContext, { kind: "secret-key" }]) {
+    for (const [name, args] of [["agent_dispatch", { prompt: "test" }], ["agent_notify", { action: "send", to_agent: "codex:test", message: "test" }]]) {
+      const result = await registry.callTool({ params: { name, arguments: args } }, context);
+      assert.equal(result.isError, true, `${name} must be blocked`);
+    }
+  }
+  await assert.rejects(controller.sendToSession({ id: "codex:missing", prompt: "test", forceQueue: true }), /智能体调度/);
+  const beforeRoom = router.roomService.getRoomDetail(roomId).messages.length;
+  await assert.rejects(router.roomService.postHumanMessage(roomId, { content: "@agent test" }), /ALLOW_AGENTS/);
+  await assert.rejects(router.roomService.dispatchRoomFromMcp({ roomId, prompt: "test" }), /ALLOW_AGENTS/);
+  assert.equal(router.roomService.getRoomDetail(roomId).messages.length, beforeRoom);
+  const reopenedReadOnly = new RuntimeManager(root, { dataDir });
+  t.after(() => reopenedReadOnly.dispose());
+  assert.equal(reopenedReadOnly.settings.autoScanDrives, false);
+  assert.deepEqual(reopenedReadOnly.settings.allowedRoots, [project]);
+  assert.deepEqual(reopenedReadOnly.settings.manualAllowedRoots, [project]);
+  assert.equal(reopenedReadOnly.settings.permissions.ALLOW_AGENTS, false);
+  await manager.updatePermissionsBatch({ ...readOnly, ALLOW_WRITES: true, ALLOW_SHELL: true, ALLOW_AGENTS: true });
+  assert.equal(manager.settings.autoScanDrives, false);
+  assert.deepEqual(manager.settings.allowedRoots, [project]);
+  assert.deepEqual(manager.settings.manualAllowedRoots, [project]);
+  assert.equal(config.state.allowAgents, true);
+  const reopened = new RuntimeManager(root, { dataDir });
+  t.after(() => reopened.dispose());
+  assert.equal(reopened.settings.autoScanDrives, false);
+  assert.deepEqual(reopened.settings.allowedRoots, [project]);
+  assert.deepEqual(reopened.settings.manualAllowedRoots, [project]);
+  assert.equal(reopened.settings.permissions.ALLOW_AGENTS, true);
+});
+
 test("mesh links are selective and collisions preserve unrelated skills", async t => {
   const home = await temporary(t);
   const src = path.join(home, ".agents", "skills", "localmcp-mesh");
