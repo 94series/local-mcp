@@ -12,6 +12,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { openPrivateBotAuthorityTestSandbox } from "../../src/bots/private-store.js";
 
+throw new Error("External Bot service tests are disabled pending verified operating-system isolation");
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 

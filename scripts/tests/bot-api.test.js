@@ -18,6 +18,8 @@ import { authenticateExternalBotBearer } from "../../src/bots/auth.js";
 import { handleClassicStatelessRpc, readRpcBody } from "../../src/core/protocol.js";
 import { randomInt } from "node:crypto";
 
+throw new Error("Bot API integration tests are disabled pending verified operating-system isolation");
+
 async function listenIsolated(server) {
   for (let tries = 0; tries < 40; tries += 1) {
     const port = randomInt(40000, 60000);

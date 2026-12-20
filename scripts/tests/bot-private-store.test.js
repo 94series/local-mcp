@@ -11,6 +11,8 @@ import { createPrivateExternalBotAdapter } from "../../src/bots/private-external
 import { createExternalBotHttpHandler } from "../../src/bots/external-router.js";
 import http from "node:http";
 
+throw new Error("Private Bot authority tests are disabled pending verified operating-system isolation");
+
 function sandboxPath(namespace) {
   const profile = realpathSync(os.userInfo().homedir);
   const name = `LocalMCP-BotAuthority-Test-${namespace}`;
