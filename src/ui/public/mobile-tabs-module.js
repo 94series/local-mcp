@@ -592,6 +592,7 @@ export function renderMobileContactsTabMarkup({
   devices = [],
   engines = [],
   bots = [],
+  canManageBots = true,
   templates = [],
   rooms = [],
   activeDeviceId = "",
@@ -803,7 +804,7 @@ export function renderMobileContactsTabMarkup({
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsTemplatesTag || "Bot Templates")} · ${templates.length} ]</span>
-          <button type="button" class="btn btn-compact" data-action="open-bot-manager">${icons.plus || "+"}<span>${esc(c.botsTitle || "My Bots")}</span></button>
+          ${canManageBots ? `<button type="button" class="btn btn-compact" data-action="open-bot-manager">${icons.plus || "+"}<span>${esc(c.botsTitle || "My Bots")}</span></button>` : ""}
           <button type="button" class="btn btn-compact" data-action="room-open-templates-modal">${esc(c.templatesBtn || "Templates")}</button>
         </div>
         <div class="mobile-tab-cards">

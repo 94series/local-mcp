@@ -16286,6 +16286,7 @@ function renderSessionListMarkup() {
         devices: state.peersDevices || [],
         engines: state.engines || [],
         bots: state.botList || [],
+        canManageBots: !isRemoteDeviceSelected(),
         templates: state.botTemplates || [],
         rooms: state.rooms || [],
         activeDeviceId: state.activeDeviceId || state.deviceId || "",
@@ -24202,6 +24203,11 @@ function scheduleBotChatRefresh() {
 }
 async function refreshBotList() {
   const deviceId = state.activeDeviceId || state.deviceId || "";
+  if (isRemoteDeviceSelected()) {
+    state.botList = [];
+    if (state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+    return;
+  }
   try {
     const res = await apiFetch("/api/ui/bots");
     if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
@@ -27333,6 +27339,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "open-bot-manager") {
+    if (isRemoteDeviceSelected()) return;
     const deviceId = state.activeDeviceId || state.deviceId || "";
     let result;
     try { result = await apiFetch("/api/ui/bots"); }

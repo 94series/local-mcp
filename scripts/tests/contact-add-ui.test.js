@@ -155,14 +155,16 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
         }
         return route.fulfill({ status: 404, json: { ok: false } });
     });
+    const modelsByEngine = {
+      codex: { supportsEffort: true, models: [{ id: "model-a", label: "Model A", efforts: ["low", "high"] }], efforts: ["low", "high"] },
+      claude: { supportsEffort: false, models: [{ id: "model-b", label: "Model B" }] },
+    };
+    await page.route("**/api/ui/models**", async (route) => route.fulfill({ json: { ok: true, modelsByEngine } }));
     await page.route("**/api/ui/bootstrap?*", async (route) => {
         const response = await route.fetch();
         const body = await response.json();
         body.engines = [{ engine: "codex", installed: true, available: true }, { engine: "claude", installed: true, available: true }, { engine: "not-installed", installed: false, available: false }];
-        body.modelsByEngine = {
-          codex: { supportsEffort: true, models: [{ id: "model-a", label: "Model A", efforts: ["low", "high"] }], efforts: ["low", "high"] },
-          claude: { supportsEffort: false, models: [{ id: "model-b", label: "Model B" }] },
-        };
+        body.modelsByEngine = modelsByEngine;
         await route.fulfill({ response, json: body });
     });
     if (width === 375) {

@@ -575,6 +575,7 @@ with sync_playwright() as p:
     assert page.locator('a[href*="/api/ui/shares/export"]').count() == 0
     for width, height in [(375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)]:
         page.set_viewport_size({"width": width, "height": height})
+        page.locator('.share-modal-card').wait_for(state='visible', timeout=5000)
         bounds = page.locator('.share-modal-card').bounding_box()
         assert bounds and bounds['x'] >= -1 and bounds['y'] >= -1 and bounds['x'] + bounds['width'] <= width + 1 and bounds['y'] + bounds['height'] <= height + 1, f"Privacy modal exceeds {width}x{height}: {bounds}"
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), f"Privacy modal overflows at {width}x{height}"
