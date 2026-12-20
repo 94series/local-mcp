@@ -46,6 +46,7 @@ import {
 import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
 import { createTurnIndexer } from "./turn-indexer.js";
+import { createAntigravityUsageObserver } from "./antigravity-usage-observer.js";
 
 export function createSessionController({
   config,
@@ -2284,6 +2285,27 @@ export function createSessionController({
     return res;
   }
 
+  let quotaService = null;
+  let antigravityUsageSignature = "";
+  const antigravityUsageObserver = createAntigravityUsageObserver({
+    homeDir,
+    env,
+    onUpdate: (usage) => {
+      let changedRows = 0;
+      if (usage?.complete && uiDb) {
+        try { changedRows = uiDb.replaceAntigravityUsage(usage.bySession); } catch {}
+      }
+      const signature = usage?.complete
+        ? [usage.totalTokens, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens, usage.requestCount].join(":")
+        : "unavailable";
+      if (signature !== antigravityUsageSignature || changedRows) {
+        antigravityUsageSignature = signature;
+        quotaService?.invalidateCache?.();
+        events.emit("change", { type: "quota_usage_updated", engine: "antigravity", time: new Date().toISOString() });
+      }
+    },
+  });
+
   function buildQuotaUsageSummaryMap() {
     const hasPersisted = Boolean(uiDb && uiDb.countSessions() > 0);
     const snap = hasPersisted ? snapshotStore.getCachedSnapshot() : snapshotStore.getSnapshot();
@@ -2315,6 +2337,25 @@ export function createSessionController({
           acc.totalTokensObserved += Number(s.usage.totalTokens || s.usage.contextTokens || 0);
         }
       }
+    }
+    const agBase = usageSummaryMap.get("antigravity");
+    const agDisabled = Array.isArray(config.state.disabledSessionEngines) && config.state.disabledSessionEngines.includes("antigravity");
+    const agHasRoot = existsSync(path.join(homeDir, ".gemini")) || existsSync(path.join(homeDir, ".cc-switch", "agy")) || existsSync(path.join(homeDir, ".t3")) || Boolean(env?.T3CODE_HOME);
+    const agUsage = !agDisabled && (agBase || agHasRoot) ? antigravityUsageObserver.getSnapshot() : null;
+    if (agBase || agUsage?.requestCount) {
+      usageSummaryMap.set("antigravity", {
+        ...(agBase || { engine: "antigravity", sessionCount: 0, sessionsWithUsage: 0 }),
+        totalTokensObserved: Number(agUsage?.totalTokens || 0),
+        ...(agUsage ? {
+          inputTokens: agUsage.inputTokens,
+          outputTokens: agUsage.outputTokens,
+          cacheReadTokens: agUsage.cacheReadTokens,
+          cacheCreationTokens: agUsage.cacheCreationTokens,
+          cacheHitRate: agUsage.cacheHitRate,
+          inputTokenSemantics: agUsage.inputTokenSemantics,
+          requestCount: agUsage.requestCount,
+        } : {}),
+      });
     }
     return { snap, usageSummaryMap };
   }
@@ -2363,7 +2404,7 @@ export function createSessionController({
     });
   }
 
-  const quotaService = resolveSharedQuotaService();
+  quotaService = resolveSharedQuotaService();
 
   async function getQuotaOverview({ refresh = false, forceRefresh = false } = {}) {
     return await quotaService.getOverview({ refresh: Boolean(refresh || forceRefresh) });
@@ -2421,6 +2462,7 @@ export function createSessionController({
 
   function close() {
     closed = true;
+    antigravityUsageObserver.close();
     stopQueueTimer();
     if (statsTimer) clearInterval(statsTimer);
     if (ownsQuotaService) {

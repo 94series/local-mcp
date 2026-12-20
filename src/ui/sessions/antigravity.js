@@ -13,6 +13,7 @@ import {
 } from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
+import { antigravityUsageStep } from "./antigravity-usage.js";
 import { stripAntigravityHandoffResourceBlock } from "../handoff.js";
 import {
   enrichToolStepWithOutput,
@@ -287,7 +288,7 @@ function createAntigravityState({
     model: "",
     contextTokens: 0,
     outputTokens: 0,
-    totalOutputTokens: 0,
+    usageByStep: new Map(),
     rawItems: [],
     toolMap: new Map(),
     toolNameById: new Map(),
@@ -365,12 +366,16 @@ function processAntigravityLine(line, state) {
     if (nextTitle) state.title = nextTitle;
   }
   if (e.model) state.model = String(e.model);
-  const inTok = Number(e.input_tokens || 0) + Number(e.cache_read_tokens || 0);
+  const inTok = Number(e.input_tokens || 0) + Number(e.cache_read_tokens || 0) + Number(e.cache_write_tokens || 0);
   if (inTok > 0) state.contextTokens = inTok;
   const outTok = Number(e.output_tokens || 0);
   if (outTok > 0) {
     state.outputTokens = outTok;
-    state.totalOutputTokens += outTok;
+  }
+  const stepUsage = antigravityUsageStep(e);
+  if (Number.isSafeInteger(e.step_index) && e.step_index >= 0) {
+    if (stepUsage) state.usageByStep.set(String(e.step_index), stepUsage);
+    else state.usageByStep.delete(String(e.step_index));
   }
   if (userContent || subagentParentContent || userAttachments.length > 0 || userQuotes.length > 0 || e.type === "PLANNER_RESPONSE" || e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
     const rawPreviewSrc = userContent || subagentParentContent || e.content || "";
@@ -696,7 +701,7 @@ function applyAntigravityNativeStatus(summary, nativeMeta, daemonAlive) {
   return summary;
 }
 
-function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
+function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline, hasTruncatedHead = false } = {}) {
   const { status, agTerminalDone, pendingQuestion, hasActiveBgTask } = resolveAntigravityStatus(state, mtimeMs);
   const nativeMeta = state.nativeMeta || null;
   const resolvedCwd = state.wsInfo?.cwd || nativeMeta?.cwd || state.existingMeta?.cwd || "";
@@ -707,17 +712,40 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
   const title = nativeTitle || state.title || state.existingMeta?.title || summarizeTitle(state.preview, `会话 ${state.id.slice(0, 8)}`);
   const effModel = state.model || state.existingMeta?.usage?.model || "";
   const effContext = state.contextTokens || state.existingMeta?.usage?.contextTokens || 0;
-  const effOutput = state.outputTokens || state.existingMeta?.usage?.outputTokens || 0;
-  const effTotal = state.totalOutputTokens > 0
-    ? Math.max(effContext + state.totalOutputTokens, state.existingMeta?.usage?.totalTokens || 0)
-    : state.existingMeta?.usage?.totalTokens || 0;
+  const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0 };
+  const hasCompleteUsage = state.needFull && !hasTruncatedHead && !state.truncatedAfterHead &&
+    path.basename(state.logFile) === "transcript_full.jsonl" && state.usageByStep.size > 0;
+  const previousUsage = state.existingMeta?.usage;
+  const preservePrevious = previousUsage?.usageVersion === 2 &&
+    Number(state.existingMeta?.sourceMtimeMs || 0) > 0 && Number(mtimeMs || 0) > 0 &&
+    Math.abs(Number(state.existingMeta?.sourceMtimeMs || 0) - Number(mtimeMs || 0)) <= 0.5;
+  if (hasCompleteUsage) {
+    for (const step of state.usageByStep.values()) {
+      totals.inputTokens += step.inputTokens;
+      totals.outputTokens += step.outputTokens;
+      totals.cacheReadTokens += step.cacheReadTokens;
+      totals.cacheCreationTokens += step.cacheCreationTokens;
+      totals.totalTokens += step.inputTokens + step.outputTokens + step.cacheReadTokens + step.cacheCreationTokens;
+    }
+  }
+  const totalInput = totals.inputTokens + totals.cacheReadTokens + totals.cacheCreationTokens;
   const usage =
-    effModel || effContext > 0 || effOutput > 0
+    effModel || effContext > 0 || hasCompleteUsage || preservePrevious
       ? {
           ...(effModel ? { model: effModel } : {}),
           ...(effContext > 0 ? { contextTokens: effContext } : {}),
-          ...(effOutput > 0 ? { outputTokens: effOutput } : {}),
-          ...(effTotal > 0 ? { totalTokens: effTotal } : {}),
+          ...(hasCompleteUsage && !preservePrevious ? { ...totals, cacheHitRate: totalInput ? totals.cacheReadTokens / totalInput : null, inputTokenSemantics: 2, usageVersion: 2, usageSource: "agy-transcript" } : {}),
+          ...(preservePrevious ? {
+            inputTokens: previousUsage.inputTokens,
+            outputTokens: previousUsage.outputTokens,
+            cacheReadTokens: previousUsage.cacheReadTokens,
+            cacheCreationTokens: previousUsage.cacheCreationTokens,
+            cacheHitRate: previousUsage.cacheHitRate,
+            totalTokens: previousUsage.totalTokens,
+            inputTokenSemantics: 2,
+            usageVersion: 2,
+            usageSource: previousUsage.usageSource,
+          } : {}),
         }
       : undefined;
 
@@ -1009,8 +1037,8 @@ export function loadAntigravitySessionDetail(
         collabCtx,
         currentSessionId: `antigravity:${sessionId}`,
       }),
-      finalizeSession: (state, { st, foldedTimeline }) =>
-        finalizeAntigravityState(state, { mtimeMs: st.mtimeMs, size: st.size, foldedTimeline }),
+      finalizeSession: (state, { st, foldedTimeline, hasTruncatedHead }) =>
+        finalizeAntigravityState(state, { mtimeMs: st.mtimeMs, size: st.size, foldedTimeline, hasTruncatedHead }),
     });
     const withStorage = loaded && loaded.antigravityStorage !== storage
       ? { ...loaded, antigravityStorage: storage }
