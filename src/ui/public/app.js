@@ -12947,7 +12947,22 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus, confir
     const seqNum = Number(turn.seq || 0);
     const isAfterBase =
       dividerFloorIdx >= 0 ? true : baseSeq > 0 && !isResetLiveSeq ? seqNum > baseSeq : true;
-    if (!isAfterBase) continue;
+    if (!isAfterBase) {
+      // Tail snapshots use synthetic high sequence numbers while newly persisted
+      // Codex turns can use ordinary numbers in the same merged timeline.
+      // Require an exact text and a fresh timestamp before crossing domains.
+      const turnTs = Date.parse(turn.time || "") || 0;
+      const turnClientMsgId = String(turn.clientMsgId || "").trim();
+      const isMixedSequenceConfirmation =
+        baseSeq >= 1_000_000_000 && seqNum > 0 && seqNum < 1_000_000_000 &&
+        turn.kind === "user" && opt.createdAtMs > 0 && turnTs >= opt.createdAtMs - 1_000 &&
+        (!optClientMsgId || !turnClientMsgId || turnClientMsgId === optClientMsgId) &&
+        normOpt && String(turn.text || "") === String(opt.text || "") &&
+        !opt.hasAttachments && !(Array.isArray(opt.attachments) && opt.attachments.length) &&
+        !(Array.isArray(turn.attachments) && turn.attachments.length);
+      if (isMixedSequenceConfirmation) return true;
+      continue;
+    }
     if (turn.kind === "user") {
       const turnTs = Date.parse(turn.time || "") || 0;
       const withinResetWindow =
@@ -13020,6 +13035,7 @@ function reconcileOptimisticWithServer(sid, detail) {
       normText: pendingEntry.normText || normalizeOptimisticCompareText(pendingEntry.restoredDraft),
       baseLastSeq: Number(pendingEntry.baseLastSeq || 0),
       createdAtMs: Number(pendingEntry.createdAtMs || 0),
+      hasAttachments: Boolean(pendingEntry.hasAttachments),
     };
     if (isOptimisticConfirmedByServer(pendingProbe, rawServerTimeline, String(detail.status || "ready"), confirmedSet)) {
       state.pendingClientMsgBySession.delete(sid);
@@ -31606,6 +31622,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     baseLastSeq: preSendBaseLastSeq,
     createdAtMs: preSendCreatedAtMs,
     normText: deliveryProbe.normText,
+    hasAttachments: Boolean(prevAtts?.length),
   });
 
   if (includeComposerExtras) {
