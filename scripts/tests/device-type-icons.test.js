@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -237,7 +238,7 @@ test("top switcher device data deduplicates saved and paired devices", () => {
 test("Playwright gate: device switcher is the only device list and retains real device actions", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -548,7 +549,7 @@ print("DEVICE_ICONS_PW_OK")
   const res = await runPythonAsync(pyBin, [pyFile, origin, secret]);
   assert.equal(res.status, 0, `Playwright test failed: ${res.stderr}\n${res.stdout}`);
   if (String(res.stdout).includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome browser available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser available for Playwright");
     return;
   }
   assert.match(res.stdout, /DEVICE_ICONS_PW_OK/);

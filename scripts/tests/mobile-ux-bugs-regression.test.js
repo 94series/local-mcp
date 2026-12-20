@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -277,7 +278,7 @@ rl.on("line", (line) => {
 test("Mobile UX 4-bug Playwright E2E: auto-bottom & unread dot, failed optimistic echo + restore/retry, in-place list patch + touch freeze, and Android keyboard header isolation", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -587,7 +588,7 @@ with sync_playwright() as p:
 
   const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, origin, cookiePair, `antigravity:${sidLongA}`, `antigravity:${sidLongB}`], 95000);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome browser binary available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser binary available for Playwright");
     return;
   }
   assert.equal(pyRes.status, 0, `Mobile UX bugs E2E failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
@@ -597,7 +598,7 @@ with sync_playwright() as p:
 test("Mobile Create-Session & Modal Footer Playwright E2E: 390x844 normal, 390x480 keyboard-compressed multiline textarea, and keyboard rebound", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -919,7 +920,7 @@ with sync_playwright() as p:
 
   const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, origin, cookiePair], 95000);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome browser binary available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser binary available for Playwright");
     return;
   }
   assert.equal(pyRes.status, 0, `Mobile Create-Session modal E2E failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
@@ -1259,7 +1260,7 @@ test("Settings & List Unit: group card renders member count once and Mobile Sett
 test("Overhaul Playwright E2E: mobile single-row icon composer, mid-message / skill trigger, blank right launcher, collab direct jump, image retry & minimalist group chat", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright not available in this environment");
+    skipOrFailPlaywright(t, "Python playwright not available in this environment");
     return;
   }
 
@@ -2062,7 +2063,7 @@ with sync_playwright() as p:
 
   const run = await runPythonAsync(pyBin, [pyScriptPath, origin, samplePng1, samplePng2, samplePng3], 90000);
   if (run.stdout.includes("NO_BROWSER")) {
-    t.skip("No headless Chromium/Edge binary available");
+    skipOrFailPlaywright(t, "No headless Chromium/Edge binary available");
     return;
   }
   assert.equal(run.status, 0, `Playwright overhaul E2E failed (code=${run.status}):\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);

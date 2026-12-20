@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -195,7 +196,7 @@ test("Contacts and Group Member Picker render official engine brand icons and cl
 test("Playwright gate: composer model btn removes CPU icon, handoff/switchers render brand icons cleanly in light & dark themes", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 

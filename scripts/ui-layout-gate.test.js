@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./tests/helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -138,7 +139,7 @@ test("Web UI gate enforces modular 64px grid tokens, >=13px font floor, <=3px bo
 test("Web Console Playwright 7-viewport x 3-locale alignment, overflow, computed font >=13px, and modal gate", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -718,7 +719,7 @@ asyncio.run(run_all())
   writeFileSync(pyFile, pyScript, "utf8");
   const pyRes = await runPythonAsync(pyBin, [pyFile, origin, sessionUrl, cookiePair], 90000);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
-    t.skip("Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
+    skipOrFailPlaywright(t, "Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
     return;
   }
   assert.equal(pyRes.status, 0, `Playwright layout gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);

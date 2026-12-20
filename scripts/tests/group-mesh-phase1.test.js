@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1320,7 +1321,7 @@ test("Cross-Engine In-Thread Handoff: ACP paired snapshot, Hook-first vs 1-line 
 test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13px font, <=3px radius, and tri-column interaction", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -1746,7 +1747,7 @@ with sync_playwright() as p:
 
   const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, origin, cookiePair, seeded.room.id], 120000);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
-    t.skip("Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
+    skipOrFailPlaywright(t, "Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
     return;
   }
   assert.equal(pyRes.status, 0, `Group Mesh 7-viewport Playwright gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);

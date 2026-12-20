@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
@@ -51,7 +52,7 @@ test("Desktop Playwright trilingual (zh/en/ja) tunnel shelf pagination, aligned 
     }
   }
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -381,7 +382,7 @@ with sync_playwright() as p:
   });
   assert.equal(pyOut.status, 0, `Desktop Playwright failed:\nSTDOUT:\n${pyOut.stdout}\nSTDERR:\n${pyOut.stderr}`);
   if (pyOut.stdout.includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome binary available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome binary available for Playwright");
     return;
   }
   assert.match(pyOut.stdout, /DESKTOP_SHELF_3LOCALE_OK/);

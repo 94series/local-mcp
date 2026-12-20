@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -332,7 +333,7 @@ test("launchAgentEngine & stopAgentEngine + AgentHub idle auto-stop lifecycle wi
 test("Playwright 7-viewport E2E: one-click launch, graceful stop, draft launch card, and idle auto-stop setting", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python Playwright not available");
+    skipOrFailPlaywright(t, "Python Playwright not available");
     return;
   }
 

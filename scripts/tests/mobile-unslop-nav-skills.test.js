@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -90,7 +91,7 @@ test("parseUserMessageSkillReferences leaves ordinary user text untouched", () =
 test("mobile UI regression: tab order, non-overlapping action btn, clean device name, restrained connect tab, and skill block", async (t) => {
   const pyBin = await findPythonWithPlaywright();
   if (!pyBin) {
-    t.skip("Playwright for Python not available");
+    skipOrFailPlaywright(t, "Playwright for Python not available");
     return;
   }
 

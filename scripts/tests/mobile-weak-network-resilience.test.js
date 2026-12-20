@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -505,7 +506,7 @@ test("boot-snapshot persists compact state per scope, compacts details safely, a
 test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback, send anti-lock idempotent retry, mobile endpoint racing & zero layout shift", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -1200,7 +1201,7 @@ with sync_playwright() as p:
 
   const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, proxyOrigin, deadLanOrigin, secret, `antigravity:${sid}`], 110000);
   if (pyRes.stdout.includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome browser binary available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser binary available for Playwright");
     return;
   }
   assert.equal(pyRes.status, 0, `Weak-network resilience Playwright test failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);

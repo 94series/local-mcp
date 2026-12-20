@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -75,7 +76,7 @@ function runPythonAsync(bin, args, timeoutMs = 120000) {
 test("Desktop 01 Connect & Peer Collaboration modal Playwright gate (zh/en/ja, zero height jump, AirDrop lease/stop)", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -632,7 +633,7 @@ print("DESKTOP_OK")
   const res = await runPythonAsync(pyBin, [pyFile, origin]);
   assert.equal(res.status, 0, `Desktop Playwright failed: ${res.stderr}\n${res.stdout}`);
   if (String(res.stdout).includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome browser available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser available for Playwright");
     return;
   }
   assert.match(res.stdout, /DESKTOP_OK/);
@@ -641,7 +642,7 @@ print("DESKTOP_OK")
 test("Web /remote/chat Device Selector progressive disclosure, remote device switching, and UI layout gate (zh/en/ja)", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -1047,7 +1048,7 @@ print("WEB_OK")
   const res = await runPythonAsync(pyBin, [pyFile, origin, cookiePair], 45000);
   assert.equal(res.status, 0, `Web Playwright failed: ${res.stderr}\n${res.stdout}`);
   if (String(res.stdout).includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome browser available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser available for Playwright");
     return;
   }
   assert.match(res.stdout, /WEB_OK/);

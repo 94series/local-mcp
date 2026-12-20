@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -215,7 +216,7 @@ test("drop-intake pure logic converts native base64 drops and routes inside vs o
 test("selection toolbar rejects stale clipboard snapshots while preserving long-press editing", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python Playwright is unavailable");
+    skipOrFailPlaywright(t, "Python Playwright is unavailable");
     return;
   }
   const source = readFileSync(path.join(REPO_ROOT, "src/ui/public/selection-toolbar.js"));
@@ -354,7 +355,7 @@ test("Android shell Kotlin contract suppresses native floating ActionMode safely
 test("Playwright E2E: mobile custom selection toolbar (timeline/composer/sidebar), full-pane & out-of-session drop picker, and inline draft session with image upload", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python Playwright not available");
+    skipOrFailPlaywright(t, "Python Playwright not available");
     return;
   }
 
@@ -818,7 +819,7 @@ with sync_playwright() as p:
 
   const pyRes = await runPythonAsync(pyBin, ["-c", pyScript, origin, cookiePair, existingSessionKey], 95000);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
-    t.skip("No browser binary available for Playwright");
+    skipOrFailPlaywright(t, "No browser binary available for Playwright");
     return;
   }
   assert.equal(

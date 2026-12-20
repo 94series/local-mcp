@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
@@ -782,7 +783,7 @@ test("Android APK appassets.androidplatform.net CORS, Bearer login, throttled re
 test("Frontend app.js window.mcpMobile unified layer routes cross-origin fetch/WS/WebRTC and invokes onTokenRenewed in real browser WebViewAssetLoader simulation", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python Playwright not available in this environment");
+    skipOrFailPlaywright(t, "Python Playwright not available in this environment");
     return;
   }
 

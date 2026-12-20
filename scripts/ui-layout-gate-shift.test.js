@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./tests/helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -79,7 +80,7 @@ function runPythonAsync(bin, args, timeoutMs = 90000) {
 test("Web & Mobile UI zero-layout-shift gate across tabs, scope strip, RTT probe, and modals", async (t) => {
   const pyBin = resolvePythonPlaywrightBin();
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -574,7 +575,7 @@ with sync_playwright() as p:
   writeFileSync(pyFile, pyScript, "utf8");
   const pyRes = await runPythonAsync(pyBin, [pyFile, origin, sessionUrl, cookiePair], 90000);
   if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
-    t.skip("Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
+    skipOrFailPlaywright(t, "Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
     return;
   }
   assert.equal(pyRes.status, 0, `Web/Mobile zero-layout-shift Playwright gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);

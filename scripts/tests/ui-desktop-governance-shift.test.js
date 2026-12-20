@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
@@ -51,7 +52,7 @@ test("Desktop UI zero-layout-shift gate across nav rail, 01 Connect modes, shelf
     }
   }
   if (!pyBin) {
-    t.skip("Python playwright package is unavailable in this environment");
+    skipOrFailPlaywright(t, "Python playwright package is unavailable in this environment");
     return;
   }
 
@@ -640,7 +641,7 @@ with sync_playwright() as p:
   });
   assert.equal(pyRes.status, 0, `Desktop zero-layout-shift Playwright failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   if (pyRes.stdout.includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge/Chrome binary available for Playwright");
+    skipOrFailPlaywright(t, "No Chromium/Edge/Chrome binary available for Playwright");
     return;
   }
   assert.match(pyRes.stdout, /DESKTOP_ZERO_LAYOUT_SHIFT_OK/);

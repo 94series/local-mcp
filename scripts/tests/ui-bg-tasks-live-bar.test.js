@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -323,7 +324,7 @@ test("bgTasks CSS and 9-locale copy obey theme variable, font >=13px, radius <=3
 test("Playwright 375x812 and 1440x900 live bar, log tail drawer, running card state, and idle zero footprint", async (t) => {
   const pyBin = resolvePlaywrightPython();
   if (!pyBin) {
-    t.skip("Python Playwright not available in this environment");
+    skipOrFailPlaywright(t, "Python Playwright not available in this environment");
     return;
   }
 
@@ -585,7 +586,7 @@ print("PLAYWRIGHT_OK")
   writeFileSync(pyPath, pyScript, "utf8");
   const runRes = await runPythonCheck(pyBin, [pyPath, baseUrl, parentUrl, idleUrl, cookie], 90000);
   if (runRes.stdout.includes("NO_BROWSER")) {
-    t.skip("Chromium/Edge browser unavailable for Playwright");
+    skipOrFailPlaywright(t, "Chromium/Edge browser unavailable for Playwright");
     return;
   }
   assert.equal(runRes.status, 0, `Playwright check failed:\nSTDOUT:\n${runRes.stdout}\nSTDERR:\n${runRes.stderr}`);
@@ -594,7 +595,7 @@ print("PLAYWRIGHT_OK")
 
 test("Codex history shows memory citations separately without inventing tool calls", async (t) => {
   const pyBin = resolvePlaywrightPython();
-  if (!pyBin) return t.skip("Python Playwright not available in this environment");
+  if (!pyBin) return skipOrFailPlaywright(t, "Python Playwright not available in this environment");
   const tmpRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "lmcp-citation-e2e-")));
   const home = path.join(tmpRoot, "home");
   const repo = path.join(tmpRoot, "repo");
@@ -700,7 +701,7 @@ print('PLAYWRIGHT_OK')
   const pyPath = path.join(tmpRoot, "citation_e2e.py");
   writeFileSync(pyPath, pyScript, "utf8");
   const result = await runPythonCheck(pyBin, [pyPath, base, `${base}/remote/chat/${encodeURIComponent(config.state.deviceId)}/codex/session/${sid}`, cookie], 120000);
-  if (result.stdout.includes("NO_BROWSER")) return t.skip("Chromium/Edge browser unavailable for Playwright");
+  if (result.stdout.includes("NO_BROWSER")) return skipOrFailPlaywright(t, "Chromium/Edge browser unavailable for Playwright");
   assert.equal(result.status, 0, `Playwright failed:\n${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /PLAYWRIGHT_OK/);
 });

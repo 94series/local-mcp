@@ -1,3 +1,4 @@
+import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
@@ -46,7 +47,7 @@ test("Browser E2E verifies dual-scope global & project pin across desktop (1440x
     }
   }
   if (!pyBin) {
-    t.skip("Python Playwright not available in this environment");
+    skipOrFailPlaywright(t, "Python Playwright not available in this environment");
     return;
   }
 
@@ -338,7 +339,7 @@ with sync_playwright() as p:
     });
   });
   if (run.stdout.includes("NO_BROWSER")) {
-    t.skip("No Chromium/Edge browser available for Playwright E2E");
+    skipOrFailPlaywright(t, "No Chromium/Edge browser available for Playwright E2E");
     return;
   }
   assert.equal(run.status, 0, `Dual-scope pin E2E failed:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
