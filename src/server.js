@@ -1,7 +1,7 @@
 import "./core/require-node24.js";
 import { createServer } from "node:http";
 import os from "node:os";
-import { acceptCutover, releasePreviousListener } from "./core/backend-cutover.js";
+import { acceptCutover, finishOriginCutover, releasePreviousListener } from "./core/backend-cutover.js";
 import path from "node:path";
 import { createAuditLogger } from "./core/audit.js";
 import { createAuthService, isTrustedMobileOrigin, verifyUiSessionToken } from "./core/auth.js";
@@ -1032,8 +1032,26 @@ httpServer.on("error", (err) => {
   }).unref?.();
 });
 
-await releasePreviousListener();
-httpServer.listen(config.state.port, config.state.host, () => {
+async function abortCutover(error) {
+  console.error("Backend cutover failed:", error?.message || error);
+  if (process.connected) {
+    await new Promise((resolve) => {
+      try { process.send({ type: "cutover-failed" }, resolve); } catch { resolve(); }
+    });
+  }
+  process.exit(1);
+}
+try {
+  await releasePreviousListener();
+} catch (error) {
+  await abortCutover(error);
+}
+httpServer.listen(config.state.port, config.state.host, async () => {
+  try {
+    await finishOriginCutover();
+  } catch (error) {
+    await abortCutover(error);
+  }
   if (process.connected && process.env.LOCAL_MCP_CLI_MANAGED !== "1") process.send?.({ type: "listener-ready" }, () => {});
   console.log("LocalMCP ready.");
   void peerTransport.start().catch(() => {});

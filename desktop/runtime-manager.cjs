@@ -833,6 +833,7 @@ class RuntimeManager extends EventEmitter {
     this.dataDir = options.dataDir || rootDir;
     this.binDir = options.binDir || "";
     this.incomingCfHandoff = null;
+    this._cutoverFallbackPort = 0;
     if (process.platform === "win32" && process.env.__MCP_UPD_CF_HANDOFF) {
       try {
         const h = JSON.parse(process.env.__MCP_UPD_CF_HANDOFF);
@@ -6058,6 +6059,7 @@ class RuntimeManager extends EventEmitter {
     this.sessionForcedLocal = false;
     this.generation += 1;
     const gen = this.generation;
+    this._cutoverFallbackPort = 0;
     await this.stopIdleWorkbench();
     this.phase = "connecting";
     this.phaseDetail = "正在启动本地 MCP 服务";
@@ -6092,6 +6094,16 @@ class RuntimeManager extends EventEmitter {
           await this.spawnBackend(gen, port, cutover && bindTry === 0 ? h.key : "");
           break;
         } catch (bindErr) {
+          if (cutover && bindTry === 0 && bindErr?.code === "BACKEND_CUTOVER_FAILED" && this.generation === gen && !this.disposed) {
+            const nextPort = await this.pickFreePort({ excludePort: port });
+            this.writeAppLog("warn", `Backend cutover failed; reconnecting on port ${nextPort}`);
+            port = nextPort;
+            this.sessionPort = port;
+            this._cutoverFallbackPort = port;
+            this.saveSettings({ preferredLocalPort: port });
+            this.writeSessionEnvFile(port, secret);
+            continue;
+          }
           const errMsg = String(bindErr?.message || "");
           if (!/EADDRINUSE/i.test(errMsg) || bindTry === 3 || this.generation !== gen || this.disposed) {
             throw bindErr;
@@ -6114,6 +6126,7 @@ class RuntimeManager extends EventEmitter {
           });
           port = nextPort;
           this.sessionPort = port;
+          if (this._cutoverFallbackPort) this._cutoverFallbackPort = port;
           this.writeSessionEnvFile(port, secret);
         }
       }
@@ -6456,6 +6469,7 @@ class RuntimeManager extends EventEmitter {
     const env = {
       ...process.env,
       LOCALMCP_CUTOVER_KEY: cutoverKey,
+      LOCALMCP_ORIGIN_BARRIER: cutoverKey && (this.incomingCfHandoff?.key === cutoverKey && this.incomingCfHandoff.originBarrier || this.outgoingCfHandoff?.key === cutoverKey && this.outgoingCfHandoff.originBarrier) ? "1" : "",
       DOTENV_CONFIG_PATH: this.sessionEnvPath,
       MCP_GUIDE_FILE: this.guidePath,
       PORT: String(port),
@@ -6501,6 +6515,7 @@ class RuntimeManager extends EventEmitter {
     this.pipeChildLogs("backend", gen, child, this.serverLogPath);
     child.on("message", (msg) => {
       if (msg?.type === "listener-ready") child._listenerReady = true;
+      if (msg?.type === "cutover-failed") child._cutoverFailed = true;
       void this.handleBackendIpcMessage(child, msg);
     });
 
@@ -6543,7 +6558,9 @@ class RuntimeManager extends EventEmitter {
       }
       const tailLine = readLastNonEmptyLogLine(this.serverLogPath);
       const baseMsg = earlyExit ? `本地 MCP 服务启动前已退出 (${earlyExit})` : "本地 MCP 服务启动超时";
-      throw new Error(tailLine ? `${baseMsg}: ${tailLine}` : baseMsg);
+      const error = new Error(tailLine ? `${baseMsg}: ${tailLine}` : baseMsg);
+      if (child._cutoverFailed) error.code = "BACKEND_CUTOVER_FAILED";
+      throw error;
     }
   }
 
@@ -7250,7 +7267,26 @@ class RuntimeManager extends EventEmitter {
     const backend = this.backendChild;
     const key = await this.armBackendCutover(backend);
     if (!key || backend !== this.backendChild || this.getCloudflareHandoff()?.token !== h.token) return null;
-    return { ...h, backendPid: backend.pid, originPid: this.tunnelChild._origin?.pid, key };
+    const origin = this.tunnelChild._origin;
+    let stagedBarrier = false;
+    try {
+      stagedBarrier = fs.existsSync(path.join(stagedRoot, "src", "core", "origin-cutover.js")) &&
+        fs.readFileSync(path.join(stagedRoot, "src", "core", "backend-cutover.js"), "utf8").includes("finishOriginCutover") &&
+        fs.readFileSync(path.join(stagedRoot, "src", "server.js"), "utf8").includes("finishOriginCutover");
+    } catch {}
+    let originBarrier = false;
+    if (origin && stagedBarrier) {
+      originBarrier = await new Promise((resolve) => {
+        const finish = (ok) => { clearTimeout(timer); origin.off("message", onMessage); resolve(ok); };
+        const onMessage = (msg) => { if (msg?.type === "origin-cutover-armed" && msg.key === key) finish(true); };
+        const timer = setTimeout(() => finish(false), 2500);
+        origin.on("message", onMessage);
+        try { origin.send({ type: "arm-origin-cutover", key }, (error) => { if (error) finish(false); }); }
+        catch { finish(false); }
+      });
+      if (!originBarrier) return null;
+    }
+    return { ...h, backendPid: backend.pid, originPid: origin?.pid, key, ...(originBarrier ? { originBarrier: true } : {}) };
   }
 
   getCloudflareHandoff() {
@@ -9388,7 +9424,8 @@ class RuntimeManager extends EventEmitter {
       originConfig = yml;
       fs.writeFileSync(cfgPath, yml, "utf8");
       const handoff = this.incomingCfHandoff;
-      const keepPid = handoff && handoff.until > Date.now() && handoff.port === port && handoff.hostname === hostname
+      const keepPid = handoff && handoff.until > Date.now() && handoff.hostname === hostname &&
+        (handoff.port === port || this._cutoverFallbackPort === port)
         ? handoff.pid : 0;
       await this.reapStaleConfigProcesses(cfgPath, keepPid);
       if (this.generation !== gen) return "";
@@ -9523,6 +9560,7 @@ class RuntimeManager extends EventEmitter {
             child._tunnelRegistered = true;
             const handoff = this.incomingCfHandoff;
             this.incomingCfHandoff = null;
+            this._cutoverFallbackPort = 0;
             if (handoff && handoff.until > Date.now()) {
               try {
                 fs.writeFileSync(path.join(this.artifactDir, "cf-ready-" + handoff.token), "ready", { flag: "wx" });

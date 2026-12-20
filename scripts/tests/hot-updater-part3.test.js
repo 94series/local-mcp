@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
+import net from "node:net";
 import { existsSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -27,6 +28,215 @@ import { createAuthService } from "../../src/core/auth.js";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { resolveMinHotFromVersion } from "../pack-app-delta.mjs";
 import { root, temporary, buildRawTestZipBuffer } from "./backend-test-helpers.mjs";
+import { requestOriginCutover } from "../../src/core/origin-cutover.js";
+
+test("Windows origin cutover drains forwarded connections before releasing queued requests", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const oldConnections = [];
+  const oldServer = net.createServer((socket) => {
+    oldConnections.push(socket);
+    socket.on("data", (data) => socket.write(data));
+  });
+  oldServer.listen(0, "127.0.0.1");
+  await once(oldServer, "listening");
+  const port = oldServer.address().port;
+  t.after(() => { for (const socket of oldConnections) socket.destroy(); oldServer.close(); });
+
+  const origin = spawn(process.execPath, [path.join(root, "src/core/cloudflare-origin.js"), String(port)], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true,
+  });
+  t.after(() => { if (origin.connected) origin.send("stop"); });
+  const [{ port: originPort }] = await once(origin, "message");
+  const key = "a".repeat(48);
+  const armed = once(origin, "message");
+  origin.send({ type: "arm-origin-cutover", key });
+  assert.equal((await armed)[0].type, "origin-cutover-armed");
+  await assert.rejects(requestOriginCutover("b".repeat(48), "pause"));
+
+  const existing = net.connect(originPort, "127.0.0.1");
+  t.after(() => existing.destroy());
+  await once(existing, "connect");
+  existing.write("existing");
+  assert.equal((await once(existing, "data"))[0].toString(), "existing");
+
+  let paused = false;
+  const pause = requestOriginCutover(key, "pause").then(() => { paused = true; });
+  await delay(100);
+  const queued = net.connect(originPort, "127.0.0.1");
+  t.after(() => queued.destroy());
+  await once(queued, "connect");
+  queued.write("exactly-once");
+  await delay(100);
+  assert.equal(paused, false, "an already forwarded connection must drain before cutover");
+  assert.equal(oldConnections.length, 1, "new requests must remain unforwarded while draining");
+
+  existing.end();
+  await pause;
+  await new Promise((resolve) => oldServer.close(resolve));
+  const newPayloads = [];
+  const newServer = net.createServer((socket) => {
+    socket.on("data", (data) => { newPayloads.push(data.toString()); socket.end("ready"); });
+  });
+  t.after(() => newServer.close());
+  newServer.listen(port, "127.0.0.1");
+  await once(newServer, "listening");
+  const received = once(queued, "data");
+  await requestOriginCutover(key, "resume");
+  assert.equal((await received)[0].toString(), "ready");
+  assert.deepEqual(newPayloads, ["exactly-once"]);
+});
+
+test("Windows origin cutover abandons a blocked drain and resumes the old backend", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const sockets = [];
+  const backend = net.createServer((socket) => {
+    sockets.push(socket);
+    socket.on("data", (data) => socket.write(data));
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  t.after(() => { for (const socket of sockets) socket.destroy(); backend.close(); });
+  const origin = spawn(process.execPath, [path.join(root, "src/core/cloudflare-origin.js"), String(backend.address().port)], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true,
+  });
+  t.after(() => { if (origin.connected) origin.send("stop"); });
+  const [{ port }] = await once(origin, "message");
+  const key = "c".repeat(48);
+  const armed = once(origin, "message");
+  origin.send({ type: "arm-origin-cutover", key });
+  await armed;
+  const existing = net.connect(port, "127.0.0.1");
+  t.after(() => existing.destroy());
+  await once(existing, "connect");
+  existing.write("held-open");
+  assert.equal((await once(existing, "data"))[0].toString(), "held-open");
+
+  const pause = requestOriginCutover(key, "pause");
+  await delay(100);
+  const queued = net.connect(port, "127.0.0.1");
+  t.after(() => queued.destroy());
+  await once(queued, "connect");
+  const received = once(queued, "data");
+  queued.write("still-available");
+  await assert.rejects(pause);
+  assert.equal((await received)[0].toString(), "still-available");
+  assert.equal(sockets.length, 2);
+});
+
+test("Windows origin cutover releases the pause if the replacement disappears", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const sockets = [];
+  const backend = net.createServer((socket) => {
+    sockets.push(socket);
+    socket.on("data", (data) => socket.write(data));
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  t.after(() => { for (const socket of sockets) socket.destroy(); backend.close(); });
+  const origin = spawn(process.execPath, [path.join(root, "src/core/cloudflare-origin.js"), String(backend.address().port)], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true,
+  });
+  t.after(() => { if (origin.connected) origin.send("stop"); });
+  const [{ port }] = await once(origin, "message");
+  const key = "d".repeat(48);
+  const armed = once(origin, "message");
+  origin.send({ type: "arm-origin-cutover", key });
+  await armed;
+  await requestOriginCutover(key, "pause");
+  const client = net.connect(port, "127.0.0.1");
+  t.after(() => client.destroy());
+  await once(client, "connect");
+  const received = once(client, "data");
+  client.write("recovered");
+  await delay(8300);
+  assert.equal((await received)[0].toString(), "recovered");
+  assert.equal(sockets.length, 1);
+  await assert.rejects(requestOriginCutover(key, "pause"));
+});
+
+test("Windows session reconnects the tunnel on a new port when origin drain times out", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const dataDir = await temporary(t);
+  const oldMgr = new RuntimeManager(root, { dataDir });
+  oldMgr.nodeBinary = process.execPath;
+  oldMgr.settings.allowedRoots = [dataDir];
+  oldMgr.sessionPort = await oldMgr.pickFreePort();
+  oldMgr.sessionSecret = oldMgr.settings.persistedSecretKey;
+  oldMgr.phase = "connected";
+  oldMgr.activeProvider = "cloudflare_auth";
+  oldMgr.writeSessionEnvFile(oldMgr.sessionPort, oldMgr.sessionSecret);
+  t.after(() => oldMgr.dispose());
+  await oldMgr.spawnBackend(oldMgr.generation, oldMgr.sessionPort);
+  const old = oldMgr.backendChild;
+  t.after(() => { if (old.exitCode == null) old.kill(); });
+  oldMgr.activeTunnelLease = { token: "a".repeat(24), release() {} };
+  oldMgr._registerTunnelChild(Object.assign(new EventEmitter(), {
+    pid: 7311, _tunnelRegistered: true, _cfAuthTunnelInfo: { hostname: "unit.example" },
+  }));
+  const origin = await oldMgr.startCloudflareOrigin(oldMgr.sessionPort);
+  oldMgr.tunnelChild._origin = origin;
+  t.after(() => { if (origin.connected) origin.send("stop"); });
+  const handoff = await oldMgr.prepareCloudflareHandoff(root);
+  assert.equal(handoff.originBarrier, true);
+  oldMgr.outgoingCfHandoff = handoff;
+  oldMgr.parkCloudflareForUpdate();
+  old.disconnect();
+
+  const held = net.connect(origin.originPort, "127.0.0.1");
+  t.after(() => held.destroy());
+  await once(held, "connect");
+  held.write("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+  await delay(150);
+
+  const replacement = new RuntimeManager(root, { dataDir });
+  replacement.nodeBinary = process.execPath;
+  replacement.saveSettings({ connectionMode: "tunnel", tunnelProvider: "cloudflare_auth", preferredLocalPort: handoff.port, cfAuthHostname: "unit.example", allowedRoots: [dataDir] });
+  replacement.incomingCfHandoff = handoff;
+  let tunnelPort = 0;
+  replacement.connectAndVerifyTunnel = async (provider, _gen, port) => {
+    assert.equal(provider, "cloudflare_auth");
+    assert.equal(replacement.incomingCfHandoff, handoff);
+    assert.equal(replacement._cutoverFallbackPort, port);
+    tunnelPort = port;
+    replacement.activeProvider = provider;
+    return "https://unit.example";
+  };
+  replacement.startTunnelWatchdog = () => {};
+  t.after(() => replacement.dispose());
+  const state = await replacement.startSession();
+  assert.equal(state.phase, "connected", state.errorMessage);
+  assert.notEqual(state.sessionPort, handoff.port);
+  assert.equal(tunnelPort, state.sessionPort);
+  const health = await fetch(`http://127.0.0.1:${state.sessionPort}/health`);
+  assert.equal((await health.json()).ok, true);
+  assert.equal(old.exitCode, null, "old backend must keep serving during the failed drain");
+});
+
+test("Windows cutover falls back to ordinary reconnect when an old origin cannot arm the barrier", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const dataDir = await temporary(t);
+  const mgr = new RuntimeManager(root, { dataDir });
+  t.after(() => mgr.dispose());
+  const origin = Object.assign(new EventEmitter(), { pid: 7312, send(_msg, cb) { cb?.(); } });
+  mgr.backendChild = Object.assign(new EventEmitter(), { pid: 7313 });
+  mgr.tunnelChild = Object.assign(new EventEmitter(), {
+    pid: 7311, _tunnelRegistered: true, _cfAuthTunnelInfo: { hostname: "unit.example" }, _origin: origin,
+  });
+  mgr.activeTunnelLease = { token: "a".repeat(24), release() {} };
+  mgr.sessionPort = 12345;
+  mgr.phase = "connected";
+  mgr.activeProvider = "cloudflare_auth";
+  mgr.armBackendCutover = async () => "b".repeat(48);
+  assert.equal(await mgr.prepareCloudflareHandoff(root), null);
+  mgr.backendChild = null;
+  mgr.tunnelChild = null;
+  mgr.activeTunnelLease = null;
+});
 
 test("runStagedExecutableSmokeTest passes isolated APPDATA/LOCALAPPDATA and main.cjs --smoke-test survives missing appData profile", async (t) => {
   const { EventEmitter } = await import("node:events");
@@ -1070,6 +1280,7 @@ test("Windows app delta keeps serving tools/list until the new backend is ready"
   const h = await mgr.prepareCloudflareHandoff(root);
   assert.equal(h.originPid, origin.pid);
   assert.equal(h.backendPid, old.pid);
+  assert.equal(h.originBarrier, true);
   mgr.outgoingCfHandoff = h;
   mgr.parkCloudflareForUpdate();
   old.disconnect();
@@ -1084,6 +1295,13 @@ test("Windows app delta keeps serving tools/list until the new backend is ready"
     assert.ok((await r.json()).result.tools.length);
   };
   await list();
+  // A direct client may have connected before the listener transfer but not
+  // finished sending its request yet. It must survive the cutover as well.
+  const direct = net.connect(mgr.sessionPort, "127.0.0.1");
+  t.after(() => direct.destroy());
+  await once(direct, "connect");
+  direct.write("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+  await delay(100);
   let done = false;
   const start = mgr.spawnBackend(mgr.generation, mgr.sessionPort, h.key).finally(() => { done = true; });
   await Promise.all([start, (async () => {
@@ -1094,6 +1312,13 @@ test("Windows app delta keeps serving tools/list until the new backend is ready"
   })()]);
   assert.equal(mgr.backendChild._listenerReady, true);
   await list();
+  await delay(2000);
+  let directResponse = "";
+  direct.on("data", (chunk) => { directResponse += chunk.toString(); });
+  const directEnded = once(direct, "end", { signal: AbortSignal.timeout(10_000) });
+  direct.write("Connection: close\r\n\r\n");
+  await directEnded;
+  assert.match(directResponse, /HTTP\/1\.1 200/);
   assert.ok(count > 2);
   assert.equal((await exited)[0], 0, stderr.slice(-800));
   const local = await fetch("http://127.0.0.1:" + mgr.sessionPort + "/health");
