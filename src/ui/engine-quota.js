@@ -3970,6 +3970,9 @@ export function createQuotaService({
 
   function invalidateCache() {
     cache = null;
+    seq += 1;
+    inflight = null;
+    inflightForced = false;
   }
 
   async function collectSnapshot({ force = false } = {}) {

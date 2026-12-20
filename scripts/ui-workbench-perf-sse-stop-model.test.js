@@ -753,6 +753,56 @@ test("Model catalog discovers Gemini/WorkBuddy and POST /api/ui/sessions/create 
   );
 });
 
+test("Playwright: quota usage event refreshes after an in-flight quota request", async (t) => {
+  const pw = loadPlaywrightNode();
+  if (!pw) throw new Error("Playwright is required; run npm ci before browser tests");
+  const { baseUrl, secret, router, agSid } = await startFixtureServer(t);
+  const browser = await launchRequiredChromium(t, pw);
+  if (!browser) return;
+  let releaseRequest;
+  t.after(async () => { releaseRequest?.(); await browser.close().catch(() => {}); });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  let total = 1000;
+  let blockNext = false;
+  let signalStarted;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  await page.route("**/api/ui/quota*", async (route) => {
+    const captured = total;
+    if (blockNext) {
+      blockNext = false;
+      signalStarted();
+      await new Promise((resolve) => { releaseRequest = resolve; });
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, engines: [{ engine: "antigravity", quotaSupported: false, quotaStatus: "unavailable", usageSummary: { sessionCount: 1, totalTokensObserved: captured } }] }) });
+  });
+  await page.goto(`${baseUrl}/remote/chat#k=${encodeURIComponent(secret)}`, { waitUntil: "domcontentloaded" });
+  await page.locator(`.session-item[data-id="antigravity:${agSid}"]`).click({ timeout: 15000 });
+  await page.locator('[data-action="toggle-ring-popover"]').click();
+  await page.waitForSelector('[data-action="open-quota"]', { timeout: 5000 });
+  await page.locator('[data-action="open-quota"]').first().click();
+  const card = page.locator(".quota-engine-card").filter({ hasText: "Antigravity" });
+  await card.getByText("1.0k", { exact: true }).waitFor({ timeout: 10000 });
+  await page.waitForFunction(() => Boolean(document.querySelector(".quota-refresh-btn:not([disabled])")));
+  await new Promise((resolve, reject) => {
+    const limit = Date.now() + 5000;
+    const check = () => {
+      const counts = router.getLiveClientCounts();
+      if (counts.ws + counts.sse > 0) resolve();
+      else if (Date.now() >= limit) reject(new Error("live client did not connect"));
+      else setTimeout(check, 25);
+    };
+    check();
+  });
+  blockNext = true;
+  await page.locator('[data-action="refresh-quota"]').click();
+  await started;
+  total = 2000;
+  router.broadcastEvent({ type: "quota_usage_updated", engine: "antigravity" });
+  await page.waitForTimeout(300);
+  releaseRequest();
+  await card.getByText("2.0k", { exact: true }).waitFor({ timeout: 10000 });
+});
+
 test("Playwright E2E: single-RTT boot, live zero-F5 SSE update, 0ms optimistic send + rollback, stop capability UI, and New Session model picker", async (t) => {
   const pw = loadPlaywrightNode();
   if (!pw) throw new Error("Playwright is required; run npm ci before browser tests");

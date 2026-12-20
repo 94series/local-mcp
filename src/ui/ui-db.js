@@ -203,8 +203,13 @@ function buildTurnSnippet(body, allTokens = [], maxLen = 180) {
   return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
 }
 
+const ANTIGRAVITY_USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "cacheHitRate", "totalTokens", "inputTokenSemantics", "usageVersion", "usageSource"];
+
 function rowToSession(row) {
   const usage = safeJsonParse(row.usage_json, undefined);
+  if (row.engine === "antigravity" && usage && typeof usage === "object" && usage.usageVersion !== 2) {
+    for (const key of ANTIGRAVITY_USAGE_FIELDS) delete usage[key];
+  }
   const meta = safeJsonParse(row.meta_json, {});
   const item = {
     ...(meta && typeof meta === "object" ? meta : {}),
@@ -1012,7 +1017,22 @@ export function openUiDb(dbPath) {
     const effectiveSourcePath = sourcePath || String(prevRow?.source_path || "");
     const effectiveSourceMtimeMs = sourceMtimeMs > 0 ? sourceMtimeMs : Number(prevRow?.source_mtime_ms) || 0;
     const effectiveSourceSize = rawSourceSize > 0 ? rawSourceSize : Number(prevRow?.source_size) || 0;
-    const usageJson = s.usage ? JSON.stringify(s.usage) : String(prevRow?.usage_json || "");
+    let nextUsage = s.usage;
+    if (engine === "antigravity" && sameSourceAsPrev && sourceMtimeMs > 0 && nextUsage) {
+      const previousUsage = safeJsonParse(prevRow?.usage_json, null);
+      if (previousUsage?.usageVersion === 2 && (nextUsage.usageVersion !== 2 || previousUsage.usageSource === "agy-full-scan")) {
+        nextUsage = { ...nextUsage };
+        for (const key of ANTIGRAVITY_USAGE_FIELDS) nextUsage[key] = previousUsage[key];
+      }
+    }
+    if (engine === "antigravity" && !sameSourceAsPrev && !nextUsage && prevRow?.usage_json) {
+      const previousUsage = safeJsonParse(prevRow.usage_json, {});
+      if (previousUsage && typeof previousUsage === "object") {
+        nextUsage = { ...previousUsage };
+        for (const key of ANTIGRAVITY_USAGE_FIELDS) delete nextUsage[key];
+      }
+    }
+    const usageJson = nextUsage ? JSON.stringify(nextUsage) : String(prevRow?.usage_json || "");
     const createdAt = String(s.createdAt || "") || String(prevRow?.created_at || "");
     const updatedAt = String(s.updatedAt || (mtimeMs ? new Date(mtimeMs).toISOString() : ""));
     const status = String(s.status || "ready");
@@ -2228,6 +2248,35 @@ export function openUiDb(dbPath) {
     };
   }
 
+  function replaceAntigravityUsage(bySession) {
+    if (closed || !bySession || typeof bySession !== "object") return 0;
+    const rows = db.prepare("SELECT id, session_id, usage_json FROM sessions WHERE engine = 'antigravity'").all();
+    const writes = [];
+    for (const row of rows) {
+      const parsed = safeJsonParse(row.usage_json, null);
+      const usage = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? { ...parsed } : {};
+      for (const field of ANTIGRAVITY_USAGE_FIELDS) delete usage[field];
+      if (Object.hasOwn(bySession, row.session_id)) Object.assign(usage, bySession[row.session_id]);
+      const next = Object.keys(usage).length ? JSON.stringify(usage) : "";
+      if (next !== String(row.usage_json || "")) writes.push({ id: row.id, usage: next });
+    }
+    if (!writes.length) return 0;
+    const stmt = db.prepare("UPDATE sessions SET usage_json = ? WHERE id = ?");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const item of writes) stmt.run(item.usage, item.id);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+    for (const item of writes) rowWriteFpCache.delete(item.id);
+    dirtySinceCheckpoint = true;
+    upsertTransactions += 1;
+    upsertRows += writes.length;
+    return writes.length;
+  }
+
   function getEngineUsageSummary() {
     if (closed) return new Map();
     const versionKey = `${upsertTransactions}:${turnTransactions}:${deleteTransactions}`;
@@ -2647,6 +2696,7 @@ export function openUiDb(dbPath) {
     getTurnIndexStats,
     querySessions,
     getEngineUsageSummary,
+    replaceAntigravityUsage,
     getIdempotencyRecord,
     putIdempotencyRecord,
     pruneIdempotencyRecords,
