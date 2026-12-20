@@ -1754,7 +1754,7 @@ with sync_playwright() as p:
   assert.ok(String(pyRes.stdout || "").includes("GROUP_MESH_7VP_OK"));
 });
 
-test("Group Picker 2-column modal keeps online peers with engines: [] and preserves cross-device selections", async () => {
+test("Group Picker uses each peer's engines and preserves cross-device selections", async () => {
   const modPath = path.join(process.cwd(), "src", "ui", "public", "room-side-module.js");
   const mdPath = path.join(process.cwd(), "src", "ui", "public", "markdown.js");
   const rawSrc = readFileSync(modPath, "utf8");
@@ -1785,7 +1785,7 @@ test("Group Picker 2-column modal keeps online peers with engines: [] and preser
         isSelf: false,
         online: true,
         status: "online",
-        engines: [],
+        engines: [{ engine: "claude", available: true }, { engine: "hermes", available: true, acpSupported: true }],
       },
       {
         deviceId: "dev-offline",
@@ -1830,7 +1830,21 @@ test("Group Picker 2-column modal keeps online peers with engines: [] and preser
   assert.equal(devices[0].online, true);
   assert.equal(devices[1].deviceId, "dev-mac");
   assert.equal(devices[1].online, true);
-  assert.equal(devices[1].items.length, 2, "Online peer with engines: [] must fall back to installed engines");
+  assert.equal(devices[1].items.length, 2, "Online peer must show its own engines");
+  assert.deepEqual(devices[1].items.map((item) => item.engine), ["claude", "hermes"]);
+  assert.deepEqual(devices[1].items[0].models, [], "Remote peer must not inherit local model options");
+  const missing = mod.buildRoomPickerDevices({ ...baseState, peersDevices: [baseState.peersDevices[0], { ...baseState.peersDevices[1], engines: [] }] });
+  assert.equal(missing[1].items.length, 0, "Missing remote engines must not fall back to local engines");
+  const unavailable = mod.buildRoomPickerDevices({ ...baseState, peersDevices: [baseState.peersDevices[0], { ...baseState.peersDevices[1], engines: [{ engine: "hermes", available: false }] }] });
+  assert.equal(unavailable[1].items.length, 0, "Unavailable remote engines cannot be selected");
+  const activeRemote = mod.buildRoomPickerDevices({
+    ...baseState,
+    activeDeviceId: "dev-mac",
+    engines: [{ engine: "hermes", available: true }],
+    roomEnginesByDevice: new Map([["dev-win", { status: "ready", engines: [{ engine: "codex", available: true }] }]]),
+  });
+  assert.deepEqual(activeRemote[0].items.map((item) => item.engine), ["codex"], "Host engines must not be taken from the selected remote device");
+  assert.deepEqual(activeRemote[0].items[0].models, [], "Host models must not come from the selected remote device");
   assert.equal(devices[2].deviceId, "dev-offline");
   assert.equal(devices[2].online, false);
   assert.equal(devices[2].items.length, 0);
@@ -1859,6 +1873,26 @@ test("Group Picker 2-column modal keeps online peers with engines: [] and preser
   assert.ok(html.includes("创建群聊 (已选 2)"), "Footer button must show cross-device selected count");
   assert.ok(html.includes('value="dev-mac::claude"') && html.includes("checked"), "Active Mac device checkbox must reflect preserved selection");
   assert.ok(!html.includes('value="dev-win::codex"'), "Right column must show ONLY the active device's AI engines");
+  assert.ok(html.includes('value="dev-mac::hermes"'), "Peer-specific Hermes is selectable");
+  for (const status of ["loading", "error"]) {
+    const waitingHtml = mod.renderRoomModalsMarkup({
+      state: { ...baseState, roomEnginesByDevice: new Map([["dev-mac", { status, engines: [] }]]) },
+      copy: { pickerEnginesLoading: "loading peer", pickerEnginesFailed: "retry peer" },
+    });
+    assert.ok(waitingHtml.includes(status === "loading" ? "loading peer" : "retry peer"));
+    assert.ok(!waitingHtml.includes('value="dev-mac::codex"'));
+  }
+
+  let requested = "";
+  const remoteViews = await mod.loadPeerEngineViews("linux device", async (url, options) => {
+    requested = url;
+    assert.equal(options.bypassDeviceRewrite, true);
+    return { ok: true, data: { ok: true, engines: [{ engine: "hermes", available: true, acpSupported: true, acpCommand: "/private/path" }] } };
+  });
+  assert.equal(requested, "/api/peers/linux%20device/ui/sessions?view=recent&limit=1");
+  assert.deepEqual(remoteViews, [{ engine: "hermes", available: true, cliReady: false, running: false, acpSupported: true }]);
+  await assert.rejects(() => mod.loadPeerEngineViews("offline", async () => ({ ok: false })), /unavailable/);
+  await assert.rejects(() => mod.loadPeerEngineViews("old", async () => ({ ok: true, data: { ok: true } })), /unavailable/);
 });
 
 test("Cross-device room members never inherit host room.cwd or allowedRoots during join or remote dispatch", async (t) => {

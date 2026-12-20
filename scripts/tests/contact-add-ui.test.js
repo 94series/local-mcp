@@ -3,11 +3,13 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { buildPairingUri } from "../../src/peers/store.js";
+import { acceptWebSocketUpgrade } from "../../src/core/ws-server.js";
 import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 
 test("contact invite preview and confirmation fit seven viewports", { timeout: 120000 }, async (t) => {
@@ -28,18 +30,55 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
   const key = randomUUID();
-  const child = spawn(process.execPath, [path.resolve("src/server.js")], {
-    cwd: dir, windowsHide: true, stdio: "ignore",
-    env: { ...childEnv, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: String(port), HOST: "127.0.0.1", SECRET_KEY: key, CONNECTION_MODE: "tunnel", LOCALMCP_RUNTIME_DIR: dir, LOCAL_CONTROL_ROOTS: dir, LOCALMCP_INSTANCE_ID: `test-${randomUUID()}`, ALLOW_AGENTS: "0" },
+  let peerWsConnections = 0;
+  const peerSockets = new Set();
+  const peerWsServer = http.createServer((req, res) => res.writeHead(404).end());
+  peerWsServer.on("upgrade", (req, socket, head) => {
+    if (!String(req.url || "").startsWith("/api/peers/remote_other/ui/ws")) return socket.destroy();
+    const ws = acceptWebSocketUpgrade(req, socket, head, {
+      onText(text, connection) {
+        try {
+          const message = JSON.parse(text);
+          if (message.type === "ping") connection.sendJson({ type: "pong", ts: message.ts });
+        } catch {}
+      },
+      onClose() { peerSockets.delete(socket); },
+    });
+    if (!ws) return;
+    peerSockets.add(socket);
+    peerWsConnections += 1;
+    ws.sendJson({ type: "connected", transport: "ws", clientId: "test-peer", webrtc: { enabled: false, iceServers: [] } });
   });
+  await new Promise((resolve) => peerWsServer.listen(0, "127.0.0.1", resolve));
   let browser;
+  let child;
   t.after(async () => {
     await browser?.close();
-    if (child.exitCode === null) {
+    for (const socket of peerSockets) socket.destroy();
+    await new Promise((resolve) => peerWsServer.close(resolve));
+    if (child?.exitCode === null) {
       child.kill();
       await new Promise((resolve) => child.once("exit", resolve));
     }
     rmSync(dir, { recursive: true, force: true });
+  });
+  const peerWsPort = peerWsServer.address().port;
+  const probeSocket = new WebSocket(`ws://127.0.0.1:${peerWsPort}/api/peers/remote_other/ui/ws`);
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Isolated peer WebSocket probe timed out")), 5000);
+    timeout.unref?.();
+    probeSocket.addEventListener("open", () => probeSocket.send(JSON.stringify({ type: "ping", ts: "probe" })), { once: true });
+    probeSocket.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (message.type === "pong" && message.ts === "probe") { clearTimeout(timeout); resolve(); }
+    });
+    probeSocket.addEventListener("error", (error) => { clearTimeout(timeout); reject(error); }, { once: true });
+  });
+  probeSocket.close();
+  const peerWsProbeCount = peerWsConnections;
+  child = spawn(process.execPath, [path.resolve("src/server.js")], {
+    cwd: dir, windowsHide: true, stdio: "ignore",
+    env: { ...childEnv, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: String(port), HOST: "127.0.0.1", SECRET_KEY: key, CONNECTION_MODE: "tunnel", LOCALMCP_RUNTIME_DIR: dir, LOCAL_CONTROL_ROOTS: dir, LOCALMCP_INSTANCE_ID: `test-${randomUUID()}`, ALLOW_AGENTS: "0" },
   });
   const origin = `http://127.0.0.1:${port}`;
   let ready = false;
@@ -83,6 +122,23 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     await page.setViewportSize({ width, height });
+    await page.addInitScript((port) => {
+      const NativeWebSocket = window.WebSocket;
+      function RoutedWebSocket(rawUrl, protocols) {
+        const target = new URL(String(rawUrl), window.location.href);
+        if (target.pathname === "/api/peers/remote_other/ui/ws") target.host = `127.0.0.1:${port}`;
+        return protocols === undefined ? new NativeWebSocket(target.href) : new NativeWebSocket(target.href, protocols);
+      }
+      RoutedWebSocket.prototype = NativeWebSocket.prototype;
+      Object.setPrototypeOf(RoutedWebSocket, NativeWebSocket);
+      window.WebSocket = RoutedWebSocket;
+    }, peerWsPort);
+    let configuredContactEngines = ["codex", "claude"];
+    let holdOwnerReply = false;
+    let releaseOwnerReply;
+    let markOwnerStarted;
+    let ownerStarted;
+    const resetOwnerGate = () => { ownerStarted = new Promise((resolve) => { markOwnerStarted = resolve; }); };
     if (width === 375) {
       await page.addInitScript((value) => {
         window.__cameraRequests = 0;
@@ -99,8 +155,12 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       }, invite);
     }
     const errors = [];
+    const failedHttpPaths = [];
     let expectedPermissionErrors = 0;
     page.on("pageerror", (error) => errors.push(error.message));
+    page.on("response", (response) => {
+      if (response.status() >= 400) failedHttpPaths.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    });
     page.on("console", (message) => {
       if (message.type() !== "error" || /ERR_CONNECTION_RESET/.test(message.text())) return;
       const location = message.location().url;
@@ -209,26 +269,115 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
         templateBody = route.request().postDataJSON();
         await route.fulfill({ json: { ok: true, template: { name: templateBody.name } } });
       });
-      await page.route("**/api/ui/peers", async (route) => {
-        const response = await route.fetch();
-        const body = await response.json();
-        const peer = { deviceId: "ext_test", alias: "Existing contact", contactType: "contact", permission: "readonly", allowedEngines: ["codex", "claude"], contactProfile: { ownerLabel: "Original", defaultEngine: "codex", defaultSessionId: "sess-existing", allowedEngines: ["codex", "claude"], note: "note" } };
-        if (Array.isArray(body.devices)) body.devices.push(peer);
-        else body.peers = [...(body.peers || []), peer];
-        await route.fulfill({ response, json: body });
-      });
       await page.route("**/api/peers/ext_test", async (route) => {
         updateBody = route.request().postDataJSON();
         await route.fulfill({ json: { ok: true, peer: { deviceId: "ext_test", alias: updateBody.alias } } });
       });
+      await page.route("**/api/peers", async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.peers.push({ deviceId: "ext_test", alias: "Existing contact", contactType: "contact", permission: "readonly", allowedEngines: configuredContactEngines, contactProfile: { ownerLabel: "Original", defaultEngine: "codex", defaultSessionId: "sess-existing", allowedEngines: configuredContactEngines, note: "note" } });
+        if (holdOwnerReply) await new Promise((resolve) => { releaseOwnerReply = resolve; markOwnerStarted(); });
+        await route.fulfill({ response, json: body });
+      });
     }
+    let linuxOnline = true;
+    let linuxPermission = "full";
+    let roomCreateRequests = 0;
+    let externalProjectRequests = 0;
+    await page.route("**/api/peers/ext_test/ui/projects", async (route) => {
+      externalProjectRequests += 1;
+      await route.fulfill({ status: 404, json: { ok: false } });
+    });
+    await page.route("**/api/ui/rooms", async (route) => {
+      if (route.request().method() === "POST") {
+        roomCreateRequests += 1;
+        return route.fulfill({ status: 409, json: { ok: false, error: "unexpected stale create" } });
+      }
+      return route.fallback();
+    });
+    await page.route("**/api/ui/peers", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const peers = [
+        { deviceId: "remote_linux", alias: "Linux", online: linuxOnline, status: linuxOnline ? "online" : "offline", contactType: "device", permission: linuxPermission },
+        { deviceId: "remote_other", alias: "Other", online: true, status: "online", contactType: "device" },
+      ];
+      if (width === 375) peers.push({ deviceId: "ext_test", alias: "Existing contact", online: true, status: "online", contactType: "contact", permission: "readonly" });
+      if (Array.isArray(body.devices)) body.devices.push(...peers);
+      else body.peers = [...(body.peers || []), ...peers];
+      await route.fulfill({ response, json: body });
+    });
+    let peerEngineAttempts = 0;
+    let releaseLinuxReply;
+    let markLinuxStarted;
+    const linuxStarted = new Promise((resolve) => { markLinuxStarted = resolve; });
+    await page.route("**/api/peers/remote_linux/ui/sessions?*", async (route) => {
+      peerEngineAttempts += 1;
+      if (peerEngineAttempts === 2) await new Promise((resolve) => { releaseLinuxReply = resolve; markLinuxStarted(); });
+      await route.fulfill({ json: peerEngineAttempts === 1
+        ? { ok: false, error: "temporary" }
+        : { ok: true, engines: [{ engine: "hermes", available: true, acpSupported: true }] } });
+    });
+    await page.route("**/api/peers/remote_linux/ui/projects", async (route) => {
+      await route.fulfill({ json: { ok: true, projects: [] } });
+    });
+    await page.route("**/api/peers/remote_other/ui/sessions?*", async (route) => {
+      await route.fulfill({ json: { ok: true, engines: [{ engine: "gemini", available: true }] } });
+    });
+    await page.route("**/api/peers/remote_other/ui/projects", async (route) => {
+      await route.fulfill({ json: { ok: true, projects: [] } });
+    });
     await page.route("**/api/peers/join", async (route) => {
       joins++;
       await route.fulfill({ json: { ok: true, peer: { deviceId: "external_device", alias: "Remote device" } } });
     });
+    const peersReady = page.waitForResponse((response) => response.url().includes("/api/ui/peers") && response.status() === 200);
     await page.goto(`${origin}/remote/chat`, { waitUntil: "domcontentloaded" });
+    await peersReady;
     await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+    await page.locator('[data-action="room-open-create-modal"]:visible').first().click();
+    const picker = page.locator(".room-modal-card");
     if (width === 375) {
+      await picker.locator('[data-action="room-picker-select-device"][data-device-id="ext_test"]').click();
+      await picker.locator('input[value="ext_test::codex"]').waitFor();
+      assert.equal(await picker.locator('input[value="ext_test::antigravity"]').count(), 0);
+    }
+    try {
+      await picker.locator('[data-action="room-picker-select-device"][data-device-id="remote_linux"]').waitFor({ timeout: 5000 });
+    } catch (err) {
+      throw new Error(`Peer picker missing at ${width}x${height}: ${await picker.innerText().catch(() => "no modal")} | ${err.message}`);
+    }
+    await picker.locator('[data-action="room-picker-select-device"][data-device-id="remote_linux"]').click();
+    await picker.getByText("读取设备引擎失败，点击设备重试").waitFor();
+    await picker.locator('[data-action="room-picker-select-device"][data-device-id="remote_linux"]').click();
+    await Promise.race([linuxStarted, new Promise((_, reject) => setTimeout(() => reject(new Error("Retry request did not start")), 5000))]);
+    await picker.locator('[data-action="room-picker-select-device"][data-device-id="remote_other"]').click();
+    await picker.locator('input[value="remote_other::gemini"]').waitFor();
+    assert.ok(releaseLinuxReply, "Delayed Linux request must be in flight");
+    const delayedLinux = page.waitForResponse((response) => response.url().includes("/api/peers/remote_linux/ui/sessions") && response.status() === 200);
+    releaseLinuxReply();
+    await delayedLinux;
+    assert.equal(await picker.locator('input[value="remote_other::gemini"]').count(), 1, "Late Linux reply must not replace the selected device");
+    await picker.locator('[data-action="room-picker-select-device"][data-device-id="remote_linux"]').click();
+    await picker.locator('input[value="remote_linux::hermes"]').waitFor();
+    assert.equal(peerEngineAttempts, 2);
+    assert.equal(await picker.locator('input[value="remote_linux::codex"]').count(), 0);
+    await picker.locator('input[value="remote_linux::hermes"]').check();
+    if (width === 375) linuxPermission = "readonly";
+    else linuxOnline = false;
+    await picker.locator('#room-create-form button[type="submit"]').click();
+    await page.getByText("设备或引擎已变化，请刷新后重新选择").waitFor();
+    assert.equal(roomCreateRequests, 0, "A selected peer that went offline or changed permission must not be submitted");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+    const pickerBox = await picker.boundingBox();
+    assert.ok(pickerBox && pickerBox.x >= -1 && pickerBox.y >= -1 && pickerBox.x + pickerBox.width <= width + 1 && pickerBox.y + pickerBox.height <= height + 1);
+    await picker.locator('[data-action="close-modals"]').first().click();
+    if (width === 375) {
+      await page.locator('[data-action="contact-add-to-room"][data-device-id="ext_test"]').click();
+      await picker.locator('input[value="ext_test::codex"]').waitFor();
+      assert.equal(await picker.locator('input[value="ext_test::codex"]').isChecked(), true, "Contact group shortcut must preselect its owner-configured default engine");
+      await picker.locator('[data-action="close-modals"]').first().click();
       await page.locator('[data-action="edit-bot"][data-bot-id="offline-bot"]').click();
       assert.equal(await page.locator("#bot-engine").isDisabled(), true);
       await page.locator("#bot-memory").fill("Edited while unavailable");
@@ -252,7 +401,13 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.locator("#bot-manager-modal").waitFor({ state: "detached" });
       await page.locator('[data-action="edit-external-contact"]').click();
       const edit = page.locator("#external-contact-modal");
+      await edit.waitFor();
+      assert.equal(await edit.locator('#ext-contact-engines option[value="codex"]').count(), 1);
+      assert.equal(await edit.locator('#ext-contact-engines option[value="antigravity"]').count(), 0);
       await edit.locator("#ext-contact-owner").fill("Updated");
+      const refreshedPeers = page.waitForResponse((response) => response.url().includes("/api/ui/peers") && response.status() === 200);
+      await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="connect"]').first().evaluate((button) => button.click());
+      await refreshedPeers;
       await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "lmcp_ui_agent_idle_stop_minutes", newValue: "5" })));
       assert.equal(await edit.locator("#ext-contact-owner").inputValue(), "Updated");
       await edit.locator('button[type="submit"]').click();
@@ -260,6 +415,20 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(updateBody.contactProfile.ownerLabel, "Updated");
       assert.equal(updateBody.contactProfile.defaultSessionId, "sess-existing");
       assert.deepEqual(updateBody.allowedEngines, ["codex", "claude"]);
+      await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+      await page.locator('[data-action="edit-external-contact"]').click();
+      await edit.locator("#ext-contact-engine").fill("hermes");
+      await edit.locator('button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.equal(updateBody.contactProfile.defaultEngine, "hermes");
+      assert.deepEqual(updateBody.allowedEngines, ["codex", "claude", "hermes"]);
+      configuredContactEngines = [];
+      await page.locator('[data-action="edit-external-contact"]').click();
+      await edit.locator("#ext-contact-engine").fill("hermes");
+      await edit.locator('button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.equal(updateBody.contactProfile.defaultEngine, "hermes");
+      assert.deepEqual(updateBody.allowedEngines, [], "An unrestricted contact must remain unrestricted");
     }
     await page.locator('[data-action="open-add-external-contact-modal"]').click();
     const modal = page.locator("#external-contact-modal");
@@ -438,9 +607,41 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
       await page.locator('[data-action="chat-bot"][data-bot-id="saved-bot"]').last().click();
       assert.equal(await page.locator('#bot-chat-form button[type="submit"]').isDisabled(), true);
+      await page.locator('#bot-chat-form').locator('..').locator('[data-action="close-modals"]').first().click();
+      await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+      await page.route("**/api/peers/remote_other/ui/**", async (route) => {
+        await route.fulfill({ json: { ok: true, engines: [], sessions: [], projects: [], rooms: [], bots: [], capabilities: {} } });
+      });
+      holdOwnerReply = true;
+      resetOwnerGate();
+      await page.locator('[data-action="contact-add-to-room"][data-device-id="ext_test"]').click();
+      await Promise.race([ownerStarted, new Promise((_, reject) => setTimeout(() => reject(new Error("Owner request did not start")), 5000))]);
+      await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]:visible').first().click();
+      let oldOwnerResponse = page.waitForResponse((response) => response.url().endsWith("/api/peers") && response.status() === 200);
+      releaseOwnerReply();
+      await oldOwnerResponse;
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator(".room-modal-card").count(), 0, "Cancelled contact action must not open a room after changing tabs");
+      await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]:visible').first().click();
+      resetOwnerGate();
+      await page.locator('[data-action="contact-add-to-room"][data-device-id="ext_test"]').click();
+      await Promise.race([ownerStarted, new Promise((_, reject) => setTimeout(() => reject(new Error("Owner request did not start")), 5000))]);
+      await page.locator('[data-action="toggle-device-switcher"]:visible').first().click();
+      await page.locator('[data-action="select-peer-device"][data-device-id="remote_other"]:visible').first().click();
+      await page.waitForURL(/\/remote\/chat\/remote_other/);
+      const wsDeadline = Date.now() + 5000;
+      while (peerWsConnections <= peerWsProbeCount && Date.now() < wsDeadline) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(peerWsConnections > peerWsProbeCount, true, "The switched device must establish a real WebSocket handshake with the isolated peer fixture");
+      oldOwnerResponse = page.waitForResponse((response) => response.url().endsWith("/api/peers") && response.status() === 200);
+      releaseOwnerReply();
+      await oldOwnerResponse;
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator(".room-modal-card").count(), 0, "Late owner response must not open a room on the new device");
+      assert.match(page.url(), /\/remote\/chat\/remote_other/, "Late owner response must not restore the old device");
     }
     assert.equal(expectedPermissionErrors, width === 375 ? 1 : 0);
-    assert.deepEqual(errors, []);
+    assert.equal(externalProjectRequests, 0, "External contacts must not be queried for project directories");
+    assert.deepEqual(errors, [], `Unexpected browser errors; failed HTTP paths: ${failedHttpPaths.join(", ")}`);
     await page.close();
   }
 });

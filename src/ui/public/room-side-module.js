@@ -49,15 +49,6 @@ function stripDeviceWrapper(rawLabel) {
   return match && match[1].trim() ? match[1].trim() : text;
 }
 
-const COMMON_FALLBACK_ENGINES = [
-  { engine: "codex", available: true },
-  { engine: "claude", available: true },
-  { engine: "antigravity", available: true },
-  { engine: "gemini", available: true },
-  { engine: "opencode", available: true },
-  { engine: "cursor", available: true },
-];
-
 function isPeerDeviceOnline(d) {
   return Boolean(
     d &&
@@ -69,7 +60,7 @@ function isPeerDeviceOnline(d) {
   );
 }
 
-function normalizeDeviceEngines(rawEngines, fallbackEngines) {
+function normalizeDeviceEngines(rawEngines) {
   if (Array.isArray(rawEngines) && rawEngines.length > 0) {
     const normalized = rawEngines
       .map((e) => {
@@ -82,21 +73,56 @@ function normalizeDeviceEngines(rawEngines, fallbackEngines) {
         return null;
       })
       .filter(Boolean);
-    const available = normalized.filter((e) => Boolean(e.available || e.cliReady || e.running));
-    if (available.length > 0) return available;
-    if (normalized.length > 0) return normalized;
+    return normalized.filter((e) => Boolean(e.available || e.cliReady || e.running));
   }
-  return fallbackEngines;
+  return [];
+}
+
+export async function loadPeerEngineViews(deviceId, fetchApi) {
+  const id = String(deviceId || "").trim();
+  if (!id) throw new Error("Missing peer device ID");
+  const result = await fetchApi(`/api/peers/${encodeURIComponent(id)}/ui/sessions?view=recent&limit=1`, {
+    bypassDeviceRewrite: true,
+  });
+  if (!result?.ok || result.data?.ok === false || !Array.isArray(result.data?.engines)) {
+    throw new Error("Peer engine list unavailable");
+  }
+  return result.data.engines
+    .filter((entry) => entry && typeof entry.engine === "string" && entry.engine.trim())
+    .map(({ engine, available, cliReady, running, acpSupported }) => ({
+      engine: engine.trim(), available: available === true, cliReady: cliReady === true,
+      running: running === true, acpSupported: acpSupported === true,
+    }));
+}
+
+export function isContactEngineAllowed(contact, engine) {
+  if (!contact || contact.contactType !== "contact") return false;
+  const configured = contact.allowedEngines || contact.contactProfile?.allowedEngines || [];
+  return Array.isArray(configured) && (!configured.length || configured.includes(engine));
+}
+
+export function resolveOwnerContact(ownerPeers, deviceId) {
+  const contact = Array.isArray(ownerPeers?.peers)
+    ? ownerPeers.peers.find((item) => item?.deviceId === deviceId && item.contactType === "contact") : null;
+  if (!contact) return null;
+  return {
+    contact,
+    defaultEngine: String(contact.contactProfile?.defaultEngine || contact.allowedEngines?.[0] || "").trim(),
+    defaultSessionId: String(contact.contactProfile?.defaultSessionId || "").trim(),
+  };
 }
 
 export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
   const allEngines = Array.isArray(state?.engines) ? state.engines : [];
-  const installedEngines = allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running));
-  const fallbackEngines = installedEngines.length > 0 ? installedEngines : COMMON_FALLBACK_ENGINES;
   const rawDevices = Array.isArray(state?.peersDevices) ? state.peersDevices : [];
   const selfDevice = rawDevices.find((d) => d && d.isSelf) || null;
   const selfId = selfDevice?.deviceId || state?.hostDeviceId || state?.deviceId || "local";
   const selfLabel = stripDeviceWrapper(selfDevice?.alias || selfDevice?.name || state?.serverName || "LocalMCP");
+  const activeId = String(state?.activeDeviceId || selfId);
+  const localState = state?.roomEnginesByDevice instanceof Map ? state.roomEnginesByDevice.get(selfId) : null;
+  const installedEngines = activeId === selfId
+    ? allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running))
+    : normalizeDeviceEngines(localState?.engines);
 
   const remotePeers = rawDevices.filter((d) => d && !d.isSelf && d.deviceId && d.deviceId !== selfId);
   const onlinePeers = remotePeers.filter(isPeerDeviceOnline);
@@ -117,7 +143,7 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
         contactType: dev.contactType === "contact" ? "contact" : "device",
         engine: eng.engine,
         engineName: engineLabel(eng.engine),
-        models: resolveMemberModelOptions(state?.modelsByEngine, eng.engine),
+        models: dev.isSelf && activeId === selfId ? resolveMemberModelOptions(state?.modelsByEngine, eng.engine) : [],
       })),
     };
   };
@@ -135,20 +161,18 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
 
   const mapRemotePeer = (d, online) => {
     const cType = d.contactType === "contact" ? "contact" : "device";
-    let engs = online ? normalizeDeviceEngines(d.engines, fallbackEngines) : [];
+    const remoteState = state?.roomEnginesByDevice instanceof Map ? state.roomEnginesByDevice.get(d.deviceId) : null;
+    let engs = online ? normalizeDeviceEngines(remoteState?.engines ?? d.engines) : [];
     if (online && cType === "contact") {
-      const allowed = Array.isArray(d.allowedEngines) && d.allowedEngines.length > 0
-        ? d.allowedEngines
-        : Array.isArray(d.contactProfile?.allowedEngines) && d.contactProfile.allowedEngines.length > 0
-        ? d.contactProfile.allowedEngines
-        : d.contactProfile?.defaultEngine
-        ? [d.contactProfile.defaultEngine]
+      const ownerContact = state?.roomOwnerContactsByDevice instanceof Map ? state.roomOwnerContactsByDevice.get(d.deviceId) : null;
+      const allowed = Array.isArray(ownerContact?.allowedEngines) && ownerContact.allowedEngines.length > 0
+        ? ownerContact.allowedEngines
+        : Array.isArray(ownerContact?.contactProfile?.allowedEngines) && ownerContact.contactProfile.allowedEngines.length > 0
+        ? ownerContact.contactProfile.allowedEngines
+        : ownerContact?.contactProfile?.defaultEngine
+        ? [ownerContact.contactProfile.defaultEngine]
         : [];
-      if (allowed.length > 0) {
-        const allowSet = new Set(allowed.map((x) => String(x || "").trim().toLowerCase()));
-        const filtered = engs.filter((e) => allowSet.has(String(e.engine || "").toLowerCase()));
-        engs = filtered.length > 0 ? filtered : allowed.map((eng) => ({ engine: eng }));
-      }
+      engs = allowed.map((engine) => ({ engine }));
     }
     return mapDevice(
       {
@@ -211,6 +235,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
   const requestedId = String(state?.roomPickerActiveDeviceId || "").trim();
   const activeDevice =
     onlineDevices.find((d) => d.deviceId === requestedId) ||
+    onlineDevices.find((d) => d.isSelf) ||
     onlineDevices.find((d) => d.items.length > 0) ||
     onlineDevices[0] ||
     null;
@@ -259,12 +284,14 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
       : `<div class="room-picker-contacts-empty">${esc(copy.pickerNoContactsHint || "No external contacts")}</div>`;
 
   const rightItems = activeDevice ? activeDevice.items : [];
+  const engineState = activeDevice && state?.roomEnginesByDevice instanceof Map
+    ? state.roomEnginesByDevice.get(activeDevice.deviceId) : null;
   const activeDeviceProjects = activeDevice
     ? resolveDeviceProjectsList(state, activeDevice.deviceId, activeDevice.isSelf)
     : [];
   const rightHtml =
     rightItems.length === 0
-      ? `<div class="combo-empty">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</div>`
+      ? `<div class="combo-empty">${esc(engineState?.status === "loading" ? (copy.pickerEnginesLoading || "Loading device engines...") : engineState?.status === "error" ? (copy.pickerEnginesFailed || "Couldn't load device engines. Select the device to retry.") : (copy.noInstalledEnginesHint || "No installed AI engines available"))}</div>`
       : `
         <div class="room-picker-list">
           ${rightItems

@@ -159,6 +159,9 @@ import {
   renderRoomTimelineMarkup,
 } from "/assets/room-timeline-module.js";
 import {
+  isContactEngineAllowed,
+  loadPeerEngineViews,
+  resolveOwnerContact,
   renderRoomModalsMarkup,
   renderRoomRightPaneMarkup,
 } from "/assets/room-side-module.js";
@@ -855,6 +858,7 @@ const state = {
   showPeersModal: false,
   showAddExternalContactModal: false,
   externalContactEditingId: "",
+  externalContactEditingRecord: null,
   externalContactScanPending: false,
   externalContactCameraActive: false,
   externalContactDraft: "",
@@ -1184,9 +1188,12 @@ const state = {
   roomModal: "",
   roomPickerActiveDeviceId: "",
   roomPickerSelected: new Map(),
+  roomPickerSubmitting: false,
   roomPickerModels: new Map(),
   roomPickerCwds: new Map(),
   roomProjectsByDevice: new Map(),
+  roomEnginesByDevice: new Map(),
+  roomOwnerContactsByDevice: new Map(),
   roomProjectsLoadingDevices: new Set(),
   roomPickerTitle: "",
   roomRenamingId: "",
@@ -1282,6 +1289,7 @@ let lastFocusSyncAt = 0;
 let postSendFallbackTimer = null;
 let pendingSelectionDeltaDetail = null;
 let cockpitBootSeq = 0;
+let contactIntentSeq = 0;
 let initialBootstrapInFlight = false;
 let listLoadSeq = 0;
 let lastSessionsListQuery = "";
@@ -5615,6 +5623,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
 }
 
 function closeActiveModal({ patch = true } = {}) {
+  contactIntentSeq += 1;
   if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact || state.botSaving) return false;
   if (!hasAnyOpenModal()) return false;
   const wasPeersOpen = Boolean(state.showPeersModal);
@@ -5631,12 +5640,14 @@ function closeActiveModal({ patch = true } = {}) {
   state.botChat = null;
   state.botPermissionState = null;
   state.externalContactEditingId = "";
+  state.externalContactEditingRecord = null;
   state.externalContactDraft = "";
   state.externalContactPreview = null;
   state.externalContactEditDraft = null;
   state.addingExternalContact = false;
   state.showAppInstallModal = false;
   state.roomModal = "";
+  state.roomOwnerContactsByDevice = new Map();
   state.roomPickerActiveDeviceId = "";
   state.roomPickerSelected = new Map();
   state.roomPickerModels = new Map();
@@ -6416,6 +6427,8 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   state.activeDeviceId = cleanId;
   state.deviceId = cleanId;
   state.peersDevices = [];
+  state.roomEnginesByDevice = new Map();
+  state.roomOwnerContactsByDevice = new Map();
   state.botList = [];
   state.botManagerOpen = false;
   state.botEditor = null;
@@ -14358,10 +14371,91 @@ function resolveRoomSelfDeviceId() {
   return String(selfDev?.deviceId || state.hostDeviceId || state.deviceId || "local").trim();
 }
 
+async function ensureRoomDeviceEnginesLoaded(deviceId) {
+  const id = String(deviceId || "").trim();
+  const peer = (state.peersDevices || []).find((item) => item?.deviceId === id);
+  const selfId = resolveRoomSelfDeviceId();
+  const isSelf = id === selfId;
+  if (!id || (!isSelf && (!peer || peer.contactType === "contact" || !peer.online))) return;
+  if (isSelf && (!state.activeDeviceId || state.activeDeviceId === selfId)) return;
+  if (!(state.roomEnginesByDevice instanceof Map)) state.roomEnginesByDevice = new Map();
+  const cache = state.roomEnginesByDevice;
+  const current = cache.get(id);
+  if (current?.status === "loading" || current?.status === "ready") return;
+  const pickerIsShowingDevice = () => (state.roomPickerActiveDeviceId || selfId) === id &&
+    (state.roomModal === "create-room" || state.roomModal === "add-member");
+  const peerStillValid = () => {
+    const currentPeer = (state.peersDevices || []).find((item) => item?.deviceId === id);
+    return isSelf ? resolveRoomSelfDeviceId() === id : Boolean(currentPeer && currentPeer.online && currentPeer.contactType !== "contact");
+  };
+  const requestState = { status: "loading", engines: [] };
+  cache.set(id, requestState);
+  if (pickerIsShowingDevice()) render({ skipHistorySync: true });
+  try {
+    const engines = await loadPeerEngineViews(id, apiFetch);
+    if (state.roomEnginesByDevice === cache && cache.get(id) === requestState && peerStillValid()) cache.set(id, { status: "ready", engines });
+    else if (state.roomEnginesByDevice === cache && cache.get(id) === requestState) cache.delete(id);
+  } catch {
+    if (state.roomEnginesByDevice === cache && cache.get(id) === requestState && peerStillValid()) cache.set(id, { status: "error", engines: [] });
+    else if (state.roomEnginesByDevice === cache && cache.get(id) === requestState) cache.delete(id);
+  }
+  if (state.roomEnginesByDevice === cache && pickerIsShowingDevice()) {
+    render({ skipHistorySync: true });
+  }
+}
+
+async function roomPickerSelectionsStillValid(items) {
+  const selfId = resolveRoomSelfDeviceId();
+  const remote = items.filter((item) => item.deviceId && item.deviceId !== selfId && item.deviceId !== "local");
+  if (!remote.length) return true;
+  const initialCache = state.roomEnginesByDevice;
+  const initialModal = state.roomModal;
+  const initialRoomId = state.activeRoomId;
+  const initialSelection = JSON.stringify(Array.from(state.roomPickerSelected?.entries?.() || []));
+  if (!(await refreshWebPeers({ silent: true, renderAfter: false }))) return false;
+  let contacts = null;
+  if (remote.some((item) => item.contactType === "contact")) {
+    const ownerData = await loadWebPeersMgmtState({ renderAfter: false });
+    if (!ownerData) return false;
+    contacts = ownerData.peers || [];
+  }
+  if (state.roomEnginesByDevice !== initialCache || state.roomModal !== initialModal || state.activeRoomId !== initialRoomId ||
+      JSON.stringify(Array.from(state.roomPickerSelected?.entries?.() || [])) !== initialSelection) return false;
+  return remote.every((item) => {
+    const peer = (state.peersDevices || []).find((entry) => entry.deviceId === item.deviceId);
+    if (!peer?.online) return false;
+    if (item.contactType === "contact") {
+      const contact = contacts.find((entry) => entry.deviceId === item.deviceId && entry.contactType === "contact");
+      return isContactEngineAllowed(contact, item.engine);
+    }
+    if (peer.contactType === "contact") return false;
+    const cached = state.roomEnginesByDevice?.get(item.deviceId);
+    return cached?.status === "ready" && cached.engines.some((entry) => entry.engine === item.engine && (entry.available || entry.cliReady || entry.running));
+  });
+}
+
+async function refreshRoomPickerPeers() {
+  const contacts = state.roomOwnerContactsByDevice;
+  if (!(await refreshWebPeers({ silent: true, renderAfter: true }))) return;
+  if (state.roomOwnerContactsByDevice !== contacts || !(state.peersDevices || []).some((item) => item.contactType === "contact")) return;
+  try {
+    const response = await unifiedFetch("/api/peers", { method: "GET", headers: { Accept: "application/json" } });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!data?.ok || !Array.isArray(data.peers) || state.roomOwnerContactsByDevice !== contacts) return;
+    for (const peer of data.peers) {
+      if (peer?.contactType === "contact" && peer.deviceId) contacts.set(peer.deviceId, peer);
+    }
+    if (state.roomModal === "create-room" || state.roomModal === "add-member") render({ skipHistorySync: true });
+  } catch {}
+}
+
 async function ensureRoomDeviceProjectsLoaded(deviceId, { force = false, renderAfter = true } = {}) {
   const cleanId = String(deviceId || "").trim();
   const selfId = resolveRoomSelfDeviceId();
   const isLocal = !cleanId || cleanId === "local" || (selfId && cleanId === selfId);
+  const peer = (state.peersDevices || []).find((item) => item?.deviceId === cleanId);
+  if (!isLocal && (peer?.contactType === "contact" || state.roomOwnerContactsByDevice?.has(cleanId))) return [];
   const cacheKey = isLocal ? selfId || "local" : cleanId;
   if (!(state.roomProjectsByDevice instanceof Map)) state.roomProjectsByDevice = new Map();
   if (!(state.roomProjectsLoadingDevices instanceof Set)) state.roomProjectsLoadingDevices = new Set();
@@ -23191,6 +23285,8 @@ function normalizePeerDevicesPayload(data) {
 }
 
 async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
+  const requestEpoch = cockpitBootSeq;
+  const requestOrigin = resolveApiOrigin();
   try {
     const res = await unifiedFetch("/api/ui/peers", {
       method: "GET",
@@ -23198,6 +23294,7 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     });
     if (!res.ok) return false;
     const data = await res.json().catch(() => null);
+    if (requestEpoch !== cockpitBootSeq || requestOrigin !== resolveApiOrigin()) return false;
     if (!data?.ok) return false;
     const norm = normalizePeerDevicesPayload(data);
     if (norm.selfId) {
@@ -23206,6 +23303,18 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
       state.hostDeviceId = norm.selfId;
       if ((!state.activeDeviceId && !initialBootstrapInFlight) || (wasOnHost && state.activeDeviceId)) {
         state.activeDeviceId = norm.selfId;
+      }
+    }
+    const previousPeers = new Map((state.peersDevices || []).map((entry) => [entry.deviceId, entry]));
+    const nextPeers = new Map(norm.devices.map((entry) => [entry.deviceId, entry]));
+    if (state.roomEnginesByDevice instanceof Map) {
+      for (const id of state.roomEnginesByDevice.keys()) {
+        if (id === norm.selfId) continue;
+        const previous = previousPeers.get(id);
+        const next = nextPeers.get(id);
+        if (!previous?.online || !next?.online || previous.contactType !== next.contactType || previous.permission !== next.permission || previous.ownerAccess !== next.ownerAccess) {
+          state.roomEnginesByDevice.delete(id);
+        }
       }
     }
     state.peersSelf = norm.rawSelf;
@@ -23241,7 +23350,9 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
   }
 }
 
-async function loadWebPeersMgmtState({ renderAfter = true } = {}) {
+async function loadWebPeersMgmtState({ renderAfter = true, isCurrent = null } = {}) {
+  const requestEpoch = cockpitBootSeq;
+  const requestOrigin = resolveApiOrigin();
   try {
     const res = await unifiedFetch("/api/peers", {
       method: "GET",
@@ -23249,6 +23360,7 @@ async function loadWebPeersMgmtState({ renderAfter = true } = {}) {
     });
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
+    if (requestEpoch !== cockpitBootSeq || requestOrigin !== resolveApiOrigin() || (isCurrent && !isCurrent())) return null;
     if (!data?.ok) return null;
     if (data.isTemporaryTunnel !== undefined) {
       state.peersIsTempTunnel = Boolean(data.isTemporaryTunnel);
@@ -23610,6 +23722,7 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
     return;
   }
 
+  cockpitBootSeq += 1;
   const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
   const currentNativeOrigin = getMobileApiBaseUrl();
   if (
@@ -23637,6 +23750,8 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
 
   state.activeDeviceId = cleanId;
   state.deviceId = cleanId;
+  state.roomEnginesByDevice = new Map();
+  state.roomOwnerContactsByDevice = new Map();
   state.activeDeviceError = null;
   state.activePeerPermission = "";
   state.selectedId = "";
@@ -24804,13 +24919,15 @@ function renderModalsMarkup() {
 
   if (state.showAddExternalContactModal) {
     const rc = roomCopy();
-    const contact = (state.peersDevices || []).find((item) => item.deviceId === state.externalContactEditingId && item.contactType === "contact");
+    const contact = state.externalContactEditingRecord;
     const profile = contact?.contactProfile || {};
     const editDraft = state.externalContactEditDraft || {};
     const preview = state.externalContactPreview;
     const previewValid = Boolean(preview && preview.uri === state.externalContactDraft.trim());
-    const enginesList = (state.engines || []).filter((e) => e && e.engine).map((e) => e.engine);
-    const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", ...enginesList, profile.defaultEngine].filter(Boolean)));
+    const contactEngines = Array.isArray(contact?.allowedEngines) && contact.allowedEngines.length
+      ? contact.allowedEngines
+      : Array.isArray(profile.allowedEngines) ? profile.allowedEngines : [];
+    const engineOpts = Array.from(new Set([...contactEngines, profile.defaultEngine].filter(Boolean)));
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" id="external-contact-modal" data-stop-prop="1" role="dialog" aria-modal="true">
@@ -24840,10 +24957,8 @@ function renderModalsMarkup() {
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-engine">${esc(rc.externalContactEngineLabel || "Default / Allowed Engine (Optional)")}</label>
-                <select id="ext-contact-engine" name="defaultEngine" class="field-input">
-                  <option value="">${esc(rc.defaultModelOption || "Auto")}</option>
-                  ${engineOpts.map((eng) => `<option value="${esc(eng)}"${eng === (editDraft.defaultEngine ?? profile.defaultEngine) ? " selected" : ""}>${esc(engineLabel(eng))}</option>`).join("")}
-                </select>
+                <input id="ext-contact-engine" name="defaultEngine" class="field-input" list="ext-contact-engines" value="${esc(editDraft.defaultEngine ?? profile.defaultEngine ?? "")}" placeholder="${esc(rc.defaultModelOption || "Auto")}" />
+                <datalist id="ext-contact-engines">${engineOpts.map((eng) => `<option value="${esc(eng)}">${esc(engineLabel(eng))}</option>`).join("")}</datalist>
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-note">${esc(rc.externalContactNoteLabel || "Note (Optional)")}</label>
@@ -25908,6 +26023,10 @@ document.addEventListener("focusin", (e) => {
   }, 120);
 });
 
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") contactIntentSeq += 1;
+});
+
 // Event delegation
 document.addEventListener("click", async (e) => {
   const clickTarget = e.target instanceof Element ? e.target : null;
@@ -26117,6 +26236,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "mobile-switch-tab") {
+    contactIntentSeq += 1;
     const rawTab = String(actionEl.dataset.mobileTab || "messages");
     if (!["connect", "messages", "contacts", "automation", "me"].includes(rawTab)) return;
     const nextTab = rawTab === "automation" ? "me" : rawTab;
@@ -26828,6 +26948,8 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "room-open-create-modal") {
+    state.roomEnginesByDevice = new Map();
+    state.roomOwnerContactsByDevice = new Map();
     state.roomPickerActiveDeviceId = "";
     state.roomPickerSelected = new Map();
     state.roomPickerModels = new Map();
@@ -26835,12 +26957,15 @@ document.addEventListener("click", async (e) => {
     state.roomPickerTitle = "";
     state.roomModal = "create-room";
     render();
+    void ensureRoomDeviceEnginesLoaded(resolveRoomSelfDeviceId());
     void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
-    void refreshWebPeers({ silent: true, renderAfter: true });
+    void refreshRoomPickerPeers();
     return;
   }
 
   if (action === "room-open-add-member-modal") {
+    state.roomEnginesByDevice = new Map();
+    state.roomOwnerContactsByDevice = new Map();
     state.roomPickerActiveDeviceId = "";
     state.roomPickerSelected = new Map();
     state.roomPickerModels = new Map();
@@ -26848,8 +26973,9 @@ document.addEventListener("click", async (e) => {
     state.roomPickerTitle = "";
     state.roomModal = "add-member";
     render();
+    void ensureRoomDeviceEnginesLoaded(resolveRoomSelfDeviceId());
     void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
-    void refreshWebPeers({ silent: true, renderAfter: true });
+    void refreshRoomPickerPeers();
     return;
   }
 
@@ -26863,6 +26989,7 @@ document.addEventListener("click", async (e) => {
       if (nextLeft) nextLeft.scrollTop = leftScroll;
       void ensureRoomDeviceProjectsLoaded(devId, { renderAfter: true });
     }
+    if (devId) void ensureRoomDeviceEnginesLoaded(devId);
     return;
   }
 
@@ -27346,7 +27473,9 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "open-add-external-contact-modal") {
+    contactIntentSeq += 1;
     state.externalContactEditingId = "";
+    state.externalContactEditingRecord = null;
     state.externalContactDraft = "";
     state.externalContactPreview = null;
     state.externalContactEditDraft = null;
@@ -27438,7 +27567,19 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "edit-external-contact") {
-    state.externalContactEditingId = String(actionEl.dataset.deviceId || "");
+    const intent = ++contactIntentSeq;
+    const editingId = String(actionEl.dataset.deviceId || "");
+    const requestEpoch = cockpitBootSeq;
+    const requestOrigin = resolveApiOrigin();
+    const ownerPeers = await loadWebPeersMgmtState({ renderAfter: false, isCurrent: () => intent === contactIntentSeq });
+    if (intent !== contactIntentSeq || requestEpoch !== cockpitBootSeq || requestOrigin !== resolveApiOrigin()) return;
+    const contact = ownerPeers?.peers?.find((item) => item.deviceId === editingId && item.contactType === "contact");
+    if (!contact) {
+      pushToast(wbCopy().peers?.pairError || "Failed to load devices", true);
+      return;
+    }
+    state.externalContactEditingId = editingId;
+    state.externalContactEditingRecord = contact;
     state.externalContactEditDraft = {};
     state.showAddExternalContactModal = true;
     render({ skipHistorySync: true });
@@ -27460,11 +27601,19 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "contact-direct-chat") {
+    const intent = ++contactIntentSeq;
     const devId = String(actionEl.dataset.deviceId || "").trim();
     if (!devId) return;
-    const contact = (state.peersDevices || []).find((d) => d && d.deviceId === devId);
-    const defEngine = String(contact?.contactProfile?.defaultEngine || contact?.allowedEngines?.[0] || "").trim();
-    const defSessionId = String(contact?.contactProfile?.defaultSessionId || "").trim();
+    const requestEpoch = cockpitBootSeq;
+    const requestOrigin = resolveApiOrigin();
+    const ownerPeers = await loadWebPeersMgmtState({ renderAfter: false, isCurrent: () => intent === contactIntentSeq });
+    if (intent !== contactIntentSeq || requestEpoch !== cockpitBootSeq || requestOrigin !== resolveApiOrigin()) return;
+    const resolved = resolveOwnerContact(ownerPeers, devId);
+    if (!resolved) {
+      pushToast(wbCopy().peers?.pairError || "Failed to load devices", true);
+      return;
+    }
+    const { defaultEngine: defEngine, defaultSessionId: defSessionId } = resolved;
     await switchActiveDevice(devId);
     if (defSessionId) {
       await selectSessionById(defSessionId);
@@ -27476,11 +27625,23 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "contact-add-to-room") {
+    const intent = ++contactIntentSeq;
     const devId = String(actionEl.dataset.deviceId || "").trim();
     if (!devId) return;
-    const contact = (state.peersDevices || []).find((d) => d && d.deviceId === devId);
-    const defEngine = String(contact?.contactProfile?.defaultEngine || contact?.allowedEngines?.[0] || "").trim();
+    const requestEpoch = cockpitBootSeq;
+    const requestOrigin = resolveApiOrigin();
+    const ownerPeers = await loadWebPeersMgmtState({ renderAfter: false, isCurrent: () => intent === contactIntentSeq });
+    if (intent !== contactIntentSeq || requestEpoch !== cockpitBootSeq || requestOrigin !== resolveApiOrigin()) return;
+    const resolved = resolveOwnerContact(ownerPeers, devId);
+    if (!resolved) {
+      pushToast(wbCopy().peers?.pairError || "Failed to load devices", true);
+      return;
+    }
+    const { contact, defaultEngine: defEngine } = resolved;
     state.roomPickerActiveDeviceId = devId;
+    state.roomEnginesByDevice = new Map();
+    state.roomOwnerContactsByDevice = new Map();
+    state.roomOwnerContactsByDevice.set(devId, contact);
     state.roomPickerSelected = new Map();
     state.roomPickerModels = new Map();
     state.roomPickerCwds = new Map();
@@ -27501,7 +27662,7 @@ document.addEventListener("click", async (e) => {
     state.roomModal = "create-room";
     render();
     void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
-    void refreshWebPeers({ silent: true, renderAfter: true });
+    void refreshRoomPickerPeers();
     return;
   }
 
@@ -30803,6 +30964,7 @@ document.addEventListener("change", async (e) => {
         key,
         deviceId: e.target.dataset.deviceId || "",
         deviceLabel: e.target.dataset.deviceLabel || "",
+        contactType: e.target.dataset.contactType || "device",
         engine: e.target.dataset.engine || "auto",
         engineName: e.target.dataset.engineName || engineLabel(e.target.dataset.engine || "auto"),
         model,
@@ -30857,6 +31019,10 @@ document.addEventListener("change", async (e) => {
 
 let contactPreviewTimer;
 document.addEventListener("input", async (e) => {
+  if (e.target.id === "ext-contact-engine" && state.externalContactEditDraft) {
+    state.externalContactEditDraft.defaultEngine = e.target.value;
+    return;
+  }
   if (state.externalContactEditDraft && ["ext-contact-alias", "ext-contact-owner", "ext-contact-note"].includes(e.target.id)) {
     const key = e.target.id === "ext-contact-alias" ? "alias" : e.target.id === "ext-contact-owner" ? "ownerLabel" : "note";
     state.externalContactEditDraft[key] = e.target.value;
@@ -32619,6 +32785,9 @@ document.addEventListener("submit", async (e) => {
 
   if (e.target.id === "room-create-form") {
     e.preventDefault();
+    if (state.roomPickerSubmitting) return;
+    state.roomPickerSubmitting = true;
+    try {
     const form = e.target;
     const fd = new FormData(form);
     const selectedFromDraft =
@@ -32637,6 +32806,7 @@ document.addEventListener("submit", async (e) => {
               key,
               deviceId: cb.dataset.deviceId || "",
               deviceLabel: cb.dataset.deviceLabel || "",
+              contactType: cb.dataset.contactType || "device",
               engine: cb.dataset.engine || "auto",
               engineName: cb.dataset.engineName || engineLabel(cb.dataset.engine || "auto"),
               model: String(modelSel?.value || "").trim(),
@@ -32645,6 +32815,10 @@ document.addEventListener("submit", async (e) => {
     const hasAnyPickable = form.querySelectorAll('input[name="memberKey"]').length > 0;
     if (hasAnyPickable && checkedDomItems.length === 0) {
       pushToast(roomCopy().selectMembersHint || "Please select at least 1 AI member", true);
+      return;
+    }
+    if (checkedDomItems.length && !(await roomPickerSelectionsStillValid(checkedDomItems))) {
+      pushToast(roomCopy().pickerSelectionStale || "Device or engine changed. Refresh and select again.", true);
       return;
     }
     const usedAliases = new Set();
@@ -32697,6 +32871,9 @@ document.addEventListener("submit", async (e) => {
     } else {
       pushToast(res.data?.error || "Failed to create room", true);
     }
+    } finally {
+      state.roomPickerSubmitting = false;
+    }
     return;
   }
 
@@ -32717,15 +32894,20 @@ document.addEventListener("submit", async (e) => {
     state.addingExternalContact = true;
     render({ skipHistorySync: true });
     try {
-      const existing = (state.peersDevices || []).find((item) => item.deviceId === editingId && item.contactType === "contact");
+      const ownerPeers = editingId ? await loadWebPeersMgmtState({ renderAfter: false }) : null;
+      const existing = ownerPeers?.peers?.find((item) => item.deviceId === editingId && item.contactType === "contact");
       if (editingId && !existing) throw new Error("Contact not found");
-      const allowedEngines = editingId && defaultEngine === String(existing.contactProfile?.defaultEngine || "")
-        ? existing.allowedEngines || existing.contactProfile?.allowedEngines || []
-        : defaultEngine ? [defaultEngine] : [];
+      const initialEngine = String(state.externalContactEditingRecord?.contactProfile?.defaultEngine || "");
+      const finalEngine = editingId && defaultEngine === initialEngine
+        ? String(existing.contactProfile?.defaultEngine || "") : defaultEngine;
+      const previousAllowed = existing?.allowedEngines || existing?.contactProfile?.allowedEngines || [];
+      const allowedEngines = editingId && previousAllowed.length > 0 && defaultEngine !== initialEngine
+        ? Array.from(new Set([...previousAllowed, ...(finalEngine ? [finalEngine] : [])]))
+        : previousAllowed;
       const body = editingId ? {
         alias,
         allowedEngines,
-        contactProfile: { ...existing.contactProfile, ownerLabel, defaultEngine, allowedEngines, note },
+        contactProfile: { ...existing.contactProfile, ownerLabel, defaultEngine: finalEngine, allowedEngines, note },
       } : { uri, contactType: "contact" };
       const res = await unifiedFetch(editingId ? `/api/peers/${encodeURIComponent(editingId)}` : "/api/peers/join", {
         method: editingId ? "PATCH" : "POST", body: JSON.stringify(body),
@@ -32737,6 +32919,7 @@ document.addEventListener("submit", async (e) => {
       }
       state.showAddExternalContactModal = false;
       state.externalContactEditingId = "";
+      state.externalContactEditingRecord = null;
       state.externalContactDraft = "";
       state.externalContactPreview = null;
       state.externalContactEditDraft = null;
@@ -32754,6 +32937,9 @@ document.addEventListener("submit", async (e) => {
 
   if (e.target.id === "room-add-members-form" && state.activeRoomId) {
     e.preventDefault();
+    if (state.roomPickerSubmitting) return;
+    state.roomPickerSubmitting = true;
+    try {
     const form = e.target;
     const selectedFromDraft =
       state.roomPickerSelected instanceof Map && state.roomPickerSelected.size > 0
@@ -32771,6 +32957,7 @@ document.addEventListener("submit", async (e) => {
               key,
               deviceId: cb.dataset.deviceId || "",
               deviceLabel: cb.dataset.deviceLabel || "",
+              contactType: cb.dataset.contactType || "device",
               engine: cb.dataset.engine || "auto",
               engineName: cb.dataset.engineName || engineLabel(cb.dataset.engine || "auto"),
               model: String(modelSel?.value || "").trim(),
@@ -32778,6 +32965,10 @@ document.addEventListener("submit", async (e) => {
           });
     if (pickedItems.length === 0) {
       pushToast(roomCopy().selectMembersHint || "Please select at least 1 AI member", true);
+      return;
+    }
+    if (!(await roomPickerSelectionsStillValid(pickedItems))) {
+      pushToast(roomCopy().pickerSelectionStale || "Device or engine changed. Refresh and select again.", true);
       return;
     }
     const existingAliases = new Set(
@@ -32821,6 +33012,9 @@ document.addEventListener("submit", async (e) => {
       render();
     } else {
       pushToast("Failed to add members", true);
+    }
+    } finally {
+      state.roomPickerSubmitting = false;
     }
     return;
   }
