@@ -802,16 +802,16 @@ function readZCodeLocalDbStats(baseDir) {
 
     try {
       const usageColumns = new Set(db.prepare("PRAGMA table_info(model_usage)").all().map((column) => column.name));
-      const cacheRead = usageColumns.has("cache_read_input_tokens") ? "COALESCE(cache_read_input_tokens, 0)" : "0";
-      const cacheCreation = usageColumns.has("cache_creation_input_tokens") ? "COALESCE(cache_creation_input_tokens, 0)" : "0";
+      const cacheRead = usageColumns.has("cache_read_input_tokens") ? "MAX(0, COALESCE(cache_read_input_tokens, 0))" : "0";
+      const cacheCreation = usageColumns.has("cache_creation_input_tokens") ? "MAX(0, COALESCE(cache_creation_input_tokens, 0))" : "0";
       const completedFilter = usageColumns.has("status") ? "WHERE COALESCE(status, '') != 'running'" : "";
       const rows = db
         .prepare(
           `SELECT provider_id, model_id,
                   COUNT(*) AS calls,
-                  SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheCreation}) + COALESCE(output_tokens, 0) + ${cacheRead} + ${cacheCreation}) AS tot_tok,
+                  SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheCreation}) + MAX(0, COALESCE(output_tokens, 0)) + ${cacheRead} + ${cacheCreation}) AS tot_tok,
                   SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheCreation})) AS fresh_tok,
-                  SUM(COALESCE(output_tokens, 0)) AS output_tok,
+                  SUM(MAX(0, COALESCE(output_tokens, 0))) AS output_tok,
                   SUM(${cacheRead}) AS cache_read_tok,
                   SUM(${cacheCreation}) AS cache_creation_tok,
                   MAX(started_at) AS max_at
@@ -3739,8 +3739,8 @@ function mergeUsageSummary(base, localUsage, { preferLocalUsage = false } = {}) 
     latestModel: cleanBaseModel || cleanLocalModel || "",
     latestContextTokens: Number(base.latestContextTokens || 0) || Number(localUsage.latestContextTokens || 0),
     totalTokensObserved:
-      preferLocalUsage && localUsage.usageAvailable
-        ? Number(localUsage.totalTokensObserved || 0)
+      preferLocalUsage
+        ? (localUsage.usageAvailable ? Number(localUsage.totalTokensObserved || 0) : 0)
         : Number(base.totalTokensObserved || 0) > 0
         ? Number(base.totalTokensObserved)
         : Number(localUsage.totalTokensObserved || 0),

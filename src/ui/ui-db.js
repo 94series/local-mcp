@@ -204,11 +204,15 @@ function buildTurnSnippet(body, allTokens = [], maxLen = 180) {
 }
 
 const ANTIGRAVITY_USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "cacheHitRate", "totalTokens", "inputTokenSemantics", "usageVersion", "usageSource"];
+const ZCODE_USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "cacheHitRate", "totalTokens", "inputTokenSemantics", "requestCount", "usageVersion"];
 
 function rowToSession(row) {
   const usage = safeJsonParse(row.usage_json, undefined);
   if (row.engine === "antigravity" && usage && typeof usage === "object" && usage.usageVersion !== 2) {
     for (const key of ANTIGRAVITY_USAGE_FIELDS) delete usage[key];
+  }
+  if (row.engine === "zcode" && usage && typeof usage === "object" && usage.usageVersion !== 2) {
+    for (const key of ZCODE_USAGE_FIELDS) delete usage[key];
   }
   const meta = safeJsonParse(row.meta_json, {});
   const item = {
@@ -1030,6 +1034,18 @@ export function openUiDb(dbPath) {
       if (previousUsage && typeof previousUsage === "object") {
         nextUsage = { ...previousUsage };
         for (const key of ANTIGRAVITY_USAGE_FIELDS) delete nextUsage[key];
+      }
+    }
+    if (engine === "zcode" && !nextUsage && prevRow?.usage_json) {
+      const previousUsage = safeJsonParse(prevRow.usage_json, {});
+      nextUsage = previousUsage && typeof previousUsage === "object" ? { ...previousUsage } : {};
+      for (const key of ZCODE_USAGE_FIELDS) delete nextUsage[key];
+    }
+    if (engine === "zcode" && sameSourceAsPrev && nextUsage && prevRow?.usage_json) {
+      const previousUsage = safeJsonParse(prevRow.usage_json, {});
+      nextUsage = { ...(previousUsage && typeof previousUsage === "object" ? previousUsage : {}), ...nextUsage };
+      if (s.usage?.usageVersion !== 2) {
+        for (const key of ZCODE_USAGE_FIELDS) delete nextUsage[key];
       }
     }
     const usageJson = nextUsage ? JSON.stringify(nextUsage) : String(prevRow?.usage_json || "");
@@ -2319,7 +2335,10 @@ export function openUiDb(dbPath) {
         if (!acc.latestContextTokens && ctx > 0) acc.latestContextTokens = ctx;
         const cw = Number(u.contextWindow || 0);
         if (!acc.contextWindow && cw > 0) acc.contextWindow = cw;
-        const total = Number(u.totalTokens || u.contextTokens || 0);
+        const versionedUsage = eng === "antigravity" || eng === "zcode";
+        const total = versionedUsage
+          ? (u.usageVersion === 2 ? Number(u.totalTokens || 0) : 0)
+          : Number(u.totalTokens || u.contextTokens || 0);
         if (total > 0) acc.totalTokensObserved += total;
       }
     }

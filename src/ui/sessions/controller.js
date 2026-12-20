@@ -2334,7 +2334,10 @@ export function createSessionController({
           }
           if (!acc.latestContextTokens && s.usage.contextTokens) acc.latestContextTokens = s.usage.contextTokens;
           if (!acc.contextWindow && s.usage.contextWindow) acc.contextWindow = s.usage.contextWindow;
-          acc.totalTokensObserved += Number(s.usage.totalTokens || s.usage.contextTokens || 0);
+          const versionedUsage = s.engine === "antigravity" || s.engine === "zcode";
+          acc.totalTokensObserved += versionedUsage
+            ? (s.usage.usageVersion === 2 ? Number(s.usage.totalTokens || 0) : 0)
+            : Number(s.usage.totalTokens || s.usage.contextTokens || 0);
         }
       }
     }
