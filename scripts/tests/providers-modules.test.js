@@ -2683,6 +2683,8 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   assert.deepEqual(reloadedTask.dshBaselineHashes, sent.baseline.dshBaselineHashes);
   assert.equal(reloadedTask.dshExpectedUserHash, sent.baseline.dshExpectedUserHash);
   assert.equal(reloadedTask.dshRequestId, sent.baseline.dshRequestId);
+  assert.equal(reloadedTask.sessionId, "dsh-baseline-1");
+  assert.equal(reloadedTask.transport, "dsh_http");
   const task = { status: "working", transport: "dsh_http", sessionId: "dsh-baseline-1", ...sent.baseline };
   assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/);
   records = [oldUser, oldAssistant, newUser];
@@ -2880,6 +2882,84 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
     eventsRequests.some((r) => r.mode === "completed_array" && r.maxMessages >= 64),
     "completed inspect should request maxMessages >= 64"
   );
+});
+
+test("DSH does not retry accepted prompts after a lost acknowledgement", async (t) => {
+  const dir = await makeTempDir(t);
+  const calls = [];
+  let scenario = "lost";
+  let cuaCalls = 0;
+  const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+  const dsh = createDshAdapter({
+    homeDir: dir, dshHome: path.join(dir, ".dsh"), env: {}, findBin: () => "",
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "test" }),
+    cuaClient: { async callTool() { cuaCalls += 1; return { structuredContent: { windows: [] } }; } },
+    fetchImpl: async (url, init) => {
+      const method = String(url).split("/api/")[1];
+      if (method === "session/list") return okRpc({ items: [{ sessionId: "same-session" }] });
+      if (method === "session/create") return okRpc({ sessionId: "created-session" });
+      if (method === "session/events") return okRpc({ records: [] });
+      if (method === "session/prompt") {
+        const request = JSON.parse(init.body).payload.args.request;
+        calls.push(request.mode);
+        if (scenario === "lost") throw new Error("connection reset after accept");
+        if (scenario === "timeout") throw Object.assign(new Error("timed out after accept"), { name: "AbortError" });
+        if (scenario === "rejected" && request.mode === "steer") {
+          return new Response(JSON.stringify({ type: "server-response", result: { ok: false, error: { code: "session/writer-held", message: "writer held" } } }), { status: 200 });
+        }
+        return okRpc({});
+      }
+      return okRpc({ items: [] });
+    },
+  });
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown" && /connection reset/.test(err.message));
+  assert.deepEqual(calls, ["steer"], "unknown steer outcome must not be resent to queue");
+  assert.equal(cuaCalls, 0, "unknown steer outcome must not be resent through CUA");
+  calls.length = 0;
+  await assert.rejects(() => dsh.dispatch({ prompt: "hello", allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown" && /connection reset/.test(err.message));
+  assert.deepEqual(calls, ["queue"]);
+  assert.equal(cuaCalls, 0, "unknown initial dispatch outcome must not be resent through CUA");
+  calls.length = 0;
+  scenario = "timeout";
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown" && /timed out/.test(err.message));
+  assert.deepEqual(calls, ["steer"], "timeout after acceptance must not be retried");
+  assert.equal(cuaCalls, 0);
+  calls.length = 0;
+  scenario = "rejected";
+  const result = await dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true });
+  assert.deepEqual(calls, ["steer", "queue"], "explicit writer-held rejection permits queue fallback");
+  assert.equal(result.queued, true);
+});
+
+test("agent notification does not enqueue an unknown DSH delivery for later replay", async (t) => {
+  const dir = await makeTempDir(t);
+  let pushes = 0;
+  let steers = 0;
+  const provider = {
+    probe: () => ({ engine: "dsh", available: true, supportsPush: true, foregroundPush: true }),
+    async getSessionStatus() { return { status: "busy", busy: true }; },
+    async steer() {
+      steers += 1;
+      throw Object.assign(new Error("steer status unknown"), { issue: "delivery_outcome_unknown" });
+    },
+    async pushMessage() {
+      pushes += 1;
+      throw Object.assign(new Error("delivery status unknown"), { issue: "delivery_outcome_unknown" });
+    },
+  };
+  const hub = createAgentHub({ baseDir: path.join(dir, "hub"), homeDir: dir, defaultCwd: dir, providers: new Map([["dsh", provider]]) });
+  await hub.registerAgent({ agent_id: "worker", engine: "dsh", target_id: "session-aaaaaaaa-1111-2222-3333-444444444444", delivery_mode: "push" });
+  await assert.rejects(() => hub.notifyOrInbox({ action: "send", to_agent: "worker", message: "hello" }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.equal(pushes, 1);
+  assert.equal(hub.store.readInbox("worker", { includeRead: true }).totalCount, 0);
+  await assert.rejects(() => hub.notifyOrInbox({ action: "send", to_agent: "worker", message: "steer", delivery_mode: "steer" }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.equal(steers, 1);
+  assert.equal(pushes, 1);
+  assert.equal(hub.store.readInbox("worker", { includeRead: true }).totalCount, 0);
+  await assert.rejects(() => hub.dispatchTask({ target: "worker", prompt: "steer task", delivery_mode: "steer" }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.equal(steers, 2);
+  assert.equal(pushes, 1);
+  assert.equal(hub.store.listTasks({ limit: 20 }).filter((task) => task.status === "queued").length, 0);
 });
 
 test("Issue #58: DSH provider surfaces dsh_http RPC errors and honors headless/allowCuaFallback without silently falling back to CUA", async (t) => {

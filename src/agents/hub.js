@@ -2886,7 +2886,16 @@ export class AgentHub {
               taskId: steerTask.taskId,
               store: this.store,
             })
-            .catch(() => ({ supported: false, reason: "steer_call_failed" }));
+            .catch((err) => {
+              if (err?.issue === "delivery_outcome_unknown") {
+                this.store.updateTask(steerTask.taskId, {
+                  status: "input_required",
+                  statusMessage: "Delivery outcome unknown; check the target session before retrying",
+                });
+                throw err;
+              }
+              return { supported: false, reason: "steer_call_failed" };
+            });
 
           if (steerRes && steerRes.supported !== false && steerRes.delivered) {
             const latestSteerTask = this.store.getTask(steerTask.taskId) || steerTask;
@@ -4200,7 +4209,10 @@ export class AgentHub {
               ...(pushSessCtx?.bin ? { bin: pushSessCtx.bin } : {}),
               ...(pushSessCtx?.env ? { env: pushSessCtx.env } : {}),
             })
-            .catch(() => ({ supported: false, reason: "steer_call_failed" }));
+            .catch((err) => {
+              if (err?.issue === "delivery_outcome_unknown") throw err;
+              return { supported: false, reason: "steer_call_failed" };
+            });
           if (steerRes && steerRes.supported !== false && steerRes.delivered) {
             delivery = "push";
             pushOutput = steerRes.output || "";
@@ -4339,7 +4351,8 @@ export class AgentHub {
           if (
             err?.issue === "invalid_session_id" ||
             err?.issue === "session_not_found" ||
-            err?.issue === "ambiguous_session_id"
+            err?.issue === "ambiguous_session_id" ||
+            err?.issue === "delivery_outcome_unknown"
           ) {
             throw err;
           }

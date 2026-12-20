@@ -152,7 +152,8 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
     }
     if (method === "session/events") {
       return reply({
-        records: [
+        records: sessionRunning ? [] : [
+          { type: "user/message", message: { role: "user", source: { rpcId: rpcCalls.find((call) => call.method === "session/prompt").args.request.requestId }, content: "run foreground task" } },
           { type: "assistant/message", message: { role: "assistant", content: [{ type: "text", text: "DSH live done" }] } },
         ],
       });
@@ -224,7 +225,7 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
 
   sessionPendingInput = [];
   sessionRunning = false;
-  const inspectedDone = await dsh.inspect({ status: "working", transport: "dsh_http", sessionId: dispatched.sessionId });
+  const inspectedDone = await dsh.inspect({ status: "working", transport: "dsh_http", sessionId: dispatched.sessionId, ...dispatched.baseline });
   assert.equal(inspectedDone.status, "completed");
   assert.equal(inspectedDone.result.summary, "DSH live done");
 
