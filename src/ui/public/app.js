@@ -25528,11 +25528,12 @@ function render({ skipHistorySync = false } = {}) {
   const modal = root.querySelector(".modal-backdrop");
   if (modal && !oldModal) {
     const card = modal.querySelector(".modal-card");
-    playSurfaceMotion(card, { opacity: 0, transform: "translateY(1px)" }, "popover");
+    const from = isPhoneViewport() ? { opacity: 0 } : { opacity: 0, transform: "translateY(1px)" };
+    playSurfaceMotion(card, from, "popover");
   } else if (!modal && oldModal && isPhoneViewport() && !oldModal.classList.contains("is-lightbox-backdrop")) {
     // Keep only the outgoing sheet for its exit. It must not receive input or own live IDs.
     const outgoingCard = oldModal.querySelector(".modal-card");
-    const exit = playSurfaceMotion(outgoingCard, { opacity: 0, transform: "translateY(1px)" }, "popover", true);
+    const exit = playSurfaceMotion(outgoingCard, { opacity: 0 }, "popover", true);
     if (exit) {
       oldModal.inert = true;
       outgoingCard.classList.replace("modal-card", "exiting-sheet");

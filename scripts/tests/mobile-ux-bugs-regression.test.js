@@ -799,9 +799,22 @@ with sync_playwright() as p:
         print("NO_BROWSER")
         sys.exit(0)
 
-    ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True, reduced_motion="no-preference")
     ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
     page = ctx.new_page()
+    page.add_init_script("""(() => {
+        const original = Element.prototype.animate;
+        Element.prototype.animate = function(...args) {
+            const animation = original.apply(this, args);
+            if (window.__captureNextModalMotion && this.classList.contains('modal-card')) {
+                window.__captureNextModalMotion = false;
+                animation.pause();
+                animation.currentTime = 0;
+                window.__capturedModalMotion = animation;
+            }
+            return animation;
+        };
+    })()""")
     errors = []
     page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
     page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
@@ -889,8 +902,13 @@ with sync_playwright() as p:
     page.click('[data-combo="draft-project"]')
     page.wait_for_selector('[data-action="open-project-modal"]', timeout=5000)
     page.set_viewport_size({"width": 390, "height": 480})
+    page.evaluate("window.__captureNextModalMotion = true")
     page.click('[data-action="open-project-modal"]')
     page.wait_for_selector('#create-project-form', timeout=5000)
+    page.wait_for_function("() => window.__capturedModalMotion != null", timeout=5000)
+    initial_modal = page.locator('#create-project-form').locator('xpath=ancestor::*[contains(@class,"modal-card")][1]').bounding_box()
+    assert initial_modal and initial_modal['y'] >= -0.5 and initial_modal['y'] + initial_modal['height'] <= 480.5, f"modal animation starts outside viewport: {initial_modal}"
+    page.evaluate("window.__capturedModalMotion.play()")
     page.focus('#project-name-input')
     page.evaluate("""() => {
         document.documentElement.dataset.nativeImeOpen = '1';
