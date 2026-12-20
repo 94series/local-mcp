@@ -110,6 +110,7 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
+import { splitAssistantMemoryCitation } from "/assets/assistant-citation.js";
 import { ensureEngineIconSprite, renderEngineIconMarkup } from "/assets/engine-icons.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
 import {
@@ -2043,7 +2044,7 @@ function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = 
   const effectiveBase =
     baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
   const mobileFlag = `${isMobileContainerEnv() ? "m" : "w"}:${isAppInBackground() ? "bg" : "fg"}`;
-  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${hashTextFnv1a(item?.text || "")}`;
+  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${isStreaming ? "stream" : "settled"}|${hashTextFnv1a(item?.text || "")}`;
   if (isStreaming && streamingMdCache.key === key) {
     return streamingMdCache.html;
   }
@@ -2053,7 +2054,10 @@ function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = 
     markdownHtmlCache.set(key, html);
     return html;
   }
-  const html = renderMarkdown(item?.text || "", {
+  const visibleText = item?.kind === "assistant"
+    ? splitAssistantMemoryCitation(item.text, { isStreaming }).text
+    : item?.text || "";
+  const html = renderMarkdown(visibleText, {
     copyCodeLabel: copyLbl,
     resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
   });
@@ -16624,6 +16628,13 @@ function renderProcessGroupMarkup(detailId, group, idx) {
   });
 }
 
+function renderAssistantMemoryCitationMarkup(citation) {
+  if (!citation) return "";
+  const label = UI_COPY.session.memoryCitations || "Memory references";
+  const rows = [...citation.entries, ...citation.rolloutIds];
+  return `<details class="assistant-memory-citation"><summary>${esc(label)}</summary><pre>${esc(rows.join("\n"))}</pre></details>`;
+}
+
 function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   if (!item) return "";
   if (item.kind === "handoff_divider") {
@@ -16760,8 +16771,6 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     `;
   }
   const rel = formatRelativeTime(item.time);
-  const mdHtml = renderTurnMarkdownCached(detailId, item);
-  const mdSig = hashTextFnv1a(mdHtml);
   const itemsLen = state.activeDetail?.id === detailId ? (state.activeDetail.timeline || []).length : 0;
   const isStreamingTail = Boolean(
     state.activeDetail?.id === detailId &&
@@ -16770,6 +16779,11 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       itemsLen > 0 &&
       idx === itemsLen - 1
   );
+  const split = splitAssistantMemoryCitation(item.text, { isStreaming: isStreamingTail });
+  const citationHtml = renderAssistantMemoryCitationMarkup(split.citation);
+  const citationSig = hashTextFnv1a(citationHtml);
+  const mdHtml = renderTurnMarkdownCached(detailId, item, "", { isStreaming: isStreamingTail });
+  const mdSig = hashTextFnv1a(mdHtml);
   const rawAssistantText = String(item.text || "").trim();
   const showAssistantQuotaRescue = Boolean(
     !item.isStageReply &&
@@ -16782,7 +16796,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       getCrossEngineHandoffCandidates(state.activeDetail?.engine || "").length > 0
   );
   return `
-    <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}${isStreamingTail ? " is-streaming" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-md-sig="${esc(mdSig)}">
+    <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}${isStreamingTail ? " is-streaming" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-md-sig="${esc(mdSig)}" data-citation-sig="${esc(citationSig)}">
+      ${citationHtml}
       ${mdHtml}
       ${
         showAssistantQuotaRescue
@@ -16797,7 +16812,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         !item.isStageReply
           ? `<div class="turn-foot">
               ${rel ? `<span>${esc(rel)}</span>` : ""}
-              <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(item.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
+              <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(split.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
                 ${ICONS.copy}
               </button>
             </div>`
@@ -22261,6 +22276,22 @@ function patchTimelineIncremental(
       existingEl.classList.toggle("is-streaming", isStreamingTail);
       existingEl.classList.toggle("is-stage", Boolean(item.isStageReply));
 
+      const split = splitAssistantMemoryCitation(item.text, { isStreaming: isStreamingTail });
+      const citationHtml = renderAssistantMemoryCitationMarkup(split.citation);
+      const citationSig = String(hashTextFnv1a(citationHtml));
+      if (existingEl.dataset.citationSig !== citationSig) {
+        const oldCitation = existingEl.querySelector(":scope > .assistant-memory-citation");
+        const nextCitation = citationHtml ? htmlToElement(citationHtml) : null;
+        if (oldCitation && nextCitation) {
+          nextCitation.open = oldCitation.open;
+          oldCitation.replaceWith(nextCitation);
+        } else if (oldCitation) {
+          oldCitation.remove();
+        } else if (nextCitation) {
+          existingEl.insertBefore(nextCitation, existingEl.firstChild);
+        }
+        existingEl.dataset.citationSig = citationSig;
+      }
       const nextMdHtml = renderTurnMarkdownCached(detail.id, item, "", { isStreaming: isStreamingTail });
       const nextSig = String(hashTextFnv1a(nextMdHtml));
       if (existingEl.dataset.mdSig !== nextSig) {
@@ -22272,12 +22303,16 @@ function patchTimelineIncremental(
           patchProseChildrenIncremental(curProse, nextProse);
         } else {
           const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
-          if (nextArt) existingEl.replaceWith(nextArt);
+          if (nextArt) {
+            existingEl.replaceWith(nextArt);
+            existingEl = nextArt;
+            if (seqStr) existingBySeq.set(seqStr, nextArt);
+          }
         }
-        const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
-        if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
         existingEl.dataset.mdSig = nextSig;
       }
+      const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
+      if (copyBtn) copyBtn.dataset.copy = split.text;
     } else if (item.kind === "process_group" || item.kind === "tool_group") {
       patchProcessGroupInPlace(existingEl, detail.id, item, idx);
     } else if (item.kind === "handoff_divider") {
