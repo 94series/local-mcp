@@ -267,8 +267,9 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(await template.locator("#tpl-effort-group").isVisible(), true);
       await template.locator("#tpl-effort").selectOption("high");
       assert.equal(await template.locator('#tpl-engine option[value="not-installed"]').count(), 0);
+      const templateSaved = page.waitForResponse((response) => response.url().endsWith("/api/ui/bot-templates") && response.request().method() === "POST");
       await page.locator('button[form="room-template-form"]').click();
-      await page.waitForTimeout(500);
+      await templateSaved;
       assert.equal(templateBody.engine, "codex");
       assert.equal(templateBody.defaultModel, "model-a");
       assert.equal(templateBody.defaultEffort, "high");
@@ -306,8 +307,9 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(await botForm.locator("#bot-effort").inputValue(), "high");
       assert.equal(await botForm.locator("#bot-soul").inputValue(), "Helpful assistant");
       assert.equal(await botForm.locator("#bot-memory").inputValue(), "Remember this");
+      const memorySaved = page.waitForResponse((response) => response.url().endsWith("/documents") && response.request().method() === "PUT" && response.request().postDataJSON()?.name === "MEMORY.md");
       await botForm.locator('button[type="submit"]').click();
-      await page.waitForTimeout(500);
+      await memorySaved;
       assert.equal(botBody.defaultEngine, "codex");
       assert.equal(botBody.defaultModel, "model-a");
       assert.equal(botBody.defaultEffort, "high");
