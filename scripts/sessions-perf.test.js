@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -849,6 +849,16 @@ test("authoritative cross-engine status calibration prevents old working tasks a
 
   const oldRequest1 = hub2.store.getTask(tOld1.taskId).inputRequests.result_verification.requestId;
   const oldRequest2 = hub2.store.getTask(tOld2.taskId).inputRequests.result_verification.requestId;
+  await appendFile(agReproLog, [
+    JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Manual follow-up" }),
+    JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Late visible reply" }),
+  ].join("\n") + "\n", "utf8");
+  const pendingDetail = ctl.getSessionDetail(`antigravity:${sidRepro}`);
+  assert.equal(pendingDetail.session?.status, "waiting");
+  assert.match(JSON.stringify(pendingDetail.session?.timeline || []), /Late visible reply/);
+  assert.equal(pendingDetail.session?.pendingQuestion?.resultVerification, true);
+  await hub2._refreshTask(tOld1.taskId);
+  assert.equal(hub2.store.getTask(tOld1.taskId).status, "input_required");
   await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidPostBaseline}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "wrong session" }), /不属于此会话/);
   await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: " " }), /请输入/);
   const late = await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "Reported for turn 1" });
