@@ -790,6 +790,32 @@ async def run_all():
                         close_btn = page.locator('.modal-head [data-action="close-modals"]').first
                         if await close_btn.count() > 0:
                             await close_btn.click()
+                    if loc == "de":
+                        for w, h in [(375,812),(768,1024),(1024,768),(1180,820),(1440,900),(2560,1080),(812,375)]:
+                            p = await ctx.new_page()
+                            p.on("pageerror", lambda e: errors.append(f"feedback: {e}"))
+                            p.on("console", lambda msg: errors.append(f"feedback: {msg.text[:160]}") if msg.type == "error" else None)
+                            await p.set_viewport_size({"width": w, "height": h})
+                            await p.goto(f"{web_origin}/remote/chat", wait_until="load")
+                            nav = p.locator('[data-mobile-tab="me"]:visible').first
+                            await nav.click(timeout=10000)
+                            await p.locator('[data-action="me-open-subview"][data-me-subview="about"]:visible').first.click()
+                            card = p.locator('[data-about-feedback-card="1"]:visible').first
+                            await card.wait_for(timeout=10000)
+                            if w == 375:
+                                await ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=web_origin)
+                                await card.locator('[data-action="me-copy-diagnostics"]').click()
+                                copied = await p.evaluate("navigator.clipboard.readText()")
+                                assert copied.startswith("LocalMCP Diagnostics"), copied
+                                href = await card.locator('[data-action="me-report-issue"]').get_attribute("href")
+                                assert href and href.startswith("https://github.com/ssesweb/local-mcp/issues/new?body="), href
+                            for row in await card.locator('button, a').all():
+                                await row.scroll_into_view_if_needed()
+                                box = await row.bounding_box()
+                                assert box and box["x"] >= -1 and box["x"] + box["width"] <= w + 1, (w, h, box)
+                                assert box["y"] >= -1 and box["y"] + box["height"] <= h + 1, (w, h, box)
+                            assert await p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                            await p.close()
                 finally:
                     await ctx.close()
 

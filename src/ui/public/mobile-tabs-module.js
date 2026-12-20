@@ -1,4 +1,9 @@
 import { escHtml as esc } from "/assets/markdown.js";
+import {
+  buildReportIssueUrl,
+  buildSanitizedDiagnostics,
+  resolveCommunityLink,
+} from "/assets/about-feedback.js";
 
 function renderEngineAvatarIcon(engine, size, renderEngineIcon) {
   const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
@@ -949,6 +954,8 @@ export function renderMobileMeTabMarkup({
   netTone = "muted",
   routePref = "auto",
   netDiag = null,
+  recentErrors = [],
+  communityUrl = "",
   automationHtml = "",
   tempFilesState = null,
   formatBytes = null,
@@ -1224,9 +1231,47 @@ export function renderMobileMeTabMarkup({
             <a class="me-release-link" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">${esc(c.meFullChangelogBtn || "Full Changelog")}</a>
           </div>`
         : "";
+    const feedbackCommunityHref = resolveCommunityLink(communityUrl);
+    const feedbackDiagText = buildSanitizedDiagnostics({
+      version: isAndroid && appVersionName ? appVersionName : resolvedVer,
+      platform: isAndroid ? "android" : "web",
+      channel: upd?.channel || "",
+      transport: netDiag?.routeLabel || connectionMode || "",
+      latencyMs: netDiag?.lastText || netTelemetryText || "",
+      lang: activeLocale,
+      errors: Array.isArray(recentErrors) ? recentErrors : [],
+    });
+    const feedbackIssueHref = buildReportIssueUrl(feedbackDiagText);
+    const feedbackCardHtml = `
+      <div class="tg-settings-list" data-about-feedback-card="1">
+        <button type="button" class="tg-settings-row" data-action="me-copy-diagnostics">
+          <span class="tg-settings-row-icon">${icons.copy || ""}</span>
+          <span class="tg-settings-row-text">
+            <span class="tg-settings-row-label">${esc(c.meCopyDiagnosticsTitle || "Copy Diagnostics")}</span>
+            <span class="tg-settings-row-sub">${esc(c.meCopyDiagnosticsSub || "Sanitized for AI troubleshooting")}</span>
+          </span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>
+        <a class="tg-settings-row" data-action="me-report-issue" href="${esc(feedbackIssueHref)}" target="_blank" rel="noopener noreferrer">
+          <span class="tg-settings-row-icon">${icons.externalLink || icons.share || ""}</span>
+          <span class="tg-settings-row-label">${esc(c.meReportIssueTitle || "Report Issue")}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </a>
+        ${
+          feedbackCommunityHref
+            ? `<a class="tg-settings-row" data-action="me-community" href="${esc(feedbackCommunityHref)}" target="_blank" rel="noopener noreferrer">
+                <span class="tg-settings-row-icon">${icons.users || icons.messageSquare || ""}</span>
+                <span class="tg-settings-row-label">${esc(c.meCommunityTitle || "Community")}</span>
+                <span class="tg-settings-row-chev">${chev}</span>
+              </a>`
+            : ""
+        }
+      </div>
+    `;
     return `
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="about">
-        ${renderSettingsSubHeader(c.meAboutTag || "About LocalMCP")}
+        ${renderSettingsSubHeader(c.meAboutFeedbackTitle || c.meAboutTag || "About & Feedback")}
+        ${feedbackCardHtml}
         <div class="tg-settings-list">
           ${
             isAndroid

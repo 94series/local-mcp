@@ -177,6 +177,7 @@ import {
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
 } from "/assets/mobile-tabs-module.js";
+import { buildSanitizedDiagnostics } from "/assets/about-feedback.js";
 
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
@@ -16366,6 +16367,8 @@ function renderSessionListMarkup() {
           downgradeText: formatDowngradeSummary(),
           probing: Boolean(state.netStats.probing),
         },
+        recentErrors: [state.lastError, state.connectError].filter(Boolean).slice(0, 2),
+        communityUrl: String(state.communityUrl || ""),
         automationHtml,
         tempFilesState: state.tempFiles,
         formatBytes,
@@ -26369,6 +26372,29 @@ document.addEventListener("click", async (e) => {
     state.meSubView = "network";
     syncConnectLanDiscoveryLifecycle();
     render();
+    return;
+  }
+
+  if (action === "me-copy-diagnostics") {
+    const isAndroid = isEmbeddedAndroidShell();
+    const bridge = isAndroid ? getMobileBridge() : null;
+    const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
+    const netView = typeof getNetworkTelemetryView === "function" ? getNetworkTelemetryView() : null;
+    const diagText = buildSanitizedDiagnostics({
+      version: isAndroid && appVer ? appVer : state.serverVersion || state.version || "",
+      platform: isAndroid ? "android" : "web",
+      channel: state.updateStatus?.channel || "",
+      transport: netView?.protoLabel || state.connectionMode || "",
+      latencyMs: netView?.lastText || netView?.badgeText || "",
+      lang: resolveUiLocale(activeLangPref()),
+      errors: [state.lastError, state.connectError].filter(Boolean).slice(0, 2),
+    });
+    const rCopy = roomCopy();
+    if (await copyPlainText(diagText)) {
+      pushToast(rCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
+    } else {
+      pushToast("Copy failed", true);
+    }
     return;
   }
 

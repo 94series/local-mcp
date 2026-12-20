@@ -1,4 +1,9 @@
 import brandIcon from "../../src/ui/public/icon.svg";
+import {
+  buildReportIssueUrl,
+  buildSanitizedDiagnostics,
+  resolveCommunityLink,
+} from "../../src/ui/public/about-feedback.js";
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
@@ -9121,6 +9126,104 @@ export default function App() {
                         )}
                     </div>
                   </div>
+
+                  {/* Block 2.5: Minimal About & Feedback Card */}
+                  {(() => {
+                    const fbCopy = getUiCopy(resolvedLang)?.workbench?.rooms || UI_COPY.workbench?.rooms || {};
+                    const fbCommunityUrl = resolveCommunityLink(
+                      state?.communityUrl || state?.settings?.communityUrl || ""
+                    );
+                    const fbDiagText = buildSanitizedDiagnostics({
+                      version: state.updateInfo?.currentVersion || state.version || "",
+                      platform: "desktop",
+                      channel:
+                        state.settings?.updateChannel ||
+                        state.updateChannel ||
+                        "",
+                      transport: state.tunnelMode || state.connectionMode || "local",
+                      latencyMs: state.tunnelLatencyMs ?? state.latencyMs ?? null,
+                      lang: resolvedLang,
+                      errors: [state.updateInfo?.error, state.lastError].filter(Boolean).slice(0, 2),
+                    });
+                    const fbIssueUrl = buildReportIssueUrl(fbDiagText);
+                    return (
+                      <div
+                        className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]"
+                        data-about-feedback-card="1"
+                      >
+                        <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                          <div className="flex min-w-0 items-baseline gap-2">
+                            <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                              [ FEEDBACK ]
+                            </span>
+                            <span className="min-w-0 truncate text-[14px] font-semibold text-foreground">
+                              {fbCopy.meAboutFeedbackTitle || "About & Feedback"}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex flex-col divide-y divide-border">
+                          <button
+                            type="button"
+                            data-action="about-copy-diagnostics"
+                            className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/40"
+                            onClick={async () => {
+                              try {
+                                await api.invoke("copyText", { text: fbDiagText });
+                                pushToast(fbCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
+                              } catch (err) {
+                                pushToast(err?.message || String(err), true);
+                              }
+                            }}
+                          >
+                            <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span className="truncate text-[14px] font-medium text-foreground">
+                                {fbCopy.meCopyDiagnosticsTitle || "Copy Diagnostics"}
+                              </span>
+                              <span className="truncate text-[13px] text-muted-foreground">
+                                {fbCopy.meCopyDiagnosticsSub || "Sanitized for AI troubleshooting"}
+                              </span>
+                            </span>
+                            <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                          </button>
+                          <button
+                            type="button"
+                            data-action="about-report-issue"
+                            className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/40"
+                            onClick={() => {
+                              void api.invoke("openExternalUrl", { url: fbIssueUrl }).catch((err) => {
+                                pushToast(err?.message || String(err), true);
+                              });
+                            }}
+                          >
+                            <ExternalLink size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
+                              {fbCopy.meReportIssueTitle || "Report Issue"}
+                            </span>
+                            <ArrowUpRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                          </button>
+                          {fbCommunityUrl && (
+                            <button
+                              type="button"
+                              data-action="about-community"
+                              className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/40"
+                              onClick={() => {
+                                void api.invoke("openExternalUrl", { url: fbCommunityUrl }).catch((err) => {
+                                  pushToast(err?.message || String(err), true);
+                                });
+                              }}
+                            >
+                              <Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                              <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
+                                {fbCopy.meCommunityTitle || "Community"}
+                              </span>
+                              <ArrowUpRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Block 3: Links & Community */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
