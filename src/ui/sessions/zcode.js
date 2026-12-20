@@ -37,6 +37,42 @@ function normalizeZCodeCwd(rawDir, idxMeta) {
   return clean;
 }
 
+function readZCodeSessionUsage(db) {
+  const out = new Map();
+  try {
+    const columns = new Set(db.prepare("PRAGMA table_info(model_usage)").all().map((column) => column.name));
+    if (!["session_id", "input_tokens", "output_tokens"].every((column) => columns.has(column))) return out;
+    const cacheRead = columns.has("cache_read_input_tokens") ? "MAX(0, COALESCE(cache_read_input_tokens, 0))" : "0";
+    const cacheWrite = columns.has("cache_creation_input_tokens") ? "MAX(0, COALESCE(cache_creation_input_tokens, 0))" : "0";
+    const filter = columns.has("status") ? "WHERE COALESCE(status, '') != 'running'" : "";
+    const rows = db.prepare(`SELECT session_id, COUNT(*) AS request_count,
+      SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheWrite})) AS fresh,
+      SUM(MAX(0, COALESCE(output_tokens, 0))) AS output,
+      SUM(${cacheRead}) AS cache_read,
+      SUM(${cacheWrite}) AS cache_write
+      FROM model_usage ${filter} GROUP BY session_id`).all();
+    for (const row of rows) {
+      const inputTokens = Number(row.fresh || 0);
+      const outputTokens = Number(row.output || 0);
+      const cacheReadTokens = Number(row.cache_read || 0);
+      const cacheCreationTokens = Number(row.cache_write || 0);
+      const totalInput = inputTokens + cacheReadTokens + cacheCreationTokens;
+      out.set(String(row.session_id || ""), {
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens,
+        totalTokens: totalInput + outputTokens,
+        cacheHitRate: totalInput ? cacheReadTokens / totalInput : null,
+        inputTokenSemantics: 2,
+        requestCount: Number(row.request_count || 0),
+        usageVersion: 2,
+      });
+    }
+  } catch {}
+  return out;
+}
+
 function buildZCodeSessionRecord({
   row,
   idx = 0,
@@ -46,6 +82,7 @@ function buildZCodeSessionRecord({
   msgsStmt,
   partsStmt,
   zcodeIdx,
+  usageBySession,
   effectiveInboxRoot,
   collabCtx,
   now,
@@ -56,8 +93,10 @@ function buildZCodeSessionRecord({
   const cwd = normalizeZCodeCwd(row.directory, idxMeta);
   const parentId = String(row.parent_id || "").trim();
   const updatedMs = Number(row.time_updated) || Number(row.time_created) || now;
+  const usageTotals = usageBySession?.get(sid);
+  const usageSignature = usageTotals ? JSON.stringify(usageTotals) : "none";
 
-  const base = withSummaryCache(`zcode:${dbPath}:${sid}`, updatedMs, needFull, () => {
+  const base = withSummaryCache(`zcode:${dbPath}:${sid}:${usageSignature}`, updatedMs, needFull, () => {
     const ageMs = now - updatedMs;
     const zcodeTerminalDone = row.last_outcome != null;
     const status = !zcodeTerminalDone && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
@@ -169,8 +208,8 @@ function buildZCodeSessionRecord({
     }
 
     const usage =
-      model || contextTokens > 0
-        ? { ...(model ? { model } : {}), ...(contextTokens > 0 ? { contextTokens } : {}) }
+      model || contextTokens > 0 || usageTotals
+        ? { ...(model ? { model } : {}), ...(contextTokens > 0 ? { contextTokens } : {}), ...(usageTotals || {}) }
         : undefined;
 
     return buildSessionSummary({
@@ -231,6 +270,7 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot, col
     );
 
     const zcodeIdx = readZCodeProjectIndexMap(homeDir);
+    const usageBySession = readZCodeSessionUsage(db);
     const now = Date.now();
     return rows
       .filter((row) => !zcodeIdx.get(String(row.id || "").trim())?.hidden)
@@ -244,6 +284,7 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot, col
           msgsStmt,
           partsStmt,
           zcodeIdx,
+          usageBySession,
           effectiveInboxRoot,
           collabCtx,
           now,
@@ -283,6 +324,7 @@ export function loadZCodeSessionDetail(homeDir, sessionId, existingMeta = null, 
           msgsStmt: db.prepare("SELECT id, sequence, data FROM message WHERE session_id = ? ORDER BY sequence ASC"),
           partsStmt: db.prepare("SELECT id, message_id, sequence, data FROM part WHERE session_id = ? ORDER BY sequence ASC"),
           zcodeIdx: readZCodeProjectIndexMap(homeDir),
+          usageBySession: readZCodeSessionUsage(db),
           effectiveInboxRoot,
           collabCtx,
           now: Date.now(),
