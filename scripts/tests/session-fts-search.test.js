@@ -114,6 +114,128 @@ test("Hermes detail HTTP response survives a 64-bit SQLite write result", async 
   }
 });
 
+test("FTS5 rowids above 2^53 preserve exact mappings through backfill updates deletes and cleanup", () => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-fts64-"));
+  const file = path.join(home, "ui-cache.sqlite");
+  const now = Date.now();
+  const session = (id, title) => ({ id, sessionId: id.split(":")[1], engine: "hermes", title, preview: "", cwd: home, status: "ready", mtimeMs: now, updatedAt: new Date(now).toISOString() });
+  const search = (db, q) => {
+    const result = db.querySessions([], { q, view: "recent" });
+    assert.equal(result.usedFts, true, `query ${q} must use FTS`);
+    return result.sessions.some((item) => item.id === "hermes:target");
+  };
+  let ui = openUiDb(file);
+  assert.ok(ui?.cjk2Enabled, "the CJK FTS5 path must be active");
+  try {
+    ui.upsertSessions([session("hermes:target", "旧文标题"), session("hermes:guard", "保留标题")]);
+    ui.saveSessionTurns("hermes:target", { turns: [{ kind: "user", text: "旧词记录" }], sourceMtimeMs: now, sourceSize: 1, parserVer: 1 });
+    ui.saveSessionTurns("hermes:guard", { turns: [{ kind: "user", text: "保留记录" }], sourceMtimeMs: now, sourceSize: 1, parserVer: 1 });
+    ui.close();
+    ui = null;
+
+    let raw = sqliteSafeWrites(new DatabaseSync(file));
+    try {
+      raw.exec(`
+        INSERT INTO sessions_cjk2_fts(sessions_cjk2_fts) VALUES('delete-all');
+        INSERT INTO session_turns_cjk2_fts(session_turns_cjk2_fts) VALUES('delete-all');
+        DELETE FROM sessions_fts;
+        DELETE FROM session_turns_fts;
+        DELETE FROM sessions_fts_map;
+        DELETE FROM session_turns_fts_map;
+        DELETE FROM ui_meta WHERE key = 'cjk2_fts_ver';
+      `);
+      const sess = raw.prepare("INSERT INTO sessions_fts(rowid,id,title,preview,cwd,project_name,worktree_name,engine) VALUES (?,?,?,?,?,?,?,?)");
+      const turns = raw.prepare("INSERT INTO session_turns_fts(rowid,session_id,seq,role,body) VALUES (?,?,?,?,?)");
+      const sessMap = raw.prepare("INSERT INTO sessions_fts_map(id,fts_rowid) VALUES (?,?)");
+      const turnMap = raw.prepare("INSERT INTO session_turns_fts_map(session_id,seq,fts_rowid) VALUES (?,?,?)");
+      for (const [id, sessionRowid, turnRowid, title, body] of [
+        ["hermes:target", 9007199254740993n, 9007199254740995n, "旧文标题", "旧词记录"],
+        ["hermes:guard", 9007199254741999n, 9007199254742999n, "保留标题", "保留记录"],
+      ]) {
+        assert.equal(sess.run(sessionRowid, id, title, "", home, "", "", "hermes").lastInsertRowid, sessionRowid);
+        assert.equal(turns.run(turnRowid, id, 1, "user", body).lastInsertRowid, turnRowid);
+        sessMap.run(id, sessionRowid);
+        turnMap.run(id, 1, turnRowid);
+      }
+    } finally {
+      raw.close();
+    }
+
+    ui = openUiDb(file);
+    assert.equal(ui.cjk2Enabled, true);
+    assert.equal(search(ui, "旧文"), true);
+    assert.equal(search(ui, "旧词"), true);
+    ui.upsertSessions([session("hermes:target", "新文标题")]);
+    ui.saveSessionTurns("hermes:target", { turns: [{ kind: "user", text: "新词记录" }], sourceMtimeMs: now + 1000, sourceSize: 2, parserVer: 1 });
+    assert.equal(search(ui, "新文"), true);
+    assert.equal(search(ui, "新词"), true);
+    assert.equal(search(ui, "旧词"), false);
+    ui.close();
+    ui = null;
+
+    raw = sqliteSafeWrites(new DatabaseSync(file));
+    try {
+      const sessionIds = raw.prepare("SELECT CAST(m.fts_rowid AS TEXT) AS mapped, CAST(f.rowid AS TEXT) AS actual FROM sessions_fts_map m JOIN sessions_fts f ON f.rowid = m.fts_rowid WHERE m.id = ?").get("hermes:target");
+      const turnIds = raw.prepare("SELECT CAST(m.fts_rowid AS TEXT) AS mapped, CAST(f.rowid AS TEXT) AS actual FROM session_turns_fts_map m JOIN session_turns_fts f ON f.rowid = m.fts_rowid WHERE m.session_id = ?").get("hermes:target");
+      assert.ok(sessionIds && turnIds, "mapping must join the exact FTS rowid");
+      assert.equal(sessionIds.mapped, sessionIds.actual);
+      assert.equal(turnIds.mapped, turnIds.actual);
+      assert.ok(BigInt(sessionIds.mapped) > BigInt(Number.MAX_SAFE_INTEGER));
+      assert.ok(BigInt(turnIds.mapped) > BigInt(Number.MAX_SAFE_INTEGER));
+      assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM sessions_cjk2_fts WHERE rowid = 9007199254740993").get().n, 0);
+      assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM session_turns_cjk2_fts WHERE rowid = 9007199254740995").get().n, 0);
+
+      const s = raw.prepare("INSERT INTO sessions_fts(rowid,id,title,preview,cwd,project_name,worktree_name,engine) VALUES (?,?,?,?,?,?,?,?)");
+      const t = raw.prepare("INSERT INTO session_turns_fts(rowid,session_id,seq,role,body) VALUES (?,?,?,?,?)");
+      const sc = raw.prepare("INSERT INTO sessions_cjk2_fts(rowid,cjk2) VALUES (?,?)");
+      const tc = raw.prepare("INSERT INTO session_turns_cjk2_fts(rowid,cjk2) VALUES (?,?)");
+      for (const [id, rowid] of [["hermes:orphan", 9007199254751001n], ["hermes:guard", 9007199254751003n]]) {
+        s.run(rowid, id, "清理标题", "", home, "", "", "hermes");
+        t.run(rowid, id, 1, "user", "清理内容");
+        sc.run(rowid, extractCjkBigrams("清理标题"));
+        tc.run(rowid, extractCjkBigrams("清理内容"));
+      }
+    } finally {
+      raw.close();
+    }
+
+    ui = openUiDb(file);
+    const pruned = ui.pruneCache({ compact: false });
+    assert.ok(pruned.prunedOrphans >= 4, "orphan and duplicate FTS rows must be pruned");
+    assert.equal(search(ui, "新词"), true);
+    ui.deleteSessions(["hermes:target"]);
+    assert.equal(search(ui, "新词"), false);
+    ui.close();
+    ui = null;
+    raw = sqliteSafeWrites(new DatabaseSync(file));
+    try {
+      for (const table of ["sessions_cjk2_fts", "session_turns_cjk2_fts"]) {
+        const count = raw.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE rowid IN (9007199254751001,9007199254751003)`).get();
+        assert.equal(count.n, 0, `${table} must not retain high-rowid orphan or duplicate records`);
+      }
+      raw.prepare("DELETE FROM sessions_fts_map WHERE id = ?").run("hermes:guard");
+      raw.prepare("DELETE FROM session_turns_fts_map WHERE session_id = ?").run("hermes:guard");
+    } finally {
+      raw.close();
+    }
+    ui = openUiDb(file);
+    ui.deleteSessions(["hermes:guard"]);
+    ui.close();
+    ui = null;
+    raw = sqliteSafeWrites(new DatabaseSync(file));
+    try {
+      assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM sessions_cjk2_fts WHERE rowid = 9007199254741999").get().n, 0);
+      assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM session_turns_cjk2_fts WHERE rowid = 9007199254742999").get().n, 0);
+    } finally {
+      raw.close();
+    }
+  } finally {
+    ui?.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("extractTurnSearchText strips base64 blobs and skips tool-only turns", () => {
   assert.equal(extractTurnSearchText({ kind: "tool", text: "raw tool stdout" }), "");
   const bigBlob = "A".repeat(120);
