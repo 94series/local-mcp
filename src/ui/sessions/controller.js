@@ -759,8 +759,7 @@ export function createSessionController({
   function scheduleTaskInspectReconcile(task, { reason = "", markDone = false, markCancelled = false, markFailed = false, markUnverified = false, summary = "" } = {}) {
     if (closed || !task?.taskId) return;
     if (markUnverified) {
-      markTaskResultUnverified(agentHub.store, task);
-      return;
+      return markTaskResultUnverified(agentHub.store, task, reason);
     }
     if (markDone || markCancelled || markFailed) {
       const patch = markDone

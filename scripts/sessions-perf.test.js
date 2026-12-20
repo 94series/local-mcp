@@ -831,7 +831,7 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   // Simulate restart: new AgentHub reconciles orphaned ACP + dead agy_cli PID + superseded older tasks
   const hub2 = createAgentHub({ baseDir: hubDir, homeDir: home, defaultCwd: workDir });
   assert.equal(hub2.store.getTask(acpOrphan.taskId).status, "failed");
-  assert.equal(hub2.store.getTask(deadPidTask.taskId).status, "failed");
+  assert.equal(hub2.store.getTask(deadPidTask.taskId).status, "input_required");
   assert.equal(hub2.store.getTask(tOld1.taskId).status, "input_required");
   assert.equal(hub2.store.getTask(tOld2.taskId).status, "input_required");
   assert.equal(hub2.store.getTask(tOld1.taskId).result, undefined);

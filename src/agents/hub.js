@@ -909,12 +909,7 @@ export class AgentHub {
       const liveAcp = Boolean(this.acpManager?.hasTask?.(task.taskId));
 
       if (hasPid && !alivePid && task.engine !== "custom") {
-        this.store.updateTask(task.taskId, {
-          status: "failed",
-          statusMessage: "Task process no longer running after server restart",
-          pid: null,
-          error: { code: -32000, message: "Background CLI process terminated while server was offline." },
-        });
+        markTaskResultUnverified(this.store, task, "任务进程已退出，最终结果无法确认。请先检查执行记录，再决定是否回报结果或重试。");
         continue;
       }
 

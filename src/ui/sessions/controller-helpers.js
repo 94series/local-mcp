@@ -711,28 +711,19 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
 
   let effStatus = existing?.status || "ready";
   let showPendingPermission = false;
+  let synthesizedVerification = null;
 
   const baselineMtime = Number(authTask.baselineMtimeMs || authTask.baseline?.mtimeMs || 0);
   const dispatchedAtMs = Number(authTask.dispatchedAtMs || 0) || taskCreatedMs;
 
   if (hasDeadPid && !isAlreadyTerminal) {
-    const doneAfterTask = Boolean(
-      authTask.engine !== "antigravity" && existing?._logTerminalDone &&
-        (baselineMtime > 0 ? diskMtimeMs > baselineMtime : diskMtimeMs >= taskCreatedMs - 1000)
-    );
-    const cleanTaskLogExit = !doneAfterTask && Boolean(authTask.logPath && hasCleanExitInTaskLog(authTask.logPath));
-    const verifiedDone = doneAfterTask || cleanTaskLogExit;
-    effStatus = verifiedDone ? "ready" : "error";
-    scheduleTaskInspectReconcile(authTask, {
-      markDone: verifiedDone,
-      markFailed: !verifiedDone,
-      reason: doneAfterTask
-        ? "Verified completed from session log"
-        : cleanTaskLogExit
-          ? "Verified clean exit from task log"
-          : "Background CLI process exited",
-      summary: existing?.preview || authTask.result?.summary || "",
+    effStatus = "waiting";
+    const pendingTask = scheduleTaskInspectReconcile(authTask, {
+      markUnverified: true,
+      reason: "任务进程已退出，最终结果无法确认。请先检查执行记录，再决定是否回报结果或重试。",
     });
+    synthesizedVerification = pendingTask?.inputRequests?.result_verification || null;
+    showPendingPermission = true;
   } else if (isOrphanAcp) {
     effStatus = existing ? existing.status || "ready" : "error";
     scheduleTaskInspectReconcile(authTask, {
@@ -749,7 +740,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
           ? diskMtimeMs > baselineMtime
           : dispatchedAtMs > 0 && diskMtimeMs > dispatchedAtMs;
       const completedOnDisk = Boolean(
-        authTask.engine !== "antigravity" && existing && existing._logTerminalDone && existing.status === "ready" && updatedAfterBaseline
+        authTask.status === "working" && authTask.engine !== "antigravity" && existing && existing._logTerminalDone && existing.status === "ready" && updatedAfterBaseline
       );
       const logStagnantPastTask = Boolean(
         authTask.status !== "input_required" &&
@@ -769,12 +760,13 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
         effStatus = "waiting";
         showPendingPermission = true;
       } else if (completedOnDisk) {
-        effStatus = "ready";
-        scheduleTaskInspectReconcile(authTask, {
-          markDone: true,
-          reason: "Verified completed from session DONE log",
-          summary: existing.preview || "",
+        effStatus = "waiting";
+        const pendingTask = scheduleTaskInspectReconcile(authTask, {
+          markUnverified: true,
+          reason: "会话已有回复，但无法确认是否属于此任务。请先检查会话，再回报此任务的结果。",
         });
+        synthesizedVerification = pendingTask?.inputRequests?.result_verification || null;
+        showPendingPermission = true;
       } else if (logStagnantPastTask || staleTimeout) {
         effStatus = existing?.status || "ready";
         scheduleTaskInspectReconcile(authTask);
@@ -835,8 +827,8 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       }
     : null;
   const pendingQuestion = showPendingPermission
-    ? (authTask.inputRequests?.result_verification
-        ? { taskId: authTask.taskId, requestId: authTask.inputRequests.result_verification.requestId, resultVerification: true, questions: [{ question: authTask.inputRequests.result_verification.summary, options: [] }] }
+    ? ((synthesizedVerification || authTask.inputRequests?.result_verification)
+        ? { taskId: authTask.taskId, requestId: (synthesizedVerification || authTask.inputRequests.result_verification).requestId, resultVerification: true, questions: [{ question: (synthesizedVerification || authTask.inputRequests.result_verification).summary, options: [] }] }
         : null) || authTask.inputRequests?.codex_question ||
       authTask.inputRequests?.antigravity_question ||
       existing?.pendingQuestion ||

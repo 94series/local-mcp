@@ -4166,7 +4166,7 @@ test("Issue #68: Bug 1/2/3 — doubao_cli list visibility, anti-polling guard, a
   assert.ok(refreshProbeCalls >= 1);
 });
 
-test("Issue #68: Bug 4 & Bug 5 — resolveSessionTaskCalibration guards terminal tasks on dead PID and detects clean task-log exit", async (t) => {
+test("Issue #68: dead PID preserves confirmed results and leaves unverified logs pending", async (t) => {
   const root = await makeTempDir(t);
   const deadPid = 99999999;
   const nowMs = Date.now();
@@ -4227,7 +4227,7 @@ test("Issue #68: Bug 4 & Bug 5 — resolveSessionTaskCalibration guards terminal
   assert.equal(failedCal.lastError, "Doubao CLI is not logged in");
   assert.equal(failedReconciles.length, 0);
 
-  // Bug 4a: working task with dead PID whose logPath tail contains [exit] code=0 -> ready / markDone=true
+  // A zero exit alone does not prove a nonempty result for the current task.
   const exitZeroLog = path.join(root, "task-exit-0.log");
   await writeFile(
     exitZeroLog,
@@ -4256,12 +4256,12 @@ test("Issue #68: Bug 4 & Bug 5 — resolveSessionTaskCalibration guards terminal
     { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
     nowMs
   );
-  assert.equal(exitZeroCal.effStatus, "ready");
+  assert.equal(exitZeroCal.effStatus, "waiting");
   assert.equal(exitZeroReconciles.length, 1);
-  assert.equal(exitZeroReconciles[0].opts.markDone, true);
-  assert.equal(exitZeroReconciles[0].opts.markFailed, false);
+  assert.equal(exitZeroReconciles[0].opts.markUnverified, true);
+  assert.notEqual(exitZeroReconciles[0].opts.markDone, true);
 
-  // Bug 4b: working task with dead PID whose logPath tail contains cli_task_finished + code: ok -> ready / markDone=true
+  // A finish marker and a numeric session ID without a result do not prove completion.
   const cliFinishedLog = path.join(root, "task-cli-finished.log");
   await writeFile(
     cliFinishedLog,
@@ -4290,12 +4290,12 @@ test("Issue #68: Bug 4 & Bug 5 — resolveSessionTaskCalibration guards terminal
     { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
     nowMs
   );
-  assert.equal(finishedCal.effStatus, "ready");
+  assert.equal(finishedCal.effStatus, "waiting");
   assert.equal(finishedReconciles.length, 1);
-  assert.equal(finishedReconciles[0].opts.markDone, true);
-  assert.equal(finishedReconciles[0].opts.markFailed, false);
+  assert.equal(finishedReconciles[0].opts.markUnverified, true);
+  assert.notEqual(finishedReconciles[0].opts.markDone, true);
 
-  // Bug 4c: non-zero exit after any marker still fails cleanly
+  // An unbound nonzero exit is also an unverified result, not a proven task failure.
   const crashLog = path.join(root, "task-exit-1.log");
   await writeFile(
     crashLog,
@@ -4324,10 +4324,21 @@ test("Issue #68: Bug 4 & Bug 5 — resolveSessionTaskCalibration guards terminal
     { engine: "doubao", sessionId: "7493829104123456791", status: "ready", mtimeMs: nowMs - 2000 },
     nowMs
   );
-  assert.equal(crashCal.effStatus, "error");
+  assert.equal(crashCal.effStatus, "waiting");
   assert.equal(crashReconciles.length, 1);
-  assert.equal(crashReconciles[0].opts.markDone, false);
-  assert.equal(crashReconciles[0].opts.markFailed, true);
+  assert.notEqual(crashReconciles[0].opts.markDone, true);
+  assert.equal(crashReconciles[0].opts.markUnverified, true);
+
+  const unrelatedLog = path.join(root, "unrelated.log");
+  await writeFile(unrelatedLog, '[2026-12-19T10:00:00Z] [start] taskId=other-task pid=99999999\n[2026-12-19T10:00:01Z] [stdout] {"type":"error","message":"quota exceeded"}\n[2026-12-19T10:00:02Z] [exit] code=0 signal=none\n', "utf8");
+  for (const engine of ["antigravity", "codex", "claude", "doubao", "gemini", "opencode", "workbuddy", "zcode"]) {
+    const calls = [];
+    const task = { taskId: `unverified-${engine}`, engine, sessionId: "7493829104123456791", status: "working", pid: deadPid, logPath: unrelatedLog, createdAt: new Date(nowMs - 5000).toISOString() };
+    const calibration = resolveSessionTaskCalibration(baseHub, (item, opts) => calls.push({ item, opts }), [task], { engine, available: true }, { engine, status: "ready", preview: "Other task response", _logTerminalDone: true, mtimeMs: nowMs }, nowMs);
+    assert.equal(calibration.effStatus, "waiting", engine);
+    assert.equal(calls[0].opts.markUnverified, true, engine);
+    assert.notEqual(calls[0].opts.markDone, true, engine);
+  }
 });
 
 test("DSH loader decompresses multi-frame zstd logs with skippable/truncated tail and reads string/snapshot projcache titles", async (t) => {
