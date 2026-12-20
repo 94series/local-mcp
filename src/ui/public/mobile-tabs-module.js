@@ -620,7 +620,6 @@ export function renderMobileContactsTabMarkup({
     );
   const readyEngines = allEngines.filter(isEngineReady);
   const stoppedEngines = allEngines.filter(isEngineStoppedInstalled);
-  const uninstalledEngines = allEngines.filter((e) => !isEngineReady(e) && !isEngineStoppedInstalled(e));
   const idleMinutes = Number(agentIdleStopMinutes || 0) || 0;
   const formatIdleLabel = (m) => (m >= 60 && m % 60 === 0 ? `${m / 60}h` : `${m}m`);
 
@@ -701,19 +700,6 @@ export function renderMobileContactsTabMarkup({
     `;
   };
 
-  const renderUninstalledEngineRow = (eng) => {
-    const name = engineLabel(eng.engine);
-    return `
-      <button type="button" class="mobile-contact-row is-uninstalled" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
-        <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
-        <span class="mobile-contact-body">
-          <span class="mobile-contact-title">${esc(name)}</span>
-          <span class="mobile-contact-meta">${esc(eng.engine)}</span>
-        </span>
-        <span class="btn btn-compact">${esc(c.startDirectBtn || "Chat")}</span>
-      </button>
-    `;
-  };
   const activeEngineCount = readyEngines.length + stoppedEngines.length;
 
   const externalContacts = devList.filter((d) => d?.contactType === "contact");
@@ -756,6 +742,7 @@ export function renderMobileContactsTabMarkup({
                           </span>
                         </button>
                         <div class="mobile-contact-actions">
+                          <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="edit-external-contact" data-device-id="${esc(contact.deviceId || "")}" title="${esc(c.externalContactEdit || "Edit contact")}" aria-label="${esc(c.externalContactEdit || "Edit contact")}">${icons.settings || icons.sliders || "..."}</button>
                           <button type="button" class="btn btn-gold btn-compact" data-action="contact-direct-chat" data-device-id="${esc(contact.deviceId || "")}">${esc(c.directChatBtn || "Chat")}</button>
                           <button type="button" class="btn btn-ghost btn-compact" data-action="contact-add-to-room" data-device-id="${esc(contact.deviceId || "")}">${esc(c.addToRoomBtn || "To Room")}</button>
                           <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="remove-external-contact" data-device-id="${esc(contact.deviceId || "")}" title="${esc(c.deleteBtn || "Delete")}" aria-label="${esc(c.deleteBtn || "Delete")}">${icons.trash || "×"}</button>
@@ -809,16 +796,6 @@ export function renderMobileContactsTabMarkup({
               : `${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
           }
         </div>
-        ${
-          uninstalledEngines.length > 0
-            ? `<details class="contacts-uninstalled-details">
-                <summary class="contacts-uninstalled-summary">${esc((c.uninstalledEnginesLabel || "Not installed ({n})").replace("{n}", String(uninstalledEngines.length)))}</summary>
-                <div class="mobile-tab-cards contacts-uninstalled-list">
-                  ${uninstalledEngines.map((eng) => renderUninstalledEngineRow(eng)).join("")}
-                </div>
-              </details>`
-            : ""
-        }
       </section>
 
       <section class="mobile-tab-section">

@@ -569,7 +569,7 @@ with sync_playwright() as p:
     # Cursor must be shown directly in installed stopped list with launch button (NOT hidden in uninstalled!)
     page.wait_for_selector('[data-action="launch-engine"][data-engine="cursor"]', timeout=5000)
     assert page.locator('.contacts-uninstalled-details [data-engine="cursor"]').count() == 0, "Cursor must not be in uninstalled details"
-    assert page.locator('.contacts-uninstalled-details [data-engine="windsurf"]').count() == 1, "Windsurf must remain in uninstalled details"
+    assert page.locator('[data-tab-panel="contacts"] [data-engine="windsurf"]').count() == 0, "Uninstalled engines must be hidden"
     assert_no_overflow_and_min_font(page, "contacts-stopped-375x812")
 
     # 2. Tap Launch on Cursor -> turns into ready row with Chat + Stop button

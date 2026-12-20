@@ -324,6 +324,31 @@ test("PeerStore isolates profiles, preserves custom displayName, and zero-leaks 
   assert.equal(detectTunnelInfo({ publicMcpUrl: "https://my-mac.ts.net/mcp" }).isTemporaryTunnel, false);
 });
 
+test("contact pairing and later profile edits preserve contact permission", async (t) => {
+  const source = await startIsolatedPeerNode(t, { name: "ContactSource" });
+  const target = await startIsolatedPeerNode(t, { name: "ContactTarget" });
+  const headers = { "content-type": "application/json", "x-secret-key": source.secretKey };
+  const invite = await (await fetch(`${target.origin}/api/peers/invite`, {
+    method: "POST", headers: { "content-type": "application/json", "x-secret-key": target.secretKey },
+    body: JSON.stringify({ permission: "readonly" }),
+  })).json();
+  const join = await fetch(`${source.origin}/api/peers/join`, {
+    method: "POST", headers, body: JSON.stringify({ uri: invite.uri, targetOrigin: target.origin, contactType: "contact" }),
+  });
+  assert.equal(join.status, 200);
+  const peer = (await join.json()).peer;
+  assert.equal(peer.contactType, "contact");
+  const update = await fetch(`${source.origin}/api/peers/${encodeURIComponent(peer.deviceId)}`, {
+    method: "PATCH", headers, body: JSON.stringify({ alias: "Alice", allowedEngines: ["codex", "claude"], contactProfile: { ownerLabel: "Owner", defaultEngine: "codex", defaultSessionId: "session-1", allowedEngines: ["codex", "claude"], note: "Note" } }),
+  });
+  assert.equal(update.status, 200);
+  const edited = (await update.json()).peer;
+  assert.equal(edited.alias, "Alice");
+  assert.equal(edited.contactProfile.defaultSessionId, "session-1");
+  assert.deepEqual(edited.allowedEngines, ["codex", "claude"]);
+  assert.equal(edited.permission, "readonly");
+});
+
 test("HTTP invite -> join pairing issues per-device peerToken, enforces readonly/full, and revokes cleanly", async (t) => {
   const hubA = await startIsolatedPeerNode(t, {
     name: "Hub-Alpha",

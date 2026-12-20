@@ -1004,7 +1004,7 @@ export function renderRoomRightPaneMarkup({
   `;
 }
 
-export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e, renderEngineIcon = null } = {}) {
+export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e, renderEngineIcon = null, modelOptions = () => [], effortOptions = () => [], formatEffort = (e) => e, effortLabel = "Reasoning", defaultLabel = "Default" } = {}) {
   const modal = state.roomModal;
   if (!modal) return "";
 
@@ -1089,8 +1089,11 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
 
   if (modal === "templates") {
     const templates = Array.isArray(state.botTemplates) ? state.botTemplates : [];
-    const engines = (Array.isArray(state.engines) ? state.engines : []).map((e) => e.engine).filter(Boolean);
-    const engineOpts = Array.from(new Set(["auto", "codex", "claude", "antigravity", "dsh", "opencode", ...engines]));
+    const engines = (Array.isArray(state.engines) ? state.engines : []).filter((e) => e?.engine && (e.available || e.installed || e.cliInstalled || e.desktopInstalled)).map((e) => e.engine);
+    const engineOpts = Array.from(new Set(engines));
+    const firstEngine = engineOpts[0] || "";
+    const models = modelOptions(firstEngine);
+    const efforts = effortOptions(firstEngine, "");
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card room-modal-card room-modal-wide" data-stop-prop="1" role="dialog" aria-modal="true">
@@ -1129,13 +1132,24 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="tpl-engine">${esc(copy.templateEngineLabel || "Engine")}</label>
-                  <select id="tpl-engine" name="engine" class="field-input">
+                  <select id="tpl-engine" name="engine" class="field-input" required>
+                    ${engineOpts.length ? "" : `<option value="">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</option>`}
                     ${engineOpts.map((eng) => `<option value="${esc(eng)}">${esc(eng)}</option>`).join("")}
                   </select>
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="tpl-model">${esc(copy.templateModelLabel || "Default Model")}</label>
-                  <input id="tpl-model" name="defaultModel" type="text" class="field-input" />
+                  <select id="tpl-model" name="defaultModel" class="field-input">
+                    <option value="">${esc(defaultLabel)}</option>
+                    ${models.map((m) => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="field-group" id="tpl-effort-group" ${efforts.length ? "" : 'style="display:none"'}>
+                  <label class="field-label" for="tpl-effort">${esc(effortLabel)}</label>
+                  <select id="tpl-effort" name="defaultEffort" class="field-input">
+                    <option value="">${esc(defaultLabel)}</option>
+                    ${efforts.map((e) => `<option value="${esc(e)}">${esc(formatEffort(e))}</option>`).join("")}
+                  </select>
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="tpl-sandbox">${esc(copy.templateSandboxLabel || "Sandbox Root")}</label>
@@ -1164,7 +1178,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
           </div>
           <div class="modal-foot">
             <button type="button" class="btn" data-action="close-modals">${esc(copy.cancelBtn || "Cancel")}</button>
-            <button type="submit" form="room-template-form" class="btn btn-gold">${esc(copy.addTemplateBtn || "Save Template")}</button>
+            <button type="submit" form="room-template-form" class="btn btn-gold" ${engineOpts.length ? "" : "disabled"}>${esc(copy.addTemplateBtn || "Save Template")}</button>
           </div>
         </div>
       </div>

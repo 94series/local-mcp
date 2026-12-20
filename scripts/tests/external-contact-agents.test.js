@@ -196,6 +196,17 @@ test("Contacts tab and room picker separate own devices from external contacts",
   assert.ok(html.includes("Carol Agent"));
   assert.ok(html.includes("contact-direct-chat"));
   assert.ok(html.includes("contact-add-to-room"));
+  assert.ok(html.includes("edit-external-contact"));
+
+  const templateHtml = renderRoomModalsMarkup({
+    state: { roomModal: "templates", engines: [{ engine: "codex", installed: true }, { engine: "missing-engine", installed: false }] },
+    modelOptions: () => [{ id: "model-a", label: "Model A" }],
+    effortOptions: () => ["low", "high"],
+  });
+  assert.match(templateHtml, /<select id="tpl-model"/);
+  assert.match(templateHtml, /Model A/);
+  assert.match(templateHtml, /name="defaultEffort"/);
+  assert.doesNotMatch(templateHtml, /missing-engine/);
 
   const pickerHtml = renderRoomModalsMarkup({
     state: {

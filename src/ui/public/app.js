@@ -854,6 +854,10 @@ const state = {
   deviceSelectorOpen: false,
   showPeersModal: false,
   showAddExternalContactModal: false,
+  externalContactEditingId: "",
+  externalContactScanPending: false,
+  externalContactDraft: "",
+  externalContactPreview: null,
   addingExternalContact: false,
   peersModalLoading: false,
   peersDiscovery: { active: false, nearby: [], pendingRequests: [] },
@@ -5598,7 +5602,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
 }
 
 function closeActiveModal({ patch = true } = {}) {
-  if (state.filesDeleteModal?.deleting || state.shareModal?.busy) return false;
+  if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact) return false;
   if (!hasAnyOpenModal()) return false;
   const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
@@ -5608,6 +5612,9 @@ function closeActiveModal({ patch = true } = {}) {
   state.showQuotaModal = false;
   state.showPeersModal = false;
   state.showAddExternalContactModal = false;
+  state.externalContactEditingId = "";
+  state.externalContactDraft = "";
+  state.externalContactPreview = null;
   state.addingExternalContact = false;
   state.showAppInstallModal = false;
   state.roomModal = "";
@@ -7233,7 +7240,18 @@ if (typeof window !== "undefined") {
     }
     return false;
   };
-  window.__lmcpOnQrScanned = (raw) => handleInAppQrOrDeepLink(raw);
+  window.__lmcpOnQrScanned = (raw) => {
+    if (state.externalContactScanPending) {
+      state.externalContactScanPending = false;
+      const input = document.getElementById("ext-contact-uri");
+      if (state.showAddExternalContactModal && input instanceof HTMLInputElement) {
+        input.value = String(raw || "").trim();
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return;
+    }
+    handleInAppQrOrDeepLink(raw);
+  };
   window.__lmcpOnDeepLink = (raw) => handleInAppQrOrDeepLink(raw);
   window.__lmcpOnLanPeersUpdated = (jsonText) => {
     try {
@@ -23965,7 +23983,11 @@ if (typeof window !== "undefined") {
 
 function renderModalsMarkup() {
   if (state.roomModal) {
-    return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel, renderEngineIcon: renderEngineIconMarkup });
+    return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel, renderEngineIcon: renderEngineIconMarkup,
+      modelOptions: resolveModelOptionsForEngine,
+      effortOptions: (engine, model) => resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, model) : [],
+      formatEffort: effortDisplayLabel,
+      effortLabel: UI_COPY.session.effortLabel, defaultLabel: UI_COPY.session.effortDefault });
   }
   if (state.showAppInstallModal) {
     const wb = wbCopy();
@@ -24470,6 +24492,10 @@ function renderModalsMarkup() {
 
   if (state.showAddExternalContactModal) {
     const rc = roomCopy();
+    const contact = (state.peersDevices || []).find((item) => item.deviceId === state.externalContactEditingId && item.contactType === "contact");
+    const profile = contact?.contactProfile || {};
+    const preview = state.externalContactPreview;
+    const previewValid = Boolean(preview && preview.uri === state.externalContactDraft.trim());
     const enginesList = (state.engines || []).filter((e) => e && e.engine).map((e) => e.engine);
     const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", ...enginesList]));
     return `
@@ -24478,39 +24504,41 @@ function renderModalsMarkup() {
           <div class="modal-head hg-hatch">
             <div class="modal-head-left">
               <span class="modal-tag">[ ${esc(rc.externalContactModalTag || "CONTACTS // EXTERNAL")} ]</span>
-              <h3 class="modal-title">${esc(rc.externalContactModalTitle || "Add External Agent")}</h3>
+              <h3 class="modal-title">${esc(contact ? rc.externalContactEdit || "Edit contact" : rc.externalContactModalTitle || "Add External Agent")}</h3>
             </div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(rc.cancelBtn || "Cancel")}">${ICONS.close}</button>
           </div>
           <form id="external-contact-form" class="modal-form">
             <div class="modal-body">
-              <div class="field-group">
+              ${!contact ? `<div class="field-group">
                 <label class="field-label" for="ext-contact-uri">${esc(rc.externalContactUriLabel || "Invite Link or Code")}</label>
-                <input id="ext-contact-uri" name="uri" type="text" class="field-input" placeholder="${esc(rc.externalContactUriPlaceholder || "Paste localmcp:// invite link or 8-char code")}" required />
-              </div>
+                <input id="ext-contact-uri" name="uri" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.externalContactDraft)}" placeholder="${esc(rc.externalContactUriPlaceholder || "Paste localmcp:// invite link or 8-char code")}" ${state.addingExternalContact ? "disabled" : ""} required />
+                ${isEmbeddedAndroidShell() ? `<button type="button" class="btn btn-compact" data-action="scan-external-contact">${ICONS.qrCode}<span>${esc(rc.connectScanBtn || "Scan QR")}</span></button>` : ""}
+                <div id="ext-contact-preview" class="field-hint" aria-live="polite">${previewValid ? esc(preview.text) : ""}</div>
+              </div>` : `
               <div class="field-group">
                 <label class="field-label" for="ext-contact-alias">${esc(rc.externalContactAliasLabel || "Alias (Optional)")}</label>
-                <input id="ext-contact-alias" name="alias" type="text" class="field-input" />
+                <input id="ext-contact-alias" name="alias" type="text" class="field-input" value="${esc(contact.alias || "")}" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-owner">${esc(rc.externalContactOwnerLabel || "Owner (Optional)")}</label>
-                <input id="ext-contact-owner" name="ownerLabel" type="text" class="field-input" />
+                <input id="ext-contact-owner" name="ownerLabel" type="text" class="field-input" value="${esc(profile.ownerLabel || "")}" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-engine">${esc(rc.externalContactEngineLabel || "Default / Allowed Engine (Optional)")}</label>
                 <select id="ext-contact-engine" name="defaultEngine" class="field-input">
                   <option value="">${esc(rc.defaultModelOption || "Auto")}</option>
-                  ${engineOpts.map((eng) => `<option value="${esc(eng)}">${esc(engineLabel(eng))}</option>`).join("")}
+                  ${engineOpts.map((eng) => `<option value="${esc(eng)}"${eng === profile.defaultEngine ? " selected" : ""}>${esc(engineLabel(eng))}</option>`).join("")}
                 </select>
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-note">${esc(rc.externalContactNoteLabel || "Note (Optional)")}</label>
-                <input id="ext-contact-note" name="note" type="text" class="field-input" />
-              </div>
+                <input id="ext-contact-note" name="note" type="text" class="field-input" value="${esc(profile.note || "")}" />
+              </div>`}
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="close-modals">${esc(rc.cancelBtn || "Cancel")}</button>
-              <button type="submit" class="btn btn-gold" ${state.addingExternalContact ? "disabled" : ""}>${esc(rc.externalContactSaveBtn || "Add to Contacts")}</button>
+              <button type="submit" class="btn btn-gold" ${state.addingExternalContact || (!contact && !previewValid) ? "disabled" : ""}>${esc(contact ? rc.saveBtn || "Save" : rc.externalContactSaveBtn || "Add to Contacts")}</button>
             </div>
           </form>
         </div>
@@ -25925,6 +25953,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "connect-start-qr") {
     state.mobileQuickAddOpen = false;
+    state.externalContactScanPending = false;
     if (!startMobileQrScan()) {
       state.mobileTab = "connect";
       state.connectManualOpen = true;
@@ -26983,8 +27012,24 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "open-add-external-contact-modal") {
+    state.externalContactEditingId = "";
+    state.externalContactDraft = "";
+    state.externalContactPreview = null;
     state.showAddExternalContactModal = true;
     render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "edit-external-contact") {
+    state.externalContactEditingId = String(actionEl.dataset.deviceId || "");
+    state.showAddExternalContactModal = true;
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "scan-external-contact") {
+    state.externalContactScanPending = true;
+    if (!startMobileQrScan()) state.externalContactScanPending = false;
     return;
   }
 
@@ -30147,6 +30192,23 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
+  if (e.target.id === "tpl-engine" || e.target.id === "tpl-model") {
+    const engine = document.getElementById("tpl-engine")?.value || "";
+    const model = document.getElementById("tpl-model");
+    const effort = document.getElementById("tpl-effort");
+    const group = document.getElementById("tpl-effort-group");
+    if (e.target.id === "tpl-engine" && model) {
+      model.replaceChildren(new Option(UI_COPY.session.effortDefault || "Default", ""));
+      for (const item of resolveModelOptionsForEngine(engine)) model.add(new Option(item.label || item.id, item.id));
+    }
+    if (effort) {
+      const values = resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, model?.value || "") : [];
+      effort.replaceChildren(new Option(UI_COPY.session.effortDefault || "Default", ""));
+      for (const value of values) effort.add(new Option(effortDisplayLabel(value), value));
+      if (group) group.style.display = values.length ? "" : "none";
+    }
+    return;
+  }
   if ((e.target.id === "composer-file-input" || e.target.id === "composer-camera-input") && state.activeDetail) {
     const files = e.target.files;
     if (files && files.length > 0) {
@@ -30294,7 +30356,54 @@ document.addEventListener("change", async (e) => {
   }
 });
 
+let contactPreviewTimer;
 document.addEventListener("input", async (e) => {
+  if (e.target.id === "ext-contact-uri") {
+    const input = e.target;
+    const raw = String(input.value || "").trim();
+    state.externalContactDraft = input.value;
+    state.externalContactPreview = null;
+    const form = input.form;
+    const preview = document.getElementById("ext-contact-preview");
+    const submit = form?.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    if (preview) preview.textContent = "";
+    clearTimeout(contactPreviewTimer);
+    if (!raw) return;
+    contactPreviewTimer = setTimeout(async () => {
+      try {
+        const response = await unifiedFetch("/api/peers/inspect-invite", {
+          method: "POST", body: JSON.stringify({ uri: raw }),
+        });
+        const data = await response.json().catch(() => null);
+        if (!state.showAddExternalContactModal || state.externalContactEditingId || state.externalContactDraft.trim() !== raw) return;
+        const currentPreview = document.getElementById("ext-contact-preview");
+        const currentSubmit = document.querySelector('#external-contact-form button[type="submit"]');
+        if (!response.ok || !data?.ok) {
+          if (currentPreview) currentPreview.textContent = data?.error || wbCopy().peers?.pairError || "Failed";
+          return;
+        }
+        const c = roomCopy();
+        const unknown = c.externalContactUnknown || "Unknown";
+        const info = data.preview || {};
+        const previewText = [
+          c.externalContactUnverified || "Link details are unverified",
+          `${c.externalContactPreviewName || "Name"}: ${info.name || unknown}`,
+          `${c.externalContactPreviewDevice || "Device"}: ${info.platform || unknown}`,
+          `${c.externalContactPreviewStatus || "Status"}: ${unknown}`,
+        ].join(" · ");
+        state.externalContactPreview = { uri: raw, text: previewText };
+        if (currentPreview) currentPreview.textContent = previewText;
+        if (currentSubmit) currentSubmit.disabled = false;
+      } catch {
+        if (state.showAddExternalContactModal && state.externalContactDraft.trim() === raw) {
+          const currentPreview = document.getElementById("ext-contact-preview");
+          if (currentPreview) currentPreview.textContent = wbCopy().peers?.pairError || "Failed";
+        }
+      }
+    }, 300);
+    return;
+  }
   if (e.target.id === "room-create-title") {
     state.roomPickerTitle = e.target.value;
     return;
@@ -31979,24 +32088,27 @@ document.addEventListener("submit", async (e) => {
     const ownerLabel = String(fd.get("ownerLabel") || "").trim();
     const defaultEngine = String(fd.get("defaultEngine") || "").trim().toLowerCase();
     const note = String(fd.get("note") || "").trim();
-    if (!uri) return;
+    const editingId = state.externalContactEditingId;
+    if (!uri && !editingId) return;
+    if (!editingId && state.externalContactPreview?.uri !== uri) return;
     state.addingExternalContact = true;
-    render({ skipHistorySync: true });
+    const submit = e.target.querySelector('button[type="submit"]');
+    const uriInput = e.target.querySelector("#ext-contact-uri");
+    if (uriInput) uriInput.disabled = true;
+    if (submit) submit.disabled = true;
     try {
-      const res = await unifiedFetch("/api/peers/join", {
-        method: "POST",
-        body: JSON.stringify({
-          uri,
-          ...(alias ? { alias } : {}),
-          contactType: "contact",
-          ...(defaultEngine ? { allowedEngines: [defaultEngine] } : {}),
-          contactProfile: {
-            ownerLabel,
-            defaultEngine,
-            allowedEngines: defaultEngine ? [defaultEngine] : [],
-            note,
-          },
-        }),
+      const existing = (state.peersDevices || []).find((item) => item.deviceId === editingId && item.contactType === "contact");
+      if (editingId && !existing) throw new Error("Contact not found");
+      const allowedEngines = editingId && defaultEngine === String(existing.contactProfile?.defaultEngine || "")
+        ? existing.allowedEngines || existing.contactProfile?.allowedEngines || []
+        : defaultEngine ? [defaultEngine] : [];
+      const body = editingId ? {
+        alias,
+        allowedEngines,
+        contactProfile: { ...existing.contactProfile, ownerLabel, defaultEngine, allowedEngines, note },
+      } : { uri, contactType: "contact" };
+      const res = await unifiedFetch(editingId ? `/api/peers/${encodeURIComponent(editingId)}` : "/api/peers/join", {
+        method: editingId ? "PATCH" : "POST", body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
@@ -32004,12 +32116,24 @@ document.addEventListener("submit", async (e) => {
         return;
       }
       state.showAddExternalContactModal = false;
+      state.externalContactEditingId = "";
+      state.externalContactDraft = "";
+      state.externalContactPreview = null;
       const name = data?.peer?.alias || data?.peer?.hostname || data?.peer?.deviceId || "";
-      pushToast((roomCopy().externalContactAddedToast || "Added external agent: {name}").replace("{name}", name));
+      pushToast(editingId ? roomCopy().saveBtn || "Saved" : (roomCopy().externalContactAddedToast || "Added external agent: {name}").replace("{name}", name));
       await refreshWebPeers({ silent: true, renderAfter: false });
+    } catch (err) {
+      pushToast(err?.message || wbCopy().peers?.pairError || "Failed", true);
     } finally {
       state.addingExternalContact = false;
-      render({ skipHistorySync: true });
+      if (state.showAddExternalContactModal) {
+        const currentInput = document.getElementById("ext-contact-uri");
+        if (currentInput) currentInput.disabled = false;
+        const currentSubmit = document.querySelector('#external-contact-form button[type="submit"]');
+        if (currentSubmit) {
+          currentSubmit.disabled = Boolean(currentInput && state.externalContactPreview?.uri !== String(currentInput.value || "").trim());
+        }
+      } else render({ skipHistorySync: true });
     }
     return;
   }
@@ -32176,6 +32300,7 @@ document.addEventListener("submit", async (e) => {
       name: String(fd.get("name") || "").trim(),
       engine: String(fd.get("engine") || "auto").trim(),
       defaultModel: String(fd.get("defaultModel") || "").trim(),
+      defaultEffort: String(fd.get("defaultEffort") || "").trim(),
       sandboxRoot: String(fd.get("sandboxRoot") || "").trim(),
       mountBoundaries: mountsRaw ? mountsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
       policyMd: String(fd.get("policyMd") || "").trim(),
