@@ -486,6 +486,20 @@ with sync_playwright() as p:
         page.click('#detail-header-region [data-action="back-list"]')
         page.wait_for_timeout(100)
 
+    # Back navigation animates the nav into view. Take the pre-click baseline
+    # only once that actual animation has finished and its geometry is stable.
+    page.wait_for_function("""async () => {
+        const nav = document.getElementById('mobile-bottom-nav');
+        if (!nav || getComputedStyle(nav).display === 'none' ||
+            nav.getAnimations().some(a => a.pending || a.playState === 'running')) return false;
+        const before = nav.getBoundingClientRect();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (document.getElementById('mobile-bottom-nav') !== nav ||
+            nav.getAnimations().some(a => a.pending || a.playState === 'running')) return false;
+        const after = nav.getBoundingClientRect();
+        return ['x', 'y', 'width', 'height'].every(key => Math.abs(before[key] - after[key]) <= 0.1);
+    }""", timeout=5000)
+
     mob_0 = page.evaluate("""() => ({
         nav: document.getElementById('mobile-bottom-nav').getBoundingClientRect(),
         tabs: Array.from(document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab')).map(b => b.getBoundingClientRect()),
