@@ -162,6 +162,7 @@ import {
   renderRoomRightPaneMarkup,
 } from "/assets/room-side-module.js";
 import {
+  buildOwnDeviceList,
   formatCleanDeviceName,
   renderAskUserQuestionCardMarkup,
   renderDesktopLeftRailMarkup,
@@ -1114,7 +1115,6 @@ const state = {
     } catch {}
     return "messages";
   })(),
-  connectDetailDeviceId: "",
   meSubView: (() => {
     try {
       const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
@@ -4497,11 +4497,17 @@ function getTargetAllowedEngines() {
   return allowed.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
 }
 
-function hasMultiDeviceSwitcher() {
-  const ownDevices = (Array.isArray(state.peersDevices) ? state.peersDevices : []).filter(
-    (d) => d && d.contactType !== "contact"
-  );
-  return ownDevices.length >= 2;
+function getDeviceSwitcherDevices() {
+  const isAndroid = isEmbeddedAndroidShell();
+  const activeMobile = isAndroid ? readActiveMobileDevice() : null;
+  return buildOwnDeviceList({
+    isAndroid,
+    savedDevices: isAndroid ? listSavedMobileDevices() : [],
+    peerDevices: state.peersDevices || [],
+    activeDeviceId: state.activeDeviceId || activeMobile?.deviceId || state.hostDeviceId || state.deviceId || "",
+    activeOrigin: isAndroid ? getMobileApiBaseUrl() || activeMobile?.origin || "" : resolveApiOrigin(),
+    serverName: state.serverName || activeMobile?.alias || "LocalMCP",
+  });
 }
 
 function toActiveDeviceUiUrl(rawUrl) {
@@ -16180,9 +16186,7 @@ function renderSessionListMarkup() {
         preferNativeApp: preferNativeAppState,
         savedDevices: isAndroid ? listSavedMobileDevices() : [],
         peerDevices: state.peersDevices || [],
-        nativeDeviceId: activeMobile?.deviceId || "",
         activeDeviceId: state.activeDeviceId || (isAndroid ? activeMobile?.deviceId : "") || state.deviceId || "",
-        detailDeviceId: state.connectDetailDeviceId,
         lanPeers: state.connectLanPeers || [],
         addOpen: Boolean(state.connectAddOpen),
         manualOpen: Boolean(state.connectManualOpen),
@@ -23594,15 +23598,11 @@ function getPeerLinkLabel(dev, pCopy) {
 }
 
 function renderDeviceSwitcherMarkup() {
-  const multi = hasMultiDeviceSwitcher() || (isRemoteDeviceSelected() && !isExternalContactTarget());
-  if (!multi && !state.deviceSelectorOpen) return "";
   const pCopy = wbCopy().peers || {};
-  const rawDevices = (state.peersDevices || []).filter((d) => d && d.contactType !== "contact");
-  const devices =
-    rawDevices.length > 0
-      ? rawDevices
-      : [{ deviceId: state.deviceId || "local", alias: state.serverName || "LocalMCP", isSelf: true, online: true }];
-  const activeDev = rawDevices.find((d) => d.deviceId === (state.activeDeviceId || state.hostDeviceId)) || devices[0];
+  const devices = getDeviceSwitcherDevices();
+  const nativeMobileDeviceId = String(readActiveMobileDevice()?.deviceId || "");
+  const activeId = String(state.activeDeviceId || nativeMobileDeviceId || state.hostDeviceId || state.deviceId || "");
+  const activeDev = devices.find((d) => d.deviceId === activeId || d.savedDeviceId === activeId) || devices.find((d) => d.isSelf) || devices[0];
   const activeName = formatCleanDeviceName(
     activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "",
     ""
@@ -23645,14 +23645,20 @@ function renderDeviceSwitcherMarkup() {
                     const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
                     const linkLbl = getPeerLinkLabel(dev, pCopy);
                     const rttMs = !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs) ? dev.rttMs : null;
+                    const savedId = dev.savedDeviceId || dev.deviceId || "";
+                    const switchAction = dev.savedMobile ? "connect-switch-saved-device" : "select-peer-device";
+                    const actionId = dev.savedMobile ? savedId : dev.deviceId;
+                    const canManageTrust = !dev.isSelf && dev.contactType !== "contact" && dev.permission !== "readonly" && (!dev.savedMobile || dev.peerMerged);
+                    const trustText = dev.ownerAccess ? roomCopy().connectOwnerRevoke || "Revoke key access" : roomCopy().connectOwnerAllow || "Allow key access";
                     return `
+                      <div class="device-switcher-row">
                       <button
                         type="button"
                         role="option"
                         aria-selected="${isActive ? "true" : "false"}"
                         class="device-switcher-option${isActive ? " is-active" : ""}"
-                        data-action="select-peer-device"
-                        data-device-id="${esc(dev.deviceId)}"
+                        data-action="${switchAction}"
+                        data-device-id="${esc(actionId)}"
                       >
                         <span class="device-switcher-opt-main">
                           <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
@@ -23673,6 +23679,9 @@ function renderDeviceSwitcherMarkup() {
                           ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
                         </span>
                       </button>
+                      ${canManageTrust ? `<button type="button" class="btn btn-icon btn-compact device-switcher-control" data-action="peer-toggle-owner-access" data-device-id="${esc(dev.deviceId || "")}" data-enabled="${dev.ownerAccess ? "1" : "0"}" title="${esc(trustText)}" aria-label="${esc(trustText)}">${ICONS.shield || ICONS.lock}</button>` : ""}
+                      ${dev.savedMobile && !isActive && savedId !== nativeMobileDeviceId && dev.deviceId !== nativeMobileDeviceId ? `<button type="button" class="btn btn-icon btn-compact device-switcher-control" data-action="connect-remove-saved-device" data-device-id="${esc(savedId)}" title="${esc(wbCopy().removeBtn || "Remove")}" aria-label="${esc(wbCopy().removeBtn || "Remove")}">${ICONS.close}</button>` : ""}
+                      </div>
                     `;
                   })
                   .join("")}
@@ -25881,13 +25890,6 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "connect-show-device-details") {
-    const id = String(actionEl.dataset.deviceId || "").trim();
-    state.connectDetailDeviceId = state.connectDetailDeviceId === id ? "" : id;
-    patchSessionListOnly({ force: true });
-    return;
-  }
-
   if (action === "connect-copy-device-url" || action === "connect-copy-device-key") {
     const id = String(actionEl.dataset.deviceId || "").trim();
     const copy = roomCopy();
@@ -25930,10 +25932,11 @@ document.addEventListener("click", async (e) => {
 
   if (action === "connect-remove-saved-device") {
     const devId = String(actionEl.dataset.deviceId || "").trim();
-    if (devId && removeSavedMobileDevice(devId)) {
+    if (devId && devId !== String(readActiveMobileDevice()?.deviceId || "") && removeSavedMobileDevice(devId)) {
       const rCopy = roomCopy();
       pushToast((rCopy.connectDeviceRemoved || "Removed {name}").replace("{name}", devId));
       patchSessionListOnly({ force: true });
+      patchDeviceSwitcherOnly();
     }
     return;
   }

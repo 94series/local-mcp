@@ -874,8 +874,8 @@ with sync_playwright() as p:
     owner_page.goto(f"{remote_origin}/remote/chat?secret-key={remote_secret}", wait_until="domcontentloaded")
     owner_page.wait_for_selector('#mobile-bottom-nav [data-mobile-tab="connect"]', timeout=15000)
     owner_page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    owner_page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]', timeout=10000)
-    owner_page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]')
+    owner_page.click('#device-switcher-trigger')
+    owner_page.wait_for_selector(f'#device-switcher-popover [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"]', timeout=10000)
 
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     try:
@@ -965,57 +965,69 @@ with sync_playwright() as p:
 
     # An unconfirmed peer shows the specific English explanation before its owner grants access.
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    for wrong_id, wrong_origin in (('dev_mismatch', mismatch_origin), ('dev_missing', missing_origin)):
-        page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{wrong_id}"]')
+    for wrong_origin in (mismatch_origin, missing_origin):
+        page.evaluate("""([id, origin]) => {
+          const original = window.mcpMobile.listDevicesJson;
+          if (!window.__originalListDevicesJson) window.__originalListDevicesJson = original;
+          window.mcpMobile.listDevicesJson = () => JSON.stringify(JSON.parse(window.__originalListDevicesJson()).map(
+            d => d.deviceId === id ? {...d, origin, publicUrl: '', lanCandidates: [origin]} : d));
+        }""", [hub_id, wrong_origin])
         with page.expect_response(lambda response: response.url == wrong_origin + '/health', timeout=5000):
-            page.click(f'[data-action="connect-copy-device-key"][data-device-id="{wrong_id}"]')
+            page.click(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]')
         page.wait_for_function("() => document.body.textContent.includes('Device connection information is unavailable')")
         assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'mismatched endpoint copied a key'
-    page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]', timeout=5000)
-    page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
+    page.evaluate("() => window.mcpMobile.listDevicesJson = window.__originalListDevicesJson")
+    page.click('#device-switcher-trigger')
+    page.click(f'#device-switcher-popover .device-switcher-option[data-action="select-peer-device"][data-device-id="{remote_id}"]')
+    page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
     page.wait_for_function("() => document.body.textContent.includes('Confirm your device on the target first')")
     assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'unconfirmed target copied a key'
-    owner_page.click(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"]')
-    owner_page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"][data-enabled="1"]', timeout=10000)
+    owner_page.click(f'#device-switcher-popover [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"]')
+    owner_page.click('#device-switcher-trigger')
+    owner_page.wait_for_selector(f'#device-switcher-popover [data-action="peer-toggle-owner-access"][data-device-id="{hub_id}"][data-enabled="1"]', timeout=10000)
     owner_ctx.close()
 
-    # 2. Open Contacts tab, see Remote B without secondary pairing, click Remote B
+    # Contacts contains no duplicate device switcher.
     page.click('#mobile-bottom-nav [data-mobile-tab="contacts"]')
-    remote_btn_sel = f'[data-action="select-peer-device"][data-device-id="{remote_id}"]'
-    page.wait_for_selector(remote_btn_sel, timeout=5000)
-    page.click(remote_btn_sel)
+    assert page.locator('[data-tab-panel="contacts"] [data-action="select-peer-device"]').count() == 0
+    assert page.locator('#device-switcher-trigger').is_visible()
 
-    # 3. Switching from Contacts jumps directly into Remote B's Messages tab & shows Remote B's session
-    page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    page.wait_for_selector(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]', timeout=5000)
-    if page.locator(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]').count() == 0:
-        page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
     page.request.post(remote_origin + '/test/legacy-on')
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
     page.wait_for_function("() => document.body.textContent.includes('Update the target device first')")
     assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'legacy target copied incorrect information'
     page.request.post(remote_origin + '/test/legacy-off')
+    wrong_info_hits = []
+    def wrong_info(route):
+        wrong_info_hits.append(route.request.url)
+        route.fulfill(status=200, content_type='application/json', body=json.dumps({"deviceId": hub_id, "secretKey": "wrong-key", "url": hub_origin}))
+    page.route(info_url, wrong_info)
+    with page.expect_response(info_url):
+        page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
+    page.wait_for_function("() => document.body.textContent.includes('Device connection information is unavailable')")
+    assert len(wrong_info_hits) == 1 and page.evaluate("window.__bridgeEvents.copied.length") == 0, 'wrong target identity copied a key'
+    page.unroute(info_url, wrong_info)
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
     page.wait_for_function("() => window.__bridgeEvents.copied.length === 1")
     page.click(f'[data-action="connect-copy-device-url"][data-device-id="{remote_id}"]')
     page.wait_for_function("() => window.__bridgeEvents.copied.length === 2")
     values = page.evaluate("window.__bridgeEvents.copied")
     assert values[0] == remote_secret and values[1].startswith(remote_origin + '/mcp?'), 'wrong peer connection details'
-    assert not page.locator('#device-switcher-trigger').is_visible(), 'Connect must not show the duplicate device bar'
+    assert page.locator('#device-switcher-trigger').is_visible(), 'Connect must retain the top switcher'
     assert page.locator(f'[data-tab-panel="connect"] [data-action="connect-remove-saved-device"][data-device-id="{hub_id}"]').count() == 0, 'Current native hub must not be removable'
-    page.click(f'[data-tab-panel="connect"] .mobile-contact-main-btn[data-action="connect-show-device-details"][data-device-id="{hub_id}"]')
-    page.click(f'[data-tab-panel="connect"] .tg-settings-list [data-action="connect-switch-saved-device"][data-device-id="{hub_id}"]')
+    page.click('#device-switcher-trigger')
+    assert page.locator(f'#device-switcher-popover [data-action="connect-remove-saved-device"][data-device-id="{hub_id}"]').count() == 0, 'Native hub must not be removable after switching to a peer'
+    page.click(f'#device-switcher-popover .device-switcher-option[data-action="connect-switch-saved-device"][data-device-id="{hub_id}"]')
     page.wait_for_function("() => document.querySelector('#device-switcher-trigger')?.textContent.includes('Desktop-Hub-A')", timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
-    if page.locator(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]').count() == 0:
-        page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{hub_id}"]')
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]')
     page.wait_for_function("() => window.__bridgeEvents.copied.length === 3")
     assert page.evaluate("window.__bridgeEvents.copied[2]") == hub_secret, 'matching saved device did not copy its own key'
-    page.click(f'[data-tab-panel="connect"] [data-action="connect-show-device-details"][data-device-id="{remote_id}"]')
-    page.click(f'[data-tab-panel="connect"] .tg-settings-list [data-action="select-peer-device"][data-device-id="{remote_id}"]')
+    page.click('#device-switcher-trigger')
+    page.click(f'#device-switcher-popover .device-switcher-option[data-action="select-peer-device"][data-device-id="{remote_id}"]')
     page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
     page.click(f'.session-item[data-session-key="{remote_sid}"]')
     page.wait_for_selector('#timeline-region .turn-assistant', timeout=10000)
@@ -1168,8 +1180,8 @@ with sync_playwright() as p:
     page.wait_for_selector("#device-switcher-trigger", timeout=10000)
 
     page.click("#device-switcher-trigger")
-    page.wait_for_selector(f'#device-switcher-popover [data-device-id="{remote_id}"]', timeout=5000)
-    page.click(f'#device-switcher-popover [data-device-id="{remote_id}"]')
+    page.wait_for_selector(f'#device-switcher-popover .device-switcher-option[data-device-id="{remote_id}"]', timeout=5000)
+    page.click(f'#device-switcher-popover .device-switcher-option[data-device-id="{remote_id}"]')
 
     page.wait_for_selector("#peer-status-banner-slot .peer-status-banner", timeout=10000)
     banner_txt = page.inner_text("#peer-status-banner-slot")

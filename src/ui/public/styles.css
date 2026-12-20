@@ -11959,6 +11959,23 @@ html.dark .toast-item.is-error {
   gap: 2px;
 }
 
+.device-switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.device-switcher-row .device-switcher-option {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.device-switcher-control {
+  flex: 0 0 32px;
+  width: 32px;
+}
+
 .device-switcher-option {
   width: 100%;
   min-height: 38px;
@@ -18089,10 +18106,6 @@ html[data-embed-shell="desktop"] .filter-bar {
     --motion-base: 0ms;
     --motion-nav: 0ms;
   }
-}
-
-@media (max-width: 639px) {
-  .session-pane.is-connect-tab #device-switcher-slot { display: none; }
 }
 
 /* Official AI Engine Brand Icons (offline SVG sprite) */

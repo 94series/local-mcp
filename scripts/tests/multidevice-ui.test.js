@@ -929,7 +929,10 @@ with sync_playwright() as p:
     p1.on("pageerror", lambda e: errs1.append(str(e)))
     p1.goto(f"{origin}/remote/chat", wait_until="domcontentloaded")
     p1.wait_for_selector(".session-pane", timeout=10000)
-    assert p1.locator("#device-switcher-trigger").count() == 0, "Single device mode must hide #device-switcher-trigger"
+    assert p1.locator("#device-switcher-trigger").is_visible(), "Single device must retain the top switcher"
+    p1.click("#device-switcher-trigger")
+    assert p1.locator("#device-switcher-popover .device-switcher-option").count() == 1
+    p1.click("#device-switcher-trigger")
     check_page_gate(p1, "single-1440")
     assert errs1 == [], f"single-mode errors: {errs1}"
     ctx_single.close()
@@ -962,7 +965,7 @@ with sync_playwright() as p:
                 assert "Lab-Server" in pop_txt and "中转" in pop_txt and "等待重连" in pop_txt, f"Unexpected offline row: {pop_txt}"
 
                 # Switch to remote Studio-Mac
-                page.click('[data-device-id="mac_peer_2"]', timeout=5000)
+                page.click('#device-switcher-popover .device-switcher-option[data-device-id="mac_peer_2"]', timeout=5000)
                 page.wait_for_function("() => window.location.pathname.includes('/remote/chat/mac_peer_2')", timeout=10000)
                 page.wait_for_function("() => document.body.innerText.includes('Remote Mac session prompt')", timeout=10000)
                 assert "/bootstrap" in get_calls()["macUiHits"]
@@ -997,7 +1000,7 @@ with sync_playwright() as p:
 
                     # Switch to waiting-to-reconnect Lab-Server -> gentle banner, zero crash
                     page.click("#device-switcher-trigger", timeout=5000)
-                    page.click('[data-device-id="linux_wait_3"]', timeout=5000)
+                    page.click('#device-switcher-popover .device-switcher-option[data-device-id="linux_wait_3"]', timeout=5000)
                     page.wait_for_selector(".peer-status-banner.is-reconnecting", timeout=10000)
 
             assert errs == [], f"{lang_code}-{label} page errors: {errs}"
