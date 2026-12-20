@@ -762,6 +762,9 @@ test("Playwright: quota usage event refreshes after an in-flight quota request",
   let releaseRequest;
   t.after(async () => { releaseRequest?.(); await browser.close().catch(() => {}); });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") pageErrors.push(message.text()); });
   let total = 1000;
   let blockNext = false;
   let signalStarted;
@@ -802,6 +805,24 @@ test("Playwright: quota usage event refreshes after an in-flight quota request",
   await page.waitForTimeout(300);
   releaseRequest();
   await card.getByText("2.0k", { exact: true }).waitFor({ timeout: 10000 });
+  for (const [width, height] of [[375, 812], [768, 1024], [1024, 768], [1180, 820], [1440, 900], [2560, 1080], [812, 375]]) {
+    await page.setViewportSize({ width, height });
+    const layout = await page.evaluate(() => {
+      const modal = document.querySelector(".quota-modal-card")?.getBoundingClientRect();
+      const hint = document.querySelector(".quota-engine-card .field-hint");
+      return {
+        viewportWidth: innerWidth,
+        viewportHeight: innerHeight,
+        documentWidth: document.documentElement.scrollWidth,
+        modal: modal && { left: modal.left, right: modal.right, top: modal.top, bottom: modal.bottom },
+        hintFits: Boolean(hint && hint.scrollWidth <= hint.clientWidth + 1),
+      };
+    });
+    assert.ok(layout.documentWidth <= layout.viewportWidth + 1, `${width}x${height} horizontal overflow`);
+    assert.ok(layout.modal && layout.modal.left >= -1 && layout.modal.top >= -1 && layout.modal.right <= layout.viewportWidth + 1 && layout.modal.bottom <= layout.viewportHeight + 1, `${width}x${height} quota modal outside viewport`);
+    assert.ok(layout.hintFits, `${width}x${height} coverage note overflows`);
+  }
+  assert.deepEqual(pageErrors, []);
 });
 
 test("Playwright E2E: single-RTT boot, live zero-F5 SSE update, 0ms optimistic send + rollback, stop capability UI, and New Session model picker", async (t) => {
