@@ -59,6 +59,9 @@ test("quota errors are structured and ordinary assistant text is not treated as 
   assert.equal(agy.resetAt, "2026-12-21T01:07:02.000Z");
   assert.match(formatQuotaSystemMessage(agy), /预计恢复时间.*2026-12-21T01:07:02/);
   assert.equal(detectQuotaSignal(observed, { engine: "codex", errorContext: true, nowMs: 0 }).resetAt, "");
+  const historical = detectQuotaSignal(observed, { engine: "antigravity", errorContext: true });
+  assert.equal(historical.resetAt, "");
+  assert.match(historical.rawExcerpt, /Resets in 5h7m2s/);
 });
 
 test("preflight rejects only a fresh, explicitly matched exhausted model", () => {

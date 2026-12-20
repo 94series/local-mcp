@@ -2,7 +2,7 @@ import { sanitizeSensitiveText } from "./store.js";
 
 const QUOTA_PATTERN = /\b(?:429|resource_exhausted|rate[_ -]?limit(?:ed|[_ -](?:error|exceeded))?|too many requests|quota[_ -]?(?:exceeded|exhausted|reached)|insufficient[_ -]?quota|usage[_ -]limit[_ -]reached|credit_balance_exhausted|(?:organization|project|api_key)_(?:spend|usage)_limit_exceeded)\b|额度(?:不足|耗尽|已用完)|请求(?:过于频繁|次数过多)/i;
 
-export function detectQuotaSignal(raw, { engine = "", model = "", errorContext = false, nowMs = Date.now() } = {}) {
+export function detectQuotaSignal(raw, { engine = "", model = "", errorContext = false, nowMs = null } = {}) {
   let value = raw;
   if (typeof value === "string") {
     try { value = JSON.parse(value); } catch {}

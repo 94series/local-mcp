@@ -1371,7 +1371,7 @@ export class AcpTaskManager {
         const isCancel = run.cancelled || err?.code === ACP_ERROR_CODES.REQUEST_CANCELLED;
         const finalStatus = isCancel ? "cancelled" : "failed";
         run.status = finalStatus;
-        const signal = !isCancel ? detectQuotaSignal({ message: err?.message || "", code: err?.code, data: err?.data }, { engine: spec.engine, model, errorContext: true }) : null;
+        const signal = !isCancel ? detectQuotaSignal({ message: err?.message || "", code: err?.code, data: err?.data }, { engine: spec.engine, model, errorContext: true, nowMs: Date.now() }) : null;
         const msg = signal ? formatQuotaSystemMessage(signal) : sanitizeSensitiveText(err?.message || "ACP execution failed.");
         if (!isCancel) {
           this.hub.store.appendTaskOutput(

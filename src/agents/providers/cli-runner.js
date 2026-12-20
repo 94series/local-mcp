@@ -104,6 +104,7 @@ export function spawnAsyncCli({
 
   let stdoutBuf = "";
   let stderrBuf = "";
+  let stderrReceivedAtMs = null;
   const state = { sessionId: "", finalMessage: "", abortError: "" };
   let flushedFinalMessage = "";
   let aborted = false;
@@ -164,9 +165,9 @@ export function spawnAsyncCli({
   }
 
   let sessionIdPersisted = false;
-  const checkQuota = (line, errorContext) => {
+  const checkQuota = (line, errorContext, receivedAtMs = null) => {
     const task = store.getTask(taskId);
-    const signal = detectQuotaSignal(line, { engine: task?.engine, model: task?.model, errorContext });
+    const signal = detectQuotaSignal(line, { engine: task?.engine, model: task?.model, errorContext, nowMs: receivedAtMs });
     if (!signal) return;
     state.quotaSignal = signal;
     state.abortError = formatQuotaSystemMessage(signal);
@@ -179,7 +180,7 @@ export function spawnAsyncCli({
     const lines = stdoutBuf.split(/\r?\n/);
     stdoutBuf = lines.pop() ?? "";
     for (const line of lines) {
-      checkQuota(line, false);
+      checkQuota(line, false, Date.now());
       if (checkAbort()) return;
       if (parseLine) parseLine(line, state, "stdout");
       if (checkAbort()) return;
@@ -200,11 +201,12 @@ export function spawnAsyncCli({
   const handleStderr = (text) => {
     diskLogger.writeChunk("stderr", text);
     if (aborted) return;
+    stderrReceivedAtMs = Date.now();
     stderrBuf += text;
     const lines = stderrBuf.split(/\r?\n/);
     stderrBuf = lines.pop() ?? "";
     for (const line of lines) {
-      if (isStderrErrorDiagnostic(line)) checkQuota(line, true);
+      if (isStderrErrorDiagnostic(line)) checkQuota(line, true, stderrReceivedAtMs);
       if (checkAbort()) return;
       if (parseStderr && parseLine) parseLine(line, state, "stderr");
       if (checkAbort()) return;
@@ -243,7 +245,7 @@ export function spawnAsyncCli({
       if (parseLine && !state.abortError) parseLine(stdoutBuf.trim(), state, "stdout");
     }
     if (!aborted && stderrBuf.trim()) {
-      if (isStderrErrorDiagnostic(stderrBuf)) checkQuota(stderrBuf.trim(), true);
+      if (isStderrErrorDiagnostic(stderrBuf)) checkQuota(stderrBuf.trim(), true, stderrReceivedAtMs);
       if (parseStderr && parseLine && !state.abortError) parseLine(stderrBuf.trim(), state, "stderr");
     }
     if (checkAbort()) {
