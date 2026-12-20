@@ -2602,7 +2602,7 @@ test("DSH concurrent identical prompts cannot share a reply without matching req
 
 test("DSH concurrent sends persist distinct request identities before dispatch", async (t) => {
   const dir = await makeTempDir(t);
-  const saved = new Map();
+  const saved = new Map(["a", "b"].map((id) => [id, { taskId: id, status: "working" }]));
   const requests = [];
   let records = [];
   const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
@@ -2625,7 +2625,7 @@ test("DSH concurrent sends persist distinct request identities before dispatch",
       return okRpc({});
     },
   });
-  const store = { updateTask(id, patch) { saved.set(id, { ...saved.get(id), ...patch }); } };
+  const store = { getTask(id) { return saved.get(id); }, updateTask(id, patch) { const next = { ...saved.get(id), ...patch }; saved.set(id, next); return next; } };
   const sent = await Promise.all(["a", "b"].map((taskId) => adapter.pushMessage({ targetId: "same-session", message: "same prompt", taskId, store })));
   assert.equal(requests.length, 2);
   assert.notEqual(sent[0].baseline.dshRequestId, sent[1].baseline.dshRequestId);
@@ -2674,7 +2674,7 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   const storeDir = path.join(dir, "store");
   const realStore = new AgentStore(storeDir, { homeDir: dir });
   const taskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
-  const store = { updateTask(taskId, patch) { persisted = { ...persisted, ...patch }; return realStore.updateTask(taskId, patch); } };
+  const store = { getTask(taskId) { return realStore.getTask(taskId); }, updateTask(taskId, patch) { persisted = { ...persisted, ...patch }; return realStore.updateTask(taskId, patch); } };
   const sent = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: taskMeta.taskId, store });
   newUser.event.data.source = { kind: "user", rpcId: sent.baseline.dshRequestId };
   assert.equal(promptSawBaseline, true, "baseline must be persisted before sending");
@@ -2886,6 +2886,8 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
 
 test("DSH does not retry accepted prompts after a lost acknowledgement", async (t) => {
   const dir = await makeTempDir(t);
+  const deliveryStore = new AgentStore(path.join(dir, "delivery-store"), { homeDir: dir });
+  const taskContext = () => ({ taskId: deliveryStore.createTask({ engine: "dsh" }).taskId, store: deliveryStore });
   const calls = [];
   let scenario = "lost";
   let cuaCalls = 0;
@@ -2912,26 +2914,27 @@ test("DSH does not retry accepted prompts after a lost acknowledgement", async (
       return okRpc({ items: [] });
     },
   });
-  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown" && /connection reset/.test(err.message));
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true, ...taskContext() }), (err) => err.issue === "delivery_outcome_unknown" && /connection reset/.test(err.message));
   assert.deepEqual(calls, ["steer"], "unknown steer outcome must not be resent to queue");
   assert.equal(cuaCalls, 0, "unknown steer outcome must not be resent through CUA");
   calls.length = 0;
-  await assert.rejects(() => dsh.dispatch({ prompt: "hello", allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown" && /connection reset/.test(err.message));
+  await assert.rejects(() => dsh.dispatch({ prompt: "hello", allowCuaFallback: true, ...taskContext() }), (err) => err.issue === "delivery_outcome_unknown" && /connection reset/.test(err.message));
   assert.deepEqual(calls, ["queue"]);
   assert.equal(cuaCalls, 0, "unknown initial dispatch outcome must not be resent through CUA");
   calls.length = 0;
   scenario = "timeout";
-  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown" && /timed out/.test(err.message));
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true, ...taskContext() }), (err) => err.issue === "delivery_outcome_unknown" && /timed out/.test(err.message));
   assert.deepEqual(calls, ["steer"], "timeout after acceptance must not be retried");
   assert.equal(cuaCalls, 0);
   calls.length = 0;
   scenario = "rejected";
-  const result = await dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true });
+  const result = await dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true, ...taskContext() });
   assert.deepEqual(calls, ["steer", "queue"], "explicit writer-held rejection permits queue fallback");
   assert.equal(result.queued, true);
   calls.length = 0;
   scenario = "lost";
-  const brokenLog = { updateTask() {}, appendTaskOutput() { throw Object.assign(new Error("disk unavailable"), { code: "EIO" }); } };
+  let savedTask = { taskId: "task", status: "working" };
+  const brokenLog = { getTask() { return savedTask; }, updateTask(_id, patch) { savedTask = { ...savedTask, ...patch }; return savedTask; }, appendTaskOutput() { throw Object.assign(new Error("disk unavailable"), { code: "EIO" }); } };
   await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", taskId: "task", store: brokenLog, allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown");
   assert.deepEqual(calls, ["steer"], "log failure must not mask the unknown result or trigger a resend");
   assert.equal(cuaCalls, 0);
@@ -2940,33 +2943,110 @@ test("DSH does not retry accepted prompts after a lost acknowledgement", async (
   assert.deepEqual(calls, ["queue"]);
   assert.equal(cuaCalls, 0);
   calls.length = 0;
-  const brokenBaseline = { updateTask() { throw Object.assign(new Error("disk full"), { code: "EIO" }); }, appendTaskOutput() { throw new Error("disk full"); } };
+  const brokenBaseline = { getTask() { return { taskId: "task", status: "working" }; }, updateTask() { throw Object.assign(new Error("disk full"), { code: "EIO" }); }, appendTaskOutput() { throw new Error("disk full"); } };
   await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", taskId: "task", store: brokenBaseline, allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed");
   await assert.rejects(() => dsh.dispatch({ prompt: "hello", taskId: "task", store: brokenBaseline, allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed");
   assert.deepEqual(calls, [], "baseline write failure must stop all delivery attempts");
   assert.equal(cuaCalls, 0);
   scenario = "success";
   let updates = 0;
-  const failAfterAck = { updateTask() { if (++updates > 1) throw Object.assign(new Error("disk full"), { code: "EIO" }); }, appendTaskOutput() { throw new Error("disk full"); } };
+  savedTask = { taskId: "task", status: "working" };
+  const failAfterAck = { getTask() { return savedTask; }, updateTask(_id, patch) { if (++updates > 1) throw Object.assign(new Error("disk full"), { code: "EIO" }); savedTask = { ...savedTask, ...patch }; return savedTask; }, appendTaskOutput() { throw new Error("disk full"); } };
   await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", taskId: "task", store: failAfterAck, allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown");
   assert.deepEqual(calls, ["queue"], "post-acceptance state failure must not resend");
   assert.equal(cuaCalls, 0);
+});
+
+test("DSH refuses sends when task state is missing terminal or cannot be read back", async (t) => {
+  const dir = await makeTempDir(t);
+  const realStore = new AgentStore(path.join(dir, "store"), { homeDir: dir });
+  const sent = [];
+  const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+  const adapter = createDshAdapter({
+    homeDir: dir, dshHome: path.join(dir, ".dsh"), env: {}, findBin: () => "",
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "test" }),
+    fetchImpl: async (url) => {
+      const method = String(url).split("/api/")[1];
+      if (method === "session/list") return okRpc({ items: [{ sessionId: "same-session" }] });
+      if (method === "session/create") return okRpc({ sessionId: "new-session" });
+      if (method === "session/events") return okRpc({ records: [] });
+      if (method === "session/prompt") { sent.push(method); return okRpc({}); }
+      return okRpc({});
+    },
+  });
+  for (const scenario of ["missing", "terminal", "null-update", "stale-read"]) {
+    const task = realStore.createTask({ engine: "dsh" });
+    if (scenario === "terminal") realStore.updateTask(task.taskId, { status: "completed" });
+    const taskId = scenario === "missing" ? "missing-task" : task.taskId;
+    let reads = 0;
+    const store = {
+      getTask(id) {
+        const record = realStore.getTask(id);
+        reads += 1;
+        return scenario === "stale-read" && reads > 1 && record ? { ...record, dshRequestId: "wrong-request" } : record;
+      },
+      updateTask(id, patch) { return scenario === "null-update" ? null : realStore.updateTask(id, patch); },
+    };
+    await assert.rejects(() => adapter.pushMessage({ targetId: "same-session", message: "hello", taskId, store, allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed", scenario);
+    reads = 0;
+    await assert.rejects(() => adapter.dispatch({ prompt: "hello", taskId, store, allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed", scenario);
+  }
+  await assert.rejects(() => adapter.pushMessage({ targetId: "same-session", message: "without task", allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed");
+  await assert.rejects(() => adapter.dispatch({ prompt: "without task", allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed");
+  assert.deepEqual(sent, [], "no prompt may be sent without verified task state");
+});
+
+test("DSH direct notifications create and verify a persistent task before sending", async (t) => {
+  const dir = await makeTempDir(t);
+  let prompts = 0;
+  const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+  const adapter = createDshAdapter({
+    homeDir: dir, dshHome: path.join(dir, ".dsh"), env: {}, findBin: () => "",
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "test" }),
+    fetchImpl: async (url) => {
+      const method = String(url).split("/api/")[1];
+      if (method === "session/list") return okRpc({ items: [{ sessionId: "session-aaaaaaaa-1111-2222-3333-444444444444" }] });
+      if (method === "session/events") return okRpc({ records: [] });
+      if (method === "session/prompt") { prompts += 1; return okRpc({}); }
+      return okRpc({});
+    },
+  });
+  const provider = { probe: () => ({ engine: "dsh", available: true, supportsPush: true, foregroundPush: true }), pushMessage: adapter.pushMessage.bind(adapter), async getSessionStatus() { return { status: "idle", busy: false }; } };
+  const hub = createAgentHub({ baseDir: path.join(dir, "hub"), homeDir: dir, defaultCwd: dir, providers: new Map([["dsh", provider]]) });
+  t.after(() => hub.close());
+  await hub.registerAgent({ agent_id: "worker", engine: "dsh", target_id: "session-aaaaaaaa-1111-2222-3333-444444444444", delivery_mode: "push" });
+  const result = await hub.notifyOrInbox({ action: "send", to_agent: "worker", message: "hello" });
+  assert.equal(result.delivery, "push");
+  assert.equal(prompts, 1);
+  const task = hub.store.getTask(result.task?.taskId);
+  assert.equal(task?.sessionId, "session-aaaaaaaa-1111-2222-3333-444444444444");
+  assert.ok(task?.dshRequestId);
+  assert.equal(task?.dshBaselineKnown, true);
+
+  const blockedHub = createAgentHub({ baseDir: path.join(dir, "blocked-hub"), homeDir: dir, defaultCwd: dir, providers: new Map([["dsh", provider]]) });
+  t.after(() => blockedHub.close());
+  await blockedHub.registerAgent({ agent_id: "blocked", engine: "dsh", target_id: "session-aaaaaaaa-1111-2222-3333-444444444444", delivery_mode: "push" });
+  blockedHub.store.createTask = () => null;
+  await assert.rejects(() => blockedHub.notifyOrInbox({ action: "send", to_agent: "blocked", message: "not sent" }), (err) => err.issue === "delivery_persistence_failed");
+  assert.equal(prompts, 1);
+  assert.equal(blockedHub.store.readInbox("blocked", { includeRead: true }).totalCount, 0);
 });
 
 test("agent notification does not enqueue an unknown DSH delivery for later replay", async (t) => {
   const dir = await makeTempDir(t);
   let pushes = 0;
   let steers = 0;
+  let issue = "delivery_outcome_unknown";
   const provider = {
     probe: () => ({ engine: "dsh", available: true, supportsPush: true, foregroundPush: true }),
     async getSessionStatus() { return { status: "busy", busy: true }; },
     async steer() {
       steers += 1;
-      throw Object.assign(new Error("steer status unknown"), { issue: "delivery_outcome_unknown" });
+      throw Object.assign(new Error("steer status unknown"), { issue });
     },
     async pushMessage() {
       pushes += 1;
-      throw Object.assign(new Error("delivery status unknown"), { issue: "delivery_outcome_unknown" });
+      throw Object.assign(new Error("delivery status unknown"), { issue });
     },
   };
   const hub = createAgentHub({ baseDir: path.join(dir, "hub"), homeDir: dir, defaultCwd: dir, providers: new Map([["dsh", provider]]) });
@@ -2974,10 +3054,17 @@ test("agent notification does not enqueue an unknown DSH delivery for later repl
   await assert.rejects(() => hub.notifyOrInbox({ action: "send", to_agent: "worker", message: "hello" }), (err) => err.issue === "delivery_outcome_unknown");
   assert.equal(pushes, 1);
   assert.equal(hub.store.readInbox("worker", { includeRead: true }).totalCount, 0);
+  for (const task of hub.store.listTasks({ limit: 20 })) hub.store.updateTask(task.taskId, { status: "completed" });
   await assert.rejects(() => hub.notifyOrInbox({ action: "send", to_agent: "worker", message: "steer", delivery_mode: "steer" }), (err) => err.issue === "delivery_outcome_unknown");
   assert.equal(steers, 1);
   assert.equal(pushes, 1);
   assert.equal(hub.store.readInbox("worker", { includeRead: true }).totalCount, 0);
+  for (const task of hub.store.listTasks({ limit: 20 })) hub.store.updateTask(task.taskId, { status: "completed" });
+  issue = "delivery_persistence_failed";
+  await assert.rejects(() => hub.notifyOrInbox({ action: "send", to_agent: "worker", message: "preflight" }), (err) => err.issue === "delivery_persistence_failed");
+  assert.equal(pushes, 2);
+  assert.equal(hub.store.readInbox("worker", { includeRead: true }).totalCount, 0);
+  issue = "delivery_outcome_unknown";
   const updateTask = hub.store.updateTask.bind(hub.store);
   hub.store.updateTask = (id, patch) => {
     if (patch.status === "input_required") throw Object.assign(new Error("disk unavailable"), { code: "EIO" });
@@ -2985,7 +3072,7 @@ test("agent notification does not enqueue an unknown DSH delivery for later repl
   };
   await assert.rejects(() => hub.dispatchTask({ target: "worker", prompt: "steer task", delivery_mode: "steer" }), (err) => err.issue === "delivery_outcome_unknown");
   assert.equal(steers, 2);
-  assert.equal(pushes, 1);
+  assert.equal(pushes, 2);
   assert.equal(hub.store.listTasks({ limit: 20 }).filter((task) => task.status === "queued").length, 0);
 });
 

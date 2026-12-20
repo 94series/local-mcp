@@ -487,13 +487,14 @@ test("Codex, Claude, OpenCode, DSH, ZCode, WorkBuddy, Gemini, Pi, and Desktop ID
       return new Response(JSON.stringify({ type: "server-response", result: { ok: true, value: {} } }), { status: 200 });
     },
   });
-  await dshHttp.dispatch({ prompt: "dsh native", cwd: workDir });
+  const dshTaskStore = createAgentHub({ baseDir: path.join(home, "dsh-task-store"), homeDir: home, defaultCwd: workDir, providers: new Map() }).store;
+  await dshHttp.dispatch({ prompt: "dsh native", cwd: workDir, taskId: dshTaskStore.createTask({ engine: "dsh" }).taskId, store: dshTaskStore });
   const dshCreateCall = dshRpcCalls.find((c) => c.method === "session/create");
   const dshPromptCall1 = dshRpcCalls.find((c) => c.method === "session/prompt");
   assert.equal(dshCreateCall?.args?.request?.model, "deepseek-reasoner");
   assert.equal(dshPromptCall1?.args?.request?.model, "deepseek-reasoner");
 
-  await dshHttp.pushMessage({ targetId: "session-dsh-http-1", message: "follow up", model: "deepseek-chat", cwd: workDir });
+  await dshHttp.pushMessage({ targetId: "session-dsh-http-1", message: "follow up", model: "deepseek-chat", cwd: workDir, taskId: dshTaskStore.createTask({ engine: "dsh" }).taskId, store: dshTaskStore });
   const dshPromptCall2 = dshRpcCalls.filter((c) => c.method === "session/prompt")[1];
   assert.equal(dshPromptCall2?.args?.request?.model, "deepseek-chat");
 

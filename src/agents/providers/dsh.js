@@ -16,6 +16,7 @@ import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { resolveDshPermissionArgs } from "../permission-modes.js";
 import { isPidAlive, killProcessTree } from "../process-utils.js";
+import { TERMINAL_TASK_STATUSES } from "../store.js";
 import {
   ensureDshProjectRegistered,
   findMatchingDshWorkspaceId,
@@ -81,10 +82,20 @@ async function captureDshEventBaseline(server, sessionId, prompt, runFetch) {
 }
 
 function persistDshBaseline(store, taskId, baseline, sessionId) {
-  if (!taskId) return;
   try {
-    if (typeof store?.updateTask !== "function") throw new Error("Task store unavailable");
-    store.updateTask(taskId, { ...baseline, sessionId, transport: "dsh_http" });
+    if (!taskId) throw new Error("Task identifier unavailable");
+    if (typeof store?.updateTask !== "function" || typeof store?.getTask !== "function") throw new Error("Task store unavailable");
+    const current = store.getTask(taskId);
+    if (!current || current.taskId !== taskId || TERMINAL_TASK_STATUSES.has(current.status)) throw new Error("Task missing or finished");
+    const written = store.updateTask(taskId, { ...baseline, sessionId, transport: "dsh_http" });
+    const saved = store.getTask(taskId);
+    const matches = (record) => record && record.taskId === taskId && !TERMINAL_TASK_STATUSES.has(record.status) &&
+      record.sessionId === sessionId && record.transport === "dsh_http" && record.dshRequestId === baseline.dshRequestId &&
+      record.dshBaselineKnown === baseline.dshBaselineKnown && record.dshExpectedUserHash === baseline.dshExpectedUserHash &&
+      Array.isArray(record.dshBaselineHashes) && JSON.stringify(record.dshBaselineHashes) === JSON.stringify(baseline.dshBaselineHashes);
+    if (!matches(written) || !matches(saved)) {
+      throw new Error("Task delivery state could not be verified");
+    }
   } catch (cause) {
     const error = new Error("Unable to persist DSH delivery state; message was not sent.");
     error.issue = "delivery_persistence_failed";
@@ -414,7 +425,7 @@ export async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8
     const code = json.result.error?.code || "dsh/rpc-error";
     const msg = json.result.error?.message || "DSH RPC failed";
     const error = new Error(`${code}: ${msg}`);
-    error.dshNotAccepted = method === "session/prompt" && code === "session/writer-held";
+    error.dshNotAccepted = method === "session/prompt" && ["session/writer-held", "invalid_mode"].includes(code);
     throw error;
   }
   return json.result.value;

@@ -199,7 +199,9 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
   assert.equal(onlineProbe.transport, "dsh_http");
   assert.match(onlineProbe.foregroundHint, /DSH HTTP RPC/);
 
-  const dispatched = await dsh.dispatch({ prompt: "run foreground task", cwd: wsDir });
+  const dshTaskStore = createAgentHub({ baseDir: path.join(dir, "dsh-task-store"), homeDir: dir, defaultCwd: dir, providers: new Map() }).store;
+  const dispatchTask = dshTaskStore.createTask({ engine: "dsh" });
+  const dispatched = await dsh.dispatch({ prompt: "run foreground task", cwd: wsDir, taskId: dispatchTask.taskId, store: dshTaskStore });
   assert.equal(dispatched.transport, "dsh_http");
   assert.equal(dispatched.foregroundVisible, true);
   assert.equal(dispatched.remoteStopSupported, true);
@@ -210,6 +212,8 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
     targetId: "aaaaaaaa-1111-2222-3333-444444444444",
     message: "follow up live",
     cwd: wsDir,
+    taskId: dshTaskStore.createTask({ engine: "dsh" }).taskId,
+    store: dshTaskStore,
   });
   assert.equal(pushed.delivered, true);
   assert.equal(pushed.queued, true);

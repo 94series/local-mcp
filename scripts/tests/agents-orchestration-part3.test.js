@@ -495,7 +495,9 @@ test("all 10 engines bind project directory for new sessions and CUA isolates ID
     dshHome: path.join(home, ".dsh"),
     probeServer: async () => ({ baseUrl: `http://127.0.0.1:${dshPort}`, authority: `127.0.0.1:${dshPort}`, secret: "sec" }),
   });
-  const dshRes = await dsh.dispatch({ prompt: "DSH projA", cwd: projA, taskId: "t5", store: noopStore });
+  const dshTaskStore = createAgentHub({ baseDir: path.join(home, "dsh-task-store"), homeDir: home, defaultCwd: projA, providers: new Map() }).store;
+  const dshTask = dshTaskStore.createTask({ engine: "dsh" });
+  const dshRes = await dsh.dispatch({ prompt: "DSH projA", cwd: projA, taskId: dshTask.taskId, store: dshTaskStore });
   assert.equal(dshRes.sessionId, "session-dsh-1");
   assert.ok(!dshCalls.some((c) => c.method === "workspace/create"), "should reuse existing normalized workspaceId");
   assert.equal(dshCalls.find((c) => c.method === "session/create")?.args?.request?.workspaceId, "ws-existing-1");

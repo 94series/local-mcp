@@ -1793,6 +1793,16 @@ export class AgentHub {
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err || "");
+          if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) {
+            try {
+              this.store.updateTask(nextTaskId, {
+                status: err.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+                statusMessage: msg || "Queued delivery requires review",
+                pid: null,
+              });
+            } catch {}
+            return false;
+          }
           this.store.updateTask(nextTaskId, {
             status: "failed",
             statusMessage: msg || "Queued delivery failed",
@@ -4178,6 +4188,63 @@ export class AgentHub {
 
     let pushBaseline = null;
     let pushPid = null;
+    let dshDeliveryTask = null;
+    const dshDeliveryContext = () => {
+      if (pushEngine !== "dsh") return {};
+      if (shouldResumeTask) return { taskId: task_id, store: this.store };
+      try {
+        if (!dshDeliveryTask) {
+          const created = this.store.createTask({
+            engine: "dsh",
+            targetAgent: reg ? reg.agentId : formatShortAgentId(pushEngine, pushTargetId || cleanTo),
+            fromAgent: resolvedFromAgent,
+            fromSession: resolvedFromSession,
+            replyTo: resolvedReplyTo,
+            sessionId: pushTargetId,
+            title: title || "DSH notification",
+            prompt: message,
+            cwd: effectivePushCwd,
+          });
+          const saved = created?.taskId ? this.store.getTask(created.taskId) : null;
+          if (!saved || saved.taskId !== created.taskId || TERMINAL_TASK_STATUSES.has(saved.status)) throw new Error("Task creation could not be verified");
+          dshDeliveryTask = saved;
+        }
+        return { taskId: dshDeliveryTask.taskId, store: this.store };
+      } catch (cause) {
+        const error = new Error("Unable to save DSH delivery task; message was not sent.");
+        error.issue = "delivery_persistence_failed";
+        error.cause = cause;
+        throw error;
+      }
+    };
+    const markDshDeliveryError = (err) => {
+      if (!dshDeliveryTask) return;
+      err.taskId = dshDeliveryTask.taskId;
+      try {
+        this.store.updateTask(dshDeliveryTask.taskId, {
+          status: err.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+          statusMessage: err.issue === "delivery_outcome_unknown" ? "Delivery outcome unknown; check the target session before retrying" : "Delivery state could not be saved; message was not sent",
+        });
+      } catch {}
+    };
+    const completeDshDeliveryTask = (sessionId) => {
+      if (!dshDeliveryTask) return;
+      try {
+        const saved = this.store.updateTask(dshDeliveryTask.taskId, {
+          status: "completed",
+          statusMessage: "DSH notification accepted",
+          result: { summary: "DSH notification accepted", ...(sessionId ? { sessionId } : {}) },
+        });
+        if (!saved || saved.status !== "completed") throw new Error("Task acknowledgement could not be saved");
+        dshDeliveryTask = saved;
+      } catch (cause) {
+        const error = new Error("DSH accepted the notification but its task state could not be saved; check the session before retrying.");
+        error.issue = "delivery_outcome_unknown";
+        error.taskId = dshDeliveryTask.taskId;
+        error.cause = cause;
+        throw error;
+      }
+    };
     if (provider) {
       const shouldCheckLiveState =
         effectiveDeliveryMode === "steer" ||
@@ -4216,14 +4283,19 @@ export class AgentHub {
               strictProjectWindow: Boolean(resolvedCwd || reg?.workspace),
               asUser: as_user !== false,
               fromAgent: resolvedFromAgent || "",
+              ...dshDeliveryContext(),
               ...(pushSessCtx?.bin ? { bin: pushSessCtx.bin } : {}),
               ...(pushSessCtx?.env ? { env: pushSessCtx.env } : {}),
             })
             .catch((err) => {
-              if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw err;
+              if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) {
+                markDshDeliveryError(err);
+                throw err;
+              }
               return { supported: false, reason: "steer_call_failed" };
             });
           if (steerRes && steerRes.supported !== false && steerRes.delivered) {
+            completeDshDeliveryTask(steerRes.sessionId || pushTargetId);
             delivery = "push";
             pushOutput = steerRes.output || "";
             pushPid = steerRes.pid || null;
@@ -4237,6 +4309,10 @@ export class AgentHub {
           }
         }
         if (!handledBySteerOrQueue) {
+          if (dshDeliveryTask) {
+            this.store.updateTask(dshDeliveryTask.taskId, { status: "cancelled", statusMessage: "Steer not sent; using queue fallback" });
+            dshDeliveryTask = null;
+          }
           handledBySteerOrQueue = enqueueNotifyFallback({
             priority: "high",
             fallbackReason: "priority_queue",
@@ -4332,9 +4408,9 @@ export class AgentHub {
             fromAgent: resolvedFromAgent || "",
             ...(pushSessCtx?.bin ? { bin: pushSessCtx.bin } : {}),
             ...(pushSessCtx?.env ? { env: pushSessCtx.env } : {}),
-            taskId: shouldResumeTask ? task_id : undefined,
-            store: shouldResumeTask ? this.store : undefined,
+            ...(pushEngine === "dsh" ? dshDeliveryContext() : { taskId: shouldResumeTask ? task_id : undefined, store: shouldResumeTask ? this.store : undefined }),
           });
+          completeDshDeliveryTask(pushRes?.sessionId || pushTargetId);
           delivery = "push";
           pushOutput = pushRes?.output || "";
           pushPid = pushRes?.pid || null;
@@ -4365,6 +4441,7 @@ export class AgentHub {
             err?.issue === "delivery_outcome_unknown" ||
             err?.issue === "delivery_persistence_failed"
           ) {
+            markDshDeliveryError(err);
             throw err;
           }
           pushError = err instanceof Error ? err.message : String(err);
@@ -4390,7 +4467,7 @@ export class AgentHub {
       });
     }
 
-    let updatedTask = queuedTask;
+    let updatedTask = queuedTask || (dshDeliveryTask && delivery === "push" ? this.store.getTask(dshDeliveryTask.taskId) : null);
     if (shouldResumeTask && delivery !== "queue") {
       updatedTask = this.store.updateTask(task_id, {
         status: "working",
