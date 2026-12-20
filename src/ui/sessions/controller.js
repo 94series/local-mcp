@@ -1192,6 +1192,7 @@ export function createSessionController({
       cwd,
       model: cleanModel,
       effort: cleanEffort,
+      mode: cleanMode,
       asUser: true,
       taskId: task.taskId,
       store: agentHub.store,
@@ -1711,6 +1712,9 @@ export function createSessionController({
     }
 
     if (wantQueue || ((isRunning || isWaiting) && !supportsLiveConcurrentPush)) {
+      if (noQueueFallback) {
+        return { ok: false, queued: false, fallbackReason: "session_busy", error: "Session is busy." };
+      }
       return enqueueToUiFollowUp();
     }
 

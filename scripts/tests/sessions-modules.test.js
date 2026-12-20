@@ -412,6 +412,7 @@ test("createSessionController lists sessions, loads details with version caching
   );
 
   const taskMap = new Map();
+  let pushedOptions = null;
   const agentHub = {
     events: new EventEmitter(),
     providers: new Map([
@@ -424,6 +425,7 @@ test("createSessionController lists sessions, loads details with version caching
       ],
     ]),
     probeEngines: () => [{ engine: "gemini", installed: true, available: true, supportsPush: true, foregroundPush: false, queueSupported: false }],
+    pushTask: async (_provider, _task, options) => { pushedOptions = options; return { delivered: true, transport: "gemini_cli" }; },
     store: {
       baseDir: path.join(home, ".local-mcp"),
       listTasks: () => Array.from(taskMap.values()),
@@ -468,6 +470,11 @@ test("createSessionController lists sessions, loads details with version caching
   assert.equal(queued.queued, true);
   assert.equal(queued.queuedCount, 1);
   assert.deepEqual(controller.clearQueue("gemini:g1"), { ok: true });
+  const sent = await controller.sendToSession({ id: "gemini:g1", prompt: "Resume", model: "model-test", effort: "high", mode: "auto_edit", noQueueFallback: true });
+  assert.equal(sent.ok, true);
+  assert.equal(pushedOptions.model, "model-test");
+  assert.equal(pushedOptions.effort, "high");
+  assert.equal(pushedOptions.mode, "auto_edit");
 });
 
 test("controller.stopSession falls back to session-level provider.cancel without activeTaskId and enables canStop for running Antigravity/DSH sessions", async (t) => {

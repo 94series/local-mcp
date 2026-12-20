@@ -71,6 +71,7 @@ import { createPeersRouter } from "../peers/router.js";
 import { createPeerStore } from "../peers/store.js";
 import { createRoomsHttpHandler } from "../rooms/router.js";
 import { createRoomService } from "../rooms/service.js";
+import { createBotsHttpHandler } from "../bots/router.js";
 import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
 import {
   FILE_SHARE_PAGE_CSP,
@@ -611,6 +612,7 @@ export function createUiRouter({
   shareStore: providedShareStore = null,
   fileShareStore: providedFileShareStore = null,
   sharesDir = "",
+  botDataDir = "",
 }) {
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
@@ -1976,6 +1978,47 @@ export function createUiRouter({
     sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
     readJsonBody,
   });
+  let botStore = null;
+  let botStorePromise = null;
+  async function getBotStore() {
+    if (botStore) return botStore;
+    if (!botStorePromise) {
+      botStorePromise = import("../bots/store.js").then(({ createBotStore }) => {
+        const envPath = String(config?.state?.envFilePath || "");
+        const desktopDataDir = path.basename(envPath) === "quick-session.env" && path.basename(path.dirname(envPath)) === ".mcp-artifacts"
+          ? path.dirname(path.dirname(envPath)) : "";
+        const dataDir = botDataDir || process.env.LOCAL_MCP_DATA_DIR || process.env.LOCALMCP_RUNTIME_DIR || desktopDataDir || path.join(homeDir || os.homedir(), ".local-mcp");
+        botStore = createBotStore({ dataDir, deviceId: String(config?.state?.deviceId || "local"), now });
+        for (const bot of botStore.list()) {
+          for (const delivery of botStore.listOpenDeliveries(bot.botId)) {
+            const task = delivery.task_id && agentHub?.store?.getTask?.(delivery.task_id);
+            if (task) { try { botStore.bindCreatedTask(task); } catch {} }
+            if (task && ["completed", "failed", "cancelled"].includes(task.status)) {
+              try { botStore.completeDeliveryByTask(delivery.task_id, task.status); } catch {}
+            }
+          }
+        }
+        return botStore;
+      }).catch((error) => { botStorePromise = null; throw error; });
+    }
+    return botStorePromise;
+  }
+  const handleBotsRoute = createBotsHttpHandler({
+    getStore: getBotStore,
+    getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "",
+    sessionCtl,
+    getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
+    readJsonBody,
+    sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
+  });
+  const unsubBotTask = agentHub?.store?.onTaskUpdate?.(({ task }) => {
+    if (botStore && task?.taskId) {
+      try { botStore.bindCreatedTask(task); } catch {}
+      if (["completed", "failed", "cancelled"].includes(task.status)) {
+        try { botStore.completeDeliveryByTask(task.taskId, task.status); } catch {}
+      }
+    }
+  });
 
   function resolveEffectivePeerCredential(peerDeviceId = "", rawPeerToken = "") {
     if (typeof resolvePeerCredential === "function") {
@@ -3271,6 +3314,10 @@ export function createUiRouter({
           agents: false,
         }
       : config.getCapabilities();
+
+    if (pathname === "/api/ui/bots" || pathname.startsWith("/api/ui/bots/")) {
+      return handleBotsRoute(req, res, url, { isOwner: isOwner && !peerContext && !peerAuth });
+    }
 
     if (req.method === "GET" && pathname === "/api/ui/ping") {
       sendJson(
@@ -6429,6 +6476,8 @@ export function createUiRouter({
   }
 
   function close() {
+    unsubBotTask?.();
+    botStore?.close?.();
     if (pulseTimer) {
       clearInterval(pulseTimer);
       pulseTimer = null;
