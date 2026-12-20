@@ -859,11 +859,19 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
     assert.equal(hubFetchCalls, 0, "Pure Official ACP Mode must never call hub ConnectRPC");
     assert.equal(acpOnlyCatalog.antigravity.models.length, 0);
 
-    // --- D. Quota probing: agy usage --json preferred over hub_*.json ---
+    // --- D. Quota probing uses the running Hub without launching the CLI ---
     let quotaHubCalls = 0;
     let quotaCliCalls = 0;
-    const mockFetchHubQuota = async () => {
+    const mockFetchHubQuota = async (url) => {
       quotaHubCalls += 1;
+      if (String(url).endsWith("/RetrieveUserQuotaSummary")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ response: { groups: [{
+          displayName: "Gemini Models", buckets: [
+            { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.5 },
+            { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.85 },
+          ],
+        }] } }) };
+      }
       return {
         ok: true,
         status: 200,
@@ -881,21 +889,18 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
       };
     };
 
-    // --- D. CLI returns both windows even when the Hub is available ---
+    // --- D. Hub returns both windows even when the CLI is installed ---
     const hubFirstQuota = await collectAntigravityQuota({
       homeDir: tmpHome,
       agProbe: { hasAgyCli: true, executable: "mock-agy-quota" },
       fetchFn: mockFetchHubQuota,
       execFileFn: async () => {
         quotaCliCalls += 1;
-        return { stdout: JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [
-          { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.5 },
-          { id: "gemini-5h", window: "5h", remaining_fraction: 0.85 },
-        ] }] } } }) };
+        throw new Error("the live Hub must not spawn the CLI");
       },
     });
-    assert.equal(quotaHubCalls, 1);
-    assert.equal(quotaCliCalls, 1);
+    assert.equal(quotaHubCalls, 2);
+    assert.equal(quotaCliCalls, 0);
     assert.equal(hubFirstQuota.quotaStatus, "ok");
     assert.equal(hubFirstQuota.groups[0].buckets[0].remainingPercent, 50);
     assert.equal(hubFirstQuota.groups[0].buckets[0].window, "weekly");
@@ -929,7 +934,7 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
         };
       },
     });
-    assert.equal(quotaCliCalls, 2);
+    assert.equal(quotaCliCalls, 1);
     assert.ok(cliCwdSeen.includes("localmcp-agy-probe"), `expected isolated temp cwd, got ${cliCwdSeen}`);
     assert.equal(cliFallbackQuota.quotaStatus, "ok");
     assert.equal(cliFallbackQuota.groups[0].buckets[0].remainingPercent, 85);

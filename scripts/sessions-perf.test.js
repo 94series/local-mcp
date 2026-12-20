@@ -2237,10 +2237,21 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
 
   let useFallbackOnly = false;
   let userTier = null;
+  let summaryAvailable = false;
   const server = createHttpServer((req, res) => {
     if (req.headers["x-codeium-csrf-token"] !== "test-csrf-token-ag") {
       res.writeHead(403, { "content-type": "application/json" });
       res.end(JSON.stringify({ code: "permission_denied" }));
+      return;
+    }
+    if (req.url?.endsWith("/RetrieveUserQuotaSummary") && summaryAvailable) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ response: { groups: [{ displayName: "Gemini Models", buckets: [
+        { bucketId: "gw", displayName: "Weekly", window: "weekly", remainingFraction: 0.42 },
+        { bucketId: "g5", displayName: "Five Hour", window: "5h", remainingFraction: 0.96 },
+        { bucketId: "disabled", window: "5h", remainingFraction: 1, disabled: true },
+        { bucketId: "unknown", displayName: "Unknown", remainingFraction: null },
+      ] }] } }));
       return;
     }
     if (req.url?.endsWith("/GetUserStatus")) {
@@ -2313,7 +2324,8 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(ultraQuota.planType, "Google AI Ultra");
   userTier = null;
 
-  // 2. The CLI supplies separate windows; the Hub still supplies the plan.
+  // 2. The running Hub supplies separate windows without starting the CLI.
+  summaryAvailable = true;
   const fakeAgy = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
   await writeFile(fakeAgy, "", "utf8");
   let agyCliCallsWhenHubLive = 0;
@@ -2324,22 +2336,21 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
     timeoutMs: 2000,
     execFileFn: async () => {
       agyCliCallsWhenHubLive += 1;
-      return { stdout: JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [
-        { id: "gw", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.42 },
-        { id: "g5", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1, disabled: true },
-        { id: "unknown", name: "Unknown", remaining_fraction: null },
-      ] }] } } }) };
+      throw new Error("the live Hub must not spawn the CLI");
     },
   });
-  assert.equal(agyCliCallsWhenHubLive, 1);
+  assert.equal(agyCliCallsWhenHubLive, 0);
   assert.equal(hubPreferred.quotaStatus, "ok");
   assert.equal(hubPreferred.planType, "Pro");
-  assert.equal(hubPreferred.groups[0].buckets.length, 2);
+  assert.equal(hubPreferred.groups[0].buckets.length, 3);
   assert.equal(hubPreferred.groups[0].buckets[0].window, "weekly");
   assert.equal(hubPreferred.groups[0].buckets[0].remainingPercent, 42);
-  assert.equal(hubPreferred.groups[0].buckets[1].remainingPercent, null);
-  assert.equal(hubPreferred.groups[0].buckets[1].usedPercent, null);
+  assert.equal(hubPreferred.groups[0].buckets[1].window, "5h");
+  assert.equal(hubPreferred.groups[0].buckets[1].remainingPercent, 96);
+  assert.equal(hubPreferred.groups[0].buckets[2].remainingPercent, null);
+  assert.equal(hubPreferred.groups[0].buckets[2].usedPercent, null);
 
+  summaryAvailable = false;
   const cliFailureFallback = await collectAntigravityQuota({
     agProbe: { executable: fakeAgy, hasAgyCli: true }, homeDir: home,
     env: { AGY_BIN: fakeAgy }, timeoutMs: 2000,

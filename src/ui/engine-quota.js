@@ -2330,6 +2330,28 @@ const AGY_USAGE_CACHE_TTL_MS = 10 * 60_000;
 const AGY_USAGE_FAILURE_COOLDOWN_MS = 5 * 60_000;
 const agyUsageCache = new Map();
 
+function parseAntigravityQuotaGroups(rawGroups) {
+  return (Array.isArray(rawGroups) ? rawGroups : []).map((g) => ({
+    name: sanitizeQuotaText(g.displayName || g.name || "", 80),
+    description: sanitizeQuotaText(g.description || "", 120),
+    buckets: (Array.isArray(g.buckets) ? g.buckets : []).filter((b) => !b.disabled).map((b) => {
+      const fraction = b.remainingFraction ?? b.remaining_fraction;
+      const rem = fraction != null && fraction !== "" && Number.isFinite(Number(fraction))
+        ? Math.max(0, Math.min(100, Math.round(Number(fraction) * 1000) / 10))
+        : null;
+      return {
+        id: String(b.bucketId || b.id || ""),
+        name: sanitizeQuotaText(b.displayName || b.name || "", 80),
+        window: sanitizeQuotaText(b.window || "", 40),
+        remainingPercent: rem,
+        usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
+        resetAt: String(b.resetTime || b.reset_time || ""),
+        description: sanitizeQuotaText(b.description || "", 120),
+      };
+    }),
+  })).filter((g) => g.buckets.length > 0);
+}
+
 export function resolveAgyProbeCwd() {
   const dir = path.join(os.tmpdir(), "localmcp-agy-probe");
   try {
@@ -2370,6 +2392,11 @@ export async function collectAntigravityHubQuota({
   let userStatus = res.ok ? res.data?.userStatus : null;
   let modelConfigs = userStatus?.cascadeModelConfigData?.clientModelConfigs;
 
+  const summaryRes = await fetchJsonWithTimeout(`${baseUrl}/RetrieveUserQuotaSummary`, {
+    method: "POST", headers, body, timeoutMs, fetchFn,
+  });
+  const summaryGroups = parseAntigravityQuotaGroups(summaryRes.ok ? summaryRes.data?.response?.groups : []);
+
   if (!res.ok || !Array.isArray(modelConfigs) || modelConfigs.length === 0) {
     const fallbackRes = await fetchJsonWithTimeout(`${baseUrl}/GetCommandModelConfigs`, {
       method: "POST",
@@ -2388,7 +2415,7 @@ export async function collectAntigravityHubQuota({
     }
   }
 
-  if (!res.ok) {
+  if (!res.ok && summaryGroups.length === 0) {
     return {
       quotaStatus: "unavailable",
       groups: [],
@@ -2401,7 +2428,7 @@ export async function collectAntigravityHubQuota({
     userStatus?.userTier?.name || userStatus?.planStatus?.planInfo?.planName || "",
     48
   );
-  const groups = parseAntigravityModelConfigs(modelConfigs);
+  const groups = summaryGroups.length > 0 ? summaryGroups : parseAntigravityModelConfigs(modelConfigs);
   if (groups.length === 0) {
     return { quotaStatus: "unavailable", groups: [], planType, error: "" };
   }
@@ -2420,10 +2447,8 @@ export async function collectAntigravityQuota({
   const officialAcpOnly = isAntigravityOfficialAcpOnly(env);
   const agyBin = resolveAgyBinary(agProbe, homeDir, env);
   const useCliCache = execFileFn === execFileAsync;
-  const startedAt = Date.now();
 
-  // The Hub model configuration exposes only one effective quota per model.
-  // Keep it as a fallback: the CLI reports both weekly and five-hour windows.
+  // The running Hub exposes full quota windows without starting another CLI process.
   let hubRes = null;
   if (!officialAcpOnly) {
     const hasHub = Boolean(findActiveAntigravityHub(resolveAntigravityDaemonDir(homeDir)));
@@ -2434,6 +2459,7 @@ export async function collectAntigravityQuota({
         env,
         timeoutMs: Math.min(2500, Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS)),
       }).catch(() => null);
+      if (hubRes?.quotaStatus === "ok" && hubRes.groups.length > 0) return hubRes;
     }
   }
 
@@ -2444,7 +2470,7 @@ export async function collectAntigravityQuota({
     if (!force && cached && now - cached.at < (cached.ok ? AGY_USAGE_CACHE_TTL_MS : AGY_USAGE_FAILURE_COOLDOWN_MS)) {
       cliRes = cached.value;
     } else {
-      const cliBudgetMs = Math.max(200, (Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS) - (Date.now() - startedAt) - 500);
+      const cliBudgetMs = Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS);
       const probeCwd = resolveAgyProbeCwd();
       cliRes = await runWithTimeout(
         () =>
@@ -2469,24 +2495,7 @@ export async function collectAntigravityQuota({
         try {
           const parsed = JSON.parse(String(res.value?.stdout || "{}").trim());
           const rawGroups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : [];
-          const groups = rawGroups.map((g) => ({
-            name: sanitizeQuotaText(g.name || "", 80),
-            description: sanitizeQuotaText(g.description || "", 120),
-            buckets: (Array.isArray(g.buckets) ? g.buckets : []).filter((b) => !b.disabled).map((b) => {
-              const rem = b.remaining_fraction != null && b.remaining_fraction !== "" && Number.isFinite(Number(b.remaining_fraction))
-                ? Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction) * 1000) / 10))
-                : null;
-              return {
-                id: String(b.id || ""),
-                name: sanitizeQuotaText(b.name || "", 80),
-                window: sanitizeQuotaText(b.window || "", 40),
-                remainingPercent: rem,
-                usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
-                resetAt: String(b.reset_time || ""),
-                description: sanitizeQuotaText(b.description || "", 120),
-              };
-            }),
-          })).filter((g) => g.buckets.length > 0);
+          const groups = parseAntigravityQuotaGroups(rawGroups);
           if (groups.length > 0) return { quotaStatus: "ok", groups, error: "" };
           return {
             quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
