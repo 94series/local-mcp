@@ -159,11 +159,19 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       codex: { supportsEffort: true, models: [{ id: "model-a", label: "Model A", efforts: ["low", "high"] }], efforts: ["low", "high"] },
       claude: { supportsEffort: false, models: [{ id: "model-b", label: "Model B" }] },
     };
+    const installedEngines = [{ engine: "codex", installed: true, available: true }, { engine: "claude", installed: true, available: true }, { engine: "not-installed", installed: false, available: false }];
     await page.route("**/api/ui/models**", async (route) => route.fulfill({ json: { ok: true, modelsByEngine } }));
+    await page.route("**/api/ui/sessions?*", async (route) => {
+      const response = await route.fetch();
+      if (response.status() !== 200) return route.fulfill({ response });
+      const body = await response.json();
+      if (Array.isArray(body.engines)) body.engines = installedEngines;
+      return route.fulfill({ response, json: body });
+    });
     await page.route("**/api/ui/bootstrap?*", async (route) => {
         const response = await route.fetch();
         const body = await response.json();
-        body.engines = [{ engine: "codex", installed: true, available: true }, { engine: "claude", installed: true, available: true }, { engine: "not-installed", installed: false, available: false }];
+        body.engines = installedEngines;
         body.modelsByEngine = modelsByEngine;
         await route.fulfill({ response, json: body });
     });
@@ -261,6 +269,9 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(await template.locator("#tpl-sandbox, #tpl-mounts, #tpl-policy, #tpl-ack, #tpl-role").count(), 0);
       await template.locator("#tpl-name").fill("Test Bot");
       await template.locator("#tpl-engine").selectOption("claude");
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "lmcp_ui_agent_idle_stop_minutes", newValue: "5" })));
+      assert.equal(await template.locator("#tpl-name").inputValue(), "Test Bot");
+      assert.equal(await template.locator("#tpl-engine").inputValue(), "claude");
       assert.equal(await template.locator("#tpl-effort-group").isVisible(), false);
       await template.locator("#tpl-engine").selectOption("codex");
       await template.locator("#tpl-model").selectOption("model-a");

@@ -1093,9 +1093,11 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
     const templates = Array.isArray(state.botTemplates) ? state.botTemplates : [];
     const engines = (Array.isArray(state.engines) ? state.engines : []).filter((e) => e?.engine && (e.available || e.installed || e.cliInstalled || e.desktopInstalled)).map((e) => e.engine);
     const engineOpts = Array.from(new Set(engines));
-    const firstEngine = engineOpts[0] || "";
+    const draft = state.roomTemplateDraft || {};
+    const firstEngine = engineOpts.includes(draft.engine) ? draft.engine : engineOpts[0] || "";
     const models = modelOptions(firstEngine);
-    const efforts = effortOptions(firstEngine, "");
+    const selectedModel = models.some((m) => m.id === draft.defaultModel) ? draft.defaultModel : "";
+    const efforts = effortOptions(firstEngine, selectedModel);
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card room-modal-card room-modal-wide" data-stop-prop="1" role="dialog" aria-modal="true">
@@ -1130,27 +1132,27 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
               <div class="room-form-grid">
                 <div class="field-group">
                   <label class="field-label" for="tpl-name">${esc(copy.templateNameLabel || "Template Name")}</label>
-                  <input id="tpl-name" name="name" type="text" class="field-input" required />
+                  <input id="tpl-name" name="name" type="text" class="field-input" value="${esc(draft.name || "")}" required />
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="tpl-engine">${esc(copy.templateEngineLabel || "Engine")}</label>
                   <select id="tpl-engine" name="engine" class="field-input" required>
                     ${engineOpts.length ? "" : `<option value="">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</option>`}
-                    ${engineOpts.map((eng) => `<option value="${esc(eng)}">${esc(eng)}</option>`).join("")}
+                    ${engineOpts.map((eng) => `<option value="${esc(eng)}"${eng === firstEngine ? " selected" : ""}>${esc(eng)}</option>`).join("")}
                   </select>
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="tpl-model">${esc(copy.templateModelLabel || "Default Model")}</label>
                   <select id="tpl-model" name="defaultModel" class="field-input">
                     <option value="">${esc(modelDefaultLabel)}</option>
-                    ${models.map((m) => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("")}
+                    ${models.map((m) => `<option value="${esc(m.id)}"${m.id === selectedModel ? " selected" : ""}>${esc(m.label || m.id)}</option>`).join("")}
                   </select>
                 </div>
                 <div class="field-group" id="tpl-effort-group" ${efforts.length ? "" : 'style="display:none"'}>
                   <label class="field-label" for="tpl-effort">${esc(effortLabel)}</label>
                   <select id="tpl-effort" name="defaultEffort" class="field-input">
                     <option value="">${esc(defaultLabel)}</option>
-                    ${efforts.map((e) => `<option value="${esc(e)}">${esc(formatEffort(e))}</option>`).join("")}
+                    ${efforts.map((e) => `<option value="${esc(e)}"${e === draft.defaultEffort ? " selected" : ""}>${esc(formatEffort(e))}</option>`).join("")}
                   </select>
                 </div>
               </div>

@@ -25196,6 +25196,17 @@ function render({ skipHistorySync = false } = {}) {
   const root = document.getElementById("app");
   if (!root) return;
 
+  const templateForm = document.getElementById("room-template-form");
+  if (state.roomModal === "templates" && templateForm) {
+    const values = new FormData(templateForm);
+    state.roomTemplateDraft = {
+      name: String(values.get("name") || ""),
+      engine: String(values.get("engine") || ""),
+      defaultModel: String(values.get("defaultModel") || ""),
+      defaultEffort: String(values.get("defaultEffort") || ""),
+    };
+  }
+
   if (root.querySelector("#cockpit-shell")) {
     const prevListEl = document.getElementById("session-list-region");
     if (prevListEl && isElementLaidOut(prevListEl)) {
@@ -27163,6 +27174,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "room-open-templates-modal") {
+    state.roomTemplateDraft = null;
     state.roomModal = "templates";
     render();
     void refreshRoomsList({ silent: false });
@@ -32904,6 +32916,8 @@ document.addEventListener("submit", async (e) => {
     });
     if (res.ok && res.data?.template) {
       pushToast((roomCopy().templateSavedToast || 'Template "{name}" saved').replace("{name}", res.data.template.name));
+      const nameInput = document.getElementById("tpl-name");
+      if (nameInput) nameInput.value = "";
       await refreshRoomsList({ silent: false });
       render();
     } else {
