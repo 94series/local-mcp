@@ -24210,10 +24210,10 @@ async function refreshBotList() {
   }
   try {
     const res = await apiFetch("/api/ui/bots");
-    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     state.botList = res.ok && Array.isArray(res.data?.bots) ? res.data.bots : [];
   } catch {
-    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     state.botList = [];
   }
   if (state.mobileTab === "contacts") patchSessionListOnly({ force: true });
@@ -27344,7 +27344,7 @@ document.addEventListener("click", async (e) => {
     let result;
     try { result = await apiFetch("/api/ui/bots"); }
     catch { pushToast(roomCopy().botUnavailable || "Bot is not ready", true); return; }
-    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     if (!result.ok || !Array.isArray(result.data?.bots)) {
       pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
       return;
@@ -27358,13 +27358,14 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "chat-bot") {
+    if (isRemoteDeviceSelected()) return;
     const id = String(actionEl.dataset.botId || "").trim();
     if (!id) return;
     const deviceId = state.activeDeviceId || state.deviceId || "";
     let result;
     try { result = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}`); }
     catch { pushToast(roomCopy().botUnavailable || "Bot is not ready", true); return; }
-    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     if (!result.ok || !result.data?.bot) {
       pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
       return;
@@ -27393,6 +27394,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "create-bot" || action === "edit-bot") {
+    if (isRemoteDeviceSelected()) return;
     state.botPermissionState = null;
     state.botChat = null;
     if (action === "edit-bot") {
@@ -27401,7 +27403,7 @@ document.addEventListener("click", async (e) => {
       let result;
       try { result = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}`); }
       catch { pushToast(roomCopy().botUnavailable || "Bot is not ready", true); return; }
-      if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+      if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
       if (!result.ok || !result.data?.bot) {
         pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
         return;
