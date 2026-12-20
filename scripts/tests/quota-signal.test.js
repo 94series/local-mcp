@@ -331,6 +331,42 @@ test("shared Antigravity quota errors do not fail or cancel an unrelated task", 
   }
 });
 
+test("idle shared session with only user input remains unverified", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-idle-"));
+  const sessionId = "11111111-2222-4333-8444-555555555552";
+  const logDir = path.join(home, ".gemini", "antigravity", "brain", sessionId, ".system_generated", "logs");
+  mkdirSync(logDir, { recursive: true });
+  const transcript = path.join(logDir, "transcript.jsonl");
+  const original = [
+    { source: "USER", type: "USER_INPUT", content: "original" },
+    { source: "SYSTEM", type: "ERROR", status: "ERROR", content: "RESOURCE_EXHAUSTED (code 429): old quota" },
+    { source: "USER", type: "USER_INPUT", content: "manual interjection" },
+  ];
+  writeFileSync(transcript, original.map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
+  let cancels = 0;
+  const adapter = createAntigravityAdapter({
+    homeDir: home, env: {}, findLsExe: () => "", findActiveHub: () => ({ httpPort: 1, csrfToken: "fixture" }),
+    fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => JSON.stringify(String(url).endsWith("GetAllCascadeTrajectories")
+      ? { trajectorySummaries: { [sessionId]: { status: "CASCADE_RUN_STATUS_IDLE" } } }
+      : { status: "CASCADE_RUN_STATUS_IDLE", trajectory: { steps: [] } }) }),
+  });
+  adapter.cancel = async () => { cancels++; };
+  try {
+    const task = { taskId: "tsk_original", engine: "antigravity", sessionId, status: "working", baselineLineCount: 1, dispatchedAtMs: Date.now() - 20_000 };
+    const idle = await adapter.inspect(task);
+    assert.equal(idle.status, "input_required");
+    assert.ok(idle.inputRequests?.result_verification);
+    assert.equal(idle.error, undefined);
+    writeFileSync(transcript, [...original, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Late reply" }].map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
+    const late = await adapter.inspect(task);
+    assert.equal(late.status, "input_required");
+    assert.ok(late.inputRequests?.result_verification);
+    assert.equal(cancels, 0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("terminal tasks are not inspected or changed by old quota signals", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-terminal-"));
   let calls = 0;

@@ -26,7 +26,7 @@ import {
   toStandardFileUri,
 } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
-import { detectQuotaSignal, formatUnverifiedResultMessage } from "../quota-signal.js";
+import { detectQuotaSignal } from "../quota-signal.js";
 import { randomUUID } from "node:crypto";
 import {
   ANTIGRAVITY_PERMISSION_PRESETS,
@@ -903,8 +903,7 @@ export function createAntigravityAdapter({
     },
 
     async inspect(task) {
-      const unverifiedReply = () => {
-        const message = "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并回报核查结果。";
+      const unverifiedReply = (message = "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并回报核查结果。") => {
         return {
           status: "input_required",
           pid: null,
@@ -1108,8 +1107,7 @@ export function createAntigravityAdapter({
       const newTurnObserved = tail.lineCount > Number(task.baselineLineCount || 0) ||
         (!task.baselineLineCount && tail.mtimeMs > Number(task.baselineMtimeMs || 0));
       if (newTurnObserved && ((!unattributedQuota && inferred.status === "failed") || (rpcConfirmedIdle && lastEntry?.type === "USER_INPUT" && nowMs - dispatchedAt >= 15_000))) {
-        const message = formatUnverifiedResultMessage("Antigravity");
-        return { status: "failed", statusMessage: message, error: { code: -32000, message } };
+        return unverifiedReply("Antigravity 暂无可确认属于此任务的结果。请先检查会话，再回报核查结果或决定是否重试。");
       }
 
       if (isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)) {
