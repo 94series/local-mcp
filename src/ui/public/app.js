@@ -32377,7 +32377,7 @@ document.addEventListener("submit", async (e) => {
     const d = state.botEditor;
     const deviceId = state.activeDeviceId || state.deviceId || "";
     const requireSameDevice = () => {
-      if ((state.activeDeviceId || state.deviceId || "") !== deviceId) throw new Error(roomCopy().botUnavailable || "Bot is not ready");
+      if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) throw new Error(roomCopy().botUnavailable || "Bot is not ready");
     };
     const model = String(fd.get("model") || "");
     const effortGroup = document.getElementById("bot-effort-group");
