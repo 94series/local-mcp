@@ -158,3 +158,22 @@ test("CLI quota error stops the task and preserves the original error", async ()
     assert.match(store.readTaskOutput(task.taskId).text, /\[system\].*额度不足/);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test("observed Antigravity stderr produces an estimated reset in the task result", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  try {
+    const store = new AgentStore(home, { homeDir: home });
+    const task = store.createTask({ engine: "antigravity", model: "gemini-4-neon-xhigh" });
+    const start = Date.now();
+    const script = "console.error('error: Individual quota reached. Resets in 5h7m2s. RESOURCE_EXHAUSTED (code 429)'); setTimeout(() => {}, 10000)";
+    const child = spawnAsyncCli({ bin: process.execPath, args: ["-e", script], taskId: task.taskId, store, homeDir: home });
+    await once(child, "close");
+    const saved = store.getTask(task.taskId);
+    assert.equal(saved.status, "failed");
+    assert.equal(saved.error.quota.model, "gemini-4-neon-xhigh");
+    const reset = Date.parse(saved.error.quota.resetAt);
+    assert.ok(reset >= start + (5 * 3600 + 7 * 60 + 2) * 1000);
+    assert.ok(reset <= Date.now() + (5 * 3600 + 7 * 60 + 2) * 1000);
+    assert.match(store.readTaskOutput(task.taskId).text, /预计恢复时间/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
