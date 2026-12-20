@@ -858,6 +858,14 @@ const state = {
   externalContactScanPending: false,
   externalContactDraft: "",
   externalContactPreview: null,
+  externalContactEditDraft: null,
+  botManagerOpen: false,
+  botEditor: null,
+  botChat: null,
+  botDeliveries: new Map(Object.entries(readJsonStorage("lmcp_ui_bot_deliveries", {}))),
+  botList: [],
+  botSaving: false,
+  botPermissionState: null,
   addingExternalContact: false,
   peersModalLoading: false,
   peersDiscovery: { active: false, nearby: [], pendingRequests: [] },
@@ -5480,6 +5488,7 @@ function hasAnyOpenModal() {
       state.showEnvSecretModal ||
       state.showPeersModal ||
       state.showAddExternalContactModal ||
+      state.botManagerOpen ||
       state.showAppInstallModal ||
       state.roomModal ||
       state.filesDeleteModal ||
@@ -5602,7 +5611,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
 }
 
 function closeActiveModal({ patch = true } = {}) {
-  if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact) return false;
+  if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact || state.botSaving) return false;
   if (!hasAnyOpenModal()) return false;
   const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
@@ -5612,9 +5621,14 @@ function closeActiveModal({ patch = true } = {}) {
   state.showQuotaModal = false;
   state.showPeersModal = false;
   state.showAddExternalContactModal = false;
+  state.botManagerOpen = false;
+  state.botEditor = null;
+  state.botChat = null;
+  state.botPermissionState = null;
   state.externalContactEditingId = "";
   state.externalContactDraft = "";
   state.externalContactPreview = null;
+  state.externalContactEditDraft = null;
   state.addingExternalContact = false;
   state.showAppInstallModal = false;
   state.roomModal = "";
@@ -6396,6 +6410,11 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   state.activeDeviceId = cleanId;
   state.deviceId = cleanId;
   state.peersDevices = [];
+  state.botList = [];
+  state.botManagerOpen = false;
+  state.botEditor = null;
+  state.botChat = null;
+  state.botPermissionState = null;
   state.selectedId = "";
   state.activeDetail = null;
   state.activeRoomId = "";
@@ -8610,6 +8629,7 @@ async function bootstrap() {
     }
     state.listLoading = false;
     if (!state.authenticated) return false;
+    if (state.mobileTab === "contacts") void refreshBotList();
     if (loaded) {
       patchShellRegionsAfterSWR({
         syncHeaderMeta: true,
@@ -8820,7 +8840,9 @@ async function refreshModelsCatalog({ refresh = false } = {}) {
     if (res.ok && res.data?.modelsByEngine) {
       state.modelsByEngine = res.data.modelsByEngine;
       state.modelsFetchedAt = Date.now();
-      if (state.showCreateModal || state.openCombo === "composer-model") {
+      if (state.botManagerOpen && state.botEditor) {
+        render({ skipHistorySync: true });
+      } else if (state.showCreateModal || state.openCombo === "composer-model") {
         if (state.showCreateModal) syncCreateModelSelection(state.createEngine, { resetFromSaved: false });
         render();
       } else if (state.activeDetail) {
@@ -16241,6 +16263,7 @@ function renderSessionListMarkup() {
       return renderMobileContactsTabMarkup({
         devices: state.peersDevices || [],
         engines: state.engines || [],
+        bots: state.botList || [],
         templates: state.botTemplates || [],
         rooms: state.rooms || [],
         activeDeviceId: state.activeDeviceId || state.deviceId || "",
@@ -23529,6 +23552,7 @@ async function probeDirectNativeDeviceSwitch(deviceId) {
 }
 
 async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
+  if (state.botSaving || state.addingExternalContact) return;
   const cleanId = String(nextDeviceId || "").trim();
   if (!cleanId) return;
   const curId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
@@ -23577,6 +23601,11 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
   state.activeRoomDetail = null;
   state.rooms = [];
   state.botTemplates = [];
+  state.botList = [];
+  state.botManagerOpen = false;
+  state.botEditor = null;
+  state.botChat = null;
+  state.botPermissionState = null;
   state.pendingQuestions = [];
   state.pendingQuestionCount = 0;
   state.pendingRoute = null;
@@ -23981,7 +24010,146 @@ if (typeof window !== "undefined") {
   });
 }
 
+let botPermissionRequest = 0;
+let botChatPollTimer = null;
+function botDeliveryKey(id) {
+  return `${state.activeDeviceId || state.deviceId || "local"}:${id}`;
+}
+function persistBotDeliveries() {
+  try { localStorage.setItem("lmcp_ui_bot_deliveries", JSON.stringify(Object.fromEntries(state.botDeliveries))); } catch {}
+}
+function renderBotChatHistory(chat) {
+  return (Array.isArray(chat.timeline) ? chat.timeline : [])
+    .filter((item) => item && (item.kind === "user" || item.kind === "assistant") && typeof item.text === "string")
+    .map((item) => `<div class="field-group"><strong>${esc(item.kind === "user" ? UI_COPY.session.roleUser || "User" : chat.name)}</strong><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(item.text)}</div></div>`).join("");
+}
+async function refreshBotChat() {
+  const chat = state.botChat;
+  if (!state.botManagerOpen || !chat) return;
+  const seq = chat.refreshSeq = (chat.refreshSeq || 0) + 1;
+  const stillCurrent = () => state.botChat === chat && chat.refreshSeq === seq;
+  const deviceId = state.activeDeviceId || state.deviceId || "";
+  const base = `/api/ui/bots/${encodeURIComponent(chat.id)}`;
+  try {
+    const result = await apiFetch(base);
+    if (!stillCurrent() || (state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    if (!result.ok || !result.data?.bot) throw new Error(result.data?.error || roomCopy().botUnavailable || "Bot is not ready");
+    chat.runtime = result.data.runtime || {};
+    if (chat.runtime.sessionId) {
+      const detail = await apiFetch(`${base}/session`);
+      if (!stillCurrent() || (state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+      if (detail.ok && detail.data?.session) chat.timeline = detail.data.session.timeline || [];
+    }
+    if (chat.pending) {
+      const pending = chat.pending;
+      const receipt = await apiFetch(`${base}/deliveries/${encodeURIComponent(pending.id)}`);
+      if (!stillCurrent() || chat.pending !== pending || (state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+      const status = receipt.data?.status;
+      chat.pendingStatus = status || "uncertain";
+      if (receipt.ok && (status === "failed" || status === "cancelled" || (status === "completed" && (chat.runtime.sessionId || chat.pending.endpoint === "messages")))) {
+        state.botDeliveries.delete(botDeliveryKey(chat.id));
+        persistBotDeliveries();
+        chat.pending = null;
+        if (status === "completed") chat.draft = "";
+        else pushToast(roomCopy().botChatFailed || "Message did not complete; check the session", true);
+      }
+    }
+    const history = document.getElementById("bot-chat-history");
+    if (history) history.innerHTML = renderBotChatHistory(chat);
+    const status = document.getElementById("bot-chat-status");
+    if (status) status.textContent = chat.pending ? chat.pendingStatus === "running" ? roomCopy().botChatWorking || "Working" : roomCopy().botChatUncertain || "Result unconfirmed; refresh the status first" : "";
+    const input = document.getElementById("bot-chat-input");
+    const send = document.querySelector('#bot-chat-form button[type="submit"]');
+    if (input) {
+      input.disabled = Boolean(chat.pending || state.botSaving);
+      if (!chat.pending && !chat.draft) input.value = "";
+    }
+    if (send) send.disabled = Boolean(chat.pending || state.botSaving);
+  } catch {}
+}
+function scheduleBotChatRefresh() {
+  clearTimeout(botChatPollTimer);
+  if (!state.botManagerOpen || !state.botChat) return;
+  botChatPollTimer = setTimeout(async () => {
+    await refreshBotChat();
+    scheduleBotChatRefresh();
+  }, 3000);
+}
+async function refreshBotList() {
+  const deviceId = state.activeDeviceId || state.deviceId || "";
+  try {
+    const res = await apiFetch("/api/ui/bots");
+    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    state.botList = res.ok && Array.isArray(res.data?.bots) ? res.data.bots : [];
+  } catch {
+    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    state.botList = [];
+  }
+  if (state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+}
+
+async function loadBotPermissionOptions(engine, selected = "") {
+  const request = ++botPermissionRequest;
+  state.botPermissionState = null;
+  const selector = document.getElementById("bot-permission");
+  const save = document.querySelector('#bot-editor-form button[type="submit"]');
+  if (!selector) return;
+  selector.disabled = true;
+  if (save) save.disabled = true;
+  const runtime = state.botEditor?.runtime;
+  const sessionId = runtime?.engine === engine && runtime?.sessionId ? `${engine}:${runtime.sessionId}` : "";
+  let res;
+  try {
+    res = await apiFetch(`/api/ui/bots/permission-options?engine=${encodeURIComponent(engine)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`);
+  } catch { res = { ok: false, data: null }; }
+  if (request !== botPermissionRequest || !state.botManagerOpen || document.getElementById("bot-engine")?.value !== engine) return;
+  const current = document.getElementById("bot-permission");
+  const currentSave = document.querySelector('#bot-editor-form button[type="submit"]');
+  if (!current) return;
+  const options = res.ok && res.data?.available && Array.isArray(res.data.options) ? res.data.options : [];
+  current.replaceChildren(new Option(roomCopy().botPermissionsUnavailable || "Permissions unavailable", ""));
+  for (const item of options) current.add(new Option(UI_COPY.session[item.labelKey] || item.label || item.id, item.id));
+  const desired = selected || res.data?.mode || "";
+  current.value = options.some((item) => item.id === desired) ? desired : "";
+  state.botPermissionState = { engine, options, selected: current.value };
+  current.disabled = options.length === 0;
+  if (currentSave) currentSave.disabled = !current.value;
+}
+
 function renderModalsMarkup() {
+  if (state.botManagerOpen) {
+    const c = roomCopy();
+    const d = state.botEditor;
+    const chat = state.botChat;
+    const engines = (state.engines || []).filter((item) => item?.engine && (item.available || item.installed || item.cliInstalled || item.desktopInstalled));
+    const engine = d?.defaultEngine ? (engines.some((item) => item.engine === d.defaultEngine) ? d.defaultEngine : "") : engines[0]?.engine || "";
+    const models = resolveModelOptionsForEngine(engine);
+    const efforts = resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, d?.defaultModel || "") : [];
+    const perm = state.botPermissionState?.engine === engine ? state.botPermissionState : null;
+    return `
+      <div class="modal-backdrop" data-action="close-modals">
+        <div class="modal-card room-modal-card room-modal-wide" data-stop-prop="1" role="dialog" aria-modal="true">
+          <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(chat ? chat.name : d ? c.botEdit || "Edit Bot" : c.botsTitle || "My Bots")}</h3></div>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
+          </div>
+          ${chat ? `<form id="bot-chat-form" class="modal-form"><div class="modal-body">
+            <div id="bot-chat-history">${renderBotChatHistory(chat)}</div>
+            <div class="field-group"><label class="field-label" for="bot-chat-input">${esc(c.botChatInput || "Type a message")}</label><textarea class="field-input field-textarea" id="bot-chat-input" name="content" rows="3" ${chat.pending ? "disabled" : ""} required>${esc(chat.draft || "")}</textarea></div>
+            <div class="field-hint" id="bot-chat-status">${esc(chat.pending ? chat.pendingStatus === "running" ? c.botChatWorking || "Working" : c.botChatUncertain || "Result unconfirmed; refresh the status first" : "")}</div>
+          </div><div class="modal-foot"><button type="button" class="btn" data-action="refresh-bot-chat">${esc(c.botChatRefresh || "Refresh status")}</button><button type="submit" class="btn btn-gold" ${chat.pending || state.botSaving ? "disabled" : ""}>${esc(c.botChatSend || "Send")}</button></div></form>` : d ? `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
+            <div class="field-group"><label class="field-label" for="bot-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-name" name="name" value="${esc(d.name || "")}" required /></div>
+            <div class="field-group"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><select class="field-input" id="bot-engine" name="engine" required>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select></div>
+            <div class="field-group"><label class="field-label" for="bot-model">${esc(c.templateModelLabel || "Model")}</label><select class="field-input" id="bot-model" name="model"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultModel && engine === d.defaultEngine && !models.some((item) => item.id === d.defaultModel) ? `<option value="${esc(d.defaultModel)}" selected>${esc(d.defaultModel)}</option>` : ""}${models.map((item) => `<option value="${esc(item.id)}"${item.id === d.defaultModel ? " selected" : ""}>${esc(item.label || item.id)}</option>`).join("")}</select></div>
+            <div class="field-group" id="bot-effort-group" ${efforts.length ? "" : 'style="display:none"'}><label class="field-label" for="bot-effort">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label><select class="field-input" id="bot-effort" name="effort"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultEffort && engine === d.defaultEngine && !efforts.includes(d.defaultEffort) ? `<option value="${esc(d.defaultEffort)}" selected>${esc(d.defaultEffort)}</option>` : ""}${efforts.map((value) => `<option value="${esc(value)}"${value === d.defaultEffort ? " selected" : ""}>${esc(effortDisplayLabel(value))}</option>`).join("")}</select></div>
+            <div class="field-group"><label class="field-label" for="bot-permission">${esc(c.botPermissions || "Permissions")}</label><select class="field-input" id="bot-permission" name="permission" required ${perm?.options?.length ? "" : "disabled"}><option value="">${esc(c.botPermissionsUnavailable || "Permissions unavailable")}</option>${(perm?.options || []).map((item) => `<option value="${esc(item.id)}"${item.id === perm.selected ? " selected" : ""}>${esc(UI_COPY.session[item.labelKey] || item.label || item.id)}</option>`).join("")}</select></div>
+            <div class="field-group"><label class="field-label" for="bot-soul">${esc(c.botSoul || "Soul")}</label><textarea class="field-input field-textarea" id="bot-soul" name="soul" rows="3">${esc(d.soul || "")}</textarea></div>
+            <div class="field-group"><label class="field-label" for="bot-memory">${esc(c.botMemory || "Memory")}</label><textarea class="field-input field-textarea" id="bot-memory" name="memory" maxlength="8000" rows="3">${esc(d.memory || "")}</textarea><span class="field-hint">${esc(c.botMemoryManual || "Automatic memory is unavailable; edit it manually")}</span></div>
+          </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || !perm?.selected ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : c.saveBtn || "Save")}</button></div></form>` : `
+          <div class="modal-body"><div class="room-tpl-list">${state.botList.map((bot) => `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}">${esc(bot.name || bot.botId)}</button><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button></div>`).join("")}</div></div>
+          <div class="modal-foot"><button type="button" class="btn btn-gold" data-action="create-bot">${esc(c.botCreate || "Create Bot")}</button></div>`}
+        </div>
+      </div>`;
+  }
   if (state.roomModal) {
     return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel, renderEngineIcon: renderEngineIconMarkup,
       modelOptions: resolveModelOptionsForEngine,
@@ -24494,10 +24662,11 @@ function renderModalsMarkup() {
     const rc = roomCopy();
     const contact = (state.peersDevices || []).find((item) => item.deviceId === state.externalContactEditingId && item.contactType === "contact");
     const profile = contact?.contactProfile || {};
+    const editDraft = state.externalContactEditDraft || {};
     const preview = state.externalContactPreview;
     const previewValid = Boolean(preview && preview.uri === state.externalContactDraft.trim());
     const enginesList = (state.engines || []).filter((e) => e && e.engine).map((e) => e.engine);
-    const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", ...enginesList]));
+    const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", ...enginesList, profile.defaultEngine].filter(Boolean)));
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" id="external-contact-modal" data-stop-prop="1" role="dialog" aria-modal="true">
@@ -24506,10 +24675,10 @@ function renderModalsMarkup() {
               <span class="modal-tag">[ ${esc(rc.externalContactModalTag || "CONTACTS // EXTERNAL")} ]</span>
               <h3 class="modal-title">${esc(contact ? rc.externalContactEdit || "Edit contact" : rc.externalContactModalTitle || "Add External Agent")}</h3>
             </div>
-            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(rc.cancelBtn || "Cancel")}">${ICONS.close}</button>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(rc.cancelBtn || "Cancel")}" ${state.addingExternalContact ? "disabled" : ""}>${ICONS.close}</button>
           </div>
           <form id="external-contact-form" class="modal-form">
-            <div class="modal-body">
+            <div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.addingExternalContact ? "disabled" : ""}>
               ${!contact ? `<div class="field-group">
                 <label class="field-label" for="ext-contact-uri">${esc(rc.externalContactUriLabel || "Invite Link or Code")}</label>
                 <input id="ext-contact-uri" name="uri" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.externalContactDraft)}" placeholder="${esc(rc.externalContactUriPlaceholder || "Paste localmcp:// invite link or 8-char code")}" ${state.addingExternalContact ? "disabled" : ""} required />
@@ -24518,27 +24687,27 @@ function renderModalsMarkup() {
               </div>` : `
               <div class="field-group">
                 <label class="field-label" for="ext-contact-alias">${esc(rc.externalContactAliasLabel || "Alias (Optional)")}</label>
-                <input id="ext-contact-alias" name="alias" type="text" class="field-input" value="${esc(contact.alias || "")}" />
+                <input id="ext-contact-alias" name="alias" type="text" class="field-input" value="${esc(editDraft.alias ?? contact.alias ?? "")}" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-owner">${esc(rc.externalContactOwnerLabel || "Owner (Optional)")}</label>
-                <input id="ext-contact-owner" name="ownerLabel" type="text" class="field-input" value="${esc(profile.ownerLabel || "")}" />
+                <input id="ext-contact-owner" name="ownerLabel" type="text" class="field-input" value="${esc(editDraft.ownerLabel ?? profile.ownerLabel ?? "")}" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-engine">${esc(rc.externalContactEngineLabel || "Default / Allowed Engine (Optional)")}</label>
                 <select id="ext-contact-engine" name="defaultEngine" class="field-input">
                   <option value="">${esc(rc.defaultModelOption || "Auto")}</option>
-                  ${engineOpts.map((eng) => `<option value="${esc(eng)}"${eng === profile.defaultEngine ? " selected" : ""}>${esc(engineLabel(eng))}</option>`).join("")}
+                  ${engineOpts.map((eng) => `<option value="${esc(eng)}"${eng === (editDraft.defaultEngine ?? profile.defaultEngine) ? " selected" : ""}>${esc(engineLabel(eng))}</option>`).join("")}
                 </select>
               </div>
               <div class="field-group">
                 <label class="field-label" for="ext-contact-note">${esc(rc.externalContactNoteLabel || "Note (Optional)")}</label>
-                <input id="ext-contact-note" name="note" type="text" class="field-input" value="${esc(profile.note || "")}" />
+                <input id="ext-contact-note" name="note" type="text" class="field-input" value="${esc(editDraft.note ?? profile.note ?? "")}" />
               </div>`}
-            </div>
+            </fieldset></div>
             <div class="modal-foot">
-              <button type="button" class="btn" data-action="close-modals">${esc(rc.cancelBtn || "Cancel")}</button>
-              <button type="submit" class="btn btn-gold" ${state.addingExternalContact || (!contact && !previewValid) ? "disabled" : ""}>${esc(contact ? rc.saveBtn || "Save" : rc.externalContactSaveBtn || "Add to Contacts")}</button>
+              <button type="button" class="btn" data-action="close-modals" ${state.addingExternalContact ? "disabled" : ""}>${esc(rc.cancelBtn || "Cancel")}</button>
+              <button type="submit" class="btn btn-gold" ${state.addingExternalContact || (!contact && !previewValid) ? "disabled" : ""}>${esc(state.addingExternalContact ? wbCopy().filesSaving || "Saving..." : contact ? rc.saveBtn || "Save" : rc.externalContactSaveBtn || "Add to Contacts")}</button>
             </div>
           </form>
         </div>
@@ -25811,6 +25980,8 @@ document.addEventListener("click", async (e) => {
         state.globalPolicy = pRes.data.policy;
         patchSessionListOnly({ force: true });
       }
+    } else if (nextTab === "contacts") {
+      void refreshBotList();
     } else if (nextTab === "connect") {
       void refreshWebPeers({ silent: true, renderAfter: true });
     }
@@ -27015,13 +27186,88 @@ document.addEventListener("click", async (e) => {
     state.externalContactEditingId = "";
     state.externalContactDraft = "";
     state.externalContactPreview = null;
+    state.externalContactEditDraft = null;
     state.showAddExternalContactModal = true;
     render({ skipHistorySync: true });
     return;
   }
 
+  if (action === "open-bot-manager") {
+    const deviceId = state.activeDeviceId || state.deviceId || "";
+    let result;
+    try { result = await apiFetch("/api/ui/bots"); }
+    catch { pushToast(roomCopy().botUnavailable || "Bot is not ready", true); return; }
+    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    if (!result.ok || !Array.isArray(result.data?.bots)) {
+      pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
+      return;
+    }
+    state.botList = result.data.bots;
+    state.botEditor = null;
+    state.botChat = null;
+    state.botManagerOpen = true;
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "chat-bot") {
+    const id = String(actionEl.dataset.botId || "").trim();
+    if (!id) return;
+    const deviceId = state.activeDeviceId || state.deviceId || "";
+    let result;
+    try { result = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}`); }
+    catch { pushToast(roomCopy().botUnavailable || "Bot is not ready", true); return; }
+    if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+    if (!result.ok || !result.data?.bot) {
+      pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
+      return;
+    }
+    const stored = state.botDeliveries.get(botDeliveryKey(id));
+    const pending = stored && /^[a-zA-Z0-9_-]{1,128}$/.test(String(stored.id || "")) && ["session", "messages"].includes(stored.endpoint) ? stored : null;
+    state.botEditor = null;
+    state.botChat = { id, name: result.data.bot.name || id, runtime: result.data.runtime || {}, timeline: [], draft: "", pending };
+    state.botManagerOpen = true;
+    render({ skipHistorySync: true });
+    await refreshBotChat();
+    scheduleBotChatRefresh();
+    return;
+  }
+
+  if (action === "refresh-bot-chat") {
+    await refreshBotChat();
+    scheduleBotChatRefresh();
+    return;
+  }
+
+  if (action === "create-bot" || action === "edit-bot") {
+    state.botPermissionState = null;
+    state.botChat = null;
+    if (action === "edit-bot") {
+      const id = String(actionEl.dataset.botId || "");
+      const deviceId = state.activeDeviceId || state.deviceId || "";
+      let result;
+      try { result = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}`); }
+      catch { pushToast(roomCopy().botUnavailable || "Bot is not ready", true); return; }
+      if ((state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+      if (!result.ok || !result.data?.bot) {
+        pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
+        return;
+      }
+      state.botEditor = { ...result.data.bot, runtime: result.data.runtime, soul: result.data.soul || "", memory: result.data.memory || "" };
+      state.botManagerOpen = true;
+    } else {
+      state.botEditor = { name: "", soul: "", memory: "", permissions: { engineModes: {} } };
+    }
+    render({ skipHistorySync: true });
+    const engine = document.getElementById("bot-engine")?.value || "";
+    if (engine) void loadBotPermissionOptions(engine, state.botEditor.permissions?.engineModes?.[engine] || "");
+    if (!state.modelsFetchedAt && !state.modelsLoading) void refreshModelsCatalog();
+    return;
+  }
+
   if (action === "edit-external-contact") {
     state.externalContactEditingId = String(actionEl.dataset.deviceId || "");
+    state.externalContactEditDraft = {};
     state.showAddExternalContactModal = true;
     render({ skipHistorySync: true });
     return;
@@ -30192,6 +30438,47 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
+  if (e.target.id === "ext-contact-engine" && state.externalContactEditDraft) {
+    state.externalContactEditDraft.defaultEngine = e.target.value;
+    return;
+  }
+  if (e.target.id === "bot-engine" || e.target.id === "bot-model") {
+    const engine = document.getElementById("bot-engine")?.value || "";
+    const model = document.getElementById("bot-model");
+    const effort = document.getElementById("bot-effort");
+    if (e.target.id === "bot-engine" && model) {
+      if (state.botEditor) {
+        state.botEditor.defaultEngine = engine;
+        state.botEditor.defaultModel = "";
+        state.botEditor.defaultEffort = "";
+      }
+      model.replaceChildren(new Option(UI_COPY.session.effortDefault || "Default", ""));
+      for (const item of resolveModelOptionsForEngine(engine)) model.add(new Option(item.label || item.id, item.id));
+      void loadBotPermissionOptions(engine, state.botEditor?.permissions?.engineModes?.[engine] || "");
+    }
+    if (e.target.id === "bot-model" && state.botEditor) {
+      state.botEditor.defaultModel = model?.value || "";
+      state.botEditor.defaultEffort = "";
+    }
+    const values = resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, model?.value || "") : [];
+    if (effort) {
+      effort.replaceChildren(new Option(UI_COPY.session.effortDefault || "Default", ""));
+      for (const value of values) effort.add(new Option(effortDisplayLabel(value), value));
+      const group = document.getElementById("bot-effort-group");
+      if (group) group.style.display = values.length ? "" : "none";
+    }
+    return;
+  }
+  if (e.target.id === "bot-effort" && state.botEditor) {
+    state.botEditor.defaultEffort = e.target.value;
+    return;
+  }
+  if (e.target.id === "bot-permission") {
+    if (state.botPermissionState) state.botPermissionState.selected = e.target.value;
+    const save = document.querySelector('#bot-editor-form button[type="submit"]');
+    if (save) save.disabled = !e.target.value;
+    return;
+  }
   if (e.target.id === "tpl-engine" || e.target.id === "tpl-model") {
     const engine = document.getElementById("tpl-engine")?.value || "";
     const model = document.getElementById("tpl-model");
@@ -30358,6 +30645,20 @@ document.addEventListener("change", async (e) => {
 
 let contactPreviewTimer;
 document.addEventListener("input", async (e) => {
+  if (state.externalContactEditDraft && ["ext-contact-alias", "ext-contact-owner", "ext-contact-note"].includes(e.target.id)) {
+    const key = e.target.id === "ext-contact-alias" ? "alias" : e.target.id === "ext-contact-owner" ? "ownerLabel" : "note";
+    state.externalContactEditDraft[key] = e.target.value;
+    return;
+  }
+  if (state.botEditor && ["bot-name", "bot-soul", "bot-memory"].includes(e.target.id)) {
+    const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-soul" ? "soul" : "memory";
+    state.botEditor[key] = e.target.value;
+    return;
+  }
+  if (e.target.id === "bot-chat-input" && state.botChat) {
+    state.botChat.draft = e.target.value;
+    return;
+  }
   if (e.target.id === "ext-contact-uri") {
     const input = e.target;
     const raw = String(input.value || "").trim();
@@ -31824,6 +32125,97 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 }
 
 document.addEventListener("submit", async (e) => {
+  if (e.target.id === "bot-chat-form") {
+    e.preventDefault();
+    const chat = state.botChat;
+    if (!chat || chat.pending || state.botSaving) return;
+    const content = String(new FormData(e.target).get("content") || "").trim();
+    if (!content) return;
+    chat.refreshSeq = (chat.refreshSeq || 0) + 1;
+    const deliveryKey = botDeliveryKey(chat.id);
+    const pending = { id: createClientMsgId(), endpoint: chat.runtime?.sessionId ? "messages" : "session" };
+    chat.pending = pending;
+    chat.pendingStatus = "running";
+    state.botDeliveries.set(deliveryKey, pending);
+    persistBotDeliveries();
+    state.botSaving = true;
+    render({ skipHistorySync: true });
+    try {
+      const result = await apiFetch(`/api/ui/bots/${encodeURIComponent(chat.id)}/${pending.endpoint}`, { method: "POST", body: JSON.stringify({ content, deliveryId: pending.id }) });
+      if (state.botChat !== chat) return;
+      if (result.status >= 400 && result.status < 500 && result.data?.status !== "uncertain") {
+        chat.pending = null;
+        state.botDeliveries.delete(deliveryKey);
+        persistBotDeliveries();
+        pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
+      } else if (result.ok && result.data?.ok) {
+        chat.draft = "";
+        chat.pendingStatus = result.data.status || "running";
+        if (result.data.runtime) chat.runtime = result.data.runtime;
+      } else chat.pendingStatus = "uncertain";
+    } catch { chat.pendingStatus = "uncertain"; } finally {
+      state.botSaving = false;
+      if (state.botChat === chat) {
+        render({ skipHistorySync: true });
+        await refreshBotChat();
+        scheduleBotChatRefresh();
+      }
+    }
+    return;
+  }
+  if (e.target.id === "bot-editor-form") {
+    e.preventDefault();
+    if (state.botSaving || !state.botEditor) return;
+    const fd = new FormData(e.target);
+    const engine = String(fd.get("engine") || "").trim();
+    const mode = String(fd.get("permission") || "").trim();
+    const name = String(fd.get("name") || "").trim();
+    if (!name || !engine || !mode) return;
+    const d = state.botEditor;
+    const deviceId = state.activeDeviceId || state.deviceId || "";
+    const requireSameDevice = () => {
+      if ((state.activeDeviceId || state.deviceId || "") !== deviceId) throw new Error(roomCopy().botUnavailable || "Bot is not ready");
+    };
+    const model = String(fd.get("model") || "");
+    const effortGroup = document.getElementById("bot-effort-group");
+    const effort = effortGroup?.style.display === "none" && d.defaultEngine === engine && d.defaultModel === model ? d.defaultEffort || "" : String(fd.get("effort") || "");
+    const body = { name, defaultEngine: engine, defaultModel: model, defaultEffort: effort, permissions: { engineModes: { ...(d.permissions?.engineModes || {}), [engine]: mode } } };
+    Object.assign(d, body, { soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || "") });
+    state.botSaving = true;
+    render({ skipHistorySync: true });
+    try {
+      if (!d.botId && !d.createId) d.createId = createClientMsgId();
+      if (!d.botId && d.createAttempted) {
+        const existing = await apiFetch(`/api/ui/bots/${encodeURIComponent(d.createId)}`);
+        if (existing.ok && existing.data?.bot) d.botId = d.createId;
+        else if (existing.status !== 404) throw new Error(existing.data?.error || roomCopy().botUnavailable || "Bot is not ready");
+      }
+      requireSameDevice();
+      const creating = !d.botId;
+      if (creating) d.createAttempted = true;
+      const result = await apiFetch(creating ? "/api/ui/bots" : `/api/ui/bots/${encodeURIComponent(d.botId)}`, { method: creating ? "POST" : "PATCH", body: JSON.stringify(creating ? { ...body, botId: d.createId } : body) });
+      if (!result.ok || !result.data?.bot) throw new Error(result.data?.error || roomCopy().botUnavailable || "Bot is not ready");
+      d.botId = result.data.bot.botId;
+      d.permissions = body.permissions;
+      for (const [name, content] of [["SOUL.md", String(fd.get("soul") || "")], ["MEMORY.md", String(fd.get("memory") || "")]]) {
+        requireSameDevice();
+        const saved = await apiFetch(`/api/ui/bots/${encodeURIComponent(d.botId)}/documents`, { method: "PUT", body: JSON.stringify({ name, content }) });
+        if (!saved.ok) throw new Error(saved.data?.error || roomCopy().botUnavailable || "Bot is not ready");
+      }
+      requireSameDevice();
+      const list = await apiFetch("/api/ui/bots");
+      requireSameDevice();
+      if (list.ok && Array.isArray(list.data?.bots)) state.botList = list.data.bots;
+      state.botEditor = null;
+      pushToast(roomCopy().botSaved || "Bot saved");
+    } catch (err) {
+      pushToast(err?.message || roomCopy().botUnavailable || "Bot is not ready", true);
+    } finally {
+      state.botSaving = false;
+      render({ skipHistorySync: true });
+    }
+    return;
+  }
   if (e.target.id === "connect-manual-form") {
     e.preventDefault();
     const epEl = document.getElementById("connect-endpoint-input");
@@ -32091,11 +32483,9 @@ document.addEventListener("submit", async (e) => {
     const editingId = state.externalContactEditingId;
     if (!uri && !editingId) return;
     if (!editingId && state.externalContactPreview?.uri !== uri) return;
+    if (editingId) state.externalContactEditDraft = { alias, ownerLabel, defaultEngine, note };
     state.addingExternalContact = true;
-    const submit = e.target.querySelector('button[type="submit"]');
-    const uriInput = e.target.querySelector("#ext-contact-uri");
-    if (uriInput) uriInput.disabled = true;
-    if (submit) submit.disabled = true;
+    render({ skipHistorySync: true });
     try {
       const existing = (state.peersDevices || []).find((item) => item.deviceId === editingId && item.contactType === "contact");
       if (editingId && !existing) throw new Error("Contact not found");
@@ -32119,6 +32509,7 @@ document.addEventListener("submit", async (e) => {
       state.externalContactEditingId = "";
       state.externalContactDraft = "";
       state.externalContactPreview = null;
+      state.externalContactEditDraft = null;
       const name = data?.peer?.alias || data?.peer?.hostname || data?.peer?.deviceId || "";
       pushToast(editingId ? roomCopy().saveBtn || "Saved" : (roomCopy().externalContactAddedToast || "Added external agent: {name}").replace("{name}", name));
       await refreshWebPeers({ silent: true, renderAfter: false });
@@ -32126,14 +32517,7 @@ document.addEventListener("submit", async (e) => {
       pushToast(err?.message || wbCopy().peers?.pairError || "Failed", true);
     } finally {
       state.addingExternalContact = false;
-      if (state.showAddExternalContactModal) {
-        const currentInput = document.getElementById("ext-contact-uri");
-        if (currentInput) currentInput.disabled = false;
-        const currentSubmit = document.querySelector('#external-contact-form button[type="submit"]');
-        if (currentSubmit) {
-          currentSubmit.disabled = Boolean(currentInput && state.externalContactPreview?.uri !== String(currentInput.value || "").trim());
-        }
-      } else render({ skipHistorySync: true });
+      render({ skipHistorySync: true });
     }
     return;
   }

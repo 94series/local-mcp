@@ -39,13 +39,28 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
   const login = await fetch(`${origin}/api/ui/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key }) });
   assert.equal(login.status, 200);
   const cookie = login.headers.get("set-cookie").split(";", 1)[0].split("=");
+  const authHeaders = { "content-type": "application/json", cookie: cookie.join("=") };
+  const permissionResponse = await fetch(`${origin}/api/ui/bots/permission-options?engine=codex`, { headers: authHeaders });
+  const permissionData = await permissionResponse.json();
+  assert.ok(permissionData.available && permissionData.options.some((option) => option.id === "on-request"));
+  const createdResponse = await fetch(`${origin}/api/ui/bots`, {
+    method: "POST", headers: authHeaders,
+    body: JSON.stringify({ name: "Real test Bot", defaultEngine: "codex", permissions: { engineModes: { codex: "on-request" } } }),
+  });
+  const createdData = await createdResponse.json();
+  assert.equal(createdResponse.status, 201, createdData.error);
+  const realBotUrl = `${origin}/api/ui/bots/${encodeURIComponent(createdData.bot.botId)}`;
+  const writeDocument = await fetch(`${realBotUrl}/documents`, { method: "PUT", headers: authHeaders, body: JSON.stringify({ name: "SOUL.md", content: "Real isolated soul" }) });
+  assert.equal(writeDocument.status, 200);
+  const readBack = await (await fetch(realBotUrl, { headers: authHeaders })).json();
+  assert.equal(readBack.soul, "Real isolated soul");
   for (const channel of ["msedge", "chrome", undefined]) {
     try { browser = await chromium.launch({ ...(channel ? { channel } : {}), headless: true }); break; } catch {}
   }
   if (!browser) { t.skip("Chromium is unavailable"); return; }
   const context = await browser.newContext();
   await context.addCookies([{ name: cookie[0], value: cookie.slice(1).join("="), url: origin }]);
-  const invite = buildPairingUri({ hubId: "external_device", name: "Remote device", platform: "linux", token: "preview-test-token", expiresAt: Date.now() + 60000 });
+  const invite = buildPairingUri({ hubId: "external_device", name: "Remote device", platform: "linux", token: "preview-test-token", expiresAt: Date.now() + 300000 });
   for (const [width, height] of [[375,812],[768,1024],[1024,768],[1180,820],[1440,900],[2560,1080],[812,375]]) {
     t.diagnostic(`viewport ${width}x${height}`);
     const page = await context.newPage();
@@ -53,11 +68,59 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     await page.setViewportSize({ width, height });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error" && !/ERR_CONNECTION_RESET/.test(message.text())) errors.push(message.text());
+    });
     let joins = 0;
     let updateBody;
     let templateBody;
-    if (width === 375) {
-      await page.route("**/api/ui/bootstrap?*", async (route) => {
+    let botBody;
+    let uncertainCreate = false;
+    let uncertainBot = null;
+    let botPosts = 0;
+    let chatRuntime = {};
+    let chatStatus = "running";
+    let chatSent = null;
+    let chatFollowup = null;
+    let chatUncertain = false;
+    const botDocuments = [];
+    await page.route("**/api/ui/bots**", async (route) => {
+        const request = route.request();
+        const pathname = new URL(request.url()).pathname;
+        if (pathname.endsWith("/permission-options")) return route.fulfill({ json: { ok: true, available: true, mode: "on-request", options: [{ id: "on-request", label: "On Request" }] } });
+        if (pathname === "/api/ui/bots" && request.method() === "GET") return route.fulfill({ json: { ok: true, bots: [{ botId: "saved-bot", name: "Pinned Bot", defaultEngine: "codex" }] } });
+        if (pathname === "/api/ui/bots/saved-bot" && request.method() === "GET") return route.fulfill({ json: { ok: true, bot: { botId: "saved-bot", name: "Pinned Bot", defaultEngine: "codex", permissions: { engineModes: { codex: "on-request" } } }, runtime: chatRuntime, soul: "Saved soul", memory: "Saved memory" } });
+        if (pathname === "/api/ui/bots/saved-bot/session" && request.method() === "GET") return route.fulfill({ json: { ok: true, session: { timeline: [{ kind: "assistant", text: "Real session reply" }] } } });
+        if (pathname === "/api/ui/bots/saved-bot/session" && request.method() === "POST") {
+          chatSent = request.postDataJSON();
+          chatRuntime = { engine: "codex", sessionId: "session-1" };
+          return route.fulfill({ json: { ok: true, status: "running", runtime: chatRuntime } });
+        }
+        if (pathname === "/api/ui/bots/saved-bot/messages" && request.method() === "POST") {
+          chatFollowup = request.postDataJSON();
+          if (chatUncertain) return route.abort("connectionreset");
+          return route.fulfill({ json: { ok: true, status: "completed" } });
+        }
+        if (pathname.startsWith("/api/ui/bots/saved-bot/deliveries/")) return route.fulfill({ json: { ok: true, status: chatStatus } });
+        if (uncertainBot && pathname === `/api/ui/bots/${uncertainBot.botId}` && request.method() === "GET") return route.fulfill({ json: { ok: true, bot: uncertainBot } });
+        if (uncertainBot && pathname === `/api/ui/bots/${uncertainBot.botId}` && request.method() === "PATCH") return route.fulfill({ json: { ok: true, bot: uncertainBot } });
+        if (pathname === "/api/ui/bots" && request.method() === "POST") {
+          botPosts++;
+          botBody = request.postDataJSON();
+          if (uncertainCreate) {
+            uncertainBot = botBody;
+            uncertainCreate = false;
+            return route.abort("connectionreset");
+          }
+          return route.fulfill({ json: { ok: true, bot: botBody } });
+        }
+        if (pathname.endsWith("/documents") && request.method() === "PUT") {
+          botDocuments.push(request.postDataJSON());
+          return route.fulfill({ json: { ok: true } });
+        }
+        return route.fulfill({ status: 404, json: { ok: false } });
+    });
+    await page.route("**/api/ui/bootstrap?*", async (route) => {
         const response = await route.fetch();
         const body = await response.json();
         body.engines = [{ engine: "codex", installed: true, available: true }, { engine: "claude", installed: true, available: true }, { engine: "not-installed", installed: false, available: false }];
@@ -66,7 +129,8 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
           claude: { supportsEffort: false, models: [{ id: "model-b", label: "Model B" }] },
         };
         await route.fulfill({ response, json: body });
-      });
+    });
+    if (width === 375) {
       await page.route("**/api/ui/bot-templates", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         templateBody = route.request().postDataJSON();
@@ -92,9 +156,15 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     await page.goto(`${origin}/remote/chat`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
     if (width === 375) {
+      await page.locator('[data-action="edit-bot"][data-bot-id="saved-bot"]').click();
+      assert.equal(await page.locator("#bot-soul").inputValue(), "Saved soul");
+      assert.equal(await page.locator("#bot-memory").inputValue(), "Saved memory");
+      await page.locator('[data-action="close-modals"]:visible').last().click();
       await page.locator('[data-action="edit-external-contact"]').click();
       const edit = page.locator("#external-contact-modal");
       await edit.locator("#ext-contact-owner").fill("Updated");
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "lmcp_ui_agent_idle_stop_minutes", newValue: "5" })));
+      assert.equal(await edit.locator("#ext-contact-owner").inputValue(), "Updated");
       await edit.locator('button[type="submit"]').click();
       await page.waitForTimeout(500);
       assert.equal(updateBody.contactProfile.ownerLabel, "Updated");
@@ -141,6 +211,85 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(templateBody.engine, "codex");
       assert.equal(templateBody.defaultModel, "model-a");
       assert.equal(templateBody.defaultEffort, "high");
+      await page.locator('[data-action="close-modals"]:visible').last().click();
+    }
+    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="create-bot"]').click();
+    const botForm = page.locator("#bot-editor-form");
+    const botModal = botForm.locator("..");
+    await page.waitForTimeout(300);
+    const botBounds = await botModal.boundingBox();
+    assert.ok(botBounds.x >= -1 && botBounds.y >= -1 && botBounds.x + botBounds.width <= width + 1 && botBounds.y + botBounds.height <= height + 1, `${width}x${height} bot modal bounds ${JSON.stringify(botBounds)}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    if (width === 375) {
+      await botForm.locator("#bot-name").fill("Test Bot");
+      await botForm.locator("#bot-engine").selectOption("codex");
+      await botForm.locator("#bot-model").selectOption("model-a");
+      await botForm.locator("#bot-effort").selectOption("high");
+      await botForm.locator("#bot-permission").selectOption("on-request");
+      await botForm.locator("#bot-soul").fill("Helpful assistant");
+      await botForm.locator("#bot-memory").fill("Remember this");
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "lmcp_ui_agent_idle_stop_minutes", newValue: "5" })));
+      assert.equal(await botForm.locator("#bot-name").inputValue(), "Test Bot");
+      assert.equal(await botForm.locator("#bot-model").inputValue(), "model-a");
+      assert.equal(await botForm.locator("#bot-effort").inputValue(), "high");
+      assert.equal(await botForm.locator("#bot-soul").inputValue(), "Helpful assistant");
+      assert.equal(await botForm.locator("#bot-memory").inputValue(), "Remember this");
+      await botForm.locator('button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.equal(botBody.defaultEngine, "codex");
+      assert.equal(botBody.defaultModel, "model-a");
+      assert.equal(botBody.defaultEffort, "high");
+      assert.equal(botBody.permissions.engineModes.codex, "on-request");
+      assert.deepEqual(botDocuments, [{ name: "SOUL.md", content: "Helpful assistant" }, { name: "MEMORY.md", content: "Remember this" }]);
+      uncertainCreate = true;
+      await page.locator('[data-action="create-bot"]').click();
+      const retryForm = page.locator("#bot-editor-form");
+      await retryForm.locator("#bot-name").fill("Retry safely");
+      await retryForm.locator("#bot-permission").selectOption("on-request");
+      await retryForm.locator('button[type="submit"]').click();
+      await retryForm.locator('button[type="submit"]').waitFor({ state: "visible" });
+      await page.waitForTimeout(700);
+      await retryForm.locator('button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.equal(botPosts, 2, "uncertain creation must not submit a second create");
+    } else {
+      await page.locator('[data-action="close-modals"]:visible').last().click();
+      await page.locator('[data-action="open-bot-manager"]').click();
+    }
+    await page.locator('[data-action="chat-bot"][data-bot-id="saved-bot"]:visible').last().click();
+    const chatForm = page.locator("#bot-chat-form");
+    await page.waitForTimeout(300);
+    const chatBounds = await chatForm.locator("..").boundingBox();
+    assert.ok(chatBounds.x >= -1 && chatBounds.y >= -1 && chatBounds.x + chatBounds.width <= width + 1 && chatBounds.y + chatBounds.height <= height + 1, `${width}x${height} bot chat bounds ${JSON.stringify(chatBounds)}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    if (width === 375) {
+      await chatForm.locator("#bot-chat-input").fill("Hello Bot");
+      await chatForm.locator('button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.equal(chatSent.content, "Hello Bot");
+      assert.ok(chatSent.deliveryId);
+      assert.equal(await chatForm.locator('button[type="submit"]').isDisabled(), true);
+      chatStatus = "completed";
+      await chatForm.locator('[data-action="refresh-bot-chat"]').click();
+      await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
+      assert.equal(await chatForm.locator('button[type="submit"]').isDisabled(), false);
+      assert.match(await chatForm.locator("#bot-chat-history").innerText(), /Real session reply/);
+      await chatForm.locator("#bot-chat-input").fill("Follow up");
+      await chatForm.locator('button[type="submit"]').click();
+      await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
+      assert.equal(chatFollowup.content, "Follow up");
+      assert.notEqual(chatFollowup.deliveryId, chatSent.deliveryId);
+      chatStatus = "uncertain";
+      chatUncertain = true;
+      await chatForm.locator("#bot-chat-input").fill("Unconfirmed");
+      await chatForm.locator('button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.equal(await chatForm.locator('button[type="submit"]').isDisabled(), true);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+      await page.locator('[data-action="chat-bot"][data-bot-id="saved-bot"]').last().click();
+      assert.equal(await page.locator('#bot-chat-form button[type="submit"]').isDisabled(), true);
     }
     assert.deepEqual(errors, []);
     await page.close();

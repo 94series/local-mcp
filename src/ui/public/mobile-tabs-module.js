@@ -591,6 +591,7 @@ export function renderMobileConnectTabMarkup({
 export function renderMobileContactsTabMarkup({
   devices = [],
   engines = [],
+  bots = [],
   templates = [],
   rooms = [],
   activeDeviceId = "",
@@ -700,7 +701,8 @@ export function renderMobileContactsTabMarkup({
     `;
   };
 
-  const activeEngineCount = readyEngines.length + stoppedEngines.length;
+  const botList = Array.isArray(bots) ? bots : [];
+  const activeEngineCount = readyEngines.length + stoppedEngines.length + botList.length;
 
   const externalContacts = devList.filter((d) => d?.contactType === "contact");
 
@@ -793,7 +795,7 @@ export function renderMobileContactsTabMarkup({
           ${
             activeEngineCount === 0
               ? `<div class="mobile-tab-empty">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>`
-              : `${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
+              : `${botList.map((bot) => `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}"><span class="mobile-contact-avatar">${esc(String(bot.name || "B").slice(0, 2).toUpperCase())}</span><span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button><button type="button" class="btn btn-compact btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botChat || "Chat")}</button></span></div>`).join("")}${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
           }
         </div>
       </section>
@@ -801,7 +803,8 @@ export function renderMobileContactsTabMarkup({
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsTemplatesTag || "Bot Templates")} · ${templates.length} ]</span>
-          <button type="button" class="btn btn-compact" data-action="room-open-templates-modal">${icons.plus || "+"}<span>${esc(c.templatesBtn || "Templates")}</span></button>
+          <button type="button" class="btn btn-compact" data-action="open-bot-manager">${icons.plus || "+"}<span>${esc(c.botsTitle || "My Bots")}</span></button>
+          <button type="button" class="btn btn-compact" data-action="room-open-templates-modal">${esc(c.templatesBtn || "Templates")}</button>
         </div>
         <div class="mobile-tab-cards">
           ${
