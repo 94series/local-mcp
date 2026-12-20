@@ -4,13 +4,104 @@ import { DatabaseSync } from "node:sqlite";
 import { createExternalBotAuthority } from "../../src/bots/external-authority.js";
 import { createPrivateExternalBotAdapter } from "../../src/bots/private-external-adapter.js";
 
+test("failed and interrupted wakes recover after restart only while membership is valid", async () => {
+  const db = new DatabaseSync(":memory:");
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  let time = 100000;
+  let member = true;
+  let calls = 0;
+  const authority = createExternalBotAuthority(store, { now: () => time });
+  const makeAdapter = (success) => createPrivateExternalBotAdapter({ authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device", isCurrentMember: () => member, projectMessage: async () => {}, post: async () => { calls += 1; return { ok: success }; } });
+  let adapter = makeAdapter(false);
+  try {
+    authority.createIdentity({ botId: "bot", name: "External", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const issued = authority.issueEnrollment("bot", { actor: "owner" });
+    await adapter.enroll({ botId: "bot", enrollToken: issued.token });
+    authority.setMember({ botId: "bot", roomId: "room", memberId: "member", enabled: true });
+    authority.setWakeSettings("bot", [{ type: "webhook", url: "https://bot.example/wake", bearer: "bearer-value" }]);
+    const item = { botId: "bot", roomId: "room", memberId: "member", deliveryId: "failed", content: "private task" };
+    assert.equal((await adapter.wakeInbox(item)).status, "queued");
+    authority.queueInbox({ ...item, deliveryId: "interrupted" });
+    authority.beginInboxWake("bot", "interrupted", "webhook");
+    adapter.close();
+    adapter = makeAdapter(true);
+    time += 61000;
+    member = false;
+    await adapter.recoverInboxWakes();
+    assert.equal(calls, 1);
+    member = true;
+    await adapter.recoverInboxWakes();
+    assert.equal(calls, 3);
+    assert.deepEqual(authority.inboxStatus("bot", "failed").attempts.map((entry) => entry.status), ["failed", "delivered"]);
+    assert.deepEqual(authority.inboxStatus("bot", "interrupted").attempts.map((entry) => entry.status), ["started", "delivered"]);
+    time += 61000;
+    await adapter.recoverInboxWakes();
+    assert.equal(calls, 3);
+  } finally { adapter.close(); db.close(); }
+});
+
+test("inbox wake sends only a delivery reference and falls back in configured order", async () => {
+  const db = new DatabaseSync(":memory:");
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  const authority = createExternalBotAuthority(store);
+  const calls = [];
+  let emailOk = true;
+  const adapter = createPrivateExternalBotAdapter({ authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device", projectMessage: async (input) => input,
+    post: async (item) => {
+      if (item.payload.type === "ping") return { ok: true, json: { type: "pong", deliveryId: item.payload.deliveryId, challenge: item.payload.challenge } };
+      calls.push(item);
+      return { ok: false, status: 503 };
+    },
+    sendMail: async (mail) => { calls.push(mail); return { ok: emailOk }; } });
+  try {
+    const botId = "bot";
+    authority.createIdentity({ botId, name: "External", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const issued = authority.issueEnrollment(botId, { actor: "owner" });
+    const enrolled = await adapter.enroll({ botId, enrollToken: issued.token });
+    const botContext = authority.resolveBotToken(enrolled.callbackToken);
+    assert.equal(botContext.botId, botId);
+    assert.equal(JSON.stringify(botContext).includes(enrolled.callbackToken), false);
+    assert.equal(authority.heartbeatBot(botId, botContext.credentialHash).ok, true);
+    authority.setMember({ botId, roomId: "room", memberId: "member", enabled: true });
+    const { signal } = authority.setWakeSettings(botId, [{ type: "webhook", url: "https://bot.example/wake", bearer: "bearer-value" }, { type: "email", address: "bot@example.com" }, { type: "signal_poll" }]);
+    const sent = await adapter.wakeInbox({ botId, roomId: "room", memberId: "member", deliveryId: "reference", content: "private message" });
+    assert.equal(sent.transport, "email");
+    assert.deepEqual(calls[0].payload, { deliveryId: "reference" });
+    assert.equal(calls[0].bearer, "bearer-value");
+    assert.equal(calls[1].text, "reference");
+    assert.equal(JSON.stringify(calls).includes("private message"), false);
+    assert.equal(authority.countSignal(signal), 1);
+    assert.equal(authority.claimInbox(botId, enrolled.callbackToken, "reference").content, "private message");
+    assert.equal(authority.countSignal(signal), 0);
+    authority.setBotScopes(botId, ["bot_inbox_claim", "bot_heartbeat"]);
+    assert.throws(() => authority.prepareInboxReply(botId, botContext.credentialHash, "reference", "reply", "done"), /authorized/);
+    authority.setBotScopes(botId, ["bot_inbox_claim", "bot_heartbeat", "bot_reply"]);
+    assert.equal(authority.prepareInboxReply(botId, botContext.credentialHash, "reference", "reply", "done").projected, false);
+    assert.equal(authority.finishInboxReply(botId, botContext.credentialHash, "reference"), true);
+    assert.equal(authority.prepareInboxReply(botId, botContext.credentialHash, "reference", "reply", "done").projected, true);
+    assert.throws(() => authority.prepareInboxReply(botId, botContext.credentialHash, "reference", "other", "done"), /conflict/);
+    authority.setWakeSettings(botId, [{ type: "webhook", url: "https://bot.example/wake", bearer: "bearer-value" }]);
+    const failedWake = await adapter.wakeInbox({ botId, roomId: "room", memberId: "member", deliveryId: "retry-reference", content: "retry task" });
+    assert.equal(failedWake.ok, false);
+    assert.equal(failedWake.status, "queued");
+    assert.equal(authority.inboxStatus(botId, "retry-reference").attempts[0].status, "failed");
+    emailOk = false;
+    const fallbackSignal = authority.setWakeSettings(botId, [{ type: "webhook", url: "https://bot.example/wake", bearer: "bearer-value" }, { type: "email", address: "bot@example.com" }, { type: "signal_poll" }]).signal;
+    const fallback = await adapter.wakeInbox({ botId, roomId: "room", memberId: "member", deliveryId: "fallback-reference", content: "fallback task" });
+    assert.equal(fallback.transport, "signal_poll");
+    assert.equal(authority.countSignal(fallbackSignal), 2);
+    assert.deepEqual(authority.inboxStatus(botId, "fallback-reference").attempts.map((item) => [item.transport, item.status]), [["webhook", "failed"], ["email", "failed"], ["signal_poll", "available"]]);
+    assert.deepEqual(db.prepare("SELECT transport,status FROM ext_bot_wake_attempts WHERE delivery_id='reference' ORDER BY id").all().map((row) => [row.transport, row.status]), [["webhook", "failed"], ["email", "delivered"]]);
+  } finally { adapter.close(); db.close(); }
+});
+
 test("isolated private adapter reserves, registers, projects and revokes", async () => {
   const db = new DatabaseSync(":memory:");
   const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
   const calls = [];
   const projected = new Map();
   const authority = createExternalBotAuthority(store);
-  const adapter = createPrivateExternalBotAdapter({ authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device",
+  const adapter = createPrivateExternalBotAdapter({ enableLegacy: true, authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device",
     projectMessage: async (input) => { if (!projected.has(input.clientMsgId)) projected.set(input.clientMsgId, input); return projected.get(input.clientMsgId); },
     post: async (item) => { calls.push(item); return item.payload.type === "ping" ? { ok: true, json: { type: "pong", deliveryId: item.payload.deliveryId, challenge: item.payload.challenge } } : { ok: true, status: 200 }; } });
   try {
@@ -65,7 +156,7 @@ test("revoking a source bot aborts its in-flight relay without claiming delivery
   let entered;
   let observedSignal;
   const started = new Promise((resolve) => { entered = resolve; });
-  const adapter = createPrivateExternalBotAdapter({ authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device", projectMessage: async (input) => input,
+  const adapter = createPrivateExternalBotAdapter({ enableLegacy: true, authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device", projectMessage: async (input) => input,
     post: async ({ payload, signal }) => {
       if (payload.type === "ping") return { ok: true, json: { type: "pong", deliveryId: payload.deliveryId, challenge: payload.challenge } };
       observedSignal = signal; entered();

@@ -174,7 +174,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
   let result;
   switch (body.method) {
     case "server/discover":
-      result = { supportedVersions, capabilities: { tools: { listChanged: true } }, instructions: registry.getInstructions() };
+      result = { supportedVersions, capabilities: { tools: { listChanged: true } }, instructions: registry.getInstructions(authContext) };
       break;
     case "tools/list":
       // 2026-07-28 协议把 tools/list 列为可缓存结果：客户端（ZCode 等）按
@@ -242,7 +242,7 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
               version: state.version,
               icons: buildServerIcons(state),
             },
-            instructions: registry.getInstructions(),
+            instructions: registry.getInstructions(authContext),
           },
         },
         sessionId ? { "Mcp-Session-Id": sessionId } : {}

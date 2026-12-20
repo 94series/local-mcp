@@ -20,11 +20,47 @@ import { createPeerMcpGateway } from "./peers/mcp-gateway.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createLanDiscovery } from "./peers/lan-discovery.js";
 import { createPeerStore } from "./peers/store.js";
+import { authenticateExternalBotBearer, isSecureBotTransport } from "./bots/auth.js";
+import { postExternalWebhook, validateWebhookUrl } from "./bots/external-transport.js";
 
 const config = createRuntimeConfig();
 const audit = createAuditLogger({ auditDir: config.state.auditDir });
 const peerStore = createPeerStore({ config });
 const auth = createAuthService({ config, peerStore });
+let externalPrivateStore = null;
+let externalAuthority = null;
+let externalAuthorityPromise = null;
+async function getExternalAuthority() {
+  if (externalAuthority) return externalAuthority;
+  if (!externalAuthorityPromise) {
+    externalAuthorityPromise = Promise.all([import("./bots/private-store.js"), import("./bots/external-authority.js")]).then(([storeModule, authorityModule]) => {
+      const store = storeModule.openPrivateBotAuthority();
+      try {
+        const authority = authorityModule.createExternalBotAuthority(store);
+        externalPrivateStore = store;
+        externalAuthority = authority;
+        return authority;
+      } catch (error) { store.close(); throw error; }
+    }).catch((error) => { externalAuthorityPromise = null; throw error; });
+  }
+  return externalAuthorityPromise;
+}
+async function getExistingExternalAuthority() {
+  if (externalAuthority || externalAuthorityPromise) return getExternalAuthority();
+  const { hasPrivateBotAuthority } = await import("./bots/private-store.js");
+  if (!hasPrivateBotAuthority()) return null;
+  return getExternalAuthority();
+}
+function externalBotMailSender(env = process.env) {
+  const url = String(env.LOCALMCP_BOT_MAIL_URL || "").trim();
+  const bearer = String(env.LOCALMCP_BOT_MAIL_TOKEN || "").trim();
+  const from = String(env.LOCALMCP_BOT_MAIL_FROM || "").trim();
+  if (!url || !bearer || bearer.length > 4096 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(from) || from.length > 254 || !/^[\x21-\x7e]+$/.test(bearer)) return null;
+  try { validateWebhookUrl(url); } catch { return null; }
+  return async ({ to, subject, text, signal }) => {
+    return postExternalWebhook({ url, bearer, payload: { from, to, subject, text }, signal });
+  };
+}
 
 let agentHubInstance = null;
 let agentHubPromise = null;
@@ -103,6 +139,8 @@ const peerTransport = createPeerTransportManager({
     ? { lanDiscoveryPort: Number(process.env.LOCAL_MCP_PEER_LAN_DISCOVERY_PORT || 0) || 0 }
     : {}),
   enableUdpPunch: process.env.LOCAL_MCP_PEER_DISABLE_UDP_PUNCH !== "1",
+  enableDirectListener: process.env.LOCAL_MCP_PEER_DISABLE_DIRECT !== "1",
+  enableLanDiscovery: process.env.LOCAL_MCP_PEER_DISABLE_DISCOVERY !== "1",
   heartbeatIntervalMs: Number(process.env.LOCAL_MCP_PEER_HEARTBEAT_MS ?? 3000) || 3000,
   resolvePeer: (deviceId) => buildTransportPeerConfig(peerStore.getPeerCredentials(deviceId)),
   listInitialPeers: () =>
@@ -255,6 +293,8 @@ async function ensureUiRouter() {
           peerStore,
           lanDiscovery,
           peerGateway,
+          getExternalAuthority,
+          externalBotSendMail: externalBotMailSender(),
           getPeerPresence: () => {
             const map = new Map();
             const states = peerTransport?.listPeerLinkStates?.() || {};
@@ -361,6 +401,9 @@ const registry = createToolRegistry({
   getLoadedAgentHub: () => agentHubInstance,
   ensureRoomService: async () => (await ensureUiRouter()).roomService,
   getSessionController: ensureReadonlySessionController,
+  getExternalAuthority,
+  getExternalBotAdapter: async () => (await ensureUiRouter()).getExternalBotAdapter(),
+  projectBotReply: async (reply) => (await ensureUiRouter()).roomService.projectExternalBotReply(reply),
   portProxy,
   peerGateway,
   onToolsChanged: () => {
@@ -619,6 +662,9 @@ async function route(req, res) {
     config.reload();
   }
   const { mcpPath, port, quickTunnel } = config.state;
+  if (String(auth.extractBearerToken?.(req) || "").startsWith("lmb_") && url.pathname !== mcpPath) {
+    return sendJson(res, 403, { error: "Bot credentials are only accepted by MCP." });
+  }
   if (config.state.connectionMode === "local") {
     const allowAuthedDesktopEmbed = isEmbeddableUiOrAssetPath(url.pathname) && hasVerifiedOwnerUiBearer(req);
     if (
@@ -711,6 +757,7 @@ async function route(req, res) {
     url.pathname.startsWith("/f/") ||
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/") ||
+    url.pathname.startsWith("/api/external-bots/") ||
     url.pathname.startsWith("/api/mobile/") ||
     url.pathname === "/api/peers" ||
     url.pathname.startsWith("/api/peers/") ||
@@ -809,7 +856,18 @@ async function route(req, res) {
   }
 
   if (url.pathname === mcpPath && (req.method === "GET" || req.method === "POST" || req.method === "DELETE")) {
-    const authContext = auth.authenticateRequest(req, url);
+    const bearer = String(auth.extractBearerToken?.(req) || "");
+    if (bearer.startsWith("lmb_") && !isSecureBotTransport(req)) return sendJson(res, 403, { error: "Secure transport is required." });
+    const botAuthentication = await authenticateExternalBotBearer(bearer, getExistingExternalAuthority);
+    let authContext;
+    if (botAuthentication.handled) {
+      if (!botAuthentication.authContext) { sendJson(res, 401, { error: "Bot authorization required." }); return; }
+      if (config.state.allowAgents === false) { sendJson(res, 403, { error: "Agent capability is disabled." }); return; }
+      authContext = botAuthentication.authContext;
+      if (req.method !== "POST") { sendJson(res, 405, { error: "Bot sessions require POST." }); return; }
+    } else {
+      authContext = auth.authenticateRequest(req, url);
+    }
     if (authContext.kind === "anonymous") {
       const extraHeaders =
         config.state.connectionMode !== "local" && !quickTunnel
@@ -953,6 +1011,10 @@ httpServer.keepAliveTimeout = 120000;
 httpServer.headersTimeout = 125000;
 
 httpServer.on("upgrade", (req, socket, head) => {
+  if (String(auth.extractBearerToken?.(req) || "").startsWith("lmb_")) {
+    try { socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); socket.destroy(); } catch {}
+    return;
+  }
   let url;
   try {
     url = new URL(req.url || "/", "http://localhost");
@@ -1037,6 +1099,9 @@ httpServer.listen(config.state.port, config.state.host, () => {
   if (process.connected && process.env.LOCAL_MCP_CLI_MANAGED !== "1") process.send?.({ type: "listener-ready" }, () => {});
   console.log("LocalMCP ready.");
   void peerTransport.start().catch(() => {});
+  if (config.state.allowAgents !== false) {
+    void getExistingExternalAuthority().then((authority) => authority ? ensureUiRouter().then((router) => router.getExternalBotAdapter()) : null).catch(() => {});
+  }
   const warmTimer = setTimeout(() => {
     warmFastSearchIndex({
       artifactDir: config.state.artifactDir,
@@ -1058,6 +1123,7 @@ const shutdown = () => {
   void peerTransport.close().catch(() => {});
   lanDiscovery.close();
   uiRouter.close();
+  try { externalPrivateStore?.close(); } catch {}
   try {
     readonlySessionCtl?.close?.();
   } catch {}

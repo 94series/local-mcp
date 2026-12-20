@@ -99,6 +99,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/room-timeline-module.js", relFile: "room-timeline-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/room-side-module.js", relFile: "room-side-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/mobile-tabs-module.js", relFile: "mobile-tabs-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/external-bot-create.js", relFile: "external-bot-create.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/selection-toolbar.js", relFile: "selection-toolbar.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/drop-intake.js", relFile: "drop-intake.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/workspace-kit.js", relFile: "workspace-kit.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },

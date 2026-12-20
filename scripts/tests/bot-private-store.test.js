@@ -52,19 +52,22 @@ test("private external binding seals canaries and persists only authenticated ev
   const authority = createExternalBotAuthority(store);
   const urlCanary = `url-${randomBytes(18).toString("hex")}`;
   const secretCanary = `secret-${randomBytes(24).toString("hex")}`;
-  authority.createIdentity({ botId: "bot", name: "Bot", ownerId: "owner", homeDeviceId: "device" });
+  authority.createIdentity({ botId: "bot", name: "Bot", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
   const issued = authority.issueEnrollment("bot", { actor: "owner" });
   const bound = authority.bindEnrollment({ botId: "bot", token: issued.token, agentId: "11111111-1111-4111-8111-111111111111", webhookUrl: `https://bot.example/${urlCanary}`, signingSecret: secretCanary });
   const challenge = authority.startChallenge("bot");
   assert.equal(authority.completeChallenge("bot", challenge.challenge, challenge.deliveryId), true);
   authority.setMember({ botId: "bot", roomId: "room", memberId: "member", enabled: true });
+  const taskCanary = `task-${randomBytes(24).toString("hex")}`;
+  const signal = authority.setWakeSettings("bot", [{ type: "webhook", url: `https://bot.example/${urlCanary}`, bearer: secretCanary }, { type: "signal_poll" }]).signal;
+  authority.queueInbox({ botId: "bot", roomId: "room", memberId: "member", deliveryId: "private-delivery", content: taskCanary });
   assert.equal(authority.recordEvent({ botId: "bot", credential: bound.callbackToken, eventId: "event", roomId: "room", kind: "message", content: "hello" }).deduplicated, false);
   assert.equal(authority.pendingEvents().length, 1);
   store.verify();
   assert.equal(existsSync(`${store.filePath}-wal`), true);
   for (const name of readdirSync(directory)) {
     const bytes = readFileSync(path.join(directory, name));
-    for (const canary of [urlCanary, secretCanary, issued.token, bound.callbackToken]) assert.equal(bytes.includes(Buffer.from(canary)), false, `plaintext leaked into ${name}`);
+    for (const canary of [urlCanary, secretCanary, issued.token, bound.callbackToken, signal, taskCanary]) assert.equal(bytes.includes(Buffer.from(canary)), false, `plaintext leaked into ${name}`);
   }
 });
 
@@ -84,7 +87,7 @@ test("isolated HTTP callbacks use real private authority without storing credent
     throw error;
   }
   const authority = createExternalBotAuthority(store);
-  adapter = createPrivateExternalBotAdapter({ authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device", projectMessage: async (input) => input,
+  adapter = createPrivateExternalBotAdapter({ enableLegacy: true, authority, config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } }, getOwnerId: () => "owner", getDeviceId: () => "device", projectMessage: async (input) => input,
     post: async ({ payload }) => ({ ok: true, json: { type: "pong", deliveryId: payload.deliveryId, challenge: payload.challenge } }) });
   const facade = { ...adapter, isAuthorityReady: () => true };
   const routes = createExternalBotHttpHandler({ adapter: facade,

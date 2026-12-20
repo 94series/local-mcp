@@ -82,6 +82,25 @@ test("agent_list through the MCP registry returns sanitized owned bots without a
     const registry = createToolRegistry({ config, auth, audit, agentHub: hub, cwd: home });
     assert.ok(registry.descriptorsFor({ kind: "secret-key" }).length <= 30);
     assert.ok(Buffer.byteLength(JSON.stringify(registry.descriptorsFor({ kind: "secret-key" })), "utf8") < 15800);
+    const botContext = { kind: "external-bot", botId: "bot-1", scopes: ["bot_inbox_claim"] };
+    assert.deepEqual(registry.descriptorsFor(botContext).map((item) => item.name), ["bot_inbox_claim"]);
+    const denied = await registry.callTool({ params: { name: "read_file", arguments: { path: "anything" } } }, botContext);
+    assert.equal(denied.isError, true);
+    const deniedOwner = await registry.callTool({ params: { name: "bot_inbox_claim", arguments: { deliveryId: "one" } } }, { kind: "secret-key" });
+    assert.equal(deniedOwner.isError, true);
+    const productionRegistry = createToolRegistry({ config, auth, audit, agentHub: hub, getExternalBotAdapter: async () => ({}) });
+    const productionTools = productionRegistry.descriptorsFor({ kind: "secret-key" });
+    assert.ok(productionTools.some((item) => item.name === "bot_create"));
+    assert.ok(productionTools.length <= 30);
+    assert.ok(Buffer.byteLength(JSON.stringify(productionTools), "utf8") < 15800, `MCP schema bytes: ${Buffer.byteLength(JSON.stringify(productionTools), "utf8")}`);
+    const originalPlatform = config.state.platform;
+    for (const platform of ["win32", "darwin", "linux"]) {
+      config.state.platform = platform;
+      const tools = productionRegistry.descriptorsFor({ kind: "secret-key" });
+      assert.ok(tools.length <= 30, `${platform} tool count`);
+      assert.ok(Buffer.byteLength(JSON.stringify(tools), "utf8") < 15800, `${platform} tool schema size`);
+    }
+    config.state.platform = originalPlatform;
     const result = await registry.callTool({ params: { name: "agent_list", arguments: { query: "alpha" } } }, { kind: "secret-key" });
     assert.equal(result.isError, undefined);
     assert.equal(result.structuredContent.agents[0].botId, "bot-1");

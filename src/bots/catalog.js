@@ -6,10 +6,10 @@ export function resolveBotDataDir({ botDataDir = "", config = null, homeDir = ""
   const envPath = String(config?.state?.envFilePath || "");
   const desktopDataDir = path.basename(envPath) === "quick-session.env" && path.basename(path.dirname(envPath)) === ".mcp-artifacts"
     ? path.dirname(path.dirname(envPath)) : "";
-  return botDataDir || env.LOCAL_MCP_DATA_DIR || env.LOCALMCP_RUNTIME_DIR || desktopDataDir || path.join(homeDir || os.homedir(), ".local-mcp");
+  return botDataDir || config?.state?.botDataDir || env.LOCAL_MCP_DATA_DIR || env.LOCALMCP_RUNTIME_DIR || desktopDataDir || path.join(homeDir || os.homedir(), ".local-mcp");
 }
 
-export async function readBotCatalog(dataDir, { query = "", engine = "", project = "" } = {}) {
+export async function readBotCatalog(dataDir, { query = "", engine = "", project = "", getExternalPresence = null } = {}) {
   if (project) return [];
   const root = path.join(dataDir, "bots");
   let entries;
@@ -24,11 +24,15 @@ export async function readBotCatalog(dataDir, { query = "", engine = "", project
     try { bot = JSON.parse(await readFile(path.join(root, entry.name, "bot.json"), "utf8")); }
     catch (error) { if (error.code === "ENOENT" || error instanceof SyntaxError) continue; throw error; }
     if (!bot || bot.botId !== entry.name || typeof bot.name !== "string") continue;
-    const botEngine = typeof bot.defaultEngine === "string" ? bot.defaultEngine : "";
+    const botEngine = bot.runtimeKind === "external" ? "external" : typeof bot.defaultEngine === "string" ? bot.defaultEngine : "";
     if (wantedEngine && botEngine.toLowerCase() !== wantedEngine) continue;
     const haystack = `${bot.botId} ${bot.name} ${typeof bot.description === "string" ? bot.description : ""} ${botEngine}`.toLowerCase();
     if (!tokens.every((token) => haystack.includes(token))) continue;
-    results.push({ kind: "bot", botId: bot.botId, ownerId: typeof bot.ownerId === "string" ? bot.ownerId : "", name: bot.name, avatar: typeof bot.avatar === "string" ? bot.avatar : "", description: typeof bot.description === "string" ? bot.description : "", engine: botEngine, enabled: Boolean(bot.enabled), online: null });
+    let online = null;
+    if (bot.runtimeKind === "external" && typeof getExternalPresence === "function") {
+      try { online = Boolean((await getExternalPresence(bot.botId))?.online); } catch { online = null; }
+    }
+    results.push({ kind: "bot", botId: bot.botId, ownerId: typeof bot.ownerId === "string" ? bot.ownerId : "", name: bot.name, avatar: typeof bot.avatar === "string" ? bot.avatar : "", description: typeof bot.description === "string" ? bot.description : "", engine: botEngine, enabled: Boolean(bot.enabled), online, ...(bot.runtimeKind === "external" ? { runtimeKind: "external" } : {}) });
   }
   return results.sort((a, b) => a.name.localeCompare(b.name) || a.botId.localeCompare(b.botId));
 }

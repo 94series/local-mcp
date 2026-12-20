@@ -132,13 +132,14 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     try { const result = callback(); db.exec("COMMIT"); return result; }
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
-  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], enabled = true, guardrails = {} }) {
+  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], enabled = true, guardrails = {}, runtimeKind = "local" }) {
     validId(id);
     if (homeDeviceId !== deviceId) throw new Error("Only the home device can create a bot");
     if (get(id)) throw new Error("Bot already exists");
     assertPermissions(permissions);
     assertEngineSettings({ defaultEngine, defaultModel, defaultEffort });
-    const bot = { botId: id, ownerId, homeDeviceId, name: String(name || ""), avatar, description, defaultEngine, defaultModel, defaultEffort, defaultDistillEngine, permissions, skills, enabled: Boolean(enabled), guardrails };
+    if (!["local", "external"].includes(runtimeKind)) throw new Error("Invalid bot runtime");
+    const bot = { botId: id, ownerId, homeDeviceId, name: String(name || ""), avatar, description, defaultEngine, defaultModel, defaultEffort, defaultDistillEngine, permissions, skills, enabled: Boolean(enabled), guardrails, ...(runtimeKind === "external" ? { runtimeKind } : {}) };
     mkdirSync(dir(id));
     atomicWrite(file(id, "bot.json"), `${JSON.stringify(bot, null, 2)}\n`);
     atomicWrite(file(id, "SOUL.md"), "");
@@ -421,7 +422,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     const current = get(id);
     if (current && current.homeDeviceId === deviceId) throw new Error("Cannot replace the home copy with a snapshot");
     if (current && current.homeDeviceId !== bot.homeDeviceId) throw new Error("Home migration requires explicit verification");
-    const allowed = ["botId", "ownerId", "homeDeviceId", "name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails"];
+    const allowed = ["botId", "ownerId", "homeDeviceId", "name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails", "runtimeKind"];
     const sanitized = Object.fromEntries(allowed.filter((key) => Object.hasOwn(bot, key)).map((key) => [key, bot[key]]));
     mkdirSync(dir(id), { recursive: true });
     atomicWrite(file(id, "bot.json"), `${JSON.stringify(sanitized, null, 2)}\n`);

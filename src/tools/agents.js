@@ -33,7 +33,7 @@ function requireAgentReadCapability(auth, config, authContext) {
   auth.requireReadAuth(authContext);
 }
 
-export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null }) {
+export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null }) {
   const resolveHub = async () => (typeof getAgentHub === "function" ? getAgentHub() : agentHub);
   const resolveRoomService = async (hub) => {
     if (hub?.roomService) return hub.roomService;
@@ -99,7 +99,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
           try {
             bots = await readBotCatalog(
               resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
-              { query: args?.query, engine: args?.engine, project: args?.project }
+              { query: args?.query, engine: args?.engine, project: args?.project, getExternalPresence: getExternalAuthority ? async (id) => (await getExternalAuthority()).publicStatus(id) : null }
             );
           } catch { botDiscoveryUnavailable = true; }
         }

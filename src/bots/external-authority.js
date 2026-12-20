@@ -2,8 +2,9 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { validateSignatureHeader, validateWebhookUrl } from "./external-transport.js";
 import { parseMessageMentions } from "../rooms/triggers.js";
 import { normalizeRoomAlias } from "../rooms/db.js";
+import { BOT_ALLOWED_SCOPES, BOT_LIFECYCLE_TOOLS } from "./scopes.js";
 
-// Private external-bot authority. This module is not wired to production yet.
+// Private external-bot authority shared by enrollment and reference delivery.
 // Public room messages are projections and must never authorize callbacks.
 export function createExternalBotAuthority(privateStore, { now = () => Date.now() } = {}) {
   if (!privateStore?.db || typeof privateStore.verify !== "function" || typeof privateStore.seal !== "function" || typeof privateStore.unseal !== "function") {
@@ -30,6 +31,9 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     CREATE TABLE IF NOT EXISTS ext_bot_requests (
       principal TEXT NOT NULL, request_id TEXT NOT NULL, bot_id TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(principal, request_id)
+    );
+    CREATE TABLE IF NOT EXISTS ext_bot_create_fingerprints (
+      bot_id TEXT PRIMARY KEY, config_hash TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS ext_bot_deliveries (
       bot_id TEXT NOT NULL, delivery_id TEXT NOT NULL, room_id TEXT NOT NULL,
@@ -76,6 +80,29 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       window_start INTEGER NOT NULL, count INTEGER NOT NULL,
       PRIMARY KEY(room_id, bot_id, kind, window_start)
     );
+    CREATE TABLE IF NOT EXISTS ext_bot_inbox (
+      bot_id TEXT NOT NULL, delivery_id TEXT NOT NULL, room_id TEXT NOT NULL, member_id TEXT NOT NULL,
+      content_hash TEXT NOT NULL, content_sealed TEXT NOT NULL, state TEXT NOT NULL,
+      identity_revision INTEGER NOT NULL, member_revision INTEGER NOT NULL, callback_hash TEXT NOT NULL,
+      claim_key_hash TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(bot_id, delivery_id)
+    );
+    CREATE TABLE IF NOT EXISTS ext_bot_wake_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL, delivery_id TEXT NOT NULL,
+      transport TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ext_bot_wake_settings (
+      bot_id TEXT PRIMARY KEY, settings_sealed TEXT NOT NULL, signal_hash TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ext_bot_permissions (
+      bot_id TEXT PRIMARY KEY, scopes_json TEXT NOT NULL, heartbeat_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS ext_bot_inbox_replies (
+      bot_id TEXT NOT NULL, delivery_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+      content_sealed TEXT NOT NULL, final_state TEXT NOT NULL, projected INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(bot_id,delivery_id)
+    );
     CREATE TABLE IF NOT EXISTS ext_bot_rate_policy (
       id INTEGER PRIMARY KEY CHECK (id=1), bot_messages INTEGER NOT NULL DEFAULT 60,
       room_messages INTEGER NOT NULL DEFAULT 240, bot_chains INTEGER NOT NULL DEFAULT 20,
@@ -83,6 +110,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     );
     INSERT OR IGNORE INTO ext_bot_rate_policy (id) VALUES (1);
   `);
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "claim_key_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN claim_key_hash TEXT NOT NULL DEFAULT ''");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_bot_claim_key ON ext_bot_inbox(bot_id,claim_key_hash) WHERE claim_key_hash != ''");
   verify();
   function transaction(fn) {
     verify();
@@ -93,9 +122,9 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   const digest = (value) => createHash("sha256").update(value, "utf8").digest("hex");
   const sameDigest = (a, b) => /^[a-f0-9]{64}$/.test(String(a)) && /^[a-f0-9]{64}$/.test(String(b)) && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
   const validBotId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(value);
-  function createIdentity({ botId, name, ownerId, homeDeviceId }) {
-    if (!validBotId(botId) || !String(name || "").trim() || String(name).length > 100 || !ownerId || !homeDeviceId) throw new Error("Invalid external bot identity");
-    const profile = JSON.stringify({ botId, type: "external_webhook", name: String(name).trim(), ownerId: String(ownerId), homeDeviceId: String(homeDeviceId) });
+  function createIdentity({ botId, name, ownerId, homeDeviceId, type = "external_webhook" }) {
+    if (!validBotId(botId) || !String(name || "").trim() || String(name).length > 100 || !ownerId || !homeDeviceId || !["external_bot", "external_webhook"].includes(type)) throw new Error("Invalid external bot identity");
+    const profile = JSON.stringify({ botId, type, name: String(name).trim(), ownerId: String(ownerId), homeDeviceId: String(homeDeviceId) });
     return transaction(() => db.prepare("INSERT INTO ext_bot_identity (bot_id,profile_json,enabled) VALUES (?,?,1)").run(botId, profile).changes === 1);
   }
   function setEnabled(botId, enabled) {
@@ -104,16 +133,18 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   }
   function publicStatus(botId) {
     verify();
-    const row = db.prepare("SELECT i.profile_json,i.enabled,b.state,b.callback_hash FROM ext_bot_identity i LEFT JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
+    const row = db.prepare("SELECT i.profile_json,i.enabled,b.state,b.callback_hash,p.heartbeat_at FROM ext_bot_identity i LEFT JOIN ext_bot_binding b ON b.bot_id=i.bot_id LEFT JOIN ext_bot_permissions p ON p.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
     if (!row) return null;
     const status = !row.enabled ? "disabled" : row.state === "active" && !sameDigest(row.callback_hash, row.callback_hash) ? "unknown" : (row.state || "pending_enroll");
-    return { ...JSON.parse(row.profile_json), enabled: Boolean(row.enabled), status };
+    const online = status === "active" && Boolean(row.heartbeat_at) && now() - row.heartbeat_at <= 120000 && now() >= row.heartbeat_at;
+    return { ...JSON.parse(row.profile_json), enabled: Boolean(row.enabled), status, online };
   }
   function listIdentities() {
     verify();
-    return db.prepare("SELECT i.profile_json,i.enabled,b.state,b.callback_hash FROM ext_bot_identity i LEFT JOIN ext_bot_binding b ON b.bot_id=i.bot_id ORDER BY i.bot_id").all().map((row) => {
+    return db.prepare("SELECT i.profile_json,i.enabled,b.state,b.callback_hash,p.heartbeat_at FROM ext_bot_identity i LEFT JOIN ext_bot_binding b ON b.bot_id=i.bot_id LEFT JOIN ext_bot_permissions p ON p.bot_id=i.bot_id ORDER BY i.bot_id").all().map((row) => {
       const status = !row.enabled ? "disabled" : row.state === "active" && !sameDigest(row.callback_hash, row.callback_hash) ? "unknown" : (row.state || "pending_enroll");
-      return { ...JSON.parse(row.profile_json), enabled: Boolean(row.enabled), status };
+      const online = status === "active" && Boolean(row.heartbeat_at) && now() - row.heartbeat_at <= 120000 && now() >= row.heartbeat_at;
+      return { ...JSON.parse(row.profile_json), enabled: Boolean(row.enabled), status, online };
     });
   }
   function setAgentGrant(clientId, enabled) {
@@ -147,6 +178,15 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (agentClientId && !db.prepare("SELECT enabled FROM ext_bot_grants WHERE client_id=?").get(agentClientId)?.enabled) throw new Error("Owner authorization is required");
     const row = db.prepare("SELECT bot_id,name FROM ext_bot_requests WHERE principal=? AND request_id=?").get(principal, requestId);
     return row ? { botId: row.bot_id, name: row.name } : null;
+  }
+  function reserveCreationFingerprint(botId, configHash) {
+    if (!validBotId(botId) || !/^[a-f0-9]{64}$/.test(String(configHash || ""))) throw new Error("Invalid external bot configuration");
+    return transaction(() => {
+      const previous = db.prepare("SELECT config_hash FROM ext_bot_create_fingerprints WHERE bot_id=?").get(botId);
+      if (previous && !sameDigest(previous.config_hash, configHash)) throw new Error("External request id conflict");
+      if (!previous) db.prepare("INSERT INTO ext_bot_create_fingerprints (bot_id,config_hash) VALUES (?,?)").run(botId, configHash);
+      return true;
+    });
   }
   function findOwnerRequestByBot(botId) {
     verify();
@@ -186,7 +226,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     const urlSealed = privateStore.seal(url);
     const secretSealed = privateStore.seal(signingSecret);
     if (typeof urlSealed !== "string" || !urlSealed || typeof secretSealed !== "string" || !secretSealed || urlSealed === url || secretSealed === signingSecret) throw new Error("Private binding sealing failed");
-    const callbackToken = randomBytes(32).toString("base64url");
+    const callbackToken = `lmb_${randomBytes(32).toString("base64url")}`;
     return transaction(() => {
       const row = db.prepare("SELECT state,enroll_hash,enroll_expires FROM ext_bot_binding WHERE bot_id=?").get(botId);
       const identity = db.prepare("SELECT enabled FROM ext_bot_identity WHERE bot_id=?").get(botId);
@@ -203,11 +243,82 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     const row = db.prepare("SELECT i.enabled,b.state,b.enroll_hash,b.enroll_expires FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
     return Boolean(row?.enabled && row.state === "pending_enroll" && row.enroll_expires > now() && sameDigest(row.enroll_hash, digest(token)));
   }
+  function enrollmentPhase(botId) {
+    verify();
+    const row = db.prepare("SELECT state FROM ext_bot_binding WHERE bot_id=?").get(botId);
+    return row?.state || "";
+  }
+  function bindSimpleEnrollment(botId, token) {
+    if (!validBotId(botId) || typeof token !== "string" || !/^[A-Za-z0-9_-]{40,100}$/.test(token)) throw new Error("Invalid external registration");
+    const callbackToken = `lmb_${randomBytes(32).toString("base64url")}`;
+    return transaction(() => {
+      const row = db.prepare("SELECT i.enabled,i.profile_json,b.state,b.enroll_hash,b.enroll_expires FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
+      let profile;
+      try { profile = JSON.parse(row?.profile_json || "{}"); } catch { profile = null; }
+      if (!row?.enabled || profile?.type !== "external_bot" || row.state !== "pending_enroll" || row.enroll_expires <= now() || !sameDigest(row.enroll_hash, digest(token))) throw new Error("Enrollment is invalid or expired");
+      db.prepare("UPDATE ext_bot_binding SET state='active',enroll_hash='',enroll_expires=0,callback_hash=?,updated_at=? WHERE bot_id=?").run(digest(callbackToken), now(), botId);
+      return { callbackToken };
+    });
+  }
   function authenticate(botId, credential) {
     verify();
     if (!validBotId(botId) || typeof credential !== "string" || !/^[A-Za-z0-9_-]{40,100}$/.test(credential)) return false;
     const row = db.prepare("SELECT i.enabled,b.state,b.callback_hash FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
     return Boolean(row?.enabled && row.state === "active" && sameDigest(row.callback_hash, digest(credential)));
+  }
+  const availableBotScopes = BOT_ALLOWED_SCOPES;
+  function botScopes(botId) {
+    const row = db.prepare("SELECT scopes_json FROM ext_bot_permissions WHERE bot_id=?").get(botId);
+    if (!row) return [...BOT_LIFECYCLE_TOOLS];
+    const scopes = JSON.parse(row.scopes_json);
+    if (!Array.isArray(scopes) || scopes.some((scope) => !availableBotScopes.includes(scope))) throw new Error("Invalid bot scopes");
+    return scopes;
+  }
+  function setBotScopes(botId, scopes) {
+    if (!validBotId(botId) || !Array.isArray(scopes) || scopes.length > availableBotScopes.length || new Set(scopes).size !== scopes.length || scopes.some((scope) => !availableBotScopes.includes(scope))) throw new Error("Invalid bot scopes");
+    return transaction(() => {
+      if (!db.prepare("SELECT enabled FROM ext_bot_identity WHERE bot_id=?").get(botId)?.enabled) throw new Error("External bot is unavailable");
+      db.prepare("INSERT INTO ext_bot_permissions (bot_id,scopes_json) VALUES (?,?) ON CONFLICT(bot_id) DO UPDATE SET scopes_json=excluded.scopes_json").run(botId, JSON.stringify(scopes));
+      return true;
+    });
+  }
+  function getBotScopes(botId) {
+    verify();
+    if (!db.prepare("SELECT bot_id FROM ext_bot_identity WHERE bot_id=?").get(botId)) throw new Error("External bot is unavailable");
+    return botScopes(botId);
+  }
+  function resolveBotToken(token) {
+    verify();
+    if (typeof token !== "string" || !/^lmb_[A-Za-z0-9_-]{43}$/.test(token)) return null;
+    const tokenHash = digest(token);
+    const row = db.prepare("SELECT i.bot_id,i.profile_json,b.callback_hash FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.enabled=1 AND b.state='active' AND b.callback_hash=?").get(tokenHash);
+    let profile;
+    try { profile = JSON.parse(row?.profile_json || "{}"); } catch { profile = null; }
+    if (!row || profile?.type !== "external_bot" || !sameDigest(row.callback_hash, tokenHash)) return null;
+    return { botId: row.bot_id, credentialHash: tokenHash, scopes: botScopes(row.bot_id) };
+  }
+  function authorizedHash(botId, credentialHash, scope) {
+    const row = db.prepare("SELECT i.enabled,i.profile_json,b.state,b.callback_hash FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
+    let profile;
+    try { profile = JSON.parse(row?.profile_json || "{}"); } catch { profile = null; }
+    return Boolean(row?.enabled && profile?.type === "external_bot" && row.state === "active" && sameDigest(row.callback_hash, credentialHash) && botScopes(botId).includes(scope));
+  }
+  function isScopeAuthorized(botId, credentialHash, scope) {
+    verify();
+    return authorizedHash(botId, credentialHash, scope);
+  }
+  function heartbeatBot(botId, credentialHash, deliveryId = "", isCurrentMember = null) {
+    return transaction(() => {
+      if (!authorizedHash(botId, credentialHash, "bot_heartbeat")) throw new Error("Bot heartbeat is not authorized");
+      if (deliveryId) {
+        const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+        if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_inbox_claim") || (isCurrentMember && !isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id })) || !["claimed", "running"].includes(row.state)) throw new Error("Inbox heartbeat is not authorized");
+        db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='claimed'").run(now(), botId, deliveryId);
+      }
+      const time = now();
+      db.prepare("INSERT INTO ext_bot_permissions (bot_id,scopes_json,heartbeat_at) VALUES (?,?,?) ON CONFLICT(bot_id) DO UPDATE SET heartbeat_at=excluded.heartbeat_at").run(botId, JSON.stringify(BOT_LIFECYCLE_TOOLS), time);
+      return { ok: true, heartbeatAt: time };
+    });
   }
   function startChallenge(botId) {
     if (!validBotId(botId)) throw new Error("Invalid external bot identity");
@@ -253,6 +364,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       const changed = db.prepare(`UPDATE ext_bot_binding SET state='revoked',url_sealed='',url_hash='',secret_sealed='',signature_header='',
         enroll_hash='',enroll_expires=0,callback_hash='',challenge_hash='',challenge_delivery='',challenge_expires=0,updated_at=? WHERE bot_id=?`).run(now(), botId).changes;
       db.prepare("UPDATE ext_bot_room_members SET revision=revision+CASE WHEN enabled=1 THEN 1 ELSE 0 END,enabled=0,updated_at=? WHERE bot_id=?").run(now(), botId);
+      db.prepare("UPDATE ext_bot_wake_settings SET signal_hash='',updated_at=? WHERE bot_id=?").run(now(), botId);
       return changed === 1;
     });
   }
@@ -344,6 +456,231 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!row) return null;
     const { callbackHash: _callbackHash, ...binding } = JSON.parse(row.binding_json);
     return { roomId: row.room_id, state: row.state === "sending" ? "uncertain" : row.state, binding };
+  }
+  function inboxAuthority(row) {
+    const current = db.prepare(`SELECT i.enabled,i.revision,i.profile_json,b.state,b.callback_hash,m.enabled AS member_enabled,
+      m.member_id,m.revision AS member_revision FROM ext_bot_identity i
+      JOIN ext_bot_binding b ON b.bot_id=i.bot_id
+      JOIN ext_bot_room_members m ON m.bot_id=i.bot_id AND m.room_id=? WHERE i.bot_id=?`).get(row.room_id, row.bot_id);
+    let profile;
+    try { profile = JSON.parse(current?.profile_json || "{}"); } catch { profile = null; }
+    return Boolean(current?.enabled && profile?.type === "external_bot" && current.state === "active" && current.member_enabled &&
+      current.member_id === row.member_id && current.revision === row.identity_revision &&
+      current.member_revision === row.member_revision && sameDigest(current.callback_hash, row.callback_hash));
+  }
+  function validateWakeSettings(transports) {
+    if (!Array.isArray(transports) || transports.length < 1 || transports.length > 3) throw new Error("Invalid wake settings");
+    const seen = new Set();
+    const clean = transports.map((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid wake transport");
+      const type = String(item?.type || "");
+      if (!["webhook", "email", "signal_poll"].includes(type) || seen.has(type)) throw new Error("Invalid wake transport");
+      const allowed = type === "webhook" ? ["type", "url", "bearer"] : type === "email" ? ["type", "address"] : ["type"];
+      if (Object.keys(item).some((key) => !allowed.includes(key))) throw new Error("Invalid wake transport");
+      seen.add(type);
+      if (type === "webhook") {
+        const url = validateWebhookUrl(item.url).toString();
+        if (typeof item.bearer !== "string" || !item.bearer || item.bearer.length > 4096 || /[\x00-\x1f\x7f]/.test(item.bearer)) throw new Error("Invalid webhook credential");
+        const bearer = item.bearer.trim().replace(/^(?:authorization:\s*)?bearer\s+/i, "").trim();
+        if (!/^[\x21-\x7e]+$/.test(bearer)) throw new Error("Invalid webhook credential");
+        return { type, url, bearer };
+      }
+      if (type === "email") {
+        const address = String(item.address || "").trim();
+        if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error("Invalid wake email");
+        return { type, address };
+      }
+      return { type };
+    });
+    return clean;
+  }
+  function setWakeSettings(botId, transports) {
+    if (!validBotId(botId)) throw new Error("Invalid wake settings");
+    const clean = validateWakeSettings(transports);
+    const seen = new Set(clean.map((item) => item.type));
+    const plaintext = JSON.stringify(clean);
+    const sealed = privateStore.seal(plaintext);
+    if (!sealed || sealed === plaintext) throw new Error("Private wake settings sealing failed");
+    const signal = seen.has("signal_poll") ? randomBytes(32).toString("base64url") : "";
+    return transaction(() => {
+      if (!db.prepare("SELECT enabled FROM ext_bot_identity WHERE bot_id=?").get(botId)?.enabled) throw new Error("External bot is unavailable");
+      db.prepare(`INSERT INTO ext_bot_wake_settings (bot_id,settings_sealed,signal_hash,updated_at) VALUES (?,?,?,?)
+        ON CONFLICT(bot_id) DO UPDATE SET settings_sealed=excluded.settings_sealed,signal_hash=excluded.signal_hash,updated_at=excluded.updated_at`)
+        .run(botId, sealed, signal ? digest(signal) : "", now());
+      return { signal };
+    });
+  }
+  function wakeSettings(botId) {
+    verify();
+    const row = db.prepare("SELECT s.settings_sealed FROM ext_bot_wake_settings s JOIN ext_bot_identity i ON i.bot_id=s.bot_id WHERE s.bot_id=? AND i.enabled=1").get(botId);
+    if (!row) return [];
+    const settings = JSON.parse(privateStore.unseal(row.settings_sealed));
+    if (!Array.isArray(settings)) throw new Error("Invalid private wake settings");
+    return settings;
+  }
+  function countSignal(token, isCurrentMember = null) {
+    verify();
+    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+    const row = db.prepare("SELECT s.bot_id,s.signal_hash FROM ext_bot_wake_settings s JOIN ext_bot_identity i ON i.bot_id=s.bot_id WHERE s.signal_hash=? AND i.enabled=1").get(digest(token));
+    if (!row || !sameDigest(row.signal_hash, digest(token))) return null;
+    return pendingInboxCount(row.bot_id, isCurrentMember);
+  }
+  function queueInbox({ botId, deliveryId, roomId, memberId, content }) {
+    if (!validBotId(botId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || "")) ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(String(roomId || "")) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(memberId || "")) ||
+        typeof content !== "string" || !content.trim() || content.length > 64000) throw new Error("Invalid inbox delivery");
+    const contentHash = digest(content);
+    const sealed = privateStore.seal(content);
+    if (!sealed || sealed === content) throw new Error("Private delivery sealing failed");
+    return transaction(() => {
+      const existing = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (existing) {
+        if (existing.room_id !== roomId || existing.member_id !== memberId || existing.content_hash !== contentHash) throw new Error("Inbox delivery id conflict");
+        if (!inboxAuthority(existing)) throw new Error("Inbox delivery is not authorized");
+        return { inserted: false, state: existing.state, deliveryId };
+      }
+      const current = db.prepare(`SELECT i.enabled,i.revision,i.profile_json,b.state,b.callback_hash,m.member_id,m.revision AS member_revision
+        FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id
+        JOIN ext_bot_room_members m ON m.bot_id=i.bot_id AND m.room_id=? AND m.enabled=1 WHERE i.bot_id=?`).get(roomId, botId);
+      let profile;
+      try { profile = JSON.parse(current?.profile_json || "{}"); } catch { profile = null; }
+      if (!current?.enabled || profile?.type !== "external_bot" || current.state !== "active" || current.member_id !== memberId || !sameDigest(current.callback_hash, current.callback_hash)) throw new Error("Inbox delivery is not authorized");
+      const time = now();
+      db.prepare(`INSERT INTO ext_bot_inbox (bot_id,delivery_id,room_id,member_id,content_hash,content_sealed,state,identity_revision,member_revision,callback_hash,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(botId, deliveryId, roomId, memberId, contentHash, sealed, current.revision, current.member_revision, current.callback_hash, time, time);
+      return { inserted: true, state: "queued", deliveryId };
+    });
+  }
+  function beginInboxWake(botId, deliveryId, transport) {
+    if (!["webhook", "email", "signal_poll"].includes(transport)) throw new Error("Invalid wake transport");
+    return transaction(() => {
+      const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (!row || !inboxAuthority(row)) throw new Error("Inbox delivery is not authorized");
+      if (!["queued", "waking"].includes(row.state)) return null;
+      const time = now();
+      db.prepare("UPDATE ext_bot_inbox SET state='waking',updated_at=? WHERE bot_id=? AND delivery_id=?").run(time, botId, deliveryId);
+      const result = db.prepare("INSERT INTO ext_bot_wake_attempts (bot_id,delivery_id,transport,status,created_at,updated_at) VALUES (?,?,?,'started',?,?)").run(botId, deliveryId, transport, time, time);
+      return Number(result.lastInsertRowid);
+    });
+  }
+  function finishInboxWake(botId, deliveryId, attemptId, ok) {
+    if (!Number.isSafeInteger(attemptId) || attemptId < 1 || typeof ok !== "boolean") throw new Error("Invalid wake result");
+    return transaction(() => {
+      const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (!row) throw new Error("Inbox delivery is not available");
+      const attempt = db.prepare("SELECT transport FROM ext_bot_wake_attempts WHERE id=? AND bot_id=? AND delivery_id=? AND status='started'").get(attemptId, botId, deliveryId);
+      if (!attempt) return false;
+      const status = !ok ? "failed" : attempt.transport === "signal_poll" ? "available" : "delivered";
+      return db.prepare("UPDATE ext_bot_wake_attempts SET status=?,updated_at=? WHERE id=? AND bot_id=? AND delivery_id=? AND status='started'")
+        .run(status, now(), attemptId, botId, deliveryId).changes === 1;
+    });
+  }
+  function requeueInboxWake(botId, deliveryId) {
+    return transaction(() => {
+      const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (!row || !inboxAuthority(row)) throw new Error("Inbox delivery is not authorized");
+      if (row.state === "waking") {
+        db.prepare("UPDATE ext_bot_inbox SET state='queued',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='waking'").run(now(), botId, deliveryId);
+        return "queued";
+      }
+      return row.state;
+    });
+  }
+  function dueInboxWakes(isCurrentMember = null, retryAfterMs = 60000) {
+    verify();
+    const cutoff = now() - Math.max(30000, Number(retryAfterMs) || 60000);
+    const rows = db.prepare(`SELECT i.* FROM ext_bot_inbox i
+      WHERE i.updated_at<=? AND (i.state='queued' OR (i.state='waking' AND
+        COALESCE((SELECT a.status FROM ext_bot_wake_attempts a WHERE a.bot_id=i.bot_id AND a.delivery_id=i.delivery_id ORDER BY a.id DESC LIMIT 1),'started') IN ('started','failed')))
+      ORDER BY i.updated_at`).iterate(cutoff);
+    const deliveries = [];
+    for (const row of rows) {
+      if (!inboxAuthority(row) || (isCurrentMember && !isCurrentMember({ botId: row.bot_id, roomId: row.room_id, memberId: row.member_id }))) continue;
+      const content = privateStore.unseal(row.content_sealed);
+      if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
+      deliveries.push({ botId: row.bot_id, deliveryId: row.delivery_id, roomId: row.room_id, memberId: row.member_id, content });
+      if (deliveries.length >= 20) break;
+    }
+    return deliveries;
+  }
+  function claimInboxHash(botId, credentialHash, deliveryId = "", isCurrentMember = null, claimId = "") {
+    if (claimId && !/^[a-zA-Z0-9_-]{1,128}$/.test(claimId)) throw new Error("Invalid claim id");
+    return transaction(() => {
+      if (!authorizedHash(botId, credentialHash, "bot_inbox_claim")) throw new Error("Inbox claim is not authorized");
+      const valid = (candidate) => inboxAuthority(candidate) && (!isCurrentMember || isCurrentMember({ botId, roomId: candidate.room_id, memberId: candidate.member_id }));
+      const claimHash = claimId ? digest(claimId) : "";
+      const prior = claimHash ? db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND claim_key_hash=?").get(botId, claimHash) : null;
+      if (prior) {
+        if (deliveryId && prior.delivery_id !== deliveryId) throw new Error("Claim id conflict");
+        if (!valid(prior)) throw new Error("Inbox claim is not authorized");
+        if (!["claimed", "running"].includes(prior.state)) return null;
+        const content = privateStore.unseal(prior.content_sealed);
+        if (digest(content) !== prior.content_hash) throw new Error("Inbox delivery integrity failure");
+        return { deliveryId: prior.delivery_id, roomId: prior.room_id, content, deduplicated: true };
+      }
+      const row = deliveryId ? db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId) :
+        db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking') ORDER BY created_at,delivery_id").all(botId).find(valid);
+      if (!row && !deliveryId) return null;
+      if (!row || !valid(row)) throw new Error("Inbox claim is not authorized");
+      if (!["queued", "waking"].includes(row.state)) return null;
+      const content = privateStore.unseal(row.content_sealed);
+      if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
+      const changed = db.prepare("UPDATE ext_bot_inbox SET state='claimed',claim_key_hash=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state IN ('queued','waking')").run(claimHash, now(), botId, row.delivery_id).changes;
+      return changed ? { deliveryId: row.delivery_id, roomId: row.room_id, content } : null;
+    });
+  }
+  function claimInbox(botId, credential, deliveryId) { return claimInboxHash(botId, digest(String(credential || "")), deliveryId); }
+  function advanceInboxHash(botId, credentialHash, deliveryId, from, to) {
+    const transitions = { claimed: ["running", "failed"], running: ["done", "failed"] };
+    if (!transitions[from]?.includes(to)) throw new Error("Invalid inbox transition");
+    return transaction(() => {
+      const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply")) throw new Error("Inbox transition is not authorized");
+      return db.prepare("UPDATE ext_bot_inbox SET state=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state=?").run(to, now(), botId, deliveryId, from).changes === 1;
+    });
+  }
+  function advanceInbox(botId, credential, deliveryId, from, to) { return advanceInboxHash(botId, digest(String(credential || "")), deliveryId, from, to); }
+  function prepareInboxReply(botId, credentialHash, deliveryId, content, finalState, isCurrentMember = null) {
+    if (typeof content !== "string" || !content.trim() || content.length > 64000 || !["done", "failed"].includes(finalState)) throw new Error("Invalid inbox reply");
+    const hash = digest(content);
+    const sealed = privateStore.seal(content);
+    if (!sealed || sealed === content) throw new Error("Private reply sealing failed");
+    return transaction(() => {
+      const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || (isCurrentMember && !isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id }))) throw new Error("Inbox reply is not authorized");
+      const previous = db.prepare("SELECT * FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (previous) {
+        if (previous.content_hash !== hash || previous.final_state !== finalState) throw new Error("Inbox reply conflict");
+        return { roomId: row.room_id, memberId: row.member_id, content: privateStore.unseal(previous.content_sealed), projected: Boolean(previous.projected) };
+      }
+      if (!["claimed", "running"].includes(row.state)) throw new Error("Inbox delivery is not running");
+      db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='claimed'").run(now(), botId, deliveryId);
+      db.prepare("INSERT INTO ext_bot_inbox_replies (bot_id,delivery_id,content_hash,content_sealed,final_state) VALUES (?,?,?,?,?)").run(botId, deliveryId, hash, sealed, finalState);
+      return { roomId: row.room_id, memberId: row.member_id, content, projected: false };
+    });
+  }
+  function finishInboxReply(botId, credentialHash, deliveryId, isCurrentMember = null) {
+    return transaction(() => {
+      const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      const reply = db.prepare("SELECT * FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (!row || !reply || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || (isCurrentMember && !isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id }))) throw new Error("Inbox reply is not authorized");
+      if (reply.projected) return true;
+      if (row.state !== "running") throw new Error("Inbox delivery is not running");
+      db.prepare("UPDATE ext_bot_inbox_replies SET projected=1 WHERE bot_id=? AND delivery_id=?").run(botId, deliveryId);
+      db.prepare("UPDATE ext_bot_inbox SET state=?,updated_at=? WHERE bot_id=? AND delivery_id=?").run(reply.final_state, now(), botId, deliveryId);
+      return true;
+    });
+  }
+  function pendingInboxCount(botId, isCurrentMember = null) {
+    verify();
+    return db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking')").all(botId).filter((row) => inboxAuthority(row) && (!isCurrentMember || isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id }))).length;
+  }
+  function inboxStatus(botId, deliveryId) {
+    verify();
+    const row = db.prepare("SELECT state,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+    if (!row) return null;
+    const attempts = db.prepare("SELECT transport,status,created_at,updated_at FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id").all(botId, deliveryId);
+    return { deliveryId, status: row.state, createdAt: row.created_at, updatedAt: row.updated_at, attempts };
   }
   function pendingEvents(limit = 100) {
     verify();
@@ -523,5 +860,5 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!previouslyProjected) markProjected(botId, eventId);
     return { projected: true, deduplicated: previouslyProjected };
   }
-  return { verify, transaction, createIdentity, setEnabled, publicStatus, listIdentities, setAgentGrant, reserveRequest, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, canEnroll, authenticate, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
+  return { verify, transaction, createIdentity, setEnabled, publicStatus, listIdentities, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
 }

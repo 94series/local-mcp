@@ -7,6 +7,51 @@ import os from "node:os";
 import path from "node:path";
 import { createExternalBotAuthority } from "../../src/bots/external-authority.js";
 import { openUiDb } from "../../src/ui/ui-db.js";
+import { isSecureBotTransport } from "../../src/bots/auth.js";
+
+test("bot credentials require an encrypted or loopback transport", () => {
+  assert.equal(isSecureBotTransport({ socket: { remoteAddress: "198.51.100.9" } }), false);
+  assert.equal(isSecureBotTransport({ socket: { remoteAddress: "198.51.100.9", encrypted: true } }), true);
+  assert.equal(isSecureBotTransport({ socket: { remoteAddress: "::ffff:127.0.0.1" } }), true);
+});
+
+test("inbox claims protect content, serialize delivery and reject revoked membership", () => {
+  const db = new DatabaseSync(":memory:");
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  try {
+    const authority = createExternalBotAuthority(store);
+    const credential = "a".repeat(43);
+    authority.createIdentity({ botId: "bot", name: "Bot", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    db.prepare("INSERT INTO ext_bot_binding (bot_id,state,callback_hash,updated_at) VALUES (?,?,?,?)").run("bot", "active", createHash("sha256").update(credential).digest("hex"), Date.now());
+    authority.setMember({ roomId: "room", botId: "bot", memberId: "member", enabled: true });
+    assert.throws(() => authority.validateWakeSettings([{ type: "webhook", url: "https://bot.example/wake", bearer: "secret\nheader" }]), /credential/);
+    assert.throws(() => authority.validateWakeSettings([{ type: "webhook", url: "http://127.0.0.1/wake", bearer: "secret" }]), /public HTTPS/);
+    const { signal } = authority.setWakeSettings("bot", [{ type: "webhook", url: "https://bot.example/wake", bearer: "private-bearer" }, { type: "signal_poll" }]);
+    assert.equal(authority.countSignal(signal), 0);
+    assert.equal(authority.countSignal("x".repeat(43)), null);
+    const settingsRow = db.prepare("SELECT * FROM ext_bot_wake_settings").get();
+    assert.equal(JSON.stringify(settingsRow).includes("private-bearer"), false);
+    assert.equal(JSON.stringify(settingsRow).includes(signal), false);
+    const message = { botId: "bot", deliveryId: "delivery", roomId: "room", memberId: "member", content: "private task" };
+    assert.equal(authority.queueInbox(message).inserted, true);
+    assert.equal(authority.queueInbox(message).inserted, false);
+    assert.throws(() => authority.queueInbox({ ...message, content: "other" }), /conflict/);
+    assert.equal(db.prepare("SELECT content_sealed FROM ext_bot_inbox").get().content_sealed.includes(message.content), false);
+    assert.equal(authority.pendingInboxCount("bot"), 1);
+    assert.equal(authority.countSignal(signal), 1);
+    const attempt = authority.beginInboxWake("bot", "delivery", "webhook");
+    assert.equal(authority.finishInboxWake("bot", "delivery", attempt, true), true);
+    assert.throws(() => authority.claimInbox("bot", "wrong", "delivery"), /authorized/);
+    assert.deepEqual(authority.claimInbox("bot", credential, "delivery"), { deliveryId: "delivery", roomId: "room", content: "private task" });
+    assert.equal(authority.claimInbox("bot", credential, "delivery"), null);
+    assert.equal(authority.advanceInbox("bot", credential, "delivery", "claimed", "running"), true);
+    assert.equal(authority.advanceInbox("bot", credential, "delivery", "running", "done"), true);
+    assert.equal(authority.pendingInboxCount("bot"), 0);
+    authority.queueInbox({ ...message, deliveryId: "second" });
+    authority.setMember({ roomId: "room", botId: "bot", memberId: "member", enabled: false });
+    assert.throws(() => authority.claimInbox("bot", credential, "second"), /authorized/);
+  } finally { db.close(); }
+});
 
 test("private authority checks every operation and rolls back if verification fails before commit", () => {
   const db = new DatabaseSync(":memory:");

@@ -334,6 +334,14 @@ export function openPrivateBotAuthority(options = {}) {
   return openAuthority({ homeDir: options.homeDir });
 }
 
+export function hasPrivateBotAuthority() {
+  const profile = os.userInfo().homedir;
+  const directory = process.platform === "win32" ? path.join(profile, "AppData", "Local", "LocalMCP-BotAuthority") :
+    process.platform === "darwin" ? path.join(profile, "Library", "Application Support", "LocalMCP-BotAuthority") :
+    path.join(profile, ".localmcp-bot-authority");
+  return existsSync(path.join(directory, "authority.sqlite"));
+}
+
 // Test sandboxes use a separate, random sibling under the same verified OS
 // profile. The production entry point never accepts this namespace.
 export function openPrivateBotAuthorityTestSandbox(testNamespace) {

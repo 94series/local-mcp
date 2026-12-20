@@ -46,7 +46,7 @@ export function makeWebhookSignature(secret, body, timestamp = Math.floor(Date.n
   return `t=${timestamp},v1=${digest}`;
 }
 
-export async function postExternalWebhook({ url, signatureHeader, secret, payload, resolve = dnsLookup, timeoutMs = 8000, signal = null }) {
+export async function postExternalWebhook({ url, signatureHeader, secret, bearer = "", payload, resolve = dnsLookup, timeoutMs = 8000, signal = null }) {
   if (signal?.aborted) throw new Error("Webhook request cancelled");
   const deadline = Date.now() + Math.max(1, Number(timeoutMs) || 8000);
   const parsed = validateWebhookUrl(url);
@@ -67,15 +67,17 @@ export async function postExternalWebhook({ url, signatureHeader, secret, payloa
   }
   const chosen = results[0].address;
   const body = JSON.stringify(payload);
-  const header = validateSignatureHeader(signatureHeader);
-  if (typeof secret !== "string" || secret.length < 32 || secret.length > 1024) throw new Error("Invalid webhook signing secret");
+  const header = bearer ? "" : validateSignatureHeader(signatureHeader);
+  if (bearer) {
+    if (typeof bearer !== "string" || bearer.length > 4096 || !/^[\x21-\x7e]+$/.test(bearer)) throw new Error("Invalid webhook credential");
+  } else if (typeof secret !== "string" || secret.length < 32 || secret.length > 1024) throw new Error("Invalid webhook signing secret");
   if (deadline <= Date.now()) throw new Error("Webhook timeout");
   return new Promise((resolveResult, reject) => {
     const request = https.request(parsed, {
       method: "POST",
       agent: false,
       servername: hostname,
-      headers: { "content-type": "application/json", [header]: makeWebhookSignature(secret, body) },
+      headers: bearer ? { "content-type": "application/json", authorization: `Bearer ${bearer}` } : { "content-type": "application/json", [header]: makeWebhookSignature(secret, body) },
       lookup: (_host, options, callback) => options?.all ? callback(null, [{ address: chosen, family: 4 }]) : callback(null, chosen, 4),
       timeout: Math.max(1, deadline - Date.now()),
     }, (response) => {

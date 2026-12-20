@@ -14,7 +14,7 @@ function renderBotContext(store, id) {
     }).filter(Boolean).join("\n\n");
 }
 
-export function createBotsHttpHandler({ getStore, getOwnerId, sessionCtl, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, readJsonBody, sendJson }) {
+export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, readJsonBody, sendJson }) {
   const distillers = new WeakMap();
   function scheduleMemoryDistill(store, bot, sessionKey) {
     if (!bot?.guardrails?.autoMemoryEnabled || typeof summarizeMemory !== "function") return;
@@ -85,6 +85,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, sessionCtl, getTas
       }
       if (pathname === "/api/ui/bots" && req.method === "POST") {
         const body = await readJsonBody(req, 128 * 1024);
+        if (body?.runtimeKind && body.runtimeKind !== "local") throw new Error("Use external bot enrollment for external runtimes.");
         const ownerId = String(getOwnerId?.() || "").trim();
         if (!ownerId) throw new Error("Owner identity is unavailable.");
         if (Object.hasOwn(body || {}, "permissions")) await validatePermissions(body.permissions);
@@ -97,7 +98,15 @@ export function createBotsHttpHandler({ getStore, getOwnerId, sessionCtl, getTas
       if (deliveryMatch && req.method === "GET") {
         const id = decodeURIComponent(deliveryMatch[1]);
         const deliveryId = decodeURIComponent(deliveryMatch[2]);
-        const delivery = store.get(id) && store.getDelivery(id, deliveryId);
+        const bot = store.get(id);
+        if (bot?.runtimeKind === "external") {
+          if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
+          const delivery = (await getExternalBotAdapter()).inboxStatus(id, deliveryId);
+          if (!delivery) { sendJson(res, 404, { ok: false, error: "Delivery not found." }); return true; }
+          sendJson(res, 200, { ok: true, ...delivery });
+          return true;
+        }
+        const delivery = bot && store.getDelivery(id, deliveryId);
         if (!delivery) { sendJson(res, 404, { ok: false, error: "Delivery not found." }); return true; }
         const view = deliveryResult(delivery);
         delete view.deduplicated;
@@ -109,6 +118,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, sessionCtl, getTas
         const id = decodeURIComponent(match[1]);
         const bot = store.get(id);
         if (!bot) { sendJson(res, 404, { ok: false, error: "Bot not found." }); return true; }
+        if (bot.runtimeKind === "external" && (req.method === "PATCH" || ["bind", "session", "messages", "handoff"].includes(match[2]))) throw new Error("This operation is not available for external bots.");
         if (!match[2] && req.method === "GET") {
           sendJson(res, 200, { ok: true, bot, runtime: store.runtime(id), soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md") });
           return true;

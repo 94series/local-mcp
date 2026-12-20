@@ -616,6 +616,9 @@ export function createUiRouter({
   sharesDir = "",
   botDataDir = "",
   botMemorySummarize = null,
+  getExternalAuthority = null,
+  externalBotSendMail = null,
+  externalBotPost = undefined,
 }) {
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
@@ -1984,6 +1987,7 @@ export function createUiRouter({
       buildEnhancedPrompt,
       audit,
       getBotStore: () => getBotStore(),
+      getExternalBotAdapter: () => getExternalBotAdapter(),
       onEvent: (ev) => broadcastLiveEvent(ev),
       enableScheduleTimer: enableRoomScheduleTimer,
     });
@@ -1997,6 +2001,26 @@ export function createUiRouter({
   });
   let botStore = null;
   let botStorePromise = null;
+  let externalBotAdapter = null;
+  let externalBotHandler = null;
+  let externalBotPromise = null;
+  async function getExternalBotAdapter() {
+    if (externalBotAdapter) return externalBotAdapter;
+    if (typeof getExternalAuthority !== "function") throw new Error("External bot authority is unavailable");
+    if (!externalBotPromise) {
+      externalBotPromise = Promise.all([getExternalAuthority(), import("../bots/private-external-adapter.js"), import("../bots/external-router.js")]).then(([authority, adapterModule, routerModule]) => {
+        const adapter = adapterModule.createPrivateExternalBotAdapter({ authority, config,
+          getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "", getDeviceId: () => String(config?.state?.deviceId || ""),
+          getBotStore, isCurrentMember: roomService.isExternalBotMember, post: externalBotPost, sendMail: externalBotSendMail,
+          projectMessage: async () => { throw new Error("Legacy external projection is unavailable"); } });
+        externalBotHandler = routerModule.createExternalBotHttpHandler({ adapter, readJsonBody,
+          sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS), allowLegacyEvents: false });
+        externalBotAdapter = adapter;
+        return adapter;
+      }).catch((error) => { externalBotPromise = null; throw error; });
+    }
+    return externalBotPromise;
+  }
   function reconcilePrivateMemory(store) {
     const pending = store.listPendingPrivateTasks();
     for (const item of pending) {
@@ -2049,6 +2073,7 @@ export function createUiRouter({
   }
   const handleBotsRoute = createBotsHttpHandler({
     getStore: getBotStore,
+    getExternalBotAdapter,
     getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "",
     sessionCtl,
     getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
@@ -2351,6 +2376,10 @@ export function createUiRouter({
     }
     syncSecretRotationState();
     const pathname = url.pathname;
+    if (pathname.startsWith("/api/external-bots/")) {
+      try { await getExternalBotAdapter(); return await externalBotHandler.handleExternal(req, res, url); }
+      catch { sendJson(res, 503, { ok: false, error: "External bot authority is unavailable" }, SECURITY_HEADERS); return true; }
+    }
     if (pathname.startsWith("/api/ui/")) {
       lastUiHttpActivityAt = now();
     }
@@ -3394,6 +3423,11 @@ export function createUiRouter({
         }
       : config.getCapabilities();
 
+    if (pathname.startsWith("/api/ui/bots/external/") || /^\/api\/ui\/bots\/[a-zA-Z0-9_-]{1,100}\/external(?:\/(?:revoke|reset|challenge))?$/.test(pathname)) {
+      if (!isOwner || peerContext || peerAuth) { sendJson(res, 403, { ok: false, error: "Owner authorization required" }, SECURITY_HEADERS); return true; }
+      try { await getExternalBotAdapter(); if (await externalBotHandler.handleOwner(req, res, url, isOwner && !peerContext && !peerAuth)) return true; }
+      catch { sendJson(res, 503, { ok: false, error: "External bot authority is unavailable" }, SECURITY_HEADERS); return true; }
+    }
     if (pathname === "/api/ui/bots" || pathname.startsWith("/api/ui/bots/")) {
       return handleBotsRoute(req, res, url, { isOwner: isOwner && !peerContext && !peerAuth });
     }
@@ -6577,6 +6611,7 @@ export function createUiRouter({
 
   function close() {
     unsubBotTask?.();
+    externalBotAdapter?.close();
     botStore?.close?.();
     if (pulseTimer) {
       clearInterval(pulseTimer);
@@ -6619,6 +6654,7 @@ export function createUiRouter({
     lanDiscovery,
     peersRouter,
     roomService,
+    getExternalBotAdapter,
     sessionCtl,
     shellMgr,
     shareStore,

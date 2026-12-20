@@ -360,6 +360,7 @@ for (const platform of ["win32", "darwin", "linux"]) {
       },
     },
     agentHub: {},
+    getExternalBotAdapter: async () => null,
   });
   const platformTools = registry.descriptorsFor({ kind: "secret-key" });
   const serializedPlatformTools = JSON.stringify(platformTools);
@@ -367,7 +368,8 @@ for (const platform of ["win32", "darwin", "linux"]) {
   if (platformToolBytes >= 15800) {
     throw new Error(`${platform}: descriptorsFor(secret-key) serialized size ${platformToolBytes}B exceeds 15800B gate`);
   }
-  for (const tool of platformTools) {
+  const botTools = registry.descriptorsFor({ kind: "external-bot", scopes: ["bot_inbox_claim", "bot_reply", "bot_heartbeat", "list_directory", "read_file", "search_files"] });
+  for (const tool of [...platformTools, ...botTools]) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(String(tool.name || ""))) {
       throw new Error(`${platform}: invalid tool name '${tool.name}'`);
     }

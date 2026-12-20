@@ -27,6 +27,7 @@
 
 - `src/server.js`、`src/tools/` 与 `src/core/`：无状态 MCP 服务端入口，按运行平台与权限动态暴露最多 30 个受控本地工具（涵盖系统状态与代码诊断、文件读写补丁与传输、Windows 原生 Everything IPC / macOS Spotlight `mdfind` 毫秒检索 `search_files`、受控终端执行、免 SSH 复用当前隧道的端口透出与反向预览 `expose_port`、信息自检统计与无损重载 `localmcp_info`、内置 Cua 无焦点桌面无障碍操控与键鼠兜底、跨会话多智能体协同 `agent_*`），支持权限与 `GUIDE.md` 热重载、最多 10 个常用技能置顶、多语种内置技能包注入（`localmcp-calendar` 原生支持 9 语，`localmcp-mesh` 的 `description` 与 `agents/openai.yaml` 原生支持 9 语、正文及默认 `GUIDE.md` 提示支持 `zh`/`en`/`ja` 并按 `zh-Hant -> zh`、其余语种 -> `en` 回退）、审计日志轮转，以及同端口挂载的在线远程工作台路由（`/remote/chat` 与 `/api/ui/*`）。
 - `src/agents/`：本地多引擎智能体在线探测、可用性诊断（`availability.js`）、活会话与无头守护收件箱直推唤醒及异步任务回执中枢（覆盖 67+ 外壳层引擎：核心原生引擎、50 款标准 ACP 目录、生态发现与 Claw 衍生壳、MiniMax Design 等宿主内嵌运行时及启发式动态发现）。
+- `src/bots/` 与 `src/rooms/`：Bot 身份、私有记忆与群聊投递；外部 Bot 的配对令牌仅保留哈希，唤醒适配器按配置顺序发送投递引用，任务由受权限约束的 MCP 工具领取并回复；私有存储与投递状态以独立权威库管理，使用方式见 `docs/EXTERNAL_BOTS.md`。
 - `src/ui/`：在线远程工作台与三端共用文案模块：
   - `src/ui/copy.js`：桌面端与网页端共用的唯一定稿多语言词条源（原生支持 `zh` / `zh-Hant` / `en` / `ja` / `es` / `ko` / `fr` / `de` / `pt` 9 语及 `auto` 系统语言归一化解析与 9 语桶更新说明匹配）。
   - `src/ui/qr.js`：纯算法零依赖二维码 SVG 与终端半块字符渲染器。
